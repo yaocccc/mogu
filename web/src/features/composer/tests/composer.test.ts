@@ -838,6 +838,27 @@ describe('session.editor and the model panel', () => {
     expect(env.state.composer.panelTab).toBe('')
   })
 
+  it.each([false, true])('guides an empty model panel after the catalog loads (routes %s)', async (routed) => {
+    const env = await setup()
+    if (routed) env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.activeTab.value!
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    await w.get('[data-testid="model-button"]').trigger('click')
+    const status = () => document.querySelector('[data-testid="model-list"] [role="status"]')?.textContent
+    expect(status()).toMatch(/Loading models|正在加载模型/)
+    expect(status()).not.toContain('mogud doctor')
+    await env.reply(Methods.ModelsPreview, { models: [], routes: [] })
+    expect(status()).toMatch(/No usable models|没有可用模型/)
+    expect(status()).toMatch(/mogud doctor.*Pi.*Codex/)
+    if (routed) {
+      click('[data-testid="model-panel"] button[aria-label]')
+      await w.get('[data-testid="model-button"]').trigger('click')
+      await env.fail(Methods.ModelsPreview, 'backend')
+      expect(status()).toMatch(/Could not load models|无法加载模型/)
+    }
+  })
+
   it('stages choices for a draft from models.preview and hides Fastmode for other providers', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
@@ -1187,6 +1208,11 @@ describe('route panel', () => {
     expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
     await panel.trigger('keydown', { key: 'ArrowRight' })
     expect(tab.staged.thinking).toBe('high')
+    await panel.setProps({ selected: routes[3], routes: [routes[0], routes[3]] })
+    expect(panel.get('[role="status"]').text()).toMatch(/another backend|其他后端/)
+    expect(panel.get('[role="status"]').text()).not.toContain('mogud doctor')
+    await panel.setProps({ routes: [routes[3]] })
+    expect(panel.get('[role="status"]').text()).toContain('mogud doctor')
   })
 })
 

@@ -11,6 +11,7 @@ import { pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
+import { checkModelHost, chooseModel, noUsableModels } from '@/lib/i18nModels'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
 import { localId } from '@/lib/id'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
@@ -1119,7 +1120,9 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       const catalog = await call(Methods.ModelsPreview, { cwd })
       check()
       const route = initialRoute(catalog, { staged })
-      if (!route) throw new Error(t('Choose an available backend and model first', '请先选择可用的后端和模型'))
+      if (!route) {
+        throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
+      }
       if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
       model = route
       const creationId = newOperationId()

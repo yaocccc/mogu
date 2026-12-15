@@ -26,7 +26,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "mogud:", err)
+		if !errors.Is(err, errDoctorIssues) {
+			fmt.Fprintln(os.Stderr, "mogud:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -40,8 +42,15 @@ func stateDir(override string) (string, error) {
 }
 
 func run(ctx context.Context, args []string, out, stderr io.Writer) error {
-	if len(args) > 0 && args[0] == "pair" {
-		return runPair(ctx, args[1:], out, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "pair":
+			return runPair(ctx, args[1:], out, stderr)
+		case "init":
+			return runInit(args[1:], os.Stdin, out, stderr)
+		case "doctor":
+			return runDoctor(args[1:], out, stderr)
+		}
 	}
 	own, pass := args, []string(nil)
 	for i, a := range args {
@@ -56,7 +65,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "usage: mogud [flags] [-- pi args]\n       mogud pair <command>")
+		fmt.Fprintln(stderr, `usage: mogud [flags] [-- pi args]
+       mogud init [flags]     create a backend configuration without overwriting it
+       mogud doctor [flags]   check local configuration and backends offline
+       mogud pair <command>`)
 		flags.PrintDefaults()
 	}
 	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)

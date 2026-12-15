@@ -6,6 +6,7 @@ import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { tabMeta, type Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
+import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
 import ModelOptions from './ModelOptions.vue'
@@ -171,9 +172,9 @@ function label(m: ModelInfo) {
     </div>
 
     <div class="max-h-[min(16rem,calc(var(--mg-viewport-height)*0.4))] overflow-y-auto overscroll-contain py-1" role="listbox" data-testid="model-list">
-      <div v-if="failed" class="px-3 py-2 text-ui text-danger">{{ failed }}</div>
-      <div v-else-if="!loading && !models.length" class="px-3 py-2 text-ui text-dim">
-        {{ t('No models available (log in or configure models with pi on the daemon host)', '没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）') }}
+      <div v-if="failed || !models.length" class="break-words px-3 py-2 text-ui text-muted" role="status">
+        <p>{{ loading ? t('Loading models…', '正在加载模型…') : failed || noUsableModels() }}</p>
+        <p v-if="!loading" class="mt-1">{{ checkModelHost() }}</p>
       </div>
       <button
         v-for="(m, i) in models"

@@ -210,6 +210,42 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 	return driver.NewRegistry(instances...)
 }
 
+// BackendCheck contains only public identifiers and safe local diagnostics.
+// Available says nothing about the account, models or service availability.
+type BackendCheck struct {
+	ID        string `json:"id"`
+	Driver    string `json:"driver"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// CheckBackends resolves the startup defaults without opening a catalog. The
+// adapter constructors only check paths and build in-memory driver values.
+func CheckBackends(file FileConfig) (string, []BackendCheck, error) {
+	cfg := Config{BackendConfigs: file.Backends, DefaultBackend: file.DefaultBackend, AutoBackends: true}
+	registry, err := configureBackends(&cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	var checks []BackendCheck
+	for _, i := range registry.Instances() {
+		b := BackendCheck{ID: i.ID, Driver: i.Kind, Available: i.Health == driver.Ready, Reason: i.HealthReason}
+		if d, ok := i.Driver.(*pi.Driver); ok && b.Available {
+			// Pi can create a missing agent directory on first use. An
+			// existing non-directory, however, cannot serve as its store.
+			info, err := os.Lstat(d.LegacyConfig().AgentDir)
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				b.Reason = "Pi agent directory not created yet"
+			case err != nil || !info.IsDir():
+				b.Available, b.Reason = false, "Pi storage unavailable"
+			}
+		}
+		checks = append(checks, b)
+	}
+	return cfg.DefaultBackend, checks, nil
+}
+
 // PiAgentDir is the legacy compatibility store advertised in private discovery.
 // No enabled Pi means no Pi path, even when PI_CODING_AGENT_DIR is set.
 func (s *Server) PiAgentDir() string { return s.cfg.AgentDir }

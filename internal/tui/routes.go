@@ -110,6 +110,14 @@ func (m *Model) routeRows(t *tab) []proto.ModelRoute {
 	}
 	return nil
 }
+func (m *Model) routeCatalogReady(t *tab) bool {
+	return (t.session != "" && t.footer.modelsFor == t.session) || m.previewFor(t) != nil
+}
+
+func (m *Model) hasUsableRoutes(t *tab) bool {
+	return slices.ContainsFunc(m.routeRows(t), func(r proto.ModelRoute) bool { return r.Available })
+}
+
 func routeByID(rows []proto.ModelRoute, id string) (proto.ModelRoute, bool) {
 	for _, r := range rows {
 		if r.RouteID == id && id != "" {
@@ -347,7 +355,7 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 			w = max(w, ansi.StringWidth(b.label))
 		}
 	}
-	return opts, w, rows != nil
+	return opts, w, m.routeCatalogReady(t)
 }
 func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	// Even selecting a model implicitly stages a preferred thinking level.
@@ -823,7 +831,18 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	}
 	r, _ := m.selectedRoute(t)
 	if !r.Available || len(images) > 0 && !r.Images {
-		m.warn(m.tr("Select an available route supporting this input in /model · draft kept", "请在 /model 选择支持此输入的可用路由 · 草稿已保留"))
+		switch {
+		case !m.routeCatalogReady(t) && (t.footer.previewing || t.footer.loading):
+			m.warn(m.tr("Loading models… · draft kept", "正在加载模型… · 草稿已保留"))
+		case m.routeCatalogReady(t) && !m.hasUsableRoutes(t):
+			m.warn(m.noModelsHint() + m.tr(" · draft kept", " · 草稿已保留"))
+		case !m.routeCatalogReady(t):
+			m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
+		case len(images) == 0:
+			m.warn(m.tr("Choose a model in /model before sending · draft kept", "发送前请在 /model 中选择模型 · 草稿已保留"))
+		default:
+			m.warn(m.tr("Select an available route supporting this input in /model · draft kept", "请在 /model 选择支持此输入的可用路由 · 草稿已保留"))
+		}
 		return false
 	}
 	return true

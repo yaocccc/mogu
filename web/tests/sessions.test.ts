@@ -326,6 +326,21 @@ describe('routed operation recovery', () => {
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('private draft')
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toMatch(/Choose a model.*\/model|在 \/model 中选择模型/)
+    expect(ui.toasts.at(-1)?.text).not.toContain('mogud doctor')
+  })
+
+  it('keeps an unsent draft and gives diagnostics when no route is usable', async () => {
+    const env = await setup({features})
+    const tab = env.store.newDraft('/p')
+    const sent = env.store.send(tab.id, 'unsent')
+    await env.reply(Methods.ModelsPreview, {routes:[{backendId:'cx',routeId:'c',available:false}]})
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('unsent')
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toMatch(/mogud doctor.*Pi.*Codex/)
   })
 
   it('restores a Codex native speed without text after reload, submits it once and clears it on auto',async () => {

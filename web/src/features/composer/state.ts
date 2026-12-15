@@ -6,7 +6,7 @@ import { getTab, sessions, tabMeta, type Tab } from '@/stores/sessions'
 import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
-import { bindingKey, historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed, routed } from '@/stores/routes'
+import { bindingKey, historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed } from '@/stores/routes'
 import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
 import { isOnline, type FastRow } from './models'
 import { toast } from '@/stores/ui'
@@ -69,7 +69,6 @@ export function nativeSpeedRow(tab: Tab | null): FastRow | null {
 export function openPanel(tab: Tab | null): void {
   if (!tab || tabMeta(tab)?.readOnly) return
   composer.panelTab = tab.id
-  if (routed() && connection.state === 'open') void loadPreview(tab, true)
 }
 
 export function closePanel(): void {

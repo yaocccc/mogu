@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Linux: build once, then run the quick start with clean state for each setup.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. tests/e2e-env.sh
+[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]]
+trap 'rm -rf -- "$MOGU_E2E"' EXIT
+export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
+bin="$MOGU_E2E/bin"
+mkdir -m 700 "$bin"
+bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu
+bash tests/local-cpu.sh go build -o "$bin/probe" ./cmd/mogud/testdata/native-wire.go
+ln -s "$MOGU_SRC/internal/daemon/testdata/handoff_pi.py" "$bin/pi"
+ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$bin/codex"
+ln -s "$(command -v python3)" "$bin/python3"
+ln -s "$(command -v sleep)" "$bin/sleep"
+
+first_run() (
+    . tests/e2e-env.sh
+    [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $MOGU_STATE_DIR == "$MOGU_E2E/state" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
+    trap 'mogu_daemon_stop && command -p rm -rf -- "$MOGU_E2E"' EXIT
+    # Both CLIs are discoverable: a missing single-backend config must not
+    # accidentally pass by falling back to automatic discovery.
+    mkdir -m 700 "$CODEX_HOME"
+    printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
+    ln -s "$bin/mogud" "$MOGU_E2E/mogud"
+    rmdir "$MOGU_STATE_DIR"
+    export PATH="$bin" PI_BIN="$bin/pi"
+    echo "First run: --backend $*"
+    mogud init --backend "$@"
+    [[ -s $MOGU_STATE_DIR/mogud.json ]]
+    mogud doctor --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if not d["ok"] or d["defaultBackend"] != sys.argv[2] or {b["id"] for b in d["backends"] if b["available"]} != set(sys.argv[1].split(",")):
+    sys.exit("Unexpected doctor report: " + str(d))
+' "$1" "${3:-$1}"
+    [[ ! -e $MOGU_STATE_DIR/daemon.json && ! -e $MOGU_STATE_DIR/token && ! -e $MOGU_STATE_DIR/sessions ]]
+    mogu_daemon_start
+    mogu --check | python3 -m json.tool >/dev/null
+    # The third argument is the explicit default in the dual-backend case.
+    probe first-run "$1" "${3:-$1}"
+    mogu_daemon_stop
+    [[ ! -e $MOGU_STATE_DIR/daemon.json && ! -e $MOGU_STATE_DIR/daemon.sock ]]
+)
+
+first_run pi
+first_run codex
+first_run pi,codex --default codex

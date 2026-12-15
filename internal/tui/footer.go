@@ -815,12 +815,12 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 		body[header] = m.tr("Applying selection…", "正在应用…")
 	case t.meta().Phase == proto.PhaseStarting:
 		body[header] = m.tr("Opening session…", "正在打开会话…")
-	case f.failed && !t.offline():
-		body[header] = m.tr("Options unavailable", "选项不可用")
-	case len(opts) == 0 && t.offline():
-		body[header] = m.tr("No local model preview", "没有本地模型预览")
+	case f.failed && m.conn != nil:
+		body[header] = m.tr("mogud doctor · load failed", "mogud doctor · 加载失败")
+	case len(opts) == 0 && !ready:
+		body[header] = m.tr("No model preview", "没有模型预览")
 	case len(opts) == 0:
-		body[header] = m.tr("No available options", "没有可用选项")
+		body[header] = m.emptyModelList(t)
 	default:
 		for row, o := range opts[start:min(len(opts), start+count)] {
 			prefix := "    "
@@ -857,6 +857,10 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 		if header == 2 {
 			footerFrameRow(frame, 2, box.w, divider)
 		}
+		if ready && !loading && !f.failed && !f.setting && len(opts) > 0 &&
+			!slices.ContainsFunc(opts, func(o footerOption) bool { return !o.heading && !o.disabled }) {
+			divider = paint(m.emptyModelList(t), th.Muted)
+		}
 		footerFrameRow(frame, 1+header+count, box.w, divider)
 	}
 	if m.routes && ready && !loading && !f.setting && t.meta().Phase != proto.PhaseStarting && !f.failed {
@@ -884,6 +888,14 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	if menuOpen {
 		overlay(rows, m.settingMenuBox(menu, px, py), menu.x, menu.y, w)
 	}
+}
+
+// Keep the diagnostic command visible before any description is clipped.
+func (m *Model) emptyModelList(t *tab) string {
+	if m.routes && m.hasUsableRoutes(t) {
+		return m.tr("No models here · change filter", "当前后端无可用模型 · 切换筛选")
+	}
+	return m.tr("mogud doctor · no models", "mogud doctor · 无可用模型")
 }
 
 func (m *Model) settingMenuBox(menu settingMenu, px, py int) []string {

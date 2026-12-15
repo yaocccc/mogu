@@ -60,6 +60,10 @@ func cycleModel(models []view.ModelInfo, current view.ModelInfo, step int) view.
 	return models[((i+step)%n+n)%n]
 }
 
+func (m *Model) noModelsHint() string {
+	return m.tr("No usable models · run mogud doctor on the daemon host to check Pi or Codex", "没有可用模型 · 请在 daemon 主机上运行 mogud doctor 检查 Pi 或 Codex")
+}
+
 func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
 
 // modelsReady cycles through the enabled scope (all models when none is
@@ -67,7 +71,7 @@ func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
 func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
 	models := render.Variant(len(v.Scoped) > 0, v.Scoped, v.Models)
 	if len(models) == 0 {
-		return m.warn(m.tr("No models available (log in or configure models with pi on the daemon host)", "没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）"))
+		return m.warn(m.noModelsHint())
 	}
 	x := cycleModel(models, v.Current, r.step)
 	return m.call(request{method: proto.MethodSessionSetModel, session: r.session}, proto.SetModelParams{Session: r.session, Provider: x.Provider, ID: x.ID})

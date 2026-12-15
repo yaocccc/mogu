@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
@@ -70,6 +70,20 @@ const thinking = computed(() => {
 })
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)
+const routeStatus = ref<'loading' | 'failed' | 'offline' | 'ready'>('loading')
+watch(() => [open.value, routed(), previewKey(props.tab), connection.state, connection.generation] as const,
+  async ([visible, hasRoutes, , state], _, onCleanup) => {
+    if (!visible || !hasRoutes || !props.tab) return
+    if (state !== 'open') {
+      routeStatus.value = 'offline'
+      return
+    }
+    let current = true
+    onCleanup(() => { current = false })
+    routeStatus.value = 'loading'
+    const catalog = await loadPreview(props.tab, true)
+    if (current) routeStatus.value = catalog ? 'ready' : 'failed'
+  })
 
 function toggle() {
   if (open.value) closePanel()
@@ -129,7 +143,7 @@ const control =
         </button>
       </div>
     </template>
-    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :selected="selected" :thinking="thinking" :fast="fast" @close="closed" />
+    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :thinking="thinking" :fast="fast" @close="closed" />
     <ModelPanel v-else :tab="tab" @close="closed" />
   </Popover>
 </template>

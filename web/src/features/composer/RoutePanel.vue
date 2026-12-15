@@ -4,12 +4,13 @@ import type { Tab } from '@/stores/sessions'
 import type { ModelRoute } from '@/protocol/types'
 import { chooseRoute, routeLabel as oneLine } from '@/stores/routes'
 import { t } from '@/lib/i18n'
+import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
 import type { FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
 
-const props = defineProps<{ tab: Tab; routes: ModelRoute[]; selected?: ModelRoute; thinking: string; fast: FastRow | null }>()
+const props = defineProps<{ tab: Tab; routes: ModelRoute[]; status?: 'loading' | 'failed' | 'offline' | 'ready'; selected?: ModelRoute; thinking: string; fast: FastRow | null }>()
 const emit = defineEmits<{ close: [] }>()
 const busy = ref(false)
 const cursor = ref(0)
@@ -25,6 +26,18 @@ const labels = computed(() => {
 const filters = computed(() => ['', ...labels.value.keys()])
 const several = computed(() => labels.value.size > 1)
 const rows = computed(() => backend.value ? props.routes.filter(r => r.backendId === backend.value) : props.routes)
+const unavailable = computed(() => !rows.value.some(r => r.available))
+const emptyTitle = computed(() => {
+  if (props.status === 'offline') return t('Daemon disconnected', 'daemon 已断开')
+  if (props.status === 'loading') return t('Loading models…', '正在加载模型…')
+  if (props.status === 'failed') return t('Could not load models', '无法加载模型')
+  if (several.value && backend.value && props.routes.some(r => r.available)) {
+    return t('No usable models for this backend. Choose All or another backend.', '当前后端没有可用模型，请选择全部或其他后端。')
+  }
+  return noUsableModels()
+})
+const showHostHint = computed(() => props.status !== 'offline' && props.status !== 'loading' &&
+  (props.status === 'failed' || !props.routes.some(r => r.available)))
 const levels = computed(() => props.selected?.thinking ?? [])
 watch(() => props.selected?.routeId, () => { backend.value = props.selected?.backendId ?? '' }, { immediate: true })
 watch(labels, names => { if (!names.has(backend.value)) backend.value = '' })
@@ -82,7 +95,10 @@ async function pick(r: ModelRoute, effort = '', close = true) {
         <span class="min-w-0 flex-1"><span class="block truncate">{{ oneLine(r.name || r.model) }}</span><small v-if="!r.available && r.reason" class="block text-caption text-muted">{{ oneLine(r.reason) }}</small></span>
         <span class="max-w-[45%] truncate font-mono text-caption text-dim">{{ several && !backend ? labels.get(r.backendId) : oneLine(r.provider) }}</span>
       </button>
-      <p v-if="!rows.length" class="px-3 py-2 text-ui text-dim">{{ t('No verified model routes', '没有已核验的模型路由') }}</p>
+      <div v-if="unavailable || status === 'failed'" class="break-words px-3 py-2 text-ui text-muted" role="status">
+        <p>{{ emptyTitle }}</p>
+        <p v-if="showHostHint" class="mt-1">{{ checkModelHost() }}</p>
+      </div>
     </div>
     <ModelOptions :levels="levels" :thinking="thinking" :fast="fast" :busy="busy" :staged="!tab.session" :scope-hint="several ? t('Tab backend', 'Tab 切换后端') : ''" @level="level" />
   </section>

@@ -1,4 +1,4 @@
-// Linux process integration probe. Run with native-wire.sh (never on a personal daemon).
+// Linux process probe for native-wire.sh and tests/first-run.sh (sandbox only).
 package main
 
 import (
@@ -97,8 +97,31 @@ func (w peer) verify(s saved) {
 	}
 }
 
+func (w peer) submit(h, routeID, id string, v uint64) proto.OperationStatus {
+	var op proto.OperationStatus
+	w.call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, RouteID: routeID, OperationID: id, Intent: "next", Text: id, ExpectedSelectionVersion: &v}, &op)
+	for op.State != "completed" {
+		check(slices.Contains([]string{"accepted", "send_attempting", "queued"}, op.State), op)
+		time.Sleep(10 * time.Millisecond)
+		w.call("operations.get", args{"operationId": id}, &op)
+	}
+	return op
+}
+
+func (w peer) waitReply(s proto.Snapshot, backend string, turns int) proto.Snapshot {
+	// Native history can lag the terminal receipt.
+	for deadline := time.Now().Add(5 * time.Second); len(s.Items) < 2*turns && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		s = w.snap(s.Meta.Session)
+	}
+	check(s.Meta.Source == backend && len(s.Items) == 2*turns, "wrong native conversation size or owner")
+	user, answer := s.Items[len(s.Items)-2], s.Items[len(s.Items)-1]
+	check(user.Role == "user" && answer.Role == "assistant" && answer.Text == reply(backend), "missing native question or answer")
+	return s
+}
+
 func reply(source string) string {
-	if source == "cx" {
+	if source == "cx" || source == "codex" {
 		return "fixture answer"
 	}
 	return "Fixture prompt completed"
@@ -169,6 +192,26 @@ func main() {
 		if r.Model == "fixture-model" || r.Model == "codex-fixture" {
 			rs[r.BackendID] = r.RouteID
 		}
+	}
+	if phase == "first-run" {
+		want, primary := strings.Split(os.Args[2], ","), os.Args[3]
+		for _, r := range pv.Routes {
+			check(slices.Contains(want, r.BackendID), "unexpected backend "+r.BackendID)
+		}
+		for _, id := range want {
+			check(rs[id] != "", "missing fixture route for "+id)
+		}
+		check(pv.DefaultRoute != "" && pv.DefaultRoute == rs[primary], "wrong default route for "+primary)
+		var o proto.SessionOpened
+		w.call("session.new", args{"cwd": root + "/proj", "creationId": "first-session", "routeId": pv.DefaultRoute}, &o)
+		s := w.snap(o.Session.Session)
+		h := s.Meta.Session
+		op := w.submit(h, pv.DefaultRoute, "first-message", s.Meta.SelectionVersion)
+		check(op.LogicalID == s.Meta.LogicalID && op.RouteID == pv.DefaultRoute && op.TargetLogicalID == "", "wrong first message receipt")
+		s = w.waitReply(w.snap(h), primary, 1)
+		check(s.Items[0].Text == "first-message", "wrong first message")
+		fmt.Println(primary, "first reply:", s.Items[1].Text)
+		return
 	}
 	if phase == "auto" {
 		check(len(rs) == 2 && rs["pi"] != "" && rs["codex"] != "" && pv.DefaultRoute == rs["pi"], "automatic backend discovery with Pi as default")
@@ -316,13 +359,7 @@ func main() {
 				}
 			}
 			id := fmt.Sprintf("%s-turn-%d", first, n)
-			var op proto.OperationStatus
-			w.call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, RouteID: rs[backend], OperationID: id, Intent: "next", Text: id, ExpectedSelectionVersion: &v}, &op)
-			for op.State != "completed" {
-				check(slices.Contains([]string{"accepted", "send_attempting", "queued"}, op.State), op)
-				time.Sleep(10 * time.Millisecond)
-				w.call("operations.get", args{"operationId": id}, &op)
-			}
+			op := w.submit(h, rs[backend], id, v)
 			check(op.LogicalID == s.Meta.LogicalID && op.RouteID == rs[backend], "wrong receipt origin")
 			if n == 11 || n == 16 {
 				check(op.TargetLogicalID != "" && op.TargetLogicalID != op.LogicalID, "missing new receipt destination")
@@ -332,14 +369,8 @@ func main() {
 				check(op.TargetLogicalID == "", "unexpected new session")
 				s = w.snap(h)
 			}
-			// Native history can lag the terminal receipt.
-			for deadline := time.Now().Add(5 * time.Second); len(s.Items) < 2*(n-from+1) && time.Now().Before(deadline); {
-				time.Sleep(10 * time.Millisecond)
-				s = w.snap(s.Meta.Session)
-			}
-			check(s.Meta.Source == backend && len(s.Items) == 2*(n-from+1), "wrong native conversation size or owner")
-			user, answer := s.Items[len(s.Items)-2], s.Items[len(s.Items)-1]
-			check(user.Role == "user" && answer.Role == "assistant" && answer.Text == reply(backend), "missing native question or answer")
+			s = w.waitReply(s, backend, n-from+1)
+			user := s.Items[len(s.Items)-2]
 			if n == 11 || n == 16 {
 				checkHandoff(user.Text, first, other, n)
 			} else {

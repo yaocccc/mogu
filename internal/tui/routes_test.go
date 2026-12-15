@@ -47,6 +47,59 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	require.That(t, m.openFooter(x) != nil && x.footer.loading && m.ensureFooter() == nil, "expected one live catalog refresh")
 }
 
+func TestLegacyModelPanelWithoutModels(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodModelsPreview, func(proto.Frame) (any, *proto.Error) {
+		return proto.ModelsPreviewResult{}, nil
+	})
+	openPanel(t, m)
+	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a legacy model preview")
+	mustContain(t, m, "mogud doctor")
+	mustNotContain(t, m, "正在加载", "pi 登录")
+	noRequest(t, d)
+}
+
+func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	d.on(proto.MethodModelsPreview, func(proto.Frame) (any, *proto.Error) {
+		return proto.ModelsPreviewResult{}, nil
+	})
+
+	// Hold the preview while rendering the panel, then deliver an empty
+	// catalog as the daemon does when no model route could be verified.
+	preview := m.openFooter(x)
+	mustContain(t, m, "正在加载")
+	mustNotContain(t, m, "mogud doctor")
+	drain(t, m, preview)
+	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a model preview")
+	m.update(tea.WindowSizeMsg{Width: 28, Height: 20})
+	mustContain(t, m, "mogud doctor")
+	mustNotContain(t, m, "正在加载")
+
+	m.dismissFooter(x)
+	x.editor.SetValue("unsent")
+	m.send(false)
+	require.That(t, x.editor.Value() == "unsent" && strings.Contains(m.toast.text, "mogud doctor") && !x.creating, m.toast)
+	noRequest(t, d)
+
+	rows := routeRowsFixture()
+	rows[1].Available = false
+	m.previews[x.cwd].Routes = rows
+	m.send(false)
+	require.That(t, strings.Contains(m.toast.text, "选择模型") && !strings.Contains(m.toast.text, "mogud doctor"), m.toast)
+	noRequest(t, d)
+
+	openRoutedPreview(t, m, d, rows)
+	m.update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m.filterBackend(x, rows[1].BackendID)
+	mustContain(t, m, "切换筛选")
+	mustNotContain(t, m, "mogud doctor")
+	m.filterBackend(x, "")
+	mustNotContain(t, m, "切换筛选")
+}
+
 func TestRoutePickerBackendFilters(t *testing.T) {
 	m, d := modelFixture(t)
 	m.routes = true

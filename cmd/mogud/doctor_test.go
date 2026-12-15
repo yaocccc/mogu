@@ -1,0 +1,103 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func doctorHome(t *testing.T) string {
+	t.Helper()
+	dir := daemonHome(t)
+	t.Setenv("PI_BIN", "")
+	t.Setenv(proto.EnvToken, "DO_NOT_PRINT")
+	t.Setenv("PATH", t.TempDir())
+	for _, name := range []string{"pi", "codex"} {
+		file := filepath.Join(os.Getenv("PATH"), name)
+		require.NoError(t, os.WriteFile(file, []byte("#!/bin/sh\n: > \"$HOME/executed\"\n"), 0700))
+	}
+	t.Cleanup(func() {
+		_, err := os.Stat(filepath.Join(os.Getenv("HOME"), "executed"))
+		require.That(t, os.IsNotExist(err), "doctor ran a backend")
+	})
+	return dir
+}
+
+func doctorJSON(t *testing.T, ok bool, args ...string) doctorReport {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	err := run(t.Context(), append([]string{"doctor", "--json"}, args...), &out, &stderr)
+	if ok {
+		require.NoError(t, err)
+	} else {
+		require.That(t, errors.Is(err, errDoctorIssues), err)
+	}
+	require.That(t, stderr.Len() == 0 && !strings.Contains(out.String(), "DO_NOT_PRINT"), "unexpected diagnostic output")
+	var r doctorReport
+	require.NoError(t, json.Unmarshal(out.Bytes(), &r))
+	require.That(t, r.OK == ok && (r.Problem == "") == ok && strings.Contains(r.Scope, "not verified"), r)
+	return r
+}
+
+func TestDoctorReadOnlyDefaults(t *testing.T) {
+	dir := doctorHome(t)
+	missing := filepath.Join(dir, "missing")
+	r := doctorJSON(t, true, "--state-dir", missing)
+	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 1 && r.Backends[0].Available, r)
+	for _, path := range []string{missing, filepath.Join(os.Getenv("HOME"), ".pi")} {
+		_, err := os.Lstat(path)
+		require.That(t, os.IsNotExist(err), path)
+	}
+
+	require.NoError(t, os.Mkdir(filepath.Join(os.Getenv("HOME"), ".codex"), 0700))
+	r = doctorJSON(t, true)
+	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 2 && r.Backends[1].ID == "codex", r)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.That(t, len(entries) == 0, entries)
+}
+
+func TestDoctorConfiguredBackends(t *testing.T) {
+	dir := doctorHome(t)
+	writeConfigFile(t, dir, `{"backends":[{"id":"cx","driver":"codex","enabled":true,"name":"DO_NOT_PRINT"},{"id":"off","driver":"pi"}],"defaultBackend":"cx"}`)
+	r := doctorJSON(t, false)
+	require.That(t, len(r.Backends) == 1 && r.Backends[0].Reason == "Codex storage unavailable", r)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("PI_BIN", "absent")
+	r = doctorJSON(t, true)
+	require.That(t, r.DefaultBackend == "cx" && len(r.Backends) == 1 && r.Backends[0].Available, r)
+	t.Setenv("PATH", t.TempDir())
+	var out, stderr bytes.Buffer
+	err := run(t.Context(), []string{"doctor"}, &out, &stderr)
+	require.That(t, errors.Is(err, errDoctorIssues) && stderr.Len() == 0, err)
+	for _, want := range []string{"Default backend: cx", "Codex executable not available", "PATH", "not verified"} {
+		require.That(t, strings.Contains(out.String(), want), want, out.String())
+	}
+	require.That(t, !strings.Contains(out.String(), "DO_NOT_PRINT"))
+}
+
+func TestDoctorProblems(t *testing.T) {
+	dir := doctorHome(t)
+	for _, config := range []string{
+		`{`, `{"DO_NOT_PRINT":true}`, `{"listen":"DO_NOT_PRINT:8765"}`,
+		`{"backends":[]}`, `{"defaultBackend":"DO_NOT_PRINT"}`,
+		`{"backends":[{"id":"p","driver":"pi","enabled":true,"bin":"DO_NOT_PRINT"}]}`,
+	} {
+		writeConfigFile(t, dir, config)
+		doctorJSON(t, false)
+	}
+	writeConfigFile(t, dir, `{}`)
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(dir, proto.DaemonConfigFile))
+	r := doctorJSON(t, false)
+	require.That(t, len(r.Backends) == 1 && r.Backends[0].Reason == "Pi storage unavailable", r)
+	require.NoError(t, os.Chmod(dir, 0755))
+	r = doctorJSON(t, false)
+	require.That(t, strings.Contains(r.Problem, "0700"), r)
+}
