@@ -149,7 +149,9 @@ Read `nativeHandoff`, `pluginsV1` and `pluginSettingsV1` directly from `daemon.i
 - **Read without a writer.** Listing, opening and subscribing do not acquire a writer. Unverified segment boundaries in mixed history yield `segments_unavailable` rather than a misleading transcript.
 - **Hidden sessions.** With `logicalSessionsV1` negotiated, snapshots and `sessions.live` mark hidden sessions with the optional `hidden:true`. A running hidden session stays in `sessions.live`; show it only in the hidden list. Hide/restore refreshes the list and live row without stopping the writer or changing native history.
 
-After negotiation, use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Use this parameter alone. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows in case an older daemon ignored the filter.
+- **Indexed lists.** After negotiation, send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`, the old behavior stays: 200 rows per page and titles read synchronously. `total` counts every match of the current `cwd`, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
+
+After negotiation, use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows in case an older daemon ignored the filter.
 
 #### Legacy segmented history
 
@@ -257,7 +259,7 @@ Use a distinct ID for each scope.
 ### 1. Discover
 
 - `sessions.live`: sessions that are running on the daemon now (they have an agent process).
-- `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional.
+- `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional. Negotiated clients can page and search it on the daemon (see [indexed lists](#listing-and-reopening-sessions)).
 - `projects.list`: named project directories, pinned projects first, then most recently used first (`lastUsed` descending; equal values keep the stored order). Every `projects.*` reply and `projects.changed` uses this order; it is only the order of the list sent, not of the stored file. `sessions.dirs`: recently used directories.
 
 Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).

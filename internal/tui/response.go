@@ -32,16 +32,19 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
-		return receiveJSON(res, func(l proto.SessionsListResult) tea.Cmd {
-			if r.titleTabs != nil {
-				m.acceptTabTitles(r, l.Sessions)
-				return nil
-			}
-			if r.action == actResume {
-				return m.resumeReady(r, l)
-			}
-			return m.recentReady(r, l)
-		})
+		// A missing total distinguishes older daemons from an empty search.
+		l := proto.SessionsListResult{Total: -1}
+		if err := json.Unmarshal(res, &l); err != nil {
+			return nil, err
+		}
+		if r.titleTabs != nil {
+			m.acceptTabTitles(r, l.Sessions)
+			return nil, nil
+		}
+		if r.action == actResume {
+			return m.resumeReady(r, l), nil
+		}
+		return m.recentReady(r, l), nil
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
 	case proto.MethodSessionWorkerTranscript:

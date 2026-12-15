@@ -23,7 +23,7 @@ func (m *Model) requestTabTitles() tea.Cmd {
 		if len(ids) == 0 {
 			return
 		}
-		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, proto.SessionsListParams{LogicalIDs: ids}))
+		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, proto.SessionsListParams{LogicalIDs: ids, Indexed: true}))
 		ids, tabs = nil, map[string]int{}
 	}
 	for _, t := range m.tabs {

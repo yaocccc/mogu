@@ -172,10 +172,10 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
   sessions.installSessionStore()
   const { sock } = scriptedSockets(connection.setSocketFactory)
   await connectTestDaemon(connection, sock, over)
-  const { pending, reply } = trackRequests(sock)
+  const { pending, reply, fail } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects })
-  return { daemonStore, workspace, sessions, sock, reply, pending }
+  return { daemonStore, workspace, sessions, sock, reply, pending, fail }
 }
 
 afterEach(() => {
@@ -307,6 +307,106 @@ it('archives the selected file-backed row by logical ID without deleting it', as
   sidebar.unmount()
 })
 
+it('debounces indexed search, scopes it on the daemon and refreshes title matches in place', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const input = picker.get('[data-testid="resume-filter"]')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', indexed: true, limit: 20 })
+  await env.reply(Methods.SessionsList, { total: 601, sessions: [sum('/a')], next: 'more', discovery: [{ instance: 'pi' }, { instance: 'cx' }] })
+  expect(picker.get('[data-testid="resume-count"]').text()).toBe('1/601')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await input.setValue('need')
+  await input.setValue(' needle ')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(220)
+  const stale = env.pending(Methods.SessionsList)!
+  expect(stale.params).toEqual({ cwd: '/p', indexed: true, limit: 20, query: 'needle' })
+  await picker.get('[data-backend="pi"]').trigger('click')
+  const last = env.sock().sent.at(-1)!
+  const params = { cwd: '', indexed: true, limit: 20, query: 'needle', source: 'pi' }
+  expect(last.params).toEqual(params)
+  env.sock().reply(last.id!, { total: 0, sessions: [], titlesPending: true })
+  env.sock().reply(stale.id!, { total: 1, sessions: [sum('/stale')] })
+  await flush()
+  expect(picker.text()).toContain('Searching')
+  expect(picker.get('[data-testid="resume-count"]').text()).toBe('0/0')
+  const before = env.sock().sent.length
+  env.sock().event('sessions.changed', {})
+  await flush()
+  env.sock().event('sessions.changed', {})
+  await vi.advanceTimersByTimeAsync(200)
+  expect(env.sock().sent.slice(before).filter(f => f.method === Methods.SessionsList).map(f => f.params)).toEqual([params])
+  // A server match on ID/first prompt need not have the query in its title.
+  env.sock().reply(env.sock().sent.at(-1)!.id!, { total: 1, sessions: [sum('/other', { logicalId: 'needle', source: 'pi', name: 'A result' })] })
+  await flush()
+  expect(picker.get('[role="option"]').text()).toContain('A result')
+  expect(picker.text()).not.toContain('Searching')
+  picker.unmount()
+})
+
+it('appends pages on demand, preserves them on background refresh and restarts a stale cursor once', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const params = { cwd: '/p', indexed: true, limit: 20 }
+  const first = { total: 3, next: 'page2', sessions: [sum('/a')] }
+  await env.reply(Methods.SessionsList, first)
+  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'page2' })
+  env.sock().event('sessions.changed', {})
+  await vi.advanceTimersByTimeAsync(200)
+  await env.reply(Methods.SessionsList, { total: 3, sessions: [sum('/b')], next: 'page3' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
+  await env.reply(Methods.SessionsList, first)
+  expect(picker.get('[data-testid="resume-count"]').text()).toBe('2/3')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  const third = env.pending(Methods.SessionsList)!
+  expect(third.params).toEqual({ ...params, cursor: 'page3' })
+  await env.fail(Methods.SessionsList, 'unavailable', 'list_changed')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
+  await env.reply(Methods.SessionsList, { total: 1, sessions: [sum('/latest')] })
+  expect(picker.get('[data-testid="resume-count"]').text()).toBe('1/1')
+  expect(picker.get('[role="option"]').text()).toContain('latest')
+  expect(picker.find('[data-testid="resume-load-more"]').exists()).toBe(false)
+  picker.unmount()
+})
+
+it('only enumerates the full archive for explicit clear, never confirming a partial or filtered set', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  await env.reply(Methods.SessionsList, { total: 0, sessions: [] })
+  await picker.get('[data-testid="resume-archived"]').trigger('click')
+  const a = sum('/a', { logicalId: 'a' })
+  const b = sum('/b', { logicalId: 'b' })
+  const head = { total: 2, sessions: [a], next: 'archive2' }
+  await env.reply(Methods.SessionsList, head)
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await picker.get('[data-testid="resume-filter"]').setValue('unmatched')
+  await vi.advanceTimersByTimeAsync(220)
+  const scope = { cwd: '', indexed: true, limit: 20, hidden: true }
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, query: 'unmatched' })
+  await env.reply(Methods.SessionsList, { total: 0, sessions: [] })
+  const clear = picker.get('[data-testid="resume-clear"]')
+  await clear.trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+  await env.reply(Methods.SessionsList, head)
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, cursor: 'archive2' })
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [] })
+  expect(ui.layers).toHaveLength(0)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  await clear.trigger('click')
+  await env.reply(Methods.SessionsList, head)
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [b] })
+  expect(ui.layers[0].props.message).toMatch(/2 archived sessions/)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  closeLayer()
+  picker.unmount()
+})
+
 it('preserves the query and ignores late results when switching resume scopes', async () => {
   const env = await boot([], { features: ['logicalSessionsV1'] })
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
@@ -316,7 +416,8 @@ it('preserves the query and ignores late results when switching resume scopes', 
   await picker.get('[data-testid="resume-archived"]').trigger('click')
   const requests = env.sock().sent.filter(f => f.method === Methods.SessionsList)
   expect(requests.map(f => f.params)).toEqual([
-    { cwd: '/p', limit: 500 }, { cwd: '', limit: 500 }, { cwd: '', hidden: true, limit: 500 },
+    { cwd: '/p', limit: 20, indexed: true }, { cwd: '', limit: 20, indexed: true, query: 'find' },
+    { cwd: '', hidden: true, limit: 20, indexed: true, query: 'find' },
   ])
   env.sock().reply(requests[2].id!, { sessions: [
     sum('', { logicalId: 'wanted', cwd: '/other', name: 'Find this' }),
@@ -336,6 +437,7 @@ it('preserves the query and ignores late results when switching resume scopes', 
 })
 
 it('groups by exact source across pages and projects, retaining search and sharing the visible list', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([], { features: ['logicalSessionsV1', 'modelRoutesV1'] })
   const { loadPreview } = await import('@/stores/modelPreviews')
   const loaded = loadPreview(env.sessions.newDraft('/p'))
@@ -367,7 +469,7 @@ it('groups by exact source across pages and projects, retaining search and shari
   await input.trigger('keydown', { key: 'Tab' })
   expect(backends()[0].attributes('aria-pressed')).toBe('true')
   expect(picker.find('[data-testid="resume-clear"]').exists()).toBe(false)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 500 })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true })
   await env.reply(Methods.SessionsList, { next: 'more', sessions: [
     sum('/pi', { source: 'pi', selectedRoute: 'r1', name: 'Find Pi' }),
     sum('/other', { source: 'archived', name: 'Other' }),
@@ -375,7 +477,9 @@ it('groups by exact source across pages and projects, retaining search and shari
   ] })
   // Switching backend while following a cursor must not restart or lose the request.
   await input.trigger('keydown', { key: 'Tab' })
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 500, cursor: 'more' })
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, cursor: 'more' })
   await env.reply(Methods.SessionsList, { sessions: [
     sum('/elsewhere', { cwd: '/q', source: 'archived', selectedRoute: 'r3', name: 'Find cross-project' }),
     sum('/pi2', { cwd: '/r', source: 'pi', name: 'Find Pi 2' }),
@@ -392,7 +496,7 @@ it('groups by exact source across pages and projects, retaining search and shari
   await backends()[1].trigger('click')
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   env.daemonStore.daemon.historyVersion++
-  await nextTick()
+  await vi.advanceTimersByTimeAsync(200)
   await env.reply(Methods.SessionsList, { sessions: [sum('/updated', { name: 'Find updated', source: 'pi' })] })
   expect(picker.get('[role="option"]').text()).toContain('Find updated')
   expect(backends().map(b => b.text())).toEqual(['Pi (archived)', 'Pi (pi)', 'cx', 'inactive', 'pi-secondary'])
@@ -437,17 +541,18 @@ it('forgets the old backend selection and results on reconnect', async () => {
   const { connection } = await import('@/stores/connection')
   connection.generation++
   await nextTick()
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', limit: 500 })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', limit: 20, indexed: true })
   await env.reply(Methods.SessionsList, { discovery: [{ instance: 'current' }, { instance: 'other' }], sessions: [] })
   expect(picker.find('[data-backend="all"]').exists()).toBe(false)
   await picker.get('[data-backend="current"]').trigger('click')
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 500 })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true })
   await env.reply(Methods.SessionsList, { sessions: [] })
   expect(picker.text()).not.toContain('Old row')
   picker.unmount()
 })
 
 it('clears the confirmed archive snapshot across pages, not just matches, and refreshes once', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([], { features: ['logicalSessionsV1'] })
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
@@ -463,9 +568,11 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   const second = sum('', { logicalId: 'B', name: 'Beta', cwd: '/other', deleteAll: 'members' })
   const unsupported = sum('', { logicalId: 'C', name: 'Gamma' })
   await env.reply(Methods.SessionsList, { sessions: [first], next: 'page2' })
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  expect(picker.find(skeleton).exists()).toBe(false)
+  await picker.get('[data-testid="resume-load-more"]').trigger('click')
   expect(clear.attributes('disabled')).toBeDefined()
-  expect(picker.find(skeleton).exists()).toBe(true)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 500, hidden: true, cursor: 'page2' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, hidden: true, cursor: 'page2' })
   await env.reply(Methods.SessionsList, { sessions: [first, second, unsupported] })
   expect(picker.find(skeleton).exists()).toBe(false)
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
@@ -478,7 +585,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   const confirm = ui.layers[0].props.run as () => Promise<void>
   const added = sum('/added', { logicalId: 'new' })
   env.daemonStore.daemon.historyVersion++
-  await nextTick()
+  await vi.advanceTimersByTimeAsync(200)
   await env.reply(Methods.SessionsList, { sessions: [first, second, unsupported, added] })
   closeLayer()
   const done = confirm()
@@ -495,7 +602,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   await nextTick()
   expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(2)
   expect(env.sock().methods().filter(m => m === Methods.SessionsList)).toHaveLength(5)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 500, hidden: true })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, hidden: true })
   await env.reply(Methods.SessionsList, { sessions: [unsupported, added] })
   expect((filter.element as HTMLInputElement).value).toBe('Alpha')
   expect(picker.findAll('[role="option"]')).toHaveLength(0)
@@ -575,6 +682,7 @@ it('stops clearing archives on a connection generation change', async () => {
 })
 
 it('restores only the targeted archived result without opening it or leaving search', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([], { features: ['logicalSessionsV1'] })
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' }, attachTo: document.body })
   await env.reply(Methods.SessionsList, { sessions: [] })
@@ -594,8 +702,8 @@ it('restores only the targeted archived result without opening it or leaving sea
   expect(env.pending(Methods.SessionsRestore)?.params).toEqual({ logicalId: 'B' })
   await env.reply(Methods.SessionsRestore, {})
   env.daemonStore.daemon.historyVersion++
-  await flush(5)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', hidden: true, limit: 500 })
+  await vi.advanceTimersByTimeAsync(200)
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', hidden: true, limit: 20, indexed: true })
   await env.reply(Methods.SessionsList, { sessions: [first] })
   expect((input.element as HTMLInputElement).value).toBe('Test')
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
@@ -785,6 +893,28 @@ describe('project selection', () => {
 })
 
 describe('Sidebar component', () => {
+  it('paginates recents by 20 without hiding a running session on a later page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const w = mount((await import('./Sidebar.vue')).default)
+    await vi.advanceTimersByTimeAsync(200)
+    const params = { cwd: '/p', indexed: true, limit: 20 }
+    expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
+    env.sock().event('sessions.live', { sessions: [live('h', '/p/running', 'working', { cwd: '/p', title: 'In progress' })] })
+    await env.reply(Methods.SessionsList, { sessions: Array.from({ length: 20 }, (_, i) => sum('/p/' + i)), next: 'more', total: 21 })
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    expect(w.get('[data-testid="recent-count"]').text()).toBe('20/21')
+    expect(w.text()).toContain('In progress')
+    await w.get('[data-testid="recent-more"]').trigger('click')
+    await w.get('[data-testid="recent-load-more"]').trigger('click')
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running')], total: 21 })
+    expect(w.get('[data-testid="recent-count"]').text()).toBe('21/21')
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
+    expect(w.find('[data-testid="recent-load-more"]').exists()).toBe(false)
+    w.unmount()
+  })
+
   it('renders threads with live state markers and reloads after sessions.changed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])

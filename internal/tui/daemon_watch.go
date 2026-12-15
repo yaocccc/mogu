@@ -128,8 +128,8 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 			// history refreshes, and only in response to a change hint.
 			if msg.Event == proto.EventSessionsChanged && cwd != "" {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				var list proto.SessionsListResult
-				err := c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 200}, &list)
+				list := proto.SessionsListResult{Total: -1}
+				err := c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Indexed: slices.Contains(info.Features, proto.FeatureLogicalSessions), Limit: sessionPageSize}, &list)
 				cancel()
 				if err == nil {
 					return watchMsg{watch: w, conn: c, info: info, recent: &list}
@@ -189,7 +189,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		}
 	case v.recent != nil:
 		if s == m.workspace {
-			m.updateRecents(func() { s.recent = v.recent.Sessions })
+			m.updateRecents(func() { s.recent, s.recentTotal = v.recent.Sessions, v.recent.Total })
 		}
 	default:
 		if s == m.workspace {

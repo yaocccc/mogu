@@ -1,10 +1,11 @@
 package driver
 
 import (
+	"cmp"
+	"container/list"
 	"context"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
@@ -44,44 +45,95 @@ func titleLine(s string) string {
 }
 func DisplayTitle(name, first string) Title { return Title{titleLine(name), titleLine(first)} }
 
-// The native adapter supplies a verified identity and version. Expire even
-// inactive entries so a forgotten prompt doesn't live for the daemon lifetime.
+// CachedTitleReader answers from memory only. The request's Modified is the
+// catalog activity; a miss means ReadTitles must verify the native version.
+type CachedTitleReader interface {
+	TitleReader
+	CachedTitle(TitleRequest) (Title, bool)
+}
+
+const titleCacheLimit = 16384
+
+// TitleCache keeps one verified version per native session in memory, with
+// least-recently-used eviction. The native adapter supplies the identity and
+// exact version; it is never persisted.
 type TitleCache struct {
 	mu      sync.Mutex
-	entries map[TitleRequest]titleEntry
+	limit   int
+	entries map[NativeKey]*list.Element
+	order   list.List
 }
 type titleEntry struct {
-	size  int64
-	title Title
+	key           NativeKey
+	cwd           string
+	version, size int64 // exact native version
+	indexed       int64 // catalog activity last verified against it
+	title         Title
 }
 
-func (c *TitleCache) Get(k TitleRequest, size int64) (Title, bool) {
+// Get returns a title cached for the exact native version and records the
+// request's catalog activity as verified against that version.
+func (c *TitleCache) Get(req TitleRequest, version, size int64) (Title, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[k]
-	return e.title, ok && e.size == size
+	el, ok := c.entries[req.Key]
+	if !ok {
+		return Title{}, false
+	}
+	e := el.Value.(*titleEntry)
+	if e.cwd != req.CWD || e.version != version || e.size != size {
+		return Title{}, false
+	}
+	e.indexed = req.Modified
+	c.order.MoveToFront(el)
+	return e.title, true
 }
 
-// Forget drops all cached versions of a thread after a native rename.
+// Cached matches only the catalog activity, without native I/O.
+func (c *TitleCache) Cached(req TitleRequest) (Title, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[req.Key]
+	if !ok {
+		return Title{}, false
+	}
+	e := el.Value.(*titleEntry)
+	if e.cwd != req.CWD || e.indexed != req.Modified {
+		return Title{}, false
+	}
+	c.order.MoveToFront(el)
+	return e.title, true
+}
+
+// Forget drops a session's cached title, e.g. after a rename or file change.
 func (c *TitleCache) Forget(key NativeKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for req := range c.entries {
-		if req.Key == key {
-			delete(c.entries, req)
-		}
+	if el, ok := c.entries[key]; ok {
+		c.order.Remove(el)
+		delete(c.entries, key)
 	}
 }
 
-func (c *TitleCache) Put(k TitleRequest, size int64, t Title) {
+// Put replaces any older version of the session and evicts the least
+// recently used sessions beyond the limit.
+func (c *TitleCache) Put(req TitleRequest, version, size int64, t Title) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	e := &titleEntry{req.Key, req.CWD, version, size, req.Modified, t}
+	if el, ok := c.entries[req.Key]; ok {
+		el.Value = e
+		c.order.MoveToFront(el)
+		return
+	}
 	if c.entries == nil {
-		c.entries = make(map[TitleRequest]titleEntry)
-		time.AfterFunc(time.Minute, func() { c.mu.Lock(); c.entries = nil; c.mu.Unlock() })
+		c.entries = make(map[NativeKey]*list.Element)
 	}
-	if len(c.entries) >= 2048 {
-		clear(c.entries)
+	c.entries[req.Key] = c.order.PushFront(e)
+	limit := cmp.Or(c.limit, titleCacheLimit)
+	for len(c.entries) > limit {
+		old := c.order.Back()
+		c.order.Remove(old)
+		delete(c.entries, old.Value.(*titleEntry).key)
 	}
-	c.entries[k] = titleEntry{size, t}
 }

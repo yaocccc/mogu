@@ -30,8 +30,8 @@ func TestReviewListCursor(t *testing.T) {
 			if change == "restore" {
 				require.NoError(t, s.Hide(ctx, other.ID, true))
 			}
-			rows, next, err := s.ListPage(ctx, "/cwd", false, 1, "")
-			require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && next != "", rows, next, err)
+			page, err := s.ListPage(ctx, "/cwd", false, 1, "")
+			require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID == row.ID && page.Next != "", page, err)
 			cwd, hidden := "/cwd", false
 			switch change {
 			case "scan":
@@ -50,11 +50,11 @@ func TestReviewListCursor(t *testing.T) {
 				hidden = true
 			}
 			require.NoError(t, err)
-			rows, _, err = s.ListPage(ctx, cwd, hidden, 1, next)
+			page, err = s.ListPage(ctx, cwd, hidden, 1, page.Next)
 			if change == "stable" {
-				require.That(t, err == nil && len(rows) == 1 && rows[0].ID != row.ID, rows, err)
+				require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID != row.ID && page.Total == 3, page, err)
 			} else if !errors.Is(err, ErrListChanged) {
-				t.Fatal(rows, err)
+				t.Fatal(page, err)
 			}
 		})
 	}

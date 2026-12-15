@@ -92,7 +92,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 			}
 			list := func(ids ...string) handler {
 				return func(proto.Frame) (any, *proto.Error) {
-					return proto.SessionsListResult{Sessions: rows(ids...), Next: "page2"}, nil
+					return proto.SessionsListResult{Sessions: rows(ids...), Next: "page2", Total: len(ids) + 1}, nil
 				}
 			}
 			d.on(proto.MethodSessionsList, list("cold", "keep"))
@@ -100,7 +100,8 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 			var scope proto.SessionsListParams
 			expect(t, d, proto.MethodSessionsList, &scope)
 			p := m.top()
-			p.edit.SetValue("find")
+			scope.Query = "find"
+			p.edit.SetValue(scope.Query)
 			p.moveTo(m, 1)
 			old := request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: "page2"}
 			d.on(proto.MethodSessionsList, list("keep", "other")) // peer hid (or, in Hidden, restored) cold
@@ -111,7 +112,8 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 				if f.Method == proto.MethodSessionsList {
 					var got proto.SessionsListParams
 					_ = json.Unmarshal(f.Params, &got)
-					if got.Limit == scope.Limit {
+					// The sidebar refresh now uses the same page size as Resume.
+					if got.Query != "" {
 						require.That(t, reflect.DeepEqual(got, scope) && got.Cursor == "", scope, got)
 						seen = true
 					}

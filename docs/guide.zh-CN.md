@@ -151,7 +151,7 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | --- | --- |
 | `/new` | 新建会话（本地草稿） |
 | `/project` | 在侧栏选择、添加或管理项目 |
-| `/resume` | 浏览并恢复历史会话。列表顶部（Web 为左上角的搜索弹窗）依次为「当前项目」「全部项目」「已归档」，会话来自两个及以上后端实例时再按实例分组；除第一组外均跨项目。后端分组按会话实际来源而非所选模型列出未归档会话。`Tab`/`Shift+Tab` 切换分组并保留筛选词。TUI 中可按 `Ctrl+L` 加载更多历史。选择已归档会话即恢复并打开；TUI 列表底部的快捷键提示中可点击「恢复」或「删除」，`Ctrl+R` 仅恢复不打开，`Delete`/`Ctrl+D` 确认后永久删除（需 daemon 支持 `archivedId` 且后端支持删除）。不支持归档的旧 daemon 不显示「已归档」和后端分组。已打开的列表随会话列表变化刷新；TUI 的本地归档标记仅在权威列表刷新前暂用。TUI 和 Web 先加载最近的消息（最多 64 KiB、100 个条目）。向上滚动到距离已加载内容顶部约两屏时，会预取更早的记录，每批最多 256 KiB、256 个条目。过大而被延后的条目在滚动到其附近时自动加载（一次一个，流式更新暂停后才开始），加载前后阅读位置不变。大条目读取失败时，Web 点击占位处的“重试”，TUI 关闭标签后重新打开会话以重试。旧 daemon 仍会发送完整记录。 |
+| `/resume` | 浏览并恢复历史会话。列表顶部（Web 为左上角的搜索弹窗）依次为「当前项目」「全部项目」「已归档」，会话来自两个及以上后端实例时再按实例分组；除第一组外均跨项目。后端分组按会话实际来源而非所选模型列出未归档会话。`Tab`/`Shift+Tab` 切换分组并保留筛选词。列表每次加载 20 条并显示已加载数/总数；筛选词由 daemon 跨全部页面搜索（标题、首条消息、项目目录和 ID，不含对话正文）。未命名会话的标题在后台补齐，补齐前显示「搜索中…」。TUI 按 `Ctrl+L`、Web 点「加载更多」或按 `Ctrl+↓` 加载下一页。侧栏「最近」标题显示已加载数/总数：TUI 点击它或按恢复会话快捷键（默认 `Ctrl+R`）查看更多，Web 点列表下方的「加载更多」。旧 daemon 仍在本地筛选。选择已归档会话即恢复并打开；TUI 列表底部的快捷键提示中可点击「恢复」或「删除」，`Ctrl+R` 仅恢复不打开，`Delete`/`Ctrl+D` 确认后永久删除（需 daemon 支持 `archivedId` 且后端支持删除）。不支持归档的旧 daemon 不显示「已归档」和后端分组。已打开的列表随会话列表变化刷新；TUI 的本地归档标记仅在权威列表刷新前暂用。TUI 和 Web 先加载最近的消息（最多 64 KiB、100 个条目）。向上滚动到距离已加载内容顶部约两屏时，会预取更早的记录，每批最多 256 KiB、256 个条目。过大而被延后的条目在滚动到其附近时自动加载（一次一个，流式更新暂停后才开始），加载前后阅读位置不变。大条目读取失败时，Web 点击占位处的“重试”，TUI 关闭标签后重新打开会话以重试。旧 daemon 仍会发送完整记录。 |
 | `/model` | 打开模型面板（模型、思考档位、Fastmode） |
 | `/name [名称]` | 重命名当前会话；不带名称时弹出输入框 |
 | `/fork` | 从某一轮分叉出新会话（在新标签打开） |
@@ -767,7 +767,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | 类别 | 方法 |
 | --- | --- |
 | daemon | `daemon.info`、`daemon.shutdown` |
-| 会话列表（`sessions.list` 可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
+| 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |

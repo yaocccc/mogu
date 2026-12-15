@@ -211,7 +211,7 @@ async function refreshTabTitles(current: () => boolean) {
   for (let i = 0; i < ids.length && current(); i += 200) {
     const logicalIds = ids.slice(i, i + 200)
     try {
-      const result = await call(Methods.SessionsList, { logicalIds })
+      const result = await call(Methods.SessionsList, { logicalIds, indexed: true })
       if (!current()) return
       if (!Array.isArray(result.sessions)) continue
       // Older daemons may ignore logicalIds and return an ordinary history page.

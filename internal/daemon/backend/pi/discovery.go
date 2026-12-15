@@ -294,11 +294,17 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 		e := d.walkFiles(ctx, "", func(rel string, de fs.DirEntry) error {
 			st, e := de.Info()
 			if e == nil {
-				v, ok := cache[rel]
+				old, ok := cache[rel]
+				v := old
 				if !ok || !session.SameFileVersion(st, v.info) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
 					v, e = inspect(rel)
 					if e == nil && !os.SameFile(st, v.info) {
 						e = driver.ErrHistory
+					}
+					// Metadata-only drift (e.g. atime from a title read) re-verifies
+					// the header but keeps the title of an unchanged version.
+					if ok && (e != nil || !session.SameFileVersion(old.info, v.info) || v.meta != old.meta) {
+						d.titles.Forget(old.meta.Key)
 					}
 				}
 				if e == nil {

@@ -91,6 +91,9 @@ func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
 	if logical {
 		return s.logicalList(p.ctx, v)
 	}
+	if v.Indexed || v.Query != "" || v.Source != "" {
+		return nil, problem(proto.CodeBadRequest, "indexed lists require logicalSessionsV1")
+	}
 	rows, err := session.List(s.cfg.AgentDir, v.Cwd)
 	if err != nil {
 		return result, err
@@ -102,10 +105,11 @@ func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
 	}
 	s.mu.Unlock()
 	for _, r := range rows {
-		if len(result.Sessions) >= limit(v.Limit, 200) {
-			break
+		if err := s.checkFileAccess(p.ctx, r.Path); err != nil {
+			continue
 		}
-		if err := s.checkFileAccess(s.ctx, r.Path); err != nil {
+		result.Total++
+		if len(result.Sessions) >= limit(v.Limit, 200) {
 			continue
 		}
 		i := byFile[r.Path]

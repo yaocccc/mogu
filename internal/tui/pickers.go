@@ -115,7 +115,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 		p = newPopup(kindList, m.tr("Resume session", "恢复会话"))
 		p.tag, p.hasEdit, p.filter = "resume", true, true
 		p.edit.Area.Placeholder = m.tr("Search titles or directories…", "按标题或目录搜索…")
-		p.extra = resumeKeys
+		p.extra, p.change = resumeKeys, resumeEdited
 		p.choose = func(m *Model, o option) tea.Cmd {
 			s, ok := o.data.(proto.SessionSummary)
 			if !ok {
@@ -133,6 +133,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 	}
 	p.scopeAll, p.hidden, p.version = all, hidden, m.popupVersion
 	p.resumeBackend, p.resumeRestart = backend, false
+	p.resumePages, p.resumeDirty, p.resumeMore = nil, false, false
 	p.rememberSource(backend)
 	p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	p.nextPage = ""
@@ -145,14 +146,19 @@ func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
 	if cursor == "" {
 		p.resumeScanned = nil
 	}
-	p.nextPage = "" // only one outstanding page per picker version
-	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: 500})
+	q := proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: m.logical}
+	if m.logical && !p.resumeLegacy {
+		q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
+	}
+	p.resumeBusy = true
+	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
 }
 
 func (m *Model) refreshResume() tea.Cmd {
 	if p := m.findPopup("resume"); p != nil {
 		m.popupVersion++
 		p.version = m.popupVersion
+		p.resumePages, p.nextPage, p.resumeDirty, p.resumeMore = nil, "", false, false
 		return m.resumePage(p, "")
 	}
 	return nil
@@ -268,6 +274,10 @@ func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 		dir := render.Variant(ch == "shift+tab", -1, 1)
 		return m.selectResumeFilter(p, nextFilter(m.resumeFilters(p), p.resumeFilter(), dir)), true
 	case ch == "ctrl+l" && p.nextPage != "":
+		if p.resumeBusy {
+			p.resumeMore = true
+			return nil, true
+		}
 		p.resumeScanned, p.resumeRestart = nil, false
 		return m.resumePage(p, p.nextPage), true
 	case p.hidden && (ch == "ctrl+r" || remove):
@@ -309,6 +319,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if p == nil || p.version != r.version {
 		return nil
 	}
+	p.resumeBusy = false
 	selected, _ := p.chosen()
 	now := time.Now()
 	if !p.hidden {
@@ -319,11 +330,11 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 			p.rememberSource(status.Instance)
 		}
 	}
-	if r.cursor == "" || (len(p.options) == 1 && p.options[0].disabled) {
-		p.options = nil
-	}
-	p.nextPage = v.Next
-	before := len(p.options)
+	// Missing total is a legacy reply. An inconsistent zero must not
+	// disable local filtering or make old backend scopes unreachable.
+	p.resumeLegacy = p.resumeLegacy || !m.logical || v.Total < 0 || (v.Total == 0 && (len(v.Sessions) != 0 || v.Next != ""))
+	p.filter = p.resumeLegacy
+	page := make([]option, 0, len(v.Sessions))
 	viewing := ""
 	if m.cur != nil {
 		viewing = historyKey(m.cur.logicalID, m.cur.file)
@@ -340,11 +351,24 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 			detail = m.displayPath(s.Cwd)
 		}
 		key := historyKey(s.LogicalID, s.File)
-		p.options = append(p.options, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
+		page = append(page, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}
-	// The daemon pages across all instances. Skip pages with no rows for
+	if len(p.options) == 1 && p.options[0].disabled {
+		p.options = nil
+	}
+	previous := -1
+	if p.resumeLegacy {
+		if r.cursor == "" {
+			p.options = nil
+		}
+		p.options = append(p.options, page...)
+		p.nextPage = v.Next
+	} else {
+		previous = p.mergeResumePage(r.cursor, v, page)
+	}
+	// Older daemons page across all instances. Skip pages with no rows for
 	// this backend, retaining only matches. Bound each burst; ^L continues.
-	if p.resumeBackend != "" && p.nextPage != "" {
+	if p.resumeLegacy && p.resumeBackend != "" && p.nextPage != "" {
 		switch {
 		case p.nextPage == r.cursor || slices.Contains(p.resumeScanned, p.nextPage):
 			p.nextPage = ""
@@ -353,9 +377,9 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 				p.options = []option{{label: msg, disabled: true}}
 			}
 			m.warn(msg)
-		case len(p.options) == before && len(p.resumeScanned) < 16:
+		case len(page) == 0 && len(p.resumeScanned) < 16:
 			p.resumeScanned = append(p.resumeScanned, p.nextPage)
-			if before == 0 {
+			if len(p.options) == 0 {
 				p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 			}
 			return m.resumePage(p, p.nextPage)
@@ -364,7 +388,12 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	p.resumeRestart = false
 	if len(p.options) == 0 {
 		empty := m.tr("No past sessions", "没有历史会话")
-		if p.resumeBackend != "" && p.nextPage != "" {
+		if !p.resumeLegacy && strings.TrimSpace(p.edit.Value()) != "" {
+			empty = m.tr("No matches", "无匹配项")
+			if v.TitlesPending {
+				empty = m.tr("Searching…", "搜索中…")
+			}
+		} else if p.resumeBackend != "" && p.nextPage != "" {
 			empty = m.tr("^L to search more history", "^L 继续查找历史会话")
 		} else if p.hidden {
 			empty = m.tr("No archived sessions", "暂无已归档会话")
@@ -376,7 +405,16 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		p.selectValue(selected.value)
 	}
 	p.moveTo(m, p.selected)
-	return nil
+	if p.resumeMore {
+		p.resumeMore = false
+		if p.nextPage != "" {
+			return m.resumePage(p, p.nextPage)
+		}
+	}
+	if previous >= 0 {
+		return m.resumePage(p, p.resumePages[previous].cursor)
+	}
+	return m.refreshChangedResume()
 }
 
 // ---- help ----

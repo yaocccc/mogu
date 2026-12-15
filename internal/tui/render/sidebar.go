@@ -49,6 +49,7 @@ type SidebarContext struct {
 	ProjectCwd   string
 	ProjectCount int
 
+	HistoryLabel   string
 	History        []string
 	HistoryHovered []bool
 	HistoryOffset  int
@@ -238,6 +239,9 @@ func (v *sidebarView) listWidth(total, visible int) (int, bool) {
 }
 
 func (v *sidebarView) history() {
+	if v.ctx.HistoryLabel != "" {
+		v.rows = append(v.rows, v.cell(paint(v.ctx.HistoryLabel, v.theme.Dim)))
+	}
 	v.padTo(v.layout.HistoryStart)
 	historyRows := v.layout.HistoryCount * SidebarHistoryRows
 	contentWidth, scrollbar := v.listWidth(len(v.ctx.History), v.layout.HistoryCount)

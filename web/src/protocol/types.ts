@@ -464,6 +464,9 @@ export interface SessionsLive {
 }
 
 export interface SessionsListParams {
+  indexed?: boolean
+  query?: string
+  source?: string
   logicalIds?: string[]
   hidden?: boolean
   cursor?: string
@@ -589,6 +592,8 @@ export interface SessionSummary extends SessionIdentity {
 }
 
 export interface SessionsListResult {
+  total?: number
+  titlesPending?: boolean
   next?: string
   discovery?: ScanStatus[]
   sessions: SessionSummary[]

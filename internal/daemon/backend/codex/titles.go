@@ -4,11 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
+
+// CachedTitle answers from memory for the thread's catalog update time.
+// It never starts a metadata process or touches the storage root: only the
+// immutable scope namespace is compared. ReadTitles verifies the scope.
+func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
+	k := req.Key
+	if req.CWD == "" || k.Kind != "codex" || k.Namespace == "" || k.Namespace != d.scope.Namespace() || k.Discriminator != "" || !valid(k.ID) || !utf8.ValidString(k.ID) {
+		return driver.Title{}, false
+	}
+	return d.titles.Cached(req)
+}
+
+var _ driver.CachedTitleReader = (*Driver)(nil)
 
 // For a cold page share one read-only metadata process; never resume a
 // thread, request turns, or scan the native catalog to construct a title.
@@ -19,7 +33,7 @@ func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map
 		if req.CWD == "" || d.scope.Check(req.Key) != nil {
 			continue
 		}
-		if t, ok := d.titles.Get(req, 0); ok {
+		if t, ok := d.titles.Get(req, req.Modified, 0); ok {
 			found[req.Key] = t
 		} else {
 			missing = append(missing, req)
@@ -49,7 +63,7 @@ func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map
 				r.Thread.Preview = ""
 			}
 			t := driver.DisplayTitle(r.Thread.Name, r.Thread.Preview)
-			d.titles.Put(req, 0, t)
+			d.titles.Put(req, req.Modified, 0, t)
 			found[req.Key] = t
 		}
 		return struct{}{}, nil

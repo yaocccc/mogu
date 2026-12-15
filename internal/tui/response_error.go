@@ -145,12 +145,15 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.action == actResume:
 		if p := m.findPopup("resume"); p != nil && p.version == r.version {
+			p.resumeBusy, p.resumeMore = false, false
 			if r.cursor != "" && e.Reason == "list_changed" && !p.resumeRestart {
 				p.resumeRestart = true
 				return m.refreshResume()
 			}
-			p.nextPage = r.cursor
-			if p.resumeBackend != "" && len(p.options) == 1 && p.options[0].disabled {
+			if p.resumeLegacy {
+				p.nextPage = r.cursor
+			}
+			if len(p.options) == 1 && p.options[0].disabled {
 				p.options[0].label = m.tr("Could not load sessions", "无法加载会话")
 			}
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))

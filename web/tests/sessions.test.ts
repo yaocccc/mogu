@@ -406,17 +406,23 @@ describe('routed operation recovery', () => {
 
   it('retains per-instance discovery across pages and localizes unavailable rows',async () => {
     const env = await setup({features})
-    const {sessionRows,availability} = await import('@/features/sidebar/list')
-    const list = sessionRows('/p',1)
-    await env.reply(Methods.SessionsList,{sessions:[{availability:'missing'}],next:'next',discovery:[{instance:'pi',state:'scanning',scanning:true}]})
-    await env.reply(Methods.SessionsList,{sessions:[],discovery:[{instance:'cx',state:'error',complete:false}]})
-    const result = await list
-    expect(result.discovery.map(s=>s.instance)).toEqual(['pi','cx'])
-    expect(result.discovery[1].complete).toBe(false)
-    expect(availability(result.sessions[0].availability)).toMatch(/Native history missing|缺少原生历史/)
+    const {useSessionPages,availability} = await import('@/features/sidebar/list')
+    const scope = (await import('vue')).effectScope()
+    const list = scope.run(useSessionPages)!
+    void list.start({cwd:'/p'}, true)
+    await env.reply(Methods.SessionsList,{sessions:[{availability:'missing'}],next:'next',total:2,discovery:[{instance:'pi',state:'scanning',scanning:true}]})
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    void list.more()
+    await env.reply(Methods.SessionsList,{sessions:[{}],total:2,discovery:[{instance:'cx',state:'error',complete:false}]})
+    const discovery = list.pages.value.flatMap(p=>p.discovery ?? [])
+    expect(discovery.map(s=>s.instance)).toEqual(['pi','cx'])
+    expect(discovery[1].complete).toBe(false)
+    expect(availability(list.sessions.value[0].availability)).toMatch(/Native history missing|缺少原生历史/)
+    scope.stop()
   })
 
   it.each([false,true])('refreshes a cold history picker in place and ignores stale pages (hidden=%s)',async hidden => {
+    vi.useFakeTimers()
     const {reply,sock,pending} = await setup({features}) // no live sessions
     const {mount} = await import('@vue/test-utils')
     const {default:Dialog} = await import('@/features/sidebar/ResumeDialog.vue')
@@ -432,19 +438,19 @@ describe('routed operation recovery', () => {
       expect(w.get('[role=option]').text()).toContain('Cold Codex test')
       // Another client removes the row from this scope, then restores it.
       sock().event('sessions.changed',{})
-      await flush()
-      const params = {cwd:hidden?'':'/p',limit:500,...(hidden?{hidden:true}:{})}
+      await vi.advanceTimersByTimeAsync(200)
+      const params = {cwd:hidden?'':'/p',limit:20,indexed:true,...(hidden?{hidden:true}:{})}
       expect(pending(Methods.SessionsList)?.params).toEqual(params)
       await reply(Methods.SessionsList,{sessions:[]})
       expect(w.find('[role=option]').exists()).toBe(false)
+      const before = sock().sent.length
       sock().event('sessions.changed',{})
       await flush()
       sock().event('sessions.changed',{})
-      await flush()
-      const reqs = sock().sent.filter(f=>f.method===Methods.SessionsList).slice(-2)
-      expect(reqs.map(f=>f.params)).toEqual([params,params])
-      sock().reply(reqs[1].id!,{sessions:[row,{...row,logicalId:'other',name:'unrelated'}]})
-      sock().reply(reqs[0].id!,{sessions:[]})
+      await vi.advanceTimersByTimeAsync(200)
+      const reqs = sock().sent.slice(before).filter(f=>f.method===Methods.SessionsList)
+      expect(reqs.map(f=>f.params)).toEqual([params])
+      sock().reply(reqs[0].id!,{sessions:[row,{...row,logicalId:'other',name:'unrelated'}]})
       await flush(10)
       expect(w.findAll('[role=option]')).toHaveLength(1)
       expect(w.get('[role=option]').text()).toContain('Cold Codex test')
@@ -1186,7 +1192,7 @@ describe('routed operation recovery', () => {
   it('looks up parked titles from another project without reopening or mixing sessions', async () => {
     const { store, pending, reply } = await parkTitles(['a','b'])
     await vi.advanceTimersByTimeAsync(160)
-    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'] })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'], indexed: true })
     await reply(Methods.SessionsList, { sessions: [
       { logicalId: 'b', firstMessage: 'Second task' }, { logicalId: 'a', name: 'First task' },
       { logicalId: 'unrelated', name: 'Do not use this' },

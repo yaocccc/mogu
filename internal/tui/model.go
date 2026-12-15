@@ -113,6 +113,7 @@ type Model struct {
 	daemonURL     string
 	daemonAliases map[string]string
 	recent        []proto.SessionSummary
+	recentTotal   int
 	tabs          []*tab // ordered; never empty
 	cur           *tab
 	nextID        int
@@ -430,7 +431,11 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return tea.Batch(m.receive(v.Message), m.next())
 	case delayedHistory:
 		if v.gen == m.generation && v.version == m.historyVersion {
-			return tea.Batch(m.history(), m.requestDirs())
+			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume())
+		}
+	case resumeSearch:
+		if p := m.findPopup("resume"); p != nil && p.version == v.version {
+			return m.resumePage(p, "")
 		}
 	case fileQuery:
 		return m.queryFiles(v)

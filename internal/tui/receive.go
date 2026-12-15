@@ -86,7 +86,10 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			return cmd
 		})
 	case proto.EventSessionsChanged:
-		return tea.Batch(m.refreshLater(), m.refreshResume()), nil
+		if p := m.findPopup("resume"); p != nil {
+			p.resumeDirty = true
+		}
+		return m.refreshLater(), nil
 	case proto.EventProjectsChanged:
 		return updateJSON(f.Data, m.projectsReady)
 	case proto.EventFastChanged:
@@ -397,7 +400,7 @@ func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
 		return nil
 	}
 	m.listedVisible(l.Sessions)
-	m.recent = l.Sessions
+	m.updateRecents(func() { m.recent, m.recentTotal = l.Sessions, l.Total })
 	m.choice = min(m.choice, m.sideChoices().last())
 	titles := m.requestTabTitles()
 	if m.startup {

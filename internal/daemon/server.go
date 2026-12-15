@@ -75,6 +75,7 @@ type Server struct {
 	index         *catalog.Store // always open before serving, even without a persistent state directory
 	ledger        routeLedger
 	scanner       *catalog.Scanner
+	titles        titleQueue
 	byLogical     map[string]*handle
 	opening       map[string]chan struct{}
 	legacyBlocked map[string]bool // guarded by mu; suppress stale file/handle aliases
@@ -180,6 +181,7 @@ func New(cfg Config) (*Server, error) {
 	s.legacyBlocked = make(map[string]bool)
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
+	s.startIndexedTitles()
 	s.fast = newFastMode(s)
 	s.initPlugins()
 	s.restorePluginUsage()

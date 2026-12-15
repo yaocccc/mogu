@@ -136,7 +136,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	noRequest(t, b)
 	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return list, nil })
 	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
+		return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
@@ -175,6 +175,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	var params proto.SessionsListParams
 	expect(t, b, proto.MethodSessionsList, &params)
 	ws, layout := sideLayout(m)
+	require.That(t, params.Indexed && params.Limit == 20 && strings.Contains(ws.HistoryLabel, "1/1"), params, ws.HistoryLabel)
 	require.Thatf(t, params.Cwd == "/project" && ws.ProjectName == "Renamed B" && slices.Contains(ws.History, "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
 	choices = m.sideChoices()
 	rows = m.sessionRows(choices, layout)

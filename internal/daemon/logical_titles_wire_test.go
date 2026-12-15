@@ -50,6 +50,28 @@ func TestLogicalListCodexPagePreview(t *testing.T) {
 	t.Fatal(rows)
 }
 
+func TestIndexedTitlesColdPiSearch(t *testing.T) {
+	f := setup(t, 0)
+	w := f.connect(t)
+	enableLogical(w)
+	dir := filepath.Join(f.agent, "sessions", "cold")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	body := fmt.Sprintf(`{"type":"session","version":3,"id":"cold","cwd":%q}`+"\n", f.root) +
+		`{"type":"message","id":"msg","parentId":null,"message":{"role":"user","content":"cold Pi preview"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cold.jsonl"), []byte(body), 0600))
+	q := proto.SessionsListParams{Indexed: true, Cwd: f.root, Query: "PI PREVIEW", Refresh: true}
+	var pending bool
+	waitFor(t, 5*time.Second, "cold Pi title searchable", func() bool {
+		rows := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, q)
+		q.Refresh = false
+		pending = pending || rows.TitlesPending
+		return !rows.TitlesPending && rows.Total == 1 && rows.Sessions[0].FirstMessage == "cold Pi preview" && rows.Sessions[0].Session == ""
+	})
+	require.That(t, pending, "cold search did not report missing title")
+	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, os.IsNotExist(err), "title lookup launched Pi", err)
+}
+
 func TestLogicalListColdPiTitles(t *testing.T) {
 	f := setup(t, 0)
 	legacy, logical := f.connect(t), f.connect(t)

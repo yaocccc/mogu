@@ -22,6 +22,18 @@ func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map
 	}
 	return out
 }
+
+// CachedTitle answers from memory for the catalog activity last verified
+// by ReadTitles. It never opens the file.
+func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
+	if _, _, e := d.locator(req.Key); e != nil {
+		return driver.Title{}, false
+	}
+	return d.titles.Cached(req)
+}
+
+var _ driver.CachedTitleReader = (*Driver)(nil)
+
 func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, string, os.FileInfo) (session.Summary, error)) (driver.Title, bool) {
 	_, rel, e := d.locator(req.Key)
 	if e != nil {
@@ -36,8 +48,9 @@ func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, 
 	if e != nil || !SingleLink(st) || !d.matches(req.Key, rel, h.ID, st) || h.Cwd != req.CWD {
 		return driver.Title{}, false
 	}
-	req.Modified = st.ModTime().UnixNano()
-	if t, ok := d.titles.Get(req, st.Size()); ok {
+	// The key binds the inode; the exact version adds nanosecond mtime and size.
+	version := st.ModTime().UnixNano()
+	if t, ok := d.titles.Get(req, version, st.Size()); ok {
 		return t, true
 	}
 	if _, e = f.Seek(0, 0); e != nil {
@@ -52,6 +65,6 @@ func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, 
 		v.FirstMessage = ""
 	}
 	t := driver.DisplayTitle(v.Name, v.FirstMessage)
-	d.titles.Put(req, st.Size(), t)
+	d.titles.Put(req, version, st.Size(), t)
 	return t, true
 }

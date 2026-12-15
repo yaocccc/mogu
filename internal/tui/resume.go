@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -60,6 +61,26 @@ func (m *Model) resumeHint(p *popup) string {
 // archive actions so the text and hit areas also agree on narrow screens.
 func (m *Model) resumeHelp(p *popup, g *popupGeom, width, y int) string {
 	enter, action, remove := m.resumeActions(p)
+	prefix := ""
+	available := width
+	if len(p.resumePages) != 0 {
+		n := len(p.options)
+		if n == 1 && p.options[0].disabled {
+			n = 0
+		}
+		prefix = fmt.Sprintf("%d/%d  ", n, p.resumeTotal)
+		for _, page := range p.resumePages {
+			if page.pending {
+				if strings.TrimSpace(p.edit.Value()) == "" {
+					prefix += m.tr("Loading titles…  ", "加载标题中…  ")
+				} else {
+					prefix += m.tr("Searching…  ", "搜索中…  ")
+				}
+				break
+			}
+		}
+		width -= ansi.StringWidth(prefix)
+	}
 	text := p.help
 	if ansi.StringWidth(text) > width {
 		more := ""
@@ -75,7 +96,7 @@ func (m *Model) resumeHelp(p *popup, g *popupGeom, width, y int) string {
 			text = action + resumeGap + remove + more
 		}
 	}
-	text = clip(text, width)
+	text = clip(prefix+text, available)
 	if g.archiveSelection != nil {
 		hit := func(label string) hitRect {
 			before, _, found := strings.Cut(text, label)

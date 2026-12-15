@@ -581,13 +581,18 @@ type SessionsLive struct {
 
 type SessionsListParams struct {
 	// LogicalIDs requests up to 200 visible summaries across projects.
-	// Use alone, after logicalSessionsV1 negotiation. Match by ID, not order.
+	// Use alone or with Indexed, after logicalSessionsV1 negotiation. Match by ID, not order.
 	LogicalIDs []string `json:"logicalIds,omitempty"`
-	Hidden     bool     `json:"hidden,omitempty"`
-	Cursor     string   `json:"cursor,omitempty"`
-	Refresh    bool     `json:"refresh,omitempty"`
-	Cwd        string   `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
-	Limit      int      `json:"limit,omitempty"` // newest first; 0 = daemon default
+	// Indexed lists use the catalog and in-memory summaries only. Both filters
+	// imply Indexed. Requires logicalSessionsV1; default page size is 20.
+	Indexed bool   `json:"indexed,omitempty"`
+	Query   string `json:"query,omitempty"`  // case-insensitive substring of name, firstMessage, cwd, nativeId or logicalId
+	Source  string `json:"source,omitempty"` // exact SessionSummary.Source
+	Hidden  bool   `json:"hidden,omitempty"`
+	Cursor  string `json:"cursor,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
+	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
+	Limit   int    `json:"limit,omitempty"` // newest first; 0 = daemon default
 }
 
 // UsagePlans belongs to daemon-host logins, not a session. Each plan names
@@ -689,9 +694,11 @@ type SessionSummary struct {
 }
 
 type SessionsListResult struct {
-	Next      string           `json:"next,omitempty"`
-	Discovery []ScanStatus     `json:"discovery,omitempty"`
-	Sessions  []SessionSummary `json:"sessions"`
+	Total         int              `json:"total"`                   // matches before paging, including zero
+	TitlesPending bool             `json:"titlesPending,omitempty"` // background titles may change the matches
+	Next          string           `json:"next,omitempty"`
+	Discovery     []ScanStatus     `json:"discovery,omitempty"`
+	Sessions      []SessionSummary `json:"sessions"`
 }
 
 type DirsParams struct {

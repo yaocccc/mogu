@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { sessionRows, availability } from './list'
+import { archiveSnapshot, availability, useSessionPages } from './list'
 import { call, connection } from '@/stores/connection'
 import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, onMounted, onUnmounted, watch, ref } from 'vue'
@@ -20,9 +20,8 @@ import { summaryTitle, threadRows, type HistoryRow } from './history'
 const props = defineProps<{ cwd: string }>()
 const emit = defineEmits<{ close: [] }>()
 
-const all = ref<SessionSummary[]>([])
-const loading = ref(true)
-const error = ref('')
+const { pages, sessions: all, total, pending, next, loading, busy, error, reset, start, refresh, more } = useSessionPages()
+const preparing = ref(false)
 const filter = ref('')
 const list = ref<{ onKey: (e: KeyboardEvent) => boolean } | null>(null)
 const now = Date.now()
@@ -79,73 +78,111 @@ onMounted(() => search.value?.focus())
 onUnmounted(() => { closed = true })
 
 function switchScope(id: Scope) {
-  if (restoring.value || clearing.value) return
+  if (restoring.value || clearing.value || preparing.value) return
   scope.value = id
   search.value?.focus()
 }
 
-// All backend filters share the same paginated, non-archived result, even in flight.
-const listing = computed(() => backend.value ? 'all' : scope.value)
-let allProjects: SessionSummary[] | undefined
-let request = 0
+const query = computed(() => filter.value.trim())
+let legacy = false
+watch(pages, results => {
+  if (!results.length) return
+  legacy = !logicalSessions() || results[0].total == null
+  for (const page of results) {
+    for (const scan of page.discovery ?? []) if (scan.instance) instances.value.add(scan.instance)
+    for (const { source } of page.sessions ?? []) if (source && source !== 'mixed') sources.value.add(source)
+  }
+})
 watch(() => connection.generation, () => {
+  legacy = false
   instances.value.clear()
   sources.value.clear()
   if (backend.value) scope.value = 'current'
 })
-watch([listing, () => props.cwd, () => connection.generation, clearing, () => daemon.historyVersion], async (
-  [group, cwd, gen, busy, version], [oldGroup, oldCwd, oldGen, wasBusy, oldVersion],
+
+function load() {
+  const logical = logicalSessions()
+  const indexed = logical && !legacy
+  void start({
+    cwd: scope.value === 'current' ? props.cwd : '',
+    ...(archived.value ? { hidden: true } : {}),
+    ...(indexed && query.value ? { query: query.value } : {}),
+    ...(indexed && backend.value ? { source: backend.value } : {}),
+  }, logical)
+}
+
+watch([scope, () => props.cwd, () => connection.generation, clearing, query], (
+  [group, cwd, gen, deleting, q], [oldGroup, oldCwd, oldGen, wasDeleting, oldQuery], cleanup,
 ) => {
-  const seq = ++request
-  if (gen !== oldGen || version !== oldVersion || busy) allProjects = undefined
-  if (busy) return // Coalesce per-deletion change events into one final refresh.
-  // A background sessions.changed refresh must not unmount an open row menu.
-  if (group !== oldGroup || cwd !== oldCwd || gen !== oldGen || wasBusy) {
-    all.value = []
-    loading.value = true
+  if (deleting) return
+  const sameScope = cwd === oldCwd && gen === oldGen && !wasDeleting
+  if (legacy && sameScope) {
+    // Old daemons ignore query/source. Backend filters share the all-projects list.
+    const global = (s: Scope) => s === 'all' || s.startsWith('backend:')
+    if (group === oldGroup || (global(group) && oldGroup && global(oldGroup))) return
   }
-  error.value = ''
-  try {
-    if (group === 'all' && allProjects) {
-      all.value = allProjects
-      return
-    }
-    const rows = await sessionRows(group === 'current' ? cwd : '', 500, group === 'archived')
-    if (seq !== request) return
-    if (group === 'all') allProjects = rows.sessions
-    all.value = rows.sessions
-    for (const scan of rows.discovery) if (scan.instance) instances.value.add(scan.instance)
-    for (const { source } of rows.sessions) if (source && source !== 'mixed') sources.value.add(source)
-  } catch (e) {
-    if (seq === request) error.value = routeLabel(errorMessage(e))
-  } finally {
-    if (seq === request) loading.value = false
-  }
+  if (sameScope && group === oldGroup && q !== oldQuery) {
+    reset()
+    const timer = setTimeout(load, 180)
+    cleanup(() => clearTimeout(timer))
+  } else load()
 }, { immediate: true })
 
+watch([() => daemon.historyVersion, clearing], ([, deleting], [, wasDeleting], cleanup) => {
+  if (deleting || wasDeleting) return
+  const timer = setTimeout(refresh, 150)
+  cleanup(() => clearTimeout(timer))
+})
+
+function archiveRows(list: SessionSummary[]) {
+  const ids = new Set(list.map(x => x.logicalId))
+  const extra = daemon.live.filter(l => l.hidden && l.logicalId && !ids.has(l.logicalId))
+  return threadRows([...list, ...extra], initialLive.value === null ? null : daemon.live, true)
+}
+
+const serverSearch = computed(() => logicalSessions() && total.value != null && !!query.value)
+const searching = computed(() => serverSearch.value && pending.value)
 const unfiltered = computed(() => {
-  const source = backend.value
-  const list = source ? all.value.filter(s => s.source === source) : [...all.value]
-  if (archived.value) {
-    const ids = new Set(list.map(x => x.logicalId))
-    for (const l of daemon.live) if (l.hidden && l.logicalId && !ids.has(l.logicalId)) list.push(l)
-  }
+  const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
+  if (archived.value && !serverSearch.value) return archiveRows(list)
   return threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
 })
 const rows = computed(() => {
-  const q = filter.value.trim().toLowerCase()
-  return q ? unfiltered.value.filter(x => summaryTitle(x.summary).toLowerCase().includes(q)) : unfiltered.value
+  const q = query.value.toLowerCase()
+  return q && !serverSearch.value ? unfiltered.value.filter(x => summaryTitle(x.summary).toLowerCase().includes(q)) : unfiltered.value
 })
 
-const canClear = computed(() => archived.value && logicalSessions() && !loading.value && !error.value &&
-  !restoring.value && !clearing.value && unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true), true)))
+// The search can have no matches even when other archived rows are deletable.
+const needSnapshot = computed(() => serverSearch.value || !!next.value || (total.value != null && all.value.length !== total.value))
+const canClear = computed(() => archived.value && logicalSessions() && !loading.value && !error.value && !busy.value &&
+  !restoring.value && !clearing.value && !preparing.value &&
+  (needSnapshot.value || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true), true))))
 
-function askClear() {
+async function askClear() {
   if (!canClear.value) return
-  // threadRows deduplicates by logical ID. Freeze the full set and deletion hints at confirmation.
-  const targets = unfiltered.value.map(row => rowTarget(row, true))
-  const count = targets.length
   const generation = connection.generation
+  const current = () => !closed && generation === connection.generation && archived.value
+  let snapshot = unfiltered.value
+  if (needSnapshot.value) {
+    preparing.value = true
+    try {
+      const sessions = await archiveSnapshot(current)
+      if (!sessions || !current()) return
+      snapshot = archiveRows(sessions)
+    } catch {
+      if (current()) toast('error', t('Could not load the complete archive. Try again.', '无法完整加载归档，请重试。'))
+      return
+    } finally {
+      preparing.value = false
+    }
+  }
+  // Freeze deduplicated IDs and deletion hints before confirmation.
+  const targets = snapshot.map(row => rowTarget(row, true))
+  if (!targets.some(target => target.logicalId && canDelete(target, true))) {
+    toast('warning', t('No archived sessions can be deleted.', '暂无可删除的归档会话。'))
+    return
+  }
+  const count = targets.length
   openLayer(ConfirmDialog, {
     title: t('Clear archived sessions?', '清空已归档会话？'),
     message: t(
@@ -203,6 +240,11 @@ function onKey(e: KeyboardEvent) {
     switchScope(items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].id)
     return
   }
+  if (e.key === 'ArrowDown' && e.ctrlKey && next.value) {
+    e.preventDefault()
+    void more()
+    return
+  }
   list.value?.onKey(e)
 }
 </script>
@@ -234,13 +276,14 @@ function onKey(e: KeyboardEvent) {
       ref="search"
       v-model="filter"
       autofocus
-      :placeholder="t('Filter by title…', '按标题筛选…')"
+      :placeholder="t('Search sessions…', '搜索会话…')"
+      :disabled="preparing"
       class="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
       data-testid="resume-filter"
-      aria-keyshortcuts="Shift+F10"
+      aria-keyshortcuts="Shift+F10 Control+ArrowDown"
       @keydown="onKey"
     />
-    <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="loading || restoring || clearing">
+    <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || loading || restoring || clearing || preparing || searching">
       <div v-if="archived" class="mb-2 flex shrink-0 items-center justify-between gap-2 text-meta text-muted">
         <span>{{ t('Select a session to open it.', '选择会话以打开。') }}</span>
         <button
@@ -248,7 +291,7 @@ function onKey(e: KeyboardEvent) {
           data-testid="resume-clear"
           :disabled="!canClear"
           @click="askClear"
-        >{{ clearing ? t('Clearing…', '正在清空…') : t('Clear', '清空') }}</button>
+        >{{ preparing ? t('Loading…', '正在加载…') : clearing ? t('Clearing…', '正在清空…') : t('Clear', '清空') }}</button>
       </div>
       <div v-if="loading || restoring || clearing" class="overflow-hidden px-3 py-1 motion-safe:animate-pulse" role="status" data-testid="resume-skeleton">
         <span class="sr-only">{{ t('Loading…', '正在加载…') }}</span>
@@ -267,7 +310,7 @@ function onKey(e: KeyboardEvent) {
         :items="rows"
         class="min-h-0"
         max-height="100%"
-        :empty="filter ? t('No matching sessions', '没有匹配的会话') : archived ? t('No archived sessions', '暂无已归档会话') : t('No saved sessions found', '暂未找到历史会话')"
+        :empty="searching ? t('Searching…', '搜索中…') : filter ? t('No matching sessions', '没有匹配的会话') : archived ? t('No archived sessions', '暂无已归档会话') : t('No saved sessions found', '暂未找到历史会话')"
         @choose="choose"
         @cancel="emit('close')"
       >
@@ -288,6 +331,12 @@ function onKey(e: KeyboardEvent) {
           </div>
         </template>
       </ListBox>
+      <div v-if="!loading && !clearing && !restoring && (total != null || next)" class="mt-2 flex shrink-0 items-center gap-3 text-meta text-muted">
+        <span v-if="total != null" data-testid="resume-count" class="tabular-nums">{{ all.length }}/{{ total }}</span>
+        <span v-if="searching && rows.length" role="status">{{ t('Searching…', '搜索中…') }}</span>
+        <button v-if="next" data-testid="resume-load-more" title="Ctrl+↓" class="ml-auto rounded px-2 py-1 text-accent hover:bg-hover disabled:opacity-50"
+          :disabled="busy || preparing" @click="more(); search?.focus()">{{ t('Load more', '加载更多') }}</button>
+      </div>
     </div>
   </Modal>
 </template>

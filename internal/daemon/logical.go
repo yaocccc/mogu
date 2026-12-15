@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -227,36 +229,114 @@ func (s *Server) refreshLogicalName(ctx context.Context, id string) {
 // Resolve page membership in a snapshot; only then consult live/native display metadata.
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
-	var rows []catalog.Logical
-	var next string
-	var err error
-	if v.LogicalIDs != nil {
-		if len(v.LogicalIDs) > 200 || v.Cwd != "" || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 {
-			return r, problem(proto.CodeBadRequest, "logicalIds requires a standalone list of at most 200 IDs")
-		}
-		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
-	} else {
-		if v.Refresh {
-			s.scanner.Refresh()
-		}
-		rows, next, err = s.index.ListPage(ctx, v.Cwd, v.Hidden, limit(v.Limit, 200), v.Cursor)
+	filtered := v.Query != "" || v.Source != ""
+	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
+		return r, problem(proto.CodeBadRequest, "logicalIds requires a standalone list of at most 200 IDs")
 	}
-	if errors.Is(err, catalog.ErrListChanged) {
-		return r, logicalUnavailable("list_changed")
-	}
-	if errors.Is(err, catalog.ErrListCursor) {
-		return r, problem(proto.CodeBadRequest, "invalid list cursor")
-	}
-	r.Next = next
-	if err != nil {
-		return r, err
+	v.Indexed = v.Indexed || filtered
+	v.Query = strings.ToLower(strings.TrimSpace(v.Query))
+	if v.Refresh {
+		s.scanner.Refresh()
 	}
 	// Capture scan progress before reading individual member states. A
 	// scan completing during title lookups may already have replaced them.
 	r.Discovery = s.scanState()
+	var err error
+	switch {
+	case v.LogicalIDs != nil:
+		var rows []catalog.Logical
+		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
+		if err == nil {
+			r.Total = len(rows)
+			err = s.listSummaries(ctx, rows, v, &r, nil)
+		}
+	case v.Query != "" || v.Source != "":
+		err = s.searchList(ctx, v, &r)
+	default:
+		size := 200
+		if v.Indexed {
+			size = 20
+		}
+		var page catalog.ListPage
+		page, err = s.index.ListPage(ctx, v.Cwd, v.Hidden, limit(v.Limit, size), v.Cursor)
+		if err == nil {
+			r.Next, r.Total = page.Next, page.Total
+			err = s.listSummaries(ctx, page.Rows, v, &r, nil)
+		}
+	}
+	if errors.Is(err, catalog.ErrListChanged) {
+		return proto.SessionsListResult{}, logicalUnavailable("list_changed")
+	}
+	if errors.Is(err, catalog.ErrListCursor) {
+		return proto.SessionsListResult{}, problem(proto.CodeBadRequest, "invalid list cursor")
+	}
+	return r, err
+}
+
+// Search batches catalog reads but retains only the requested window. Even
+// without a list_clock change, a new display title can alter the set of
+// matches, so authenticate the ordered matching IDs in the continuation.
+func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *proto.SessionsListResult) error {
+	w, err := catalog.ParseListWindow(limit(v.Limit, 20), v.Cursor)
+	if err != nil {
+		return err
+	}
+	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
+	matches := sha256.New()
+	cursor := ""
+	for {
+		page, err := s.index.ListPage(ctx, v.Cwd, v.Hidden, 1000, cursor)
+		if err != nil {
+			return err
+		}
+		// Source-only filtering needs IDs to count and authenticate the
+		// matches, but must not enqueue off-page titles for background I/O.
+		var needDetails func(int) bool
+		if v.Query == "" {
+			needDetails = func(i int) bool {
+				return r.Total+i >= w.Offset && r.Total+i < w.Offset+w.Limit
+			}
+		}
+		var batch proto.SessionsListResult
+		if err := s.listSummaries(ctx, page.Rows, v, &batch, needDetails); err != nil {
+			return err
+		}
+		r.TitlesPending = r.TitlesPending || batch.TitlesPending
+		for _, row := range batch.Sessions {
+			if !matchesSummary(row, v.Query) {
+				continue
+			}
+			fmt.Fprintf(matches, "%q", row.LogicalID)
+			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
+				r.Sessions = append(r.Sessions, row)
+			}
+			r.Total++
+		}
+		if page.Next == "" {
+			scope := fmt.Sprintf("search:%t:%q:%q:%q:%x", v.Hidden, v.Cwd, v.Source, v.Query, matches.Sum(nil))
+			r.Next, err = w.Next(s.index, page.Generation, scope, r.Total)
+			return err
+		}
+		cursor = page.Next
+	}
+}
+
+func matchesSummary(row proto.SessionSummary, query string) bool {
+	if query == "" {
+		return true
+	}
+	for _, field := range [...]string{row.Name, row.FirstMessage, row.Cwd, row.NativeID, row.LogicalID} {
+		if strings.Contains(strings.ToLower(field), query) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, needDetails func(int) bool) error {
 	members, err := s.index.PageMembers(ctx, rows)
 	if err != nil {
-		return r, err
+		return err
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
 	titles := make(map[string][]driver.TitleRequest)
@@ -265,12 +345,19 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		ms := members[v.ID]
 		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, Name: v.Name, Modified: v.Activity}
 		a.Source, a.Availability = s.describe(ms)
+		if params.Source != "" && params.Source != a.Source {
+			continue
+		}
+		if needDetails != nil && !needDetails(len(r.Sessions)) {
+			r.Sessions = append(r.Sessions, a)
+			continue
+		}
 		a.DeleteAll = s.deleteAllHint(v.ID, ms)
 		var titleMember catalog.Member
 		if len(ms) > 1 {
 			plan, e := s.timelineEvidence(ctx, v.ID)
 			if e != nil {
-				return r, e
+				return e
 			}
 			if len(plan.segments) > 0 {
 				a.Availability = "available"
@@ -325,19 +412,27 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		r.Sessions = append(r.Sessions, a)
 	}
 	for id, page := range titles {
-		instance, _ := s.backends.Lookup(id)
-		if reader, ok := instance.Driver.(driver.TitleReader); ok {
-			found := reader.ReadTitles(ctx, page)
-			for _, req := range page {
-				if t, ok := found[req.Key]; ok {
-					row := &r.Sessions[positions[req.Key]]
-					row.Name, row.FirstMessage = t.Name, t.FirstMessage
-				}
+		var found map[driver.NativeKey]driver.Title
+		if params.Indexed {
+			var pending bool
+			found, pending = s.indexedTitles(id, page, params.Query != "")
+			r.TitlesPending = r.TitlesPending || pending
+		} else {
+			instance, _ := s.backends.Lookup(id)
+			if reader, ok := instance.Driver.(driver.TitleReader); ok {
+				found = reader.ReadTitles(ctx, page)
+			}
+		}
+		for _, req := range page {
+			if t, ok := found[req.Key]; ok {
+				row := &r.Sessions[positions[req.Key]]
+				row.Name, row.FirstMessage = t.Name, t.FirstMessage
 			}
 		}
 	}
-	return r, nil
+	return nil
 }
+
 func (s *Server) describe(ms []catalog.Member) (string, string) {
 	if len(ms) != 1 {
 		return "mixed", "segments_unavailable"

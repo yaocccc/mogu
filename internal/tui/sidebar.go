@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -333,6 +334,12 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	} else {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
+	if ws.recent != nil && ws.recentTotal >= len(ws.recent) {
+		ctx.HistoryLabel = m.tr("Recent ", "最近 ") + strconv.Itoa(len(ws.recent)) + "/" + strconv.Itoa(ws.recentTotal)
+		if ws.recentTotal > len(ws.recent) {
+			ctx.HistoryLabel += "  " + m.keyLabel("app.session.resume") + m.tr(" more", " 更多")
+		}
+	}
 	entries := s.recent
 	for _, e := range entries {
 		ctx.History = append(ctx.History, e.name)
@@ -553,6 +560,8 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	switch {
 	case y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != ""):
 		return m.openProjectPicker()
+	case y == layout.HistoryRow && ctx.HistoryLabel != "":
+		return m.openResume(false)
 	case y == layout.NewRow:
 		return m.newDraft()
 	}

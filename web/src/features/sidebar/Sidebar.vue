@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { sessionRows, availability } from './list'
+import { useSessionPages, availability } from './list'
 import { useClock } from '@/ui/timing'
 import { computed, ref, watch } from 'vue'
-import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
@@ -30,17 +29,24 @@ import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, 
  * ACTIVE stays below it. A click views a session; an Active row's × takes it off
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
-const history = ref<SessionSummary[]>([])
+const { sessions: history, total, next, busy, loading, error, reset, start, refresh, more } = useSessionPages()
 const showAll = ref(false)
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
-const historyState = ref<'loading' | 'ready' | 'failed'>('loading')
 const now = useClock(30_000)
 
-const rows = computed(() => threadRows(history.value, browsing.value.loaded ? browsing.value.live : null))
+const trimDir = (d: string) => d.replace(/\/+$/, '')
+const rows = computed(() => {
+  const live = browsing.value.loaded ? browsing.value.live : null
+  // Keep saved, working sessions reachable even when their history page
+  // hasn't been loaded. threadRows deduplicates by logical ID or file.
+  const active = next.value && live ? live
+    .filter(s => !s.hidden && s.file && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
+    .map(s => ({ ...s, name: s.name || liveTitle(s) })) : []
+  return threadRows([...history.value, ...active], live)
+})
 const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
 const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
-const trimDir = (d: string) => d.replace(/\/+$/, '')
 const entries = computed(() =>
   mergeRecents(
     pinned.value ? [] : sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
@@ -51,35 +57,25 @@ const entries = computed(() =>
 const draftViewed = computed(() => isDraft(activeTab.value))
 
 // ---- RECENTS: reload on project change, sessions.changed and reconnects (debounced) ----
-let loadSeq = 0
-async function loadHistory() {
-  const cwd = workspace.cwd
-  const pin = pinned.value
-  if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
-  const seq = ++loadSeq
-  try {
-    const v = await sessionRows(cwd, 200, false, pin?.call)
-    if (seq !== loadSeq || cwd !== workspace.cwd || pin !== pinned.value) return
-    history.value = v.sessions
-    historyState.value = 'ready'
-  } catch {
-    if (seq === loadSeq && pin === pinned.value) historyState.value = 'failed'
-  }
-}
-watch([() => workspace.cwd, () => daemons.current], () => {
-  loadSeq++
-  history.value = []
-  historyState.value = 'loading'
-  showAll.value = false
-})
 watch(
-  [() => workspace.cwd, () => browsing.value.historyVersion, () => pinned.value?.call, () => connection.generation, () => connection.state],
-  (_, __, cleanup) => {
-    const timer = setTimeout(loadHistory, 150)
+  [() => workspace.cwd, () => daemons.current, pinned, () => pinned.value?.call, () => connection.generation, () => connection.state],
+  ([cwd, , pin], _, cleanup) => {
+    reset()
+    showAll.value = false
+    if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
+    const timer = setTimeout(() => {
+      const logical = browsing.value.info?.features?.includes('logicalSessionsV1') === true
+      void start({ cwd }, logical, pin?.call)
+    }, 150)
     cleanup(() => clearTimeout(timer))
   },
   { immediate: true },
 )
+watch(() => browsing.value.historyVersion, (_, __, cleanup) => {
+  if (!workspace.cwd || (pinned.value ? !pinned.value.call : connection.state !== 'open')) return
+  const timer = setTimeout(refresh, 150)
+  cleanup(() => clearTimeout(timer))
+})
 
 /** pick runs a navigation and closes the drawer on phones. */
 function pick(after: () => void) {
@@ -251,7 +247,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
-      <SectionHeading id="recent" :label="t('Recent', '最近')" :count="entries.length" :folded="folded.recent" @toggle="fold('recent')" />
+      <SectionHeading id="recent" :label="t('Recent', '最近')" :count="total == null ? entries.length : `${history.length}/${total}`" :folded="folded.recent" @toggle="fold('recent')" />
       <template v-if="!folded.recent">
         <ul class="space-y-px" data-testid="history">
           <li
@@ -318,10 +314,15 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
         >
           {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
         </button>
-        <p v-if="historyState === 'failed'" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
+        <button
+          v-if="next && (showAll || entries.length <= limit)"
+          class="flex h-row w-full items-center rounded-control pl-4 text-ui text-dim hover:bg-hover hover:text-fg disabled:opacity-50 max-md:h-11"
+          data-testid="recent-load-more" :disabled="busy" @click="more"
+        >{{ t('Load more', '加载更多') }}</button>
+        <p v-if="error" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
         <!-- Row-shaped placeholders while this daemon's history loads (refresh,
              switch, project change), so no empty state flashes first. -->
-        <div v-else-if="historyState === 'loading' && !rows.length && (workspace.cwd || !browsing.projectsLoaded)" class="space-y-px motion-safe:animate-pulse" role="status" data-testid="history-skeleton">
+        <div v-else-if="loading && !rows.length && (workspace.cwd || !browsing.projectsLoaded)" class="space-y-px motion-safe:animate-pulse" role="status" data-testid="history-skeleton">
           <span class="sr-only">{{ t('Loading…', '正在加载…') }}</span>
           <div v-for="n in 4" :key="n" class="flex h-row items-center gap-3 pl-4 pr-2.5 max-md:h-11" aria-hidden="true">
             <div class="mr-auto h-2.5 rounded bg-line" :class="n % 2 ? 'w-3/5' : 'w-2/5'" />

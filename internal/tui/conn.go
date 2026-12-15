@@ -146,8 +146,10 @@ func (m *Model) requestDirs() tea.Cmd {
 	return m.call(request{method: proto.MethodSessionsDirs}, proto.DirsParams{Limit: 50})
 }
 
+const sessionPageSize = 20
+
 func (m *Model) history() tea.Cmd {
-	return m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, cwd: m.opts.Cwd}, proto.SessionsListParams{Cwd: m.opts.Cwd, Limit: 200})
+	return m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, cwd: m.opts.Cwd}, proto.SessionsListParams{Cwd: m.opts.Cwd, Indexed: m.logical, Limit: sessionPageSize})
 }
 
 func (m *Model) refreshLater() tea.Cmd {

@@ -29,45 +29,80 @@ func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) 
 	return selectLogicalRows(ctx, s.db, where, append(args, len(ids), 0)...)
 }
 
-// ListPage validates the query-bound continuation and reads one extra row in
-// the same SQLite snapshot. Native title or availability probes run afterwards.
-func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int, cursor string) ([]Logical, string, error) {
+// ListWindow parses an offset for collecting a bounded result. Call Next
+// before returning any rows: it authenticates the supplied cursor against
+// the final match set, which may depend on titles held only in memory.
+type ListWindow struct {
+	Offset int
+	Limit  int
+	cursor string
+}
+
+func ParseListWindow(limit int, cursor string) (ListWindow, error) {
+	w := ListWindow{Limit: limit, cursor: cursor}
 	if limit <= 0 || limit > 2000 {
-		return nil, "", ErrListCursor
+		return w, ErrListCursor
+	}
+	if cursor != "" {
+		n, mac, ok := strings.Cut(cursor, ":")
+		offset, err := strconv.Atoi(n)
+		if !ok || len(mac) != 64 || err != nil || offset <= 0 || offset > 1<<30 {
+			return w, ErrListCursor
+		}
+		w.Offset = offset
+	}
+	return w, nil
+}
+
+func (w ListWindow) Next(s *Store, generation int64, scope string, total int) (string, error) {
+	token := func(off int) string {
+		return fmt.Sprintf("%d:%x", off, s.Digest([]byte(fmt.Sprintf("list:%d:%d:%d:%s", generation, off, w.Limit, scope))))
+	}
+	if w.cursor != "" && w.cursor != token(w.Offset) {
+		return "", ErrListChanged
+	}
+	if end := w.Offset + w.Limit; end < total {
+		return token(end), nil
+	}
+	return "", nil
+}
+
+type ListPage struct {
+	Rows       []Logical
+	Total      int
+	Next       string
+	Generation int64
+}
+
+// ListPage reads the count and requested rows in one SQLite snapshot.
+// Callers resolve membership and titles only after closing the transaction.
+func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int, cursor string) (ListPage, error) {
+	var p ListPage
+	w, err := ParseListWindow(limit, cursor)
+	if err != nil {
+		return p, err
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, "", err
+		return p, err
 	}
 	defer tx.Rollback()
-	var gen int64
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&gen); err != nil {
-		return nil, "", err
+	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&p.Generation); err != nil {
+		return p, err
 	}
-	token := func(off int) string {
-		return fmt.Sprintf("%d:%x", off, s.Digest([]byte(fmt.Sprintf("list:%d:%d:%d:%t:%s", gen, off, limit, hidden, cwd))))
+	where, args := listWhere(cwd, hidden)
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM logical_sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
+		return p, err
 	}
-	offset := 0
-	if cursor != "" {
-		n, mac, ok := strings.Cut(cursor, ":")
-		offset, err = strconv.Atoi(n)
-		if !ok || len(mac) != 64 || err != nil || offset <= 0 || offset > 1<<30 {
-			return nil, "", ErrListCursor
-		}
-		if cursor != token(offset) {
-			return nil, "", ErrListChanged
-		}
-	}
-	rows, err := listRows(ctx, tx, cwd, hidden, offset, limit+1)
+	p.Next, err = w.Next(s, p.Generation, fmt.Sprintf("%t:%s", hidden, cwd), p.Total)
 	if err != nil {
-		return nil, "", err
+		return p, err
 	}
-	next := ""
-	if len(rows) > limit {
-		next = token(offset + limit)
-		rows = rows[:limit]
+	p.Rows, err = selectLogicalRows(ctx, tx, where, append(args, limit, w.Offset)...)
+	if err != nil {
+		return p, err
 	}
-	return rows, next, tx.Commit()
+	return p, tx.Commit()
 }
 
 func sessionIDs(n int) string {

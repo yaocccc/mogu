@@ -59,6 +59,12 @@ type popup struct {
 	resumeSources       []string // retained across scopes and refreshes
 	resumeScanned       []string // cursors in the current automatic scan
 	resumeRestart       bool
+	resumeLegacy        bool // daemon lacks indexed paging; filter loaded rows locally
+	resumeBusy          bool
+	resumeDirty         bool
+	resumeMore          bool
+	resumeTotal         int
+	resumePages         []resumeChunk
 	stash               any
 	settings            *settingsState
 	quest               *questionnaire

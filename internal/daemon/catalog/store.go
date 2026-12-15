@@ -252,10 +252,11 @@ func (s *Store) List(ctx context.Context, cwd string, hidden bool, offset, limit
 		return nil, errors.New("invalid list bounds")
 	}
 	limit = min(2000, cmp.Or(limit, 200))
-	return listRows(ctx, s.db, cwd, hidden, offset, limit)
+	where, args := listWhere(cwd, hidden)
+	return selectLogicalRows(ctx, s.db, where, append(args, limit, offset)...)
 }
 
-func listRows(ctx context.Context, q querier, cwd string, hidden bool, offset, limit int) ([]Logical, error) {
+func listWhere(cwd string, hidden bool) (string, []any) {
 	where := `hidden=? AND state='visible'`
 	args := []any{hidden}
 	if hidden {
@@ -265,7 +266,7 @@ func listRows(ctx context.Context, q querier, cwd string, hidden bool, offset, l
 		where += " AND cwd=?"
 		args = append(args, canon(cwd))
 	}
-	return selectLogicalRows(ctx, q, where, append(args, limit, offset)...)
+	return where, args
 }
 
 func selectLogicalRows(ctx context.Context, q querier, where string, args ...any) ([]Logical, error) {
