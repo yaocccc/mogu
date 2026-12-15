@@ -20,15 +20,25 @@ func TestPluginSettingsWaitAndShutdown(t *testing.T) {
 		case msg := <-p.out:
 			var f proto.Frame
 			require.NoError(t, json.Unmarshal(msg.data, &f))
-			require.That(t, f.ID == id && f.Error != nil && f.Error.Code == code, f)
+			require.That(t, f.ID == id, f)
+			if code == "" {
+				require.That(t, f.Error == nil, f)
+			} else {
+				require.That(t, f.Error != nil && f.Error.Code == code, f)
+			}
 		case <-time.After(3 * time.Second):
 			t.Fatalf("missing reply to %d", id)
 		}
 	}
 
+	// A list reply must permit an immediate follow-up change when there are
+	// no other clients, reloads or usage updates competing for the lock.
+	s.dispatch(p, proto.Frame{ID: 4, Method: proto.MethodPluginsList})
+	check(4, "")
+	require.That(t, s.reloadMu.TryLock(), "settings lock still held after reply")
+
 	// Simulate a slow reload: a list request must not block dispatch or fail
 	// with busy, but a mutation cannot queue behind another writer.
-	s.reloadMu.Lock()
 	s.dispatch(p, proto.Frame{ID: 1, Method: proto.MethodPluginsList})
 	s.dispatch(p, proto.Frame{ID: 2, Method: proto.MethodPluginsSetEnabled, Params: json.RawMessage(`{"id":"example","enabled":false}`)})
 	done := make(chan error, 1)

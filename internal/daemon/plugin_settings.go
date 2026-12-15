@@ -49,7 +49,7 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 	// Register before Close starts waiting. Never wait for the config lock,
 	// filesystem or Lua on the connection's request reader. All peers may
 	// refresh concurrently after an invalidation, so reads wait rather than
-	// returning busy. Queue replies under reloadMu to order them with events.
+	// returning busy.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil || s.cfg.StateDir == "" {
@@ -65,19 +65,28 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 		if read {
 			s.reloadMu.Lock()
 		}
-		defer s.reloadMu.Unlock()
 		if s.ctx.Err() != nil {
+			s.reloadMu.Unlock()
 			p.reply(id, nil, problem(proto.CodeUnavailable, "daemon shutting down"))
 			return
 		}
 		if read && p.ctx.Err() != nil {
+			s.reloadMu.Unlock()
 			return // disconnected while queued; don't scan plugin sources
 		}
 		result, err := s.pluginSettings(change)
 		if err == nil && source.ID != "" {
 			err = s.setPluginUsageSource(&result, source)
 		}
-		p.reply(id, result, err)
+		// A client may issue its next mutation as soon as it sees the
+		// reply. Release reloadMu first, keeping the enqueue ordered with
+		// other replies and change broadcasts under s.mu. Encode outside
+		// the server lock so large catalogs don't stall unrelated peers.
+		msg := replyMessage(id, result, err)
+		s.mu.Lock()
+		s.reloadMu.Unlock()
+		p.send(msg)
+		s.mu.Unlock()
 	})
 }
 

@@ -464,6 +464,9 @@ func wireErr(err error) *proto.Error {
 	return &proto.Error{Code: proto.CodeBackend, Message: err.Error()}
 }
 func (p *peer) reply(id uint64, v any, err error) {
+	p.send(replyMessage(id, v, err))
+}
+func replyMessage(id uint64, v any, err error) outgoing {
 	f := proto.Frame{ID: id, Error: wireErr(err)}
 	if err == nil {
 		if v == nil {
@@ -474,7 +477,7 @@ func (p *peer) reply(id uint64, v any, err error) {
 			f.Error = &proto.Error{Code: proto.CodeInternal, Message: "cannot encode daemon result"}
 		}
 	}
-	p.send(outgoing{data: marshal(f)})
+	return outgoing{data: marshal(f)}
 }
 
 // Copy membership under mu. Posting to a handle must wait until after unlock.

@@ -11,6 +11,7 @@
 - The terminal and Web clients support Pi and native Codex App Server, independent native sessions, cross-instance handoff, device pairing and multiple daemons. Experimental Lua plugins provide commands, notifications, dashboard content and session plans.
 - Added archive and restore, backend filters and indexed search across pages of 20 sessions. Unchanged discovery scans avoid index writes. Missing native histories require verification before their archived entries can be removed.
 - Fixed Web keyboard selection when loading a fork's parent reorders history. Viewing a chat on another daemon preserves the expanded list and scroll position in an unchanged workspace. Long theme names have more room.
+- Fixed a race where a plugin settings change immediately after a list reply could receive a spurious `busy` error.
 - Pi aborts no longer show a running turn solely because queued input remains. Mogu verifies Pi draft settings and keeps creation recovery in the initiating tab. The TUI also improves pairing, project forms and pasted text handling.
 - Updated browser and terminal integration tests. CI now checks history paging, archives and daemon switching. Web builds on Node 22 require 22.22.2 or later in that line.
 - Added optional `mogud init` for Pi, Codex, or both. It can preview the configuration without writing and never overwrites an existing file. Starting without a configuration still works as before.
@@ -28,6 +29,7 @@ See the [release checklist](CONTRIBUTING.md#source-release-checklist) and [maint
 - TUI 和 Web 支持 Pi 与原生 Codex App Server、独立原生会话、跨实例交接、设备配对和多机管理。试用中的 Lua 插件可提供命令、通知、Dashboard 内容和会话计划。
 - 新增归档与恢复、后端筛选和索引搜索，每页加载 20 条会话，支持跨页查找。扫描结果不变时避免写入索引。清理原生历史缺失的归档项前须核实缺失状态。
 - 修复 Web 加载父会话导致列表重排后键盘选中项错位的问题。跨主机查看对话时，工作区历史未变化就保留展开的列表和滚动位置。主题选择器为长名称留出更多空间。
+- 修复收到插件列表后立即修改设置可能误报 `busy` 的竞态问题。
 - 修复 Pi 中止后因仍有排队输入而显示运行中的问题。核验 Pi 草稿设置，将创建恢复限定在发起标签。改进 TUI 配对、项目表单和粘贴文本处理。
 - 更新浏览器与终端联调测试，CI 新增历史分页、归档和多机切换检查。使用 Node 22 构建 Web 时至少需要 22.22.2。
 - 新增可选的 `mogud init`，支持仅启用 Pi、仅启用 Codex 或同时启用两者。可预览配置而不写入，不会覆盖已有文件。没有配置文件时仍可照常启动。

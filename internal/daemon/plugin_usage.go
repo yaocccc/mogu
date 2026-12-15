@@ -84,7 +84,7 @@ func (s *Server) pluginUsageSources(plugins []proto.PluginInfo) []proto.PluginUs
 	return sources
 }
 
-// The caller holds reloadMu across discovery, commit, publication and reply.
+// The caller holds reloadMu across discovery, commit and publication.
 // Never stage a plugin or run its source to change an input filter.
 func (s *Server) setPluginUsageSource(list *proto.PluginList, change proto.PluginSetUsageSourceParams) error {
 	key := disabledUsage{change.ID, plugin.UsageSource{InstanceID: change.InstanceID, Provider: change.Provider, Item: change.Item}}

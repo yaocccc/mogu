@@ -89,8 +89,6 @@ func TestPluginUsageSettings(t *testing.T) {
 		select {
 		case msg := <-p.out:
 			require.NoError(t, json.Unmarshal(msg.data, &frame))
-			s.reloadMu.Lock() // reply is queued just before releasing the writer lock
-			s.reloadMu.Unlock()
 		case <-time.After(3 * time.Second):
 			t.Fatal("missing settings reply")
 		}
