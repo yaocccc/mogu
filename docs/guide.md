@@ -249,6 +249,7 @@ bin/mogud doctor --json
 
 Without `--json` the report is plain text. Run as the daemon user with the same environment and state directory. The checks use the current shell and [file configuration](#mogudjson), not the flags or environment of a running daemon.
 
+- **Plugins.** Checks the source, permissions, private configuration and stored state for each enabled plugin. Compiles Lua without running any script or setup code. A failed check returns 1. The JSON `plugins` list contains IDs, available header versions and problem categories. See `/setting plugins` for runtime status.
 - **Scope.** Checks the state directory, configuration (including listener syntax), enabled backends, default instance, commands and native storage paths. A missing state directory or Pi agent directory is allowed on first use. A missing Codex directory prevents automatic discovery; an explicitly enabled Codex instance needs its directory.
 - **Result.** Status 0 means the local checks passed. A failed check (including no enabled backend or any unavailable enabled instance) returns 1; the JSON report still contains `ok`, `backends` and a `problem`. Inspect the instance IDs and reasons before [troubleshooting](#troubleshooting).
 - **Limits.** Does not write files, open the index, execute a backend, contact the daemon or verify login, model access or inference. Use `mogu --check` separately for the connection.
@@ -266,7 +267,7 @@ Without `--json` the report is plain text. Run as the daemon user with the same 
 | `--idle-timeout` | `10m` | Release the writer when a session without subscribers has been idle this long. `0` disables the timeout |
 | `--no-plan-usage` | `false` | Disable plan usage on every backend instance: no quota credentials or caches are read and no quota requests are made. Account metadata is unaffected |
 | `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
-| `--version` | | Print the project version |
+| `--version` | | Print the project version and build revision when available |
 | `--pair` | | Pair a device with the **running** daemon and wait (see [Pairing](#pairing)); with `--public-url`, `--web-url` |
 
 Use `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list` or `revoke ID` for separate host controls. Put `--state-dir DIR` after the subcommand and before its argument, e.g. `mogud pair revoke --state-dir DIR ID`. These commands and `--pair` use only the private socket.
@@ -317,7 +318,9 @@ bin/mogud -- --no-extensions --thinking high
 | `--session` | Open a compatible Pi session by its file path on the daemon host. Use `/resume` to browse other native sessions |
 | `--continue`, `-c` | Open the most recent session of the current project (not with `--session`) |
 | `--check` | Check the connection without entering the UI |
-| `--version` | Print the project version, followed by the protocol version |
+| `--version` | Print the project version, optional build revision and protocol version |
+
+Check client and mogud versions in `/setting connection`. Git builds may include the short revision and a `-dirty` suffix for local changes. Compatibility depends on the protocol version and advertised features. A revision is optional.
 
 ### Pairing
 
@@ -555,6 +558,8 @@ Upgrade mogud and the clients, then install and enable [todo.lua](../examples/pl
 
 ### Manage plugins and usage
 
+- **Versions.** Add a leading comment such as `-- @version 1.2.0`. Start with a digit and use up to 48 ASCII letters, digits or characters from `. + _ -`. Without a tag the loaded version may come from the Lua return table’s `version`. Refresh to compare the running version with the file. Changes to the source or plugin configuration are detected even when the version stays the same. Unknown versions appear as `—`.
+
 - **Browse in the TUI.** On wide screens, the left column lists plugin names and enabled states. The right column shows the selected plugin's description and options. On narrow screens the two appear one at a time. `↑` / `↓` update the selection and details; `Enter` or a click moves focus into details without toggling, and `Esc` returns to the list. Press `r` to refresh the list, not to reload plugins. Listing does not execute code or install missing plugins. Both clients display `-- @name <name>` (up to 96 bytes) or the plugin ID. The exact ID still identifies the plugin in requests and configuration. Use `-- @description <text>` and optional `-- @descriptionZh <text>` (up to 512 bytes each) for the default and Simplified Chinese descriptions.
 - **Enable or disable for the daemon.** On the first detail row, press `Enter` or click the switch (even while focus is in the list). No confirmation is required. This saves the `plugins` list in `mogud.json` and starts or stops only this plugin for all connected clients. Other plugins keep their VMs; the disabled plugin loses its in-memory state. You cannot edit Lua code settings from the panel.
 - **Choose what appears on this device.** Press `Enter` or click each Dashboard card, meter or sidebar switch in the plugin details. Registered widgets remain configurable even while empty. The TUI saves these choices in `tui.json` and Web saves them in this browser. Hiding a card leaves the plugin, its subscriptions and the sidebar footer running. Re-enabling a plugin restores its saved order and visibility.
@@ -578,6 +583,8 @@ Upgrade mogud and the clients, then install and enable [todo.lua](../examples/pl
 The encoded object can use up to 64 KiB and 32 levels of nesting. Root keys must be strings. Nested values may be objects, dense arrays starting at 1, UTF-8 strings, finite numbers and booleans. Cycles, sparse arrays and mixed keys are rejected. Setup, render and teardown are read-only. After the callback and all renderers succeed, the daemon atomically replaces the file before publishing new cards. A failed write leaves the old file and published view intact. Corrupt or unsafe files are rejected. Stop the daemon and verify your backup before repairing them.
 
 ### Reload plugins and settings
+
+- **Reload one plugin.** In a guest conversation, plugin settings apply to the chat daemon. Check the host shown before reloading. Select an enabled plugin in `/setting plugins` and choose **Reload plugin** to apply its source and private configuration. Other plugins keep running. A failed load preserves the previous VM and shows the problem category. Fix the issue before retrying. Older daemons only support the full `/reload`. Upgrading the mogud executable itself requires a restart.
 
 - **When to reload.** After editing a source, configuration or the enabled list by hand, use `/reload` (no arguments) in the TUI or Web. It acts on the current chat's daemon for all clients without starting a session. On the host, you can instead send `SIGHUP` (`kill -HUP <pid>`, using the PID in `daemon.json` after verifying the process) or restart mogud. There is no file watcher.
 - **What applies.** Mogu rereads and validates all of `mogud.json` but applies only `plugins`, enabled sources and their `plugins/config.json` data, and `handoff.maxBytes`. Listeners, backends and other startup settings require restart; trust is reread on each approval. Pi, its extensions and `tui.json` are not reloaded.
@@ -817,7 +824,7 @@ The [protocol guide](protocol.md) explains version 1. Check the [core definition
 
 | Category | Methods |
 | --- | --- |
-| daemon | `daemon.info`, `daemon.shutdown` |
+| daemon | `daemon.info` (optional `buildRevision`), `daemon.shutdown` |
 | Session lists (`indexed` pages of 20 with `total`, server `query`/`source` search, `logicalIds` title lookup) | `sessions.live` (running sessions), `sessions.list`, `sessions.dirs`, `sessions.rename`, `sessions.delete` |
 | Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | No Pi needed | `models.preview`, `fs.dirs`, `fs.files` (`fuzzy:true` for subsequence matching), `fs.git` (`withLines:true` also returns worktree line counts) |
@@ -828,6 +835,7 @@ The [protocol guide](protocol.md) explains version 1. Check the [core definition
 | Lua plugins (`pluginsV1`) | `daemon.info.pluginCommands`, `daemon.info.pluginWidgets` (registered widgets), `plugins.run` (result for the caller only), `Dashboard.pluginCards`, `Dashboard.pluginMeters`, `daemon.info.pluginSidebar`, `daemon.info.pluginFooter` (meters plus optional hover-only `details`), `daemon.info.planPlacement` |
 | Session extension views | `session.subscribe` → `Snapshot.meta.extensions`, replaced with `meta` in `session.patch`. See [protocol](protocol.md#session-extension-views) |
 | Plugin card actions (`pluginActionsV1`) | `PluginCard.checklist` (optional progress display), `PluginAction.canUncheck` (optional reopening), `PluginAction.deleteActionId` (optional single-row deletion), `plugins.act` (current card and button IDs, result for the caller only) |
+| Individual reload (`pluginReloadV1`) | `plugins.reload` for one enabled ID, versions and diagnostics in `plugins.list` |
 | Plugin settings (`pluginSettingsV1`) | `plugins.list` (plugin IDs, names, `description`, optional `descriptionZh`, state and reported usage items; never runs Lua), `plugins.setEnabled` (target state; saves `mogud.json` and starts or stops only that plugin), `plugins.setUsageSource` (enable or disable one reported item for one plugin) |
 | Reload | `daemon.reload` (no parameters; the daemon rereads its own `mogud.json` and plugins and returns the active plugins and per-plugin errors) |
 | Plan usage | `usage.plans` (current quotas of every backend instance, one item per window or credit balance; also subscribes), `usage.unsubscribe` |

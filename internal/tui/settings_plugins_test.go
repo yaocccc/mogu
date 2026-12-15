@@ -501,3 +501,30 @@ func TestSettingPluginLocalPreferencesOnLegacyDaemon(t *testing.T) {
 	require.That(t, m.top() == nil, "Esc did not close the plugin group")
 	noQueuedRequest(t, d)
 }
+
+func TestSettingPluginReload(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setInfo(proto.DaemonInfo{Hostname: "buildbox", Features: []string{proto.FeaturePluginSettings, proto.FeaturePluginReload}})
+	info := proto.PluginInfo{ID: "demo", Name: "Demo", Active: true, Enabled: true, Available: true, Version: "2.0", ActiveVersion: "1.0", SourceChanged: true}
+	list := func() proto.PluginList { return proto.PluginList{Plugins: []proto.PluginInfo{info}} }
+	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return list(), nil })
+	d.on(proto.MethodPluginsReload, func(proto.Frame) (any, *proto.Error) { return nil, &proto.Error{Code: proto.CodeBackend} })
+	drain(t, m, m.openSettings("plugins"))
+	expect(t, d, proto.MethodPluginsList, nil)
+	mustContain(t, m, "待重载", "运行 1.0", "文件 2.0", "重新加载插件", "所有客户端 · buildbox · demo")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+	info.LoadError = "compile"
+	press(t, m, key(tea.KeyEnter))
+	var q proto.PluginReloadParams
+	expect(t, d, proto.MethodPluginsReload, &q)
+	require.That(t, q.ID == "demo")
+	expect(t, d, proto.MethodPluginsList, nil)
+	mustContain(t, m, "重载失败", "仍在运行旧版", "Lua 语法错误")
+	info.ActiveVersion, info.LoadError, info.SourceChanged = "2.0", "", false
+	d.on(proto.MethodPluginsReload, func(proto.Frame) (any, *proto.Error) { return list(), nil })
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodPluginsReload, &q)
+	mustContain(t, m, "运行 2.0", "文件 2.0")
+	mustNotContain(t, m, "待重载", "仍在运行旧版")
+	noQueuedRequest(t, d)
+}

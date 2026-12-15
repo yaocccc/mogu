@@ -27,7 +27,7 @@ func TestVersionWithoutHomeOrBackend(t *testing.T) {
 
 	var out, stderr bytes.Buffer
 	err := run(context.Background(), []string{"--version", "--pi", filepath.Join(t.TempDir(), "absent-pi")}, &out, &stderr)
-	want := "mogud " + version.Version + "\n"
+	want := "mogud " + version.Build() + "\n"
 	if err != nil || out.String() != want || stderr.Len() != 0 {
 		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
 	}

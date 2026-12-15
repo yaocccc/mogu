@@ -171,7 +171,7 @@ Record each user-visible change under **Unreleased** in the [changelog](CHANGELO
 
 Before tagging or publishing a source archive:
 
-1. Prepare a release commit: set the shared project version in [internal/version/version.go](internal/version/version.go) to match the tag without the `v`, and move **Unreleased** into a dated version entry. A source version alone does not imply that a release exists.
+1. In the release commit, set [the shared Go version](internal/version/version.go) and [the Web package version](web/package.json) to the tag without the `v`. Update the root package version in [the npm lockfile](web/package-lock.json) as well. Move **Unreleased** into a dated version entry. A source version alone does not imply that a release exists.
 2. In a clean checkout of that commit, run the full isolated test block above, the sandbox `--check`, the first-run test and the documentation check.
 3. Confirm the project version with `bin/mogud --version` and `bin/mogu --version`. The independent protocol version (`proto.Version`) printed by `mogu` changes only for incompatible protocol changes; document them in the changelog.
 4. State which backends are supported (Pi and native Codex App Server), which platforms were tested (Linux) and which [limitations](docs/guide.md#known-limitations) remain. Distinguish fixture tests, offline handshakes and any real inference checks.

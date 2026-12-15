@@ -22,8 +22,15 @@ type doctorReport struct {
 	Config         string                `json:"config"`
 	DefaultBackend string                `json:"defaultBackend,omitempty"`
 	Backends       []daemon.BackendCheck `json:"backends"`
+	Plugins        []pluginCheck         `json:"plugins,omitempty"`
 	Problem        string                `json:"problem,omitempty"`
 	Scope          string                `json:"scope"`
+}
+
+type pluginCheck struct {
+	ID      string `json:"id"`
+	Version string `json:"version,omitempty"`
+	Problem string `json:"problem,omitempty"`
 }
 
 func runDoctor(args []string, out, stderr io.Writer) error {
@@ -65,6 +72,13 @@ func runDoctor(args []string, out, stderr io.Writer) error {
 			}
 			fmt.Fprintf(out, "  %s (%s): %s\n", b.ID, b.Driver, status)
 		}
+		for _, p := range r.Plugins {
+			status := "static checks passed"
+			if p.Problem != "" {
+				status = p.Problem + " check failed"
+			}
+			fmt.Fprintf(out, "  Plugin %s%s: %s\n", p.ID, optionalVersion(p.Version), status)
+		}
 		if !r.OK {
 			fmt.Fprintln(out, "Problem:", r.Problem)
 		}
@@ -74,6 +88,13 @@ func runDoctor(args []string, out, stderr io.Writer) error {
 		return errDoctorIssues
 	}
 	return nil
+}
+
+func optionalVersion(v string) string {
+	if v == "" {
+		return ""
+	}
+	return " " + v
 }
 
 // Do not reuse daemon startup here: even taking the lock creates a file.
@@ -103,6 +124,12 @@ func (r *doctorReport) check(override string) string {
 		return "Check mogud.json syntax, supported fields, file ownership and permissions (0600)."
 	}
 	r.Config = proto.DaemonConfigFile
+	var pluginFailure bool
+	for _, id := range conf.Plugins {
+		version, problem := daemon.CheckPlugin(dir, id)
+		r.Plugins = append(r.Plugins, pluginCheck{ID: id, Version: version, Problem: problem})
+		pluginFailure = pluginFailure || problem != ""
+	}
 	if _, err := os.Lstat(filepath.Join(dir, proto.DaemonConfigFile)); errors.Is(err, os.ErrNotExist) {
 		r.Config = "defaults (no mogud.json)"
 	}
@@ -123,6 +150,9 @@ func (r *doctorReport) check(override string) string {
 		if !b.Available {
 			return "Check the daemon user's PATH and native storage directories, or set bin and root for the affected backend in mogud.json."
 		}
+	}
+	if pluginFailure {
+		return "Check the affected plugin's source, Lua syntax, private config or saved data. Plugin code was not executed."
 	}
 	return ""
 }

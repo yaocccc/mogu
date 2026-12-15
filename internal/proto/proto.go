@@ -116,6 +116,7 @@ const (
 	MethodPluginsRun            = "plugins.run"            // PluginRunParams -> PluginRunResult
 	MethodPluginsAct            = "plugins.act"            // PluginActParams -> PluginRunResult (pluginActionsV1)
 	MethodPluginsList           = "plugins.list"           // - -> PluginList (pluginSettingsV1)
+	MethodPluginsReload         = "plugins.reload"         // PluginReloadParams -> PluginList (pluginReloadV1)
 	MethodPluginsSetEnabled     = "plugins.setEnabled"     // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
 	MethodPluginsSetUsageSource = "plugins.setUsageSource" // PluginSetUsageSourceParams -> PluginList (pluginSettingsV1)
 	MethodDaemonInfo            = "daemon.info"            // - -> DaemonInfo
@@ -250,6 +251,9 @@ const FeaturePluginActions = "pluginActionsV1"
 // plugins.setUsageSource and plugins.changed.
 const FeaturePluginSettings = "pluginSettingsV1"
 
+// FeaturePluginReload advertises per-plugin reload and runtime diagnostics.
+const FeaturePluginReload = "pluginReloadV1"
+
 // ReloadResult is returned to the caller after rereading the daemon's own
 // mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
 // are reapplied. A bad configuration returns an error without changes.
@@ -295,7 +299,8 @@ type PluginPlan struct {
 
 // PluginInfo describes one plugin without executing it. Name and descriptions
 // come from optional @name, @description and @descriptionZh header
-// comments; Name falls back to the ID. Enabled means listed in mogud.json,
+// comments of the active VM when running, otherwise from disk. Name falls
+// back to the ID. Enabled means listed in mogud.json,
 // Active means a VM is running, Available means a safe readable source
 // exists (which does not guarantee it loads).
 type PluginInfo struct {
@@ -306,7 +311,17 @@ type PluginInfo struct {
 	Enabled       bool   `json:"enabled"`
 	Active        bool   `json:"active"`
 	Available     bool   `json:"available"`
-	Usage         bool   `json:"usage,omitempty"` // consumes usage or declares @usage
+	Usage         bool   `json:"usage,omitempty"`         // consumes usage or declares @usage
+	Version       string `json:"version,omitempty"`       // source @version, when known
+	ActiveVersion string `json:"activeVersion,omitempty"` // version loaded by the running VM
+	SourceChanged bool   `json:"sourceChanged,omitempty"` // readable source differs, even at the same version
+	ConfigChanged bool   `json:"configChanged,omitempty"` // private group differs or cannot be read
+	LoadError     string `json:"loadError,omitempty"`     // last failed load: source, config, compile, setup or load
+}
+
+// PluginReloadParams selects one already configured plugin, never a path.
+type PluginReloadParams struct {
+	ID string `json:"id"`
 }
 
 // PluginList lists discovered and configured plugins sorted by ID.
@@ -385,15 +400,16 @@ type ScanStatus struct {
 }
 
 type DaemonInfo struct {
-	Features   []string `json:"features,omitempty"`
-	Version    string   `json:"version"`
-	Protocol   int      `json:"protocol"`
-	PID        int      `json:"pid"`
-	Hostname   string   `json:"hostname"`
-	Home       string   `json:"home"`       // daemon user's home, for "~" display
-	AgentDir   string   `json:"agentDir"`   // Pi agent directory in use
-	DefaultCwd string   `json:"defaultCwd"` // directory the daemon was started in
-	StartedAt  int64    `json:"startedAt"`  // Unix milliseconds
+	Features      []string `json:"features,omitempty"`
+	Version       string   `json:"version"`
+	BuildRevision string   `json:"buildRevision,omitempty"` // optional short Git revision of mogud
+	Protocol      int      `json:"protocol"`
+	PID           int      `json:"pid"`
+	Hostname      string   `json:"hostname"`
+	Home          string   `json:"home"`       // daemon user's home, for "~" display
+	AgentDir      string   `json:"agentDir"`   // Pi agent directory in use
+	DefaultCwd    string   `json:"defaultCwd"` // directory the daemon was started in
+	StartedAt     int64    `json:"startedAt"`  // Unix milliseconds
 	// Now is the daemon clock when the reply was built (Unix milliseconds).
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`

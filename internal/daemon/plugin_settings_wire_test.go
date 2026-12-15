@@ -178,3 +178,43 @@ func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, slices.Equal(info.PluginCommands, []string{"example.review"}) && !hasEvent(w.events, proto.EventPluginsChanged), info, w.events)
 }
+
+func TestReloadOnePluginOverWire(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	writeExamplePlugin(t, dir)
+	const cfg = `{"plugins":["example"],"backends":[]}`
+	config := filepath.Join(dir, proto.DaemonConfigFile)
+	require.NoError(t, os.WriteFile(config, []byte(cfg), 0600))
+	install := func(version, text string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte("-- @version "+version+"\n-- @name Demo "+version+"\n"+text), 0600))
+	}
+	install("1.0", pluginExample)
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
+	a, b := f.connect(t), f.connect(t)
+	require.That(t, slices.Contains(callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil).Features, proto.FeaturePluginReload))
+	for _, raw := range []string{`{}`, `{"id":"other"}`, `{"id":"../other"}`, `{"id":"example","id":"other"}`, `{"id":"example","source":"x"}`, `{"ID":"example"}`} {
+		a.fails(proto.CodeBadRequest, proto.MethodPluginsReload, json.RawMessage(raw))
+	}
+	get := func() proto.PluginInfo {
+		return callResult[proto.PluginList](b, proto.MethodPluginsList, nil).Plugins[0]
+	}
+	params := proto.PluginReloadParams{ID: "example"}
+	install("2.0", `return {id="example",setup=function() error("DO_NOT_SEND") end}`)
+	require.That(t, get().SourceChanged)
+	a.fails(proto.CodeBackend, proto.MethodPluginsReload, params)
+	old := get()
+	require.That(t, old.Active && old.Name == "Demo 1.0" && old.ActiveVersion == "1.0" && old.Version == "2.0" && old.LoadError == "setup", old)
+	require.That(t, hasEvent(b.events, proto.EventPluginsChanged))
+	require.That(t, callResult[proto.PluginRunResult](b, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}).Notify == "ready")
+	install("2.0", strings.Replace(pluginExample, "ready", "updated", 1))
+	now := callResult[proto.PluginList](a, proto.MethodPluginsReload, params).Plugins[0]
+	require.That(t, now.Active && now.Name == "Demo 2.0" && now.ActiveVersion == "2.0" && !now.SourceChanged && now.LoadError == "" && get() == now, now)
+	require.That(t, callResult[proto.PluginRunResult](b, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}).Notify == "updated")
+	data, err := os.ReadFile(config)
+	require.NoError(t, err)
+	require.That(t, string(data) == cfg)
+	for _, frame := range append(a.events, b.events...) {
+		require.That(t, !strings.Contains(string(frame.Data), "DO_NOT_SEND"))
+	}
+}

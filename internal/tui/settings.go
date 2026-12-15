@@ -8,6 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/version"
 )
 
 // ---- settings (/setting) ----
@@ -63,11 +64,19 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 		p.title = m.tr("Settings / Connection", "设置 / 连接")
 		p.help = m.keyLabel("tui.select.confirm") + m.tr(" manage", " 管理")
 		state, host := m.tr("Disconnected", "未连接"), ""
-		if m.conn != nil {
-			state, host = m.tr("Connected", "已连接"), line(m.info.Hostname)
+		info := m.sidebarScope().info
+		if m.workspaceOnline() {
+			state, host = m.tr("Connected", "已连接"), line(info.Hostname)
+		}
+		builds := "mogu " + version.Build()
+		if m.workspaceOnline() && info.Version != "" {
+			builds += "\nmogud " + line(info.Version)
+			if rev := line(info.BuildRevision); rev != "" {
+				builds += " · " + rev
+			}
 		}
 		p.options = []option{{value: "daemon", label: m.tr("Manage daemons…", "管理 daemon…"), detail: state,
-			hint: strings.TrimSpace(host + "\n" + m.tr("Switch or add a daemon", "切换或添加 daemon"))}}
+			hint: strings.TrimSpace(host + "\n" + builds + "\n" + m.tr("Switch or add a daemon", "切换或添加 daemon"))}}
 		p.choose = func(m *Model, _ option) tea.Cmd { m.openDaemonMenu(); return nil }
 	default:
 		p.settings.group = "appearance"

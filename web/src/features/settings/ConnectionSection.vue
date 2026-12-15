@@ -6,7 +6,11 @@ import { connectionLabel, currentProfile, daemons, disconnectDaemon, openDaemonP
 import { closeAllLayers, toast } from '@/stores/ui'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
+import { oneLine } from '@/lib/format'
 import { Button } from '@/ui'
+
+declare const __MOGU_WEB_BUILD__: string
+const webBuild = __MOGU_WEB_BUILD__
 
 /**
  * The connected daemon, and the way to the saved daemons (the switcher at
@@ -38,8 +42,10 @@ function leave(forget: boolean) {
       <dd :class="workspaceState() === 'open' ? 'text-success' : 'text-warning'">{{ state }}</dd>
       <template v-if="daemon.info">
         <dt class="text-muted">{{ t('Host', '主机') }}</dt>
-        <dd class="truncate">{{ daemon.info.hostname }} · mogud {{ daemon.info.version }} · {{ t('protocol', '协议') }} {{ daemon.info.protocol }}</dd>
+        <dd class="min-w-0 [overflow-wrap:anywhere]">{{ oneLine(daemon.info.hostname) }} · mogud {{ oneLine(daemon.info.version) }}<template v-if="typeof daemon.info.buildRevision === 'string'"> · {{ oneLine(daemon.info.buildRevision) }}</template> · {{ t('protocol', '协议') }} {{ daemon.info.protocol }}</dd>
       </template>
+      <dt class="text-muted">Web</dt>
+      <dd class="min-w-0 [overflow-wrap:anywhere]" data-testid="web-build">{{ webBuild }}</dd>
     </dl>
     <p class="text-[12px] text-dim">
       {{ t('The pairing lets this page act as you on the daemon host. Forget it on shared computers.', '配对后此页面可在 daemon 主机上以你的身份执行操作。在共用电脑上请忘记它。') }}

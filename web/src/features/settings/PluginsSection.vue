@@ -8,7 +8,7 @@ import { daemon } from '@/stores/daemon'
 import { LEGACY_QUOTA_PLUGIN, pluginWidgets, QUOTA_PLUGIN, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
 import { dashPrefs, enabled, toggleWidget } from '../dashboard/layout'
 import {
-  pluginKey, pluginSettings, refreshPluginSettings, setPluginEnabled, setPluginSettingsVisible, setUsageSource,
+  pluginKey, pluginSettings, refreshPluginSettings, reloadPlugin, setPluginEnabled, setPluginSettingsVisible, setUsageSource,
   sourceKey, sourceLabel, supportsPluginSettings,
 } from './plugins'
 
@@ -23,6 +23,7 @@ onBeforeUnmount(() => setPluginSettingsVisible(false))
 
 const open = computed(() => connection.state === 'open')
 const supported = computed(supportsPluginSettings)
+const canReload = computed(() => daemon.info?.features?.includes('pluginReloadV1') === true)
 const host = computed(() => oneLine(daemon.info?.hostname))
 // No catalog to show: offline, an older daemon or a failed first read.
 const fallback = computed(() => !supported.value || (!pluginSettings.loaded && !!pluginSettings.error))
@@ -30,11 +31,26 @@ const fallbackMeter = computed(() => pluginWidgets.value.has(`meter:${LEGACY_QUO
   !pluginWidgets.value.has(`meter:${QUOTA_PLUGIN}`) ? LEGACY_QUOTA_PLUGIN : QUOTA_PLUGIN)
 
 function status(p: PluginInfo): string {
+  if (p.active && p.loadError) return t('Previous version running', '仍在运行旧版')
+  if (p.active && !p.available) return t('Running without source', '缺源 · 仍在运行')
   if (!p.available) return t('Source missing', '源文件缺失')
+  if (canReload.value && p.active && !p.enabled) return t('Running · disabled in config', '运行中 · 配置已停用')
+  if (p.sourceChanged || p.configChanged) return t('Reload needed', '待重载')
   if (p.active) return t('Running', '运行中')
   return p.enabled ? t('Not running', '未运行') : t('Off', '已停用')
 }
-const warn = (p: PluginInfo) => !p.available || p.enabled !== p.active
+const warn = (p: PluginInfo) => !p.available || p.enabled !== p.active || p.sourceChanged || p.configChanged || p.loadError
+const versionLabel = (value: unknown) => typeof value === 'string' && oneLine(value) || '—'
+
+function problem(p: PluginInfo) {
+  switch (p.loadError) {
+    case 'source': return t('Check the source and file permissions.', '请检查源码和文件权限。')
+    case 'config': return t('Check plugins/config.json.', '请检查 plugins/config.json。')
+    case 'compile': return t('Lua syntax error.', 'Lua 语法错误。')
+    case 'setup': return t('Setup failed.', '初始化失败。')
+    default: return p.loadError ? t('Load failed.', '加载失败。') : ''
+  }
+}
 
 // A running plugin counts as on, so its switch turns it off; a plugin
 // without a source cannot be turned on.
@@ -108,6 +124,7 @@ function toggleSource(e: Event, s: PluginUsageSource) {
         @click="refreshPluginSettings()">{{ t('Refresh', '刷新') }}</button>
     </div>
     <template v-if="!fallback">
+      <p v-if="!canReload" class="text-meta text-muted">{{ t('Update and restart mogud for version checks and individual reloads.', '升级并重启 mogud 后可检查版本并单独重载。') }}</p>
       <p v-if="!pluginSettings.loaded" class="text-[13px] text-dim">{{ t('Loading…', '加载中…') }}</p>
       <div v-else-if="!pluginSettings.plugins.length" class="space-y-1" data-testid="plugins-empty">
         <p class="text-[13px] text-dim">{{ t('No plugins found', '未发现插件') }}</p>
@@ -123,6 +140,18 @@ function toggleSource(e: Event, s: PluginUsageSource) {
             <span v-if="pluginName(p).toLowerCase() !== p.id.toLowerCase()" class="truncate font-mono text-[12px] text-dim">{{ oneLine(p.id) }}</span>
             <span class="ml-auto shrink-0 text-[12px]" :class="warn(p) ? 'text-warning' : 'text-dim'" data-plugin-status>{{ status(p) }}</span>
           </label>
+          <div v-if="canReload" class="ml-6 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+            <span v-if="p.active" class="text-muted [overflow-wrap:anywhere]" data-running-version>{{ t('Running', '运行') }} {{ versionLabel(p.activeVersion) }}</span>
+            <span v-if="p.available" class="text-muted [overflow-wrap:anywhere]" data-file-version>{{ t('File', '文件') }} {{ versionLabel(p.version) }}</span>
+            <button v-if="p.enabled && p.available" type="button" data-plugin-reload
+              class="ml-auto rounded-control border border-line px-2 py-1 text-fg enabled:hover:bg-hover disabled:opacity-50 max-md:min-h-10"
+              :disabled="!open || pluginSettings.pending.has(pluginKey(p.id))"
+              :title="t('Reload only this plugin for all clients', '仅重载此插件，影响所有客户端')"
+              @click="reloadPlugin(p.id)">{{ t('Reload plugin', '重新加载插件') }}</button>
+          </div>
+          <p v-if="p.sourceChanged || p.configChanged || p.loadError" class="mt-1 ml-6 text-meta text-warning" data-plugin-diagnostic>
+            {{ [problem(p), p.sourceChanged && t('Source changed', '源码已更改'), p.configChanged && t('Check configuration', '配置有变化或无法读取')].filter(Boolean).join(' · ') }}
+          </p>
           <p class="mt-0.5 ml-6 text-[12px] text-dim [overflow-wrap:anywhere]" data-plugin-description>{{ description(p) }}</p>
           <label v-for="w in widgetControls.get(p.id)" :key="w.kind + ':' + w.id"
             class="ml-6 flex min-h-8 cursor-pointer items-center gap-2 text-[13px] max-md:min-h-11" :title="w.id">

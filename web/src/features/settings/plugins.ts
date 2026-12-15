@@ -79,20 +79,28 @@ export async function refreshPluginSettings(): Promise<void> {
   }
 }
 
-async function write(key: string, send: () => Promise<PluginList>): Promise<void> {
+async function write(key: string, send: () => Promise<PluginList>, reload = false): Promise<void> {
   if (pluginSettings.pending.has(key) || !supportsPluginSettings()) return
   const ep = epoch
   const ver = ++issued
   pluginSettings.pending.add(key)
   try {
     apply(await send(), ver, ep)
+    if (reload && ep === epoch) toast('info', t('Plugin reloaded', '插件已重载'))
   } catch (e) {
     if (ep !== epoch) return
-    toast('warning', t('Plugin setting not changed: ', '插件设置未更改：') + errorMessage(e))
+    toast('warning', reload ? t('Reload not confirmed. Refreshing status.', '重载未确认，正在刷新状态。')
+      : t('Plugin setting not changed: ', '插件设置未更改：') + errorMessage(e))
     void refreshPluginSettings()
   } finally {
     if (ep === epoch) pluginSettings.pending.delete(key)
   }
+}
+
+export function reloadPlugin(id: string): Promise<void> {
+  if (!daemon.info?.features?.includes('pluginReloadV1') ||
+      !pluginSettings.plugins.some(p => p.id === id && p.enabled && p.available)) return Promise.resolve()
+  return write(pluginKey(id), () => call(Methods.PluginsReload, { id }), true)
 }
 
 export function setPluginEnabled(id: string, enabled: boolean): Promise<void> {

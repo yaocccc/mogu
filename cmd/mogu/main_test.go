@@ -22,7 +22,7 @@ func TestVersionWithoutHomeOrDaemon(t *testing.T) {
 
 	var out, stderr bytes.Buffer
 	err := run([]string{"--version"}, &out, &stderr)
-	want := fmt.Sprintf("mogu %s (protocol %d)\n", version.Version, proto.Version)
+	want := fmt.Sprintf("mogu %s (protocol %d)\n", version.Build(), proto.Version)
 	if err != nil || out.String() != want || stderr.Len() != 0 {
 		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
 	}

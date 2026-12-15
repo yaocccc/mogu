@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
@@ -15,6 +15,7 @@ import { attachmentsOf } from '../composer/state'
 import { pluginRows } from './cards'
 
 const props = defineProps<{ card: PluginCard; sidebar?: boolean }>()
+const list = ref<HTMLUListElement>()
 const pending = reactive(new Set<string>())
 const owner = computed(() => props.sidebar ? pinned.value : null)
 const transport = computed(() => owner.value ? owner.value.call : connection.state === 'open' ? call : undefined)
@@ -25,7 +26,15 @@ const actions = computed(() => {
 })
 const checklist = computed(() => actions.value.length > 0 && actions.value.every(row => row.checked !== undefined))
 
-async function activate(id: string, remove = false) {
+// A toggle deliberately rotates its action ID. Preserve keyboard focus only
+// across this one row's replacement, never across a host or tab switch.
+let restoreFocus: (() => boolean) | undefined
+watch([actions, () => pending.size], () => {
+  if (restoreFocus?.()) restoreFocus = undefined
+}, { flush: 'post' })
+
+async function activate(id: string, event: MouseEvent, remove = false) {
+  restoreFocus = undefined
   const send = transport.value
   const row = actions.value.find(a => a.id === id)
   if (!send || pending.has(id) || !row || (!remove && row.readOnly)) return
@@ -42,6 +51,30 @@ async function activate(id: string, remove = false) {
   // into a different host or replace typing, even after the text was erased.
   let edited = !!tab?.draft || !!attachmentsOf(tab?.id).length
   const stop = watch(() => tab?.draft, () => { edited = true }, { flush: 'sync', once: true })
+  if (event.detail === 0 && event.currentTarget === document.activeElement && row.checked !== undefined) {
+    const before = actions.value
+    const i = before.indexOf(row)
+    const button = event.currentTarget
+    const until = Date.now() + 5000
+    restoreFocus = () => {
+      const focused = document.activeElement
+      if (Date.now() > until || !current() || tab !== activeTab.value || !list.value?.isConnected ||
+          (focused !== document.body && focused !== button)) return true
+      const after = actions.value
+      if (after[i]?.id === id) {
+        if (!pending.has(id) && button instanceof HTMLElement) button.focus()
+        return false
+      }
+      const remaining = before.filter(a => a !== row)
+      if (remove && remaining.length === after.length && remaining.every((a, j) => a.id === after[j].id)) {
+        list.value.children[Math.min(i, after.length - 1)]?.querySelector<HTMLElement>('[role="checkbox"]:not([disabled])')?.focus()
+      } else if (!remove && before.length === after.length && after[i]?.text === row.text &&
+          after[i].checked === !row.checked && before.every((a, j) => i === j || a.id === after[j].id)) {
+        list.value.children[i]?.querySelector<HTMLElement>('[role="checkbox"]:not([disabled])')?.focus()
+      }
+      return true
+    }
+  }
   pending.add(id)
   try {
     const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId })
@@ -72,7 +105,7 @@ async function activate(id: string, remove = false) {
 <template>
   <slot name="heading" :checklist="checklist" />
   <slot v-if="!actions.length" />
-  <ul v-else class="min-w-0" :class="sidebar && !checklist && 'pl-3 pr-1'" data-testid="plugin-actions" :aria-label="oneLine(card.title)">
+  <ul v-else ref="list" class="min-w-0" :class="sidebar && !checklist && 'pl-3 pr-1'" data-testid="plugin-actions" :aria-label="oneLine(card.title)">
     <li v-for="(row, index) in actions" :key="row.id" class="min-w-0">
       <div
         v-if="row.checked !== undefined"
@@ -84,7 +117,7 @@ async function activate(id: string, remove = false) {
           class="flex min-h-7 min-w-0 flex-1 touch-manipulation items-center gap-2 rounded-control py-0.5 text-left text-ui leading-5 enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11 max-md:text-sm"
           :class="[sidebar && 'px-2', row.readOnly ? 'disabled:opacity-100' : 'disabled:opacity-50']"
           :aria-checked="row.checked" :aria-label="row.text" :title="row.text" :aria-busy="pending.has(row.id)"
-          :disabled="row.readOnly || !transport || pending.has(row.id)" @click.stop="activate(row.id)"
+          :disabled="row.readOnly || !transport || pending.has(row.id)" @click.stop="activate(row.id, $event)"
         >
           <span aria-hidden="true" class="w-4 shrink-0 text-center font-mono text-lg leading-none" :class="row.checked ? 'font-bold text-task-check' : 'text-dim'">{{ row.checked ? '✓' : '☐' }}</span>
           <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'md:truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">{{ row.text }}</span>
@@ -94,7 +127,7 @@ async function activate(id: string, remove = false) {
           data-testid="plugin-delete" :title="t('Delete task', '删除任务')"
           :aria-label="t('Delete task', '删除任务') + ' · ' + row.text"
           class="pointer-events-none flex size-7 shrink-0 touch-manipulation items-center justify-center rounded-control text-muted opacity-0 group-hover/task:pointer-events-auto group-hover/task:opacity-100 group-focus-within/task:pointer-events-auto group-focus-within/task:opacity-100 pointer-coarse:size-11 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 enabled:hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id, true)"
+          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id, $event, true)"
         />
       </div>
       <div v-else class="flex min-w-0 items-center gap-2 border-line py-1" :class="{ 'border-t': index > 0, 'mt-1 pt-2': actions[index - 1]?.checked !== undefined }">
@@ -103,7 +136,7 @@ async function activate(id: string, remove = false) {
           type="button" data-testid="plugin-action"
           class="min-h-7 max-w-[45%] shrink-0 touch-manipulation rounded-control border border-line bg-surface px-2.5 py-1 text-xs font-medium text-accent [overflow-wrap:anywhere] transition-colors select-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-md:min-h-11 max-md:min-w-14 max-md:text-sm"
           :aria-label="row.label + ' · ' + row.text" :aria-busy="pending.has(row.id)"
-          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id)"
+          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id, $event)"
         >{{ row.label }}</button>
       </div>
     </li>

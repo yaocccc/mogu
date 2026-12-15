@@ -68,7 +68,7 @@ func pluginActionRow(cards []view.PluginCard, b render.PluginButton) string {
 		if card.ID != b.CardID {
 			continue
 		}
-		for _, a := range card.Actions {
+		for _, a := range render.InteractiveRows(card, true) {
 			if a.ID == b.ActionID && (a.Checked == nil || !*a.Checked || a.CanUncheck) {
 				return a.ID
 			}
@@ -91,7 +91,7 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	if side {
 		s := m.sidebarScope()
 		cards, features = m.visibleSidebarCards(s.info.PluginSidebar), s.info.Features
-	} else if m.dash.data != nil && m.opts.Dashboard.Enabled(config.CardPrefix+b.CardID) && m.registeredWidget("card", b.CardID) {
+	} else if m.showDashboard(m.cur) && m.dash.data != nil && m.opts.Dashboard.Enabled(config.CardPrefix+b.CardID) && m.registeredWidget("card", b.CardID) {
 		cards = m.dash.data.PluginCards
 	}
 	rowID := pluginActionRow(cards, b)

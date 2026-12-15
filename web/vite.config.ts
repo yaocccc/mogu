@@ -1,9 +1,27 @@
 import { availableParallelism } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { withPalettes } from './src/styles/palettes.ts'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
+import pkg from './package.json' with { type: 'json' }
+
+// Only public build identity belongs in the bundle. Source archives and
+// machines without Git still build with the project's package version.
+function webBuild(): string {
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
+      cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    const revision = git('rev-parse', '--verify', 'HEAD')
+    if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision)) {
+      const dirty = git('status', '--porcelain', '--', '.') ? '-dirty' : ''
+      return pkg.version + ' · ' + revision.slice(0, 12) + dirty
+    }
+  } catch { /* Git metadata is optional. */ }
+  return pkg.version
+}
 
 // Leave CPU for the desktop: use about half of the CPUs this process may run
 // on. MOGU_CPUS=<n> sets the exact budget (callers that already restricted
@@ -18,6 +36,7 @@ function testWorkers(): number {
 }
 
 export default defineConfig({
+  define: { __MOGU_WEB_BUILD__: JSON.stringify(webBuild()) },
   plugins: [
     vue(),
     {
@@ -37,6 +56,15 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: false,
+    // A new client revision changes the entry chunk. Keep Vue cacheable
+    // across app-only updates and retain on-demand language chunks.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'vue', test: /[\\/]node_modules[\\/](?:vue|@vue)[\\/]/ }],
+        },
+      },
+    },
     chunkSizeWarningLimit: 900,
   },
   server: { host: '127.0.0.1', port: 5174 },

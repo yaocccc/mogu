@@ -171,7 +171,7 @@ CI 运行 `python3 tests/check-docs.py`，检查仓内链接、锚点、示例�
 
 打标签或发布源码包之前：
 
-1. 准备发布提交：将 [internal/version/version.go](internal/version/version.go) 中共用的项目版本改为去掉 `v` 的标签版本，并将 **Unreleased** 下的改动移入带日期的版本条目。源码中的版本号不代表已经发布。
+1. 在发布提交中，将 [Go 共用版本](internal/version/version.go) 和 [Web 包版本](web/package.json) 改为去掉 `v` 的标签版本，同步更新 [npm 锁文件](web/package-lock.json) 中根包的版本。将 **Unreleased** 下的改动移入带日期的版本条目。源码中的版本号不代表已经发布。
 2. 在该提交的干净仓库副本中，运行上面的完整隔离测试、沙箱 `--check`、首次运行测试和文档检查。
 3. 用 `bin/mogud --version` 和 `bin/mogu --version` 核对项目版本。`mogu` 另会显示独立的协议版本（`proto.Version`），仅在协议不兼容时提升，并在变更记录中说明。
 4. 写明支持的后端（Pi 和原生 Codex App Server）、测试平台（Linux）和[已知限制](docs/guide.zh-CN.md#已知限制)。分别说明模拟进程、离线握手与真实推理的验证范围。

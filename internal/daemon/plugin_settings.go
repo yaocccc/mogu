@@ -27,10 +27,18 @@ func pluginChange(raw json.RawMessage) (proto.PluginSetEnabledParams, error) {
 }
 
 func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
+	var reload proto.PluginReloadParams
 	var change proto.PluginSetEnabledParams
 	var source proto.PluginSetUsageSourceParams
 	var err error
 	switch f.Method {
+	case proto.MethodPluginsReload:
+		var fields map[string]any
+		if configShape(json.NewDecoder(bytes.NewReader(f.Params)), 0) != nil || json.Unmarshal(f.Params, &fields) != nil || len(fields) != 1 {
+			err = problem(proto.CodeBadRequest, "expected one configured plugin ID")
+		} else if reload.ID, _ = fields["id"].(string); plugin.ValidateIDs([]string{reload.ID}) != nil {
+			err = problem(proto.CodeBadRequest, "invalid plugin ID")
+		}
 	case proto.MethodPluginsSetEnabled:
 		change, err = pluginChange(f.Params)
 	case proto.MethodPluginsSetUsageSource:
@@ -74,7 +82,14 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 			s.reloadMu.Unlock()
 			return // disconnected while queued; don't scan plugin sources
 		}
-		result, err := s.pluginSettings(change)
+		var result proto.PluginList
+		var err error
+		if reload.ID != "" {
+			err = s.reloadPlugin(reload.ID)
+		}
+		if err == nil {
+			result, err = s.pluginSettings(change)
+		}
 		if err == nil && source.ID != "" {
 			err = s.setPluginUsageSource(&result, source)
 		}
@@ -88,6 +103,22 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 		p.send(msg)
 		s.mu.Unlock()
 	})
+}
+
+func (s *Server) reloadPlugin(id string) error {
+	cfg, err := LoadConfig(s.cfg.StateDir)
+	if err != nil {
+		return errors.New("invalid or unreadable mogud.json")
+	}
+	if !slices.Contains(cfg.Plugins, id) {
+		return problem(proto.CodeBadRequest, "plugin is not enabled")
+	}
+	if err := s.plugins.manager.ReloadOne(id); err != nil {
+		s.broadcast(proto.EventPluginsChanged, struct{}{})
+		return errors.New("plugin reload failed")
+	}
+	s.pluginsUpdated()
+	return nil
 }
 
 // The configured list may differ from the active set after a partial reload.

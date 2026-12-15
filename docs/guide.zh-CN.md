@@ -249,6 +249,7 @@ bin/mogud doctor --json
 
 去掉 `--json` 可查看纯文本报告。请使用与 daemon 相同的用户、环境和状态目录。自检依据当前 shell 和[配置文件](#mogudjson)，不读取运行中 daemon 的启动参数或环境。
 
+- **插件。** 逐个检查已启用插件的源码、权限、私有配置和已存状态，编译检查 Lua 语法，不执行脚本或初始化函数。失败时返回 1。JSON 的 `plugins` 列出插件 ID、可用的文件头版本及问题类型。运行时问题请到 `/setting plugins` 查看。
 - **范围。** 检查状态目录、配置（含监听地址语法）、已启用的后端、默认实例、可执行文件和原生存储路径。首次使用时允许状态目录或 Pi agent 目录尚不存在。Codex 目录不存在时不会自动发现该实例；若显式启用 Codex，则要求此目录已存在。
 - **结果。** 退出码 0 表示本地检查通过。自检失败时（含未启用任何后端或任一已启用实例不可用）退出码为 1，此时 JSON 报告仍包含 `ok`、`backends` 和 `problem`。结合实例 ID 和原因[排查故障](#故障速查)。
 - **限制。** 不写文件、打开索引、执行后端或连接 daemon，也不验证登录、模型访问或推理。检查连接请另用 `mogu --check`。
@@ -266,7 +267,7 @@ bin/mogud doctor --json
 | `--idle-timeout` | `10m` | 无订阅者的会话持续空闲达到此时长后，释放后端写者。`0` 关闭超时回收 |
 | `--no-plan-usage` | `false` | 对所有后端实例禁用套餐额度：不读取额度凭据或缓存，也不发额度请求。不影响账号元数据 |
 | `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录 |
-| `--version` | | 打印项目版本 |
+| `--version` | | 打印项目版本和可用的构建修订号 |
 | `--pair` | | 为**正在运行**的 daemon 配对设备并等待（见[配对](#配对)）；可配合 `--public-url`、`--web-url` |
 
 主机端也可用 `mogud pair` 加 `open`、`status`、`approve CODE`、`cancel`、`list` 或 `revoke ID` 分步操作。指定状态目录时将 `--state-dir DIR` 放在子命令后、位置参数前，例如 `mogud pair revoke --state-dir DIR ID`。这些命令和 `--pair` 都只通过私有 socket 通信。
@@ -317,7 +318,9 @@ bin/mogud -- --no-extensions --thinking high
 | `--session` | 按 daemon 主机的文件路径打开兼容的 Pi 会话。其他原生会话用 `/resume` 浏览 |
 | `--continue`、`-c` | 打开当前项目最近的会话（不能与 `--session` 同用） |
 | `--check` | 只检查连接，不进入界面 |
-| `--version` | 先打印项目版本，再附上协议版本 |
+| `--version` | 打印项目版本、可用的构建修订号及协议版本 |
+
+在 `/setting connection` 可核对客户端与 mogud 的版本。Git 构建可能附带短修订号，有本地改动时追加 `-dirty`。没有修订号的构建仍可连接，实际兼容性取决于协议版本和能力声明。
 
 ### 配对
 
@@ -555,6 +558,8 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 
 ### 管理插件与额度
 
+- **版本。** 可在开头的注释中写 `-- @version 1.2.0`，以数字开头，最多 48 个 ASCII 字符，可含英文字母、数字及 `. + _ -`。没有标签时，运行版本可取自 Lua 返回表中的 `version`。刷新后可对比运行版本与文件版本。即使版本号相同，源码或该插件的配置变化也会提示。未知版本显示为 `—`。
+
 - **在 TUI 中浏览。** 宽屏左栏显示插件名称和启用状态，右栏显示所选插件的简介和选项；窄屏依次显示两个页面。`↑` / `↓` 更新选择和详情；`Enter` 或点击插件只进入详情，不切换开关；`Esc` 返回列表。`r` 刷新列表，不重载插件。浏览列表不会执行插件，也不会安装缺失的插件。TUI 和 Web 优先显示 `-- @name <名称>`（最多 96 字节），缺省时显示插件 ID。配置和操作仍使用精确的 ID。`-- @description <简介>` 提供默认描述，简体中文界面优先使用可选的 `-- @descriptionZh <中文简介>`，每项最多 512 字节。
 - **在 daemon 上启用或停用。** 在详情首行按 `Enter` 或直接点击开关（焦点仍在列表时也可），无需确认。这会保存 `mogud.json` 的 `plugins` 列表，只启动或停止这一个插件，对所有连接到该 daemon 的客户端生效。其他插件的 VM 不受影响；停用会清空该插件的内存状态。面板不能修改 Lua 代码中的设置。
 - **在本机选择显示内容。** 在插件详情中按 `Enter` 或点击单张首页卡片、仪表或侧栏项的显示开关。即使暂时没有数据，也可以设置已注册的组件。显示偏好保存在本机 `tui.json` 或当前浏览器中。隐藏卡片不会停用插件、停止订阅或隐藏侧栏底栏。重新启用同一插件时，已保存的位置和显隐设置仍然生效。
@@ -578,6 +583,8 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 保存上限为编码后 64 KiB，最深 32 层。根表使用字符串键，嵌套值支持对象、连续下标从 1 开始的数组、UTF-8 字符串、有限数字和布尔值。禁止循环引用、稀疏数组和混合键。初始化、渲染和卸载阶段只读。回调及全部渲染成功后，daemon 才原子替换数据文件并发布新卡片。若写入失败，保留旧文件和已发布的界面。损坏或权限不安全的文件会被拒绝，请停机核对备份后处理。
 
 ### 重载插件与设置
+
+- **单独重载。** 跨机查看对话时，插件设置作用于当前对话所在的 daemon。请先核对显示的主机名。在 `/setting plugins` 里选择一个已启用的插件，使用「重新加载插件」应用它的源码和私有配置。其他插件保持运行。加载失败时原版本继续运行，详情显示故障类型。修好后可手动重试。连接旧版 mogud 时没有此按钮，可使用 `/reload` 全量重载。升级 mogud 程序本身仍需重启。
 
 - **何时重载。** 手动编辑源码、配置或启用列表后，在 TUI 或 Web 输入不带参数的 `/reload`。它对当前对话所在的 daemon 及其所有客户端生效，不创建会话。也可在主机上发送 `SIGHUP`（从 `daemon.json` 取得 PID 并核实进程后执行 `kill -HUP <pid>`），或重启 mogud。没有文件监听。
 - **哪些设置生效。** Mogu 重读并校验整个 `mogud.json`，但只应用 `plugins`、已启用插件的源码和 `plugins/config.json` 数据，以及 `handoff.maxBytes`。监听地址、后端等启动设置仍需重启；信任设置在每次审批时重读。不重载 Pi、Pi 扩展或 `tui.json`。
@@ -817,7 +824,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 
 | 类别 | 方法 |
 | --- | --- |
-| daemon | `daemon.info`、`daemon.shutdown` |
+| daemon | `daemon.info`（可选 `buildRevision`）、`daemon.shutdown` |
 | 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
@@ -828,6 +835,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | Lua 插件（`pluginsV1`） | `daemon.info.pluginCommands`、`daemon.info.pluginWidgets`（已注册组件）、`plugins.run`（结果只返回发起者）、`Dashboard.pluginCards`、`Dashboard.pluginMeters`、`daemon.info.pluginSidebar`、`daemon.info.pluginFooter`（指标及可选的仅悬停 `details`）、`daemon.info.planPlacement` |
 | 会话扩展视图 | `session.subscribe` → `Snapshot.meta.extensions`，随后由 `session.patch` 中的 `meta` 整体替换。见[协议](protocol.zh-CN.md#会话扩展视图) |
 | 插件卡片操作（`pluginActionsV1`） | `PluginCard.checklist`（可选的完成进度）、`PluginAction.canUncheck`（可选的取消勾选）、`PluginAction.deleteActionId`（可选的单项删除）、`plugins.act`（按当前卡片与按钮标识执行，结果仅返回发起者） |
+| 单插件重载（`pluginReloadV1`） | `plugins.reload`（按已启用的 ID 重载），`plugins.list` 提供版本和加载状态 |
 | 插件设置（`pluginSettingsV1`） | `plugins.list`（插件 ID、名称、`description`、可选的 `descriptionZh`、状态和已上报的额度项；不运行 Lua）、`plugins.setEnabled`（目标状态；保存 `mogud.json` 并只启停该插件）、`plugins.setUsageSource`（为指定插件启停一条已上报的额度项） |
 | 重载 | `daemon.reload`（无参数；daemon 重读自己的 `mogud.json` 和插件，返回当前运行的插件和逐项错误） |
 | 套餐额度 | `usage.plans`（所有后端实例的当前额度，每个窗口或点数余额一项，同时订阅）、`usage.unsubscribe` |

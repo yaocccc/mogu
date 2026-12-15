@@ -123,6 +123,8 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 Call `daemon.info` first and compare `protocol` with the version you implement (currently `1`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
+The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` and `features` for compatibility decisions. Builds without revision metadata omit the field.
+
 <a id="logical-session-negotiation"></a>
 ### Feature negotiation
 
@@ -137,7 +139,7 @@ Wait for the reply. **Do not assume that requested features were enabled.**
 - `logicalSessionsV1`: refresh `sessions.live`, `sessions.list` and `sessions.dirs` after enabling it.
 - `modelRoutesV1`: use routes only when the reply confirms **both** features.
 
-Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1` and `pluginSettingsV1` directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
+Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1`, `pluginSettingsV1` and `pluginReloadV1` directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
 
 #### Listing and reopening sessions
 
@@ -520,6 +522,10 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 - `name` comes from an optional `-- @name <name>` header comment and defaults to the ID. `description` comes from an optional `-- @description <text>` and defaults to `""`. A nonempty `descriptionZh` from `-- @descriptionZh <text>` overrides the description for Simplified Chinese. Treat all three strings as untrusted display text. Keep using the exact `id` for requests.
 - `enabled` means listed in `mogud.json`; `active` means running. `available` means the source is safe and readable, not that it will load successfully.
 - Optional `PluginInfo.usage` marks a plan-usage subscriber or a plugin with a standalone `-- @usage` line in its leading header comments. This lets clients configure sources even when the plugin is off. The tag does not subscribe; the plugin must still call `mogu.usage.subscribe()` in `setup`.
+
+**Version and reload capability.** When the daemon advertises `pluginReloadV1`, the optional fields on `proto.PluginInfo` distinguish the source version (`version`) from the loaded one (`activeVersion`). Missing versions are unknown. Use `sourceChanged` and `configChanged` for drift, even if the version strings match. The latter also covers an unreadable configuration. The last failed load can set `loadError` to `source`, `config`, `compile`, `setup` or `load`. A running plugin keeps its loaded display metadata until replacement. The daemon never returns fingerprints, private settings or raw Lua diagnostics.
+
+**Reload one plugin.** Send `plugins.reload` with `{"id":"todo"}` (`proto.PluginReloadParams`) only when `pluginReloadV1` is advertised. The ID must already be enabled in the daemon configuration. This replaces one VM for all clients without editing the enable list or restarting its peers. Success returns `proto.PluginList`. A failed replacement retains the previous VM if present. Re-read `plugins.list` after a failure or `plugins.changed`. Never retry a write of unknown outcome automatically. On an older daemon, omit the control.
 
 **Enable or disable a plugin.** `plugins.setEnabled` (for example `{"id":"quota","enabled":true}`) sets a target state; it is not a toggle and `enabled` is required. It affects every client, never installs missing sources and accepts no paths, sources or other settings. The daemon rewrites only the `plugins` list in its own `mogud.json`, keeping other keys, then starts or stops only that plugin, leaving other VMs running. The reply is the updated `PluginList`.
 

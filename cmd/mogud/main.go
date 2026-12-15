@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/version"
 )
 
 func main() {
@@ -80,7 +81,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
-	version := flags.Bool("version", false, "show project version")
+	showVersion := flags.Bool("version", false, "show project version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
 	if err := flags.Parse(own); err != nil {
@@ -89,8 +90,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		}
 		return err
 	}
-	if *version {
-		fmt.Fprintln(out, "mogud", daemon.Version)
+	if *showVersion {
+		fmt.Fprintln(out, "mogud", version.Build())
 		return nil
 	}
 	if *token == "" {

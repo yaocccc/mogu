@@ -58,6 +58,7 @@ type Manager struct {
 	notices   notificationHost
 	mu        sync.RWMutex
 	active    map[string]*instance  // nil after Close
+	failures  map[string]string     // sanitized load categories, replaced with active
 	backend   []BackendSubscription // effective declarations, replaced along with active
 	inputs    inputs                // immutable, shared by all VM callbacks
 }
@@ -113,6 +114,16 @@ func (m *Manager) stage(id string, in inputs, config map[string]any) (*instance,
 // persists the validated ID list in commit, even for an already matching VM.
 // commit runs under lifecycle (not mu) and must not manage plugin lifetimes.
 func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error {
+	return m.updateOne(id, enabled, false, commit)
+}
+
+// ReloadOne replaces just the selected VM, without editing the enabled list.
+// The caller verifies that id is configured while holding the settings lock.
+func (m *Manager) ReloadOne(id string) error {
+	return m.updateOne(id, true, true, func() error { return nil })
+}
+
+func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error) error {
 	if err := ValidateIDs([]string{id}); err != nil {
 		return err
 	}
@@ -129,6 +140,10 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 	}
 	prev := m.active[id]
 	in := m.currentInputs()
+	failures := maps.Clone(m.failures)
+	if failures == nil {
+		failures = make(map[string]string)
+	}
 	var staged *instance
 	if enabled {
 		if prev == nil && len(m.active) >= maxEnabled {
@@ -137,16 +152,22 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 		cfg, err := readConfig(m.dir)
 		if err != nil {
 			m.notices.current.Swap(nil).stopExcept(nil)
+			if reload {
+				failures[id] = loadProblem(err)
+				m.replace(m.active, in, nil, failures)
+			}
 			return err
 		}
 		// A revoked subscription must pass setup again, even when the
 		// original configuration has since been restored.
-		if prev == nil || prev.groupHash != configHash(cfg[id]) ||
+		if reload || prev == nil || prev.groupHash != configHash(cfg[id]) ||
 			(len(prev.payloads) != 0 && m.notices.ctx != nil && m.notices.current.Load().get(id) == nil) {
 			staged, err = m.stage(id, in, cfg[id])
 			if err != nil {
-				if prev != nil {
-					m.replace(m.active, in, map[string]bool{id: true})
+				if prev != nil || reload {
+					failures[id] = loadProblem(err)
+					revoke := prev != nil && prev.groupHash != configHash(cfg[id])
+					m.replace(m.active, in, map[string]bool{id: revoke}, failures)
 				}
 				return err
 			}
@@ -158,14 +179,15 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 		}
 		return errors.New("could not save plugin configuration")
 	}
-	if staged != nil || (!enabled && prev != nil) {
+	if staged != nil || (!enabled && (prev != nil || failures[id] != "")) {
 		next := maps.Clone(m.active)
+		delete(failures, id)
 		if enabled {
 			next[id] = staged
 		} else {
 			delete(next, id)
 		}
-		changed = m.replace(next, in, nil)
+		changed = m.replace(next, in, nil, failures)
 	}
 	return nil
 }
@@ -183,6 +205,7 @@ func (m *Manager) Reload(ids []string) error {
 	}
 	in := m.currentInputs()
 	next := make(map[string]*instance, len(ids))
+	failures := make(map[string]string)
 	var errs []error
 	revoke := make(map[string]bool)
 	var cfg pluginConfig
@@ -200,9 +223,12 @@ func (m *Manager) Reload(ids []string) error {
 			staged, err := m.stage(id, in, cfg[id])
 			if err != nil {
 				errs = append(errs, fmt.Errorf("plugin %s: %w", id, err))
+				failures[id] = loadProblem(err)
 			} else {
 				p = staged
 			}
+		} else {
+			failures[id] = loadProblem(configErr)
 		}
 		if p != nil {
 			next[id] = p
@@ -212,7 +238,7 @@ func (m *Manager) Reload(ids []string) error {
 			}
 		}
 	}
-	changed := m.replace(next, in, revoke)
+	changed := m.replace(next, in, revoke, failures)
 	<-m.lifecycle
 	if changed && m.changed != nil {
 		m.changed()
@@ -223,17 +249,18 @@ func (m *Manager) Reload(ids []string) error {
 func (m *Manager) Close() {
 	m.lifecycle <- struct{}{}
 	defer func() { <-m.lifecycle }()
-	m.replace(nil, inputs{}, nil)
+	m.replace(nil, inputs{}, nil, nil)
 }
 
 // Publish the registry and its HTTP capability together, never waiting for
 // Lua or the network under mu. Emitters must not bind a new target to an old VM.
-func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[string]bool) bool {
+func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[string]bool, failures map[string]string) bool {
 	delivery := m.prepareNotifications(next, revoke)
 	m.mu.Lock()
 	before := m.snapshot()
 	old := m.active
 	m.active = next
+	m.failures = failures
 	m.backend = backendSubscriptions(next)
 	previous := m.notices.current.Swap(delivery)
 	// An update during setup only woke the old VMs. Catch up the new
@@ -435,18 +462,6 @@ func (m *Manager) WantsUsage(instanceID, provider string, items []string) bool {
 		}
 	}
 	return false
-}
-
-func (m *Manager) usageSubscribers() map[string]bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ids := make(map[string]bool)
-	for id, p := range m.active {
-		if p.sources&usageSource != 0 {
-			ids[id] = true
-		}
-	}
-	return ids
 }
 
 // SetAccounts replaces only the account metadata, independent of usage.

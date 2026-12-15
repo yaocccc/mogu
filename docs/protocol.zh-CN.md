@@ -123,6 +123,8 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `1`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
+可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol` 和 `features`。
+
 <a id="协商逻辑会话"></a>
 ### 能力协商
 
@@ -137,7 +139,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`nativeHandoff`、`pluginsV1`、`pluginActionsV1` 和 `pluginSettingsV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1` 和 `pluginReloadV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -520,6 +522,10 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 - `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。简体中文界面优先使用非空的 `descriptionZh`，取自 `-- @descriptionZh <中文简介>`。名称和简介均按不可信文本净化。操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
 - 可选的 `PluginInfo.usage` 标记已订阅套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，便于在停用时也能设置来源。该标记本身不订阅额度，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。
+
+**版本与重载能力。** 声明 `pluginReloadV1` 时，`proto.PluginInfo` 的可选字段 `version` 和 `activeVersion` 分别表示文件版本和运行版本，缺失表示未知。即使版本号一致，也应通过 `sourceChanged` 和 `configChanged` 判断变化。配置不可读时后者也为真。最近一次加载失败可设置 `loadError` 为 `source`、`config`、`compile`、`setup` 或 `load`。运行中的插件保留加载时的展示信息，直到成功替换。协议不返回指纹、私有配置或原始 Lua 报错。
+
+**重载单个插件。** 仅当声明 `pluginReloadV1` 时，才可用 `plugins.reload` 发送 `{"id":"todo"}`（`proto.PluginReloadParams`）。ID 必须已在 daemon 配置中启用。操作只替换该插件的 VM，对所有客户端生效，不改写启用列表，其他插件继续运行。成功返回 `proto.PluginList`。替换失败时保留已有 VM。失败或收到 `plugins.changed` 后重新读取 `plugins.list`。操作结果未知时禁止自动重试。连接旧版 daemon 时隐藏单独重载入口。
 
 **启用或停用插件。** `plugins.setEnabled`（如 `{"id":"quota","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 只改写自己 `mogud.json` 的 `plugins` 列表，保留其他键；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
 

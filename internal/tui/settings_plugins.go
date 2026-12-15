@@ -83,6 +83,12 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 			ID: v.ID, InstanceID: v.InstanceID, Provider: v.Provider, Item: v.Item, Enabled: !v.Enabled,
 		})
 	case proto.PluginInfo:
+		if o.value == "reload" {
+			if v.Enabled && v.Available && slices.Contains(m.info.Features, proto.FeaturePluginReload) {
+				return m.pluginSettingsCall(p, d, proto.MethodPluginsReload, proto.PluginReloadParams{ID: v.ID})
+			}
+			return nil
+		}
 		if v.Available || v.Enabled || v.Active {
 			return m.pluginSettingsCall(p, d, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{
 				ID: v.ID, Enabled: !v.Enabled && !v.Active,
@@ -102,6 +108,10 @@ func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected st
 	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
 	p.options = []option{{value: "enabled", label: m.tr("Plugin status", "插件开关"), detail: state, data: v, hint: entry.hint}}
 	p.options = append(p.options, m.pluginWidgetOptions(v)...)
+	if v.Enabled && v.Available && slices.Contains(m.info.Features, proto.FeaturePluginReload) {
+		p.options = append(p.options, option{value: "reload", label: m.tr("Reload plugin", "重新加载插件"), detail: "↻", data: v,
+			hint: m.tr("Reload only this plugin for all clients. Saved data is retained.", "仅重载此插件，影响所有客户端。已保存的数据会保留。")})
+	}
 	if v.Usage {
 		first := len(p.options)
 		for _, s := range d.sources {
@@ -124,14 +134,56 @@ func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected st
 
 func (m *Model) pluginWarning(v proto.PluginInfo) string {
 	switch {
+	case v.LoadError != "" && v.Active:
+		return m.tr("Reload failed · previous version running", "重载失败 · 仍在运行旧版")
 	case !v.Available:
+		if v.Active {
+			return m.tr("No source · previous version running", "缺源 · 仍在运行旧版")
+		}
 		return m.tr("No source", "缺源")
 	case v.Enabled && !v.Active:
 		return m.tr("Not running", "未运行")
 	case v.Active && !v.Enabled:
 		return m.tr("Running", "运行中")
+	case v.SourceChanged && v.ConfigChanged:
+		return m.tr("Source and config changed · reload", "源码和配置已更改 · 待重载")
+	case v.SourceChanged:
+		return m.tr("Source changed · reload", "源码已更改 · 待重载")
+	case v.ConfigChanged:
+		return m.tr("Config changed · reload", "配置已更改 · 待重载")
 	}
 	return ""
+}
+
+func (m *Model) pluginDiagnostics(v proto.PluginInfo) string {
+	var details []string
+	if !slices.Contains(m.info.Features, proto.FeaturePluginReload) {
+		if v.Active {
+			return m.tr("Update and restart mogud for version checks and individual reloads.", "升级并重启 mogud 后可检查版本并单独重载。")
+		}
+		return ""
+	}
+	if v.LoadError != "" {
+		reason := m.tr("Load failed", "加载失败")
+		switch v.LoadError {
+		case "source":
+			reason = m.tr("Check source and permissions", "请检查源码和文件权限")
+		case "config":
+			reason = m.tr("Check plugins/config.json", "请检查 plugins/config.json")
+		case "compile":
+			reason = m.tr("Lua syntax error", "Lua 语法错误")
+		case "setup":
+			reason = m.tr("Setup failed", "初始化失败")
+		}
+		details = append(details, reason)
+	}
+	if v.Active {
+		details = append(details, m.tr("Running ", "运行 ")+cmp.Or(line(v.ActiveVersion), "—"))
+	}
+	if v.Available {
+		details = append(details, m.tr("File ", "文件 ")+cmp.Or(line(v.Version), "—"))
+	}
+	return strings.Join(details, " · ")
 }
 
 func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status string) {
@@ -147,9 +199,14 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 			name += " · " + id
 		}
 		description := line(v.Description)
-		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: name,
-			detail: render.Variant(v.Enabled, m.tr("On", "开"), m.tr("Off", "关")),
-			hint:   cmp.Or(m.tr(description, line(v.DescriptionZh)), description, m.tr("No description", "暂无描述"))})
+		state := render.Variant(v.Enabled, m.tr("On", "开"), m.tr("Off", "关"))
+		if v.LoadError != "" {
+			state = m.tr("Failed", "失败")
+		} else if v.SourceChanged || v.ConfigChanged {
+			state = m.tr("Changed", "待重载")
+		}
+		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: name, detail: state,
+			hint: cmp.Or(m.tr(description, line(v.DescriptionZh)), description, m.tr("No description", "暂无描述"))})
 	}
 	if len(list.options) == 0 {
 		hint := m.tr("Press r to refresh the daemon's plugins", "按 r 刷新当前 daemon 的插件列表")
@@ -240,6 +297,9 @@ func (m *Model) pluginSettingsReply(r request, msg client.Message) (tea.Cmd, err
 	d.busy = false
 	if msg.Error != nil {
 		d.invalidated = false
+		if r.method == proto.MethodPluginsReload {
+			return tea.Batch(m.warn(m.tr("Reload not confirmed · refreshing status", "重载未确认 · 正在刷新状态")), m.loadPluginSettings(p, d)), nil
+		}
 		status := m.tr("List failed · r retry", "列表获取失败 · r 重试")
 		if r.method != proto.MethodPluginsList {
 			status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
@@ -254,7 +314,13 @@ func (m *Model) pluginSettingsReply(r request, msg client.Message) (tea.Cmd, err
 		return m.loadPluginSettings(p, d), nil // only re-read, never resend a write
 	}
 	d.invalidated = false
-	return updateJSON(msg.Result, func(v proto.PluginList) { m.showPluginSettings(p, v, "") })
+	return receiveJSON(msg.Result, func(v proto.PluginList) tea.Cmd {
+		m.showPluginSettings(p, v, "")
+		if r.method == proto.MethodPluginsReload {
+			return m.notice(m.tr("Plugin reloaded", "插件已重载"))
+		}
+		return nil
+	})
 }
 
 func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
@@ -265,6 +331,8 @@ func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
 		verb = m.tr(" open", " 打开")
 		if o.value == "enabled" {
 			verb = render.Variant(v.Enabled || v.Active, m.tr(" disable", " 停用"), m.tr(" enable", " 启用"))
+		} else if o.value == "reload" {
+			verb = m.tr(" reload", " 重载")
 		}
 	} else if s, ok := o.data.(proto.PluginUsageSource); ok {
 		verb = render.Variant(s.Enabled, m.tr(" disable", " 停用"), m.tr(" enable", " 启用"))
@@ -289,6 +357,17 @@ func pluginSwitchRoom(height int) int {
 	return max(1, height-2)
 }
 
+// Plugin settings target the chat daemon, which can differ from the sidebar's host.
+func (m *Model) pluginSettingsHost() string {
+	key := m.daemonKey()
+	if m.workspace != nil {
+		if label := m.hostNames([]*daemonScope{m.workspace}, true)[key]; label != "" {
+			return label
+		}
+	}
+	return m.hostLabel(key, m.daemonURL, m.info.Hostname, m.opts.DaemonLocal)
+}
+
 func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, height int) []string {
 	t := m.opts.Theme
 	g.optionRight = g.optionLeft + width
@@ -307,18 +386,26 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 	title, hint := m.tr("This TUI only", "仅本机 TUI"), o.hint
 	if detail {
 		if warning := m.pluginWarning(v); warning != "" && height-len(rows) > 2 {
-			rows = append(rows, bold(warning, t.Warning))
+			rows = append(rows, bold(ansi.Truncate(warning, width, "…"), t.Warning))
 		}
 		if _, source := o.data.(proto.PluginUsageSource); source {
 			title = m.tr("Daemon usage", "daemon 用量来源")
-		} else if o.value == "enabled" {
+		} else if o.value == "enabled" || o.value == "reload" {
 			title = m.tr("All clients", "所有客户端")
+			if diagnostic := m.pluginDiagnostics(v); diagnostic != "" {
+				hint = diagnostic + "\n" + hint
+			}
 			if !v.Usage && len(p.options) == 1 {
 				hint += "\n" + m.tr("No additional settings", "暂无其他配置")
 			}
 		} else {
 			// Keep a local option's guidance ahead of long descriptions.
 			hint += "\n" + entry.hint
+		}
+		if _, local := o.data.(proto.PluginWidget); !local {
+			if host := m.pluginSettingsHost(); host != "" {
+				title += " · " + host
+			}
 		}
 		title += " · " + line(v.ID)
 	} else if o.value == "refresh" {

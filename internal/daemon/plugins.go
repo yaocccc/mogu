@@ -32,6 +32,12 @@ func validatePlugins(cfg Config) error {
 	return plugin.ValidateIDs(cfg.Plugins)
 }
 
+// CheckPlugin returns a public source version and a bounded problem code.
+// Checks are local, read-only and do not execute the plugin.
+func CheckPlugin(dir, id string) (version, problem string) {
+	return plugin.Check(dir, id)
+}
+
 func (s *Server) initPlugins() {
 	b := &s.plugins
 	b.slots = make(chan struct{}, 16)

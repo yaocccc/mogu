@@ -144,7 +144,7 @@ func New(cfg Config) (*Server, error) {
 	home, _ := os.UserHomeDir()
 	s := &Server{
 		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
-		info: proto.DaemonInfo{Version: Version, Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
+		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
 			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
@@ -169,7 +169,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -645,7 +645,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.requestReload(p, f.ID)
 		}
 		return
-	case proto.MethodPluginsList, proto.MethodPluginsSetEnabled, proto.MethodPluginsSetUsageSource:
+	case proto.MethodPluginsList, proto.MethodPluginsReload, proto.MethodPluginsSetEnabled, proto.MethodPluginsSetUsageSource:
 		s.requestPluginSettings(p, f)
 		return
 	case proto.MethodPluginsRun:

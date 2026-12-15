@@ -14,7 +14,11 @@ import (
 // memory allocations, parsing or long-running Go library functions.
 const budget = 100 * time.Millisecond
 
-var errLua = errors.New("Lua execution failed")
+var (
+	errLua     = errors.New("Lua execution failed")
+	errCompile = errors.New("cannot compile plugin")
+	errSetup   = errors.New("setup failed")
+)
 
 // maxArrayIndex caps gopher-lua's dense array part. Its default (2^26) pads
 // the array with nils up to any positive integer key below it, so ordinary
@@ -44,6 +48,7 @@ type vm struct {
 	actions     map[string]*lua.LFunction // private callbacks, never slash commands
 	events      map[string]*lua.LFunction
 	payloads    map[string]bool
+	meta        Info // public metadata from the exact source this VM loaded
 	scriptHash  [sha256.Size]byte
 	groupHash   [sha256.Size]byte
 	renderers   [cardAreas][]renderer
@@ -73,11 +78,12 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 		payloads: make(map[string]bool), scriptHash: sha256.Sum256(b), groupHash: configHash(config),
 	}
 	var out snapshot
+	v.meta.metadata(b)
 	err = v.execute(context.Background(), func() error {
 		openLibraries(L)
 		chunk, err := L.Load(bytes.NewReader(b), id)
 		if err != nil {
-			return errors.New("cannot compile plugin")
+			return errCompile
 		}
 		if v.call(chunk, 1) != nil {
 			return errLua
@@ -85,6 +91,10 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 		spec, ok := L.Get(-1).(*lua.LTable)
 		if !ok || spec.RawGetString("id") != lua.LString(id) {
 			return errors.New("plugin ID mismatch")
+		}
+		// Older plugins may only advertise a version in the returned table.
+		if version, ok := spec.RawGetString("version").(lua.LString); ok && v.meta.Version == "" && validVersion.MatchString(string(version)) {
+			v.meta.Version = string(version)
 		}
 		setup, ok := spec.RawGetString("setup").(*lua.LFunction)
 		if !ok {
@@ -103,7 +113,7 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 		err = v.call(setup, 0, v.api())
 		v.registering = false
 		if err != nil {
-			return errors.New("setup failed")
+			return errSetup
 		}
 		out, err = v.render()
 		return err

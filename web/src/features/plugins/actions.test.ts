@@ -206,6 +206,35 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
+  it('keeps keyboard focus on a remaining checkbox without stealing a later selection', async () => {
+    const env = await setup()
+    const w = mount(env.panel, { attachTo: document.body })
+    const publish = (actions: PluginCard['actions']) => env.sock().event(Events.PluginSidebarChanged, { items: [
+      { ...card, checklist: true, actions },
+    ] })
+    const first = { id: 'one', text: 'First', label: 'Check', checked: false, deleteActionId: 'delete-one' }
+    const second = { id: 'two', text: 'Second', label: 'Check', checked: false }
+    const boxes = () => w.findAll<HTMLButtonElement>('[role="checkbox"]')
+    publish([first, second])
+    await nextTick()
+    boxes()[0].element.focus()
+    await boxes()[0].trigger('click', { detail: 0 })
+    boxes()[1].element.focus()
+    await env.reply(Methods.PluginsAct, {})
+    publish([{ ...first, id: 'reopen', checked: true, canUncheck: true, deleteActionId: 'delete-done' }, second])
+    await nextTick()
+    expect(document.activeElement).toBe(boxes()[1].element)
+    const del = w.get<HTMLButtonElement>('[data-testid="plugin-delete"]')
+    del.element.focus()
+    await del.trigger('click', { detail: 0 })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'delete-done' })
+    publish([second])
+    await nextTick()
+    expect(document.activeElement).toBe(boxes()[0].element)
+    expect(boxes()[0].text()).toContain('Second')
+    w.unmount()
+  })
+
   it('counts only a declared checklist, keeping checked rows and no export or numbering', async () => {
     const env = await setup()
     const { dash } = await import('../dashboard/state')

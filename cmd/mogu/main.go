@@ -39,7 +39,7 @@ func run(args []string, out, stderr io.Writer) error {
 		return err
 	}
 	if showVersion {
-		fmt.Fprintf(out, "mogu %s (protocol %d)\n", version.Version, proto.Version)
+		fmt.Fprintf(out, "mogu %s (protocol %d)\n", version.Build(), proto.Version)
 		return nil
 	}
 	if f.NArg() != 0 || opts.File != "" && opts.Continue {

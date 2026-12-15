@@ -188,6 +188,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 #### 2026-12-16
 
 - **Codex results** show each file’s changes and outcome in the TUI and Web. Unknown items keep their type and position when available.
+- **Plugin controls** include version checks and individual reloads in `/setting plugins` and offline checks in `mogud doctor`.
 
 ### Future directions
 

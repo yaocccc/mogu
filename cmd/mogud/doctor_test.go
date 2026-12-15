@@ -101,3 +101,30 @@ func TestDoctorProblems(t *testing.T) {
 	r = doctorJSON(t, false)
 	require.That(t, strings.Contains(r.Problem, "0700"), r)
 }
+
+func TestDoctorPluginsWithoutExecution(t *testing.T) {
+	dir := doctorHome(t)
+	writeConfigFile(t, dir, `{"plugins":["demo"]}`)
+	check := func(problem string) {
+		t.Helper()
+		r := doctorJSON(t, problem == "")
+		require.That(t, len(r.Plugins) == 1 && r.Plugins[0].ID == "demo" && r.Plugins[0].Problem == problem, r)
+	}
+	check("source")
+	plugins := filepath.Join(dir, "plugins")
+	require.NoError(t, os.Mkdir(plugins, 0700))
+	source := filepath.Join(plugins, "demo.lua")
+	require.NoError(t, os.WriteFile(source, []byte("DO_NOT_PRINT [invalid"), 0600))
+	check("compile")
+	require.NoError(t, os.WriteFile(source, []byte("-- @version 1.4.1\nerror('DO_NOT_PRINT')"), 0600))
+	r := doctorJSON(t, true)
+	require.That(t, r.Plugins[0].Version == "1.4.1")
+	data := filepath.Join(dir, "plugin-data")
+	_, err := os.Stat(data)
+	require.That(t, os.IsNotExist(err))
+	require.NoError(t, os.Mkdir(data, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "demo.json"), []byte("DO_NOT_PRINT"), 0600))
+	check("state")
+	require.NoError(t, os.WriteFile(filepath.Join(plugins, "config.json"), []byte("DO_NOT_PRINT"), 0600))
+	check("config")
+}

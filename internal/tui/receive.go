@@ -264,7 +264,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodSessionUnsubscribe && r.tab != 0 && m.workspace != nil && m.cur.unlisted() {
 		return m.followChat(m.workspace.item()), nil
 	}
-	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsSetEnabled || r.method == proto.MethodPluginsSetUsageSource {
+	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled || r.method == proto.MethodPluginsSetUsageSource {
 		return m.pluginSettingsReply(r, msg)
 	}
 	t := m.requestTab(r)

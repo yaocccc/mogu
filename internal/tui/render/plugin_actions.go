@@ -50,7 +50,8 @@ func (b PluginButton) HoverRow(line string, x int, th config.Theme) string {
 	return rowHighlight(line, b.Width, th)
 }
 
-func interactiveRows(c view.PluginCard, enabled bool) []view.PluginAction {
+// InteractiveRows returns only fully actionable, well-formed cards.
+func InteractiveRows(c view.PluginCard, enabled bool) []view.PluginAction {
 	if !enabled || c.ID == "" || len(c.Actions) > 10 {
 		return nil
 	}
@@ -144,7 +145,7 @@ func pluginActionRows(id string, a view.PluginAction, w int, th config.Theme, co
 }
 
 func pluginWidget(c view.PluginCard, enabled bool) dashboardWidget {
-	actions := interactiveRows(c, enabled)
+	actions := InteractiveRows(c, enabled)
 	icon, scope := "◇ ", ""
 	// The heading and rows always describe the same validated snapshot.
 	if enabled && c.Checklist && len(actions) == len(c.Actions) {

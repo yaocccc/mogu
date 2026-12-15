@@ -96,7 +96,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
 	pluginTotal := 0
 	for _, card := range context.Plugins {
-		if actions := interactiveRows(card, context.PluginActions); len(actions) > 0 {
+		if actions := InteractiveRows(card, context.PluginActions); len(actions) > 0 {
 			pluginTotal += len(actions)
 			if len(context.Plugins) != 1 || !checklist(actions) {
 				pluginTotal++
@@ -309,7 +309,7 @@ func (v *sidebarView) plugins() {
 		row++
 	}
 	for _, card := range v.ctx.Plugins {
-		actions := interactiveRows(card, v.ctx.PluginActions)
+		actions := InteractiveRows(card, v.ctx.PluginActions)
 		list := checklist(actions)
 		if len(v.ctx.Plugins) != 1 || !list {
 			add(paint(fit(oneLine(card.Title), width), v.theme.Accent))

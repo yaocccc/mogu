@@ -65,7 +65,7 @@ func TestPluginChecklistStyleAndProgress(t *testing.T) {
 	card.Checklist = false
 	require.That(t, pluginWidget(card, true).scope == "", "ordinary buttons gained progress")
 	card.Actions[0].CanUncheck = true
-	require.That(t, interactiveRows(card, true) == nil, "canUncheck accepted on an ordinary button")
+	require.That(t, InteractiveRows(card, true) == nil, "canUncheck accepted on an ordinary button")
 }
 
 func TestPluginChecklistGreenCheck(t *testing.T) {
@@ -103,10 +103,10 @@ func TestPluginChecklistDeleteControl(t *testing.T) {
 	}
 	c.Actions[0].Checked = nil
 	c.Checklist = false
-	require.That(t, interactiveRows(c, true) == nil, "accepted delete on a non-checkbox row")
+	require.That(t, InteractiveRows(c, true) == nil, "accepted delete on a non-checkbox row")
 	c.Actions[0] = a
 	c.Actions[0].DeleteActionID = a.ID
-	require.That(t, interactiveRows(c, true) == nil, "ambiguous delete target")
+	require.That(t, InteractiveRows(c, true) == nil, "ambiguous delete target")
 }
 
 func TestPluginChecklistSidebarPadding(t *testing.T) {

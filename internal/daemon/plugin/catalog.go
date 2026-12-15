@@ -1,9 +1,11 @@
 package plugin
 
 import (
+	"crypto/sha256"
 	"errors"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -16,7 +18,28 @@ type Info struct {
 	Enabled, Active, Available           bool
 	// Usage marks a plugin that consumes usage data: a standalone "@usage"
 	// tag in its source header, or a live VM subscribed to usage.
-	Usage bool
+	Usage                        bool
+	Version, ActiveVersion       string
+	SourceChanged, ConfigChanged bool
+	LoadError                    string
+}
+
+var validVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+_-]{0,47}$`)
+
+// Keep Lua diagnostics, private paths, config values and fingerprints local.
+func loadProblem(err error) string {
+	switch {
+	case errors.Is(err, invalidSource):
+		return "source"
+	case errors.Is(err, errPluginConfig):
+		return "config"
+	case errors.Is(err, errCompile):
+		return "compile"
+	case errors.Is(err, errSetup):
+		return "setup"
+	default:
+		return "load"
+	}
 }
 
 // Limit both directory traversal and total source bytes read. Configured and
@@ -32,12 +55,22 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 	for _, id := range configured {
 		ids[id] = Info{Enabled: true}
 	}
-	usage := m.usageSubscribers()
-	for _, id := range m.IDs() {
+	// The metadata, subscriptions and digests are immutable after setup.
+	// Never hold the registry lock across filesystem reads or inspect Lua here.
+	m.mu.RLock()
+	active, failures := m.active, m.failures
+	m.mu.RUnlock()
+	for id, p := range active {
 		info := ids[id]
 		info.Active = true
-		info.Usage = usage[id]
+		info.ActiveVersion = p.meta.Version
+		info.Usage = p.sources&usageSource != 0
 		ids[id] = info
+	}
+	var cfg pluginConfig
+	var configErr error
+	if len(active) > 0 {
+		cfg, configErr = readConfig(m.dir)
 	}
 	// A missing or unsafe directory still permits disabling a saved plugin.
 	root, err := pluginRoot(m.dir)
@@ -66,10 +99,30 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		info := ids[id]
 		info.ID, info.Name = id, id
+		p := active[id]
+		if info.Enabled || info.Active {
+			info.LoadError = failures[id]
+		}
 		if root != nil {
 			if src, err := readSource(root, id); err == nil {
 				info.Available = true
 				info.metadata(src)
+				info.SourceChanged = p != nil && p.scriptHash != sha256.Sum256(src)
+				if p != nil && !info.SourceChanged && info.Version == "" {
+					info.Version = info.ActiveVersion
+				}
+			}
+		}
+		if p != nil {
+			info.ConfigChanged = configErr != nil || p.groupHash != configHash(cfg[id])
+			// Never advertise an untried file's commands as the running plugin.
+			if info.SourceChanged || !info.Available {
+				info.Name = id
+				if p.meta.Name != "" {
+					info.Name = p.meta.Name
+				}
+				info.Description, info.DescriptionZh = p.meta.Description, p.meta.DescriptionZh
+				info.Usage = p.meta.Usage || p.sources&usageSource != 0
 			}
 		}
 		if info.Available || info.Enabled || info.Active {
@@ -105,6 +158,10 @@ func (info *Info) metadata(src []byte) {
 			continue
 		}
 		switch comment[:i] {
+		case "@version":
+			if validVersion.MatchString(value) {
+				info.Version = value
+			}
 		case "@name":
 			if len(value) <= 96 {
 				info.Name = value

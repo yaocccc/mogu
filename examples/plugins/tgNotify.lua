@@ -1,4 +1,5 @@
 -- @name Telegram Notify
+-- @version 0.1.0
 -- @description Send turn results, input requests and approvals to Telegram. Configure tg_token and tg_chat in this plugin’s group in plugins/config.json.
 -- @descriptionZh 把完成、失败、中止、等待输入和审批事件发到 Telegram。需在 plugins/config.json 中以本插件 ID 为名的分组里配置 tg_token 和 tg_chat。
 -- Mogu supplies the standard event and sends the JSON POST. This script owns

@@ -23,6 +23,7 @@ export const Methods = {
   PluginsRun: 'plugins.run',
   PluginsAct: 'plugins.act',
   PluginsList: 'plugins.list',
+  PluginsReload: 'plugins.reload',
   PluginsSetEnabled: 'plugins.setEnabled',
   PluginsSetUsageSource: 'plugins.setUsageSource',
   DaemonReload: 'daemon.reload',
@@ -298,6 +299,15 @@ export interface PluginInfo {
   active: boolean
   available: boolean
   usage?: boolean
+  version?: string
+  activeVersion?: string
+  sourceChanged?: boolean
+  configChanged?: boolean
+  loadError?: string
+}
+
+export interface PluginReloadParams {
+  id: string
 }
 
 /** pluginSettingsV1: one reported quota item of a usage plugin; label is display-only. */
@@ -310,7 +320,7 @@ export interface PluginUsageSource {
   enabled: boolean
 }
 
-/** plugins.list and every plugins.set* reply. */
+/** plugins.list, plugins.reload and every plugins.set* reply. */
 export interface PluginList {
   plugins: PluginInfo[]
   usageSources?: PluginUsageSource[]
@@ -346,6 +356,7 @@ export interface DaemonInfo {
   /** pluginsV1: "floating" or "sidebar" enables legacy meta.plan only. */
   planPlacement?: string
   version: string
+  buildRevision?: string
   protocol: number
   pid: number
   hostname: string
@@ -1092,6 +1103,7 @@ interface Calls {
   [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
   [Methods.PluginsAct]: [PluginActParams, PluginRunResult]
   [Methods.PluginsList]: [undefined, PluginList]
+  [Methods.PluginsReload]: [PluginReloadParams, PluginList]
   [Methods.PluginsSetEnabled]: [PluginSetEnabledParams, PluginList]
   [Methods.PluginsSetUsageSource]: [PluginSetUsageSourceParams, PluginList]
   [Methods.DaemonReload]: [undefined, ReloadResult]

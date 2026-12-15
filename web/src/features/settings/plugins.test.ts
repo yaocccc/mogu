@@ -230,6 +230,33 @@ describe('plugin settings', () => {
     expect(pending(Methods.PluginsSetEnabled).map((f) => f.params)).toEqual([{ id: 'stray', enabled: false }])
   })
 
+  it('shows the active and file versions, reloads just the selected plugin and refreshes on failure', async () => {
+    const { pending, reply, fail, show, count } = await setup({ features: [...FEATURES.features, 'pluginReloadV1'] })
+    const w = await show()
+    const demo = { id: 'demo', name: 'Demo', description: 'old', active: true, enabled: true, available: true,
+      version: '2.0', activeVersion: '1.0', sourceChanged: true }
+    await reply(Methods.PluginsList, list({ plugins: [demo] }))
+    expect(w.get('[data-plugin-status]').text()).toBe('Reload needed')
+    expect(w.get('[data-file-version]').text()).toBe('File 2.0')
+    expect(w.get('[data-running-version]').text()).toBe('Running 1.0')
+    const reload = () => w.get('[data-plugin-reload]')
+    await reload().trigger('click')
+    expect(pending(Methods.PluginsReload).map(f => f.params)).toEqual([{ id: 'demo' }])
+    expect(reload().attributes('disabled')).toBeDefined()
+    expect(w.get('[data-plugin-toggle]').attributes('disabled')).toBeDefined()
+    await fail(Methods.PluginsReload, Codes.Backend)
+    await reply(Methods.PluginsList, list({ plugins: [{ ...demo, loadError: 'compile' }] }))
+    expect(w.get('[data-plugin-status]').text()).toMatch(/Previous version/)
+    expect(w.get('[data-plugin-diagnostic]').text()).toContain('Lua syntax error')
+    expect(count(Methods.PluginsReload)).toBe(1)
+    await reload().trigger('click')
+    await reply(Methods.PluginsReload, list({ plugins: [{ ...demo, sourceChanged: false, activeVersion: '2.0' }] }))
+    expect(w.get('[data-running-version]').text()).toBe('Running 2.0')
+    expect(w.find('[data-plugin-diagnostic]').exists()).toBe(false)
+    expect(count(Methods.PluginsSetEnabled)).toBe(0)
+    w.unmount()
+  })
+
   it('shares each Dashboard switch with the layout and retains saved preferences across unloads', async () => {
     const widgets = [{ kind: 'meter', id: 'devFlow', title: 'Quota' }]
     const { count, reply, show, sock } = await setup({ ...FEATURES, pluginWidgets: widgets })

@@ -4,6 +4,10 @@
 
 - Native Codex `fileChange` results now show per-file patches and outcomes in the TUI and Web. Unknown history items remain visible with a safe type tag and position.
 - TUI 和 Web 按文件展示原生 Codex `fileChange` 的差异和结果。未知历史条目逐条保留，附带可安全显示的类型和位置。
+- Check plugin versions, spot local changes and reload one enabled plugin in `/setting plugins`. `mogud doctor` checks enabled plugins offline. Builds can show a short revision alongside their version.
+- `/setting plugins` 可核对版本、查看文件变化并单独重载一个已启用的插件。`mogud doctor` 离线检查已启用的插件。构建版本可附带短修订号。
+- Scripts parsing `mogu --version` or `mogud --version` should allow an optional Git revision with a possible `-dirty` suffix. The protocol version remains 1.
+- 解析 `mogu --version` 或 `mogud --version` 的脚本需要兼容可选的 Git 修订号和 `-dirty` 后缀。协议版本仍为 1。
 - Plan (`plan`) replaces `planTodos` and Quota (`quota`) replaces `planUsage`. Both clients use the headings `PLAN`, `TODO` and `QUOTA` in both languages. The Todo Dashboard card shows the number completed out of the total.
 - Plan（`plan`）和 Quota（`quota`）分别接替 `planTodos` 和 `planUsage`。两端的中英文标题统一为 `PLAN`、`TODO`、`QUOTA`，Todo 首页卡片右侧显示已完成数和总数。
 - Move or hide each plugin card independently in `/setting dashboard`. Use `/setting plugins` → **Todo** to choose Dashboard and sidebar visibility separately on this client.

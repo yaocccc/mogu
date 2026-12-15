@@ -1,5 +1,6 @@
 -- @usage
 -- @name Quota
+-- @version 0.1.0
 -- @description Show remaining weekly quotas on the Dashboard and sidebar footer. Open the footer for other windows and credit balances.
 -- @descriptionZh 在首页和侧栏底部显示每周剩余额度。其他时间窗口和点数余额可在底栏浮窗查看。
 -- Install as <state-dir>/plugins/quota.lua and enable "quota"

@@ -1,4 +1,5 @@
 -- @name Todo
+-- @version 0.5.0
 -- @description Share tasks across sessions. Add with /todo. Click to complete or reopen. Delete one task at the end of its row. /todo_clear done clears completed tasks and /todo_clear clears all.
 -- @descriptionZh 跨会话共享任务清单。用 /todo 添加，点击完成，再点恢复。点行尾叉号删除单项，/todo_clear done 清理已完成项，/todo_clear 清空全部。
 -- All clients of this daemon share the list. Do not put secrets in tasks.
