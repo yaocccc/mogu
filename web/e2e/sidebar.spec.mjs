@@ -1315,17 +1315,24 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       stage = 3
       // The view moves on as soon as "next step" is submitted. Let that turn
       // settle, or Enter can arrive while the composer still holds the send.
+      const replies = page.getByTestId('transcript').getByText('Fixture prompt completed', { exact: true })
+      await replies.first().waitFor({ timeout: 15000 })
       await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
       await send(page, 'finish steps')
       await until(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
       await until(async () => (await heading.textContent()) === '8/8 All done', 15000, 'completed plan folds')
+      const completedAt = Date.now()
       assert.equal(await heading.getAttribute('aria-expanded'), 'false')
       assert.equal(await page.getByTestId('todo-step').count(), 0)
+      // Plan completion precedes the final reply. Compare the idle composer
+      // on both sides of dismissal, excluding transient dispatch status rows.
+      await replies.nth(1).waitFor({ timeout: 15000 })
+      await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
+      assert.ok(await heading.isVisible())
       shots.push(await shot(page, 'bottom-todo-complete-' + look.name))
       // A completed plan stays a few seconds, then frees its room.
-      const editor = async () => (await page.locator('textarea').first().boundingBox())?.y
+      const editor = () => page.getByTestId('composer-input').evaluate(el => el.getBoundingClientRect().top)
       const editorY = await editor()
-      const completedAt = Date.now()
       await page.getByTestId('todo').waitFor({ state: 'detached', timeout: 10000 })
       const lingered = Date.now() - completedAt
       assert.ok(lingered > 3000, `hid after ${lingered}ms`)
