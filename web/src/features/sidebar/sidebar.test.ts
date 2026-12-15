@@ -381,6 +381,25 @@ it('appends pages on demand, preserves them on background refresh and restarts a
   picker.unmount()
 })
 
+it('keeps the selected session when loading an older parent moves a fork', async () => {
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const input = picker.get('[data-testid="resume-filter"]')
+  const sessions = Array.from({ length: 20 }, (_, i) => sum('', {
+    logicalId: 's' + i, name: 'Session ' + i, parentLogicalId: i === 0 ? 'parent' : undefined,
+  }))
+  await env.reply(Methods.SessionsList, { total: 21, sessions, next: 'page2' })
+  for (let i = 0; i < 17; i++) await input.trigger('keydown', { key: 'ArrowDown' })
+  const selected = () => picker.get('[aria-selected="true"]').text()
+  expect(selected()).toContain('Session 17')
+  expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'page2' })
+  await env.reply(Methods.SessionsList, { total: 21, sessions: [sum('', { logicalId: 'parent', name: 'Parent' })] })
+  expect(selected()).toContain('Session 17')
+  await input.trigger('keydown', { key: 'Enter' })
+  expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 's17' })
+  picker.unmount()
+})
+
 it('only enumerates the full archive for explicit clear, never confirming a partial or filtered set', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([], { features: ['logicalSessionsV1'] })
@@ -901,6 +920,53 @@ describe('project selection', () => {
 })
 
 describe('Sidebar component', () => {
+  it('keeps expanded pages across chat switches and rejects replies from the previous connection', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const { connection } = await import('@/stores/connection')
+    const w = mount((await import('./Sidebar.vue')).default)
+    await vi.advanceTimersByTimeAsync(200)
+    const first = { total: 22, sessions: Array.from({ length: 20 }, (_, i) => sum('/p/' + i)), next: 'more' }
+    await env.reply(Methods.SessionsList, first)
+    const button = w.get('[data-testid="recent-load-more"]')
+    await button.trigger('click')
+    await button.trigger('click')
+    await env.reply(Methods.SessionsList, { total: 22, sessions: [sum('/p/20'), sum('/p/21')] })
+    const count = () => w.findAll('[data-testid="history-row"]').length
+    expect(count()).toBe(22)
+    env.daemonStore.daemon.historyVersion++
+    await vi.advanceTimersByTimeAsync(200)
+    expect(env.pending(Methods.SessionsList)).toBeDefined()
+    env.workspace.pinWorkspace(connection.url)
+    await nextTick()
+    expect(count()).toBe(22)
+    await env.reply(Methods.SessionsList, { total: 1, sessions: [sum('/stale')] })
+    expect(count()).toBe(22)
+    let resolve!: (page: typeof first) => void
+    const background = vi.fn().mockReturnValue(new Promise<typeof first>(done => { resolve = done }))
+    env.workspace.pinned.value!.call = background
+    await vi.advanceTimersByTimeAsync(200)
+    // A guest reconnect does not replace the pinned workspace socket.
+    connection.generation++
+    resolve({ ...first, sessions: [sum('/p/updated'), ...first.sessions.slice(1)] })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(background).toHaveBeenCalledTimes(1)
+    expect(count()).toBe(22)
+    expect(w.get('[data-testid="history"]').text()).toContain('updated')
+    env.workspace.pinned.value = null
+    await vi.advanceTimersByTimeAsync(200)
+    await env.reply(Methods.SessionsList, first)
+    expect(count()).toBe(22)
+    env.workspace.setCwd('/other')
+    await nextTick()
+    expect(count()).toBe(0)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '/other' })
+    await env.reply(Methods.SessionsList, first)
+    expect(count()).toBe(5)
+    w.unmount()
+  })
+
   it('paginates recents by 20 without hiding a running session on a later page', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })

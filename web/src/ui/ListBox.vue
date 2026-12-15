@@ -6,7 +6,13 @@ import { ref, watch } from 'vue'
  * A keyboard-navigable option list. Up/Down move, Enter chooses, Esc
  * cancels. Pass `items` and render each with the default slot.
  */
-const props = withDefaults(defineProps<{ items: T[]; selected?: number; maxHeight?: string; empty?: string }>(), { selected: 0, maxHeight: '18rem' })
+const props = withDefaults(defineProps<{
+  items: T[]
+  itemKey?: (item: T) => string
+  selected?: number
+  maxHeight?: string
+  empty?: string
+}>(), { selected: 0, maxHeight: '18rem' })
 const emit = defineEmits<{ choose: [item: T, index: number]; cancel: []; 'update:selected': [number] }>()
 const cur = ref(props.selected)
 const list = ref<HTMLElement | null>(null)
@@ -16,8 +22,15 @@ watch(
   (v) => (cur.value = v),
 )
 watch(
-  () => props.items.length,
-  (n) => {
+  [() => props.items, () => props.items.length],
+  ([items, n], [previous]) => {
+    // A newly loaded page can reorder existing rows (e.g. a fork's parent).
+    const key = props.itemKey
+    if (key && cur.value < previous.length) {
+      const selected = key(previous[cur.value])
+      const index = items.findIndex(item => key(item) === selected)
+      if (index >= 0) cur.value = index
+    }
     if (cur.value >= n) cur.value = Math.max(0, n - 1)
   },
 )
@@ -54,13 +67,13 @@ defineExpose({ onKey, move })
     <div v-if="!items.length && empty" class="px-3 py-2 text-sm text-dim">{{ empty }}</div>
     <div
       v-for="(item, i) in items"
-      :key="i"
+      :key="itemKey ? itemKey(item) : i"
       role="option"
       :data-index="i"
       :aria-selected="i === cur"
       class="mx-1 cursor-pointer rounded-md px-2.5 py-1.5 text-sm"
       :class="i === cur ? 'bg-selected text-fg' : 'text-fg hover:bg-hover'"
-      @mouseenter="cur = i"
+      @mousemove="cur = i"
       @mousedown.prevent="emit('choose', item, i)"
     >
       <slot :item="item" :index="i" :active="i === cur" />

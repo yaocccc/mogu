@@ -103,7 +103,7 @@ const chip = (on: boolean) =>
           :aria-label="name(th)"
           :tabindex="ui.theme === th.id ? 0 : -1"
           :data-theme-option="th.id"
-          class="flex h-9 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-[13px] transition-colors sm:text-xs"
+          class="flex h-9 min-w-0 items-center gap-1 rounded-md px-1 text-left text-[13px] transition-colors sm:text-xs"
           :class="chip(ui.theme === th.id)"
           :title="name(th)"
           @click="pick(th.id)"

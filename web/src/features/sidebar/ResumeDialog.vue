@@ -15,7 +15,7 @@ import { ActionMenu, ListBox, Modal } from '@/ui'
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
 import ConfirmDialog from './ConfirmDialog.vue'
-import { summaryTitle, threadRows, type HistoryRow } from './history'
+import { keyOf, summaryTitle, threadRows, type HistoryRow } from './history'
 
 /** /resume: browse current, cross-project or archived sessions. */
 const props = defineProps<{ cwd: string }>()
@@ -318,6 +318,7 @@ function scrolled(e: Event) {
         ref="list"
         :key="scope"
         :items="rows"
+        :item-key="row => keyOf(row.summary)"
         class="min-h-0"
         max-height="100%"
         :empty="searching ? t('Searching…', '搜索中…') : filter ? t('No matching sessions', '没有匹配的会话') : archived ? t('No archived sessions', '暂无已归档会话') : t('No saved sessions found', '暂未找到历史会话')"

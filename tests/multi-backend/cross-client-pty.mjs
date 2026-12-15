@@ -63,12 +63,14 @@ export function terminal() {
     async resume(logicalId) {
       assert.ok(logicalId)
       await keys('/resume\r')
-      await until(screen, s => /Resume session/.test(s) && !s.includes('Loading…'), 'resume list')
+      const tabs = /project.*all.*archived/i
+      await until(screen, s => tabs.test(s) && !s.includes('Loading…'), 'resume list')
       const prefix = logicalId.slice(0, 16)
       await keys(prefix)
-      await until(screen, s => s.includes(prefix), 'filter by native session index ID')
+      // The search box updates before the debounced daemon query completes.
+      await until(screen, s => s.includes(prefix) && !/Searching…|Loading…|No matches/.test(s), 'filter by native session index ID')
       await keys('\r')
-      await until(screen, s => !/Resume session/.test(s), 'resume picker dismissed')
+      await until(screen, s => !tabs.test(s), 'resume picker dismissed')
     },
     selectCodex() { return this.select('cx · codex-fixture') },
     async select(label) {
@@ -76,7 +78,7 @@ export function terminal() {
       // Model IDs alone are ambiguous. The selected backend tab is shown only
       // by color, so use the All tab, where every model row sits under its
       // backend heading, and select the row under the wanted heading.
-      const hint = 'Tab backend'
+      const hint = 'tab backend'
       const cells = s => s.split('\n').map(r => r.match(/│([^│]*)│\s*$/)?.[1]?.trim() ?? '')
       const grouped = s => ['cx', 'pi'].every(b => cells(s).includes(b))
       // The cursor row starts with the ▎ gutter; ✓ marks the chosen route.

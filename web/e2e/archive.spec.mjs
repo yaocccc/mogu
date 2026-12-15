@@ -46,16 +46,23 @@ test('clear the entire archive of 34 native Pi sessions', async t => {
   await page.getByTestId('open-resume').click()
   await page.getByTestId('resume-all').click()
   const rows = page.getByRole('option').filter({ hasText: 'Archive sample' })
+  await rows.nth(19).waitFor({ state: 'attached' })
+  assert.equal(await rows.count(), 20)
+  await page.getByRole('listbox').evaluate(el => { el.scrollTop = el.scrollHeight })
   await rows.nth(files.length - 1).waitFor({ state: 'attached' })
   for (let n = files.length; n > 0; n--) {
+    // Hiding a row invalidates the cursor. A full page can still contain
+    // 20 rows after the refresh, so wait for the specific title to leave.
+    const title = (await rows.first().innerText()).match(/Archive sample \d+/)[0]
     await rows.first().getByTestId('resume-more').click()
     await page.getByTestId('menu-archive').click()
     await page.getByTestId('confirm-yes').click()
-    await rows.nth(n - 1).waitFor({ state: 'detached' })
+    await page.getByRole('listbox').getByText(title, { exact: true }).waitFor({ state: 'detached' })
   }
   await page.getByTestId('resume-archived').click()
-  await rows.nth(files.length - 1).waitFor({ state: 'attached' })
-  assert.equal(await page.getByRole('option').count(), files.length)
+  // Clear must include the unseen second page too.
+  await rows.nth(19).waitFor({ state: 'attached' })
+  assert.equal(await rows.count(), 20)
   assert.equal(archived.size, files.length)
   assert.ok(files.every(file => existsSync(file)))
   await page.getByTestId('resume-clear').click()

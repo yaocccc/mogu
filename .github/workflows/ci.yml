@@ -55,7 +55,10 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      # Encrypted transport, pairing and reconnection against a sandboxed
-      # mogud with the fake Pi; uses the runner's Chrome, downloads no browser.
-      - name: Browser e2e (secure transport)
-        run: MOGU_CHROMIUM="$(command -v google-chrome)" npm run e2e -- e2e/secure.spec.mjs
+      # Keep each suite's simulated sessions, projects and pairings isolated.
+      - name: Browser e2e (transport, history, archives and daemon switching)
+        run: |
+          export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
+          for suite in secure archive sidebar daemons; do
+            npm run e2e -- "e2e/$suite.spec.mjs"
+          done

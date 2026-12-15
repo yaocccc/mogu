@@ -496,6 +496,42 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await context.close()
 })
 
+test('resume opens the keyboard selection after an older parent arrives on page two', async t => {
+  const sessions = Array.from({ length: 20 }, (_, i) => ({
+    logicalId: 's' + i, name: 'Session ' + i, cwd: '/p', modified: 30 - i,
+    parentLogicalId: i === 0 ? 'parent' : undefined,
+  }))
+  let release, opened
+  const second = new Promise(resolve => { release = resolve })
+  const { context, page } = await site.open(undefined, { routeRPC: () => ({
+    async request({ id, method, params }) {
+      if (method === 'session.open') {
+        opened = params.logicalId
+        return { id, error: { code: 'not_found', message: 'fixture' } }
+      }
+      if (method !== 'sessions.list' || params.cwd || params.logicalIds) return
+      if (!params.cursor) return { id, result: { total: 21, next: 'page2', sessions } }
+      await second
+      return { id, result: { total: 21, sessions: [{ logicalId: 'parent', name: 'Parent', cwd: '/p', modified: 2 }] } }
+    },
+  }) })
+  t.after(() => { release(); return context.close() })
+  await page.getByTestId('open-resume').click()
+  await page.getByTestId('resume-all').click()
+  const list = page.getByRole('listbox')
+  const input = page.getByTestId('resume-filter')
+  await list.getByRole('option').nth(19).waitFor({ state: 'attached' })
+  for (let i = 0; i < 17; i++) await input.press('ArrowDown')
+  const selected = list.locator('[aria-selected="true"]')
+  assert.match(await selected.innerText(), /Session 17/)
+  release()
+  await list.getByRole('option').nth(20).waitFor({ state: 'attached' })
+  assert.match(await selected.innerText(), /Session 17/)
+  await input.press('Enter')
+  await until(() => !!opened, 5000, 'session.open')
+  assert.equal(opened, 's17')
+})
+
 test('resume keeps its geometry during loads and clears the entire archive', async () => {
   const context = await site.browser.newContext({ viewport: { width: 1280, height: 850 }, locale: 'en-US' })
   const deleted = []
@@ -513,10 +549,12 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
         deleted.push(params)
         return { id, result: {} }
       }
-      if (method !== 'sessions.list' || params.limit !== 500) return
+      // Simulate an older daemon that understands logical sessions but
+      // omits total and ignores source/query. Filtering stays local.
+      if (method !== 'sessions.list' || params.limit !== 20 || !params.indexed) return
       if (params.hidden) return { id, result: { sessions: archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)) } }
       if (!params.cwd) await slow
-      const sessions = params.cwd ? [] : Array.from({ length: 35 }, (_, i) => ({
+      const sessions = params.cwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
         logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
       }))
       return { id, result: { sessions, discovery } }
@@ -1244,6 +1282,11 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
 
       // Scrolled by hand: it stops on a whole row and stays there.
       const outerScroll = () => page.locator('[data-testid="sidebar-list"],[data-testid="transcript"]').evaluateAll(els => els.map(el => el.scrollTop))
+      // The transcript follows the bottom as the plan expands. Wait for
+      // that layout change before measuring the effect of the wheel.
+      await page.getByTestId('transcript').getByText('Plan ready', { exact: true }).last().waitFor()
+      await until(() => page.getByTestId('transcript').evaluate(el =>
+        el.scrollHeight - el.clientHeight - el.scrollTop <= 1), 5000, 'transcript at the bottom')
       const before = await outerScroll()
       await list.hover()
       await page.mouse.wheel(0, -28)

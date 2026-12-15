@@ -37,7 +37,7 @@ export function stateOf(status: string | undefined, dialogs = 0): RowState {
  * parent missing from the list makes its child a root; cycles never drop a
  * row.
  */
-const keyOf = (s: { logicalId?: string; file: string }) => s.logicalId ? 'id:' + s.logicalId : s.file
+export const keyOf = (s: { logicalId?: string; file: string }) => s.logicalId ? 'id:' + s.logicalId : s.file
 
 export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, hidden = false): HistoryRow[] {
   const hiddenKeys = new Set(live?.filter(x => x.hidden).map(keyOf))

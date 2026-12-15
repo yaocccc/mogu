@@ -31,7 +31,7 @@ import { dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, 
  */
 const recentPreview = 5
 const expanded = ref(false)
-const { pages, sessions: history, next, busy, loading, error, reset, start, refresh, more } = useSessionPages()
+const { pages, sessions: history, next, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const now = useClock(30_000)
@@ -57,16 +57,27 @@ const entries = computed(() =>
 )
 const draftViewed = computed(() => isDraft(activeTab.value))
 
-// ---- RECENTS: reload on project change, sessions.changed and reconnects (debounced) ----
+// Only changing workspace or daemon process invalidates the displayed list.
+// A guest chat can move the same workspace between foreground and background.
+const historyScope = [
+  () => workspace.cwd, () => daemons.current, () => pinned.value?.url ?? connection.url,
+  () => browsing.value.info?.startedAt, () => browsing.value.info?.pid,
+] as const
+watch(historyScope, () => {
+  reset()
+  expanded.value = false
+})
 watch(
-  [() => workspace.cwd, () => daemons.current, pinned, () => pinned.value?.call, () => connection.generation, () => connection.state],
-  ([cwd, , pin], _, cleanup) => {
-    reset()
-    expanded.value = false
+  [...historyScope, () => pinned.value, () => pinned.value?.call, () => pinned.value ? null : connection.generation,
+    () => pinned.value ? null : connection.state],
+  (_, __, cleanup) => {
+    detach()
+    const cwd = workspace.cwd
+    const pin = pinned.value
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
       const logical = browsing.value.info?.features?.includes('logicalSessionsV1') === true
-      void start({ cwd }, logical, pin?.call)
+      void attach({ cwd }, logical, pin?.call)
     }, 150)
     cleanup(() => clearTimeout(timer))
   },

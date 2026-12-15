@@ -40,18 +40,28 @@ export function useSessionPages() {
   let params: SessionsListParams | undefined
   let request = call
 
-  function reset() {
+  // Detach a transport immediately, invalidating both queued and late replies.
+  // The sidebar can keep displaying pages while its workspace changes sockets.
+  function detach() {
     epoch++
     params = undefined
-    pages.value = []
+    request = call
     busy.value = false
     refreshQueued = false
     error.value = ''
   }
+  function reset() {
+    detach()
+    pages.value = []
+  }
   onScopeDispose(reset)
 
-  function start(scope: SessionsListParams, logical: boolean, send = call) {
+  function start(scope: SessionsListParams, logical: boolean) {
     reset()
+    return attach(scope, logical)
+  }
+
+  function attach(scope: SessionsListParams, logical: boolean, send = call) {
     // File-only connections cannot negotiate cursors or indexed lists.
     params = { ...scope, ...(logical ? indexed : { limit: 500 }) }
     request = send
@@ -65,8 +75,10 @@ export function useSessionPages() {
     }
     if (!params || (append && !next.value)) return
     const id = epoch
-    const generation = connection.generation
-    const current = () => id === epoch && generation === connection.generation
+    // A pinned workspace owns a separate socket. A guest chat reconnecting
+    // changes the foreground generation, but cannot supersede that socket.
+    const generation = request === call ? connection.generation : undefined
+    const current = () => id === epoch && (generation == null || generation === connection.generation)
     busy.value = true
     error.value = ''
     try {
@@ -106,7 +118,7 @@ export function useSessionPages() {
     }
   }
 
-  return { pages, sessions, total, next, pending, busy, loading, error, reset, start, refresh: () => load(), more: () => load(true) }
+  return { pages, sessions, total, next, pending, busy, loading, error, reset, start, detach, attach, refresh: () => load(), more: () => load(true) }
 }
 
 /** Only an explicit archive-clear operation may enumerate the whole scope.
