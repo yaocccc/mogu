@@ -18,7 +18,8 @@ export function runStatsFor(key: string): Map<string, string> | undefined {
 export function statsTarget(items: readonly Item[]): string {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i]
-    if (it.role === 'user') return ''
+    // Wait for the reply text before assigning stats to an earlier tool.
+    if (it.role === 'user' || (it.deferredBytes && (!it.role || it.role === 'assistant'))) return ''
     if ((it.role === 'assistant' && it.text?.trim()) || it.role === 'tool' || it.role === 'toolResult') return it.id
   }
   return ''

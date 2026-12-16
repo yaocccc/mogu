@@ -114,7 +114,6 @@ const FENCE = /^[ \t]{0,3}(?:```+|~~~+)[ \t]*([\w+#.-]+)/gm
 /** fenceLanguages lists the language names of fenced code blocks in Markdown. */
 export function fenceLanguages(src: string): string[] {
   const out = new Set<string>()
-  if (!src.includes('```') && !src.includes('~~~')) return []
   for (const m of src.matchAll(FENCE)) out.add(m[1].toLowerCase())
   return [...out]
 }

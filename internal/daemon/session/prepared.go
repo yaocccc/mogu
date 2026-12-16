@@ -136,7 +136,7 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 		}
 	}
 	next := p.base
-	parsed, err := next.snapshotFromEntries(entries, history.leaf)
+	parsed, err := next.snapshotFromEntries(entries, history.leaf, true)
 	if err != nil {
 		return header, nil, err
 	}

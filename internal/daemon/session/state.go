@@ -393,6 +393,9 @@ type assistantUpdate struct {
 	ToolCall                     json.RawMessage
 	Message, Error               json.RawMessage
 }
+
+func (u assistantUpdate) validIndex() bool { return u.ContentIndex >= 0 && u.ContentIndex <= 100000 }
+
 type event struct {
 	Type, ToolName, ToolCallID string
 	Result                     json.RawMessage
@@ -426,12 +429,15 @@ func (s *State) Apply(raw json.RawMessage) bool {
 // Adjacent deltas for the same block can share one immutable replacement. A
 // snapshot, even one accompanying a delta, remains authoritative.
 func (s *State) ApplyBatch(events []json.RawMessage) bool {
-	return s.ApplyLiveBatch(events, nil, time.Time{})
+	refresh, _ := s.ApplyLiveBatch(events, nil, time.Time{})
+	return refresh
 }
 
 // ApplyLiveBatch feeds both projections in native order. Usage sees each
 // individual delta before transcript coalescing, including worker results.
-func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) bool {
+// The returned prefix belongs to the pre-batch Items and is unchanged in
+// the new projection. A full projection makes no such guarantee.
+func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) (refresh bool, unchanged []Item) {
 	batch := eventBatch{State: s}
 	var pending assistantUpdate
 	var deltas strings.Builder
@@ -442,7 +448,10 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 				pending.Delta = deltas.String()
 			}
 			// Only a single run covering the entire batch can reuse its prefix.
-			if pendingCount != len(events) || !s.appendTailDelta(pending) {
+			before := s.Items
+			if pendingCount == len(events) && s.appendTailDelta(pending) {
+				unchanged = before[:len(before)-1]
+			} else {
 				batch.updateBlock(pending)
 			}
 			pendingCount = 0
@@ -484,7 +493,7 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 	if batch.dirty {
 		s.project()
 	}
-	return batch.refresh
+	return batch.refresh, unchanged
 }
 
 func (s *eventBatch) applyEvent(e event) {
@@ -633,7 +642,7 @@ func (s *eventBatch) upsert(m message, finished bool) {
 }
 
 func (s *eventBatch) updateBlock(u assistantUpdate) {
-	if u.ContentIndex < 0 || u.ContentIndex > 100000 {
+	if !u.validIndex() {
 		return
 	}
 	var r *record

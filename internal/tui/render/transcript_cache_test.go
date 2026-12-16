@@ -173,6 +173,30 @@ func TestTranscriptCacheIsolatesTurnPresentation(t *testing.T) {
 	}
 }
 
+func TestTranscriptCachePrepend(t *testing.T) {
+	items := foldHistory(4)
+	theme, opts := testTheme(), Options{Width: 80}
+	var c TranscriptCache
+	// The first loaded tool run will join its earlier assistant message.
+	c.Transcript(items[6:], theme, opts)
+	stable := &c.sections[2].doc.Blocks[0]
+	opts.Expanded = map[string]bool{"tool-group:r3": true}
+	assertCachedTranscript(t, &c, items, theme, opts)
+	require.That(t, stable == &c.sections[5].doc.Blocks[0], "prepend re-rendered an unchanged turn")
+}
+
+func BenchmarkTranscriptCachePrepend(b *testing.B) {
+	items := foldHistory(128)
+	theme, opts := testTheme(), Options{Width: 96}
+	var loaded TranscriptCache
+	loaded.Transcript(items[16*4:], theme, opts)
+	b.ReportAllocs()
+	for b.Loop() {
+		cache := loaded
+		cache.Transcript(items, theme, opts)
+	}
+}
+
 func BenchmarkTranscriptCacheToolActivity(b *testing.B) {
 	var items []view.Item
 	for i := 0; i < 32; i++ {

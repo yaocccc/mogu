@@ -11,7 +11,7 @@ import { historyFailed, historyRead, historyViewport, loadDeferred, loadOlder } 
 import { t } from '@/lib/i18n'
 import { Icon, Region } from '@/ui'
 import { ui } from '@/stores/ui'
-import { buildBlocks, isToolItem, type Block, type BlockCache } from './blocks'
+import { buildBlocks, isToolItem, type Block, type BlockLayout } from './blocks'
 import { recordRun, runStatsFor } from './stats'
 import UserMessage from './UserMessage.vue'
 import ImageStrip from './ImageStrip.vue'
@@ -100,14 +100,12 @@ watch(refreshing, (last, _, cleanup) => {
   cleanup(() => clearTimeout(timer))
 })
 
-let cache: BlockCache | undefined
-const blocks = computed<Block[]>(() => {
+const layout = computed<BlockLayout>((previous) => {
   const items = props.items ?? []
   const visible = refreshing.value ? [...items.slice(0, -1), refreshing.value.item] : items
-  const r = buildBlocks(visible, cache, { thinking: ui.showThinking, itemBase: itemBase.value })
-  cache = r.cache
-  return r.blocks
+  return buildBlocks(visible, previous, { thinking: ui.showThinking, itemBase: itemBase.value })
 })
+const blocks = computed(() => layout.value.blocks)
 
 // User bubbles and summaries both leave 1.5rem below them. The preceding
 // turn reserves that same space for its action row, without another margin.
@@ -119,22 +117,13 @@ const hasPending = computed(() => !!(pending.value || tab.value?.firstEcho?.imag
 // ---- run stats ----
 
 const statsKey = computed(() => (tab.value ? tab.value.file || tab.value.session : ''))
+const runStats = computed(() => !narrow.value && statsKey.value ? runStatsFor(statsKey.value) : undefined)
 watch(
-  () => [statsKey.value, meta.value?.working] as const,
-  ([key, w]) => recordRun(key, w, props.items ?? []),
+  [statsKey, () => meta.value?.working, () => props.items],
+  ([key, w, items]) => recordRun(key, w, items ?? []),
   { immediate: true },
 )
 function firstItem(b: Block) { return b.kind === 'turn' ? b.items[0] : b.item }
-function statsOf(block: Block): string {
-  if (narrow.value || block.kind !== 'turn' || !statsKey.value) return ''
-  const m = runStatsFor(statsKey.value)
-  if (!m) return ''
-  for (let i = block.items.length - 1; i >= 0; i--) {
-    const s = m.get(block.items[i].id)
-    if (s) return s
-  }
-  return ''
-}
 
 /** Blocks far from the end are skipped by the browser while off screen. */
 const LIVE_TAIL = 30
@@ -412,7 +401,7 @@ watch(
             </div>
             <UserMessage v-else-if="block.kind === 'user'" :block="block" :tab="tab" :session="session" :readonly="readonly" />
             <TurnView
-              v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :stats="statsOf(block)"
+              v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :run-stats="runStats"
               :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
               :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
             />

@@ -3,12 +3,49 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func BenchmarkPublishTailDelta(b *testing.B) {
+	for _, n := range []int{100, 10000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			h := newHandle(&Server{}, "", "/fixture")
+			messages := make([]string, n)
+			for i := range messages {
+				messages[i] = fmt.Sprintf(`{"role":"user","content":"history %d"}`, i)
+			}
+			require.NoError(b, h.state.LoadMessages([]byte(`{"messages":[`+strings.Join(messages, ",")+`]}`)))
+			delta := []rpc.Event{{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)}}
+			h.apply(delta)
+			b.ReportAllocs()
+			for b.Loop() {
+				h.apply(delta)
+			}
+			if len(h.snapshot.Items[n].Text) != b.N+1 {
+				b.Fatal("lost output")
+			}
+		})
+	}
+}
+
+func TestDiffItemsChecksPrefixIdentity(t *testing.T) {
+	old := []session.Item{{ID: "a", Text: "old"}, {ID: "b", Text: "b"}}
+	next := []session.Item{{ID: "a", Text: "new"}, {ID: "b", Text: "b+"}}
+	var p proto.Patch
+	diffItems(&p, old, next, next[:1])
+	require.That(t, p.Items != nil && p.Items.Start == 0, "skipped unpublished changes")
+	old[0] = next[0]
+	p = proto.Patch{}
+	diffItems(&p, old, next, old[:1])
+	require.That(t, p.Items == nil && len(p.Deltas) == 1 && p.Deltas[0].Index == 1 && p.Deltas[0].Text == "+")
+}
 
 func TestMixedDeltaTailAndTruncation(t *testing.T) {
 	s := &Server{}

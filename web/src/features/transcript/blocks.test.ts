@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item } from '@/protocol/types'
-import { buildBlocks, groupState, groupTools, partsOf, toolCounts, type TurnBlock } from './blocks'
+import { buildBlocks, groupState, partsOf, type TurnBlock } from './blocks'
 
 const user = (id: string, text = id): Item => ({ id, role: 'user', text })
 const reply = (id: string, text = id, mi = 0): Item => ({ id, role: 'assistant', text, messageIndex: mi })
@@ -68,14 +68,14 @@ describe('hidden thinking', () => {
     const one = buildBlocks(items, undefined, { thinking: false })
     expect(groupsOf(one.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1'])
     const more = [...items, think('a2'), tool('t2', 'edit', 2, { running: true })]
-    const two = buildBlocks(more, one.cache, { thinking: false })
+    const two = buildBlocks(more, one, { thinking: false })
     expect(groupsOf(two.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1,t2'])
-    const three = buildBlocks([...more, think('a3'), tool('t3', 'bash', 3)], two.cache, { thinking: false })
+    const three = buildBlocks([...more, think('a3'), tool('t3', 'bash', 3)], two, { thinking: false })
     expect(groupsOf(three.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1,t2,t3'])
     // Unchanged items under the same option: the very same block.
-    expect(buildBlocks(items, one.cache, { thinking: false }).blocks[1]).toBe(one.blocks[1])
+    expect(buildBlocks(items, one, { thinking: false }).blocks[1]).toBe(one.blocks[1])
     // Switching the option lays the turn out again (the first group keeps its key).
-    const shown = buildBlocks(items, one.cache)
+    const shown = buildBlocks(items, one)
     expect(shown.blocks[1]).not.toBe(one.blocks[1])
     expect(groupsOf(shown.blocks[1] as TurnBlock)).toEqual(['thinking', 'tools:t1=t1'])
   })
@@ -99,17 +99,14 @@ describe('buildBlocks', () => {
     expect(blocks.map((b) => b.kind)).toEqual(['user', 'turn', 'system', 'other', 'user'])
     const turn = blocks[1] as TurnBlock
     expect(turn.index).toBe(1)
-    expect(turn.parts.map((p) => p.kind)).toEqual(['thinking', 'text', 'tools', 'text'])
-    // One group per run of consecutive tools, whatever their MessageIndex: a
-    // finished call carries the ordinal of its result record.
-    const groups = turn.parts.filter((p) => p.kind === 'tools').map((p) => (p.kind === 'tools' ? p.items.map((i) => i.id) : []))
-    expect(groups).toEqual([['t1', 't2', 't3']])
+    expect(groupsOf(turn)).toEqual(['thinking', 'text', 'tools:t1=t1,t2,t3', 'text'])
     expect((blocks[4] as { index: number }).index).toBe(9)
   })
 
   it('keeps a run of tools together across message ordinals', () => {
-    expect(groupTools([tool('a', 'read', 3), tool('b', 'bash', 4), tool('c', 'read', 0)]).map((g) => g.map((i) => i.id))).toEqual([['a', 'b', 'c']])
-    expect(groupTools([])).toEqual([])
+    const items = [tool('a', 'read', 3), tool('b', 'bash', 4), tool('c', 'read', 0)]
+    expect(partsOf(items)).toEqual([{ kind: 'tools', key: 'tools:a', items }])
+    expect(partsOf([])).toEqual([])
   })
 
   it('shows a thinking-role item and an error reply without text', () => {
@@ -123,12 +120,12 @@ describe('buildBlocks', () => {
     const a = reply('a1', 'one', 2)
     const t1 = tool('t1', 'read', 2, { running: true })
     const first = buildBlocks([u, a, t1])
-    const again = buildBlocks([u, a, t1], first.cache)
+    const again = buildBlocks([u, a, t1], first)
     expect(again.blocks[0]).toBe(first.blocks[0])
     expect(again.blocks[1]).toBe(first.blocks[1])
     // The tool finishes: the turn is new, its text part is reused.
     const t1done = { ...t1, running: false, hasResult: true }
-    const next = buildBlocks([u, a, t1done], again.cache)
+    const next = buildBlocks([u, a, t1done], again)
     expect(next.blocks[0]).toBe(first.blocks[0])
     expect(next.blocks[1]).not.toBe(first.blocks[1])
     const [oldText, oldTools] = (first.blocks[1] as TurnBlock).parts
@@ -140,27 +137,37 @@ describe('buildBlocks', () => {
   it('does not reuse a block that moved', () => {
     const u = user('u1')
     const first = buildBlocks([u])
-    const moved = buildBlocks([user('u0'), u], first.cache)
+    const moved = buildBlocks([user('u0'), u], first)
     expect(moved.blocks[1]).not.toBe(first.blocks[0])
     expect((moved.blocks[1] as { index: number }).index).toBe(1)
+  })
+
+  it('aligns cached turns by absolute index across a page boundary and a deferred reply', () => {
+    const tail = [tool('t', 'read', 1), user('u'), reply('a', 'done')]
+    const first = buildBlocks(tail, undefined, { itemBase: 2 })
+    const page = [user('earlier'), reply('b', 'checking'), ...tail]
+    const full = buildBlocks(page, first)
+    expect(full.blocks).toEqual(buildBlocks(page).blocks)
+    expect(full.blocks[2]).toBe(first.blocks[1])
+    expect(full.blocks[3]).toBe(first.blocks[2])
+    const split = buildBlocks([page[0], { id: 'b', role: 'assistant', deferredBytes: 100 }, ...tail], full)
+    expect(split.blocks[1].kind).toBe('deferred')
+    expect(split.blocks[4]).toBe(first.blocks[2])
+    expect(buildBlocks(page, split)).toEqual(full)
   })
 })
 
 describe('tool groups', () => {
-  it('counts tools in first-seen order', () => {
-    expect(toolCounts([tool('a', 'read', 1), tool('b', 'bash', 1), tool('c', 'read', 1)])).toEqual([
-      ['read', 2],
-      ['bash', 1],
-    ])
-  })
-
-  it('tells running, failed, interrupted and done calls apart', () => {
+  it('counts tools in first-seen order and distinguishes call states', () => {
     const s = groupState([
       tool('a', 'read', 1, { running: true }),
       tool('b', 'bash', 1, { error: true, hasResult: true }),
       tool('c', 'read', 1, { hasResult: true, estimatedTokens: 100 }),
-      tool('d', 'read', 1),
+      tool('d', '', 1),
     ])
-    expect(s).toEqual({ running: true, failed: 1, interrupted: 1, tokens: 100 })
+    expect(s).toEqual({
+      counts: [['read', 2], ['bash', 1], ['tool', 1]],
+      running: true, failed: 1, interrupted: 1, tokens: 100,
+    })
   })
 })

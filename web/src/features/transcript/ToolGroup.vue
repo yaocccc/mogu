@@ -7,12 +7,12 @@ import ToolRow from './ToolRow.vue'
 import { foldScope } from '@/ui/folds'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
-import { groupState, toolCounts } from './blocks'
+import { groupState } from './blocks'
 import { clearExpanded, isExpanded, setExpanded } from './folds'
 import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
 
 /**
- * Tool calls of one message. A single call is shown as its card; several
+ * Consecutive tool calls. A single call is shown as its card. Several
  * get a one-line header ("3 calls · 2 read 1 bash ≈1.2k") and start folded.
  * While an edit, write or worker call runs the group opens so it is seen,
  * and folds again a few seconds after it ends (see autofold.ts); a fold
@@ -21,7 +21,6 @@ import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
  */
 const props = defineProps<{ id: string; items: Item[]; tab: Tab | null; session: string; readonly: boolean }>()
 const state = computed(() => groupState(props.items))
-const counts = computed(() => toolCounts(props.items))
 
 /** Fold choices are kept per tab (or session), then per block. */
 const scope = computed(() => foldScope(props))
@@ -78,7 +77,7 @@ provide(TOOL_FOLD_KEY, fold)
         <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="w-4 shrink-0 text-dim" />
         <span class="shrink-0 whitespace-nowrap font-medium">{{ t(items.length + ' calls', items.length + ' 次调用') }}</span>
         <span class="min-w-0 flex-1 truncate text-meta text-muted" data-testid="tool-group-counts">
-          · <template v-for="([name, n], i) in counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
+          · <template v-for="([name, n], i) in state.counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
         </span>
         <span v-if="tokenBadge(state.tokens)" class="shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums">{{ tokenBadge(state.tokens) }}</span>
         <span v-if="state.failed" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>

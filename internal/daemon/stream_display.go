@@ -149,10 +149,11 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		if e.Kind == driver.StatsUpdated || e.Kind == driver.MessageUpdated {
 			h.streamStats()
 		}
+		var unchanged []session.Item
 		if e.Kind != driver.StatsUpdated {
-			h.streamItem(e)
+			unchanged = h.streamItem(e)
 		}
-		h.publish()
+		h.publishAfter(unchanged)
 	}
 }
 
@@ -266,9 +267,12 @@ func (h *handle) streamStats() {
 		}
 	}
 }
-func (h *handle) streamItem(e driver.Event) {
+
+// Return the unchanged prefix for an immediate publish. Buffered replay
+// can touch several rows and always diffs the full projection.
+func (h *handle) streamItem(e driver.Event) []session.Item {
 	if len(e.Display.Questions) > 0 && e.Text == "" {
-		return
+		return nil
 	}
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
@@ -302,26 +306,30 @@ func (h *handle) streamItem(e driver.Event) {
 	if h.segmented() && h.routes.prefix != nil {
 		base = len(h.routes.prefix.items)
 	}
-	if base > len(h.state.Items) {
-		return
+	items := h.state.Items
+	if base > len(items) {
+		return nil
 	}
-	i := slices.IndexFunc(h.state.Items[base:], func(p session.Item) bool { return p.ID == v.ID })
-	if i < 0 {
-		h.state.Items = append(h.state.Items, v)
-		return
+	i := base
+	for i < len(items) && items[i].ID != v.ID {
+		i++
 	}
-	i += base
+	if i == len(items) {
+		h.state.Items = append(items, v)
+		return items
+	}
 	if !h.segmented() && i < h.routes.stableN {
-		return
+		return nil
 	}
-	prev := h.state.Items[i]
+	prev := &items[i]
 	if prev.Role != v.Role || prev.SegmentID != v.SegmentID || prev.ToolID != v.ToolID {
-		return
+		return nil
 	}
 	v.MessageIndex = prev.MessageIndex
 	if v.Arguments == nil {
 		v.Arguments = prev.Arguments
 	}
-	h.state.Items = slices.Clone(h.state.Items)
+	h.state.Items = slices.Clone(items)
 	h.state.Items[i] = v
+	return items[:i]
 }

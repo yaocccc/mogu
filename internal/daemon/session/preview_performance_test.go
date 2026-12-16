@@ -97,6 +97,9 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 			if _, prepared, err := s.SnapshotPreparation().PrepareFile(path); err == nil || prepared != nil {
 				t.Fatal("invalid file yielded a snapshot")
 			}
+			if _, err := BlankSessionThinking(path); err == nil {
+				t.Fatal("invalid file accepted at startup")
+			}
 		})
 	}
 }
@@ -167,6 +170,20 @@ func BenchmarkPrepareFileLargeHistory(b *testing.B) {
 	if err := os.WriteFile(path, []byte(file.String()), 0600); err != nil {
 		b.Fatal(err)
 	}
+	b.Run("thinking", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := BlankSessionThinking(path)
+			require.NoError(b, err)
+		}
+	})
+	b.Run("unfinished", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, err := UnfinishedFile(path)
+			require.NoError(b, err)
+		}
+	})
 	for _, mode := range []string{"envelope", "native"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()

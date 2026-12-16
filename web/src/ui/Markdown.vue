@@ -20,12 +20,17 @@ const emit = defineEmits<{ 'preview-file': [path: string] }>()
 const html = ref('')
 const root = ref<HTMLElement | null>(null)
 let cancel: (() => void) | null = null
+let fenced = false
 
 function render() {
   cancel = null
-  ensureFenceLanguages(props.text)
   const { id, text, previewFiles } = props
-  html.value = id ? cachedMarkdown(id, text, languageVersion.value, previewFiles) : renderMarkdown(text, previewFiles)
+  // A newly loaded syntax highlighter cannot change ordinary prose.
+  // Check for fences only at render time, after streaming updates coalesce.
+  fenced = text.includes('```') || text.includes('~~~')
+  if (fenced) ensureFenceLanguages(text)
+  const version = fenced ? languageVersion.value : 0
+  html.value = id ? cachedMarkdown(id, text, version, previewFiles) : renderMarkdown(text, previewFiles)
 }
 
 function schedule() {
@@ -51,7 +56,8 @@ function onClick(e: MouseEvent) {
   if (path) emit('preview-file', path)
 }
 
-watch(() => [props.text, props.streaming, props.previewFiles, languageVersion.value], schedule, { immediate: true })
+watch(() => [props.text, props.streaming, props.previewFiles], schedule, { immediate: true })
+watch(languageVersion, () => { if (fenced) schedule() })
 watch(html, () => nextTick(() => addCopyButtons(root.value)), { flush: 'post', immediate: true })
 watch(language, () => {
   // Relabel the code Copy buttons.

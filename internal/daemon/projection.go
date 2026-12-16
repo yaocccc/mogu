@@ -87,7 +87,7 @@ func (h *handle) apply(batch []rpc.Event) {
 		}
 		records = append(records, raw)
 	}
-	refresh := h.state.ApplyLiveBatch(records, &h.working, now)
+	refresh, unchanged := h.state.ApplyLiveBatch(records, &h.working, now)
 	if settled && failure == nil {
 		h.checkPiSettlement()
 	}
@@ -96,7 +96,7 @@ func (h *handle) apply(batch []rpc.Event) {
 		if changed {
 			h.modified = now.UnixMilli()
 		}
-		h.publish()
+		h.publishAfter(unchanged)
 	}
 	if failure != nil {
 		h.failed(failure)
@@ -232,7 +232,7 @@ func (h *handle) meta() proto.SessionMeta {
 	m.NativeDelete, m.DeleteAll = h.nativeDeleteHint(m.File)
 	return m
 }
-func sameNonText(a, b view.Item) bool {
+func sameNonText(a, b *view.Item) bool {
 	return a.DeferredBytes == b.DeferredBytes && a.ToolSummary == b.ToolSummary && a.ToolHint == b.ToolHint &&
 		a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
@@ -240,7 +240,11 @@ func sameNonText(a, b view.Item) bool {
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&
 		(a.Compaction == b.Compaction || a.Compaction != nil && b.Compaction != nil && *a.Compaction == *b.Compaction)
 }
-func (h *handle) publish() {
+func (h *handle) publish() { h.publishAfter(nil) }
+
+// A stream update can identify an unchanged prefix of the previous state.
+// Check its identity against the last publication before skipping those items.
+func (h *handle) publishAfter(unchanged []view.Item) {
 	// Either queue_update or the refresh after clear_queue can project the
 	// empty queue first. Remember the stopped run across that transition.
 	if p := h.routes.piSettlement; p.stopped() {
@@ -274,7 +278,7 @@ func (h *handle) publish() {
 	if next == nil {
 		next = []view.Item{}
 	}
-	diffItems(&p, old.Items, next)
+	diffItems(&p, old.Items, next, unchanged)
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil {
 		h.snapshot.Items = next
 		return
@@ -289,13 +293,16 @@ func (h *handle) publish() {
 
 // Both projections are immutable. Emit append-only deltas up to the
 // first replacement, then share the remaining suffix with the snapshot.
-func diffItems(p *proto.Patch, old, next []view.Item) {
-	if len(old) == len(next) && (len(next) == 0 || &old[0] == &next[0]) {
-		return
-	}
+func diffItems(p *proto.Patch, old, next, unchanged []view.Item) {
 	common := min(len(old), len(next))
-	for i := range common {
-		a, b := old[i], next[i]
+	start := 0
+	if common > 0 && &old[0] == &next[0] {
+		start = common
+	} else if len(unchanged) > 0 && len(unchanged) <= common && &old[0] == &unchanged[0] {
+		start = len(unchanged)
+	}
+	for i := start; i < common; i++ {
+		a, b := &old[i], &next[i]
 		if !sameNonText(a, b) || !strings.HasPrefix(b.Text, a.Text) || !strings.HasPrefix(b.Thinking, a.Thinking) {
 			common = i
 			break

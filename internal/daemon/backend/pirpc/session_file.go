@@ -1,6 +1,7 @@
 package pirpc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,21 +42,20 @@ func HasConversation(path string) bool {
 	if err != nil {
 		return true
 	}
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
+	for line := range bytes.Lines(raw) {
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var e struct {
 			Type    string
 			Message *struct{ Role string }
 		}
-		if json.Unmarshal([]byte(line), &e) != nil || e.Type == "" {
+		if json.Unmarshal(line, &e) != nil || e.Type == "" {
 			return true
 		}
-		if e.Type == "message" {
-			if e.Message == nil || e.Message.Role == "user" || e.Message.Role == "assistant" {
-				return true
-			}
+		if e.Type == "message" && (e.Message == nil || strings.TrimSpace(e.Message.Role) == "" ||
+			e.Message.Role == "user" || e.Message.Role == "assistant") {
+			return true
 		}
 	}
 	return false

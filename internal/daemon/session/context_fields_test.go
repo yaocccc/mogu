@@ -32,10 +32,10 @@ func TestContextFieldsCaptureBudget(t *testing.T) {
 		checkpoint,
 	}
 	var s State
-	side, err := s.snapshotFromEntries(entries, "s")
+	side, err := s.snapshotFromEntries(entries, "s", true)
 	require.NoError(t, err)
 	require.That(t, side.context != nil && len(side.context.Tools) == 1)
-	active, err := s.snapshotFromEntries(entries, "c")
+	active, err := s.snapshotFromEntries(entries, "c", true)
 	require.NoError(t, err)
 	s.loadParsedEntries(active)
 	require.That(t, !active.replayOK && s.RecordedContext() == nil && s.Items[0].Text == "keep")

@@ -72,6 +72,20 @@ it('keeps the running tail in its group across resets and refreshes the real stu
   }
 })
 
+it('waits for a deferred final reply before attaching run stats', async () => {
+  const { tab, call } = show()
+  const reply = { id: 'answer', role: 'assistant' }
+  const json = JSON.stringify({ ...reply, text: 'done' })
+  const snap = windowOf(2, { ...reply, deferredBytes: json.length })
+  snap.meta.working = { ...snap.meta.working, present: true, output: 256 }
+  tab.snapshot = snap
+  await nextTick()
+  expect(wrapper.find('[data-testid="turn-stats"]').exists()).toBe(false)
+  call.mockResolvedValueOnce({ revision: 2, data: btoa(json), next: json.length, done: true })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(wrapper.get('[data-testid="turn-stats"]').text()).toContain('↓256')
+})
+
 it('exposes the normal retry on failure and replaces the preview with the retried result', async () => {
   const { tab, call } = show()
   call.mockRejectedValueOnce(new Error('offline'))

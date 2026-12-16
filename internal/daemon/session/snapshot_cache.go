@@ -89,7 +89,7 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 	if len(v.LeafID) == 0 {
 		leaf = last
 	}
-	c, err := s.snapshotFromEntries(entries, leaf)
+	c, err := s.snapshotFromEntries(entries, leaf, true)
 	if err == nil {
 		// The local file marker is part of the digest: an otherwise identical
 		// complete prefix must not be a cache hit in either direction.
@@ -108,12 +108,12 @@ func (c *snapshotCache) disableReplay() {
 
 // Native files already contain decoded entries. Sharing branch validation and
 // message preparation avoids manufacturing and reparsing an RPC envelope.
-func (s *State) snapshotFromEntries(entries []entry, leaf string) (*snapshotCache, error) {
+func (s *State) snapshotFromEntries(entries []entry, leaf string, presentation bool) (*snapshotCache, error) {
 	index, err := entryIndex(entries)
 	if err != nil {
 		return nil, err
 	}
-	return s.snapshotFromIndex(entries, leaf, index, nil, "", true)
+	return s.snapshotFromIndex(entries, leaf, index, nil, "", presentation)
 }
 
 func entryIndex(entries []entry) (map[string]int, error) {

@@ -110,11 +110,12 @@ func BlankSessionThinking(path string) (string, error) {
 	if err != nil || info.Size() == 0 {
 		return "", err
 	}
-	_, entries, leaf, err := readPreviewEntries(path)
+	_, history, err := readPreviewHistory(path)
 	if err != nil {
 		return "", err
 	}
-	branch, err := new(State).snapshotFromEntries(entries, leaf)
+	// Validate the entire branch without building display items or measuring tokens.
+	branch, err := new(State).snapshotFromEntries(history.entries, history.leaf, false)
 	if err != nil {
 		return "", err
 	}

@@ -19,6 +19,37 @@ func TestStreamControlSaturation(t *testing.T) {
 	require.That(t, !b.publish(driver.Event{Kind: driver.TurnEnded}), "silently lost control or expanded queue")
 }
 
+func TestStreamPreviewReplacement(t *testing.T) {
+	var item streamItem
+	e := driver.Event{Text: "a", Display: &driver.DisplayUpdate{Command: "demo"}}
+	item.preview(&e, "文", streamBudget)
+	first := e
+	item.preview(&e, "!", streamBudget)
+	second := e
+	e.Text = "b字?" // A same-length snapshot can correct the entire prefix.
+	item.preview(&e, "", streamBudget)
+	size := item.preview(&e, "+", streamBudget)
+	require.That(t, first.Text == "a文" && second.Text == "a文!", "published prefix changed")
+	require.That(t, e.Text == "b字?+" && size == len("demob字?+"), "stale prefix or budget", e.Text, size)
+}
+
+func BenchmarkStreamItemPreview(b *testing.B) {
+	delta := strings.Repeat("x", 64)
+	const count = 1024
+	b.SetBytes(int64(count * len(delta)))
+	b.ReportAllocs()
+	for b.Loop() {
+		var item streamItem
+		e := driver.Event{Display: &driver.DisplayUpdate{}}
+		for range count {
+			item.preview(&e, delta, streamBudget)
+		}
+		if len(e.Text) != count*len(delta) {
+			b.Fatal("lost streamed text")
+		}
+	}
+}
+
 func TestStreamOutputLimits(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}, files: map[string]*fileScope{}}
 	send := func(method, fields string) {

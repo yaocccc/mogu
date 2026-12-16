@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
@@ -175,7 +176,11 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			open := func() { w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: l.ID}, &opened) }
 			open()
 			id := opened.Session.Session
-			snap := w.snapshot(id)
+			// A renamed owner becomes blocked after the asynchronous delivery
+			// check. Wait for that metadata revision before paging the timeline.
+			snap := w.until(id, 3*time.Second, func(s proto.Snapshot) bool {
+				return mode != "renamed" || s.Meta.SwitchState == "blocked"
+			})
 			if mode == "external" {
 				raw := stringify(snap.Items)
 				if len(snap.Items) != 37 || snap.Items[30].HistoryGap != "native_tail_advanced" || strings.Contains(raw, "unknown external append") || snap.Meta.MessageCount != 36 || pd.opens.Load() != 0 || fk.Counts().Opened != 0 {

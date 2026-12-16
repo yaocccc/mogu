@@ -121,12 +121,6 @@ type previewHistory struct {
 	incomplete bool
 }
 
-// Metadata-only callers need the readable prefix, not replay authority.
-func readPreviewEntries(path string) (Header, []entry, string, error) {
-	header, history, err := readPreviewHistory(path)
-	return header, history.entries, history.leaf, err
-}
-
 // Scan native history once, retaining raw message and metadata fields for
 // the same branch/projection logic as get_entries.
 func readPreviewHistory(path string) (Header, previewHistory, error) {

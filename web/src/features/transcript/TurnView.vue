@@ -16,7 +16,17 @@ import MessageActions from './MessageActions.vue'
  * One assistant turn: its thinking, replies and tool calls in order, the
  * stats of the run that ended with it, and hover actions of its last reply.
  */
-const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; stats?: string; beforeBoundary?: boolean }>()
+const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; runStats?: ReadonlyMap<string, string>; beforeBoundary?: boolean }>()
+
+// A streaming update to another turn leaves this lookup cached.
+const stats = computed(() => {
+  const { runStats, block } = props
+  if (!runStats) return
+  for (let i = block.items.length - 1; i >= 0; i--) {
+    const text = runStats.get(block.items[i].id)
+    if (text) return text
+  }
+})
 
 const previewTab = computed(() => {
   const tab = props.tab
@@ -60,7 +70,7 @@ function tap(e: MouseEvent) {
   if (!touch) return
   if (!(e.target as HTMLElement | null)?.closest?.('a, button, pre, input, textarea')) revealed.value = !revealed.value
 }
-const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.indexOf(last.value) : -1))
+const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.lastIndexOf(last.value) : -1))
 </script>
 
 <template>

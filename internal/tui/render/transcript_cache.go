@@ -59,7 +59,8 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 		next = make([]transcriptItemKey, len(items))
 	}
 	activeID, hasActivity := strings.CutPrefix(opts.activityGroup, "tool-group:")
-	for i, it := range items {
+	for i := range items {
+		it := &items[i]
 		var prev transcriptItemKey
 		if i < len(old) {
 			prev = old[i]
@@ -94,7 +95,8 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 // tool runs. The common all-visible case can reuse the source slice.
 func visibleItems(items []view.Item, opts *Options) []view.Item {
 	var visible []view.Item
-	for i, it := range items {
+	for i := range items {
+		it := &items[i]
 		opts.MessageCount = max(opts.MessageCount, it.MessageIndex)
 		hide := !it.Error && (it.Role == "thinking" && (!opts.ShowThinking || strings.TrimSpace(it.Text) == "") ||
 			it.Role == "assistant" && strings.TrimSpace(it.Text) == "" && (!opts.ShowThinking || strings.TrimSpace(it.Thinking) == ""))
@@ -103,7 +105,7 @@ func visibleItems(items []view.Item, opts *Options) []view.Item {
 				visible = append(make([]view.Item, 0, len(items)), items[:i]...)
 			}
 		} else if visible != nil {
-			visible = append(visible, it)
+			visible = append(visible, *it)
 		}
 	}
 	if visible == nil {
@@ -196,6 +198,13 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 // hit regions, links and metadata through this one assembly path.
 func assemble(items []view.Item, count int, previous []cachedSection, render func([]view.Item, cachedSection) cachedSection) (Document, []cachedSection) {
 	next := make([]cachedSection, 0, len(previous))
+	// A prepended page can shift every section and extend the first
+	// assistant bubble. Align by ID, then let itemKeys verify each match.
+	prefix := 0
+	if len(previous) > 0 {
+		first := previous[0].items[0].id
+		prefix = slices.IndexFunc(items, func(it view.Item) bool { return it.ID == first })
+	}
 	blockCount := 0
 	for len(items) > 0 {
 		n := 1
@@ -205,9 +214,10 @@ func assemble(items []view.Item, count int, previous []cachedSection, render fun
 			}
 		}
 		var old cachedSection
-		if len(next) < len(previous) {
-			old = previous[len(next)]
+		if prefix < n && len(previous) > 0 {
+			old, previous = previous[0], previous[1:]
 		}
+		prefix = max(0, prefix-n)
 		section := render(items[:n], old)
 		next = append(next, section)
 		blockCount += len(section.doc.Blocks)

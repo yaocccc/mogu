@@ -113,12 +113,12 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 			require.That(t, reflect.DeepEqual(rows[0].RouteContext.RecordedContext(key, "m"), got))
 		}
 	}
-	_, entries, leaf, err := readPreviewEntries(path)
+	_, history, err := readPreviewHistory(path)
 	require.NoError(t, err)
-	idx, err := entryIndex(entries)
+	idx, err := entryIndex(history.entries)
 	require.NoError(t, err)
 	for _, after := range []string{"", "u"} {
-		tree, err := s.snapshotFromIndex(entries, leaf, idx, map[string]cachedMessage{}, after, true)
+		tree, err := s.snapshotFromIndex(history.entries, history.leaf, idx, map[string]cachedMessage{}, after, true)
 		require.NoError(t, err)
 		require.That(t, tree.context == nil, "span exposed a context overlay")
 	}

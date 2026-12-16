@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,9 @@ type streamItem struct {
 	fileArgs, fileDetails     json.RawMessage
 	done, clipped             bool
 	size                      int
+	// The pump copies map values, so keep the append-only builder by pointer.
+	// Each published string remains a valid snapshot of its prefix.
+	buffer *strings.Builder
 }
 
 // Leave room for assistant text, other tool output and terminal results.
@@ -527,10 +531,22 @@ func (v *streamItem) preview(e *driver.Event, delta string, remaining int) int {
 	d := e.Display
 	meta := len(d.Command) + len(d.Arguments) + len(d.Details)
 	limit := min(maxStreamText, remaining-meta)
-	if len(e.Text)+len(delta) <= limit {
-		e.Text += delta
-		return meta + len(e.Text)
+	if size := len(e.Text) + len(delta); size <= limit {
+		if delta == "" || e.Text == "" {
+			v.buffer = nil // Full replacement or first delta, already a complete string.
+			e.Text += delta
+		} else {
+			if v.buffer == nil {
+				v.buffer = new(strings.Builder)
+				v.buffer.Grow(size)
+				v.buffer.WriteString(e.Text)
+			}
+			v.buffer.WriteString(delta)
+			e.Text = v.buffer.String()
+		}
+		return meta + size
 	}
+	v.buffer = nil
 	v.clipped = true
 	if limit < len(truncated) {
 		// Never cut JSON or a command in half. Approval scope is independent

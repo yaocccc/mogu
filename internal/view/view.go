@@ -187,11 +187,11 @@ func (i Item) LayoutSnapshot() Item {
 	return i
 }
 
-// LayoutJSONKeys returns cache keys for the JSON payloads, reusing the
-// previous key strings when the content is unchanged.
+// LayoutJSONKeys shares the same frozen keys between live and background
+// layouts. Only unfrozen items need a byte comparison with the previous key.
 func (i Item) LayoutJSONKeys(prevArgs, prevDetails string) (string, string) {
 	key := func(raw json.RawMessage, frozen *string, previous string) string {
-		if raw == nil && frozen != nil {
+		if frozen != nil {
 			return *frozen
 		}
 		if string(raw) == previous {

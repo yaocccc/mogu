@@ -18,26 +18,30 @@ type recordProjection struct {
 	blocks  []projectedBlock
 }
 
-// appendTailDelta handles only a single already-visible streaming block.
+// appendTailDelta updates an already-visible final block, including a reply
+// following a thinking block in the same assistant message.
 // The published flat Items slice still needs one immutable copy, but there
 // is no need to replay the prefix, rebuild tool indexes or grow that copy.
 func (s *State) appendTailDelta(u assistantUpdate) bool {
-	if u.ContentIndex != 0 || len(s.live) == 0 || len(s.Items) == 0 ||
+	if !u.validIndex() || len(s.live) == 0 || len(s.Items) == 0 ||
 		s.tailBase != &s.Items[0] || s.tailBusy != s.Busy {
 		return false
 	}
 	r := &s.live[len(s.live)-1]
 	p := r.projection
+	if r.id != s.active || r.msg.Role != "assistant" || u.ContentIndex != len(r.msg.stream)-1 ||
+		p == nil || len(p.blocks) == 0 {
+		return false
+	}
 	last := len(s.Items) - 1
-	if r.id != s.active || r.msg.Role != "assistant" || len(r.msg.stream) != 1 ||
-		p == nil || len(p.blocks) != 1 || !p.blocks[0].active ||
-		s.Items[last].ID != p.blocks[0].item.ID || !s.Items[last].Running ||
+	block, next := r.msg.stream[u.ContentIndex], p.blocks[len(p.blocks)-1]
+	if !next.active || s.Items[last].ID != next.item.ID || !s.Items[last].Running ||
 		s.Items[last].MessageIndex != s.MessageCount {
 		return false
 	}
-	block, next := r.msg.stream[0], p.blocks[0]
+	// Empty text has no projected item yet. Its first delta needs a full projection.
 	switch {
-	case u.Type == "text_delta" && block.Type == "text":
+	case u.Type == "text_delta" && block.Type == "text" && block.Text != "":
 		block.Text += u.Delta
 		next.item.Text = block.Text
 	case u.Type == "thinking_delta" && block.Type == "thinking":
@@ -58,8 +62,10 @@ func (s *State) appendTailDelta(u assistantUpdate) bool {
 		}
 	}
 
-	r.msg.stream = []content{block}
-	r.projection = &recordProjection{visible: true, blocks: []projectedBlock{next}}
+	r.msg.stream = slices.Clone(r.msg.stream)
+	r.msg.stream[u.ContentIndex] = block
+	r.projection = &recordProjection{visible: true, blocks: slices.Clone(p.blocks)}
+	r.projection.blocks[len(p.blocks)-1] = next
 	s.Items = slices.Clone(s.Items)
 	s.Items[last].Text, s.Items[last].Thinking = next.item.Text, next.item.Thinking
 	s.tailBase = &s.Items[0]

@@ -38,6 +38,16 @@ describe('applyPatch', () => {
     expect(r.ok && r.snapshot.meta).toBe(s.meta)
   })
 
+  it('reuses the loaded window when only metadata or earlier items change', () => {
+    const s: Snapshot = { revision: 1, itemBase: 3, meta: meta('s'), items: items('a') }
+    const updated = meta('s', { busy: true })
+    const r = applyPatch(s, { session: 's', revision: 2, meta: updated })
+    expect(r.ok && r.snapshot.items).toBe(s.items)
+    expect(r.ok && r.snapshot.meta).toBe(updated)
+    const hidden = applyPatch(s, { session: 's', revision: 2, deltas: [{ index: 2, id: 'old', text: '+' }] })
+    expect(hidden.ok && hidden.snapshot.items).toBe(s.items)
+  })
+
   it('slices a crossing absolute tail and ignores only deltas before the loaded base', () => {
     const s: Snapshot = { revision: 1, itemBase: 4, meta: meta('s'), items: items('b', 'c') }
     const r = applyPatch(s, { session: 's', revision: 2, items: { start: 3, items: items('hidden', 'new') }, deltas: [{ index: 3, id: 'hidden', text: '?' }, { index: 4, id: 'new', text: '!' }] })
@@ -60,6 +70,7 @@ describe('applyPatch', () => {
     start: { session: 's', revision: 2, items: { start: 3, items: [] } },
     index: { session: 's', revision: 2, deltas: [{ index: 2, id: 'c' }] },
     'wrong id': { session: 's', revision: 2, deltas: [{ index: 1, id: 'a', text: '!' }] },
+    'late mismatch': { session: 's', revision: 2, deltas: [{ index: 0, id: 'a', text: '!' }, { index: 1, id: 'a' }] },
     truncated: { session: 's', revision: 2, items: { start: 1, items: [] }, deltas: [{ index: 1, id: 'b' }] },
   }
   for (const [name, p] of Object.entries(rejects)) {

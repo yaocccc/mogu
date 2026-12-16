@@ -37,12 +37,8 @@ func (m *inspectionMessage) UnmarshalJSON(raw []byte) error {
 	// Match RawMessage's last-key semantics: a repeated message field replaces
 	// the previous object, rather than inheriting its role or stop reason.
 	type fields inspectionMessage
-	var value fields
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return err
-	}
-	*m = inspectionMessage(value)
-	return nil
+	*m = inspectionMessage{}
+	return json.Unmarshal(raw, (*fields)(m))
 }
 
 // UnfinishedFile examines only the persisted branch. It cannot distinguish a
@@ -86,22 +82,24 @@ func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspecti
 		ParentID  *string `json:"parentId"`
 		Message   inspectionMessage
 	}
-	index := map[string]inspectionEntry{}
+	index := map[string]*inspectionEntry{}
 	leaf := ""
 	header := false
-	for line := 1; ; line++ {
-		raw, readErr := readRecord(reader)
+	var raw []byte
+	var readErr error
+	for line := 1; !errors.Is(readErr, io.EOF); line++ {
+		raw, readErr = readLine(reader, raw[:0], recordLimit, false)
 		if limited.N == 0 {
 			return tail, fmt.Errorf("session exceeds %d MiB inspection limit", limit>>20)
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return tail, readErr
 		}
-		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
+		if record := bytes.TrimSpace(raw); len(record) > 0 {
 			var e inspectionEntry
 			// Unlike rendering, a send guard must reject an incomplete final
 			// record: a writer may be appending a new, unfinished turn.
-			if err := json.Unmarshal(raw, &e); err != nil {
+			if err := json.Unmarshal(record, &e); err != nil {
 				return tail, fmt.Errorf("%s:%d: %w", path, line, err)
 			}
 			if strict {
@@ -118,27 +116,23 @@ func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspecti
 				if _, exists := index[e.ID]; exists {
 					return tail, fmt.Errorf("duplicate session entry %s", e.ID)
 				}
-				index[e.ID], leaf = e, e.ID
+				index[e.ID], leaf = &e, e.ID
 			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
 		}
 	}
 	if strict && !header {
 		return tail, errors.New("missing session header")
 	}
-	seen := map[string]bool{}
 	foundUser := false
 	for leaf != "" {
-		if seen[leaf] {
-			return tail, fmt.Errorf("cycle in session parent chain at %s", leaf)
-		}
-		seen[leaf] = true
 		e, ok := index[leaf]
 		if !ok {
 			return tail, fmt.Errorf("missing session entry %s", leaf)
 		}
+		if e == nil {
+			return tail, fmt.Errorf("cycle in session parent chain at %s", leaf)
+		}
+		index[leaf] = nil // Mark visited without a second map.
 		if e.Timestamp > 0 {
 			e.Message.Timestamp = e.Timestamp
 		}

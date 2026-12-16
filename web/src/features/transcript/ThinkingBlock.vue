@@ -14,9 +14,8 @@ const props = defineProps<{ part: ThinkingPart }>()
 const open = computed(() => isExpanded(props.part.key, false))
 const streaming = computed(() => !!props.part.item.running)
 const latest = computed(() => {
-  const lines = props.part.text.trimEnd().split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].trim()) return truncate(oneLine(lines[i]), 140)
-  return ''
+  const text = props.part.text.trimEnd()
+  return truncate(oneLine(text.slice(text.lastIndexOf('\n') + 1)), 140)
 })
 </script>
 

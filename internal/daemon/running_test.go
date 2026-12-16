@@ -240,6 +240,20 @@ func TestCloseOutcomes(t *testing.T) {
 		}
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
 	})
+	t.Run("malformed-message-kept", func(t *testing.T) {
+		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		a := f.connect(t)
+		i := a.create()
+		file, err := os.OpenFile(i.File, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = file.WriteString(`{"type":"message","id":"m","parentId":null,"message":{"content":"saved"}}` + "\n")
+		require.NoError(t, file.Close())
+		require.NoError(t, err)
+		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+		raw, err := os.ReadFile(i.File)
+		require.NoError(t, err)
+		require.That(t, strings.Contains(string(raw), "saved"), "malformed message discarded")
+	})
 	t.Run("conversation-kept", func(t *testing.T) {
 		f := setupWith(t, blankPi, func(*daemon.Config) {})
 		a := f.connect(t)

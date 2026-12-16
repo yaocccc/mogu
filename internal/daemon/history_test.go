@@ -172,7 +172,7 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 	legacySnap := h.snapshot
 	step := func(next []view.Item) proto.Patch {
 		p := proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1}
-		diffItems(&p, h.snapshot.Items, next)
+		diffItems(&p, h.snapshot.Items, next, nil)
 		h.advanceItemSizes(p, len(h.snapshot.Items), next)
 		h.snapshot.Items, h.snapshot.Revision = next, p.Revision
 		h.emitPatch(p)

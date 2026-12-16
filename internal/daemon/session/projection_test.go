@@ -61,6 +61,22 @@ func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	}
 }
 
+func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
+	var s State
+	streamTestDelta(&s, "thinking_delta", 0, "plan")
+	streamTestDelta(&s, "text_start", 1, "")
+	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"答"}}`)
+	_, prefix := s.ApplyLiveBatch([]json.RawMessage{delta}, nil, time.Time{})
+	require.That(t, prefix == nil && len(s.Items) == 2, "first text must create its own item")
+	old := s.Items
+	saved := s.Detached()
+	_, prefix = s.ApplyLiveBatch([]json.RawMessage{delta, delta}, nil, time.Time{})
+	require.That(t, len(prefix) == 1 && &prefix[0] == &old[0] && prefix[0].Thinking == "plan")
+	require.That(t, old[1].Text == "答" && s.Items[1].Text == "答答答")
+	assertFreshProjection(t, &saved)
+	assertFreshProjection(t, &s)
+}
+
 type tailVisibility struct {
 	sessionview.State
 	hideUser bool

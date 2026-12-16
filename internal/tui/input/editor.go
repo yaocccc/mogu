@@ -61,14 +61,17 @@ func (m *Editor) defaultKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
 	m.Area.SetValue(s.text)
-	m.defaultKey(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
-	// CursorDown operates on visual rows. Starting at each logical line's
-	// end skips its soft wraps, so this loop advances exactly one logical row.
-	for m.Area.Line() < s.row && m.Area.Line() < m.Area.LineCount()-1 {
-		m.Area.CursorEnd()
-		m.Area.CursorDown()
+	// SetValue already leaves the caret on the last line. Only walk the
+	// draft for earlier targets, skipping soft wraps at each line end.
+	if m.Area.Line() > s.row {
+		m.Area.MoveToBegin()
+		for m.Area.Line() < s.row {
+			m.Area.CursorEnd()
+			m.Area.CursorDown()
+		}
 	}
 	m.Area.SetCursorColumn(s.col)
+	m.Area, _ = m.Area.Update(nil)
 }
 
 func (s *piEditorState) pushUndo(snapshot piEditorSnapshot) {
@@ -92,40 +95,29 @@ func (s *piEditorState) kill(text string, backward bool) {
 	if text == "" {
 		return
 	}
+	var last string
 	if s.lastKill && len(s.kills) > 0 {
-		if backward {
-			text += s.kills[0]
-		} else {
-			text = s.kills[0] + text
-		}
-		s.kills = s.kills[1:]
+		last, s.kills = s.kills[0], s.kills[1:]
 	}
-	if len(text) > piKillBytes {
+	if len(text)+len(last) > piKillBytes {
 		s.lastKill = false
 		return
 	}
-	s.kills = append([]string{text}, s.kills...)
-	total, n := 0, 0
-	for n < len(s.kills) && n < piKillLimit && total+len(s.kills[n]) <= piKillBytes {
+	switch {
+	case last == "":
+		text = strings.Clone(text) // A small kill must not retain the entire draft.
+	case backward:
+		text += last
+	default:
+		text = last + text
+	}
+	total, n := len(text), 0
+	for n < len(s.kills) && n+1 < piKillLimit && total+len(s.kills[n]) <= piKillBytes {
 		total += len(s.kills[n])
 		n++
 	}
-	s.kills = append([]string(nil), s.kills[:n]...)
+	s.kills = append([]string{text}, s.kills[:n]...)
 	s.lastKill = true
-}
-
-func piRemovedText(before, after string) string {
-	a, b := []rune(before), []rune(after)
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] {
-		i++
-	}
-	j, k := len(a), len(b)
-	for j > i && k > i && a[j-1] == b[k-1] {
-		j--
-		k--
-	}
-	return string(a[i:j])
 }
 
 // byteIndex converts a rune column to a clamped UTF-8 string offset.
@@ -273,13 +265,15 @@ func piCharBoundary(text string, pos int, backward bool) int {
 
 // Movement and deletion use the same destination. Deletion always leaves
 // the caret at the lower of the two offsets.
-func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) {
+func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) (removed string) {
 	if remove {
-		lo, hi := min(pos, target), max(pos, target)
-		text = text[:byteIndex(text, lo)] + text[byteIndex(text, hi):]
-		target = lo
+		target, pos = min(pos, target), max(pos, target)
+		lo, hi := byteIndex(text, target), byteIndex(text, pos)
+		removed = text[lo:hi]
+		text = text[:lo] + text[hi:]
 	}
 	m.piRestoreEditor(piSnapshotAt(text, target))
+	return removed
 }
 
 // piWordParts follows pi-tui's word-navigation punctuation policy using UAX #29
@@ -399,10 +393,14 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	contiguous := s.seen && before == s.last
 	plain := isPaste || unmodified && key.Text != ""
 	var cmd tea.Cmd
+	saveUndo := false
 	defer func() {
 		s.last = m.snapped() // character seeks move by rune
 		if s.last.text != before.text {
 			m.revision++
+			if saveUndo {
+				s.pushUndo(before)
+			}
 		}
 		s.seen = true
 	}()
@@ -485,7 +483,8 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 		} else {
 			target = piWordBoundary(before.text, pos, strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward"))
 		}
-		m.moveOrDelete(before.text, pos, target, strings.Contains(action, "delete"))
+		removed := m.moveOrDelete(before.text, pos, target, kill)
+		s.kill(removed, backward)
 	case action == "tui.editor.cursorLeft" || action == "tui.editor.cursorRight" || action == "tui.editor.deleteCharBackward" || action == "tui.editor.deleteCharForward":
 		pos := piEditorOffset(before)
 		target := piCharBoundary(before.text, pos, backward || action == "tui.editor.cursorLeft")
@@ -501,15 +500,7 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 			cmd = m.defaultKey(key)
 		}
 	}
-	after := m.snapshot()
-	if after.text != before.text {
-		if !typing || !s.typing || !contiguous {
-			s.pushUndo(before)
-		}
-		if kill {
-			s.kill(piRemovedText(before.text, after.text), backward)
-		}
-	}
+	saveUndo = !typing || !s.typing || !contiguous
 	s.typing = typing
 	return cmd
 }

@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 // jsdom: Markdown goes through DOMPurify (see tests/markdown.test.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
 import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
 import { language } from '@/lib/i18n'
+import { _languagesSettled } from '@/lib/highlight'
 import { ui } from '@/stores/ui'
 import TranscriptView from './TranscriptView.vue'
+import TurnView from './TurnView.vue'
+import { buildBlocks, type TurnBlock } from './blocks'
 import { markdownStats } from '@/ui/markdownView'
 
 // A stand-in tool card: the real ones belong to the tools feature.
@@ -99,6 +102,18 @@ describe('TranscriptView', () => {
     expect(markdownStats.renders).toBe(before)
   })
 
+  it('keeps plain history cached while a new code language loads', async () => {
+    const plain = { id: 'plain', role: 'assistant', text: 'existing **reply**' }
+    const w = view([plain, { id: 'rare', role: 'assistant', text: '~~~elixir\ndefmodule App do\nend\n~~~' }])
+    const before = markdownStats.renders
+    await _languagesSettled()
+    await nextTick()
+    expect(w.get('pre .hljs-keyword').text()).toBe('defmodule')
+    await w.setProps({ items: [] })
+    await w.setProps({ items: [plain] })
+    expect(markdownStats.renders - before).toBe(1)
+  })
+
   it('groups a run of tool calls and folds them', async () => {
     const w = view([
       { id: 'u/0', role: 'user', text: 'go' },
@@ -162,12 +177,27 @@ describe('TranscriptView', () => {
     }
   })
 
-  it('folds thinking and shows its latest line while it streams', async () => {
-    const w = view([{ id: 'th/0', role: 'assistant', thinking: 'first idea\nsecond idea', running: true }])
+  it('updates the latest matching stats without replacing the turn', async () => {
+    const block = buildBlocks([
+      { id: 'tool', role: 'tool', toolName: 'read' },
+      { id: 'answer', role: 'assistant', text: 'done' },
+    ]).blocks[0] as TurnBlock
+    const runStats = reactive(new Map([['tool', '2s']]))
+    wrapper = mount(TurnView, { props: { block, tab: null, session: 's', readonly: false, runStats } })
+    expect(wrapper.get('[data-testid="turn-stats"]').text()).toBe('2s')
+    runStats.set('answer', '3s')
+    await nextTick()
+    expect(wrapper.get('[data-testid="turn-stats"]').text()).toBe('3s')
+  })
+
+  it('folds thinking and shows its latest nonblank line while it streams', async () => {
+    const thinking = 'first idea\r\nsecond idea\n  \n'
+    const w = view([{ id: 'th/0', role: 'assistant', thinking, running: true }])
     expect(w.find('[data-testid="thinking-text"]').exists()).toBe(false)
     expect(w.find('[data-testid="thinking-toggle"]').text()).toContain('second idea')
+    expect(w.find('[data-testid="thinking-toggle"]').text()).not.toContain('first idea')
     await w.find('[data-testid="thinking-toggle"]').trigger('click')
-    expect(w.find('[data-testid="thinking-text"]').text()).toBe('first idea\nsecond idea')
+    expect(w.get('[data-testid="thinking-text"]').element.textContent).toBe(thinking)
   })
 
   it('shows images from data and opens them large', async () => {

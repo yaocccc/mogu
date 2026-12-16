@@ -73,17 +73,7 @@ export function isToolItem(item: Item): boolean {
 }
 
 function isTurnItem(item: Item): boolean {
-  return item.role === 'assistant' || item.role === 'thinking' || isToolItem(item)
-}
-
-/**
- * groupTools returns the tool group of a run of consecutive tool items: one
- * group per run, as the terminal client does. MessageIndex cannot split it:
- * once a call has its result, the item carries the ordinal of the result
- * record, so the calls of one message end up with different indexes.
- */
-export function groupTools(items: Item[]): Item[][] {
-  return items.length ? [items] : []
+  return !item.deferredBytes && (item.role === 'assistant' || item.role === 'thinking' || isToolItem(item))
 }
 
 /** hasVisibleText: the item shows text or an error of its own (thinking aside). */
@@ -97,8 +87,9 @@ export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
   let group: ToolsPart | undefined
   for (const it of items) {
     if (isToolItem(it)) {
-      // Append to our own group. Hidden thinking can split a long sequence of
-      // calls into many tiny runs, so repeatedly copying the prefix is costly.
+      // MessageIndex cannot split a run. Each finished call carries the
+      // ordinal of its own result, even for calls from the same message.
+      // Append in place to avoid copying the prefix across hidden thinking.
       if (!group) {
         group = { kind: 'tools', key: 'tools:' + it.id, items: [] }
         parts.push(group)
@@ -128,79 +119,76 @@ function samePart(a: Part, b: Part): boolean {
   return b.kind === 'text' && a.item === b.item
 }
 
-export type BlockCache = Map<string, Block> & { thinking?: boolean }
+export interface BlockLayout {
+  blocks: Block[]
+  thinking: boolean
+}
 
-/**
- * buildBlocks lays out items. Pass the cache returned by the previous call
- * (it is replaced, not mutated) to reuse unchanged blocks; a cache made with
- * other options is ignored.
- */
-export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: LayoutOptions = {}): { blocks: Block[]; cache: BlockCache } {
-  const showThinking = opts.thinking !== false
-  if (prev && (prev.thinking ?? true) !== showThinking) prev = undefined
+function layoutTurn(items: Item[], index: number, opts: LayoutOptions, old?: TurnBlock): TurnBlock {
+  const key = 'turn:' + items[0].id
+  const parts = partsOf(items, opts)
+  if (old?.key === key) {
+    // Most updates grow the final part. Index by key only if parts shifted.
+    let byKey: Map<string, Part> | undefined
+    parts.forEach((part, i) => {
+      const prior = old.parts[i]
+      if (prior && prior.key !== part.key) byKey ??= new Map(old.parts.map(p => [p.key, p]))
+      const was = byKey ? byKey.get(part.key) : prior
+      if (was && samePart(was, part)) parts[i] = was
+    })
+  }
+  return { kind: 'turn', key, items, parts, index }
+}
+
+/** Both layouts are ordered by absolute item index. Walk them together so a
+ * streamed tail or a prepended page can reuse history without rebuilding a map. */
+export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: LayoutOptions = {}): BlockLayout {
+  const thinking = opts.thinking !== false
+  const previous = prev?.thinking === thinking ? prev.blocks : []
   const blocks: Block[] = []
-  const cache: BlockCache = new Map()
-  cache.thinking = showThinking
   const base = opts.itemBase ?? 0
-  let i = 0
-  while (i < items.length) {
+  let cursor = 0
+  for (let i = 0; i < items.length;) {
     const item = items[i]
     const index = base + i
-    let block: Block
-    if (!item.deferredBytes && isTurnItem(item)) {
+    while (cursor < previous.length && previous[cursor].index < index) cursor++
+    const old = previous[cursor]?.index === index ? previous[cursor] : undefined
+
+    if (isTurnItem(item)) {
       const start = i++
-      while (i < items.length && !items[i].deferredBytes && isTurnItem(items[i])) i++
-      const key = 'turn:' + item.id
-      const old = prev?.get(key)
-      if (old?.kind === 'turn' && old.index === index && sameItems(old.items, items, start, i)) block = old
-      else {
-        const run = items.slice(start, i)
-        const parts = partsOf(run, opts)
-        if (old?.kind === 'turn') {
-          const byKey = new Map<string, Part>()
-          for (const part of old.parts) byKey.set(part.key, part)
-          parts.forEach((part, k) => {
-            const was = byKey.get(part.key)
-            if (was && samePart(was, part)) parts[k] = was
-          })
-        }
-        block = { kind: 'turn', key, items: run, parts, index }
-      }
-    } else {
-      i++
-      const kind = item.deferredBytes ? 'deferred' : item.role === 'user' ? 'user'
-        : ['system', 'compaction', 'branch_summary'].includes(item.role) ? 'system' : 'other'
-      const key = kind + ':' + (kind === 'deferred' ? index : item.id)
-      const old = prev?.get(key)
-      block = old?.kind === kind && old.item === item && old.index === index ? old : { kind, key, item, index }
+      while (i < items.length && isTurnItem(items[i])) i++
+      const turn = old?.kind === 'turn' ? old : undefined
+      blocks.push(turn && sameItems(turn.items, items, start, i)
+        ? turn : layoutTurn(items.slice(start, i), index, opts, turn))
+      continue
     }
-    cache.set(block.key, block)
-    blocks.push(block)
+    i++
+    if (old && old.kind !== 'turn' && old.item === item) {
+      blocks.push(old)
+      continue
+    }
+    const kind = item.deferredBytes ? 'deferred' : item.role === 'user' ? 'user'
+      : ['system', 'compaction', 'branch_summary'].includes(item.role) ? 'system' : 'other'
+    const key = kind + ':' + (kind === 'deferred' ? index : item.id)
+    blocks.push({ kind, key, item, index })
   }
-  return { blocks, cache }
+  return { blocks, thinking }
 }
 
-/** Tool counts of a group, in first-seen order: [["read", 2], ["bash", 1]]. */
-export function toolCounts(items: Item[]): [string, number][] {
+/** Summarize the group and count tools in first-seen order. */
+export function groupState(items: readonly Item[]) {
   const counts = new Map<string, number>()
-  for (const it of items) {
-    const name = it.toolName || 'tool'
-    counts.set(name, (counts.get(name) ?? 0) + 1)
-  }
-  return [...counts]
-}
-
-/** Summary state of a tool group. */
-export function groupState(items: Item[]): { running: boolean; failed: number; interrupted: number; tokens: number } {
   let running = false
   let failed = 0
   let interrupted = 0
   let tokens = 0
   for (const it of items) {
+    const name = it.toolName || 'tool'
+    counts.set(name, (counts.get(name) ?? 0) + 1)
     if (it.error) failed++
     else if (it.running) running = true
     else if (!it.hasResult) interrupted++
     tokens += it.estimatedTokens ?? 0
   }
-  return { running, failed, interrupted, tokens }
+  return { counts: [...counts], running, failed, interrupted, tokens }
 }

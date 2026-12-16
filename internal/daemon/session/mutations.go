@@ -120,8 +120,9 @@ func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
 	hash := sha256.New()
 	r := bufio.NewReader(io.TeeReader(io.LimitReader(f, info.Size()+1), hash))
 	out := &MutationFile{path: path, info: info, ids: map[string]bool{}}
+	var raw []byte
 	for line := 0; ; line++ {
-		raw, err := readRecord(r)
+		raw, err = readLine(r, raw[:0], recordLimit, false)
 		if len(raw) == 0 && errors.Is(err, io.EOF) {
 			break
 		}

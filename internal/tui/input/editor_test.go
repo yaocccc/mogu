@@ -80,6 +80,18 @@ func TestUnicodeAndUndoPosition(t *testing.T) {
 		t.Fatal(e.Value(), e.Area.Column())
 	}
 }
+
+func TestYankRepeatedPrefix(t *testing.T) {
+	e := editor()
+	const text = "甲乙甲乙甲"
+	e.SetValue(text)
+	e.Area.SetCursorColumn(2)
+	press(&e, "tui.editor.deleteToLineStart")
+	require.That(t, e.Value() == "甲乙甲", "wrong prefix removed")
+	press(&e, "tui.editor.yank")
+	require.Thatf(t, e.Value() == text, "yank restored %q, want %q", e.Value(), text)
+}
+
 func TestKillYankPop(t *testing.T) {
 	e := editor()
 	e.SetValue("one")
@@ -122,11 +134,13 @@ func TestJumpAndExternalReplacement(t *testing.T) {
 func TestLogicalLineRestore(t *testing.T) {
 	e := editor()
 	e.Area.SetWidth(8)
-	e.SetValue("long long long\n你好\nlast")
-	press(&e, "tui.editor.deleteCharBackward")
-	press(&e, "tui.editor.undo")
-	if e.Area.Line() != 2 || e.Area.Column() != 4 || e.Value() != "long long long\n你好\nlast" {
-		t.Fatal(e.Area.Line(), e.Area.Column(), e.Value())
+	const text = "long long long\n你好\nlast"
+	for _, want := range []piEditorSnapshot{{text, 2, 4}, {text, 1, 2}, {text, 0, 10}} {
+		e.SetValue(text)
+		e.piRestoreEditor(want)
+		press(&e, "tui.editor.deleteCharBackward")
+		press(&e, "tui.editor.undo")
+		require.Thatf(t, e.snapshot() == want, "restored %+v, want %+v", e.snapshot(), want)
 	}
 }
 
