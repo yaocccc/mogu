@@ -398,6 +398,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
+	m.usageValid()
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
@@ -407,6 +408,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.closeUsage()
 		m.finishResize() // the widths are clamped afresh; a held divider is let go
 		m.width, m.height = v.Width, v.Height
 		m.invalidateViews()

@@ -25,6 +25,7 @@ type PlanQuota struct {
 	ResetAt          time.Time
 	Now              time.Time
 	Tone             string // "", "warning" or "danger"
+	More             int    // additional meters in a minimal footer summary
 }
 
 // toneColor is the alert color a plugin chose for a meter, or "".
@@ -55,10 +56,10 @@ func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
 	return out
 }
 
-// PlanDetail is a text row shown only in the hover detail: never in the
-// compact row or on the Dashboard. Value is display text such as "42%".
+// PlanDetail is a secondary row in a meter popover.
 type PlanDetail struct {
 	Label, Value, Tone string
+	Spans              []view.PluginSpan
 	ResetAt, Now       time.Time
 }
 
@@ -70,7 +71,10 @@ func PluginDetails(details []view.PluginFooterDetail, now time.Time) []PlanDetai
 		if label == "" || value == "" {
 			continue
 		}
-		d := PlanDetail{Label: label, Value: value, Tone: v.Tone, Now: now}
+		d := PlanDetail{Label: label, Value: value, Tone: v.Tone, Spans: v.Spans, Now: now}
+		if len(v.Spans) != 0 {
+			d.Value = v.Value // preserve whitespace for projection onto the cleaned lines
+		}
 		if v.ResetAt > 0 {
 			d.ResetAt = time.UnixMilli(v.ResetAt)
 		}
@@ -96,6 +100,12 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 		color := cmp.Or(toneColor(quotas[i].Tone, t), t.Text)
 		shares[i] = paint(quotaPercent(quotas[i].RemainingPercent), color)
 	}
+	if n := quotas[0].More; n > 0 {
+		more := fmt.Sprintf(" +%d", n)
+		if ansi.StringWidth(shares[0])+len(more) <= width {
+			return shares[0] + paint(more, dim)
+		}
+	}
 	if s := strings.Join(shares, sep); ansi.StringWidth(s) <= width {
 		return s
 	}
@@ -115,6 +125,9 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 func planUsageMinWidth(quotas []PlanQuota) int {
 	if len(quotas) == 0 {
 		return 0
+	}
+	if n := quotas[0].More; n > 0 {
+		return len(quotaPercent(quotas[0].RemainingPercent)) + len(fmt.Sprintf(" +%d", n))
 	}
 	w := 3 * (len(quotas) - 1)
 	for i := range quotas {
@@ -156,14 +169,57 @@ func PlanUsageFrameIn(title string, quotas []PlanQuota, width, height, top int, 
 func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []PlanDetail) []string {
 	content := meterRows(quotas, inner, t)
 	for _, d := range details {
-		value := d.Value
-		q := PlanQuota{ResetAt: d.ResetAt, Now: d.Now}
-		if reset := quotaCountdown(&q); reset != "" {
-			value += " " + reset
+		reset := quotaCountdown(&PlanQuota{ResetAt: d.ResetAt, Now: d.Now})
+		color := cmp.Or(toneColor(d.Tone, t), t.Text)
+		if len(d.Spans) == 0 {
+			value := strings.TrimSpace(d.Value + " " + reset)
+			content = append(content, valueRow(d.Label, value, inner, t, color)...)
+			continue
 		}
-		content = append(content, valueRow(d.Label, value, inner, t, cmp.Or(toneColor(d.Tone, t), t.Text))...)
+		// Lay out plain text first. The countdown is not part of the plugin's spans.
+		th := t
+		th.Text = color
+		rows := PluginInlineRows(d.Value, d.Spans, widgetLines(d.Value, inner, ""), th, false)
+		if len(rows) == 0 {
+			continue
+		}
+		if reset != "" {
+			last := len(rows) - 1
+			if ansi.StringWidth(rows[last])+1+len(reset) <= inner {
+				rows[last] += " " + paint(reset, color)
+			} else {
+				rows = append(rows, widgetLines(reset, inner, color)...)
+			}
+		}
+		if gap := inner - ansi.StringWidth(d.Label) - ansi.StringWidth(rows[0]); len(rows) == 1 && gap > 0 {
+			content = append(content, paint(d.Label, t.Muted)+strings.Repeat(" ", gap)+rows[0])
+			continue
+		}
+		content = append(content, widgetLines(d.Label, inner, t.Muted)...)
+		for _, row := range rows {
+			content = append(content, strings.Repeat(" ", max(0, inner-ansi.StringWidth(row)))+row)
+		}
 	}
 	return content
+}
+
+// Compact cards keep one line per meter. Give up the countdown before
+// cutting a percentage on narrow screens.
+func compactMeterRows(quotas []PlanQuota, w int, t config.Theme) []string {
+	rows := make([]string, len(quotas))
+	for i, q := range quotas {
+		share := quotaPercent(q.RemainingPercent)
+		value := paint(fit(share, w), cmp.Or(toneColor(q.Tone, t), t.Text))
+		if reset := quotaCountdown(&q); reset != "" && len(share)+len(reset)+3 <= w {
+			value += " " + paint(reset, t.Muted)
+		}
+		if room := w - ansi.StringWidth(value); room >= 2 {
+			label := ansi.Truncate(q.Label, room-1, "…")
+			value = paint(label, t.Text) + strings.Repeat(" ", room-ansi.StringWidth(label)) + value
+		}
+		rows[i] = value
+	}
+	return rows
 }
 
 // meterRows uses shared columns for the name, rail, share and reset countdown.

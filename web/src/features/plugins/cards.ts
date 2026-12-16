@@ -15,7 +15,7 @@ export function pluginRows(card: PluginCard, supported: boolean) {
       a.deleteActionId.length > 0 && a.deleteActionId.length <= 64 && a.deleteActionId !== a.id)))) return
   return rows.map(a => ({
     id: a.id, text: oneLine(a.text), label: oneLine(a.label), checked: a.checked,
-    deleteActionId: a.deleteActionId,
+    spans: a.spans, deleteActionId: a.deleteActionId,
     readOnly: a.checked === true && a.canUncheck !== true,
   }))
 }

@@ -37,7 +37,10 @@ export const meterCards = computed(() => {
       const label = oneLine(m.label)
       return label ? [{ ...m, label }] : []
     })
-    if (meters.length) visible.push({ id: card.id, title, titleZh, meters })
+    if (meters.length) visible.push({
+      id: card.id, title, titleZh, meters,
+      variant: card.variant, popover: card.popover, details: card.details,
+    })
   }
   return visible
 })

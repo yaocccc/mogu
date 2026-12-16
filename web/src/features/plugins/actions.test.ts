@@ -55,6 +55,36 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
+  it('decorates literal fallback cards on both surfaces and preserves sidebar line boundaries', async () => {
+    const env = await setup()
+    const { dash } = await import('../dashboard/state')
+    const multi: PluginCard = {
+      ...card, actions: undefined, text: 'A<img>\n\n**three**\nfour\nfive',
+      spans: [{ text: 'A', tone: 'success' }, { text: '<img>\n\n**three**', code: true }, { text: '\nfour\nfive', bold: true }],
+    }
+    env.sock().event(Events.PluginSidebarChanged, { items: [multi] })
+    dash.data = { revision: 2, pluginCards: [multi] }
+    const sidebar = mount(env.panel)
+    const dashboard = mount(env.dashboard, { props: { tab: env.tab } })
+    const lines = sidebar.findAll('[data-testid="plugin-sidebar-text"] > span')
+    expect(lines.map(l => l.attributes('title'))).toEqual(['A<img>', '', '**three**', 'four'])
+    expect(lines[0].get('.text-success').text()).toBe('A')
+    expect(lines[2].get('code').text()).toBe('**three**')
+    expect(lines[3].get('.font-bold').text()).toBe('four')
+    const body = dashboard.get('[data-testid="widget-card:todo.tasks"] p')
+    expect(body.element.textContent).toBe(multi.text)
+    expect(body.get('code').text()).toBe('<img>\n\n**three**')
+    expect(body.find('img,strong').exists()).toBe(false)
+    const row = { id: 'go', text: 'Run it', label: 'Act', spans: [{ text: 'Run it', italic: true }] }
+    env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, actions: [row] }] })
+    await nextTick()
+    expect(sidebar.get('li .italic').text()).toBe('Run it')
+    expect(sidebar.get(action).text()).toBe('Act')
+    expect(sidebar.get(action).attributes('aria-label')).toBe('Act · Run it')
+    sidebar.unmount()
+    dashboard.unmount()
+  })
+
   it('clicks only buttons, preserves drafts, and follows sidebar replacements', async () => {
     const env = await setup()
     const w = mount(env.panel)
@@ -175,7 +205,10 @@ describe('plugin actions', () => {
     const publish = (actions: PluginCard['actions']) => env.sock().event(Events.PluginSidebarChanged, { items: [
       { ...card, checklist: true, actions },
     ] })
-    const open = { id: 'open', text: 'Deploy', label: 'Check', checked: false, deleteActionId: 'del-open' }
+    const open = {
+      id: 'open', text: 'Deploy', label: 'Check', checked: false, deleteActionId: 'del-open',
+      spans: [{ text: 'Deploy', tone: 'danger' as const, bold: true }],
+    }
     const done = { ...open, id: 'done', checked: true, canUncheck: true, deleteActionId: 'del-done' }
     publish([open, done, { ...open, id: 'other', deleteActionId: undefined }])
     await nextTick()
@@ -184,7 +217,12 @@ describe('plugin actions', () => {
     const boxes = () => w.findAll('[role="checkbox"]')
     expect(w.findAll(remove)).toHaveLength(2)
     expect(boxes()[1].find('button').exists()).toBe(false)
+    expect(boxes()[0].get('.text-danger.font-bold').text()).toBe('Deploy')
+    expect(boxes()[1].get('.text-dim.line-through .font-bold').text()).toBe('Deploy')
+    expect(boxes()[1].find('.text-danger').exists()).toBe(false)
+    expect(boxes()[1].classes()).not.toContain('line-through')
     const del = w.findAll(remove)[1]
+    expect(del.classes()).not.toContain('line-through')
     expect(del.attributes('aria-label')).toContain('Deploy')
     await del.get('svg').trigger('click')
     expect(del.attributes('disabled')).toBeDefined()

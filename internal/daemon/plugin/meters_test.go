@@ -34,7 +34,7 @@ func TestDashboardMeterCards(t *testing.T) {
 		t.Helper()
 		cards, groups := m.DashboardSnapshot()
 		if len(cards) != 1 || cards[0].Text != "ready" || len(groups) != 2 || groups[1].ID != "second" ||
-			!groups[0].equal(MeterCard{"first", "First", "一", []Meter{{Label: "A", Percent: 20}}}) {
+			!groups[0].equal(MeterCard{ID: "first", Title: "First", TitleZh: "一", Meters: []Meter{{Label: "A", Percent: 20}}}) {
 			t.Fatalf("inconsistent Dashboard: %+v, %+v", cards, groups)
 		}
 		groups[0].Meters[0].Percent = 0 // snapshots must not alias manager data

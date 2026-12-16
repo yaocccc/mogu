@@ -1,7 +1,7 @@
 -- @name Todo
--- @version 0.5.0
--- @description Share tasks across sessions. Add with /todo. Click to complete or reopen. Delete one task at the end of its row. /todo_clear done clears completed tasks and /todo_clear clears all.
--- @descriptionZh 跨会话共享任务清单。用 /todo 添加，点击完成，再点恢复。点行尾叉号删除单项，/todo_clear done 清理已完成项，/todo_clear 清空全部。
+-- @version 0.6.0
+-- @description Share tasks across sessions. Add with /todo. Click to strike through a completed task or reopen it. Delete one task at the end of its row. /todo_clear done clears completed tasks and /todo_clear clears all.
+-- @descriptionZh 跨会话共享任务清单。用 /todo 添加，点击完成并划掉任务，再点恢复。点行尾叉号删除单项，/todo_clear done 清理已完成项，/todo_clear 清空全部。
 -- All clients of this daemon share the list. Do not put secrets in tasks.
 -- Install as plugins/todo.lua, then enable "todo" in /setting plugins.
 -- In /setting plugins → todo each client chooses Dashboard and sidebar visibility.
@@ -123,7 +123,6 @@ end
 -- The old sidebar allows four lines / 512 bytes. Keep whole tasks only,
 -- reserving space for a newline and an ellipsis if more tasks follow.
 local function fallback(tasks, sidebar)
-  if #tasks == 0 then return "No tasks. Add one with /todo <task>." end
   local text = ""
   for i, task in ipairs(tasks) do
     local row = (i > 1 and "\n" or "") .. (task.done and "✓ " or "☐ ") .. task.text
@@ -138,14 +137,23 @@ end
 
 local function render(m, sidebar)
   local tasks = read(m).tasks
-  if sidebar and #tasks == 0 then return "" end
+  -- Only static copy uses Markdown. Never interpolate user tasks into it.
+  if #tasks == 0 then
+    if sidebar then return "" end
+    return {markdown = "No tasks. Add one with `/todo <task>`.", checklist = true, actions = {}}
+  end
   local actions = {}
   for i, task in ipairs(tasks) do
     actions[i] = {
-      text = task.text, checked = task.done or false, canUncheck = task.done,
+      checked = task.done or false, canUncheck = task.done,
       label = task.done and "Mark incomplete" or "Mark complete",
       action = task.done and "reopen" or "complete", deleteAction = "remove", args = tostring(task.id)
     }
+    if task.done then
+      actions[i].spans = {{text = task.text, tone = "muted", strike = true}}
+    else
+      actions[i].text = task.text
+    end
   end
   return {text = fallback(tasks, sidebar), checklist = true, actions = actions}
 end
@@ -153,7 +161,7 @@ end
 return {
   id = "todo",
   name = "Todo",
-  version = "0.5.0",
+  version = "0.6.0",
   setup = function(m)
     read(m)
     m.command("todo", function(ctx) add(m, ctx) end)

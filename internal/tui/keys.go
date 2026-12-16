@@ -160,6 +160,13 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.picker != nil {
 		return m.pickerKey(ch)
 	}
+	if k.Code == tea.KeyEscape && m.usageValid() {
+		shown := m.usageHover.shown
+		m.closeUsage()
+		if shown {
+			return nil
+		}
+	}
 	// The copy keys copy a mouse selection first; other keys end it.
 	if cmd, ok := m.selectionKey(match); ok {
 		return cmd

@@ -13,6 +13,8 @@ import { browsing, pinned } from '@/stores/workspace'
 import { IconButton } from '@/ui'
 import { attachmentsOf } from '../composer/state'
 import { pluginRows } from './cards'
+import PluginSpans from './PluginSpans.vue'
+import { sidebarLines, styledSpans } from './spans'
 
 const props = defineProps<{ card: PluginCard; sidebar?: boolean }>()
 const list = ref<HTMLUListElement>()
@@ -25,6 +27,9 @@ const actions = computed(() => {
   return pluginRows(props.card, info?.features?.includes('pluginActionsV1') === true) ?? []
 })
 const checklist = computed(() => actions.value.length > 0 && actions.value.every(row => row.checked !== undefined))
+
+const text = computed(() => plainLines(props.card.text))
+const spans = computed(() => styledSpans(text.value, props.card.spans))
 
 // A toggle deliberately rotates its action ID. Preserve keyboard focus only
 // across this one row's replacement, never across a host or tab switch.
@@ -104,7 +109,15 @@ async function activate(id: string, event: MouseEvent, remove = false) {
 
 <template>
   <slot name="heading" :checklist="checklist" />
-  <slot v-if="!actions.length" />
+  <template v-if="!actions.length">
+    <slot v-if="!spans">{{ text }}</slot>
+    <p v-else-if="sidebar" class="pl-4 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
+      <span v-for="(line, i) in sidebarLines(spans)" :key="i" class="block truncate whitespace-pre" :title="line.text">
+        <PluginSpans :text="line.text || '\u00a0'" :spans="line.spans" />
+      </span>
+    </p>
+    <p v-else class="whitespace-pre-wrap [overflow-wrap:anywhere]"><PluginSpans :text="text" :spans="spans" /></p>
+  </template>
   <ul v-else ref="list" class="min-w-0" :class="sidebar && !checklist && 'pl-3 pr-1'" data-testid="plugin-actions" :aria-label="oneLine(card.title)">
     <li v-for="(row, index) in actions" :key="row.id" class="min-w-0">
       <div
@@ -120,7 +133,9 @@ async function activate(id: string, event: MouseEvent, remove = false) {
           :disabled="row.readOnly || !transport || pending.has(row.id)" @click.stop="activate(row.id, $event)"
         >
           <span aria-hidden="true" class="w-4 shrink-0 text-center font-mono text-lg leading-none" :class="row.checked ? 'font-bold text-task-check' : 'text-dim'">{{ row.checked ? '✓' : '☐' }}</span>
-          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'md:truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">{{ row.text }}</span>
+          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'md:truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">
+            <PluginSpans :text="row.text" :spans="row.spans" :completed="row.checked" />
+          </span>
         </button>
         <IconButton
           v-if="row.deleteActionId" type="button" icon="x" :size="16" :stroke="2"
@@ -131,7 +146,9 @@ async function activate(id: string, event: MouseEvent, remove = false) {
         />
       </div>
       <div v-else class="flex min-w-0 items-center gap-2 border-line py-1" :class="{ 'border-t': index > 0, 'mt-1 pt-2': actions[index - 1]?.checked !== undefined }">
-        <span class="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]" :class="sidebar && 'text-meta'" dir="auto">{{ row.text }}</span>
+        <span class="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]" :class="sidebar && 'text-meta'" dir="auto">
+          <PluginSpans :text="row.text" :spans="row.spans" />
+        </span>
         <button
           type="button" data-testid="plugin-action"
           class="min-h-7 max-w-[45%] shrink-0 touch-manipulation rounded-control border border-line bg-surface px-2.5 py-1 text-xs font-medium text-accent [overflow-wrap:anywhere] transition-colors select-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-md:min-h-11 max-md:min-w-14 max-md:text-sm"

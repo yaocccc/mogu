@@ -150,18 +150,35 @@ type dashboardMeterTick struct{ gen uint64 }
 // daemon minute without occupying the faster animation timer.
 func (m *Model) dashboardMeterTick() tea.Cmd {
 	d := &m.dash
-	if d.meterTickPending || d.data == nil || len(d.data.PluginMeters) == 0 ||
-		!m.dashboardVisible() {
+	if d.meterTickPending {
 		return nil
 	}
-	now := time.Now().Add(m.skew)
-	minute := now.Truncate(time.Minute)
-	for _, card := range m.visiblePluginMeters(d.data.PluginMeters) {
-		for _, meter := range card.Meters {
-			if meter.ResetAt > minute.UnixMilli() {
-				d.meterTickPending = true
-				gen := m.generation
-				return tea.Tick(minute.Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return dashboardMeterTick{gen} })
+	tick := func(now time.Time) tea.Cmd {
+		d.meterTickPending = true
+		gen := m.generation
+		return tea.Tick(now.Truncate(time.Minute).Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return dashboardMeterTick{gen} })
+	}
+	counting := func(now time.Time, meters []view.PluginMeter, details []view.PluginFooterDetail) bool {
+		minute := now.Truncate(time.Minute).UnixMilli()
+		return slices.ContainsFunc(meters, func(v view.PluginMeter) bool { return v.ResetAt > minute }) ||
+			slices.ContainsFunc(details, func(v view.PluginFooterDetail) bool { return v.ResetAt > minute })
+	}
+	h := &m.usageHover
+	if f := h.target.footer; h.shown && f != nil {
+		now := time.Now().Add(m.sidebarScope().skew)
+		if counting(now, f.Meters, f.Details) {
+			return tick(now)
+		}
+	}
+	if d.data != nil && len(d.data.PluginMeters) != 0 && m.dashboardVisible() {
+		now := time.Now().Add(m.skew)
+		for _, card := range m.visiblePluginMeters(d.data.PluginMeters) {
+			var details []view.PluginFooterDetail
+			if r := h.target.meter; h.shown && r != nil && r.Card.ID == card.ID {
+				details = card.Details
+			}
+			if counting(now, card.Meters, details) {
+				return tick(now)
 			}
 		}
 	}
@@ -333,7 +350,9 @@ func (m *Model) dashboardRows(t *tab, w, h int) []string {
 	for len(rows) < h {
 		rows = append(rows, "")
 	}
-	m.overlayActivityTooltip(t, doc, rows, w)
+	if !m.usageHover.shown {
+		m.overlayActivityTooltip(t, doc, rows, w)
+	}
 	return rows
 }
 

@@ -11,6 +11,37 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestTodoLiteralTask(t *testing.T) {
+	m := loadExamples(t, "todo")
+	empty := m.Cards()[0]
+	require.That(t, empty.Text == "No tasks. Add one with /todo <task>." && len(empty.Spans) == 3 &&
+		empty.Spans[1] == (Span{Text: "/todo <task>", Code: true}), empty)
+	const task = "**bold** ~~done~~ `code` <task>"
+	run(t, m, "todo.todo", task, Result{Notify: "Task added"})
+	check := func(prefix string, done bool) {
+		t.Helper()
+		for _, card := range []Card{m.Sidebar()[0], m.Cards()[0]} {
+			require.That(t, card.Text == prefix+task && len(card.Spans) == 0 && len(card.Actions) == 1, card)
+			a := card.Actions[0]
+			require.That(t, a.Text == task && a.Checked == done && a.CanUncheck == done, a)
+			if done {
+				require.That(t, len(a.Spans) == 1 && a.Spans[0] == (Span{Text: task, Tone: "muted", Strike: true}), a)
+			} else {
+				require.That(t, len(a.Spans) == 0, a)
+			}
+		}
+	}
+	check("☐ ", false)
+	card := m.Cards()[0]
+	_, err := m.Act(t.Context(), card.ID, card.Actions[0].ID)
+	require.NoError(t, err)
+	check("✓ ", true)
+	card = m.Sidebar()[0]
+	_, err = m.Act(t.Context(), card.ID, card.Actions[0].ID)
+	require.NoError(t, err)
+	check("☐ ", false)
+}
+
 func TestTodoActions(t *testing.T) {
 	m := loadExamples(t, "todo")
 	for range 8 {

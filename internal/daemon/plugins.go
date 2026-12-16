@@ -89,6 +89,24 @@ func (b *pluginBridge) setAccounts(src []view.Account) {
 	b.manager.SetAccounts(accounts)
 }
 
+func pluginSpans(src []plugin.Span) []view.PluginSpan {
+	var spans []view.PluginSpan
+	for _, s := range src {
+		spans = append(spans, view.PluginSpan(s))
+	}
+	return spans
+}
+
+func pluginDetails(src []plugin.FooterDetail) []view.PluginFooterDetail {
+	var details []view.PluginFooterDetail
+	for _, d := range src {
+		details = append(details, view.PluginFooterDetail{
+			Label: d.Label, Value: d.Value, Spans: pluginSpans(d.Spans), Tone: d.Tone, ResetAt: d.ResetAt,
+		})
+	}
+	return details
+}
+
 func pluginMeters(src []plugin.Meter) []view.PluginMeter {
 	meters := make([]view.PluginMeter, len(src))
 	for i, m := range src {
@@ -102,7 +120,8 @@ func (b *pluginBridge) dashboard() ([]view.PluginCard, []view.PluginMeterCard) {
 	var meters []view.PluginMeterCard
 	for _, group := range groups {
 		meters = append(meters, view.PluginMeterCard{
-			ID: group.ID, Title: group.Title, TitleZh: group.TitleZh, Meters: pluginMeters(group.Meters),
+			ID: group.ID, Title: group.Title, TitleZh: group.TitleZh, Variant: group.Variant, Popover: group.Popover,
+			Meters: pluginMeters(group.Meters), Details: pluginDetails(group.Details),
 		})
 	}
 	return pluginCards(cards), meters
@@ -112,9 +131,9 @@ func (b *pluginBridge) sidebar() ([]view.PluginCard, *view.PluginFooter) {
 	items, f := b.manager.SidebarSnapshot()
 	var footer *view.PluginFooter
 	if len(f.Meters) != 0 || len(f.Details) != 0 {
-		footer = &view.PluginFooter{Title: f.Title, TitleZh: f.TitleZh, Meters: pluginMeters(f.Meters)}
-		for _, d := range f.Details {
-			footer.Details = append(footer.Details, view.PluginFooterDetail(d))
+		footer = &view.PluginFooter{
+			Title: f.Title, TitleZh: f.TitleZh, Variant: f.Variant, Popover: f.Popover,
+			Meters: pluginMeters(f.Meters), Details: pluginDetails(f.Details),
 		}
 	}
 	return pluginCards(items), footer
@@ -172,9 +191,9 @@ func (b *pluginBridge) notificationSubscribed(generation uint64, event string) b
 func pluginCards(src []plugin.Card) []view.PluginCard {
 	cards := make([]view.PluginCard, len(src)) // empty replacements must encode as []
 	for i, c := range src {
-		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text, Checklist: c.Checklist}
+		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text, Spans: pluginSpans(c.Spans), Checklist: c.Checklist}
 		for _, a := range c.Actions {
-			row := view.PluginAction{ID: a.ID, Text: a.Text, Label: a.Label}
+			row := view.PluginAction{ID: a.ID, Text: a.Text, Spans: pluginSpans(a.Spans), Label: a.Label}
 			if a.Checkable {
 				row.Checked = new(a.Checked)
 				row.CanUncheck = a.CanUncheck

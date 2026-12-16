@@ -489,29 +489,27 @@ func (m *Model) panelBlocks(blocks []proto.PluginPanelBlock, width int) []string
 	rows := make([]string, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.Kind {
-		case "heading":
-			if len(rows) > 0 {
+		case "heading", "text":
+			heading := b.Kind == "heading"
+			if heading && len(rows) > 0 {
 				rows = append(rows, "")
 			}
-			for _, s := range wrapText(b.Text, width) {
-				rows = append(rows, bold(s, th.Accent))
-			}
-		case "text":
-			rows = paintWrapped(rows, b.Text, width, th.Text)
+			lines := wrapText(b.Text, width)
+			rows = append(rows, render.PluginInlineRows(b.Text, b.Spans, lines, th, heading)...)
 		case "meter":
 			v := max(0, min(1, b.Value))
 			pct := fmt.Sprintf("%.0f%%", 100*v)
 			label := line(b.Text)
 			if ansi.StringWidth(label)+len(pct)+8 > width {
-				rows = paintWrapped(rows, label, width, th.Text)
+				rows = append(rows, render.PluginInlineRows(b.Text, b.Spans, wrapText(label, width), th, false)...)
 				label = ""
 			} else if label != "" {
-				label += " "
+				label = render.PluginInlineRows(b.Text, b.Spans, []string{label}, th, false)[0] + " "
 			}
 			cells := max(0, width-ansi.StringWidth(label)-len(pct)-1)
 			filled := int(math.Round(float64(cells) * v))
 			rail := paint(strings.Repeat("━", filled), th.Accent) + paint(strings.Repeat("─", cells-filled), th.Border)
-			rows = append(rows, paint(label, th.Text)+rail+paint(" "+pct, th.Text))
+			rows = append(rows, label+rail+paint(" "+pct, th.Text))
 		case "table":
 			rows = append(rows, m.panelTable(b.Rows, width)...)
 		}

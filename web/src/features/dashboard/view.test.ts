@@ -108,6 +108,45 @@ describe('dashboard view', () => {
     w.unmount()
   })
 
+  it('keeps bars passive by default and opens only the selected meter group’s own details', async () => {
+    const { state, layout, daemon, EmptyMain } = await setup()
+    for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
+    const resetAt = daemon.daemonNow() + 29.5 * 60_000
+    const meters = [{ label: 'Requests', percent: 57, resetAt }, { label: 'Space', percent: 1 }]
+    state.dash.data = { revision: 1, pluginMeters: [
+      { id: 'bars', title: 'Bars', meters, details: [{ label: 'Not this one', value: 'Secret' }] },
+      { id: 'small', title: 'Small', variant: 'compact', popover: 'click', meters, details: [
+        { label: 'Cost', value: '12', spans: [{ text: '12', tone: 'danger' }], resetAt },
+        { label: 'Tier', value: 'Trial', spans: [{ text: 'Different', code: true }] },
+      ] },
+    ] }
+    const w = mount(EmptyMain, { props: { tab: null }, attachTo: document.body })
+    const detail = () => document.querySelector('[data-testid="plugin-meter-detail"]')
+    try {
+      await flush()
+      const bars = w.get('[data-testid="widget-meter:bars"]')
+      expect(bars.findAll('.bg-accent')).toHaveLength(2)
+      expect(bars.find('button').exists()).toBe(false)
+      const compact = w.get('[data-testid="widget-meter:small"]')
+      expect(compact.find('.bg-accent').exists()).toBe(false)
+      expect(compact.text()).toContain('Requests57%30m')
+      expect(compact.text()).not.toContain('Cost')
+      await compact.get('button').trigger('click', { detail: 1 })
+      expect(detail()!.querySelectorAll('.bg-meter-track')).toHaveLength(2)
+      expect(detail()!.querySelectorAll('[data-testid="plugin-meter-detail-row"]')).toHaveLength(2)
+      expect(detail()!.querySelector('.text-danger')!.textContent).toBe('12')
+      expect(detail()!.textContent!.match(/30m/g)).toHaveLength(2)
+      expect(detail()!.textContent).toContain('Trial')
+      expect(detail()!.textContent).not.toMatch(/Secret|Different/)
+      expect(detail()!.querySelector('code')).toBeNull()
+      document.body.dispatchEvent(new Event('touchstart', { bubbles: true }))
+      await flush()
+      expect(detail()).toBeNull()
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('shows plugin meters only when present and visible, with plugin colors and the daemon clock', async () => {
     const { state, daemon, layout, i18n, EmptyMain } = await setup()
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)

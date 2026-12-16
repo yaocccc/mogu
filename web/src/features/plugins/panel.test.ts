@@ -60,6 +60,31 @@ const detail = '[data-testid="plugin-panel-detail"]'
 const back = '[data-testid="plugin-panel-back"]'
 
 describe('plugin panels', () => {
+  it('styles heading, text and meter without changing search or accessible names', async () => {
+    const { default: Panel } = await import('./PluginPanelModal.vue')
+    const doc = panelDocument({ title: 'Title', tabs: [{ title: 'Main', items: [
+      { title: 'One', detail: [{ kind: 'text', text: 'Other' }] },
+      { title: 'Two', detail: [
+        { kind: 'heading', text: 'Count', spans: [{ text: 'Count', bold: true, tone: 'accent' }] },
+        { kind: 'text', text: 'Look here', spans: [{ text: 'Look ', underline: true }, { text: 'here', strike: true }] },
+        { kind: 'meter', text: 'Live', value: 0.5, spans: [{ text: 'Live', tone: 'warning' }] },
+      ] },
+    ] }] })!
+    const w = mount(Panel, { props: { panel: doc }, attachTo: document.body })
+    try {
+      await w.get('input').setValue('ok he')
+      expect(w.findAll(item)).toHaveLength(1)
+      const preview = w.get(detail)
+      expect(preview.get('h3 .font-bold.text-accent').text()).toBe('Count')
+      expect(preview.get('.underline').text()).toBe('Look')
+      expect(preview.get('.line-through').text()).toBe('here')
+      expect(preview.get('.text-warning').text()).toBe('Live')
+      expect(preview.get('[role="meter"]').attributes('aria-label')).toBe('Live')
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('ignores unusable documents and unsupported blocks, and bounds meter fractions', () => {
     expect(panelDocument({ title: 'Empty', tabs: [] })).toBeUndefined()
     const input = { title: 'Mixed', tabs: [{ title: 'Data', blocks: [

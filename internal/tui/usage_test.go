@@ -216,6 +216,51 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 	require.That(t, len(meters) == 0 && len(m.footerDetails()) == 0, meters)
 }
 
+func TestMeterFooterPopoverModes(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, _ := wideFixture(t)
+		m.opts.SidebarRight = right
+		m.setLanguage(i18n.English)
+		f := fixtureFooter()
+		f.Variant, f.Popover = "minimal", "click"
+		f.Details = []view.PluginFooterDetail{{Label: "Worker", Value: "active"}}
+		setFooter(m, f)
+		x, y := usageRow(t, m)
+		require.That(t, strings.Contains(lastRow(m), "56% +1") && !strings.Contains(lastRow(m), "25%"))
+		m.update(tea.MouseMotionMsg{X: x, Y: y})
+		m.update(usageHoverMsg{m.usageHover.seq})
+		mustNotContain(t, m, "Worker")
+		clickAt(t, m, x, y)
+		m.update(tea.MouseMotionMsg{X: x, Y: 1})
+		mustContain(t, m, "Quota", "Codex", "Claude", "Worker", "active")
+		clickAt(t, m, x, y)
+		mustNotContain(t, m, "Worker")
+		clickAt(t, m, x, y)
+		press(t, m, key(tea.KeyEscape))
+		mustNotContain(t, m, "Worker")
+		clickAt(t, m, x, y)
+		// An outside click dismisses the frame but still reaches the selector.
+		_, daemon, _, _ := footerCells(t, m)
+		clickAt(t, m, daemon, y)
+		require.That(t, m.top() != nil && m.top().tag == "daemon" && !m.usageHover.on)
+		press(t, m, key(tea.KeyEscape))
+
+		f.Variant, f.Popover = "compact", "none"
+		require.That(t, strings.Contains(lastRow(m), "56% | 25%") && m.footerTarget(x, y) == "")
+		m.update(tea.MouseMotionMsg{X: x, Y: y})
+		clickAt(t, m, x, y)
+		mustNotContain(t, m, "Worker")
+		f.Popover = "hover"
+		m.update(tea.MouseMotionMsg{X: x, Y: y})
+		m.update(usageHoverMsg{m.usageHover.seq})
+		mustContain(t, m, "Worker")
+		clickAt(t, m, x, y)
+		setFooter(m, fixtureFooter())
+		mustNotContain(t, m, "Worker", "Quota")
+		require.That(t, !m.usageHover.on, "replacement inherited the pin")
+	})
+}
+
 // A detail taller than the room above the footer scrolls instead of vanishing.
 func TestPlanUsageTallDetailScrolls(t *testing.T) {
 	m, d := modelFixture(t)

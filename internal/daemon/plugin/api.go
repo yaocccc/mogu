@@ -184,8 +184,8 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx {
 			L.RaiseError("invalid panel call")
 		}
-		b, err := encodePostJSON(L.Get(2))
-		if err != nil || b[0] != '{' {
+		b, err := encodePanel(L.Get(2))
+		if err != nil || len(b) == 0 || b[0] != '{' {
 			L.RaiseError("invalid panel")
 		}
 		result.Panel = string(b)
@@ -222,29 +222,36 @@ func (v *vm) render() (snapshot, error) {
 		}
 		out.placement = string(p)
 	}
-	if r := v.meters[sidebar]; r != nil {
-		meters, err := renderRows(v, r.fn, 8, readMeter)
+	for _, area := range []int{sidebar, dashboard} {
+		r := v.meters[area]
+		if r == nil {
+			continue
+		}
+		limit := 64
+		if area == sidebar {
+			limit = 8
+		}
+		meters, err := renderRows(v, r.fn, limit, readMeter)
 		if err != nil {
 			return snapshot{}, err
 		}
-		f := Footer{Title: r.title, TitleZh: r.titleZh, Meters: meters}
+		var details []FooterDetail
 		if r.details != nil {
-			f.Details, err = renderRows(v, r.details, 64, readFooterDetail)
+			details, err = renderRows(v, r.details, 64, readFooterDetail)
 			if err != nil {
 				return snapshot{}, err
 			}
 		}
-		if f.visible() {
-			out.footer = f
-		}
-	}
-	if r := v.meters[dashboard]; r != nil {
-		meters, err := renderRows(v, r.fn, 64, readMeter)
-		if err != nil {
-			return snapshot{}, err
-		}
-		if len(meters) != 0 {
-			out.meters = []MeterCard{{v.id, r.title, r.titleZh, meters}}
+		if area == sidebar {
+			f := Footer{Title: r.title, TitleZh: r.titleZh, Variant: r.variant, Popover: r.popover, Meters: meters, Details: details}
+			if f.visible() {
+				out.footer = f
+			}
+		} else if len(meters) != 0 {
+			out.meters = []MeterCard{{
+				ID: v.id, Title: r.title, TitleZh: r.titleZh, Variant: r.variant, Popover: r.popover,
+				Meters: meters, Details: details,
+			}}
 		}
 	}
 	return out, nil

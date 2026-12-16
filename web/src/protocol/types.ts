@@ -237,8 +237,21 @@ export interface PluginSidebar {
   footer?: PluginFooter
 }
 
+/** Optional inline styling. Text concatenates to the plain-text fallback. */
+export interface PluginSpan {
+  text: string
+  tone?: 'default' | 'muted' | 'accent' | 'success' | 'warning' | 'danger'
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strike?: boolean
+  code?: boolean
+}
+
 /** pluginsV1: the sidebar footer's meters and hover detail, made by a plugin. */
 export interface PluginFooter {
+  variant?: 'compact' | 'minimal'
+  popover?: 'hover' | 'click' | 'none'
   title: string
   /** Overrides title for Chinese clients when present. */
   titleZh?: string
@@ -247,8 +260,9 @@ export interface PluginFooter {
   details?: PluginFooterDetail[]
 }
 
-/** One detail-only row of a plugin footer; never drawn as a ring or bar. */
+/** One detail-only row in a meter popover. Spans apply to the value. */
 export interface PluginFooterDetail {
+  spans?: PluginSpan[]
   label: string
   /** Display text, for example "42%" or "12.5". */
   value: string
@@ -311,6 +325,7 @@ export interface PluginPanelItem {
 }
 
 export interface PluginPanelBlock {
+  spans?: PluginSpan[]
   kind: 'heading' | 'text' | 'meter' | 'table'
   text?: string
   value?: number
@@ -1037,6 +1052,7 @@ export interface DashboardSubscribeParams {
 }
 
 export interface PluginCard {
+  spans?: PluginSpan[]
   id: string
   title: string
   text: string
@@ -1046,6 +1062,7 @@ export interface PluginCard {
 }
 
 export interface PluginAction {
+  spans?: PluginSpan[]
   id: string
   text: string
   label: string
@@ -1059,6 +1076,9 @@ export interface PluginAction {
 
 /** One Dashboard meter group per contributing plugin, sorted by plugin ID. */
 export interface PluginMeterCard {
+  variant?: 'bars' | 'compact'
+  popover?: 'hover' | 'click' | 'none'
+  details?: PluginFooterDetail[]
   id: string
   title: string
   titleZh?: string

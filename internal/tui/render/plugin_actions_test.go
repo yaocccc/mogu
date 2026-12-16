@@ -68,6 +68,45 @@ func TestPluginChecklistStyleAndProgress(t *testing.T) {
 	require.That(t, InteractiveRows(card, true) == nil, "canUncheck accepted on an ordinary button")
 }
 
+func TestPluginInlineActionGeometry(t *testing.T) {
+	th := testTheme()
+	th.Dim, th.CardBackground = "#112233", "#123456"
+	a := view.PluginAction{ID: "task", Text: "  中文  任务列表", Label: "Go", Spans: []view.PluginSpan{
+		{Text: "  中文 ", Bold: true, Tone: "danger"}, {Text: " 任务列表", Italic: true, Code: true},
+	}}
+	for _, checked := range []*bool{nil, new(false), new(true)} {
+		a.Checked = checked
+		if checked != nil {
+			a.CanUncheck, a.DeleteActionID = true, "delete"
+		}
+		plain := a
+		plain.Spans = nil
+		for _, compact := range []bool{false, true} {
+			for w := 1; w <= 28; w++ {
+				rows, btn := pluginActionRows("card", a, w, th, compact)
+				want, hit := pluginActionRows("card", plain, w, th, compact)
+				require.That(t, btn == hit && len(rows) == len(want), w, rows, btn, hit)
+				for i, row := range rows {
+					require.That(t, ansi.Strip(row) == ansi.Strip(want[i]) && ansi.StringWidth(row) <= w, w, row, want[i])
+				}
+			}
+		}
+		const w = 28
+		rows, btn := pluginActionRows("card", a, w, th, false)
+		row := rows[0]
+		require.That(t, strings.Contains(row, "\x1b[1;") && strings.Contains(row, "\x1b[3;") && strings.Contains(row, "48;2;18;52;86"), row)
+		if checked == nil {
+			require.That(t, strings.HasSuffix(row, paint("[Go]", th.Accent)) && btn.X == w-4 && btn.Width == 4, row, btn)
+		}
+		if checked != nil && *checked {
+			require.That(t, strings.HasPrefix(row, paint("✓", taskCheckColor(th))+" ") && strings.Count(row, "38;2;17;34;51") == 2, row)
+			require.That(t, strings.Count(row, "\x1b[9m") == 2 && strings.Count(row, "\x1b[29m") == 2, row)
+			hover := btn.HoverRow(row, w-2, th)
+			require.That(t, strings.LastIndex(hover, "\x1b[29m") < strings.Index(hover, "✗") && strings.HasSuffix(ansi.Strip(hover), " ✗ "), hover)
+		}
+	}
+}
+
 func TestPluginChecklistGreenCheck(t *testing.T) {
 	for _, name := range config.ThemeNames() {
 		th, err := config.LoadTheme(name)

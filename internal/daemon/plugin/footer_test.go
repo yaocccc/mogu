@@ -33,7 +33,7 @@ func TestQuotaExample(t *testing.T) {
 		{Label: "Model", WindowMinutes: 10080, Known: true, RemainingPercent: 10},
 		{Label: "Empty", WindowMinutes: 10080, Known: true},
 	})
-	wait := func(want Footer) {
+	wait := func(want Footer, dashboardDetails []FooterDetail) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
 		footer := want
@@ -42,7 +42,8 @@ func TestQuotaExample(t *testing.T) {
 			_, got := m.SidebarSnapshot()
 			_, groups := m.DashboardSnapshot()
 			hidden := len(want.Meters) == 0 && len(groups) == 0
-			shown := len(want.Meters) > 0 && len(groups) == 1 && groups[0].equal(MeterCard{"quota", want.Title, want.TitleZh, want.Meters})
+			shown := len(want.Meters) > 0 && len(groups) == 1 && groups[0].equal(MeterCard{ID: "quota", Title: want.Title, TitleZh: want.TitleZh,
+				Popover: "hover", Meters: want.Meters, Details: dashboardDetails})
 			if got.equal(footer) && (hidden || shown) {
 				return
 			}
@@ -52,7 +53,7 @@ func TestQuotaExample(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	wait(want)
+	wait(want, nil)
 
 	// Only known weekly windows are compact. A zero balance is not missing.
 	plans := []Plan{
@@ -66,23 +67,23 @@ func TestQuotaExample(t *testing.T) {
 	m.SetPlans(plans)
 	want.Meters = []Meter{{Label: "work · Codex 7d", Percent: 70}}
 	want.Details = []FooterDetail{
-		{Label: "work · Codex 5h", Value: "10%", Tone: "danger", ResetAt: 5000},
+		{Label: "work · Codex 5h", Value: "10%", Tone: "danger", Spans: []Span{{Text: "10%", Bold: true, Tone: "danger"}}, ResetAt: 5000},
 		{Label: "work · Codex credits", Value: "0"},
-		{Label: "other · Unknown duration", Value: "24%", Tone: "warning"},
+		{Label: "other · Unknown duration", Value: "24%", Tone: "warning", Spans: []Span{{Text: "24%", Bold: true, Tone: "warning"}}},
 		{Label: "other · Other credits", Value: "∞"},
 	}
-	wait(want)
+	wait(want, want.Details)
 	m.SetDisabledUsage(map[string][]UsageSource{"quota": {{"work", "test", "week"}}})
 	want.Meters = nil
-	wait(want)
+	wait(want, nil)
 	plans[2].Credits = 1.25
 	m.SetPlans(plans)
 	want.Details[1].Value = "1"
-	wait(want)
+	wait(want, nil)
 	plans[2].Credits = 1.75
 	m.SetPlans([]Plan{plans[2], plans[5]})
 	want.Details = []FooterDetail{{Label: "Codex credits", Value: "2"}}
-	wait(want)
+	wait(want, nil)
 	want.Details = nil
 
 	// Distinguish identical window labels, cap the visible list and keep
@@ -96,6 +97,8 @@ func TestQuotaExample(t *testing.T) {
 		}
 		if i == 7 {
 			id = strings.Repeat("x", 128)
+		} else if i == 64 {
+			id = "overflow"
 		}
 		many[i] = Plan{InstanceID: id, Label: "Weekly", WindowMinutes: 10080, Known: true, RemainingPercent: 75}
 		label := id + " · Weekly"
@@ -110,9 +113,37 @@ func TestQuotaExample(t *testing.T) {
 		}
 	}
 	m.SetPlans(many)
-	wait(want)
+	wait(want, []FooterDetail{{Label: "overflow · Weekly", Value: "75%"}})
 	m.SetPlans([]Plan{{Label: "Unknown"}})
-	wait(Footer{})
+	wait(Footer{}, nil)
+}
+
+func TestFooterPopoverSelection(t *testing.T) {
+	dir := t.TempDir()
+	m := New(dir, nil)
+	defer m.Close()
+	write(t, dir, "other.lua", `return {id="other", setup=function(m)
+		m.sidebar.footer({title="B",render=function() return {{label="Second",percent=1}} end})
+	end}`)
+	for _, tc := range []struct{ option, meters, want string }{
+		{"", `{}`, "A"},
+		{`popover="hover",`, `{}`, "A"},
+		{`popover="click",`, `{}`, "A"},
+		{`popover="none",`, `{}`, "B"},
+		{`popover="none",`, `{{label="First",percent=2}}`, "A"},
+	} {
+		write(t, dir, "first.lua", `return {id="first", setup=function(m)
+			m.sidebar.footer({title="A",`+tc.option+`
+				render=function() return `+tc.meters+` end,
+				details=function() return {{label="Detail",value="1"}} end})
+		end}`)
+		if err := m.Reload([]string{"other", "first"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := m.SidebarSnapshot(); got.Title != tc.want {
+			t.Errorf("%s meters=%s: got %+v, want %s", tc.option, tc.meters, got, tc.want)
+		}
+	}
 }
 
 func TestFooterWinnerAndValidation(t *testing.T) {

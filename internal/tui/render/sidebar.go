@@ -102,7 +102,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 				pluginTotal++
 			}
 		} else {
-			pluginTotal += 2 + strings.Count(card.Text, "\n")
+			pluginTotal += 2 + strings.Count(stripCommands(card.Text), "\n")
 		}
 	}
 	pluginCount := min(6, pluginTotal, room)
@@ -341,8 +341,8 @@ func (v *sidebarView) plugins() {
 				add(line)
 			}
 		} else {
-			for line := range strings.SplitSeq(card.Text, "\n") {
-				add(indent + paint(fit(Clean(line), bodyWidth), v.theme.Text))
+			for line := range strings.SplitSeq(PluginInline(card.Text, card.Spans, v.theme), "\n") {
+				add(indent + fit(line, bodyWidth))
 			}
 		}
 		if row >= l.PluginCount {

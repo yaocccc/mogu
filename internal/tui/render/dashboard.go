@@ -51,7 +51,14 @@ type DashboardShortcut struct{ Key, Label string }
 type DashboardDoc struct {
 	Rows     []string
 	Buttons  []PluginButton
+	Meters   []DashboardMeter
 	activity *dashboardActivity
+}
+
+// DashboardMeter is a whole interactive meter group in document cells.
+type DashboardMeter struct {
+	Card                view.PluginMeterCard
+	X, Y, Width, Height int
 }
 
 func (d DashboardDoc) LineCount() int { return len(d.Rows) }
@@ -93,6 +100,7 @@ func (d DashboardDoc) Loading() bool { return d.activity != nil && d.activity.lo
 type widgetBody struct {
 	rows     []string
 	buttons  []PluginButton
+	meter    *view.PluginMeterCard
 	activity *dashboardActivity // optional hit geometry relative to this widget's body
 }
 
@@ -164,7 +172,11 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		byID[id] = dashboardWidget{
 			title: "󰑐 " + title, titleZh: "󰑐 " + zh,
 			body: func(_ Dashboard, w int, t config.Theme) widgetBody {
-				return widgetBody{rows: meterRows(meters, w, t)}
+				draw := meterRows
+				if card.Variant == "compact" {
+					draw = compactMeterRows
+				}
+				return widgetBody{rows: draw(meters, w, t), meter: &card}
 			},
 		}
 	}
@@ -210,6 +222,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	gridMargin := strings.Repeat(" ", gridLeft)
 	var activity *dashboardActivity
 	var buttons []PluginButton
+	var targets []DashboardMeter
 	for first := 0; first < len(widgets); first += cols {
 		bandCols := min(cols, len(widgets)-first)
 		if first > 0 {
@@ -239,6 +252,9 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		for col, title := range band {
 			w := widths[col]
 			body := widgets[first+col].body(d, w, theme)
+			if c := body.meter; c != nil && (c.Popover == "hover" || c.Popover == "click") {
+				targets = append(targets, DashboardMeter{*c, left, len(rows), w, headerHeight + len(body.rows)})
+			}
 			for _, btn := range body.buttons {
 				btn.X += left
 				btn.Y += len(rows) + headerHeight
@@ -278,6 +294,9 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		padded := make([]string, len(rows)+2*pad)
 		copy(padded[pad:], rows)
 		rows = padded
+		for i := range targets {
+			targets[i].Y += pad
+		}
 		for i := range buttons {
 			buttons[i].Y += pad
 		}
@@ -285,7 +304,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 			activity.gridRow += pad
 		}
 	}
-	return DashboardDoc{Rows: rows, Buttons: buttons, activity: activity}
+	return DashboardDoc{Rows: rows, Buttons: buttons, Meters: targets, activity: activity}
 }
 
 func (widget dashboardWidget) header(w int, t config.Theme) []string {

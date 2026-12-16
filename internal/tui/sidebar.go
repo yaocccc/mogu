@@ -393,7 +393,13 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.PluginActions = ctx.Connected && slices.Contains(ws.info.Features, proto.FeaturePluginActions)
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
-		ctx.UsageMore = len(m.footerDetails()) > 0
+		if f := m.pluginFooter(); f != nil {
+			if f.Variant == "minimal" && len(ctx.Usage) > 1 {
+				ctx.Usage[0].More = len(ctx.Usage) - 1
+				ctx.Usage = ctx.Usage[:1]
+			}
+			ctx.UsageMore = f.Popover != "none" && len(m.footerDetails()) > 0
+		}
 	}
 	if ws.projectsKnown {
 		ctx.ProjectCount = len(ws.projects)
@@ -438,7 +444,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		}
 		return ctx, s
 	}
-	if !m.side.pointerKnown || !m.pointerInteractive() {
+	if !m.side.pointerKnown || !m.pointerInteractive() || m.usageHover.shown {
 		return ctx, s
 	}
 	x, y := m.side.pointerX, m.side.pointerY

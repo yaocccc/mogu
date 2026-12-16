@@ -81,6 +81,22 @@ func taskCheckColor(th config.Theme) string {
 	return "#6fcf94"
 }
 
+// Lay out only the task text. Markers, button labels and hit targets are
+// independent of both span boundaries and terminal escape lengths.
+func pluginTaskRows(a view.PluginAction, width int, th config.Theme, compact bool) []string {
+	text := oneLine(a.Text)
+	rows := []string{text}
+	if !compact {
+		rows = wrap(text, width)
+	}
+	style := pluginStyle{theme: th, checked: a.Checked != nil && *a.Checked}
+	rows = style.rows(a.Text, a.Spans, rows)
+	for i, line := range rows {
+		rows[i] = fit(line, width)
+	}
+	return rows
+}
+
 // Only strike task text. Reset before the gutter, adjacent widget or next row.
 func pluginCheckRows(id string, a view.PluginAction, w int, th config.Theme, compact bool) ([]string, PluginButton) {
 	mark := paint("☐", visualDim(th))
@@ -100,18 +116,8 @@ func pluginCheckRows(id string, a view.PluginAction, w int, th config.Theme, com
 	if w <= 2 {
 		return []string{fit(mark, w)}, button
 	}
-	text := oneLine(a.Text)
-	rows := []string{text}
-	if !compact {
-		rows = wrap(text, w-2)
-	}
+	rows := pluginTaskRows(a, w-2, th, compact)
 	for i, line := range rows {
-		line = fit(line, w-2)
-		if checked {
-			line = "\x1b[9m" + paint(line, visualDim(th)) + "\x1b[29m"
-		} else {
-			line = paint(line, th.Text)
-		}
 		rows[i] = mark + " " + line
 		mark = " "
 	}
@@ -125,18 +131,11 @@ func pluginActionRows(id string, a view.PluginAction, w int, th config.Theme, co
 	}
 	label := "[" + oneLine(a.Label) + "]"
 	bw := ansi.StringWidth(label)
-	text := oneLine(a.Text)
 	col := w - bw
 	if col < 6 {
-		return []string{paint(fit(text, w), th.Text)}, PluginButton{}
+		return pluginTaskRows(a, w, th, true), PluginButton{}
 	}
-	rows := []string{text}
-	if !compact {
-		rows = wrap(text, col-1)
-	}
-	for i, row := range rows {
-		rows[i] = paint(fit(row, col-1), th.Text)
-	}
+	rows := pluginTaskRows(a, col-1, th, compact)
 	if len(rows) == 0 {
 		return nil, PluginButton{}
 	}
@@ -185,9 +184,9 @@ func pluginWidgetBody(c view.PluginCard, actions []view.PluginAction, w int, th 
 		}
 		return b
 	}
-	b.rows = wrap(Clean(c.Text), w)
+	b.rows = PluginInlineRows(c.Text, c.Spans, wrap(Clean(c.Text), w), th, false)
 	for i, row := range b.rows {
-		b.rows[i] = paint(fit(row, w), th.Text)
+		b.rows[i] = fit(row, w)
 	}
 	return b
 }

@@ -58,6 +58,92 @@ test('Plan, Quota and Todo keep distinct English names and roles in both locales
   }
 })
 
+test('compact Dashboard and minimal footer meters show independent styled details on hover and tap', { timeout: 30000 }, async t => {
+  const id = 'meterDemo'
+  const literal = '<svg onload="window.meterRan=1"></svg>**raw**'
+  await writeFile(join(process.env.MOGU_STATE_DIR, 'plugins', id + '.lua'), `return {id="${id}", setup=function(m)
+    m.dashboard.meters({title="Build capacity", variant="compact", popover="hover",
+      render=function() return {{label="Workers", percent=42}} end,
+      details=function() return {{label="Source", spans={{text='${literal}', italic=true}}}} end})
+    m.sidebar.footer({title="Cache status", variant="minimal", popover="hover",
+      render=function() return {{label="Disk", percent=73}, {label="Memory", percent=25}} end,
+      details=function() return {{label="Index", markdown="**Warm** \`<v2>\`"}} end})
+  end}`, { flag: 'wx', mode: 0o600 })
+  const wire = new Wire()
+  await wire.connect()
+  t.after(async () => {
+    try { await wire.call('plugins.setEnabled', { id, enabled: false }) } finally { wire.close() }
+  })
+  await wire.call('plugins.setEnabled', { id, enabled: true })
+  const { page, context, errors } = await site.open()
+  t.after(() => context.close())
+  page.setDefaultTimeout(6000)
+  const dashboard = p => p.getByRole('button', { name: /^Build capacity:/ })
+  const footer = p => p.getByRole('button', { name: /^Cache status:/ })
+  const surfaces = [[dashboard, 'Build capacity', literal], [footer, 'Cache status', 'Warm']]
+  const outside = page.getByTestId('composer-input')
+  await dashboard(page).getByText('Workers').waitFor()
+  await dashboard(page).getByText('42%').waitFor()
+  await footer(page).getByText('73%').waitFor()
+  await footer(page).getByText('+1').waitFor()
+
+  for (const [trigger, title] of surfaces) {
+    const button = trigger(page)
+    const detail = page.getByRole('region', { name: title, exact: true })
+    await button.hover()
+    await page.waitForTimeout(50)
+    assert.equal(await detail.isVisible(), false, 'brief hover should not open ' + title)
+    await detail.waitFor()
+    if (trigger === dashboard) {
+      await detail.getByText('Source').waitFor()
+      const raw = detail.getByText(literal, { exact: true })
+      assert.equal(await raw.evaluate(el => getComputedStyle(el).fontStyle), 'italic')
+      assert.equal(await detail.locator('svg').count(), 0)
+      assert.equal(await page.evaluate(() => window.meterRan), undefined)
+      assert.doesNotMatch(await detail.innerText(), /Index/)
+    } else {
+      await detail.getByText('Memory').waitFor()
+      await detail.getByText('25%').waitFor()
+      await detail.getByText('Index').waitFor()
+      const warm = detail.getByText('Warm', { exact: true })
+      assert.ok(await warm.evaluate(el => Number(getComputedStyle(el).fontWeight) >= 700))
+      assert.equal(await detail.locator('code').innerText(), '<v2>')
+      assert.doesNotMatch(await detail.innerText(), /Source/)
+    }
+    await outside.hover()
+    await detail.waitFor({ state: 'hidden' })
+    await button.hover()
+    await detail.waitFor()
+    await button.click()
+    await outside.hover()
+    await page.waitForTimeout(300) // Past the unpinned leave delay.
+    assert.ok(await detail.isVisible(), title + ' should stay pinned')
+    if (trigger === dashboard) await page.keyboard.press('Escape')
+    else await outside.click()
+    await detail.waitFor({ state: 'hidden' })
+  }
+
+  const phone = await site.browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true })
+  t.after(() => phone.close())
+  const mobile = await phone.newPage()
+  mobile.on('pageerror', e => errors.push(String(e)))
+  mobile.setDefaultTimeout(6000)
+  await pairPage(mobile, site.base)
+  for (const [trigger, title, value] of surfaces) {
+    if (trigger === footer) await mobile.getByTestId('show-sidebar').tap()
+    const detail = mobile.getByRole('region', { name: title, exact: true })
+    await trigger(mobile).tap()
+    await detail.getByText(value, { exact: true }).waitFor()
+    assert.ok(await detail.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth
+    }), title + ' must fit the narrow viewport')
+    await trigger(mobile).tap()
+    await detail.waitFor({ state: 'hidden' })
+  }
+  assert.deepEqual(errors, [])
+})
+
 test('a single plugin reload keeps the previous version on a bad edit and refreshes other clients', { timeout: 30000 }, async t => {
   const wire = new Wire()
   await wire.connect()
@@ -112,7 +198,7 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   const home = page.getByTestId('widget-card:todo.tasks')
   const side = page.getByTestId('plugin-sidebar')
   const task = (panel, name, checked = false) => panel.getByRole('checkbox', { name, checked, exact: true })
-  const a = 'Find the input', b = 'Bind Escape', c = 'Check the change'
+  const a = 'Find the input', b = 'Bind **Escape** <kbd>', c = 'Check the change'
   const progress = async (panel, count) => {
     const header = panel.locator('header')
     await header.getByText(count, { exact: true }).waitFor()
@@ -124,6 +210,7 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
     assert.equal(await panel.getByTestId('plugin-action').count(), 0)
   }
   await home.getByText(/No tasks/).waitFor()
+  assert.equal(await home.locator('code').innerText(), '/todo <task>')
   await progress(home, '0/0')
   for (const text of [a, b, c]) {
     await send(page, '/todo ' + text)

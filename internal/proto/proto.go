@@ -403,10 +403,11 @@ type PluginPanelItem struct {
 }
 
 type PluginPanelBlock struct {
-	Kind  string     `json:"kind"`            // heading, text, meter or table
-	Text  string     `json:"text,omitempty"`  // meter label, heading or wrapped text
-	Value float64    `json:"value,omitempty"` // meter fraction [0,1]; absent = 0
-	Rows  [][]string `json:"rows,omitempty"`  // table: first row contains column headings
+	Kind  string            `json:"kind"`            // heading, text, meter or table
+	Text  string            `json:"text,omitempty"`  // meter label, heading or wrapped text
+	Spans []view.PluginSpan `json:"spans,omitempty"` // optional styles for Text
+	Value float64           `json:"value,omitempty"` // meter fraction [0,1]; absent = 0
+	Rows  [][]string        `json:"rows,omitempty"`  // table: first row contains column headings
 }
 
 // DashboardSubscribeParams: Passive receives the same snapshots and

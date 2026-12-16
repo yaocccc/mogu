@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### English
+
+- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) strikes through completed tasks, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
+- **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
+
+### 简体中文
+
+- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)为已完成任务添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
+- **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。
+
 ## v0.1.2 (2026-12-16)
 
 ### English

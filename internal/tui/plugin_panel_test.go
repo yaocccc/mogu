@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func samplePluginPanel() *proto.PluginPanel {
@@ -60,6 +61,32 @@ func TestPluginPanelRendering(t *testing.T) {
 	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "Summary", "▎ First")
 	mustNotContain(t, m, "Details")
+}
+
+func TestPluginPanelInlineStylesAndSearch(t *testing.T) {
+	m, _ := modelFixture(t)
+	th := m.opts.Theme
+	blocks := []proto.PluginPanelBlock{
+		{Kind: "heading", Text: "进度", Spans: []view.PluginSpan{{Text: "进度", Tone: "success"}}},
+		{Kind: "text", Text: "one two 中文测试", Spans: []view.PluginSpan{{Text: "one two ", Tone: "warning"}, {Text: "中文测试", Tone: "danger"}}},
+		{Kind: "meter", Text: "用量", Value: 0.5, Spans: []view.PluginSpan{{Text: "用量", Tone: "muted"}}},
+	}
+	rows := m.panelBlocks(blocks, 5)
+	want := []string{bold("进度", th.Success), paint("one", th.Warning), paint("two", th.Warning), paint("中文", th.Error), paint("测试", th.Error), paint("用量", th.Muted)}
+	require.That(t, len(rows) == len(want)+1, rows)
+	for i, line := range want {
+		require.That(t, rows[i] == line, i, rows[i], line)
+	}
+	for _, row := range rows {
+		require.That(t, ansi.StringWidth(row) <= 5, row)
+	}
+	meter := m.panelBlocks(blocks[2:], 24)[0]
+	require.That(t, strings.HasPrefix(meter, paint("用量", th.Muted)+" ") && strings.HasSuffix(ansi.Strip(meter), " 50%") && ansi.StringWidth(meter) == 24, meter)
+	blocks[1].Spans[0].Text = "injected"
+	item := proto.PluginPanelItem{Detail: blocks}
+	require.That(t, panelItemMatches(item, "two 中文") && !panelItemMatches(item, "injected"))
+	plain := m.panelBlocks(blocks[1:2], 32)
+	require.That(t, len(plain) == 1 && plain[0] == paint(blocks[1].Text, th.Text), plain)
 }
 
 func TestPluginPanelSplitNavigation(t *testing.T) {

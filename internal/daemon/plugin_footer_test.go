@@ -73,7 +73,8 @@ func TestPluginQuotaOverWire(t *testing.T) {
 		d, _ := nextDashboard(client, 0, func(d view.Dashboard) bool { return d.Revision > after })
 		var expected []view.PluginMeterCard
 		if want != nil && len(want.Meters) > 0 {
-			expected = []view.PluginMeterCard{{ID: "quota", Title: want.Title, TitleZh: want.TitleZh, Meters: want.Meters}}
+			expected = []view.PluginMeterCard{{ID: "quota", Title: want.Title, TitleZh: want.TitleZh,
+				Popover: "hover", Meters: want.Meters, Details: want.Details}}
 		}
 		require.That(t, reflect.DeepEqual(d.PluginMeters, expected), d)
 		return d.Revision
@@ -97,6 +98,11 @@ func TestPluginQuotaOverWire(t *testing.T) {
 	}
 	q.set("chatgpt.com", 200, strings.Replace(codexBody, "19.8", "90", 1))
 	want.Meters[0].Percent, want.Meters[0].Tone = 10, "danger"
+	check(want)
+	nextBoth(want)
+	// With a weekly meter, a balance-only change updates both popovers.
+	q.set("chatgpt.com", 200, strings.NewReplacer("19.8", "90", "82334", "42").Replace(codexBody))
+	want.Details[0].Value = "42"
 	check(want)
 	nextBoth(want)
 	// A credit-only footer must still be published with meters: [], not null.

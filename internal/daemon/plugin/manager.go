@@ -17,6 +17,7 @@ import (
 
 type Card struct {
 	ID, Title, Text string
+	Spans           []Span
 	Checklist       bool
 	Actions         []Action
 }
@@ -352,6 +353,7 @@ func (m *Manager) DashboardSnapshot() ([]Card, []MeterCard) {
 	meters := m.meterCards()
 	for i := range meters {
 		meters[i].Meters = slices.Clone(meters[i].Meters)
+		meters[i].Details = cloneDetails(meters[i].Details)
 	}
 	return m.cards(dashboard), meters
 }
@@ -379,8 +381,16 @@ func (m *Manager) SidebarSnapshot() ([]Card, Footer) {
 	defer m.mu.RUnlock()
 	f := m.footer()
 	f.Meters = slices.Clone(f.Meters)
-	f.Details = slices.Clone(f.Details)
+	f.Details = cloneDetails(f.Details)
 	return m.cards(sidebar), f
+}
+
+func cloneDetails(details []FooterDetail) []FooterDetail {
+	out := slices.Clone(details)
+	for i := range out {
+		out[i].Spans = slices.Clone(out[i].Spans)
+	}
+	return out
 }
 
 func (m *Manager) footer() Footer {
@@ -502,7 +512,11 @@ func (m *Manager) cards(area int) []Card {
 	var cards []Card
 	for _, p := range m.active {
 		for _, c := range p.view.cards[area] {
+			c.Spans = slices.Clone(c.Spans)
 			c.Actions = slices.Clone(c.Actions)
+			for i := range c.Actions {
+				c.Actions[i].Spans = slices.Clone(c.Actions[i].Spans)
+			}
 			cards = append(cards, c)
 		}
 	}

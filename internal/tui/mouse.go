@@ -29,6 +29,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if m.top() == nil && m.picker != nil {
 		return m.pickerClick(v.X, v.Y)
 	}
+	if m.clickUsage(v.X, v.Y) {
+		return nil
+	}
 	// The model panel: its rows and dropdowns; a click elsewhere closes it.
 	if cmd, handled := m.footerMouse(m.current(), v.X-l.mainX, v.Y, 0); handled {
 		return cmd

@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Ported from pi-goui render/dashboard_quota_test.go; these rows are also
@@ -55,6 +56,39 @@ func TestPlanUsageRows(t *testing.T) {
 	}
 	if rows := meterRows(nil, 40, theme); len(rows) != 0 {
 		t.Fatalf("signed-out state: %q", rows)
+	}
+}
+
+func TestMeterPresetsAndStyledDetails(t *testing.T) {
+	th := testTheme()
+	th.Error = "#d70000"
+	now := time.Unix(12345, 0)
+	q := PlanQuota{Label: "测试服务", RemainingPercent: 65, Tone: "danger", Now: now, ResetAt: now.Add(5 * time.Minute)}
+	for width := 1; width <= 44; width++ {
+		rows := compactMeterRows([]PlanQuota{q}, width, th)
+		require.That(t, len(rows) == 1 && ansi.StringWidth(rows[0]) <= width, rows)
+		if width >= 18 {
+			s := ansi.Strip(rows[0])
+			require.That(t, strings.Contains(s, q.Label) && strings.HasSuffix(s, "65% 5m") && !strings.ContainsAny(s, "━─"), s)
+			require.That(t, strings.Contains(rows[0], paint("65%", th.Error)), rows)
+		}
+	}
+	q.More = 12
+	for w, want := range map[int]string{2: "", 3: "65%", 6: "65%", 7: "65% +12"} {
+		require.That(t, ansi.Strip(PlanUsageLine([]PlanQuota{q}, w, th)) == want, w)
+	}
+
+	detail := view.PluginFooterDetail{Label: "Jobs", Value: "ok busy", ResetAt: now.Add(time.Hour).UnixMilli(),
+		Spans: []view.PluginSpan{{Text: "ok ", Bold: true}, {Text: "busy", Tone: "danger"}}}
+	for width := 5; width <= 36; width++ {
+		rows := PlanUsageFrame("Build", nil, width, th, PluginDetails([]view.PluginFooterDetail{detail}, now)...)
+		for _, row := range rows {
+			require.That(t, ansi.StringWidth(row) == width, row)
+		}
+		if width >= 8 {
+			s := strings.Join(rows, "\n")
+			require.That(t, strings.Contains(s, paint("busy", th.Error)) && strings.Contains(ansi.Strip(s), "1h0m"), s)
+		}
 	}
 }
 

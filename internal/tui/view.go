@@ -89,6 +89,9 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
+	if m.usageHover.on {
+		defer m.usageValid()
+	}
 	if m.imageHover != nil {
 		// Recheck after layout: streaming, overlays or a tab change may
 		// have moved the marker even if the mouse has not moved.
@@ -162,10 +165,12 @@ func (m *Model) View() tea.View {
 			rows[i] = rowAt(left, i) + before + line + after + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
+	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip
 	if sideW > 0 {
-		tip = m.overlayTooltip(rows)
-		m.overlayUsagePopup(rows)
+		if !m.usageHover.shown {
+			tip = m.overlayTooltip(rows)
+		}
 		m.overlayAnchoredPopup(rows)
 	}
 	formCursor := m.overlayProjects(rows)

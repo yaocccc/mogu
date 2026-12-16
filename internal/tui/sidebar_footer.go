@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -37,7 +36,9 @@ func (m *Model) footerTarget(x, y int) string {
 	case cells.Daemon.Contains(cx):
 		return footerDaemon
 	case cells.Usage.Contains(cx):
-		return footerUsage
+		if f := m.pluginFooter(); f != nil && f.Popover != "none" {
+			return footerUsage
+		}
 	}
 	return ""
 }
@@ -84,21 +85,6 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 	}
 }
 
-// Plan usage follows pi-goui internal/core/ui/sidebar_usage.go: a status row
-// pinned to the sidebar's last row and a framed detail that opens upward once
-// the pointer has rested on it. Only a plugin footer provides this row.
-
-// The plugin meter row itself never changes on hover; its detail opens once the
-// pointer has rested there.
-const usageHoverDelay = 200 * time.Millisecond
-
-type usageHoverState struct {
-	seq       uint64
-	on, shown bool
-	top       int // first detail row shown when the frame overflows
-}
-type usageHoverMsg struct{ seq uint64 }
-
 // pluginFooter follows the daemon being browsed in the sidebar.
 func (m *Model) pluginFooter() *view.PluginFooter {
 	ws := m.sidebarScope()
@@ -131,73 +117,22 @@ func (m *Model) footerMeters() (string, []render.PlanQuota) {
 	return m.tr(f.Title, cmp.Or(f.TitleZh, f.Title)), render.PluginMeters(f.Meters, now)
 }
 
-// usageRowAt reports whether screen cell (x, y) is on the plugin meter cells
-// of the sidebar footer (not its daemon selector).
+// usageRowAt excludes the daemon selector and non-interactive summaries.
 func (m *Model) usageRowAt(x, y int) bool {
-	return m.pluginFooter() != nil && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
+	return y == m.height-1 && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
 }
 
-// trackUsageHover restarts the delay whenever the pointer enters or leaves the
-// row, so a stale timer can never open the detail.
-func (m *Model) trackUsageHover(x, y int) tea.Cmd {
-	h := &m.usageHover
-	on := m.usageRowAt(x, y)
-	if on == h.on {
-		return nil
-	}
-	h.seq++
-	h.on, h.shown, h.top = on, false, 0
-	if !on {
-		return nil
-	}
-	seq := h.seq
-	return tea.Tick(usageHoverDelay, func(time.Time) tea.Msg { return usageHoverMsg{seq} })
-}
-
-func (m *Model) receiveUsageHover(v usageHoverMsg) {
-	if h := &m.usageHover; v.seq == h.seq && h.on {
-		h.shown = true
-	}
-}
-
-// usagePopup is the framed detail and its screen position: it opens upward
-// from the row and covers the sidebar's columns except its divider.
+// usagePopup is also used to mask sidebar buttons under the footer detail.
 func (m *Model) usagePopup() (rows []string, x, y int, ok bool) {
-	s := m.side
-	if !m.usageHover.shown || !s.pointerKnown || !m.usageRowAt(s.pointerX, s.pointerY) {
+	h := &m.usageHover
+	if !h.shown || h.target.footer == nil || !m.usageValid() {
 		return nil, 0, 0, false
 	}
 	title, meters := m.footerMeters()
-	// Above the pointer's row; a taller detail scrolls with the wheel.
-	rows, m.usageHover.top = render.PlanUsageFrameIn(title, meters, m.lay.sideW-1, s.pointerY,
-		m.usageHover.top, m.opts.Theme, m.footerDetails()...)
-	if len(rows) == 0 {
-		return nil, 0, 0, false
-	}
-	y = s.pointerY - len(rows)
-	// The full-screen sidebar has keyboard focus, so this is the side-by-side
-	// layout: on the right the divider is the sidebar's first column.
+	rows, h.top = render.PlanUsageFrameIn(title, meters, m.lay.sideW-1, h.y, h.top, m.opts.Theme, m.footerDetails()...)
 	x = m.sideX()
 	if !m.sideLeft() {
 		x++
 	}
-	return rows, x, y, true
-}
-
-// scrollUsagePopup moves an open detail by delta rows while the pointer
-// rests on the footer target; false when no detail is open there.
-func (m *Model) scrollUsagePopup(delta int) bool {
-	if !m.usageHover.shown || !m.usageRowAt(m.side.pointerX, m.side.pointerY) {
-		return false
-	}
-	m.usageHover.top = max(0, m.usageHover.top+delta)
-	m.usagePopup() // clamps top to the rows that exist
-	return true
-}
-
-func (m *Model) overlayUsagePopup(rows []string) {
-	box, x, y, ok := m.usagePopup()
-	if ok {
-		overlayAtWidth(rows, box, x, y, m.width, ansi.StringWidth(box[0]))
-	}
+	return rows, x, h.y - len(rows), len(rows) > 0
 }

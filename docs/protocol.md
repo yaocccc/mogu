@@ -479,8 +479,12 @@ The daemon advertises `pluginsV1` in `daemon.info.features`; no `client.enableFe
 
 **Render Dashboard cards.** Both kinds of content arrive only through Dashboard subscriptions. Clients can keep separate order and visibility preferences for each card.
 
-- `pluginCards` in `view.Dashboard` are plain-text cards (`id`, `title`, `text`). Sanitize them like other backend text; never render them as HTML or Markdown.
-- `pluginMeters` in `view.Dashboard` are meter cards `{"id","title","titleZh"?,"meters":[...]}`, sorted by plugin `id` and independent of history. Each card has up to 64 meters. Use the footer meter format and rendering rules below. Show nothing when `pluginMeters` is absent.
+- `view.Dashboard.pluginCards` contains cards (`id`, `title`, `text`) with optional action rows.
+- `view.Dashboard.pluginMeters` contains history-independent meter cards sorted by plugin `id`. Show nothing if absent. Each card has up to 64 meters; `variant` defaults to `bars` or can be `compact` (no bars); `popover` defaults to `none`. Meters and optional `details` share the footer format below, not its data. Hide a card with no meters even if it has details.
+
+**Optional inline styles.** On cards (including sidebar items), action rows and panel `heading`, `text` and `meter` blocks, `spans` decorate `text` only. On either kind of meter detail row they decorate `value` only. Plain text remains available to older clients. Titles, button labels, table cells and numbers are unchanged; styling never creates an action or changes the meaning of `checked`.
+
+Example: `{"text":"OK","spans":[{"text":"OK","bold":true,"tone":"success"}]}`. Accept 1–64 nonempty text fragments only if they concatenate in order to the exact sanitized fallback; otherwise show the fallback alone. Boolean styles are limited to `bold`, `italic`, `strike`, `underline`, `code`; optional `tone` to `default`, `muted`, `accent`, `success`, `warning`, `danger`. Only the daemon parses explicit Lua inline `markdown`; clients treat all text as untrusted literals, never interpreting Markdown, HTML, CSS or ANSI controls. Styles and meter presentation options add no feature flag or RPC.
 
 ### Plugin command panels
 
@@ -490,7 +494,7 @@ The daemon advertises `pluginsV1` in `daemon.info.features`; no `client.enableFe
 {"id":23,"method":"plugins.run","params":{"name":"context.context","session":"s1","bindingEpoch":0}}
 ```
 
-The optional result field `panel` belongs only to that invocation, never to `plugins.act`, session state or a subscription. Show it only in the original, still-current view. Each client switches tabs, selects items and scrolls independently, without callbacks or further requests. Use client controls and sanitized plain text; never interpret markup, commands or plugin renderer code. Ignore unsupported or unusable panels without losing `notify` or `editor`.
+The optional result field `panel` belongs only to that invocation, never to `plugins.act`, session state or a subscription. Show it only in the original, still-current view. Each client switches tabs, selects items and scrolls independently, without callbacks or further requests. Use client controls and sanitized text with optional inline styles; never interpret markup, commands or plugin renderer code. Ignore unsupported or unusable panels without losing `notify` or `editor`.
 
 **Panel format** (at most 256 KiB of encoded JSON):
 
@@ -502,7 +506,7 @@ The [optional snapshot](guide.md#command-panels-and-snapshots) is input to the L
 
 ### Plugin card actions (`pluginActionsV1`)
 
-Check `daemon.info.features` for `pluginActionsV1` without negotiation. Both Dashboard and sidebar use `view.PluginCard`. For a valid, nonempty `actions` list, display each row in order with sanitized plain text. Otherwise display the original `text`. Never evaluate code or interpret displayed text as a slash command.
+Check `daemon.info.features` for `pluginActionsV1` without negotiation. Both Dashboard and sidebar use `view.PluginCard`. For a valid, nonempty `actions` list, display each row in order with its own sanitized text and optional spans. Otherwise display the original `text`. Never evaluate code or interpret displayed text as a slash command.
 
 For a `view.PluginAction` without `checked`, show a separate button. When `checked` is `false`, show an empty checkbox and make the entire row actionable. When `checked` is `true`, keep the task in place with a green check and dimmed, struck-through text. Completed checkboxes are read-only by default. The optional boolean `canUncheck` applies only to checkbox rows. When it is `true`, activating a completed row requests that the plugin reopen the task. A lone sidebar checklist can omit the visible heading.
 
@@ -516,12 +520,13 @@ The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the 
 
 ### Plugin sidebar and footer (`pluginsV1`)
 
-**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current plain-text items, reusing `view.PluginCard` (`id`, `title`, `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Items are read-only unless the daemon advertises card actions. Sanitize the text like other backend text: no HTML, Markdown or terminal controls. Their names do not clash with `pluginCards`, and no `dashboard.subscribe` is needed.
+**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current sidebar body items, reusing `view.PluginCard` (`id`, `title`, `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Items are read-only unless the daemon advertises card actions. Sanitize the text like other backend text: no HTML, Markdown or terminal controls. Their names do not clash with `pluginCards`, and no `dashboard.subscribe` is needed.
 
-**Read and render the footer.** `daemon.info.pluginFooter` optionally supplies a `view.PluginFooter`: `{"title","titleZh"?,"meters":[...],"details"?:[...]}`. Show it in the sidebar footer; hovering or tapping opens the detail.
+**Read and render the footer.** The optional `daemon.info.pluginFooter` (`view.PluginFooter`) is fixed below the sidebar body, not a card. `variant` defaults to `compact`; `minimal` summarizes the first percentage and the remaining count. `popover` defaults to `hover`.
 
 - Each meter is `{"label","short"?,"percent","tone"?,"resetAt"?}`. There are at most 8 meters in the footer. `percent` is 0–100 and `tone` is empty, `"warning"` or `"danger"`.
-- `details` contains up to 64 `view.PluginFooterDetail` text rows, `{"label","value","tone"?,"resetAt"?}`. Show them after the meters in the detail, never in the compact row or the Dashboard. If `meters` is empty but `details` is not, show a neutral entry (no percentage) that opens the detail.
+- The footer and each Dashboard meter card independently carry up to 64 snapshot `details` rows (`view.PluginFooterDetail`). Show them after the meters in that popover only, never inline or borrowed from another view. Each has a single-line `label` (≤128 bytes) and `value` (≤64 bytes); optional row `tone` and `resetAt` follow the meter rules. For a details-only footer, show a neutral trigger without a percentage unless `popover` is `none`.
+- Both accept `popover`: `hover` previews on hover and allows click/tap to pin; `click` opens only on click/tap; `none` disables the popover. Opening, pinning, scrolling and dismissing are local; never call the plugin or request data.
 - Use `titleZh` in Chinese UIs when present. Color meters only by `tone` and derive a missing `short` from `label`. `resetAt` is in Unix milliseconds; calculate reset time using the daemon's clock.
 - If the footer is absent, show nothing there. The `quota` example plugin produces both the footer and its Dashboard `pluginMeters` card. Official clients do not call or fall back to `usage.plans` for either.
 

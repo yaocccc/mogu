@@ -479,8 +479,12 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 **渲染 Dashboard 卡片。** 两类卡片的内容都只经 Dashboard 订阅下发。客户端可分别保存每张卡片的顺序和显隐偏好。
 
-- `view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`）。按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。
-- `view.Dashboard` 的 `pluginMeters` 是仪表卡片 `{"id","title","titleZh"?,"meters":[...]}`，按插件 `id` 排序，独立于历史统计。每张卡片最多 64 项指标。指标格式和渲染规则与下文底栏相同。省略 `pluginMeters` 时不显示。
+- `view.Dashboard.pluginCards` 是正文卡片（`id`、`title`、`text`），可带操作行。
+- `view.Dashboard.pluginMeters` 是独立于历史的仪表卡，按插件 `id` 排序，省略即不显示。每张卡最多 64 项指标；`variant` 默认 `bars`，也可用不画进度条的 `compact`；`popover` 默认 `none`。指标与可选的 `details` 格式见下文侧栏底栏，数据不共用。空指标列表隐藏整张卡，即使有详情。
+
+**可选的行内样式。** 卡片（含侧栏正文）、操作行和面板的 `heading`、`text`、`meter` 块可用 `spans` 修饰 `text`；两处仪表的详情行只能修饰 `value`。原纯文本始终保留，旧客户端可忽略样式。标题、按钮标签、表格单元格和数值不变；样式不能创建操作或改变 `checked` 的语义。
+
+例如 `{"text":"OK","spans":[{"text":"OK","bold":true,"tone":"success"}]}`。只接受 1–64 个非空文本片段，顺序拼接必须恰好等于净化后的原文，否则按原文显示。布尔样式限 `bold`、`italic`、`strike`、`underline`、`code`，可选 `tone` 限 `default`、`muted`、`accent`、`success`、`warning`、`danger`。仅 daemon 解析 Lua 显式提供的行内 `markdown`；客户端将文本视为不可信的字面量，不解析 Markdown、HTML、CSS 或 ANSI 控制序列。样式和仪表展示选项不新增能力标记或 RPC。
 
 ### 插件命令面板
 
@@ -490,7 +494,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 {"id":23,"method":"plugins.run","params":{"name":"context.context","session":"s1","bindingEpoch":0}}
 ```
 
-可选结果字段 `panel` 仅属于本次调用，不出现在 `plugins.act`、会话状态或订阅中。仅当发起调用的视图仍是当前视图时展示。各客户端独立在本地切换标签页、选择条目和滚动，不触发回调或额外请求。用客户端自己的控件显示清理过的纯文本，不解释标记、不执行命令或插件渲染代码。忽略不支持或无法显示的面板，保留 `notify` 和 `editor`。
+可选结果字段 `panel` 仅属于本次调用，不出现在 `plugins.act`、会话状态或订阅中。仅当发起调用的视图仍是当前视图时展示。各客户端独立在本地切换标签页、选择条目和滚动，不触发回调或额外请求。用客户端自己的控件显示清理过的文本及可选行内样式，不解释标记、不执行命令或插件渲染代码。忽略不支持或无法显示的面板，保留 `notify` 和 `editor`。
 
 **面板格式**（JSON 编码后最多 256 KiB）：
 
@@ -502,7 +506,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 ### 插件卡片操作（`pluginActionsV1`）
 
-在 `daemon.info.features` 中检查 `pluginActionsV1`，无需协商。Dashboard 和侧栏都复用 `view.PluginCard`。有有效的非空 `actions` 时，按顺序显示操作行，所有文字均净化为纯文本。其他情况使用原有 `text`。客户端不要执行脚本或把行内容当作斜杠命令。
+在 `daemon.info.features` 中检查 `pluginActionsV1`，无需协商。Dashboard 和侧栏都复用 `view.PluginCard`。有有效的非空 `actions` 时，按顺序显示操作行，每行使用自己的净化文本及可选的 `spans`。其他情况使用原有 `text`。客户端不要执行脚本或把行内容当作斜杠命令。
 
 `view.PluginAction` 未提供 `checked` 时显示独立按钮。值为 `false` 时显示未勾选的复选框，整行可点。值为 `true` 时保留任务原位，显示绿色勾号，任务文字变暗并加删除线。已完成行的复选框默认只读。可选的布尔字段 `canUncheck` 仅适用于复选框行。该字段为 `true` 时，点击已完成行可请求插件将任务恢复为未完成。侧栏只有一份清单时可以省略可见标题。
 
@@ -516,12 +520,13 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 ### 插件侧栏与底栏（`pluginsV1`）
 
-**读取和渲染侧栏条目。** `daemon.info.pluginSidebar` 列出当前纯文本条目，复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`pluginId.name`）排序。省略即无条目。未声明卡片操作能力时条目只读。按其他后端文本一样净化，不渲染 HTML、Markdown 或终端控制符。条目名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。
+**读取和渲染侧栏条目。** `daemon.info.pluginSidebar` 列出当前侧栏正文条目，复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`pluginId.name`）排序。省略即无条目。未声明卡片操作能力时条目只读。按其他后端文本一样净化，不渲染 HTML、Markdown 或终端控制符。条目名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。
 
-**读取和渲染侧栏底栏。** `daemon.info.pluginFooter` 可提供 `view.PluginFooter`：`{"title","titleZh"?,"meters":[...],"details"?:[...]}`。将其显示在侧栏底部，悬停或点按可打开详情。
+**读取和渲染底栏。** `daemon.info.pluginFooter` 是可选的 `view.PluginFooter`，固定在侧栏底部，不是正文卡片。`variant` 默认 `compact`，`minimal` 只概括首项百分比和其余项数；`popover` 默认 `hover`。
 
 - 单项指标为 `{"label","short"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。
-- `details` 包含最多 64 条 `view.PluginFooterDetail` 文本行 `{"label","value","tone"?,"resetAt"?}`。这些行只在详情中显示，排在指标之后，不进入紧凑行或 Dashboard。若 `meters` 为空但 `details` 非空，则显示不带百分比的中性入口，供用户打开详情。
+- 底栏和每张 Dashboard 仪表卡各自随快照携带最多 64 行 `details`（`view.PluginFooterDetail`），只在自己的弹层中列于指标之后，不在主视图显示，也不从另一处补齐。每行有单行 `label`（≤128 字节）和 `value`（≤64 字节），可选的行级 `tone`、`resetAt` 与指标相同。只有详情时，若 `popover` 不是 `none`，底栏显示不带百分比的中性入口。
+- 两处均支持 `popover`：`hover` 悬停预览，也可点击或点按固定；`click` 只在点击或点按时打开；`none` 无弹层。打开、固定、滚动和关闭均在本地完成，不调用插件或请求数据。
 - 中文界面优先使用 `titleZh`。指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。
 - 如果未提供底栏，此处不显示内容。示例插件 `quota` 同时产出底栏和 Dashboard `pluginMeters` 卡片。官方客户端两处都不调用或回退到 `usage.plans`。
 

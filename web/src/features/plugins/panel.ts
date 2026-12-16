@@ -15,10 +15,10 @@ function blocks(list?: PluginPanelBlock[]): PluginPanelBlock[] {
       }
     } else if (kind === 'meter') {
       const value = Number.isFinite(block.value) ? Math.max(0, Math.min(1, block.value!)) : 0
-      out.push({ kind, text: label(block.text), value })
+      out.push({ kind, text: label(block.text), value, spans: block.spans })
     } else if (kind === 'heading' || kind === 'text') {
       const text = kind === 'text' && typeof block.text === 'string' ? plainLines(block.text) : label(block.text)
-      if (text.trim()) out.push({ kind, text })
+      if (text.trim()) out.push({ kind, text, spans: block.spans })
     }
   }
   return out

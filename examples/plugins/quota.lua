@@ -1,8 +1,8 @@
 -- @usage
 -- @name Quota
--- @version 0.1.0
--- @description Show remaining weekly quotas on the Dashboard and sidebar footer. Open the footer for other windows and credit balances.
--- @descriptionZh 在首页和侧栏底部显示每周剩余额度。其他时间窗口和点数余额可在底栏浮窗查看。
+-- @version 0.2.0
+-- @description Show remaining weekly quotas on the Dashboard and sidebar footer. Hover over either for other windows, balances and extra weekly quotas.
+-- @descriptionZh 在首页和侧栏底部显示每周剩余额度。悬停任一处查看其他时间窗口、余额及更多周额度。
 -- Install as <state-dir>/plugins/quota.lua and enable "quota"
 -- in mogud.json. A missing duration is not evidence of a weekly window.
 return {
@@ -16,7 +16,8 @@ return {
         (p.remainingPercent ~= nil or p.credits ~= nil or p.unlimitedCredits)
     end
 
-    local function rows(limit, details)
+    local function rows(meterLimit, details)
+      local limit = details and 64 or meterLimit
       local plans = mogu.usage.plans()
       local first, multiple
       for _, p in ipairs(plans) do
@@ -32,8 +33,9 @@ return {
           local left = p.remainingPercent
           local week = left ~= nil and p.windowMinutes == 10080
           if week then weekly = weekly + 1 end
-          -- The first eight weekly meters are already in the hover panel.
-          if (details and (not week or weekly > 8)) or (not details and week) then
+          -- Each popover already includes its own visible meters.
+          local meter = week and weekly <= meterLimit
+          if meter ~= details then
             local label = p.label
             if multiple then
               label = p.instanceId .. " · " .. label
@@ -44,7 +46,12 @@ return {
               if left <= 10 then row.tone = "danger"
               elseif left <= 25 then row.tone = "warning" end
               if details then
-                row.value = math.floor(left + 0.5) .. "%"
+                local value = math.floor(left + 0.5) .. "%"
+                if row.tone then
+                  row.spans = {{text = value, bold = true, tone = row.tone}}
+                else
+                  row.value = value
+                end
               else
                 row.short, row.percent = p.short, left
               end
@@ -59,14 +66,17 @@ return {
       return out
     end
 
+    -- Optional footer settings: variant = "minimal", popover = "click".
     mogu.sidebar.footer({
       title = title,
       render = function() return rows(8, false) end,
-      details = function() return rows(64, true) end,
+      details = function() return rows(8, true) end,
     })
+    -- For smaller Dashboard meters use variant = "compact" here.
     mogu.dashboard.meters({
-      title = title,
+      title = title, popover = "hover",
       render = function() return rows(64, false) end,
+      details = function() return rows(64, true) end,
     })
   end,
 }

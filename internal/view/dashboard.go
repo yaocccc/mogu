@@ -13,49 +13,70 @@ type Dashboard struct {
 	PluginMeters []PluginMeterCard `json:"pluginMeters,omitempty"`
 }
 
+// PluginSpan is display data, never markup. Non-empty spans concatenate
+// to the plain text fallback; clients can ignore unfamiliar styling.
+type PluginSpan struct {
+	Text      string `json:"text"`
+	Tone      string `json:"tone,omitempty"` // default, muted, accent, success, warning, danger
+	Bold      bool   `json:"bold,omitempty"`
+	Italic    bool   `json:"italic,omitempty"`
+	Underline bool   `json:"underline,omitempty"`
+	Strike    bool   `json:"strike,omitempty"`
+	Code      bool   `json:"code,omitempty"`
+}
+
 // PluginCard always has a plain-text fallback. With pluginActionsV1,
 // non-empty Actions replace Text with buttons or checklist rows.
 type PluginCard struct {
 	ID        string         `json:"id"`
 	Title     string         `json:"title"`
 	Text      string         `json:"text"`
+	Spans     []PluginSpan   `json:"spans,omitempty"`
 	Checklist bool           `json:"checklist,omitempty"` // only checkbox rows, including an empty list (0/0)
 	Actions   []PluginAction `json:"actions,omitempty"`
 }
 
-// PluginAction is presentation only. Treat both strings as plain text.
+// PluginAction is presentation only. Spans decorate Text, not the button label.
 type PluginAction struct {
-	ID             string `json:"id"` // opaque identifier for plugins.act
-	Text           string `json:"text"`
-	Label          string `json:"label"`
-	Checked        *bool  `json:"checked,omitempty"`        // absent: button, false: open, true: completed
-	CanUncheck     bool   `json:"canUncheck,omitempty"`     // allow clicking a completed row to reopen it, default read-only
-	DeleteActionID string `json:"deleteActionId,omitempty"` // optional separate plugins.act target for deleting this checkbox row
+	ID             string       `json:"id"` // opaque identifier for plugins.act
+	Text           string       `json:"text"`
+	Spans          []PluginSpan `json:"spans,omitempty"`
+	Label          string       `json:"label"`
+	Checked        *bool        `json:"checked,omitempty"`        // absent: button, false: open, true: completed
+	CanUncheck     bool         `json:"canUncheck,omitempty"`     // allow clicking a completed row to reopen it, default read-only
+	DeleteActionID string       `json:"deleteActionId,omitempty"` // optional separate plugins.act target for deleting this checkbox row
 }
 
 // PluginMeterCard is a Dashboard meter group. ID is the owning plugin ID.
 type PluginMeterCard struct {
-	ID      string        `json:"id"`
-	Title   string        `json:"title"`
-	TitleZh string        `json:"titleZh,omitempty"`
-	Meters  []PluginMeter `json:"meters"`
+	ID      string               `json:"id"`
+	Title   string               `json:"title"`
+	TitleZh string               `json:"titleZh,omitempty"`
+	Variant string               `json:"variant,omitempty"` // bars (default) or compact
+	Popover string               `json:"popover,omitempty"` // none (default), hover or click
+	Meters  []PluginMeter        `json:"meters"`
+	Details []PluginFooterDetail `json:"details,omitempty"`
 }
 
 // PluginFooter is the sidebar's compact group of meters and hover detail.
 // TitleZh overrides Title for Chinese clients when present.
 type PluginFooter struct {
+	Variant string               `json:"variant,omitempty"` // compact (default) or minimal
+	Popover string               `json:"popover,omitempty"` // hover (default), click or none
 	Title   string               `json:"title"`
 	TitleZh string               `json:"titleZh,omitempty"`
 	Meters  []PluginMeter        `json:"meters"`
 	Details []PluginFooterDetail `json:"details,omitempty"`
 }
 
-// PluginFooterDetail is a text row appended only in the footer's hover panel.
+// PluginFooterDetail is a secondary row in a footer or Dashboard meter popover.
+// Spans decorate Value only.
 type PluginFooterDetail struct {
-	Label   string `json:"label"`
-	Value   string `json:"value"`
-	Tone    string `json:"tone,omitempty"`
-	ResetAt int64  `json:"resetAt,omitempty"` // optional countdown target, Unix ms
+	Label   string       `json:"label"`
+	Value   string       `json:"value"`
+	Spans   []PluginSpan `json:"spans,omitempty"`
+	Tone    string       `json:"tone,omitempty"`
+	ResetAt int64        `json:"resetAt,omitempty"` // optional countdown target, Unix ms
 }
 
 type PluginMeter struct {
