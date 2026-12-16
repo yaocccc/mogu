@@ -39,10 +39,10 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 	run(t, m, "demo.old", "legacy", Result{Notify: "legacy"})
 	run(t, m, "demo.show", "", Result{Notify: "no_session"})
 	calls := 0
-	read := func(ctx context.Context, id string) (json.RawMessage, string) {
+	read := func(ctx context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
 		calls++
-		if id != "demo" {
-			t.Fatalf("reader received %q", id)
+		if id != "demo" || source != SnapshotExtension {
+			t.Fatalf("reader received %q, %d", id, source)
 		}
 		return json.RawMessage(`{"title":"标题","rows":[{"ok":true,"n":2.5}],"empty":[]}`), ""
 	}
@@ -74,7 +74,7 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 	end, {snapshot=true})`)
 	check := func(raw, code, want string) {
 		t.Helper()
-		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string) (json.RawMessage, string) {
+		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 			return json.RawMessage(raw), code
 		})
 		if err != nil || got != (Result{Notify: want}) {
@@ -100,7 +100,7 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 		m.command("count",function(c) c:notify(tostring(n)) end)`)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	_, err := m.RunWithSnapshot(ctx, "demo.show", "", func(readCtx context.Context, _ string) (json.RawMessage, string) {
+	_, err := m.RunWithSnapshot(ctx, "demo.show", "", func(readCtx context.Context, _ string, _ SnapshotSource) (json.RawMessage, string) {
 		if _, ok := readCtx.Deadline(); !ok {
 			t.Fatal("missing caller deadline")
 		}
@@ -110,14 +110,14 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	_, err = m.RunWithSnapshot(ctx, "demo.show", "", func(context.Context, string) (json.RawMessage, string) {
+	_, err = m.RunWithSnapshot(ctx, "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 		t.Fatal("read after timeout")
 		return nil, ""
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	_, err = m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string) (json.RawMessage, string) {
+	_, err = m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 		// The VM and manager must both remain available to the reader.
 		run(t, m, "demo.count", "", Result{Notify: "0"})
 		if err := m.ReloadOne("demo"); err != nil {
@@ -131,11 +131,53 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 	run(t, m, "demo.count", "", Result{Notify: "0"})
 }
 
+func TestPanelSessionSnapshot(t *testing.T) {
+	m := panelPlugin(t, `
+		local function show(c)
+			if c.unavailable then assert(c.data == nil); c:notify(c.unavailable); return end
+			assert(c.unavailable == nil)
+			c:notify(c.data.kind)
+			c.data.kind = "changed"
+		end
+		m.command("local", show, {snapshot="session"})
+		m.command("context", show, {snapshot="context"})
+		m.command("remote", show, {snapshot=true})`)
+	run(t, m, "demo.local", "", Result{Notify: "no_session"})
+	run(t, m, "demo.context", "", Result{Notify: "no_session"})
+	read := func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
+		if id != "demo" {
+			t.Fatal(id)
+		}
+		switch source {
+		case SnapshotSession:
+			return json.RawMessage(`{"kind":"session"}`), ""
+		case SnapshotContext:
+			return json.RawMessage(`{"kind":"context"}`), ""
+		case SnapshotExtension:
+			return json.RawMessage(`{"kind":"extension"}`), ""
+		}
+		t.Fatalf("source %d", source)
+		return nil, ""
+	}
+	for _, tc := range []struct{ command, want string }{
+		{"local", "session"}, {"context", "context"}, {"remote", "extension"},
+		{"local", "session"}, {"context", "context"},
+	} {
+		got, err := m.RunWithSnapshot(t.Context(), "demo."+tc.command, "", read)
+		if err != nil || got.Notify != tc.want {
+			t.Fatalf("%s: %+v, %v", tc.command, got, err)
+		}
+	}
+}
+
 func TestPanelCommandOnly(t *testing.T) {
 	for _, registration := range []string{
 		`m.action("a",type,{snapshot=true})`, `m.command("a",type,true)`,
 		`m.command("a",type,{snapshot=1})`, `m.command("a",type,{other=true})`,
-		`m.command("a",type,{snapshot=true},true)`,
+		`m.command("a",type,{snapshot=true},true)`, `m.action("a",type,{snapshot="session"})`,
+		`m.command("a",type,{snapshot="pi"})`, `m.command("a",type,{snapshot="session",other=false})`,
+		`m.action("a",type,{snapshot="context"})`, `m.command("a",type,{snapshot="Context"})`,
+		`m.command("a",type,{snapshot="context",other=false})`,
 	} {
 		dir := t.TempDir()
 		write(t, dir, "demo.lua", `return {id="demo",setup=function(m) `+registration+` end}`)

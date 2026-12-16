@@ -11,7 +11,8 @@ import (
 // Capturing it must happen on the State's owning goroutine.
 type SnapshotPreparation struct {
 	base         State
-	intervalGaps bool // only an explicitly read-only, multi-segment projection may omit a failed interval
+	wholeRoute   *RouteContext // explicit single-route grant, never inferred from a span
+	intervalGaps bool          // only an explicitly read-only, multi-segment projection may omit a failed interval
 }
 
 // TimelinePreparation requests per-interval errors. Identity, input scanning,

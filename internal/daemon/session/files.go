@@ -118,7 +118,7 @@ func checkSessionFileVersion(path string, opened os.FileInfo) error {
 	return nil
 }
 
-// readPreviewEntries decodes each native entry once, retaining raw message and
+// readPreviewEntries scans native history once, retaining raw message and
 // metadata fields for the same branch/projection logic as get_entries.
 func readPreviewEntries(path string) (Header, []entry, string, error) {
 	header, f, r, opened, err := openPreview(path)
@@ -128,6 +128,7 @@ func readPreviewEntries(path string) (Header, []entry, string, error) {
 	defer f.Close()
 	var entries []entry
 	var e entry
+	var budget contextBudget
 	leaf := ""
 	err = readHistory(r, path, 2, func(raw []byte) error {
 		e = entry{} // Reuse the decode target, never a previous entry's fields.
@@ -144,6 +145,7 @@ func readPreviewEntries(path string) (Header, []entry, string, error) {
 		if parseErr != nil {
 			return parseErr
 		}
+		budget.capture(&e, raw)
 		entries = append(entries, e)
 		leaf = cmp.Or(e.ID, leaf)
 		return nil

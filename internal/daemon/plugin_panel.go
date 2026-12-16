@@ -10,19 +10,27 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// pluginReader is lazy: only a command registered with snapshot=true can
-// cause a lookup. It has no general backend dispatch or session file access.
-func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) func(context.Context, string) (json.RawMessage, string) {
+// Only an opted-in command causes a lookup. Session reads never fall
+// through to an extension provider, even on the same plugin.
+func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotReader {
 	if v.Session == "" {
 		return nil
 	}
-	return func(ctx context.Context, id string) (json.RawMessage, string) {
+	return func(ctx context.Context, id string, source plugin.SnapshotSource) (json.RawMessage, string) {
 		h := s.lookupHandle(v.Session)
 		if h == nil || v.BindingEpoch == nil {
+			return nil, "unavailable"
+		}
+		switch source {
+		case plugin.SnapshotSession, plugin.SnapshotContext:
+			return h.pluginSession(ctx, p, *v.BindingEpoch, source)
+		case plugin.SnapshotExtension:
+		default:
 			return nil, "unavailable"
 		}
 		binding := func() pluginBinding { return h.pluginBinding(p, *v.BindingEpoch) }
@@ -76,10 +84,15 @@ func (b pluginBinding) verify(ctx context.Context, h *handle) bool {
 	return err == nil
 }
 
-// Actor only. Never open a writer or take a cold session live for a read.
+// Actor only. All sources require the current subscription and history access.
+func (h *handle) pluginReadable(p *peer, epoch uint64) bool {
+	_, subscribed := h.subs[p]
+	return subscribed && h.routes.epoch == epoch && !h.retired && !h.routes.bindingClosing() &&
+		!h.routes.transition.Load() && h.s.handleAccess(p, h, proto.MethodSessionHistory) == nil
+}
+
 func (h *handle) pluginBinding(p *peer, epoch uint64) pluginBinding {
-	if _, subscribed := h.subs[p]; !subscribed || h.routes.epoch != epoch || h.retired ||
-		h.routes.bindingClosing() || h.routes.transition.Load() || h.s.handleAccess(p, h, proto.MethodSessionHistory) != nil {
+	if !h.pluginReadable(p, epoch) {
 		return pluginBinding{reason: "unavailable"}
 	}
 	if h.phase != proto.PhaseLive {

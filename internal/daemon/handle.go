@@ -39,6 +39,7 @@ type handle struct {
 	jobs                                      chan func()
 	done                                      chan struct{}
 	state                                     session.State
+	routeContext                              *session.RouteContext
 	client                                    *rpc.Client
 	batches                                   <-chan []rpc.Event
 	phase                                     proto.Phase
@@ -74,6 +75,7 @@ type handle struct {
 	refreshAgain  bool          // a refresh was requested or overtaken while one was in flight
 	refreshAfter  []refreshWaiter
 	skipEntries   bool // this Pi's get_entries exceeded the stdout frame limit
+	piHistoryGap  bool // displayed history may be incomplete even after this writer stops
 	ctxStats      contextStats
 	extensions    handleExtensions
 	extensionWake chan struct{} // coalesced plugin configuration changes
@@ -139,6 +141,7 @@ func (h *handle) preview() error {
 		return errors.New("session identity changed")
 	}
 	h.state.ApplySnapshot(prepared)
+	h.piHistoryGap = false
 	h.state.ID, h.state.File, h.state.Cwd = hdr.ID, h.file, hdr.Cwd
 	// Model and thinking come from history; display hints fill the rest, the
 	// same values models.preview{file} reports. Pi replaces them once live.
@@ -556,6 +559,8 @@ func (h *handle) resetLive() {
 	// commands awaiting its refresh now: their acknowledgements are settled.
 	h.refreshing, h.refreshAgain = 0, false
 	h.skipEntries = false
+	// WriterStopped clears run state, not the need for a final history read.
+	h.piHistoryGap = h.piHistoryGap || h.runActive()
 	h.flushRefreshWaiters(^uint64(0))
 	h.ctxStats.client, h.ctxStats.pending = nil, false
 	h.fastReset(problem(proto.CodeUnknown, "Pi stopped before the command was sent; not sent"))

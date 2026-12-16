@@ -360,15 +360,22 @@ func TestPluginsRunPanelNegotiation(t *testing.T) {
 		name          string
 		feature, live bool
 		epoch         uint64
+		cold          bool // a Codex session without a Pi writer
 	}{
-		{"legacy", false, true, 1}, {"draft", true, false, 0},
-		{"zero", true, true, 0}, {"bound", true, true, 9},
+		{"legacy", false, true, 1, false}, {"draft", true, false, 0, false},
+		{"zero", true, true, 0, false}, {"bound", true, true, 9, false},
+		{"cold codex", true, true, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			if tc.live {
 				focusLive(t, m, d, "a")
-				patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.BindingEpoch = tc.epoch })
+				patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+					meta.BindingEpoch = tc.epoch
+					if tc.cold {
+						meta.Source, meta.Phase = "codex", proto.PhaseCold
+					}
+				})
 			}
 			info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.show"}}
 			if tc.feature {

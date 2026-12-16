@@ -42,16 +42,16 @@ func TestMultiBackendLegacyEventClassification(t *testing.T) {
 		valid bool
 		want  Event
 	}{
-		{`{"type":"agent_start"}`, true, Event{RunStarted: true, InvalidateStats: true}},
-		{`{"type":"agent_settled"}`, true, Event{Settled: true, InvalidateStats: true}},
+		{`{"type":"agent_start"}`, true, Event{InvalidateHistory: true, RunStarted: true, InvalidateStats: true}},
+		{`{"type":"agent_settled"}`, true, Event{InvalidateHistory: true, Settled: true, InvalidateStats: true}},
 		{`{"type":"turn_end"}`, true, Event{RequestStats: true}},
-		{`{"type":"compaction_end"}`, true, Event{InvalidateStats: true, RequestStats: true}},
+		{`{"type":"compaction_end"}`, true, Event{InvalidateHistory: true, InvalidateStats: true, RequestStats: true}},
 		{`{"type":"extension_ui_request"}`, true, Event{UI: true}},
-		{`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"example"}}`, true, Event{AssistantEnded: true, Outcome: "failed", RunFailed: true, ErrorMessage: "example"}},
-		{`{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}`, true, Event{AssistantEnded: true, Outcome: "failed", RunFailed: true}},
-		{`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`, true, Event{AssistantEnded: true, Outcome: "interrupted", RunFailed: true}},
-		{`{"type":"message_end","message":{"role":"user","stopReason":"error"}}`, true, Event{}},
-		{`{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}`, true, Event{AssistantEnded: true, Outcome: "completed"}},
+		{`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"example"}}`, true, Event{InvalidateHistory: true, AssistantEnded: true, Outcome: "failed", RunFailed: true, ErrorMessage: "example"}},
+		{`{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}`, true, Event{InvalidateHistory: true, AssistantEnded: true, Outcome: "failed", RunFailed: true}},
+		{`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`, true, Event{InvalidateHistory: true, AssistantEnded: true, Outcome: "interrupted", RunFailed: true}},
+		{`{"type":"message_end","message":{"role":"user","stopReason":"error"}}`, true, Event{InvalidateHistory: true}},
+		{`{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}`, true, Event{InvalidateHistory: true, AssistantEnded: true, Outcome: "completed"}},
 		{`{"type":"future_event"}`, true, Event{}},
 		{`{`, false, Event{}},
 	} {

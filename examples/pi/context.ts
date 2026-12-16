@@ -1,4 +1,6 @@
-// Optional companion to examples/plugins/context.lua. Load with Pi's -e flag.
+// Optional Pi context snapshot provider for Lua commands registered with { snapshot = true },
+// such as examples/plugins/context.lua 0.2.0 or your own plugins. context.lua
+// 0.4.0 uses { snapshot = "context" } and does not need it. Load with Pi's -e flag.
 // Only aggregate the current in-memory context. Never spread Pi objects into
 // the reply, traverse session history, read files or call a model.
 import * as Pi from "@earendil-works/pi-coding-agent";

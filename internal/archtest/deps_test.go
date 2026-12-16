@@ -56,6 +56,7 @@ var rules = []rule{
 	{From: module + "/internal/version", Allow: []string{}, Reason: "the project version is shared by both commands and independent of application packages"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	driverRule,
+	{From: daemonPath + "backend/pi/native", Allow: []string{daemonPath + "driver"}, Reason: "Pi transcript replay is independent of session storage and runtime"},
 	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},

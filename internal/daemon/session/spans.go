@@ -103,6 +103,7 @@ type ProjectedSpan struct {
 	Items        []Item
 	ItemEntries  []string
 	MessageCount int
+	RouteContext *RouteContext `json:"-"`
 }
 
 // Histories extracts plaintext only when every requested interval was
@@ -212,6 +213,11 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	if len(spans) == 0 {
 		return nil, nil
 	}
+	grant := p.wholeRoute
+	if grant != nil && (!opt.Rich || len(spans) != 1 || header.ID != grant.key.ID || spans[0].After != grant.through) {
+		grant = nil
+	}
+	var budget contextBudget
 	reader := bufio.NewReaderSize(body, 32<<10)
 	var raw []byte
 	var readErr error
@@ -239,6 +245,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				return nil, err
 			}
 		}
+		if grant != nil {
+			budget.capture(&e, raw)
+		}
 		entries = append(entries, e)
 		sums = append(sums, sha256.Sum256(raw))
 		leaf = e.ID
@@ -260,7 +269,11 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			end = leaf
 		}
 		var next State
-		tree, err := next.snapshotFromIndex(entries, end, idx, memo, span.After, opt.Rich)
+		route, shared := grant, memo
+		if route != nil {
+			shared = nil // measure the displayed messages during their normal decode
+		}
+		tree, err := next.snapshotFromIndex(entries, end, idx, shared, span.After, opt.Rich)
 		if err != nil {
 			return ProjectedSpan{}, errors.Join(driver.ErrHistory, err)
 		}
@@ -310,6 +323,10 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				}
 			}
 			if e.ID == span.After {
+				// The ID alone cannot authenticate the previously displayed branch.
+				if route != nil && route.fingerprint != hex.EncodeToString(hash.Sum(nil)) {
+					route = nil
+				}
 				include = true
 				suffixEnd = i
 			}
@@ -330,6 +347,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			if span.Through == "" {
 				meta := preparePreviewMetadata(tree.path, tree)
 				result.Model, result.Thinking = meta.model, meta.thinking
+			}
+			if route != nil {
+				result.RouteContext = tree.routeContext(entries, idx, route, result.History)
 			}
 			// The authenticated path is already leaf-first.
 			tree.path = tree.path[:suffixEnd]

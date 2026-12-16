@@ -4,7 +4,23 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { browserFixture, pairPage, send, shot, Wire } from './helpers.mjs'
 
-const snapshot = JSON.parse(await readFile(new URL('../../tests/fixtures/context.json', import.meta.url), 'utf8'))
+// Pi itself has no context extension here: tests/fake_rpc.py replays this turn.
+const prompt = 'Review the current project'
+// Expected rows and values match internal/daemon/plugin_panel_wire_test.go.
+const tools = [
+  { name: 'grep', value: 'Def ≈59', description: 'Search file contents for a pattern and show matching lines.',
+    definition: 'Recorded definition: ≈59 tokens', blocks: 'Blocks: 2\nEst. tokens: 29', errors: 'Errors: 1\nRunning: 0' },
+  { name: 'read', value: 'Def ≈41', description: 'Read the contents of a file.',
+    definition: 'Recorded definition: ≈41 tokens', blocks: 'Blocks: 1\nEst. tokens: 12', errors: 'Errors: 0\nRunning: 0' },
+  { name: 'write', value: 'Def ≈54', description: 'Create a file or replace its contents.',
+    definition: 'Recorded definition: ≈54 tokens', unused: 'No observed tool blocks.' },
+]
+const toolsTab = `Tools (${tools.length})`
+// Session content and recorded context the panel may count but never show.
+const secrets = [prompt, 'Fixture prompt', 'project layout', 'inspect the project', 'search-main',
+  'README.md', 'src/main.go', 'Directory not found', 'Run the test', 'TODO', 'SYSTEM_PRIVATE',
+  'INSTRUCTIONS_PRIVATE', 'SKILL_PRIVATE', 'PATH_PRIVATE', 'SCHEMA_PRIVATE', 'AGENTS.md',
+  'Unavailable: system prompt']
 const site = browserFixture(async () => {
   const root = process.env.MOGU_E2E
   assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
@@ -25,7 +41,7 @@ const site = browserFixture(async () => {
 
 for (const mobile of [false, true]) {
   const device = mobile ? 'mobile' : 'desktop'
-  test(`/context shows session usage, tools and injected skills on ${device}`, async t => {
+  test(`/context shows recorded context, tool definitions and history estimates on ${device}`, async t => {
     const context = await site.browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
       isMobile: mobile, hasTouch: mobile, locale: 'en-US',
@@ -44,7 +60,7 @@ for (const mobile of [false, true]) {
     }
 
     await page.getByTestId('home').waitFor()
-    await submit('Review the current project')
+    await submit(prompt)
     await page.getByText('Fixture prompt completed').first().waitFor()
     await page.getByTestId('stop').waitFor({ state: 'hidden' })
     const panel = page.getByTestId('plugin-panel')
@@ -67,37 +83,73 @@ for (const mobile of [false, true]) {
     const detail = panel.getByTestId('plugin-panel-detail')
     const items = panel.getByTestId('plugin-panel-item')
     const focused = locator => locator.evaluate(el => el === document.activeElement)
+    const shows = async (locator, text) => assert.equal(await locator.getByText(text, { exact: true }).count(), 1, text)
     const prefix = mobile ? 'context-mobile' : 'context'
-    const unavailable = page.getByText(/Select a (live )?Pi session|This session is not live|No snapshot\. Load context\.ts/)
+    const unavailable = page.getByText(/Select a session to inspect|Session context unavailable/)
     await panel.or(unavailable).first().waitFor()
     if (await unavailable.isVisible()) assert.fail(await unavailable.innerText())
+    const tabs = await panel.getByRole('tab').allInnerTexts()
+    assert.deepEqual(tabs.map(s => s.trim()), ['Overview', toolsTab, 'History'])
     await panel.getByRole('tab', { name: 'Overview', selected: true }).waitFor()
     await list.getByText('43,520 / 128,000 tokens').waitFor()
     assert.equal(await list.getByRole('meter', { name: '43,520 / 128,000 tokens' }).getAttribute('aria-valuenow'), '0.34')
+    assert.deepEqual(await list.getByRole('heading').allInnerTexts(),
+      ['Session context · pi · live · fixture-model', 'Recorded context estimates'])
+    const table = () => list.getByRole('table').locator('tr').evaluateAll(rows => rows.map(row => Array.from(row.cells, cell => cell.innerText)))
+    assert.deepEqual(await table(), [
+      ['Category', 'Est. tokens', 'Share'],
+      ['System prompt', '11', '4%'],
+      ['Instructions', '18', '6.6%'],
+      ['Skills', '15', '5.5%'],
+      ['Tool definitions', '154', '56.6%'],
+      ['User', '7', '2.6%'],
+      ['Assistant', '13', '4.8%'],
+      ['Thinking', '8', '2.9%'],
+      ['Tool calls', '26', '9.6%'],
+      ['Tool output', '20', '7.4%'],
+      ['Total', '272', '100%'],
+    ])
+    await shows(list, 'Shares use the recorded total, not window usage or live input.')
+    assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth))
     assert.equal(await search.count(), 0)
-    for (const tokens of [snapshot.promptTokens, snapshot.toolTokens, snapshot.skillTokens]) {
-      await list.getByText('≈' + tokens.toLocaleString('en-US'), { exact: true }).waitFor()
-    }
     assert.equal(await detail.count(), 0)
     const overview = await list.boundingBox()
     await shot(page, prefix + '-overview')
 
-    if (snapshot.messages) {
-      await activate(panel.getByRole('tab', { name: 'Messages', exact: true }))
-      assert.equal(await list.getByRole('heading').first().innerText(), 'Active messages')
-      await list.getByText(/Cache read: 21,504\s+·\s+Cache write: 1,024/).waitFor()
-      assert.equal(await search.count(), 0)
-      await shot(page, prefix + '-messages')
-    }
+    await activate(panel.getByRole('tab', { name: 'History', exact: true }))
+    assert.deepEqual(await list.getByRole('heading').allInnerTexts(),
+      ['Mogu history estimates', 'Cumulative session cache · tokens'])
+    assert.deepEqual(await table(), [
+      ['Category', 'Blocks', 'Est. tokens', 'Share'],
+      ['User', '1', '7', '10.1%'],
+      ['Assistant', '2', '13', '18.8%'],
+      ['Thinking', '1', '8', '11.6%'],
+      ['Tools', '3', '41', '59.4%'],
+      ['Total', '7', '69', '100%'],
+    ])
+    await shows(list, 'Across pages, not model input. A block can pair a call and result. Shares use history estimates.')
+    await shows(list, 'Cache read: 21,504')
+    await shows(list, 'Cache write: 1,024')
+    await shows(list, 'May include other branches. Not added to context usage.')
+    assert.equal(await list.getByText('Unavailable:').count(), 0)
+    assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.equal(await search.count(), 0)
+    await shot(page, prefix + '-history')
 
-    await activate(panel.getByRole('tab', { name: `Tools (${snapshot.toolCount})` }))
-    assert.equal(await items.count(), snapshot.toolCount)
-    const tool = snapshot.tools[0]
+    await activate(panel.getByRole('tab', { name: toolsTab }))
+    assert.equal(await items.count(), tools.length)
+    await shows(list, 'Est. tokens')
+    for (const [i, tool] of tools.entries()) {
+      await shows(items.nth(i), tool.name)
+      await shows(items.nth(i), tool.value)
+    }
+    const [tool] = tools
     if (mobile) {
       assert.equal(await detail.count(), 0)
       assert.ok((await items.first().boundingBox()).height >= 44)
     } else {
-      await detail.getByText(tool.description, { exact: true }).waitFor()
+      await shows(detail, tool.description)
+      await shows(detail, tool.errors)
       const left = await list.boundingBox()
       const right = await detail.boundingBox()
       assert.ok(left.x + left.width <= right.x && left.y === right.y)
@@ -108,12 +160,12 @@ for (const mobile of [false, true]) {
     if (mobile) {
       await activate(items.first())
       await list.waitFor({ state: 'hidden' })
-      await panel.getByText(`1 / ${snapshot.toolCount}`, { exact: true }).waitFor()
+      await panel.getByText(`1 / ${tools.length}`, { exact: true }).waitFor()
     } else {
       await page.keyboard.press('ArrowDown')
       assert.ok(await focused(items.first()))
       await page.keyboard.press('ArrowDown')
-      await detail.getByText(snapshot.tools[1].description, { exact: true }).waitFor()
+      await shows(detail, tools[1].blocks)
       assert.ok(await focused(items.nth(1)))
       await activate(items.first())
       assert.ok(await focused(items.first()))
@@ -121,10 +173,12 @@ for (const mobile of [false, true]) {
       assert.ok(await focused(detail))
       assert.ok(await list.isVisible())
     }
-    await detail.getByText(tool.description, { exact: true }).waitFor()
+    await shows(detail, tool.description)
+    await shows(detail, tool.definition)
+    await shows(detail, tool.blocks)
+    await shows(detail, tool.errors)
+    assert.equal(await detail.getByRole('table').count(), 0)
     assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
-    const rows = await detail.locator('tbody tr').evaluateAll(rows => rows.map(row => Array.from(row.cells, cell => cell.innerText)))
-    assert.deepEqual(rows, tool.params.map(p => [p.name, p.type, p.required ? 'Yes' : 'No']))
     await shot(page, prefix + '-tool-detail')
 
     if (mobile) await activate(panel.getByTestId('plugin-panel-back'))
@@ -134,21 +188,22 @@ for (const mobile of [false, true]) {
     assert.equal(await items.first().getAttribute('aria-current'), 'true')
     const composer = page.getByTestId('composer-input')
     const before = await composer.inputValue()
+    // Searches detail text too: only grep has an error.
     if (mobile) {
       assert.ok((await search.boundingBox()).height >= 44)
       await search.tap()
-      await search.fill('ignoreCase')
+      await search.fill('errors: 1')
       assert.ok((await clear.boundingBox()).height >= 44)
     } else {
       await page.keyboard.press('/')
       assert.ok(await focused(search))
-      await page.keyboard.type('ignoreCase')
+      await page.keyboard.type('errors: 1')
     }
     assert.equal(await items.count(), 1)
-    await items.getByText(tool.name, { exact: true }).waitFor()
-    assert.equal(await list.getByRole('status').innerText(), `1 / ${snapshot.toolCount}`)
+    await shows(items, tool.name)
+    assert.equal(await list.getByRole('status').innerText(), `1 / ${tools.length}`)
     if (mobile) assert.equal(await detail.count(), 0)
-    else await detail.getByRole('cell', { name: 'ignoreCase' }).waitFor()
+    else await shows(detail, tool.errors)
     await shot(page, prefix + '-search')
     if (mobile) {
       await items.first().tap()
@@ -160,16 +215,43 @@ for (const mobile of [false, true]) {
       await page.keyboard.press('Enter')
       assert.ok(await focused(detail))
     }
-    await detail.getByRole('cell', { name: 'ignoreCase' }).waitFor()
+    await shows(detail, tool.errors)
     if (mobile) await panel.getByTestId('plugin-panel-back').tap()
     else await page.keyboard.press('Escape')
     assert.ok(await focused(items.first()))
-    assert.equal(await search.inputValue(), 'ignoreCase')
+    assert.equal(await search.inputValue(), 'errors: 1')
     if (mobile) await clear.tap()
     else await page.keyboard.press('Escape')
     assert.ok(await focused(search))
     assert.equal(await search.inputValue(), '')
-    assert.equal(await items.count(), snapshot.toolCount)
+    assert.equal(await items.count(), tools.length)
+    // Backend descriptions are searchable; write was declared but never called.
+    const [, , unused] = tools
+    if (mobile) await search.fill('replace its contents')
+    else await page.keyboard.type('replace its contents')
+    assert.equal(await items.count(), 1)
+    await shows(items, unused.name)
+    await shows(items, unused.value)
+    assert.equal(await list.getByRole('status').innerText(), `1 / ${tools.length}`)
+    if (mobile) {
+      await items.first().tap()
+      await list.waitFor({ state: 'hidden' })
+    }
+    await shows(detail, unused.description)
+    await shows(detail, unused.definition)
+    await shows(detail, unused.unused)
+    assert.equal(await detail.getByText(/^(Blocks|Errors):/).count(), 0)
+    assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await shot(page, prefix + '-search-description')
+    if (mobile) {
+      await panel.getByTestId('plugin-panel-back').tap()
+      await list.waitFor()
+      await clear.tap()
+    } else {
+      await page.keyboard.press('Escape')
+    }
+    assert.ok(await focused(search))
+    assert.equal(await search.inputValue(), '')
     if (mobile) await search.fill('[no such tool]')
     else await page.keyboard.type('[no such tool]')
     await list.getByText('No matches', { exact: true }).waitFor()
@@ -177,19 +259,24 @@ for (const mobile of [false, true]) {
     assert.equal(await detail.count(), 0)
     assert.equal(await composer.inputValue(), before)
 
-    await activate(panel.getByRole('tab', { name: `Skills (${snapshot.skillCount})` }))
-    assert.equal(await search.inputValue(), '')
-    assert.equal(await items.count(), snapshot.skillCount)
-    const skill = snapshot.skills[0]
-    if (mobile) await activate(items.filter({ hasText: skill.name }))
-    else {
-      await page.keyboard.press('ArrowDown')
-      await page.keyboard.press('Enter')
-      assert.ok(await focused(detail))
+    // Switching tabs resets the search; no tab exposes session content or paths.
+    const seen = []
+    for (const name of ['Overview', 'History', toolsTab]) {
+      await activate(panel.getByRole('tab', { name, exact: true }))
+      await panel.getByRole('tab', { name, selected: true }).waitFor()
+      seen.push(await panel.innerText())
     }
-    await detail.getByText(skill.description, { exact: true }).waitFor()
-    assert.equal(await detail.getByRole('table').count(), 0)
-    await shot(page, prefix + '-skill-detail')
+    assert.equal(await search.inputValue(), '')
+    if (!mobile) {
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('ArrowDown')
+      await shows(detail, tools[1].errors)
+      seen.push(await panel.innerText())
+    }
+    assert.ok(seen[0].includes('Skills'), 'Skills category is public')
+    for (const secret of [...secrets, process.env.MOGU_E2E]) {
+      assert.ok(seen.every(text => !text.includes(secret)), secret)
+    }
     assert.deepEqual(errors, [])
   })
 }

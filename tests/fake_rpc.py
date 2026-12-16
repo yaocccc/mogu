@@ -74,6 +74,10 @@ def emit(event):
 
 def entry(role, content, **extra):
     with STATE_LOCK:
+        # Pi 1.10 persists the initial patch before the first user turn. It
+        # belongs to get_entries and the file, not the stream of visible blocks.
+        if CONTEXT and role == 'user' and not any(e['type'] == 'message' for e in ENTRIES):
+            entry(**CONTEXT['system'])
         used = {item['id'] for item in ENTRIES}
         index = len(ENTRIES)
         while f'e{index}' in used:
@@ -384,11 +388,12 @@ def run_started(message, images):
     while True:
         user = entry('user', [{'type': 'text', 'text': message}] + images)
         emit({'type': 'message_end', 'message': user['message']})
+        extra = context_turn()
         for delta in ('Fixture ', 'prompt ', 'completed'):
             emit({'type': 'message_update', 'assistantMessageEvent': {
                 'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
             time.sleep(.15)
-        assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop')
+        assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
         emit({'type': 'message_end', 'message': assistant['message']})
         with started_lock:
             if not started_queue:
@@ -398,16 +403,30 @@ def run_started(message, images):
                 return
             message, images = started_queue.pop(0)
 
-def offer_context(index):
-    slot = f'fixture-context-{index}'
-    emit({'type': 'extension_ui_request', 'method': 'input', 'id': slot,
-          'title': 'mogu:plugin-snapshot:v1:context'})
-    return slot
+
+def context_turn():
+    if not CONTEXT:
+        return {}
+    for message in CONTEXT['messages']:
+        item = entry(**message)
+        emit({'type': 'message_end', 'message': item['message']})
+    return {'model': MODEL['id'], 'provider': MODEL['provider'], 'usage': CONTEXT['usage']}
+
+
+def context_stats():
+    window = CONTEXT['contextWindow']
+    with STATE_LOCK:
+        usages = [e['message']['usage'] for e in ENTRIES if 'usage' in e.get('message', {})]
+    context = {'contextWindow': window}
+    if usages:
+        used = usages[-1]['totalTokens']
+        context.update(tokens=used, percent=100 * used / window)
+    totals = {k: sum(u[k] for u in usages) for k in CONTEXT['usage']}
+    totals['total'] = totals.pop('totalTokens')
+    return {'tokens': totals, 'contextUsage': context}
 
 
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
-context_index = 1
-context_slot = offer_context(context_index) if CONTEXT else None
 threading.Thread(target=controls, daemon=True).start()
 try:
     for line in sys.stdin:
@@ -416,17 +435,7 @@ try:
         typ = c['type']
         data = {}
         if typ == 'extension_ui_response':
-            if CONTEXT and c['id'] == context_slot:
-                context_index += 1
-                context_slot = offer_context(context_index)
-                request = json.loads(c['value'])
-                if request == {'id': request['id'], 'method': 'snapshot', 'params': None}:
-                    reply = {'id': request['id'], 'result': CONTEXT}
-                else:
-                    reply = {'id': request['id'], 'error': {'code': 'unavailable', 'message': 'Expected snapshot'}}
-                emit({'type': 'extension_ui_request', 'method': 'notify', 'notifyType': 'info',
-                      'message': 'pi-ui:rpc:v1:' + json.dumps(reply)})
-            elif c['id'] == 'queue-approval' and c.get('confirmed') is True:
+            if c['id'] == 'queue-approval' and c.get('confirmed') is True:
                 queue_approved.set()
             elif pending_prompt and c['id'] == 'fixture-dialog':
                 emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
@@ -471,10 +480,9 @@ try:
             with STATE_LOCK:
                 data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
         elif typ == 'get_session_stats':
-            data = {'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125, 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
-            if CONTEXT:
-                used, window = CONTEXT['usedTokens'], CONTEXT['contextWindow']
-                data['contextUsage'] = {'tokens': used, 'percent': 100 * used / window, 'contextWindow': window}
+            data = context_stats() if CONTEXT else {
+                'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125,
+                'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
             commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
             data = {'commands': commands}
@@ -694,11 +702,12 @@ try:
             user = entry('user', content)
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
+            extra = context_turn()
             for delta in ('Fixture ', 'prompt ', 'completed'):
                 emit({'type': 'message_update', 'assistantMessageEvent': {
                     'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
                 time.sleep(.03)
-            assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop')
+            assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
             emit({'type': 'message_end', 'message': assistant['message']})
             BUSY = False
             emit({'type': 'agent_settled'})

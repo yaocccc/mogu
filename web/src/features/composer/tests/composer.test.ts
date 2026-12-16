@@ -3,10 +3,10 @@ import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { Methods } from '@/protocol/types'
 import type { SessionMeta } from '@/protocol/types'
-import { flush, info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../../tests/helpers'
+import { flush, info, loadPageStores, meta, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../../tests/helpers'
 
 // Fresh page singletons per test, as in tests/sessions.test.ts.
-async function setup(keepLocal = false, plugins?: string[]) {
+async function setup(keepLocal = false, plugins?: string[], features = ['pluginsV1']) {
   vi.resetModules()
   if (!keepLocal) localStorage.clear()
   sessionStorage.clear()
@@ -23,7 +23,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   store.installSessionStore()
   feature.install()
   const { sock } = scriptedSockets(connection.setSocketFactory)
-  await startTestDaemon(connection, sock, plugins && { features: ['pluginsV1'], pluginCommands: plugins })
+  await startTestDaemon(connection, sock, plugins && { features, pluginCommands: plugins })
   await flush()
   const { pending, reply, fail } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
@@ -1495,6 +1495,89 @@ describe('controls inside the box, state under it', () => {
     expect(header.get('[data-testid="header-branch"]').text()).toBe('dev')
     expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
     expect(status.text()).not.toMatch(/Esc|Enter/)
+  })
+})
+
+// /context reads daemon session stats through the context plugin; neither
+// path may wait for a Pi writer, and neither depends on the panel's content.
+describe('/context on Codex sessions', () => {
+  const panels = ['pluginsV1', 'pluginPanelsV1']
+  const context = { name: 'context.context', args: '' }
+  const usage = { ...meta('cx').stats, contextTokens: 1234, contextWindow: 200000 }
+
+  it.each([
+    ['cold', 'cx-cold', { phase: 'cold' }, 0],
+    ['hot', 'cx-hot', { phase: 'live', bindingEpoch: 4, stats: usage }, 4],
+  ] as const)('runs from the composer on a %s session with its binding', async (_, handle, over, epoch) => {
+    const env = await setup(false, ['context.context'], panels)
+    const tab = await liveTab(env, handle, { source: 'codex', ...over })
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    // The usage button appears only with usage; the command stays available.
+    expect(header.find('[data-testid="header-ctx"]').exists()).toBe('stats' in over)
+    const w = mountComposer(env, tab)
+    await type(w, '/context')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ ...context, session: handle, bindingEpoch: epoch })
+    for (const m of [Methods.SessionPrompt, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
+  })
+
+  async function openDetail(env: Env, tab: Awaited<ReturnType<typeof liveTab>>) {
+    const { ui, closeLayer } = await import('@/stores/ui')
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    await header.get('[data-testid="header-ctx"]').trigger('click')
+    expect(ui.layers).toHaveLength(1)
+    const layer = ui.layers[0]
+    // As AppShell: a closed layer is unmounted.
+    const close = () => {
+      closeLayer(layer.id)
+      wrappers.splice(wrappers.indexOf(dialog), 1)
+      dialog.unmount()
+    }
+    const dialog: VueWrapper = mount(layer.component, { props: { ...layer.props, onClose: close }, attachTo: document.body })
+    wrappers.push(dialog)
+    await flush()
+    return { ui, close }
+  }
+
+  it.each([
+    ['cold', { phase: 'cold' }, 0],
+    ['hot', { phase: 'live', bindingEpoch: 6 }, 6],
+  ] as const)('opens the panel from the usage button on a %s session without touching the draft', async (_, over, epoch) => {
+    const env = await setup(false, ['context.context'], panels)
+    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage, ...over })
+    env.store.setDraft(tab.id, 'keep me')
+    await openDetail(env, tab)
+    const panel = { title: 'T', tabs: [{ title: 'A', blocks: [{ kind: 'text', text: 'x' }] }] }
+    expect((await env.reply(Methods.PluginsRun, { panel })).params).toEqual({ ...context, session: 'cx', bindingEpoch: epoch })
+    await flush()
+    expect(document.querySelector('[data-testid="plugin-panel"]')).not.toBeNull()
+    expect(tab.draft).toBe('keep me')
+    for (const m of [Methods.SessionPrompt, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
+  })
+
+  it('falls back to the local usage on failure, and closes on a jump before a late reply', async () => {
+    const env = await setup(false, ['context.context'], panels)
+    const other = await liveTab(env, 'cx-other', { source: 'codex' })
+    const tab = await liveTab(env, 'cx', { source: 'codex', phase: 'cold', stats: usage })
+    const first = await openDetail(env, tab)
+    await env.fail(Methods.PluginsRun, 'unavailable')
+    await flush()
+    const detail = document.querySelector('[data-testid="header-ctx-detail"]')!
+    expect(detail.textContent).toContain('1,234 / 200,000')
+    expect(detail.textContent).toContain('Detailed context is unavailable.')
+    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
+
+    first.close()
+    const { ui } = await openDetail(env, tab)
+    env.store.activate(other.id)
+    expect(ui.layers).toHaveLength(0)
+    const panel = { title: 'T', tabs: [{ title: 'A', blocks: [{ kind: 'text', text: 'x' }] }] }
+    await env.reply(Methods.PluginsRun, { panel })
+    await flush()
+    expect(ui.layers).toHaveLength(0)
+    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
   })
 })
 

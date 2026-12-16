@@ -600,10 +600,23 @@ func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
 	return m.RunWithSnapshot(ctx, name, args, nil)
 }
 
+// SnapshotSource is selected by command registration, never by plugin ID.
+type SnapshotSource uint8
+
+const (
+	SnapshotExtension SnapshotSource = iota + 1
+	SnapshotSession
+	// SnapshotContext is a separate opt-in for session stats that may include
+	// sanitized native tool descriptions; SnapshotSession stays numbers-only.
+	SnapshotContext
+)
+
+type SnapshotReader func(context.Context, string, SnapshotSource) (json.RawMessage, string)
+
 // RunWithSnapshot reads a host-projected object only for an opted-in command.
 // The reader runs synchronously under the caller's deadline, outside manager
 // locks and the VM. Keep the selected instance even if a reload races the read.
-func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read func(context.Context, string) (json.RawMessage, string)) (Result, error) {
+func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read SnapshotReader) (Result, error) {
 	id, local, ok := strings.Cut(name, ".")
 	if !ok || !validID.MatchString(id) || !validCommand.MatchString(local) || !validText(args, 4096) {
 		return Result{}, errors.New("invalid plugin command or arguments")
@@ -615,13 +628,13 @@ func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read f
 		return Result{}, errors.New("unknown plugin command")
 	}
 	j := job{ctx: ctx, name: local, args: args}
-	if p.snapshots[local] {
+	if source, ok := p.snapshots[local]; ok {
 		j.unavailable = "no_session"
 		if read != nil {
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
-			raw, code := read(ctx, id)
+			raw, code := read(ctx, id, source)
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}

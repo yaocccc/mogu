@@ -26,14 +26,16 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	h.observePiHistoryLimit(meta)
 	h.observePiHistoryLimit(meta)
 	h.applyStartSnapshot(session.State{}, "s", meta)
-	if !h.skipEntries || len(p.out) != 1 || h.state.Busy || len(h.state.Items) != 1 || h.state.Items[0].Text != "previous" || h.state.Model.ID != "new" {
+	if !h.skipEntries || !h.piHistoryGap || len(p.out) != 1 || h.state.Busy || len(h.state.Items) != 1 || h.state.Items[0].Text != "previous" || h.state.Model.ID != "new" {
 		t.Fatal("expected one warning, retained history, new model and no stale run")
 	}
 	h.apply([]rpc.Event{
 		{Err: rpc.ErrFrameTooLarge},
 		{Data: []byte(`{"type":"message_end","message":{"role":"assistant","content":"later"}}`)},
 	})
-	h.state.ApplySnapshot(meta)
+	h.refreshing = 1
+	h.finishRefresh(1, h.client, h.rev, snapshotResult{prepared: meta})
+	require.That(t, h.piHistoryGap, "metadata-only refresh cleared the missing history")
 	if h.rev != 2 || h.phase != proto.PhaseLive || len(h.state.Items) != 2 || h.state.Items[1].Text != "later" {
 		t.Fatalf("lost live update: rev=%d phase=%s items=%+v", h.rev, h.phase, h.state.Items)
 	}
@@ -54,11 +56,39 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	if h.skipEntries {
 		t.Fatal("replacement writer must retry get_entries")
 	}
+	h.phase = proto.PhaseCold
+	h.publish()
+	require.That(t, h.sessionRead(p, 0).stamp.partial, "cold read forgot the history limit")
 	h.state.ID = "different"
 	h.applyStartSnapshot(session.State{}, "s", meta)
 	if len(h.state.Items) != 0 {
 		t.Fatal("history reused across native session identities")
 	}
+}
+
+func TestLargeFrameSkippedEventRecovery(t *testing.T) {
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 10)}
+	h := &handle{s: &Server{fast: &fastMode{}}, id: "h", file: "f", phase: proto.PhaseLive,
+		client: new(rpc.Client), subs: map[*peer]*transcriptWindow{p: nil}}
+	h.state.ID, h.state.File = "s", "f"
+	h.publish()
+	full, err := h.state.SnapshotPreparation().Prepare(nil, []byte(`{"entries":[]}`), nil)
+	require.NoError(t, err)
+	h.refreshing, h.pendingRun = 1, true // defer automatic retry of the overtaken read
+	rev := h.rev
+	h.apply([]rpc.Event{{Err: rpc.ErrFrameTooLarge}})
+	require.That(t, !h.skipEntries && h.sessionRead(p, 0).stamp.partial, "skipped frame without a history limit")
+	h.finishRefresh(1, h.client, rev, snapshotResult{prepared: full})
+	require.That(t, h.sessionRead(p, 0).stamp.partial, "stale snapshot cleared the gap")
+
+	h.client, h.phase = nil, proto.PhaseCold
+	h.resetLive()
+	h.publish()
+	require.That(t, h.sessionRead(p, 0).stamp.partial, "cold read forgot the skipped frame")
+	h.client, h.phase, h.refreshing = new(rpc.Client), proto.PhaseLive, 2
+	h.finishRefresh(2, h.client, h.rev, snapshotResult{prepared: full})
+	r := h.sessionRead(p, 0)
+	require.That(t, r.snap.Revision != 0 && !r.stamp.partial, "complete refresh did not restore the projection")
 }
 
 func testSessionCall(t testing.TB, f proto.Frame) sessionCall {

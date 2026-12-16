@@ -112,6 +112,7 @@ func querySnapshot(ctx context.Context, c *rpc.Client, file, id string, prep ses
 func (h *handle) observePiHistoryLimit(p *session.PreparedSnapshot) {
 	if !p.HasEntries() && !h.skipEntries {
 		h.skipEntries = true
+		h.piHistoryGap = true
 		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "warning", Message: rpc.ErrFrameTooLarge.Error() + "; full history refresh disabled for this Pi process. Existing history and live updates may be incomplete."})
 	}
 }
@@ -187,6 +188,8 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 				h.failed(err)
 				return
 			}
+			// The last startup attempt may install an overtaken snapshot.
+			h.piHistoryGap = stale || !r.prepared.HasEntries()
 			h.touch()
 			h.publish()
 			if stale {
@@ -271,6 +274,7 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 			h.failed(err)
 			return
 		}
+		h.piHistoryGap = !r.prepared.HasEntries()
 		h.publish()
 	default:
 		// Events overtook the query. During a run, keep consuming them; the

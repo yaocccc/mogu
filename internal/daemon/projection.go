@@ -26,6 +26,7 @@ func (h *handle) apply(batch []rpc.Event) {
 	for _, ev := range batch {
 		if errors.Is(ev.Err, rpc.ErrFrameTooLarge) {
 			h.rev++ // A missing event may have overtaken an in-flight snapshot.
+			h.piHistoryGap = true
 			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "warning", Message: rpc.ErrFrameTooLarge.Error() + "; skipped a frame, displayed history may be incomplete"})
 			continue
 		}
@@ -37,6 +38,10 @@ func (h *handle) apply(batch []rpc.Event) {
 		e, ok := pirpc.DecodeEvent(raw)
 		if !ok {
 			continue
+		}
+		if e.InvalidateHistory {
+			// Settling requests a refresh; it doesn't confirm the branch.
+			h.piHistoryGap = true
 		}
 		if !e.UI {
 			h.rev++

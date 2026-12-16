@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // snapshotCache is immutable after construction and scoped to one State's most
@@ -19,6 +22,8 @@ type snapshotCache struct {
 	path     []entry // leaf to root; Message bodies live only in messages
 	pathIDs  map[string]bool
 	messages map[string]cachedMessage
+	context  *driver.ContextBreakdown
+	replayOK bool // the entire path fits the context budget, including any prefix
 }
 
 type cachedMessage struct {
@@ -26,6 +31,8 @@ type cachedMessage struct {
 	message    message
 	key        string
 	projection *recordProjection
+	counts     native.Counts
+	measured   bool
 }
 
 func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
@@ -58,6 +65,7 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 			return nil, err
 		}
 	}
+	captureSnapshotFields(raw, entries)
 	c, err := s.snapshotFromEntries(entries, leaf)
 	if err == nil {
 		c.digest = digest
@@ -90,6 +98,10 @@ func entryIndex(entries []entry) (map[string]int, error) {
 
 func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]cachedMessage, after string, presentation bool) (*snapshotCache, error) {
 	c := &snapshotCache{id: s.ID, file: s.File, leaf: leaf, pathIDs: make(map[string]bool), messages: make(map[string]cachedMessage)}
+	// Ordinary spans always supply a memo. A whole-route suffix may measure
+	// new messages, but replay still needs a matching authenticated prefix.
+	remaining, hasSystem := contextByteLimit, false
+	eligible := memo == nil && presentation
 	include := true
 	for id := c.leaf; id != ""; {
 		if c.pathIDs[id] {
@@ -101,6 +113,13 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 			return nil, fmt.Errorf("missing session entry %s", id)
 		}
 		e := entries[i]
+		if eligible {
+			remaining -= e.contextBytes()
+			// A skipped checkpoint or edit must invalidate the whole replay,
+			// not silently restore an earlier system declaration.
+			eligible = remaining >= 0 && len(c.path) < contextEntryLimit && (!e.needsContextFields() || e.Fields != nil)
+			hasSystem = hasSystem || (e.Type == "compaction" && e.Fields != nil && len(e.Fields.SystemMessage) > 0)
+		}
 		if id == after {
 			include = false
 		} // Authenticate ancestors, but do not prepare their bodies.
@@ -108,7 +127,7 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 			msg, ok := memo[id]
 			if !ok {
 				var err error
-				msg, err = s.decodeMessage(e, presentation)
+				msg, err = s.decodeMessage(e, presentation, eligible)
 				if err != nil {
 					return nil, fmt.Errorf("entry %s: %w", id, err)
 				}
@@ -117,7 +136,9 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 				}
 			}
 			c.messages[id] = msg
+			hasSystem = hasSystem || msg.message.Role == "system"
 		}
+		e.Fields = nil
 		e.Message = nil
 		c.path = append(c.path, e)
 		if e.ParentID == nil {
@@ -125,18 +146,27 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 		}
 		id = *e.ParentID
 	}
+	c.replayOK = eligible
+	if eligible && hasSystem && after == "" {
+		c.context = c.recordedContext(entries, index, nil)
+	}
 	return c, nil
 }
 
 // Appending to the branch changes the envelope digest. Unchanged native
 // messages can still share their decoded content and record-local projection.
 // Never reuse by ID alone, or across a change of session identity.
-func (s *State) decodeMessage(e entry, presentation bool) (cachedMessage, error) {
+func (s *State) decodeMessage(e entry, presentation, measure bool) (cachedMessage, error) {
 	var msg cachedMessage
 	if presentation {
 		msg.digest = sha256.Sum256(e.Message)
 		if prev := s.entriesCache; prev != nil && prev.id == s.ID && prev.file == s.File {
 			if old, ok := prev.messages[e.ID]; ok && old.digest == msg.digest {
+				if measure && !old.measured {
+					// A formerly over-budget branch may now fit after navigation.
+					old.counts = native.Measure(parseBlocks(old.message.Content))
+					old.measured = true
+				}
 				return old, nil
 			}
 		}
@@ -144,6 +174,9 @@ func (s *State) decodeMessage(e entry, presentation bool) (cachedMessage, error)
 	err := e.decodeMessage(&msg.message)
 	if err == nil && presentation {
 		parts, parseErr := parseBlocks(msg.message.Content)
+		if measure {
+			msg.counts, msg.measured = native.Measure(parts, parseErr), true
+		}
 		if e.preview != nil && parseErr == nil {
 			e.preview.Role, e.preview.StopReason = msg.message.Role, msg.message.StopReason
 			for _, part := range parts {

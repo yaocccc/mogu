@@ -16,7 +16,7 @@ import (
 // batches; an unrecognized event must not get dropped by this classifier.
 type Event struct {
 	UI, RunStarted, RunFailed, Settled, MetadataChanged bool
-	InvalidateStats, RequestStats                       bool
+	InvalidateStats, RequestStats, InvalidateHistory    bool
 	ErrorMessage                                        string
 	AssistantEnded, RetryStarted                        bool
 	Outcome                                             driver.TurnOutcome
@@ -44,13 +44,22 @@ func AssistantOutcome(stop string) driver.TurnOutcome {
 
 func DecodeEvent(raw json.RawMessage) (Event, bool) {
 	var header struct {
-		Type, ToolName string
-		Aborted        bool
+		Type, ToolName, ParentToolCallID string
+		Aborted                          bool
 	}
 	if json.Unmarshal(raw, &header) != nil {
 		return Event{}, false
 	}
 	var e Event
+	// A stats refresh doesn't confirm the recorded branch. Only invalidate
+	// it for changes that may affect the history, not metadata or UI events.
+	switch header.Type {
+	case "agent_start", "agent_settled", "compaction_start", "compaction_end",
+		"entry_appended", "message_start", "message_update", "message_end":
+		e.InvalidateHistory = true
+	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		e.InvalidateHistory = header.ParentToolCallID == "" // nested calls aren't transcript items
+	}
 	switch header.Type {
 	case "extension_ui_request":
 		e.UI = true

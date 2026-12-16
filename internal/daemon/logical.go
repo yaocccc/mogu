@@ -694,7 +694,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		h.installTimeline(t)
 	} else if len(ms) == 1 && availability == "available" {
 		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
-		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{})
+		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{}, h.routePreparation(ms[0].Key))
 		if err != nil {
 			h.availability = "history_unavailable"
 		} else {
@@ -702,6 +702,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 			h.routes.stableN = len(span.Items)
 			h.routes.tail = span.History.Through
+			h.routeContext = span.RouteContext
 			s.contexts.restore(&h.state.Stats, ms[0].Key, span.History.Fingerprint)
 			h.state.MessageCount = span.MessageCount
 			h.state.ID = ms[0].Key.ID

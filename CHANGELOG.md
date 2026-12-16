@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### English
+
+- **`/context` for Pi and Codex.** Restart this mogud, then enable the matching [context.lua](examples/plugins/context.lua) 0.4.0 to inspect live or cold sessions in the TUI and Web. No Pi extension or running Pi is required; `/reload` alone does not update mogud. When newer Pi sessions record it, the panel estimates the last recorded context by category and lists recorded tool definitions with filtered descriptions. Otherwise, as with Codex or older Pi, it falls back to history and tool block estimates. It flags incomplete estimates and distinguishes missing usage from zero.
+- **Plugins.** Commands can opt in with `{ snapshot = "session" }` to receive [session statistics](docs/guide.md#command-panels-and-snapshots) as `ctx.data`: counts, estimated tokens and sanitized labels, never message text. `{ snapshot = "context" }` adds optional recorded estimates and filtered, untrusted tool descriptions. `{ snapshot = true }` and the optional [Pi extension](examples/pi/context.ts) work as before. Protocol v1 is unchanged.
+
+### 简体中文
+
+- **`/context` 支持 Pi 与 Codex。** 重启本版 mogud 后启用配套的 [context.lua](examples/plugins/context.lua) 0.4.0，即可在 TUI 和 Web 查看运行中或未运行的会话，无需 Pi 扩展，也无需 Pi 在运行；仅 `/reload` 不会更新 mogud。较新的 Pi 会话有记录时，面板按类别估算最后记录的上下文，并列出已记录的工具定义及过滤后的说明；否则（如 Codex 或旧版 Pi）回退为历史与工具块估算。估算不完整时会有提示，缺失的读数不会显示为零。
+- **插件。** 命令可用 `{ snapshot = "session" }` 显式请求[会话统计](docs/guide.zh-CN.md#命令面板与快照)，经 `ctx.data` 获得计数、估算 token 和清洗后的标签，不含消息正文。`{ snapshot = "context" }` 另附可选的已记录估算和经过过滤、仍不可信的工具说明。`{ snapshot = true }` 和可选的 [Pi 扩展](examples/pi/context.ts)保持原样。协议 v1 不变。
+
 ## v0.1.3 (2026-12-16)
 
 ### English

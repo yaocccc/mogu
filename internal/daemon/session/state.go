@@ -12,13 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 )
 
-type content struct {
-	Type, Text, Thinking, ID, Name string
-	Arguments                      json.RawMessage
-	Data, MimeType                 string
-}
+type content = native.Block
+
 type message struct {
 	Role                     string          `json:"role"`
 	CustomType               string          `json:"customType,omitempty"`
@@ -50,6 +49,7 @@ type record struct {
 	compaction *CompactionMetrics
 }
 type entry struct {
+	Fields        *native.Fields `json:"-"`
 	Type, ID      string
 	ParentID      *string `json:"parentId"`
 	Message       json.RawMessage

@@ -66,9 +66,9 @@ type projectedReader interface {
 	ReadProjectedSpans(context.Context, driver.NativeKey, []driver.Span, session.SnapshotPreparation) ([]session.ProjectedSpan, error)
 }
 
-func projectNative(ctx context.Context, d driver.Driver, key driver.NativeKey, spans []driver.Span) ([]session.ProjectedSpan, error) {
+func projectNative(ctx context.Context, d driver.Driver, key driver.NativeKey, spans []driver.Span, prep session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
 	if r, ok := d.(projectedReader); ok {
-		rows, err := r.ReadProjectedSpans(ctx, key, spans, session.TimelinePreparation())
+		rows, err := r.ReadProjectedSpans(ctx, key, spans, prep)
 		if err != nil {
 			return nil, err
 		}
@@ -204,7 +204,7 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 		if probe {
 			b.spans = append(b.spans, driver.Span{After: g.Tail.Cursor})
 		}
-		rows, e := projectNative(ctx, inst.Driver, k, b.spans)
+		rows, e := projectNative(ctx, inst.Driver, k, b.spans, session.TimelinePreparation())
 		if probe {
 			b.spans = b.spans[:bounded]
 			if e == nil && len(rows) == bounded+1 {
@@ -213,7 +213,7 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 				rows = rows[:bounded]
 			} else {
 				// Failure of an optional probe cannot invalidate a fixed range.
-				rows, e = projectNative(ctx, inst.Driver, k, b.spans)
+				rows, e = projectNative(ctx, inst.Driver, k, b.spans, session.TimelinePreparation())
 			}
 		}
 		if e != nil || len(rows) != len(b.spans) {
@@ -336,6 +336,7 @@ func (s *Server) stripTimelineInput(g catalog.Segment, t catalog.Transfer, p *se
 // Install on the actor (or before publication of a new handle). The new slice
 // invalidates publish's projection cache. Stream events need not reread it.
 func (h *handle) installTimeline(t timelineProjection) {
+	h.routeContext = nil
 	h.state.Items = t.items
 	h.state.MessageCount = t.count
 	h.routes.prefix = t.prefix

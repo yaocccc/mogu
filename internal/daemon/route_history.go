@@ -9,11 +9,26 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
+// The grant belongs to the displayed native owner, never a selected route,
+// transfer, or a segment which happens to start at the root.
+func (h *handle) wholePiRoute(key driver.NativeKey) bool {
+	return key.Kind == "pi" && h.logicalOnly && h.usesController() && !h.segmented() &&
+		h.coldMember.Key == key && h.availability == "available" && !h.routes.historyGap && !h.piHistoryGap &&
+		!h.routes.transition.Load() && h.routes.displaySegment == ""
+}
+
+func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
+	if h.wholePiRoute(key) {
+		return session.WholeRoutePreparation(key, h.routeContext)
+	}
+	return session.TimelinePreparation()
+}
+
 // Prefer a driver's display projection; Record.Text is a disclosure-safe subset,
 // not a transcript (it deliberately excludes tool output, reasoning and images).
-func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span) (session.ProjectedSpan, error) {
+func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	if _, ok := d.(projectedReader); ok {
-		rows, err := projectNative(ctx, d, key, []driver.Span{span})
+		rows, err := projectNative(ctx, d, key, []driver.Span{span}, prep)
 		if err != nil {
 			return session.ProjectedSpan{}, err
 		}
@@ -30,7 +45,8 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 // A separate metadata process may still see the version before the writer's
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
 func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span) (session.ProjectedSpan, error) {
-	data, err := readRouteSpan(ctx, d, key, span)
+	prep := session.TimelinePreparation()
+	data, err := readRouteSpan(ctx, d, key, span, prep)
 	if key.Kind != "codex" || !errors.Is(err, driver.ErrHistory) {
 		return data, err
 	}
@@ -38,7 +54,7 @@ func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, 
 	case <-ctx.Done():
 		return session.ProjectedSpan{}, ctx.Err()
 	case <-time.After(100 * time.Millisecond):
-		return readRouteSpan(ctx, d, key, span)
+		return readRouteSpan(ctx, d, key, span, prep)
 	}
 }
 
@@ -62,15 +78,26 @@ func (h *handle) readRouteThrough(through string) {
 		h.routes.readNext = through
 		return
 	}
+	key := w.Source().Key
+	// A failed or pending append must hide the estimate, not discard
+	// the verified prefix needed by a later HistoryStable notification.
+	h.routeContext = h.routeContext.WithoutRecorded()
+	prep := h.routePreparation(key)
 	i, ok := h.s.backends.Lookup(h.coldMember.Instance)
 	if !ok || i.Driver == nil {
 		return
 	}
-	key := w.Source().Key
 	after := h.routes.tail
 	h.routes.reading = true
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
-		data, e := readStableSpan(ctx, i.Driver, key, driver.Span{After: after, Through: through})
+		span := driver.Span{After: after, Through: through}
+		var data session.ProjectedSpan
+		var e error
+		if key.Kind == "pi" {
+			data, e = readRouteSpan(ctx, i.Driver, key, span, prep)
+		} else {
+			data, e = readStableSpan(ctx, i.Driver, key, span)
+		}
 		_, rich := i.Driver.(projectedReader)
 		h.post(func() {
 			h.routes.reading = false
@@ -112,6 +139,9 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		}
 	}
 	h.routes.tail = data.History.Through
+	if h.wholePiRoute(h.coldMember.Key) {
+		h.routeContext = data.RouteContext
+	}
 	h.state.Items = items
 	h.state.MessageCount += data.MessageCount
 	if rich {

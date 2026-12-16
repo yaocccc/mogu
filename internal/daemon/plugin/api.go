@@ -93,7 +93,7 @@ func (v *vm) api() *lua.LTable {
 	return api
 }
 
-func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[string]bool) lua.LGFunction {
+func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[string]SnapshotSource) lua.LGFunction {
 	return func(L *lua.LState) int {
 		name := L.CheckString(1)
 		if !v.registering || !validCommand.MatchString(name) || handlers[name] != nil || len(handlers) >= 16 {
@@ -104,11 +104,20 @@ func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[s
 				L.RaiseError("invalid handler options")
 			}
 			L.CheckTable(3).ForEach(func(key, value lua.LValue) {
-				enabled, ok := value.(lua.LBool)
-				if key != lua.LString("snapshot") || !ok {
+				if key != lua.LString("snapshot") {
 					L.RaiseError("invalid command options")
 				}
-				snapshots[name] = bool(enabled)
+				switch value {
+				case lua.LFalse:
+				case lua.LTrue:
+					snapshots[name] = SnapshotExtension
+				case lua.LString("session"):
+					snapshots[name] = SnapshotSession
+				case lua.LString("context"):
+					snapshots[name] = SnapshotContext
+				default:
+					L.RaiseError("invalid command options")
+				}
 			})
 		}
 		handlers[name] = L.CheckFunction(2)
