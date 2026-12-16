@@ -884,6 +884,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | daemon | `daemon.info`（可选 `buildRevision`）、`daemon.shutdown` |
 | 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
+| Web 助手回复中的文件预览 | 点击才调用 `fs.preview`；须由 daemon 声明 `filePreviewV1`（无需 `client.enableFeatures`），当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |

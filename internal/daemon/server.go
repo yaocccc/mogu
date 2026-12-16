@@ -72,6 +72,7 @@ type Server struct {
 	contexts      contextCache
 	routeCleanup  map[*execution.Session]string
 	cfg           Config
+	previewSlots  chan struct{} // bounded through the final socket write
 	backends      *driver.Registry
 	index         *catalog.Store // always open before serving, even without a persistent state directory
 	ledger        routeLedger
@@ -171,6 +172,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels}
+	if previewSupported {
+		s.info.Features = append(s.info.Features, proto.FeatureFilePreview)
+		s.previewSlots = make(chan struct{}, 4)
+	}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -814,6 +819,8 @@ func parseSessionCall(f proto.Frame) (sessionCall, error) {
 func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	var routed, checkTail bool
 	switch f.Method {
+	case proto.MethodFSPreview:
+		return s.previewFile(p, f)
 	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit:
 		if !p.routes.Load() {
 			return logicalUnavailable("negotiation_required")

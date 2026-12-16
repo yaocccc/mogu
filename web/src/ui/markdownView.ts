@@ -22,11 +22,12 @@ const LIMIT = 3000
 /** Renders count, for tests and the e2e timing report. */
 export const markdownStats = { renders: 0 }
 
-export function cachedMarkdown(key: string, src: string, version = 0): string {
+export function cachedMarkdown(id: string, src: string, version = 0, previewFiles = false): string {
+  const key = (previewFiles ? 'files:' : 'text:') + id
   let entry = cache.get(key)
   if (!entry || entry.src !== src || entry.version !== version) {
     markdownStats.renders++
-    entry = { src, version, html: renderMarkdown(src) }
+    entry = { src, version, html: renderMarkdown(src, previewFiles) }
   }
   return remember(cache, key, entry, LIMIT).html
 }

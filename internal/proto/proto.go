@@ -165,9 +165,10 @@ const (
 	MethodFastGet = "fast.get" // - -> FastState
 	MethodFastSet = "fast.set" // FastSetParams -> FastState
 
-	MethodFSDirs  = "fs.dirs"  // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
-	MethodFSFiles = "fs.files" // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
-	MethodFSGit   = "fs.git"   // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
+	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
+	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
+	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult (FeatureFilePreview)
+	MethodFSGit     = "fs.git"     // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
 
 	MethodSessionNew         = "session.new"         // SessionNewParams -> SessionOpened
 	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
@@ -256,6 +257,9 @@ const FeaturePluginReload = "pluginReloadV1"
 
 // FeaturePluginPanels adds session-scoped plugins.run inputs and read-only panels.
 const FeaturePluginPanels = "pluginPanelsV1"
+
+// FeatureFilePreview advertises fs.preview; no client.enableFeatures required.
+const FeatureFilePreview = "filePreviewV1"
 
 // ReloadResult is returned to the caller after rereading the daemon's own
 // mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
@@ -831,6 +835,21 @@ type FSGitParams struct {
 
 type FSGitResult struct {
 	Git *view.GitStatus `json:"git,omitempty"` // nil when not a Git work tree
+}
+
+// FSPreviewParams requires a current subscription on this connection.
+type FSPreviewParams struct {
+	Session      string  `json:"session"`
+	BindingEpoch *uint64 `json:"bindingEpoch"` // required as displayed, including zero
+	Path         string  `json:"path"`         // relative to the session cwd or absolute inside it
+}
+
+// FSPreviewResult contains untrusted file bytes, not a URL. Clients must
+// isolate HTML and SVG from their own origin and network resources.
+type FSPreviewResult struct {
+	Path     string `json:"path"` // canonical cwd-relative path
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"` // standard padded base64
 }
 
 // FSFilesParams searches a session's cwd, or Cwd when Session is empty (a

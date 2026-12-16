@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { TurnBlock } from './blocks'
-import type { Tab } from '@/stores/sessions'
+import { activeTab, type Tab } from '@/stores/sessions'
+import { connection, isOpen } from '@/stores/connection'
+import { daemon } from '@/stores/daemon'
+import { closeLayer, openLayer, ui } from '@/stores/ui'
+import FilePreview from './FilePreview.vue'
 import { t } from '@/lib/i18n'
 import { Icon, Markdown } from '@/ui'
 import ThinkingBlock from './ThinkingBlock.vue'
@@ -13,6 +17,32 @@ import MessageActions from './MessageActions.vue'
  * stats of the run that ended with it, and hover actions of its last reply.
  */
 const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; stats?: string }>()
+
+const previewTab = computed(() => {
+  const tab = props.tab
+  const meta = tab?.snapshot?.meta
+  return !props.readonly && tab && tab === activeTab.value && tab.phase === 'ready' && tab.session &&
+    tab.session === props.session && meta?.session === tab.session && !meta.readOnly && isOpen() &&
+    daemon.info?.features?.includes('filePreviewV1') ? tab : null
+})
+
+let layer = ''
+function previewFile(path: string) {
+  const tab = previewTab.value
+  if (!tab || !path || ui.layers.length) return
+  const meta = () => tab.snapshot?.meta
+  const current = (): boolean => ui.layers.at(-1)?.id === id
+  const params = { session: tab.session, bindingEpoch: meta()?.bindingEpoch ?? 0, path }
+  const id = openLayer(FilePreview, { params, current })
+  layer = id
+  // Even switching away and back within one tick retires the request. Ordinary
+  // transcript revisions don't invalidate a preview of the same binding.
+  watch([current, previewTab, () => connection.generation, () => tab.session, () => tab.logicalId,
+    () => tab.cwd, () => meta()?.cwd, () => meta()?.bindingEpoch ?? 0, () => tab.staged.routeId,
+    () => meta()?.activeRoute, () => meta()?.selectedRoute, () => meta()?.selectionVersion],
+  () => closeLayer(id), { flush: 'sync', once: true })
+}
+onBeforeUnmount(() => { if (layer) closeLayer(layer) })
 
 /** The last reply with text: the target of Copy and other actions. */
 const last = computed(() => {
@@ -45,7 +75,10 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
         <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
       </div>
       <div v-else class="my-1" data-role="reply" :data-history-part="part.key">
-        <Markdown :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running" />
+        <Markdown
+          :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running"
+          :preview-files="!!previewTab" @preview-file="previewFile"
+        />
       </div>
     </template>
     <!-- Always laid out (so nothing moves); the actions only fade in. Pulled

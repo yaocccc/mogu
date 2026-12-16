@@ -54,6 +54,7 @@ export const Methods = {
 
   FSDirs: 'fs.dirs',
   FSFiles: 'fs.files',
+  FSPreview: 'fs.preview',
   FSGit: 'fs.git',
 
   SessionNew: 'session.new',
@@ -704,6 +705,20 @@ export interface FSDirsResult {
   exists: boolean
 }
 
+/** filePreviewV1: a subscribed session's file, including epoch zero. */
+export interface FSPreviewParams extends SessionHandle {
+  bindingEpoch: number
+  path: string
+}
+
+export interface FSPreviewResult {
+  /** Normalized path relative to the session cwd. */
+  path: string
+  mimeType: string
+  /** Standard base64. */
+  data: string
+}
+
 export interface FSGitParams {
   withLines?: boolean
   cwd: string
@@ -1178,6 +1193,7 @@ interface Calls {
   [Methods.FastSet]: [FastSetParams, FastState]
   [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
+  [Methods.FSPreview]: [FSPreviewParams, FSPreviewResult]
   [Methods.FSGit]: [FSGitParams, FSGitResult]
   [Methods.SessionNew]: [SessionNewParams, SessionOpened]
   [Methods.SessionOpen]: [SessionOpenParams, SessionOpened]

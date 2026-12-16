@@ -884,6 +884,7 @@ The [protocol guide](protocol.md) explains version 1. Check the [core definition
 | daemon | `daemon.info` (optional `buildRevision`), `daemon.shutdown` |
 | Session lists (`indexed` pages of 20 with `total`, server `query`/`source` search, `logicalIds` title lookup) | `sessions.live` (running sessions), `sessions.list`, `sessions.dirs`, `sessions.rename`, `sessions.delete` |
 | Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
+| Web assistant file preview | `fs.preview` on click only; requires advertised `filePreviewV1` (no `client.enableFeatures`), a current subscription and `bindingEpoch` including `0`. See [examples](../web/README.md#preview-files-in-assistant-replies). |
 | No Pi needed | `models.preview`, `fs.dirs`, `fs.files` (`fuzzy:true` for subsequence matching), `fs.git` (`withLines:true` also returns worktree line counts) |
 | Native Codex speed | `routes[].speeds`, `session.submit.speed` |
 | [Codex approvals](protocol.md#5-answer-dialogs) | `session.dialog` accepts `trustDirectory:true` only when the dialog advertises a `trustDirectory` path |

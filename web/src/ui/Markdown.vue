@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { language } from '@/lib/i18n'
 import { renderMarkdown } from '@/lib/markdown'
+import { previewPath } from '@/lib/fileLinks'
 import { ensureFenceLanguages, languageVersion } from '@/lib/highlight'
 import { addCopyButtons, cachedMarkdown, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
 
@@ -13,7 +14,8 @@ import { addCopyButtons, cachedMarkdown, nextFrame, onCodeCopyClick, streamDelay
  * Reading text is 15px / 1.7 (.md); `compact` uses 14px / 1.6 for narrow
  * panes (details, Worker reports).
  */
-const props = defineProps<{ text: string; id?: string; streaming?: boolean; compact?: boolean }>()
+const props = defineProps<{ text: string; id?: string; streaming?: boolean; compact?: boolean; previewFiles?: boolean }>()
+const emit = defineEmits<{ 'preview-file': [path: string] }>()
 
 const html = ref('')
 const root = ref<HTMLElement | null>(null)
@@ -22,7 +24,8 @@ let cancel: (() => void) | null = null
 function render() {
   cancel = null
   ensureFenceLanguages(props.text)
-  html.value = props.id ? cachedMarkdown(props.id, props.text, languageVersion.value) : renderMarkdown(props.text)
+  const { id, text, previewFiles } = props
+  html.value = id ? cachedMarkdown(id, text, languageVersion.value, previewFiles) : renderMarkdown(text, previewFiles)
 }
 
 function schedule() {
@@ -40,7 +43,15 @@ function schedule() {
   }
 }
 
-watch(() => [props.text, props.streaming, languageVersion.value], schedule, { immediate: true })
+function onClick(e: MouseEvent) {
+  const button = props.previewFiles && e.target instanceof Element
+    && e.target.closest<HTMLButtonElement>('button[data-testid="file-preview-link"]')
+  if (!button) return onCodeCopyClick(e)
+  const path = previewPath(button.title)
+  if (path) emit('preview-file', path)
+}
+
+watch(() => [props.text, props.streaming, props.previewFiles, languageVersion.value], schedule, { immediate: true })
 watch(html, () => nextTick(() => addCopyButtons(root.value)), { flush: 'post', immediate: true })
 watch(language, () => {
   // Relabel the code Copy buttons.
@@ -52,5 +63,5 @@ onBeforeUnmount(() => cancel?.())
 
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- sanitized by renderMarkdown -->
-  <div ref="root" class="md min-w-0" :class="compact && 'md-compact'" data-testid="markdown" @click="onCodeCopyClick" v-html="html" />
+  <div ref="root" class="md min-w-0" :class="compact && 'md-compact'" data-testid="markdown" @click="onClick" v-html="html" />
 </template>

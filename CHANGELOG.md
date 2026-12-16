@@ -4,11 +4,13 @@
 
 ### English
 
+- **Web previews.** Click an image or HTML file in an assistant reply to preview it in place. Files must be inside the session’s working directory. The dialog holds its size while loading, and HTML cannot run scripts or fetch external resources.
 - **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) strikes through completed tasks, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
 - **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
 
 ### 简体中文
 
+- **Web 预览。** 点击助手回复中指向会话工作目录内图片或 HTML 文件的链接，即可原地预览。加载时骨架屏保持弹窗大小稳定，HTML 不能运行脚本或加载外部资源。
 - **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)为已完成任务添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
 - **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。
 

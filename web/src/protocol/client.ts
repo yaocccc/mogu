@@ -284,7 +284,7 @@ export class MoguClient {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
             // These capabilities are advertised without additional negotiation.
-            for (const f of ['nativeHandoff', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1']) if (info.features?.includes(f)) features.push(f)
+            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1']) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
             if (this.socket === socket) {

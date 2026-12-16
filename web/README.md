@@ -52,6 +52,12 @@ Changing the address requires pairing again. Removing a daemon from the switcher
 - Answer approvals and questions at the end of the conversation. You can switch sessions and return to a partially filled answer; time limits still apply. The first answer from any client wins. Cards are disabled while disconnected. Codex **Trust (directory)** applies to supported approvals for the exact working directory shown, not its subdirectories; it does not sandbox the action or answer ordinary questions. See [how to revoke trust](../docs/guide.md#mogudjson).
 - Use `/fork` or **Fork from here** on a message to open a branch without changing the source or its draft. Compatible sessions from the first Pi instance keep history through the selected reply. Codex keeps the complete selected turn and requires native `thread/fork` with `lastTurnId`.
 
+### Preview files in assistant replies
+
+Ask the assistant to use a Markdown link such as `[label](screens/output.html)`, an image reference such as `![chart](screens/chart.png)`, or a path alone in inline code. Simple bare paths also work. Only assistant replies in the active, subscribed, ready, non-read-only session get preview buttons. User messages, thinking, tool output and code blocks do not. External links work as before. Older daemons without `filePreviewV1` show no preview buttons. The TUI is unchanged.
+
+Only a click requests the file from the daemon; the browser never reads the host filesystem directly. Use a file under the session working directory, without `..`, hidden components or symlinks. PNG, JPEG, GIF and WebP can be up to 8 MiB each; SVG and HTML (`.htm` or `.html`) up to 1 MiB each. SVG displays as an image. For an isolated, static HTML preview, inline styles and embed images: scripts cannot run and neither network resources nor neighboring files load. See [protocol limits and errors](../docs/protocol.md#assistant-file-previews-filepreviewv1).
+
 ### Archive, restore or delete
 
 Open `/resume` and choose **Archived** to find archived sessions across all projects. On supported daemons, separate backend groups list sessions by their original backend, not their current model choice. Tab / Shift+Tab switches groups without clearing the filter. Select an archived row to restore and open it, or use **⋯** (Shift+F10) to restore without opening. The menu also offers Archive, Rename and Delete where supported.
@@ -80,7 +86,7 @@ Use **Check receipt** if a submit or session creation has an unknown outcome. If
 | Send during a run | Enter uses the advertised send intents. Without them, it steers only a matching pure Pi file session without a queued next turn; otherwise it requests **Next**. Use **Steer** when offered. Cancel or Alt+Up takes back unsent queue entries only. |
 | Stop or recall | Esc dismisses an open layer or completion list; in the composer it stops a run when there is nothing to dismiss. In an empty composer, Up recalls sent messages for this session; Down walks forward to the empty input. An open completion list takes precedence; editing a recalled item returns the arrows to normal caret movement. |
 | Change views | Choose an ACTIVE row instead of a terminal tab. Closing a view unsubscribes; it does not stop its task. |
-| Copy and open links | Browser text selection, clipboard and scrollbars; Markdown links open in a new browser tab. No OSC 52, `$EDITOR` integration or embedded terminal. |
+| Copy and open links | Browser text selection, clipboard and scrollbars; external Markdown links open in a new browser tab. Supported project files [open in a preview](#preview-files-in-assistant-replies). No OSC 52, `$EDITOR` integration or embedded terminal. |
 
 ## Develop
 
@@ -154,6 +160,12 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 创建或发送结果不明时，按原操作 ID 查询回执。未找到时可「取回输入，不发送」，先查原生历史。只有确认写入前失效才自动恢复文本与仍在内存中的附件；送达后的失败或中断不代表未送达。确认知悉仅结束等待，不会结束 daemon 的历史检查。未决创建可独立查询，不必阻止编辑新草稿；已绑定会话不会因上一笔回执查询而延迟新的明确提交。见[恢复步骤](../docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)。
 
+#### 预览助手回复中的文件
+
+可让助手使用 Markdown 链接 `[label](screens/output.html)`、图片引用 `![chart](screens/chart.png)`，或在行内代码中单独写路径。简单的纯文本路径也能识别。只有当前已订阅、就绪且非只读的会话中，助手回复里的这些引用才会显示预览按钮。用户消息、思考过程、工具输出和代码块不提供预览。外部链接行为不变。旧版 daemon 未声明 `filePreviewV1` 时不显示预览按钮。TUI 不变。
+
+点击后才向 daemon 请求文件，浏览器不直接读取 daemon 主机文件系统。请使用会话工作目录内的文件，路径中不要包含 `..`、隐藏文件或目录、符号链接。PNG、JPEG、GIF、WebP 每个最多 8 MiB，SVG 和 HTML（`.htm` 或 `.html`）每个最多 1 MiB。SVG 按图片显示。HTML 在隔离环境中静态展示，不执行脚本、不联网、不加载关联的本地文件，建议内联样式并嵌入图片。详见[协议限制与错误](../docs/protocol.zh-CN.md#助手回复中的文件预览filepreviewv1)。
+
 #### 归档、恢复或删除
 
 用 `/resume` 打开恢复列表，在「已归档」中跨项目查看。支持按实例分组时，以会话创建时的后端为准，不看当前模型；Tab / Shift+Tab 切换分组时保留搜索。选择归档行会恢复并打开，或用 **⋯**（Shift+F10）仅恢复。菜单还可归档、改名或删除（取决于后端能力）。
@@ -171,7 +183,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 - 用 `/fork` 或「从此轮分叉」打开新分支，不改原会话与草稿。首个 Pi 实例的兼容文件会话保留到所选回复结束；Codex 保留所选完整轮次，需要原生 `thread/fork` 支持 `lastTurnId`。
 - 用 `/setting` 打开「外观」「首页」「插件」「连接」，也可追加 `appearance`、`dashboard`、`plugins` 或 `connection` 直达。更改立即保存。语言仅影响界面，不改消息、工具输出、路径和命令。外观可调主题、侧栏位置、内容宽度（760、900 或 1200 像素）及是否显示思考过程（包含 Worker 对话），不改变模型的思考档位。拖动侧栏或详情的边缘，或聚焦边缘后用 ←→ 调宽，双击或 Enter 恢复默认宽度。
 - 空会话显示 Dashboard，可排序或隐藏活动、Git、用量和插件组件，也可编辑欢迎语。在 `/setting dashboard` 中，每张插件卡片和仪表都可以独立排序、隐藏。在 `/setting plugins` → **Todo** 中可分别勾选「在首页显示」「在侧栏显示」。两页共用首页显隐设置，只影响本浏览器。支持 `pluginSettingsV1` 时，插件启停和额度来源开关会影响该 daemon 的所有客户端。额度来源按实际报告列出，不按供应商预填；已停用的条目仍可重新启用。浏览器不直接采集额度。Plan 在输入框上方显示自动更新的 `PLAN`，Quota 在 `QUOTA` 卡片中显示每周剩余额度。`/reload` 重载当前对话所属 daemon 的插件与热配置，`/help` 查看命令和按键。
-- 浏览器使用原生滚动条、选区和剪贴板；Markdown 链接在新标签页打开，文件路径不会调用本机编辑器。没有终端式标签页、OSC 52 或内嵌终端。
+- 浏览器使用原生滚动条、选区和剪贴板；Markdown 外链在新标签页打开，支持的项目文件可[在页面内预览](#预览助手回复中的文件)，不会调用本机编辑器。没有终端式标签页、OSC 52 或内嵌终端。
 
 ### 开发与验证
 

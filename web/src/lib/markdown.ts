@@ -1,14 +1,16 @@
 import MarkdownIt from 'markdown-it'
-import type { MarkdownIt as MarkdownItInstance, RendererRule } from 'markdown-it'
+import type { MarkdownIt as MarkdownItInstance, RendererRule, StateCore } from 'markdown-it'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
+import { installFileLinks } from './fileLinks'
 
 /**
  * The only path from untrusted Markdown (model replies, tool text) to HTML.
  * Raw HTML in the source is escaped (html:false), the output is sanitized
  * with DOMPurify, links are limited to http(s) and mailto and open in a new
  * tab without a referrer, and images are never loaded: an image becomes a
- * plain link to its source.
+ * plain link to its source. In preview mode local files become buttons,
+ * never links or embedded content.
  *
  * Only its output (and renderCode's) may be bound with v-html; the places
  * that do are listed in tests/security.test.ts.
@@ -33,7 +35,7 @@ const md: MarkdownItInstance = new MarkdownIt({
 
 const SAFE_LINK = /^(?:https?:|mailto:)/i
 
-md.validateLink = (url: string) => SAFE_LINK.test(url.trim())
+const preview = new MarkdownIt(md.options)
 
 // Images: show the alt text as a link instead of fetching anything.
 const imageRule: RendererRule = (tokens, idx) => {
@@ -43,11 +45,10 @@ const imageRule: RendererRule = (tokens, idx) => {
   if (!SAFE_LINK.test(src)) return alt
   return '<a href="' + md.utils.escapeHtml(src) + '">' + alt + '</a>'
 }
-md.renderer.rules.image = imageRule
 
 // Task lists ("- [ ] todo", "- [x] done"): the marker becomes a small box
 // drawn by CSS (.md-task), never a form control.
-md.core.ruler.after('inline', 'mogu_tasks', (state) => {
+function taskLists(state: StateCore) {
   const tokens = state.tokens
   for (let i = 2; i < tokens.length; i++) {
     const inline = tokens[i]
@@ -61,7 +62,14 @@ md.core.ruler.after('inline', 'mogu_tasks', (state) => {
     inline.children!.unshift(box)
     tokens[i - 2].attrJoin('class', 'md-task-item')
   }
-})
+}
+
+for (const parser of [md, preview]) {
+  parser.validateLink = (url) => SAFE_LINK.test(url.trim())
+  parser.renderer.rules.image = imageRule
+  parser.core.ruler.after('inline', 'mogu_tasks', taskLists)
+}
+installFileLinks(preview)
 
 let hooked = false
 function hook() {
@@ -88,15 +96,22 @@ const PURIFY = {
   FORBID_TAGS: ['img', 'style', 'script', 'iframe', 'svg', 'math', 'form', 'input'],
 }
 
-export function sanitizeHTML(html: string): string {
+const PREVIEW_PURIFY = {
+  ...PURIFY,
+  ADD_TAGS: ['button'],
+  ADD_ATTR: (attr: string, tag: string) => tag === 'button' && (attr === 'title' || attr === 'type'),
+  ADD_URI_SAFE_ATTR: ['type'],
+}
+
+export function sanitizeHTML(html: string, previewFiles = false): string {
   hook()
-  return DOMPurify.sanitize(html, PURIFY) as unknown as string
+  return DOMPurify.sanitize(html, previewFiles ? PREVIEW_PURIFY : PURIFY) as unknown as string
 }
 
 /** Markdown to sanitized HTML. */
-export function renderMarkdown(src: string | undefined | null): string {
+export function renderMarkdown(src: string | undefined | null, previewFiles = false): string {
   if (!src) return ''
-  return sanitizeHTML(md.render(src))
+  return sanitizeHTML((previewFiles ? preview : md).render(src), previewFiles)
 }
 
 /** Highlighted, sanitized HTML of a code block in a known language (or plain). */

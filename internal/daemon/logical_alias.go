@@ -181,7 +181,8 @@ func (h *handle) sameColdMember(ms []catalog.Member) bool {
 }
 
 func readsHistory(method string) bool {
-	return method == proto.MethodSessionSubscribe || method == proto.MethodSessionHistory || method == proto.MethodSessionItemChunk
+	return method == proto.MethodSessionSubscribe || method == proto.MethodSessionHistory ||
+		method == proto.MethodSessionItemChunk || method == proto.MethodFSPreview
 }
 
 // Called before legacy operations addressed by a known handle (not just open).

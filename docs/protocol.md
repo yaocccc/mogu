@@ -139,7 +139,7 @@ Wait for the reply. **Do not assume that requested features were enabled.**
 - `logicalSessionsV1`: refresh `sessions.live`, `sessions.list` and `sessions.dirs` after enabling it.
 - `modelRoutesV1`: use routes only when the reply confirms **both** features.
 
-Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1`, `pluginSettingsV1`, `pluginReloadV1` and [pluginPanelsV1](#plugin-command-panels) directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
+Read `filePreviewV1`, `nativeHandoff`, `pluginsV1`, `pluginActionsV1`, `pluginSettingsV1`, `pluginReloadV1` and [pluginPanelsV1](#plugin-command-panels) directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
 
 #### Listing and reopening sessions
 
@@ -560,6 +560,14 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 - The daemon persists the preference in its state directory. It applies immediately for every client, but only to that plugin. Disabling an item removes it from that plugin's `mogu.usage.plans()`, and thus its footer and Dashboard meters. Other plugins and `usage.plans` subscribers are unaffected. An upstream request continues while any subscriber needs another item it returns; it stops only when none does.
 
 **Refresh and recover.** After enabling or disabling a plugin, changing a usage-source setting, updating the catalog (including changes to reported quota items) or reloading, every connection may receive `plugins.changed`. Refetch `plugins.list` if displaying it. When the event contains a `widgets` array, replace `daemon.info.pluginWidgets` in full. An empty array clears registrations. An omitted field, including a legacy `{}` event, leaves them unchanged. If the outcome of a change is unknown, refetch the list and avoid automatic retries.
+
+### Assistant file previews (`filePreviewV1`)
+
+If `daemon.info.features` advertises `filePreviewV1` (Unix), call `fs.preview` only on an explicit click. No `client.enableFeatures` is needed for this capability. Otherwise omit preview controls. Send the session subscribed on this connection, its displayed `bindingEpoch` **even when zero**, and the path. The daemon rechecks access, subscription, cwd and binding before replying. It accepts no draft cwd and starts no writer.
+
+- Use a path relative to the session cwd or an absolute path inside it (≤ 4096 bytes). Only single-link regular files owned by the daemon user qualify. No `..`, hidden components or symlinks, including in the cwd; state, agent and enabled backend roots are excluded.
+- Extension and content must match. PNG, JPEG, GIF and WebP: ≤ 8 MiB, ≤ 16,384 pixels per side and ≤ 16,777,216 pixels total. UTF-8 HTML and SVG: ≤ 1 MiB. Treat the returned base64 bytes as untrusted, not a URL. Never access the daemon host filesystem directly. Web renders SVG only as an image and isolates sanitized HTML without scripts, network access or related local files.
+- Malformed or incomplete parameters give `bad_request`; missing files, denied paths or access, and stale subscriptions or bindings all give `not_found`. Capacity limits give `busy`. For `unavailable`, check `reason`: `too_large` (byte limit) or `unsupported` (including invalid content or dimensions).
 
 ### Other features and compatibility
 

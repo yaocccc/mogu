@@ -139,7 +139,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1` 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`filePreviewV1`、`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1` 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -560,6 +560,14 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 - daemon 将偏好持久化在状态目录。设置立即对所有客户端生效，但只影响该插件。停用一项后，该项从该插件的 `mogu.usage.plans()` 移除，也就不再出现在其侧栏底栏和 Dashboard 仪表。其他插件和 `usage.plans` 订阅者不受影响。只要仍有订阅者需要同一上游请求返回的其他额度项，请求就会继续；没有订阅者需要时才停止。
 
 **刷新列表与恢复。** 启用或停用插件、修改额度来源、更新目录（包括上报额度项变化）或重载后，所有连接都可能收到 `plugins.changed`。若客户端正在显示插件列表，应重新获取 `plugins.list`。事件带有 `widgets` 数组时，用它整份替换 `daemon.info.pluginWidgets`，`[]` 清空注册信息。没有该字段（包括旧版 `{}`）时保持原值。修改结果不明时，重新获取列表，不要自动重发。
+
+### 助手回复中的文件预览（`filePreviewV1`）
+
+仅当 `daemon.info.features` 声明 `filePreviewV1`（Unix）时才显示预览入口，用户点击后才调用 `fs.preview`。此能力无需 `client.enableFeatures`。传入本连接已订阅的会话、当前显示的 `bindingEpoch`（**即使为 0 也必传**）和路径。daemon 在回复前再次核验权限、订阅、工作目录和绑定。不能指定草稿工作目录，也不会启动写者。
+
+- 可用相对于会话工作目录的路径或其内的绝对路径（最多 4096 字节）。只允许属于 daemon 运行用户且硬链接数为 1 的普通文件。整条路径（含工作目录）不得含 `..`、隐藏路径分量或符号链接；排除状态目录、agent 目录和已启用的后端根目录。
+- 扩展名须与内容相符。PNG、JPEG、GIF、WebP 最多 8 MiB，单边最多 16,384 像素，总计最多 16,777,216 像素。UTF-8 编码的 HTML、SVG 最多 1 MiB。返回的是不可信的 Base64 编码文件内容，不是 URL。客户端不得直接访问 daemon 主机文件系统。Web 仅将 SVG 作为图片显示，在隔离环境中展示净化后的 HTML，不执行脚本、不联网、不加载关联的本地文件。
+- 参数格式错误或缺失返回 `bad_request`；文件不存在、路径或权限受限、订阅或绑定失效统一返回 `not_found`。预览并发已满返回 `busy`。`unavailable` 的 `reason` 为 `too_large`（超过字节上限）或 `unsupported`（包括内容或图片尺寸不合要求）。
 
 ### 其他功能与兼容性
 
