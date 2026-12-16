@@ -7,6 +7,8 @@ import { inWorkspace } from '@/stores/daemons'
 import { browsing, projectRef, setCwd, workspace } from '@/stores/workspace'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { narrow } from '@/lib/media'
+import { useHoldMenu } from './holdMenu'
 import { ActionMenu, type MenuEntry, Icon } from '@/ui'
 import { askDeleteProject, chooseProject, openProjectForm, pinProject, sidebar } from './actions'
 import { keepHighlight, projectIndex } from './history'
@@ -16,6 +18,7 @@ import { keepHighlight, projectIndex } from './history'
  * under the header, inside the sidebar). Which project is selected is this
  * page's own state; choosing one also marks it most recently used.
  */
+const holdMenu = useHoldMenu()
 const trigger = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const home = computed(() => browsing.value.info?.home)
@@ -119,40 +122,35 @@ function pickDir(d: string) {
   <!-- The list floats over the sidebar below the header: opening it never
        pushes the sessions down. -->
   <div class="relative">
-    <div class="flex h-12 items-center gap-1 px-2 max-md:h-14">
+    <div class="mx-1 flex h-bar items-center gap-1 max-md:h-14">
       <div
         v-if="!browsing.projectsLoaded && !workspace.cwd"
-        class="min-w-0 flex-1 space-y-2 pl-4 pr-2 motion-safe:animate-pulse" aria-hidden="true" data-testid="project-skeleton"
+        class="min-w-0 flex-1 space-y-2 pl-3 pr-2 motion-safe:animate-pulse" aria-hidden="true" data-testid="project-skeleton"
       >
         <div class="h-3 w-1/2 rounded bg-line" />
         <div class="h-2 w-4/5 rounded bg-line" />
       </div>
       <button
-        v-else-if="needsSetup"
-        class="relative flex min-w-0 flex-1 items-center gap-2 rounded-control border border-dashed border-line py-1 pl-4 pr-2 text-left hover:bg-hover"
-        data-testid="project-setup"
-        @click="toggle"
-      >
-        <span class="min-w-0 flex-1">
-          <span class="block text-ui font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
-          <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]"><bdi>{{ path }}</bdi></span>
-        </span>
-        <Icon name="plus" :size="14" class="shrink-0 text-dim" />
-      </button>
-      <button
         v-else
         ref="trigger"
-        class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1 pl-4 pr-2 text-left hover:bg-hover"
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1 pl-1 pr-1 text-left hover:bg-hover"
         :class="sidebar.pickerOpen && 'bg-hover'"
-        :aria-expanded="sidebar.pickerOpen"
-        aria-controls="mg-project-list"
-        data-testid="project-button"
+        :aria-expanded="needsSetup ? undefined : sidebar.pickerOpen"
+        :aria-controls="needsSetup ? undefined : 'mg-project-list'"
+        :data-testid="needsSetup ? 'project-setup' : 'project-button'"
         @click="supported ? toggle() : inWorkspace(toggle)"
       >
+        <span class="grid size-9 shrink-0 place-items-center text-(--mg-sidebar-blue)">
+          <Icon name="folder" :size="20" :stroke="2" />
+        </span>
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-ui font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
+          <span class="flex items-center gap-1">
+            <span v-if="needsSetup" class="truncate text-control font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
+            <span v-else class="truncate text-base font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
+            <Icon :name="needsSetup ? 'plus' : 'chevron-down'" :size="15" class="shrink-0" :class="sidebar.pickerOpen && 'rotate-180'" />
+          </span>
           <!-- Long paths lose their start, keeping the project's own folder visible. -->
-          <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]" :title="workspace.cwd" data-testid="project-header-path"
+          <span class="block truncate text-left font-mono text-meta leading-5 text-muted [direction:rtl]" :title="workspace.cwd" data-testid="project-header-path"
             ><bdi>{{ path }}</bdi></span
           >
         </span>
@@ -179,8 +177,9 @@ function pickDir(d: string) {
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-4 pr-1.5 max-md:py-1"
+          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-4 pr-1.5 max-md:min-h-11 max-md:py-1"
           :class="i === cursor ? 'bg-hover' : ''"
+          v-bind="narrow ? holdMenu : {}"
           data-testid="project-row"
           @mouseenter="setCursor(i)"
           @click="activate(i)"
@@ -195,7 +194,7 @@ function pickDir(d: string) {
             </span>
             <span class="block truncate text-left font-mono text-caption text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
           </span>
-          <ActionMenu class="max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
+          <ActionMenu class="max-md:absolute! max-md:right-1 max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
         </div>
         <div
           role="option"

@@ -1,4 +1,5 @@
 import { findCommand } from '@/ext'
+import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 
 /**
@@ -13,7 +14,7 @@ export interface KeyHint {
 }
 
 export const KEY_HINTS: KeyHint[] = [
-  { keys: ['Enter'], label: () => t('Send the message', '发送消息') },
+  { keys: ['Enter'], label: () => ui.enterNewline ? t('New line', '换行') : t('Send the message', '发送消息') },
   { keys: ['Shift+Enter', 'Ctrl+J'], label: () => t('New line', '换行') },
   { keys: ['/'], label: () => t('Commands (type at the start of the input)', '命令（在输入开头键入）') },
   { keys: ['↑', '↓'], label: () => t('Recall sent messages from an empty input (↑ older, ↓ newer)', '输入为空时，按 ↑ 回溯已发送消息，按 ↓ 逐条返回') },
@@ -26,7 +27,7 @@ export const KEY_HINTS: KeyHint[] = [
 /** A short list for the dashboard card: keys and the commands that exist. */
 export function dashboardShortcuts(): { key: string; label: string }[] {
   const out = [
-    { key: 'Enter', label: t('Send', '发送') },
+    { key: 'Enter', label: ui.enterNewline ? t('New line', '换行') : t('Send', '发送') },
     { key: 'Shift+Enter', label: t('New line', '换行') },
   ]
   for (const [name, label] of [

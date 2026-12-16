@@ -4,7 +4,9 @@ export interface MenuEntry {
   label: string
   icon: string
   disabled?: string
-  run: () => void
+  divider?: boolean
+  danger?: boolean
+  run: (event: MouseEvent) => void
 }
 </script>
 
@@ -46,44 +48,48 @@ function onKey(e: KeyboardEvent) {
 <template>
   <Popover
     v-if="!header || entries.length"
-    ref="pop" v-model:open="open" align="end" :escape="false"
-    :panel-class="header ? 'min-w-[12rem] py-1' : 'min-w-[10rem] py-1'"
+    ref="pop" v-model:open="open" :align="header ? 'start' : 'end'" :escape="false"
+    :panel-class="header ? 'min-w-[13.5rem] p-1.5' : 'min-w-[10rem] py-1'"
   >
     <template #trigger>
       <button
         ref="button"
         :class="header ? [
-          'flex h-7 w-7 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg',
-          open && 'bg-hover text-fg',
+          'flex h-9 max-w-full items-center gap-2 rounded-lg px-2.5 text-fg transition-colors md:hover:bg-hover max-md:h-10 max-md:gap-1.5 max-md:px-1.5',
+          open && 'md:bg-hover max-md:text-accent',
         ] : [
           'rounded-control p-1 text-dim hover:bg-line hover:text-fg focus-visible:opacity-100',
           open ? 'bg-line text-fg opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100',
         ]"
         :title="label"
-        :aria-label="label"
+        :aria-label="header ? undefined : label"
         aria-haspopup="menu"
         :aria-expanded="open"
         :data-testid="testid"
         @click.stop="open = !open"
       >
-        <Icon name="dots" :size="header ? 16 : 14" />
+        <slot name="icon"><Icon name="dots" :size="header ? 16 : 14" /></slot>
       </button>
     </template>
     <div role="menu" @keydown="onKey">
-      <button
-        v-for="e in entries"
-        :key="e.id"
-        role="menuitem"
-        :disabled="!!e.disabled"
-        :title="e.disabled"
-        class="flex w-full items-center px-3 py-1.5 text-left text-ui text-fg outline-none enabled:hover:bg-hover focus:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-        :class="header ? 'gap-2.5' : 'gap-2'"
-        :data-testid="(header ? 'header-menu-' : 'menu-') + e.id"
-        @click.stop="close(); e.run()"
-      >
-        <Icon :name="e.icon" :size="14" class="shrink-0 text-muted" />
-        {{ e.label }}
-      </button>
+      <template v-for="e in entries" :key="e.id">
+        <div v-if="e.divider" role="separator" class="mx-2 my-1.5 h-px bg-line" />
+        <button
+          role="menuitem"
+          :disabled="!!e.disabled"
+          :title="e.disabled"
+          class="flex w-full items-center text-left outline-none enabled:hover:bg-hover focus-visible:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+          :class="[
+            header ? 'gap-2.5 rounded-lg px-2.5 py-2 text-control max-md:min-h-10' : 'gap-2 px-3 py-1.5 text-ui focus:bg-hover max-md:min-h-10',
+            e.danger ? 'text-danger' : 'text-fg',
+          ]"
+          :data-testid="(header ? 'header-menu-' : 'menu-') + e.id"
+          @click.stop="close(); e.run($event)"
+        >
+          <Icon :name="e.icon" :size="header ? 16 : 14" :class="!e.danger && 'text-muted'" />
+          {{ e.label }}
+        </button>
+      </template>
     </div>
   </Popover>
 </template>

@@ -20,9 +20,9 @@ const TOKENS = [
   'hl-keyword', 'hl-string', 'hl-number', 'hl-title', 'hl-type', 'hl-comment',
 ]
 /** Tokens every palette inherits from the shared block (derived from it). */
-const DERIVED = ['scroll', 'scroll-hover', 'selected-fg', 'focus', 'meter', 'meter-track', 'log']
+const DERIVED = ['scroll', 'selected-fg', 'focus', 'meter', 'meter-track', 'log']
 /** Layout variables (not colors), declared once on :root. */
-const LAYOUT = ['column', 'viewport-height', 'viewport-top']
+const LAYOUT = ['column', 'header-inset', 'transcript-gutter', 'viewport-height', 'viewport-top']
 
 type Block = { selector: string; decls: Record<string, string> }
 

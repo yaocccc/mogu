@@ -16,7 +16,7 @@ import MessageActions from './MessageActions.vue'
  * One assistant turn: its thinking, replies and tool calls in order, the
  * stats of the run that ended with it, and hover actions of its last reply.
  */
-const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; stats?: string }>()
+const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; stats?: string; beforeBoundary?: boolean }>()
 
 const previewTab = computed(() => {
   const tab = props.tab
@@ -64,7 +64,7 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
 </script>
 
 <template>
-  <div v-if="block.parts.length || stats" class="group mb-3" data-role="assistant" :data-id="block.key" @click="tap">
+  <div v-if="block.parts.length || stats" class="group" :class="beforeBoundary ? '[&>[data-history-part]:nth-last-child(2)]:mb-0' : 'mb-3'" data-role="assistant" :data-id="block.key" @click="tap">
     <template v-for="part in block.parts" :key="part.key">
       <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" :data-history-part="part.key" />
       <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :data-history-part="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
@@ -81,9 +81,9 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
         />
       </div>
     </template>
-    <!-- Always laid out (so nothing moves); the actions only fade in. Pulled
-         up a little so they sit close to the reply they belong to. -->
-    <div class="-mt-1 flex h-6 items-center gap-2">
+    <!-- The action row supplies the full 1.5rem gap before a user message or summary.
+         Keeping it in flow prevents movement on hover or keyboard focus. -->
+    <div class="flex h-6 items-center gap-2" :class="!beforeBoundary && '-mt-1'">
       <span v-if="stats" class="font-mono text-caption text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
       <MessageActions
         v-if="last"

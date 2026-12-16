@@ -150,6 +150,7 @@ test('phone: folded cards and a short preview', async () => {
     const big = page.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
     await page.getByText('bash fixture done').first().waitFor({ timeout: 15000 })
     assert.equal(await big.getAttribute('data-open'), 'false')
+    assert.ok(await big.evaluate(el => parseFloat(getComputedStyle(el).borderRadius) >= el.offsetHeight / 2))
     await big.getByTestId('tool-toggle').click()
     await big.getByTestId('tool-body').getByText('BIG_LINE_300').waitFor()
     const height = (await big.boundingBox()).height

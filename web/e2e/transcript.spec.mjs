@@ -93,6 +93,9 @@ test('transcript rendering, details, following and performance', async (t) => {
   const group = transcript.locator('[data-testid="tool-group"][data-count="2"]').first()
   assert.match(await group.getByTestId('tool-group-toggle').innerText(), calls)
   assert.equal(await group.getByTestId('tool-card').count(), 0)
+  const radius = el => parseFloat(getComputedStyle(el).borderRadius)
+  const corners = await group.evaluate(radius)
+  assert.ok(corners >= (await group.boundingBox()).height / 2, 'folded tool group has round ends')
   await group.getByTestId('tool-group-toggle').click()
   assert.deepEqual(await group.getByTestId('tool-card').evaluateAll((els) => els.map((e) => e.dataset.tool + ':' + e.dataset.status)), ['read:done', 'bash:done'])
   // The read card unfolds to the text it read.
@@ -106,6 +109,8 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.notEqual(headerBg, 'rgba(0, 0, 0, 0)', 'the group header has a faint wash')
   assert.equal(await group.evaluate((el) => getComputedStyle(el).borderTopWidth), '1px')
   assert.equal(await bash.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px')
+  assert.equal(await group.evaluate(radius), corners, 'the expanded group keeps its radius')
+  assert.equal(await bash.evaluate(radius), 0, 'rows share the outer frame')
   const headBox = await head.boundingBox()
   const statusBox = await bash.getByTestId('tool-status').boundingBox()
   assert.ok(statusBox.x - headBox.x < 20, 'status at the left of the row')
@@ -138,6 +143,20 @@ test('transcript rendering, details, following and performance', async (t) => {
   // The compaction summary is one line until opened.
   const summary = transcript.getByTestId('summary-toggle').first()
   assert.match(await summary.innerText(), /COMPACTION_BOUNDARY/)
+  const turnGaps = marker => marker.evaluate(button => {
+    const row = button.closest('[data-role="system"], [data-role="user"]').parentElement
+    const above = [...row.previousElementSibling.querySelectorAll('[data-history-part]')].at(-1)
+    const below = row.nextElementSibling.querySelector('[data-history-part]')
+    const rect = button.getBoundingClientRect()
+    return [rect.top - above.getBoundingClientRect().bottom, below.getBoundingClientRect().top - rect.bottom]
+  })
+  assert.deepEqual(await turnGaps(summary), [24, 24], 'the action row fits inside the gap above compaction')
+  await group.getByTestId('tool-group-toggle').click()
+  assert.deepEqual(await turnGaps(summary), [24, 24], 'folding the tool group preserves both gaps')
+  await summary.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  metrics.summary = await shot(page, 'transcript-compaction-spacing')
+  const hi = transcript.locator('[data-role="user"]', { hasText: /^hi/ }).last()
+  assert.deepEqual(await turnGaps(hi), [24, 24], 'user bubble between two replies')
   assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
   // Code blocks get a working Copy button.
   const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
@@ -191,9 +210,20 @@ test('transcript rendering, details, following and performance', async (t) => {
   await send(page, '/mogu-incomplete')
   await transcript.locator('[data-testid="tool-card"][data-status="interrupted"]').last().waitFor({ timeout: 15000 })
 
+  const prompt = transcript.locator('[data-role="user"]', { hasText: '/mogu-incomplete' }).last()
+  assert.deepEqual(await turnGaps(prompt), [24, 24], 'user bubble before a tool')
+  const desktop = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.deepEqual(await turnGaps(prompt), [24, 24], 'phone user bubble before a tool')
+  await page.setViewportSize(desktop)
+
   // ---- untrusted text stays text ----
   await send(page, '<img src=x onerror="window.__xss=1"> **not bold** [x](javascript:window.__xss=2)')
-  await transcript.locator('[data-role="user"]', { hasText: '<img src=x' }).waitFor()
+  const untrusted = transcript.locator('[data-role="user"]', { hasText: '<img src=x' })
+  await untrusted.waitFor()
+  await poll(() => untrusted.evaluate(el => !!el.parentElement.nextElementSibling?.querySelector('[data-history-part]')), 10000, 'reply after untrusted text')
+  assert.deepEqual(await turnGaps(untrusted), [24, 24], 'user bubble after a tool')
+  metrics.userSpacing = await shot(page, 'transcript-user-spacing')
   assert.equal(await page.evaluate(() => window.__xss), undefined)
   assert.equal(await transcript.locator('img[src="x"]').count(), 0)
   assert.equal(await transcript.locator('a[href^="javascript"]').count(), 0)

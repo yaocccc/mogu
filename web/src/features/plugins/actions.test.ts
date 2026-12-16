@@ -123,13 +123,13 @@ describe('plugin actions', () => {
     expect(rows()).toHaveLength(2)
     expect(w.find('h2').exists()).toBe(false)
     expect(w.find('[data-testid="plugin-action"]').exists()).toBe(false)
-    expect(rows()[0].text()).toContain('✓')
+    expect(rows()[0].attributes('aria-checked')).toBe('true')
     expect(rows()[0].get('.line-through').classes()).toContain('text-dim')
     expect(rows()[0].get('.line-through').text()).toBe('Find the input')
     expect(rows()[0].attributes('disabled')).toBeDefined()
     await rows()[0].trigger('click')
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
-    expect(rows()[1].text()).toContain('☐')
+    expect(rows()[1].text()).toBe('Check the change')
     expect(rows()[1].attributes('aria-checked')).toBe('false')
     await rows()[1].get('[dir="auto"]').trigger('click')
     expect(rows()[1].attributes('disabled')).toBeDefined()
@@ -148,7 +148,7 @@ describe('plugin actions', () => {
 
   it('reopens an opted-in task, waits for the new snapshot and preserves the draft', async () => {
     const env = await setup()
-    const w = mount(env.panel)
+    const w = mount(env.panel, { props: { checklists: true }, attachTo: document.body })
     env.sessions.setDraft(env.tab.id, 'keep')
     const publish = (checked: boolean) => env.sock().event(Events.PluginSidebarChanged, { items: [{
       ...card, checklist: true, actions: [{
@@ -159,10 +159,18 @@ describe('plugin actions', () => {
     publish(true)
     await nextTick()
     const row = () => w.get('[role="checkbox"]')
+    const heading = w.get('h2 button')
+    expect(heading.text()).toBe('Todo1/1')
+    await heading.trigger('click')
+    expect(heading.attributes('aria-expanded')).toBe('false')
+    expect(row().isVisible()).toBe(false)
+    await heading.trigger('click')
+    expect(row().isVisible()).toBe(true)
     expect(row().attributes('aria-checked')).toBe('true')
     expect(row().attributes('disabled')).toBeUndefined()
-    expect(row().get('.text-task-check').text()).toBe('✓')
-    expect(row().get('.text-dim.line-through').text()).toBe('Deploy')
+    expect(row().find('[aria-hidden] svg').exists()).toBe(true)
+    expect(row().text()).toBe('Deploy')
+    expect(row().get('.text-dim').text()).toBe('Deploy')
     await row().get('[aria-hidden]').trigger('click')
     expect(row().attributes('disabled')).toBeDefined()
     await row().trigger('click')
@@ -171,8 +179,9 @@ describe('plugin actions', () => {
     expect(row().attributes('aria-checked')).toBe('true')
     publish(false)
     await nextTick()
+    expect(heading.text()).toBe('Todo0/1')
     expect(row().attributes('aria-checked')).toBe('false')
-    expect(row().get('[aria-hidden]').text()).toBe('☐')
+    expect(row().find('[aria-hidden] svg').exists()).toBe(false)
     expect(row().find('.line-through').exists()).toBe(false)
     await row().get('[dir=auto]').trigger('click')
     expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'complete' })
@@ -201,7 +210,7 @@ describe('plugin actions', () => {
 
   it('deletes only the requested row and blocks its checkbox while waiting for a reply', async () => {
     const env = await setup()
-    const w = mount(env.panel)
+    const w = mount(env.panel, { props: { checklists: true } })
     const publish = (actions: PluginCard['actions']) => env.sock().event(Events.PluginSidebarChanged, { items: [
       { ...card, checklist: true, actions },
     ] })
@@ -218,7 +227,7 @@ describe('plugin actions', () => {
     expect(w.findAll(remove)).toHaveLength(2)
     expect(boxes()[1].find('button').exists()).toBe(false)
     expect(boxes()[0].get('.text-danger.font-bold').text()).toBe('Deploy')
-    expect(boxes()[1].get('.text-dim.line-through .font-bold').text()).toBe('Deploy')
+    expect(boxes()[1].get('.text-dim .font-bold').text()).toBe('Deploy')
     expect(boxes()[1].find('.text-danger').exists()).toBe(false)
     expect(boxes()[1].classes()).not.toContain('line-through')
     const del = w.findAll(remove)[1]
@@ -246,7 +255,7 @@ describe('plugin actions', () => {
 
   it('keeps keyboard focus on a remaining checkbox without stealing a later selection', async () => {
     const env = await setup()
-    const w = mount(env.panel, { attachTo: document.body })
+    const w = mount(env.panel, { props: { checklists: true }, attachTo: document.body })
     const publish = (actions: PluginCard['actions']) => env.sock().event(Events.PluginSidebarChanged, { items: [
       { ...card, checklist: true, actions },
     ] })

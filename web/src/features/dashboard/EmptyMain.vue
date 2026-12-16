@@ -84,11 +84,11 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
 </script>
 
 <template>
-  <div class="@container absolute inset-0 overflow-y-auto" data-testid="home">
+  <div class="@container absolute inset-0 overflow-y-auto scroll-pt-(--mg-header-inset) pt-(--mg-header-inset)" data-testid="home">
     <div v-if="loading" class="flex h-full items-center justify-center gap-2 text-sm text-muted">
       <Spinner /> {{ t('Loading the session…', '正在加载会话…') }}
     </div>
-    <div v-else class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10" data-testid="dashboard">
+    <div v-else class="mx-auto w-full max-w-6xl px-4 pb-8 sm:px-6 md:py-10" data-testid="dashboard">
       <header class="mb-6">
         <div class="min-w-0">
           <h2 v-if="welcome" class="text-2xl font-semibold tracking-tight whitespace-pre-line text-fg sm:text-[28px]" data-testid="dashboard-welcome">{{ welcome }}</h2>
@@ -96,7 +96,7 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
         </div>
       </header>
       <p v-if="!displayWidgets.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
-        {{ t('All widgets are hidden. Type /setting dashboard to choose them.', '所有组件都已隐藏。输入 /setting dashboard 选择要显示的组件。') }}
+        {{ t('All widgets are hidden. Choose widgets in Settings → Dashboard.', '所有组件都已隐藏。请在「设置 → 首页」选择要显示的组件。') }}
       </p>
       <div v-else class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3" data-testid="dashboard-grid">
         <template v-for="w in displayWidgets" :key="w.id">

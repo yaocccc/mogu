@@ -72,52 +72,84 @@
   }
 }
 
-/*
- * Scrollbars, for every scrolling element: a thin rounded thumb in the
- * theme's --mg-scroll color on a transparent track, a little darker on
- * hover. Chromium and Safari use the ::-webkit-scrollbar styles (setting
- * the standard properties there would switch those off); Firefox uses the
- * standard ones. Touch screens keep their native overlay scrollbars.
- */
-@supports selector(::-webkit-scrollbar) {
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-    background: transparent;
-  }
-  ::-webkit-scrollbar-thumb {
-    background-color: var(--mg-scroll);
-    background-clip: padding-box;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    min-height: 28px;
-    min-width: 28px;
-  }
-  ::-webkit-scrollbar-thumb:hover,
-  ::-webkit-scrollbar-thumb:active {
-    background-color: var(--mg-scroll-hover);
-  }
-  ::-webkit-scrollbar-track,
-  ::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-  ::-webkit-scrollbar-button {
-    display: none;
-    width: 0;
-    height: 0;
-  }
+/* ScrollIndicators draws transient overlays without a native gutter. */
+* {
+  scrollbar-width: none;
 }
-@supports not selector(::-webkit-scrollbar) {
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--mg-scroll) transparent;
-  }
-  *:hover {
-    scrollbar-color: var(--mg-scroll-hover) transparent;
-  }
+::-webkit-scrollbar {
+  display: none;
 }
 
 @layer components {
+  .mg-sidebar {
+    --mg-panel: var(--mg-surface);
+    --mg-line: color-mix(in srgb, var(--mg-fg) 10%, var(--mg-panel));
+    --mg-selected: color-mix(in srgb, var(--mg-fg) 9%, var(--mg-panel));
+    --mg-sidebar-blue: light-dark(#1677ed, #79b8ff);
+    @apply bg-panel text-fg;
+  }
+
+  /* Leave space for the Recent heading and at least one row even when
+     both adjacent groups are long. Very short windows can still pan the outer list. */
+  .mg-sidebar-group {
+    flex-shrink: 0;
+    max-height: max(6rem, 50% - 3rem);
+  }
+
+  .mg-sidebar-entry {
+    @apply relative flex h-row w-full min-w-0 items-center pl-3 pr-2.5 text-left text-control max-md:h-11;
+  }
+
+  .mg-hold-menu {
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* Keep a focusable menu button for keyboard and assistive technology. */
+  .mg-hold-menu button[aria-haspopup="menu"]:not(:focus-visible) {
+    opacity: 0 !important;
+    pointer-events: none;
+  }
+
+  /* Fade the backdrop, not the controls. Banners between the header and
+     the message area keep the header in flow so they remain clickable. */
+  .mg-header-glass {
+    @apply relative z-20 flex h-bar shrink-0 items-center max-md:h-14;
+  }
+
+  .mg-header-glass:has(+ .mg-message-area) {
+    @apply absolute inset-x-0 top-0;
+  }
+
+  .mg-header-glass:has(+ .mg-message-area)::before {
+    content: '';
+    @apply pointer-events-none absolute inset-x-0 top-0 -bottom-5 -z-10 bg-bg/95 backdrop-blur-lg;
+    /* Keep the title clear, then ease the blur and tint out together. */
+    mask-image: linear-gradient(to bottom,
+      black 38%, rgb(0 0 0 / 94%) 50%, rgb(0 0 0 / 72%) 61%,
+      rgb(0 0 0 / 32%) 77%, rgb(0 0 0 / 7%) 90%, transparent
+    );
+  }
+
+  .mg-header-glass + .mg-message-area {
+    --mg-header-inset: var(--spacing-bar);
+    @variant max-md {
+      --mg-header-inset: 3.5rem;
+    }
+  }
+
+  .mg-transcript-start {
+    padding-top: var(--mg-header-inset);
+    @variant md {
+      padding-top: calc(var(--mg-header-inset) + 1.5rem);
+    }
+  }
+
+  /* Keep a 40px hit target around the 34px Stop and Send circles. */
+  .mg-control-glass {
+    @apply rounded-full border-[3px] border-transparent bg-clip-padding bg-line/20 backdrop-blur-md;
+  }
+
   /*
    * Rendered Markdown (only HTML from src/lib/markdown.ts): reading text at
    * 15px / 1.7. One vertical rhythm: blocks are 0.75em apart, headings get

@@ -94,8 +94,8 @@ func TestCompletedPlanShowsUntilExpiry(t *testing.T) {
 	tb := m.byHandle("a")
 	tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "finished goal", Status: "completed"}}
 	tb.dirty = true
-	mustContain(t, m, "✓ PLAN 1/1")
-	mustNotContain(t, m, "⌄ PLAN", "› PLAN", "finished goal")
+	mustContain(t, m, "› 1/1 ✓")
+	mustNotContain(t, m, "⌄ 1/1", "PLAN", "finished goal")
 	require.That(t, m.lay.plan.active && m.lay.plan.h == 1 && m.cur.todosExpanded, m.lay.plan)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Plan = append(meta.Plan, view.PlanStep{ID: "2", Goal: "new goal", Status: "pending"})

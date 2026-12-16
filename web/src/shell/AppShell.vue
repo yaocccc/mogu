@@ -7,7 +7,6 @@ import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } fro
 import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { Region } from '@/ui'
-import { GUTTER_VAR } from '@/ext'
 import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
 import TranscriptSkeleton from './TranscriptSkeleton.vue'
@@ -28,14 +27,16 @@ const sidebarRight = computed(() => ui.sidebarSide === 'right')
 // alone. Keep the focused composer in reach without moving the transcript.
 const main = ref<HTMLElement | null>(null)
 const bottom = ref<HTMLElement | null>(null)
-if (window.matchMedia?.('(pointer: coarse)').matches) {
-  watch([useSize(main, 'clientHeight'), useSize(bottom, 'clientHeight')], () => {
-    const el = main.value
-    if (el && bottom.value?.contains(document.activeElement) && el.scrollHeight > el.clientHeight) {
-      el.scrollTop = el.scrollHeight
-    }
-  })
-}
+watch([useSize(main, 'clientHeight'), useSize(bottom, 'clientHeight')], () => {
+  const el = main.value
+  if (el && bottom.value?.contains(document.activeElement) && el.scrollHeight > el.clientHeight) {
+    el.scrollTop = el.scrollHeight
+  }
+})
+
+watch(narrow, drawer => {
+  if (!drawer) ui.drawerOpen = false
+})
 
 function onKey(e: KeyboardEvent) {
   if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -56,7 +57,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <div class="relative flex h-full overflow-hidden bg-bg text-fg" :class="sidebarRight && 'flex-row-reverse'">
-    <!-- Sidebar: a column on wide screens, a drawer on phones. -->
+    <!-- Sidebar: a column on wide screens, a drawer in narrow windows. -->
     <template v-if="!narrow && !ui.sidebarHidden">
       <aside class="h-full shrink-0 overflow-hidden border-line bg-panel" :class="sidebarRight ? 'border-l' : 'border-r'" :style="{ width: ui.sidebarWidth + 'px' }">
         <Region id="sidebar" single />
@@ -77,7 +78,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <div v-if="ui.drawerOpen" class="absolute inset-0 z-30 bg-black/40" @click="ui.drawerOpen = false" />
       </Transition>
       <aside
-        class="absolute inset-y-0 z-40 w-[86%] max-w-[22rem] bg-panel transition-[translate,visibility] duration-200"
+        class="absolute inset-y-0 z-40 w-[80%] max-w-[20rem] bg-panel transition-[translate,visibility] duration-200"
         :class="[
           sidebarRight ? 'right-0' : 'left-0',
           ui.drawerOpen ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
@@ -89,7 +90,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </template>
 
     <!-- Main column -->
-    <main ref="main" class="flex min-w-0 flex-1 flex-col pointer-coarse:overflow-y-auto">
+    <main ref="main" class="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
       <MainHeader />
       <div
         v-if="connection.state === 'reconnecting'"
@@ -102,13 +103,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <button class="underline" data-testid="reconnecting-switch" @click="openDaemonPanel">{{ t('Switch daemon', '切换 daemon') }}</button>
       </div>
       <Region id="main.header" />
-      <div class="relative min-h-0 flex-1">
+      <div class="mg-message-area relative min-h-0 flex-1">
         <TranscriptSkeleton v-if="loading" />
         <Region v-else-if="empty" id="main.empty" single :tab="tab" />
         <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>
       <!-- Under the transcript: centred on the same width as the messages. -->
-      <div ref="bottom" class="shrink-0" :style="{ paddingRight: `var(${GUTTER_VAR}, 0px)` }" data-testid="under-transcript">
+      <div ref="bottom" class="shrink-0" data-testid="under-transcript">
         <Region id="composer.above" :tab="tab" />
         <Region id="composer" single :tab="tab" />
       </div>

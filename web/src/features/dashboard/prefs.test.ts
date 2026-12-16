@@ -133,12 +133,12 @@ describe('dashboard settings section', () => {
     ;(await import('./index')).install()
     const ui = await import('@/stores/ui')
     expect(ext.commands().map((c) => c.name)).not.toContain('dashboard')
-    expect(ext.runCommand('/setting dashboard', null)).toBe(true)
-    expect(ui.ui.layers[0].props).toEqual({ section: 'dashboard' })
+    expect(ext.runCommand('/setting', null)).toBe(true)
     const Modal = ui.ui.layers[0].component
     ui.closeAllLayers()
 
-    const w = mount(Modal, { props: { section: 'dashboard' }, attachTo: document.body })
+    const w = mount(Modal, { attachTo: document.body })
+    await w.get('[data-testid="settings-tab-dashboard"]').trigger('click')
     await flush()
     expect(w.find('[data-testid="settings-cancel"]').exists()).toBe(false)
     expect(w.find('[data-testid="settings-done"]').exists()).toBe(false)

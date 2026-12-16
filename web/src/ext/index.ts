@@ -118,6 +118,7 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  *   sidebar          single  the sidebar (drawer on narrow screens)
  *   main.empty       single  shown instead of the transcript for empty tabs
  *   main.header      list    above the transcript
+ *   header.context   single  context usage, plus Git on desktop
  *   transcript       single  TranscriptView (props: TranscriptProps)
  *   transcript.after list    end of the transcript's scrolling column, after
  *                            the messages (props: TranscriptAfterProps); not
@@ -125,8 +126,9 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  *   transcript.overlay list  positioned over the active chat viewport,
  *                            outside its scrolling column (not in recordings)
  *   composer         single  the input area of the active tab
+ *   composer.metrics single  phone run statistics on a separate line below the plan
  *   composer.above   list    between transcript and composer (queues, widgets)
- *   composer.footer  list    inside the composer footer (model, context, git)
+ *   composer.footer  list    extension widgets below the editor
  *   overlay          list    always mounted: dialogs, listeners, global keys
  *   inspector        single  frame of the details pane (ui.inspector pages)
  *   toasts           single  notification stack
@@ -137,10 +139,12 @@ export type RegionId =
   | 'sidebar'
   | 'main.empty'
   | 'main.header'
+  | 'header.context'
   | 'transcript'
   | 'transcript.after'
   | 'transcript.overlay'
   | 'composer'
+  | 'composer.metrics'
   | 'composer.above'
   | 'composer.footer'
   | 'overlay'
@@ -189,11 +193,7 @@ export interface TranscriptProps {
  */
 export const COLUMN_CLASS = 'mx-auto w-full max-w-[calc(var(--mg-column,900px)+3rem)] px-4 sm:px-6'
 
-/**
- * CSS variable with the width the transcript's scroll bar takes on the right
- * ("0px" without a transcript). The shell pads the area under the transcript
- * by it, so that area is centred on the same width as the messages.
- */
+/** Kept for extensions. Overlay scroll indicators always leave this at 0px. */
 export const GUTTER_VAR = '--mg-transcript-gutter'
 
 /** Props of the 'transcript.after' region (inline extension dialogs). */

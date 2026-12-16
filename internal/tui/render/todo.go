@@ -19,10 +19,10 @@ func TodoComplete(plan []view.PlanStep) bool {
 	return len(plan) > 0
 }
 
-// TodoTitle is "› PLAN n/total goal" collapsed and "⌄ PLAN n/total"
+// TodoTitle is "› n/total goal" collapsed and "⌄ n/total"
 // expanded. n is the 1-based position of the first step in progress, or the
 // completed count when none runs; only a collapsed title names that step.
-// A fully completed plan collapses to "✓ PLAN n/n" without an arrow.
+// A finished plan keeps its disclosure arrow and adds a check after the count.
 func TodoTitle(plan []view.PlanStep, theme config.Theme, width int, expanded bool) string {
 	if len(plan) == 0 {
 		return ""
@@ -39,14 +39,14 @@ func TodoTitle(plan []view.PlanStep, theme config.Theme, width int, expanded boo
 		}
 	}
 	mark := paint(Variant(expanded, "⌄", "›"), visualDim(theme))
-	if !expanded && done == len(plan) {
-		mark = paint("✓", theme.Success)
-	}
 	n := done
 	if current >= 0 {
 		n = current + 1
 	}
-	title := mark + " " + paint("PLAN", theme.Accent) + " " + paint(fmt.Sprintf("%d/%d", n, len(plan)), theme.Text)
+	title := mark + " " + paint(fmt.Sprintf("%d/%d", n, len(plan)), theme.Accent)
+	if !expanded && done == len(plan) {
+		title += " " + paint("✓", theme.Success)
+	}
 	if !expanded && current >= 0 {
 		if goal := oneLine(plan[current].Goal); goal != "" {
 			title += " " + paint(goal, theme.Muted)

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Working } from '@/protocol/types'
 import { imageURL, displayImages } from './images'
-import { recordRun, runStatsFor, statsTarget, timeOf, workingParts, workingText } from './stats'
+import { recordRun, runStatsFor, statsTarget } from './stats'
+import { timeOf, workingParts, workingText } from '@/lib/working'
 import { fenceLanguages } from '@/lib/highlight'
 import { streamDelay } from '@/ui/markdownView'
 

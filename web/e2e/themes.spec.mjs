@@ -26,7 +26,7 @@ async function useTheme(page, id) {
 }
 
 async function openSettings(page) {
-  await send(page, '/setting appearance')
+  await send(page, '/setting')
   const grid = page.getByTestId('theme-grid')
   await grid.waitFor({ timeout: 5000 })
   return grid
@@ -181,6 +181,7 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
     if (i > 1) await page.getByTestId('new-session').first().click()
     await chat(page, 'scroll ' + i)
   }
+  await page.getByTestId('recent-load-more').click()
   // The fixture conversation has a code block; give it a line too long to
   // fit (DOM only, for the picture) and scroll it a little sideways.
   const pre = page.getByTestId('transcript').locator('.md pre').first()
@@ -192,7 +193,7 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   })
   const sizes = await page.evaluate(() => {
     const transcript = document.querySelector('[data-testid="transcript"]')
-    const list = [...document.querySelectorAll('[data-testid="sidebar"] *')].find((el) => el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY === 'auto')
+    const list = document.querySelector('[data-testid="recent-list"]')
     const code = document.querySelector('[data-testid="transcript"] .md pre')
     return {
       transcript: transcript.offsetWidth - transcript.clientWidth,
@@ -200,7 +201,29 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
       code: code.offsetHeight - code.clientHeight - (parseFloat(getComputedStyle(code).borderTopWidth) + parseFloat(getComputedStyle(code).borderBottomWidth)),
     }
   })
-  assert.deepEqual(sizes, { transcript: 8, sidebar: 8, code: 8 }, 'scrollbars are 8px (a 6px thumb)')
+  assert.deepEqual(sizes, { transcript: 0, sidebar: 0, code: 0 }, 'no scrollbar gutters')
+  const indicator = page.getByTestId('scroll-indicators')
+  for (const [scroller, axis] of [
+    [page.getByTestId('recent-list'), 'y'],
+    [page.getByTestId('transcript'), 'y'],
+    [pre, 'x'],
+  ]) {
+    await indicator.waitFor({ state: 'detached', timeout: 5000 })
+    const size = () => scroller.evaluate(el => [el.clientWidth, el.clientHeight])
+    const before = await size()
+    await scroller.evaluate((el, axis) => {
+      if (axis === 'x') el.scrollLeft = el.scrollLeft ? 0 : el.scrollWidth
+      else el.scrollTop = el.scrollTop ? 0 : el.scrollHeight
+    }, axis)
+    await indicator.waitFor({ timeout: 3000 })
+    const thumb = await indicator.locator('div').first().boundingBox()
+    assert.equal(axis === 'x' ? thumb.height : thumb.width, 3)
+    assert.deepEqual(await size(), before)
+    const start = Date.now()
+    await indicator.waitFor({ state: 'detached', timeout: axis === 'x' ? 2000 : 5000 })
+    if (axis === 'y') assert.ok(Date.now() - start >= 2700, 'sidebar and transcript stay visible for three seconds')
+    assert.deepEqual(await size(), before)
+  }
   const shots = []
   for (const theme of ['light', 'dark', 'nord', 'gruvbox-light']) {
     await useTheme(page, theme)

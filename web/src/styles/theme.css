@@ -87,12 +87,12 @@
    * h-bar is the top bar and the sidebar's project head (they line up),
    * h-row a list row or a small control.
    */
-  --spacing-bar: 3rem;
+  --spacing-bar: 3.75rem;
   --spacing-row: 2rem;
   /* Radii: controls and rows, cards and code, message bubbles. */
   --radius-control: 0.375rem;
   --radius-card: 0.75rem;
-  --radius-bubble: 1.125rem;
+  --radius-bubble: 1.625rem;
   /* The "finished while you were away" dot (bg-status-done): the same green
      in every theme, since it is a signal rather than text. */
   --color-status-done: #22c55e;
@@ -108,8 +108,7 @@
  */
 :root,
 [data-palette] {
-  --mg-scroll: color-mix(in srgb, var(--mg-fg) 20%, transparent);
-  --mg-scroll-hover: color-mix(in srgb, var(--mg-fg) 36%, transparent);
+  --mg-scroll: color-mix(in srgb, var(--mg-fg) 15%, transparent);
   --mg-selected-fg: var(--mg-fg);
   --mg-focus: color-mix(in srgb, var(--mg-accent) 70%, transparent);
   --mg-meter: var(--mg-muted);
@@ -126,6 +125,8 @@
  */
 :root {
   --mg-column: 900px;
+  --mg-header-inset: 0px;
+  --mg-transcript-gutter: 0px;
   --mg-viewport-height: 100dvh;
   --mg-viewport-top: 0px;
 }

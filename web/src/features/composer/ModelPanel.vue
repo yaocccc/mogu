@@ -8,7 +8,7 @@ import { tabMeta, type Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
 import { usePref } from '@/stores/prefs'
-import { Icon, IconButton, Spinner } from '@/ui'
+import { Icon } from '@/ui'
 import ModelOptions from './ModelOptions.vue'
 import { chooseFast, chooseModel, chooseThinking } from './actions'
 import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from './panelNav'
@@ -166,18 +166,13 @@ function label(m: ModelInfo) {
     class="flex w-[min(92vw,24rem)] flex-col outline-none"
     data-testid="model-panel"
     role="dialog"
+    :aria-busy="loading || busySetting"
     :aria-label="t('Model', '模型')"
     @keydown="onKey"
   >
-    <div class="flex items-center gap-2 border-b border-line px-3 py-2">
-      <span class="text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Model', '模型') }}</span>
-      <Spinner v-if="loading || busySetting" class="h-3 w-3" />
-      <span class="flex-1" />
-      <div v-if="hasScope" class="flex gap-0.5 text-caption" :title="t('Tab switches the scope', 'Tab 切换范围')">
-        <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-enabled" @click="setScope(false)">{{ t('Enabled', '已启用') }}</button>
-        <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-all" @click="setScope(true)">{{ t('All', '全部') }}</button>
-      </div>
-      <IconButton icon="x" :size="14" :label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
+    <div v-if="hasScope" class="flex gap-0.5 border-b border-line px-3 py-2 text-caption" :title="t('Tab switches the scope', 'Tab 切换范围')">
+      <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-enabled" @click="setScope(false)">{{ t('Enabled', '已启用') }}</button>
+      <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-all" @click="setScope(true)">{{ t('All', '全部') }}</button>
     </div>
 
     <div class="max-h-[min(16rem,calc(var(--mg-viewport-height)*0.4))] overflow-y-auto overscroll-contain py-1" role="listbox" data-testid="model-list">

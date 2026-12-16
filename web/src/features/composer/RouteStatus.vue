@@ -17,16 +17,6 @@ const pending = computed(() => pendingOperations(props.tab).filter(op => {
   return uncertain(op)
 }))
 const otherCreations = computed(() => sessions.tabs.filter(x => !props.tab.session && x !== props.tab && !x.logicalId && x.creationId && x.cwd === props.tab.cwd))
-const switchText = computed(() => {
-  switch (meta.value?.switchState) {
-    case 'waiting': return ''
-    case 'preparing': return t('Preparing','准备中')
-    case 'transferring': return t('Transferring','转移中')
-    case 'dispatching': return t('Dispatching','派发中')
-    case 'blocked': return meta.value?.queuePaused ? '' : t('Blocked','受阻')
-    default: return t('Unknown','未知')
-  }
-})
 const candidates = computed(() => [...new Set(pending.value.filter(o => o && canAcknowledge(o)).map(o => o!.operationId))])
 const armed = ref(''), saving = ref(false)
 const key = (id: string) => JSON.stringify([connection.generation,props.tab.id,props.tab.session,id])
@@ -39,7 +29,6 @@ function name(id?: string) { const r = composer.previews[previewKey(props.tab)]?
 </script>
 <template>
   <div class="max-h-28 overflow-auto break-words px-3 text-meta text-muted" aria-live="polite">
-    <div v-if="meta?.switchState && switchText">{{ t('Route switch', '路由切换') }} · {{ switchText }}</div>
     <button v-if="tab.creationId && !tab.logicalId" class="underline" @click="newDraft(tab.cwd)">{{ t('Start a separate blank session', '另建空白会话') }}</button>
     <button v-for="other in otherCreations" :key="other.id" class="underline" @click="activate(other.id)">{{ t('Review earlier creation', '核对之前的创建请求') }} · {{ routeLabel(other.creationId) }}</button>
     <div v-for="op in pending" :key="op.operationId">

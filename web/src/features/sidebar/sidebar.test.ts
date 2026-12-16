@@ -1074,7 +1074,7 @@ describe('Sidebar component', () => {
     const button = w.get('[data-testid="recent-load-more"]')
     expect(button.text()).toBe('Load more')
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
-    const list = w.get('[data-testid="sidebar-list"]')
+    const list = w.get('[data-testid="recent-list"]')
     const el = list.element as HTMLElement
     // Reaching the bottom never fetches a page; only the button does.
     el.scrollTop = 100
@@ -1084,6 +1084,14 @@ describe('Sidebar component', () => {
     await button.trigger('click')
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
     expect(button.text()).toBe('Load more')
+    const collapse = '[data-testid="recent-collapse"]'
+    expect(w.get(collapse).text()).toBe('Show less')
+    expect(w.get(collapse).find('svg').exists()).toBe(false)
+    await w.get(collapse).trigger('click')
+    expect(el.scrollTop).toBe(0)
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
+    expect(w.find(collapse).exists()).toBe(false)
+    await button.trigger('click')
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     await button.trigger('click')
     await button.trigger('click')
@@ -1092,7 +1100,9 @@ describe('Sidebar component', () => {
     expect(button.attributes('disabled')).toBeDefined()
     await env.reply(Methods.SessionsList, { sessions: [sum('/p/running'), sum('/p/last')], total: 22 })
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(22)
+    expect(w.find(collapse).exists()).toBe(false)
     expect(button.text()).toBe('Show less')
+    expect(button.get('svg').classes()).toContain('rotate-180')
     await button.trigger('click')
     expect(el.scrollTop).toBe(0)
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
@@ -1158,7 +1168,7 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
     // Live work joins ACTIVE in the background, without a separate "Open" group.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent', 'Active'])
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
     expect(w.findAll('[data-testid="active-row"]').map(r => r.attributes('data-state'))).toEqual(['working', 'waiting', 'working'])
     // RECENTS is paged: its heading shows no count.
     expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
@@ -1236,7 +1246,7 @@ describe('Sidebar component', () => {
     vi.useRealTimers()
   })
 
-  it('ACTIVE lists viewed sessions below RECENTS with temporary marks and project prefixes; × closes at once', async () => {
+  it('ACTIVE lists viewed sessions above RECENTS with temporary marks and project prefixes; × closes at once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
@@ -1258,8 +1268,8 @@ describe('Sidebar component', () => {
     env.sessions.openSession({ session: 'h2' })
     await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
     await nextTick()
-    // RECENTS comes first, above ACTIVE; each heading counts its rows.
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent', 'Active'])
+    // ACTIVE comes first and shows the number of sessions.
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
     expect(w.get('[data-testid="active-count"]').text()).toBe('2')
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
@@ -1526,7 +1536,7 @@ describe('Sidebar component', () => {
     expect(tab.snapshot?.meta.plan).toHaveLength(3)
     const w = mount(TodoPanel, { attachTo: document.body })
     const heading = w.get('[data-testid="todo-heading"]')
-    expect(heading.text()).toBe('PLAN2/3' + long)
+    expect(heading.text()).toBe('2/3' + long)
     expect(heading.attributes('aria-expanded')).toBe('false')
     expect(heading.get('[data-testid="todo-current"]').classes()).toContain('truncate')
     expect(heading.find('.animate-spin').exists()).toBe(false)
@@ -1535,8 +1545,8 @@ describe('Sidebar component', () => {
     expect(heading.get('[data-testid="todo-chevron"] svg').classes()).toContain('-rotate-90')
     expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
     await heading.trigger('click')
-    expect(heading.text()).toBe('PLAN2/3')
-    expect(heading.get('.text-accent').text()).toBe('PLAN')
+    expect(heading.text()).toBe('2/3')
+    expect(heading.get('.text-accent').text()).toBe('2/3')
     expect(heading.attributes('aria-expanded')).toBe('true')
     const steps = w.findAll('[data-testid="todo-step"]')
     expect(steps.map((s) => s.attributes('data-status'))).toEqual(['completed', 'in_progress', 'pending'])
@@ -1579,17 +1589,17 @@ describe('Sidebar component', () => {
 
     tab.snapshot = snapshot('h1', 2, [], { plan: [plan[0], plan[2]] })
     await nextTick()
-    expect(heading.text()).toBe('PLAN1/2') // no step in progress: count only
+    expect(heading.text()).toBe('1/2') // no step in progress: count only
     expect(heading.attributes('aria-expanded')).toBe('true')
     await heading.trigger('click')
-    expect(heading.text()).toBe('PLAN1/2') // don't substitute a pending goal
+    expect(heading.text()).toBe('1/2') // don't substitute a pending goal
     await heading.trigger('click')
     tab.snapshot = snapshot('h1', 3, [], { plan: plan.map((s) => ({ ...s, status: 'completed' })) })
     await nextTick()
-    expect(heading.text()).toBe('PLAN3/3')
-    expect(heading.find('[data-testid="todo-chevron"]').exists()).toBe(false) // only the green check
+    expect(heading.text()).toBe('3/3')
+    expect(heading.find('[data-testid="todo-chevron"]').exists()).toBe(true) // completed plans still expand
     expect(heading.find('.text-success svg').exists()).toBe(true)
-    expect(heading.attributes('aria-label')).toMatch(/^PLAN 3\/3 · (Completed|已完成)$/)
+    expect(heading.attributes('aria-label')).toMatch(/^3\/3 · (Completed|已完成)$/)
     expect(heading.attributes('aria-expanded')).toBe('false')
     expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
     await heading.trigger('click') // review while the summary is still visible
@@ -1599,23 +1609,23 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(heading.attributes('aria-expanded')).toBe('true') // disclosure preference survives completion
     await heading.trigger('click')
-    expect(heading.text()).toBe('PLAN2/3' + long)
+    expect(heading.text()).toBe('2/3' + long)
     expect(heading.attributes('aria-expanded')).toBe('false')
     // A blank goal has no summary; the first in-progress step gets one line.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: '  ', status: 'in_progress' }, { id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('PLAN1/2')
+    expect(heading.text()).toBe('1/2')
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }, { id: 'c', goal: 'later', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('PLAN1/2two lines')
+    expect(heading.text()).toBe('1/2two lines')
     // Out of order: show the running step's index, not the number done + 1.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'pending' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'in_progress' }, { id: 'd', goal: 'D', status: 'pending' }] })
     await nextTick()
-    expect(heading.text()).toBe('PLAN3/4C')
+    expect(heading.text()).toBe('3/4C')
     // Three done, fourth running: n/n but still a live heading.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'completed' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'completed' }, { id: 'd', goal: '同步双语文档', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('PLAN4/4同步双语文档')
+    expect(heading.text()).toBe('4/4同步双语文档')
     tab.snapshot = snapshot('h1', 5, [], { plan: [] })
     await nextTick()
     expect(w.find('[data-testid="todo"]').exists()).toBe(false)
@@ -1650,20 +1660,20 @@ describe('Sidebar component', () => {
     tab.snapshot = snapshot('a', 3, [], { extensions: [other, ...invalid, first, next] })
     await nextTick()
     expect(bottom.findAll(todo)).toHaveLength(1)
-    expect(bottom.get(todo).text()).toBe('PLAN1/1<img src=x>')
+    expect(bottom.get(todo).text()).toBe('1/1<img src=x>')
     expect(bottom.find('img').exists()).toBe(false)
 
     // A valid empty view clears both the next candidate and legacy fallback.
     env.daemonStore.daemon.info = info({ features: ['pluginsV1'], planPlacement: 'sidebar' })
     tab.snapshot = snapshot('a', 4, [], { plan: legacy, extensions: [next] })
     await nextTick()
-    expect(bottom.get(todo).text()).toBe('PLAN1/1Public task')
+    expect(bottom.get(todo).text()).toBe('1/1Public task')
     tab.snapshot = snapshot('a', 5, [], { plan: legacy, extensions: [view('clear', { steps: [] }), next] })
     await nextTick()
     expect(bottom.find(todo).exists()).toBe(false)
     tab.snapshot = snapshot('a', 6, [], { plan: legacy, extensions: [other] })
     await nextTick()
-    expect(bottom.get(todo).text()).toBe('PLAN1/1Legacy task')
+    expect(bottom.get(todo).text()).toBe('1/1Legacy task')
     tab.snapshot = snapshot('a', 7, [])
     await nextTick()
     expect(bottom.find(todo).exists()).toBe(false)
@@ -1690,7 +1700,7 @@ describe('Sidebar component', () => {
     const shown = () => w.find('[data-testid="todo"]').exists()
     expect(shown()).toBe(true)
     // The last step running is not complete: no countdown.
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
     await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
     await nextTick()
     expect(shown()).toBe(true)
@@ -1705,7 +1715,7 @@ describe('Sidebar component', () => {
     w = mount(TodoPanel, { attachTo: document.body })
     await nextTick()
     expect(shown()).toBe(true)
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
     await vi.advanceTimersByTimeAsync(1000)
     await nextTick()
     expect(shown()).toBe(false)
@@ -1763,7 +1773,7 @@ describe('Sidebar component', () => {
     expect(shown()).toBe(true)
     a.snapshot = withTodos('h1', 4, done)
     await nextTick()
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
     // Leaving within the linger and coming back does not show it again.
     env.sessions.sessions.activeId = b.id
     await nextTick()
@@ -1863,7 +1873,7 @@ describe('Sidebar component', () => {
       expect(placement()).toEqual([1, 0, 0])
       expect(loadPref('todosPosition', '')).toBe(oldPosition)
     }
-    expect(bottom.get(heading).text()).toBe('PLAN1/1第一步')
+    expect(bottom.get(heading).text()).toBe('1/1第一步')
     // Bottom todos sit directly above the working line, below other hints.
     const order = [...bottom.element.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid'))
       .filter(id => ['notice', 'handoff', 'todo', 'working'].includes(id!))
@@ -1873,7 +1883,7 @@ describe('Sidebar component', () => {
     expect(bottom.get('[data-testid="todo-list"]').attributes('style')).toContain('max-height: 28px')
     await plugin('sidebar')
     expect(placement()).toEqual([1, 0, 0])
-    expect(bottom.get(heading).text()).toBe('PLAN1/1')
+    expect(bottom.get(heading).text()).toBe('1/1')
     expect(bottom.get(heading).attributes('aria-expanded')).toBe('true')
 
     const second = await open('b', 'Other task')
@@ -1925,6 +1935,30 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(bottom.find(todo).exists()).toBe(false)
     bottom.unmount()
+  })
+
+  it('appends new sidebar registrations after the divider and keeps offline positions', async () => {
+    const widget = (id: string) => ({ kind: 'sidebar' as const, id, title: id })
+    const env = await boot([], { features: ['pluginsV1'], pluginWidgets: [widget('notes.z')] })
+    const { sections, moveSection, normalizeOrder } = await import('./sections')
+    const ids = () => sections.value.map(row => row.id)
+    expect(ids()).toEqual(['active', 'recent', 'divider', 'sidebar:notes.z'])
+    moveSection('sidebar:notes.z', 'active')
+    const info = env.daemonStore.daemon.info!
+    info.pluginWidgets = [widget('notes.a'), widget('notes.z')]
+    await nextTick()
+    expect(ids()).toEqual(['sidebar:notes.z', 'active', 'recent', 'divider', 'sidebar:notes.a'])
+    info.pluginWidgets = [widget('notes.b'), widget('notes.a')]
+    await nextTick()
+    expect(ids()).toEqual(['active', 'recent', 'divider', 'sidebar:notes.a', 'sidebar:notes.b'])
+    moveSection('divider', 'recent')
+    info.pluginWidgets.push(widget('notes.z'))
+    await nextTick()
+    expect(ids()).toEqual(['sidebar:notes.z', 'active', 'divider', 'recent', 'sidebar:notes.a', 'sidebar:notes.b'])
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('sidebar.sectionOrder', [])).toEqual(ids())
+    expect(normalizeOrder(['recent', 'todo', 'active', 'recent'])).toEqual(['recent', 'divider', 'sidebar:todo.tasks', 'active'])
+    expect(normalizeOrder(null)).toEqual(['active', 'recent', 'divider'])
   })
 
   it('shows plugin sidebar items as plain text and follows full replacements', async () => {
@@ -2004,9 +2038,11 @@ describe('sidebar footer', () => {
   it('folds the plans that do not fit beside the daemon name into +N', () => {
     expect(visibleRings(0, 288)).toBe(0)
     expect(visibleRings(3, 288)).toBe(3)
-    expect(visibleRings(3, 220)).toBe(1) // two slots: one ring and "+2"
+    expect(visibleRings(3, 203)).toBe(3) // 220px sidebar minus border and margins
+    expect(visibleRings(3, 259)).toBe(3) // 320px viewport, 86% drawer
+    expect(visibleRings(1, 259)).toBe(1)
     expect(visibleRings(2, 220)).toBe(2)
-    expect(visibleRings(10, 420)).toBe(8)
+    expect(visibleRings(10, 420)).toBe(2) // two meters plus the overflow ring
     expect(visibleRings(4, 100)).toBe(0) // only "+4"
   })
 

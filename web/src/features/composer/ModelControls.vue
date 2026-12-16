@@ -14,9 +14,8 @@ import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
 
 /**
- * The model controls inside the input box: the model (with its Fastmode
- * multiplier) and the thinking level, two buttons that open the same model
- * panel. Drafts and sessions without a running Pi show the model they will
+ * One trigger summarizes the model, thinking level and speed. Drafts and
+ * sessions without a running Pi show the model they will
  * use (models.preview); staged choices win until the first send.
  */
 const props = defineProps<{ tab: Tab | null }>()
@@ -54,7 +53,7 @@ const modelId = computed(() => {
   if (selected.value) return oneLine(selected.value.model)
   return oneLine(meta.value?.model?.id || meta.value?.model?.name)
 })
-const selectedLabel = computed(() => selected.value && new Set(routes.value.map(r => r.backendId)).size > 1 ? oneLine(selected.value.backendName) + ' · ' + modelId.value : modelId.value)
+const bolts = computed(() => fast.value?.value === 'ultrafast' ? 2 : fast.value?.value === 'fast' ? 1 : 0)
 const multiplier = computed(() => {
   const row = fast.value
   if (!row || !fastSuffix(row.value)) return ''
@@ -68,6 +67,13 @@ const thinking = computed(() => {
   }
   return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
 })
+const selection = computed(() => [
+  oneLine(selected.value?.backendName || selected.value?.backendId), modelId.value,
+  oneLine(thinking.value), multiplier.value,
+].filter(Boolean).join(' · '))
+const details = computed(() => currentLabel.value
+  ? t('Next', '下轮') + ': ' + selection.value + '\n' + t('Current', '当前') + ': ' + currentLabel.value
+  : selection.value || t('Select model', '选择模型'))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)
 const routeStatus = ref<'loading' | 'failed' | 'offline' | 'ready'>('loading')
@@ -93,16 +99,13 @@ function closed() {
   closePanel()
   ui.inputFocus++
 }
-
-const control =
-  'flex h-7 min-w-0 items-center gap-1 rounded-control px-1.5 max-md:h-10 max-md:px-2 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted'
 </script>
 
 <template>
   <!-- The panel opens above the controls and stays inside the window. -->
   <Popover
     v-if="tab"
-    class="flex min-w-0"
+    class="col-start-3 row-start-2 flex min-w-0"
     :open="open"
     placement="top"
     panel-class="font-sans"
@@ -110,40 +113,25 @@ const control =
     @update:open="(v) => !v && closePanel()"
   >
     <template #trigger>
-      <div class="flex min-w-0 items-center gap-0.5" data-testid="model-controls">
-        <button
-          type="button"
-          :class="[control, open && 'bg-hover text-fg']"
-          :disabled="readOnly"
-          :title="readOnly ? '' : t('Model and Fastmode (/model)', '模型与 Fastmode（/model）')"
-          :aria-label="t('Model', '模型') + (modelId ? ': ' + modelId : '')"
-          :aria-expanded="open"
-          data-testid="model-button"
-          @click="toggle"
-        >
-          <Icon name="sparkles" :size="13" class="shrink-0" />
-          <span class="min-w-0 truncate font-mono" data-testid="model-name">{{ selectedLabel || t('Select model', '选择模型') }}</span>
-          <span v-if="currentLabel" class="min-w-0 truncate text-caption text-dim max-md:hidden" :title="t('Current settings', '当前设置') + ': ' + currentLabel">({{ t('now', '当前') }}: {{ currentLabel }})</span>
-          <span v-if="multiplier" class="shrink-0 rounded-control bg-accent-soft px-1 font-mono text-caption text-accent" data-testid="model-fast">{{ multiplier }}</span>
-          <Icon v-if="!readOnly" name="chevron-down" :size="11" class="shrink-0 text-dim" />
-        </button>
-        <button
-          v-if="thinking"
-          type="button"
-          :class="[control, 'shrink-0', open && 'bg-hover text-fg']"
-          :disabled="readOnly"
-          :title="readOnly ? '' : t('Thinking level', '思考档位')"
-          :aria-label="t('Thinking level', '思考档位') + ': ' + thinking"
-          :aria-expanded="open"
-          data-testid="thinking-button"
-          @click="toggle"
-        >
-          <Icon name="brain" :size="13" class="shrink-0" />
-          <span class="font-mono">{{ oneLine(thinking) }}</span>
-        </button>
-      </div>
+      <button
+        type="button"
+        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:justify-center max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-1 max-md:py-0.5 max-md:text-caption"
+        :class="open && 'bg-hover text-fg'"
+        :disabled="readOnly"
+        :title="details"
+        :aria-label="t('Model', '模型') + ': ' + details"
+        :aria-expanded="open"
+        data-testid="model-button"
+        @click="toggle"
+      >
+        <span v-if="bolts" class="flex shrink-0 -space-x-1 text-accent" data-testid="model-fast">
+          <Icon v-for="i in bolts" :key="i" name="bolt" :size="12" :stroke="2.4" class="fill-current max-md:size-2.5" />
+        </span>
+        <span class="min-w-0 wrap-anywhere text-left font-normal text-fg" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
+        <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
+      </button>
     </template>
-    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :thinking="thinking" :fast="fast" @close="closed" />
+    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :comparison="currentLabel ? details : ''" :thinking="thinking" :fast="fast" @close="closed" />
     <ModelPanel v-else :tab="tab" @close="closed" />
   </Popover>
 </template>

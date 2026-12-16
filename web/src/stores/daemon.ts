@@ -15,6 +15,7 @@ export const daemon = reactive({
   /** daemon clock minus browser clock, in ms (DaemonInfo.now at connect). */
   skew: 0,
   live: [] as SessionInfo[],
+  loadingLive: false,
   projects: [] as Project[],
   projectsLoaded: false,
   /** false on an older daemon without projects.*: the directory is the project. */
@@ -91,17 +92,21 @@ let liveVersion = 0
 function applyLive(list: SessionInfo[]) {
   liveVersion++
   daemon.live = list
+  daemon.loadingLive = false
   initialLive.value ??= list
 }
 
 export async function refreshLive(): Promise<void> {
   const gen = connection.generation
   const version = ++liveVersion
+  daemon.loadingLive = initialLive.value === null
   try {
     const v = await call(Methods.SessionsLive)
     if (version === liveVersion && gen === connection.generation && connection.state === 'open') applyLive(v.sessions ?? [])
   } catch {
     /* the next sessions.live event replaces it */
+  } finally {
+    if (version === liveVersion) daemon.loadingLive = false
   }
 }
 
@@ -152,6 +157,7 @@ export const installDaemonStore = once(() => {
     daemon.info = null
     daemon.skew = 0
     daemon.live = []
+    daemon.loadingLive = false
     initialLive.value = null
     daemon.projects = []
     daemon.projectsLoaded = false

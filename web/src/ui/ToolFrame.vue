@@ -40,7 +40,7 @@ function activate() {
 <template>
   <div
     class="overflow-hidden"
-    :class="!grouped && ['rounded-card border bg-surface', status === 'error' ? 'border-danger/50' : 'border-line']"
+    :class="!grouped && ['rounded-bubble border bg-surface', status === 'error' ? 'border-danger/50' : 'border-line']"
     :data-tool="name"
     :data-status="status"
     :data-open="open === undefined ? undefined : String(open)"

@@ -199,15 +199,17 @@ try {
     await page.locator('[data-backend="cx"][data-model="fixture-model"]').click();
     assert.doesNotMatch(await ui.screen(),/Next: cx · fixture-model/i)
     assert.equal((await meta(h)).selectedRoute,rt.pi)
-    assert.match(await page.getByTestId('model-controls').innerText(), /now: pi · fixture-model/i);
-    assert.match(await page.getByTestId('model-name').innerText(), /cx · fixture-model/i);
+    const details = await page.getByTestId('model-button').getAttribute('title');
+    assert.match(details, /current: pi · fixture-model/i);
+    assert.match(details, /next: cx · fixture-model/i);
+    assert.equal(await page.getByTestId('model-name').innerText(), 'fixture-model');
     assert.deepEqual(activity(), before);
     assert.notEqual(
         (await call('operations.get', {operationId: slow})).state, 'completed',
         'selection interrupted/waited for source');
     await ui.save('p7-next');
     await page.getByTestId('composer-input').fill(texts.p[10]);
-    await page.getByRole('button', {name: 'Next', exact: true}).click();
+    await page.getByTestId('composer-input').press('Alt+Enter');
     const queued = await until(() => frames.find(v => v.text === texts.p[10]), Boolean, 'queued UI submit');
     assert.equal(queued.state, 'queued');
     await settled(queued.id);

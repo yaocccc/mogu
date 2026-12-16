@@ -80,8 +80,10 @@ const summary = computed(() => props.title + ': ' + [
     <template #trigger>
       <button
         v-if="mode !== 'none'" ref="trigger" type="button"
-        class="touch-manipulation rounded-control text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
-        :class="[footer ? 'flex items-center gap-1 p-0.5 pointer-coarse:min-h-10' : 'block w-full pointer-coarse:min-h-11', open && 'bg-hover']"
+        class="touch-manipulation rounded-control text-left focus-visible:outline-2 focus-visible:outline-accent"
+        :class="footer
+          ? 'flex items-center gap-1 p-0.5 max-md:min-h-10'
+          : ['block w-full hover:bg-hover max-md:min-h-11', open && 'bg-hover']"
         :aria-expanded="open" :aria-label="summary" :aria-controls="open ? id : undefined"
         @click="toggle" @keydown.tab="close"
       >

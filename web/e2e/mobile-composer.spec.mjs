@@ -6,7 +6,7 @@
 // keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, pairPage, send, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, multilineOffset, pairPage, send, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -40,9 +40,17 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await input.getAttribute('enterkeyhint'), 'enter')
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
 
+  const model = page.getByTestId('model-button')
+  const compactHeight = (await box(page, 'composer-box')).height
+  assert.ok(compactHeight === 46 && await model.isVisible(), 'unfocused composer takes one row')
+  assert.equal(await page.getByTestId('composer-status').count(), 0)
+  assert.deepEqual(await model.evaluate(el => [el.offsetHeight, el.clientHeight, getComputedStyle(el).backgroundClip]),
+    [40, 34, 'padding-box'], 'compact model matches the visible send circle with a full touch target')
   // Return types a new line, nothing is sent.
   await input.tap()
   await input.fill('line one')
+  assert.equal((await box(page, 'composer-box')).height, compactHeight)
+  const sendY = (await box(page, 'send')).y
   await input.press('Enter')
   await input.pressSequentially('line two')
   assert.equal(await input.inputValue(), 'line one\nline two')
@@ -54,7 +62,19 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
     assert.ok(b && b.height >= 40 && b.width >= 40, `${id} is too small: ` + JSON.stringify(b))
   }
 
-  // Send sends.
+  const expanded = (await box(page, 'composer-box')).height
+  assert.ok(expanded > compactHeight)
+  assert.ok(Math.abs(await multilineOffset(page)) <= 1, 'multiline caret aligns with the image icon')
+  assert.equal((await box(page, 'send')).y, sendY)
+  assert.ok(await input.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight)))
+  await input.blur()
+  assert.equal((await box(page, 'composer-box')).height, expanded)
+  assert.equal(await input.inputValue(), 'line one\nline two', 'blur keeps the draft')
+
+  // Send without refocusing the input.
+  assert.equal((await box(page, 'send')).width, 40)
+  assert.equal((await page.getByTestId('send').locator('svg').boundingBox()).width, 16)
+  assert.equal((await page.getByTestId('attach').locator('svg').boundingBox()).width, 14)
   await page.getByTestId('send').tap()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.equal(await input.inputValue(), '')
@@ -63,8 +83,56 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await input.fill('/mogu-slow')
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  await page.evaluate(() => document.activeElement.blur())
+  assert.equal(await page.getByRole('button', { name: 'Next', exact: true }).count(), 0)
+  assert.ok(await model.isVisible())
+  await page.getByTestId('header-menu').tap()
+  await page.getByTestId('header-menu-daemon').waitFor()
+  for (const id of ['tab-state', 'run-details', 'composer-status', 'turn-stats', 'working']) {
+    assert.equal(await page.getByTestId(id).count(), 0, 'no phone run details: ' + id)
+  }
+  await page.keyboard.press('Escape')
+  const stats = page.getByTestId('task-stats')
+  await stats.waitFor({ timeout: 4000 })
+  assert.match(await stats.innerText(), /^\d+ turns?/)
+  const left = await box(page, 'task-stats')
+  const right = await box(page, 'header-ctx')
+  assert.ok(left.x < 30 && right.x + right.width >= 360 && right.y < 56, 'stats below, context in the header')
+  assert.equal(await page.getByTestId('task-context').count(), 0, 'no duplicate context below')
+  const ctx = page.getByTestId('header-ctx')
+  assert.match(await ctx.innerText(), /^\d+(?:\.\d+)?%$/)
+  assert.equal(await ctx.locator('svg').count(), 1)
+  assert.ok(right.width >= 40 && right.height >= 40)
+  const detail = page.getByTestId('header-ctx-detail')
+  await ctx.tap()
+  await detail.waitFor({ timeout: 3000 })
+  assert.match(await detail.innerText(), /Context.*%\s+[\d,]+ \/ [\d,]+ tokens/)
+  shots.push(await shot(page, 'mobile-header-context'))
+  await page.getByRole('dialog', { name: 'Context' }).locator('[data-close]').tap()
+  await detail.waitFor({ state: 'detached' })
+  await page.getByTestId('task-time').tap({ timeout: 4000 })
+  assert.equal(await page.getByTestId('run-details').count(), 0)
+  assert.equal(await page.getByTestId('task-metrics').getAttribute('role'), 'status')
+  assert.equal(await model.getByTestId('model-name').innerText(), 'fixture-model')
+  assert.ok(await model.getByTestId('model-thinking').isVisible())
+  assert.ok((await box(page, 'composer-input')).width >= 96)
   const stop = await box(page, 'stop')
-  assert.ok(stop.height >= 40 && stop.width >= 40, 'stop is too small: ' + JSON.stringify(stop))
+  const queuedSend = await box(page, 'send')
+  assert.equal(stop.width, 40)
+  assert.equal(stop.height, 40)
+  const modelRect = await model.boundingBox()
+  assert.equal(stop.x - modelRect.x - modelRect.width, 0, 'model and stop touch targets meet without overlapping')
+  assert.equal(queuedSend.x - stop.x - stop.width, 0, 'transparent edges give both pairs a 6px visual gap')
+  assert.equal(queuedSend.width, 40)
+  assert.equal(queuedSend.height, 40)
+  assert.equal((await page.getByTestId('stop').locator('span').boundingBox()).width, 10)
+  for (const id of ['stop', 'send']) {
+    const circle = await page.getByTestId(id).evaluate(el => {
+      const style = getComputedStyle(el)
+      return [el.clientWidth, style.backgroundClip, parseFloat(style.borderRadius) >= 20]
+    })
+    assert.deepEqual(circle, [34, 'padding-box', true], id + ' has a smaller circle inside the touch target')
+  }
   shots.push(await shot(page, 'mobile-composer-busy'))
   await page.getByTestId('stop').tap()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
@@ -76,7 +144,8 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await input.fill(Array.from({ length: 60 }, (_, i) => 'draft line ' + i).join('\n'))
   await page.waitForTimeout(100)
   const area = await box(page, 'composer-input')
-  assert.ok(area.height <= 420 * 0.3 + 1, 'the draft grows past the visible viewport: ' + area.height)
+  assert.ok(area.height > 40 && area.height <= 420 * 0.3 + 1, 'long drafts grow up to the keyboard-aware limit')
+  await shot(page, 'mobile-composer-long')
   assert.ok(await input.evaluate((el) => el.scrollHeight > el.clientHeight), 'the long draft does not scroll inside the box')
   let sendBox = await box(page, 'send')
   assert.ok(sendBox.y + sendBox.height <= 420, 'Send is under the keyboard: ' + JSON.stringify(sendBox))
@@ -117,28 +186,39 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
 test('320px phone in Chinese: nothing overflows, controls stay visible', { timeout: 60000 }, async () => {
   const { context, page, errors } = await phone(320, 'zh-CN')
   const input = page.getByTestId('composer-input')
-  assert.equal(await input.getAttribute('placeholder'), '给 pi 发消息…  /  @')
+  assert.equal(await input.getAttribute('placeholder'), '发送消息')
   await input.tap()
+  await input.fill('这个长句子无需手动换行也会自动折行并将输入区移到按钮上方。')
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientHeight >= 48)
   await input.fill('你好\n第二行')
   const layout = await page.evaluate(() => {
     const r = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().toJSON()
-    return { overflow: document.documentElement.scrollWidth - innerWidth, send: r('send'), model: r('model-button'), attach: r('attach'), box: r('composer-box') }
+    return { overflow: document.documentElement.scrollWidth - innerWidth, send: r('send'), model: r('model-button'), attach: r('attach'), input: r('composer-input') }
   })
   assert.ok(layout.overflow <= 0, 'sideways scroll: ' + JSON.stringify(layout))
   for (const k of ['send', 'model', 'attach']) assert.ok(layout[k].right <= 320 && layout[k].left >= 0 && layout[k].height >= 40, k + ': ' + JSON.stringify(layout))
+  assert.equal(await page.getByTestId('model-name').innerText(), 'fixture-model')
+  assert.ok(layout.input.bottom <= layout.attach.top && layout.input.width > layout.send.left - layout.attach.left)
+  assert.ok(layout.attach.right <= layout.model.left && layout.model.right <= layout.send.left)
   const shotPath = await shot(page, 'mobile-composer-320-zh')
   await page.getByTestId('send').tap()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  // A fresh fixture draft has no selected effort; the session reports medium.
+  assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
+  await shot(page, 'mobile-composer-320-model')
   assert.deepEqual(errors, [])
   console.log('screenshots', shotPath)
   await context.close()
 })
 
-test('landscape touch phone: Enter adds a line, Enter in completion inserts', { timeout: 60000 }, async () => {
+test('wide touch viewport: full toolbar, Enter adds a line, Enter in completion inserts', { timeout: 60000 }, async () => {
   // Pair directly in landscape: the form must scroll to Pair, then the page enters the daemon.
   const { context, page, errors } = await phone(844, 'en-US', 390)
   const input = page.getByTestId('composer-input')
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
+  assert.ok(await page.getByTestId('model-button').isVisible())
+  assert.ok(await page.getByTestId('tab-title').isVisible())
+  assert.equal(await page.getByTestId('footer-hint').count(), 0)
   await input.tap()
   await input.fill('landscape one')
   await input.press('Enter')
@@ -154,6 +234,72 @@ test('landscape touch phone: Enter adds a line, Enter in completion inserts', { 
   assert.equal(await userTurns(page, '/mod'), 0, 'Enter in the completion list sent')
   assert.deepEqual(errors, [])
   await context.close()
+})
+
+test('the same widths select the same layout with mouse and touch, including after resize', async t => {
+  for (const touch of [false, true]) {
+    const { page, context, errors } = touch ? await phone(767) : await site.open({ width: 767, height: 844 })
+    t.after(() => context.close())
+    const input = page.getByTestId('composer-input')
+    await input.fill('short draft')
+    await input.blur()
+    const drawer = page.getByTestId('show-sidebar')
+    for (const [width, height] of [[767, 844], [768, 844], [844, 390], [844, 980], [390, 844]]) {
+      const narrow = width < 768
+      const label = width + 'x' + height + (touch ? ' touch' : ' mouse')
+      await page.setViewportSize({ width, height })
+      // The title now exists on both layouts. Wait for the breakpoint change
+      // and the line probe's ResizeObserver before measuring the editor.
+      await page.getByTestId('composer-status').waitFor({ state: narrow ? 'detached' : 'attached', timeout: 5000 })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.ok(await page.getByTestId('model-button').isVisible(), label)
+      assert.equal((await box(page, 'composer-box')).height, 46, label)
+      assert.equal(await page.getByTestId('composer-status').count(), narrow ? 0 : 1, label)
+      assert.equal(await page.getByTestId('footer-hint').count(), 0, label)
+      assert.equal(await drawer.isVisible(), narrow, label)
+      assert.equal((await box(page, 'send')).width, narrow ? 40 : 32, label)
+      assert.equal((await box(page, 'new-session')).width, narrow ? 40 : 36, label)
+      assert.equal(await input.inputValue(), 'short draft', label)
+      assert.ok(await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth), label + ' overflow')
+      if (width === 767) await drawer.click()
+    }
+    assert.deepEqual(errors, [])
+  }
+})
+
+test('Appearance saves one Enter preference across resize and reload', async t => {
+  for (const mobile of [false, true]) {
+    const { context, page, errors } = mobile ? await phone(390) : await site.open()
+    t.after(() => context.close())
+    const input = page.getByTestId('composer-input')
+    const key = mobile ? 'phone' : 'desktop'
+    const expected = mobile ? 'send' : 'enter'
+    assert.equal(await input.getAttribute('enterkeyhint'), mobile ? 'enter' : 'send')
+    if (mobile) await page.getByTestId('show-sidebar').tap()
+    await page.getByTestId('open-settings').click()
+    const choice = mobile ? 'Send' : 'New line'
+    assert.equal(await page.getByRole('radiogroup', { name: 'Enter key' }).count(), 1)
+    await page.getByTestId('setting-enter').getByRole('radio', { name: choice, exact: true }).click()
+    assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:enterNewline')), String(!mobile))
+    assert.equal(await input.getAttribute('enterkeyhint'), expected)
+    await closeSettings(page)
+    await page.setViewportSize(mobile ? { width: 844, height: 390 } : { width: 390, height: 844 })
+    assert.equal(await input.getAttribute('enterkeyhint'), expected)
+    await page.reload()
+    await input.waitFor({ timeout: 15000 })
+    assert.equal(await input.getAttribute('enterkeyhint'), expected)
+    await input.fill('custom ' + key)
+    await input.press('Enter')
+    if (!mobile) {
+      assert.equal(await input.inputValue(), 'custom desktop\n')
+      assert.equal(await userTurns(page, 'custom desktop'), 0)
+      await page.getByTestId('send').click()
+    }
+    await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+    assert.equal(await input.inputValue(), '')
+    assert.ok(await userTurns(page, 'custom ' + key) >= 1)
+    assert.deepEqual(errors, [])
+  }
 })
 
 test('desktop keeps Enter to send', { timeout: 60000 }, async () => {

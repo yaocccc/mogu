@@ -362,7 +362,7 @@ describe('daemon plugins', () => {
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
   })
 
-  it('prefers builtins over plugins and plugins over Pi, including Next while busy', async () => {
+  it('prefers builtins over plugins and plugins over Pi, including Alt+Enter while busy', async () => {
     const env = await setup(false, ['tools.new', 'tools.review'])
     env.daemonStore.daemon.info!.features!.push('modelRoutesV1')
     const tab = await liveTab(env, 'h-plugins', { busy: true, intents: ['steer', 'next'] })
@@ -379,7 +379,8 @@ describe('daemon plugins', () => {
     expect(w.get('[data-label="/new"]').text()).toContain('mogu')
     expect(w.find('[data-label="/tools.new"]').exists()).toBe(true)
     await type(w, '/review pending')
-    await w.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
+    expect(w.findAll('button').some(b => b.text() === 'Next')).toBe(false)
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.review', args: 'pending' })
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     await type(w, '/tools.new')
@@ -798,13 +799,16 @@ describe('session.editor and the model panel', () => {
     await flush()
     click('[data-backend="cx"]')
     await flush()
-    expect(w.get('[data-testid=model-name]').text()).toBe('Codex · m')
-    expect(w.get('[data-testid=model-controls]').text()).toContain('Pi · m')
-    await w.get('[data-testid=thinking-button]').trigger('click')
+    expect(w.get('[data-testid=model-name]').text()).toBe('m')
+    const trigger = w.get('[data-testid=model-button]')
+    expect(trigger.attributes('title')).toContain('Codex · m')
+    expect(trigger.attributes('title')).toContain('Pi · m')
+    await trigger.trigger('click')
     await env.reply(Methods.SessionModels,catalog)
+    expect(document.querySelector('[data-testid=model-comparison]')?.textContent).toBe(trigger.attributes('title'))
     slide(0)
     await flush()
-    expect(w.get('[data-testid=thinking-button]').text()).toBe('low')
+    expect(w.get('[data-testid=model-thinking]').text()).toBe('low')
     expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     await type(w,'next request')
@@ -849,7 +853,7 @@ describe('session.editor and the model panel', () => {
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-model')
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('medium')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('medium')
     await w.get('[data-testid="model-button"]').trigger('click')
     await flush()
     await env.reply(Methods.SessionModels, { models: [{ id: 'fixture-model', provider: 'test' }, { id: 'fixture-second', provider: 'test' }], current: { id: 'fixture-model', provider: 'test' } })
@@ -886,7 +890,8 @@ describe('session.editor and the model panel', () => {
     expect(status()).toMatch(/No usable models|没有可用模型/)
     expect(status()).toMatch(/mogud doctor.*Pi.*Codex/)
     if (routed) {
-      click('[data-testid="model-panel"] button[aria-label]')
+      await w.get('[data-testid="model-button"]').trigger('click')
+      expect(document.querySelector('[data-testid="model-panel"]')).toBeNull()
       await w.get('[data-testid="model-button"]').trigger('click')
       await env.fail(Methods.ModelsPreview, 'backend')
       expect(status()).toMatch(/Could not load models|无法加载模型/)
@@ -901,7 +906,7 @@ describe('session.editor and the model panel', () => {
     const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low', models: [{ id: 'p1', provider: 'test', levels: ['off', 'low'] }, { id: 'p2', provider: 'test' }] }
     await env.reply(Methods.ModelsPreview, preview)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p1')
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
     env.state.openPanel(tab)
     await flush()
     await env.reply(Methods.ModelsPreview, preview)
@@ -915,7 +920,7 @@ describe('session.editor and the model panel', () => {
     expect(tab.staged.thinking).toBeUndefined()
     expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
-    expect(w.find('[data-testid="thinking-button"]').exists()).toBe(false)
+    expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
     await w.get('[data-testid="model-button"]').trigger('click')
     await env.reply(Methods.ModelsPreview, preview)
     expect(document.querySelector('[data-testid="thinking-levels"]')).toBeNull()
@@ -927,8 +932,8 @@ describe('session.editor and the model panel', () => {
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     expect(w.get('[data-testid="model-name"]').text()).toBe('gpt-x')
-    expect(w.get('[data-testid="model-fast"]').text()).toBe('x2.5')
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     env.state.openPanel(tab)
     await flush()
     await env.reply(Methods.SessionModels, { models: [{ id: 'gpt-x', provider: 'openai-codex' }], current: { id: 'gpt-x', provider: 'openai-codex' } })
@@ -994,7 +999,7 @@ describe('route panel', () => {
     wrappers.push(w)
     const second = env.store.send(tab.id, 'second')
     await env.reply(Methods.SessionModels, { routes: [route] })
-    expect(w.get('[data-testid="model-fast"]').text()).toBe('fast')
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     await submit('L', 'fast')
     expect(await second).toBe(true)
     for (const behavior of ['steer', 'followUp'] as const) {
@@ -1073,7 +1078,7 @@ describe('route panel', () => {
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('fast')
     click('[data-speed="ultrafast"]')
     await flush()
-    expect(w.get('[data-testid="model-fast"]').text()).toBe('ultrafast')
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(2)
     expect(env.pending(Methods.FastSet)).toBeUndefined()
     const sent = env.store.send(tab.id, 'hello')
     const req = env.pending(Methods.SessionSubmit)?.params as {operationId:string;speed:string}
@@ -1092,7 +1097,7 @@ describe('route panel', () => {
     wrappers.push(w)
     const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
     await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['low', 'high'] }] })
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     const sent = env.store.send(tab.id, 'draft')
     await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['medium'] }] })
     const created = await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', selectedRoute: 'r' } })
@@ -1114,7 +1119,7 @@ describe('route panel', () => {
     const sent = env.store.send(tab.id, 'next')
     const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
     await env.reply(Methods.SessionModels, { routes: [{ ...route, thinking: ['off'] }] })
-    expect(w.find('[data-testid="thinking-button"]').exists()).toBe(false)
+    expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
     const req = env.pending(Methods.SessionSubmit)?.params as { operationId: string }
     expect(req).toMatchObject({ routeId: 'r', thinking: '', intent: 'next' })
     await env.reply(Methods.SessionSubmit, { logicalId: 'L', operationId: req.operationId, state: 'accepted' })
@@ -1149,13 +1154,14 @@ describe('route panel', () => {
     const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
     await env.reply(Methods.ModelsPreview, { routes: [codex, pi], defaultRoute: codex.routeId, thinking: 'low' })
     await w.get('[data-testid="model-button"]').trigger('click')
-    expect(w.get('[data-testid="model-fast"]').text()).toBe('x2.5')
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
+    expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('x2.5')
     const selected = (selector: string) => document.querySelector(selector + ' [aria-pressed="true"]')!
     expect(selected('[data-testid="fastmode"]').textContent?.trim()).toBe('fast x2.5')
     expect(selected('[data-testid="fastmode"]').classList.contains('border-accent')).toBe(true)
     expect(slider().getAttribute('aria-valuetext')).toBe('high')
     slide(0); await flush()
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
     expect(slider().getAttribute('aria-valuetext')).toBe('low')
     expect(document.activeElement).toBe(document.querySelector('[data-testid="model-panel"]'))
     slider().focus()
@@ -1174,7 +1180,7 @@ describe('route panel', () => {
     expect(tab.staged.thinking).toBe('high')
     click('[data-filter="cx"]'); await flush(); click('[data-backend="cx"]'); await flush()
     expect(tab.staged.thinking).toBe('low')
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
   })
 
   it('restores only successful choices on routed sessions and checks current support', async () => {
@@ -1433,7 +1439,7 @@ describe('model panel keys and remembered group', () => {
 })
 
 describe('controls inside the box, state under it', () => {
-  it('keeps the environment out of the box and shows it in the status line', async () => {
+  it('shows context and Git in the desktop header instead of the composer', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h20', {
       model: { id: 'fixture-model', provider: 'test' },
@@ -1443,19 +1449,23 @@ describe('controls inside the box, state under it', () => {
     })
     const w = mountComposer(env, tab)
     const box = w.get('[data-testid="composer-box"]')
-    for (const id of ['attach', 'model-button', 'thinking-button', 'send']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(true)
-    for (const id of ['footer-ctx', 'footer-branch', 'footer-hint']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(false)
+    for (const id of ['attach', 'model-button', 'model-thinking', 'send']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(true)
+    for (const id of ['header-ctx', 'header-branch', 'footer-hint']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(false)
     const status = w.get('[data-testid="composer-status"]')
     expect(status.findAll('button')).toHaveLength(0)
-    const ctx = status.get('[data-testid="footer-ctx"]')
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    const ctx = header.get('[data-testid="header-ctx"]')
+    expect(status.find('[data-testid="header-ctx"]').exists()).toBe(false)
     expect(ctx.attributes('data-level')).toBe('warning')
     expect(ctx.text()).toContain('80.0%')
     expect(ctx.attributes('aria-label')).toContain('160,000 / 200,000')
-    expect(status.get('[data-testid="footer-branch"]').text()).toContain('main')
-    expect(status.get('[data-testid="footer-git-changes"]').text().replace(/\s+/g, ' ')).toBe('+12 −4')
-    expect(status.get('[data-testid="footer-hint"]').text()).toContain('Enter')
-    // The thinking level opens the same model panel.
-    await w.get('[data-testid="thinking-button"]').trigger('click')
+    expect(status.find('[data-testid="header-branch"]').exists()).toBe(false)
+    expect(header.get('[data-testid="header-branch"]').text()).toContain('main')
+    expect(header.get('[data-testid="header-git-changes"]').text().replace(/\s+/g, ' ')).toBe('+12 −4')
+    expect(status.text()).not.toMatch(/Enter|换行/)
+    expect(box.get('[data-testid="model-button"]').find('[data-testid="model-thinking"]').exists()).toBe(true)
+    await w.get('[data-testid="model-thinking"]').trigger('click')
     expect(env.state.composer.panelTab).toBe(tab.id)
   })
 
@@ -1466,20 +1476,25 @@ describe('controls inside the box, state under it', () => {
   ] as const)('shows Codex context with %i used and window %i without a supplied percentage', async (contextTokens, contextWindow, label, level) => {
     const env = await setup()
     const tab = await liveTab(env, 'cx', { source: 'codex', stats: { contextTokens, contextWindow } as never })
-    const ctx = mountComposer(env, tab).get('[data-testid="footer-ctx"]')
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    const ctx = header.get('[data-testid="header-ctx"]')
     expect(ctx.text()).toContain(label)
     expect(ctx.attributes('data-level')).toBe(level)
     expect(ctx.attributes('aria-label')).not.toMatch(/—|\/ 0 tokens/)
   })
 
-  it('hides unknown context use and changes the hints while a run works', async () => {
+  it('hides unknown context use and keyboard hints while a run works', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h21', { busy: true, status: 'working', git: { branch: 'dev' } })
     const w = mountComposer(env, tab)
     const status = w.get('[data-testid="composer-status"]')
-    expect(status.find('[data-testid="footer-ctx"]').exists()).toBe(false)
-    expect(status.find('[data-testid="footer-git-changes"]').exists()).toBe(false)
-    expect(status.get('[data-testid="footer-hint"]').text()).toMatch(/Esc/)
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    expect(header.find('[data-testid="header-ctx"]').exists()).toBe(false)
+    expect(header.get('[data-testid="header-branch"]').text()).toBe('dev')
+    expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
+    expect(status.text()).not.toMatch(/Esc|Enter/)
   })
 })
 

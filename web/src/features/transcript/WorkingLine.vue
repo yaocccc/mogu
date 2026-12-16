@@ -2,13 +2,14 @@
 import { useClock } from '@/ui/timing'
 import { computed } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { tabMeta } from '@/stores/sessions'
+import { isBusy, tabMeta } from '@/stores/sessions'
 import { daemonNow } from '@/stores/daemon'
 import { COLUMN_CLASS } from '@/ext'
+import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { Icon } from '@/ui'
-import { timeOf, workingParts } from './stats'
+import { Icon, Region } from '@/ui'
+import { timeOf, workingParts } from '@/lib/working'
 
 /**
  * The state of the tab's run, like the terminal client's working line: live
@@ -22,7 +23,7 @@ import { timeOf, workingParts } from './stats'
 const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => tabMeta(props.tab))
 
-const now = useClock(1000, daemonNow, () => !!(meta.value?.working?.active || meta.value?.busy))
+const now = useClock(1000, daemonNow, () => !narrow.value && !!(meta.value?.working?.active || meta.value?.busy))
 
 type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string; parts?: string[] } | null
 
@@ -32,7 +33,7 @@ const line = computed<Line>(() => {
   const m = meta.value
   const tab = props.tab
   if (!tab) return null
-  if (tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
+  if (!narrow.value && tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
   if (!m || tab.phase !== 'ready') return null
   if (m.readOnly) {
     // An owner reported by the daemon is shown as received; other read-only
@@ -42,6 +43,7 @@ const line = computed<Line>(() => {
     return { kind: m.busy ? 'spin' : 'muted', text }
   }
   if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
+  if (narrow.value) return null
   if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   const w = m.working
   if (w?.active) return metrics('spin', workingParts(w, now.value, true))
@@ -71,6 +73,11 @@ const line = computed<Line>(() => {
           ></template
         ><template v-else>{{ line.text }}</template></span
       >
+    </div>
+  </div>
+  <div v-else-if="narrow && isBusy(tab)" class="min-w-0 shrink-0" :class="COLUMN_CLASS" data-testid="task-row">
+    <div class="px-1 py-0.5">
+      <Region id="composer.metrics" single :tab="tab" inline />
     </div>
   </div>
 </template>

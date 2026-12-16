@@ -1,11 +1,9 @@
-// Phone navigation against sandbox mogud (fake Pi): the header names the
-// connected daemon and starts a new session without the drawer, keeping the
-// project's draft; drawer rows and their actions are touch-sized and shown
-// without hover; long names never overflow at 320 or 390 px; and a session of
-// another daemon is named for its own machine, not the workspace's.
+// Phone navigation against sandbox mogud (fake Pi): actions-only menu,
+// project drafts, touch-sized drawer, and the active daemon's identity
+// in the accessible header description when viewing a different machine.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, pairForm, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { env, holdRow, launch, open, pairForm, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -57,14 +55,35 @@ async function headerFits(page, width) {
   const r = await page.getByTestId('main-header').evaluate((h) => ({
     overflow: h.scrollWidth - h.clientWidth,
     right: Math.max(...[...h.querySelectorAll('button,h1')].map((e) => e.getBoundingClientRect().right)),
-    nameClipped: (() => {
-      const n = h.querySelector('[data-testid="connection-name"]')
-      return n ? n.scrollWidth > n.clientWidth : null
-    })(),
-    title: h.querySelector('[data-testid="tab-title"]')?.clientWidth ?? 0,
+    floating: getComputedStyle(h).position === 'absolute',
+    title: h.querySelector('h1') !== null,
   }))
   assert.ok(r.overflow <= 0 && r.right <= width, `header overflows at ${width}px: ` + JSON.stringify(r))
-  return r
+  assert.ok(r.floating && r.title, 'the title floats over the conversation')
+  const trigger = page.getByTestId('header-menu')
+  const toggle = await box(page.getByTestId('show-sidebar'))
+  for (const control of [page.getByTestId('show-sidebar'), trigger]) {
+    assert.equal(await control.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  }
+  const name = await box(trigger.getByTestId('tab-title'))
+  const arrow = await box(trigger.locator('svg'))
+  assert.ok(name.x >= toggle.x + toggle.width && name.x + name.width <= arrow.x + 1)
+  assert.equal(await page.getByTestId('header-new-session').count(), 0)
+  assert.equal(await page.getByTestId('header-cwd').count(), 0)
+  assert.equal(await page.getByTestId('header-branch').count(), 0)
+}
+
+async function startNew(page) {
+  await more(page)
+  await page.getByTestId('header-menu-new').click()
+}
+
+async function more(page) {
+  await page.getByTestId('header-menu').click()
+  await page.getByTestId('header-menu-daemon').waitFor({ timeout: 5000 })
+  const menu = page.getByRole('menu')
+  assert.ok(await menu.evaluate(el => [...el.children].every(child => child.matches('button[role="menuitem"]'))))
+  assert.equal(await menu.locator('h1, [data-testid="header-cwd"], [data-testid="connection-name"]').count(), 0)
 }
 
 async function openDrawer(page) {
@@ -78,37 +97,54 @@ async function closeDrawer(page) {
   await page.waitForTimeout(300)
 }
 
-test('phone header: daemon name, new session keeps the draft, touch-sized drawer', async () => {
+test('phone header: title menu, new session keeps the draft, touch-sized drawer', async () => {
   const shots = []
   const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
   await project(page)
   await page.getByTestId('home').waitFor()
 
-  // The header names the daemon beside its dot and offers a new session.
-  await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === 'localhost', 10000, 'daemon name')
-  assert.equal(await page.getByTestId('connection-status').getAttribute('data-elsewhere'), null)
-  for (const id of ['show-sidebar', 'header-new-session', 'header-menu']) await assertTouch(page.getByTestId(id), id)
-  assert.ok((await box(page.getByTestId('connection-status'))).height >= TOUCH)
   await headerFits(page, 390)
+  await more(page)
+  assert.match(await page.getByTestId('main-header').getAttribute('aria-description'), /localhost/)
+  for (const id of ['show-sidebar', 'header-menu', 'header-menu-new']) await assertTouch(page.getByTestId(id), id)
+  await page.keyboard.press('Escape')
 
   // A session, then New session from the header: the composer is the project's draft.
   await send(page, 'PHONE_FIRST')
   await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
   const file = await activeFile(page)
-  assert.equal(await page.getByTestId('header-new-session').getAttribute('aria-current'), null)
-  await page.getByTestId('header-new-session').click()
+  const ctx = page.getByTestId('header-ctx')
+  await ctx.waitFor({ timeout: 5000 })
+  await headerFits(page, 390)
+  assert.match(await ctx.innerText(), /^\d+(?:\.\d+)?%$/)
+  await ctx.click()
+  const detail = page.getByTestId('header-ctx-detail')
+  await detail.waitFor({ timeout: 3000 })
+  assert.match(await detail.innerText(), /tokens/)
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'detached' })
+  await startNew(page)
   await page.getByTestId('home').waitFor({ timeout: 5000 })
-  assert.equal(await page.getByTestId('header-new-session').getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByTestId('tab-title').innerText(), 'New session')
   await input(page).fill('PHONE_DRAFT')
 
   // Back to the session from the drawer, and to the draft again from the header.
   await openDrawer(page)
   const entry = page.locator(`[data-testid="active-entry"][title="${file}"]`)
   await entry.first().waitFor({ timeout: 10000 })
+  const search = page.getByTestId('open-resume')
+  const create = page.getByTestId('new-session')
+  const searchIcon = await box(search.locator('svg'))
+  const createIcon = await box(create.locator('svg'))
+  assert.equal(createIcon.width, 20)
+  assert.equal(searchIcon.width, 20)
+  assert.equal(createIcon.x - searchIcon.x, 40, 'each drawer icon is centered in its touch target')
+  assert.equal(await create.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  for (const id of ['header-ctx', 'header-menu']) assert.equal(await page.getByTestId(id).isVisible(), false)
   shots.push(await shot(page, 'mobile-nav-drawer'))
 
   // Drawer controls are touch-sized and visible without hover.
-  for (const id of ['new-session', 'open-resume', 'project-button', 'active-close', 'history-more', 'recent-fold', 'open-settings']) {
+  for (const id of ['new-session', 'open-resume', 'project-button', 'active-close', 'recent-fold', 'open-settings']) {
     const el = page.getByTestId(id).first()
     if (!(await el.count())) continue
     const b = await box(el)
@@ -128,7 +164,7 @@ test('phone header: daemon name, new session keeps the draft, touch-sized drawer
   await entry.first().click()
   await userMessage(page, 'PHONE_FIRST').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('show-sidebar').isVisible(), true, 'the drawer closes after picking')
-  await page.getByTestId('header-new-session').click()
+  await startNew(page)
   await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'PHONE_DRAFT', 5000, 'the kept draft')
   shots.push(await shot(page, 'mobile-nav-header-390'))
 
@@ -137,37 +173,38 @@ test('phone header: daemon name, new session keeps the draft, touch-sized drawer
   await page.getByTestId('project-button').click()
   await page.getByTestId('project-list').waitFor()
   assert.ok((await box(page.getByTestId('project-row').first())).height >= 44, 'project row')
-  await assertTouch(page.getByTestId('project-more').first(), 'project-more')
+  assert.equal(await page.getByTestId('project-more').first().evaluate(e => getComputedStyle(e).opacity), '0')
+  await holdRow(page, page.getByTestId('project-row').first())
+  await page.getByTestId('menu-pin').waitFor({ timeout: 3000 })
+  await page.keyboard.press('Escape')
   assert.ok((await box(page.getByTestId('project-add'))).height >= 44, 'project add')
   await page.keyboard.press('Escape')
   await closeDrawer(page)
 
-  // 320 px, long names (English and CJK) and a running state: still no overflow.
+  // At 320px both the title and the menu fit.
   await page.setViewportSize({ width: 320, height: 640 })
   await page.waitForTimeout(200)
-  for (const long of ['very-long-daemon-host-name.example.internal', '非常长的守护进程机器名称用于测试截断效果']) {
-    await page.evaluate((text) => {
-      document.querySelector('[data-testid="connection-name"]').textContent = text
-      document.querySelector('[data-testid="tab-title"]').textContent = text + ' ' + text
-    }, long)
-    const r = await headerFits(page, 320)
-    assert.equal(r.nameClipped, true, 'a long daemon name is not truncated')
-    assert.ok(r.title >= 24, 'the title lost all its room: ' + JSON.stringify(r))
-  }
+  await headerFits(page, 320)
+  await more(page)
+  const menu = await box(page.getByRole('menu'))
+  assert.ok(menu.x >= 0 && menu.x + menu.width <= 320)
   shots.push(await shot(page, 'mobile-nav-header-320'))
+  await page.keyboard.press('Escape')
   await openDrawer(page)
   const drawer = await page.getByTestId('sidebar-list').evaluate((l) => l.scrollWidth - l.clientWidth)
   assert.ok(drawer <= 0, 'the drawer list scrolls sideways')
   shots.push(await shot(page, 'mobile-nav-drawer-320'))
   await closeDrawer(page)
 
-  // Desktop keeps its header: no phone-only controls, a 28px dot button.
+  // The desktop title still opens session actions without a status dot.
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.waitForTimeout(200)
   assert.equal(await page.getByTestId('header-new-session').count(), 0)
   assert.equal(await page.getByTestId('connection-name').count(), 0)
-  const dot = await box(page.getByTestId('connection-status'))
-  assert.ok(dot.width === 28 && dot.height === 28, 'desktop connection button ' + JSON.stringify(dot))
+  assert.equal(await page.getByTestId('connection-status').count(), 0)
+  await page.getByTestId('header-menu').click()
+  await page.getByTestId('header-menu-daemon').click()
+  await page.getByTestId('daemon-panel').waitFor({ timeout: 5000 })
 
   assert.deepEqual(errors, [])
   console.log('screenshots', shots.join(' '))
@@ -183,14 +220,16 @@ test('phone header names the machine of a session viewed from another daemon', a
     await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
     const fileA = await activeFile(page)
 
-    // Add daemon B from the header's daemon button.
-    await page.getByTestId('connection-status').click()
+    // Add daemon B from More.
+    await more(page)
+    await page.getByTestId('header-menu-daemon').click()
     await page.getByTestId('daemon-panel').waitFor({ timeout: 5000 })
     await page.getByTestId('daemon-add').click()
     await page.getByTestId('connect-url').fill(b.url)
     await pairForm(page, b)
     const nameB = 'localhost:' + new URL(b.url).port
-    await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'daemon B in the header')
+    const description = () => page.getByTestId('main-header').getAttribute('aria-description')
+    assert.ok((await description()).includes(nameB))
     await closeDrawer(page)
     await project(page, 'Beta')
     await input(page).waitFor({ timeout: 10000 })
@@ -202,19 +241,16 @@ test('phone header names the machine of a session viewed from another daemon', a
     await closeDrawer(page)
     // Both daemons are "localhost" here: the port tells them apart.
     const nameA = 'localhost:' + new URL(env.url).port
-    let shown = ''
-    await waitBeforeDeadline(async () => (shown = (await page.getByTestId('connection-name').innerText()).trim()) === nameA, 10000, 'daemon A in the header, not ' + JSON.stringify(shown))
-    const status = page.getByTestId('connection-status')
-    assert.equal(await status.getAttribute('data-elsewhere'), 'true')
-    assert.ok(await page.getByTestId('connection-elsewhere').isVisible())
-    assert.match(await status.getAttribute('aria-label'), new RegExp(nameA + '.*workspace on ' + nameB))
     await headerFits(page, 390)
+    await more(page)
+    await waitBeforeDeadline(async () => (await description()).includes(nameA), 10000, 'daemon A for the viewed session')
+    assert.match(await description(), new RegExp(nameA + '.*workspace on ' + nameB))
     const elsewhere = await shot(page, 'mobile-nav-elsewhere')
 
     // Back to B's work: the marker goes.
-    await page.getByTestId('header-new-session').click()
-    await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'back to B')
-    assert.equal(await status.getAttribute('data-elsewhere'), null)
+    await page.keyboard.press('Escape')
+    await startNew(page)
+    await waitBeforeDeadline(async () => (await description()).includes(nameB) && !(await description()).includes(nameA), 15000, 'back to B')
     assert.deepEqual(errors, [])
     console.log('screenshot', elsewhere)
     await context.close()

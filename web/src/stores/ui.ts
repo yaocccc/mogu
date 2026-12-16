@@ -3,7 +3,7 @@ import type { ToolCardProps } from '@/ext'
 import { truncate } from '@/lib/format'
 import { copyText } from '@/lib/clipboard'
 import { language, isLanguage, t, type Language } from '@/lib/i18n'
-import { narrow } from '@/lib/media'
+import { narrow, phoneKeyboard } from '@/lib/media'
 import { localId } from '@/lib/id'
 import { isThemeId, themeInfo, type ThemeId } from '@/styles/themes'
 import { loadPref, savePref } from './prefs'
@@ -67,6 +67,7 @@ export const ui = reactive({
   sidebarWidth: 288,
   /** Show the model's thinking in transcripts (saved; Settings). */
   showThinking: true,
+  enterNewline: phoneKeyboard.value,
   /** Widest the conversation column gets, in px (saved). */
   columnWidth: 900 as ColumnWidth,
   inspectorWidth: 440,
@@ -128,7 +129,7 @@ export function applyTheme(): void {
   }
 }
 
-function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' | 'columnWidth'>(key: K, apply?: () => void) {
+function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' | 'columnWidth' | 'enterNewline'>(key: K, apply?: () => void) {
   return (value: typeof ui[K]) => {
     ui[key] = value
     savePref(key, value)
@@ -141,6 +142,7 @@ export const setSidebarSide = preference('sidebarSide')
 export const setSidebarHidden = preference('sidebarHidden')
 /** Show or hide thinking in every transcript, including Worker recordings. */
 export const setShowThinking = preference('showThinking')
+export const setEnterNewline = preference('enterNewline')
 /** The column follows --mg-column on <html> (see COLUMN_CLASS in src/ext). */
 export const setColumnWidth = preference('columnWidth', applyColumnWidth)
 
@@ -172,6 +174,9 @@ export function loadUIPrefs(): void {
   ui.sidebarSide = loadPref<unknown>('sidebarSide', 'left') === 'right' ? 'right' : 'left'
   ui.sidebarHidden = loadPref<unknown>('sidebarHidden', false) === true
   ui.showThinking = loadPref<unknown>('showThinking', true) !== false
+  // Device capabilities only select the initial default, never a different saved preference.
+  const enter = loadPref<unknown>('enterNewline', null)
+  ui.enterNewline = typeof enter === 'boolean' ? enter : phoneKeyboard.value
   const cw = loadPref<unknown>('columnWidth', DEFAULT_COLUMN_WIDTH)
   ui.columnWidth = isColumnWidth(cw) ? cw : DEFAULT_COLUMN_WIDTH
   for (const pane of ['sidebar', 'inspector'] as const) {

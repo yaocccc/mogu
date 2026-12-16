@@ -9,6 +9,7 @@ import { autoName, hostPort, isLoopbackURL } from '@/lib/daemonurl'
  * Plan usage lives in src/lib/quota.ts.
  */
 
+export const RECENT_PREVIEW = 5
 export type RowState = 'working' | 'waiting' | ''
 
 export interface HistoryRow {
@@ -246,17 +247,12 @@ export const RING_SIZE = 28
 /** Radius of a plan usage ring, in SVG units of its RING_SIZE view box. */
 export const RING_RADIUS = 11.5
 
-/**
- * visibleRings is how many rings fit beside the daemon name in a footer of
- * the given width (CSS px): a ring and its gap take 30px, and when some
- * plans are left out one slot becomes the "+N" ring.
- */
+/** Up to three slots, reserving the last for "+N" only when needed.
+ * A slot includes the 4px gap. Keep the settings and connection controls
+ * usable even if the drawer is narrower than the desktop minimum. */
 export function visibleRings(count: number, footerWidth: number): number {
-  if (count <= 0) return 0
-  // Footer padding, the settings button and at least 84px for the daemon name.
-  const room = Math.max(0, footerWidth - 16 - 32 - 84)
-  const slots = Math.max(1, Math.floor((room + 4) / 32))
-  return count <= slots ? count : Math.max(0, slots - 1)
+  const slots = Math.min(3, Math.max(1, Math.floor((footerWidth - 104) / (RING_SIZE + 4))))
+  return count <= slots ? count : slots - 1
 }
 
 /**

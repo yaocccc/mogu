@@ -11,6 +11,7 @@ import { previews, previewKey, routed } from '@/stores/modelPreviews'
 import { closeDrawer, openLayer, toast } from '@/stores/ui'
 import { knownSummaryTitle, oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { scrollThumb } from '@/lib/scroll'
 import { ActionMenu, ListBox, Modal } from '@/ui'
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
@@ -255,7 +256,24 @@ function onKey(e: KeyboardEvent) {
   list.value?.onKey(e)
 }
 
+// Search results show their position even before the first scroll. Paging
+// can change the scroll range without resizing the list's viewport.
+const indicator = ref<ReturnType<typeof scrollThumb>>()
+function updateIndicator() {
+  const el = list.value?.$el
+  indicator.value = el && scrollThumb(el.clientHeight, el.scrollHeight, el.scrollTop, el.offsetTop)
+}
+watch(list, (box, _, cleanup) => {
+  updateIndicator()
+  if (!box?.$el || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(updateIndicator)
+  observer.observe(box.$el)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
+watch(rows, updateIndicator, { flush: 'post' })
+
 function scrolled(e: Event) {
+  if (e.type === 'scroll') updateIndicator()
   if (next.value && !preparing.value && nearEnd(e.currentTarget as HTMLElement, e)) void more()
 }
 </script>
@@ -264,7 +282,7 @@ function scrolled(e: Event) {
   <Modal :title="t('Resume a session', '恢复会话')" width="34rem" :dismissable="!clearing" @close="emit('close')">
     <template #header>
       <h2 class="mr-auto hidden shrink-0 text-[15px] font-semibold sm:block">{{ t('Resume a session', '恢复会话') }}</h2>
-      <div ref="scopeBar" class="flex min-w-0 overflow-x-auto rounded-control border border-line p-0.5 text-meta [scrollbar-width:none] max-sm:mr-auto" data-testid="resume-scopes" @wheel="scrollScopes">
+      <div ref="scopeBar" class="flex min-w-0 overflow-x-auto rounded-control border border-line p-0.5 text-meta max-sm:mr-auto" data-testid="resume-scopes" @wheel="scrollScopes">
         <template v-for="(item, i) in scopes" :key="item.id">
           <span
             v-if="item.backendId && i > 0 && !scopes[i - 1].backendId"
@@ -294,7 +312,7 @@ function scrolled(e: Event) {
       aria-keyshortcuts="Shift+F10"
       @keydown="onKey"
     />
-    <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || waiting || loading || restoring || clearing || preparing || searching">
+    <div class="relative flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || waiting || loading || restoring || clearing || preparing || searching">
       <div v-if="archived" class="mb-2 flex shrink-0 items-center justify-between gap-2 text-meta text-muted">
         <span>{{ t('Select a session to open it.', '选择会话以打开。') }}</span>
         <button
@@ -317,6 +335,7 @@ function scrolled(e: Event) {
       <ListBox
         v-else
         ref="list"
+        data-scroll-indicator="persistent"
         :key="scope"
         :items="rows"
         :item-key="row => keyOf(row.summary)"
@@ -345,6 +364,11 @@ function scrolled(e: Event) {
           </div>
         </template>
       </ListBox>
+      <div
+        v-if="indicator" aria-hidden="true" data-testid="resume-scroll-thumb"
+        class="pointer-events-none absolute right-px w-[3px] rounded-full bg-(--mg-scroll)"
+        :style="{ top: indicator.start, height: indicator.length }"
+      />
       <p v-if="!loading && !clearing && !restoring && (searching || waiting) && rows.length" class="mt-2 shrink-0 text-meta text-muted" role="status">{{ searching ? t('Searching…', '搜索中…') : t('Loading…', '正在加载…') }}</p>
     </div>
   </Modal>

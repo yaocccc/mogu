@@ -123,7 +123,7 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await tui.resume(codex)
     await tui.wait(/cross-hold/)
     await page.getByTestId('composer-input').fill('cross-never-sent')
-    await page.getByRole('button',{name:'Next',exact:true}).click()
+    await page.getByTestId('composer-input').press('Alt+Enter')
     const queued = page.getByTestId('queued-message').filter({hasText:'cross-never-sent'})
     await queued.waitFor()
     await tui.wait(/cross-never-sent/)

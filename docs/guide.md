@@ -179,7 +179,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 
 ### Navigate client settings
 
-Open settings with `/setting` or go straight to a group, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
+Open settings with `/setting`. In Web, select a tab in the dialog. **Sidebar** lets you choose the side and drag sections above or below a movable divider. The TUI also accepts group names, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
 
 - **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list or plugin details, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
 - **Appearance and Dashboard.** Browsing themes previews each palette across the interface; `Enter` saves, `Esc` restores the previous theme. Dashboard previews the layout and greeting; `Ctrl+S` saves both and `Esc` discards the draft. Press `Enter` to change and save sidebar position, language, message style or link clicks in place.
@@ -369,7 +369,7 @@ A `?` in Active marks a conversation awaiting input or approval. The TUI also sh
 
 To see work awaiting your attention on another machine while staying in your local workspace, follow its daemon. This is off by default for each host. The TUI and [Web](../web/README.md#what-it-does) keep separate preferences.
 
-1. Click the daemon name at the bottom of the sidebar, or enter `/setting connection` and choose **Manage daemons**.
+1. Click the daemon name at the bottom of the sidebar, or open **Settings → Connection** and choose **Manage daemons**.
 2. Click `⋯` on a host, or select it with `↑↓` and press `→`. Choose **Follow on startup**. A `★` marks the host. Remote addresses need a saved pairing. A credential supplied only through `--token` or `MOGU_TOKEN` cannot enable this option. Local discovery always uses the private socket.
 3. The next time the TUI connects to its foreground workspace at startup, the sidebar adds visible sessions running or awaiting input or approval on those hosts. The daemon menu shows running (`▶`) and waiting (`?`) counts. Background connections follow lists without subscribing to conversations. Select a row to view the conversation on its host while keeping your workspace and drafts.
 
@@ -511,7 +511,7 @@ The repository ships independent examples; enable any subset:
 | Example | Commands | What it does |
 | --- | --- | --- |
 | [todo.lua](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared Dashboard and sidebar list. Complete, reopen or delete individual tasks. Completed rows use literal `spans` (`muted`, `strike`); the empty hint uses static `markdown`. |
-| [plan.lua](../examples/plugins/plan.lua) | — | Plan shows the session’s `PLAN` above the input. Pi’s `update_plan` tool updates its steps. |
+| [plan.lua](../examples/plugins/plan.lua) | — | Plan shows the session’s plan above the input. Pi’s `update_plan` tool updates its steps. |
 | [quota.lua](../examples/plugins/quota.lua) | — | Shows up to 8 weekly meters in the sidebar footer and 64 on the Dashboard. Each carries up to 64 detail rows in advance: other windows (including unknown lengths), balances (including zero and unlimited) and weekly windows beyond that view’s limit. In the TUI, use the wheel over the trigger to scroll. |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/handoff [next]` | Prompt templates for reviewing changes, debugging and handoff notes |
 | [context.lua](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) (Pi only) | Inspect context usage, active tools and injected skills in a read-only panel |
@@ -574,11 +574,11 @@ When mogud loads the plugin, `setup` registers the card and action. `render` ret
 
 Upgrade mogud and the clients, then install and enable [todo.lua](../examples/plugins/todo.lua). Enter `/todo Update the guide`. All clients of the same daemon share up to eight single-line tasks, including completed items. Each task can use up to 180 bytes.
 
-- Click the checkbox or task text on the Dashboard or sidebar. A completed task stays in place with a green check and dimmed, struck-through text. Click again to reopen it. The pointer changes to a hand over the row in browsers and terminals that support pointer shapes. The `TODO` card shows completed tasks over the total on the right, including `0/0` when empty. The sidebar lists unnumbered tasks and hides when empty.
-- **Delete one task.** Hover over an open or completed task and click the cross at the end of the row (`✗` in the TUI). In Web, the control also appears on keyboard focus and stays visible on touchscreens. This immediately removes the task for all clients of this daemon. The remaining tasks keep their order.
+- Click the checkbox or task text on the Dashboard or sidebar. A completed task stays in place with dimmed text. The Web sidebar shows a blue check, the Dashboard uses a green checkbox and struck-through text, and the TUI shows a green check. Click again to reopen it. The pointer changes to a hand over the row in browsers and terminals that support pointer shapes. The `TODO` card shows completed tasks over the total on the right, including `0/0` when empty. The Web sidebar shows the same count in a collapsible `TODO` section below Recent. The sidebar lists unnumbered tasks and hides the section when empty.
+- **Delete one task.** Hover over an open or completed task and click the cross at the end of the row (`✗` in the TUI). On Web, the control also appears on keyboard focus. In narrow windows, use **… → Delete task** in the drawer or the cross on the Dashboard. This immediately removes the task for all clients of this daemon. The remaining tasks keep their order.
 - **Clear the list.** Use `/todo_clear` to immediately clear all tasks, including unfinished ones. Use `/todo_clear done` to remove only checked tasks and keep the order of the rest. Both affect all clients on the same daemon and cannot be undone.
 - Checking, reopening and deleting tasks preserve your draft. Sidebar actions target the workspace daemon. Slash commands go to the current chat daemon.
-- **Choose where Todo appears.** Open `/setting plugins` → **Todo** and toggle **Dashboard** and **Sidebar** independently. Both are on by default. Even if you hide both, the list and commands remain available. These choices save immediately on this client. Use `/setting dashboard` to move the Todo card. Both settings pages share the same Dashboard visibility preference.
+- **Choose where Todo appears.** Open **Settings → Plugins → Todo** and toggle **Dashboard** and **Sidebar** independently. Both are on by default. Even if you hide both, the list and commands remain available. These choices save immediately on this client. Use **Settings → Dashboard** to move the Todo card. Both settings pages share the same Dashboard visibility preference.
 - If the daemon's `plugins/config.json` sets `dashboard` or `sidebar` to `false` in the `todo` group, the plugin skips that registration. Set the corresponding value to `true` and run `/reload` to restore its switch.
 - The daemon saves tasks and completion states in `plugin-data/todo.json` across reloads, disabling and re-enabling, and restarts. Entries from earlier versions of `todo` without a completion flag start unchecked. This list is independent of the session plan displayed by `plan`.
 
@@ -592,7 +592,7 @@ Upgrade mogud and the clients, then install and enable [todo.lua](../examples/pl
 - **Enable or disable for the daemon.** On the first detail row, press `Enter` or click the switch (even while focus is in the list). No confirmation is required. This saves the `plugins` list in `mogud.json` and starts or stops only this plugin for all connected clients. Other plugins keep their VMs; the disabled plugin loses its in-memory state. You cannot edit Lua code settings from the panel.
 - **Choose what appears on this device.** Press `Enter` or click each Dashboard card, meter or sidebar switch in the plugin details. Registered widgets remain configurable even while empty. The TUI saves these choices in `tui.json` and Web saves them in this browser. Hiding a card leaves the plugin, its subscriptions and the sidebar footer running. Re-enabling a plugin restores its saved order and visibility. There is no separate footer switch. Styles, meter layouts and popover triggers are chosen in Lua, not in client settings.
 
-**Usage sources** are daemon-wide but scoped to one plugin. For plugins that subscribe to usage or declare `-- @usage`, use `/setting plugins` in the TUI or Web:
+**Usage sources** are daemon-wide but scoped to one plugin. For plugins that subscribe to usage or declare `-- @usage`, open **Settings → Plugins** in the TUI or Web:
 
 - **Find an item.** There is one switch per item the instance actually reported, such as `pi-codex`, `pi-claude`, `pi-fable` or `codex-codex`. Items are keyed by instance and item, not a fixed provider list: Claude and Fable can be turned off separately even with the same provider.
 - **Turn it off.** The item disappears at once from that plugin's `mogu.usage.plans()`, sidebar footer and Dashboard meters for all clients of the daemon. Other plugins and direct `usage.plans` subscribers still receive it. An upstream request continues while any subscriber needs any item from it. These choices are stored in the daemon's state directory and survive restarts.
@@ -612,7 +612,7 @@ The encoded object can use up to 64 KiB and 32 levels of nesting. Root keys must
 
 ### Reload plugins and settings
 
-- **Reload one plugin.** In a guest conversation, plugin settings apply to the chat daemon. Check the host shown before reloading. Select an enabled plugin in `/setting plugins` and choose **Reload plugin** to apply its source and private configuration. Other plugins keep running. A failed load preserves the previous VM and shows the problem category. Fix the issue before retrying. Older daemons only support the full `/reload`. Upgrading the mogud executable itself requires a restart.
+- **Reload one plugin.** In a guest conversation, plugin settings apply to the chat daemon. Check the host shown before reloading. Select an enabled plugin in **Settings → Plugins** and choose **Reload plugin** to apply its source and private configuration. Other plugins keep running. A failed load preserves the previous VM and shows the problem category. Fix the issue before retrying. Older daemons only support the full `/reload`. Upgrading the mogud executable itself requires a restart.
 
 - **When to reload.** After editing a source, configuration or the enabled list by hand, use `/reload` (no arguments) in the TUI or Web. It acts on the current chat's daemon for all clients without starting a session. On the host, you can instead send `SIGHUP` (`kill -HUP <pid>`, using the PID in `daemon.json` after verifying the process) or restart mogud. There is no file watcher.
 - **What applies.** Mogu rereads and validates all of `mogud.json` but applies only `plugins`, enabled sources and their `plugins/config.json` data, and `handoff.maxBytes`. Listeners, backends and other startup settings require restart; trust is reread on each approval. Pi, its extensions and `tui.json` are not reloaded.
@@ -696,11 +696,11 @@ A footer is visible if it has meters, or if it has details and `popover` is not 
 
 ### Session plan display
 
-- **Session plan (PLAN)**: Web and TUI use the active session’s first valid `todos` view and show it below the message list, directly above the stats row and input; there is no position setting, and a position saved by an earlier version is ignored. Expanding shrinks the message list. Queued messages sit at the end of the conversation and scroll with the other messages; taking them back or editing them works as before.
+- **Session plan**: Web and TUI use the active session’s first valid `todos` view and show it below the message list, above the input; there is no position setting, and a position saved by an earlier version is ignored. Expanding shrinks the message list. In Web, run statistics occupy their own row below the plan. On phones, tap the percentage in the top right for context token counts. Queued messages sit at the end of the conversation and scroll with the other messages; taking them back or editing them works as before.
 
-  The count is the position of the step in progress in the whole list out of the total (completed steps when none is in progress). Expanded, the header shows only `⌄ PLAN 1/3` and the list below shows each step (numbered in the TUI) on one line, truncated if too long; at most 5 steps are visible, the list scrolls by hand and follows the step in progress. Collapsed, it takes one line in both clients, `› PLAN 1/3 current step`, with no separator or spinner; with no step in progress it shows only `› PLAN n/m`.
+  The count is the position of the step in progress in the whole list out of the total (completed steps when none is in progress). Expanded, the header shows only `⌄ 1/3` and the list below shows each step (numbered in the TUI) on one line, truncated if too long; at most 5 steps are visible, the list scrolls by hand and follows the step in progress. Collapsed, it takes one line in both clients, `› 1/3 current step`, with no separator or spinner; with no step in progress it shows only `› n/m`.
 
-  Each tab starts collapsed and remembers its own choice until closed. Already completed plans stay hidden when you enter a session. If the last step finishes while you are viewing it, `✓ PLAN 4/4` appears for about 5 seconds or until you leave. Unfinished plans appear again when work resumes. They keep the expanded state when steps update; they are hidden when the session has no plan.
+  Each tab starts collapsed and remembers its own choice until closed. Already completed plans stay hidden when you enter a session. If the last step finishes while you are viewing it, `› 4/4 ✓` appears for about 5 seconds or until you leave. Unfinished plans appear again when work resumes. They keep the expanded state when steps update; they are hidden when the session has no plan.
 
   Click the header to toggle; in the TUI, `Alt+T` toggles (`Ctrl+T` is the terminal) and `Alt+K` / `Alt+J` scroll the expanded list.
 

@@ -5,13 +5,15 @@
 export const icons: Record<string, string[]> = {
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
-  menu: ['M4 6h16', 'M4 12h16', 'M4 18h16'],
+  menu: ['M3 8h18', 'M3 16h11'],
   sidebar: ['M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M9.5 4v16'],
   send: ['M5 12h14', 'M13 6l6 6-6 6'],
   stop: ['M7 7h10v10H7z'],
+  bolt: ['M14 2 3.5 14H11l-1 8 10.5-12H13z'],
   'chevron-down': ['M6 9l6 6 6-6'],
   'chevron-right': ['M9 6l6 6-6 6'],
   'chevron-left': ['M15 6l-6 6 6 6'],
+  message: ['M8 18l-5 3 1.5-5A7 7 0 0 1 3 12V9a6 6 0 0 1 6-6h6a6 6 0 0 1 6 6v3a6 6 0 0 1-6 6z'],
   folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
   settings: [
     'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',

@@ -9,27 +9,29 @@ import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, workspace } from '@/stores/workspace'
-import { usePref } from '@/stores/prefs'
 import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
-import { useSize } from '@/lib/media'
+import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
-import { ActionMenu, type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
+import { type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
+import SidebarRowsSkeleton from './SidebarRowsSkeleton.vue'
+import { cachedActiveRows, foldedSections as folded, rememberSidebarShape, sections } from './sections'
 import PluginPanel from './PluginPanel.vue'
+import SidebarRowAction from './SidebarRowAction.vue'
+import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
- * ACTIVE stays below it. A click views a session; an Active row's × takes it off
+ * A click views a session; an Active row's × takes it off
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
-const recentPreview = 5
 const expanded = ref(false)
 const { pages, sessions: history, next, waiting, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
@@ -60,6 +62,9 @@ const draftViewed = computed(() => isDraft(activeTab.value))
 
 // Only changing workspace or daemon process invalidates the displayed list.
 // A guest chat can move the same workspace between foreground and background.
+// Recent occurs at most once inside the ordered sections.
+const recentLists = ref<HTMLElement[]>([])
+const recentList = computed(() => recentLists.value[0])
 const historyScope = [
   () => workspace.cwd, () => daemons.current, () => pinned.value?.url ?? connection.url,
   () => browsing.value.info?.startedAt, () => browsing.value.info?.pid,
@@ -67,6 +72,7 @@ const historyScope = [
 watch(historyScope, () => {
   reset()
   expanded.value = false
+  if (recentList.value) recentList.value.scrollTop = 0
 })
 watch(
   [...historyScope, () => pinned.value, () => pinned.value?.call, () => pinned.value ? null : connection.generation,
@@ -119,12 +125,10 @@ function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
 function projectName(cwd: string, projects = daemon.projects): string {
   return oneLine(projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name) || oneLine(dirName(cwd))
 }
-const folded = usePref<{ recent: boolean; active: boolean }>('sidebar.folded', { recent: false, active: false }, (v) => !!v && typeof v === 'object')
 function fold(id: 'recent' | 'active') {
   folded.value = { ...folded.value, [id]: !folded.value[id] }
 }
 
-const listEl = ref<HTMLElement | null>(null)
 const previewing = computed(() => !expanded.value && entries.value.length > recentPreview)
 const visibleRecents = computed(() => previewing.value ? entries.value.slice(0, recentPreview) : entries.value)
 function pageRecents() {
@@ -136,13 +140,18 @@ function pageRecents() {
     expanded.value = true
     return more()
   }
+  collapseRecents()
+}
+
+function collapseRecents() {
   expanded.value = false
   pages.value = pages.value.slice(0, 1)
-  if (listEl.value) listEl.value.scrollTop = 0
+  if (recentList.value) recentList.value.scrollTop = 0
 }
 
 /** Compute the title, state and actions once per row. A running or waiting
  * session the loaded pages lack is listed from sessions.live. */
+const holdMenu = useHoldMenu()
 const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id, row, live }) => {
   const tab = id ? getTab(id) : undefined
   const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
@@ -227,129 +236,47 @@ const shownActive = computed(() => {
   return rows
 })
 
+rememberSidebarShape(() => shownActive.value.length)
+const activePlaceholders = computed(() => daemon.loadingLive ? Math.max(0, cachedActiveRows() - shownActive.value.length) : 0)
+
 const canSettings = computed(() => !!findCommand('setting'))
 
-// The footer gives the daemon name room first; meters that do not fit fold into "+N".
+// Extra meters stay available in the details popover.
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
 const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
 </script>
 
-<!--
-  Layout: every row is inset 8px from the sidebar's edges and keeps a 16px
-  gutter on its left, so headings, the project name, session
-  titles and the daemon name all start on one line (24px).
-  Leading markers (?, the opening spinner and
-  connection dot) sit inside the gutter and never push the text.
-  Sizes come from the design tokens: text-ui rows of h-row, text-caption
-  headings and timestamps, rounded-control corners; the viewed session is
-  bg-selected with text-selected-fg in medium weight. Search and "New session"
-  are icon buttons at the right of the project row; "New session" is a button, never drawn as selected: a page that has just loaded sits on the
-  new session and should not look as if something had been picked.
--->
 <template>
-  <div class="flex h-full flex-col" data-testid="sidebar">
+  <div class="mg-sidebar flex h-full flex-col" data-testid="sidebar">
     <ProjectPicker>
-      <IconButton
-        icon="search" :size="15" :label="t('Resume a session', '恢复会话')"
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-11 max-md:w-11"
-        data-testid="open-resume" @click="openResume"
-      />
-      <button
-        class="flex size-8 shrink-0 items-center justify-center rounded-control bg-fg bg-clip-padding text-bg hover:opacity-85 max-md:size-11 max-md:border-2 max-md:border-transparent"
-        :title="t('New session', '新会话')"
-        :aria-current="draftViewed ? 'page' : undefined"
-        :data-active="draftViewed"
-        data-testid="new-session"
-        @click="pick(() => inWorkspace(() => newDraft()))"
-      >
-        <Icon name="plus" :size="16" aria-hidden="true" />
-        <span class="sr-only" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
-      </button>
+      <div class="flex shrink-0">
+        <IconButton
+          icon="search" :size="narrow ? 20 : 18" :stroke="2"
+          :label="t('Resume a session', '恢复会话')"
+          class="flex size-9 items-center justify-center rounded-control hover:bg-hover max-md:size-10"
+          data-testid="open-resume" @click="openResume"
+        />
+        <button
+          class="flex size-9 items-center justify-center rounded-control hover:bg-hover max-md:size-10"
+          :title="t('New session', '新会话')"
+          :aria-current="draftViewed ? 'page' : undefined"
+          :data-active="draftViewed"
+          data-testid="new-session"
+          @click="pick(() => inWorkspace(() => newDraft()))"
+        >
+          <Icon name="plus" :size="20" :stroke="2" aria-hidden="true" />
+          <span class="sr-only" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
+        </button>
+      </div>
     </ProjectPicker>
 
-    <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
-      <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
-      <SectionHeading id="recent" :label="t('Recent', '最近')" :folded="folded.recent" @toggle="fold('recent')" />
-      <template v-if="!folded.recent">
-        <ul class="space-y-px" data-testid="history">
-          <li
-            v-for="e in recentShown"
-            :key="e.key"
-            class="group relative rounded-control hover:bg-hover"
-            :data-testid="e.row ? 'history-row' : 'history-live'"
-            :data-state="e.state"
-            :data-depth="e.row?.depth ?? 0"
-          >
-            <button
-              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-11"
-              :class="e.menu.length ? 'max-md:pr-12' : ''"
-              :style="{ paddingLeft: 16 + e.indent + 'px' }"
-              :title="e.hint"
-              data-testid="session-entry"
-              :data-state="e.state"
-              @click="pick(e.open)"
-            >
-              <span class="absolute inset-y-0 flex w-4 items-center justify-center" :style="{ left: e.indent + 'px' }" aria-hidden="true">
-                <span v-if="e.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-              </span>
-              <span v-if="e.row?.depth" class="w-3 shrink-0 text-dim" aria-hidden="true">↳</span>
-              <span
-                class="min-w-0 flex-1 truncate"
-                :class="e.state === 'working' && 'mg-sweep'"
-                :data-testid="e.row ? 'history-title' : 'entry-title'"
-                >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
-              >
-              <!-- The time gives way to the row actions while hovered, focused or
-                   its menu is open; it keeps its width so the title never moves.
-                   On phones the actions always show and the button's right
-                   padding keeps the time clear of them. -->
-              <span
-                v-if="e.row"
-                class="flex min-w-0 shrink-0 items-center gap-1.5 md:group-focus-within:invisible md:group-hover:invisible md:group-has-[[aria-expanded=true]]:invisible"
-                data-testid="row-meta"
-              >
-                <span class="shrink-0 text-caption tabular-nums text-dim/75 max-md:hidden" data-testid="history-time">{{ relativeTime(e.row.summary.modified, now) }}</span>
-              </span>
-            </button>
-            <!-- Actions float over the row's end while it is hovered or focused:
-                 the title keeps its place and width (no jump). -->
-            <span
-              v-if="e.menu.length"
-              class="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
-              data-testid="row-actions"
-            >
-              <!-- The row's color is translucent over the panel: paint both, opaque,
-                   and fade them in over the title's end. -->
-              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-                <span class="absolute inset-0 rounded-r-control bg-hover" />
-              </span>
-              <ActionMenu class="relative max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="e.menu" :label="t('Session actions', '会话操作')" testid="history-more" />
-            </span>
-          </li>
-        </ul>
-        <button
-          v-if="next || entries.length > recentPreview"
-          class="flex h-row w-full items-center rounded-control pl-4 text-ui text-dim hover:bg-hover hover:text-fg disabled:opacity-50 max-md:h-11"
-          data-testid="recent-load-more" :disabled="busy || waiting" @click="pageRecents"
-        >{{ previewing || next ? t('Load more', '加载更多') : t('Show less', '收起') }}</button>
-        <p v-if="error" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
-        <!-- Row-shaped placeholders while this daemon's history loads (refresh,
-             switch, project change), so no empty state flashes first. -->
-        <div v-else-if="loading && !rows.length && (workspace.cwd || !browsing.projectsLoaded)" class="space-y-px motion-safe:animate-pulse" role="status" data-testid="history-skeleton">
-          <span class="sr-only">{{ t('Loading…', '正在加载…') }}</span>
-          <div v-for="n in 4" :key="n" class="flex h-row items-center gap-3 pl-4 pr-2.5 max-md:h-11" aria-hidden="true">
-            <div class="mr-auto h-2.5 rounded bg-line" :class="n % 2 ? 'w-3/5' : 'w-2/5'" />
-            <div class="h-2 w-7 rounded bg-line max-md:hidden" />
-          </div>
-        </div>
-        <p v-else-if="!rows.length && !fresh.length" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
-      </template>
-
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1" data-testid="sidebar-list" data-scroll-indicator="long">
+      <template v-for="{ id: section } in sections" :key="section">
       <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
-      <template v-if="shownActive.length">
-        <SectionHeading id="active" :label="t('Active', '活跃')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
-        <ul v-if="!folded.active" class="space-y-px" data-testid="active">
+      <section v-if="section === 'active' && (shownActive.length || activePlaceholders)" class="mg-sidebar-group flex flex-col pb-1">
+        <SectionHeading id="active" :label="t('Active', '活跃会话')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
+        <ul v-if="!folded.active" class="space-y-px overflow-y-auto overscroll-contain" data-testid="active" data-scroll-indicator="long">
           <li
             v-for="row in shownActive"
             :key="row.key"
@@ -359,14 +286,14 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             :data-state="row.state"
           >
             <button
-              class="relative flex h-row w-full min-w-0 items-center pl-4 pr-2.5 text-left text-ui max-md:h-11 max-md:pr-12"
+              class="mg-sidebar-entry max-md:pr-12"
               :title="row.file || row.cwd"
               :aria-current="row.current ? 'page' : undefined"
               data-testid="active-entry"
               :data-active="row.current"
               @click="pick(row.open)"
             >
-              <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center" aria-hidden="true">
+              <span class="absolute inset-y-0 left-0 flex w-3 items-center justify-center" aria-hidden="true">
                 <span v-if="row.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
                 <Spinner v-else-if="row.opening && row.state !== 'working'" class="h-3 w-3" />
                 <span
@@ -393,40 +320,112 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
                 >
                 <Spinner
                   v-if="row.state === 'working'"
-                  class="ml-1.5 shrink-0 group-hover:invisible md:group-focus-within:invisible"
+                  class="ml-1.5 shrink-0 md:group-hover:invisible md:group-focus-within:invisible"
                   data-testid="active-spinner"
                 />
               </span>
             </button>
-            <!-- Close floats over the row's end while hovered or focused (always on phones). -->
-            <span
-              class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
-              data-testid="active-actions"
-            >
-              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-                <span class="absolute inset-0 rounded-r-control" :class="row.current ? 'bg-selected' : 'bg-hover'" />
-              </span>
-              <IconButton
-                icon="x" :size="13" :title="t('Close', '关闭')"
-                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
-                :aria-label="t('Close', '关闭') + ' · ' + row.title"
-                data-testid="active-close" @click.stop="row.close()"
-              />
-            </span>
+            <SidebarRowAction
+              :current="row.current" :title="t('Close', '关闭')"
+              :aria-label="t('Close', '关闭') + ' · ' + row.title"
+              actions-testid="active-actions" data-testid="active-close" @click.stop="row.close()"
+            />
+          </li>
+          <li v-if="activePlaceholders">
+            <SidebarRowsSkeleton kind="active" :rows="activePlaceholders" data-testid="active-skeleton" />
           </li>
         </ul>
+      </section>
+
+      <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
+      <template v-else-if="section === 'recent'">
+      <SectionHeading id="recent" :label="t('Recent', '最近会话')" :folded="folded.recent" @toggle="fold('recent')" />
+      <div
+        v-if="!folded.recent" ref="recentLists" data-testid="recent-list" data-scroll-indicator="long"
+        class="min-h-row flex-initial overflow-y-auto overscroll-contain max-md:min-h-11"
+      >
+        <ul class="space-y-px" data-testid="history">
+          <li
+            v-for="e in recentShown"
+            :key="e.key"
+            v-bind="narrow && e.menu.length ? holdMenu : {}"
+            class="group relative rounded-control hover:bg-hover"
+            :data-testid="e.row ? 'history-row' : 'history-live'"
+            :data-state="e.state"
+            :data-depth="e.row?.depth ?? 0"
+          >
+            <button
+              class="mg-sidebar-entry gap-2 text-fg"
+              :style="{ paddingLeft: 12 + e.indent + 'px' }"
+              :title="e.hint"
+              data-testid="session-entry"
+              :data-state="e.state"
+              @click="pick(e.open)"
+            >
+              <span v-if="e.row?.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
+              <span
+                v-if="e.state === 'waiting'" class="absolute left-0 w-3 text-center font-semibold text-warning"
+                :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"
+              >?</span>
+              <span
+                class="min-w-0 flex-1 truncate"
+                :class="e.state === 'working' && 'mg-sweep'"
+                :data-testid="e.row ? 'history-title' : 'entry-title'"
+                >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
+              >
+              <!-- The time gives way to the row actions while hovered, focused or
+                   its menu is open; it keeps its width so the title never moves. -->
+              <span
+                v-if="e.row"
+                class="shrink-0 max-md:hidden"
+                :class="e.menu.length > 0 && 'group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible'"
+                data-testid="row-meta"
+              >
+                <span class="text-meta tabular-nums text-dim" data-testid="history-time">{{ relativeTime(e.row.summary.modified, now) }}</span>
+              </span>
+            </button>
+            <SidebarRowAction
+              v-if="e.menu.length" actions-testid="row-actions"
+              :menu="{ entries: e.menu, label: t('Session actions', '会话操作'), testid: 'history-more' }"
+            />
+          </li>
+        </ul>
+        <div v-if="next || entries.length > recentPreview" class="flex h-row text-ui text-muted max-md:h-11">
+          <button
+            class="flex flex-1 items-center rounded-control pl-3 hover:bg-hover hover:text-fg disabled:opacity-50"
+            data-testid="recent-load-more" :disabled="busy || waiting" @click="pageRecents"
+          >
+            {{ previewing || next ? t('Load more', '加载更多') : t('Show less', '收起') }}
+            <Icon name="chevron-down" :size="14" class="ml-1" :class="!previewing && !next && 'rotate-180'" />
+          </button>
+          <button
+            v-if="expanded && next && entries.length > recentPreview"
+            class="shrink-0 rounded-control px-3 hover:bg-hover hover:text-fg disabled:opacity-50"
+            data-testid="recent-collapse" :disabled="busy" @click="collapseRecents"
+          >{{ t('Show less', '收起') }}</button>
+        </div>
+        <p v-if="error" class="pl-3 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
+        <!-- Row-shaped placeholders while this daemon's history loads (refresh,
+             switch, project change), so no empty state flashes first. -->
+        <SidebarRowsSkeleton
+          v-else-if="loading && !rows.length && (workspace.cwd || !browsing.projectsLoaded)"
+          kind="recent" data-testid="history-skeleton"
+        />
+        <p v-else-if="!rows.length && !fresh.length" class="pl-3 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
+      </div>
+
+      </template>
+      <div v-else-if="section === 'divider'" class="flex-1" aria-hidden="true" data-testid="sidebar-spacer" />
+      <PluginPanel v-else :section="section" />
       </template>
     </div>
 
-    <PluginPanel />
-
-    <footer ref="footer" class="flex h-12 shrink-0 items-center gap-1 border-t border-line px-2" data-testid="sidebar-footer">
-      <!-- The daemon switcher (features/daemons). -->
+    <footer ref="footer" class="@container mx-1 flex shrink-0 items-center gap-1 pb-1" data-testid="sidebar-footer">
       <Region id="sidebar.daemon" single />
-      <PluginFooter :max="ringMax" />
+      <PluginFooter :max="ringMax" class="mr-1" />
       <IconButton
-        v-if="canSettings" icon="settings" :size="15" :label="t('Settings', '设置')"
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
+        v-if="canSettings" icon="settings" :size="19" :label="t('Settings', '设置')"
+        class="flex size-9 shrink-0 items-center justify-center rounded-full text-muted hover:text-fg max-md:size-10"
         data-testid="open-settings" @click="runCommand('/setting', null)"
       />
     </footer>

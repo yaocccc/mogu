@@ -5,7 +5,7 @@ import type { PlanStep } from '@/protocol/types'
 import { COLUMN_CLASS } from '@/ext'
 import { useSize } from '@/lib/media'
 import { oneLine, plainLines } from '@/lib/format'
-import { activeTab, tabMeta } from '@/stores/sessions'
+import { activeTab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Popover, Spinner } from '@/ui'
 import { setTodosExpanded, showCompletedPlan, todoPlan, todosExpanded } from './todos'
@@ -13,14 +13,6 @@ import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './hi
 
 // The region that hosts the bottom panel also passes its tab as an attr.
 defineOptions({ inheritAttrs: false })
-
-// Match the heading to the working line's monospace "5 " or "12 " prefix.
-// Steps have a separate, fixed gap so their markers never crowd the text.
-const chevronStyle = computed(() => {
-  const turn = tabMeta(activeTab.value)?.working?.turn ?? 1
-  const digits = String(Math.max(1, turn)).length
-  return { marginRight: `calc(${digits + 1}ch - 0.75rem)` }
-})
 
 const steps = computed(() => todoPlan(activeTab.value))
 const plan = computed<PlanStep[]>(() => (steps.value ?? []).map(s => ({
@@ -101,19 +93,17 @@ function statusTone(s: PlanStep): string {
     <div class="px-1 py-0.5" data-testid="todo-card">
       <button
         type="button" :aria-expanded="expanded"
-        :aria-label="complete && !expanded ? `PLAN ${count} · ${t('Completed', '已完成')}` : undefined"
+        :aria-label="complete && !expanded ? `${count} · ${t('Completed', '已完成')}` : undefined"
         class="flex h-7 w-full min-w-0 items-center rounded-control text-left text-ui font-semibold text-fg tabular-nums"
         data-testid="todo-heading" @click="toggle"
       >
-        <!-- Keep the label aligned with the working line in every state. -->
-        <span v-if="complete && !expanded" :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center text-success">
-          <Icon name="check" :size="14" :stroke="3" />
-        </span>
-        <span v-else :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center font-mono text-meta font-normal text-muted" data-testid="todo-chevron" aria-hidden="true">
+        <span class="mr-1 flex h-4 w-3 shrink-0 items-center justify-center text-muted" data-testid="todo-chevron" aria-hidden="true">
           <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-0.75'" />
         </span>
-        <span class="text-caption font-bold tracking-wider text-accent">PLAN</span>
-        <span class="ml-2 shrink-0">{{ count }}</span>
+        <span class="shrink-0 text-accent">{{ count }}</span>
+        <span v-if="complete && !expanded" class="ml-1 flex shrink-0 text-success" aria-hidden="true">
+          <Icon name="check" :size="14" :stroke="3" />
+        </span>
         <span v-if="!expanded && current" class="ml-2 truncate" data-testid="todo-current">{{ current }}</span>
       </button>
       <ol

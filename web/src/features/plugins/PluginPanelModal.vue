@@ -150,7 +150,7 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <Modal
-    :title="panel.title" width="60rem" data-testid="plugin-panel" class="pointer-coarse:[&_[data-close]]:-m-2.5 pointer-coarse:[&_[data-close]]:p-3.5"
+    :title="panel.title" width="60rem" data-testid="plugin-panel" class="max-md:[&_[data-close]]:-m-2.5 max-md:[&_[data-close]]:p-3.5"
     :back-on-escape="inDetail || !!query || composing" @close="emit('close')" @back="onEscape" @keydown="onKey" @focusin="onFocus"
   >
     <div class="-mx-1 flex max-h-[min(38rem,calc(88dvh-6rem))] min-w-0 flex-col sm:mx-0" :class="{ 'h-[38rem]': allItems.length }">
@@ -159,7 +159,7 @@ function onKey(e: KeyboardEvent) {
           v-for="(entry, i) in panel.tabs" :key="i" type="button" role="tab" data-testid="plugin-panel-tab"
           :id="'plugin-panel-tab-' + i" :aria-selected="i === selected" :tabindex="i === selected ? 0 : -1"
           aria-controls="plugin-panel-list" :title="entry.title"
-          class="max-w-[85%] shrink-0 truncate rounded-lg px-3 py-2 text-ui font-medium focus-visible:-outline-offset-2 pointer-coarse:min-h-11"
+          class="max-w-[85%] shrink-0 truncate rounded-lg px-3 py-2 text-ui font-medium focus-visible:-outline-offset-2 max-md:min-h-11"
           :class="i === selected ? 'bg-selected text-selected-fg' : 'text-muted hover:bg-hover hover:text-fg'"
           @click="select(i)"
         ><bdi>{{ entry.title }}</bdi></button>
@@ -185,13 +185,13 @@ function onKey(e: KeyboardEvent) {
               <input
                 ref="search" v-model="query" type="search" autocomplete="off" autocapitalize="off" :spellcheck="false"
                 :aria-label="t('Search items', '搜索条目')" :placeholder="t('Search items', '搜索条目')" aria-keyshortcuts="/"
-                class="min-h-9 min-w-0 flex-1 bg-transparent text-control text-fg placeholder:text-muted focus-visible:-outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
+                class="min-h-9 min-w-0 flex-1 bg-transparent text-control text-fg placeholder:text-muted focus-visible:-outline-offset-2 max-md:min-h-11 max-md:text-base [&::-webkit-search-cancel-button]:hidden"
                 @compositionstart="composing = true" @compositionend="composing = false" @blur="composing = false"
               />
               <span role="status" class="shrink-0 text-meta tabular-nums" :class="{ 'pr-3': !query }">{{ items.length }} / {{ allItems.length }}</span>
               <IconButton
                 v-if="query" type="button" icon="x" :label="t('Clear search', '清除搜索')"
-                class="inline-flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-hover hover:text-fg focus-visible:-outline-offset-2 pointer-coarse:size-11"
+                class="inline-flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-hover hover:text-fg focus-visible:-outline-offset-2 max-md:size-11"
                 @click="clearSearch"
               />
             </div>
@@ -223,7 +223,7 @@ function onKey(e: KeyboardEvent) {
             <bdi v-if="detail.value" class="max-w-[42%] rounded-md bg-surface px-2 py-1 text-ui text-muted tabular-nums">{{ detail.value }}</bdi>
             <IconButton
               v-if="split" data-testid="plugin-panel-back" icon="back" :label="t('Back', '返回')"
-              class="shrink-0 rounded-lg p-2 text-muted hover:bg-hover hover:text-fg pointer-coarse:p-3" @click="back"
+              class="shrink-0 rounded-lg p-2 text-muted hover:bg-hover hover:text-fg max-md:p-3" @click="back"
             />
           </div>
           <PluginPanelBlocks :key="`${selected}:${cursor}`" :blocks="detail.detail" />

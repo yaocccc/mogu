@@ -9,13 +9,12 @@ function query(q: string): Ref<boolean> {
   return r
 }
 
-/** Phone widths: the sidebar becomes a drawer. */
-export const narrow = query('(max-width: 768px)')
-/** Tablet widths: the details pane covers the main area. */
-export const compact = query('(max-width: 1024px)')
-/** A touch phone in either orientation (short edge at most 768px): the
- * on-screen keyboard's return key adds a line and only Send sends. */
-export const touchPhone = query('(pointer: coarse) and (max-width: 768px), (pointer: coarse) and (max-height: 768px)')
+// Match Tailwind's max-md and max-lg, including the exact breakpoint.
+export const narrow = query('(width < 48rem)')
+export const compact = query('(width < 64rem)')
+
+/** Soft keyboard behavior only. Never use this to choose a layout. */
+export const phoneKeyboard = query('(pointer: coarse) and (max-width: 768px), (pointer: coarse) and (max-height: 768px)')
 export const reducedMotion = query('(prefers-reduced-motion: reduce)')
 
 /** Observe the mounted element, including replacements. A nonzero fallback

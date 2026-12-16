@@ -38,7 +38,7 @@ export function codexMultiplier(mode: string): string {
   return multipliers.get(mode) ?? ''
 }
 
-/** fastSuffix is the multiplier shown on the model control; normal has none. */
+/** The speed multiplier for the model tooltip; normal has none. */
 export function fastSuffix(mode: string): string {
   return mode === 'normal' ? '' : codexMultiplier(mode)
 }

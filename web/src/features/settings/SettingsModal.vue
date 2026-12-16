@@ -8,15 +8,17 @@ import { Modal } from '@/ui'
  * /setting: the registered settings sections as groups, one shown at a time
  * (a side list on wide screens, a scrolling tab row on phones). There is
  * nothing to confirm: each choice applies and is saved the moment it is
- * made, so closing (the ×, Esc or the backdrop) just closes. `section` opens
- * one group (/setting dashboard); an unknown one falls back to the first.
+ * made, so closing (the ×, Esc or the backdrop) just closes.
  */
-const props = defineProps<{ section?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const sections = computed(() => settingsSections())
-const picked = ref(props.section ?? '')
+const picked = ref('')
 const current = computed(() => sections.value.find((s) => s.id === picked.value) ?? sections.value[0])
 const tabs = ref<HTMLElement | null>(null)
+const panel = ref<{ cancelMove?: () => boolean }>()
+function onEscape() {
+  if (!panel.value?.cancelMove?.()) emit('close')
+}
 
 function focusCurrent() {
   const tab = tabs.value?.querySelector<HTMLElement>('[aria-selected="true"]')
@@ -45,11 +47,11 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <Modal :title="t('Settings', '设置')" width="50rem" @close="emit('close')">
+  <Modal :title="t('Settings', '设置')" width="50rem" back-on-escape @back="onEscape" @close="emit('close')">
     <div class="flex h-[min(40rem,calc(90dvh-6rem))] flex-col gap-3 md:flex-row md:gap-5" data-testid="settings">
       <nav
         ref="tabs" role="tablist" :aria-label="t('Settings groups', '设置分组')"
-        class="-mt-2 flex shrink-0 gap-1 overflow-x-auto border-b border-line pb-2 [scrollbar-width:none]
+        class="-mt-2 flex shrink-0 gap-1 overflow-x-auto border-b border-line pb-2
           md:mt-0 md:w-40 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0 md:pr-4"
         @keydown="onKey"
       >
@@ -69,7 +71,7 @@ function onKey(e: KeyboardEvent) {
         :aria-labelledby="'settings-tab-' + current.id" :data-section="current.id" class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-0.5"
       >
         <h3 class="mb-3 text-[15px] font-semibold">{{ current.title() }}</h3>
-        <component :is="current.component" />
+        <component :is="current.component" ref="panel" />
       </section>
     </div>
   </Modal>

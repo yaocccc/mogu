@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { Button, ChoiceSetting, Icon } from '@/ui'
 import {
@@ -166,16 +166,9 @@ function finish(commit: boolean) {
   } else if (!commit) status.value = t('Move cancelled', '已取消移动')
 }
 
-/**
- * Esc during a pointer drag or a keyboard pick-up ends only that, not the
- * settings dialog. The dialog's own Esc listener sits on window in the
- * capture phase too; this one is added while the section mounts, which in
- * Vue is before the dialog's, so it runs first and stops the event.
- */
-function onEscape(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || (!drag.value && !lifted.value)) return
-  e.preventDefault()
-  e.stopImmediatePropagation()
+// Esc cancels a move before it dismisses Settings, even after switching tabs.
+function cancelMove() {
+  if (!drag.value && !lifted.value) return false
   if (drag.value) finish(false)
   else if (lifted.value) {
     const { id, from } = lifted.value
@@ -184,9 +177,9 @@ function onEscape(e: KeyboardEvent) {
     status.value = t('Move cancelled', '已取消移动')
     void focusGrip(id)
   }
+  return true
 }
-onMounted(() => window.addEventListener('keydown', onEscape, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', onEscape, true))
+defineExpose({ cancelMove })
 
 onBeforeUnmount(() => finish(false))
 
@@ -248,7 +241,7 @@ function gripKey(e: KeyboardEvent, id: WidgetId) {
     }
     return
   }
-  // Esc is handled by onEscape.
+  if (e.key === 'Escape') cancelMove()
 }
 function gripBlur(id: WidgetId) {
   if (lifted.value?.id === id) lifted.value = null

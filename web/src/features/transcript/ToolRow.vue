@@ -24,5 +24,5 @@ provide(toolRowKey, {
 
 <template>
   <component :is="card" v-if="card" :item="content" :tab="tab" :session="session" :readonly="readonly" />
-  <div v-else class="truncate px-3 py-2 font-mono text-meta text-muted" :class="!grouped && 'rounded-card border border-line'">{{ item.toolName }}</div>
+  <div v-else class="truncate px-3 py-2 font-mono text-meta text-muted" :class="!grouped && 'rounded-bubble border border-line'">{{ item.toolName }}</div>
 </template>

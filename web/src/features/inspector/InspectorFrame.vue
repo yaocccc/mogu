@@ -18,7 +18,7 @@ const depth = computed(() => ui.inspector.length)
 
 <template>
   <div v-if="top" class="flex h-full flex-col" data-testid="inspector" :data-depth="depth">
-    <header class="flex h-bar shrink-0 items-center gap-1 border-b border-line px-2">
+    <header class="flex h-12 shrink-0 items-center gap-1 border-b border-line px-2">
       <button
         v-if="depth > 1"
         class="flex shrink-0 items-center gap-1 rounded-control px-2 py-1 text-meta text-muted hover:bg-hover hover:text-fg"

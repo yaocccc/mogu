@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, pairPage, send, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, holdRow, pairPage, send, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
@@ -282,24 +282,20 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.equal(await child.getAttribute('data-depth'), '1')
   const todoShot = await shot(page, 'sidebar-desktop-todo')
 
-  // One text column: project name, the Recent heading, top-level
-  // titles and the daemon name start on the same line. The task labels
-  // share a separate column with a fixed gap after each marker.
-  const column = [
-    ...(await textLeft(page, '[data-testid="project-name-label"]')),
-    ...(await textLeft(page, '[data-testid="recent-heading"]')),
-    ...(await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')),
-    ...(await textLeft(page, '[data-testid="row-project"]')),
-    ...(await textLeft(page, '[data-testid="daemon-name"]')),
-  ]
+  // Section headings, active rows and root session titles share one inset.
+  const column = await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')
+  const [recentLeft] = await textLeft(page, '[data-testid="recent-label"]')
+  const [activeLeft] = await textLeft(page, '[data-testid="active-label"]')
+  assert.equal(activeLeft, recentLeft)
+  assert.ok((await textLeft(page, '[data-testid="row-project"]')).every(x => x === activeLeft))
+  assert.ok(column.length > 0, 'a root session is present')
   const [heading] = await textLeft(page, '[data-testid="todo-heading"]')
   const tasks = await textLeft(page, '[data-testid="todo-goal"]')
   const card = await page.getByTestId('todo-card').boundingBox()
   const chevron = await page.getByTestId('todo-chevron').boundingBox()
   assert.ok(chevron.x > card.x && heading > chevron.x + chevron.width && tasks.length === 3, 'chevron leads the header')
   assert.ok(tasks.every(x => Math.abs(x - tasks[0]) <= 0.5), 'task text aligns: ' + tasks)
-  assert.ok(column.length >= 5 && column.every(Number.isFinite), 'column measured: ' + column)
-  assert.ok(Math.max(...column) - Math.min(...column) <= 1, 'one text column: ' + column.map(Math.round).join(', '))
+  for (const left of column) assert.equal(left, recentLeft, 'root title aligned with Recent')
   // Children are indented under their parent.
   const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
   assert.ok(childLeft > column[0] + 8, 'child indented: ' + childLeft)
@@ -307,8 +303,19 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const titleBox = () => child.getByTestId('history-title').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.left, r.width] })
   await page.getByTestId('new-session').hover()
   const before = await titleBox()
+  const time = child.getByTestId('history-time')
+  const actions = child.getByTestId('row-actions')
+  const opacity = () => actions.evaluate(el => getComputedStyle(el).opacity)
+  assert.ok(await time.isVisible())
+  assert.equal(await opacity(), '0')
+  await child.getByTestId('session-entry').focus()
+  assert.ok(!await time.isVisible())
+  assert.equal(await opacity(), '1')
+  await page.getByTestId('new-session').focus()
   await child.hover()
   await child.getByTestId('history-more').waitFor()
+  assert.ok(!await time.isVisible())
+  assert.equal(await opacity(), '1')
   assert.deepEqual(await titleBox(), before, 'hover moves the title')
   await page.getByTestId('sidebar-footer').hover()
   // The daemon is named at the bottom left; its details never show the token.
@@ -397,12 +404,12 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const resumeShot = await shot(page, 'sidebar-desktop-resume')
   await page.keyboard.press('Escape')
 
-  // ACTIVE below RECENTS: the sessions viewed in this page. New session is not a row.
+  // ACTIVE above RECENTS: the sessions viewed in this page. New session is not a row.
   const left = (await page.locator(viewed).getAttribute('title')) ?? ''
   const activeList = page.getByTestId('active')
-  const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_PRECEDING)
-  assert.ok(order, 'ACTIVE sits below RECENTS')
-  assert.match(await page.getByTestId('active-label').innerText(), /^(ACTIVE|Active|活跃)$/)
+  const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(order, 'ACTIVE sits above RECENTS')
+  assert.match(await page.getByTestId('active-label').innerText(), /^(Active|活跃会话)$/)
   // Only ACTIVE shows a count. Both headings fold their lists.
   assert.equal(await page.getByTestId('active-count').innerText(), String(await page.getByTestId('active-row').count()))
   assert.equal(await page.getByTestId('recent-count').count(), 0)
@@ -420,7 +427,10 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.ok(Math.abs(newBox.width - searchBox.width) <= 1 && Math.abs(newBox.height - searchBox.height) <= 1, 'New session size: ' + newBox.width + 'x' + newBox.height)
   await page.mouse.move(700, 450)
   const idleBg = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
-  assert.ok(idleBg !== 'rgba(0, 0, 0, 0)' && idleBg !== 'transparent', 'New session is filled: ' + idleBg)
+  assert.equal(idleBg, 'rgba(0, 0, 0, 0)')
+  assert.ok(await page.getByTestId('new-session').evaluate(el =>
+    el.parentElement.contains(document.querySelector('[data-testid="open-resume"]')) &&
+    getComputedStyle(el.parentElement).backgroundColor === 'rgba(0, 0, 0, 0)'))
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
   // It is the current view, but the button is never drawn as selected (a fresh page starts here).
@@ -496,6 +506,44 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await context.close()
 })
 
+test('RECENTS can return to five entries before or after loading the last page', async t => {
+  const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, name: 'Session ' + i, cwd: projDir, modified: 30 - i }))
+  const { context, page } = await site.open({ width: 1024, height: 580 }, { routeRPC: () => ({
+    request({ id, method, params }) {
+      if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
+      if (method !== 'sessions.list' || !params.cwd || params.logicalIds) return
+      return { id, result: params.cursor ? { sessions: rows.slice(20), total: 21 } : { sessions: rows.slice(0, 20), next: '2', total: 21 } }
+    },
+  }) })
+  t.after(() => context.close())
+  const list = page.getByTestId('recent-list')
+  const left = list.getByTestId('recent-load-more')
+  const right = list.getByTestId('recent-collapse')
+  const count = () => list.getByTestId('history-row').count()
+  await left.waitFor({ timeout: 5000 })
+  assert.equal(await count(), 5)
+  assert.equal(await right.count(), 0)
+  await left.click()
+  await right.scrollIntoViewIfNeeded()
+  const a = await left.boundingBox(), b = await right.boundingBox()
+  assert.ok(a.y === b.y && a.x + a.width <= b.x && b.x + b.width === (await list.boundingBox()).x + (await list.boundingBox()).width)
+  assert.equal(await right.locator('svg').count(), 0)
+  assert.equal(await count(), 20)
+  await shot(page, 'sidebar-recent-partial')
+  await right.click()
+  assert.equal(await count(), 5)
+  assert.equal(await list.evaluate(el => el.scrollTop), 0)
+  await left.click()
+  await left.click()
+  await until(async () => (await count()) === 21, 5000, 'last page')
+  assert.equal(await right.count(), 0)
+  assert.match(await left.innerText(), /Show less|收起/)
+  assert.equal(await left.locator('svg').count(), 1)
+  await left.click()
+  assert.equal(await count(), 5)
+  assert.equal(await list.evaluate(el => el.scrollTop), 0)
+})
+
 test('resume opens the keyboard selection after an older parent arrives on page two', async t => {
   const sessions = Array.from({ length: 20 }, (_, i) => ({
     logicalId: 's' + i, name: 'Session ' + i, cwd: '/p', modified: 30 - i,
@@ -521,7 +569,13 @@ test('resume opens the keyboard selection after an older parent arrives on page 
   const list = page.getByRole('listbox')
   const input = page.getByTestId('resume-filter')
   await list.getByRole('option').nth(19).waitFor({ state: 'attached' })
+  const thumb = page.getByTestId('resume-scroll-thumb')
+  await thumb.waitFor({ timeout: 3000 })
+  const initial = await thumb.boundingBox()
+  assert.equal(initial.width, 3)
+  assert.equal(await list.evaluate(el => el.offsetWidth - el.clientWidth), 0)
   for (let i = 0; i < 17; i++) await input.press('ArrowDown')
+  await until(async () => (await thumb.boundingBox()).y > initial.y, 3000, 'search thumb tracks keyboard navigation')
   const selected = list.locator('[aria-selected="true"]')
   assert.match(await selected.innerText(), /Session 17/)
   release()
@@ -704,8 +758,8 @@ const FOOTER = () => ({
   ],
 })
 
-async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
-  const context = await site.browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
+async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true, beforeInfo) {
+  const context = await site.browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US', hasTouch: viewport.width < 768 })
   if (sidebarWidth) await context.addInitScript(widthInit(sidebarWidth), sidebarWidth)
   const errors = []
   await routeRPC(context, site.base, () => {
@@ -713,12 +767,28 @@ async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
     return {
       request(f) {
         if (f.method === 'usage.plans') errors.push('unexpected direct usage subscription')
-        if (f.method === 'daemon.info') infoId = f.id
+        if (f.method === 'daemon.info') {
+          infoId = f.id
+          return beforeInfo?.()
+        }
       },
       response(f) {
         if (plugin && f.id === infoId && f.result) {
-          f.result.features = [...new Set([...(f.result.features ?? []), 'pluginsV1'])]
+          f.result.features = [...new Set([...(f.result.features ?? []), 'pluginsV1', 'pluginActionsV1'])]
           f.result.pluginFooter = FOOTER()
+          f.result.pluginSidebar = [{
+            id: 'todo.tasks', title: 'TODO', checklist: true, text: 'Review',
+            actions: ['Check layout', 'Test keyboard focus', 'Compare screenshots'].map((text, i) => ({
+              id: 'toggle' + i, label: 'Toggle', text, checked: !i, canUncheck: true, deleteActionId: 'remove' + i,
+            })),
+          }]
+          if (plugin === 'modules') {
+            f.result.pluginWidgets = [
+              { id: 'todo.tasks', kind: 'sidebar', title: 'Todo' },
+              { id: 'notes.build', kind: 'sidebar', title: 'Build' },
+            ]
+            f.result.pluginSidebar.push({ id: 'notes.build', title: 'Build', text: 'Ready' })
+          }
           return f
         }
       },
@@ -735,6 +805,106 @@ async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
   return { context, page, errors }
 }
 
+async function checkProjectAlignment(page) {
+  const folder = page.getByTestId('project-button').locator('svg').first()
+  const left = await page.getByTestId('recent-label').boundingBox()
+  const right = await page.getByTestId('recent-fold').locator('svg').boundingBox()
+  const plus = await page.getByTestId('new-session').locator('svg').boundingBox()
+  assert.equal(await folder.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), 'rgba(0, 0, 0, 0)')
+  assert.equal((await folder.boundingBox()).x, left.x)
+  const sidebar = await page.getByTestId('sidebar').boundingBox()
+  assert.equal(left.x - sidebar.x, 16, 'the shared sidebar content inset is 16px')
+  assert.ok(Math.abs(right.x + right.width / 2 - plus.x - plus.width / 2) <= 1, 'New aligns with section chevrons')
+  const footer = await page.getByTestId('sidebar').evaluate(side => {
+    const box = selector => side.querySelector(selector).getBoundingClientRect()
+    const dot = box('[data-testid="daemon-dot"]')
+    const gear = box('[data-testid="open-settings"] svg')
+    const bounds = side.getBoundingClientRect()
+    const newSession = box('[data-testid="new-session"] svg')
+    return {
+      top: box('[data-testid="daemon-button"]').top - box('[data-testid="sidebar-footer"]').top,
+      left: dot.left - box('[data-testid="plugin-todo.tasks-label"]').left,
+      right: gear.x + gear.width / 2 - (newSession.x + newSession.width / 2),
+      inset: (bounds.bottom - gear.bottom) - (bounds.right - gear.right),
+    }
+  })
+  for (const [key, delta] of Object.entries(footer)) assert.ok(Math.abs(delta) <= 1, 'footer ' + key + ' offset: ' + delta)
+  const name = await label(page).boundingBox()
+  const path = await page.getByTestId('project-header-path').boundingBox()
+  assert.equal(name.x, path.x)
+}
+
+test('Settings → Sidebar moves modules and the divider, keeping the layout on reload', async t => {
+  let gate
+  const { context, page, errors } = await usagePage({ width: 1280, height: 800 }, 'light', 220, 'modules', () => gate?.promise)
+  t.after(() => context.close())
+  const list = page.getByTestId('sidebar-list')
+  const panel = page.getByTestId('sidebar-order-panel')
+  const row = id => panel.locator(`[data-sidebar-order="${id}"]`)
+  const todo = 'sidebar:todo.tasks', build = 'sidebar:notes.build'
+  const order = () => panel.getByRole('slider').evaluateAll(rows => rows.map(r => r.dataset.sidebarOrder))
+  const layout = () => list.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    const gap = el.querySelector('[data-testid="sidebar-spacer"]').getBoundingClientRect()
+    return [Math.round(gap.top - bounds.top), Math.round(bounds.bottom - gap.bottom)]
+  })
+  await page.getByTestId('session-entry').first().click()
+  await page.getByTestId('active-heading').hover()
+  assert.equal(await list.getByTestId('sidebar-order').count(), 0)
+  await page.getByTestId('open-settings').click()
+  await page.getByTestId('settings-tab-sidebar').click()
+  assert.deepEqual(await order(), ['active', 'recent', 'divider', todo, build])
+  await shot(page, 'settings-sidebar-order')
+  const start = await row('active').boundingBox()
+  await page.mouse.move(start.x + 32, start.y + 22)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 32, start.y + 110, { steps: 8 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.deepEqual(await order(), ['active', 'recent', 'divider', todo, build], 'Esc cancels only the drag')
+  await row('divider').dragTo(row('active'))
+  assert.equal((await layout())[0], 0, 'all sections sit at the bottom')
+  await row('divider').dragTo(row(build))
+  assert.equal((await layout())[1], 0, 'all sections sit at the top')
+  await row(build).dragTo(row('active'))
+  await row('divider').dragTo(row('recent'))
+  assert.deepEqual(await order(), [build, 'active', 'divider', 'recent', todo])
+  await row('recent').focus()
+  await page.keyboard.press('ArrowUp')
+  assert.deepEqual(await order(), [build, 'active', 'recent', 'divider', todo])
+  await closeSettings(page)
+  await page.getByTestId('plugin-todo.tasks-fold').click()
+  await page.getByTestId('active-fold').click()
+  const skeleton = page.getByTestId('app-skeleton')
+  const placeholders = () => skeleton.locator('[data-sidebar-skeleton]').evaluateAll(elements => elements.map(el =>
+    [el.dataset.sidebarSkeleton, el.querySelectorAll('[role="status"] > [aria-hidden="true"]').length]))
+  gate = Promise.withResolvers()
+  await page.reload()
+  await skeleton.waitFor({ timeout: 5000 })
+  assert.deepEqual(await placeholders(), [[build, 1], ['active', 0], ['recent', 6], ['divider', 0], [todo, 0]])
+  await shot(page, 'sidebar-cached-layout')
+  gate.resolve()
+  await page.getByTestId('active-heading').waitFor({ timeout: 10000 })
+  assert.equal(await page.getByTestId('active-fold').getAttribute('aria-expanded'), 'false')
+  await list.getByTestId('plugin-sidebar-title').waitFor()
+  assert.equal(await page.getByTestId('plugin-todo.tasks-fold').getAttribute('aria-expanded'), 'false')
+  const positions = await list.evaluate(el => [...el.querySelectorAll('h2, [data-testid="sidebar-spacer"]')].map(n =>
+    n.querySelector('[data-testid$="-label"]')?.textContent || n.innerText || 'gap'))
+  assert.deepEqual(positions, ['BUILD', 'Active', 'Recent', 'gap', 'TODO'])
+  assert.ok((await layout()).every(space => space > 0))
+  await page.getByTestId('recent-fold').click()
+  await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:hiddenPluginSidebar', JSON.stringify(['notes.build'])))
+  gate = Promise.withResolvers()
+  await page.reload()
+  await skeleton.waitFor({ timeout: 5000 })
+  assert.deepEqual(await placeholders(), [['active', 0], ['recent', 0], ['divider', 0], [todo, 0]])
+  gate.resolve()
+  await list.getByTestId('plugin-todo.tasks-heading').waitFor()
+  assert.equal(await list.getByTestId('plugin-sidebar-title').count(), 0)
+  assert.equal(await list.getByTestId('recent-fold').getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(errors, [])
+})
+
 test('sidebar widths: narrow, default and wide stay aligned', async () => {
   const shots = []
   for (const [width, scheme] of [[220, 'light'], [288, 'dark'], [420, 'light']]) {
@@ -744,17 +914,14 @@ test('sidebar widths: narrow, default and wide stay aligned', async () => {
     await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
     await page.waitForFunction((w) => Math.abs(document.querySelector('[data-testid="sidebar"]').getBoundingClientRect().width - w) <= 1.5, width, { timeout: 5000 })
     await noOverflow(page, width + 'px')
-    // The daemon name keeps its room; extra plans fold into "+N" when narrow.
-    const nameWidth = await page.getByTestId('daemon-info').evaluate((e) => e.getBoundingClientRect().width)
-    assert.ok(nameWidth >= 70, width + 'px: daemon name squeezed to ' + nameWidth)
-    const more = await page.getByTestId('plugin-meter-more').count()
-    assert.equal(more, width === 220 ? 1 : 0, width + 'px: +N ring')
-    const column = [
-      ...(await textLeft(page, '[data-testid="project-name-label"]')),
-      ...(await textLeft(page, '[data-testid="recent-heading"]')),
-      ...(await textLeft(page, '[data-testid="daemon-name"]')),
-    ]
-    assert.ok(Math.max(...column) - Math.min(...column) <= 1, width + 'px column: ' + column)
+    await checkProjectAlignment(page)
+    const nameWidth = await page.getByTestId('daemon-name').evaluate(el => el.getBoundingClientRect().width)
+    assert.ok(nameWidth >= 16, width + 'px: daemon name squeezed to ' + nameWidth)
+    assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
+    assert.equal(await page.getByTestId('plugin-meter').count(), 3)
+    const [project] = await textLeft(page, '[data-testid="project-name-label"]')
+    const [recent] = await textLeft(page, '[data-testid="recent-heading"]')
+    assert.ok(project > recent, 'space for the project icon')
     shots.push(await shot(page, 'sidebar-width-' + width + '-' + scheme))
     assert.deepEqual(errors, [])
     await context.close()
@@ -771,6 +938,22 @@ test('without a footer plugin the sidebar shows no plan usage', async () => {
   assert.deepEqual(errors, [])
   await context.close()
 })
+
+async function checkSeparateQuota(page) {
+  const quota = page.getByTestId('plugin-footer')
+  const info = await quota.evaluate(el => {
+    const settings = el.parentElement.querySelector('[data-testid="open-settings"]')
+    const daemon = el.parentElement.querySelector('[data-testid="daemon-button"]')
+    return {
+      parent: el.parentElement.dataset.testid,
+      gap: settings.getBoundingClientRect().left - el.getBoundingClientRect().right,
+      backgrounds: [daemon, el, el.querySelector('button'), settings].map(node => getComputedStyle(node).backgroundColor),
+    }
+  })
+  assert.equal(info.parent, 'sidebar-footer')
+  assert.ok(info.gap >= 8, 'separate quota and settings targets')
+  assert.deepEqual(info.backgrounds, Array(4).fill('rgba(0, 0, 0, 0)'))
+}
 
 test('plugin footer rings and their details', async () => {
   const shots = []
@@ -795,6 +978,7 @@ test('plugin footer rings and their details', async () => {
       ['daemon-info', 'plugin-footer', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
     )
     assert.ok(order[0] < order[1] && order[1] < order[2], 'footer order: ' + order)
+    await checkSeparateQuota(page)
     shots.push(await clipShot(page, 'sidebar-usage-rings-' + scheme + '-crop', 'sidebar-footer'))
     assert.deepEqual(await rings.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
     // The rings fit the sidebar on one row, aligned.
@@ -802,10 +986,16 @@ test('plugin footer rings and their details', async () => {
     const side = await page.getByTestId('sidebar').evaluate((e) => e.getBoundingClientRect().right)
     assert.equal(new Set(boxes.map((b) => b.top)).size, 1, 'one row')
     assert.ok(boxes.every((b) => b.right <= side), 'inside the sidebar')
+    await page.getByTestId('session-entry').first().click()
+    await page.getByTestId('active-entry').first().waitFor()
+    await page.mouse.move(600, 250)
+    const headings = page.getByTestId('sidebar-list').getByRole('heading')
+    assert.deepEqual(await headings.evaluateAll(nodes => nodes.map(h => h.querySelector('[data-testid$="-label"]').textContent)), ['Active', 'Recent', 'TODO'])
     shots.push(await shot(page, 'sidebar-usage-rings-' + scheme))
     await usage.hover()
     const detail = page.getByTestId('plugin-footer-detail')
     await detail.waitFor({ timeout: 3000 })
+    await checkSeparateQuota(page)
     const text = await detail.innerText()
     assert.match(text, /plan usage/i)
     for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%']) assert.ok(text.includes(s), 'detail lacks ' + s)
@@ -826,15 +1016,67 @@ test('plugin footer rings and their details', async () => {
   await page.getByTestId('new-session').waitFor()
   const usage = page.getByTestId('plugin-footer')
   await usage.waitFor({ timeout: 10000 })
+  await page.getByTestId('session-entry').first().tap()
+  await page.getByTestId('show-sidebar').tap()
+  await page.getByTestId('active-entry').first().waitFor()
   await page.waitForTimeout(300)
-  shots.push(await shot(page, 'sidebar-mobile-usage'))
-  await usage.locator('button').first().tap().catch(() => usage.locator('button').first().click())
+  for (const width of [430, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await noOverflow(page, width + 'px drawer')
+    const drawer = await page.getByTestId('sidebar').boundingBox()
+    assert.ok(Math.abs(drawer.width - Math.min(width * 0.8, 320)) < 1, 'drawer width at ' + width)
+    await checkProjectAlignment(page)
+    assert.equal(await page.getByTestId('plugin-todo.tasks-count').innerText(), '1/3')
+    assert.equal(await page.getByTestId('history-time').first().isVisible(), false)
+    for (const id of ['history-more', 'plugin-task-more']) {
+      assert.equal(await page.getByTestId(id).first().evaluate(e => getComputedStyle(e).opacity), '0')
+    }
+    assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
+    const rings = usage.getByTestId('plugin-meter')
+    assert.deepEqual(await rings.allTextContents(), ['Cx', 'Cl', 'Op'])
+    const boxes = await page.getByTestId('sidebar-footer').evaluate(el =>
+      [...el.querySelectorAll('[data-testid="daemon-button"], [data-testid="plugin-meter"], [data-testid="open-settings"]')]
+        .map(node => node.getBoundingClientRect().toJSON()))
+    assert.equal(boxes.length, 5)
+    assert.ok(boxes.every((box, i) => box.width >= 28 && (i === 0 || box.left >= boxes[i - 1].right)))
+    assert.ok(boxes.every(box => Math.abs(box.y + box.height / 2 - boxes[0].y - boxes[0].height / 2) < 1))
+    await checkSeparateQuota(page)
+    shots.push(await shot(page, 'sidebar-mobile-usage-' + width))
+  }
+  await page.getByTestId('open-settings').tap()
+  await page.getByTestId('settings-tab-sidebar').tap()
+  const panel = page.getByTestId('sidebar-order-panel')
+  await panel.waitFor({ timeout: 3000 })
+  await shot(page, 'settings-sidebar-phone')
+  const cdp = await context.newCDPSession(page)
+  for (const direction of [-1, 1]) {
+    const rect = await panel.locator('[data-sidebar-order="recent"]').getByTestId('sidebar-grip').boundingBox()
+    const x = rect.x + rect.width - 16, y = rect.y + rect.height / 2
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
+    await touch('touchStart', [{ x, y }])
+    await touch('touchMove', [{ x, y: y + direction * rect.height }])
+    await touch('touchEnd', [])
+    const first = direction === -1 ? 'recent' : 'active'
+    assert.equal(await panel.getByRole('slider').first().getAttribute('data-sidebar-order'), first)
+  }
+  await cdp.detach()
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached', timeout: 3000 })
+  const recent = page.getByTestId('session-entry').first()
+  await holdRow(page, recent, -36)
+  assert.equal(await page.getByRole('menu').count(), 0, 'scrolling cancels long press')
+  await holdRow(page, recent)
+  await page.getByTestId('menu-rename').waitFor({ timeout: 3000 })
+  assert.ok(await recent.isVisible(), 'long press does not open the session')
+  shots.push(await shot(page, 'sidebar-hold-recent'))
+  await page.keyboard.press('Escape')
+  await usage.locator('button').first().tap()
   await page.getByTestId('plugin-footer-detail').waitFor({ timeout: 3000 })
   const box = await page.getByTestId('plugin-footer-detail').evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
     return { left: r.left, right: r.right }
   })
-  assert.ok(box.left >= 0 && box.right <= 390, 'the details fit the phone screen')
+  assert.ok(box.left >= 0 && box.right <= 320, 'the details fit the phone screen')
   shots.push(await shot(page, 'sidebar-mobile-usage-detail'))
   assert.deepEqual(errors, [])
   console.log('screenshots', ...shots)
@@ -896,7 +1138,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   assert.equal(await page.getByTestId('history').getByTestId('row-project').count(), 0, 'RECENTS holds only this project')
   const li = activeRowOf(page, file)
   await li.waitFor({ timeout: 10000 })
-  // Let RECENTS finish loading above it before measuring.
+  // Wait for the session list to settle before measuring.
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
   await page.waitForTimeout(400)
   assert.equal((await li.getByTestId('row-project').innerText()).trim(), 'alpha')
@@ -980,6 +1222,22 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await until(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
   await page.setViewportSize({ width: 1440, height: 560 })
   assert.ok((await recentCount()) >= files.length, 'short windows scroll rather than truncate history')
+  const recent = page.getByTestId('recent-list')
+  const fixed = () => page.getByTestId('sidebar').evaluate(sidebar =>
+    [...sidebar.querySelectorAll('[data-testid="active"], h2, [data-testid="sidebar-checklists"], footer')]
+      .map(el => [el.getBoundingClientRect().top, el.scrollTop]))
+  const positions = await fixed()
+  await recent.hover()
+  await page.mouse.wheel(0, 1600)
+  await until(() => recent.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1), 3000, 'recent sessions scroll to the end')
+  // Deliver the boundary wheel before reversing; otherwise Chromium can
+  // coalesce both wheel deltas into one downward scroll.
+  await page.mouse.wheel(0, 600)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.deepEqual(await fixed(), positions, 'overscrolling Recent stays inside the list')
+  await page.mouse.wheel(0, -60)
+  await until(() => recent.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop > 1), 3000, 'recent sessions scroll back')
+  assert.deepEqual(await fixed(), positions, 'scrolling Recent does not move the rest of the sidebar')
   await shot(page, 'sidebar-short-window')
   await page.setViewportSize({ width: 1440, height: 900 })
 
@@ -1105,16 +1363,8 @@ test('Todo stays fixed above the working line regardless of old settings and sid
       return left
     }
     const steps = [...document.querySelectorAll('[data-testid="todo-step"]')]
-    const turns = el('working')?.querySelector('span > span')?.firstChild
-    const turnRange = document.createRange()
-    const offset = turns?.textContent.indexOf('turn') ?? -1
-    if (offset >= 0) {
-      turnRange.setStart(turns, offset)
-      turnRange.setEnd(turns, offset + 1)
-    }
     return {
       labelLeft: el('todo-chevron')?.nextElementSibling.getBoundingClientRect().left,
-      turnLeft: offset >= 0 ? turnRange.getBoundingClientRect().left : null,
       height: scroller.clientHeight, top: scroller.scrollTop,
       gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
       input: box('composer-input').top, edge: box('transcript').bottom,
@@ -1149,7 +1399,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await heading.waitFor({ timeout: 15000 })
     await page.getByText('Plan ready').first().waitFor({ timeout: 15000 })
     assert.equal(await page.getByTestId('under-transcript').getByTestId('todo').count(), 1)
-    assert.equal(await heading.textContent(), 'PLAN2/3Port the sidebar renderer and keep every geometry rule identical to the original implementation')
+    assert.equal(await heading.textContent(), '2/3Port the sidebar renderer and keep every geometry rule identical to the original implementation')
     assert.equal(await heading.locator('.animate-spin').count(), 0)
     console.log('collapsed todos', await shot(page, 'bottom-todo-collapsed'))
     const before = await metrics()
@@ -1160,7 +1410,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await until(async () => (await metrics()).gap < 2, 3000, 'following after expansion')
     const after = await metrics()
     assert.ok(after.height < before.height && after.input === before.input && after.edge === after.panel.top)
-    assert.equal(await heading.textContent(), 'PLAN2/3')
+    assert.equal(await heading.textContent(), '2/3')
     assert.equal(after.markers.length, 3, 'done, running and pending markers')
     assert.deepEqual(after.labelGaps, [8, 8, 8], 'space between markers and task text')
     assert.ok(Math.abs(before.arrowLeft - before.workingLeft) <= 1, 'collapsed arrow aligns with turn count')
@@ -1168,7 +1418,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
       assert.ok(Math.abs(left - after.workingLeft) <= 0.5, 'expanded markers align with turn count: ' + JSON.stringify(after))
     }
     for (const m of [before, after]) {
-      assert.ok(m.turnLeft !== null && Math.abs(m.labelLeft - m.turnLeft) <= 0.5, 'PLAN starts above turn: ' + JSON.stringify(m))
+      assert.ok(m.labelLeft > m.arrowLeft, 'progress follows the disclosure arrow')
       for (const [left, right] of m.columns) {
         assert.ok(Math.abs(left - m.card.left) <= 1 && Math.abs(right - m.card.right) <= 1, 'card edges: ' + JSON.stringify(m))
       }
@@ -1207,7 +1457,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await page.getByTestId('working').getByText('12 turns', { exact: true }).waitFor({ timeout: 10000 })
     const twoDigits = await metrics()
     assert.deepEqual(twoDigits.labelGaps, after.labelGaps, 'turn count does not change task spacing')
-    assert.ok(Math.abs(twoDigits.labelLeft - twoDigits.turnLeft) <= 0.5, 'PLAN tracks two digits: ' + JSON.stringify(twoDigits))
+    assert.equal(twoDigits.labelLeft, after.labelLeft, 'turn count does not move the plan progress')
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
@@ -1267,7 +1517,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
         })
       await until(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
       let g = await geometry()
-      assert.equal(await heading.textContent(), 'PLAN6/8')
+      assert.equal(await heading.textContent(), '6/8')
       assert.equal(g.row, 28, 'one step is one row')
       assert.equal(g.height, 5 * g.row, 'five whole rows: ' + JSON.stringify(g))
       assert.ok(g.canScroll && g.whole && g.count === 5, 'no half row: ' + JSON.stringify(g))
@@ -1275,8 +1525,32 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       assert.equal(g.scrollTop, (g.running - 2) * g.row, 'current step centered')
       shots.push(await shot(page, 'bottom-todo-' + look.name))
       if (look.phone) {
+        assert.ok(await page.getByTestId('model-button').isVisible())
         const goal = page.getByTestId('todo-goal').nth(g.running)
         assert.ok(await goal.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).whiteSpace === 'nowrap'))
+        await heading.click()
+        await page.setViewportSize({ width: 320, height: 640 })
+        await send(page, '/mogu-slow')
+        await page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
+        await page.getByTestId('task-stats').waitFor({ timeout: 5000 })
+        const checkRows = async expanded => {
+          const [plan, h, m] = await page.evaluate(() => ['todo', 'todo-heading', 'task-metrics'].map(id =>
+            document.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().toJSON()))
+          assert.equal(await heading.getAttribute('aria-expanded'), String(expanded))
+          assert.ok(plan.bottom <= m.top && m.top - plan.bottom <= 4, 'working line sits just below the plan')
+          assert.ok(h.width > 0 && h.x === m.x && h.right === m.right && m.right <= 320, JSON.stringify({ h, m }))
+          assert.match(await page.getByTestId('task-stats').innerText(), /turn|轮/)
+        }
+        await checkRows(false)
+        shots.push(await shot(page, 'bottom-todo-metrics-320'))
+        await heading.click()
+        await checkRows(true)
+        shots.push(await shot(page, 'bottom-todo-expanded-metrics-320'))
+        await page.getByTestId('task-time').click()
+        assert.equal(await page.getByTestId('run-details').count(), 0)
+        assert.equal(await heading.getAttribute('aria-expanded'), 'true')
+        await page.getByTestId('stop').click()
+        await page.getByTestId('task-metrics').waitFor({ state: 'detached', timeout: 5000 })
         continue
       }
 
@@ -1309,7 +1583,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
         return x.running === 6 && x.runningInSight
       }, 15000, 'the next step in sight')
       // No duplicate running goal in the expanded heading.
-      assert.equal(await heading.textContent(), 'PLAN7/8')
+      assert.equal(await heading.textContent(), '7/8')
       g = await geometry()
       assert.ok(g.whole && g.scrollTop % g.row === 0, JSON.stringify(g))
       stage = 3
@@ -1320,7 +1594,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
       await send(page, 'finish steps')
       await until(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
-      await until(async () => (await heading.textContent()) === 'PLAN8/8', 15000, 'completed plan folds')
+      await until(async () => (await heading.textContent()) === '8/8', 15000, 'completed plan folds')
       const completedAt = Date.now()
       assert.equal(await heading.getAttribute('aria-expanded'), 'false')
       assert.equal(await page.getByTestId('todo-step').count(), 0)

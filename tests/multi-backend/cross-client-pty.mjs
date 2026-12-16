@@ -78,18 +78,19 @@ export function terminal() {
       // Model IDs alone are ambiguous. The selected backend tab is shown only
       // by color, so use the All tab, where every model row sits under its
       // backend heading, and select the row under the wanted heading.
-      const hint = 'tab backend'
+      const hint = 'tab/←→ backend'
       const cells = s => s.split('\n').map(r => r.match(/│([^│]*)│\s*$/)?.[1]?.trim() ?? '')
       const grouped = s => ['cx', 'pi'].every(b => cells(s).includes(b))
       // The cursor row starts with the ▎ gutter; ✓ marks the chosen route.
-      const active = s => {
+      const routes = s => {
         let heading = ''
-        for (const c of cells(s)) {
-          if (c === 'cx' || c === 'pi') heading = c
-          const m = c.match(/^▎\s*(.+?)(?:\s+✓)?$/)
-          if (m) return heading + ' · ' + m[1]
-        }
+        return cells(s).map(row => {
+          if (row === 'cx' || row === 'pi') heading = row
+          const model = row.replace(/^▎\s*/, '').replace(/\s+✓$/, '')
+          return { label: heading + ' · ' + model, cursor: row.startsWith('▎') }
+        })
       }
+      const active = s => routes(s).find(row => row.cursor)?.label
       let menu = await until(screen, s => s.includes(hint), 'TUI backend filters')
       for (let i = 0; !grouped(menu) && i < 3; i++) {
         const before = menu
@@ -97,17 +98,20 @@ export function terminal() {
         menu = await until(screen, s => s.includes(hint) && s !== before, 'filter changed')
       }
       assert.ok(grouped(menu), 'All backends tab not reached')
-      // Enter, unlike a pointer click, applies the row and closes the panel.
-      for (const key of ['\x1b[B', '\x1b[A']) {
-        for (let i = 0; active(menu) !== label && i < 8; i++) {
-          const before = active(menu)
-          await keys(key)
-          try {
-            menu = await until(screen, s => active(s) && active(s) !== before, 'next model row')
-          } catch { break } // first or last row
-        }
+      // Both fixture groups fit on screen. Move toward the requested model:
+      // stepping past the last model would focus Thinking, not wrap around.
+      const rows = routes(menu)
+      const target = rows.findIndex(row => row.label === label)
+      const cursor = rows.findIndex(row => row.cursor)
+      assert.ok(target >= 0 && cursor >= 0, 'missing model or cursor: ' + label)
+      const key = target < cursor ? '\x1b[A' : '\x1b[B'
+      for (let i = 0; active(menu) !== label && i < Math.abs(target - cursor); i++) {
+        const before = active(menu)
+        await keys(key)
+        menu = await until(screen, s => active(s) && active(s) !== before, 'next model row')
       }
       assert.equal(active(menu), label)
+      // Enter, unlike a pointer click, applies the row and closes the panel.
       await keys('\r')
       await until(screen, s => !s.includes(hint), 'model picker dismissed')
     }

@@ -9,7 +9,7 @@ const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 
 
 /** openSettings opens /setting through the composer (or the sidebar button). */
 async function openSettings(page, group = '') {
-  await send(page, group ? `/setting ${group}` : '/setting')
+  await send(page, '/setting')
   const dialog = page.getByTestId('settings')
   try {
     await dialog.waitFor({ timeout: 3000 })
@@ -18,6 +18,7 @@ async function openSettings(page, group = '') {
     await page.getByTestId('open-settings').first().click()
     await dialog.waitFor()
   }
+  if (group) await dialog.getByTestId('settings-tab-' + group).click()
   return dialog
 }
 

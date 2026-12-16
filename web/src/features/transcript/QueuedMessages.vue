@@ -80,7 +80,7 @@ function takeBack() {
       class="flex max-w-[90%] items-center gap-2 sm:max-w-[85%]"
     >
       <button v-if="message.id && canChange" type="button" class="shrink-0 rounded px-2 py-1 text-caption text-muted hover:bg-hover hover:text-fg" data-testid="queue-cancel" :disabled="changing" @click="change(message.id)">{{ t('Cancel', '取消') }}</button>
-      <div class="min-w-0 whitespace-pre-wrap break-words rounded-bubble rounded-br-control border border-line/60 bg-user/60 px-4 py-2 text-body text-fg" data-testid="queued-message">
+      <div class="min-w-0 whitespace-pre-wrap break-words rounded-bubble border border-line/60 bg-user/60 px-4 py-2 text-body text-fg" data-testid="queued-message">
         <ImageStrip v-if="message.images?.length" :images="message.images" align="right" />
         <div v-if="message.text">{{ message.text }}</div>
         <span v-else-if="!message.images?.length" class="text-caption">{{ t('Message unavailable on this device', '当前设备没有这条消息的内容') }}</span>

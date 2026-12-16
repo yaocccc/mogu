@@ -56,7 +56,7 @@ func TestGenericTodosViewNeedsNoPlacement(t *testing.T) {
 		})
 	}
 	set(todosView("demo.plan", "todos", `{"steps":[{"id":"1","goal":"done step","status":"completed"},{"id":"2","goal":"running step","status":"in_progress"}]}`))
-	mustContain(t, m, "PLAN 2/2", "✓ 1. done step", "○ 2. running step")
+	mustContain(t, m, "2/2", "✓ 1. done step", "○ 2. running step")
 	mustNotContain(t, m, "legacy goal")
 	require.That(t, m.lay.plan.active)
 
@@ -98,7 +98,7 @@ func TestGenericTodosViewExpiry(t *testing.T) {
 	require.That(t, !m.lay.plan.active)
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"only","status":"completed"},{"id":"2","goal":"new step","status":"in_progress"}]}`)}
 	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen+1)
-	mustContain(t, m, "PLAN 2/2")
+	mustContain(t, m, "2/2")
 }
 
 // A plan that is already complete when the session is entered, including a
@@ -118,12 +118,12 @@ func TestCompletedTodosHiddenOnEntry(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"in_progress"}]}`)}
 	})
-	mustContain(t, m, "PLAN 2/2")
+	mustContain(t, m, "2/2")
 	// Set directly: drain would also run the five-second expiry tick.
 	a := m.cur
 	a.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"completed"}]}`)}
 	require.That(t, a.syncPlan(true) != nil)
-	mustContain(t, m, "✓ PLAN 2/2")
+	mustContain(t, m, "› 2/2 ✓")
 
 	// Entering a session whose first snapshot already carries a done plan.
 	b := focusLive(t, m, d, "b")

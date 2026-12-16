@@ -7,6 +7,7 @@ import { useVisualViewport } from '@/lib/viewport'
 import AppShell from './AppShell.vue'
 import ConnectScreen from './ConnectScreen.vue'
 import AppSkeleton from './AppSkeleton.vue'
+import ScrollIndicators from './ScrollIndicators.vue'
 
 /**
  * Start-up: a pairing link (#daemon=…&pin=…, e.g. scanned from the QR code
@@ -40,4 +41,5 @@ onMounted(async () => {
   <AppShell v-if="connected" />
   <AppSkeleton v-else-if="starting || connection.state === 'connecting'" />
   <ConnectScreen v-else />
+  <ScrollIndicators />
 </template>

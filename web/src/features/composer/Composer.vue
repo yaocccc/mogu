@@ -23,25 +23,25 @@ import ModelControls from './ModelControls.vue'
 import { bindingKey, needsNextTurn, routed } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
-import { touchPhone } from '@/lib/media'
+import { narrow, useSize } from '@/lib/media'
 
 /**
- * The input box. Enter sends; Shift+Enter or Ctrl+J adds a line; Enter while
- * an input method is composing never sends. On a touch phone (coarse pointer,
- * short edge at most 768px, either orientation) plain Enter adds a line and
- * only the Send button sends; an open completion list still takes Enter. While the session runs, Enter
+ * Plain Enter follows this browser's setting. Shift+Enter and Ctrl+J
+ * add a line. IME composition never sends; completion takes priority.
+ * While the session runs, sending
  * uses the daemon's available intents; Esc stops the run and Alt+↑
  * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
  * goes back (recall.ts). "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
  *
  * Controls and state are kept apart: inside the box only things you act on
- * (attach, model, thinking level, Stop, Send); the environment (context use,
- * Git) and key hints go in the status line under it (StatusBar), and run
+ * (attach, model, thinking level, Stop, Send); extension widgets
+ * go in the status line under it (StatusBar), and run
  * metrics in the working line above it (transcript feature, composer.above).
  */
 const props = defineProps<{ tab: Tab | null }>()
 const area = ref<HTMLTextAreaElement | null>(null)
+const controlSize = computed(() => narrow.value ? 'size-10' : 'size-8')
 const fileInput = ref<HTMLInputElement | null>(null)
 const caret = ref(0)
 const composing = ref(false)
@@ -101,7 +101,8 @@ const items = computed<CompletionItem[]>(() => {
   if (kind.value === 'file') return files.value.key === fileKey() ? files.value.items : []
   return []
 })
-const showList = computed(() => kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
+const focused = ref(false)
+const showList = computed(() => (!narrow.value || focused.value) && kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
 
 const scope = computed(() => fileScope(props.tab, chatCwd()))
 
@@ -180,7 +181,6 @@ function setCaret(pos: number) {
     el.focus()
     el.setSelectionRange(pos, pos)
     caret.value = pos
-    resize()
   })
 }
 
@@ -198,23 +198,28 @@ function accept(item: CompletionItem) {
   setCaret(r.caret + (spaced ? 1 : 0))
 }
 
-// ---- size and focus ----
-
-function resize() {
+// Measure wrapping at the compact width even while the editor spans the
+// whole row. Measuring the expanded width instead would make it oscillate.
+const lineProbe = ref<HTMLElement | null>(null)
+const lineHeight = useSize(lineProbe, 'clientHeight')
+const compactWidth = useSize(lineProbe, 'clientWidth')
+// Leave space to type even when the model name needs the entire toolbar.
+const expanded = computed(() => text.value.includes('\n') || lineHeight.value > 24 || (compactWidth.value > 0 && compactWidth.value < 96))
+const editorWidth = useSize(area, 'clientWidth')
+watch([text, expanded, editorWidth], () => {
   const el = area.value
   if (!el) return
-  el.style.height = 'auto'
-  // The CSS max-height follows the visible viewport (soft keyboard included).
-  const max = parseFloat(getComputedStyle(el).maxHeight)
-  el.style.height = Math.min(el.scrollHeight, Number.isFinite(max) && max > 0 ? max : Math.round(window.innerHeight * 0.4)) + 'px'
-}
-watch(text, () => nextTick(resize))
+  el.style.height = ''
+  if (expanded.value) el.style.height = el.scrollHeight + 'px'
+}, { flush: 'post' })
+
+// ---- focus ----
+
 watch(
   () => props.tab?.id,
   () =>
     nextTick(() => {
-      resize()
-      if (window.matchMedia?.('(pointer: fine)').matches) area.value?.focus()
+      if (!narrow.value && window.matchMedia?.('(pointer: fine)').matches) area.value?.focus()
       syncCaret()
     }),
   { immediate: true },
@@ -321,9 +326,10 @@ function onKey(e: KeyboardEvent) {
   }
   const arrow = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
   if (arrow && plain && !e.ctrlKey && !showList.value && props.tab && recallInput(props.tab, arrow)) return e.preventDefault()
-  // A touch phone's return key types a new line; the Send button sends.
-  if (enter && touchPhone.value) return
-  if (enter) void send()
+  // Leave newlines to the textarea so selection replacement and undo work.
+  if (enter && ui.enterNewline) return
+  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && busy.value && routed()) void send(true)
+  else if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
   else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
@@ -385,19 +391,18 @@ const placeholder = computed(() => {
     return owner ? t(`Read-only (${owner})`, `只读（${owner}）`) : t('Read-only', '只读')
   }
   if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
-  if (touchPhone.value) return t('Message pi…  /  @', '给 pi 发消息…  /  @')
-  return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')
+  return t('Send a message', '发送消息')
 })
 const sendTitle = computed(() => {
   if (busy.value && !needsNextTurn(props.tab)) return t('Steer the active turn', '引导当前轮次')
-  return touchPhone.value ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
+  return ui.enterNewline ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
 })
 const accept_ = IMAGE_TYPES.join(',')
 const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
 </script>
 
 <template>
-  <div class="shrink-0 pb-2 pt-1 sm:pb-4" data-testid="composer">
+  <div class="shrink-0 pt-1" :class="narrow ? 'pb-2' : 'pb-4'" data-testid="composer">
     <div :class="COLUMN_CLASS">
     <div class="relative" data-testid="composer-column">
       <!-- completion -->
@@ -447,7 +452,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         @drop="onTransfer"
       >
         <!-- attachments -->
-        <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3 max-md:flex-nowrap max-md:overflow-x-auto max-md:overscroll-x-contain max-md:pt-2.5" data-testid="attachments">
+        <div v-if="attachments.length" class="flex w-full gap-2 px-3" :class="narrow ? 'overflow-x-auto overscroll-x-contain pt-2.5' : 'flex-wrap pt-3'" data-testid="attachments">
           <div v-for="a in attachments" :key="a.id" class="group relative shrink-0 overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
             <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
             <IconButton
@@ -460,42 +465,50 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
         </div>
 
-        <textarea
-          ref="area"
-          v-model="text"
-          rows="1"
-          :disabled="!tab || readOnly"
-          :placeholder="placeholder"
-          spellcheck="false"
-          :enterkeyhint="touchPhone ? 'enter' : 'send'"
-          class="block max-h-[calc(var(--mg-viewport-height)*0.4)] w-full resize-none overscroll-contain bg-transparent px-4 pb-1 pt-3 text-body outline-none placeholder:text-dim max-md:max-h-[calc(var(--mg-viewport-height)*0.3)] max-md:px-3.5 max-md:pt-2.5 max-md:text-[16px]"
-          data-testid="composer-input"
-          @keydown="onKey"
-          @keyup="syncCaret"
-          @click="syncCaret"
-          @input="syncCaret"
-          @select="syncCaret"
-          @paste="onTransfer"
-          @compositionstart="composing = true"
-          @compositionend="composing = false"
-        />
-        <div class="flex items-center gap-1 px-2 pb-2 pt-1 sm:px-2.5 max-md:px-1.5 max-md:pb-1.5 max-md:pt-0">
+        <div class="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,max-content)_auto] items-center gap-x-1 px-1 py-0.5 md:py-1.5 md:pr-2">
+          <div aria-hidden="true" class="invisible col-start-2 row-start-2 h-0 overflow-hidden">
+            <div ref="lineProbe" class="max-h-[48px] whitespace-pre-wrap wrap-anywhere pr-2 text-body leading-[24px] max-md:text-[16px]">{{ text.includes('\n') ? '' : text }}</div>
+          </div>
           <IconButton
-            icon="image" :disabled="!tab || readOnly"
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
+            :class="controlSize"
+            icon="image" :size="narrow ? 14 : 16" :disabled="!tab || readOnly"
+            class="col-start-1 row-start-2 flex items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
             data-testid="attach" @click="fileInput?.click()"
           />
           <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
-          <div class="flex min-w-0 flex-1 items-center">
-            <ModelControls :tab="tab" />
-          </div>
-          <button v-if="busy && routed()" :disabled="!canSend" class="shrink-0 p-1 text-meta max-md:min-h-10 max-md:px-2" @click="send(true)">{{ t('Next', '下轮') }}</button>
-          <template v-if="busy">
-            <!-- A round button with a solid square, the usual "stop generating" mark. -->
+          <textarea
+            ref="area"
+            v-model="text"
+            rows="1"
+            :disabled="!tab || readOnly"
+            :placeholder="placeholder"
+            spellcheck="false"
+            :enterkeyhint="ui.enterNewline ? 'enter' : 'send'"
+            class="w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent pr-2 text-body leading-[24px] outline-none placeholder:whitespace-nowrap placeholder:text-dim max-md:text-[16px]"
+            :class="expanded
+              ? 'col-span-full row-start-1 my-1 max-h-[min(12rem,calc(var(--mg-viewport-height)*0.3))] pl-2.5 max-md:pl-[15px]'
+              : 'col-start-2 row-start-2 h-8 py-1 max-md:h-10 max-md:py-2'"
+            data-testid="composer-input"
+            @focus="focused = true"
+            @blur="focused = false"
+            @keydown="onKey"
+            @keyup="syncCaret"
+            @click="syncCaret"
+            @input="syncCaret"
+            @select="syncCaret"
+            @paste="onTransfer"
+            @compositionstart="composing = true"
+            @compositionend="composing = false"
+          />
+          <ModelControls :tab="tab" />
+          <!-- The phone buttons already have 3px transparent edges on each side. -->
+          <div class="col-start-4 row-start-2 flex items-center max-md:-ml-1 md:gap-1">
             <button
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg/85 text-bg transition-colors hover:bg-fg max-md:h-10 max-md:w-10"
+              v-if="busy"
+              class="flex shrink-0 items-center justify-center transition-colors"
+              :class="[controlSize, narrow ? 'mg-control-glass bg-danger/15 text-danger hover:bg-danger/25' : 'rounded-full bg-fg/85 text-bg hover:bg-fg']"
               data-testid="stop"
               :title="t('Stop the run (Esc)', '中止运行（Esc）')"
               :aria-label="t('Stop the run', '中止运行')"
@@ -503,23 +516,27 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             >
               <span class="size-2.5 rounded-[3px] bg-current" aria-hidden="true" />
             </button>
-          </template>
-          <button
-            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-opacity hover:opacity-90 max-md:h-10 max-md:w-10"
-            :class="tab?.sending ? 'bg-accent-soft' : 'bg-accent text-on-accent'"
-            :disabled="!canSend"
-            :title="sendTitle"
-            :aria-label="t('Send', '发送')"
-            data-testid="send"
-            @click="send(false, busy)"
-          >
-            <Spinner v-if="tab?.sending" />
-            <Icon v-else name="send" :size="16" :stroke="2.2" />
-          </button>
+            <button
+              class="flex shrink-0 items-center justify-center transition-opacity"
+              :class="[
+                controlSize,
+                narrow ? 'mg-control-glass bg-accent/90 text-on-accent enabled:hover:bg-accent disabled:bg-accent/25 disabled:text-accent disabled:opacity-85'
+                  : ['rounded-full hover:opacity-90', tab?.sending ? 'bg-accent-soft' : 'bg-accent text-on-accent'],
+              ]"
+              :disabled="!canSend"
+              :title="sendTitle"
+              :aria-label="t('Send', '发送')"
+              data-testid="send"
+              @click="send(false, busy)"
+            >
+              <Spinner v-if="tab?.sending" />
+              <Icon v-else name="send" :size="16" :stroke="2.2" />
+            </button>
+          </div>
         </div>
       </div>
       <RouteStatus v-if="tab && routed()" :tab="tab" />
-      <StatusBar :tab="tab" />
+      <StatusBar v-if="!narrow" :tab="tab" />
     </div>
     </div>
   </div>

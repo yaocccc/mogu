@@ -6,6 +6,7 @@ import { ui } from '@/stores/ui'
 import { abort, activeTab, newDraft, sessions, tabBySession } from '@/stores/sessions'
 import { once } from '@/lib/once'
 import Composer from './Composer.vue'
+import StatusBar from './StatusBar.vue'
 import HandoffHint from './HandoffHint.vue'
 import { compact } from './actions'
 import { reloadDaemon } from './reload'
@@ -32,6 +33,8 @@ export function install(): void {
   installComposerState()
   installModelKey()
   registerRegion('composer', Composer)
+  registerRegion('header.context', StatusBar)
+  registerRegion('composer.metrics', StatusBar)
   registerRegion('composer.above', HandoffHint, { order: 190 }) // above the bottom todos and WorkingLine
 
   // session.editor: the session store puts the text in the draft; bring the

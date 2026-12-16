@@ -6,7 +6,7 @@ import { chooseRoute, routeLabel as oneLine } from '@/stores/routes'
 import { t } from '@/lib/i18n'
 import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
 import { loadPref, savePref } from '@/stores/prefs'
-import { Icon, IconButton, Spinner } from '@/ui'
+import { Icon } from '@/ui'
 import { sortLevels, type FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
 import { chooseFast } from './actions'
@@ -14,7 +14,7 @@ import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from '.
 
 const GROUP_PREF = 'modelGroup'
 
-const props = defineProps<{ tab: Tab; routes: ModelRoute[]; status?: 'loading' | 'failed' | 'offline' | 'ready'; selected?: ModelRoute; thinking: string; fast: FastRow | null }>()
+const props = defineProps<{ tab: Tab; routes: ModelRoute[]; status?: 'loading' | 'failed' | 'offline' | 'ready'; selected?: ModelRoute; comparison?: string; thinking: string; fast: FastRow | null }>()
 const emit = defineEmits<{ close: [] }>()
 const busy = ref(false)
 const cursor = ref(0)
@@ -123,12 +123,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
 }
 </script>
 <template>
-  <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
-    <header class="flex items-center gap-2 border-b border-line px-3 py-2">
-      <span class="flex-1 text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Next turn model', '下轮模型') }}</span>
-      <Spinner v-if="busy" class="size-3" />
-      <IconButton icon="x" :size="14" :aria-label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
-    </header>
+  <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-busy="busy || status === 'loading'" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
     <div v-if="several" class="flex items-center gap-2 border-b border-line px-3 py-2">
       <div class="flex min-w-0 flex-1 flex-wrap gap-1" data-testid="backend-filters">
         <button v-for="id in filters" :key="id" :data-filter="id" :aria-pressed="backend === id" class="max-w-full truncate rounded-control px-2 py-0.5 text-meta text-muted transition-colors hover:bg-hover hover:text-fg aria-pressed:bg-accent-soft aria-pressed:font-medium aria-pressed:text-accent" @click="chooseGroup(id)">{{ id ? labels.get(id) : t('All', '全部') }}</button>
@@ -150,5 +145,6 @@ async function pick(r: ModelRoute, effort = '', close = true) {
       </div>
     </div>
     <ModelOptions :levels="levels" :thinking="thinking" :fast="fast" :busy="busy" :staged="!tab.session" :focused="focused" @focus-row="setting = $event" @level="level" />
+    <div v-if="comparison" class="whitespace-pre-line break-words border-t border-line px-3 py-2 text-caption text-muted" data-testid="model-comparison">{{ comparison }}</div>
   </section>
 </template>

@@ -467,8 +467,8 @@ describe('routed operation recovery', () => {
     try {
       const route = { routeId: 'r', model: 'gpt-6.3-astra', provider: 'codex', backendName: 'Codex', available: true }
       await reply(Methods.SessionModels, { current: {}, routes: [route] })
-      expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
-      expect(w.text()).not.toMatch(/当前|now:|档位未知|unknown level/)
+      expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
+      expect(w.get('[data-testid="model-button"]').attributes('title')).not.toMatch(/当前|Current:|档位未知|unknown level/)
     } finally { w.unmount() }
   })
 
@@ -489,15 +489,17 @@ describe('routed operation recovery', () => {
     expect(count()).toBe(1)
   })
 
-  it('shows both thinking levels when only the next level changed',async () => {
+  it('shows the next level on the button and both levels in its tooltip when they differ',async () => {
     const {tab,reply} = await routeSetup({busy:true,thinking:'low',selectedThinking:'high'})
     const {mount} = await import('@vue/test-utils')
     const {default:Controls} = await import('@/features/composer/ModelControls.vue')
     const w = mount(Controls,{props:{tab}})
     try {
       await reply(Methods.SessionModels,{current:{id:'m'},routes:[{routeId:'r',model:'m',backendName:'Pi',available:true}]})
-      expect(w.text()).toContain('low')
-      expect(w.text()).toContain('high')
+      const button = w.get('[data-testid="model-button"]')
+      expect(button.text()).not.toContain('low')
+      expect(button.text()).toContain('high')
+      expect(button.attributes('title')).toMatch(/high\n.*low/)
     } finally {w.unmount()}
   })
 
@@ -599,7 +601,7 @@ describe('routed operation recovery', () => {
     } finally {w.unmount()}
   })
 
-  it.each(['transferring',undefined])('shows optional switch progress and queries the clicked pending ID (%s)',async switchState => {
+  it.each(['preparing','transferring','dispatching','blocked',undefined])('hides switch progress and queries the clicked pending ID (%s)',async switchState => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
     const {tab,pending,reply} = await routeSetup({switchState,pendingOperations:[a,b]})
@@ -607,7 +609,7 @@ describe('routed operation recovery', () => {
     const {default:Status} = await import('@/features/composer/RouteStatus.vue')
     const w = mount(Status,{props:{tab}})
     try {
-      expect(/Route switch|路由切换/.test(w.text())).toBe(!!switchState)
+      expect(w.text()).not.toMatch(/Route switch|路由切换/)
       const buttons = w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
       await buttons[1].trigger('click')
       expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:'B'})
@@ -1214,7 +1216,8 @@ describe('routed operation recovery', () => {
       const model = { backendId:'cx', backendName:'Original', provider:'codex', model:'native', thinking:['high'], available:true, routeId:'match' }
       const routes = [{ ...model, backendId:'other', backendName:'Other', routeId:'wrong' }, model]
       await reply(Methods.SessionModels, { routes })
-      expect(w.get('[data-testid="model-name"]').text()).toBe('Original · native')
+      expect(w.get('[data-testid="model-name"]').text()).toBe('native')
+      expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('Original · native')
       expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
       const sending = store.send(tab.id,'continue')
       await reply(Methods.SessionModels, { routes })

@@ -6,7 +6,7 @@ defineEmits<{ select: [T] }>()
 <template>
   <div class="flex flex-wrap items-center justify-between gap-2">
     <span :title="hint">{{ label }}</span>
-    <div class="inline-flex rounded-lg border border-line bg-bg p-0.5" role="radiogroup">
+    <div class="inline-flex rounded-lg border border-line bg-bg p-0.5" role="radiogroup" :aria-label="label">
       <button
         v-for="[option, text] in options"
         :key="String(option)"

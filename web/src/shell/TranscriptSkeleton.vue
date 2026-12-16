@@ -6,7 +6,7 @@ import { t } from '@/lib/i18n'
 <template>
   <div
     role="status" data-testid="transcript-skeleton"
-    class="h-full space-y-10 overflow-hidden py-8 motion-safe:animate-pulse" :class="COLUMN_CLASS"
+    class="h-full space-y-10 overflow-hidden mg-transcript-start pb-4 motion-safe:animate-pulse" :class="COLUMN_CLASS"
   >
     <span class="sr-only">{{ t('Loading session…', '正在加载会话…') }}</span>
     <div v-for="n in 2" :key="n" aria-hidden="true" class="space-y-4">

@@ -18,7 +18,7 @@ const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: no
     <ImageStrip v-if="block.item.images?.length" :images="block.item.images" align="right" />
     <div
       v-if="block.item.text"
-      class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble rounded-br-control bg-user px-4 py-2 text-body sm:max-w-[80%]"
+      class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body sm:max-w-[80%]"
       :class="block.item.error && 'ring-1 ring-danger'"
       @click="touch && (revealed = !revealed)"
     >{{ block.item.text }}</div>

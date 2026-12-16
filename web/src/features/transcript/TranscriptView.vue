@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { narrow } from '@/lib/media'
 import { routeLabel } from '@/stores/routes'
 import { handoffCaption } from './handoff'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Item } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { COLUMN_CLASS, GUTTER_VAR, type TranscriptProps } from '@/ext'
+import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
 import { activeTab, tabBySession, tabMeta } from '@/stores/sessions'
 import { historyFailed, historyRead, historyViewport, loadDeferred, loadOlder } from '@/stores/sessionHistory'
 import { t } from '@/lib/i18n'
@@ -108,6 +109,13 @@ const blocks = computed<Block[]>(() => {
   return r.blocks
 })
 
+// User bubbles and summaries both leave 1.5rem below them. The preceding
+// turn reserves that same space for its action row, without another margin.
+function isBoundary(block?: Block) {
+  return block?.kind === 'user' || block?.kind === 'system'
+}
+const hasPending = computed(() => !!(pending.value || tab.value?.firstEcho?.images?.length))
+
 // ---- run stats ----
 
 const statsKey = computed(() => (tab.value ? tab.value.file || tab.value.session : ''))
@@ -118,7 +126,7 @@ watch(
 )
 function firstItem(b: Block) { return b.kind === 'turn' ? b.items[0] : b.item }
 function statsOf(block: Block): string {
-  if (block.kind !== 'turn' || !statsKey.value) return ''
+  if (narrow.value || block.kind !== 'turn' || !statsKey.value) return ''
   const m = runStatsFor(statsKey.value)
   if (!m) return ''
   for (let i = block.items.length - 1; i >= 0; i--) {
@@ -277,22 +285,11 @@ function restore() {
   snapshot()
 }
 
-// The scroll bar narrows the column; the composer below copies the width it
-// takes (GUTTER_VAR) so both columns line up exactly. Recordings in the
-// details pane do not set it.
-function syncGutter() {
-  const el = scroller.value
-  if (props.readonly || !el) return
-  document.documentElement.style.setProperty(GUTTER_VAR, Math.max(0, el.offsetWidth - el.clientWidth) + 'px')
-}
-
 onMounted(() => {
   toBottom()
   measureSoon()
-  syncGutter()
   if (typeof ResizeObserver !== 'undefined' && content.value) {
     observer = new ResizeObserver(() => {
-      syncGutter()
       if (following.value) toBottom()
       else restore()
       measureSoon()
@@ -305,7 +302,6 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   cancelAnimationFrame(frame)
   if (tab.value) historyViewport(tab.value, [], false)
-  if (!props.readonly) document.documentElement.style.removeProperty(GUTTER_VAR)
 })
 
 // Switching tabs: remember where the old one was, restore the new one.
@@ -388,9 +384,9 @@ watch(
          inside this scrollport so it cannot extend the mobile shell's scroll range. -->
     <div
       ref="scroller"
-      class="relative min-h-0 flex-1 overflow-y-auto focus-visible:outline-none [overflow-anchor:none] [scrollbar-gutter:stable]"
+      class="relative min-h-0 flex-1 overflow-y-auto scroll-pt-(--mg-header-inset) focus-visible:outline-none [overflow-anchor:none]"
       tabindex="-1"
-      data-testid="transcript"
+      data-testid="transcript" data-scroll-indicator="long"
       @scroll.passive="onScroll"
       @wheel.passive="onWheel"
       @touchstart.passive="intent"
@@ -398,7 +394,7 @@ watch(
       @pointerdown="intent"
       @keydown="onKey"
     >
-      <div ref="content" class="pt-6 pb-4" :class="COLUMN_CLASS">
+      <div ref="content" class="mg-transcript-start pb-4" :class="COLUMN_CLASS">
         <div data-testid="transcript-column">
         <div v-if="itemBase > 0 && tab" data-history-control data-testid="history-top" class="mb-2 min-h-1 text-center text-caption text-muted">
           <button v-if="historyFailed(tab)" :disabled="loading" class="hover:text-fg" @click="loadOlder(tab)">{{ t('Retry earlier messages', '重试加载更早的消息') }}</button>
@@ -415,17 +411,21 @@ watch(
               </template>
             </div>
             <UserMessage v-else-if="block.kind === 'user'" :block="block" :tab="tab" :session="session" :readonly="readonly" />
-            <TurnView v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :stats="statsOf(block)" />
-            <SystemView v-else-if="block.kind === 'system'" :block="block" />
+            <TurnView
+              v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :stats="statsOf(block)"
+              :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
+              :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
+            />
+            <SystemView v-else-if="block.kind === 'system'" :block="block" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
             <OtherView v-else :block="block" />
           </div>
         </template>
         <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->
         <div v-if="refreshing" class="mg-history-stub" :data-history-index="refreshing.index" aria-busy="true" />
         <template v-if="tab && !readonly">
-          <div v-if="pending || tab.firstEcho?.images?.length" class="mb-5 flex flex-col items-end gap-1.5" data-testid="pending">
+          <div v-if="hasPending" class="mb-6 flex flex-col items-end gap-1.5" data-testid="pending">
             <ImageStrip v-if="tab.firstEcho?.images?.length" :images="tab.firstEcho.images" align="right" />
-            <div v-if="pending" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble rounded-br-control bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
+            <div v-if="pending" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
           </div>
           <QueuedMessages :tab="tab" />
           <Region id="transcript.after" :tab="tab" :session="tab.session" :readonly="false" />

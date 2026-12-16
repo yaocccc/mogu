@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, env, pairPage, pickWidth, send, shot } from './helpers.mjs'
+import { browserFixture, env, multilineOffset, pairPage, pickWidth, send, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -27,7 +27,7 @@ async function modelIs(page, model, thinking) {
   await page.waitForFunction(
     ([m, l]) =>
       document.querySelector('[data-testid="model-name"]')?.textContent?.trim() === m &&
-      (!l || document.querySelector('[data-testid="thinking-button"]')?.textContent?.trim() === l),
+      (!l || document.querySelector('[data-testid="model-thinking"]')?.textContent?.trim() === l),
     [model, thinking],
     { timeout: 10000 },
   )
@@ -38,7 +38,7 @@ test('completion, model panel, steering and stopping', async () => {
   const input = page.getByTestId('composer-input')
   await send(page, 'hi')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  await page.getByTestId('footer-ctx').waitFor({ timeout: 10000 })
+  await page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
 
   // "/" lists client commands (and Pi's, none here).
@@ -75,7 +75,7 @@ test('completion, model panel, steering and stopping', async () => {
   assert.equal(await page.getByTestId('backend-filters').count(), 0, 'single backend needs no filter')
   assert.equal(await page.locator('[role="option"][aria-selected="true"]').getAttribute('data-model'), 'fixture-model')
   await page.getByTestId('model-panel').getByRole('slider').press('End')
-  await page.waitForFunction(() => document.querySelector('[data-testid="thinking-button"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelector('[data-testid="model-thinking"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
   await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor({ timeout: 5000 })
   await page.waitForTimeout(250) // let the color transition finish
   const panel = await shot(page, 'composer-model-panel')
@@ -113,6 +113,8 @@ test('completion, model panel, steering and stopping', async () => {
     return [r.left, r.right]
   }))
   assert.ok(Math.abs(edges[0][0] - edges[1][0]) <= 1 && Math.abs(edges[0][1] - edges[1][1]) <= 1, 'columns differ: ' + JSON.stringify(edges))
+  assert.equal(await page.getByTestId('tab-state').count(), 0)
+  assert.equal(await page.getByTestId('footer-hint').count(), 0)
   const working = await shot(page, 'composer-working')
   await input.press('Escape')
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
@@ -144,7 +146,9 @@ test('phone layout and dark theme', async () => {
   await input.type('second line')
   assert.equal(await input.inputValue(), 'first line\nsecond line')
   await footer(phone.page).click()
-  await phone.page.getByTestId('model-panel').waitFor()
+  const panel = phone.page.getByTestId('model-panel')
+  await panel.waitFor()
+  assert.equal(await panel.locator('header, button[aria-label="Close"], button[aria-label="关闭"]').count(), 0)
   await phone.page.waitForTimeout(400)
   const mobile = await shot(phone.page, 'composer-mobile-panel')
   const box = await phone.page.getByTestId('model-panel').boundingBox()
@@ -188,48 +192,87 @@ async function layout(page) {
 }
 const near = (a, b) => Math.abs(a - b) <= 1
 
-test('controls in the box, the environment under it, metrics above it, at every width', async () => {
+async function assertRoundCorners(page) {
+  const corners = await page.evaluate(() => ['[data-testid="composer-box"]', '[data-role="user"] .bg-user'].map(selector => {
+    const s = getComputedStyle(document.querySelector(selector))
+    return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]
+  }))
+  for (const radii of corners) assert.ok(radii.every(r => r === radii[0] && parseFloat(r) >= 25))
+}
+
+test('controls in the box, desktop metrics around it, no idle run metrics on phones', async () => {
   const { context, page, errors } = await site.open()
   await send(page, 'hi status')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  await page.getByTestId('footer-ctx').waitFor({ timeout: 10000 })
+  const header = page.getByTestId('main-header')
+  const ctx = header.getByTestId('header-ctx')
+  await ctx.waitFor({ timeout: 10000 })
   await page.locator('[data-testid="working"][data-state="done"]').waitFor({ timeout: 10000 })
   const box = page.getByTestId('composer-box')
   const status = page.getByTestId('composer-status')
+  const draft = page.getByTestId('composer-input')
+  assert.equal(await draft.getAttribute('placeholder'), 'Send a message')
+  const height = (await box.boundingBox()).height
+  assert.equal(height, 46)
+  await draft.fill('first line')
+  assert.equal((await box.boundingBox()).height, height)
+  const anchor = await page.getByTestId('send').boundingBox()
+  await draft.press('Shift+Enter')
+  await draft.pressSequentially('second line')
+  assert.ok((await box.boundingBox()).height > height)
+  assert.ok(await draft.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight)))
+  assert.equal((await page.getByTestId('send').boundingBox()).y, anchor.y)
+  await draft.fill('wrapped words '.repeat(24))
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientHeight >= 72)
+  assert.ok(Math.abs(await multilineOffset(page)) <= 1, 'wrapped text aligns with the image icon')
+  await shot(page, 'composer-wrapped')
+  await draft.fill('short')
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-box"]').clientHeight === 44)
+  await draft.fill('')
+  await draft.blur()
+  assert.equal((await box.boundingBox()).height, height)
   // Inside the box only things you act on; the environment is under it.
-  for (const id of ['attach', 'model-button', 'thinking-button', 'send']) assert.equal(await box.getByTestId(id).count(), 1, id + ' not in the box')
-  for (const id of ['footer-ctx', 'footer-hint']) {
-    assert.equal(await box.getByTestId(id).count(), 0, id + ' in the box')
-    assert.equal(await status.getByTestId(id).count(), 1, id + ' not under the box')
-  }
-  assert.equal(await status.locator('button').count(), 0, 'a control in the status line')
-  // Context usage: an icon and the numbers, no progress ring.
-  assert.equal(await page.getByTestId('footer-ctx').locator('svg').count(), 1, 'one context icon')
-  assert.equal(await page.getByTestId('footer-ctx').locator('svg circle').count(), 0, 'no progress ring')
-  assert.equal(await page.getByTestId('footer-ctx').getAttribute('data-level'), 'ok')
-  assert.match(await page.getByTestId('footer-hint').innerText(), /Enter/)
-  // The working line and the status line share one look.
-  const looks = await page.evaluate(() =>
-    ['working', 'composer-status'].map((id) => {
-      const s = getComputedStyle(document.querySelector(`[data-testid="${id}"]`))
-      return s.fontSize
-    }),
-  )
-  assert.equal(looks[0], looks[1], 'working line and status line sizes differ: ' + looks)
-  // Hovering the ring explains it.
-  await page.getByTestId('footer-ctx').hover()
+  const [attach, input, model, sendButton] = await Promise.all(
+    ['attach', 'composer-input', 'model-button', 'send'].map(id => box.getByTestId(id).boundingBox()))
+  assert.ok(attach.x + attach.width <= input.x && input.x + input.width <= model.x && model.x + model.width <= sendButton.x)
+  const caretStart = input.x + await draft.evaluate(el => parseFloat(getComputedStyle(el).paddingLeft))
+  assert.equal(caretStart - (attach.x + attach.width), 4)
+  assert.ok(attach.x - (await box.boundingBox()).x <= 5, 'compact left inset including border')
+  assert.equal(await box.locator('button').count(), 3)
+  assert.equal(await footer(page).getByTestId('model-thinking').count(), 1)
+  assert.equal(await page.getByTestId('footer-hint').count(), 0)
+  assert.equal(await status.getByTestId('header-ctx').count(), 0)
+  assert.equal(await header.getByTestId('header-backend').count(), 0)
+  assert.equal(await ctx.locator('svg').count(), 1, 'one context icon')
+  assert.equal(await ctx.locator('svg circle').count(), 0, 'no progress ring')
+  assert.equal(await ctx.getAttribute('data-level'), 'ok')
+  const usage = await ctx.boundingBox()
+  const trigger = await header.getByTestId('header-menu').boundingBox()
+  const bar = await header.boundingBox()
+  assert.ok(near(usage.y + usage.height / 2, trigger.y + trigger.height / 2))
+  assert.ok(trigger.x + trigger.width < usage.x && near(usage.x + usage.width + 12, bar.x + bar.width), 'context stays at the right edge')
+  await ctx.hover()
   await page.getByRole('tooltip').waitFor({ timeout: 3000 })
   assert.match(await page.getByRole('tooltip').innerText(), /200,000/)
+  assert.equal(await ctx.evaluate(el => getComputedStyle(el).cursor), 'pointer')
+  await ctx.focus()
+  await page.keyboard.press('Enter')
+  const usageDialog = page.getByRole('dialog', { name: 'Context' })
+  await usageDialog.waitFor({ timeout: 3000 })
+  assert.match(await usageDialog.innerText(), /200,000 tokens/)
+  await page.keyboard.press('Escape')
+  await usageDialog.waitFor({ state: 'detached' })
+  await assertRoundCorners(page)
   const shots = [await shot(page, 'composer-idle-light')]
 
   for (const width of ['760', '1200', '900']) {
     await pickWidth(page, width)
     await page.waitForTimeout(250)
     const l = await layout(page)
-    for (const k of ['column', 'box', 'status', 'working']) {
+    for (const k of ['column', 'box', 'working']) {
       assert.ok(near(l[k].left, l.messages.left) && near(l[k].right, l.messages.right), `${width}: ${k} is not aligned: ` + JSON.stringify(l))
     }
-    assert.ok(l.status.top >= l.box.bottom - 1, width + ': the status line is not under the box')
+    if (l.status.right > l.status.left) assert.ok(l.status.top >= l.box.bottom - 1, width + ': widgets stay below the box')
     assert.ok(l.working.bottom <= l.box.top + 1, width + ': the working line is not above the box')
     assert.ok(l.overflow <= 0, width + ': sideways scroll')
     if (width !== '900') shots.push(await shot(page, 'composer-width-' + width))
@@ -237,11 +280,11 @@ test('controls in the box, the environment under it, metrics above it, at every 
   assert.deepEqual(errors, [])
   await context.close()
 
-  // Dark idle, and a phone: hints give way, nothing overflows.
+  // Dark idle, and a phone: no standalone status rows or horizontal overflow.
   const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await send(dark.page, 'hi dark')
   await dark.page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  await dark.page.getByTestId('footer-ctx').waitFor({ timeout: 10000 })
+  await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   shots.push(await shot(dark.page, 'composer-idle-dark'))
   assert.deepEqual(dark.errors, [])
   await dark.context.close()
@@ -249,30 +292,43 @@ test('controls in the box, the environment under it, metrics above it, at every 
   const phone = await site.open({ width: 390, height: 844 })
   await send(phone.page, 'hi phone')
   await phone.page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  await phone.page.getByTestId('footer-ctx').waitFor({ timeout: 10000 })
+  await phone.page.getByTestId('stop').waitFor({ state: 'hidden' })
+  await phone.page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
+  await assertRoundCorners(phone.page)
   const p = await layout(phone.page)
-  assert.ok(p.overflow <= 0 && p.status.right <= 390, 'phone: the status line overflows ' + JSON.stringify(p))
-  assert.equal(await phone.page.getByTestId('footer-hint').isVisible(), false, 'phone: key hints shown')
+  assert.ok(p.overflow <= 0 && p.box.left >= 0 && p.box.right <= 390, 'phone: composer overflows ' + JSON.stringify(p))
+  assert.equal(p.status, null)
+  assert.equal(p.working, null)
+  assert.equal(await phone.page.getByTestId('task-metrics').count(), 0, 'phone: idle run metrics shown')
   shots.push(await shot(phone.page, 'composer-idle-phone'))
   assert.deepEqual(phone.errors, [])
   await phone.context.close()
   console.log('screenshots', ...shots)
 })
 
-test('a routed draft shows the selected thinking and Fastmode multipliers', async () => {
+test('a routed draft shows thinking and zero, one or two Fastmode bolts', async () => {
   const context = await site.browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
   try {
     // The normal fixture has no openai-codex catalog entry. Supply only the
-    // two discovery replies; no selection, setting or prompt is sent upstream.
+    // discovery and speed replies; nothing is sent upstream for these changes.
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'fast.get') return { id: f.id, result: { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] } }
+        if (f.method === 'fast.get' || f.method === 'fast.set') return { id: f.id, result: { level: f.params?.level ?? 'fast', levels: ['normal', 'fast', 'ultrafast'] } }
         if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
       },
     }))
     const page = await context.newPage()
     await pairPage(page, site.base)
-    await page.getByTestId('model-fast').filter({ hasText: 'x2.5' }).waitFor()
+    const bolts = footer(page).getByTestId('model-fast').locator('svg')
+    await bolts.first().waitFor()
+    assert.equal(await bolts.count(), 1)
+    const bolt = await bolts.first().boundingBox()
+    assert.equal(bolt.width, 12)
+    assert.doesNotMatch(await footer(page).innerText(), /·/)
+    const color = id => page.getByTestId(id).evaluate(el => getComputedStyle(el).color)
+    assert.notEqual(await color('model-name'), await color('model-thinking'))
+    assert.ok(bolt.x + bolt.width <= (await page.getByTestId('model-name').boundingBox()).x)
+    assert.doesNotMatch(await footer(page).innerText(), /x2\.5/)
     await footer(page).click()
     const fast = page.getByTestId('fastmode').locator('[aria-pressed="true"]')
     assert.equal((await fast.textContent()).trim(), 'fast x2.5')
@@ -290,10 +346,50 @@ test('a routed draft shows the selected thinking and Fastmode multipliers', asyn
     await page.mouse.down()
     await page.mouse.move(x + 10, y + height / 2, { steps: 5 })
     assert.equal(await slider.getAttribute('aria-valuetext'), 'low')
-    const thinking = page.getByTestId('thinking-button')
+    const thinking = page.getByTestId('model-thinking')
     assert.equal((await thinking.textContent()).trim(), 'medium')
     await page.mouse.up()
     assert.equal((await thinking.textContent()).trim(), 'low')
+    await page.locator('[data-speed="ultrafast"]').click()
+    await bolts.nth(1).waitFor()
+    assert.equal(await bolts.count(), 2)
+    await shot(page, 'route-ultrafast')
+    await page.locator('[data-speed="normal"]').click()
+    await bolts.first().waitFor({ state: 'detached' })
+    assert.equal(await bolts.count(), 0)
+  } finally { await context.close() }
+})
+
+test('full model name, speed and thinking fit at desktop and phone widths', async () => {
+  const context = await site.browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const model = 'research/very-long-model-identifier-for-extended-context-2026-04-15'
+  try {
+    await routeRPC(context, site.base, () => ({
+      request(f) {
+        if (f.method === 'fast.get') return { id: f.id, result: { level: 'ultrafast', levels: ['normal', 'fast', 'ultrafast'] } }
+        if (f.method === 'models.preview') return { id: f.id, result: { defaultRoute: 'cx:m', routes: [
+          { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
+        ] } }
+      },
+    }))
+    const page = await context.newPage()
+    await pairPage(page, site.base)
+    await modelIs(page, model, 'high')
+    await footer(page).getByTestId('model-fast').waitFor()
+    for (const width of [1280, 390, 320, 960]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientWidth >= 96)
+      assert.equal(await page.getByTestId('model-name').innerText(), model)
+      assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
+      assert.equal(await footer(page).locator('svg').count(), 2)
+      const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-name', 'model-thinking', 'send'].every(id => {
+        const el = document.querySelector('[data-testid="' + id + '"]')
+        const r = el.getBoundingClientRect()
+        return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+      }))
+      assert.ok(fits, 'unclipped controls at ' + width)
+      await shot(page, 'composer-full-model-' + width)
+    }
   } finally { await context.close() }
 })
 
@@ -309,7 +405,9 @@ test('a read-only session: controls are off, the reason is shown', async () => {
     response(f) {
       const meta = snapshotOrPatchMeta(f)
       if (meta?.file) {
-        Object.assign(meta, { readOnly: true, owner: 'pi (pid 4242)' })
+        Object.assign(meta, { readOnly: true, owner: 'pi (pid 4242)',
+          git: { branch: 'feature/long-branch-name-for-layout', changedFiles: 3, addedLines: 12, deletedLines: 4, linesKnown: true },
+        })
         return f
       }
     },
@@ -325,7 +423,20 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   assert.equal(await page.getByTestId('model-button').isDisabled(), true)
   assert.equal(await page.getByTestId('attach').isDisabled(), true)
   assert.equal(await page.getByTestId('footer-hint').count(), 0, 'hints for a box you cannot type in')
+  const header = page.getByTestId('main-header')
+  const branch = header.getByTestId('header-branch')
+  await header.getByTestId('header-ctx').waitFor({ timeout: 10000 })
+  assert.match(await branch.getAttribute('title'), /feature\/long-branch-name-for-layout/)
+  assert.match(await branch.getByTestId('header-git-changes').innerText(), /\+12\s*−4/)
   const s = await shot(page, 'composer-readonly')
+  await page.setViewportSize({ width: 768, height: 720 })
+  const git = await branch.boundingBox()
+  const ctx = await header.getByTestId('header-ctx').boundingBox()
+  assert.ok(ctx.x + ctx.width <= git.x && git.x + git.width <= 768)
+  await shot(page, 'composer-header-git-768')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await branch.waitFor({ state: 'detached' })
+  assert.ok(await header.getByTestId('header-ctx').isVisible())
   assert.deepEqual(errors, [])
   console.log('screenshots', s)
   await context.close()

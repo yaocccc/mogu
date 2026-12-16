@@ -260,7 +260,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.getByTestId('reconnecting').waitFor({ timeout: 15000 })
   shots.push(await shot(page, 'journey-desktop-reconnecting'))
   startDaemon()
-  await page.locator('[data-testid="connection-dot"][data-state="open"]').waitFor({ timeout: 20000 })
+  await page.locator('[data-testid="main-header"][data-state="open"]').waitFor({ timeout: 20000 })
   await page.getByTestId('reconnecting').waitFor({ state: 'detached', timeout: 10000 })
   // The saved session reopens from its file and keeps working.
   await userMessage(page, 'FROM_PAGE_ONE').waitFor({ timeout: 15000 })

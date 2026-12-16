@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { workingParts } from '@/lib/working'
+import { daemonNow } from '@/stores/daemon'
+import { useClock } from '@/ui/timing'
 import type { Tab } from '@/stores/sessions'
-import { isBusy, tabMeta } from '@/stores/sessions'
-import { routed } from '@/stores/routes'
+import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { compactNumber, percent } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { narrow } from '@/lib/media'
+import { openLayer, ui } from '@/stores/ui'
 import { Icon, Region, Tooltip } from '@/ui'
+import ContextDialog from './ContextDialog.vue'
 import { contextLevel, gitChanges } from './status'
 
-/**
- * The status line under the input box: the environment of the session on the
- * left (context use behind a layers icon, the Git branch and its changes, then any
- * extension widgets of region composer.footer), keyboard hints on the right.
- * It holds no controls; those stay inside the box.
- */
-const props = defineProps<{ tab: Tab | null }>()
+// Both headers show context; only the desktop header includes Git.
+const props = defineProps<{ tab: Tab | null; header?: boolean; inline?: boolean }>()
 const meta = computed(() => tabMeta(props.tab))
-const busy = computed(() => isBusy(props.tab))
 const offline = computed(() => connection.state !== 'open')
 
 const ctx = computed(() => {
@@ -30,13 +29,25 @@ const ctx = computed(() => {
   const value = supplied != null && Number.isFinite(supplied) && supplied >= 0 ? supplied : window ? tokens * 100 / window : undefined
   const pct = value == null ? '' : percent(value, 1)
   const counts = tokens.toLocaleString() + (window ? ' / ' + window.toLocaleString() : '') + ' tokens'
+  const level = contextLevel(value)
   return {
-    level: contextLevel(value),
+    level, pct, value,
+    tone: level === 'danger' ? 'text-danger' : level === 'warning' ? 'text-warning' : 'text-muted',
     label: pct || compactNumber(tokens) + ' tokens',
     used: window ? compactNumber(tokens) + '/' + compactNumber(window) : '',
     detail: t('Context', '上下文') + (pct ? ' ' + pct : '') + '\n' + counts,
   }
 })
+function openContext() {
+  if (!props.tab || !ctx.value || ui.layers.length) return
+  openLayer(ContextDialog, { tab: props.tab, detail: ctx.value.detail, percent: ctx.value.value })
+}
+const now = useClock(1000, daemonNow, () => !!props.inline && !!meta.value?.working?.active)
+const run = computed(() => {
+  const w = meta.value?.working
+  return w?.active ? workingParts(w, now.value, true) : []
+})
+
 const git = computed(() => meta.value?.git ?? null)
 const changes = computed(() => gitChanges(git.value))
 const gitTitle = computed(() => {
@@ -46,46 +57,44 @@ const gitTitle = computed(() => {
   if (!c) return t('Branch ', '分支 ') + g.branch + t(' · no changes', ' · 无改动')
   return t('Branch ', '分支 ') + g.branch + ' · ' + t(`${c.files} changed`, `${c.files} 处改动`) + (c.lines ? ' (' + c.lines + ')' : '')
 })
-
-const hint = computed(() => {
-  if (!props.tab || meta.value?.readOnly) return ''
-  if (busy.value && routed()) return t('Enter submits · Esc stops · Shift+Enter new line', 'Enter 提交 · Esc 中止 · Shift+Enter 换行')
-  return busy.value
-    ? t('Enter steers · Esc stops · Shift+Enter new line', 'Enter 引导 · Esc 中止 · Shift+Enter 换行')
-    : t('Enter sends · Shift+Enter new line', 'Enter 发送 · Shift+Enter 换行')
-})
 </script>
 
 <template>
-  <div class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim" data-testid="composer-status">
-    <div class="flex min-w-0 flex-1 items-center gap-3">
-      <Tooltip v-if="ctx" :text="ctx.detail" class="shrink-0">
-        <span
-          class="flex items-center gap-1.5 font-mono tabular-nums"
-          :class="ctx.level === 'danger' ? 'text-danger' : ctx.level === 'warning' ? 'text-warning' : ''"
-          tabindex="0"
-          :aria-label="ctx.detail.replace('\n', ' · ')"
-          data-testid="footer-ctx"
-          :data-level="ctx.level"
+  <div
+    v-if="inline" class="flex h-7 min-w-0 items-center gap-1.5 font-mono text-meta text-muted tabular-nums"
+    role="status" data-testid="task-metrics"
+  >
+    <template v-if="run.length > 1">
+      <span class="truncate" data-testid="task-stats">{{ run.slice(0, -1).join(' · ') }}</span>
+      <span aria-hidden="true">·</span>
+    </template>
+    <span class="shrink-0" data-testid="task-time">{{ run.at(-1) ?? '…' }}</span>
+  </div>
+  <template v-else-if="header">
+    <Tooltip v-if="ctx" placement="bottom" :text="narrow ? '' : ctx.detail" class="pointer-events-auto shrink-0 [&>[role=tooltip]]:right-0 [&>[role=tooltip]]:left-auto [&>[role=tooltip]]:translate-x-0">
+      <button
+        type="button" aria-haspopup="dialog" :aria-label="ctx.detail.replace('\n', ' · ')"
+        class="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-control font-mono text-meta tabular-nums max-md:h-10 max-md:min-w-10 max-md:px-1.5"
+        :class="ctx.tone" :data-level="ctx.level" data-testid="header-ctx" @click="openContext"
+      >
+        <Icon name="layers" :size="narrow ? 14 : 12" />
+        <span>{{ narrow ? ctx.pct : ctx.label }}</span>
+        <span v-if="!narrow && ctx.used" class="text-dim">{{ ctx.used }}</span>
+      </button>
+    </Tooltip>
+    <span v-if="!narrow && git?.branch" class="flex min-w-0 max-w-48 items-center gap-1 font-mono text-meta text-muted" :title="gitTitle" data-testid="header-branch">
+      <Icon name="branch" :size="12" class="shrink-0" />
+      <span class="min-w-0 truncate">{{ git.branch }}</span>
+      <span v-if="changes" class="shrink-0 tabular-nums" data-testid="header-git-changes">
+        <template v-if="changes.added || changes.deleted"
+          ><span class="text-success">+{{ changes.added }}</span> <span class="text-danger">−{{ changes.deleted }}</span></template
         >
-          <Icon name="layers" :size="12" class="shrink-0" />
-          <span>{{ ctx.label }}</span>
-          <span v-if="ctx.used" class="hidden text-dim sm:inline">{{ ctx.used }}</span>
-        </span>
-      </Tooltip>
-      <span v-if="git?.branch" class="flex min-w-0 items-center gap-1 font-mono" :title="gitTitle" data-testid="footer-branch">
-        <Icon name="branch" :size="12" class="shrink-0" />
-        <span class="min-w-0 truncate">{{ git.branch }}</span>
-        <span v-if="changes" class="shrink-0 tabular-nums" data-testid="footer-git-changes">
-          <template v-if="changes.added || changes.deleted"
-            ><span class="text-success">+{{ changes.added }}</span> <span class="text-danger">−{{ changes.deleted }}</span></template
-          >
-          <template v-else>{{ t(`${changes.files} changed`, `${changes.files} 处改动`) }}</template>
-        </span>
+        <template v-else>{{ t(`${changes.files} changed`, `${changes.files} 处改动`) }}</template>
       </span>
-      <Region id="composer.footer" :tab="tab" />
-    </div>
-    <span v-if="offline" class="shrink-0 text-warning" data-testid="footer-hint">{{ t('Not connected', '未连接') }}</span>
-    <span v-else-if="hint" class="hidden shrink-0 sm:inline" data-testid="footer-hint">{{ hint }}</span>
+    </span>
+  </template>
+  <div v-else class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim empty:hidden" data-testid="composer-status">
+    <Region id="composer.footer" :tab="tab" />
+    <span v-if="offline" class="ml-auto shrink-0 text-warning">{{ t('Not connected', '未连接') }}</span>
   </div>
 </template>

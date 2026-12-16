@@ -38,7 +38,7 @@ const metrics = computed(() => {
 </script>
 
 <template>
-  <div class="my-6" data-role="system" :data-id="block.item.id">
+  <div class="mb-6" data-role="system" :data-id="block.item.id">
     <button
       class="flex w-full items-center gap-3 text-meta text-dim hover:text-muted"
       :aria-expanded="open"

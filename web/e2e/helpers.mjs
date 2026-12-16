@@ -9,6 +9,23 @@ import { chromium } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
 import { rpcDist, observeRPC, routeRPC } from './rpc.mjs'
 
+// Send a real press and release so tests catch accidental taps after a hold.
+export async function holdRow(page, row, move = 0) {
+  await row.scrollIntoViewIfNeeded()
+  const rect = await row.boundingBox()
+  const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2
+  const session = await page.context().newCDPSession(page)
+  try {
+    const touch = (type, touchPoints) => session.send('Input.dispatchTouchEvent', { type, touchPoints })
+    await touch('touchStart', [{ x, y }])
+    if (move) await touch('touchMove', [{ x, y: y + move }])
+    await page.waitForTimeout(580)
+    await touch('touchEnd', [])
+  } finally {
+    await session.detach()
+  }
+}
+
 export const env = {
   url: process.env.MOGU_URL ?? '',
   token: process.env.MOGU_TOKEN ?? '', // the master token: must never reach the browser
@@ -164,9 +181,9 @@ export async function pairedInto(page, url) {
   const where = new URL(url).host
   await page.waitForFunction((where) => {
     if (document.querySelector('[data-testid="daemon-pair"]')) return false
-    const button = document.querySelector('[data-testid="connection-status"]')
-    const dot = button?.querySelector('[data-testid="connection-dot"]')
-    return dot?.getAttribute('data-state') === 'open' && (button.getAttribute('title') ?? '').includes('(' + where + ')')
+    const header = document.querySelector('[data-testid="main-header"]')
+    const description = header?.getAttribute('aria-description')
+    return header?.getAttribute('data-state') === 'open' && description?.includes('(' + where + ')')
   }, where, { timeout: 15000 })
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
 }
@@ -268,6 +285,16 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   return { context, page, errors }
 }
 
+/** Distance from the multiline text origin to the visible image glyph, not the touch target. */
+export async function multilineOffset(page) {
+  return page.getByTestId('composer-box').evaluate(box => {
+    const input = box.querySelector('textarea')
+    const image = box.querySelector('[data-testid="attach"] path')
+    const caret = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft)
+    return caret - image.getBoundingClientRect().left
+  })
+}
+
 /** send types a message into the composer and presses Enter. */
 export async function send(page, text) {
   const input = page.getByTestId('composer-input')
@@ -291,7 +318,7 @@ export async function closeSettings(page) {
  * the dialog; every choice is saved at once.
  */
 export async function pickAppearance(page, choose) {
-  await send(page, '/setting appearance')
+  await send(page, '/setting')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('theme-grid').waitFor({ timeout: 5000 })
   await choose(dialog)

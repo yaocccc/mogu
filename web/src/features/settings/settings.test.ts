@@ -39,8 +39,10 @@ describe('settings dialog', () => {
     await option('[data-testid="setting-thinking"]', 'Hide').trigger('click')
     expect(ui.ui.showThinking).toBe(false)
     expect(prefs.loadPref('showThinking', null)).toBe(false)
+    await w.get('[data-testid="settings-tab-sidebar"]').trigger('click')
     await option('', 'Right').trigger('click')
     expect(prefs.loadPref('sidebarSide', null)).toBe('right')
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
     await w.find('[data-theme-option="nord"]').trigger('click')
     expect(prefs.loadPref('theme', null)).toBe('nord')
     expect(document.documentElement.dataset.palette).toBe('nord')
@@ -77,7 +79,7 @@ describe('settings dialog', () => {
     expect(prefs.loadPref('theme', null)).toBe('dracula')
   })
 
-  it('shows one group at a time, opens a named group and falls back to the first', async () => {
+  it('shows one group at a time and switches using tabs', async () => {
     const env = await setup()
     const { mount } = await import('@vue/test-utils')
     const Modal = (await import('./SettingsModal.vue')).default
@@ -107,16 +109,6 @@ describe('settings dialog', () => {
     await w.get('[role="tablist"]').trigger('keydown', { key: 'ArrowUp' })
     expect(shown()).toEqual([ids[ids.length - 1]])
     w.unmount()
-
-    const direct = mount(Modal, { props: { section: 'connection' }, attachTo: document.body })
-    await flush()
-    expect(direct.findAll('[data-section]').map((s) => s.attributes('data-section'))).toEqual(['connection'])
-    direct.unmount()
-
-    const unknown = mount(Modal, { props: { section: 'no-such' }, attachTo: document.body })
-    await flush()
-    expect(unknown.findAll('[data-section]').map((s) => s.attributes('data-section'))).toEqual(['appearance'])
-    unknown.unmount()
   })
 
   it('defaults the language to the browser language', async () => {
@@ -132,6 +124,7 @@ describe('settings commands', () => {
     const { ext } = await setup()
     const names = ext.commands().map((c) => c.name)
     expect(names).toContain('setting')
+    expect(ext.findCommand('setting')?.args).toBeUndefined()
     for (const n of ['theme', 'language', 'width']) expect(names).not.toContain(n)
   })
 
@@ -146,14 +139,13 @@ describe('settings commands', () => {
     expect(ui.ui.columnWidth).toBe(900)
   })
 
-  it('/setting opens one dialog on a group', async () => {
+  it('/setting opens a single dialog without section parameters', async () => {
     const { ext, ui } = await setup()
-    ext.runCommand('/setting connection', null)
     ext.runCommand('/setting', null)
     await flush()
     expect(ui.ui.layers).toHaveLength(1)
-    expect(ui.ui.layers[0].props).toEqual({ section: 'connection' })
-    ext.runCommand('/setting appearance', null)
+    expect(ui.ui.layers[0].props).toEqual({})
+    ext.runCommand('/setting', null)
     expect(ui.ui.layers).toHaveLength(1)
   })
 
@@ -161,7 +153,7 @@ describe('settings commands', () => {
     const { ui } = await setup()
     const { mount } = await import('@vue/test-utils')
     const Modal = (await import('./SettingsModal.vue')).default
-    const w = mount(Modal, { props: { section: 'appearance' }, attachTo: document.body })
+    const w = mount(Modal, { attachTo: document.body })
     await flush()
     const { THEMES } = await import('@/styles/themes')
     for (const th of THEMES) {
