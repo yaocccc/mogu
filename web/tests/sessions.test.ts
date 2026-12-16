@@ -252,6 +252,11 @@ describe('native handoff', () => {
     expect(current.logicalId).toBe('A')
     expect(current.draft).toBe('')
     expect(other.sock().sent.filter(f=>f.method===Methods.SessionOpen).map(f=>f.params)).toEqual([{logicalId:'A'}])
+    other.store.newDraft('/other').draft = 'unrelated'
+    other.connection.disconnect()
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    expect(saved.drafts['logical:A']).toMatchObject({ staged: { routeId: target.routeId }, receipt: op })
+    expect(saved.logicalTabs).toContainEqual(expect.objectContaining({ logicalId: 'A' }))
   })
 
   it('receives a late source cancellation during target approval exactly once',async () => {
@@ -1001,6 +1006,57 @@ describe('routed operation recovery', () => {
       const page = await setup({ features }, true)
       expect(page.store.openSession(target)?.draft).toBe('first')
       expectNoReplay(page.sock())
+    })
+
+    it.each(['open', 'closed', 'alias'])('preserves both drafts on a delayed bound receipt (target %s)', async mode => {
+      const env = await start()
+      await env.reply(Methods.ModelsPreview, preview)
+      await env.fail(Methods.SessionNew, 'unknown')
+      expect(await env.sent).toBe(false)
+      const id = env.tab.creationId!
+      const lookup = env.store.queryReceipt(env.tab)
+      const target = { session: 'h', logicalId: 'L', cwd: '/p' }
+      const bound = { operationId: id, logicalId: 'L', state: 'bound' }
+      const view = mode === 'alias' ? { session: 'h', file: '/p/file', cwd: '/p' } : target
+      if (mode === 'alias') await env.reply(Methods.OperationsGet, bound)
+      const other = env.store.openSession(view)!
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], view))
+      other.draft = 'later edit'
+      const second = { ...image, id: 'two', name: 'second.png' }
+      env.state.updateImages(other, [second])
+      if (mode === 'closed') env.store.closeSession(other.id)
+      if (mode !== 'alias') await env.reply(Methods.OperationsGet, bound)
+      if (mode !== 'open') await env.reply(Methods.SessionOpen, { session: target })
+      if (mode === 'closed') await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], target))
+      await lookup
+      const reopened = env.store.openSession(view)!
+      expect(reopened.draft).toBe('later edit')
+      expect(env.state.attachmentsOf(reopened.id)).toEqual([second])
+      expect(env.store.getTab(env.tab.id)?.draft).toBe('first')
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+      env.connection.disconnect()
+      const page = await setup({ features }, true)
+      expect(page.store.openSession(view)?.draft).toBe('later edit')
+      expect(page.store.sessions.tabs.find(t => t.creationId === id)).toMatchObject({ draft: 'first', creationReleased: true })
+      expectNoReplay(page.sock())
+    })
+
+    it('restores a delayed bound receipt into a free session without submitting', async () => {
+      const env = await start()
+      await env.reply(Methods.ModelsPreview, preview)
+      await env.fail(Methods.SessionNew, 'unknown')
+      await env.sent
+      const lookup = env.store.queryReceipt(env.tab)
+      const target = { session: 'h', logicalId: 'L', cwd: '/p' }
+      await env.reply(Methods.OperationsGet, { operationId: env.tab.creationId, logicalId: 'L', state: 'bound' })
+      await env.reply(Methods.SessionOpen, { session: target })
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], target))
+      await lookup
+      expect(env.store.tabByLogicalId('L')).toBe(env.tab)
+      expect(env.tab.draft).toBe('first')
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     })
 
     it('checks a legacy creation receipt but does not release it on a lookup miss', async () => {
@@ -2292,6 +2348,51 @@ describe('the Active list (memory only)', () => {
 })
 
 describe('saved views and drafts', () => {
+  it('keeps another page’s new drafts when an untouched page disconnects', async () => {
+    vi.useFakeTimers()
+    const a = await setup()
+    sessionStorage.clear()
+    const b = await setup({}, true)
+    const session = await view(a, 'shared')
+    session.draft = 'session draft'
+    a.store.newDraft().draft = 'project draft'
+    await vi.advanceTimersByTimeAsync(300)
+    a.connection.disconnect()
+    b.connection.disconnect()
+    const reloaded = await setup({}, true)
+    expect(reloaded.store.newDraft().draft).toBe('project draft')
+    expect(reloaded.store.openSession({ file: session.file })!.draft).toBe('session draft')
+  })
+
+  it('merges independent edits without restoring a cleared draft or a stale copy', async () => {
+    vi.useFakeTimers()
+    const a = await setup()
+    const session = await view(a, 'shared')
+    session.draft = 'old'
+    a.store.newDraft().draft = 'to clear'
+    a.store.newDraft('/revised').draft = 'original'
+    await vi.advanceTimersByTimeAsync(300)
+    sessionStorage.clear()
+    const b = await setup({}, true)
+    session.draft = 'revised'
+    a.store.newDraft().draft = ''
+    a.store.newDraft('/revised').draft = 'newer text'
+    await vi.advanceTimersByTimeAsync(300)
+    b.store.newDraft('/revised').draft = '' // A stale clear must not remove A's edit.
+    b.store.newDraft('/other').draft = 'independent'
+    await vi.advanceTimersByTimeAsync(300)
+    b.connection.disconnect()
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    expect(saved.fresh['/home/u/proj']).toBeUndefined()
+    expect(saved.drafts[session.file].draft).toBe('revised')
+    a.connection.disconnect()
+    const page = await setup({}, true)
+    expect(page.store.newDraft().draft).toBe('')
+    expect(page.store.openSession({ file: session.file })!.draft).toBe('revised')
+    expect(page.store.newDraft('/revised').draft).toBe('newer text')
+    expect(page.store.newDraft('/other').draft).toBe('independent')
+  })
+
   it('a reload starts on the New session with an empty Active list, and brings back drafts by session and by project', async () => {
     const env = await setup()
     const { store } = env

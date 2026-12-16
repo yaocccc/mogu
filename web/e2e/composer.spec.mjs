@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, env, multilineOffset, pairPage, pickWidth, send, shot } from './helpers.mjs'
+import { browserFixture, env, multilineOffset, pairedInto, pairPage, pickWidth, send, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -22,6 +22,28 @@ const site = browserFixture(async () => {
 
 const options = (page) => page.locator('[data-testid="completion"] [role="option"]')
 const footer = (page) => page.getByTestId('model-button')
+
+test('disconnecting an untouched second page preserves the first page’s draft', async () => {
+  const { context, page, errors } = await site.open()
+  try {
+    const other = await context.newPage()
+    await other.goto(site.base)
+    await pairedInto(other, env.url)
+    const text = 'Unsent on the first page'
+    await page.getByTestId('composer-input').fill(text)
+    for (const p of [page, other]) {
+      await p.getByTestId('open-settings').click()
+      await p.getByTestId('settings-tab-connection').click()
+      await p.getByTestId('disconnect').click()
+      await p.getByTestId('composer-input').waitFor({ state: 'hidden' })
+    }
+    await page.reload()
+    await pairedInto(page, env.url)
+    assert.equal(await page.getByTestId('composer-input').inputValue(), text)
+    assert.deepEqual(errors, [])
+  } finally { await context.close() }
+})
+
 /** modelIs waits for the model control (and, if given, the thinking control) to show these values. */
 async function modelIs(page, model, thinking) {
   await page.waitForFunction(

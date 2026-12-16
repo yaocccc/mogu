@@ -22,6 +22,9 @@ export function attachmentKey(tab: Tab) {
 export function hasCreationImages(id: string) {
   return memoryImages.has(imageKey('creation', id))
 }
+export function hasSessionImages(logicalId: string) {
+  return memoryImages.has(imageKey('logical', logicalId))
+}
 export function forgetSessionImages(target: { logicalId?: string; file?: string }) {
   if (target.logicalId) memoryImages.delete(imageKey('logical', target.logicalId))
   if (target.file) memoryImages.delete(imageKey('file', target.file))

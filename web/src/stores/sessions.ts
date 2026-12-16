@@ -19,9 +19,9 @@ import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, logicalSessions } from './daemon'
 import { loadPref, prefKey, savePref } from './prefs'
-import { decodeViews, migrateTabs, newestDrafts, projectSavedDraft, speedOf, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
+import { decodeViews, hasDraft, mergeSavedViews, migrateTabs, newestDrafts, projectSavedDraft, speedOf, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, migrateTabs, type Staged } from './sessionViews'
-import { hasCreationImages } from './attachments'
+import { hasCreationImages, hasSessionImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
@@ -660,7 +660,7 @@ export async function resubscribe(tab: Tab): Promise<void> {
   }
 }
 
-async function reopen(tab: Tab): Promise<void> {
+async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
   if (!identity(tab) || !isOpen()) return
   const key = identity(tab)
   const file = tab.file
@@ -677,6 +677,15 @@ async function reopen(tab: Tab): Promise<void> {
     const handle = v.session.session
     const other = tabBySession(handle)
     if (other && other.id !== cur.id) {
+      // A handle-only view may have appeared while session.open was in flight.
+      if (recoveringCreation) {
+        cur.creationId = recoveringCreation
+        cur.logicalId = undefined
+        cur.phase = 'draft'
+        keepRecoveredDraft(cur)
+        follow(other)
+        return
+      }
       // Another view already shows it: keep one view per session.
       const wasActive = sessions.activeId === cur.id
       if (wasActive) sessions.activeId = ''
@@ -1083,6 +1092,33 @@ export async function acknowledgeReceipt(tab: Tab, id: string, generation: numbe
   } catch (e) { if (match()) toast('warning', routeLabel(errorMessage(e))) }
 }
 
+function keepRecoveredDraft(tab: Tab) {
+  separateDraft(tab)
+  toast('info', t('Your unsent input is in a separate draft.', '原来未发送的内容已保留为独立草稿。'))
+}
+
+// A bound receipt confirms creation only. Another view can already own the
+// target draft. Check before changing the key, which also moves attachments.
+async function recoverCreation(tab: Tab, logicalId: string) {
+  const target = { logicalId, cwd: tab.cwd }
+  const key = identity(target)
+  const existing = tabByLogicalId(logicalId)
+  if (!existing && !stash.drafts[key]) {
+    const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))?.drafts[key]
+    if (saved) stash.drafts[key] = saved
+  }
+  if (existing || stash.drafts[key] || hasSessionImages(logicalId)) {
+    keepRecoveredDraft(tab)
+    openSession(target, true)
+    return
+  }
+  const id = tab.creationId
+  tab.logicalId = logicalId
+  tab.creationId = undefined
+  await reopen(tab, id)
+  if (getTab(tab.id) === tab) follow(tab)
+}
+
 export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   const gen = connection.generation
   if (!id || !routed()) return
@@ -1092,14 +1128,9 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
     const op = await call(Methods.OperationsGet, { operationId: id })
     if (!match() || op.operationId !== id) return
     const latest = mergeOperation(tab, op, false) // a lookup settles a body; it is not a pending list
-    if (tab.creationId === id && !tab.logicalId && (latest?.state === 'not_written' || latest?.state === 'discarded_empty')) {
-      releaseCreation(tab)
-    }
-    if (latest?.state === 'bound' && !tab.logicalId && latest.logicalId) {
-      tab.logicalId = latest.logicalId
-      tab.creationId = undefined
-      follow(tab)
-      await reopen(tab) // query/reopen only; never continue the interrupted send
+    if (tab.creationId === id && !tab.creationReleased && !tab.logicalId) {
+      if (latest?.state === 'not_written' || latest?.state === 'discarded_empty') releaseCreation(tab)
+      else if (latest?.state === 'bound' && latest.logicalId) await recoverCreation(tab, latest.logicalId)
     }
     persist()
   } catch (e) {
@@ -1335,14 +1366,10 @@ function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | u
 let restoring = false
 let previousViews: SavedViews | null = null
 // On quota or private-mode failures keep the latest views for up to eight daemons.
-const unsavedViews = new Map<string, SavedViews>()
+const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews }>()
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   return projectSavedDraft(tab, nativeHandoff() && tab.logicalId ? routeOwner : undefined, previous)
-}
-
-function hasDraft(data: SavedDraft) {
-  return !!(data.draft.trim() || data.staged || data.receipt || data.speed)
 }
 
 function persist(): void {
@@ -1377,16 +1404,20 @@ function persist(): void {
     drafts: newestDrafts(drafts),
     fresh: newestDrafts(fresh),
   }
+  // Retry all local edits since the last successful write on quota recovery.
+  const pending = unsavedViews.get(connection.url)
+  const base = pending ? pending.base : previousViews
+  const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'))
   previousViews = views
-  if (tryWriteJSON(prefKey('views', 'daemon'), views)) unsavedViews.delete(connection.url)
-  else remember(unsavedViews, connection.url, views, 8)
+  if (tryWriteJSON(prefKey('views', 'daemon'), merged)) unsavedViews.delete(connection.url)
+  else remember(unsavedViews, connection.url, { base, local: views }, 8)
 }
 
 /** Restore this page's tabs on a switch; after reload restore only the viewed session. */
 function restore(info: DaemonInfo): void {
   restoring = true
   try {
-    let saved = decodeViews(unsavedViews.get(connection.url) ?? loadPref<unknown>('views', null, 'daemon'))
+    let saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>('views', null, 'daemon'))
     if (!saved) {
       saved = migrateTabs(loadPref<unknown>('tabs', null, 'daemon'))
       if (saved) savePref('views', saved, 'daemon')

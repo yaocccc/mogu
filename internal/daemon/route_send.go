@@ -284,6 +284,15 @@ func (h *handle) popRoute(n int) *routeInput {
 	h.routes.queueBytes -= j.bytes
 	return j
 }
+
+// Restore an already reserved input ahead of anything admitted during preflight.
+func (h *handle) restoreQueueHead(j *routeInput) {
+	r := &h.routes
+	r.sending = nil
+	r.queue = slices.Insert(r.queue, 0, j)
+	r.queueBytes += j.bytes
+}
+
 func (h *handle) cancelRoute(id string) (any, error) {
 	for n, j := range h.routes.queue {
 		if j.op.ID == id {
@@ -432,14 +441,32 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 	if h.routes.sending != j {
 		return false
 	}
-	if e := h.advance(j, "send_attempting", "", ""); e != nil {
-		h.routes.paused = true
-		h.routes.sending = nil
-		j.respond(nil, e)
-		h.publish()
+	if err := h.advance(j, "send_attempting", "", ""); err != nil {
+		h.dispatchWriteFailed(j, err)
 		return false
 	}
 	h.beginRouteNotice(j)
 	h.publish()
 	return true
+}
+
+// No native send has started. Read back the permit before deciding whether
+// this input can return to the queue. Never treat a read as a send permit.
+func (h *handle) dispatchWriteFailed(j *routeInput, cause error) {
+	row, err := h.s.index.Operation(h.s.ctx, j.op.ID)
+	if err == nil && row.LogicalID == j.op.LogicalID {
+		// A handoff's first send still owes a reply to the source actor.
+		if row.State == "queued" && j.op.State == "queued" && j.reply == nil && h.reserveRouteQueue(j) {
+			h.restoreQueueHead(j)
+			h.routes.paused = true
+			h.publish()
+			return
+		}
+		// The commit may have succeeded despite an I/O error. Use the
+		// committed state for the failure receipt, never for a retry.
+		if row.State == "send_attempting" && !errors.Is(cause, catalog.ErrConflict) {
+			j.op = row
+		}
+	}
+	h.routeNotWritten(j, "dispatch_fenced")
 }

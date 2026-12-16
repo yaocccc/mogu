@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
@@ -61,9 +60,7 @@ func (h *handle) requeuePiRoute(j *routeInput, reason string) {
 		h.routeNotWritten(j, reason)
 		return
 	}
-	r.sending = nil
-	r.queue = slices.Insert(r.queue, 0, j)
-	r.queueBytes += j.bytes
+	h.restoreQueueHead(j)
 	if r.piSettlement == nil {
 		p := &piSettlement{client: h.client, queueOnly: true, delay: j.piBackoff}
 		r.piSettlement = p

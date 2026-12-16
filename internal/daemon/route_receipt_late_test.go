@@ -13,6 +13,19 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "permit")
+	// SQLite has committed send_attempting, but the caller saw a write error.
+	op.State = "queued"
+	j := &routeInput{op: op}
+	h.routes.sending = j
+	h.dispatchWriteFailed(j, errors.New("fixture commit error"))
+	row, err := h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, row.State == "failed" && row.Reason == "dispatch_fenced", row)
+	require.That(t, h.routes.paused && !h.routes.hasWork() && !h.routes.hasDebt(), "permit was reused or left pending")
+}
+
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
 	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
