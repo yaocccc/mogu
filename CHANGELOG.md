@@ -2,16 +2,24 @@
 
 ## Unreleased
 
+## v0.1.3 (2026-12-16)
+
 ### English
 
+- **Web sidebar.** Reorder sections and choose top or bottom placement in Settings → Sidebar. The browser remembers the layout and folded groups. Recent sessions scroll independently and can return to five rows before the last page. Long-press a row on phones for additional actions.
+- **Conversations.** The session title opens the menu. The header shows context usage and, on desktop, Git changes. The composer expands upward, shows the full model and thinking level, and offers an Enter key preference in Settings → Appearance. Run statistics sit below the plan. Web and TUI use a compact, expandable plan heading.
+- **Context and plugin panels.** Click context usage to inspect the session. With the optional [Context plugin](examples/plugins/context.lua) and [Pi extension](examples/pi/context.ts), inspect usage, tools, skills and messages in a searchable, read-only panel. Without a snapshot, Web still shows token counts.
 - **Web previews.** Click an image or HTML file in an assistant reply to preview it in place. Files must be inside the session’s working directory. The dialog holds its size while loading, and HTML cannot run scripts or fetch external resources.
-- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) strikes through completed tasks, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
+- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
 - **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
 
 ### 简体中文
 
+- **Web 侧栏。** 在「设置 → 侧栏」中拖动模块和分隔线，调整顺序与上下分组。浏览器会记住布局和折叠状态。最近会话可独立滚动，不必全部加载就能收起到五条。手机端长按条目可打开更多操作。
+- **会话界面。** 点击会话标题打开菜单，右上角显示上下文用量，电脑端另显示 Git 变更。输入框向上展开，显示完整模型名和思考档位，可在「设置 → 外观」选择回车发送或换行。运行统计在计划下方独立显示。Web 和 TUI 统一使用可展开的简洁计划标题。
+- **上下文与插件面板。** 点击上下文用量即可查看当前会话。安装并启用可选的 [Context 插件](examples/plugins/context.lua)和 [Pi 扩展](examples/pi/context.ts)后，可在只读面板中查看用量、工具、技能和消息，支持本地搜索。没有快照时，Web 仍显示 token 用量。
 - **Web 预览。** 点击助手回复中指向会话工作目录内图片或 HTML 文件的链接，即可原地预览。加载时骨架屏保持弹窗大小稳定，HTML 不能运行脚本或加载外部资源。
-- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)为已完成任务添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
+- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
 - **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。
 
 ## v0.1.2 (2026-12-16)
