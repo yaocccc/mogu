@@ -57,15 +57,22 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
     // A new client revision changes the entry chunk. Keep Vue cacheable
-    // across app-only updates and retain on-demand language chunks.
+    // across app-only updates. Groups match in order: vendors first, then
+    // app layers; their dependencies follow them. New groups only take
+    // initial modules so on-demand chunks (highlight.js languages) stay lazy.
     rolldownOptions: {
       output: {
         codeSplitting: {
-          groups: [{ name: 'vue', test: /[\\/]node_modules[\\/](?:vue|@vue)[\\/]/ }],
+          groups: [
+            { name: 'vue', test: /[\\/]node_modules[\\/](?:vue|@vue)[\\/]/ },
+            { name: 'crypto', test: /[\\/]node_modules[\\/]@noble[\\/]/, tags: ['$initial'] },
+            { name: 'markdown', test: /[\\/]node_modules[\\/](?:markdown-it|dompurify|highlight\.js)[\\/]/, tags: ['$initial'] },
+            { name: 'core', test: /[\\/]src[\\/](?:stores|ui|lib|protocol|ext)[\\/]/, tags: ['$initial'] },
+            { name: 'workspace', test: /[\\/]src[\\/]features[\\/](?:sidebar|composer)[\\/]/, tags: ['$initial'] },
+          ],
         },
       },
     },
-    chunkSizeWarningLimit: 900,
   },
   server: { host: '127.0.0.1', port: 5174 },
   preview: { host: '127.0.0.1' },
