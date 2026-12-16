@@ -36,10 +36,9 @@ const groups = computed(skeletonSections)
           <template v-for="group in groups" :key="group.id">
             <div v-if="group.kind === 'divider'" class="flex-1" data-sidebar-skeleton="divider" />
             <div
-              v-else :data-sidebar-skeleton="group.id" class="overflow-hidden"
+              v-else :data-sidebar-skeleton="group.id" class="mg-sidebar-part overflow-hidden"
               :class="{
-                'mg-sidebar-group pb-1': group.kind === 'active',
-                'mg-sidebar-group pt-1': group.kind === 'checklist',
+                'mg-sidebar-group': group.kind === 'active' || group.kind === 'checklist',
                 'min-h-11': group.kind === 'recent',
                 'py-1': group.kind === 'plugin',
               }"
@@ -73,7 +72,7 @@ const groups = computed(skeletonSections)
       <div class="mg-message-area min-h-0 flex-1"><TranscriptSkeleton /></div>
       <div class="shrink-0 pt-1" :class="[COLUMN_CLASS, narrow ? 'pb-2' : 'pb-4']">
         <div
-          class="flex items-center gap-1 rounded-bubble border border-line bg-surface px-1 py-0.5 shadow-soft md:py-1.5 md:pr-2" data-testid="composer-skeleton"
+          class="flex items-center gap-1 rounded-composer border border-line bg-surface px-1 py-0.5 shadow-soft md:py-1.5 md:pr-2" data-testid="composer-skeleton"
         >
           <div class="mx-2 size-4 rounded bg-line max-md:mx-3" />
           <div class="mr-auto h-4 w-1/4 max-w-32 rounded bg-line" />

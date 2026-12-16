@@ -7,6 +7,7 @@ import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } fro
 import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { Region } from '@/ui'
+import { useDrawerSwipe } from './useDrawerSwipe'
 import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
 import TranscriptSkeleton from './TranscriptSkeleton.vue'
@@ -22,6 +23,9 @@ const loading = computed(() => {
 const items = computed(() => tab.value?.snapshot?.items ?? [])
 const showInspector = computed(() => ui.inspector.length > 0)
 const sidebarRight = computed(() => ui.sidebarSide === 'right')
+const drawer = ref<HTMLElement | null>(null)
+const { progress, start: startSwipe } = useDrawerSwipe(drawer)
+const drawerVisible = computed(() => ui.drawerOpen || progress.value !== null)
 
 // A landscape keyboard can leave less room than the header and composer
 // alone. Keep the focused composer in reach without moving the transcript.
@@ -56,7 +60,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div class="relative flex h-full overflow-hidden bg-bg text-fg" :class="sidebarRight && 'flex-row-reverse'">
+  <div class="relative flex h-full overflow-hidden bg-bg text-fg" :class="sidebarRight && 'flex-row-reverse'" @touchstart.capture.passive="startSwipe">
     <!-- Sidebar: a column on wide screens, a drawer in narrow windows. -->
     <template v-if="!narrow && !ui.sidebarHidden">
       <aside class="h-full shrink-0 overflow-hidden border-line bg-panel" :class="sidebarRight ? 'border-l' : 'border-r'" :style="{ width: ui.sidebarWidth + 'px' }">
@@ -74,15 +78,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       />
     </template>
     <template v-else-if="narrow">
-      <Transition enter-from-class="opacity-0" leave-to-class="opacity-0" enter-active-class="transition-opacity" leave-active-class="transition-opacity">
-        <div v-if="ui.drawerOpen" class="absolute inset-0 z-30 bg-black/40" @click="ui.drawerOpen = false" />
-      </Transition>
+      <div
+        class="absolute inset-0 z-30 bg-black/40 backdrop-blur-[3px] transition-[opacity,visibility] duration-200"
+        :class="[!drawerVisible && 'invisible opacity-0', !ui.drawerOpen && 'pointer-events-none']"
+        :style="progress !== null ? { opacity: progress, transition: 'none' } : undefined"
+        @click="ui.drawerOpen = false"
+      />
       <aside
-        class="absolute inset-y-0 z-40 w-[80%] max-w-[20rem] bg-panel transition-[translate,visibility] duration-200"
+        ref="drawer"
+        class="absolute inset-y-0 z-40 w-[80%] max-w-[20rem] overflow-hidden bg-panel transition-[translate,visibility] duration-200"
         :class="[
-          sidebarRight ? 'right-0' : 'left-0',
-          ui.drawerOpen ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
+          sidebarRight ? 'right-0 rounded-l-2xl' : 'left-0 rounded-r-2xl',
+          drawerVisible ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
         ]"
+        :style="progress !== null ? { translate: `${(sidebarRight ? 1 : -1) * (1 - progress) * 100}%`, transition: 'none' } : undefined"
         :aria-hidden="!ui.drawerOpen"
       >
         <Region id="sidebar" single />

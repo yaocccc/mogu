@@ -93,7 +93,11 @@
   --radius-control: 0.375rem;
   --radius-card: 0.75rem;
   --radius-bubble: 1.625rem;
-  /* The "finished while you were away" dot (bg-status-done): the same green
+  /* Fixed to half the folded height (a bordered h-row tool card, the 46px
+     one-line composer), so folding or growing never changes the corners. */
+  --radius-tool: calc(var(--spacing-row) / 2 + 1px);
+  --radius-composer: 1.4375rem;
+  /* The "finished while you were away" check (text-status-done): the same green
      in every theme, since it is a signal rather than text. */
   --color-status-done: #22c55e;
   --animate-sweep: mg-sweep 1.5s linear infinite;

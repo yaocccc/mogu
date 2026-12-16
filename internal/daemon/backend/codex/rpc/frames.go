@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 // Event is a server notification, or a request requiring a method-specific
@@ -17,7 +18,13 @@ type Event struct {
 	Method  string
 	Params  json.RawMessage
 	Request *Request
+	merged  uint64
 }
+
+// FrameCount preserves the raw ingress fence even when a queued delta
+// represents multiple notifications. It is not part of the wire format.
+func (e Event) FrameCount() uint64 { return 1 + e.merged }
+
 type Request struct {
 	c        *Client
 	id       json.RawMessage
@@ -246,6 +253,49 @@ func (c *Client) frame(line []byte) error {
 	return nil // A timed-out ID is never reissued.
 }
 
+// Only join adjacent, unambiguous display notifications. Leave all other
+// payloads (including duplicate keys and unknown fields) to normal validation.
+// Bound both re-encoding work and the number of frames one slot can absorb.
+func mergeDelta(last *Event, next Event) bool {
+	const batchBytes = 16 << 10
+	if last.Request != nil || next.Request != nil || last.Method != next.Method || last.FrameCount() >= 32 || len(last.Params)+len(next.Params) > batchBytes {
+		return false
+	}
+	switch next.Method {
+	case "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+	default:
+		return false
+	}
+	parse := func(raw json.RawMessage) map[string]json.RawMessage {
+		m, err := object(raw)
+		if err != nil || len(m) != 4 || !utf8.Valid(raw) {
+			return nil
+		}
+		for _, key := range []string{"threadId", "turnId", "itemId", "delta"} {
+			if v := m[key]; len(v) == 0 || v[0] != '"' {
+				return nil
+			}
+		}
+		return m
+	}
+	a, b := parse(last.Params), parse(next.Params)
+	if a == nil || b == nil || !bytes.Equal(a["threadId"], b["threadId"]) || !bytes.Equal(a["turnId"], b["turnId"]) || !bytes.Equal(a["itemId"], b["itemId"]) {
+		return false
+	}
+	var x, y string
+	if json.Unmarshal(a["delta"], &x) != nil || json.Unmarshal(b["delta"], &y) != nil {
+		return false
+	}
+	a["delta"], _ = json.Marshal(x + y)
+	raw, err := json.Marshal(a)
+	if err != nil || len(raw) > batchBytes {
+		return false
+	}
+	last.Params = raw
+	last.merged++
+	return true
+}
+
 // Keep the response reader independent of an actor waiting for a call. Bound
 // both retained count and bytes; overflow fails the stream rather than dropping
 // approval/terminal notifications and later claiming a false idle state.
@@ -264,6 +314,13 @@ func (c *Client) pump() {
 		case <-c.done:
 			return
 		case ev := <-c.incoming:
+			if n := len(q); n > 0 {
+				last := q[n-1]
+				if mergeDelta(&last, ev) {
+					size -= len(q[n-1].Params)
+					q, ev = q[:n-1], last
+				}
+			}
 			size += len(ev.Params)
 			if len(q) >= maxEvents || size > maxEventBytes {
 				c.stop(ErrLimit)

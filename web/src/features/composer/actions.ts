@@ -12,9 +12,34 @@ import { attachmentsOf, loadPreview, selectedModelRoute, updateImages } from './
 import { isOnline } from './models'
 
 /**
- * A plain busy Enter uses the daemon's intents; the Steer button is strict.
- * Routed input belongs to its operation once submitted, not to the editable
- * draft. Receipt recovery never sends it.
+ * busyIntent is what a plain send (Enter or the Send button) submits while
+ * the session runs: undefined when idle, null when the daemon advertises no
+ * usable intent. A staged route or thinking change is always the next turn.
+ * Without advertised intents (older daemon) only a matching pure Pi file
+ * session without a queued next turn steers.
+ */
+export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | null | undefined {
+  if (!tab || !isBusy(tab)) return undefined
+  if (needsNextTurn(tab)) return 'next'
+  if (!routed()) return 'steer'
+  const meta = tabMeta(tab)
+  if (meta?.intents) return (['steer', 'next', 'followUp'] as const).find(i => meta.intents!.includes(i)) ?? null
+  return meta?.file && meta.activeRoute && meta.activeRoute === meta.selectedRoute &&
+    !pendingOperations(tab).some(o => o.state === 'queued' && (!o.intent || o.intent === 'next')) ? 'steer' : 'next'
+}
+
+/** nextTurnChoice: the plain send steers but the next turn is also advertised. */
+export function nextTurnChoice(tab: Tab | null): boolean {
+  return busyIntent(tab) === 'steer' && routed() && !!tabMeta(tab)?.intents?.includes('next')
+}
+
+/**
+ * Enter and the Send button share busyIntent; `next` (Alt+Enter or the Next
+ * turn option) asks for the next turn and is refused on the same route when
+ * the daemon does not advertise it. `explicitSteer` is a strict steer that
+ * the daemon may refuse; the composer no longer uses it. Routed input
+ * belongs to its operation once submitted, not to the editable draft.
+ * Receipt recovery never sends it.
  */
 export async function submit(tab: Tab, text: string, next = false, explicitSteer = false): Promise<boolean> {
   const id = tab.id
@@ -25,19 +50,13 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
     toast('warning', t('The previous message is still being sent', '上一条消息仍在发送'))
     return false
   }
-  const meta = tabMeta(tab)
-  let behavior: 'steer' | 'followUp' | undefined
-  if (isBusy(tab) && !next && !needsNextTurn(tab)) {
-    if (explicitSteer || !routed()) behavior = 'steer'
-    else if (meta?.intents) {
-      if (meta.intents.includes('steer')) behavior = 'steer'
-      else if (!meta.intents.includes('next')) {
-        if (meta.intents.includes('followUp')) behavior = 'followUp'
-        else { toast('warning', t('No input intent available', '当前不能提交输入')); return false }
-      }
-    } else if (meta?.file && meta.activeRoute && meta.activeRoute === meta.selectedRoute &&
-      !pendingOperations(tab).some(o => o.state === 'queued' && (!o.intent || o.intent === 'next'))) behavior = 'steer'
+  const intents = tabMeta(tab)?.intents
+  const intent = next ? 'next' : explicitSteer && isBusy(tab) && !needsNextTurn(tab) ? 'steer' : busyIntent(tab)
+  if (intent === null || (next && isBusy(tab) && !needsNextTurn(tab) && intents && !intents.includes('next'))) {
+    toast('warning', t('No input intent available', '当前不能提交输入'))
+    return false
   }
+  const behavior = intent === 'steer' || intent === 'followUp' ? intent : undefined
   // Remove only these attachments, not later edits or returned queue entries.
   const detach = () => {
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))

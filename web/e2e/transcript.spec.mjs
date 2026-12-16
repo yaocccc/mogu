@@ -93,9 +93,10 @@ test('transcript rendering, details, following and performance', async (t) => {
   const group = transcript.locator('[data-testid="tool-group"][data-count="2"]').first()
   assert.match(await group.getByTestId('tool-group-toggle').innerText(), calls)
   assert.equal(await group.getByTestId('tool-card').count(), 0)
-  const radius = el => parseFloat(getComputedStyle(el).borderRadius)
+  // The drawn radius: CSS clips a radius larger than half the height.
+  const radius = el => Math.min(parseFloat(getComputedStyle(el).borderRadius), el.offsetHeight / 2)
   const corners = await group.evaluate(radius)
-  assert.ok(corners >= (await group.boundingBox()).height / 2, 'folded tool group has round ends')
+  assert.equal(corners, (await group.boundingBox()).height / 2, 'folded tool group has round ends')
   await group.getByTestId('tool-group-toggle').click()
   assert.deepEqual(await group.getByTestId('tool-card').evaluateAll((els) => els.map((e) => e.dataset.tool + ':' + e.dataset.status)), ['read:done', 'bash:done'])
   // The read card unfolds to the text it read.
@@ -126,6 +127,9 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.getByTestId('inspector-close').click()
   await group.scrollIntoViewIfNeeded()
   metrics.tools = await shot(page, 'transcript-tools')
+  await group.getByTestId('tool-group-toggle').click()
+  await group.getByTestId('tool-group-body').waitFor({ state: 'detached' })
+  assert.equal(await group.evaluate(radius), corners, 'folding again keeps the radius')
   // Message actions (Copy, Fork…) only show on hover, keep their place and
   // are never part of a text selection.
   const turn = transcript.locator('[data-role="assistant"]', { has: page.getByTestId('message-actions') }).first()

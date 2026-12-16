@@ -80,12 +80,16 @@ func (r *RouteContext) RecordedContext(key driver.NativeKey, through string) *dr
 }
 
 func (c *snapshotCache) routeContext(entries []entry, index map[string]int, prev *RouteContext, hist driver.History) *RouteContext {
-	if !c.replayOK || hist.Through == "" {
+	if !c.replayOK || hist.Through == "" || prev.through != "" && prev.messages == nil {
 		return nil
 	}
 	result := c.context
-	if prev.through != "" {
-		result = c.recordedContext(entries, index, prev.messages)
+	if prev.through != "" || result == nil {
+		var ok bool
+		result, ok = c.replayPrefix(entries, index, prev.messages)
+		if !ok {
+			return nil
+		}
 	}
 	messages := maps.Clone(prev.messages)
 	if messages == nil {
@@ -94,27 +98,16 @@ func (c *snapshotCache) routeContext(entries []entry, index map[string]int, prev
 	for id, m := range c.messages {
 		messages[id] = routeMessage{m.message.Role, m.counts}
 	}
-	if result == nil {
-		// A verified branch can precede its first declaration. Do not
-		// mistake a rejected system patch or checkpoint for that case.
-		for _, node := range c.path {
-			switch node.Type {
-			case "message":
-				if m, ok := messages[node.ID]; !ok || m.role == "system" {
-					return nil
-				}
-			case "compaction":
-				if len(entries[index[node.ID]].Fields.SystemMessage) != 0 {
-					return nil
-				}
-			}
-		}
-	}
 	return &RouteContext{prev.key, hist.Through, hist.Fingerprint, result, messages}
 }
 
 // Only borrow raw data from the same envelope, after validating every parent.
 func (c *snapshotCache) recordedContext(entries []entry, index map[string]int, prefix map[string]routeMessage) *driver.ContextBreakdown {
+	result, _ := c.replayPrefix(entries, index, prefix)
+	return result
+}
+
+func (c *snapshotCache) replayPrefix(entries []entry, index map[string]int, prefix map[string]routeMessage) (*driver.ContextBreakdown, bool) {
 	path := make([]native.Entry, 0, len(c.path))
 	for _, node := range slices.Backward(c.path) {
 		e := &entries[index[node.ID]]
@@ -132,12 +125,12 @@ func (c *snapshotCache) recordedContext(entries []entry, index map[string]int, p
 				if m.role == "branchSummary" || m.role == "compactionSummary" {
 					var summary struct{ Summary string }
 					if json.Unmarshal(e.Message, &summary) != nil {
-						return nil
+						return nil, false
 					}
 					n.Summary = summary.Summary
 				}
 			} else {
-				return nil
+				return nil, false
 			}
 			if n.Role == "system" || n.Role == "bashExecution" {
 				n.Message = e.Message
@@ -145,5 +138,5 @@ func (c *snapshotCache) recordedContext(entries []entry, index map[string]int, p
 		}
 		path = append(path, n)
 	}
-	return native.Replay(path)
+	return native.ReplayPrefix(path)
 }

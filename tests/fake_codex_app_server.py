@@ -234,6 +234,10 @@ def ask(t, turn, kinds):
         turn['items'].append(item)
         save(t)
         item_event(t, turn, item, True)
+    if kind == 'command' and cfg().get('burstOutput'):
+        for delta in 'xy' * 256:
+            note('item/commandExecution/outputDelta', threadId=t['id'], turnId=turn['id'],
+                 itemId=item['id'], delta=delta)
     if kind == 'command' and cfg().get('streamWhilePending'):
         # Until this request is answered, thread/read cannot supply the assistant
         # or tool output. Deliver deliberately misattributed deltas alongside them.
@@ -344,7 +348,7 @@ def answer(frame):
         if kind == 'command' and ok:
             item['aggregatedOutput'] = 'fixture output'
             note('item/commandExecution/outputDelta', threadId=tid, turnId=turnid,
-                 itemId=itemid, delta=item['aggregatedOutput'])
+                 itemId=itemid, delta='x' * (1 << 20) if cfg().get('burstOutput') else item['aggregatedOutput'])
         item_event(t, turn, item)
         save(t)
     if ok:

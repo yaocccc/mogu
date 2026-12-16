@@ -149,6 +149,8 @@ describe('themes', () => {
 
   it('leaves no --mg-* variable used in src undefined', () => {
     const defined = new Set([...TOKENS, ...DERIVED, ...LAYOUT])
+    // Component-local variables can also be declared inside nested media rules.
+    for (const m of css.matchAll(/^\s*--mg-([a-z0-9-]+)\s*:\s*[^;\s]/gm)) defined.add(m[1])
     const used = new Map<string, string>()
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {

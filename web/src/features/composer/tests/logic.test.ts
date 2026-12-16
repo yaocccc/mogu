@@ -3,7 +3,7 @@ import { fileItems, fileRef, fileScope, filterFiles, fuzzyScore, mention, rankFi
 import { queued } from '../queue'
 import { mergeDraft } from '@/stores/sessions'
 import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
-import { contextLevel, gitChanges } from '../status'
+import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
@@ -183,6 +183,15 @@ describe('status line', () => {
     expect(gitChanges({ branch: 'main', modified: 2, untracked: 1 })).toEqual({ files: 3, added: 0, deleted: 0, lines: '' })
     expect(gitChanges({ branch: 'main', changedFiles: 2, addedLines: 9, deletedLines: 1, linesKnown: false })).toEqual({ files: 2, added: 0, deleted: 0, lines: '' })
     expect(gitChanges({ branch: 'main', changedFiles: 2, addedLines: 9, deletedLines: 1, linesKnown: true })).toEqual({ files: 2, added: 9, deleted: 1, lines: '+9 −1' })
+    expect(gitChanges({ branch: 'main', untracked: 1, linesKnown: true })?.lines).toBe('+0 −0')
+  })
+
+  it('takes fs.git line counts only for the same branch and when known', () => {
+    const files = gitChanges({ branch: 'main', modified: 2 })
+    expect(withLines(files, { branch: 'main', addedLines: 5, deletedLines: 0, linesKnown: true }, 'main')).toEqual({ files: 2, added: 5, deleted: 0, lines: '+5 −0' })
+    expect(withLines(files, { branch: 'dev', addedLines: 5, linesKnown: true }, 'main')).toBe(files)
+    expect(withLines(files, { branch: 'main', addedLines: 5, linesKnown: false }, 'main')).toBe(files)
+    expect(withLines(null, { branch: 'main', addedLines: 5, linesKnown: true }, 'main')).toBeNull()
   })
 })
 

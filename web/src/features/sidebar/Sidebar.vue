@@ -166,7 +166,9 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
     else if (row) openSession({ ...row.summary, session: same ? row.session || undefined : undefined })
     else if (live && same) openSession(live)
   })
-  return [{ key, row, live, state, title, hint, indent, open, menu: entryMenu(tab, row) }]
+  // Avoid a second question mark in the drawer when Active already shows it.
+  const showWaiting = state === 'waiting' && (!narrow.value || folded.value.active || !id || !shownActive.value.some(r => r.key === id))
+  return [{ key, row, live, state, showWaiting, title, hint, indent, open, menu: entryMenu(tab, row) }]
 }))
 
 // ---- ACTIVE ----
@@ -212,7 +214,7 @@ const shownActive = computed(() => {
       close: () => closeSession(tab.id),
     }
   })
-  if (!activeHosts.has(front)) return local
+  if (!activeHosts.has(front)) return withSources(local)
   const rows: typeof local = []
   for (const [id, feed] of activeHosts) {
     if (id === front) {
@@ -233,8 +235,15 @@ const shownActive = computed(() => {
       })
     }
   }
-  return rows
+  return withSources(rows)
 })
+// Name the project only when ACTIVE mixes sources: rows that all belong to
+// this workspace on one daemon would repeat it on every line.
+function withSources<T extends { host: string; cwd: string }>(rows: T[]): (T & { prefixed: boolean })[] {
+  const here = trimDir(workspace.cwd)
+  const mixed = rows.some(r => r.host || trimDir(r.cwd) !== here)
+  return rows.map(r => ({ ...r, prefixed: mixed }))
+}
 
 rememberSidebarShape(() => shownActive.value.length)
 const activePlaceholders = computed(() => daemon.loadingLive ? Math.max(0, cachedActiveRows() - shownActive.value.length) : 0)
@@ -271,10 +280,10 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
       </div>
     </ProjectPicker>
 
-    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1" data-testid="sidebar-list" data-scroll-indicator="long">
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 max-md:px-2" data-testid="sidebar-list" data-scroll-indicator="long">
       <template v-for="{ id: section } in sections" :key="section">
       <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
-      <section v-if="section === 'active' && (shownActive.length || activePlaceholders)" class="mg-sidebar-group flex flex-col pb-1">
+      <section v-if="section === 'active' && (shownActive.length || activePlaceholders)" class="mg-sidebar-part mg-sidebar-group flex flex-col">
         <SectionHeading id="active" :label="t('Active', '活跃会话')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
         <ul v-if="!folded.active" class="space-y-px overflow-y-auto overscroll-contain" data-testid="active" data-scroll-indicator="long">
           <li
@@ -293,36 +302,39 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
               :data-active="row.current"
               @click="pick(row.open)"
             >
-              <span class="absolute inset-y-0 left-0 flex w-3 items-center justify-center" aria-hidden="true">
-                <span v-if="row.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-                <Spinner v-else-if="row.opening && row.state !== 'working'" class="h-3 w-3" />
-                <span
-                  v-else-if="row.unread"
-                  class="h-2 w-2 rounded-full bg-status-done"
-                  :title="t('Finished while you were away', '在你离开时已完成')"
-                  data-testid="state-dot"
-                  data-dot="done"
-                />
-              </span>
               <span
                 class="flex min-w-0 flex-1 items-center"
                 :title="(row.host ? row.host + ' ' : '') + (row.project ? row.project + '/' : '') + row.title"
                 data-testid="active-row-label"
               >
                 <span v-if="row.host" class="mr-1 max-w-[24%] shrink-0 truncate text-caption text-muted" data-testid="row-daemon">{{ row.host }}</span>
-                <span v-if="row.project" class="max-w-[30%] shrink-0 truncate text-dim" data-testid="row-project">{{ row.project }}</span>
-                <span v-if="row.project" class="shrink-0 text-dim" aria-hidden="true">/</span>
+                <template v-if="row.prefixed && row.project">
+                  <span class="max-w-[30%] shrink-0 truncate text-dim" data-testid="row-project">{{ row.project }}</span>
+                  <span class="shrink-0 text-dim" aria-hidden="true">/</span>
+                </template>
                 <span
                   class="min-w-0 flex-1 truncate"
                   :class="row.current ? 'text-selected-fg' : 'text-fg'"
                   data-testid="active-title"
                   >{{ row.title }}</span
                 >
+                <span
+                  v-if="row.state === 'waiting'"
+                  class="ml-1.5 w-3.5 shrink-0 text-center font-semibold leading-none text-warning md:group-hover:invisible md:group-focus-within:invisible"
+                  :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"
+                >?</span>
                 <Spinner
-                  v-if="row.state === 'working'"
+                  v-else-if="row.state === 'working' || row.opening"
                   class="ml-1.5 shrink-0 md:group-hover:invisible md:group-focus-within:invisible"
                   data-testid="active-spinner"
                 />
+                <span
+                  v-else-if="row.unread"
+                  class="ml-1.5 flex shrink-0 text-status-done md:group-hover:invisible md:group-focus-within:invisible"
+                  :title="t('Finished while you were away', '在你离开时已完成')"
+                  data-testid="state-dot"
+                  data-dot="done"
+                ><Icon name="check" :size="14" :stroke="3" aria-hidden="true" /></span>
               </span>
             </button>
             <SidebarRowAction
@@ -339,7 +351,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
 
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
       <template v-else-if="section === 'recent'">
-      <SectionHeading id="recent" :label="t('Recent', '最近会话')" :folded="folded.recent" @toggle="fold('recent')" />
+      <SectionHeading id="recent" class="mg-sidebar-part" :label="t('Recent', '最近会话')" :folded="folded.recent" @toggle="fold('recent')" />
       <div
         v-if="!folded.recent" ref="recentLists" data-testid="recent-list" data-scroll-indicator="long"
         class="min-h-row flex-initial overflow-y-auto overscroll-contain max-md:min-h-11"
@@ -364,21 +376,22 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             >
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
               <span
-                v-if="e.state === 'waiting'" class="absolute left-0 w-3 text-center font-semibold text-warning"
-                :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"
-              >?</span>
-              <span
                 class="min-w-0 flex-1 truncate"
                 :class="e.state === 'working' && 'mg-sweep'"
                 :data-testid="e.row ? 'history-title' : 'entry-title'"
                 >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
               >
-              <!-- The time gives way to the row actions while hovered, focused or
-                   its menu is open; it keeps its width so the title never moves. -->
+              <span
+                v-if="e.showWaiting" class="w-3.5 shrink-0 text-center font-semibold text-warning"
+                :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"
+              >?</span>
+              <!-- On desktop the time gives way to the row actions while hovered,
+                   focused or its menu is open; it keeps its width so the title
+                   never moves. Phones open the menu by long press and keep it. -->
               <span
                 v-if="e.row"
-                class="shrink-0 max-md:hidden"
-                :class="e.menu.length > 0 && 'group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible'"
+                class="shrink-0"
+                :class="e.menu.length > 0 && 'md:group-focus-within:invisible md:group-hover:invisible md:group-has-[[aria-expanded=true]]:invisible'"
                 data-testid="row-meta"
               >
                 <span class="text-meta tabular-nums text-dim" data-testid="history-time">{{ relativeTime(e.row.summary.modified, now) }}</span>
@@ -420,7 +433,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
       </template>
     </div>
 
-    <footer ref="footer" class="@container mx-1 flex shrink-0 items-center gap-1 pb-1" data-testid="sidebar-footer">
+    <footer ref="footer" class="@container mx-1 mt-1 flex shrink-0 items-center gap-1 border-t border-line py-1 max-md:mx-2 max-md:pb-2" data-testid="sidebar-footer">
       <Region id="sidebar.daemon" single />
       <PluginFooter :max="ringMax" class="mr-1" />
       <IconButton

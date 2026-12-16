@@ -58,13 +58,18 @@ export function readJSON<T>(key: string, fallback: T, which: StorageArea = 'loca
 }
 
 export function writeJSON(key: string, value: unknown, which: StorageArea = 'local'): void {
+  tryWriteJSON(key, value, which)
+}
+
+export function tryWriteJSON(key: string, value: unknown, which: StorageArea = 'local'): boolean {
   const s = area(which)
-  if (!s) return
+  if (!s) return false
   try {
     if (value === undefined) s.removeItem(key)
     else s.setItem(key, JSON.stringify(value))
+    return true
   } catch {
-    /* quota or private mode: preferences are best effort */
+    return false // quota or private mode
   }
 }
 

@@ -93,6 +93,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.displayUpdate(w, ev)
 					return
 				}
+				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic {
+					h.observePiRouteHistory(ev)
+				}
 				switch ev.Kind {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)

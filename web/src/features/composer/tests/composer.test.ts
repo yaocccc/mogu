@@ -269,6 +269,100 @@ describe('running sessions', () => {
     expect(env.pending(Methods.SessionAbort)!.params).toEqual({ session: 'h2' })
   })
 
+  async function routedBusy(over: Partial<SessionMeta>) {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff'] }
+    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r', busy: true, status: 'working', ...over })
+    return { env, tab, w: mountComposer(env, tab) }
+  }
+  const submitted = (env: Env) => env.pending(Methods.SessionSubmit)?.params as { operationId: string; intent: string; text: string } | undefined
+  async function catalog(env: Env) {
+    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
+    if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route, { ...route, routeId: 'other' }] })
+    await flush()
+  }
+  async function accept(env: Env) {
+    await env.reply(Methods.SessionSubmit, { operationId: submitted(env)!.operationId, logicalId: 'L', state: 'accepted' })
+    await flush()
+  }
+
+  it('taps Send with the same intents as Enter: next only never steers', async () => {
+    const { env, w } = await routedBusy({ intents: ['next'] })
+    await type(w, 'tap')
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    await catalog(env)
+    expect(submitted(env)).toMatchObject({ text: 'tap', intent: 'next' })
+  })
+
+  it('offers the next turn beside a steering Send once, without duplicate submissions', async () => {
+    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false) // nothing typed
+    await type(w, '/review')
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false) // commands never queue
+    await type(w, 'later')
+    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/Steer/)
+    await w.get('[data-testid="send-next"]').trigger('click')
+    await flush()
+    await catalog(env)
+    expect(submitted(env)).toMatchObject({ text: 'later', intent: 'next' })
+    // While it is on its way neither button submits again.
+    expect(env.store.getTab(tab.id)!.sending).toBe(true)
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    await accept(env)
+    await type(w, 'now')
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    expect(submitted(env)).toMatchObject({ text: 'now', intent: 'steer' })
+    await accept(env)
+    // Alt+Enter still queues.
+    await type(w, 'again')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    await flush()
+    await catalog(env)
+    expect(submitted(env)).toMatchObject({ text: 'again', intent: 'next' })
+  })
+
+  it.each([
+    ['no intents', [] as string[]],
+    ['steer only', ['steer']],
+  ])('sends nothing the daemon does not advertise: %s', async (_case, intents) => {
+    const { env, w } = await routedBusy({ intents })
+    await type(w, 'hold')
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    await flush()
+    if (!intents.length) {
+      await w.get('[data-testid="send"]').trigger('click')
+      await flush()
+    }
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+    expect(w.get('textarea').element.value).toBe('hold')
+    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toMatch(/No input intent/)
+  })
+
+  it('keeps the older-daemon fallback for a tap and offers no unadvertised option', async () => {
+    const { env, w } = await routedBusy({ file: '/pi' })
+    await type(w, 'legacy')
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    expect(submitted(env)).toMatchObject({ text: 'legacy', intent: 'steer' })
+  })
+
+  it('a staged route change stays the next turn for a tap', async () => {
+    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
+    tab.staged = { routeId: 'other' }
+    await type(w, 'switch')
+    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    await catalog(env)
+    expect(submitted(env)?.intent).toBe('next')
+  })
+
   it('takes queued messages back into the draft with Alt+Up', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h3', { busy: true, steering: ['first'], followUp: ['second'] })
@@ -1495,6 +1589,54 @@ describe('controls inside the box, state under it', () => {
     expect(header.get('[data-testid="header-branch"]').text()).toBe('dev')
     expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
     expect(status.text()).not.toMatch(/Esc|Enter/)
+    expect(env.pending(Methods.FSGit)).toBeUndefined()
+  })
+
+  it('asks fs.git for line counts the session meta lacks and shows them in green and red', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h22', { cwd: '/p', git: { branch: 'main', modified: 2 } })
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    expect(header.get('[data-testid="header-branch"]').text()).toBe('main')
+    expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
+    expect(env.pending(Methods.FSGit)?.params).toEqual({ cwd: '/p', withLines: true })
+    await env.reply(Methods.FSGit, { git: { branch: 'main', modified: 2, addedLines: 7, deletedLines: 0, linesKnown: true } })
+    await flush()
+    const changes = header.get('[data-testid="header-git-changes"]')
+    expect(changes.text().replace(/\s+/g, ' ')).toBe('+7 −0')
+    expect(changes.get('.text-success').text()).toBe('+7')
+    expect(changes.get('.text-danger').text()).toBe('−0')
+    expect(header.text()).not.toMatch(/changed|处改动/)
+  })
+
+  it('drops a reply for an older work tree and never invents unknown counts', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h23', { cwd: '/p', git: { branch: 'main', modified: 1 } })
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    const first = env.pending(Methods.FSGit)!
+    env.sock().event('session.patch', { session: 'h23', revision: 2, meta: { ...snapshot('h23', 1, [], { cwd: '/p' }).meta, git: { branch: 'dev', modified: 1 } } })
+    await flush()
+    const second = env.sock().request(Methods.FSGit)!
+    expect(second.id).not.toBe(first.id)
+    env.sock().reply(first.id!, { git: { branch: 'dev', modified: 1, addedLines: 99, deletedLines: 99, linesKnown: true } })
+    await flush()
+    expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
+    env.sock().reply(second.id!, { git: { branch: 'dev', modified: 1, linesKnown: false } })
+    await flush()
+    expect(header.get('[data-testid="header-branch"]').text()).toBe('dev')
+    expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
+  })
+
+  it('asks nothing for a clean tree or from the composer', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h24', { cwd: '/p', git: { branch: 'main' } })
+    mountComposer(env, tab)
+    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    wrappers.push(header)
+    await flush()
+    expect(header.get('[data-testid="header-branch"]').text()).toBe('main')
+    expect(env.pending(Methods.FSGit)).toBeUndefined()
   })
 })
 

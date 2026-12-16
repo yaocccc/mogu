@@ -40,6 +40,7 @@ type handle struct {
 	done                                      chan struct{}
 	state                                     session.State
 	routeContext                              *session.RouteContext
+	piRoutePending                            uint64 // start/loss event sequence awaiting verified history
 	client                                    *rpc.Client
 	batches                                   <-chan []rpc.Event
 	phase                                     proto.Phase
@@ -141,7 +142,7 @@ func (h *handle) preview() error {
 		return errors.New("session identity changed")
 	}
 	h.state.ApplySnapshot(prepared)
-	h.piHistoryGap = false
+	h.piHistoryGap = prepared.HistoryIncomplete()
 	h.state.ID, h.state.File, h.state.Cwd = hdr.ID, h.file, hdr.Cwd
 	// Model and thinking come from history; display hints fill the rest, the
 	// same values models.preview{file} reports. Pi replaces them once live.

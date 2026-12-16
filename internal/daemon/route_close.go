@@ -3,19 +3,23 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+var errStaleOperation = logicalUnavailable("stale_operation")
 
 func (h *handle) checkStopTarget(ref proto.SessionRef) error {
 	if ref.BindingEpoch != nil && *ref.BindingEpoch != h.routes.epoch {
 		return logicalUnavailable("stale_binding")
 	}
 	if ref.Operation != "" && !h.currentRouteOperation(ref.Operation) {
-		return logicalUnavailable("stale_operation")
+		return errStaleOperation
 	}
 	return nil
 }
@@ -81,7 +85,8 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 					return false
 				}
 			}
-			if _, ended := r.earlyEnd[target]; target != "" && ended {
+			// Pi's first turn can end before its ACK, under the empty key.
+			if _, ended := r.earlyEnd[target]; ended {
 				return false
 			}
 			if turn, found := h.operationTurn(id); found {
@@ -93,10 +98,48 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 			return true
 		})
 		if !valid {
-			return result, logicalUnavailable("stale_operation")
+			return result, errStaleOperation
 		}
 		return result, nil
 	}
+}
+
+// Keep next behind the send/stop barrier even if the turn ends while the
+// guard waits. A stale target releases only this fence, never another pause.
+func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
+	r := &h.routes
+	w, epoch := r.writer, r.epoch
+	var ready <-chan struct{}
+	if r.sending != nil {
+		ready = r.sending.admitted
+	}
+	check := h.stopGuard(w, f.ref)
+	r.stopping = true
+	h.publish()
+	// A settled turn does not guarantee an abort ACK. Bound both waits
+	// together; timeout still pauses the queue until explicit recovery.
+	h.goWithTimeout(p.ctx, 5*time.Second, func(ctx context.Context) {
+		if ready != nil {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+			}
+		}
+		e := w.StopChecked(ctx, check)
+		if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
+			e = errStaleOperation
+		}
+		h.post(func() {
+			r.stopping = false
+			if r.writer == w && r.epoch == epoch && !errors.Is(e, errStaleOperation) {
+				r.unverifiedTurn = ""
+				r.paused = true
+			}
+			h.pumpRoute()
+			h.publish()
+			p.reply(f.ID, nil, routeError(e))
+		})
+	})
 }
 
 func (h *handle) forceClosePi(reply func(error)) {

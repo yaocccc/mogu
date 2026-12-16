@@ -2,18 +2,19 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { MoguError, LocalCodes } from '@/protocol/errors'
 import type { WorkerTranscript, WorkerTranscriptParams } from '@/protocol/types'
 import { language } from '@/lib/i18n'
-import { NESTED, NOT_LISTED, OLD_DAEMON, TranscriptPoller, incompleteNote, modelTitle, reasonText, statusText } from './poller'
+import { NESTED, NOT_LISTED, OLD_DAEMON, STALE, TranscriptPoller, incompleteNote, modelTitle, reasonText, statusText } from './poller'
 
 afterEach(() => {
   language.value = 'en'
 })
 
 /** A poller with a manual clock and manually answered requests. */
-function harness() {
+function harness(id = '') {
   const calls: { params: WorkerTranscriptParams; resolve: (v: WorkerTranscript) => void; reject: (e: unknown) => void }[] = []
   const timers: (() => void)[] = []
   const p = new TranscriptPoller({
     session: 'S1',
+    id,
     toolId: 'tool-1',
     task: 2,
     call: (params) => new Promise((resolve, reject) => calls.push({ params, resolve, reject })),
@@ -44,7 +45,7 @@ describe('polling', () => {
     expect(p.state.items.map((i) => i.text)).toEqual(['one'])
     expect(timers).toHaveLength(1)
     tick()
-    expect(calls[1].params.revision).toBe(3)
+    expect(calls[1].params).toEqual({ session: 'S1', id: 'x', revision: 3 })
     calls[1].resolve({ id: 'x', revision: 3, unchanged: true, busy: false, ended: false })
     await flush()
     expect(p.state.items.map((i) => i.text)).toEqual(['one'])
@@ -56,6 +57,30 @@ describe('polling', () => {
     expect(p.done).toBe(true)
     expect(timers).toHaveLength(0)
     expect(p.state.items).toHaveLength(1)
+  })
+
+  test('rejects an unidentified reply for a pinned recording', async () => {
+    const { p, calls, timers, flush } = harness('A')
+    p.start()
+    expect(calls[0].params).toEqual({ session: 'S1', id: 'A', revision: 0 })
+    calls[0].resolve({ id: '', revision: 1, items: [item('a', 'wrong')], busy: false, ended: true })
+    await flush()
+    expect(p.state.fallback).toBe(STALE)
+    expect(p.state.items).toEqual([])
+    expect(timers).toHaveLength(0)
+  })
+
+  test.each([false, true])('checks the recording before applying a reply (unchanged: %s)', async (unchanged) => {
+    const { p, calls, timers, tick, flush } = harness('A')
+    p.start()
+    calls[0].resolve({ id: 'A', revision: 4, items: [item('a', 'kept')], busy: true, ended: false })
+    await flush()
+    tick()
+    calls[1].resolve({ id: 'B', revision: 5, unchanged, items: [item('b', 'wrong')], busy: false, ended: true })
+    await flush()
+    expect(p.state).toMatchObject({ id: 'A', revision: 4, reason: STALE, failed: true, ended: false })
+    expect(p.state.items.map(i => i.text)).toEqual(['kept'])
+    expect(timers).toHaveLength(0)
   })
 
   test('drops replies after a stop or a newer request', async () => {

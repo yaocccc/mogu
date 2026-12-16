@@ -871,7 +871,9 @@ The TUI restores input automatically only when it knows it was not written. An `
 
 Pi session files can exceed 256 MiB. Strict reads limit **each JSONL record** to 256 MiB, not the file as a whole. Session lists and activity statistics may skip lines over 64 MiB.
 
-Pi stdout has a 272 MiB limit per line. If a line exceeds it, `mogud` discards the line through the next newline and continues processing subsequent messages. If it identifies an oversized `get_entries` response, it keeps the existing view and continues showing live events, but history may be incomplete. Display refreshes stop requesting full history for this Pi process and retry the next time Pi starts.
+Pi stdout has a 272 MiB limit per line. `mogud` skips oversized or malformed lines and resumes reading at the next line. `invalid Pi stdout frame` (formerly `invalid pi JSONL`) refers to output from the running Pi process. It does not mean the session file on disk is damaged or that Pi has exited. If a send acknowledgment was lost, check the operation status first.
+
+If `mogud` identifies an oversized `get_entries` response, it keeps the existing view and continues showing live events, but history may be incomplete. Display refreshes stop requesting full history for this Pi process and retry the next time Pi starts.
 
 Forking and restoring write access still require complete evidence. **Do not resend input if the outcome is uncertain.** If a single record on disk exceeds the limit, keep the original file and start a new session with a short manual summary. Do not truncate the JSONL file.
 

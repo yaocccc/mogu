@@ -10,7 +10,7 @@ import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
-import { submit } from './actions'
+import { busyIntent, nextTurnChoice, submit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -20,7 +20,7 @@ import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
 import { attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
-import { bindingKey, needsNextTurn, routed } from '@/stores/routes'
+import { bindingKey, routed } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
 import { narrow, useSize } from '@/lib/media'
@@ -28,8 +28,9 @@ import { narrow, useSize } from '@/lib/media'
 /**
  * Plain Enter follows this browser's setting. Shift+Enter and Ctrl+J
  * add a line. IME composition never sends; completion takes priority.
- * While the session runs, sending
- * uses the daemon's available intents; Esc stops the run and Alt+↑
+ * While the session runs, Enter and Send share the daemon's available
+ * intents; when both steer and the next turn are available, Alt+Enter or
+ * the Next turn option queues instead. Esc stops the run and Alt+↑
  * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
  * goes back (recall.ts). "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
@@ -58,6 +59,7 @@ const offline = computed(() => connection.state !== 'open')
 const online = computed(() => isOnline(props.tab, meta.value?.phase))
 const attachments = computed(() => attachmentsOf(props.tab?.id))
 const queue = computed(() => queued(meta.value))
+const intent = computed(() => busyIntent(props.tab))
 const canSend = computed(
   () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,
 )
@@ -204,14 +206,44 @@ const lineProbe = ref<HTMLElement | null>(null)
 const lineHeight = useSize(lineProbe, 'clientHeight')
 const compactWidth = useSize(lineProbe, 'clientWidth')
 // Leave space to type even when the model name needs the entire toolbar.
-const expanded = computed(() => text.value.includes('\n') || lineHeight.value > 24 || (compactWidth.value > 0 && compactWidth.value < 96))
+// A phone follows focus instead: one row at rest (a long or multiline draft
+// shows its start), the editor above the controls while typing.
+// A press that starts while the phone editor is focused keeps it expanded
+// until the press ends: collapsing on the blur that mousedown causes would
+// move what was pressed, and the click would land elsewhere.
+const pressing = ref(false)
+const press = () => { pressing.value = true }
+const release = () => { pressing.value = false }
+watch(() => narrow.value && (focused.value || pressing.value), (on, _, cleanup) => {
+  if (!on) return release()
+  // Capture runs before the default action (the blur). A window blur is
+  // listened to without capture, so element blurs do not end the press.
+  window.addEventListener('mousedown', press, true)
+  for (const name of ['mouseup', 'pointercancel', 'dragend']) window.addEventListener(name, release, true)
+  window.addEventListener('blur', release)
+  cleanup(() => {
+    window.removeEventListener('mousedown', press, true)
+    for (const name of ['mouseup', 'pointercancel', 'dragend']) window.removeEventListener(name, release, true)
+    window.removeEventListener('blur', release)
+  })
+})
+const expanded = computed(() => narrow.value
+  ? focused.value || pressing.value
+  : text.value.includes('\n') || lineHeight.value > 24 || (compactWidth.value > 0 && compactWidth.value < 96))
 const editorWidth = useSize(area, 'clientWidth')
 watch([text, expanded, editorWidth], () => {
   const el = area.value
   if (!el) return
   el.style.height = ''
   if (expanded.value) el.style.height = el.scrollHeight + 'px'
+  else if (narrow.value) el.scrollTop = 0
 }, { flush: 'post' })
+
+// Collapsing on blur would move a control between press and click: on a
+// phone, keep the editor focused while a control in the box is pressed.
+function holdFocus(e: MouseEvent) {
+  if (narrow.value && focused.value && (e.target as Element | null)?.closest?.('button')) e.preventDefault()
+}
 
 // ---- focus ----
 
@@ -238,7 +270,7 @@ watch(
 
 // ---- sending ----
 
-async function send(next = false, explicitSteer = false) {
+async function send(next = false) {
   const tab = props.tab
   if (!tab || readOnly.value) return
   const value = text.value
@@ -258,7 +290,7 @@ async function send(next = false, explicitSteer = false) {
     return runPlugin(tab, value, command)
   }
   if (!canSend.value) return
-  await submit(tab, value, next, explicitSteer)
+  await submit(tab, value, next)
 }
 
 function stop() {
@@ -390,13 +422,24 @@ const placeholder = computed(() => {
     const owner = oneLine(meta.value?.owner)
     return owner ? t(`Read-only (${owner})`, `只读（${owner}）`) : t('Read-only', '只读')
   }
-  if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
+  if (narrow.value) return t('Send a message', '发送消息')
+  if (intent.value === 'steer') return t('Steer the running task…', '引导正在运行的任务…')
+  if (intent.value) return t('Queue a message…', '排队一条消息…')
   return t('Send a message', '发送消息')
 })
 const sendTitle = computed(() => {
-  if (busy.value && !needsNextTurn(props.tab)) return t('Steer the active turn', '引导当前轮次')
+  const enter = ui.enterNewline ? '' : ' (Enter)'
+  switch (narrow.value && intent.value ? undefined : intent.value) {
+    case 'steer': return t('Steer the active turn' + enter, '引导当前轮次' + enter)
+    case 'next': return t('Queue for the next turn' + enter, '排到下一轮' + enter)
+    case 'followUp': return t('Send as a follow-up' + enter, '作为后续消息发送' + enter)
+    case null: return t('No input intent available', '当前不能提交输入')
+  }
   return ui.enterNewline ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
 })
+// Only while a plain send would steer and the daemon also offers the next
+// turn; not for commands, which never queue.
+const offerNext = computed(() => !narrow.value && canSend.value && !/^\/\S/.test(text.value.trimStart()) && nextTurnChoice(props.tab))
 const accept_ = IMAGE_TYPES.join(',')
 const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
 </script>
@@ -444,12 +487,13 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
       </div>
 
       <div
-        class="rounded-bubble border bg-surface shadow-soft transition-colors"
+        class="rounded-composer border bg-surface shadow-soft transition-colors"
         :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
         data-testid="composer-box"
         @dragover="onDragOver"
         @dragleave="dragging = false"
         @drop="onTransfer"
+        @mousedown="holdFocus"
       >
         <!-- attachments -->
         <div v-if="attachments.length" class="flex w-full gap-2 px-3" :class="narrow ? 'overflow-x-auto overscroll-x-contain pt-2.5' : 'flex-wrap pt-3'" data-testid="attachments">
@@ -465,7 +509,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
         </div>
 
-        <div class="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,max-content)_auto] items-center gap-x-1 px-1 py-0.5 md:py-1.5 md:pr-2">
+        <div
+          class="grid items-center gap-x-1 px-1 py-0.5 md:py-1.5 md:pr-2"
+          :class="narrow && !expanded
+            ? busy ? 'grid-cols-[auto_minmax(56px,1fr)_minmax(0,max-content)_auto]' : 'grid-cols-[auto_minmax(96px,1fr)_minmax(0,max-content)_auto]'
+            : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,max-content)_auto]'"
+        >
           <div aria-hidden="true" class="invisible col-start-2 row-start-2 h-0 overflow-hidden">
             <div ref="lineProbe" class="max-h-[48px] whitespace-pre-wrap wrap-anywhere pr-2 text-body leading-[24px] max-md:text-[16px]">{{ text.includes('\n') ? '' : text }}</div>
           </div>
@@ -478,6 +527,8 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             data-testid="attach" @click="fileInput?.click()"
           />
           <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
+          <!-- Borders, not padding, frame the one-row phone editor: a scrolled
+               draft never shows its next line in the padding. -->
           <textarea
             ref="area"
             v-model="text"
@@ -488,8 +539,8 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             :enterkeyhint="ui.enterNewline ? 'enter' : 'send'"
             class="w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent pr-2 text-body leading-[24px] outline-none placeholder:whitespace-nowrap placeholder:text-dim max-md:text-[16px]"
             :class="expanded
-              ? 'col-span-full row-start-1 my-1 max-h-[min(12rem,calc(var(--mg-viewport-height)*0.3))] pl-2.5 max-md:pl-[15px]'
-              : 'col-start-2 row-start-2 h-8 py-1 max-md:h-10 max-md:py-2'"
+              ? 'col-span-full row-start-1 my-1 max-h-[min(12rem,calc(var(--mg-viewport-height)*0.3))] pt-1 pl-2.5 max-md:pl-[15px]'
+              : 'col-start-2 row-start-2 h-8 py-1 max-md:h-10 max-md:border-y-8 max-md:border-transparent max-md:py-0'"
             data-testid="composer-input"
             @focus="focused = true"
             @blur="focused = false"
@@ -502,7 +553,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             @compositionstart="composing = true"
             @compositionend="composing = false"
           />
-          <ModelControls :tab="tab" />
+          <ModelControls :tab="tab" :compact="narrow && !expanded" :tight="busy" />
           <!-- The phone buttons already have 3px transparent edges on each side. -->
           <div class="col-start-4 row-start-2 flex items-center max-md:-ml-1 md:gap-1">
             <button
@@ -527,13 +578,25 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
               :title="sendTitle"
               :aria-label="t('Send', '发送')"
               data-testid="send"
-              @click="send(false, busy)"
+              @click="send()"
             >
               <Spinner v-if="tab?.sending" />
-              <Icon v-else name="send" :size="16" :stroke="2.2" />
+              <Icon v-else name="send" :size="16" :stroke="2.2" class="max-md:-rotate-90" />
             </button>
           </div>
         </div>
+      </div>
+      <div v-if="offerNext" class="flex justify-end pt-1">
+        <button
+          type="button"
+          class="flex min-h-7 items-center gap-1 rounded-full px-3 text-meta text-muted hover:bg-hover hover:text-fg max-md:min-h-9"
+          :title="t('Queue for the next turn (Alt+Enter)', '排到下一轮（Alt+Enter）')"
+          data-testid="send-next"
+          @click="send(true)"
+        >
+          <Icon name="send" :size="12" :stroke="2.2" />
+          {{ t('Next turn', '下一轮') }}
+        </button>
       </div>
       <RouteStatus v-if="tab && routed()" :tab="tab" />
       <StatusBar v-if="!narrow" :tab="tab" />

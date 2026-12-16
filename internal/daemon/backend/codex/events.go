@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
@@ -15,7 +16,7 @@ type streamItem struct {
 	asked                     bool
 	kind, text, tool, command string
 	fileArgs, fileDetails     json.RawMessage
-	done                      bool
+	done, clipped             bool
 	size                      int
 }
 
@@ -53,19 +54,38 @@ type notification struct {
 
 // Only the event pump publishes to events. Saturation poisons this binding;
 // dropping a terminal or permission event while staying writable is unsafe.
-func (b *binding) publish(e driver.Event) bool {
-	b.seq++
+func (b *binding) publish(e driver.Event) bool { return b.enqueue(e, false) }
+
+// Keep the original 128 slots, but make the unsent tail replaceable. Only
+// cumulative delta snapshots can supersede one another, never a start,
+// completion, patch, question or approval. Never mutate an event after send.
+func (b *binding) enqueue(e driver.Event, delta bool) bool {
 	e.Source = b.src
+	if n := len(b.outbox); n > 0 && delta && b.deltaTail {
+		last := &b.outbox[n-1]
+		if last.Kind == e.Kind && last.TurnID == e.TurnID && last.ItemID == e.ItemID {
+			e.Seq = last.Seq
+			*last = e
+			return true
+		}
+	}
+	b.seq++
 	e.Seq = b.seq
-	select {
-	case <-b.done:
-		return false
-	case b.events <- e:
-		return true
-	default:
+	if len(b.outbox) == 0 {
+		select {
+		case b.events <- e:
+			return true
+		default:
+		}
+	}
+	if len(b.outbox)+len(b.events) >= 128 {
 		return false
 	}
+	b.outbox = append(b.outbox, e)
+	b.deltaTail = delta
+	return true
 }
+
 func (b *binding) pump() {
 	defer close(b.events)
 	defer func() {
@@ -81,25 +101,45 @@ func (b *binding) pump() {
 		b.signal()
 		b.mu.Unlock()
 		_ = b.c.Close()
+		// A native exit must not discard already accepted controls.
+		// Explicit Close cancels delivery.
+		pending := b.outbox
+		b.outbox = nil
+		for _, e := range pending {
+			select {
+			case b.events <- e:
+			case <-b.done:
+				return
+			}
+		}
 	}()
 	for {
+		var out chan driver.Event
+		var first driver.Event
+		if len(b.outbox) > 0 {
+			out, first = b.events, b.outbox[0]
+		}
 		select {
+		case <-b.done:
+			return
+		case out <- first:
+			b.outbox[0] = driver.Event{}
+			b.outbox = b.outbox[1:]
 		case name := <-b.savedTitle:
 			// A successful name/set may not echo a notification. Publish its
 			// fallback in pump order, outside the native ingress counter.
 			if !b.updateName(name, true) {
 				return
 			}
-			continue
 		case ev, ok := <-b.c.Events():
 			if !ok || !b.event(ev) {
 				return
 			}
+			b.mu.Lock()
+			b.processed += ev.FrameCount()
+			b.signal()
+			b.mu.Unlock()
 		}
-		b.mu.Lock()
-		b.processed++
-		b.signal()
-		b.mu.Unlock()
 	}
 }
 
@@ -212,6 +252,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	e := driver.Event{TurnID: turn, ItemID: cursor}
+	var delta string
 	switch ev.Method {
 	case "item/fileChange/patchUpdated":
 		if cursor == "" {
@@ -242,7 +283,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		if seen && (started || prior.done || prior.kind != p.Item.Type) {
 			return false
 		}
-		if !seen && len(b.items) >= 1024 {
+		if !seen && len(b.items) >= maxStreamItems {
 			return false
 		}
 		prior.kind = p.Item.Type
@@ -261,7 +302,7 @@ func (b *binding) event(ev rpc.Event) bool {
 				return true
 			}
 			v, err := native.LiveUser(p.Item.Content)
-			if err != nil || len(v.Text) > 1<<20 {
+			if err != nil || len(v.Text) > maxStreamText {
 				return true
 			}
 			e.Kind, e.Text, e.Display = driver.UserUpdated, v.Text, &driver.DisplayUpdate{}
@@ -288,6 +329,7 @@ func (b *binding) event(ev rpc.Event) bool {
 			if !started && !seen && len(questions) == 0 {
 				return true
 			}
+			prior.clipped = false // complete snapshots replace, rather than extend, previews
 			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{
 				Questions: questions,
 				Finished:  !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
@@ -341,6 +383,7 @@ func (b *binding) event(ev rpc.Event) bool {
 			}
 			e.Text = prior.text
 			if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
+				prior.clipped = false
 				e.Text = *p.Item.AggregatedOutput
 			}
 			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
@@ -365,10 +408,10 @@ func (b *binding) event(ev rpc.Event) bool {
 		default:
 			return true
 		}
-		if len(prior.text)+len(p.Delta) > 1<<20 {
-			return false
+		if prior.clipped || p.Delta == "" {
+			return true
 		}
-		e.Text = prior.text + p.Delta
+		e.Text, delta = prior.text, p.Delta
 	case "thread/tokenUsage/updated":
 		if p.TokenUsage.Last.TotalTokens == nil || *p.TokenUsage.Last.TotalTokens < 0 || b.usage.stale(turn, p.TokenUsage.Total) {
 			return true
@@ -445,26 +488,68 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	if e.Display != nil && cursor != "" && (e.Kind == driver.MessageUpdated || e.Kind == driver.ToolUpdated || e.Kind == driver.UserUpdated) {
 		v := b.items[cursor]
-		size := len(e.Text) + len(e.Display.Arguments) + len(e.Display.Details)
-		for _, im := range e.Display.Images {
-			size += len(im.Data)
-		}
-		if e.Kind == driver.UserUpdated && size > 1<<20 {
-			// Leave large attachments to the bounded native history reader.
-			e.Display.Images = nil
-			e.Text += " [image]"
+		remaining := streamBudget - b.streamBytes + v.size
+		var size int
+		if e.Kind == driver.UserUpdated {
 			size = len(e.Text)
-		}
-		if e.Kind == driver.UserUpdated && (size > 1<<20 || b.streamBytes+size-v.size > 4<<20) {
-			return true
+			for _, im := range e.Display.Images {
+				size += len(im.Data)
+			}
+			if size > maxStreamText {
+				// Leave large attachments to the bounded native history reader.
+				e.Display.Images = nil
+				e.Text += " [image]"
+				size = len(e.Text)
+			}
+			if size > maxStreamText || size > remaining {
+				return true
+			}
+		} else {
+			size = v.preview(&e, delta, remaining)
 		}
 		b.streamBytes += size - v.size
-		v.size = size
-		if len(e.Text) > 1<<20 || b.streamBytes > 4<<20 {
-			return false
-		}
-		v.text = e.Text
+		v.size, v.text = size, e.Text
 		b.items[cursor] = v
 	}
-	return b.publish(e)
+	return b.enqueue(e, delta != "")
+}
+
+const (
+	maxStreamItems = 1024
+	maxStreamText  = 1 << 20
+	truncated      = "\n[output truncated]"
+	// Even when the turn is full, each tracked row can still show a marker
+	// and its final status without exceeding the actor's 4 MiB limit.
+	streamBudget = (4 << 20) - maxStreamItems*len(truncated)
+)
+
+func (v *streamItem) preview(e *driver.Event, delta string, remaining int) int {
+	d := e.Display
+	meta := len(d.Command) + len(d.Arguments) + len(d.Details)
+	limit := min(maxStreamText, remaining-meta)
+	if len(e.Text)+len(delta) <= limit {
+		e.Text += delta
+		return meta + len(e.Text)
+	}
+	v.clipped = true
+	if limit < len(truncated) {
+		// Never cut JSON or a command in half. Approval scope is independent
+		// of these display-only fields.
+		d.Command, d.Arguments, d.Details = "", nil, nil
+		v.command, v.fileArgs, v.fileDetails = "", nil, nil
+		e.Text = truncated
+		return len(e.Text)
+	}
+	// Copy only a valid prefix; do not retain the backing string of a
+	// multi-megabyte frame, or append later deltas after a missing suffix.
+	n := limit - len(truncated)
+	if n < len(e.Text) {
+		delta, e.Text = e.Text, ""
+	}
+	n -= len(e.Text)
+	for n > 0 && !utf8.RuneStart(delta[n]) {
+		n--
+	}
+	e.Text = e.Text + delta[:n] + truncated
+	return meta + len(e.Text)
 }

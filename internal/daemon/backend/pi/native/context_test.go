@@ -92,7 +92,7 @@ func TestPublicTools(t *testing.T) {
 	for _, s := range []string{"key=abc", "Authorization: Bearer abc", "token: abc", "sk-123456789", "ghp_12345678", "https://example.org", "www.example.com", "go /tmp/file", `C:\Users\home`, "a\u2028b", "a\vb", "a\u0085b", "\x1b[31mred", "\u202eformat", strings.Repeat("文", 300) + "password=abc",
 		"see private/path", "run ./foo", "in '../x'", "'/'etc", "'src/**/*.go'", "**/*.go/x", "read/write/x", "Read\n/tmp/file", "a\tpassword=x", "file:///etc", "//host",
 		"Connect to 10.23.45.67:8443", "host 10.0.0.1", "api.example.com:443", "localhost:3000", "[2001:db8::1]:443", "via fe80::1 only", "bind ::1", "2001:db8:0:0:0:0:0:1",
-		"user@example", "use ghp_12345678", "(sk-123456789)", "d41d8cd98f00b204e9800998ecf8427e", "id: abcd-0123456789abcdef0123456789-xyz"} {
+		"user@example", "use ghp_12345678", "token\u00a0=example", "key\u3000:\u00a0abc", "a\u00a0\vb", "(sk-123456789)", "d41d8cd98f00b204e9800998ecf8427e", "id: abcd-0123456789abcdef0123456789-xyz"} {
 		if description(s) != "" {
 			t.Errorf("unsafe description accepted: %q", s)
 		}
@@ -104,7 +104,8 @@ func TestPublicTools(t *testing.T) {
 		"Find files.\r\n\tMatches '**/*.go', \"/\" or read/write.\n": "Find files. Matches '**/*.go', \"/\" or read/write.",
 		"Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.": "",
 		"Never logs tokens. Requires v1.2.3, 1.2.3 or v1.2.3.4; supports gpt-4.1, qwen2.5:7b and ask-question; see std::fs, 16:9 and 10:30.":                                                                                                                       "",
-		"Calls mcp__github__create_pull_request_review on Qwen3-Coder-480B-A35B-Instruct-FP8.":                                                                                                                                                                     "",
+		"Use\u00a0this\u2003tool.": "Use this tool.",
+		"Calls mcp__github__create_pull_request_review on Qwen3-Coder-480B-A35B-Instruct-FP8.": "",
 	} {
 		if want == "" {
 			want = s
@@ -120,7 +121,7 @@ func TestPublicTools(t *testing.T) {
 	for i := range 67 {
 		tools = append(tools, fmt.Sprintf(`{"name":"tool%02d"}`, i))
 	}
-	tools = append(tools, `{"name":"/tmp/bad"}`, `{"name":"ghp_12345678"}`, `{"name":"sk-123456789"}`, `{"name":"www.example.com"}`, `{"name":"10.0.0.1"}`)
+	tools = append(tools, `{"name":"/tmp/bad"}`, `{"name":"ghp_12345678"}`, `{"name":"sk-123456789"}`, `{"name":"www.example.com"}`, `{"name":"10.0.0.1"}`, `{"name":"mcp__ghp_12345678"}`, `{"name":"mcp__srv__sk-123456789"}`)
 	got := Replay([]Entry{
 		prompt("a", `{"role":"system","toolsAdded":[`+strings.Join(tools, ",")+`]}`),
 		prompt("b", `{"role":"system","toolsRemoved":[{"name":"tool00"}],"toolsAdded":[{"name":"tool01","description":"password=hidden"}]}`),
@@ -134,7 +135,7 @@ func TestPublicTools(t *testing.T) {
 			t.Fatalf("filtered name disclosed: %s", hidden)
 		}
 	}
-	names := []string{"Qwen3-Coder-480B-A35B-Instruct-FP8", "ask-question", "mcp__github__create_pull_request_review", "v1.2.3"}
+	names := []string{"Qwen3-Coder-480B-A35B-Instruct-FP8", "ask-question", "mcp__github__create_pull_request_review", "mcp__ghost__search_skills", "mcp__ask__sk-ip", "v1.2.3"}
 	var decls []string
 	for _, n := range names {
 		decls = append(decls, `{"name":"`+n+`"}`)

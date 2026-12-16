@@ -130,7 +130,7 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 				h.transferFailed(j, "target_unverified")
 				return
 			}
-			if h.routes.sending != j || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
+			if h.routes.sending != j || h.routes.paused || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
 				dst.post(func() { dst.routes.first = "" })
 				h.transferFailed(j, "dispatch_fenced")
 				return
@@ -178,10 +178,15 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 	if status.OperationID == j.op.ID {
 		h.notifyReconnected(j.sender, status)
 	}
-	accepted := err == nil && (status.State == "accepted" || status.State == "completed")
+	accepted := err == nil && status.OperationID == j.op.ID && (status.State == "accepted" || status.State == "completed")
 	var batch []*routeInput
 	var ops []catalog.Operation
 	for _, q := range h.routes.queue {
+		// An abort during the first ACK cannot undo that send. Leave the
+		// rest on the paused source for cancellation or explicit resume.
+		if accepted && h.routes.paused {
+			break
+		}
 		if q.sender != j.sender {
 			continue
 		}
@@ -191,34 +196,39 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 		batch = append(batch, q)
 		ops = append(ops, q.op)
 	}
-	if len(batch) > 0 {
-		if !accepted || h.s.index.Redirect(h.s.ctx, h.logicalID, target, ops) != nil {
-			for _, q := range batch {
-				_, _ = h.cancelRoute(q.op.ID)
+	if !accepted || len(batch) > 0 && h.s.index.Redirect(h.s.ctx, h.logicalID, target, ops) != nil {
+		// The destination's pause does not protect the remaining source queue.
+		if len(h.routes.queue) > len(batch) {
+			h.routes.paused = true
+		}
+		for _, q := range batch {
+			if _, e := h.cancelRoute(q.op.ID); e != nil {
+				// The input is still queued. Only an explicit resume may send it.
+				h.routes.paused = true
 			}
-		} else {
+		}
+	} else if len(batch) > 0 {
+		for _, q := range batch {
+			n := slices.Index(h.routes.queue, q)
+			h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
+			h.routes.queueBytes -= q.bytes
+			h.forgetPending(q.op.ID)
+			q.op.OriginID, q.op.LogicalID = h.logicalID, target
+			q.member = catalog.Member{Instance: q.route.BackendID}
+			q.v.LocalRoute = true
+		}
+		if !dst.post(func() {
 			for _, q := range batch {
-				n := slices.Index(h.routes.queue, q)
-				h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
-				h.routes.queueBytes -= q.bytes
-				h.forgetPending(q.op.ID)
-				q.op.OriginID, q.op.LogicalID = h.logicalID, target
-				q.member = catalog.Member{Instance: q.route.BackendID}
-				q.v.LocalRoute = true
+				dst.routes.queue = append(dst.routes.queue, q)
+				dst.routes.queueBytes += q.bytes
+				dst.notifyOperation(q.op)
 			}
-			if !dst.post(func() {
-				for _, q := range batch {
-					dst.routes.queue = append(dst.routes.queue, q)
-					dst.routes.queueBytes += q.bytes
-					dst.notifyOperation(q.op)
-				}
-				dst.publish()
-				dst.pumpRoute()
-			}) {
-				for _, q := range batch {
-					h.s.queueMemory.Add(-q.bytes)
-					h.writeTerminal(q, "failed", "", "writer_closed")
-				}
+			dst.publish()
+			dst.pumpRoute()
+		}) {
+			for _, q := range batch {
+				h.s.queueMemory.Add(-q.bytes)
+				h.writeTerminal(q, "failed", "", "writer_closed")
 			}
 		}
 	}

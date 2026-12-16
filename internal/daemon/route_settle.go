@@ -106,6 +106,7 @@ type acceptedDebt struct {
 	writer  *execution.Session
 	epoch   uint64
 	receipt driver.Receipt
+	waiting bool // interrupted SendAdmitted; no receipt to retry yet
 	lost    bool
 	delay   time.Duration
 }
@@ -113,7 +114,7 @@ type acceptedDebt struct {
 func (h *handle) retryAccepted() {
 	h.routes.acceptedRetry = nil
 	d := h.routes.acceptedDebt
-	if d == nil {
+	if d == nil || d.waiting {
 		return
 	}
 	again := func() {
@@ -122,11 +123,16 @@ func (h *handle) retryAccepted() {
 	}
 	j := routeInput{op: d.op}
 	if j.op.State != "accepted" {
-		if err := h.advance(&j, "accepted", d.receipt.TurnID, ""); err != nil {
+		reason := ""
+		if d.lost && d.key.Kind == "codex" {
+			reason = "terminal_unknown"
+		}
+		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
 			row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
 			if e == nil && terminalOperation(row.State) {
 				h.notifyOperation(row)
 				h.routes.acceptedDebt = nil
+				h.reconcilePiTail()
 				h.publish()
 				return
 			}
@@ -141,7 +147,9 @@ func (h *handle) retryAccepted() {
 	if d.writer != nil && pi.PromptHandled(d.receipt) {
 		_ = h.writeTerminal(&j, "completed", "", "")
 	} else if d.lost || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
-		_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
+		if j.op.Reason != "terminal_unknown" {
+			_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
+		}
 	} else {
 		h.trackAccepted(j.op, d.receipt.TurnID)
 	}

@@ -67,6 +67,15 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 }
 
 func TestLargeFrameSkippedEventRecovery(t *testing.T) {
+	testSkippedEventRecovery(t, rpc.ErrFrameTooLarge)
+}
+
+func TestInvalidFrameSkippedEventRecovery(t *testing.T) {
+	testSkippedEventRecovery(t, rpc.ErrInvalidFrame)
+}
+
+func testSkippedEventRecovery(t *testing.T, loss error) {
+	t.Helper()
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 10)}
 	h := &handle{s: &Server{fast: &fastMode{}}, id: "h", file: "f", phase: proto.PhaseLive,
 		client: new(rpc.Client), subs: map[*peer]*transcriptWindow{p: nil}}
@@ -76,7 +85,7 @@ func TestLargeFrameSkippedEventRecovery(t *testing.T) {
 	require.NoError(t, err)
 	h.refreshing, h.pendingRun = 1, true // defer automatic retry of the overtaken read
 	rev := h.rev
-	h.apply([]rpc.Event{{Err: rpc.ErrFrameTooLarge}})
+	h.apply([]rpc.Event{{Err: loss}})
 	require.That(t, !h.skipEntries && h.sessionRead(p, 0).stamp.partial, "skipped frame without a history limit")
 	h.finishRefresh(1, h.client, rev, snapshotResult{prepared: full})
 	require.That(t, h.sessionRead(p, 0).stamp.partial, "stale snapshot cleared the gap")

@@ -18,7 +18,10 @@ import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKe
  * sessions without a running Pi show the model they will
  * use (models.preview); staged choices win until the first send.
  */
-const props = defineProps<{ tab: Tab | null }>()
+// compact: the phone's one-row composer. The name stays on one line and
+// ellipsizes; on the narrowest phones a running session (Stop takes room)
+// also folds the thinking level. Focus or the button shows everything.
+const props = defineProps<{ tab: Tab | null; compact?: boolean; tight?: boolean }>()
 const meta = computed(() => tabMeta(props.tab))
 const online = computed(() => isOnline(props.tab, meta.value?.phase))
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
@@ -115,7 +118,7 @@ function closed() {
     <template #trigger>
       <button
         type="button"
-        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:justify-center max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-1 max-md:py-0.5 max-md:text-caption"
+        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2.5 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:justify-center max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-1.5 max-md:py-0.5 max-md:text-caption"
         :class="open && 'bg-hover text-fg'"
         :disabled="readOnly"
         :title="details"
@@ -127,8 +130,8 @@ function closed() {
         <span v-if="bolts" class="flex shrink-0 -space-x-1 text-accent" data-testid="model-fast">
           <Icon v-for="i in bolts" :key="i" name="bolt" :size="12" :stroke="2.4" class="fill-current max-md:size-2.5" />
         </span>
-        <span class="min-w-0 wrap-anywhere text-left font-normal text-fg" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
-        <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
+        <span class="min-w-0 text-left font-normal text-fg" :class="compact ? 'truncate' : 'wrap-anywhere'" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
+        <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" :class="compact && tight && 'max-[359px]:hidden'" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
       </button>
     </template>
     <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :comparison="currentLabel ? details : ''" :thinking="thinking" :fast="fast" @close="closed" />

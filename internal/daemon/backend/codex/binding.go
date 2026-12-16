@@ -20,6 +20,8 @@ type binding struct {
 	src                          driver.Source
 	cwd, sessionID, defaultModel string
 	events                       chan driver.Event
+	outbox                       []driver.Event // pump-owned, after the channel's single slot
+	deltaTail                    bool
 	done                         chan struct{}
 	mu                           sync.Mutex
 	closeMu                      sync.Mutex
@@ -53,7 +55,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if r.Epoch == 0 || !filepath.IsAbs(r.CWD) || filepath.Clean(r.CWD) != r.CWD || r.CreatePath != "" {
 		return nil, native.ErrOwnership
 	}
-	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 128), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}}
+	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}}
 	failed := func(e error) (driver.Binding, error) {
 		if cleanup := b.Close(); cleanup != nil {
 			return b, errors.Join(e, cleanup)

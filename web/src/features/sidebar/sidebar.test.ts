@@ -1131,7 +1131,7 @@ describe('Sidebar component', () => {
     await nextTick()
     const waiting = () => w.findAll('[data-testid="active-row"][data-state="waiting"]')
     expect(waiting().map(row => row.get('[data-testid="active-title"]').text())).toEqual(['First question', 'Second approval'])
-    expect(waiting().map(row => row.get('[data-testid="waiting-mark"]').text())).toEqual(['?', '?'])
+    expect(waiting().map(row => row.get('[data-testid="active-title"] + [data-testid="waiting-mark"]').text())).toEqual(['?', '?'])
     env.sock().event('sessions.live', { sessions: [first, { ...second, status: 'idle' }, hidden] })
     await nextTick()
     expect(waiting()).toHaveLength(1)
@@ -1281,12 +1281,16 @@ describe('Sidebar component', () => {
     expect(rows[0].find('[data-testid="active-title"] + [data-testid="active-spinner"]').exists()).toBe(true)
     expect(rows[1].find('[data-testid="active-spinner"]').exists()).toBe(false)
     expect(rows[1].get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
-    // A run that ends while another session is viewed gets a green dot until it is viewed.
+    // A run that ends while another session is viewed gets a green check where
+    // the spinner was, until it is viewed.
     env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
     await nextTick()
     await nextTick()
     expect(rows[0].find('[data-testid="active-spinner"]').exists()).toBe(false)
     expect(rows[0].find('[data-testid="state-dot"]').attributes('data-dot')).toBe('done')
+    expect(rows[0].find('[data-testid="active-title"] + [data-testid="state-dot"]').exists()).toBe(true)
+    expect(rows[0].find('[data-testid="state-dot"]').classes()).toContain('text-status-done')
+    expect(rows[0].find('[data-testid="state-dot"] svg').exists()).toBe(true)
     expect(rows[1].find('[data-testid="state-dot"]').exists()).toBe(false)
     await rows[0].get('[data-testid="active-entry"]').trigger('click')
     await nextTick()
@@ -1296,6 +1300,8 @@ describe('Sidebar component', () => {
     expect(rows[0].get('[data-testid="row-project"]').text()).toBe('P')
     expect(rows[1].get('[data-testid="row-project"]').text()).toBe('alpha')
     expect(rows[1].get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
+    expect(rows[1].get('[data-testid="active-title"]').classes()).toContain('text-selected-fg')
+    expect(rows[1].get('[data-testid="active-title"]').classes()).not.toContain('font-semibold')
     // RECENTS has no dots and no other project's session.
     const recent = w.get('[data-testid="history"]')
     expect(recent.findAll('[data-testid="state-dot"]')).toHaveLength(0)
@@ -1305,6 +1311,9 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['Run'])
+    // Only this project's sessions are left: no repeated project prefix.
+    expect(w.findAll('[data-testid="row-project"]')).toHaveLength(0)
+    expect(w.get('[data-testid="active-row-label"]').attributes('title')).toBe('P/Run')
     const sent = env.sock().sent.map((f) => f.method)
     expect(sent).toContain(Methods.SessionUnsubscribe)
     expect(sent).not.toContain(Methods.SessionClose)

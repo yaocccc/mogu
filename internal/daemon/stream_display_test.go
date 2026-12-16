@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -30,18 +31,149 @@ func TestCodexContextBeforeReply(t *testing.T) {
 	used, window := 90, 100
 	ev := driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used, ContextWindow: &window}}
 	h.displayUpdate(w, ev)
-	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, HistoryFingerprint: "verified"})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, ItemID: "answer", HistoryFingerprint: "verified"})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
-	require.That(t, h.state.Stats.ContextTokens == nil && len(h.s.contexts.rows) <= 0, "display before acceptance")
+	h.applyRouteHistory(session.ProjectedSpan{History: driver.History{Through: "answer"}, Items: []session.Item{{ID: "answer", MessageIndex: 1}}}, true)
+	h.routes.turns = map[string][]catalog.Operation{"other": {{ID: "other"}}}
+	h.replayDisplay()
+	require.That(t, h.routes.stream.turn == "fast" && h.state.Stats.ContextTokens == nil && len(h.s.contexts.rows) == 0, "display before matching acceptance")
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"fast": {{ID: "op"}}}
 	h.replayDisplay()
+	require.That(t, h.routes.stream.turn == "", "verified history still marked partial after ACK")
 	if pct := h.state.Stats.ContextPercent; pct == nil || *pct != 90 {
 		t.Fatal("lost context on early completion")
 	}
 	var cold session.Stats
 	h.s.contexts.restore(&cold, w.Source().Key, "verified")
 	require.That(t, cold.ContextTokens != nil && *cold.ContextTokens == used, "missing verified reading")
+}
+
+func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
+	t.Helper()
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	ctx := t.Context()
+	index, err := catalog.Open("")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = index.Close() })
+	h.s.index, h.s.ledger, h.s.ctx = index, index, ctx
+	h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
+	key := w.Source().Key
+	logical, _, err := index.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: "/fixture"})
+	require.NoError(t, err)
+	logical, err = index.SelectRoute(ctx, logical.ID, "route", "", 0)
+	require.NoError(t, err)
+	op, _, err := index.RegisterOperation(ctx, catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next", Version: logical.SelectionVersion}, []byte("once"))
+	require.NoError(t, err)
+	op, err = index.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
+	require.NoError(t, err)
+	h.id, h.logicalID, h.logicalOnly, h.phase = "session", logical.ID, true, proto.PhaseLive
+	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
+	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	return h, op
+}
+
+func TestCodexDisplayReceiptRetry(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "write-failure")
+	w := h.routes.writer
+	InstallAcceptedWriteFailure(h.s)
+	h.routes.sending = &routeInput{op: op, member: h.coldMember}
+	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, TurnID: "fast"}, "")
+	d := h.routes.acceptedDebt
+	require.That(t, d != nil && h.routes.sending == nil && len(h.routes.turns) == 0, "expected receipt retry")
+
+	used := 123
+	stats := driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used}}
+	for name, change := range map[string]func(*acceptedDebt){
+		"writer":  func(d *acceptedDebt) { d.writer = nil },
+		"epoch":   func(d *acceptedDebt) { d.epoch++ },
+		"key":     func(d *acceptedDebt) { d.key.ID += "-other" },
+		"turn":    func(d *acceptedDebt) { d.receipt.TurnID = "other" },
+		"unknown": func(d *acceptedDebt) { d.receipt.State = driver.Unknown },
+		"waiting": func(d *acceptedDebt) { d.waiting = true },
+		"lost":    func(d *acceptedDebt) { d.lost = true },
+	} {
+		bad := *d
+		change(&bad)
+		h.routes.acceptedDebt = &bad
+		h.displayUpdate(w, stats)
+		require.That(t, h.routes.stream.turn == "", "buffered invalid receipt", name)
+	}
+	h.routes.acceptedDebt = d
+	h.displayUpdate(w, stats)
+	form := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}}
+	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", ItemID: "q", Kind: driver.MessageUpdated, Display: &driver.DisplayUpdate{Questions: form}})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
+	require.That(t, h.state.Stats.ContextTokens == nil && len(h.meta().Dialogs) == 0, "display before receipt persisted")
+	h.routes.earlyEnd = map[string]bool{"fast": true}
+	h.retryAccepted()
+	row, err := h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, h.routes.acceptedDebt == nil && row.State == "completed" && row.Receipt == "fast", row)
+	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "lost usage during receipt retry")
+	require.That(t, len(h.meta().Dialogs) == 1 && h.meta().Dialogs[0].Placeholder == form.Payload(), "lost question during receipt retry")
+}
+
+func TestCodexContextBeforeHistoryReadback(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "op")
+	w, index, ctx := h.routes.writer, h.s.index, t.Context()
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
+	p.logical.Store(true)
+	h.subs = map[*peer]*transcriptWindow{p: nil}
+	partial := func() bool {
+		t.Helper()
+		r := h.sessionRead(p, w.Source().Epoch)
+		require.That(t, r.snap.Revision != 0 && !r.snap.Meta.Busy, "expected an idle, readable snapshot")
+		return r.stamp.partial
+	}
+	used, in, out := 321, 298, 23
+	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used, InputTokens: &in, OutputTokens: &out}})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, ItemID: "answer", HistoryFingerprint: "verified"})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
+	h.routes.earlyEnd = map[string]bool{"fast": true}
+	op, err := index.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "fast", "")
+	require.NoError(t, err)
+	h.routes.sending = nil
+	require.That(t, h.trackAccepted(op, "fast"), "missing early settlement")
+	op, err = index.Operation(ctx, op.ID)
+	require.NoError(t, err)
+	require.That(t, op.State == "completed" && partial(), "receipt is not history confirmation")
+	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "lost terminal usage")
+	readback := func(id string) {
+		h.applyRouteHistory(session.ProjectedSpan{History: driver.History{Through: id}, Items: []session.Item{{ID: id, MessageIndex: 1}}, MessageCount: 1}, true)
+	}
+	readback("previous")
+	require.That(t, partial(), "unrelated readback cleared pending history")
+	readback("answer")
+	require.That(t, !partial(), "settled history still marked partial")
+	v := h.working.View()
+	require.That(t, !v.Active && v.Input == 298 && v.Output == 23, v)
+}
+
+func TestCodexContextBeforeSegment(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	h.timelineMembers = []catalog.Member{{Key: w.Source().Key}}
+	used := 321
+	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used}})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, ItemID: "answer"})
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "other", Kind: driver.TurnEnded})
+	h.routes.sending = nil
+	h.routes.turns = map[string][]catalog.Operation{"fast": {{ID: "op"}}}
+	h.replayDisplay()
+	require.That(t, h.state.Stats.ContextTokens == nil, "usage before segment grant")
+	item := session.Item{ID: timelineID("seg", "item", "answer"), SegmentID: "seg"}
+	h.routes.displayKey, h.routes.displaySegment = w.Source().Key, "seg"
+	h.state.Items = []session.Item{item}
+	h.replayDisplay()
+	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "missing replay")
+	require.That(t, !h.routes.stream.ended, "unrelated terminal ended the stream")
+	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
+	require.That(t, h.routes.stream.turn == "fast", "provisional item confirmed history")
+	item.MessageIndex = 1
+	h.installTimeline(timelineProjection{activeKey: w.Source().Key, activeSegment: "seg", items: []session.Item{item}})
+	require.That(t, h.routes.stream.turn == "", "verified segment still marked partial")
 }
 
 func TestCodexWorkerStream(t *testing.T) {
@@ -63,6 +195,21 @@ func TestCodexWorkerStream(t *testing.T) {
 			require.That(t, summary.ToolSummary && summary.ToolHint == "spawnAgent", summary)
 		}
 	}
+}
+
+func TestCodexWorkerClippedCompletion(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	h.routes.sending = nil
+	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+	e := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "worker", Details: []byte(`{"kind":"worker-ui"}`)}}
+	h.displayUpdate(w, e)
+	e.Text = "\n[output truncated]"
+	e.Display = &driver.DisplayUpdate{ToolName: "worker", Finished: true}
+	h.displayUpdate(w, e)
+	require.That(t, len(h.snapshot.Items) == 1 && h.routes.stream.bytes == len(e.Text), "unexpected rows or budget")
+	it := h.snapshot.Items[0]
+	require.That(t, it.ToolID == "" && !it.Running && it.HasResult && it.Text == e.Text && len(it.Details) == 0, it)
 }
 
 func TestCodexLiveProjection(t *testing.T) {
@@ -169,6 +316,29 @@ func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
 	if m := h.meta(); m.Thinking != "" {
 		t.Fatalf("inherited unrelated effort %q", m.Thinking)
 	}
+}
+
+func TestCodexQuestionsAtRowLimit(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	e := driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.MessageUpdated, Text: "x", Display: &driver.DisplayUpdate{}}
+	for i := range 256 {
+		e.ItemID = strconv.Itoa(i)
+		h.displayUpdate(w, e)
+	}
+	form := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}}
+	e.ItemID, e.Display = "before", &driver.DisplayUpdate{Questions: form}
+	h.displayUpdate(w, e)
+	require.That(t, len(h.meta().Dialogs) == 0, "question before ACK")
+	h.routes.sending = nil
+	h.trackAccepted(catalog.Operation{ID: "op"}, "t")
+	require.That(t, len(h.meta().Dialogs) == 1 && h.meta().Dialogs[0].Placeholder == form.Payload(), "lost buffered question")
+	for i := range 16 {
+		e.ItemID = "live" + strconv.Itoa(i)
+		h.displayUpdate(w, e)
+	}
+	require.That(t, len(h.meta().Dialogs) == 16, "live question limit")
+	require.That(t, len(h.routes.stream.rows) == 256 && h.routes.stream.bytes == 256 && len(h.state.Items) == 256, "expanded row budget")
 }
 
 func TestRouteAsyncQuestion(t *testing.T) {

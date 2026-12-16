@@ -3,6 +3,8 @@
 package daemon_test
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -104,6 +109,7 @@ func TestNativeHandoffQueue(t *testing.T) {
 		op := e.local(localInput(m, e.cx, id, id))
 		require.That(t, op.State == "queued", op)
 	}
+	require.That(t, e.local(localInput(m, e.pi, "local", "local")).State == "queued", "source input not queued")
 	e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: m.Session, OperationID: "cancel"}, nil)
 	require.That(t, e.cxCount(t, "create") == 0, "premature create")
 	pid, _ := e.piCalls(t)
@@ -112,12 +118,168 @@ func TestNativeHandoffQueue(t *testing.T) {
 	e.control(t, ref, `{"type":"agent_settled"}`)
 	one := e.await(t, "first", "completed")
 	two := e.await(t, "second", "completed")
+	require.That(t, e.await(t, "local", "completed").TargetLogicalID == "", "source input redirected")
 	require.That(t, one.TargetLogicalID != "" && one.TargetLogicalID == two.TargetLogicalID && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 2 && e.op("cancel").State == "cancelled", one, two)
 	files := edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))
 	raw, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	require.That(t, strings.Count(string(raw), "# Conversation Handoff") == 1 && strings.Contains(string(raw), "late reply") && strings.Contains(string(raw), "second"), "unexpected handoff count or contents")
 	require.That(t, !slices.ContainsFunc(e.w.snapshot(m.Session).Meta.PendingOperations, func(o proto.OperationStatus) bool { return o.OperationID == "first" || o.OperationID == "second" }), "source retained pending target")
+}
+
+type heldHandoffOpen struct {
+	*drivertest.Fake
+	release <-chan struct{}
+}
+
+func (d heldHandoffOpen) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Fake.Open(ctx, req)
+	if err == nil {
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			_ = b.Close()
+			return nil, ctx.Err()
+		}
+	}
+	return b, err
+}
+
+func TestNativeHandoffAbortDuringDispatch(t *testing.T) {
+	for _, stage := range []string{"create", "ack"} {
+		t.Run(stage, func(t *testing.T) {
+			fake := func(id string) *drivertest.Fake {
+				return drivertest.New(drivertest.Config{Namespace: id, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: id}}})
+			}
+			dst := fake("dst")
+			target := driver.Instance{ID: "dst", Kind: "fake", Health: driver.Ready, Driver: dst}
+			gate, release := context.WithCancel(t.Context())
+			defer release()
+			if stage == "create" {
+				target.Driver = heldHandoffOpen{dst, gate.Done()}
+			} else {
+				dst.Plan("first", drivertest.Script{AfterAccept: drivertest.Gate{Release: gate.Done()}})
+			}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "src", Kind: "fake", Health: driver.Ready, Driver: fake("src")}, target)
+			require.NoError(t, err)
+			root := t.TempDir()
+			f, _ := recoveryDaemon(t, daemon.Config{Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, Token: "secret", NoPlanUsage: true})
+			w := recoveryPeer(t, f)
+			e := edgeFixture{fixture: f, w: w}
+			routes := w.routesByBackend(root)
+			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: root, RouteID: routes["src"], CreationID: "source"})
+			m := w.snapshot(opened.Session.Session).Meta
+			input := func(id string) proto.SubmitParams { return localInput(m, routes["dst"], id, id) }
+			first := w.send(proto.MethodSessionSubmit, input("first"))
+			waitFor(t, 3*time.Second, stage, func() bool {
+				return stage == "create" && dst.Counts().Created == 1 || stage == "ack" && dst.Counts().AcceptedTurns == 1
+			})
+			for _, id := range []string{"cancel", "resume"} {
+				require.That(t, e.local(input(id)).State == "queued", id)
+			}
+			ref := proto.SessionRef{Session: m.Session}
+			er := w.wait(w.send(proto.MethodSessionAbort, ref), nil)
+			require.That(t, er != nil && er.Reason == "dispatch_pending", er)
+			release()
+			var op proto.OperationStatus
+			w.mustWait(first, &op)
+			if stage == "create" {
+				require.That(t, op.State == "failed" && op.TargetLogicalID == "" && dst.Counts().NativeSends == 0, op)
+			} else {
+				require.That(t, op.State == "accepted" && op.TargetLogicalID != "" && dst.Counts().NativeSends == 1, op)
+			}
+			meta := w.snapshot(m.Session).Meta
+			require.That(t, meta.QueuePaused && len(meta.PendingOperations) == 2, meta.PendingOperations)
+			for _, q := range meta.PendingOperations {
+				require.That(t, q.State == "queued" && q.TargetLogicalID == "", q)
+			}
+			w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: m.Session, OperationID: "cancel"}, nil)
+			w.call(proto.MethodSessionResumePending, ref, nil)
+			e.await(t, "resume", "accepted")
+			replay := e.local(input("first"))
+			require.That(t, replay.State == op.State && replay.TargetLogicalID == op.TargetLogicalID && e.op("cancel").State == "cancelled", replay)
+			var sent []string
+			for _, in := range dst.Dispatches() {
+				sent = append(sent, in.OperationID)
+			}
+			want := []string{"resume"}
+			if stage == "ack" {
+				want = []string{"first", "resume"}
+			}
+			require.That(t, dst.Counts().Created == 2 && slices.Equal(sent, want), sent, dst.Counts())
+		})
+	}
+}
+
+func TestNativeHandoffSourcePause(t *testing.T) {
+	for _, tc := range []struct {
+		cause, state string
+		turns        int
+	}{
+		{"rejectedOtherPeer", "failed", 0},
+		{"lostTurnAck", "unknown", 1},
+		{"cancelFailure", "failed", 0},
+		{"redirectFailure", "completed", 1},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			e := queueEdgeFixture(t)
+			if tc.cause == "cancelFailure" {
+				daemon.InstallReviewFault(e.s, "companion", "cancelled")
+			}
+			if tc.cause == "redirectFailure" {
+				// Reject only the batch move, after the first operation has moved.
+				db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite")+"?mode=rw&_pragma=busy_timeout(2000)")
+				require.NoError(t, err)
+				_, err = db.Exec(`CREATE TRIGGER reject_batch BEFORE INSERT ON native_dispatch
+					WHEN NEW.operation_id='companion' BEGIN SELECT RAISE(ABORT, 'fixture'); END`)
+				require.NoError(t, db.Close())
+				require.NoError(t, err)
+			}
+			m := e.warmPi(t, "warm", "warm")
+			e.submit(m.Session, e.pi, "held", "/fixture-hold", m.SelectionVersion, "accepted")
+			if tc.state == "failed" {
+				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"unavailable": []string{"turn/start"}})
+			} else if tc.state == "unknown" {
+				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"lostTurnAck": true})
+			}
+			first := localInput(m, e.cx, "first", "first")
+			require.That(t, e.local(first).State == "queued", "first not queued")
+			w := e.w
+			if tc.cause == "rejectedOtherPeer" {
+				w = recoveryPeer(t, e.fixture)
+				w.snapshot(m.Session)
+			}
+			queue := func(route, id string) {
+				op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, route, id, id))
+				require.That(t, op.State == "queued", op)
+			}
+			queue(e.cx, "companion")
+			if tc.cause != "cancelFailure" {
+				queue(e.pi, "local")
+			}
+			pid, before := e.piCalls(t)
+			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+			op := e.await(t, "first", tc.state)
+			e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.QueuePaused })
+			if tc.cause == "cancelFailure" {
+				queue(e.pi, "local") // The failed cancellation alone must keep the queue paused.
+			}
+			if tc.cause == "cancelFailure" || w != e.w {
+				q := e.op("companion")
+				require.That(t, q.State == "queued" && q.TargetLogicalID == "", q)
+				w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: m.Session, OperationID: "companion"}, nil)
+			}
+			e.await(t, "companion", "cancelled")
+			_, paused := e.piCalls(t)
+			require.That(t, e.op("local").State == "queued" && slices.Equal(paused, before), paused)
+			w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: m.Session}, nil)
+			e.await(t, "local", "completed")
+			replay := e.local(first)
+			_, after := e.piCalls(t)
+			require.That(t, slices.Equal(after, append(before, "local")), after)
+			require.That(t, op.TargetLogicalID != "" && replay.TargetLogicalID == op.TargetLogicalID && replay.State == op.State && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == tc.turns, op, replay)
+		})
+	}
 }
 
 func TestNativeHandoffApprovalIsolation(t *testing.T) {

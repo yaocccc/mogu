@@ -7,10 +7,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { browserFixture, closeSettings, multilineOffset, pairPage, send, shot } from './helpers.mjs'
+import { observeRPC } from './rpc.mjs'
 
 const site = browserFixture()
 
-async function phone(width, locale = 'en-US', height = 844) {
+async function phone(width, locale = 'en-US', height = 844, onSocket) {
   const context = await site.browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 1,
@@ -23,6 +24,7 @@ async function phone(width, locale = 'en-US', height = 844) {
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+  if (onSocket) await observeRPC(page, site.base, onSocket)
   await pairPage(page, site.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
@@ -33,7 +35,11 @@ const userTurns = (page, text) => page.getByText(text, { exact: true }).count()
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
 test('touch phone: return adds a line, Send sends, controls fit a thumb', { timeout: 90000 }, async () => {
-  const { context, page, errors } = await phone(390)
+  const prompts = []
+  const { context, page, errors } = await phone(390, 'en-US', 844, socket => socket.on('framesent', ({ payload }) => {
+    const f = JSON.parse(payload)
+    if (f.method === 'session.submit' || f.method === 'session.prompt') prompts.push(f.params)
+  }))
   const shots = []
   const input = page.getByTestId('composer-input')
   assert.equal(await input.evaluate((el) => getComputedStyle(el).fontSize), '16px', 'iOS zooms on focus below 16px')
@@ -46,10 +52,19 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await page.getByTestId('composer-status').count(), 0)
   assert.deepEqual(await model.evaluate(el => [el.offsetHeight, el.clientHeight, getComputedStyle(el).backgroundClip]),
     [40, 34, 'padding-box'], 'compact model matches the visible send circle with a full touch target')
-  // Return types a new line, nothing is sent.
+  // The drawn corner radius (a radius larger than half the height is clipped).
+  const corner = () => page.getByTestId('composer-box').evaluate(el => Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius), el.offsetHeight / 2))
+  assert.equal(await corner(), 23)
+  // Focus puts the editor above the controls, even while it is empty.
   await input.tap()
+  const focusedHeight = (await box(page, 'composer-box')).height
+  assert.ok(focusedHeight > compactHeight, 'a focused phone composer takes two rows')
+  assert.equal(await corner(), 23, 'two rows keep the one-row corners')
+  assert.ok((await box(page, 'composer-input')).y + 24 <= (await box(page, 'attach')).y, 'the editor is above the controls')
+  assert.ok(await model.isVisible())
+  // Return types a new line, nothing is sent.
   await input.fill('line one')
-  assert.equal((await box(page, 'composer-box')).height, compactHeight)
+  assert.equal((await box(page, 'composer-box')).height, focusedHeight)
   const sendY = (await box(page, 'send')).y
   await input.press('Enter')
   await input.pressSequentially('line two')
@@ -68,8 +83,11 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal((await box(page, 'send')).y, sendY)
   assert.ok(await input.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight)))
   await input.blur()
-  assert.equal((await box(page, 'composer-box')).height, expanded)
+  assert.equal((await box(page, 'composer-box')).height, compactHeight, 'blur folds a multiline draft into one row')
   assert.equal(await input.inputValue(), 'line one\nline two', 'blur keeps the draft')
+  assert.equal(await input.evaluate(el => el.scrollTop), 0, 'the folded draft shows its start')
+  assert.equal(await input.evaluate(el => el.clientHeight), 24, 'the folded editor shows exactly one line, none of the next')
+  assert.ok((await box(page, 'composer-input')).width >= 96 && await model.isVisible())
 
   // Send without refocusing the input.
   assert.equal((await box(page, 'send')).width, 40)
@@ -79,10 +97,29 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.equal(await input.inputValue(), '')
 
-  // A running task: Stop is thumb sized and stops it.
+  // A running task: Stop is thumb sized and stops it. Send is tapped while
+  // the editor is focused: the fold on blur must not swallow the tap.
   await input.fill('/mogu-slow')
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  assert.equal(await input.inputValue(), '')
+  // Sending while it runs steers it; no extra guidance or Next turn option.
+  assert.equal(await input.getAttribute('placeholder'), 'Send a message')
+  await input.fill('steer from phone')
+  assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
+  assert.equal(await page.getByTestId('send-next').count(), 0)
+  await page.getByTestId('send').tap()
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '', null, { timeout: 5000 })
+  const steer = prompts.find(p => p.text === 'steer from phone')
+  assert.equal(steer?.intent ?? steer?.behavior, 'steer', JSON.stringify(steer))
+  assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
+  assert.equal(await page.getByTestId('send-next').count(), 0)
+  // Send kept the editor focused; one tap on the model still opens its panel.
+  assert.ok(await input.evaluate(el => el === document.activeElement))
+  await model.tap()
+  await page.getByTestId('model-panel').waitFor({ timeout: 3000 })
+  await page.keyboard.press('Escape')
+  await page.getByTestId('model-panel').waitFor({ state: 'detached', timeout: 3000 })
   await page.evaluate(() => document.activeElement.blur())
   assert.equal(await page.getByRole('button', { name: 'Next', exact: true }).count(), 0)
   assert.ok(await model.isVisible())
@@ -115,7 +152,9 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await page.getByTestId('task-metrics').getAttribute('role'), 'status')
   assert.equal(await model.getByTestId('model-name').innerText(), 'fixture-model')
   assert.ok(await model.getByTestId('model-thinking').isVisible())
-  assert.ok((await box(page, 'composer-input')).width >= 96)
+  // Running and unfocused: still one row; the editor gives way to the model.
+  assert.equal((await box(page, 'composer-box')).height, compactHeight, 'a running phone composer stays one row')
+  assert.ok((await box(page, 'composer-input')).width >= 56)
   const stop = await box(page, 'stop')
   const queuedSend = await box(page, 'send')
   assert.equal(stop.width, 40)
@@ -206,6 +245,30 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
   // A fresh fixture draft has no selected effort; the session reports medium.
   assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
   await shot(page, 'mobile-composer-320-model')
+
+  // Running and unfocused at 320px: one row, the thinking level folds and the
+  // model name ellipsizes rather than wrapping; focus shows everything again.
+  await input.tap()
+  await input.fill('/mogu-slow')
+  await page.getByTestId('send').tap()
+  await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  await page.evaluate(() => document.activeElement.blur())
+  const running = await page.evaluate(() => {
+    const r = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().toJSON()
+    return { overflow: document.documentElement.scrollWidth - innerWidth, box: r('composer-box'), model: r('model-button'), input: r('composer-input'), stop: r('stop'), send: r('send') }
+  })
+  assert.ok(running.overflow <= 0, 'sideways scroll: ' + JSON.stringify(running))
+  assert.equal(running.box.height, 46, 'running at 320px stays one row: ' + JSON.stringify(running))
+  assert.ok(running.input.width >= 56 && running.model.width >= 60, JSON.stringify(running))
+  assert.ok(running.model.right <= running.stop.left && running.send.right <= 320)
+  assert.equal(await page.getByTestId('model-thinking').isVisible(), false)
+  assert.equal(await page.getByTestId('model-name').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap')
+  await shot(page, 'mobile-composer-320-running')
+  await input.tap()
+  assert.equal(await page.getByTestId('model-name').evaluate(el => el.scrollWidth <= el.clientWidth), true, 'focus shows the full name')
+  assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
+  await page.getByTestId('stop').tap()
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   assert.deepEqual(errors, [])
   console.log('screenshots', shotPath)
   await context.close()

@@ -74,6 +74,7 @@ type routeState struct {
 	piObservation                              piObservation
 	failedSetter                               *peer
 	paused                                     bool
+	stopping                                   bool // transient send fence until StopChecked returns
 	compact                                    *compactRequest
 	sending                                    *routeInput
 	queue                                      []*routeInput
@@ -226,7 +227,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		if !h.activeIntentAvailable(v.RouteID, j.op.Thinking) {
 			return logicalUnavailable("active_route_mismatch")
 		}
-		if v.Intent == "steer" && !inst.Capabilities.Steer || v.Intent == "followUp" && !inst.Capabilities.FollowUp {
+		caps := h.routeCapabilities(inst)
+		if v.Intent == "steer" && !caps.Steer || v.Intent == "followUp" && !caps.FollowUp {
 			return logicalUnavailable("unsupported_intent")
 		}
 	}
@@ -380,7 +382,16 @@ func (h *handle) dispatchBound(j *routeInput) {
 		h.routeNotWritten(j, "binding_changed")
 		return
 	}
-	h.checkRouteModel(j, j.op.Thinking, func() { h.writeBound(j, w) })
+	steer := j.v.Intent == "steer" && w.Source().Key.Kind == "pi"
+	target := h.routes.piSteerTarget()
+	h.checkRouteModel(j, j.op.Thinking, func() {
+		// A live model result fences the writer and epoch, not the run.
+		if steer && (target == "" || h.routes.piSteerTarget() != target) {
+			h.routeNotWritten(j, "active_route_mismatch")
+			return
+		}
+		h.writeBound(j, w)
+	})
 }
 
 // Pi verifies the thinking level after applying the selected model.
@@ -414,7 +425,7 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	in := nativeInput(j)
 	h.goWithTimeout(h.s.ctx, 2*time.Minute, func(ctx context.Context) {
 		receipt, _ := w.SendAdmitted(ctx, in, j.admitted)
-		h.post(func() { h.finishRoute(j, receipt, "") })
+		h.post(func() { h.finishBound(j, w, receipt) })
 	})
 }
 func (h *handle) attemptRoute(j *routeInput) bool {

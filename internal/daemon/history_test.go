@@ -137,12 +137,81 @@ func TestWindowPatchSizeAndLegacySubscriber(t *testing.T) {
 			t.Fatal("expected ordinary delta")
 		}
 	}
+	// Replacing only the oversized final item refreshes its marker.
 	p := proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1, Items: &proto.ItemsPatch{Start: 0, Items: h.snapshot.Items}}
+	h.advanceItemSizes(p, 1, h.snapshot.Items)
+	h.snapshot.Revision = p.Revision
+	h.emitPatch(p)
+	if res := receiveWindowPatch(t, w); res.WindowReset || res.Items == nil || res.Items.Items[0].DeferredBytes != h.itemSize(0) {
+		t.Fatal(res)
+	}
+	receiveWindowPatch(t, legacy)
+	// An oversized replacement spanning several items still resets.
+	next := append(slices.Clone(h.snapshot.Items), view.Item{ID: "b", Role: "user"})
+	p = proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1, Items: &proto.ItemsPatch{Start: 0, Items: next}}
+	h.advanceItemSizes(p, 1, next)
+	h.snapshot.Items, h.snapshot.Revision = next, p.Revision
 	h.emitPatch(p)
 	if res := receiveWindowPatch(t, w); !res.WindowReset || res.Revision != p.Revision || res.Items != nil {
 		t.Fatal(res)
 	}
 	if res := receiveWindowPatch(t, legacy); res.Items == nil || res.WindowReset {
 		t.Fatal("legacy reset")
+	}
+}
+
+func TestWindowOversizedRunningToolReplacement(t *testing.T) {
+	prefix := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "done"}}
+	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: prefix}, subs: map[*peer]*transcriptWindow{}}
+	newPeer := func() *peer { return &peer{ctx: context.Background(), out: make(chan outgoing, 1)} }
+	lazy, plain, legacy := newPeer(), newPeer(), newPeer()
+	lazySnap, plainSnap := h.snapshot, h.snapshot
+	h.subs[lazy] = h.subscribeWindow(&lazySnap, defaultHistoryBytes, true)
+	h.subs[plain] = h.subscribeWindow(&plainSnap, defaultHistoryBytes, false)
+	h.subs[legacy] = nil
+	legacySnap := h.snapshot
+	step := func(next []view.Item) proto.Patch {
+		p := proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1}
+		diffItems(&p, h.snapshot.Items, next)
+		h.advanceItemSizes(p, len(h.snapshot.Items), next)
+		h.snapshot.Items, h.snapshot.Revision = next, p.Revision
+		h.emitPatch(p)
+		got := receiveWindowPatch(t, legacy)
+		require.That(t, !got.WindowReset && proto.ApplyPatch(&legacySnap, got) && bytes.Equal(marshal(legacySnap.Items), marshal(next)), "legacy patch changed")
+		return p
+	}
+	tool := func(extra int, running bool) view.Item {
+		return view.Item{ID: "tool", Role: "toolResult", ToolID: "cmd", ToolName: "bash", Running: running, HasResult: !running,
+			EstimatedTokens: 17000 + extra, Text: strings.Repeat("x", 70<<10+4*extra)}
+	}
+	expectMarker := func(c *peer, snap *proto.Snapshot, running bool) {
+		t.Helper()
+		got := receiveWindowPatch(t, c)
+		require.That(t, !got.WindowReset && len(got.Deltas) == 0 && proto.ApplyPatch(snap, got), "expected marker patch")
+		n := len(snap.Items)
+		require.That(t, snap.ItemBase+n == 3 && bytes.Equal(marshal(snap.Items[:n-1]), marshal(prefix[snap.ItemBase:])), "lost complete prefix")
+		last := snap.Items[n-1]
+		require.That(t, last.ID == "tool" && last.Running == running && last.DeferredBytes == h.itemSize(2), "stale marker")
+	}
+	// A new oversized tail after complete items, then replacements whose
+	// estimate and text change each time.
+	for i := range 3 {
+		p := step(append(slices.Clip(prefix), tool(i, true)))
+		require.That(t, p.Items != nil && p.Items.Start == 2 && len(p.Deltas) == 0, "expected tail replacement")
+		expectMarker(lazy, &lazySnap, true)
+		expectMarker(plain, &plainSnap, true)
+	}
+	// Completion restores the summary for lazy readers.
+	step(append(slices.Clip(prefix), tool(3, false)))
+	got := receiveWindowPatch(t, lazy)
+	require.That(t, !got.WindowReset && proto.ApplyPatch(&lazySnap, got) && lazySnap.Items[len(lazySnap.Items)-1].ToolSummary, "expected summary")
+	expectMarker(plain, &plainSnap, false)
+	// Oversized changes spanning several items still reset.
+	next := append(slices.Clip(prefix[:1]), view.Item{ID: "a", Role: "assistant", Text: "redo"}, h.snapshot.Items[2], tool(4, true))
+	next[3].ID = "tool2"
+	step(next)
+	for _, c := range []*peer{lazy, plain} {
+		got := receiveWindowPatch(t, c)
+		require.That(t, got.WindowReset && got.Items == nil && got.Revision == h.snapshot.Revision, "expected reset")
 	}
 }

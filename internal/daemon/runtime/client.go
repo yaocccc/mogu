@@ -65,6 +65,7 @@ type Client struct {
 	batchNotify          chan struct{}
 	batchMode            atomic.Bool
 	incoming             chan Event
+	invalidBurst         bool // stdout reader only
 	done, stop, readDone chan struct{}
 	writeDone            chan struct{}
 	stderrDone           chan struct{}
@@ -496,10 +497,12 @@ func (c *Client) handleFrame(raw []byte) {
 	var envelope struct {
 		Type, ID string
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)})
+	if json.Unmarshal(raw, &envelope) != nil {
+		// LF already delimited the loss. Never forward the bytes or parser error.
+		c.lostFrame(raw, ErrInvalidFrame)
 		return
 	}
+	c.invalidBurst = false
 	if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
 		return
 	}

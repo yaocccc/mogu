@@ -150,12 +150,24 @@ test('phone: folded cards and a short preview', async () => {
     const big = page.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
     await page.getByText('bash fixture done').first().waitFor({ timeout: 15000 })
     assert.equal(await big.getAttribute('data-open'), 'false')
-    assert.ok(await big.evaluate(el => parseFloat(getComputedStyle(el).borderRadius) >= el.offsetHeight / 2))
+    // The drawn radius (CSS clips one larger than half the height) stays the
+    // folded card's half height when it unfolds and folds again.
+    const corner = () => big.evaluate(el => Math.min(parseFloat(getComputedStyle(el).borderRadius), el.offsetHeight / 2))
+    const folded = await big.evaluate(el => el.offsetHeight / 2)
+    assert.equal(await corner(), folded)
+    // The editor is still focused after sending, so this press also blurs it:
+    // the composer must not collapse under the press and move the card.
+    assert.equal(await page.getByTestId('composer-input').evaluate(el => el === document.activeElement), true)
     await big.getByTestId('tool-toggle').click()
+    assert.equal(await big.getAttribute('data-open'), 'true', 'one tap opens the card')
     await big.getByTestId('tool-body').getByText('BIG_LINE_300').waitFor()
+    assert.equal(await corner(), folded, 'an unfolded card keeps its corners')
     const height = (await big.boundingBox()).height
     assert.ok(height < 260, 'the preview is short: ' + height)
     const s = await shot(page, 'tools-phone-' + scheme)
+    await big.getByTestId('tool-toggle').click()
+    await big.getByTestId('tool-body').waitFor({ state: 'detached' })
+    assert.equal(await corner(), folded, 'folding again keeps the corners')
     assert.deepEqual(errors, [])
     console.log('# screenshots', s)
     await context.close()

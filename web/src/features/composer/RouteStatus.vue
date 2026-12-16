@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { acknowledgeReceipt, queryReceipt, pendingOperations, newDraft, sessions, activate } from '@/stores/sessions'
+import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, newDraft, sessions, activate } from '@/stores/sessions'
 import { recoverMissingInput } from '@/stores/queuedInput'
 import { connection } from '@/stores/connection'
 import { canAcknowledge, uncertain, routeLabel } from '@/stores/routes'
@@ -16,6 +16,8 @@ const pending = computed(() => pendingOperations(props.tab).filter(op => {
   if (op.state === 'creating' || op.state === 'send_attempting') return !props.tab.sending && !meta.value?.busy
   return uncertain(op)
 }))
+// Read-only: never an acknowledgement or stop candidate.
+const unlisted = computed(() => unlistedReceipt(props.tab))
 const otherCreations = computed(() => sessions.tabs.filter(x => !props.tab.session && x !== props.tab && !x.logicalId && x.creationId && x.cwd === props.tab.cwd))
 const candidates = computed(() => [...new Set(pending.value.filter(o => o && canAcknowledge(o)).map(o => o!.operationId))])
 const armed = ref(''), saving = ref(false)
@@ -34,6 +36,10 @@ function name(id?: string) { const r = composer.previews[previewKey(props.tab)]?
     <div v-for="op in pending" :key="op.operationId">
       {{ t('Outcome unconfirmed · not retried', '结果未确认 · 未重发') }} · {{ name(op.routeId) }} {{ routeLabel(op.thinking) }} · {{ routeLabel(op.operationId) }}
       <button class="underline" @click="queryReceipt(tab, op.operationId)">{{ t('Check receipt', '查询回执') }}</button>
+    </div>
+    <div v-if="unlisted" :key="unlisted.operationId">
+      {{ t('Outcome unconfirmed · not retried', '结果未确认 · 未重发') }} · {{ name(unlisted.routeId) }} {{ routeLabel(unlisted.thinking) }} · {{ routeLabel(unlisted.operationId) }}
+      <button type="button" class="underline" @click="queryReceipt(tab, unlisted.operationId)">{{ t('Check receipt', '查询回执') }}</button>
     </div>
     <div v-for="id in tab.missingReceipts" :key="id">
       {{ t('Receipt missing · delivery unknown', '未查到回执 · 送达情况未知') }} · {{ routeLabel(id) }}

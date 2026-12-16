@@ -32,7 +32,9 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 		if err != nil {
 			return session.ProjectedSpan{}, err
 		}
-		return rows[0], rows[0].Err
+		row := rows[0]
+		row.RouteContext = row.RoutePrefix()
+		return row, row.Err
 	}
 	hist, err := d.ReadHistory(ctx, key, span)
 	p := session.ProjectedSpan{History: hist, MessageCount: len(hist.Records)}
@@ -58,6 +60,22 @@ func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, 
 	}
 }
 
+// Native start (or a skipped frame during a run) invalidates the estimate.
+// Neither settlement nor idle authenticates the resulting branch. Keep the
+// prefix for verification, but fence out reads queued before this event.
+func (h *handle) observePiRouteHistory(ev driver.Event) {
+	r := &h.routes
+	if ev.Source.Key.Kind != "pi" || ev.Source.Key != h.coldMember.Key || h.segmented() {
+		return
+	}
+	if ev.Kind == driver.TurnDiagnostic && !r.unkeyedStarted && len(r.turns[""]) == 0 {
+		return
+	}
+	h.piRoutePending = ev.Seq
+	h.routeContext = h.routeContext.WithoutRecorded()
+	r.readNext = ""
+}
+
 // A turn ACK may arrive before persistence. Never manufacture a transcript
 // row from an input or an ACK: show the bounded native range only if it can be
 // read back. An explicit history-stable notification may retry a missed read.
@@ -81,13 +99,14 @@ func (h *handle) readRouteThrough(through string) {
 	key := w.Source().Key
 	// A failed or pending append must hide the estimate, not discard
 	// the verified prefix needed by a later HistoryStable notification.
-	h.routeContext = h.routeContext.WithoutRecorded()
+	prefix := h.routeContext.WithoutRecorded()
+	h.routeContext = prefix
 	prep := h.routePreparation(key)
 	i, ok := h.s.backends.Lookup(h.coldMember.Instance)
 	if !ok || i.Driver == nil {
 		return
 	}
-	after := h.routes.tail
+	after, pending := h.routes.tail, h.piRoutePending
 	h.routes.reading = true
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		span := driver.Span{After: after, Through: through}
@@ -101,12 +120,21 @@ func (h *handle) readRouteThrough(through string) {
 		_, rich := i.Driver.(projectedReader)
 		h.post(func() {
 			h.routes.reading = false
-			if !h.segmented() && h.routes.writer == w && h.routes.tail == after && e == nil && data.History.Through == through && len(data.History.Records) > 0 && data.History.Records[len(data.History.Records)-1].ID == through {
-				h.applyRouteHistory(data, rich)
+			current := h.piRoutePending == pending
+			if current && !h.segmented() && h.routes.writer == w && h.routes.tail == after && e == nil && data.History.Through == through {
+				records := data.History.Records
+				publicTip := len(records) > 0 && records[len(records)-1].ID == through
+				// Pi can persist an extension or checkpoint after the reply.
+				// Only advance the display cursor on the same verified owner;
+				// never synthesize a public record or ACK from that cursor.
+				if publicTip || h.routeContext == prefix && h.coldMember.Instance == i.ID &&
+					h.wholePiRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
+					h.applyRouteHistory(data, rich)
+				}
 			}
 			next := h.routes.readNext
 			h.routes.readNext = ""
-			if next != "" && next != through {
+			if next != "" && (!current || next != through) {
 				h.readRouteThrough(next)
 			}
 		})
@@ -141,6 +169,9 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	h.routes.tail = data.History.Through
 	if h.wholePiRoute(h.coldMember.Key) {
 		h.routeContext = data.RouteContext
+		if h.routeContext != nil {
+			h.piRoutePending = 0
+		}
 	}
 	h.state.Items = items
 	h.state.MessageCount += data.MessageCount

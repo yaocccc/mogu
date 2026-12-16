@@ -21,10 +21,10 @@ const interactive = computed(() => browsing.value.info?.features?.includes('plug
 
 <template>
   <div
-    v-if="isChecklist" class="mg-sidebar-group overflow-y-auto overscroll-contain"
+    v-if="isChecklist" class="mg-sidebar-part mg-sidebar-group overflow-y-auto overscroll-contain"
     data-testid="sidebar-checklists" data-scroll-indicator="long"
   >
-    <section v-for="c in items" :key="c.id" :data-id="c.id" class="pt-1">
+    <section v-for="c in items" :key="c.id" :data-id="c.id" class="not-first:pt-1">
       <SectionHeading
         :id="'plugin-' + c.id" :label="c.id === 'todo.tasks' && c.title === 'TODO' ? t(c.title, '待办事项') : c.title" :count="c.progress"
         :folded="folded.includes(c.id)" @toggle="toggle(c.id)"
@@ -38,7 +38,7 @@ const interactive = computed(() => browsing.value.info?.features?.includes('plug
        workspace list reachable and scroll inside this region. -->
   <section
     v-else-if="items.length" data-testid="plugin-sidebar" data-scroll-indicator="long"
-    class="max-h-[min(12rem,calc(var(--mg-viewport-height)*0.2))] min-h-0 shrink overflow-y-auto overscroll-contain py-1 pr-1"
+    class="mg-sidebar-part max-h-[min(12rem,calc(var(--mg-viewport-height)*0.2))] min-h-0 shrink overflow-y-auto overscroll-contain py-1 pr-1"
     :class="interactive && 'max-md:max-h-[min(18rem,calc(var(--mg-viewport-height)*0.32))]'"
   >
     <div v-for="c in items" :key="c.id" class="pb-1.5 last:pb-0" data-testid="plugin-sidebar-item" :data-id="c.id">

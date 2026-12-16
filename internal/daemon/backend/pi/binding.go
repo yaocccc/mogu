@@ -300,8 +300,8 @@ func (r *runEvents) displayItem() string { return fmt.Sprintf("%s:%d", r.display
 
 // A skipped frame is not evidence of a turn boundary or a dead binding.
 func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) {
-	if errors.Is(raw.Err, rpc.ErrFrameTooLarge) {
-		return driver.Event{Kind: driver.TurnDiagnostic, Text: rpc.ErrFrameTooLarge.Error()}, true, nil
+	if diagnostic := raw.FrameDiagnostic(); diagnostic != "" {
+		return driver.Event{Kind: driver.TurnDiagnostic, Text: diagnostic}, true, nil
 	}
 	if raw.Err != nil {
 		return driver.Event{}, false, raw.Err

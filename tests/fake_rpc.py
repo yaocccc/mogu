@@ -148,6 +148,12 @@ def controls():
                 STOP.wait(.02)
                 continue
             action = json.loads(line)
+            if action.get('type') == 'fixture_invalid_frame':
+                with LOCK:
+                    # Bypass handoff_pi's JSON-aware stdout wrapper for this line only.
+                    print(r'{"type":"extension_ui_request","id":"bad","method":"confirm","title":"demo-token\ invalid"}',
+                          file=sys.__stdout__, flush=True)
+                continue
             if action.get('type') == 'fixture_drain_followup':
                 assert held_turn and native_followup and queue_approved.wait(timeout=5)
                 text = native_followup.pop(0)

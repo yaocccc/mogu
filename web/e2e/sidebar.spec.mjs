@@ -210,19 +210,15 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
     const copy = row.cloneNode(true)
     copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
     row.parentElement.append(copy)
-    const single = !copy.querySelector('[data-testid="row-daemon"]')
-    const project = copy.querySelector('[data-testid="row-project"]')
+    // Every ACTIVE row is in this project on this daemon: no repeated prefix.
+    const plain = !copy.querySelector('[data-testid="row-daemon"]') && !copy.querySelector('[data-testid="row-project"]')
     const session = copy.querySelector('[data-testid="active-title"]')
-    project.textContent = '数据分析'
     session.textContent = '一段很长的会话标题'.repeat(10)
-    const ordinary = project.scrollWidth === project.clientWidth && session.scrollWidth > session.clientWidth
-    project.textContent = project.textContent.repeat(30)
-    const oversized = single && project.scrollWidth > project.clientWidth
-      && session.clientWidth > 65 && copy.scrollWidth === copy.clientWidth
+    const truncated = session.scrollWidth > session.clientWidth && copy.scrollWidth === copy.clientWidth
     copy.remove()
-    return { ordinary, oversized }
+    return { plain, truncated }
   })
-  assert.deepEqual(layout, { ordinary: true, oversized: true })
+  assert.deepEqual(layout, { plain: true, truncated: true })
   await send(page, '/mogu-plan')
   await page.getByTestId('under-transcript').getByTestId('todo-heading').click({ timeout: 15000 })
   assert.equal(await page.getByTestId('sidebar').getByTestId('todo').count(), 0)
@@ -287,7 +283,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const [recentLeft] = await textLeft(page, '[data-testid="recent-label"]')
   const [activeLeft] = await textLeft(page, '[data-testid="active-label"]')
   assert.equal(activeLeft, recentLeft)
-  assert.ok((await textLeft(page, '[data-testid="row-project"]')).every(x => x === activeLeft))
+  assert.ok((await textLeft(page, '[data-testid="active-title"]')).every(x => x === activeLeft))
   assert.ok(column.length > 0, 'a root session is present')
   const [heading] = await textLeft(page, '[data-testid="todo-heading"]')
   const tasks = await textLeft(page, '[data-testid="todo-goal"]')
@@ -453,7 +449,8 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const orderBefore = await activeIds()
   assert.equal(new Set(orderBefore).size, orderBefore.length, 'listed once: ' + orderBefore)
   // ACTIVE marks are temporary: a running session has a trailing spinner; a run
-  // that ends while you look elsewhere gets a green dot until it is viewed.
+  // that ends while you look elsewhere gets a green check in the spinner's
+  // place until it is viewed.
   await send(page, '/mogu-slow')
   // Abort pauses inputs that were already queued, not a new next on an idle,
   // empty queue. This prompt must reach Pi without a resume action.
@@ -472,6 +469,12 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await shot(page, 'sidebar-desktop-running-dot')
   await dot('done').waitFor({ timeout: 15000 })
   assert.equal(await leftActive.getByTestId('active-spinner').count(), 0)
+  {
+    const title = await leftActive.getByTestId('active-title').boundingBox()
+    const check = await dot('done').boundingBox()
+    assert.ok(check.x >= title.x + title.width, 'the check follows the title')
+    assert.equal(await dot('done').locator('svg').count(), 1, 'the done mark is a check icon')
+  }
   const unreadShot = await shot(page, 'sidebar-desktop-unread')
   assert.equal(await page.getByTestId('history').getByTestId('state-dot').count(), 0, 'no dots in RECENTS')
   await leftActive.getByTestId('active-entry').click()
@@ -624,8 +627,11 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
     const list = dialog.getByRole('listbox')
     await list.waitFor()
     const bounds = await dialog.boundingBox()
+    const filterFocused = () => dialog.getByTestId('resume-filter').evaluate(el => document.activeElement === el)
+    assert.equal(await filterFocused(), false, 'browsing sessions does not focus the search box')
     await page.getByTestId('resume-all').click()
     await page.getByTestId('resume-skeleton').waitFor()
+    assert.equal(await filterFocused(), false, 'switching scopes does not move focus to search')
     assert.deepEqual(await dialog.boundingBox(), bounds)
     release()
     await list.getByRole('option').first().waitFor()
@@ -810,10 +816,13 @@ async function checkProjectAlignment(page) {
   const left = await page.getByTestId('recent-label').boundingBox()
   const right = await page.getByTestId('recent-fold').locator('svg').boundingBox()
   const plus = await page.getByTestId('new-session').locator('svg').boundingBox()
-  assert.equal(await folder.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), 'rgba(0, 0, 0, 0)')
+  // The folder sits on a soft blue tile; the glyph keeps the shared inset.
+  assert.match(await folder.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), /\/ 0\.1\)$|, 0\.1\)$/)
   assert.equal((await folder.boundingBox()).x, left.x)
   const sidebar = await page.getByTestId('sidebar').boundingBox()
-  assert.equal(left.x - sidebar.x, 16, 'the shared sidebar content inset is 16px')
+  // Phones: an 8px outer margin and a 20px text inset; desktop keeps 4px and 16px.
+  const phone = page.viewportSize().width < 768
+  assert.equal(left.x - sidebar.x, phone ? 20 : 16, 'the shared sidebar content inset')
   assert.ok(Math.abs(right.x + right.width / 2 - plus.x - plus.width / 2) <= 1, 'New aligns with section chevrons')
   const footer = await page.getByTestId('sidebar').evaluate(side => {
     const box = selector => side.querySelector(selector).getBoundingClientRect()
@@ -821,14 +830,19 @@ async function checkProjectAlignment(page) {
     const gear = box('[data-testid="open-settings"] svg')
     const bounds = side.getBoundingClientRect()
     const newSession = box('[data-testid="new-session"] svg')
+    const foot = side.querySelector('[data-testid="sidebar-footer"]')
+    const style = getComputedStyle(foot)
     return {
-      top: box('[data-testid="daemon-button"]').top - box('[data-testid="sidebar-footer"]').top,
+      // The footer line shares the list inset on both layouts.
+      top: box('[data-testid="daemon-button"]').top - foot.getBoundingClientRect().top - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop),
+      line: foot.getBoundingClientRect().left - box('[data-testid="recent-heading"]').left,
       left: dot.left - box('[data-testid="plugin-todo.tasks-label"]').left,
       right: gear.x + gear.width / 2 - (newSession.x + newSession.width / 2),
       inset: (bounds.bottom - gear.bottom) - (bounds.right - gear.right),
     }
   })
   for (const [key, delta] of Object.entries(footer)) assert.ok(Math.abs(delta) <= 1, 'footer ' + key + ' offset: ' + delta)
+  assert.equal(await page.getByTestId('sidebar-footer').evaluate(el => getComputedStyle(el).borderTopWidth), '1px', 'a line above the footer on both layouts')
   const name = await label(page).boundingBox()
   const path = await page.getByTestId('project-header-path').boundingBox()
   assert.equal(name.x, path.x)
@@ -891,6 +905,11 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
   const positions = await list.evaluate(el => [...el.querySelectorAll('h2, [data-testid="sidebar-spacer"]')].map(n =>
     n.querySelector('[data-testid$="-label"]')?.textContent || n.innerText || 'gap'))
   assert.deepEqual(positions, ['BUILD', 'Active', 'Recent', 'gap', 'TODO'])
+  // A hairline separates visible parts: none above the first, none for the
+  // spacer, and the one after the spacer sits right on top of the next part.
+  const lines = () => list.evaluate(el => [...el.children].filter(n => n.classList.contains('mg-sidebar-part'))
+    .map(n => [n.querySelector('[data-testid$="-label"]')?.textContent || 'BUILD', getComputedStyle(n).borderTopWidth]))
+  assert.deepEqual(await lines(), [['BUILD', '0px'], ['Active', '1px'], ['Recent', '1px'], ['TODO', '1px']])
   assert.ok((await layout()).every(space => space > 0))
   await page.getByTestId('recent-fold').click()
   await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:hiddenPluginSidebar', JSON.stringify(['notes.build'])))
@@ -902,6 +921,7 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
   await list.getByTestId('plugin-todo.tasks-heading').waitFor()
   assert.equal(await list.getByTestId('plugin-sidebar-title').count(), 0)
   assert.equal(await list.getByTestId('recent-fold').getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(await lines(), [['Active', '0px'], ['Recent', '1px'], ['TODO', '1px']], 'a hidden part leaves no line')
   assert.deepEqual(errors, [])
 })
 
@@ -1027,7 +1047,12 @@ test('plugin footer rings and their details', async () => {
     assert.ok(Math.abs(drawer.width - Math.min(width * 0.8, 320)) < 1, 'drawer width at ' + width)
     await checkProjectAlignment(page)
     assert.equal(await page.getByTestId('plugin-todo.tasks-count').innerText(), '1/3')
-    assert.equal(await page.getByTestId('history-time').first().isVisible(), false)
+    // RECENTS keeps the relative time on phones, right of the title and inside the row.
+    const recentRow = page.getByTestId('history-row').first()
+    const time = recentRow.getByTestId('history-time')
+    assert.equal(await time.isVisible(), true)
+    const [timeBox, titleBox, rowBox] = await Promise.all([time, recentRow.getByTestId('history-title'), recentRow].map(l => l.boundingBox()))
+    assert.ok(titleBox.x + titleBox.width <= timeBox.x && timeBox.x + timeBox.width <= rowBox.x + rowBox.width, 'history time at ' + width)
     for (const id of ['history-more', 'plugin-task-more']) {
       assert.equal(await page.getByTestId(id).first().evaluate(e => getComputedStyle(e).opacity), '0')
     }
@@ -1041,6 +1066,26 @@ test('plugin footer rings and their details', async () => {
     assert.ok(boxes.every((box, i) => box.width >= 28 && (i === 0 || box.left >= boxes[i - 1].right)))
     assert.ok(boxes.every(box => Math.abs(box.y + box.height / 2 - boxes[0].y - boxes[0].height / 2) < 1))
     await checkSeparateQuota(page)
+    // A folded section sits midway between its line and the footer's line.
+    await page.getByTestId('plugin-todo.tasks-fold').tap()
+    await page.locator('[data-testid="plugin-todo.tasks-heading"] + div').waitFor({ state: 'hidden' })
+    const middle = await page.getByTestId('sidebar').evaluate(side => {
+      const box = selector => side.querySelector(selector).getBoundingClientRect()
+      const centre = r => r.top + r.height / 2
+      const top = box('[data-testid="sidebar-checklists"]').top
+      const bottom = box('[data-testid="sidebar-footer"]').top
+      const recent = box('[data-testid="recent-heading"]').top
+      return {
+        mid: (top + bottom) / 2,
+        parts: [box('[data-testid="plugin-todo.tasks-fold"]'), box('[data-testid="plugin-todo.tasks-label"]'), box('[data-testid="plugin-todo.tasks-count"]'), box('[data-testid="plugin-todo.tasks-fold"] svg')].map(centre),
+        below: box('[data-testid="plugin-todo.tasks-fold"]').top - top,
+        recentBelow: box('[data-testid="recent-fold"]').top - recent,
+      }
+    })
+    for (const c of middle.parts) assert.ok(Math.abs(c - middle.mid) <= 1, `folded TODO off centre at ${width}: ${c} vs ${middle.mid}`)
+    assert.ok(Math.abs(middle.below - middle.recentBelow) <= 1, 'every line has the same gap below it')
+    await page.getByTestId('plugin-todo.tasks-fold').tap()
+    await page.getByTestId('plugin-check').first().waitFor()
     shots.push(await shot(page, 'sidebar-mobile-usage-' + width))
   }
   await page.getByTestId('open-settings').tap()
@@ -1142,6 +1187,21 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
   await page.waitForTimeout(400)
   assert.equal((await li.getByTestId('row-project').innerText()).trim(), 'alpha')
+  // A long project name gives way to the title without overflowing the row.
+  assert.ok(await li.getByTestId('active-entry').evaluate((row) => {
+    const copy = row.cloneNode(true)
+    copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
+    row.parentElement.append(copy)
+    const project = copy.querySelector('[data-testid="row-project"]')
+    const session = copy.querySelector('[data-testid="active-title"]')
+    project.textContent = '数据分析'
+    session.textContent = '一段很长的会话标题'.repeat(10)
+    const ordinary = project.scrollWidth === project.clientWidth && session.scrollWidth > session.clientWidth
+    project.textContent = project.textContent.repeat(30)
+    const oversized = project.scrollWidth > project.clientWidth && session.clientWidth > 50 && copy.scrollWidth === copy.clientWidth
+    copy.remove()
+    return ordinary && oversized
+  }), 'project and title share a narrow row')
   const title = li.getByTestId('active-title')
   // This row may be clipped in a long ACTIVE list. Scroll deliberately *before*
   // taking the baseline. Locator.hover() otherwise scrolls it between samples,
@@ -1261,7 +1321,7 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   // Idle: no mark at all.
   await view(s11)
   assert.equal(await dotOf(s11), null, 'an idle session has no dot')
-  // Done while you look elsewhere: a green dot until it is viewed.
+  // Done while you look elsewhere: a green check until it is viewed.
   await view(s10)
   await send(page, '/mogu-slow')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
@@ -1286,7 +1346,12 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await spinner.waitFor({ timeout: 2000 })
   assert.equal(await activeRowOf(page, s11).getByTestId('active-spinner').count(), 0)
   assert.equal(await dotOf(s9), null, 'a running session has no dot')
-  await until(async () => (await dotOf(s10)) === 'done', 15000, 'a green dot on the one that finished elsewhere')
+  await until(async () => (await dotOf(s10)) === 'done', 15000, 'a green check on the one that finished elsewhere')
+  {
+    const title = await activeRowOf(page, s10).getByTestId('active-title').boundingBox()
+    const check = await activeRowOf(page, s10).getByTestId('state-dot').boundingBox()
+    assert.ok(check.x >= title.x + title.width, 'the check follows the title')
+  }
   await activeRowOf(page, s11).hover()
   await activeRowOf(page, s11).getByTestId('active-close').waitFor()
   const shots = [await shot(page, 'sidebar-active-states-light')]

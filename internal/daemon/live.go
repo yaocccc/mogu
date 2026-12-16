@@ -189,7 +189,7 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 				return
 			}
 			// The last startup attempt may install an overtaken snapshot.
-			h.piHistoryGap = stale || !r.prepared.HasEntries()
+			h.piHistoryGap = stale || r.prepared.HistoryIncomplete()
 			h.touch()
 			h.publish()
 			if stale {
@@ -274,7 +274,7 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 			h.failed(err)
 			return
 		}
-		h.piHistoryGap = !r.prepared.HasEntries()
+		h.piHistoryGap = r.prepared.HistoryIncomplete()
 		h.publish()
 	default:
 		// Events overtook the query. During a run, keep consuming them; the

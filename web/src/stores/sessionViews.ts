@@ -1,6 +1,7 @@
 import type { OperationStatus, SessionNewParams } from '@/protocol/types'
 import { str, type Obj } from '@/lib/values'
 import { nativeSpeeds, routeOwner, terminal } from './routes'
+import { hasCreationImages } from './attachments'
 
 /** The next model and thinking level for a draft or a native session. */
 const stagedFields = ['routeId', 'provider', 'modelId', 'thinking'] as const
@@ -57,7 +58,7 @@ export function speedOf(v: unknown): SavedDraft['speed'] {
   return routeId && nativeSpeeds.includes(level) ? { routeId, level } : undefined
 }
 
-function draftOf(o: unknown): SavedDraft | undefined {
+function draftOf(o: unknown, keepEmpty = false): SavedDraft | undefined {
   if (!storedObject(o)) return
   const draft = str(o.draft)
   const mine = !o.owner || o.owner === routeOwner
@@ -65,7 +66,7 @@ function draftOf(o: unknown): SavedDraft | undefined {
   const r = o.receipt as OperationStatus | undefined
   const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
   const speed = mine ? speedOf(o.speed) : undefined
-  if (!draft.trim() && !staged && !receipt && !speed) return
+  if (!keepEmpty && !draft.trim() && !staged && !receipt && !speed) return
   return { draft, staged, receipt, speed, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
@@ -98,7 +99,8 @@ export function decodeViews(o: unknown): SavedViews | null {
       .map(x => ({ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) })) : [],
     creations: Array.isArray(o.creations) ? o.creations.flatMap(c => {
       if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
-      const data = draftOf(c.data)
+      // An image-only draft can survive a daemon switch, never a page reload.
+      const data = draftOf(c.data, hasCreationImages(c.id))
       return data ? [{ cwd: c.cwd, id: c.id, released: c.released === true && !data.receipt, data }] : []
     }) : [],
     viewed: str(o.viewed),

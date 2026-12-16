@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -181,4 +182,48 @@ func TestPluginStateReloadRace(t *testing.T) {
 	require.NoError(t, err)
 	n, err := strconv.Atoi(r.Notify)
 	require.That(t, err == nil && n >= ok && n <= 40, n, ok)
+}
+
+// The host checks only the final panel, before the save or the card can land.
+func TestPluginStateRejectedPanel(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "memo.lua", `return {id="memo",setup=function(m)
+		m.command("put",function(c)
+			local n=(m.state.read().n or 0)+1
+			m.state.save({n=n})
+			if c.args=="bad-last" then c:panel({title="ok"}) end
+			c:panel({title=(c.args=="bad" or c.args=="bad-last") and "bad" or "ok"})
+			if c.args=="good-last" then c:panel({title="ok"}) end
+		end)
+		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
+		m.dashboard.register("n",{title="N",render=function() return tostring(m.state.read().n or 0) end})
+	end}`)
+	errBad := errors.New("invalid plugin panel")
+	newManager := func() *Manager {
+		m := New(dir, nil)
+		m.SetPanelValidator(func(raw string) error {
+			if strings.Contains(raw, `"bad"`) {
+				return errBad
+			}
+			return nil
+		})
+		require.NoError(t, m.Reload([]string{"memo"}))
+		return m
+	}
+	m := newManager()
+	defer m.Close()
+	run(t, m, "memo.put", "good-last", Result{Panel: `{"title":"ok"}`})
+	for _, args := range []string{"bad", "bad-last"} {
+		r, err := m.Run(t.Context(), "memo.put", args)
+		require.That(t, errors.Is(err, errBad) && r == (Result{}), args, r, err)
+		run(t, m, "memo.show", "", Result{Notify: "1"})
+		require.That(t, card(t, m) == "1", args)
+	}
+	m.Close()
+	again := newManager()
+	defer again.Close()
+	run(t, again, "memo.show", "", Result{Notify: "1"})
+	run(t, again, "memo.put", "", Result{Panel: `{"title":"ok"}`})
+	run(t, again, "memo.show", "", Result{Notify: "2"})
+	require.That(t, card(t, again) == "2")
 }

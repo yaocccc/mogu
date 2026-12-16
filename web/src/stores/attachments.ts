@@ -11,12 +11,16 @@ export interface Attachment extends Image {
 
 // Images survive closing or hiding a tab in this page. Nothing goes to disk.
 export const memoryImages = new Map<string, Attachment[]>()
-function imageKey(kind: 'logical' | 'file' | 'draft', id: string) {
+function imageKey(kind: 'logical' | 'file' | 'draft' | 'creation', id: string) {
   return connection.url && JSON.stringify([connection.url, kind, id])
 }
 export function attachmentKey(tab: Tab) {
   if (tab.logicalId) return imageKey('logical', tab.logicalId)
-  return tab.file ? imageKey('file', tab.file) : imageKey('draft', tab.creationId || tab.cwd)
+  if (tab.file) return imageKey('file', tab.file)
+  return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', tab.cwd)
+}
+export function hasCreationImages(id: string) {
+  return memoryImages.has(imageKey('creation', id))
 }
 export function forgetSessionImages(target: { logicalId?: string; file?: string }) {
   if (target.logicalId) memoryImages.delete(imageKey('logical', target.logicalId))

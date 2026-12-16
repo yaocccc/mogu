@@ -24,6 +24,8 @@ export const OLD_DAEMON = 'old_daemon'
 export const NOT_LISTED = 'not_found'
 /** A Worker task inside a Worker recording. */
 export const NESTED = 'nested'
+/** The page's connection or binding is gone; a new page must read again. */
+export const STALE = 'stale_page'
 
 /** Full replies replace the recording. Omitted fields reset to the same
  * defaults as a recording which has not yet arrived. */
@@ -43,6 +45,8 @@ function recording(v?: WorkerTranscript) {
 }
 
 export interface PollState extends ReturnType<typeof recording> {
+  /** Pinned from the descriptor or the first identified legacy reply. */
+  id: string
   /** A first reply arrived. */
   loaded: boolean
   /** Non-empty: no recording can be shown, why (a reason code). */
@@ -55,6 +59,7 @@ export interface PollState extends ReturnType<typeof recording> {
 
 export interface PollerOptions {
   session: string
+  id?: string
   toolId: string
   task: number
   call: (params: WorkerTranscriptParams) => Promise<WorkerTranscript>
@@ -69,6 +74,7 @@ function defaultSchedule(fn: () => void, ms: number): () => void {
 
 export class TranscriptPoller {
   readonly state: PollState = reactive({
+    id: '',
     loaded: false,
     ...recording(),
     fallback: '',
@@ -82,7 +88,8 @@ export class TranscriptPoller {
   private readonly opts: Required<PollerOptions>
 
   constructor(opts: PollerOptions) {
-    this.opts = { every: POLL_MS, schedule: defaultSchedule, ...opts }
+    this.opts = { id: '', every: POLL_MS, schedule: defaultSchedule, ...opts }
+    this.state.id = this.opts.id
   }
 
   /** Nothing more will be read. */
@@ -94,6 +101,23 @@ export class TranscriptPoller {
   /** fail shows the brief page at once (nothing to read). */
   fallBack(reason: string): void {
     this.state.fallback = reason
+    this.stop()
+  }
+
+  /**
+   * retire ends this poller for good: content already shown stays, marked
+   * incomplete; otherwise the page falls back to the brief details.
+   */
+  retire(reason: string): void {
+    if (this.done) return
+    const s = this.state
+    if (s.loaded && s.items.length) {
+      s.failed = true
+      s.incomplete = true
+      s.reason = reason
+      s.error = ''
+      s.busy = false
+    } else s.fallback = reason
     this.stop()
   }
 
@@ -128,8 +152,10 @@ export class TranscriptPoller {
     const token = ++this.token
     this.pending = true
     const s = this.state
+    const { session, toolId, task } = this.opts
+    const address = s.id ? { id: s.id } : { toolId, task }
     this.opts
-      .call({ session: this.opts.session, toolId: this.opts.toolId, task: this.opts.task, revision: s.revision })
+      .call({ session, ...address, revision: s.revision })
       .then(
         (v) => {
           if (token !== this.token) return
@@ -148,6 +174,8 @@ export class TranscriptPoller {
 
   private apply(v: WorkerTranscript): void {
     const s = this.state
+    if (s.id && v.id !== s.id) return this.retire(STALE)
+    if (!s.id && typeof v.id === 'string') s.id = v.id
     if (v.unchanged) {
       s.busy = !!v.busy
       s.ended = !!v.ended
@@ -170,15 +198,7 @@ export class TranscriptPoller {
     if (code === Codes.UnknownMethod) reason = OLD_DAEMON
     else if (code === Codes.NotFound) reason = NOT_LISTED
     else if (!reason) reason = R.Failed
-    const s = this.state
-    if (s.loaded && s.items.length) {
-      s.failed = true
-      s.incomplete = true
-      s.reason = reason
-      s.error = ''
-      s.busy = false
-    } else s.fallback = reason
-    this.stop()
+    this.retire(reason)
   }
 }
 
@@ -192,6 +212,7 @@ const reasonLabel = messages({
   [OLD_DAEMON]: ['This daemon cannot read Worker sessions', '当前 daemon 不支持读取 Worker 会话'],
   [NOT_LISTED]: ["The session no longer lists this task's recording", '会话中找不到该任务的记录'],
   [NESTED]: ['Recordings of nested Worker tasks are not available', '嵌套 Worker 任务的记录不可用'],
+  [STALE]: ['The connection or session changed; open the task again to read it', '连接或会话已变化，请重新打开该任务以读取'],
 })
 
 /** reasonText explains a reason code in the UI language (Go workerReasonText). */

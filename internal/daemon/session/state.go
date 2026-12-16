@@ -156,6 +156,7 @@ func (s *State) WriterStopped() {
 	s.runActive, s.Busy, s.Compacting = false, false, false
 	s.Steering, s.FollowUp = nil, nil
 	s.active = ""
+	s.tailBase, s.tailBusy = nil, false
 }
 
 func (s *State) LoadState(raw json.RawMessage) error {
@@ -434,10 +435,17 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 	batch := eventBatch{State: s}
 	var pending assistantUpdate
 	var deltas strings.Builder
+	pendingCount := 0
 	flush := func() {
 		if pending.Type != "" {
-			pending.Delta = deltas.String()
-			batch.updateBlock(pending)
+			if len(events) > 1 {
+				pending.Delta = deltas.String()
+			}
+			// Only a single run covering the entire batch can reuse its prefix.
+			if pendingCount != len(events) || !s.appendTailDelta(pending) {
+				batch.updateBlock(pending)
+			}
+			pendingCount = 0
 			deltas.Reset()
 			pending = assistantUpdate{}
 		}
@@ -457,13 +465,16 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 		}
 		s.init()
 		u := e.AssistantMessageEvent
-		if len(events) > 1 && e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") &&
+		if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") &&
 			(u.Type == "text_delta" || u.Type == "thinking_delta" || u.Type == "toolcall_delta") {
 			if pending.Type != u.Type || pending.ContentIndex != u.ContentIndex {
 				flush()
 				pending = u
 			}
-			deltas.WriteString(u.Delta)
+			pendingCount++
+			if len(events) > 1 {
+				deltas.WriteString(u.Delta)
+			}
 			continue
 		}
 		flush()
@@ -489,6 +500,7 @@ func (s *eventBatch) applyEvent(e event) {
 		s.runActive = false
 		s.Compacting = false
 		s.active = ""
+		s.tailBase, s.tailBusy = nil, false
 		s.refresh = true
 	case "compaction_start", "compaction_end":
 		s.markMetadata("isCompacting")
@@ -687,6 +699,7 @@ func (s *State) project() {
 	n := len(s.records) + len(s.live)
 	items := make([]Item, 0, min(max(len(s.Items)+1, n), n+len(s.toolIDs)))
 	messageIndex := 0
+	filtered := false
 	type slot struct {
 		index  int
 		fields toolFields
@@ -713,6 +726,7 @@ func (s *State) project() {
 			messageIndex++
 			// Optional visibility does not change native ordinals or caches.
 			if r.summary == "" && s.hideExtensionMessage(r.msg) {
+				filtered = true
 				continue
 			}
 			for _, block := range p.blocks {
@@ -759,4 +773,8 @@ func (s *State) project() {
 	}
 	s.Items = items
 	s.MessageCount = messageIndex
+	s.tailBase, s.tailBusy = nil, false
+	if !filtered && s.active != "" && len(items) != 0 {
+		s.tailBase, s.tailBusy = &items[0], s.Busy
+	}
 }

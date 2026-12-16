@@ -122,7 +122,7 @@ function pickDir(d: string) {
   <!-- The list floats over the sidebar below the header: opening it never
        pushes the sessions down. -->
   <div class="relative">
-    <div class="mx-1 flex h-bar items-center gap-1 max-md:h-14">
+    <div class="mx-1 flex h-bar items-center gap-1 max-md:mx-2 max-md:h-16">
       <div
         v-if="!browsing.projectsLoaded && !workspace.cwd"
         class="min-w-0 flex-1 space-y-2 pl-3 pr-2 motion-safe:animate-pulse" aria-hidden="true" data-testid="project-skeleton"
@@ -140,7 +140,7 @@ function pickDir(d: string) {
         :data-testid="needsSetup ? 'project-setup' : 'project-button'"
         @click="supported ? toggle() : inWorkspace(toggle)"
       >
-        <span class="grid size-9 shrink-0 place-items-center text-(--mg-sidebar-blue)">
+        <span class="grid size-9 shrink-0 place-items-center rounded-card bg-(--mg-sidebar-blue)/10 text-(--mg-sidebar-blue)">
           <Icon name="folder" :size="20" :stroke="2" />
         </span>
         <span class="min-w-0 flex-1">

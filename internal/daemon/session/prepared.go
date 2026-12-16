@@ -54,6 +54,12 @@ func (p *PreparedSnapshot) LiveFields() (provider, model string, thinking *strin
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }
 
+// HistoryIncomplete distinguishes a missing or truncated history from a
+// complete one with no declarations or an exhausted replay budget.
+func (p *PreparedSnapshot) HistoryIncomplete() bool {
+	return !p.hasEntries || p.state.entriesCache.gap
+}
+
 func (s historyState) clone() historyState {
 	s.records = slices.Clone(s.records)
 	s.live = slices.Clone(s.live)
@@ -117,21 +123,26 @@ func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*Pr
 // reparsing a get_entries envelope. It provides no backend/queue authority;
 // callers must still validate the captured owner and revision before applying.
 func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot, error) {
-	header, entries, leaf, err := readPreviewEntries(path)
+	header, history, err := readPreviewHistory(path)
 	if err != nil {
 		return header, nil, err
 	}
 	// Let branch decoding supply the preview fields without a second pass
 	// over active message bodies. Other branches need only the cheap summary.
+	entries := history.entries
 	for i := range entries {
 		if entries[i].Type == "message" {
 			entries[i].preview = &previewMessage{}
 		}
 	}
 	next := p.base
-	parsed, err := next.snapshotFromEntries(entries, leaf)
+	parsed, err := next.snapshotFromEntries(entries, history.leaf)
 	if err != nil {
 		return header, nil, err
+	}
+	parsed.gap = history.incomplete
+	if history.incomplete || (next.ID != "" && next.ID != header.ID) || (next.File != "" && next.File != path) {
+		parsed.disableReplay()
 	}
 	out := &PreparedSnapshot{hasEntries: true, path: parsed.path, preview: preparePreviewMetadata(entries, parsed)}
 	next.loadParsedEntries(parsed)

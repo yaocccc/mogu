@@ -197,8 +197,18 @@ async function assertRoundCorners(page) {
     const s = getComputedStyle(document.querySelector(selector))
     return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]
   }))
-  for (const radii of corners) assert.ok(radii.every(r => r === radii[0] && parseFloat(r) >= 25))
+  for (const radii of corners) assert.ok(radii.every(r => r === radii[0]))
+  // The composer keeps the one-line box's real corners (half of 46px),
+  // never a larger radius that a taller box would show; bubbles stay round.
+  assert.deepEqual(corners[0], Array(4).fill('23px'))
+  assert.ok(parseFloat(corners[1][0]) >= 25)
 }
+
+/** The composer's corner radius, as drawn (never clipped by its height). */
+const composerRadius = (page) => page.getByTestId('composer-box').evaluate(el => {
+  const r = parseFloat(getComputedStyle(el).borderTopLeftRadius)
+  return Math.min(r, el.offsetHeight / 2)
+})
 
 test('controls in the box, desktop metrics around it, no idle run metrics on phones', async () => {
   const { context, page, errors } = await site.open()
@@ -217,9 +227,11 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   await draft.fill('first line')
   assert.equal((await box.boundingBox()).height, height)
   const anchor = await page.getByTestId('send').boundingBox()
+  assert.equal(await composerRadius(page), 23, 'one line')
   await draft.press('Shift+Enter')
   await draft.pressSequentially('second line')
   assert.ok((await box.boundingBox()).height > height)
+  assert.equal(await composerRadius(page), 23, 'several lines keep the corners')
   assert.ok(await draft.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight)))
   assert.equal((await page.getByTestId('send').boundingBox()).y, anchor.y)
   await draft.fill('wrapped words '.repeat(24))
@@ -378,6 +390,17 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
     await footer(page).getByTestId('model-fast').waitFor()
     for (const width of [1280, 390, 320, 960]) {
       await page.setViewportSize({ width, height: 800 })
+      if (width < 768) {
+        // An unfocused phone composer stays one row: the name ellipsizes and
+        // the model stays reachable. Focus shows the full name below.
+        await page.evaluate(() => document.activeElement?.blur())
+        await page.waitForFunction(() => document.querySelector('[data-testid="composer-box"]').offsetHeight === 46)
+        const name = page.getByTestId('model-name')
+        assert.ok(await name.evaluate(el => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth > el.clientWidth), 'ellipsized at ' + width)
+        assert.ok(await footer(page).isVisible())
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scroll at ' + width)
+        await page.getByTestId('composer-input').focus()
+      }
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientWidth >= 96)
       assert.equal(await page.getByTestId('model-name').innerText(), model)
       assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
@@ -432,11 +455,33 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   await page.setViewportSize({ width: 768, height: 720 })
   const git = await branch.boundingBox()
   const ctx = await header.getByTestId('header-ctx').boundingBox()
-  assert.ok(ctx.x + ctx.width <= git.x && git.x + git.width <= 768)
+  assert.ok(git.x + git.width <= 768)
+  assert.equal(git.x - (ctx.x + ctx.width), 16, 'context and Git keep 16px apart')
   await shot(page, 'composer-header-git-768')
-  await page.setViewportSize({ width: 390, height: 844 })
-  await branch.waitFor({ state: 'detached' })
-  assert.ok(await header.getByTestId('header-ctx').isVisible())
+  // Phones show Git too: one row, the branch truncates first, 16px from the
+  // visible context text (the button's own padding counts).
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await header.getByTestId('show-sidebar').waitFor()
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const layout = await header.evaluate(h => {
+      const r = s => h.querySelector(s).getBoundingClientRect()
+      const b = r('[data-testid="header-branch"]'), name = h.querySelector('[data-testid="header-branch-name"]')
+      return {
+        overflow: Math.max(h.scrollWidth - h.clientWidth, document.documentElement.scrollWidth - innerWidth),
+        gap: b.left - r('[data-testid="header-ctx"] > span').right,
+        right: b.right, top: b.top, ctxTop: r('[data-testid="header-ctx"]').top, title: r('[data-testid="tab-title"]').width,
+        truncated: name.scrollWidth > name.clientWidth,
+        cursor: getComputedStyle(h.querySelector('[data-testid="header-branch"]')).cursor,
+      }
+    })
+    assert.ok(layout.overflow <= 0 && layout.right <= width, JSON.stringify(layout))
+    assert.ok(Math.abs(layout.top - layout.ctxTop) <= 1 && layout.title > 0, 'one row with a visible title: ' + JSON.stringify(layout))
+    assert.ok(Math.abs(layout.gap - 16) <= 1, 'phone gap ' + layout.gap)
+    assert.ok(layout.truncated && layout.cursor === 'pointer')
+    assert.match(await branch.getByTestId('header-git-changes').innerText(), /\+12\s*−4/)
+    assert.ok(await header.getByTestId('header-ctx').isVisible())
+  }
   assert.deepEqual(errors, [])
   console.log('screenshots', s)
   await context.close()

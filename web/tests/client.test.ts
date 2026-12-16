@@ -211,6 +211,115 @@ describe('MoguClient', () => {
     expect(sockets[1].secret).toBe(sockets[0].secret)
   })
 
+  it('fails the first connection once when daemon.info gets no reply on an open socket', async () => {
+    const c = client({ callTimeout: 1000 })
+    const states: string[] = []
+    c.onState((s) => states.push(s))
+    const ready = c.connect().catch((e) => e)
+    const s = sockets[0]
+    s.open()
+    const req = s.request(Methods.DaemonInfo)!
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(ready).resolves.toMatchObject({ code: 'connect_failed' })
+    expect(c.state).toBe('failed')
+    expect(s.closed).toBe(true)
+    expect(states.filter((x) => x === 'failed')).toHaveLength(1)
+    s.reply(req.id!, info()) // a late reply changes nothing
+    await flush()
+    expect(c.state).toBe('failed')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sockets.length).toBe(1)
+  })
+
+  it('retries a reconnect whose daemon.info gets no reply, keeping the credential', async () => {
+    const c = client({ minDelay: 250, callTimeout: 1000 })
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].drop()
+    await vi.advanceTimersByTimeAsync(250)
+    const stuck = sockets[1]
+    stuck.open()
+    const req = stuck.request(Methods.DaemonInfo)!
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(c.state).toBe('reconnecting')
+    expect(stuck.closed).toBe(true)
+    stuck.reply(req.id!, info())
+    await flush()
+    expect(c.state).toBe('reconnecting')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sockets.length).toBe(3)
+    expect(sockets[2].secret).toBe(CRED)
+    await opened(c, sockets[2])
+    expect(c.state).toBe('open')
+    expect(c.generation).toBe(2)
+  })
+
+  it('retryNow skips only the back-off, never an attempt whose daemon.info is in flight', async () => {
+    const c = client({ minDelay: 250, callTimeout: 1000 })
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].drop()
+    c.retryNow() // skips the back-off
+    expect(sockets.length).toBe(2)
+    const s = sockets[1]
+    s.open()
+    const req = s.request(Methods.DaemonInfo)!
+    c.retryNow()
+    c.retryNow()
+    expect(c.state).toBe('reconnecting')
+    expect(sockets.length).toBe(2) // the in-flight socket is kept
+    expect(s.closed).toBe(false)
+    s.reply(req.id!, info())
+    await flush()
+    expect(c.state).toBe('open')
+    expect(c.generation).toBe(2)
+    // A stuck handshake still ends by its own timeout, then retryNow works again.
+    s.drop()
+    await vi.advanceTimersByTimeAsync(250)
+    const stuck = sockets[2]
+    stuck.open()
+    c.retryNow()
+    expect(sockets.length).toBe(3)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(stuck.closed).toBe(true)
+    expect(c.state).toBe('reconnecting')
+    c.retryNow()
+    expect(sockets.length).toBe(4)
+    await opened(c, sockets[3])
+    expect(c.state).toBe('open')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sockets.length).toBe(4) // no stray retry timer
+    c.close()
+  })
+
+  it('retries a reconnect whose daemon.info is answered with an error', async () => {
+    const c = client({ minDelay: 250 })
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].drop()
+    await vi.advanceTimersByTimeAsync(250)
+    sockets[1].open()
+    sockets[1].fail(sockets[1].request(Methods.DaemonInfo)!.id!, 'internal')
+    await flush()
+    expect(c.state).toBe('reconnecting')
+    expect(sockets[1].closed).toBe(true)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sockets.length).toBe(3)
+  })
+
+  it('keeps the 4401 error when the socket closes while daemon.info is pending', async () => {
+    const c = client()
+    const states: string[] = []
+    c.onState((s) => states.push(s))
+    const ready = c.connect()
+    sockets[0].open()
+    sockets[0].drop(4401)
+    await expect(ready).rejects.toMatchObject({ code: 'unauthorized' })
+    await flush()
+    expect(c.error).toMatchObject({ code: 'unauthorized' })
+    expect(states.filter((x) => x === 'failed')).toHaveLength(1)
+  })
+
   it('never puts the token in error messages', async () => {
     const c = client()
     const ready = c.connect()

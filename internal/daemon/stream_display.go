@@ -18,6 +18,9 @@ import (
 type routeStream struct {
 	questions      []driver.Questions
 	fingerprint    string
+	through        string
+	ended          bool
+	endReplayed    bool
 	source         driver.Source
 	turn           string
 	rows           []driver.Event
@@ -61,8 +64,18 @@ func displayBytes(e driver.Event) int {
 }
 
 func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
-	if e.TurnID == "" || w.Source() != e.Source || h.routes.writer != w || (!h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil) {
+	if e.TurnID == "" || w.Source() != e.Source || h.routes.writer != w {
 		return
+	}
+	if !h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil {
+		// A native ACK can precede a successful receipt write. Buffer only
+		// that turn; trackAccepted still grants display after the retry.
+		d := h.routes.acceptedDebt
+		if e.Source.Key.Kind != "codex" || d == nil || d.waiting || d.lost || d.writer != w ||
+			d.epoch != h.routes.epoch || d.epoch != e.Source.Epoch || d.key != e.Source.Key ||
+			d.receipt.State != driver.Accepted || d.receipt.TurnID != e.TurnID {
+			return
+		}
 	}
 	s := &h.routes.stream
 	if s.turn != e.TurnID || s.source != e.Source {
@@ -96,7 +109,16 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 			}
 			cost -= displayBytes(s.rows[i])
 		}
+		// A question has its own limits and remains actionable even when
+		// there is no room for its accompanying transcript row.
+		if e.Kind == driver.MessageUpdated && len(d.Questions) > 0 && len(s.questions) < 16 {
+			s.questions = append(s.questions, d.Questions)
+		}
 		if s.bytes+cost > 4<<20 || i < 0 && len(s.rows) >= 256 {
+			if len(s.questions) > 0 && h.canDisplay() {
+				h.flushQuestions()
+				h.publish()
+			}
 			return
 		}
 		// Before native usage arrives, estimate only visible assistant text.
@@ -112,9 +134,6 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 			} else {
 				s.outputChars += utf8.RuneCountInString(e.Text) - utf8.RuneCountInString(old)
 			}
-		}
-		if e.Kind == driver.MessageUpdated && len(d.Questions) > 0 && len(s.questions) < 16 {
-			s.questions = append(s.questions, d.Questions)
 		}
 		s.bytes += cost
 		if i < 0 {
@@ -145,7 +164,11 @@ func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {
 }
 func (h *handle) canDisplay() bool {
 	s := &h.routes.stream
-	if s.turn == "" || h.routes.writer == nil || s.source != h.routes.writer.Source() || s.source.Epoch != h.routes.epoch || !h.hasDisplayTurn(s.source, s.turn) || h.routes.transition.Load() {
+	return h.ownsDisplay() && h.hasDisplayTurn(s.source, s.turn)
+}
+func (h *handle) ownsDisplay() bool {
+	s := &h.routes.stream
+	if s.turn == "" || h.routes.writer == nil || s.source != h.routes.writer.Source() || s.source.Epoch != h.routes.epoch || h.routes.transition.Load() {
 		return false
 	}
 	// Only loadTimeline can grant a current segment ID. An accepted but
@@ -162,11 +185,18 @@ func (h *handle) finishDisplay(ev driver.Event) {
 		return
 	}
 	if (s.tokens != nil || len(s.questions) > 0) && s.source.Key.Kind == "codex" {
-		if ev.Kind == driver.HistoryStable {
-			s.fingerprint = ev.HistoryFingerprint
+		// The ACK can also fall between HistoryStable and TurnEnded. Keep
+		// both edges on the deferred path once either has been buffered.
+		deferred := !h.canDisplay() || s.through != "" || s.ended
+		switch ev.Kind {
+		case driver.HistoryStable:
+			s.fingerprint, s.through = ev.HistoryFingerprint, ev.ItemID
+		case driver.TurnEnded:
+			s.ended = true
 		}
-		if !h.canDisplay() {
+		if deferred {
 			s.rows, s.bytes = nil, 0
+			h.replayDisplay()
 			return
 		}
 		h.streamStats()
@@ -175,15 +205,38 @@ func (h *handle) finishDisplay(ev driver.Event) {
 }
 
 func (h *handle) replayDisplay() {
-	if !h.canDisplay() {
+	if !h.ownsDisplay() {
 		return
 	}
-	h.flushQuestions()
-	h.streamStats()
-	for _, e := range h.routes.stream.rows {
-		h.streamItem(e)
+	s := &h.routes.stream
+	if h.hasDisplayTurn(s.source, s.turn) {
+		h.flushQuestions()
+		h.streamStats()
+		for _, e := range s.rows {
+			h.streamItem(e)
+		}
+		s.endReplayed = s.ended
+	}
+	// ACK and history readback can arrive in either order. Settlement may
+	// already have removed the accepted turn when its projection arrives.
+	if s.endReplayed && s.through != "" && h.displayThrough(s.through) {
+		*s = routeStream{}
 	}
 }
+
+func (h *handle) displayThrough(through string) bool {
+	if !h.segmented() {
+		return h.routes.tail == through
+	}
+	// A provisional item can share the native ID but has no message index.
+	items := h.state.Items
+	if len(items) == 0 {
+		return false
+	}
+	last := items[len(items)-1]
+	return last.MessageIndex > 0 && last.ID == timelineID(h.routes.displaySegment, "item", through)
+}
+
 func (h *handle) streamStats() {
 	s := &h.routes.stream
 	if s.source.Key.Kind == "codex" && h.working.Active {
@@ -228,8 +281,9 @@ func (h *handle) streamItem(e driver.Event) {
 		d := e.Display
 		v.Role, v.ToolName, v.ToolID = "tool", d.ToolName, e.ItemID
 		v.Arguments, v.Details = d.Arguments, d.Details
-		if d.ToolName == "worker" && e.Source.Key.Kind == "codex" && len(d.Details) != 0 {
-			// Native collaboration calls have no Pi Worker recording to poll.
+		if d.ToolName == "worker" && e.Source.Key.Kind == "codex" {
+			// Codex has no Pi Worker recording to poll, even when the
+			// final preview has dropped its details to fit the budget.
 			v.ToolID = ""
 		}
 		v.Running, v.HasResult, v.Error = !d.Finished, d.Finished, d.Failed

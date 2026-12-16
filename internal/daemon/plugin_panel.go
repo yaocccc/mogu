@@ -15,6 +15,30 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+const pluginReadBudget = 1500 * time.Millisecond
+
+// Unlike askActor, include the handoff in the read budget. A queued job
+// can outlive its caller; don't start a catalog query in that case.
+func capturePlugin[T any](ctx context.Context, h *handle, fn func() T) (result T, ok bool) {
+	done := make(chan T, 1)
+	select {
+	case <-ctx.Done():
+	case <-h.done:
+	case <-h.s.ctx.Done():
+	case h.jobs <- func() {
+		if ctx.Err() == nil {
+			done <- fn()
+		}
+	}:
+		select {
+		case v := <-done:
+			return v, ctx.Err() == nil
+		case <-ctx.Done():
+		}
+	}
+	return result, false
+}
+
 // Only an opted-in command causes a lookup. Session reads never fall
 // through to an extension provider, even on the same plugin.
 func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotReader {
@@ -33,26 +57,25 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotR
 		default:
 			return nil, "unavailable"
 		}
-		binding := func() pluginBinding { return h.pluginBinding(p, *v.BindingEpoch) }
-		before, ok := askActor(ctx, h, binding)
+		// Reserve time for the Lua fallback, including both access checks.
+		ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
+		defer cancel()
+		binding := func() pluginBinding { return h.pluginBinding(ctx, p, *v.BindingEpoch) }
+		before, ok := capturePlugin(ctx, h, binding)
 		if !ok {
 			return nil, "unavailable"
 		}
 		if before.reader == nil {
 			return nil, before.reason
 		}
-		// Reserve part of the command budget for the Lua fallback. The
-		// actor remains free to process events (including disconnect/stop).
-		readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		defer cancel()
-		if !before.verify(readCtx, h) {
+		if !before.verify(ctx, h) {
 			return nil, "unavailable"
 		}
-		raw, err := before.reader.PluginSnapshot(readCtx, id)
-		if !before.verify(readCtx, h) || err != nil {
+		raw, err := before.reader.PluginSnapshot(ctx, id)
+		if !before.verify(ctx, h) || err != nil {
 			return nil, "unavailable"
 		}
-		after, ok := askActor(ctx, h, binding)
+		after, ok := capturePlugin(ctx, h, binding)
 		if !ok || before != after {
 			return nil, "unavailable"
 		}
@@ -85,14 +108,14 @@ func (b pluginBinding) verify(ctx context.Context, h *handle) bool {
 }
 
 // Actor only. All sources require the current subscription and history access.
-func (h *handle) pluginReadable(p *peer, epoch uint64) bool {
+func (h *handle) pluginReadable(ctx context.Context, p *peer, epoch uint64) bool {
 	_, subscribed := h.subs[p]
 	return subscribed && h.routes.epoch == epoch && !h.retired && !h.routes.bindingClosing() &&
-		!h.routes.transition.Load() && h.s.handleAccess(p, h, proto.MethodSessionHistory) == nil
+		!h.routes.transition.Load() && p.ctx.Err() == nil && h.s.handleAccessContext(ctx, p, h, proto.MethodSessionHistory) == nil
 }
 
-func (h *handle) pluginBinding(p *peer, epoch uint64) pluginBinding {
-	if !h.pluginReadable(p, epoch) {
+func (h *handle) pluginBinding(ctx context.Context, p *peer, epoch uint64) pluginBinding {
+	if !h.pluginReadable(ctx, p, epoch) {
 		return pluginBinding{reason: "unavailable"}
 	}
 	if h.phase != proto.PhaseLive {

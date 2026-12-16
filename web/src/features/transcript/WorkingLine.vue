@@ -33,8 +33,11 @@ const line = computed<Line>(() => {
   const m = meta.value
   const tab = props.tab
   if (!tab) return null
-  if (!narrow.value && tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
-  if (!m || tab.phase !== 'ready') return null
+  // A resubscribe to the same handle keeps its last snapshot until the new
+  // one arrives: keep showing it rather than blinking the line away.
+  const shown = tab.phase === 'ready' || (tab.phase === 'subscribing' && !!tab.session && m?.session === tab.session)
+  if (!narrow.value && tab.sending && !shown) return { kind: 'spin', text: t('Starting…', '正在启动…') }
+  if (!m || !shown) return null
   if (m.readOnly) {
     // An owner reported by the daemon is shown as received; other read-only
     // causes (e.g. an unverified handoff) are reported elsewhere.

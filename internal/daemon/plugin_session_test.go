@@ -9,11 +9,83 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+// Direct actor reads use the peer's lifetime, without a command deadline.
+func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
+	return h.sessionReadContext(p.ctx, p, epoch)
+}
+
+func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
+	t.Helper()
+	index, err := catalog.Open(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { index.Close() })
+	d := &contextRouteReader{Driver: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})}
+	reg, err := driver.NewRegistry(driver.Instance{ID: "second", Kind: "pi", Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: t.Context(), index: index, backends: reg}
+	p := &peer{ctx: t.Context()}
+	p.logical.Store(true)
+	h := &handle{s: s, id: "h", logicalOnly: true, source: "second", availability: "available", phase: proto.PhaseLive,
+		jobs: make(chan func()), subs: map[*peer]*transcriptWindow{p: {}}}
+	s.handles = map[string]*handle{h.id: h}
+	w, err := h.routes.controller.Open(t.Context(), reg, h.source, driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { w.Close() })
+	key := w.Source().Key
+	row, _, err := index.Observe(t.Context(), "second", driver.Metadata{Key: key, CWD: "/fixture"})
+	require.NoError(t, err)
+	h.routes.writer, h.routes.epoch = w, 1
+	h.state.ID, h.logicalID = key.ID, row.ID
+	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.snapshot.Revision = 1
+	h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, Phase: h.phase, NativeID: key.ID, LogicalID: row.ID,
+		Source: h.source, Availability: h.availability, BindingEpoch: 1}
+	span, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
+	require.NoError(t, err)
+	h.snapshot.Items = span.Items
+	h.routeContext, h.routes.tail, h.routes.stableN = span.RouteContext, span.History.Through, len(span.Items)
+	return h, p
+}
+
+func TestPluginSessionPiStart(t *testing.T) {
+	h, p := pluginControllerFixture(t, "")
+	r := &h.routes
+	h.snapshot.Meta.Busy = true
+	check := func(partial bool) {
+		t.Helper()
+		b := h.sessionRead(p, r.epoch).stamp
+		require.That(t, b.partial == partial && (b.recorded == nil) == partial)
+	}
+	r.stopping = true
+	check(false)
+	r.stopping = false
+	r.sending = &routeInput{op: catalog.Operation{State: "registered"}}
+	check(false) // Admission alone is busy but cannot have started a turn.
+	r.sending.op.State = "send_attempting"
+	check(true)
+	r.sending = nil
+	r.unkeyedStarted = true
+	check(true) // Native start before the ACK.
+	r.unkeyedStarted = false
+	r.turns = map[string][]catalog.Operation{"": {{State: "accepted"}}}
+	check(true) // ACK before the start notification.
+	old := h.routeContext
+	ev := driver.Event{Source: r.writer.Source(), Seq: 2, Kind: driver.TurnDiagnostic}
+	h.observePiRouteHistory(ev)
+	r.turns = nil
+	check(true) // Idle after a skipped frame is not a history proof.
+	require.That(t, old.RecordedContext(ev.Source.Key, r.tail) != nil && h.routeContext.RecordedContext(ev.Source.Key, r.tail) == nil)
+}
 
 func TestPluginSessionProjection(t *testing.T) {
 	var r sessionRead

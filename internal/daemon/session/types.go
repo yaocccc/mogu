@@ -55,6 +55,10 @@ type historyState struct {
 	serial       uint64
 	active       string
 	entriesCache *snapshotCache
+
+	// Only a complete, unfiltered projection can seed a tail-only update.
+	tailBase *Item
+	tailBusy bool
 }
 
 type Summary struct {

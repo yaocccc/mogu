@@ -2,7 +2,7 @@
 import { archiveSnapshot, availability, nearEnd, useSessionPages } from './list'
 import { call, connection } from '@/stores/connection'
 import { Methods, type SessionSummary } from '@/protocol/types'
-import { computed, onMounted, onUnmounted, watch, ref } from 'vue'
+import { computed, onUnmounted, watch, ref } from 'vue'
 import { routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
 import { daemon, initialLive, logicalSessions } from '@/stores/daemon'
@@ -72,17 +72,14 @@ function scrollScopes(e: WheelEvent) {
   e.preventDefault()
 }
 const archived = computed(() => scope.value === 'archived')
-const search = ref<HTMLInputElement | null>(null)
 const restoring = ref(false)
 const clearing = ref(false)
 let closed = false
-onMounted(() => search.value?.focus())
 onUnmounted(() => { closed = true })
 
 function switchScope(id: Scope) {
   if (restoring.value || clearing.value || preparing.value) return
   scope.value = id
-  search.value?.focus()
 }
 
 const query = computed(() => filter.value.trim())
@@ -200,7 +197,6 @@ async function askClear() {
         await clearArchive(targets, generation)
       } finally {
         clearing.value = false
-        search.value?.focus()
       }
     },
   })
@@ -219,7 +215,6 @@ async function restore(row: HistoryRow): Promise<boolean> {
     return false
   } finally {
     restoring.value = false
-    search.value?.focus()
   }
 }
 
@@ -302,9 +297,7 @@ function scrolled(e: Event) {
       </div>
     </template>
     <input
-      ref="search"
       v-model="filter"
-      autofocus
       :placeholder="t('Search sessions…', '搜索会话…')"
       :disabled="preparing"
       class="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"

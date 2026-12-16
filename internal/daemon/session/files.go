@@ -24,7 +24,7 @@ func ReadFile(path string) (json.RawMessage, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return readEntries(f, path)
+	return readEntries(bufio.NewReaderSize(f, 64*1024), path, 1)
 }
 
 // ReadPreview reads a saved header and entries from one stable descriptor.
@@ -44,7 +44,7 @@ func ReadForkSource(path, id string, selected os.FileInfo) (json.RawMessage, err
 }
 
 func readPreview(path, id string, selected os.FileInfo) (Header, json.RawMessage, error) {
-	header, f, _, opened, err := openPreview(path)
+	header, f, r, opened, err := openPreview(path)
 	if err != nil {
 		return header, nil, err
 	}
@@ -52,10 +52,7 @@ func readPreview(path, id string, selected os.FileInfo) (Header, json.RawMessage
 	if selected != nil && (header.ID != id || !os.SameFile(selected, opened) || opened.Size() < selected.Size()) {
 		return header, nil, errors.New("fork source changed before reading")
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return header, nil, err
-	}
-	entries, err := readEntries(f, path)
+	entries, err := readEntries(r, path, 2)
 	if err != nil {
 		return header, nil, err
 	}
@@ -118,60 +115,74 @@ func checkSessionFileVersion(path string, opened os.FileInfo) error {
 	return nil
 }
 
-// readPreviewEntries scans native history once, retaining raw message and
-// metadata fields for the same branch/projection logic as get_entries.
+type previewHistory struct {
+	entries    []entry
+	leaf       string
+	incomplete bool
+}
+
+// Metadata-only callers need the readable prefix, not replay authority.
 func readPreviewEntries(path string) (Header, []entry, string, error) {
+	header, history, err := readPreviewHistory(path)
+	return header, history.entries, history.leaf, err
+}
+
+// Scan native history once, retaining raw message and metadata fields for
+// the same branch/projection logic as get_entries.
+func readPreviewHistory(path string) (Header, previewHistory, error) {
 	header, f, r, opened, err := openPreview(path)
 	if err != nil {
-		return header, nil, "", err
+		return header, previewHistory{}, err
 	}
 	defer f.Close()
-	var entries []entry
+	var history previewHistory
 	var e entry
 	var budget contextBudget
-	leaf := ""
-	err = readHistory(r, path, 2, func(raw []byte) error {
+	history.incomplete, err = readHistory(r, path, 2, func(raw []byte) error {
 		e = entry{} // Reuse the decode target, never a previous entry's fields.
 		parseErr := json.Unmarshal(raw, &e)
 		if e.Type == "session" {
-			// Extra headers may carry non-entry fields. Validate only their
-			// type and ID, exactly as the get_entries compatibility path does.
-			if parseErr != nil {
-				var h struct{ Type, ID string }
-				return json.Unmarshal(raw, &h)
-			}
-			return nil
+			return errExtraHeader
 		}
 		if parseErr != nil {
 			return parseErr
 		}
 		budget.capture(&e, raw)
-		entries = append(entries, e)
-		leaf = cmp.Or(e.ID, leaf)
+		history.entries = append(history.entries, e)
+		history.leaf = cmp.Or(e.ID, history.leaf)
 		return nil
 	})
 	if err == nil {
 		err = checkSessionFileVersion(path, opened)
 	}
 	if err != nil {
-		return header, nil, "", err
+		return header, previewHistory{}, err
 	}
-	return header, entries, leaf, nil
+	return header, history, nil
 }
 
-func readEntries(source io.Reader, path string) (json.RawMessage, error) {
+func readEntries(r *bufio.Reader, path string, firstLine int) (json.RawMessage, error) {
 	entries := []json.RawMessage{}
 	var leaf *string
-	err := readHistory(bufio.NewReaderSize(source, 64*1024), path, 1, func(raw []byte) error {
+	// ReadPreview has already validated the header. ReadFile also displays
+	// legacy headerless histories, but cannot vouch for their identity.
+	seenHeader := firstLine > 1
+	validHeader := seenHeader
+	incomplete, err := readHistory(r, path, firstLine, func(raw []byte) error {
 		var e struct{ Type, ID string }
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return err
 		}
-		if e.Type != "session" {
-			entries = append(entries, bytes.Clone(raw))
-			if e.ID != "" {
-				leaf = new(e.ID)
+		if e.Type == "session" {
+			if seenHeader || len(entries) != 0 {
+				return errExtraHeader
 			}
+			seenHeader, validHeader = true, e.ID != ""
+			return nil
+		}
+		entries = append(entries, bytes.Clone(raw))
+		if e.ID != "" {
+			leaf = new(e.ID)
 		}
 		return nil
 	})
@@ -179,31 +190,34 @@ func readEntries(source io.Reader, path string) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.Marshal(struct {
-		Entries []json.RawMessage `json:"entries"`
-		LeafID  *string           `json:"leafId"`
-	}{entries, leaf})
+		Entries    []json.RawMessage `json:"entries"`
+		LeafID     *string           `json:"leafId"`
+		Incomplete bool              `json:"moguIncomplete,omitempty"`
+	}{entries, leaf, incomplete || !validHeader})
 }
 
-// Only display previews tolerate an incomplete last record. Callbacks consume
-// the line before the next read reuses its buffer.
-func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte) error) error {
+var errExtraHeader = errors.New("unexpected session header")
+
+// Stop at the first identity boundary or unfinished final record. The saved
+// prefix is still displayable, but cannot establish the current declarations.
+func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte) error) (incomplete bool, readErr error) {
 	var raw []byte
 	var err error
 	for line := firstLine; ; line++ {
 		raw, err = readLine(r, raw[:0], recordLimit, false)
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if parseErr := visit(raw); parseErr != nil {
-				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
-					return nil
+				if parseErr == errExtraHeader || (errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end")) {
+					return true, nil
 				}
-				return fmt.Errorf("%s:%d: %w", path, line, parseErr)
+				return false, fmt.Errorf("%s:%d: %w", path, line, parseErr)
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 }
@@ -393,15 +407,17 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cache
 		if err != nil && !errors.Is(err, io.EOF) {
 			return Summary{}, err
 		}
-		// After the first user message, only session_info can change the
-		// summary. Avoid decoding large tool/assistant payloads. Any JSON
-		// spelling of that type contains its literal string or a Unicode
-		// escape; the latter must still take the full parsing path.
-		if v.FirstMessage != "" && !bytes.Contains(raw, []byte(`"session_info"`)) && !bytes.Contains(raw, []byte(`\u`)) {
+		// After the first user message, only a rename or another session
+		// header matters. Escaped type names still need the full decode.
+		if v.FirstMessage != "" && !bytes.Contains(raw, []byte(`"session`)) && !bytes.Contains(raw, []byte(`\u`)) {
 			continue
 		}
 		var e entry
-		if json.Unmarshal(raw, &e) != nil {
+		parseErr := json.Unmarshal(raw, &e)
+		if e.Type == "session" {
+			break
+		}
+		if parseErr != nil {
 			continue
 		}
 		if e.Type == "session_info" {

@@ -45,6 +45,13 @@ const daemonName = computed(() => {
   const p = elsewhere.value ? profileById(chatId()) : currentProfile()
   return p ? profileLabel(p) : daemon.info?.hostname || hostPort(connection.url)
 })
+/**
+ * With the drawer closed on a narrow window nothing else names the host, so
+ * a session from another daemon shows its short name; the workspace's own
+ * sessions stay unlabeled.
+ */
+const hostTag = computed(() => narrow.value && elsewhere.value ? daemonName.value : '')
+const hostTitle = computed(() => daemonName.value + (workspaceName.value ? t(' · workspace on ', ' · 工作区在 ') + workspaceName.value : ''))
 const workspaceName = computed(() => {
   const p = currentProfile()
   return p ? profileLabel(p) : ''
@@ -90,6 +97,12 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
     <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1" :class="ui.sidebarSide === 'left' && 'md:-ml-2'" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
+        <span
+          v-if="hostTag"
+          class="min-w-0 max-w-[40%] shrink-[2] truncate rounded-control bg-line/30 px-1.5 text-caption text-muted"
+          :title="hostTitle"
+          data-testid="header-host"
+        ><bdi>{{ hostTag }}</bdi></span>
         <span
           v-if="!narrow && where"
           class="min-w-0 max-w-[45%] shrink-[2] truncate text-left font-mono text-meta text-dim [direction:rtl]"

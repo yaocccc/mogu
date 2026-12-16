@@ -232,6 +232,12 @@ func description(s string) string {
 	}
 	// Fold only ordinary line breaks and tabs; other controls stay unsafe.
 	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
+	if driver.PrivateText(s) {
+		return ""
+	}
+	// Check again after folding Unicode spaces such as U+00A0, which can
+	// otherwise split a token from its assignment.
+	s = strings.Join(strings.Fields(s), " ")
 	words := strings.Split(s, " ")
 	for i, w := range words {
 		if strings.Contains(w, "/") && publicSlash.MatchString(strings.TrimRight(strings.TrimLeft(w, `'"(`), `'"),.;:`)) {
@@ -242,7 +248,6 @@ func description(s string) string {
 	if pathChar.MatchString(strings.Join(words, " ")) || driver.PrivateText(s) {
 		return ""
 	}
-	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 512 {
 		n := 512 - len("…")
 		for !utf8.RuneStart(s[n]) {

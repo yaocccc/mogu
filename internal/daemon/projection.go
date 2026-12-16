@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -24,10 +23,10 @@ func (h *handle) apply(batch []rpc.Event) {
 	changed, settled := false, false
 	now := time.Now()
 	for _, ev := range batch {
-		if errors.Is(ev.Err, rpc.ErrFrameTooLarge) {
+		if diagnostic := ev.FrameDiagnostic(); diagnostic != "" {
 			h.rev++ // A missing event may have overtaken an in-flight snapshot.
 			h.piHistoryGap = true
-			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "warning", Message: rpc.ErrFrameTooLarge.Error() + "; skipped a frame, displayed history may be incomplete"})
+			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "warning", Message: diagnostic + "; skipped a frame, displayed history may be incomplete"})
 			continue
 		}
 		if ev.Err != nil {

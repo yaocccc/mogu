@@ -133,7 +133,11 @@ func (s *Server) hasPiAlias(v catalog.Logical, ms []catalog.Member) bool {
 	return len(ms) == 1 && !v.Hidden && s.legacyPath(ms[0]) != ""
 }
 func (s *Server) legacyVisible(v catalog.Logical, ms []catalog.Member) bool {
-	return s.hasPiAlias(v, ms) && s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key)
+	return s.legacyVisibleContext(s.ctx, v, ms)
+}
+
+func (s *Server) legacyVisibleContext(ctx context.Context, v catalog.Logical, ms []catalog.Member) bool {
+	return s.hasPiAlias(v, ms) && s.index.CompatiblePi(ctx, v.ID, ms[0].Key)
 }
 
 func (s *Server) pureMember(ctx context.Context, v catalog.Logical) (catalog.Member, error) {
@@ -141,7 +145,7 @@ func (s *Server) pureMember(ctx context.Context, v catalog.Logical) (catalog.Mem
 	if err != nil {
 		return catalog.Member{}, err
 	}
-	if !s.legacyVisible(v, ms) {
+	if !s.legacyVisibleContext(ctx, v, ms) {
 		return catalog.Member{}, logicalUnavailable("logical_session_required")
 	}
 	return ms[0], nil
@@ -188,6 +192,10 @@ func readsHistory(method string) bool {
 // Called before legacy operations addressed by a known handle (not just open).
 // A logical-only reader must never fall through to ensureLive/legacy fork.
 func (s *Server) handleAccess(p *peer, h *handle, method string) error {
+	return s.handleAccessContext(p.ctx, p, h, method)
+}
+
+func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, method string) error {
 	// Dropping one's own subscription discloses no history and grants no
 	// writer. In particular a previous reader must be able to release a view
 	// after its membership changed.
@@ -204,7 +212,7 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 			if h.availability != "available" {
 				return logicalUnavailable(h.availability)
 			}
-			ms, err := s.index.Members(p.ctx, h.logicalID)
+			ms, err := s.index.Members(ctx, h.logicalID)
 			if err != nil {
 				return err
 			}
@@ -238,7 +246,7 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 		return nil
 	}
 	if id != "" {
-		v, err := s.index.Get(p.ctx, id)
+		v, err := s.index.Get(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -251,11 +259,11 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 		// reads the source and writes a new file; it never takes the writer.
 		aliasOnly := method == proto.MethodSessionDialog || p.routes.Load() &&
 			(reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue || method == proto.MethodSessionFork)
-		ms, e := s.index.Members(p.ctx, id)
+		ms, e := s.index.Members(ctx, id)
 		if e != nil {
 			return e
 		}
-		if !s.hasPiAlias(v, ms) || !aliasOnly && !s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key) {
+		if !s.hasPiAlias(v, ms) || !aliasOnly && !s.index.CompatiblePi(ctx, v.ID, ms[0].Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil
@@ -271,7 +279,7 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 			return err
 		}
 		if st.Size() > 0 {
-			return s.checkFileAccess(p.ctx, h.file)
+			return s.checkFileAccess(ctx, h.file)
 		}
 	}
 	return nil

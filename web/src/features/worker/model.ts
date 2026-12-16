@@ -66,6 +66,7 @@ function taskFrom(m: Obj, position: number) {
     activities: arr(m.activities).map(activity).filter((a): a is WorkerActivity => !!a),
     toolCalls: num(m, 'toolCalls'),
     recorded: !!obj(m.transcript), // A recording descriptor is present.
+    transcriptId: str(obj(m.transcript)?.id),
     raw: m, // Original input for the brief page.
   }
   const terminal = str(result?.status)

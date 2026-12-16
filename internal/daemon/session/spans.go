@@ -104,6 +104,28 @@ type ProjectedSpan struct {
 	ItemEntries  []string
 	MessageCount int
 	RouteContext *RouteContext `json:"-"`
+
+	// Only a verified whole-route projection can attest a native leaf
+	// beyond the last public record. Never carry this grant in History.
+	nonMessageBase *RouteContext
+	proofOnly      *RouteContext
+}
+
+// RoutePrefix preserves the authenticated cursor even when the optional
+// replay could not retain measurements for the whole branch.
+func (s ProjectedSpan) RoutePrefix() *RouteContext {
+	if s.RouteContext != nil {
+		return s.RouteContext
+	}
+	return s.proofOnly
+}
+
+// VerifiedNonMessageLeaf binds a display-only cursor to this exact read's
+// prefix and branch. A missing public record alone is not proof of a leaf.
+func (p SnapshotPreparation) VerifiedNonMessageLeaf(key driver.NativeKey, row ProjectedSpan) bool {
+	r := row.RoutePrefix()
+	return row.Err == nil && row.nonMessageBase != nil && row.nonMessageBase == p.wholeRoute &&
+		r != nil && r.key == key && r.through == row.History.Through && r.fingerprint == row.History.Fingerprint
 }
 
 // Histories extracts plaintext only when every requested interval was
@@ -350,6 +372,15 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			}
 			if route != nil {
 				result.RouteContext = tree.routeContext(entries, idx, route, result.History)
+				if result.RouteContext == nil && end != "" {
+					result.proofOnly = &RouteContext{key: route.key, through: end, fingerprint: result.History.Fingerprint}
+				}
+				if suffixEnd > 0 {
+					tip := entries[idx[end]]
+					if tip.Type != "" && tip.Type != "message" && tip.Message == nil {
+						result.nonMessageBase = route
+					}
+				}
 			}
 			// The authenticated path is already leaf-first.
 			tree.path = tree.path[:suffixEnd]

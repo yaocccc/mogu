@@ -40,7 +40,7 @@ func PrivateText(s string) bool {
 	return false
 }
 
-var privateText = regexp.MustCompile(`(?i)[\pC\p{Zl}\p{Zp}]|--(?:pass|auth|token|cookie)\b|password|passwd|passphrase|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\bbasic\s+[\w+=-]{8,}|(?:token|key|pwd|auth|cookie)\s*["']?\s*[:=]|(?:access|refresh)[ _-]?token|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{6,}|密码|密钥|口令|助记词|凭据|www\.|\b(?:mailto|data|file|https?|wss?|ftp|ssh):|\S@\S`)
+var privateText = regexp.MustCompile(`(?i)[\pC\p{Zl}\p{Zp}]|--(?:pass|auth|token|cookie)\b|password|passwd|passphrase|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\bbasic\s+[\w+=-]{8,}|(?:token|key|pwd|auth|cookie)\s*["']?\s*[:=]|(?:access|refresh)[ _-]?token|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|(?:\b|__)(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{6,}|密码|密钥|口令|助记词|凭据|www\.|\b(?:mailto|data|file|https?|wss?|ftp|ssh):|\S@\S`)
 
 var longRun = regexp.MustCompile(`[\w=+-]{32,}`)
 

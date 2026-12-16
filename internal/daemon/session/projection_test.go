@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func assertFreshProjection(t *testing.T, s *State) {
@@ -28,6 +29,59 @@ func assertFreshProjection(t *testing.T, s *State) {
 	fresh.project()
 	if fresh.MessageCount != s.MessageCount || !reflect.DeepEqual(fresh.Items, s.Items) {
 		t.Fatalf("cached projection differs from fresh projection\ncached=%+v\nfresh=%+v", s.Items, fresh.Items)
+	}
+}
+
+func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
+	var s State
+	s.SetExtensionProjection(&sessionview.State{})
+	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}]}`)))
+	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
+	var working WorkingState
+	now := time.Unix(1, 0)
+	s.ApplyLiveBatch([]json.RawMessage{json.RawMessage(`{"type":"agent_start"}`), delta}, &working, now)
+	old, checkpoint := s.Items, s.Detached()
+	s.ApplyLiveBatch([]json.RawMessage{delta, delta}, &working, now)
+	if old[2].Text != "a" || checkpoint.live[2].msg.stream[0].Text != "a" ||
+		checkpoint.live[2].projection.blocks[0].item.Text != "a" {
+		t.Fatal("mutated published or checkpointed tail")
+	}
+	if !reflect.DeepEqual(old[:2], s.Items[:2]) || s.Items[2].Text != "aaa" || working.Parts[0].text != 3 {
+		t.Fatal("batch changed the prefix or lost a delta")
+	}
+	assertFreshProjection(t, &s)
+
+	// Busy can change without a transcript projection. The next delta must
+	// recompute the tool's running flag, not copy a stale prefix.
+	s.Busy = false
+	s.Apply(delta)
+	assertFreshProjection(t, &s)
+	if !old[1].Running || s.Items[1].Running || s.Items[2].Text != "aaaa" {
+		t.Fatal("stale or mutated tool state")
+	}
+}
+
+type tailVisibility struct {
+	sessionview.State
+	hideUser bool
+}
+
+func (v *tailVisibility) HideMessage(role, _ string) bool { return v.hideUser && role == "user" }
+
+func TestApplyTailRechecksVisibility(t *testing.T) {
+	var s State
+	policy := &tailVisibility{}
+	s.SetExtensionProjection(policy)
+	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"}]}`)))
+	streamTestDelta(&s, "thinking_delta", 0, "one")
+	old := s.Items
+	for _, hidden := range []bool{false, true, false} {
+		policy.hideUser = hidden
+		streamTestDelta(&s, "thinking_delta", 0, "!")
+		assertFreshProjection(t, &s)
+	}
+	if old[1].Thinking != "one" || s.Items[1].Thinking != "one!!!" || s.Items[1].MessageIndex != 2 {
+		t.Fatal("lost thinking or changed an earlier projection")
 	}
 }
 

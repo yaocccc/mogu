@@ -403,37 +403,23 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = logicalUnavailable("binding_closing")
 			break
 		}
+		if h.routes.stopping {
+			err = driver.ErrBusy
+			break
+		}
+		pending := h.routes.sending != nil && h.routes.sending.op.State != "send_attempting"
+		if !pending && h.usesController() && h.routes.writer != nil {
+			h.abortRouteWriter(p, f)
+			return
+		}
 		h.routes.unverifiedTurn = ""
 		h.routes.paused = true
-		if h.routes.sending != nil && h.routes.sending.op.State != "send_attempting" {
+		if pending {
 			err = logicalUnavailable("dispatch_pending")
 			break
 		}
 		if !h.usesController() {
 			h.request(p, f)
-			return
-		}
-		if w := h.routes.writer; w != nil {
-			var ready chan struct{}
-			if h.routes.sending != nil {
-				ready = h.routes.sending.admitted
-			}
-			check := h.stopGuard(w, f.ref)
-			h.ops.Go(func() {
-				if ready != nil {
-					select {
-					case <-ready:
-					case <-p.ctx.Done():
-						p.reply(f.ID, nil, p.ctx.Err())
-						return
-					}
-				}
-				e := w.StopChecked(p.ctx, check)
-				if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
-					e = logicalUnavailable("stale_operation")
-				}
-				p.reply(f.ID, nil, routeError(e))
-			})
 			return
 		}
 	case proto.MethodSessionClose:

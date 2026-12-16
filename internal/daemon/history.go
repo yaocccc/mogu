@@ -307,17 +307,9 @@ func (h *handle) emitPatch(patch proto.Patch) {
 			w.chunk = nil
 			if !h.prepareWindowPatch(&p, w) {
 				w.rememberTail(0, nil)
-				// Streaming a single oversized final item is common. Replace just
-				// its marker, rather than resubscribing for every new token.
-				if len(p.Deltas) == 1 && p.Items == nil && p.Deltas[0].Index == len(h.snapshot.Items)-1 {
-					i := p.Deltas[0].Index
-					if n := h.itemSize(i); n+2 > w.budget {
-						q := p
-						q.Deltas = nil
-						q.Items = &proto.ItemsPatch{Start: i, Items: []view.Item{deferredItem(h.snapshot.Items[i], n, w.budget)}}
-						peer.send(event(proto.EventSessionPatch, q))
-						continue
-					}
+				if q, ok := h.deferredTailPatch(patch, p, w); ok {
+					peer.send(event(proto.EventSessionPatch, q))
+					continue
 				}
 				if reset.data == nil {
 					reset = event(proto.EventSessionPatch, proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision})
@@ -339,6 +331,36 @@ func (h *handle) emitPatch(patch proto.Patch) {
 		}
 		peer.send(*frame)
 	}
+}
+
+// Streaming a single oversized final item is common, whether by append deltas
+// or by whole-item replacements of a running tool. Replace just its marker,
+// rather than resubscribing for every update. The original patch must change
+// only that final item, so every earlier item in the client window stays exact.
+// Any other oversized change, including a summary or several items, resets.
+func (h *handle) deferredTailPatch(orig, p proto.Patch, w *transcriptWindow) (proto.Patch, bool) {
+	last := len(h.snapshot.Items) - 1
+	switch {
+	case orig.Items == nil && len(orig.Deltas) == 1 && orig.Deltas[0].Index == last:
+	case orig.Items != nil && len(orig.Deltas) == 0 && orig.Items.Start == last && len(orig.Items.Items) == 1:
+	default:
+		return p, false
+	}
+	item := h.snapshot.Items[last]
+	if w.lazyToolDetails && summarizeTool(item) {
+		return p, false
+	}
+	n := h.itemSize(last)
+	if n+2 <= w.budget {
+		return p, false
+	}
+	marker := deferredItem(item, n, w.budget)
+	if len(marshal(marker))+2 > w.budget {
+		return p, false
+	}
+	p.Deltas = nil
+	p.Items = &proto.ItemsPatch{Start: last, Items: []view.Item{marker}}
+	return p, true
 }
 
 func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {

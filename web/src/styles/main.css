@@ -96,6 +96,17 @@
     max-height: max(6rem, 50% - 3rem);
   }
 
+  /* A hairline above every visible sidebar part except the first. Parts are
+     siblings in the list; the flexible spacer is not one, so the line still
+     sits right above the next part, and hidden parts render no element. */
+  .mg-sidebar-part ~ .mg-sidebar-part {
+    margin-top: 0.25rem;
+    border-top: 1px solid var(--mg-line);
+    > :first-child {
+      margin-top: inherit;
+    }
+  }
+
   .mg-sidebar-entry {
     @apply relative flex h-row w-full min-w-0 items-center pl-3 pr-2.5 text-left text-control max-md:h-11;
   }

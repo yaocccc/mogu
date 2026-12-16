@@ -8,9 +8,9 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"time"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -36,7 +36,7 @@ type sessionRead struct {
 }
 
 // Actor only. Read the owner of the displayed history, never the next route.
-func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
+func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) sessionRead {
 	s := h.snapshot
 	m, r := s.Meta, &h.routes
 	// An unbound legacy file would require a fresh header probe in
@@ -44,7 +44,7 @@ func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
 	if h.logicalID == "" && h.creation == nil && h.s.index != nil {
 		return sessionRead{}
 	}
-	if !h.pluginReadable(p, epoch) || s.Revision == 0 || s.ItemBase != 0 || m.Session != h.id ||
+	if !h.pluginReadable(ctx, p, epoch) || s.Revision == 0 || s.ItemBase != 0 || m.Session != h.id ||
 		m.BindingEpoch != epoch || m.Phase != h.phase || m.NativeID != h.state.ID || m.LogicalID != h.logicalID ||
 		m.Source != h.source || m.Availability != h.availability || m.Availability != "" && m.Availability != "available" {
 		return sessionRead{}
@@ -72,10 +72,18 @@ func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
 			return sessionRead{}
 		}
 	case h.usesController():
-		b.partial = b.partial || len(s.Items) > r.stableN
+		b.partial = b.partial || h.piRoutePending != 0 || len(s.Items) > r.stableN
 		b.key = h.coldMember.Key
 		if b.key.ID == "" || b.key.ID != m.NativeID {
 			return sessionRead{}
+		}
+		// Pi's agent_start and its prompt receipt can arrive in either
+		// order, both before any display change. Fence publication, not the
+		// private prefix needed for the next verified history append.
+		if b.key.Kind == "pi" && r.writer != nil {
+			b.partial = b.partial || r.unkeyedStarted || len(r.turns[""]) > 0 ||
+				r.sending != nil && r.sending.op.State == "send_attempting" ||
+				r.acceptedDebt != nil && !pi.PromptHandled(r.acceptedDebt.receipt)
 		}
 		if !b.partial && len(s.Items) == r.stableN && h.client == nil && h.wholePiRoute(b.key) {
 			b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
@@ -104,40 +112,25 @@ func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
 }
 
 func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) (json.RawMessage, string) {
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
 	defer cancel()
-	// Unlike askActor's post, waiting to hand off the job must also fit
-	// within the read budget, leaving time for the command's Lua fallback.
 	capture := func() sessionRead {
-		done := make(chan sessionRead, 1)
-		select {
-		case <-ctx.Done():
-		case <-h.done:
-		case <-h.s.ctx.Done():
-		case h.jobs <- func() {
-			r := h.sessionRead(p, epoch)
-			if source != plugin.SnapshotContext {
-				r.stamp.recorded = nil
-			}
-			done <- r
-		}:
-			select {
-			case result := <-done:
-				return result
-			case <-ctx.Done():
-			}
+		r := h.sessionReadContext(ctx, p, epoch)
+		if source != plugin.SnapshotContext {
+			r.stamp.recorded = nil
 		}
-		return sessionRead{}
+		return r
 	}
-	before := capture()
-	if before.snap.Revision == 0 || p.ctx.Err() != nil {
+	before, ok := capturePlugin(ctx, h, capture)
+	if !ok || before.snap.Revision == 0 || p.ctx.Err() != nil {
 		return nil, "unavailable"
 	}
 	raw, err := before.aggregate(ctx)
 	if err != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
-	if capture().stamp != before.stamp || h.s.lookupHandle(h.id) != h || p.ctx.Err() != nil || ctx.Err() != nil {
+	after, ok := capturePlugin(ctx, h, capture)
+	if !ok || after.stamp != before.stamp || h.s.lookupHandle(h.id) != h || p.ctx.Err() != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
 	return raw, ""

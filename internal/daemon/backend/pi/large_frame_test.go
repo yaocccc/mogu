@@ -12,11 +12,13 @@ import (
 func TestLargeFrameIsNotTerminalEvidence(t *testing.T) {
 	var run runEvents
 	run.translate([]byte(`{"type":"agent_start"}`))
-	e, ok, err := run.translateFrame(rpc.Event{Err: rpc.ErrFrameTooLarge})
-	if err != nil || !ok || e.Kind != driver.TurnDiagnostic || !run.active {
-		t.Fatalf("oversized frame: %+v %v", e, err)
+	for _, loss := range []error{rpc.ErrFrameTooLarge, rpc.ErrInvalidFrame} {
+		e, ok, err := run.translateFrame(rpc.Event{Err: loss})
+		if err != nil || !ok || e.Kind != driver.TurnDiagnostic || e.Text != loss.Error() || e.Dialog != nil || !run.active {
+			t.Fatalf("lost frame: %+v %v", e, err)
+		}
 	}
-	e, ok, err = run.translateFrame(rpc.Event{Data: []byte(`{"type":"agent_settled","aborted":true}`)})
+	e, ok, err := run.translateFrame(rpc.Event{Data: []byte(`{"type":"agent_settled","aborted":true}`)})
 	if err != nil || !ok || e.Kind != driver.TurnEnded || e.Outcome != driver.TurnInterrupted {
 		t.Fatalf("subsequent settlement: %+v %v", e, err)
 	}

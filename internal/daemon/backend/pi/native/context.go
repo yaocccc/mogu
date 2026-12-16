@@ -122,6 +122,14 @@ func retained(path []Entry) (start, checkpoint int, partial bool) {
 // Replay reads a bounded, validated root-to-leaf path. Apply the last valid
 // edit to each message's counts, never to the cached projection or transcript.
 func Replay(path []Entry) *driver.ContextBreakdown {
+	result, _ := ReplayPrefix(path)
+	return result
+}
+
+// ReplayPrefix distinguishes an authenticated path with no effective system
+// declaration (nil, true) from a failed replay. Only this replay knows which
+// declarations survived the last compaction.
+func ReplayPrefix(path []Entry) (*driver.ContextBreakdown, bool) {
 	out := &breakdown{}
 	out.Categories = make(map[string]int)
 	start, checkpoint, partial := retained(path)
@@ -162,7 +170,7 @@ func Replay(path []Entry) *driver.ContextBreakdown {
 				continue
 			}
 			if edited || (len(e.SystemMessage) != 0 && !prompt.apply(e.SystemMessage)) {
-				return nil
+				return nil, false
 			}
 			out.add("compacted", chars(e.Summary))
 		case "branch_summary":
@@ -174,7 +182,7 @@ func Replay(path []Entry) *driver.ContextBreakdown {
 			if e.Role == "system" {
 				// Even retained system messages are folded into the checkpoint.
 				if i > checkpoint && (edited || !prompt.apply(e.Message)) {
-					return nil
+					return nil, false
 				}
 				continue
 			}
@@ -188,12 +196,12 @@ func Replay(path []Entry) *driver.ContextBreakdown {
 			out.message(e)
 		}
 	}
-	if !prompt.seen {
-		return nil
-	}
 	out.Partial = out.Partial || len(edits) != 0
+	if !prompt.seen {
+		return nil, !out.Partial
+	}
 	prompt.finish(out)
-	return &out.ContextBreakdown
+	return &out.ContextBreakdown, true
 }
 
 type breakdown struct{ driver.ContextBreakdown }

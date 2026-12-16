@@ -4,12 +4,15 @@ import (
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
-func (r *routeState) inFlight() bool        { return r.compact != nil || r.sending != nil || len(r.turns) > 0 }
+func (r *routeState) inFlight() bool {
+	return r.stopping || r.compact != nil || r.sending != nil || len(r.turns) > 0
+}
 func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
 func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || len(r.terminalDebt) > 0 }
 func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
@@ -29,9 +32,33 @@ func (h *handle) logicalTransition() bool {
 func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
+
+// Pi has no turn ID. The first accepted operation identifies the run even
+// when more steers join it. A terminal run stays in turns until idle is proven.
+func (r *routeState) piSteerTarget() string {
+	ops := r.turns[""]
+	if len(ops) == 0 || r.settle != nil || r.stopping || r.bindingClosing() {
+		return ""
+	}
+	return ops[0].ID
+}
+
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	r := &h.routes
-	return !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	if r.writer != nil && r.writer.Source().Key.Kind == "pi" && r.piSteerTarget() == "" {
+		return false
+	}
+	return !r.stopping && !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+}
+
+func (h *handle) routeCapabilities(i driver.Instance) driver.Capabilities {
+	caps := i.Capabilities
+	// Pi can retain a follow-up after abort. Only the primary Pi alias
+	// can withdraw it with clear_queue and reconcile the queued receipt.
+	if h.usesController() && i.Kind == "pi" {
+		caps.FollowUp = false
+	}
+	return caps
 }
 func (h *handle) routePresentation() (string, []string) {
 	r := &h.routes
@@ -103,10 +130,11 @@ func (h *handle) routePresentation() (string, []string) {
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {
 		if i, e := h.s.backends.Writer(source); e == nil {
-			if i.Capabilities.Steer {
+			caps := h.routeCapabilities(i)
+			if caps.Steer {
 				intents = append(intents, "steer")
 			}
-			if i.Capabilities.FollowUp {
+			if caps.FollowUp {
 				intents = append(intents, "followUp")
 			}
 		}

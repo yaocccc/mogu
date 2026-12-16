@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,6 +62,24 @@ func pluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, st
 				return raw
 			}
 		}
+	}
+}
+
+func TestPluginSessionContextColdPrefix(t *testing.T) {
+	h, read := pluginContextFixture(t)
+	h.s.cfg.AgentDir = t.TempDir()
+	path := filepath.Join(t.TempDir(), "preview.jsonl")
+	h.file, h.state.File, h.snapshot.Meta.File = path, path, path
+	const body = `{"type":"session","id":"native"}
+{"type":"message","id":"u","message":{"role":"user","content":"saved"}}
+`
+	for _, tail := range []string{`{"type":"session","id":"other"}`, `{"type":"message"`, ""} {
+		require.NoError(t, os.WriteFile(path, []byte(body+tail), 0600))
+		require.NoError(t, h.preview())
+		h.snapshot.Items = h.state.Items
+		var got sessionStats
+		require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
+		require.That(t, got.Partial == (tail != "") && got.Recorded == nil && got.Groups["user"].Count == 1)
 	}
 }
 

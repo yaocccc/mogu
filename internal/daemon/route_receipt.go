@@ -8,6 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -67,6 +68,30 @@ func (h *handle) notifySubmitter(j *routeInput) {
 
 func (h *handle) routeNotWritten(j *routeInput, reason string) {
 	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
+}
+
+// A closed writer's callback can only supply evidence for its own send.
+// Never attach it to a live turn or repeat the submitter's reply.
+func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt) {
+	if h.routes.sending == j && h.routes.writer == w && h.routes.epoch == w.Source().Epoch {
+		h.finishRoute(j, r, "")
+		return
+	}
+	d := h.routes.acceptedDebt
+	if d == nil || !d.waiting || d.op.ID != j.op.ID || d.writer != w || d.epoch != w.Source().Epoch {
+		return
+	}
+	if r.State == driver.Accepted && r.TurnID != "" {
+		d.waiting, d.writer, d.receipt = false, nil, r
+		h.retryAccepted()
+		return
+	}
+	h.routes.acceptedDebt = nil
+	if d.op.State == "send_attempting" { // writer_closed itself failed to persist
+		_ = h.writeTerminal(j, "unknown", "", "writer_closed")
+	}
+	h.reconcilePiTail()
+	h.publish()
 }
 
 // finishRoute translates the native send result into an operation receipt.
@@ -252,7 +277,7 @@ func (h *handle) interruptRouteOperations() error {
 	h.routes.notice = nil
 	h.routes.piQueued = nil
 	h.clearRouteSettlement()
-	if d := h.routes.acceptedDebt; d != nil {
+	if d := h.routes.acceptedDebt; d != nil && !d.waiting {
 		d.lost = true
 		h.retryAccepted()
 		if h.routes.acceptedDebt != nil {
@@ -267,6 +292,20 @@ func (h *handle) interruptRouteOperations() error {
 			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
 		}
 		delete(h.routes.turns, turn)
+	}
+	// Only writeBound sets admitted, after send_attempting. A Codex result is
+	// still due: fence release-time reconciliation without retaining the input.
+	// Transfers commit their segment and receipt separately from this path.
+	j, w := h.routes.sending, h.routes.writer
+	if j != nil && j.admitted != nil && !j.redirected && !h.routes.transition.Load() &&
+		w != nil && w.Source().Key.Kind == "codex" && w.Source().Epoch == h.routes.epoch {
+		h.routes.sending = nil
+		e := h.advance(j, "unknown", "", "writer_closed")
+		h.routes.acceptedDebt = &acceptedDebt{op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch, lost: true, waiting: true}
+		j.respond(statusOf(j.op), e)
+		if e != nil {
+			return e
+		}
 	}
 	if len(h.routes.terminalDebt) > 0 {
 		return catalog.ErrUnresolved

@@ -31,7 +31,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	pid, _ := e.piCalls(t)
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
 	m = e.w.snapshot(h).Meta
-	if m.BindingEpoch == epoch || !slices.Contains(m.Intents, "steer") || !slices.Contains(m.Intents, "followUp") {
+	if m.BindingEpoch == epoch || !slices.Equal(m.Intents, []string{"next", "steer"}) {
 		t.Fatal(m)
 	}
 	check := func(method string, v any, reason string) {

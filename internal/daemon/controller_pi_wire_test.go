@@ -106,6 +106,94 @@ func TestControllerPiSettlement(t *testing.T) {
 	e.await(t, "run", "completed")
 	e.await(t, "dependent", "completed")
 }
+func TestControllerPiSteerPendingIdle(t *testing.T) {
+	e, m := controllerPi(t)
+	h, v := m.Session, m.SelectionVersion
+	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
+	require.That(t, slices.Equal(e.w.snapshot(h).Meta.Intents, []string{"next", "steer"}), "missing active steer")
+	pid, _ := e.piCalls(t)
+	gate := filepath.Join(e.root, "hold-controller-idle")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+	waitFor(t, 2*time.Second, "idle probe", func() bool {
+		_, err := os.Stat(filepath.Join(e.root, "controller-idle-probed"))
+		return err == nil
+	})
+	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
+	})
+	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "late", Intent: "steer", Text: "too late"}
+	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
+	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "active_route_mismatch", er)
+	_, inputs := e.piCalls(t)
+	require.That(t, slices.Equal(inputs, []string{"/controller-hold"}) && e.op("run").State == "accepted", inputs)
+	e.submit(h, e.pi, "next", "queued", v, "queued")
+	require.NoError(t, os.Remove(gate))
+	e.await(t, "run", "completed")
+	e.await(t, "next", "completed")
+}
+
+func TestControllerPiAbortQueue(t *testing.T) {
+	e, m := controllerPi(t)
+	t.Setenv("MOGU_TEST_BRIDGE", "") // idle falls back to pendingMessageCount
+	h, v := m.Session, m.SelectionVersion
+	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
+	meta := e.w.snapshot(h).Meta
+	require.That(t, slices.Equal(meta.Intents, []string{"next", "steer"}), meta.Intents)
+	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "later", Intent: "followUp", Text: "unrecoverable"}
+	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
+	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "unsupported_intent", er)
+	in.OperationID, in.Intent, in.Text = "steer", "steer", "steer once"
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
+	require.That(t, op.State == "accepted", op)
+	// A rejected followUp must not even reserve its operation ID.
+	e.submit(h, e.pi, "later", "after", v, "queued")
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "run"}, nil)
+	e.await(t, "run", "failed")
+	e.await(t, "steer", "failed")
+	require.That(t, e.w.snapshot(h).Meta.QueuePaused && e.op("later").State == "queued", "abort did not pause next")
+	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
+	e.await(t, "later", "completed")
+	_, calls := e.piCalls(t)
+	require.That(t, slices.Equal(calls, []string{"/controller-hold", "steer once", "after"}), calls)
+}
+
+func TestControllerPiStaleAbort(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run("paused="+strconv.FormatBool(paused), func(t *testing.T) {
+			e, m := controllerPi(t)
+			h, v := m.Session, m.SelectionVersion
+			e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
+			pid, _ := e.piCalls(t)
+			if paused {
+				op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "reject", Intent: "steer", Text: "/reject-steer"})
+				require.That(t, op.State == "failed" && e.w.snapshot(h).Meta.QueuePaused, op)
+			}
+			e.submit(h, e.pi, "later", "after", v, "queued")
+			gate := filepath.Join(e.root, "hold-controller-idle")
+			require.NoError(t, os.WriteFile(gate, nil, 0600))
+			epoch := e.w.snapshot(h).Meta.BindingEpoch
+			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+			waitFor(t, 2*time.Second, "controller idle probe", func() bool {
+				_, err := os.Stat(filepath.Join(e.root, "controller-idle-probed"))
+				return err == nil
+			})
+			er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch}), nil)
+			require.That(t, er != nil && er.Reason == "stale_operation", er)
+			require.That(t, e.op("run").State == "accepted" && e.op("later").State == "queued", "advanced without idle")
+			require.NoError(t, os.Remove(gate))
+			e.await(t, "run", "completed")
+			meta := e.w.snapshot(h).Meta
+			require.That(t, meta.QueuePaused == paused, meta)
+			if paused {
+				require.That(t, e.op("later").State == "queued", "lost independent pause")
+				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
+			}
+			e.await(t, "later", "completed")
+		})
+	}
+}
+
 func TestControllerPiHandled(t *testing.T) {
 	e, m := controllerPi(t)
 	before := e.w.snapshot(m.Session)

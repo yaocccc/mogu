@@ -4,20 +4,38 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Allow a 256 MiB session plus framing and RPC metadata. LF is not counted.
 const nativeFrameLimit = 272 << 20
 
-// ErrFrameTooLarge is a lost frame, not a command rejection or a process exit.
-var ErrFrameTooLarge = fmt.Errorf("Pi stdout frame exceeds %d MiB", nativeFrameLimit>>20)
+const frameFragmentSize = 64 << 10
+
+// A lost frame is neither a command rejection nor a process exit.
+var (
+	ErrFrameTooLarge = fmt.Errorf("Pi stdout frame exceeds %d MiB", nativeFrameLimit>>20)
+	ErrInvalidFrame  = errors.New("invalid Pi stdout frame")
+)
+
+// FrameDiagnostic returns only local, safe text for a recoverable loss.
+func (e Event) FrameDiagnostic() string {
+	switch {
+	case errors.Is(e.Err, ErrFrameTooLarge):
+		return ErrFrameTooLarge.Error()
+	case errors.Is(e.Err, ErrInvalidFrame):
+		return ErrInvalidFrame.Error()
+	}
+	return ""
+}
 
 // ReadSlice keeps the common case small. Own full fragments and join them
 // just once, without keeping a high-water buffer for the life of the process.
 func (c *Client) readFrames(limit int) error {
-	r := bufio.NewReaderSize(c.stdout, 64<<10)
+	r := bufio.NewReaderSize(c.stdout, frameFragmentSize)
 	var chunks [][]byte
 	var size int
 	for {
@@ -30,7 +48,7 @@ func (c *Client) readFrames(limit int) error {
 				prefix = chunks[0]
 			}
 			chunks = nil
-			c.oversizedFrame(prefix)
+			c.lostFrame(prefix, ErrFrameTooLarge)
 			// Resynchronize without allocating or treating the tail as another
 			// message. A genuine read failure is still terminal.
 			for err == bufio.ErrBufferFull {
@@ -60,51 +78,81 @@ func (c *Client) readFrames(limit int) error {
 	}
 }
 
-func (c *Client) oversizedFrame(prefix []byte) {
-	if id := responseID(prefix); id != "" {
+func (c *Client) lostFrame(raw []byte, reason error) {
+	if id, command := responseHeader(raw[:min(len(raw), frameFragmentSize)]); id != "" {
 		c.mu.Lock()
-		call := c.pending[id]
+		call, ok := c.pending[id]
 		c.mu.Unlock()
-		select {
-		case call.ch <- reply{err: ErrFrameTooLarge}:
-			return
-		default:
+		if ok && (command == "" || command == call.command) {
+			select {
+			case call.ch <- reply{err: reason}:
+				return
+			default:
+			}
 		}
 	}
-	c.emit(Event{Err: ErrFrameTooLarge})
+	// A burst of garbage must not fill the event queue ahead of an ACK.
+	// Coalesce until the next decoded frame, but always check pending calls first.
+	if reason == ErrInvalidFrame {
+		if c.invalidBurst {
+			return
+		}
+		c.invalidBurst = true
+	}
+	c.emit(Event{Err: reason})
 }
 
-// Only inspect the first reader fragment. Pi normally writes the envelope
-// before data. Never infer a call from a nested object or a partial string.
-func responseID(prefix []byte) string {
+// Pi normally writes the envelope before data. Inspect only complete top-level
+// fields up to the broken value, rejecting duplicate or partial identities.
+func responseHeader(prefix []byte) (id, command string) {
 	d := json.NewDecoder(bytes.NewReader(prefix))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return ""
+		return "", ""
 	}
-	var typ, id string
+	var typ string
 	var skip json.RawMessage
-	for d.More() {
+fields:
+	for {
 		key, err := d.Token()
+		if err == io.EOF {
+			break
+		}
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		switch key {
+		case json.Delim('}'):
+			// Two records on one line do not identify a single lost call.
+			if len(bytes.TrimSpace(prefix[d.InputOffset():])) != 0 {
+				return "", ""
+			}
+			break fields
 		case "type":
-			if d.Decode(&typ) != nil || typ != "response" {
-				return ""
+			if typ != "" || d.Decode(&typ) != nil || typ != "response" {
+				return "", ""
 			}
 		case "id":
-			if d.Decode(&id) != nil || id == "" {
-				return ""
+			if id != "" || d.Decode(&id) != nil || id == "" {
+				return "", ""
+			}
+		case "command":
+			if command != "" || d.Decode(&command) != nil || command == "" {
+				return "", ""
 			}
 		default:
+			// Unmarshal also recognizes case variants. Don't overlook a
+			// conflicting identity or accept noncanonical correlation keys.
+			name, ok := key.(string)
+			if !ok || strings.EqualFold(name, "id") || strings.EqualFold(name, "type") || strings.EqualFold(name, "command") {
+				return "", ""
+			}
 			if d.Decode(&skip) != nil {
-				return ""
+				break fields
 			}
 		}
-		if typ == "response" && id != "" {
-			return id
-		}
 	}
-	return ""
+	if typ != "response" {
+		return "", ""
+	}
+	return id, command
 }

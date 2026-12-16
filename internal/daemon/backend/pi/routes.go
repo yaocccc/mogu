@@ -24,7 +24,8 @@ func (st runState) canDispatch(in driver.Input) error {
 	if st.IsCompacting == nil || st.IsStreaming == nil || st.PendingMessageCount == nil || *st.PendingMessageCount < 0 {
 		return errors.New("unknown Pi activity")
 	}
-	if *st.IsCompacting {
+	// Pi treats streamingBehavior as an ordinary prompt when idle.
+	if *st.IsCompacting || in.Intent == "steer" && !*st.IsStreaming {
 		return driver.ErrBusy
 	}
 	if !*st.IsStreaming && *st.PendingMessageCount == 0 {

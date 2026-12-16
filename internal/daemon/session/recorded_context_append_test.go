@@ -1,6 +1,7 @@
 package session
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -35,6 +36,42 @@ func TestRecordedContextFirstDeclarationAppend(t *testing.T) {
 	require.That(t, project(TimelinePreparation(), body, suffix).RouteContext == nil)
 	require.That(t, project(resume, strings.Replace(body, "keep", "edit", 1), suffix).RouteContext == nil)
 	require.That(t, project(resume, strings.Replace(body, `"name":"find"`, `"name":false`, 1), suffix).RouteContext == nil)
+}
+
+func TestRecordedContextLegacyCompactionAppend(t *testing.T) {
+	const base = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"old"}]}}
+{"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"keep"}}`
+	const compacted = base + `
+{"type":"compaction","id":"c","parentId":"u","firstKeptEntryId":"u","summary":"done"}
+{"type":"message","id":"a","parentId":"c","message":{"role":"assistant","content":"okay"}}`
+	const body = compacted + `
+{"type":"message","id":"n","parentId":"a","message":{"role":"system","toolsAdded":[{"name":"new"}]}}
+{"type":"message","id":"b","parentId":"n","message":{"role":"assistant","content":"more"}}`
+	key := driver.NativeKey{Kind: "pi", ID: "n", Namespace: "second"}
+	project := func(prev *RouteContext, raw, after string) *RouteContext {
+		t.Helper()
+		p := WholeRoutePreparation(key, prev.WithoutRecorded())
+		rows, err := p.PrepareSpans(t.Context(), Header{Type: "session", ID: key.ID}, "", strings.NewReader(raw), []driver.Span{{After: after}}, SpanOptions{Rich: true})
+		require.NoError(t, err)
+		require.NoError(t, rows[0].Err)
+		return rows[0].RouteContext
+	}
+	old := project(nil, base, "")
+	want := project(nil, body, "").RecordedContext(key, "b")
+	require.That(t, want != nil && len(want.Tools) == 1 && want.Tools[0].Name == "new" && want.Categories["user"] == 1)
+	for _, prefix := range []*RouteContext{project(nil, compacted, ""), project(old, compacted, "u")} {
+		require.That(t, prefix != nil && prefix.RecordedContext(key, "a") == nil)
+		got := project(prefix, body, "a").RecordedContext(key, "b")
+		require.That(t, reflect.DeepEqual(got, want))
+		require.That(t, project(prefix, strings.Replace(body, "keep", "edit", 1), "a") == nil)
+	}
+	for _, bad := range []string{
+		strings.Replace(compacted, `"firstKeptEntryId":"u"`, `"firstKeptEntryId":"missing"`, 1),
+		strings.Replace(compacted, `"summary"`, `"systemMessage":false,"summary"`, 1),
+		compacted + "\n" + `{"type":"message","id":"bad","parentId":"a","message":{"role":"system","toolsAdded":[{"name":false}]}}`,
+	} {
+		require.That(t, project(old, bad, "u") == nil && project(nil, bad, "") == nil)
+	}
 }
 
 func TestRecordedContextPrefixRetry(t *testing.T) {

@@ -121,6 +121,7 @@ export const installComposerState = once(() => {
       delete returned[id]
     }
   })
+  // Move images before a new draft can claim the old key, even in the same tick.
   watch(() => sessions.tabs.map(tab => [tab.id, attachmentKey(tab)] as const), (rows, prev) => {
     const previous = new Map(prev)
     for (const [id, key] of rows) {
@@ -132,7 +133,7 @@ export const installComposerState = once(() => {
         memoryImages.set(key, before)
       } else if (memoryImages.has(key)) composer.attachments[id] = memoryImages.get(key)!
     }
-  })
+  }, { immediate: true, flush: 'sync' })
   watch(
     () => sessions.tabs.map((t) => t.id).join(','),
     () => {

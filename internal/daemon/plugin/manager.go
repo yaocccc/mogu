@@ -24,7 +24,7 @@ type Card struct {
 type Widget struct{ Kind, ID, Title, TitleZh string }
 type Result struct {
 	Notify, Editor string
-	Panel          string // JSON object for validation by the daemon, or empty
+	Panel          string // JSON object checked by the panel validator, or empty
 }
 
 var (
@@ -61,6 +61,7 @@ type Manager struct {
 	// worker can abandon a queued save on stop, before replace joins it.
 	lifecycle chan struct{}
 	notices   notificationHost
+	panel     func(string) error // set before the first load, read by workers
 	mu        sync.RWMutex
 	active    map[string]*instance  // nil after Close
 	failures  map[string]string     // sanitized load categories, replaced with active
@@ -101,6 +102,12 @@ type response struct {
 // may inspect snapshots but must not block or manage plugin lifetimes.
 func New(dir string, changed func()) *Manager {
 	return &Manager{dir: dir, changed: changed, active: make(map[string]*instance), lifecycle: make(chan struct{}, 1)}
+}
+
+// SetPanelValidator binds the host's panel rules before the first plugin load.
+// A command with a rejected final panel fails without saving or publishing.
+func (m *Manager) SetPanelValidator(validate func(string) error) {
+	m.panel = validate
 }
 
 // stage sets up a private VM. The worker starts only after publication.
@@ -731,6 +738,12 @@ func (p *instance) runJob(m *Manager, j job, in inputs) (Result, snapshot, error
 		j.name, j.args, j.private = a.handler, a.args, a.private
 	}
 	result, view, err := p.handle(j, in)
+	if err == nil && result.Panel != "" && m.panel != nil {
+		err = m.panel(result.Panel)
+	}
+	if err != nil {
+		result, view = Result{}, snapshot{}
+	}
 	if p.state.pending == nil {
 		return result, view, err
 	}

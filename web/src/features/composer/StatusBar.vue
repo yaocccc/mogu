@@ -12,9 +12,10 @@ import { narrow } from '@/lib/media'
 import { openLayer, ui } from '@/stores/ui'
 import { Icon, Region, Tooltip } from '@/ui'
 import ContextDialog from './ContextDialog.vue'
-import { contextLevel, gitChanges } from './status'
+import { contextLevel, gitChanges, withLines } from './status'
+import { gitLinesKey, useGitLines } from './useGitLines'
 
-// Both headers show context; only the desktop header includes Git.
+// Both headers show context and Git; the composer instance shows neither.
 const props = defineProps<{ tab: Tab | null; header?: boolean; inline?: boolean }>()
 const meta = computed(() => tabMeta(props.tab))
 const offline = computed(() => connection.state !== 'open')
@@ -49,7 +50,17 @@ const run = computed(() => {
 })
 
 const git = computed(() => meta.value?.git ?? null)
-const changes = computed(() => gitChanges(git.value))
+const counted = computed(() => gitChanges(git.value))
+// SessionMeta.Git counts files only: the header asks fs.git for line
+// counts of a changed work tree. The composer instance never asks.
+const cwd = computed(() => meta.value?.cwd ?? '')
+const linesKey = computed(() => {
+  const g = git.value
+  if (!props.header || offline.value || !g || !cwd.value || !counted.value || counted.value.lines) return ''
+  return gitLinesKey(cwd.value, g, !!meta.value?.busy)
+})
+const fetched = useGitLines(linesKey, cwd)
+const changes = computed(() => withLines(counted.value, linesKey.value ? fetched.value : null, git.value?.branch ?? ''))
 const gitTitle = computed(() => {
   const g = git.value
   if (!g?.branch) return ''
@@ -57,6 +68,8 @@ const gitTitle = computed(() => {
   if (!c) return t('Branch ', '分支 ') + g.branch + t(' · no changes', ' · 无改动')
   return t('Branch ', '分支 ') + g.branch + ' · ' + t(`${c.files} changed`, `${c.files} 处改动`) + (c.lines ? ' (' + c.lines + ')' : '')
 })
+// Phones abbreviate only large counts; the title keeps the exact numbers.
+const count = (n: number) => narrow.value && n >= 1000 ? compactNumber(n) : String(n)
 </script>
 
 <template>
@@ -82,15 +95,17 @@ const gitTitle = computed(() => {
         <span v-if="!narrow && ctx.used" class="text-dim">{{ ctx.used }}</span>
       </button>
     </Tooltip>
-    <span v-if="!narrow && git?.branch" class="flex min-w-0 max-w-48 items-center gap-1 font-mono text-meta text-muted" :title="gitTitle" data-testid="header-branch">
+    <!-- 16px from the context usage: the phone button's own 6px padding counts. -->
+    <span
+      v-if="git?.branch"
+      class="pointer-events-auto flex h-9 max-w-48 shrink-[3] cursor-pointer items-center gap-1 font-mono text-meta text-muted max-md:h-10 max-md:max-w-[45%]"
+      :class="ctx && 'ml-2 max-md:ml-0.5'" :title="gitTitle" data-testid="header-branch"
+    >
       <Icon name="branch" :size="12" class="shrink-0" />
-      <span class="min-w-0 truncate">{{ git.branch }}</span>
-      <span v-if="changes" class="shrink-0 tabular-nums" data-testid="header-git-changes">
-        <template v-if="changes.added || changes.deleted"
-          ><span class="text-success">+{{ changes.added }}</span> <span class="text-danger">−{{ changes.deleted }}</span></template
-        >
-        <template v-else>{{ t(`${changes.files} changed`, `${changes.files} 处改动`) }}</template>
-      </span>
+      <span class="min-w-0 truncate" data-testid="header-branch-name">{{ git.branch }}</span>
+      <span v-if="changes?.lines" class="inline-flex shrink-0 gap-0.5 tabular-nums" data-testid="header-git-changes"
+        ><span class="text-success">+{{ count(changes.added) }}</span> <span class="text-danger">−{{ count(changes.deleted) }}</span></span
+      >
     </span>
   </template>
   <div v-else class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim empty:hidden" data-testid="composer-status">

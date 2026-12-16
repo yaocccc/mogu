@@ -96,8 +96,12 @@ test('queued next retains its submitted route, can be cancelled, and never reach
     await send(page,'hold this turn')
     await page.getByTestId('stop').waitFor()
     await page.getByTestId('composer-input').fill('queue then cancel')
+    // Steer and next are both advertised: Send steers, so the next turn is offered too.
+    await page.getByTestId('send-next').waitFor()
+    assert.match(await page.getByTestId('send').getAttribute('title'),/Steer/)
     await page.getByTestId('composer-input').press('Alt+Enter')
     await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
+    assert.equal(await page.getByTestId('send-next').count(),0)
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="pi"]').click()
     await page.locator('[data-backend="pi"][data-model="fixture-model"]').click()

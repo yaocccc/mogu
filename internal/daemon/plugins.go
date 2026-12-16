@@ -49,6 +49,10 @@ func (s *Server) initPlugins() {
 		}
 	})
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport)
+	b.manager.SetPanelValidator(func(raw string) error {
+		_, err := decodePanel(raw)
+		return err
+	})
 	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
@@ -258,6 +262,8 @@ func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin
 		defer cancel()
 		r, err := run(ctx)
 		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
+		// The manager already rejected an invalid final panel before saving
+		// state; decoding the same text here only projects the public fields.
 		if err == nil && r.Panel != "" {
 			out.Panel, err = decodePanel(r.Panel)
 		}

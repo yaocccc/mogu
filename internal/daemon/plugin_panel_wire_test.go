@@ -375,13 +375,36 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 func TestPluginPanelInvalidAndLocal(t *testing.T) {
 	f := extensionFixture(t, "demo", []byte(`return {id="demo",setup=function(api)
 		api.command("open",function(ctx)
+			local n=(api.state.read().n or 0)+1
+			api.state.save({n=n})
+			if ctx.args=="notabs" then ctx:panel({title="Menu"}) return end
 			ctx:panel({title="Menu",tabs={{title="Tab",blocks={{kind=ctx.args,text="Hello"}}}}})
 		end)
+		api.command("count",function(ctx) ctx:notify(tostring(api.state.read().n or 0)) end)
 	end}`))
 	w := f.connect(t)
-	cmd := proto.PluginRunParams{Name: "demo.open", Args: "script"}
-	w.fails(proto.CodeBackend, proto.MethodPluginsRun, cmd)
-	cmd.Args = "text"
+	count := func(want string) {
+		t.Helper()
+		r := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.count"})
+		require.That(t, r.Notify == want, r)
+	}
+	reload := proto.PluginReloadParams{ID: "demo"}
+	cmd := proto.PluginRunParams{Name: "demo.open", Args: "text"}
 	r := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
 	require.That(t, r.Panel != nil && r.Panel.Title == "Menu")
+	count("1")
+	// An invalid final panel saved the counter first, yet fails before commit.
+	for _, args := range []string{"script", "notabs"} {
+		cmd.Args = args
+		e := w.wait(w.send(proto.MethodPluginsRun, cmd), nil)
+		require.That(t, e != nil && e.Code == proto.CodeBackend && e.Message == "invalid plugin panel", args, e)
+		count("1")
+		callResult[proto.PluginList](w, proto.MethodPluginsReload, reload)
+		count("1")
+	}
+	cmd.Args = "text"
+	r = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
+	require.That(t, r.Panel != nil && r.Panel.Title == "Menu")
+	callResult[proto.PluginList](w, proto.MethodPluginsReload, reload)
+	count("2")
 }

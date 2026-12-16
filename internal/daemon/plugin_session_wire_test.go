@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +164,42 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2
 	}).Meta
 	check(live, proto.PhaseLive, "4")
+
+	// Rejection without a native start leaves the recorded branch current.
+	e.submit(live.Session, e.pi, "reject", "/reject-steer", live.SelectionVersion, "failed")
+	check(e.w.snapshot(live.Session).Meta, proto.PhaseLive, "4")
+	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: live.Session}, nil)
+
+	// The native run started, but no display delta or history proof exists yet.
+	e.submit(live.Session, e.pi, "held", "/controller-hold", live.SelectionVersion, "accepted")
+	held := e.w.snapshot(live.Session).Meta
+	require.That(t, held.Busy && held.MessageCount == live.MessageCount, held)
+	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
+	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Text, "Partial"), tabs)
+
+	// The next verified suffix must reuse the declaration in the original prefix.
+	pid, _ := e.piCalls(t)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
+	e.await(t, "held", "completed")
+	settled := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && s.Meta.MessageCount == live.MessageCount+2
+	}).Meta
+	check(settled, proto.PhaseLive, "8")
+
+	// The writer still proves its identity and idle state, but its native
+	// branch cannot be confirmed against this interrupted file.
+	e.submit(live.Session, e.pi, "stop", "/controller-hold", live.SelectionVersion, "accepted")
+	f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"type":"message"`)
+	require.NoError(t, f.Close())
+	require.NoError(t, err)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
+	e.await(t, "stop", "failed")
+	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy }).Meta
+	require.That(t, idle.MessageCount == settled.MessageCount)
+	tabs = sessionContextTabs(t, e, idle, "secondary_list", "Recorded context estimates")
+	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Text, "Partial"), tabs)
 }
 
 func TestPluginSessionRoutedPiWire(t *testing.T) {

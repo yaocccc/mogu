@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // Cached blocks contain only record-local data. Ordinals and run state are
@@ -15,6 +16,54 @@ type projectedBlock struct {
 type recordProjection struct {
 	visible bool
 	blocks  []projectedBlock
+}
+
+// appendTailDelta handles only a single already-visible streaming block.
+// The published flat Items slice still needs one immutable copy, but there
+// is no need to replay the prefix, rebuild tool indexes or grow that copy.
+func (s *State) appendTailDelta(u assistantUpdate) bool {
+	if u.ContentIndex != 0 || len(s.live) == 0 || len(s.Items) == 0 ||
+		s.tailBase != &s.Items[0] || s.tailBusy != s.Busy {
+		return false
+	}
+	r := &s.live[len(s.live)-1]
+	p := r.projection
+	last := len(s.Items) - 1
+	if r.id != s.active || r.msg.Role != "assistant" || len(r.msg.stream) != 1 ||
+		p == nil || len(p.blocks) != 1 || !p.blocks[0].active ||
+		s.Items[last].ID != p.blocks[0].item.ID || !s.Items[last].Running ||
+		s.Items[last].MessageIndex != s.MessageCount {
+		return false
+	}
+	block, next := r.msg.stream[0], p.blocks[0]
+	switch {
+	case u.Type == "text_delta" && block.Type == "text":
+		block.Text += u.Delta
+		next.item.Text = block.Text
+	case u.Type == "thinking_delta" && block.Type == "thinking":
+		block.Thinking += u.Delta
+		next.item.Thinking = block.Thinking
+	default:
+		return false
+	}
+	// An injected visibility policy can change independently of the records.
+	if s.projection != nil {
+		for _, records := range [][]record{s.records, s.live} {
+			for i := range records {
+				rec := &records[i]
+				if rec.summary == "" && rec.projection.visible && s.projection.HideMessage(rec.msg.Role, rec.msg.CustomType) {
+					return false
+				}
+			}
+		}
+	}
+
+	r.msg.stream = []content{block}
+	r.projection = &recordProjection{visible: true, blocks: []projectedBlock{next}}
+	s.Items = slices.Clone(s.Items)
+	s.Items[last].Text, s.Items[last].Thinking = next.item.Text, next.item.Thinking
+	s.tailBase = &s.Items[0]
+	return true
 }
 
 func (r *record) project() *recordProjection {

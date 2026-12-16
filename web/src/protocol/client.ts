@@ -223,9 +223,13 @@ export class MoguClient {
     this.setState('closed')
   }
 
-  /** retryNow skips the remaining back-off delay. */
+  /**
+   * retryNow skips the remaining back-off delay. While an attempt is in
+   * flight (socket set, handshake not answered) it does nothing: that attempt
+   * ends by reply, close or its own timeout.
+   */
   retryNow(): void {
-    if (this.state !== 'reconnecting') return
+    if (this.state !== 'reconnecting' || this.socket) return
     clearTimeout(this.retryTimer)
     this.retryAt = 0
     this.attempt()
@@ -287,15 +291,13 @@ export class MoguClient {
             for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1']) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
-            if (this.socket === socket) {
-              this.lost(socket, localError(LocalCodes.ConnectFailed, 'feature negotiation failed'))
-              socket.close()
-            }
+            this.abandon(socket, 'feature negotiation failed')
           }
         },
-        () => {
-          /* the close handler reports it */
-        },
+        // No reply (timeout) or an error reply: this socket never opens. A
+        // close that already arrived (e.g. 4401) was handled by onclose and
+        // left this.socket changed, so abandon does nothing then.
+        () => this.abandon(socket, 'no valid reply to daemon.info'),
       )
     }
     socket.onmessage = (ev) => {
@@ -340,6 +342,13 @@ export class MoguClient {
     first?.resolve(info)
     const generation = this.generation
     this.readyListeners.forEach(fn => fn(info, generation))
+  }
+
+  /** abandon drops the current socket before it opened, once, through lost. */
+  private abandon(socket: SocketLike, why: string) {
+    if (this.socket !== socket) return
+    this.lost(socket, localError(LocalCodes.ConnectFailed, why))
+    socket.close()
   }
 
   private lost(socket: SocketLike | null, err: MoguError | null) {

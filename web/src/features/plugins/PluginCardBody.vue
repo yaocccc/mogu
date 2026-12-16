@@ -11,7 +11,7 @@ import { bindingKey } from '@/stores/routes'
 import { activeTab, setDraft } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { browsing, pinned } from '@/stores/workspace'
-import { Icon, IconButton } from '@/ui'
+import { IconButton } from '@/ui'
 import { attachmentsOf } from '../composer/state'
 import SidebarRowAction from '../sidebar/SidebarRowAction.vue'
 import { useHoldMenu } from '../sidebar/holdMenu'
@@ -130,7 +130,8 @@ async function activate(id: string, event: MouseEvent, remove = false) {
         v-bind="sidebarList && narrow && row.deleteActionId ? holdMenu : {}"
         class="min-w-0 rounded-control"
         :class="[
-          sidebarList ? 'group relative' : ['group/task flex items-center', row.deleteActionId && 'pr-1'],
+          sidebarList ? 'group relative' : 'group/task flex items-center',
+          row.deleteActionId && !sidebarList && (sidebar ? 'pr-1' : 'md:pr-1 max-md:-mr-3.5'),
           (!row.readOnly || row.deleteActionId) && transport && 'hover:bg-hover',
         ]"
       >
@@ -145,18 +146,12 @@ async function activate(id: string, event: MouseEvent, remove = false) {
           :disabled="row.readOnly || !transport || pending.has(row.id)" @click.stop="activate(row.id, $event)"
         >
           <span
-            v-if="sidebarList" aria-hidden="true" class="grid size-4 shrink-0 place-items-center rounded border"
-            :class="row.checked ? 'border-transparent bg-(--mg-sidebar-blue) text-white max-md:bg-(--mg-sidebar-blue)/20 max-md:text-(--mg-sidebar-blue)' : 'border-muted'"
-          >
-            <Icon v-if="row.checked" name="check" :size="13" :stroke="2.6" />
-          </span>
-          <span
-            v-else aria-hidden="true" class="mx-px size-3.5 shrink-0 rounded-[3px] border border-current p-0.5"
+            aria-hidden="true" class="mx-px size-3.5 shrink-0 rounded-[3px] border border-current p-0.5"
             :class="row.checked ? 'text-task-check' : 'text-dim'"
           >
             <span v-if="row.checked" class="block size-full rounded-[1px] bg-current" />
           </span>
-          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebarList ? 'truncate' : sidebar && 'md:truncate', row.checked ? ['text-dim', !sidebarList && 'line-through'] : 'text-fg']" dir="auto">
+          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebarList ? 'truncate' : sidebar && 'md:truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">
             <PluginSpans :text="row.text" :spans="row.spans" :completed="row.checked" />
           </span>
         </button>

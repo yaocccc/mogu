@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -46,10 +47,10 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	original := h.routeContext.RecordedContext(key, "u")
 	require.That(t, original != nil && len(original.Tools) == 1)
 
-	appendStable := func() {
+	appendStable := func(through string) {
 		t.Helper()
-		h.readRouteThrough("a")
-		require.That(t, h.routes.reading && h.routeContext.RecordedContext(key, "u") == nil)
+		h.readRouteThrough(through)
+		require.That(t, h.routes.reading && h.routeContext.RecordedContext(key, h.routes.tail) == nil)
 		h.ops.Wait()
 		select {
 		case apply := <-h.jobs:
@@ -58,14 +59,65 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 			t.Fatal("missing route read completion")
 		}
 	}
-	appendStable() // HistoryStable arrived before the entry was visible.
+	appendStable("a") // HistoryStable arrived before the entry was visible.
 	require.That(t, !h.routes.reading && h.routes.tail == "u" && h.routeContext.RecordedContext(key, "u") == nil)
 	require.That(t, row.RouteContext.RecordedContext(key, "u") == original)
 	d.suffix = `
 {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"more"}}`
-	appendStable()
+	appendStable("a")
 	got := h.routeContext.RecordedContext(key, h.routes.tail)
 	require.That(t, d.reads == 3 && h.routes.tail == "a" && got != nil && len(got.Tools) == 1 && got.Categories["assistant"] == 1)
+
+	// A display-only native leaf follows the last public text record.
+	d.suffix += `
+{"type":"message","id":"a2","parentId":"a","message":{"role":"assistant","content":"next"}}
+{"type":"custom_message","id":"ext","parentId":"a2","content":"note"}`
+	valid := d.suffix
+	d.suffix = strings.Replace(valid, "more", "edit", 1)
+	appendStable("ext")
+	require.That(t, h.routes.tail == "a" && h.routeContext.RecordedContext(key, "a") == nil)
+	d.suffix = strings.Replace(valid, `"type":"custom_message","id":"ext"`, `"type":"message","message":{"role":"system"},"id":"ext"`, 1)
+	appendStable("ext") // A non-public message is not a non-message cursor.
+	require.That(t, h.routes.tail == "a")
+	d.suffix = valid
+	h.routes.historyGap = true
+	appendStable("ext")
+	require.That(t, h.routes.tail == "a")
+	h.routes.historyGap = false
+	appendStable("ext")
+	got = h.routeContext.RecordedContext(key, h.routes.tail)
+	require.That(t, h.routes.tail == "ext" && got != nil && got.Categories["assistant"] == 2 && got.Categories["extensions"] == 1)
+
+	// No public record at all in the next suffix: do not replay the reply.
+	d.suffix += `
+{"type":"custom_message","id":"ext2","parentId":"ext","content":"more"}`
+	appendStable("ext2")
+	got = h.routeContext.RecordedContext(key, h.routes.tail)
+	require.That(t, h.routes.tail == "ext2" && got != nil && got.Categories["assistant"] == 2 && got.Categories["extensions"] == 2)
+
+	// Crossing the replay budget must not discard verified transcript rows
+	// or lose the authenticated cursor for the following suffix.
+	var long strings.Builder
+	long.WriteString(d.suffix)
+	parent := "ext2"
+	for n := range 8192 {
+		fmt.Fprintf(&long, "\n"+`{"type":"custom","id":"p%d","parentId":%q}`, n, parent)
+		parent = fmt.Sprintf("p%d", n)
+	}
+	d.suffix = long.String() + `
+{"type":"message","id":"a3","parentId":"p8191","message":{"role":"assistant","content":"saved"}}
+{"type":"custom","id":"ext3","parentId":"a3"}`
+	appendStable("ext3")
+	require.That(t, h.routes.tail == "ext3" && h.routeContext.RecordedContext(key, "ext3") == nil &&
+		h.state.Items[len(h.state.Items)-1].Text == "saved")
+	valid = d.suffix + `
+{"type":"custom","id":"ext4","parentId":"ext3"}`
+	d.suffix = strings.Replace(valid, "saved", "edited", 1)
+	appendStable("ext4")
+	require.That(t, h.routes.tail == "ext3")
+	d.suffix = valid
+	appendStable("ext4")
+	require.That(t, h.routes.tail == "ext4" && h.routeContext.RecordedContext(key, "ext4") == nil)
 }
 
 func TestPluginSessionContextRoute(t *testing.T) {

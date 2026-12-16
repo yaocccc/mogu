@@ -10,10 +10,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestBurstOutputBeforeApproval(t *testing.T) {
+	r, b := openConfigured(t, `{"requests":["command"],"burstOutput":true}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rec, err := b.Send(ctx, input("burst"))
+	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
+	// Do not consume any events until the peer has sent all 512 deltas
+	// and the approval, and the binding has reached that ingress fence.
+	_, err = b.owned(ctx)
+	require.NoError(t, err)
+	require.NoError(t, b.drain(ctx))
+	start := waitKind(t, b, driver.ToolUpdated)
+	preview := waitKind(t, b, driver.ToolUpdated)
+	require.That(t, start.Text == "" && preview.Text == strings.Repeat("xy", 256) && !preview.Display.Finished, "lost or reordered burst")
+	ev := waitKind(t, b, driver.ApprovalRequested)
+	cursor, err := native.Cursor(ev.Source.Key, ev.TurnID, ev.ItemID)
+	require.NoError(t, err)
+	require.That(t, cursor == preview.ItemID && ev.Seq == preview.Seq+1 && ev.TurnID == rec.TurnID, "misordered approval")
+	a := keyFor(ev)
+	yes := true
+	a.Confirmed = &yes
+	require.NoError(t, b.Answer(ctx, a))
+	checkEnded(t, b, ev)
+	clipped := waitKind(t, b, driver.ToolUpdated)
+	require.That(t, !clipped.Display.Finished && strings.HasSuffix(clipped.Text, truncated), "missing truncation warning")
+	result := waitKind(t, b, driver.ToolUpdated)
+	require.That(t, result.ItemID == cursor && result.Text == "fixture output" && result.Display.Finished && !result.Display.Failed, "wrong command result")
+	stable := waitKind(t, b, driver.HistoryStable)
+	end := waitKind(t, b, driver.TurnEnded)
+	require.That(t, end.TurnID == rec.TurnID && end.Outcome == driver.TurnCompleted && r.count(t, "turn/start") == 1, "wrong or replayed turn")
+	fresh, err := r.d.load(ctx, b.c, b.src.Key, b.cwd)
+	require.NoError(t, err)
+	tip := fresh.projection.Tip()
+	require.That(t, stable.ItemID == tip.Through && stable.HistoryFingerprint != "" && stable.HistoryFingerprint == tip.Fingerprint, "history did not match native read")
+	idle, err := b.ConfirmIdle(ctx)
+	require.That(t, idle && err == nil, "ingress fence did not drain", err)
+}
 
 func TestCompletedBeforeHistoryVisible(t *testing.T) {
 	r, b := openConfigured(t, `{"staleTerminalOnce":true}`)

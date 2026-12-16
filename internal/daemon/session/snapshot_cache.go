@@ -23,6 +23,7 @@ type snapshotCache struct {
 	pathIDs  map[string]bool
 	messages map[string]cachedMessage
 	context  *driver.ContextBreakdown
+	gap      bool // a readable prefix, not the full native history
 	replayOK bool // the entire path fits the context budget, including any prefix
 }
 
@@ -41,8 +42,9 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 		return c, nil
 	}
 	var v struct {
-		Entries *[]entry        `json:"entries"`
-		LeafID  json.RawMessage `json:"leafId"`
+		Entries    *[]entry        `json:"entries"`
+		LeafID     json.RawMessage `json:"leafId"`
+		Incomplete bool            `json:"moguIncomplete"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
@@ -53,24 +55,55 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 		return nil, errors.New("session snapshot has no entries array")
 	}
 	entries := *v.Entries
-	leaf := ""
-	if len(v.LeafID) == 0 {
-		for _, e := range entries {
-			if e.Type != "session" && e.ID != "" {
-				leaf = e.ID
-			}
-		}
-	} else if string(v.LeafID) != "null" {
+	var leaf string
+	if len(v.LeafID) != 0 {
 		if err := json.Unmarshal(v.LeafID, &leaf); err != nil {
 			return nil, err
 		}
 	}
+	// Capture by original array position before stripping an optional
+	// header. A selected leaf is not authority to cross a session boundary.
 	captureSnapshotFields(raw, entries)
+	owner := s.ID
+	if len(entries) > 0 && entries[0].Type == "session" {
+		owner = entries[0].ID
+		if owner == "" || s.ID != "" && owner != s.ID {
+			return nil, errors.New("session snapshot header mismatch")
+		}
+		entries = entries[1:]
+	}
+	last, selected := "", false
+	for i := range entries {
+		e := &entries[i]
+		if e.Type == "session" {
+			entries, v.Incomplete = entries[:i], true
+			if leaf != "" && !selected {
+				leaf = last // only the saved prefix belongs to this owner
+			}
+			break
+		}
+		if e.ID != "" {
+			last, selected = e.ID, selected || e.ID == leaf
+		}
+	}
+	if len(v.LeafID) == 0 {
+		leaf = last
+	}
 	c, err := s.snapshotFromEntries(entries, leaf)
 	if err == nil {
-		c.digest = digest
+		// The local file marker is part of the digest: an otherwise identical
+		// complete prefix must not be a cache hit in either direction.
+		if v.Incomplete {
+			c.disableReplay()
+		}
+		c.id, c.gap, c.digest = owner, v.Incomplete, digest
 	}
 	return c, err
+}
+
+// Only called on a fresh cache, never on a shared digest hit.
+func (c *snapshotCache) disableReplay() {
+	c.context, c.replayOK = nil, false
 }
 
 // Native files already contain decoded entries. Sharing branch validation and

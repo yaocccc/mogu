@@ -177,7 +177,11 @@ func TestRecordedContextFallback(t *testing.T) {
 	var s State
 	check := func(entries string) {
 		t.Helper()
-		require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+entries+`]}`)))
+		raw := json.RawMessage(`{"entries":[` + entries + `]}`)
+		require.NoError(t, s.LoadEntries(raw))
+		p, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
+		require.NoError(t, err)
+		require.That(t, !p.HistoryIncomplete(), "replay failure is not a history gap")
 		if s.RecordedContext() != nil || s.Items[0].Text != "keep" {
 			t.Fatal("fallback hid history or exposed obsolete declarations")
 		}

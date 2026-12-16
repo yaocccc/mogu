@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
 import type { SessionMeta } from '@/protocol/types'
-import { type FakeSocket, connectTestDaemon, flush, info, items, loadPageStores, scriptedSockets, snapshot, trackRequests } from './helpers'
+import { type FakeSocket, connectTestDaemon, flush, info, items, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
 import { storageKey } from '@/lib/storage'
 
 // Fresh store modules per test: the stores are page singletons.
@@ -662,6 +662,77 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
+  it.each(['timeout','unknown'])('offers a read-only receipt check for an own submit with no reply or event (%s)', async outcome => {
+    const {tab,store,reply,fail,submitId,pending,count,sock} = await routeSetup()
+    const {mount} = await import('@vue/test-utils')
+    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+    const w = mount(Status,{props:{tab}})
+    const checks = () => w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
+    try {
+      const sent = store.send(tab.id,'body')
+      const id = submitId()
+      await flush()
+      expect(w.text()).toBe('') // an in-flight send keeps its working line only
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(46_000)
+      else await fail(Methods.SessionSubmit,'unknown')
+      expect(await sent).toBe(false)
+      await flush()
+      expect(tab.sending).toBeFalsy()
+      expect(store.pendingOperations(tab)).toEqual([]) // local receipt is not membership
+      expect(tab.pendingIds?.has(id)).toBeFalsy()
+      expect(pending(Methods.OperationsGet)).toBeUndefined() // no automatic poll
+      expect(w.text()).toContain(id)
+      expect(w.text()).not.toMatch(/Acknowledge|确认知悉|Retrieve input|取回输入/)
+      expect(checks()).toHaveLength(1)
+      // Another session's receipt is never shown here.
+      const own = tab.receipt!
+      tab.receipt = {...own,logicalId:'OTHER'}
+      await flush()
+      expect(checks()).toHaveLength(0)
+      tab.receipt = own
+      await flush()
+      await checks()[0].trigger('click')
+      expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:id})
+      await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'completed',seq:3})
+      await flush()
+      expect(w.text()).toBe('')
+      expect(tab.receipt).toBeUndefined()
+      expect(count()).toBe(1)
+      expect(sock().methods()).not.toContain(Methods.OperationsAcknowledge)
+    } finally { w.unmount() }
+  })
+
+  it('hands a missing local receipt to the existing recovery row and drops it on an authoritative snapshot', async () => {
+    const {tab,store,reply,fail,submitId,count} = await routeSetup()
+    const {mount} = await import('@vue/test-utils')
+    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+    const w = mount(Status,{props:{tab}})
+    try {
+      const first = store.send(tab.id,'lost')
+      const a = submitId()
+      await fail(Methods.SessionSubmit,'unknown')
+      await first
+      await w.findAll('button').find(b=>/Check receipt|查询回执/.test(b.text()))!.trigger('click')
+      await fail(Methods.OperationsGet,'not_found')
+      await flush()
+      expect(tab.missingReceipts?.has(a)).toBe(true)
+      expect(w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))).toHaveLength(1)
+      expect(w.text()).toMatch(/Retrieve input|取回输入/)
+      // A second unanswered submit; a resubscribe that omits it retires the local row.
+      const second = store.send(tab.id,'again')
+      await fail(Methods.SessionSubmit,'unknown')
+      await second
+      await flush()
+      expect(w.text()).toMatch(/Outcome unconfirmed|结果未确认/)
+      const sync = store.resubscribe(tab)
+      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',selectedRoute:'r'}))
+      await sync
+      await flush()
+      expect(w.text()).not.toMatch(/Outcome unconfirmed|结果未确认/)
+      expect(count()).toBe(2)
+    } finally { w.unmount() }
+  })
+
   it('replaces pending membership on resubscribe; a late lookup cannot resurrect a row', async () => {
     const remote = {operationId:'remote',logicalId:'L',state:'accepted',reason:'terminal_unknown',seq:5}
     const {tab,store,reply,submitId,sock} = await routeSetup({pendingOperations:[remote]})
@@ -762,6 +833,190 @@ describe('routed operation recovery', () => {
     expect(queue.returned[tab.id]).toEqual([{mimeType:'image/png',data:'AAAA'}])
     expect(queue.queuedIds('L')).toEqual([])
     expect(count()).toBe(1)
+  })
+
+  describe('first send before submit', () => {
+    const preview = { routes: [{ routeId: 'r', available: true, images: true }], defaultRoute: 'r' }
+    const image = { id: 'one', name: 'first.png', size: 3, mimeType: 'image/png', data: 'AQID' }
+    const key = storageKey('daemon', URL, 'views')
+    function expectNoReplay(sock: FakeSocket) {
+      for (const method of [Methods.ModelsPreview, Methods.OperationsGet, Methods.SessionNew, Methods.SessionSubmit, Methods.SessionPrompt]) {
+        expect(sock.methods()).not.toContain(method)
+      }
+    }
+    async function start(text = 'first', capabilities = features) {
+      const env = await setup({ features: capabilities })
+      const state = await import('@/features/composer/state')
+      state.installComposerState()
+      const tab = env.store.newDraft('/p')
+      state.updateImages(tab, [image])
+      const { submit } = await import('@/features/composer/actions')
+      const sent = submit(tab, text)
+      expect(env.pending(capabilities.includes('modelRoutesV1') ? Methods.ModelsPreview : Methods.SessionNew)).toBeDefined()
+      return { ...env, state, tab, sent, submit }
+    }
+
+    it('restores preview input on leave and reload without inventing a receipt', async () => {
+      const env = await start()
+      env.tab.draft = 'later edit'
+      await vi.advanceTimersByTimeAsync(300)
+      expect(localStorage.getItem(key)).toContain('first')
+      expect(localStorage.getItem(key)).not.toContain(image.data)
+      env.connection.disconnect()
+      expect(await env.sent).toBe(false)
+      const page = await setup({ features }, true)
+      expect(page.store.newDraft('/p').draft).toBe('first\nlater edit')
+      expectNoReplay(page.sock())
+    })
+
+    it.each(['preview', 'creation'])('keeps a separate blank and the original images on %s refusal', async phase => {
+      const env = await start()
+      const blank = env.store.newDraft('/p')
+      await flush()
+      expect(env.state.attachmentsOf(blank.id)).toEqual([])
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+      if (phase === 'creation') await env.reply(Methods.ModelsPreview, preview)
+      await env.fail(phase === 'preview' ? Methods.ModelsPreview : Methods.SessionNew, 'bad_request')
+      expect(await env.sent).toBe(false)
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+      expect(env.store.newDraft('/p')).toBe(blank)
+      const page = await setup({ features }, true)
+      expect(page.store.newDraft('/p').draft).toBe('')
+      const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
+      expect(recovered.receipt).toBeUndefined()
+      expectNoReplay(page.sock())
+      const retry = page.store.send(recovered.id, recovered.draft)
+      await page.reply(Methods.ModelsPreview, preview)
+      expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({ creationId: env.tab.creationId })
+      await page.fail(Methods.SessionNew, 'bad_request')
+      await retry
+    })
+
+    it.each(['bad_request', 'unknown'])('isolates a legacy session.new draft on %s without replay', async code => {
+      const env = await start('first', [])
+      const second = env.store.newDraft('/p')
+      expect(env.state.attachmentsOf(second.id)).toEqual([])
+      second.draft = 'second'
+      expect(localStorage.getItem(key)).toContain('first')
+      await env.fail(Methods.SessionNew, code)
+      expect(await env.sent).toBe(false)
+      expect(env.tab.draft).toBe('first')
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+      expect(env.store.newDraft('/p')).toBe(second)
+      expect(env.sock().methods().filter(m => m.startsWith('session.'))).toEqual([Methods.SessionNew])
+      env.connection.disconnect()
+      await connectTestDaemon(env.connection, env.sock)
+      const first = env.store.sessions.tabs.find(t => t.draft === 'first')!
+      expect(env.state.attachmentsOf(first.id)).toEqual([image])
+      expect(env.store.newDraft('/p').draft).toBe('second')
+      expectNoReplay(env.sock())
+      const retry = env.submit(first, first.draft)
+      expect(env.pending(Methods.SessionNew)?.params).toEqual({ cwd: '/p' })
+      await env.reply(Methods.SessionNew, { session: { session: 'h', cwd: '/p' } })
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { file: '/p/one', cwd: '/p' }))
+      expect(first.creationId).toBeUndefined()
+      expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ images: [{ data: image.data }] })
+      await env.reply(Methods.SessionPrompt, {})
+      expect(await retry).toBe(true)
+      expect(env.state.attachmentsOf(first.id)).toEqual([])
+    })
+
+    it('isolates the legacy input when session.new releases the slot before a file exists', async () => {
+      const env = await start('first', [])
+      await env.reply(Methods.SessionNew, { session: { session: 'h', cwd: '/p' } })
+      const second = env.store.newDraft('/p')
+      expect(env.state.attachmentsOf(second.id)).toEqual([])
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { cwd: '/p' }))
+      expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ text: 'first', images: [{ data: image.data }] })
+      await env.reply(Methods.SessionPrompt, {})
+      expect(await env.sent).toBe(true)
+    })
+
+    it.each(['quota', 'private'])('keeps a split draft and images across daemons on storage failure: %s', async mode => {
+      const text = mode === 'quota' ? 'first' : ''
+      const env = await start(text)
+      const storage = window.localStorage
+      const stale = storage.getItem(key)
+      const denied = vi.spyOn(window, 'localStorage', 'get')
+      if (mode === 'private') denied.mockImplementation(() => { throw new Error('private mode') })
+      else denied.mockReturnValue(Object.create(storage, {
+        setItem: { value() { throw new DOMException('full', 'QuotaExceededError') } },
+      }))
+      try {
+        const second = env.store.newDraft('/p')
+        second.draft = 'old'
+        await vi.advanceTimersByTimeAsync(300)
+        second.draft = 'latest'
+        await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:8766/ws')
+        expect(await env.sent).toBe(false)
+        expect(storage.getItem(key)).toBe(stale)
+        expect(env.store.newDraft('/p').draft).toBe('')
+        expect(env.store.sessions.tabs.some(t => t.creationId)).toBe(false)
+        await connectTestDaemon(env.connection, env.sock, { features })
+        const other = env.store.newDraft('/p')
+        expect(other.draft).toBe('latest')
+        expect(env.state.attachmentsOf(other.id)).toEqual([])
+        const first = env.store.sessions.tabs.find(t => t.creationId)!
+        expect(first.draft).toBe(text)
+        expect(env.state.attachmentsOf(first.id)).toEqual([image])
+        expectNoReplay(env.sock())
+      } finally { denied.mockRestore() }
+      env.connection.disconnect()
+      expect(localStorage.getItem(key)).toContain('latest')
+      expect(localStorage.getItem(key)).not.toContain(image.data)
+    })
+
+    it('keeps image-only input separate through a same-page disconnect during preview', async () => {
+      const env = await start('')
+      env.store.newDraft('/p').draft = 'second'
+      env.connection.disconnect()
+      await env.sent
+      expect(localStorage.getItem(key)).not.toContain(image.data)
+      await connectTestDaemon(env.connection, env.sock, { features })
+      const other = env.store.newDraft('/p')
+      await flush()
+      expect(other.draft).toBe('second')
+      expect(env.state.attachmentsOf(other.id)).toEqual([])
+      const first = env.store.sessions.tabs.find(t => t.cwd === '/p' && t !== other)!
+      expect(env.state.attachmentsOf(first.id)).toEqual([image])
+      expectNoReplay(env.sock())
+    })
+
+    it('saves pending input on close during the first subscription and ignores its late reply', async () => {
+      const env = await start()
+      await env.reply(Methods.ModelsPreview, preview)
+      const target = { session: 'h', logicalId: 'L', cwd: '/p' }
+      await env.reply(Methods.SessionNew, { session: target })
+      expect(env.pending(Methods.SessionSubscribe)).toBeDefined()
+      env.store.closeSession(env.tab.id)
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', selectedRoute: 'r' }))
+      expect(await env.sent).toBe(false)
+      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+      const reopened = env.store.openSession(target)!
+      await flush()
+      expect(reopened.draft).toBe('first')
+      expect(env.state.attachmentsOf(reopened.id)).toEqual([image])
+      env.connection.disconnect()
+      expect(localStorage.getItem(key)).not.toContain(image.data)
+      const page = await setup({ features }, true)
+      expect(page.store.openSession(target)?.draft).toBe('first')
+      expectNoReplay(page.sock())
+    })
+
+    it('checks a legacy creation receipt but does not release it on a lookup miss', async () => {
+      localStorage.clear()
+      const receipt = { operationId: 'old', state: 'create_unknown', logicalId: '' }
+      localStorage.setItem(key, JSON.stringify({ v: 2, fresh: { '/p': { draft: 'old text', receipt } } }))
+      const page = await setup({ features }, true)
+      expect(page.pending(Methods.OperationsGet)?.params).toMatchObject({ operationId: 'old' })
+      await page.fail(Methods.OperationsGet, 'not_found')
+      const old = page.store.sessions.tabs.find(t => t.creationId === 'old')!
+      expect(page.store.newDraft('/p').draft).toBe('')
+      expect(await page.store.send(old.id, old.draft)).toBe(false)
+      expect(page.sock().methods()).not.toContain(Methods.ModelsPreview)
+      expect(page.sock().methods()).not.toContain(Methods.SessionNew)
+      expect(page.sock().methods()).not.toContain(Methods.SessionSubmit)
+    })
   })
 
   it.each(['not_written', 'discarded_empty'])('releases a draft after definitive creation result %s', async state => {

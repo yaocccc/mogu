@@ -20,11 +20,18 @@ export function pageKey(itemId: string, task: WorkerTask): string {
   return 'worker-task:' + itemId + ':' + task.index + ':' + task.position
 }
 
-/** openTask shows one task's own conversation in the details pane. */
+let opened = 0
+
+/**
+ * openTask shows one task's own conversation in the details pane. Every
+ * open mounts a new page (its own key), so opening the task again after its
+ * connection or binding changed reads it afresh instead of reusing the old
+ * page and its revision.
+ */
 export function openTask(o: OpenTaskOptions): void {
   const title = o.task.title || o.task.objective || t('Task ' + (o.task.position + 1), '任务 ' + (o.task.position + 1))
   openInspector({
-    key: pageKey(o.item.id, o.task),
+    key: pageKey(o.item.id, o.task) + '#' + ++opened,
     title: truncate(title, 80),
     component: WorkerTaskPage,
     props: { item: o.item, session: o.session, index: o.task.index, position: o.task.position, nested: o.nested },

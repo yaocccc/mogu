@@ -254,7 +254,13 @@ try {
       }
     }
     for (const d of ['p','c']) for (const [n,id] of ids[d].entries()) {
-      const v = await snap(await opened(id))
+      // Completion can precede native readback. Wait for a record ordinal on
+      // the live tail; return null on retries so until never logs the transcript.
+      const h = await opened(id)
+      const v = await until(async () => {
+        const s = await snap(h)
+        return s.items.at(-1)?.messageIndex > 0 ? s : null
+      }, Boolean, `native history index ${d}[${n}] ${id}`)
       checkTurns(v,d,n,texts[d])
       // Pi assigns live-N IDs while streaming. On cold reads fake_rpc.py
       // uses its persisted e<entry index> IDs instead (one block per new entry).

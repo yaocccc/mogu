@@ -192,6 +192,55 @@ func TestBlockedWrite(t *testing.T) {
 	require.NoError(t, p.c.Close())
 }
 
+func TestQueuedDeltaFence(t *testing.T) {
+	p := sandbox(t)
+	p.config(t, `{"requests":["command"],"burstOutput":true}`)
+	p.open(t)
+	th := p.call(t, "thread/start", map[string]any{"cwd": p.cfg.Dir})["thread"].(map[string]any)["id"]
+	p.call(t, "turn/start", map[string]any{"threadId": th, "input": []map[string]string{{"type": "text", "text": "burst"}}})
+	p.call(t, "model/list", nil) // response must pass the entire undrained burst
+	var output strings.Builder
+	var frames uint64
+	for {
+		select {
+		case e, ok := <-p.c.Events():
+			require.That(t, ok, "closed during burst")
+			frames += e.FrameCount()
+			if e.Request != nil {
+				require.That(t, e.Method == "item/commandExecution/requestApproval" && output.String() == strings.Repeat("xy", 256), "approval crossed output")
+				require.That(t, frames == p.c.Received() && frames >= 513 && !p.c.Drained(frames), "lost raw fence or pending request")
+				return
+			}
+			if e.Method == "item/commandExecution/outputDelta" {
+				var v struct{ Delta string }
+				require.NoError(t, json.Unmarshal(e.Params, &v))
+				output.WriteString(v.Delta)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing approval")
+		}
+	}
+}
+
+func TestDeltaMergeBoundaries(t *testing.T) {
+	const body = `{"threadId":"t","turnId":"u","itemId":"i","delta":"a"}`
+	base := Event{Method: "item/agentMessage/delta", Params: json.RawMessage(body)}
+	for _, change := range []string{`"threadId":"other"`, `"delta":null`, `"Delta":"duplicate"`, `"extra":true`} {
+		next := base
+		next.Params = json.RawMessage(body[:len(body)-1] + `,` + change + `}`)
+		require.That(t, !mergeDelta(&base, next), "merged ambiguous params", change)
+	}
+	for _, next := range []Event{
+		{Method: base.Method, Params: json.RawMessage(strings.Replace(body, `"t"`, `"other"`, 1))},
+		{Method: base.Method, Params: json.RawMessage(strings.Replace(body, `"u"`, `"other"`, 1))},
+		{Method: base.Method, Params: json.RawMessage(strings.Replace(body, `"i"`, `"other"`, 1))},
+		{Method: "item/fileChange/outputDelta", Params: base.Params},
+		{Method: base.Method, Params: base.Params, Request: &Request{}},
+	} {
+		require.That(t, !mergeDelta(&base, next), "merged across scope or request")
+	}
+}
+
 func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	p := sandbox(t)
 	p.config(t, `{"requests":["command","file","input","permissions"],"pageSize":1}`)

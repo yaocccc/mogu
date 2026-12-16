@@ -19,7 +19,7 @@ export interface GitChanges {
   files: number
   added: number
   deleted: number
-  /** "+12 −4" when the line counts are known, else "". */
+  /** "+12 −4" when the line counts are known (zeros included), else "". */
   lines: string
 }
 
@@ -35,5 +35,13 @@ export function gitChanges(g: GitStatus | null | undefined): GitChanges | null {
   const known = !!g.linesKnown
   const added = known ? Math.max(0, g.addedLines ?? 0) : 0
   const deleted = known ? Math.max(0, g.deletedLines ?? 0) : 0
-  return { files, added, deleted, lines: known && (added || deleted) ? '+' + added + ' −' + deleted : '' }
+  return { files, added, deleted, lines: known ? '+' + added + ' −' + deleted : '' }
+}
+
+/** withLines takes line counts from a fs.git reply for the same branch. */
+export function withLines(c: GitChanges | null, g: GitStatus | null | undefined, branch: string): GitChanges | null {
+  if (!c || c.lines || !g?.linesKnown || g.branch !== branch) return c
+  const added = Math.max(0, g.addedLines ?? 0)
+  const deleted = Math.max(0, g.deletedLines ?? 0)
+  return { ...c, added, deleted, lines: '+' + added + ' −' + deleted }
 }

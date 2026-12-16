@@ -28,7 +28,9 @@ for line in sys.stdin:
  q=json.loads(line); t=q['type']; d={}
  with (root/'log').open('a') as out:out.write(line)
  if t=='get_state': d=dict(sessionFile=path,sessionId='seed-id',model=model,thinkingLevel=level,isStreaming=busy,isCompacting=False,pendingMessageCount=0)
- elif t=='get_available_models':d={'models':models}
+ elif t=='get_available_models':
+  d={'models':models}
+  if (root/'end-during-preflight').exists():busy=False
  elif t=='get_available_thinking_levels':d={'levels':['low','high']}
  elif t=='set_model' and not (root/'stale-ack').exists():model=next(m for m in models if m['id']==q['modelId'] and m['provider']==q['provider'])
  elif t=='set_thinking_level':level=q['level']
@@ -100,6 +102,12 @@ for line in sys.stdin:
 	send(in, false)
 	in.Model = "m2"
 	in.Thinking = "unsupported"
+	send(in, false)
+	// The initial state allows steering, but the turn ends while listing
+	// models. Neither this send nor a subsequent idle steer may write.
+	in.Thinking = "high"
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "end-during-preflight"), nil, 0600))
+	send(in, false)
 	send(in, false)
 	raw, err := os.ReadFile(filepath.Join(f.root, "log"))
 	require.NoError(t, err)
