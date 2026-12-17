@@ -103,7 +103,7 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 	update(think, think)
 	require.That(t, &h.snapshot.Items[0] == base, "copied private history for a tail append")
 	held := h.captureSnapshot()
-	page := h.historyPage(len(held.Items), defaultHistoryBytes, false)
+	page := h.historyPage(len(held.Items), defaultHistoryBytes, &transcriptWindow{})
 	h.publish() // An unchanged publication must not release the captured slice.
 	update(think)
 	update(text)

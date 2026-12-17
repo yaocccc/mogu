@@ -17,7 +17,7 @@ import (
 func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	t.Helper()
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
-	f, _ := recoveryDaemon(t, recoveryPiConfig(t))
+	f := childRecordingFixture(t)
 	old, w := f.connect(t), recoveryPeer(t, f)
 	i := old.create()
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})

@@ -31,10 +31,11 @@ type ActivityWindow struct {
 // ActivityCache is an immutable, in-memory snapshot; its zero value is ready
 // to use. It retains no transcript content or prompts outside the window.
 type ActivityCache struct {
-	ToolActivity ToolActivityReader
-	files        map[string]activityFile
-	zone         *time.Location
-	start, today int
+	ToolActivity         ToolActivityReader
+	ToolActivityRevision string // scopes Pi source receipts to a particular projection
+	files                map[string]activityFile
+	zone                 *time.Location
+	start, today         int
 }
 
 // ToolActivityReader projects final, non-overlapping work recorded by an optional tool.
@@ -117,14 +118,18 @@ func (c ActivityCache) scan(ctx context.Context, source DashboardSource, now tim
 		return c, err
 	}
 	zone, today, start := now.Location(), activityDay(now), activityDay(window.Start)
-	next := ActivityCache{ToolActivity: c.ToolActivity, zone: zone, start: start, today: today, files: make(map[string]activityFile)}
+	next := ActivityCache{ToolActivity: c.ToolActivity, ToolActivityRevision: c.ToolActivityRevision, zone: zone, start: start, today: today, files: make(map[string]activityFile)}
+	revision := c.ToolActivityRevision
+	if source.CodexHome != nil {
+		revision = ""
+	}
 	visit := func(path string, f *os.File, opened os.FileInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if receipts != nil {
 			key := activityFingerprint(path)
-			sig, err := sourceSignature(f, opened)
+			sig, err := sourceSignature(f, opened, revision)
 			if err != nil {
 				return err
 			}

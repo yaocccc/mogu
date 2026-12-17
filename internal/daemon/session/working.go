@@ -41,8 +41,10 @@ type WorkingUsageObserver interface {
 	Totals() (float64, float64)
 }
 
-type detailsObserver interface {
-	ApplyDetails(json.RawMessage, string)
+// Named observers receive the same details and effective call ID on the
+// shared live decode and on independent replays.
+type toolDetailsObserver interface {
+	ApplyToolDetails(name, callID string, details json.RawMessage)
 }
 
 // WorkingState is an event-derived running-usage accumulator with a bounded
@@ -58,6 +60,7 @@ type WorkingState struct {
 	Total                                 workingUsage
 	Finished                              map[[32]byte]workingFinished
 	Order                                 [][32]byte
+	toolNames                             map[string]string
 	Extensions                            WorkingUsageObserver
 	NewExtensions                         func() WorkingUsageObserver
 }
@@ -251,6 +254,7 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 	// Invalid transcript-only fields cannot suppress a valid usage event.
 	var v struct {
 		Type, ToolCallID                          string
+		ToolName                                  json.RawMessage
 		TurnIndex, Message, PartialResult, Result json.RawMessage
 		AssistantMessageEvent                     struct {
 			Type, Delta, Content     string
@@ -263,9 +267,69 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 	}
 	e := event{TurnIndex: v.TurnIndex, Message: v.Message, PartialResult: v.PartialResult}
 	e.Type, e.ToolCallID, e.Result = v.Type, v.ToolCallID, v.Result
+	if len(v.ToolName) != 0 {
+		_ = json.Unmarshal(v.ToolName, &e.ToolName)
+	}
 	u := v.AssistantMessageEvent
 	e.AssistantMessageEvent = assistantUpdate{Type: u.Type, Delta: u.Delta, Content: u.Content, ContentIndex: u.ContentIndex, Message: u.Message, Error: u.Error, ToolCall: u.ToolCall}
 	w.apply(e, now)
+}
+
+// Keep names through tool_execution_end: the corresponding toolResult can
+// repeat a snapshot under the inner call ID without repeating the name.
+func (w *WorkingState) toolName(id, name string) string {
+	if name == "" {
+		return w.toolNames[id]
+	}
+	if id != "" && len(id) <= 4096 && len(name) <= 4096 {
+		maputil.Put(&w.toolNames, id, name)
+	}
+	return name
+}
+
+func (w *WorkingState) observeToolDetails(e *event, observer toolDetailsObserver) {
+	switch e.Type {
+	case "message_start", "message_end":
+		var m struct {
+			Role, ToolName, ToolCallID string
+			Details                    json.RawMessage
+		}
+		if json.Unmarshal(e.Message, &m) == nil && m.Role == "toolResult" {
+			id := cmp.Or(m.ToolCallID, e.ToolCallID)
+			name := w.toolName(id, cmp.Or(m.ToolName, e.ToolName))
+			if e.Type == "message_end" {
+				observer.ApplyToolDetails(name, id, m.Details)
+			}
+		}
+		return
+	case "tool_execution_start":
+		w.toolName(e.ToolCallID, e.ToolName)
+		return
+	case "tool_execution_update", "tool_execution_end":
+	default:
+		return
+	}
+	var result struct {
+		ToolCallID string
+		Details    json.RawMessage
+	}
+	name := w.toolName(e.ToolCallID, e.ToolName)
+	if r := e.decoded; r != nil {
+		result.ToolCallID, result.Details = r.ToolCallID, r.Details
+	} else {
+		raw := e.Result
+		if e.Type == "tool_execution_update" {
+			raw = e.PartialResult
+		}
+		if json.Unmarshal(raw, &result) != nil {
+			return
+		}
+	}
+	id := cmp.Or(result.ToolCallID, e.ToolCallID)
+	if id != e.ToolCallID {
+		name = w.toolName(id, name)
+	}
+	observer.ApplyToolDetails(name, id, result.Details)
 }
 
 func (w *WorkingState) apply(event event, now time.Time) {
@@ -283,16 +347,14 @@ func (w *WorkingState) apply(event event, now time.Time) {
 	if !w.Active {
 		return
 	}
-	if w.Extensions != nil {
+	if observer, ok := w.Extensions.(toolDetailsObserver); ok {
+		w.observeToolDetails(&event, observer)
+	} else if w.Extensions != nil {
 		switch event.Type {
 		case "tool_execution_update", "tool_execution_end":
 			if event.raw != nil {
-				if observer, ok := w.Extensions.(detailsObserver); !ok {
-					// A raw-only observer still receives the exact original result.
-					w.Apply(event.raw, now)
-				} else if r := event.decoded; r != nil {
-					observer.ApplyDetails(r.Details, cmp.Or(r.ToolCallID, event.ToolCallID))
-				}
+				// A raw-only observer still receives the exact original result.
+				w.Apply(event.raw, now)
 			} else if event.Type == "tool_execution_update" {
 				w.Extensions.Apply(event.PartialResult, event.ToolCallID)
 			} else {
@@ -304,6 +366,7 @@ func (w *WorkingState) apply(event event, now time.Time) {
 	}
 	switch event.Type {
 	case "agent_settled":
+		w.toolNames = nil
 		w.Active = false
 		w.Ended = now
 	case "turn_start":
@@ -391,10 +454,11 @@ func (w *WorkingState) View() view.Working {
 	}
 	if w.Extensions != nil {
 		i, o := w.Extensions.Totals()
-		input += i
-		output += o
+		input += workingNonnegative(i)
+		output += workingNonnegative(o)
 	}
-	return view.Working{Active: w.Active, Present: w.Present, Started: w.Started, Ended: w.Ended, Turn: w.Turn, Input: input, Output: output}
+	// Even individually finite counters can overflow when added together.
+	return view.Working{Active: w.Active, Present: w.Present, Started: w.Started, Ended: w.Ended, Turn: w.Turn, Input: workingNonnegative(input), Output: workingNonnegative(output)}
 }
 
 // Dismiss clears completed local statistics.

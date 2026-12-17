@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -25,11 +24,14 @@ func writeTool() view.Item {
 	return view.Item{ID: "write-1", Role: "tool", ToolName: "write", Arguments: args, HasResult: true, Text: "Wrote file"}
 }
 
-func workerTool() view.Item {
-	return view.Item{ID: "w", Role: "tool", ToolName: "worker", HasResult: true, Text: "{}",
-		Details: json.RawMessage(`{"kind":"worker-ui","batchId":"batch-demo","total":2,"completed":2,"tasks":[` +
-			`{"index":0,"mode":"implement","title":"Port cards","objective":"Port the worker cards","status":"completed","requestedPreset":"normal","usage":{"input":10,"lastInput":1200,"output":300,"turns":2},"result":{"status":"completed","summary":["Cards ported"]}},` +
-			`{"index":1,"mode":"test","title":"Check widths","objective":"Verify widths","status":"completed","usage":{"input":5,"output":20,"turns":1},"result":{"status":"completed","summary":["Widths fine"]}}]}`)}
+func childTool() view.Item {
+	row := func(index int, title, summary string) view.DisplayRow {
+		return view.DisplayRow{Spans: []view.PluginSpan{{Text: title}}, Open: &view.DisplayOpen{Kind: "subsession", Task: index, Intro: []view.DisplayBlock{{Kind: "text", Text: summary}}}}
+	}
+	return view.Item{ID: "w", Role: "tool", ToolName: "review", HasResult: true, Text: "{}", Display: &view.ToolDisplay{
+		Plugin: "example", Title: []view.PluginSpan{{Text: "Review"}}, Expanded: true,
+		Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row(0, "Port cards", "Cards ported"), row(1, "Check widths", "Widths fine")}}},
+	}}
 }
 
 // inspectorFixture shows items expanded in the focused tab at w×h.
@@ -197,15 +199,14 @@ func TestToolInspectorFullscreen(t *testing.T) {
 	require.That(t, !m.inspectorOpen() && strings.Contains(screen(m), "发送"), "Esc did not restore the conversation")
 }
 
-// Without tool views (a nil provider) built-in tools still open.
-func TestToolInspectorWithoutToolViews(t *testing.T) {
+// Built-in tools open their full output in the details pane.
+func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
 	var out []string
 	for i := 1; i <= 30; i++ {
 		out = append(out, fmt.Sprintf("BIG_LINE_%d", i))
 	}
 	bash := view.Item{ID: "bash-1", Role: "tool", ToolName: "bash", Arguments: raw(map[string]string{"command": "seq 30"}), HasResult: true, Text: strings.Join(out, "\n")}
 	m, tb := inspectorFixture(t, 120, 36, false, bash)
-	m.tools = nil
 	tb.dirty = true
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "not open")
@@ -253,25 +254,19 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 	require.That(t, strings.Contains(screen(m), m.toolInspectButton()), "button gone after restoring")
 }
 
-// A Worker batch is inspected per task: the card itself has no button, each
-// task row does, and the page is the task's summary.
-func TestToolInspectorWorkerTask(t *testing.T) {
-	m, tb := inspectorFixture(t, 160, 40, false, workerTool())
+// The parent keeps its own inspector button alongside declared child rows.
+func TestToolInspectorDisplayChild(t *testing.T) {
+	m, tb := inspectorFixture(t, 160, 40, false, childTool())
 	s := screen(m)
-	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "worker card not rendered by the tool views:\n%s", s)
-	for y := 0; y < m.height; y++ {
-		for x := 0; x < m.width; x++ {
-			b, _, ok := m.toolInspectBlock(x, y)
-			require.Thatf(t, !(ok && b.InspectorTask == ""), "worker card itself has a button at %d,%d", x, y)
-		}
-	}
+	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "child card not rendered by the tool views:\n%s", s)
+	inspectTarget(t, m, false)
 	rect := inspectTarget(t, m, true)
 	move(m, rect.x, rect.y)
 	require.That(t, strings.Contains(screen(m), m.toolInspectButton()), "task button not drawn")
 	clickCell(m, rect.x, rect.y)
 	require.Thatf(t, m.inspectorOpen() && m.inspector.itemID == "w" && m.inspector.task != "", "task not inspected: %+v", m.inspector)
 	s = screen(m)
-	require.Thatf(t, strings.Contains(s, m.workerReasonText(proto.WorkerTranscriptNotRecorded)) && strings.Contains(s, "Port cards"), "task summary:\n%s", s)
+	require.Thatf(t, strings.Contains(s, m.childReasonText(proto.WorkerTranscriptNotRecorded)) && strings.Contains(s, "Port cards"), "task summary:\n%s", s)
 	// The task vanishes with a reloaded batch: the pane closes.
 	tb.snapshot.Items = []view.Item{writeTool()}
 	tb.dirty = true

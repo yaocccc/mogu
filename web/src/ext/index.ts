@@ -65,8 +65,15 @@ export function registerToolCard(name: string, spec: ToolCardSpec): Unregister {
   return register(toolCards, entry)
 }
 
-/** resolveToolCard picks the card for an item: matchers, then the name, then "*". */
+/** Prefer a resolved tool display; otherwise matchers, then the name, then "*". */
 export function resolveToolCard(item: Item): ToolCardSpec | undefined {
+  if (item.display?.plugin && (item.role === 'tool' || item.role === 'toolResult')) {
+    const card = regionComponents('tool.display.card').at(-1)
+    if (card) {
+      const detail = item.display.genericDetail ? 'tool.generic.detail' : 'tool.display.detail'
+      return { card, detail: regionComponents(detail).at(-1) }
+    }
+  }
   const named = ordered(toolCards.filter((e) => e.name === item.toolName || e.name === '*'))
   const withMatch = named.filter((e) => e.match && e.name !== '*')
   for (let i = withMatch.length - 1; i >= 0; i--) if (withMatch[i].match!(item)) return withMatch[i]
@@ -126,7 +133,7 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  *   transcript.overlay list  positioned over the active chat viewport,
  *                            outside its scrolling column (not in recordings)
  *   composer         single  the input area of the active tab
- *   composer.metrics single  phone run statistics on a separate line below the plan
+ *   composer.metrics single  phone run statistics on a separate line
  *   composer.above   list    between transcript and composer (queues, widgets)
  *   composer.footer  list    extension widgets below the editor
  *   overlay          list    always mounted: dialogs, listeners, global keys
@@ -177,7 +184,7 @@ export function regionComponents(id: RegionId): Component[] {
 /** Props of the 'transcript' region (TranscriptView). Frozen. */
 export interface TranscriptProps {
   items: Item[]
-  /** Hide actions that change anything (Worker recordings, read-only sessions). */
+  /** Hide actions that change anything (sub-session recordings, read-only sessions). */
   readonly?: boolean
   /** Session handle of the items ('' for recordings without one). */
   session?: string

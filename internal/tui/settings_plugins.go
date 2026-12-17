@@ -392,6 +392,12 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 			title = m.tr("Daemon usage", "daemon 用量来源")
 		} else if o.value == "enabled" || o.value == "reload" {
 			title = m.tr("All clients", "所有客户端")
+			if len(v.ToolViewRPCs) > 0 {
+				hint = m.tr("Subsession RPC: ", "子会话 RPC：") + line(strings.Join(v.ToolViewRPCs, ", ")) + "\n" + hint
+			}
+			if len(v.ToolViews) > 0 {
+				hint = m.tr("Tool views: ", "工具视图：") + line(strings.Join(v.ToolViews, ", ")) + "\n" + hint
+			}
 			if diagnostic := m.pluginDiagnostics(v); diagnostic != "" {
 				hint = diagnostic + "\n" + hint
 			}

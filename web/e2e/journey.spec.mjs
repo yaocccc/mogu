@@ -10,13 +10,14 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject } from './helpers.mjs'
+import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
 
 const site = browserFixture(() => {
   assert.ok(sandbox && source, 'run through scripts/e2e.sh')
+  return installPlugins(['worker'])
 })
 
 const SIZES = {
@@ -109,26 +110,25 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.keyboard.press('Escape')
   await pane(page).waitFor({ state: 'hidden' })
 
-  // ---- a Worker task conversation and a nested tool page ----
+  // ---- a Worker task conversation: one continuous recording ----
   await send(page, '/mogu-worker')
-  const task = page.getByTestId('worker-task').first()
+  const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
+  const task = workerCard.locator('button[data-subsession-task="0"]')
   // Open by itself while it runs; opened by hand it stays open afterwards.
   await task.waitFor({ timeout: 15000 })
-  const workerCard = page.getByTestId('worker-card').last()
-  await workerCard.getByTestId('worker-toggle').click()
-  if ((await workerCard.getAttribute('data-open')) !== 'true') await workerCard.getByTestId('worker-toggle').click()
+  assert.equal(await workerCard.locator('[data-display-source]').innerText(), 'worker')
+  await workerCard.getByTestId('tool-toggle').click()
+  if ((await workerCard.getAttribute('data-open')) !== 'true') await workerCard.getByTestId('tool-toggle').click()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await task.click()
   await pane(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
-  const taskTitle = await page.getByTestId('inspector-title').innerText()
-  const child = pane(page).locator('[data-testid="tool-card"]').first()
-  await child.getByTestId('tool-view').click()
-  await waitBeforeDeadline(async () => (await page.getByTestId('inspector-title').innerText()) !== taskTitle, 5000, 'nested page')
-  await page.getByTestId('inspector-back').waitFor()
-  shots.push(await shot(page, 'journey-desktop-worker-nested'))
-  await page.getByTestId('inspector-back').click()
-  await pane(page).getByText('WORKER_CHILD_DONE 1').waitFor()
-  assert.equal(await page.getByTestId('inspector-title').innerText(), taskTitle, 'Back returns to the task')
+  assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
+  // Child tools are inline log entries, not nested cards or pages.
+  const child = pane(page).locator('[data-testid="subsession-tool"][data-tool="read"]')
+  await child.waitFor()
+  assert.match(await child.locator('[data-log-value="output"]').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
+  assert.equal(await pane(page).locator('[data-testid="tool-card"]').count(), 0)
+  assert.equal(await pane(page).getByTestId('subsession-status').count(), 0)
   shots.push(await shot(page, 'journey-desktop-worker'))
   await page.getByTestId('inspector-close').click()
   await pane(page).waitFor({ state: 'hidden' })

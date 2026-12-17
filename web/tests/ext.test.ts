@@ -32,13 +32,13 @@ const tool = (name: string, details?: unknown): Item => ({ id: 't', role: 'tool'
 describe('extension registries', () => {
   it('resolves tool cards by matcher, name, then fallback', () => {
     undo.push(registerToolCard('*', { card: A }))
-    undo.push(registerToolCard('worker', { card: B }))
-    undo.push(registerToolCard('worker', { card: C, match: (i) => (i.details as { kind?: string })?.kind === 'worker-ui' }))
+    undo.push(registerToolCard('example', { card: B }))
+    undo.push(registerToolCard('example', { card: C, match: (i) => (i.details as { kind?: string })?.kind === 'example-ui' }))
     expect(resolveToolCard(tool('bash'))?.card).toBe(A)
-    expect(resolveToolCard(tool('worker'))?.card).toBe(B)
-    expect(resolveToolCard(tool('worker', { kind: 'worker-ui' }))?.card).toBe(C)
+    expect(resolveToolCard(tool('example'))?.card).toBe(B)
+    expect(resolveToolCard(tool('example', { kind: 'example-ui' }))?.card).toBe(C)
     undo.pop()!()
-    expect(resolveToolCard(tool('worker', { kind: 'worker-ui' }))?.card).toBe(B)
+    expect(resolveToolCard(tool('example', { kind: 'example-ui' }))?.card).toBe(B)
   })
 
   it('orders message actions and applies when()', () => {

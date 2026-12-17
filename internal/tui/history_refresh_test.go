@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -12,24 +11,25 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestHistoryRefreshWorker(t *testing.T) {
+func TestHistoryRefreshChild(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	worker := workerTool()
-	worker.Running, worker.HasResult, worker.ToolID = true, false, "batch"
-	worker.Freeze()
+	child := childTool()
+	child.Running, child.HasResult, child.ToolID = true, false, "batch"
+	child.Freeze()
 	tb.snapshot.ItemBase = 203
-	tb.snapshot.Items = []view.Item{{ID: "c", Role: "tool", ToolName: "codemode", HasResult: true}, worker}
+	tb.snapshot.Items = []view.Item{{ID: "c", Role: "tool", ToolName: "codemode", HasResult: true}, child}
 	tb.dirty = true
 	mustContain(t, m, "2 calls", "Port cards")
 
-	// The same worker no longer fits the live window. Its marker has no
+	// The same child no longer fits the live window. Its marker has no
 	// tool name or details, and subsequent progress updates replace it again.
-	worker.Text = strings.Repeat("x", 70000)
-	worker.Details = bytes.ReplaceAll(worker.Details, []byte("Port cards"), []byte("Updated task"))
-	data, err := json.Marshal(worker)
+	child.Text = strings.Repeat("x", 70000)
+	child.Display = childTool().Display
+	child.Display.Blocks[0].Rows[0].Spans[0].Text = "Updated task"
+	data, err := json.Marshal(child)
 	require.NoError(t, err)
-	marker := view.Item{ID: worker.ID, Role: worker.Role, Running: true, DeferredBytes: len(data)}
+	marker := view.Item{ID: child.ID, Role: child.Role, Running: true, DeferredBytes: len(data)}
 	s := tb.snapshot
 	s.Revision++
 	s.Items = []view.Item{tb.snapshot.Items[0], marker}
@@ -41,13 +41,13 @@ func TestHistoryRefreshWorker(t *testing.T) {
 	require.That(t, tb.snapshot.Items[1].DeferredBytes == len(data) && tb.snapshot.Items[1].Details == nil, "display cache replaced snapshot")
 	require.That(t, !hasInspectTarget(m), "stale progress is inspectable")
 	for _, b := range tb.doc.Blocks {
-		require.That(t, b.InspectorTask == "", "stale worker task is clickable")
+		require.That(t, b.InspectorTask == "", "stale child task is clickable")
 	}
 	now := time.Now()
 	m.pollDeferred(now)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: s.Revision + 1, Items: &proto.ItemsPatch{Start: 204, Items: []view.Item{marker}}}))
 	mustContain(t, m, "2 calls", "Port cards")
-	// A folded, inactive group has no block for the worker. Its header
+	// A folded, inactive group has no block for the child. Its header
 	// must still trigger the real revision-checked multi-chunk fetch.
 	tb.snapshot.Meta.Busy = false
 	tb.dirty = true
@@ -87,7 +87,7 @@ func TestHistoryRefreshIsolation(t *testing.T) {
 			m, _ := modelFixture(t)
 			tb := m.cur
 			tb.session, tb.ready = "a", true
-			it := workerTool()
+			it := childTool()
 			it.Running, it.HasResult = true, false
 			tb.snapshot = snapshot("a")
 			tb.snapshot.Items = []view.Item{it}

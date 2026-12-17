@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -44,6 +43,7 @@ type dashboardFeed struct {
 	mu       sync.Mutex              // guards below; replies and events are enqueued under it
 	subs     map[*peer]bool          // value: wants history scans (false = passive)
 	window   *session.ActivityWindow // latest known window (disk cache or scan)
+	usageRev string                  // Pi projection used by the current scan cache
 	fresh    bool                    // window came from a successful scan of this daemon
 	failed   bool                    // the last scan failed
 	revision uint64
@@ -139,11 +139,17 @@ func (d *dashboardFeed) run() {
 	}
 }
 
-// A history scan can take seconds. Card updates neither wait for it nor
-// start another one. Sidebar-only changes leave this feed untouched.
+func (d *dashboardFeed) usageChanged() bool {
+	return d.usageRev != d.s.plugins.toolViews().PiUsageRevision()
+}
+
+// Card changes alone never wait for or trigger a history scan.
 func (d *dashboardFeed) refreshPluginCards() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.usageChanged() {
+		d.kick()
+	}
 	if len(d.subs) != 0 {
 		cards, meters := d.s.plugins.dashboard()
 		if !samePluginCards(d.shown, cards, meters) {
@@ -153,9 +159,9 @@ func (d *dashboardFeed) refreshPluginCards() {
 }
 
 // due is how long until the next scan may start: at once for the first scan,
-// a new day or a clock that went backwards; otherwise after the interval.
+// a Pi usage change, a new day or a clock reversal; otherwise after the interval.
 func (d *dashboardFeed) due(now time.Time) time.Duration {
-	if d.checked.IsZero() || now.Before(d.checked) || !sameActivityDate(d.checked, now) {
+	if d.usageChanged() || d.checked.IsZero() || now.Before(d.checked) || !sameActivityDate(d.checked, now) {
 		return 0
 	}
 	wait := d.checked.Add(dashboardInterval).Sub(now)
@@ -166,6 +172,15 @@ func (d *dashboardFeed) due(now time.Time) time.Duration {
 func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	d.checked = now
 	d.mu.Lock()
+	views := d.s.plugins.toolViews()
+	if rev := views.PiUsageRevision(); rev != d.usageRev {
+		// Replay unchanged files only when their projection changes. The
+		// ledger's durable observations survive a change of rules.
+		d.usageRev, d.fresh = rev, false
+		d.cache = session.ActivityCache{}
+	}
+	d.cache.ToolActivityRevision = d.usageRev
+	d.cache.ToolActivity = toolActivity(views)
 	d.publishLocked(now) // a new day hides yesterday's statistics during the scan
 	previous := d.window
 	d.mu.Unlock()
@@ -175,6 +190,9 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.usageChanged() {
+		return // superseded during the scan; due will schedule a replay
+	}
 	if err != nil {
 		d.failed = true // keep the last window
 	} else {
@@ -208,7 +226,6 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 			source.Legacy = loadActivityWindow(strings.TrimSuffix(source.Ledger, ".ledger"), now)
 		}
 	}
-	cache.ToolActivity = worker.HistoryUsage
 	return cache.RefreshSources(ctx, sources, now, func(w session.ActivityWindow) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -244,7 +261,7 @@ func (d *dashboardFeed) publishWithCardsLocked(now time.Time, cards []view.Plugi
 	v.PluginCards, v.PluginMeters = cards, meters
 	if w != nil {
 		v.Window = activityView(w)
-		v.Stale = !d.fresh || w != d.window
+		v.Stale = !d.fresh || w != d.window || d.usageChanged()
 	}
 	if d.revision != 0 && sameDashboard(d.shown, v) {
 		return

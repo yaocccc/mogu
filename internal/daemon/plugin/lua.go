@@ -58,6 +58,8 @@ type vm struct {
 	meters      [cardAreas]*meterRenderer
 	sources     sources
 	backend     []BackendSubscription
+	toolViews   []ToolView
+	noToolViews bool // plugins/config.json group sets "toolViews": false
 }
 
 func validEvent(name string) bool {
@@ -68,7 +70,7 @@ func validEvent(name string) bool {
 	return false
 }
 
-func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, error) {
+func load(dir, id string, in inputs, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
 	b, err := source(dir, id)
 	if err != nil {
 		return nil, snapshot{}, err
@@ -79,6 +81,7 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
 		snapshots: make(map[string]SnapshotSource), payloads: make(map[string]bool),
 		scriptHash: sha256.Sum256(b), groupHash: configHash(config),
+		noToolViews: config["toolViews"] == false,
 	}
 	var out snapshot
 	v.meta.metadata(b)
@@ -113,7 +116,7 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 			return errPluginConfig
 		}
 		v.registering = true
-		err = v.call(setup, 0, v.api())
+		err = v.call(setup, 0, v.api(validateView))
 		v.registering = false
 		if err != nil {
 			return errSetup

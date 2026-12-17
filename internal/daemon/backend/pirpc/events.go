@@ -21,12 +21,16 @@ type Event struct {
 	ErrorMessage                                        string
 	AssistantEnded, RetryStarted                        bool
 	Outcome                                             driver.TurnOutcome
-	WorkerReport                                        *WorkerReport
+	ToolReport                                          *ToolReport
 }
 
-type WorkerReport struct {
-	ToolID  string
-	Details json.RawMessage
+// ToolReport identifies a top-level live occurrence, not a nested tool or a
+// persisted message. Selection of any recording reader belongs to the actor.
+type ToolReport struct {
+	ToolName   string
+	ToolID     string
+	Details    json.RawMessage
+	Start, End bool
 }
 
 // AssistantOutcome only recognizes terminal assistant messages. A tool
@@ -95,25 +99,28 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 			e.Outcome = driver.TurnInterrupted
 		}
 		e.InvalidateStats = true
-	case "tool_execution_update", "tool_execution_end":
-		if header.ToolName != "worker" {
+	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if header.ParentToolCallID != "" {
 			break
 		}
+		r := &ToolReport{ToolName: header.ToolName, Start: header.Type == "tool_execution_start", End: header.Type == "tool_execution_end"}
 		if live != nil {
-			e.WorkerReport = &WorkerReport{live.ToolCallID, live.ToolDetails()}
-			break
-		}
-		var t struct {
-			ToolCallID            string
-			PartialResult, Result struct{ Details json.RawMessage }
-		}
-		if json.Unmarshal(raw, &t) == nil {
-			details := t.PartialResult.Details
-			if header.Type == "tool_execution_end" {
-				details = t.Result.Details
+			r.ToolID, r.Details = live.ToolCallID, live.ToolDetails()
+		} else {
+			var t struct {
+				ToolCallID            string
+				PartialResult, Result struct{ Details json.RawMessage }
 			}
-			e.WorkerReport = &WorkerReport{t.ToolCallID, details}
+			// A malformed result still revokes grants for a decodable call ID.
+			if json.Unmarshal(raw, &t) == nil {
+				r.Details = t.PartialResult.Details
+				if r.End {
+					r.Details = t.Result.Details
+				}
+			}
+			r.ToolID = t.ToolCallID
 		}
+		e.ToolReport = r
 	case "session_info_changed":
 		e.MetadataChanged = true
 	case "turn_end":

@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { browserFixture, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
-const site = browserFixture(() => installPlugins(['plan', 'quota', 'todo']))
+const site = browserFixture(() => installPlugins(['quota', 'todo']))
 
 /** phonePage pairs a page on a touch phone; its page errors join the test's. */
 async function phonePage(t, errors, viewport, timeout, locale) {
@@ -18,7 +18,7 @@ async function phonePage(t, errors, viewport, timeout, locale) {
   return mobile
 }
 
-test('Plan, Quota and Todo keep distinct English names and roles in both locales', async t => {
+test('Quota and Todo keep their English names in both locales; update_plan opens generic tool details', async t => {
   for (const locale of ['en-US', 'zh-CN']) {
     const { page, context, errors } = await site.open(undefined, { locale })
     t.after(() => context.close())
@@ -27,13 +27,13 @@ test('Plan, Quota and Todo keep distinct English names and roles in both locales
     await home.getByRole('heading', { name: 'TODO', exact: true }).waitFor()
     await send(page, '/setting')
     await page.getByTestId('settings-tab-plugins').click()
-    for (const name of ['Plan', 'Quota', 'Todo']) {
+    for (const name of ['Quota', 'Todo']) {
       const plugin = page.locator(`[data-plugin="${name.toLowerCase()}"]`)
       assert.equal(await plugin.locator('[data-plugin-name]').textContent(), name)
       const description = await plugin.locator('[data-plugin-description]').innerText()
       assert.equal(/[\u4e00-\u9fff]/.test(description), locale === 'zh-CN', description)
     }
-    assert.equal(await page.locator('[data-plugin="plan"] [data-widget-toggle]').count(), 0)
+    assert.equal(await page.locator('[data-plugin="plan"]').count(), 0)
     assert.equal(await page.locator('[data-plugin="todo"] [data-widget-toggle]').count(), 2)
     await page.getByTestId('settings-tab-dashboard').click()
     assert.match(await page.locator('[data-widget="meter:quota"]').innerText(), /QUOTA/)
@@ -42,12 +42,40 @@ test('Plan, Quota and Todo keep distinct English names and roles in both locales
     // The empty meter is configurable but occupies no grid cell.
     assert.equal(await page.getByTestId('widget-meter:quota').count(), 0)
     await send(page, '/mogu-plan')
-    const plan = page.getByTestId('todo-heading')
-    await plan.waitFor()
-    assert.match(await plan.textContent(), /^2\/3/)
-    await plan.click()
-    assert.equal(await page.getByTestId('todo-step').count(), 3)
+    const transcript = page.getByTestId('transcript')
+    await transcript.getByText('Plan ready', { exact: true }).waitFor({ timeout: 15000 })
+    const bottom = page.getByTestId('under-transcript')
+    assert.ok(await bottom.getByTestId('composer-input').isVisible())
+    assert.equal(await bottom.getByTestId('todo').count(), 0)
+    assert.doesNotMatch(await bottom.innerText(), /\bPLAN\b|Port the sidebar renderer/)
     assert.equal(await page.getByTestId('sidebar-checklists').count(), 0)
+
+    const card = transcript.locator('[data-testid="tool-card"][data-tool="update_plan"]')
+    await card.waitFor()
+    assert.equal(await card.locator('[data-display-source]').count(), 0)
+    // Exercise both entry points: expand and collapse, or inspect the stub directly.
+    if (locale === 'en-US') {
+      const summary = card.getByTestId('tool-summary')
+      const before = await summary.innerText()
+      assert.match(before, /Plan updated/)
+      const toggle = card.getByTestId('tool-toggle')
+      await toggle.click()
+      await card.getByTestId('tool-body').getByText('Plan updated', { exact: true }).waitFor()
+      await toggle.click()
+      assert.equal(await summary.innerText(), before)
+    }
+    await card.getByTestId('tool-view').click()
+    const detail = page.getByTestId('inspector').getByTestId('tool-detail')
+    assert.equal((await detail.getByTestId('tool-detail-output').innerText()).trim(), 'Plan updated')
+    assert.equal(await detail.locator('[data-display-raw]').count(), 0)
+    assert.doesNotMatch(await detail.innerText(), /@host/)
+    for (const name of [/^(Arguments|参数)$/i, /^(Details|详情)$/i]) {
+      const section = detail.locator('section').filter({ has: page.getByRole('button', { name }) })
+      await section.getByRole('button', { name }).click()
+      const { plan } = JSON.parse(await section.locator('pre').innerText())
+      assert.deepEqual(plan.map(step => step.status), ['completed', 'in_progress', 'pending'])
+      assert.match(plan[1].goal, /^Port the sidebar renderer/)
+    }
     assert.deepEqual(errors, [])
   }
 })

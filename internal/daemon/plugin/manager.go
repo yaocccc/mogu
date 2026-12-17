@@ -59,14 +59,16 @@ type Manager struct {
 
 	// Serializes staging, replacement and durable writes. A retiring
 	// worker can abandon a queued save on stop, before replace joins it.
-	lifecycle chan struct{}
-	notices   notificationHost
-	panel     func(string) error // set before the first load, read by workers
-	mu        sync.RWMutex
-	active    map[string]*instance  // nil after Close
-	failures  map[string]string     // sanitized load categories, replaced with active
-	backend   []BackendSubscription // effective declarations, replaced along with active
-	inputs    inputs                // immutable, shared by all VM callbacks
+	lifecycle    chan struct{}
+	notices      notificationHost
+	panel        func(string) error // set before the first load, read by workers
+	validateView ToolViewValidator
+	publishViews func([]ToolView)
+	mu           sync.RWMutex
+	active       map[string]*instance  // nil after Close
+	failures     map[string]string     // sanitized load categories, replaced with active
+	backend      []BackendSubscription // effective declarations, replaced along with active
+	inputs       inputs                // immutable, shared by all VM callbacks
 }
 
 type instance struct {
@@ -112,7 +114,7 @@ func (m *Manager) SetPanelValidator(validate func(string) error) {
 
 // stage sets up a private VM. The worker starts only after publication.
 func (m *Manager) stage(id string, in inputs, config map[string]any) (*instance, error) {
-	v, view, err := load(m.dir, id, in, config)
+	v, view, err := load(m.dir, id, in, config, m.validateView)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +278,7 @@ func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[s
 	m.active = next
 	m.failures = failures
 	m.backend = backendSubscriptions(next)
+	viewsChanged := m.replaceToolViews(old, next)
 	previous := m.notices.current.Swap(delivery)
 	// An update during setup only woke the old VMs. Catch up the new
 	// registry without waiting for the next provider poll.
@@ -288,7 +291,7 @@ func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[s
 	if m.inputs.disabledGen != staged.disabledGen {
 		m.signal(usageSource)
 	}
-	changed := !before.equal(m.snapshot())
+	changed := viewsChanged || !before.equal(m.snapshot())
 	m.mu.Unlock()
 	previous.stopExcept(delivery)
 	for id, p := range next {

@@ -156,6 +156,7 @@ type DisplayUpdate struct {
 	ToolName, Command, Model     string
 	Arguments, Details           json.RawMessage // projected tool fields only, never a native envelope
 	Finished, Failed             bool
+	DisplayOnly                  bool // synthetic tool presentation without a callable tool ID
 	ContextTokens, ContextWindow *int
 	InputTokens, OutputTokens    *int
 	// ModelCalls counts completed model calls within this native turn.

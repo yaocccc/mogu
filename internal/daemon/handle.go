@@ -14,7 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -85,8 +84,8 @@ type handle struct {
 	gitAsked      uint64 // requestGit sequence
 	gitSeen       uint64 // sequence of the applied git status
 	fast          handleFast
-	transcripts   map[string]*transcriptEntry // Worker recordings by descriptor id (worker_transcript.go)
-	workerReports map[string]map[int]string   // live Pi tool -> task index -> recording ID; not restored from history
+	transcripts   map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
+	childReports  liveChildReports
 }
 
 type refreshWaiter struct {
@@ -101,9 +100,11 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	h.state.SetExtensionProjection(&sessionview.State{})
-	// Worker subtask usage joins the working line; every run (Reset on
-	// agent_start, Dismiss) gets a fresh tracker.
-	h.working.NewExtensions = func() session.WorkingUsageObserver { return new(worker.UsageTracker) }
+	// Pin one projection per run so a reload cannot charge the same batch
+	// through two different observers.
+	h.working.NewExtensions = func() session.WorkingUsageObserver {
+		return newToolUsage(s.plugins.toolViews())
+	}
 	h.working.Extensions = h.working.NewExtensions()
 	return h
 }
@@ -312,7 +313,7 @@ func (h *handle) nextAlarm() time.Time {
 	}
 	for _, e := range h.transcripts {
 		if !e.reading {
-			consider(e.used.Add(workerTranscriptIdle))
+			consider(e.used.Add(subsessionTranscriptIdle))
 		}
 	}
 	return at
@@ -569,7 +570,7 @@ func (h *handle) resetLive() {
 	h.batches = nil
 	h.lastWrite = nil
 	h.transcripts = nil // recordings are read through this Pi only
-	h.workerReports = nil
+	h.childReports = liveChildReports{}
 	h.barrierErr = nil
 	h.dialogs = nil
 	h.statuses = nil

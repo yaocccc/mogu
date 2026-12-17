@@ -111,7 +111,7 @@ func TestStreamOutputLimits(t *testing.T) {
 	read(true, true)
 	send("item/completed", `"item":{"type":"collabAgentToolCall","id":"worker","tool":"spawnAgent","status":"completed","agentsStates":{"child":{"status":"completed","message":"`+strings.Repeat("x", 4096)+`"}}}`)
 	worker := read(true, true)
-	require.That(t, worker.Display.ToolName == "worker" && len(worker.Display.Details) == 0, "lost worker identity or exceeded budget")
+	require.That(t, worker.Display.DisplayOnly && worker.Display.ToolName == "worker" && len(worker.Display.Details) == 0, "lost worker identity or exceeded budget")
 	before := b.streamBytes
 	send("item/completed", `"item":{"type":"agentMessage","id":"b","text":"corrected"}`)
 	require.That(t, read(true, false).Text == "corrected" && before-b.streamBytes > 900<<10, "replacement did not release budget")

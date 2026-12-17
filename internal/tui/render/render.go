@@ -13,15 +13,15 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 type Options struct {
-	Tools            *ToolViews // Optional immutable presentation provider; nil uses native/generic views.
-	ShowToolActivity bool       // Live-only recent-call card; never enabled for saved history alone.
+	ShowToolActivity bool // Live-only recent-call card; never enabled for saved history alone.
 	activityGroup    string
+	displaySecond    int64
+	loading          loadingLayout
 	Width            int
 	MessageCount     int
 	// AssistantTitle is the current model's display name (or ID).
@@ -40,7 +40,9 @@ type ContentSpan struct {
 }
 
 type Document struct {
+	LiveSecond     int64 // Unix second of live tool timers in this layout, or zero.
 	messageTargets []messageTarget
+	loadingRows    []int // Sorted first lines of declared loading markers.
 	ActivityRows   []int // Heading rows animated by the UI without rebuilding the transcript.
 	ImageLinks     []ImageLink
 	DocumentRows
@@ -50,7 +52,14 @@ type Document struct {
 
 // Start is inclusive and End exclusive, in zero-based terminal lines of Text.
 // Tool blocks inside an assistant bubble have their own non-overlapping ranges.
-type Block = extensionapi.Block
+type Block struct {
+	ID, Role                       string
+	InspectorParent, InspectorTask string
+	MessageIndex                   int
+	Start, End                     int
+	Foldable, Expanded             bool
+	InspectHeader                  bool // No separate source row for the root inspector button.
+}
 
 // Clean removes all terminal commands and control characters from untrusted
 // records before Markdown parsing. Renderer-generated SGR is never fed into it.
@@ -352,7 +361,7 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		}
 		return out
 	}
-	detail := toolDetailRows(item, theme, Variant(width >= 8, width-4, width), opts.Tools)
+	detail := toolDetailRows(item, theme, Variant(width >= 8, width-4, width))
 	if width >= 8 {
 		if tool == "codemode" {
 			// Its trusted styled title is built separately. Keep the border neutral
@@ -362,7 +371,7 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
 			cardWidth := width
-			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || tool == "filechange" || extensionPolicy(tool, opts.Tools).Compact || genericTool(tool, opts.Tools) {
+			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || tool == "filechange" || genericTool(tool) {
 				detail, cardWidth = compactBubble(detail, name, width)
 			}
 			detail = frame(detail, name, cardWidth, "tool", false, width, theme)
@@ -574,7 +583,16 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if activity {
 				activityRow = row
 			}
+			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
 			rows, blocks := toolRun(run, theme, opts, inner, activity, expanded)
+			if expanded || activity {
+				for _, child := range run {
+					if displayLive(child.Display) {
+						doc.LiveSecond = opts.displaySecond
+						break
+					}
+				}
+			}
 			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
 			for _, r := range rows {
 				if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(r, p) }) {

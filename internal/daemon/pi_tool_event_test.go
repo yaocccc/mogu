@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -19,8 +18,9 @@ import (
 
 func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	var got, want session.State
-	live := session.WorkingState{Active: true, Extensions: new(worker.UsageTracker)}
-	replay := session.WorkingState{Active: true, Extensions: new(worker.UsageTracker)}
+	views := workerUsageServer(t).plugins.toolViews()
+	live := session.WorkingState{Active: true, Extensions: newToolUsage(views)}
+	replay := session.WorkingState{Active: true, Extensions: newToolUsage(views)}
 	now := time.Unix(42, 0)
 	apply := func(batch ...string) {
 		t.Helper()
@@ -43,10 +43,11 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`
 	first := update + `"partialResult":` + usage + `}`
 	e, record, ok := pirpc.DecodeActorEvent([]byte(first))
-	require.That(t, ok && record.Decoded != nil && e.WorkerReport != nil && len(e.WorkerReport.Details) > 0)
-	require.That(t, &e.WorkerReport.Details[0] == &record.Decoded.ToolDetails()[0], "report copied details")
+	require.That(t, ok && record.Decoded != nil && e.ToolReport != nil && len(e.ToolReport.Details) > 0)
+	require.That(t, e.ToolReport.ToolName == "worker" && e.ToolReport.ToolID == "x")
+	require.That(t, &e.ToolReport.Details[0] == &record.Decoded.ToolDetails()[0], "report copied details")
 	apply(first, update+`"partialResult":{"content":"tick","details":null}}`)
-	require.That(t, (*live.Extensions.(*worker.UsageTracker))["inner:1"].Output == 9, "lost intermediate usage")
+	require.That(t, live.View().Input == 42 && live.View().Output == 9, "lost intermediate usage")
 	apply(update+`"partialResult":null}`, update+`"partialResult":{"content":null}}`)
 	require.That(t, got.Items[0].Text == "" && string(got.Items[0].Details) == "null")
 	// A malformed field for one consumer must not suppress the others.
@@ -72,6 +73,8 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	}
 	apply(`{"type":"tool_execution_end","toolCallId":"x","toolName":"worker","partialResult":{},"result":{"content":"done","isError":false}}`, update+`"partialResult":{"content":"late"}}`)
 	require.That(t, !got.Items[0].Running && got.Items[0].Text == "done")
+	apply(`{"type":"message_end","message":{"role":"toolResult","toolName":"worker","toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":7,"output":10}}]}}}`)
+	require.That(t, live.View().Input == 7 && live.View().Output == 10, "inner call ID did not replace previous usage")
 }
 
 func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {

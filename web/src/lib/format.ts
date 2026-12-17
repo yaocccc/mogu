@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import { parseJSON } from './values'
 import type { Item, SessionSummary } from '@/protocol/types'
 
 /** Hints and output previews are untrusted plain text, not full arguments or results. */
@@ -25,18 +26,6 @@ export function plainLines(s: string | undefined): string {
 /** Collapses whitespace and control characters into one line of plain text. */
 export function oneLine(s: string | undefined | null): string {
   return stripEscapes(s).replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g, ' ').trim()
-}
-
-/**
- * countByKind names a batch by what it holds: "2 executor", or
- * "1 scout, 2 executor" in first-seen order. '' when a kind is missing, so
- * the caller falls back to a plain count.
- */
-export function countByKind(kinds: string[]): string {
-  if (!kinds.length || kinds.some((k) => !k.trim())) return ''
-  const counts = new Map<string, number>()
-  for (const k of kinds) counts.set(k.trim(), (counts.get(k.trim()) ?? 0) + 1)
-  return [...counts].map(([k, n]) => n + ' ' + k).join(', ')
 }
 
 export function truncate(s: string, n: number): string {
@@ -104,6 +93,18 @@ export function baseName(path: string): string {
 export function displayPath(path: string, home: string | undefined): string {
   if (home && (path === home || path.startsWith(home.replace(/\/$/, '') + '/'))) return '~' + path.slice(home.replace(/\/$/, '').length)
   return path
+}
+
+/** Plain log content. Indent complete JSON containers, not partial streams or mixed prose. */
+export function logText(value: unknown): string {
+  if (typeof value !== 'string') return plainLines(prettyJSON(value))
+  const text = plainLines(value)
+  const trimmed = text.trim()
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    const parsed = parseJSON(trimmed)
+    if (parsed !== undefined) return plainLines(prettyJSON(parsed))
+  }
+  return text
 }
 
 /** Pretty JSON of an arbitrary payload, never throwing. */

@@ -1,15 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countByKind } from '@/lib/format'
 import { syncSweeps } from '@/lib/sweep'
-
-describe('countByKind', () => {
-  it('counts kinds in first-seen order and gives up when one is missing', () => {
-    expect(countByKind(['executor', 'executor'])).toBe('2 executor')
-    expect(countByKind(['scout', 'executor', 'scout'])).toBe('2 scout, 1 executor')
-    expect(countByKind(['scout', ''])).toBe('')
-    expect(countByKind([])).toBe('')
-  })
-})
 
 describe('syncSweeps', () => {
   it('pins every sweep, and only sweeps, to the timeline origin', () => {

@@ -10,7 +10,7 @@ import (
 )
 
 func TestThemeFramePresets(t *testing.T) {
-	kinds := []string{"user", "assistant", "tool", "worker", "input", "system", "sidebar", "popup", "codemode", "error"}
+	kinds := []string{"user", "assistant", "tool", "input", "system", "sidebar", "popup", "codemode", "error"}
 	seenThemes := map[string]bool{}
 	for _, name := range config.ThemeNames() {
 		theme, err := config.LoadTheme(name)

@@ -76,9 +76,18 @@ func workerToolID(t *testing.T, w *wire, session string) string {
 	return it.ToolID
 }
 
+// Only tests expecting recording access install a Pi tool view.
+func childRecordingFixture(t *testing.T) fixture {
+	t.Helper()
+	cfg := recoveryPiConfig(t)
+	daemon.EnableWorkerUsageExample(t, &cfg)
+	f, _ := recoveryDaemon(t, cfg)
+	return f
+}
+
 func startWorkerRecording(t *testing.T, prompt string) (fixture, *wire, proto.SessionInfo, string) {
 	t.Helper()
-	f := setup(t, 0)
+	f := childRecordingFixture(t)
 	w := f.connect(t)
 	i := w.create()
 	w.snapshot(i.Session)
@@ -117,7 +126,7 @@ func TestWorkerTranscriptResumesAfterReadFailure(t *testing.T) {
 // and stays addressable only through the session's own Worker items.
 func TestWorkerTranscriptLive(t *testing.T) {
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
-	f := setup(t, 0)
+	f := childRecordingFixture(t)
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
 	a.snapshot(i.Session)
@@ -186,7 +195,7 @@ func TestWorkerTranscriptLive(t *testing.T) {
 func TestWorkerTranscriptUnavailable(t *testing.T) {
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	t.Setenv("MOGU_TEST_TRANSCRIPT_DELAY", "1")
-	defer daemon.SetWorkerTranscriptTimeout(300 * time.Millisecond)()
+	defer daemon.SetSubsessionTranscriptTimeout(300 * time.Millisecond)()
 	f, a, i, tool := startWorkerRecording(t, "/mogu-worker-broken")
 	at := func(n int) proto.WorkerTranscriptParams {
 		return proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(n)}

@@ -14,7 +14,7 @@ import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
 /**
  * Consecutive tool calls. A single call is shown as its card. Several
  * get a one-line header ("3 calls · 2 read 1 bash ≈1.2k") and start folded.
- * While an edit, write or worker call runs the group opens so it is seen,
+ * While an auto-expanded call runs the group opens so it is seen,
  * and folds again a few seconds after it ends (see autofold.ts); a fold
  * choice of the user made while it runs is kept. Read-only recordings never
  * open anything by themselves.

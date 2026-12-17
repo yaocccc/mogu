@@ -43,7 +43,7 @@ function view(items: Item[], readonly = true) {
 const XSS = '<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1)) <a href="javascript:alert(2)">y</a>'
 
 describe('TranscriptView', () => {
-  it('keeps following when PLAN expands early without a reader gesture', async () => {
+  it('keeps following after an early resize without a reader gesture', async () => {
     const w = view([])
     const box = w.get('[data-testid="transcript"]')
     const el = box.element as HTMLElement
@@ -64,6 +64,45 @@ describe('TranscriptView', () => {
     } finally {
       now.mockRestore()
     }
+  })
+
+  it.each(['above', 'below'])('keeps the reading line when a fold %s it clamps the scroll offset before resize', async (side) => {
+    const w = view([{ id: 'reading', role: 'user', text: 'Reading line' }])
+    const box = w.get('[data-testid="transcript"]')
+    const el = box.element as HTMLElement
+    const content = el.firstElementChild as HTMLElement
+    const row = w.get('.mg-row').element
+    let height = 1200, line = 640, offset = 615 // 85px from the end
+    Object.defineProperty(content, 'offsetHeight', { get: () => height })
+    Object.defineProperties(el, {
+      clientHeight: { value: 500 },
+      scrollHeight: { get: () => height + (parseFloat(content.style.marginBottom) || 0) },
+      scrollTop: {
+        get: () => Math.min(offset, el.scrollHeight - el.clientHeight),
+        set: (top: number) => { offset = Math.min(top, el.scrollHeight - el.clientHeight) },
+      },
+    })
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, line - el.scrollTop, 100, 40))
+    await box.trigger('wheel', { deltaY: -85 })
+    await box.trigger('scroll')
+    expect(row.getBoundingClientRect().top).toBe(25)
+
+    height -= 234
+    if (side === 'above') line -= 234
+    offset = el.scrollTop // native clamp, not a gesture towards the end
+    await box.trigger('scroll')
+    await box.trigger('scroll') // queued event for the correction
+    expect(row.getBoundingClientRect().top).toBe(25)
+    expect(w.find('[data-testid="latest"]').exists()).toBe(true)
+    if (side === 'above') {
+      expect(el.scrollHeight - el.scrollTop - el.clientHeight).toBe(85)
+      el.scrollTop = el.scrollHeight
+      await box.trigger('scroll')
+    } else {
+      await w.get('[data-testid="latest"]').trigger('click')
+    }
+    expect(w.find('[data-testid="latest"]').exists()).toBe(false)
+    expect(el.scrollTop).toBe(height - el.clientHeight)
   })
 
   it('shows your text as written and model text as sanitized Markdown', () => {
@@ -137,7 +176,7 @@ describe('TranscriptView', () => {
     expect(w.findAll('[data-testid="tool-group"]')[0].findAll('[data-stub]').map((s) => s.attributes('data-stub'))).toEqual(['tool:1', 'tool:2', 'tool:3'])
   })
 
-  it('keeps a running group folded unless it runs an edit, write or worker call', () => {
+  it('keeps a running group folded unless it runs an auto-expanded call', () => {
     const w = view([
       { id: 'tool:a', role: 'tool', toolName: 'read', messageIndex: 2, running: true },
       { id: 'tool:b', role: 'tool', toolName: 'bash', messageIndex: 2, hasResult: true },

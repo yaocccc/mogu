@@ -76,7 +76,7 @@ func toolSummary(v view.Item, budget int) (view.Item, int) {
 		Source: v.Source, SegmentID: v.SegmentID, HistoryGap: v.HistoryGap,
 		ID: v.ID, Role: v.Role, ToolID: v.ToolID, ToolName: v.ToolName,
 		MessageIndex: v.MessageIndex, EstimatedTokens: v.EstimatedTokens,
-		HasResult: v.HasResult, Error: v.Error, ToolSummary: true,
+		HasResult: v.HasResult, Error: v.Error, ToolSummary: true, Display: v.Display,
 		ToolHint: toolHint(v.Arguments), Text: previewPrefix(v.Text, 256),
 	}
 	// JSON escaping can expand even a short preview past the smallest page.
@@ -92,6 +92,10 @@ func toolSummary(v view.Item, budget int) (view.Item, int) {
 		s.ToolName = previewPrefix(s.ToolName, 64)
 	}
 	n := len(marshal(s))
+	if n+2 > budget && s.Display != nil {
+		s.Display = nil
+		n = len(marshal(s))
+	}
 	if n+2 > budget {
 		s.Text, s.ToolHint = previewPrefix(s.Text, 48), previewPrefix(s.ToolHint, 48)
 		n = len(marshal(s))

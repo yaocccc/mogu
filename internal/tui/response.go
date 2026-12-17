@@ -51,7 +51,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
 	case proto.MethodSessionWorkerTranscript:
-		return updateJSON(res, func(v proto.WorkerTranscript) { m.workerReady(r, v) })
+		return updateJSON(res, func(v proto.WorkerTranscript) { m.childReady(r, v) })
 	case proto.MethodSessionsDirs:
 		return updateJSON(res, func(v proto.DirsResult) { m.dirs = v.Dirs }) // the project count without projects support
 	case proto.MethodFSDirs:
@@ -335,9 +335,9 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.method == proto.MethodOperationsAcknowledge && t != nil && t.creationID == r.op:
 		return m.notifyCreation(t, levelError, m.tr("Acknowledgement failed · ", "确认知悉失败 · ")+m.creationUnconfirmed())
-	case r.action == actWorker:
+	case r.action == actChild:
 		// The page explains it; not_found is about the recording, not the tab.
-		m.workerFailed(r, e)
+		m.childFailed(r, e)
 	case r.action == actFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)

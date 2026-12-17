@@ -1,7 +1,13 @@
 <script lang="ts">
 import { computed, inject, type InjectionKey } from 'vue'
 
-export const toolRowKey: InjectionKey<{ grouped: boolean; meta: string; pin: (open: boolean) => void }> = Symbol('tool-row')
+export const toolRowKey: InjectionKey<{
+  grouped: boolean
+  meta: string
+  pin: (open: boolean) => void
+  /** The transcript row's own lazy preview; a folded shell keeps it after the full tool loads. */
+  readonly foldedPreview?: string
+}> = Symbol('tool-row')
 </script>
 
 <script setup lang="ts">
@@ -20,11 +26,6 @@ const props = defineProps<{
   title?: string
   meta?: string
   duration?: string
-  /** Cards whose rows open their own details hide the header's View button. */
-  noView?: boolean
-  toggleTestid?: string
-  /** Test id of the unfolded body (default tool-body). */
-  bodyTestid?: string
 }>()
 const emit = defineEmits<{ toggle: []; view: [] }>()
 const row = inject(toolRowKey, null)
@@ -46,12 +47,12 @@ function activate() {
     :data-open="open === undefined ? undefined : String(open)"
     data-testid="tool-card"
   >
-    <div class="group/row relative flex h-row items-center gap-2 px-3 text-ui transition-colors hover:bg-hover" :class="grouped ? !noView && 'md:hover:pr-10 md:focus-within:pr-10' : 'bg-hover/40'" data-testid="tool-head">
+    <div class="group/row relative flex h-row items-center gap-2 px-3 text-ui transition-colors hover:bg-hover" :class="grouped ? 'md:hover:pr-10 md:focus-within:pr-10' : 'bg-hover/40'" data-testid="tool-head">
       <button
         class="flex min-w-0 flex-1 items-center gap-2 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
         :aria-expanded="open"
         :title="title"
-        :data-testid="open === undefined ? undefined : toggleTestid || 'tool-toggle'"
+        :data-testid="open === undefined ? undefined : 'tool-toggle'"
         @click="activate"
       >
         <template v-if="!grouped">
@@ -76,7 +77,6 @@ function activate() {
         </slot>
       </span>
       <button
-        v-if="!noView"
         class="relative z-10 -mr-1 flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-0.5 text-meta text-dim hover:bg-hover hover:text-fg"
         :class="grouped && 'md:absolute md:right-3 md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100'"
         :title="t('View details', '查看详情')"
@@ -88,7 +88,7 @@ function activate() {
       </button>
     </div>
     <!-- Every unfolded body shares one background and left edge (px-3 inside). -->
-    <div v-if="open && $slots.default" class="border-t border-line bg-code text-left" :data-testid="bodyTestid || 'tool-body'">
+    <div v-if="open && $slots.default" class="border-t border-line bg-code text-left" data-testid="tool-body">
       <slot />
     </div>
     <slot v-else />

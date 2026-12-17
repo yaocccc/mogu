@@ -140,7 +140,7 @@ function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' |
 export const setSidebarSide = preference('sidebarSide')
 /** setSidebarHidden hides or shows the sidebar column on wide screens. */
 export const setSidebarHidden = preference('sidebarHidden')
-/** Show or hide thinking in every transcript, including Worker recordings. */
+/** Show or hide thinking in every transcript, including sub-session recordings. */
 export const setShowThinking = preference('showThinking')
 export const setEnterNewline = preference('enterNewline')
 /** The column follows --mg-column on <html> (see COLUMN_CLASS in src/ext). */

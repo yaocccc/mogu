@@ -35,7 +35,7 @@ type historyMarker struct {
 }
 
 func windowSubscription(session string) proto.SessionRef {
-	return proto.SessionRef{Session: session, MaxBytes: historyBytes, LazyToolDetails: true}
+	return proto.SessionRef{Session: session, MaxBytes: historyBytes, LazyToolDetails: true, ToolDisplay: true}
 }
 
 // Only the focused tab can have a pending request. A revision change
@@ -125,7 +125,13 @@ func (m *Model) readHistoryItem(t *tab, i int) tea.Cmd {
 func (m *Model) openToolSummary(t *tab) (string, bool) {
 	pending := func(id string) bool {
 		i, ok := t.toolIndex(id)
-		return ok && t.snapshot.Items[i].ToolSummary && !t.historyFailed[t.historyItem(i)]
+		if !ok || !t.snapshot.Items[i].ToolSummary || t.historyFailed[t.historyItem(i)] {
+			return false
+		}
+		// A row click resolves on release against the held document. Do not
+		// replace its parent or actions between the press and the release.
+		it := &t.snapshot.Items[i]
+		return it.Display == nil || !m.freezing(selTranscript, t.id)
 	}
 	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
@@ -140,7 +146,9 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 	blocks := t.doc.Blocks
 	for i := max(0, blockAtOrBefore(blocks, top)); i < len(blocks) && blocks[i].Start < top+height; i++ {
 		b := blocks[i]
-		if b.End > top && b.Expanded && render.IsTool(b.Role) && pending(b.ID) {
+		// A declared default can expose the compact card, but only an
+		// explicit expansion or inspector action should read the full payload.
+		if b.End > top && b.Expanded && render.IsTool(b.Role) && t.toolExpanded(b.ID) && pending(b.ID) {
 			return b.ID, true
 		}
 	}
@@ -344,7 +352,10 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			t.historyAnchor.id = item.ID
 		}
 		if placeholder.ToolSummary && placeholder.ID == "" {
-			// Preserve the open card and group when restoring a clipped ID.
+			// Preserve the open inspector, card and group when restoring a clipped ID.
+			if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID == marker && placeholder.Display != nil {
+				p.itemID = item.ID
+			}
 			for _, prefix := range []string{"", "tool-group:"} {
 				if open, ok := t.folds[prefix+marker]; ok {
 					t.folds[prefix+item.ID] = open
@@ -354,6 +365,17 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		}
 		t.snapshot.Items[i] = item
 		t.settleEcho()
+		// A compact card may carry a child action but not its intro or full
+		// call ID. Only start reading once the full item confirms the action.
+		if p := &m.inspector; p.tabID == t.id && p.itemID == item.ID && p.task != "" && p.child == nil && p.parent == nil {
+			t.deferred, t.dirty = nil, true
+			p.child = m.newChildPage(t, item, p.task)
+			if p.child == nil {
+				p.task = ""
+				return nil
+			}
+			return m.requestChild(p.child)
+		}
 	}
 	t.deferred, t.dirty = nil, true
 	return nil

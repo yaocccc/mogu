@@ -1,5 +1,7 @@
 // Ported from pi-goui internal/extensions/toolrender/cards/codex.go.
 
+// Package cards owns presentation-only labels for optional extensions, never
+// execution state.
 package cards
 
 // CodexMultiplier is presentation-only; persisted mode values remain unchanged.

@@ -5,7 +5,6 @@ import { t } from '@/lib/i18n'
 import { oneLine, prettyJSON, tokenBadge } from '@/lib/format'
 import { argsOf, codemodeCalls, codemodeOutput, detailsOf, lineCount, num, str } from './util'
 import { headPreview, toolSummary } from './summary'
-import { isWorkerCall } from './workercall'
 import ToolShell from './ToolShell.vue'
 import OutputView from './OutputView.vue'
 import CallList from './CallList.vue'
@@ -26,11 +25,10 @@ const card = computed(() => {
     const code = str(argsOf(item), 'code', 'script')
     const summary = oneLine(code.split('\n').find(l => l.trim() && !l.trim().startsWith('//')) ?? '')
     const calls = codemodeCalls(detailsOf(item))
-    const workers = calls.filter(c => isWorkerCall(c.name)).length
     const { seconds, status, output } = codemodeOutput(item.text ?? '')
     const meta = [
       calls.length && t(calls.length + ' calls', calls.length + ' 次调用'),
-      workers && workers + ' worker', seconds && seconds + 's',
+      seconds && seconds + 's',
     ].filter(Boolean).join(' · ')
     return { icon: 'sparkles', summary, meta, duration: seconds && seconds + 's', calls, output, failed: status === 'failed' }
   }

@@ -8,7 +8,7 @@
 //
 // File map: model.go (state, update loop, ticks) · conn.go (transport,
 // reconnect, ordered sequences) · receive.go (events and responses) · tab.go
-// (the client's own tabs: drafts, echo, history, plan expiry) · sessions.go
+// (the client's own tabs: drafts, echo, history) · sessions.go
 // (open/focus/close tabs, rename/delete) · drafts.go (local drafts, staged
 // model/thinking via models.preview, create on first send) · projects.go
 // (named projects: sidebar dropdown, ⋯ menu, add/rename form) · keys.go
@@ -37,7 +37,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/tui/toolviews"
 )
 
 type Options struct {
@@ -194,11 +193,9 @@ type Model struct {
 	dash dashState
 	// themePreview is the open theme page while it previews palettes.
 	themePreview *themePage
-	// tools renders specific tools' cards and details (Worker, …); nil keeps
-	// the generic views. inspector is the open tool details pane.
-	tools     *render.ToolViews
+	// inspector is the open tool details pane.
 	inspector toolInspector
-	workerGen uint64 // last Worker task page (worker_page.go)
+	childGen  uint64 // last child session page (child_page.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
 	// target opens clicked files and links (message_target.go).
@@ -240,7 +237,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m := &Model{
 		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
-		startup: true, retry: 250 * time.Millisecond, tools: toolviews.New(),
+		startup: true, retry: 250 * time.Millisecond,
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
 	m.language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
@@ -324,14 +321,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if t.todosExpanded {
-		for _, s := range m.visiblePlan(t) {
-			if s.Status == "in_progress" {
-				return true, frameEvery
-			}
-		}
-	}
-	if w := m.inspector.worker; w.conversation() && w.busy && len(w.doc.ActivityRows) > 0 && m.inspectorOpen() {
+	if m.inspector.child.animatingTools() && m.inspectorOpen() {
 		return true, frameEvery
 	}
 	if m.dashboardPulsing() {
@@ -363,6 +353,9 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if d := t.deferred; d != nil && !d.due.IsZero() && (!covered || d.manual) {
 		return true, max(time.Millisecond, d.due.Sub(now))
 	}
+	if t.doc.LiveSecond != 0 || m.inspector.liveTimer() {
+		return true, time.Second - time.Duration(now.Nanosecond())
+	}
 	return false, 0
 }
 
@@ -382,7 +375,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
 	// The dashboard subscription follows what is on screen after every
 	// message (dashboard.go); tests drive m.update and reconcile explicitly.
-	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.ensureWorkerPoll(), m.updatePointer())
+	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.ensureChildPoll(), m.updatePointer())
 }
 
 // update handles one message, then loads what an open model panel lacks.
@@ -419,8 +412,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.invalidateViews()
 	case terminalUpdate:
 		return m.terminalUpdated(v)
-	case workerPollMsg:
-		return m.workerPoll(v)
+	case childPollMsg:
+		return m.childPoll(v)
 	case dashboardMeterTick:
 		if v.gen == m.generation {
 			m.dash.meterTickPending = false
@@ -458,8 +451,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case localFailure:
 		if v.gen == m.generation {
 			if v.req.method == proto.MethodSessionWorkerTranscript && errors.Is(v.err, context.DeadlineExceeded) {
-				if m.settleWorker(v.req) != nil {
-					return m.warn(m.tr("Worker read timed out · retrying", "Worker 读取超时 · 将重试"))
+				if m.settleChild(v.req) != nil {
+					return m.warn(m.tr("Recording read timed out · retrying", "会话记录读取超时 · 将重试"))
 				}
 				return nil
 			}
@@ -496,10 +489,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.targetDone(v)
 	case usageHoverMsg:
 		m.receiveUsageHover(v)
-	case planExpired:
-		if t := m.byID(v.tab); t != nil && t.planGen == v.gen {
-			t.planHidden = true
-		}
 	case tea.PasteMsg:
 		return m.paste(v.Content)
 	case clipboardRead:

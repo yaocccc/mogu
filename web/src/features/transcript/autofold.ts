@@ -4,7 +4,7 @@ import { toolKind } from '@/lib/codemode'
 import { connection } from '@/stores/connection'
 
 /**
- * Tool cards start folded. edit, write, fileChange and worker open by themselves while
+ * Tool cards start folded. File changes and displays with expanded=true open while
  * they run and fold again AUTO_CLOSE_MS after they end; a call that had
  * already ended when it was first shown never opens by itself. A user's own
  * choice (stored by the card) always wins over this.
@@ -20,10 +20,12 @@ import { connection } from '@/stores/connection'
 export { TOOL_FOLD_KEY, type ToolFold } from '@/ui/folds'
 export const AUTO_CLOSE_MS = 3000
 
-/** autoTool: edit, write, fileChange and worker (any case, with or without a namespace). */
+/** Native file changes (any case, with or without a namespace). */
 export function autoTool(name: string | undefined): boolean {
-  return ['edit', 'write', 'filechange', 'worker'].includes(toolKind(name))
+  return ['edit', 'write', 'filechange'].includes(toolKind(name))
 }
+
+const followsRun = (item: Item) => item.display ? item.display.expanded : autoTool(item.toolName)
 
 /**
  * useAutoOpen tracks which of items are open by themselves. onStart runs
@@ -45,7 +47,7 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
   }
 
   function sync() {
-    const list = enabled() ? items().filter((it) => autoTool(it.toolName)) : []
+    const list = enabled() ? items().filter(followsRun) : []
     const seen = new Set<string>()
     let started = false
     for (const it of list) {
@@ -66,7 +68,7 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
   }
 
   watch(
-    () => (enabled() ? items().map((it) => (autoTool(it.toolName) ? it.id + (it.running ? '+' : '-') : '')).join(',') : ''),
+    () => (enabled() ? items().map((it) => (followsRun(it) ? it.id + (it.running ? '+' : '-') : '')).join(',') : ''),
     sync,
     { immediate: true },
   )

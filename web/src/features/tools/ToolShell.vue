@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import type { ToolCardProps } from '@/ext'
-import { resolveToolCard } from '@/ext'
 import { inspectTool } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { toolPreview } from '@/lib/format'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
-import ToolFrame from '@/ui/ToolFrame.vue'
+import ToolDetailView from '@/ui/ToolDetailView.vue'
+import ToolFrame, { toolRowKey } from '@/ui/ToolFrame.vue'
 import { useCardFold } from './state'
 import { toolStatus, statusTitle } from './util'
-import GenericToolDetail from './GenericToolDetail.vue'
 
 /**
  * The frame every built-in tool card shares. Folded (the default) it is a
@@ -19,8 +18,8 @@ import GenericToolDetail from './GenericToolDetail.vue'
  * only on the details page. edit and write open by themselves while they run
  * (see the tool group). Tool text is always interpolated as plain text.
  *
- * The header line is the one every tool header follows (tool groups, Worker
- * batches and the one-line cards draw the same): a faint wash that deepens on
+ * The header line is the one every tool header follows (tool groups and
+ * display cards draw the same): a faint wash that deepens on
  * hover, 32px high (h-row), and the whole line folds: the toggle's ::after
  * covers it, and "View" sits above that. Slots, left to right: chevron 12,
  * icon 14, name (mono, text-ui, medium), summary (mono, text-meta, muted,
@@ -45,10 +44,14 @@ const props = withDefaults(
 
 const status = computed(() => toolStatus(props.item))
 const fold = useCardFold(props)
-const label = computed(() => props.item.toolSummary ? toolPreview(props.item) : props.summary)
+const row = inject(toolRowKey, null)
+// Folded, a transcript row keeps its original lazy preview even after the
+// full tool has replaced the item (opened, inspected or remounted).
+const folded = computed(() => fold.open.value ? undefined : row?.foldedPreview)
+const label = computed(() => folded.value || (props.item.toolSummary ? toolPreview(props.item) : props.summary))
 
 function view() {
-  inspectTool(props, label.value, resolveToolCard(props.item)?.detail ?? GenericToolDetail)
+  inspectTool(props, label.value, ToolDetailView)
 }
 </script>
 
@@ -59,7 +62,7 @@ function view() {
     @toggle="fold.toggle" @view="view"
   >
     <template #summary>
-      <span v-if="label && path && !item.toolSummary" class="min-w-0 flex-1 truncate text-left font-mono text-meta text-muted [direction:rtl]" data-testid="tool-summary"><bdi>{{ summary }}</bdi></span>
+      <span v-if="label && path && !item.toolSummary && !folded" class="min-w-0 flex-1 truncate text-left font-mono text-meta text-muted [direction:rtl]" data-testid="tool-summary"><bdi>{{ summary }}</bdi></span>
       <span v-else-if="label" class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-summary">{{ label }}</span>
       <span v-else class="flex-1" />
     </template>

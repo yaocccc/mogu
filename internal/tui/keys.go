@@ -47,9 +47,6 @@ var keymap = []keyHelp{
 	{text{"View", "视图"}, "mogu.settings.open", text{"Open settings", "打开设置"}},
 	{text{"View", "视图"}, "mogu.terminal.toggle", text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}},
 	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
-	{text{"View", "视图"}, "mogu.todos.toggle", text{"Expand/collapse plan", "展开/收起计划"}},
-	{text{"View", "视图"}, "mogu.todos.up", text{"Scroll plan up", "向上滚动计划"}},
-	{text{"View", "视图"}, "mogu.todos.down", text{"Scroll plan down", "向下滚动计划"}},
 	{text{"View", "视图"}, "tui.altScreen.pageUp", text{"Page up", "向上翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.top", text{"Jump to the top", "跳到开头"}},
@@ -194,15 +191,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.cycle(-1)
 	case match("app.session.next"):
 		return m.cycle(1)
-	case match("mogu.todos.toggle") && m.todosVisible():
-		m.toggleTodos()
-		return nil
-	case match("mogu.todos.up") && m.lay.todoMax > 0 && m.todosVisible():
-		m.scrollTodos(-1)
-		return nil
-	case match("mogu.todos.down") && m.lay.todoMax > 0 && m.todosVisible():
-		m.scrollTodos(1)
-		return nil
 	case match("mogu.sidebar.toggle"):
 		m.sideHidden = !m.sideHidden
 		return nil

@@ -1,0 +1,48 @@
+package tui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func TestDisplayLoadingViewports(t *testing.T) {
+	m, d, tb, script := childSession(t, 160, 40)
+	item := resolvedItem()
+	row := &item.Display.Blocks[0].Rows[0]
+	row.Marker = []view.PluginSpan{{Text: "[loading]"}}
+	row.Open.Intro[0].Text = "⠋ intro [loading]"
+	tb.snapshot.Items, tb.snapshot.Meta.Busy, tb.dirty = []view.Item{item}, true, true
+	m.frame = 1
+	mustContain(t, m, "⠙ ROW")
+	cached := tb.doc.DocumentRows
+	m.frame++
+	mustContain(t, m, "⠹ ROW")
+	require.That(t, cached == tb.doc.DocumentRows, "frame rebuilt the transcript")
+
+	// A busy child with trailing prose has no activity header to drive ticks.
+	tb.snapshot.Meta.Busy, tb.dirty = false, true
+	items := []view.Item{item, {Role: "assistant", ID: "tail", Text: "after"}}
+	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true, Omitted: 2}))
+	clickTaskRow(t, m)
+	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	w := m.inspector.child
+	w.toggleTools()
+	mustContain(t, m, "⠋ ROW", "⠋ intro [loading]", "⠹ ROW")
+	now := time.Now().Add(time.Minute)
+	ok, every := m.needsTick(now)
+	require.That(t, len(w.doc.ActivityRows) == 0 && ok && every == frameEvery, "missing child animation tick")
+	cached = w.doc.DocumentRows
+	m.frame++
+	mustContain(t, m, "⠸ ROW")
+	require.That(t, cached == w.doc.DocumentRows, "frame rebuilt the child transcript")
+	script.then(reply(proto.WorkerTranscript{Revision: 2, Unchanged: true, Ended: true}))
+	pollPage(t, m)
+	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	mustNotContain(t, m, "⠸ ROW")
+	ok, _ = m.needsTick(now)
+	require.That(t, !ok, "idle markers kept the clock running")
+}

@@ -4,13 +4,16 @@
 //   MOGU_TEST_BRIDGE=worker bash scripts/e2e.sh e2e/worker.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, sendSettled, shot } from './helpers.mjs'
+import { browserFixture, installPlugins, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture(() => {
   if (process.env.MOGU_TEST_BRIDGE !== 'worker') throw new Error('run with MOGU_TEST_BRIDGE=worker')
+  return installPlugins(['worker'])
 })
 
 const inspector = (page) => page.getByTestId('inspector')
+const workerCard = (page) => page.getByTestId('transcript').locator('[data-testid="tool-card"][data-tool="worker"]').last()
+const task = (page, index) => workerCard(page).locator(`button[data-subsession-task="${index}"]`)
 
 /**
  * pinWorker opens the last Worker card by hand. Cards open by themselves
@@ -18,9 +21,10 @@ const inspector = (page) => page.getByTestId('inspector')
  * user is kept, so the task rows stay put for the rest of the test.
  */
 async function pinWorker(page) {
-  const card = page.getByTestId('worker-card').last()
+  const card = workerCard(page)
   await card.waitFor({ timeout: 15000 })
-  const toggle = card.getByTestId('worker-toggle')
+  assert.equal(await card.locator('[data-display-source]').innerText(), 'worker')
+  const toggle = card.getByTestId('tool-toggle')
   await toggle.click()
   if ((await card.getAttribute('data-open')) !== 'true') await toggle.click()
   return card
@@ -35,10 +39,10 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   } })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
-  const row = page.getByTestId('worker-task').first()
+  const row = task(page, 0)
   // While the batch runs, its card is open by itself.
   await row.waitFor({ timeout: 15000 })
-  assert.equal(await page.getByTestId('worker-card').last().getAttribute('data-open'), 'true')
+  assert.equal(await workerCard(page).getAttribute('data-open'), 'true')
   await pinWorker(page)
   // Leave a draft: the pane must not touch it.
   await page.getByTestId('composer-input').fill('draft stays')
@@ -49,22 +53,55 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   await pane.getByText('WORKER_CHILD_PROMPT 1').waitFor({ timeout: 10000 }).catch(async err => {
     throw new Error(`Expected the live child transcript; native bridge reads: ${JSON.stringify(reads)}; pane: ${(await pane.innerText()).slice(0, 100)}`, {cause:err})
   })
-  // While the task runs the page is live and grows.
-  const seen = new Set()
+  // While the task runs the page is live and grows: thinking and the running
+  // tool show at once, without a status line or a toggle.
+  const sub = pane.getByTestId('subsession-page')
+  const seen = []
   for (let i = 0; i < 100; i++) {
-    seen.add(await page.getByTestId('worker-status').innerText())
+    seen.push(await sub.evaluate((el) => ({
+      live: el.dataset.live,
+      thinking: [...el.querySelectorAll('[data-testid="thinking-text"]')].some((n) => n.offsetWidth > 0 && n.textContent.includes('WORKER_CHILD_THINKING')),
+      tool: el.querySelector('[data-testid="subsession-tool"][data-tool="read"]')?.dataset.status ?? '',
+      progress: !!el.querySelector('[data-testid="subsession-progress"]'),
+    })))
     if ((await pane.getByText('WORKER_CHILD_DONE 1').count()) > 0) break
     await page.waitForTimeout(100)
   }
-  assert.ok([...seen].some((s) => /^(Live|实时) · /.test(s)), 'never live: ' + [...seen].join(' | '))
+  assert.ok(seen.some((s) => s.live === 'true' && s.progress), 'never live: ' + JSON.stringify(seen))
+  // The fixture's read call may already be done when the page first reads.
+  assert.ok(seen.some((s) => s.live === 'true' && s.thinking && (s.tool === 'running' || s.tool === 'done')),
+    'live thinking and the running tool were not visible by default: ' + JSON.stringify(seen))
   // Inherited parent history is never shown.
   assert.equal(await pane.getByText('INHERITED_PARENT_MARKER').count(), 0)
   await pane.getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
-  await page.locator('[data-testid="worker-page"][data-ended="true"]').waitFor({ timeout: 10000 })
-  const status = await page.getByTestId('worker-status').innerText()
-  assert.match(status, /(Read-only|只读) · completed · fixture-worker/)
+  await pane.locator('[data-testid="subsession-page"][data-ended="true"]').waitFor({ timeout: 10000 })
+  assert.equal(await sub.getAttribute('data-live'), 'false')
+  assert.equal(await sub.getAttribute('data-incomplete'), 'false')
+  assert.equal(await pane.getByTestId('subsession-progress').count(), 0)
+  // Only the title above one continuous recording: no status line, no
+  // introduction (the recording has its own prompt), no chat bubbles.
+  assert.equal(await pane.getByTestId('subsession-status').count(), 0)
+  assert.equal(await pane.getByTestId('subsession-intro').count(), 0)
+  assert.doesNotMatch(await pane.innerText(), /Read-only|只读/)
+  assert.equal(await pane.locator('[data-recording]').count(), 1)
+  assert.equal(await pane.locator('[data-testid="tool-card"], [data-testid="message-actions"]').count(), 0, 'chat cards in the recording')
+  const roles = await pane.locator('[data-recording] > [data-role]').evaluateAll((els) => els.map((el) => ({
+    role: el.dataset.role, bg: getComputedStyle(el).backgroundColor, text: el.textContent })))
+  assert.ok(roles.some((r) => r.role === 'user') && roles.some((r) => r.role === 'assistant'), JSON.stringify(roles))
+  assert.ok(roles.findIndex((r) => r.text.includes('WORKER_CHILD_PROMPT 1')) < roles.findIndex((r) => r.text.includes('WORKER_CHILD_DONE 1')), 'the recording runs in order')
+  for (const r of roles) assert.ok(r.bg === 'rgba(0, 0, 0, 0)' || r.bg === 'transparent', 'a bubble: ' + JSON.stringify(r))
+  assert.match(await pane.getByTestId('thinking-text').first().innerText(), /WORKER_CHILD_THINKING/)
+  const tool = pane.locator('[data-testid="subsession-tool"][data-tool="read"]')
+  assert.equal(await tool.getAttribute('data-status'), 'done')
+  // Arguments are indented JSON; the output follows.
+  assert.equal(await tool.locator('[data-log-value="arguments"] pre').innerText(), '{\n  "path": "cards.go"\n}')
+  assert.match(await tool.locator('[data-log-value="output"] pre').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
   assert.equal(await pane.locator('[data-testid="composer-input"]').count(), 0, 'the recording must be read-only')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 10000 })
+  // A lazy summary may load once; nothing but the title stays above the recording.
+  await pane.getByTestId('tool-load').waitFor({ state: 'detached', timeout: 5000 }).catch(async (err) => {
+    throw new Error('the details load stays above the finished recording: ' + await pane.getByTestId('tool-load').innerText(), { cause: err })
+  })
   const desktop = await shot(page, 'worker-desktop-task')
 
   // The text can be selected and copied.
@@ -85,7 +122,7 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'draft stays')
 
   // The second task's recording is complete from the start.
-  await page.getByTestId('worker-task').nth(1).click()
+  await task(page, 1).click()
   await inspector(page).getByText('WORKER_CHILD_DONE 2').waitFor({ timeout: 10000 })
   await page.getByTestId('inspector-close').click()
   assert.deepEqual(errors, [])
@@ -93,38 +130,47 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   await context.close()
 })
 
-test('unreadable recordings fall back to the brief or keep what was read', async () => {
+test('unreadable recordings show the task introduction or keep what was read', async () => {
   const { context, page, errors } = await site.open()
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker-broken')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await pinWorker(page)
-  const rows = page.getByTestId('worker-task')
-  await rows.nth(4).waitFor({ timeout: 15000 })
+  await task(page, 4).waitFor({ timeout: 15000 })
+  const reason = inspector(page).getByTestId('subsession-reason')
+  const intro = inspector(page).getByTestId('subsession-intro')
 
-  // Missing: the brief page with the task's own data.
-  await rows.nth(0).click()
-  const brief = inspector(page).getByTestId('worker-brief')
-  await brief.waitFor({ timeout: 10000 })
-  assert.match(await brief.innerText(), /(missing or was cleaned up|不存在或已清理)/)
-  assert.match(await brief.innerText(), /Missing recording/)
+  // Missing: the reason and the task's own introduction.
+  await task(page, 0).click()
+  await reason.waitFor({ timeout: 10000 })
+  assert.match(await reason.innerText(), /(missing or was cleaned up|不存在或已清理)/)
+  assert.match(await intro.innerText(), /Missing recording objective/)
   const missing = await shot(page, 'worker-desktop-missing')
 
   // Incomplete: the conversation is kept, marked, with the original error.
-  await rows.nth(1).click()
-  const note = inspector(page).getByTestId('worker-incomplete')
+  await task(page, 1).click()
+  const note = inspector(page).getByTestId('subsession-incomplete')
   await note.waitFor({ timeout: 10000 })
   assert.match(await note.innerText(), /WORKER_CHILD_CRASHED/)
   await inspector(page).getByText('WORKER_CHILD_READING').waitFor()
-  assert.match(await page.getByTestId('worker-status').innerText(), /(Incomplete recording|记录不完整)/)
+  const sub = inspector(page).getByTestId('subsession-page')
+  assert.equal(await sub.getAttribute('data-incomplete'), 'true')
+  assert.equal(await sub.getAttribute('data-live'), 'false')
+  assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
+  assert.match(await note.innerText(), /(Incomplete recording|记录不完整)/)
+  // A recording stopped mid-call marks the call, not a running spinner.
+  assert.notEqual(await inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"]').getAttribute('data-status'), 'running')
+  // The degraded page adds the task report beside what was read.
+  await intro.waitFor()
   const incomplete = await shot(page, 'worker-desktop-incomplete')
 
-  // No recording and an invalid one: brief pages too.
-  await rows.nth(2).click()
-  await inspector(page).getByTestId('worker-brief').waitFor({ timeout: 10000 })
-  await rows.nth(3).click()
-  await inspector(page).getByTestId('worker-brief').waitFor({ timeout: 10000 })
-  assert.match(await inspector(page).getByTestId('worker-reason').innerText(), /(invalid|无效)/)
+  // Distinguish an absent recording from a malformed one.
+  await task(page, 2).click()
+  await reason.filter({ hasText: /No recording was saved|未保存会话记录/ }).waitFor({ timeout: 10000 })
+  assert.match(await intro.innerText(), /No recording objective/)
+  await task(page, 3).click()
+  await reason.filter({ hasText: /invalid|无效/ }).waitFor({ timeout: 10000 })
+  assert.match(await intro.innerText(), /Invalid recording objective/)
   // The session itself is still there.
   await page.getByText('worker fixture done').first().waitFor()
   assert.deepEqual(errors, [])
@@ -204,7 +250,7 @@ test('phone: the pane covers the screen', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
-  const row = page.getByTestId('worker-task').first()
+  const row = task(page, 0)
   await row.waitFor({ timeout: 15000 })
   await pinWorker(page)
   const card = await shot(page, 'worker-mobile-card')
@@ -212,6 +258,16 @@ test('phone: the pane covers the screen', async () => {
   await inspector(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
   const box = await inspector(page).boundingBox()
   assert.ok(box && box.width >= 380, 'the pane should cover the phone screen')
+  // The same single recording fits the narrow screen: thinking and tools
+  // visible, nothing scrolls sideways.
+  const sub = inspector(page).getByTestId('subsession-page')
+  await inspector(page).locator('[data-testid="subsession-page"][data-ended="true"]').waitFor({ timeout: 10000 })
+  assert.ok(await inspector(page).getByTestId('thinking-text').first().isVisible())
+  assert.ok(await inspector(page).getByTestId('subsession-tool').first().isVisible())
+  assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
+  const over = await sub.evaluate((el) => el.scrollWidth - el.clientWidth)
+  assert.ok(over <= 1, 'the recording scrolls sideways: ' + over)
+  await inspector(page).getByTestId('tool-load').waitFor({ state: 'detached', timeout: 5000 })
   const pane = await shot(page, 'worker-mobile-task')
   await page.getByTestId('inspector-close').click()
   await inspector(page).waitFor({ state: 'hidden' })
@@ -226,9 +282,9 @@ test('dark theme', async () => {
   await send(page, '/mogu-worker-broken')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await pinWorker(page)
-  await page.getByTestId('worker-task').nth(1).waitFor({ timeout: 15000 })
-  await page.getByTestId('worker-task').nth(1).click()
-  await inspector(page).getByTestId('worker-incomplete').waitFor({ timeout: 10000 })
+  await task(page, 1).waitFor({ timeout: 15000 })
+  await task(page, 1).click()
+  await inspector(page).getByTestId('subsession-incomplete').waitFor({ timeout: 10000 })
   const dark = await shot(page, 'worker-desktop-dark')
   assert.deepEqual(errors, [])
   console.log('screenshot', dark)

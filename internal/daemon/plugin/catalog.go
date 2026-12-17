@@ -14,6 +14,8 @@ import (
 // Info separates the saved preference from the live VM and source. A readable
 // source need not compile: listing never executes or validates Lua.
 type Info struct {
+	ToolViews                            []string // driver:tool declarations from the running VM only
+	ToolViewRPCs                         []string // unique subsession RPC methods of those declarations
 	ID, Name, Description, DescriptionZh string
 	Enabled, Active, Available           bool
 	// Usage marks a plugin that consumes usage data: a standalone "@usage"
@@ -64,6 +66,8 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 		info := ids[id]
 		info.Active = true
 		info.ActiveVersion = p.meta.Version
+		info.ToolViews = slices.Clone(p.meta.ToolViews)
+		info.ToolViewRPCs = slices.Clone(p.meta.ToolViewRPCs)
 		info.Usage = p.sources&usageSource != 0
 		ids[id] = info
 	}

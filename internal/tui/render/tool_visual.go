@@ -201,15 +201,9 @@ func (v *toolVisual) section(raw json.RawMessage, metadata bool) {
 
 // toolDetailRows renders saved payloads only. No preview reads or executes files.
 // The caller owns the invocation row, frame, folding and transcript offsets.
-func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...*ToolViews) []string {
+func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 	if width <= 0 {
 		return nil
-	}
-	tools := at(providers, 0)
-	if tools != nil && tools.Detail != nil {
-		if rows, ok := tools.Detail(cardHost(), item, theme, width); ok {
-			return rows
-		}
 	}
 	name := visualName(item.ToolName)
 	v := &toolVisual{theme: theme, width: width}
@@ -235,9 +229,7 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 		v.section(item.Arguments, false)
 		v.result(item)
 	default:
-		if !extensionPolicy(item.ToolName, tools).Specialized {
-			return genericToolRows(item, theme, width)
-		}
+		return genericToolRows(item, theme, width)
 	}
 	v.section(item.Details, true)
 	if len(v.rows) == 0 {
@@ -310,11 +302,7 @@ func toolPreview(item view.Item) string {
 		}
 	}
 	if target == "" && summary == "" {
-		if tasks, ok := args["tasks"].([]any); ok {
-			summary = fmt.Sprintf("%d task(s)", len(tasks))
-		} else {
-			target = visualString(args, "question", "objective", "prompt")
-		}
+		target = visualString(args, "question", "prompt")
 	}
 	target, summary = oneLine(target), oneLine(summary)
 	if target != "" && summary != "" {
@@ -325,12 +313,12 @@ func toolPreview(item view.Item) string {
 
 const genericOutputRows = 8
 
-func genericTool(name string, tools ...*ToolViews) bool {
+func genericTool(name string) bool {
 	switch visualName(name) {
 	case "read", "bash", "shell", "powershell", "edit", "write", "filechange", "codemode":
 		return false
 	default:
-		return !extensionPolicy(name, at(tools, 0)).Specialized
+		return true
 	}
 }
 

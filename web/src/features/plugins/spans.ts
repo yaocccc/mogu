@@ -1,7 +1,7 @@
 import type { PluginSpan } from '@/protocol/types'
 
 export const tones = {
-  default: 'text-fg', muted: 'text-muted', accent: 'text-accent',
+  default: 'text-fg', muted: 'text-muted', dim: 'text-dim', accent: 'text-accent',
   success: 'text-success', warning: 'text-warning', danger: 'text-danger',
 }
 const flags = new Set(['bold', 'italic', 'underline', 'strike', 'code'])

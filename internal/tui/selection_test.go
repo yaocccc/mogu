@@ -269,9 +269,9 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 	require.That(t, !m.sel.active(), "closing the pane kept its selection")
 }
 
-func TestWorkerPageDragSkipsFrames(t *testing.T) {
-	m, _, _, script := workerSession(t, 160, 40)
-	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(2), Model: "test/fixture-worker", Ended: true}))
+func TestChildPageDragSkipsFrames(t *testing.T) {
+	m, _, _, script := childSession(t, 160, 40)
+	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(2), Model: "test/fixture-child", Ended: true}))
 	x, y := taskRowCell(t, m)
 	clickDrain(t, m, x, y)
 	screen(m)

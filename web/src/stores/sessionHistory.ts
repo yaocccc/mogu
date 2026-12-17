@@ -179,7 +179,7 @@ async function readItem(session: string, revision: number, index: number, stub: 
   const item = JSON.parse(parts.join('')) as Item
   // A daemon may omit an exceptionally long id/role from the placeholder.
   if (!item || typeof item.id !== 'string' || typeof item.role !== 'string' || (stub.id && item.id !== stub.id) || (stub.role && item.role !== stub.role) || item.deferredBytes || item.toolSummary) throw invalidReply()
-  if (stub.toolSummary && (item.running || (stub.toolId && item.toolId !== stub.toolId))) throw invalidReply()
+  if (stub.toolSummary && (item.running || item.segmentId !== stub.segmentId || (stub.toolId && item.toolId !== stub.toolId))) throw invalidReply()
   return item
 }
 

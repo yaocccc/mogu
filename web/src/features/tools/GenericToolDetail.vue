@@ -4,10 +4,10 @@ import type { ToolCardProps } from '@/ext'
 import { currentTool } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { t } from '@/lib/i18n'
-import { plainLines, prettyJSON } from '@/lib/format'
+import { logText, plainLines, prettyJSON } from '@/lib/format'
 import FileChanges from './FileChanges.vue'
 import { copy } from '@/stores/ui'
-import { Button, Icon, Region, Spinner } from '@/ui'
+import { Button, Icon, Spinner } from '@/ui'
 import { argsOf, codemodeCalls, codemodeOutput, detailsOf, num, pathOf, readSource, str, toolKind, toolStatus, statusTitle } from './util'
 import { changeOf } from './diff'
 import { languageForPath } from '@/lib/highlight'
@@ -25,8 +25,9 @@ const props = defineProps<ToolCardProps>()
 const cur = computed(() => currentTool(props.tab, props.item))
 const kind = computed(() => toolKind(cur.value.toolName))
 const status = computed(() => toolStatus(cur.value))
-const args = computed(() => prettyJSON(cur.value.arguments))
-const details = computed(() => prettyJSON(cur.value.details))
+const format = computed(() => cur.value.display?.genericDetail ? logText : prettyJSON)
+const args = computed(() => format.value(cur.value.arguments))
+const details = computed(() => format.value(cur.value.details))
 const path = computed(() => pathOf(cur.value))
 const command = computed(() => str(argsOf(cur.value), 'command', 'cmd'))
 const change = computed(() => (kind.value === 'edit' || kind.value === 'write' ? changeOf(cur.value) : null))
@@ -36,7 +37,8 @@ const calls = computed(() => (kind.value === 'codemode' ? codemodeCalls(detailsO
 const patch = computed(() => cur.value.toolName === 'fileChange')
 const output = computed(() => {
   if (patch.value) return detailsOf(cur.value).summary === true ? '' : plainLines(cur.value.text)
-  return kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')
+  const text = kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')
+  return cur.value.display?.genericDetail ? logText(text) : text
 })
 const showArgs = ref(false)
 const showDetails = ref(false)
@@ -101,10 +103,6 @@ const showDetails = ref(false)
       <h3 class="mb-1.5 text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Calls', '调用') }}</h3>
       <div class="rounded-control bg-code"><CallList :calls="calls" /></div>
     </section>
-    <!-- worker() calls of the script, formatted by the worker feature (region
-         'tool.codemode.detail', props { item, tab, session, readonly }). -->
-    <Region v-if="kind === 'codemode'" id="tool.codemode.detail" :item="cur" :tab="tab" :session="session" :readonly="readonly" />
-
     <!-- output (all tools except a successful read, whose text is above) -->
     <section v-if="!read && (!patch || output)">
       <div class="mb-1.5 flex items-center justify-between">

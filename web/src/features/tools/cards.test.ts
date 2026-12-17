@@ -171,7 +171,7 @@ describe('built-in tool cards', () => {
     expect(w.text()).not.toMatch(/calls|≈1k/)
   })
 
-  it('codemode: worker() calls are named by what they do', async () => {
+  it('codemode: preserves names, arguments (including cut previews), status and errors for all calls', async () => {
     const full = JSON.stringify({ tasks: [{ mode: 'review', title: 'Check A', objective: 'o' }, { mode: 'executor', title: 'Fix B', objective: 'p' }] })
     const cut = '{"tasks":[{"mode":"executor","title":"Long one","objective":"' + 'x'.repeat(150) + '…'
     const w = card({
@@ -189,15 +189,22 @@ describe('built-in tool cards', () => {
       text: 'Script completed\nWall time 61.0 seconds\nOutput:\nok',
       hasResult: true,
     })
-    expect(w.text()).toContain('3 worker')
-    await w.find('[data-testid="tool-toggle"]').trigger('click')
-    const rows = w.findAll('[data-testid="call-worker"]')
+    expect(w.text()).toContain('3 calls')
+    expect(w.text()).not.toContain('3 worker')
+    await w.get('[data-testid="tool-toggle"]').trigger('click')
+    const rows = w.findAll('[data-testid="call-list"] li')
     expect(rows.map((r) => r.attributes('data-status'))).toEqual(['done', 'running', 'error'])
-    expect(rows[0].text()).toContain('1 review, 1 executor · Check A …')
-    expect(rows[1].text()).toContain('≥1 tasks · Long one')
-    expect(rows[2].text()).toContain('wait for batch')
-    expect(rows[2].text()).not.toContain('b-1')
+    expect(rows.map((r) => r.get('[title]').attributes('title'))).toEqual([full, cut, '{"batchId":"b-1"}'])
+    expect(rows[0].text()).toContain('worker' + full)
+    expect(rows[1].text()).toContain(cut.slice(0, 100))
+    expect(rows[2].text()).toContain('{"batchId":"b-1"}')
     expect(rows[2].text()).toContain('boom')
+    await w.get('[data-testid="tool-view"]').trigger('click')
+    const page = mount(ui.inspector[0].component, { props: ui.inspector[0].props })
+    expect(page.findAll('[data-testid="call-list"] li')).toHaveLength(3)
+    expect(page.text()).toContain('await tools.worker(...)')
+    expect(page.text()).not.toContain('wait for batch')
+    page.unmount()
   })
 
   it('generic: arguments and output as text', async () => {
@@ -222,9 +229,9 @@ describe('built-in tool cards', () => {
 
   it('View ↗ in a read-only recording opens on top, and in a session replaces the pages', async () => {
     const item: Item = { id: 'tool:n', role: 'tool', toolName: 'bash', arguments: { command: 'ls' }, text: 'a', hasResult: true }
-    ui.inspector.push({ key: 'worker:task', title: 'Task', component: GenericToolDetail })
+    ui.inspector.push({ key: 'subsession:1', title: 'Task', component: GenericToolDetail })
     await card(item).find('[data-testid="tool-view"]').trigger('click')
-    expect(ui.inspector.map((p) => p.key)).toEqual(['worker:task', 'tool:tool:n'])
+    expect(ui.inspector.map((p) => p.key)).toEqual(['subsession:1', 'tool:tool:n'])
     const spec = resolveToolCard(item)!
     const live = mount(spec.card as Component, { props: { item, tab: { id: 'tab1' } as never, session: 'h1', readonly: false }, attachTo: document.body })
     await live.find('[data-testid="tool-view"]').trigger('click')

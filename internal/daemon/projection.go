@@ -45,8 +45,11 @@ func (h *handle) apply(batch []rpc.Event) {
 		if !e.UI {
 			h.rev++
 		} // overtakes snapshot queries started before this event
-		if r := e.WorkerReport; r != nil {
-			h.observeWorkerReports(r.ToolID, r.Details)
+		if e.RunStarted || e.Settled {
+			h.childReports.names = nil // abandon calls missing an end, not their recording grants
+		}
+		if r := e.ToolReport; r != nil {
+			h.observeChildCall(r)
 		}
 		h.contextStatsEvent(e)
 		if n := h.routes.notice; n != nil {
@@ -238,6 +241,7 @@ func (h *handle) meta() proto.SessionMeta {
 }
 func sameNonText(a, b *view.Item) bool {
 	return a.DeferredBytes == b.DeferredBytes && a.ToolSummary == b.ToolSummary && a.ToolHint == b.ToolHint &&
+		(a.Display == b.Display || reflect.DeepEqual(a.Display, b.Display)) &&
 		a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
 		a.Running == b.Running && a.HasResult == b.HasResult && a.Error == b.Error &&
@@ -279,6 +283,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		}
 	}
 	h.syncExtensions()
+	refresh := h.refreshToolProjection()
 	old := &h.snapshot
 	m := h.meta()
 	p := proto.Patch{Session: h.id, Revision: old.Revision + 1}
@@ -297,7 +302,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 	} else {
 		diffItems(&p, old.Items, next, change.Unchanged)
 	}
-	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil {
+	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil && !refresh {
 		h.snapshot.Items = next
 		return
 	}
@@ -307,7 +312,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 	if infoChanged {
 		h.s.update(h, m.SessionInfo)
 	}
-	h.emitPatch(p)
+	h.emitProjectedPatch(p, refresh)
 }
 
 // Both projections are immutable. Emit append-only deltas up to the

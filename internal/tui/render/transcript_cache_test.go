@@ -9,7 +9,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -468,7 +467,7 @@ func BenchmarkColdManyTurnTranscript(b *testing.B) {
 }
 
 // The same ToolID survives a partial result, a late replacement, then a
-// branch refresh. Hold an older layout open inside a hostile card provider.
+// branch refresh without aliasing an older layout snapshot.
 func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
 	var state proto.Snapshot
 	branch := func(value string) {
@@ -478,28 +477,10 @@ func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
 	}
 	branch("left")
 	old := state.Items[0].LayoutSnapshot()
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		var c TranscriptCache
-		views := &ToolViews{Layout: func(_ extensionapi.CardHost, it view.Item, _ config.Theme, _ extensionapi.CardOptions, _ int) ([]string, []extensionapi.Block, bool) {
-			close(entered)
-			<-release
-			it.Arguments[0] = 'X'
-			it.Details[0] = 'X'
-			return []string{"mutated private view"}, nil, true
-		}}
-		c.Transcript([]view.Item{old}, testTheme(), Options{Width: 80, Tools: views, ExpandTools: true})
-	}()
-	select {
-	case <-entered:
-	case <-done:
-		t.Fatal("card provider not called")
-	}
+	var c TranscriptCache
+	c.Transcript([]view.Item{old}, testTheme(), Options{Width: 80, ExpandTools: true})
 	original := state.Items[0]
 	branch("right")
-	close(release)
-	<-done
 	for _, check := range []struct {
 		item  view.Item
 		value string

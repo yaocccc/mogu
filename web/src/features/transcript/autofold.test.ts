@@ -92,9 +92,17 @@ describe('long tool groups', () => {
 })
 
 describe('tool cards open by themselves', () => {
-  it('knows edit, write and worker only', () => {
-    expect(['edit', 'write', 'worker', 'functions.Edit', 'Worker', 'fileChange'].map(autoTool)).toEqual([true, true, true, true, true, true])
+  it('auto-opens only native file changes by name', () => {
+    expect(['edit', 'write', 'worker', 'functions.Edit', 'Worker', 'fileChange'].map(autoTool)).toEqual([true, true, false, true, false, true])
     expect(['read', 'bash', 'codemode', '', undefined].map(autoTool)).toEqual([false, false, false, false, false])
+  })
+
+  it('respects the display over a native default and never auto-opens by a plugin tool name', () => {
+    group([
+      { id: 'c1', role: 'tool', toolName: 'edit', running: true, display: { plugin: 'demo' } },
+      { id: 'c2', role: 'tool', toolName: 'worker', running: true },
+    ])
+    expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)
   })
 
   it('opens a running edit and folds it 3 s after it ends', async () => {
@@ -113,7 +121,7 @@ describe('tool cards open by themselves', () => {
 
   it('never opens a call that had ended when first shown, nor other tools', () => {
     group([
-      { id: 'w1', role: 'tool', toolName: 'worker', messageIndex: 1, hasResult: true },
+      { id: 'w1', role: 'tool', toolName: 'review', display: { plugin: 'demo', expanded: true }, messageIndex: 1, hasResult: true },
       { id: 'b1', role: 'tool', toolName: 'bash', messageIndex: 1, running: true },
     ])
     // A finished group starts folded: open it to see the cards.
@@ -121,9 +129,9 @@ describe('tool cards open by themselves', () => {
   })
 
   it.each([
-    ['a worker runs', [
+    ['a display requests expansion', [
       { id: 'r1', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },
-      { id: 'w2', role: 'tool', toolName: 'worker', messageIndex: 1, running: true },
+      { id: 'w2', role: 'tool', toolName: 'review', display: { plugin: 'demo', expanded: true }, messageIndex: 1, running: true },
     ]],
     // With thinking hidden, calls of several messages form one group.
     ['an edit in a merged group runs', [

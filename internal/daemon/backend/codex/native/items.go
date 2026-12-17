@@ -145,7 +145,7 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 			v.Text = *i.AggregatedOutput
 		}
 	case "collabAgentToolCall":
-		d := i.WorkerDisplay(i.Tool, i.Status, false)
+		d := i.CollabDisplay(i.Tool, i.Status, false)
 		v.Role, role = "tool", "tool"
 		v.ToolName, v.Arguments, v.Details = d.ToolName, d.Arguments, d.Details
 		v.HasResult, v.Error = i.Status == "completed" || d.Failed, d.Failed

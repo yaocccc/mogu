@@ -506,8 +506,9 @@ type sourceVersion struct {
 }
 type activityReceipts struct{ previous, current map[string]sourceReceipt }
 
-func sourceSignature(f *os.File, st os.FileInfo) (sourceVersion, error) {
+func sourceSignature(f *os.File, st os.FileInfo, revision string) (sourceVersion, error) {
 	hash := sha256.New()
+	io.WriteString(hash, revision)
 	const sample = 256
 	for _, off := range []int64{0, max(0, st.Size()-sample)} {
 		if _, e := io.Copy(hash, io.NewSectionReader(f, off, min(sample, st.Size()-off))); e != nil {

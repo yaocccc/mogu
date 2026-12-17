@@ -172,7 +172,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay}
 	if previewSupported {
 		s.info.Features = append(s.info.Features, proto.FeatureFilePreview)
 		s.previewSlots = make(chan struct{}, 4)
@@ -882,7 +882,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 			h.routeRequest(p, call)
 		case call.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.
-			h.workerTranscript(p, call.ID, call.Params)
+			h.subsessionTranscript(p, call.ID, call.Params)
 		default:
 			h.compatRequest(p, call)
 		}

@@ -241,7 +241,7 @@ export interface PluginSidebar {
 /** Optional inline styling. Text concatenates to the plain-text fallback. */
 export interface PluginSpan {
   text: string
-  tone?: 'default' | 'muted' | 'accent' | 'success' | 'warning' | 'danger'
+  tone?: 'default' | 'muted' | 'dim' | 'accent' | 'success' | 'warning' | 'danger'
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -345,6 +345,8 @@ export interface PluginInfo {
   usage?: boolean
   version?: string
   activeVersion?: string
+  toolViews?: string[]
+  toolViewRPCs?: string[]
   sourceChanged?: boolean
   configChanged?: boolean
   loadError?: string
@@ -506,6 +508,7 @@ export interface Widget {
 export interface SessionRef extends SessionHandle {
   maxBytes?: number // subscribe only
   lazyToolDetails?: boolean // window subscriptions only
+  toolDisplay?: boolean // subscribe only (toolDisplayV1)
   bindingEpoch?: number // abort only: observed writer generation
   operation?: string // abort only: observed running operation
 }
@@ -1017,12 +1020,62 @@ export interface Working {
   output: number
 }
 
+/** Resolved by the daemon; clients never evaluate declarations or data paths. */
+export interface ToolDisplay {
+  plugin: string
+  /** Use the native tool inspector; detail may still supply sub-session rows. */
+  genericDetail?: boolean
+  expanded?: boolean
+  title?: PluginSpan[]
+  badge?: PluginSpan[]
+  timer?: DisplayTimer
+  blocks?: DisplayBlock[]
+  detail?: DisplayBlock[]
+}
+
+export interface DisplayBlock {
+  kind: 'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section'
+  label?: string
+  text?: string
+  spans?: PluginSpan[]
+  rows?: DisplayRow[]
+  blocks?: DisplayBlock[]
+  collapsed?: boolean
+  omitted?: number
+}
+
+export interface DisplayRow {
+  spans?: PluginSpan[]
+  meta?: PluginSpan[]
+  /** Short leading status glyph. */
+  marker?: PluginSpan[]
+  /** Plain-text name of marker for tooltips and screen readers; only with marker. */
+  markerLabel?: string
+  /** Secondary text; omitted when blank. */
+  hint?: PluginSpan[]
+  timer?: DisplayTimer
+  open?: DisplayOpen
+  blocks?: DisplayBlock[]
+}
+
+export interface DisplayTimer {
+  startedAt: number
+  finishedAt?: number
+}
+
+export interface DisplayOpen {
+  kind: 'subsession'
+  task: number
+  intro?: DisplayBlock[]
+}
+
 /**
  * One display block of a transcript. IDs stay stable while text streams, so
  * renderers may key caches and folds by ID. Clients must render unknown roles
  * with a generic fallback.
  */
 export interface Item {
+  display?: ToolDisplay
   source?: string
   segmentId?: string
   historyGap?: string

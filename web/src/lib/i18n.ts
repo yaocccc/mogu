@@ -27,7 +27,7 @@ export function messages(entries: Record<string, [en: string, zh: string]>) {
   return (key?: string) => typeof key === 'string' && Object.hasOwn(entries, key) ? t(...entries[key]) : undefined
 }
 
-/** Plans and tool activity share these statuses. Only callers that support
+/** Tool activity statuses. Only callers that support
  * additional states translate them. Preserve the original text otherwise. */
 export function statusLabels(extra: Record<string, string> = {}) {
   const zh: Record<string, string> = {

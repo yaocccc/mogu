@@ -379,14 +379,13 @@ describe('the daemon switcher', () => {
 
   it('follows the browsed host\'s plugin sidebar, not the chat host\'s, without losing early updates', async () => {
     const { store, b, visit, activeHosts, open, sock } = await setup()
-    const { planPlacement } = await import('@/stores/daemon')
     const { browsing } = await import('@/stores/workspace')
     const observer = await visit()
     await open([{ session: '1', cwd: '/beta', status: 'working' }], observer)
     const remote = activeHosts.get(b.id)!.list!.rows[0]
     const jump = store.switchTo(b.id, remote)
     const chat = sock()
-    await open([], chat, { features: ['pluginsV1'], planPlacement: 'floating', pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
+    await open([], chat, { features: ['pluginsV1'], pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
     await jump
 
     // The browsed host A: an update during the initial live list wins over
@@ -402,13 +401,6 @@ describe('the daemon switcher', () => {
     expect(shown()).toEqual(['early'])
     const meters = () => browsing.value.info?.pluginFooter?.meters.map((m) => m.label)
     expect(meters()).toEqual(['early'])
-
-    // The plan is part of the active chat, unlike plugin sidebar items.
-    sidebar.event(Events.PluginPlanChanged, { placement: 'sidebar' })
-    expect(planPlacement.value).toBe('floating')
-    chat.event(Events.PluginPlanChanged, { placement: '' })
-    sidebar.event(Events.PluginPlanChanged, { placement: 'floating' })
-    expect(planPlacement.value).toBe('') // hidden, not a fallback to the sidebar
 
     sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'later' }], footer: { title: 'F', meters: [{ label: 'later', percent: 2 }] } })
     await flush()

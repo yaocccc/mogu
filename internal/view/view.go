@@ -116,16 +116,17 @@ type Working struct {
 // "assistant", "thinking", "tool", "bash", "compaction", "custom"); clients
 // must render unknown roles with a generic fallback.
 type Item struct {
-	Source        string `json:"source,omitempty"`
-	SegmentID     string `json:"segmentId,omitempty"`
-	HistoryGap    string `json:"historyGap,omitempty"`
-	DeferredBytes int    `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
-	ID            string `json:"id"`
-	Role          string `json:"role"`
-	Text          string `json:"text,omitempty"`
-	Thinking      string `json:"thinking,omitempty"`
-	ToolID        string `json:"toolId,omitempty"`
-	ToolName      string `json:"toolName,omitempty"`
+	Source        string       `json:"source,omitempty"`
+	SegmentID     string       `json:"segmentId,omitempty"`
+	HistoryGap    string       `json:"historyGap,omitempty"`
+	DeferredBytes int          `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
+	ID            string       `json:"id"`
+	Role          string       `json:"role"`
+	Text          string       `json:"text,omitempty"`
+	Thinking      string       `json:"thinking,omitempty"`
+	ToolID        string       `json:"toolId,omitempty"`
+	ToolName      string       `json:"toolName,omitempty"`
+	Display       *ToolDisplay `json:"display,omitempty"`
 	// ToolSummary marks a completed tool with only an argument hint and
 	// output preview (Text). Unlike DeferredBytes, load only on user action.
 	ToolSummary bool   `json:"toolSummary,omitempty"`
@@ -167,7 +168,8 @@ func freezeJSON(raw json.RawMessage) *string {
 }
 
 // LayoutSnapshot returns a copy safe to hand to a background layout job. Frozen
-// payloads are shared by reference; unfrozen ones are cloned.
+// payloads are shared by reference; unfrozen ones are cloned. Display is
+// immutable from decode onward: its pointer is also its layout version.
 func (i Item) LayoutSnapshot() Item {
 	if i.layoutArgs != nil {
 		i.Arguments = nil

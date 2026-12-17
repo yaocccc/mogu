@@ -20,7 +20,7 @@ import (
 
 // The main pane follows pi-goui's internal/core/ui/view.go: the transcript
 // starts at row zero (no header) and includes queued messages. Widgets,
-// completions, bottom todos, the working/status row and the editor follow.
+// completions, the working/status row and the editor follow.
 // Coordinates below are relative to the main pane unless noted.
 
 // layout is the geometry of the last frame, used by mouse hit tests.
@@ -33,8 +33,7 @@ type layout struct {
 	bodyTop, bodyHeight int
 	editorTop           int
 	editorRows          int // visible text rows of the input box
-	toast, plan         popupGeom
-	todoMax             int
+	toast               popupGeom
 	popup, ask          popupGeom
 	compY, compRows     int
 	compFirst           int
@@ -256,15 +255,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
 	}
 	comp := m.completionRows(t, w)
-	// Bottom todos sit directly above the status line, below completions
-	// and hints, and take their rows from the transcript.
-	var todos []string
-	if !m.inspectorFullscreen() {
-		room := max(1, editorTop-1-len(hint)-len(extras)-len(comp))
-		// Align with the status line below, which starts after one cell.
-		todos = m.todoPanel(t, w-2, room/2)
-	}
-	aboveHint := editorTop - 1 - len(hint) - len(todos)
+	aboveHint := editorTop - 1 - len(hint)
 	body := max(1, aboveHint-len(extras)-len(comp))
 	m.lay.bodyTop, m.lay.bodyHeight = 0, body
 	rows := m.transcript(t, w, body)
@@ -280,12 +271,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		rows = append(rows, "")
 	}
 	rows = append(rows, hint...)
-	if len(todos) > 0 {
-		m.lay.plan = popupGeom{x: 1, y: len(rows), w: w - 2, h: len(todos), active: true}
-		for _, row := range todos {
-			rows = append(rows, " "+row)
-		}
-	}
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
 	rows = fitRows(rows, w, h)
@@ -305,87 +290,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		cursor = c
 	}
 	return rows, cursor
-}
-
-// A generic "todos" extension view shows on its own. Without one, an older
-// daemon's meta.Plan needs a legacy placement; both use the same fixed panel
-// above the status line.
-func (m *Model) visiblePlan(t *tab) []view.PlanStep {
-	if t == nil || !t.ready {
-		return nil
-	}
-	plan, generic := t.todoPlan()
-	p := m.info.PlanPlacement
-	if !generic && ((p != "sidebar" && p != "floating") || !slices.Contains(m.info.Features, proto.FeaturePlugins)) {
-		return nil
-	}
-	if t.planHidden && t.planKey == planKey(plan) {
-		return nil // completed for planExpiry
-	}
-	return plan
-}
-
-func (m *Model) todosVisible() bool {
-	return m.lay.plan.active && len(m.visiblePlan(m.cur)) > 0
-}
-
-// Completion temporarily folds a plan without changing the user's preference.
-func (m *Model) todoOpen(t *tab, plan []view.PlanStep) bool {
-	if render.TodoComplete(plan) {
-		return t.todoReview
-	}
-	return t.todosExpanded
-}
-
-func (m *Model) toggleTodos() {
-	t := m.cur
-	t.todoRows = 0
-	if render.TodoComplete(m.visiblePlan(t)) {
-		t.todoReview = !t.todoReview
-	} else {
-		t.todosExpanded = !t.todosExpanded
-	}
-}
-
-// Follow the active step on open, resize and step changes, but keep manual
-// scrolling intact across animation frames and unrelated session updates.
-func (t *tab) updateTodoOffset(plan []view.PlanStep, rows int) {
-	focus := slices.IndexFunc(plan, func(step view.PlanStep) bool { return step.Status == "in_progress" })
-	if focus != t.todoFocus || rows != t.todoRows {
-		t.todoFocus, t.todoRows = focus, rows
-		if focus >= 0 {
-			t.todoScroll = focus - rows/2
-		}
-	}
-	t.todoScroll = min(len(plan)-rows, max(0, t.todoScroll))
-}
-
-func (m *Model) scrollTodos(delta int) {
-	if m.lay.todoMax > 0 && m.todosVisible() {
-		t := m.cur
-		t.todoScroll = min(m.lay.todoMax, max(0, t.todoScroll+delta))
-	}
-}
-
-// todoPanel budgets only visible rows and never inserts them into the
-// transcript document. The editor and status line stay anchored.
-func (m *Model) todoPanel(t *tab, width, height int) []string {
-	plan := m.visiblePlan(t)
-	if width < 8 || height < 1 || len(plan) == 0 {
-		return nil
-	}
-	theme := m.opts.Theme
-	expanded := height > 1 && m.todoOpen(t, plan)
-	rows := []string{render.TodoTitle(plan, theme, width, expanded)}
-	if expanded {
-		count := min(render.TodoRows, height-1, len(plan))
-		m.lay.todoMax = len(plan) - count
-		t.updateTodoOffset(plan, count)
-		for row := range count {
-			rows = append(rows, render.TodoRow(plan, theme, m.frame, width, t.todoScroll, count, row))
-		}
-	}
-	return rows
 }
 
 // placePopup draws p above the editor (bottom-aligned at row avail), centred
@@ -454,7 +358,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	// divider is dragged the built document is clipped or padded and
 	// reflows on release (panel_resize.go).
 	frozen := (m.freezing(selTranscript, t.id) && t.docWidth == w) || (m.resizing() && t.docWidth > 0)
-	if (t.needsLayout() || t.docWidth != w) && !frozen {
+	timerChanged := t.doc.LiveSecond != 0 && t.doc.LiveSecond != time.Now().Unix()
+	if (t.needsLayout() || t.docWidth != w || timerChanged) && !frozen {
 		// The current model does not identify the author of a historical item.
 		// historyDisplayItems already shows authenticated segment sources.
 		items, unchanged := m.historyDisplayItems(t)
@@ -462,7 +367,6 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 			Width: w, MessageCount: meta.MessageCount,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
-			Tools: m.tools,
 		}, unchanged)
 		t.indexHistoryMarkers()
 		t.restoreHistoryAnchor(h)
@@ -485,12 +389,11 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	}
 	docEnd := t.doc.LineCount()
 	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
-	for _, r := range t.doc.ActivityRows {
-		if r >= t.offset && r < t.offset+len(rows) {
-			rows[r-t.offset] = render.AnimateToolActivity(rows[r-t.offset], m.opts.Theme, m.frame)
-		}
-	}
+	animate := meta.Busy && t.doc.HasToolAnimation()
 	for i := range rows {
+		if animate {
+			rows[i] = t.doc.AnimateToolRow(t.offset+i, rows[i], m.opts.Theme, m.frame)
+		}
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
 	}
 	// The queue scrolls with the document, but is not part of its cached

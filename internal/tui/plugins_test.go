@@ -24,8 +24,6 @@ func TestPluginSidebar(t *testing.T) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		tab := focusLive(t, m, d, "working")
-		tab.snapshot.Meta.Plan = []view.PlanStep{{Goal: "Keep plan", Status: "pending"}}
-		enableTodos(m)
 		_, base := sideLayout(m)
 		cards := []view.PluginCard{
 			{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
@@ -34,11 +32,11 @@ func TestPluginSidebar(t *testing.T) {
 		info := proto.DaemonInfo{PluginSidebar: cards}
 		m.setInfo(info)
 		mustNotContain(t, m, "标题 A") // no pluginsV1
-		info.Features, info.PlanPlacement = []string{proto.FeaturePlugins}, "sidebar"
+		info.Features = []string{proto.FeaturePlugins}
 		m.setInfo(info)
 		_, l := sideLayout(m)
-		require.That(t, l.PluginCount == 6 && m.lay.plan.active && m.lay.plan.h == 2 && l.UsageRow == base.UsageRow, l)
-		mustContain(t, m, "标题 A", "一 二", "Keep plan", "Second")
+		require.That(t, l.PluginCount == 6 && l.UsageRow == base.UsageRow, l)
+		mustContain(t, m, "标题 A", "一 二", "Second")
 		mustNotContain(t, m, "last line", "\x01")
 		require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
 		x, _ := m.sideContent()
@@ -46,7 +44,7 @@ func TestPluginSidebar(t *testing.T) {
 		m.sidebarWheel(l.PluginStart, 5)
 		_, moved := sideLayout(m)
 		require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
-			moved.OpenOffset == l.OpenOffset && tab.todoScroll == 0, moved)
+			moved.OpenOffset == l.OpenOffset, moved)
 		mustContain(t, m, "last line")
 		m.sidebarWheel(l.PluginStart, -5)
 		mustNotContain(t, m, "last line")

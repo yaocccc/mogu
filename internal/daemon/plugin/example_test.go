@@ -39,7 +39,7 @@ func card(t *testing.T, m *Manager) string {
 
 // Every shipped example loads together and registers its documented commands.
 func TestExamplesLoadTogether(t *testing.T) {
-	m := loadExamples(t, "todo", "devFlow", "plan")
+	m := loadExamples(t, "todo", "devFlow")
 	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
 		"todo.todo", "todo.todo_clear"}
 	got := m.Commands()
@@ -51,24 +51,6 @@ func TestExamplesLoadTogether(t *testing.T) {
 	if got := m.Sidebar(); len(got) != 0 {
 		t.Fatalf("sidebar %+v", got)
 	}
-}
-
-// plan is enabled only through plugin settings: it registers no command,
-// and disabling it removes its backend subscription.
-func TestExamplePlanPlugin(t *testing.T) {
-	m := loadExamples(t, "plan")
-	want := []BackendSubscription{{Driver: "pi", Key: "solpi.plan", Renderer: "todos",
-		Tool: "update_plan", Fields: map[string]string{"steps": "details.plan"}}}
-	got := m.BackendSubscriptions()
-	require.Thatf(t, slices.EqualFunc(got, want, BackendSubscription.Equal), "subscriptions %+v", got)
-	if m.PlanPlacement() != "" || len(m.Commands()) != 0 || len(m.Cards())+len(m.Sidebar()) != 0 {
-		t.Fatalf("placement %q, commands %v", m.PlanPlacement(), m.Commands())
-	}
-	_, err := m.Run(context.Background(), "plan.plan_todos", "sidebar")
-	require.That(t, err != nil, "removed command still runs")
-	require.NoError(t, m.Reload(nil))
-	got = m.BackendSubscriptions()
-	require.Thatf(t, len(got) == 0, "disabled subscriptions %+v", got)
 }
 
 func TestExampleTodoPlugin(t *testing.T) {

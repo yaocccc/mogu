@@ -68,11 +68,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.toast.contains(x, y):
 		m.toast = toast{}
 		return nil
-	case l.plan.contains(x, y):
-		if y == l.plan.y {
-			m.toggleTodos()
-		}
-		return nil
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
@@ -105,7 +100,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	return m.transcriptTap(v.X, v.Y, false)
 }
 
-// transcriptTap is a click on the transcript: a Worker task row opens its
+// transcriptTap is a click on the transcript: a child session row opens its
 // page, a file or link opens or is copied (only on the release of a press
 // that did not move: never on a Shift press), a foldable block folds or
 // unfolds.
@@ -127,7 +122,7 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 }
 
 // Both the inspector and the main transcript use the innermost foldable
-// block at a row. Blocks overlap when a tool contains Worker tasks.
+// block at a row. Blocks overlap when a tool contains child sessions.
 func foldBlockAt(blocks []render.Block, row int) (render.Block, bool) {
 	for _, b := range slices.Backward(blocks) {
 		if b.Foldable && row >= b.Start && row < b.End {
@@ -199,10 +194,6 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 			p.moveTo(m, p.selected+delta/3)
 		}
 		return m.resumeScrolled(p, delta/3)
-	}
-	if m.lay.plan.contains(v.X-m.lay.mainX, v.Y) {
-		m.scrollTodos(delta)
-		return nil
 	}
 	if m.inspectorWheel(v.X, v.Y, delta) {
 		return nil

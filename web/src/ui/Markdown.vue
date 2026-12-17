@@ -12,7 +12,7 @@ import { addCopyButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyCli
  * streams it renders at most once per frame, and less often when it grows
  * large. Code blocks get a Copy button; rarer fence languages load on demand.
  * Reading text is 15px / 1.7 (.md); `compact` uses 14px / 1.6 for narrow
- * panes (details, Worker reports).
+ * panes (details, recordings).
  */
 const props = defineProps<{ text: string; id?: string; streaming?: boolean; compact?: boolean; previewFiles?: boolean }>()
 const emit = defineEmits<{ 'preview-file': [path: string] }>()

@@ -377,9 +377,7 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 		d := e.Display
 		v.Role, v.ToolName, v.ToolID = "tool", d.ToolName, e.ItemID
 		v.Arguments, v.Details = d.Arguments, d.Details
-		if d.ToolName == "worker" && e.Source.Key.Kind == "codex" {
-			// Codex has no Pi Worker recording to poll, even when the
-			// final preview has dropped its details to fit the budget.
+		if d.DisplayOnly {
 			v.ToolID = ""
 		}
 		v.Running, v.HasResult, v.Error = !d.Finished, d.Finished, d.Failed

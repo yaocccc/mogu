@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -45,6 +46,9 @@ type markdownLayout struct {
 // Status, result metadata and message ordinals also
 // affect tool rendering and navigation, even when the visible text is unchanged.
 type transcriptItemKey struct {
+	// Display trees are immutable on publication, including across LayoutSnapshot.
+	display                                                        *view.ToolDisplay
+	displaySecond                                                  int64
 	id, role, text, thinking, toolID, toolName, arguments, details string
 	toolHint                                                       string
 	toolSummary, running, failed, hasResult                        bool
@@ -77,6 +81,12 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 			// tool's live preview or a completed turn's stats change.
 			assistantStats: opts.AssistantStats[it.ID], activityStart: hasActivity && it.ID == activeID && IsTool(it.Role),
 		}
+		if IsTool(it.Role) {
+			key.display = it.Display
+			if displayLive(it.Display) {
+				key.displaySecond = opts.displaySecond
+			}
+		}
 		if it.Compaction != nil {
 			key.compaction = *it.Compaction
 		}
@@ -96,6 +106,9 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 // Hidden records still contribute to the message count but cannot split
 // tool runs. The common all-visible case can reuse the source slice.
 func visibleItems(items []view.Item, opts *Options) []view.Item {
+	if opts.displaySecond == 0 {
+		opts.displaySecond = time.Now().Unix()
+	}
 	var visible []view.Item
 	for i := range items {
 		it := &items[i]
@@ -144,7 +157,7 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 }
 
 func (c *TranscriptCache) sameLayout(theme config.Theme, opts Options) bool {
-	return c.opts.Tools == opts.Tools && c.theme == theme && c.opts.Width == opts.Width &&
+	return c.theme == theme && c.opts.Width == opts.Width &&
 		c.opts.AssistantTitle == opts.AssistantTitle && c.opts.ShowThinking == opts.ShowThinking && c.opts.ExpandTools == opts.ExpandTools
 }
 
@@ -261,9 +274,13 @@ func assemble(items []view.Item, count int, previous []cachedSection, render fun
 }
 
 func (out *Document) appendMetadata(doc Document, lines int) {
+	out.LiveSecond = max(out.LiveSecond, doc.LiveSecond)
 	out.messageTargets = appendMessageTargets(out.messageTargets, doc.messageTargets, lines, 0)
 	for _, row := range doc.ActivityRows {
 		out.ActivityRows = append(out.ActivityRows, row+lines)
+	}
+	for _, row := range doc.loadingRows {
+		out.loadingRows = append(out.loadingRows, row+lines)
 	}
 	for _, link := range doc.ImageLinks {
 		link.Row += lines
@@ -287,7 +304,7 @@ type coldMarkdown struct {
 }
 
 // Format independent Markdown bodies before assembling a large cold document.
-// Only the pure user/assistant Markdown stage runs concurrently; tool providers,
+// Only the pure user/assistant Markdown stage runs concurrently; tool layouts,
 // section caches, frames, metadata, hitboxes and final row order stay serial.
 func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[markdownKey]*coldMarkdown {
 	lookup := make(map[markdownKey]*coldMarkdown)
@@ -355,7 +372,11 @@ func (s *LiveTranscript) Update(doc *Document, items []view.Item, theme config.T
 	for start > 0 && assistantItem(items[start-1]) {
 		start--
 	}
-	reuse := start > 0 && start == s.start && unchanged >= start && s.history.sameLayout(theme, opts)
+	if opts.displaySecond == 0 {
+		opts.displaySecond = time.Now().Unix()
+	}
+	reuse := start > 0 && start == s.start && unchanged >= start && s.history.sameLayout(theme, opts) &&
+		(s.prefix.LiveSecond == 0 || s.prefix.LiveSecond == opts.displaySecond)
 	if !reuse {
 		history := opts
 		history.MessageCount = 0 // Count only ordinals belonging to the prefix.

@@ -73,7 +73,7 @@ func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) gold
 	style.H4 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Muted}}
 	style.H5, style.H6 = style.H4, style.H4
 	codeBG := cardColor(theme)
-	if preserveLines { // user and contract Markdown
+	if preserveLines { // user Markdown
 		c := surfaceColor("code", theme)
 		codeBG = fmt.Sprintf("#%02x%02x%02x", c[0], c[1], c[2])
 	}

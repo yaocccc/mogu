@@ -6,7 +6,7 @@ import { Icon, IconButton } from '@/ui'
 
 /**
  * The details pane: a stack of pages (ui.inspector). Only the top page is
- * shown, but the pages below stay mounted, so a Worker task page keeps its
+ * shown, but the pages below stay mounted, so a sub-session keeps its
  * place and keeps reading while a tool opened from it is on top. Back (or
  * Esc, handled by the shell) closes the top page; × closes the pane. Text
  * in the pane can be selected and copied. The pane never touches the

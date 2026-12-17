@@ -14,40 +14,29 @@ import (
 // Line sanitizes and styles each source line separately (no multiline padding).
 type Hooks = extensionapi.DetailHooks
 
-// Provider renders an optional result using this call's host and rows.
-// Return false to retain the generic fallback. No provider is installed globally.
-type Provider func(extensionapi.DetailHost, string, view.Item, map[string]any, map[string]any) bool
-
 type renderer struct {
-	provider Provider
-	theme    config.Theme
-	width    int
-	hooks    Hooks
-	rows     []string
-}
-
-func (v *renderer) extensionResult(name string, item view.Item, args, details map[string]any) bool {
-	if v.provider == nil {
-		return false
-	}
-	return v.provider(extensionapi.DetailHost{Theme: v.theme, Width: v.width, Hooks: v.hooks, Rows: &v.rows,
-		Line: v.line, Heading: v.heading, Output: v.output, Value: v.value, Field: v.field, Scalar: v.scalar}, name, item, args, details)
+	theme config.Theme
+	width int
+	hooks Hooks
+	rows  []string
 }
 
 // Render returns unabridged result rows. Each call owns its mutable display data.
-func Render(item view.Item, theme config.Theme, width int, hooks Hooks, providers ...Provider) []string {
+func Render(item view.Item, theme config.Theme, width int, hooks Hooks) []string {
 	v := renderer{theme: theme, width: max(1, width), hooks: hooks}
-	if len(providers) > 0 {
-		v.provider = providers[0]
-	}
 	v.tool(item)
 	return v.rows
 }
 
 func (v *renderer) tool(item view.Item) {
 	name := toolName(item.ToolName)
+	generic := item.Display != nil && item.Display.GenericDetail
 	var args map[string]any
-	if name != "filechange" {
+	if generic {
+		// The projection explicitly requests native fields, even for a
+		// name that would otherwise consume them in a specialized view.
+		name = ""
+	} else if name != "filechange" {
 		args = decodeMap(item.Arguments)
 	}
 	// Decode once into call-local storage. Keep the original shape even
@@ -61,6 +50,9 @@ func (v *renderer) tool(item view.Item) {
 	if name == "filechange" {
 		v.fileChange(item, details)
 	} else if item.Error {
+		if generic {
+			v.genericParameters(item.Arguments)
+		}
 		v.line(v.tr("Tool failed", "工具失败"), v.theme.Error)
 		v.line(item.Text, v.theme.Error)
 		if name == "bash" || name == "shell" || name == "powershell" {
@@ -79,9 +71,7 @@ func (v *renderer) tool(item view.Item) {
 		case "codemode":
 			v.codemode(item, args, details)
 		default:
-			if !v.extensionResult(name, item, args, details) {
-				v.generic(item, details, empty)
-			}
+			v.generic(item, details, empty)
 		}
 	}
 	if len(details) > 0 {

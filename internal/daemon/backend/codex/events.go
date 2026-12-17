@@ -355,7 +355,7 @@ func (b *binding) event(ev rpc.Event) bool {
 			}
 		case "collabAgentToolCall":
 			e.Kind = driver.ToolUpdated
-			e.Display = p.Item.WorkerDisplay(p.Item.Tool, p.Item.Status, started)
+			e.Display = p.Item.CollabDisplay(p.Item.Tool, p.Item.Status, started)
 		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
 			if p.Item.Type == "fileChange" {
 				var scope *fileScope

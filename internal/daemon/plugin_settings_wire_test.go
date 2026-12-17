@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,13 +31,13 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	list := callResult[proto.PluginList](a, proto.MethodPluginsList, nil)
 	example := proto.PluginInfo{ID: "example", Name: "Review", Description: "View status", Available: true}
 	missing := proto.PluginInfo{ID: "missing", Name: "missing", Enabled: true}
-	require.That(t, slices.Equal(list.Plugins, []proto.PluginInfo{example, missing}), list)
+	require.That(t, reflect.DeepEqual(list.Plugins, []proto.PluginInfo{example, missing}), list)
 
 	set := func(id string, on bool, want ...proto.PluginInfo) {
 		t.Helper()
 		v := proto.PluginSetEnabledParams{ID: id, Enabled: on}
 		updated := callResult[proto.PluginList](a, proto.MethodPluginsSetEnabled, v)
-		require.That(t, updated.Plugins != nil && slices.Equal(updated.Plugins, want), updated)
+		require.That(t, updated.Plugins != nil && slices.EqualFunc(updated.Plugins, want, func(a, b proto.PluginInfo) bool { return reflect.DeepEqual(a, b) }), updated)
 	}
 	example.Enabled, example.Active = true, true
 	set("example", true, example, missing)
@@ -45,7 +46,7 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	for client, seq := range map[*wire]uint64{a: ra, b: rb} {
 		var got proto.PluginList
 		err := client.wait(seq, &got)
-		require.That(t, err == nil && slices.Equal(got.Plugins, []proto.PluginInfo{example, missing}), got, err)
+		require.That(t, err == nil && reflect.DeepEqual(got.Plugins, []proto.PluginInfo{example, missing}), got, err)
 		require.That(t, hasEvent(client.events, proto.EventPluginsChanged) && hasEvent(client.events, proto.EventPluginCommandsChanged), client.events)
 	}
 	checkFile := func(ids ...string) {
@@ -189,7 +190,9 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte("-- @version "+version+"\n-- @name Demo "+version+"\n"+text), 0600))
 	}
-	install("1.0", pluginExample)
+	withView := strings.Replace(pluginExample, "local last", `m.tools.view({driver={"pi","codex"},tool="review",card={title="Review"}})
+  local last`, 1)
+	install("1.0", withView)
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
 	a, b := f.connect(t), f.connect(t)
 	require.That(t, slices.Contains(callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil).Features, proto.FeaturePluginReload))
@@ -204,12 +207,13 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 	require.That(t, get().SourceChanged)
 	a.fails(proto.CodeBackend, proto.MethodPluginsReload, params)
 	old := get()
+	require.That(t, slices.Equal(old.ToolViews, []string{"pi:review", "codex:review"}), old)
 	require.That(t, old.Active && old.Name == "Demo 1.0" && old.ActiveVersion == "1.0" && old.Version == "2.0" && old.LoadError == "setup", old)
 	require.That(t, hasEvent(b.events, proto.EventPluginsChanged))
 	require.That(t, callResult[proto.PluginRunResult](b, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}).Notify == "ready")
 	install("2.0", strings.Replace(pluginExample, "ready", "updated", 1))
 	now := callResult[proto.PluginList](a, proto.MethodPluginsReload, params).Plugins[0]
-	require.That(t, now.Active && now.Name == "Demo 2.0" && now.ActiveVersion == "2.0" && !now.SourceChanged && now.LoadError == "" && get() == now, now)
+	require.That(t, now.Active && now.Name == "Demo 2.0" && now.ActiveVersion == "2.0" && !now.SourceChanged && now.LoadError == "" && len(now.ToolViews) == 0 && reflect.DeepEqual(get(), now), now)
 	require.That(t, callResult[proto.PluginRunResult](b, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}).Notify == "updated")
 	data, err := os.ReadFile(config)
 	require.NoError(t, err)

@@ -39,13 +39,6 @@ export const liveByLogicalId = lookup(live, s => s.logicalId)
 export const supportsPlugins = () => daemon.info?.features?.includes('pluginsV1') === true
 export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
 
-// Legacy SessionMeta.plan only. Generic extension views carry their own
-// renderer and never depend on a daemon-wide placement.
-export const planPlacement = computed<'' | 'sidebar' | 'floating'>(() => {
-  const p = supportsPlugins() ? daemon.info?.planPlacement : undefined
-  return p === 'sidebar' || p === 'floating' ? p : ''
-})
-
 // Index both spellings from the same snapshot. A null short name is
 // ambiguous: only the qualified names can safely identify the plugin.
 export const pluginCommands = computed(() => {
@@ -179,10 +172,6 @@ export const installDaemonStore = once(() => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
     daemon.info.pluginSidebar = Array.isArray(v?.items) ? v.items : []
     daemon.info.pluginFooter = v?.footer ?? undefined
-  })
-  onEvent(Events.PluginPlanChanged, (v) => {
-    if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
-    daemon.info.planPlacement = v?.placement ?? ''
   })
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))

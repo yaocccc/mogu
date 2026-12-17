@@ -123,7 +123,7 @@ func (idx *rowIndex) append(r DocumentRows, start int) {
 	}
 }
 
-// WithLine changes one display row, e.g. removing a Worker action marker.
+// WithLine changes one display row.
 func (r DocumentRows) WithLine(y int, s string) DocumentRows {
 	idx := *r.index
 	idx.parts = slices.Concat(idx.prefix, idx.parts)

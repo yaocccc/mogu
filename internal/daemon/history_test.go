@@ -30,7 +30,7 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			h.snapshot.Items = append(h.snapshot.Items, v)
 		}
 		for before := len(h.snapshot.Items); before > 0; {
-			p := h.historyPage(before, budget, false)
+			p := h.historyPage(before, budget, &transcriptWindow{})
 			require.Thatf(t, p.Revision == 8 && p.ItemBase >= 0 && p.ItemBase < before && p.ItemBase+len(p.Items) == before && len(p.Items) <= limit && len(marshal(p.Items)) <= budget,
 				"budget %d, bad page at %d", budget, before)
 			for i, v := range p.Items {
@@ -54,8 +54,8 @@ func TestOlderHistoryPageSize(t *testing.T) {
 			h.snapshot.Items = append(h.snapshot.Items, view.Item{ID: fmt.Sprint(i), Role: "user", Text: strings.Repeat("x", size)})
 		}
 		snap := h.snapshot
-		w := h.subscribeWindow(&snap, defaultHistoryBytes, false)
-		older := h.historyPage(snap.ItemBase, maxHistoryBytes, false)
+		w := h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: defaultHistoryBytes})
+		older := h.historyPage(snap.ItemBase, maxHistoryBytes, w)
 		require.Thatf(t, w.budget == defaultHistoryBytes && len(snap.Items) <= 100 && len(older.Items) > len(snap.Items) && older.ItemBase+len(older.Items) == snap.ItemBase && len(marshal(older.Items)) <= maxHistoryBytes, "size %d: initial %d, older %d, base %d", size, len(snap.Items), len(older.Items), older.ItemBase)
 		require.Thatf(t, size != 40 || len(older.Items) == 256, "short items still capped at %d", len(older.Items))
 	}
@@ -73,7 +73,7 @@ func receiveWindowPatch(t *testing.T, p *peer) proto.Patch {
 func (h *handle) attachTestWindow(budget int, lazy bool) (*peer, proto.Snapshot) {
 	p := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
 	snap := h.snapshot
-	h.subs[p] = h.subscribeWindow(&snap, budget, lazy)
+	h.subs[p] = h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: budget, LazyToolDetails: lazy})
 	return p, snap
 }
 
@@ -202,7 +202,7 @@ func TestWindowRollingStreamReplacement(t *testing.T) {
 	}
 	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: items}}
 	snap := h.snapshot
-	w := h.subscribeWindow(&snap, defaultHistoryBytes, true)
+	w := h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: defaultHistoryBytes, LazyToolDetails: true})
 	// A trim replaces more than an initial page, but still fits the byte budget.
 	next := append(slices.Clone(items[streamRows/4:]), view.Item{ID: "latest", Role: "assistant", Text: "latest"})
 	p := proto.Patch{Revision: 2, Items: &proto.ItemsPatch{Items: next}}
@@ -282,7 +282,7 @@ func TestWindowWorkerProgressWithFollowingItem(t *testing.T) {
 	}}, subs: map[*peer]*transcriptWindow{}}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	snap := h.snapshot
-	h.subs[p] = h.subscribeWindow(&snap, defaultHistoryBytes, true)
+	h.subs[p] = h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: defaultHistoryBytes, LazyToolDetails: true})
 	require.That(t, snap.Items[1].DeferredBytes > defaultHistoryBytes)
 	for step := range 11 {
 		next := slices.Clone(h.snapshot.Items)
@@ -296,7 +296,7 @@ func TestWindowWorkerProgressWithFollowingItem(t *testing.T) {
 		h.publishTestWindow(patch, next)
 		got := receiveWindowPatch(t, p)
 		require.Thatf(t, !got.WindowReset && proto.ApplyPatch(&snap, got), "progress %d required resubscription", step)
-		page := h.historyPage(len(next), defaultHistoryBytes, true)
+		page := h.historyPage(len(next), defaultHistoryBytes, h.subs[p])
 		require.That(t, bytes.Equal(marshal(snap.Items), marshal(page.Items)), "window differs from fresh subscription")
 		require.That(t, snap.Items[1].DeferredBytes == len(marshal(next[1])) && len(next[1].Details) > defaultHistoryBytes)
 	}

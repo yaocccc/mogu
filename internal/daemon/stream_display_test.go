@@ -217,14 +217,14 @@ func TestCodexWorkerStream(t *testing.T) {
 	for _, status := range []string{"running", "completed"} {
 		done := status == "completed"
 		details := `{"kind":"worker-ui","tasks":[{"status":"` + status + `"}]}`
-		d := &driver.DisplayUpdate{ToolName: "worker", Arguments: []byte(`{"title":"spawnAgent"}`), Details: []byte(details), Finished: done}
+		d := &driver.DisplayUpdate{ToolName: "worker", DisplayOnly: true, Arguments: []byte(`{"title":"spawnAgent"}`), Details: []byte(details), Finished: done}
 		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: d})
 		require.That(t, len(h.snapshot.Items) == 1 && h.routes.stream.bytes == len(details)+len(d.Arguments), h.routes.stream)
 		it := h.snapshot.Items[0]
 		require.That(t, it.ID == "call" && it.Role == "tool" && it.ToolName == "worker" && it.ToolID == "" && it.Running != done && it.HasResult == done, it)
 		require.That(t, string(it.Details) == details && string(it.Arguments) == string(d.Arguments), it)
 		if done {
-			summary, _ := h.windowItem(0, defaultHistoryBytes, true)
+			summary, _ := h.windowItem(0, defaultHistoryBytes, &transcriptWindow{lazyToolDetails: true})
 			require.That(t, summary.ToolSummary && summary.ToolHint == "spawnAgent", summary)
 		}
 	}
@@ -233,10 +233,10 @@ func TestCodexWorkerStream(t *testing.T) {
 func TestCodexWorkerClippedCompletion(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
-	e := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "worker", Details: []byte(`{"kind":"worker-ui"}`)}}
+	e := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "worker", DisplayOnly: true, Details: []byte(`{"kind":"worker-ui"}`)}}
 	h.displayUpdate(w, e)
 	e.Text = "\n[output truncated]"
-	e.Display = &driver.DisplayUpdate{ToolName: "worker", Finished: true}
+	e.Display = &driver.DisplayUpdate{ToolName: "worker", DisplayOnly: true, Finished: true}
 	h.displayUpdate(w, e)
 	require.That(t, len(h.snapshot.Items) == 1 && h.routes.stream.bytes == len(e.Text), "unexpected rows or budget")
 	it := h.snapshot.Items[0]

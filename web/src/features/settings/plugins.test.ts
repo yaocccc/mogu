@@ -68,6 +68,20 @@ function list(over: Partial<PluginList> = {}): PluginList {
 beforeEach(() => vi.useRealTimers())
 
 describe('plugin settings', () => {
+  it('lists the declared backend and tool names for active plugin views', async () => {
+    const { reply, show } = await setup()
+    const w = await show()
+    const data = list()
+    data.plugins[1].toolViews = ['pi:review', 'codex:report']
+    data.plugins[1].toolViewRPCs = ['worker.transcript']
+    await reply(Methods.PluginsList, data)
+    expect(w.findAll('[data-tool-views]')).toHaveLength(1)
+    expect(w.get('[data-plugin="quota"] [data-tool-views]').text()).toContain('pi:review, codex:report')
+    expect(w.findAll('[data-tool-view-rpcs]')).toHaveLength(1)
+    expect(w.get('[data-plugin="quota"] [data-tool-view-rpcs]').text()).toContain('worker.transcript')
+    w.unmount()
+  })
+
   it('queries only while shown, lists real ids and one switch per usage source', async () => {
     const { count, reply, show } = await setup()
     expect(count(Methods.PluginsList)).toBe(0)

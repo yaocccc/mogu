@@ -8,12 +8,83 @@
 // write call and no codemode script, so those are covered by unit tests.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, sendSettled, shot, poll, Wire, newLiveSession } from './helpers.mjs'
+import { browserFixture, installPlugins, send, sendSettled, shot, poll, Wire, newLiveSession } from './helpers.mjs'
 
-const site = browserFixture()
+const site = browserFixture(() => installPlugins(['worker']))
+const workerCard = '[data-testid="tool-card"][data-tool="worker"]'
 
 // A second client of the sandbox daemon, for driving the session directly.
 const gap = (page) => page.getByTestId('transcript').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+
+// A hovered one-line task row: its background, the gap from the card body
+// edge to the row, and from the row edge to its first part and opener icon.
+function rowHover(row) {
+  return row.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const body = el.closest('[data-testid="tool-body"]')?.getBoundingClientRect() ?? r
+    const first = el.querySelector('[data-display-marker], [data-display-title]').getBoundingClientRect()
+    const icon = el.querySelector('svg').getBoundingClientRect()
+    const bg = getComputedStyle(el).backgroundColor
+    return { filled: bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent',
+      outer: Math.min(r.left - body.left, body.right - r.right),
+      inner: Math.min(first.left - r.left, r.right - icon.right) }
+  })
+}
+
+// The layout of a one-line task row: overflow, height, the visible parts, the
+// width the row gives the title (space) against its full text (natural), the
+// visible dot separators, those with nothing visible on one side, and whether
+// the meta, timer and dots are dim.
+function rowLayout(row) {
+  return row.evaluate((el) => {
+    const shown = (n) => !!n && (n.nodeType === Node.TEXT_NODE ? !!n.textContent.trim() && shown(n.parentElement)
+      : n.nodeType === Node.ELEMENT_NODE && n.getBoundingClientRect().width > 0 && !!n.textContent.trim())
+    const shownTag = (n) => n?.nodeType === Node.ELEMENT_NODE && n.tagName.toLowerCase() === 'svg' && n.getBoundingClientRect().width > 0
+    // The nearest visible neighbour of a node inside the row, either side.
+    const side = (n, next) => {
+      for (let at = n; at && at !== el; at = at.parentNode)
+        for (let s = next ? at.nextSibling : at.previousSibling; s; s = next ? s.nextSibling : s.previousSibling)
+          if (shown(s) || shownTag(s)) return true
+      return false
+    }
+    const width = (q) => el.querySelector(q)?.getBoundingClientRect().width ?? 0
+    const dots = [...el.querySelectorAll('[aria-hidden="true"]')].filter((d) => d.textContent.trim() === '·' && shown(d))
+    const title = el.querySelector('[data-display-title]')
+    const style = getComputedStyle(title)
+    const timer = el.querySelector('.tabular-nums')
+    const dim = [el.querySelector('[data-display-meta]'), timer, ...dots].every((n) => n?.classList.contains('text-dim'))
+    return { over: el.scrollWidth - el.clientWidth, height: el.offsetHeight, row: el.offsetWidth,
+      title: title.offsetWidth, space: title.parentElement.offsetWidth, natural: title.scrollWidth,
+      cut: style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap',
+      hint: width('[data-display-hint]'), meta: width('[data-display-meta]'),
+      timer: timer && shown(timer) ? timer.textContent : '', dots: dots.length, dim,
+      orphans: dots.filter((d) => !side(d, false) || !side(d, true)).length }
+  })
+}
+
+// A row shows its status only as the marker icon and label, never as text.
+async function markerOnly(row, label, glyph) {
+  const marker = row.locator('[data-display-marker]')
+  assert.equal((await marker.innerText()).trim(), glyph, 'the marker icon for ' + label)
+  assert.equal(await marker.getAttribute('aria-label'), label)
+  assert.equal(await marker.getAttribute('title'), label)
+  assert.ok(!(await marker.innerText()).includes(label), 'the marker shows its label')
+  assert.ok(!/running|completed/.test(await row.innerText()), 'the row shows a status: ' + await row.innerText())
+}
+
+// The marker spinner: present, themed and turning, or absent. Also the title
+// offset inside the row, which must not move when the marker changes.
+function markerSpin(row) {
+  return row.evaluate((el) => {
+    const marker = el.querySelector('[data-display-marker]')
+    const spin = marker?.querySelector('svg')
+    const style = spin && getComputedStyle(spin)
+    return { spin: !!spin, themed: !!spin?.classList.contains('text-accent'),
+      turning: !!style && style.animationName !== 'none' && style.animationPlayState === 'running',
+      width: marker?.getBoundingClientRect().width ?? 0,
+      title: el.querySelector('[data-display-title]').getBoundingClientRect().left - el.getBoundingClientRect().left }
+  })
+}
 
 test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async () => {
   const { context, page, errors } = await site.open()
@@ -28,12 +99,31 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   await group.getByTestId('tool-group-toggle').click()
 
   await send(page, '/mogu-worker')
-  const card = transcript.getByTestId('worker-card').last()
+  const card = transcript.locator(workerCard).last()
   await card.waitFor({ timeout: 15000 })
   await poll(async () => (await card.getAttribute('data-status')) === 'running', 10000, 'timed out: worker running')
   assert.equal(await card.getAttribute('data-open'), 'true', 'a running worker opens by itself')
-  // Open, each task is one line.
-  const row = card.getByTestId('worker-task').first()
+  assert.equal(await card.locator('[data-display-source]').innerText(), 'worker')
+  // The title counts the tasks by mode (both fixture tasks implement); no badge.
+  assert.equal((await card.getByTestId('tool-summary').innerText()).trim(), '2 implement')
+  // Each task is one clickable line: status marker, title, latest activity,
+  // then preset, turns, latest context input ↑, cumulative output ↓, timer and opener.
+  const row = card.locator('button[data-subsession-task="0"]')
+  assert.equal(await row.getAttribute('data-display-row'), 'line')
+  assert.match(await row.innerText(), /Port worker cards/)
+  await poll(async () => /normal · 2 turns? · ↑2K ↓1K/.test(await row.innerText())
+    && (await row.locator('[data-display-hint]').count()) === 1, 10000, 'timed out: activity, turns and tokens on the running row')
+  // Only a gap, no dot, between the title and the hint.
+  assert.match(await row.locator('[data-display-hint]').innerText(), /^[^·]*cards\.go/)
+  // The first task runs: its marker is the themed, turning spinner, no text.
+  await markerOnly(row, 'running', '')
+  const running = await markerSpin(row)
+  assert.ok(running.spin && running.themed && running.turning && running.width >= 14, 'running marker: ' + JSON.stringify(running))
+  assert.ok(!/650|<1K|ctx/.test(await row.innerText()), 'the running row shows raw, cumulative-input or old context tokens')
+  assert.equal(await row.locator('[data-display-title]').getAttribute('title'), 'Port worker cards')
+  const order = await row.evaluate((el) => [...el.querySelectorAll('[data-display-marker], [data-display-title], [data-display-hint], [data-display-meta]')]
+    .map((n) => Object.keys(n.dataset)[0]))
+  assert.deepEqual(order, ['displayMarker', 'displayTitle', 'displayHint', 'displayMeta'])
   const box = await row.boundingBox()
   assert.ok(box && box.height < 40, 'a task row is one line: ' + box?.height)
   shots.push(await shot(page, 'tools-worker-running'))
@@ -50,10 +140,106 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   assert.equal(await page.getByTestId('latest').count(), 0)
   shots.push(await shot(page, 'tools-worker-folded'))
 
-  // Unfolded by hand: short previews only.
-  await card.getByTestId('worker-toggle').click()
+  // Unfolded by hand: one line per task, without full reports or activity details.
+  await card.getByTestId('tool-toggle').click()
   assert.equal(await card.getAttribute('data-open'), 'true')
+  assert.equal((await card.getByTestId('tool-summary').innerText()).trim(), '2 implement')
+  // Header: title, a thin dot and the dim, compact timer, then the source.
+  const head = await card.getByTestId('tool-summary').evaluate((el) => {
+    const parts = [...el.parentElement.children].filter((n) => n.getBoundingClientRect().width > 0)
+    const timer = el.parentElement.querySelector('.tabular-nums')
+    return { text: parts.map((n) => n.textContent.trim()), dim: [parts[1], timer].every((n) => n?.classList.contains('text-dim')) }
+  })
+  assert.ok(head.dim && head.text.length === 4 && head.text[0] === '2 implement' && head.text[1] === '·'
+    && /^\d+(m\d+)?s$/.test(head.text[2]) && head.text[3] === 'worker', 'card header: ' + JSON.stringify(head))
+  const lines = card.locator('[data-display-row="line"]')
+  assert.equal(await lines.count(), 2)
+  for (const line of await lines.all()) {
+    const h = (await line.boundingBox())?.height
+    assert.ok(h && h < 40, 'a finished task row is one line: ' + h)
+  }
+  assert.match(await lines.nth(1).innerText(), /Verify inspector.*fast/s)
+  // Finished rows keep the latest input (3000), not the cumulative input (30).
+  assert.match(await lines.first().innerText(), /normal · 3 turns · ↑3K ↓1K/)
+  assert.match(await lines.first().locator('[data-display-hint]').innerText(), /worker\.go/)
+  assert.match(await lines.nth(1).innerText(), /fast · 1 turns? · ↑1K ↓<1K/)
+  assert.equal(await lines.nth(1).locator('[data-display-hint]').count(), 0, 'a task without activity has no hint')
+  for (const line of await lines.all()) {
+    await markerOnly(line, 'completed', '✓')
+    assert.equal((await markerSpin(line)).spin, false, 'a finished task marker still spins')
+    const m = await rowLayout(line)
+    assert.ok(m.over <= 1 && m.height < 40 && m.orphans === 0 && m.dots === 1 && m.dim && m.meta > 0 && /^\d+(m\d+)?s$/.test(m.timer),
+      'wide task row: ' + JSON.stringify(m))
+  }
+  assert.ok((await rowLayout(lines.first())).hint > 20, 'the activity is visible on a wide row')
+  // The activity sits one character after the title and a little further
+  // from the stats.
+  const gaps = await lines.first().evaluate((el) => {
+    const box = (q) => el.querySelector(q).getBoundingClientRect()
+    const probe = document.createElement('span')
+    probe.textContent = '0'
+    probe.style.cssText = 'position:absolute;visibility:hidden'
+    el.querySelector('[data-display-hint]').append(probe)
+    const ch = probe.getBoundingClientRect().width
+    probe.remove()
+    const title = box('[data-display-title]'), hint = box('[data-display-hint]'), meta = box('[data-display-meta]')
+    return { ch, left: hint.left - title.right, right: meta.left - hint.right }
+  })
+  assert.ok(Math.abs(gaps.left - gaps.ch) <= 1.5, 'activity gap after the title: ' + JSON.stringify(gaps))
+  assert.ok(gaps.right > gaps.left + 2, 'activity gap before the stats: ' + JSON.stringify(gaps))
+  // Finishing swaps the spinner for the glyph in a box as wide: the title stays put.
+  const finished = await markerSpin(lines.first())
+  assert.ok(Math.abs(finished.title - running.title) <= 0.5 && Math.abs(finished.width - running.width) <= 0.5,
+    'the title moved after the task finished: ' + JSON.stringify({ running, finished }))
+  assert.equal(await card.locator('[data-display-marker] .animate-spin').count(), 0, 'a finished card still spins')
+  const preview = await card.getByTestId('tool-body').textContent()
+  for (const text of ['WORKER_TASK_ONE_DONE', 'WORKER_TASK_TWO_DONE', 'go test ./...'])
+    assert.ok(!preview.includes(text), 'the card shows ' + text)
+  // Hover fills the whole row without moving it, inset from the card edge
+  // with room around the text and icon.
+  const before = await lines.first().boundingBox()
+  await lines.first().hover()
+  await page.waitForTimeout(200)
+  const hovered = await rowHover(lines.first())
+  assert.deepEqual(await lines.first().boundingBox(), before, 'hover moves the row')
+  assert.ok(hovered.filled && hovered.outer >= 4 && hovered.inner >= 4, 'hovered task row: ' + JSON.stringify(hovered))
   shots.push(await shot(page, 'tools-worker-open'))
+  await page.mouse.move(0, 0)
+  // On a phone the rows stay one line inside the card. The title gets a fair
+  // share of the row and shows in full when it fits, else truncates.
+  const wide = page.viewportSize()
+  await page.setViewportSize({ width: 360, height: wide.height })
+  await page.waitForTimeout(200)
+  for (const line of await lines.all()) {
+    const m = await rowLayout(line)
+    assert.ok(m.over <= 1 && m.height < 40 && m.cut && m.space >= m.row * 0.35 && m.title <= m.space + 1
+      && m.title + 1 >= Math.min(m.natural, m.space) && m.orphans === 0 && /\d/.test(m.timer),
+      'phone task row: ' + JSON.stringify(m))
+  }
+  shots.push(await shot(page, 'tools-worker-open-phone'))
+  await page.setViewportSize(wide)
+
+  // The batch opens the generic tool details: raw output, arguments and
+  // details as indented JSON, with no custom batch report.
+  await card.getByTestId('tool-view').click()
+  const detail = page.getByTestId('inspector').getByTestId('tool-detail')
+  await detail.waitFor({ timeout: 10000 })
+  assert.equal((await detail.getByTestId('tool-detail-output').innerText()).trim(), 'WORKER_BATCH_DONE')
+  assert.equal(await detail.locator('[data-display-row], [data-display-raw], [data-subsession-task]').count(), 0, 'a custom batch report')
+  assert.doesNotMatch(await detail.innerText(), /^(Activity|Usage|活动|用量)$/m)
+  const raw = {}
+  for (const [key, name] of [['args', /^(Arguments|参数)$/i], ['details', /^(Details|详情)$/i]]) {
+    const section = detail.locator('section').filter({ has: page.getByRole('button', { name }) })
+    await section.getByRole('button', { name }).click()
+    const text = await section.locator('pre').innerText()
+    assert.match(text, /^\{\n  "/, key + ' is not indented JSON: ' + text.slice(0, 80))
+    raw[key] = JSON.parse(text)
+  }
+  assert.deepEqual(raw.args.tasks.map((t) => t.title), ['Port worker cards', 'Verify inspector'])
+  assert.equal(raw.details.kind, 'worker-ui')
+  assert.deepEqual(raw.details.tasks.map((t) => t.result.summary[0]), ['WORKER_TASK_ONE_DONE', 'WORKER_TASK_TWO_DONE'])
+  assert.equal(raw.details.tasks[1].result.validation[0].command, 'go test ./...')
+  shots.push(await shot(page, 'tools-worker-detail'))
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))
   await context.close()
@@ -63,18 +249,23 @@ test('a card folded by hand while it runs stays folded', async () => {
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
-  const card = page.getByTestId('worker-card').last()
+  const card = page.getByTestId('transcript').locator(workerCard).last()
   await card.waitFor({ timeout: 15000 })
   await poll(async () => (await card.getAttribute('data-open')) === 'true', 10000, 'timed out: opens while running')
-  await card.getByTestId('worker-toggle').click()
+  await card.getByTestId('tool-toggle').click()
   assert.equal(await card.getAttribute('data-open'), 'false')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await page.waitForTimeout(800)
   assert.equal(await card.getAttribute('data-open'), 'false')
   // Opened by hand after it ended: the timer cannot fold it.
-  await card.getByTestId('worker-toggle').click()
+  await card.getByTestId('tool-toggle').click()
   await page.waitForTimeout(3600)
   assert.equal(await card.getAttribute('data-open'), 'true')
+  const row = card.locator('[data-display-row="line"]').first()
+  await row.hover()
+  await page.waitForTimeout(200)
+  const hovered = await rowHover(row)
+  assert.ok(hovered.filled && hovered.outer >= 4 && hovered.inner >= 4, 'hovered task row (dark): ' + JSON.stringify(hovered))
   const dark = await shot(page, 'tools-worker-open-dark')
   assert.deepEqual(errors, [])
   console.log('# screenshots', dark)
@@ -89,7 +280,7 @@ test('folding above the view does not move what is on screen', async () => {
   const transcript = page.getByTestId('transcript')
   const handle = await newLiveSession(page, wire)
   await send(page, '/mogu-worker')
-  const card = transcript.getByTestId('worker-card').last()
+  const card = transcript.locator(workerCard).last()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   // More messages below the card before it folds.
   for (let i = 1; i <= 5; i++) await wire.call('session.prompt', { session: handle, text: 'FILLER_' + i })
@@ -101,8 +292,8 @@ test('folding above the view does not move what is on screen', async () => {
   // Let the wheel's own (smooth) scroll finish before placing the view.
   await page.waitForTimeout(500)
   await page.getByTestId('latest').waitFor()
-  await transcript.evaluate((el) => {
-    const c = el.querySelector('[data-testid="worker-card"]')
+  await card.evaluate((c) => {
+    const el = c.closest('[data-testid="transcript"]')
     const top = el.getBoundingClientRect().top
     el.scrollTop += c.getBoundingClientRect().bottom - top + 30
   })
@@ -111,13 +302,15 @@ test('folding above the view does not move what is on screen', async () => {
   assert.ok(cardBottom < 0, 'the card is not above the view: ' + cardBottom)
   const anchor = transcript.locator('[data-role="user"]', { hasText: 'FILLER_2' })
   const before = (await anchor.boundingBox()).y
+  const gapBefore = await gap(page)
   assert.equal(await card.getAttribute('data-open'), 'true', 'the card folded before the check')
   await poll(async () => (await card.getAttribute('data-open')) === 'false', 6000, 'timed out: folds')
   await page.waitForTimeout(250)
   const later = (await anchor.boundingBox()).y
-  assert.ok(Math.abs(later - before) <= 2, 'the view jumped by ' + (later - before) + 'px')
+  const jump = later - before
+  const shotPath = await shot(page, Math.abs(jump) <= 2 ? 'tools-no-jump' : 'tools-jump')
+  assert.ok(Math.abs(jump) <= 2, `the view jumped by ${jump}px (gap ${gapBefore} → ${await gap(page)}px); ${shotPath}`)
   await page.getByTestId('latest').waitFor()
-  const shotPath = await shot(page, 'tools-no-jump')
   assert.deepEqual(errors, [])
   console.log('# screenshots', shotPath)
   } finally {

@@ -69,9 +69,7 @@ run_suite() {
 	. "$ROOT/tests/e2e-env.sh"
 	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
 	mogu_e2e_stop() { stop_suite; }
-	local filter=$1
-	shift
-	echo "e2e sandbox: $MOGU_E2E (${1##*/})${filter:+ $filter}"
+	echo "e2e sandbox: $MOGU_E2E (${1##*/})"
 	ln "$build/mogud" "$MOGU_E2E/mogud"
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
 	if [[ $1 == "$WEB/e2e/context.spec.mjs" ]]; then
@@ -97,7 +95,7 @@ run_suite() {
 	# Give Node and its spec subprocesses a private process group so a
 	# cancellation can stop the test without signalling the daemon by PID.
 	set -m
-	"$NODE_BIN" --test --test-concurrency=1 ${filter:+"$filter"} "$@" &
+	"$NODE_BIN" --test --test-concurrency=1 "$@" &
 	runner=$!
 	set +m
 	result=0
@@ -118,7 +116,28 @@ trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( $# )); then
-	run_suite '' "$@" &
+	# Suites that install the Worker example must not share daemon state
+	# with other selected files. Keep focused runs serial and build once.
+	isolate=0
+	files=()
+	options=()
+	for spec in "$@"; do
+		case ${spec##*/} in
+			worker.spec.mjs|tools.spec.mjs|journey.spec.mjs) isolate=1 ;;
+			*.spec.mjs) ;;
+			*) options+=("$spec"); continue ;;
+		esac
+		files+=("$spec")
+	done
+	if (( isolate && ${#files[@]} > 1 )); then
+		status=0
+		for spec in "${files[@]}"; do
+			run_suite "${options[@]}" "$spec" &
+			wait "$!" || status=$?
+		done
+		exit "$status"
+	fi
+	run_suite "$@" &
 	wait "$!"
 	exit
 fi
@@ -144,15 +163,7 @@ schedule() {
 	run_suite "$@" &
 }
 for spec in "${long[@]}" "${rest[@]}"; do
-	if (( jobs > 1 )) && [[ $spec == "$WEB/e2e/sidebar.spec.mjs" ]] &&
-		"$NODE_BIN" --test-skip-pattern='^Todo ' --version >/dev/null 2>&1; then
-		# Only the Todo cases are independent of the projects seeded by
-		# the first sidebar test. The two filters partition all test names.
-		schedule '--test-skip-pattern=^Todo ' "$spec"
-		schedule '--test-name-pattern=^Todo ' "$spec"
-	else
-		schedule '' "$spec"
-	fi
+	schedule "$spec"
 done
 while (( running > 0 )); do
 	wait -n || status=$?

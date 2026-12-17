@@ -1,10 +1,10 @@
-import type { PlanStep, Project, ProjectRef, SessionInfo, SessionSummary } from '@/protocol/types'
+import type { Project, ProjectRef, SessionInfo, SessionSummary } from '@/protocol/types'
 import { t } from '@/lib/i18n'
 import { oneLine, knownSummaryTitle } from '@/lib/format'
 
 /**
  * Pure helpers of the sidebar (no store access), so they are unit tested
- * directly: RECENTS threads with live state, project identity and Todo.
+ * directly: RECENTS threads with live state and project identity.
  * Plan usage lives in src/lib/quota.ts.
  */
 
@@ -185,41 +185,6 @@ export function dirCandidates(typed: string, dir: string, entries: string[], hom
     out.push(full + '/')
   }
   return out.filter((c) => c !== typed).slice(0, 50)
-}
-
-// ---- Todo ----
-
-/** Completed plans still have a summary during the auto-hide delay. */
-export function planVisible(plan: PlanStep[] | undefined | null): boolean {
-  return !!plan?.length
-}
-
-/** Completed steps are muted, not struck through. */
-export function stepTone(status: string): string {
-  if (status === 'completed') return 'text-muted'
-  if (status === 'in_progress') return 'text-fg font-semibold'
-  return 'text-fg'
-}
-
-/** The Todo list shows at most this many whole rows; the rest scrolls. */
-export const TODO_ROWS = 5
-
-/**
- * todoFocus is the step the Todo list keeps in sight: the one in progress,
- * else the first not done yet, else the last. -1 for an empty plan.
- */
-export function todoFocus(plan: readonly PlanStep[]): number {
-  if (!plan.length) return -1
-  const running = plan.findIndex((s) => s.status === 'in_progress')
-  if (running >= 0) return running
-  const open = plan.findIndex((s) => s.status !== 'completed')
-  return open >= 0 ? open : plan.length - 1
-}
-
-/** Center the current step, clamping to the first or last full page. */
-export function todoScrollRow(focus: number, count: number, rows = TODO_ROWS): number {
-  if (focus < 0 || count <= rows) return 0
-  return Math.max(0, Math.min(focus - Math.floor(rows / 2), count - rows))
 }
 
 // ---- plan usage rings ----

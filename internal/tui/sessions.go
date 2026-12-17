@@ -91,7 +91,6 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		if m.cur.historyTail != nil {
 			m.cur.historyTail, m.cur.dirty = nil, true
 		}
-		m.cur.hideDonePlan()
 	}
 	m.cur = t
 	if m.toast.creationTab != 0 && m.toast.creationTab != t.id {
@@ -218,8 +217,7 @@ func (m *Model) resetBinding(t *tab) {
 	t.inlineDialog = inlineDialog{}
 	t.preview, t.commands = nil, nil
 	t.commandsLoaded, t.commandsLoading = false, false
-	t.assistantStats, t.todoScroll, t.planKey, t.planOpen = nil, 0, "", false
-	t.todoRows, t.todoReview = 0, false
+	t.assistantStats = nil
 	t.forking = false // a reply for the previous session is dropped
 }
 
@@ -229,7 +227,7 @@ func (m *Model) resetView(t *tab) {
 	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
-	t.offset, t.follow, t.dirty, t.phase, t.planHidden = 0, true, true, "", false
+	t.offset, t.follow, t.dirty, t.phase = 0, true, true, ""
 }
 
 // Follow only the submitting tab. Keep its editor, attachments and receipts,
@@ -250,7 +248,6 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 		localRoute: t.localRoute, localThinking: t.localThinking,
 		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
 		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
-		planGen: t.planGen + 1,
 	}
 	m.syncInspector()
 	return tea.Batch(m.reopen(t), m.refreshLater())

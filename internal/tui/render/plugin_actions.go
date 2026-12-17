@@ -227,7 +227,7 @@ func validPluginSpans(text string, spans []view.PluginSpan) bool {
 			}
 		}
 		switch s.Tone {
-		case "", "default", "muted", "accent", "success", "warning", "danger":
+		case "", "default", "muted", "dim", "accent", "success", "warning", "danger":
 		default:
 			return false
 		}
@@ -242,6 +242,8 @@ func (p pluginStyle) paint(text string, s view.PluginSpan) string {
 	switch s.Tone {
 	case "muted":
 		color = th.Muted
+	case "dim":
+		color = visualDim(th)
 	case "accent":
 		color = th.Accent
 	case "success":

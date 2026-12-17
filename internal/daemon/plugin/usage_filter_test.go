@@ -153,23 +153,20 @@ func TestCamelCaseIDs(t *testing.T) {
 }
 
 func TestMigratedExamples(t *testing.T) {
-	m := loadExamples(t, "quota", "plan", "devFlow", "todo")
-	if !slices.Equal(m.IDs(), []string{"devFlow", "plan", "quota", "todo"}) {
+	m := loadExamples(t, "quota", "devFlow", "todo")
+	if !slices.Equal(m.IDs(), []string{"devFlow", "quota", "todo"}) {
 		t.Fatalf("ids %v", m.IDs())
 	}
 	list, err := m.List(m.IDs())
 	require.NoError(t, err)
-	names := map[string]string{"plan": "Plan", "quota": "Quota", "todo": "Todo", "devFlow": "Dev Flow"}
+	names := map[string]string{"quota": "Quota", "todo": "Todo", "devFlow": "Dev Flow"}
 	for _, info := range list {
 		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
 		require.Thatf(t, info.Usage == (info.ID == "quota"), "usage flag %+v", info)
 	}
 	got := m.BackendSubscriptions()
-	require.Thatf(t, len(got) == 1 && got[0].Key == "solpi.plan" && got[0].Tool == "update_plan", "subscriptions %+v", got)
-	if slices.ContainsFunc(m.Commands(), func(c string) bool { return strings.HasPrefix(c, "plan.") }) {
-		t.Fatalf("commands %v", m.Commands())
-	}
-	for _, old := range []string{"planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
+	require.Thatf(t, len(got) == 0, "subscriptions %+v", got)
+	for _, old := range []string{"plan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
 		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
 			t.Fatalf("%s.lua still present: %v", old, err)
 		}

@@ -62,9 +62,12 @@ func nextExtensionMeta(t *testing.T, w *wire, session string) func(func(proto.Se
 }
 
 func TestToolResultOverWire(t *testing.T) {
-	script, err := os.ReadFile("../../examples/plugins/plan.lua")
-	require.NoError(t, err)
-	f := extensionFixture(t, "plan", script)
+	// Only the mapped field is published to session subscribers, never to Lua.
+	const script = `return {id='steps',setup=function(mogu)
+		mogu.backend.subscribe({driver='pi',source='tool_result',tool='update_plan',
+			key='demo.steps',renderer='todos',fields={steps='details.plan'}})
+	end}`
+	f := extensionFixture(t, "steps", []byte(script))
 	w := f.connect(t)
 	i := w.create()
 	require.That(t, len(w.snapshot(i.Session).Meta.Extensions) == 0)
@@ -72,9 +75,12 @@ func TestToolResultOverWire(t *testing.T) {
 	present := func(m proto.SessionMeta) bool { return len(m.Extensions) == 1 }
 	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-plan"}, nil)
 	live := next(present).Extensions[0]
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(live.Data, &fields))
+	require.That(t, len(fields) == 1 && fields["steps"] != nil, "unmapped fields published", string(live.Data))
 	var data struct{ Steps []struct{ ID, Status string } }
 	require.NoError(t, json.Unmarshal(live.Data, &data))
-	require.That(t, live.Key == "solpi.plan" && live.Renderer == "todos" && len(data.Steps) == 3 &&
+	require.That(t, live.Key == "demo.steps" && live.Renderer == "todos" && len(data.Steps) == 3 &&
 		data.Steps[1].ID == "p2" && data.Steps[1].Status == "in_progress", live)
 	w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Plan ready"
@@ -87,9 +93,9 @@ func TestToolResultOverWire(t *testing.T) {
 	cold := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024, LazyToolDetails: true})
 	require.That(t, cold.Meta.Phase == proto.PhaseCold && present(cold.Meta) && string(cold.Meta.Extensions[0].Data) == string(live.Data), cold.Meta)
 	next = nextExtensionMeta(t, w, id)
-	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "plan", Enabled: false}, nil)
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "steps", Enabled: false}, nil)
 	next(func(m proto.SessionMeta) bool { return len(m.Extensions) == 0 })
-	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "plan", Enabled: true}, nil)
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "steps", Enabled: true}, nil)
 	restored := next(present)
 	require.That(t, string(restored.Extensions[0].Data) == string(live.Data) && starts(t, f.root) == started, "cold reload lost data or started Pi")
 }

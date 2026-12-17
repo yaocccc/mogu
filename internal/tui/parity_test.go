@@ -136,30 +136,18 @@ func testSidebarTargets(t *testing.T, right bool) {
 	}
 }
 
-func TestSidebarAndTodoWheel(t *testing.T) { bothSides(t, testSidebarAndTodoWheel) }
+func TestSidebarWheel(t *testing.T) { bothSides(t, testSidebarWheel) }
 
-func testSidebarAndTodoWheel(t *testing.T, right bool) {
+func testSidebarWheel(t *testing.T, right bool) {
 	m, _, _ := wideSideFixture(t, right)
 	for i := range 30 {
 		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Name: "talk " + itoa(i), Modified: int64(1000 - i)})
 	}
-	var plan []view.PlanStep
-	for i := range 14 {
-		plan = append(plan, view.PlanStep{ID: itoa(i), Goal: "step " + itoa(i) + strings.Repeat(" long goal", 8), Status: "pending"})
-	}
-	enableTodos(m)
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Plan = plan })
 	_, layout := sideLayout(m)
 	x := m.sideX() + 3
 	m.update(tea.MouseWheelMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
 	_, l := sideLayout(m)
 	require.Thatf(t, l.HistoryOffset == 3, "history did not scroll: %+v", l)
-	require.That(t, m.cur.todoScroll == 0, "sidebar scrolled the plan")
-	g := m.lay.plan
-	require.That(t, g.active && g.h == 6, g)
-	m.update(tea.MouseWheelMsg{X: m.lay.mainX + g.x, Y: g.y + 1, Button: tea.MouseWheelDown})
-	_, after := sideLayout(m)
-	require.That(t, m.cur.todoScroll == 3 && after.HistoryOffset == 3, m.cur.todoScroll, after)
 }
 
 func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {

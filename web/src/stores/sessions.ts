@@ -646,7 +646,10 @@ async function subscribeTab(tab: Tab): Promise<void> {
         if (!current()) return
       }
       task.buffer = []
-      r.inFlight = call(Methods.SessionSubscribe, { session: handle, maxBytes: HISTORY_BYTES, lazyToolDetails: true })
+      r.inFlight = call(Methods.SessionSubscribe, {
+        session: handle, maxBytes: HISTORY_BYTES, lazyToolDetails: true,
+        ...(daemon.info?.features?.includes('toolDisplayV1') && { toolDisplay: true }),
+      })
       const raw = await r.inFlight.finally(() => { r.inFlight = undefined })
       if (!current()) {
         if (gen === connection.generation && !tabBySession(handle)) unsubscribe(handle)

@@ -41,7 +41,7 @@ func validText(s string, limit int) bool {
 	return true
 }
 
-func (v *vm) api() *lua.LTable {
+func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	L := v.L
 	api := L.NewTable()
 	api.RawSetString("dashboard", v.cardAPI(dashboard))
@@ -51,6 +51,9 @@ func (v *vm) api() *lua.LTable {
 	backend := L.NewTable()
 	backend.RawSetString("subscribe", L.NewFunction(v.subscribeBackend))
 	api.RawSetString("backend", backend)
+	tools := L.NewTable()
+	tools.RawSetString("view", L.NewFunction(v.registerToolView(validateView)))
+	api.RawSetString("tools", tools)
 	plan := L.NewTable()
 	plan.RawSetString("place", L.NewFunction(func(L *lua.LState) int {
 		if !v.registering || v.place != nil || L.GetTop() != 1 {

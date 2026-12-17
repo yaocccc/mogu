@@ -139,7 +139,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`filePreviewV1`、`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1` 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`filePreviewV1`、`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1`、[toolDisplayV1](#声明式工具视图) 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -327,8 +327,27 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 - 滚动到已加载历史的顶部时，以当前起点作为右开边界 `before`，调用 `session.history`，参数为 `{session,before,revision,maxBytes}`。结果 `{revision,itemBase,items}` 覆盖紧邻的区间 `[itemBase,before)`。仅当会话、版本和边界仍匹配时才把这一页插到前面；版本过期会产生冲突，应丢弃旧页，不能混合版本。起点为 0 即已到头。
 - 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。
-- 分页订阅可再加 `"lazyToolDetails":true`（未传 `maxBytes` 时忽略），已结束的工具（含 `worker`）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具在分页预算内实时推送。单个工具条目过大时，替换补丁可同时包含其 `deferredBytes` 占位条目和后续条目。工具结束后，后续补丁会将其替换为摘要。仅在用户展开或查看详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。未传此字段的旧客户端仍收到完整条目。
+- 分页订阅可再加 `"lazyToolDetails":true`（未传 `maxBytes` 时忽略），已结束的工具（包括有工具视图的工具）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具在分页预算内实时推送。单个工具条目过大时，替换补丁可同时包含其 `deferredBytes` 占位条目和后续条目。工具结束后，后续补丁会将其替换为摘要。仅在用户展开或查看详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。未传此字段的旧客户端仍收到完整条目。
 - 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
+
+#### 声明式工具视图
+
+若 `daemon.info.features` 包含 `toolDisplayV1`，在**每次** `session.subscribe` 中显式请求，例如 `{"session":"X","toolDisplay":true}`。分页与全量订阅均可。重新订阅时要再次携带该标记，`session.history` 和 `session.itemChunk` 不用传。省略时即使插件已运行也没有 `display`。此选项独立于 `pluginsV1`、会话扩展状态和 daemon 的用量统计。
+
+快照、替换补丁、历史页及分块重组后的完整工具项可带 daemon 求值后的 [`display`](../internal/view/tool_display.go)。例如，延迟加载的摘要中该字段的值可以是：
+
+```json
+{"plugin":"review","title":[{"text":"Review · "},{"text":"src/parser.go","code":true}],"badge":[{"text":"Approved","tone":"success"}],"blocks":[{"kind":"output","text":"No issues."}]}
+```
+
+- `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#内置模板与优先级)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文；`detail` 是详情块数组（没有时回退到 `blocks`）；`genericDetail:true` 表示改用宿主的通用工具详情，此时 `detail` 仍可携带子会话记录、介绍和降级所需的行。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
+- 每个片段含 `text`，可选 `tone`（`default`、`muted`、`dim`、`accent`、`success`、`warning`、`danger`）和布尔值 `bold`、`italic`、`underline`、`strike`、`code`，按顺序拼接。块的 `kind` 为 `line`、`heading`、`text` 或 `field` 时用 `spans`（字段另有纯文本 `label`）；`code`、`output`、`markdown` 用字符串 `text`；`section` 用 `label`、嵌套 `blocks` 和初始折叠状态 `collapsed`；`list` 用 `rows`。`omitted` 是裁掉的文本行数或省略的匹配行数。
+- 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响子会话标题）、`timer`、`blocks` 和 `open:{"kind":"subsession","task":0}`。可选的 `open.intro` 是子页面的只读块数组。卡片和详情都有同一任务入口时，介绍只随详情行发送；按任务号优先查找完整详情行。录制不可用时，仍可展示该行的介绍和正文。仅当用户主动打开时，用**父工具**的 `toolId` 和 `open.task` 请求 [`session.workerTranscript`](#7-子会话记录)。有入口不代表有权限或一定保存了记录。旧客户端可忽略 `marker`、`markerLabel` 和 `hint`，协议版本不变。
+- 一律按不可信文本处理。仅 `markdown` 支持行内斜体、粗体、删除线和代码；不执行 HTML、链接、终端控制序列或命令。跳过未知类型，保留真实工具名、错误状态和查看原始结果的入口。客户端不需要模板、回调或桥调用指令。缺失或不可用时按原有方式展示。
+
+**分页与替换。** daemon 根据工具项所在分段的驱动，对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片与详情编码后分别限 8 KiB、64 KiB；无效、空或超预算的视图会被舍弃。展示数据也计入分页预算和完整分段历史的大小限制（`history_too_large` 时改用分页）。延迟加载的摘要省略 `detail` 和子会话介绍，预算不足还可去掉卡片；照常按需读取完整项。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
+
+**用量不属于展示数据。** 即使客户端省略 `toolDisplay`，Pi [用量声明](tool-views.zh-CN.md#用量投影)也可把实时计数纳入 `meta.working`，把已结算的活动纳入首页统计。请使用 daemon 的统计结果，不要再加上卡片或子会话中的数字。内置 `@host` 模板从不计入用量；没有已启用的声明（例如 Pi Worker 示例）时，工具详情中上报的用量不会计入。
 
 #### 原生 Codex 文件变更与未知条目
 
@@ -346,7 +365,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 {"key":"demo.progress","renderer":"todos","revision":2,"data":{"steps":[{"id":"a","goal":"Check fixtures","status":"in_progress"}]}}
 ```
 
-`key` 标识数据流，`renderer` 由本地插件声明，不能由数据指定。跳过未知渲染器和格式错误的视图。Web 和 TUI 使用第一个有效的 `todos`：`steps` 数组中每项的 `id` 为唯一非空字符串，`goal` 为非空字符串，`status` 为 `pending`、`in_progress` 或 `completed`。空数组隐藏面板。不依赖旧的 `planPlacement`。所有后端文本都应按不可信纯文本处理。
+`key` 标识数据流，`renderer` 由本地插件声明，不能由数据指定。跳过未知渲染器和格式错误的视图。官方 Web 和 TUI 不显示任何渲染器（包括 `todos`），该字段和格式保留给兼容和第三方客户端。有效的 `todos` 视图包含 `steps` 数组，每项的 `id` 为唯一非空字符串，`goal` 为非空字符串，`status` 为 `pending`、`in_progress` 或 `completed`；空数组表示没有步骤。与旧的 `planPlacement` 无关。所有后端文本都应按不可信纯文本处理。
 
 **工具结果来源。** 显式声明 `source = "tool_result"` 后，daemon 从当前 Pi 分段中最近一次成功的顶层工具结果映射指定的 `details` 字段，按视图流生成修订号。可从已有历史恢复，不受客户端分页影响。不调用 Pi 桥，不增加 WebSocket 方法。数据大小和嵌套深度限制与下述来源相同。
 
@@ -406,20 +425,24 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 
 **恢复界面：** 若会话仍在，协商成功且有 `logicalId` 时按该 ID [重开](#列表与重开)。只有兼容的纯 Pi 文件会话才回退到 `file`。重新订阅并替换本地快照。按原操作 ID 查询未决回执，不重放输入。
 
-### 7. Worker 任务会话
+<a id="7-worker-任务会话"></a>
 
-Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）在 `details.tasks` 中列出任务；保存了记录的任务带 `transcript: {"version":1,"id":"<uuid>"}`。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。可以用记录 id，或用 Worker 工具项的 `toolId` 加任务的 `index` 指定任务。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。选择下轮模型不改变读取目标；混合历史、过期代次及未经本代活动工具声明的记录不能借其他桥读取：
+### 7. 子会话记录
+
+`session.workerTranscript` 保留历史名称，但已是通用方法：只读取已启用插件为 Pi 工具[声明为子会话](tool-views.zh-CN.md#只读子会话)的行。Mogu 没有为任何工具内置读取器。没有这类声明时（例如 [Worker 示例](tool-views.zh-CN.md#试用-workerlua)未启用），Pi `worker` 任务无法读取，请求返回 `not_found`。内置 `@host` 模板和 Codex 的行都不提供记录入口。此方法不要求打开视图开关。
+
+使用父工具项的 `toolId` 加行的 `open.task`（不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议；Pi Worker 的这些字段由其扩展定义，并由 [worker.lua](../examples/plugins/worker.lua) 读取。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。选择下轮模型不改变读取目标；混合历史、过期代次及未经本代活动工具上报的记录不能借其他桥读取：
 
 ```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
 {"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
 ```
 
-结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（Worker 报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
+结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（提供方报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
 
 - **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
 - **临时读取失败。** 收到 `incomplete:true`、`reason:"failed"` 且 `ended:false` 时，保留已有内容并继续轮询。daemon 约两秒后从上次验证成功的位置重试。若客户端本地等待超时，可在相同绑定下重试这次只读请求。
-- **只限本会话的记录**。daemon 只接受本会话当前记录中某个 Worker 工具项声明过的记录 id，其他 id 返回 `not_found`。客户端不会发送也不会收到任何文件路径：daemon 通过运行中 agent 的扩展桥（可选 Worker 与 pi-ui 扩展提供的 `worker.transcript`）读取记录，从不直接读磁盘。
+- **只限本会话的记录**。daemon 从当前顶层 Pi 工具项及其生效的声明解析任务与记录，不接受客户端指定方法或路径。每次读取都要求运行中的 Pi 曾在实时更新中为该工具和该声明上报这条记录，仅凭历史不能授权。授权与声明的方法和工具名绑定，换成其他读取器或复用工具 ID 都不能沿用；重载声明会使游标从头开始。未知或未声明的记录返回 `not_found`。daemon 通过运行中 Pi 的[扩展桥](#子会话桥-v1)以声明的方法读取，不直接读磁盘。
 - **不会启动 agent**。没有运行中的 agent 时请求失败；agent 停止后，之前读取的记录也会被丢弃。
 - **不完整的记录**。`incomplete:true` 表示记录结束时没有完整的终止记录、任务结束却没有终止记录，或已有内容后读取失败。只有最后一种情况会设置 `reason`（下表之一）；`error` 是后端未翻译的详情（如有）。
 
@@ -428,12 +451,25 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 | `reason` | 含义 |
 | --- | --- |
 | `not_live` | 会话没有运行中的 agent，未启动任何进程 |
-| `unsupported` | agent 缺少扩展桥或 Worker 读取能力 |
+| `unsupported` | agent 缺少扩展桥或所请求的记录读取能力 |
 | `not_recorded` | 该任务没有保存记录（仅在用 `toolId` 与 `task` 指定时出现） |
 | `missing` | 记录不存在或已被清理 |
 | `denied` | agent 无权读取该记录 |
 | `invalid` | 描述符、回复或记录格式无效 |
 | `failed` | 读取失败或超时；约 2 秒后再请求会重试 |
+
+#### 子会话桥 v1
+
+供 Pi 扩展作者使用，**不是**新的 WebSocket 方法。[Lua 声明](tool-views.zh-CN.md#只读子会话)指定固定方法，须匹配 `^[a-z][a-z0-9_]*\.transcript$`（最多 128 字节）。只有运行中的 Pi 能提供服务。沿用 [Pi 扩展命令和按 ID 关联的 notify 应答](#会话扩展视图)，例如：
+
+```text
+/pi-ui-rpc {"id":"goui-ext-43","method":"audit.transcript","params":{"descriptor":{"version":1,"id":"457fa3eb-c96e-4a15-897b-23f68c0951cc"}}}
+pi-ui:rpc:v1:{"id":"goui-ext-43","result":{"cursor":"793dc569-1969-46e3-b586-c727fddcf316","reset":true,"records":[{"type":"worker_transcript_header","cwd":"/repo","entries":[]}],"more":false,"partial":false}}
+```
+
+- daemon 从符合条件的父工具行提取 `params.descriptor`：`version:1`、UUID 格式的 `id`、可选布尔值 `incomplete` 和字符串 `error`，不转发额外字段。提供方也应校验记录归属。首次不传 `params.cursor`，后续传上次结果中的不透明游标 `cursor`（UUID 格式，即使空批次也须返回）。ID 和游标都不是路径或偏移量。切换读取器、父调用、写者或替换声明时不能复用游标。
+- 按序返回 `records`，每项有非空 `type`。以 `worker_transcript_header` 开头（`cwd` 和作为继承上下文的 Pi 历史 `entries`），随后是普通 Pi 事件，最后是 `{"type":"worker_transcript_end","status":"completed","complete":true}`（可带 `error`）。`worker_` 前缀是 v1 的历史名称，适用于所有声明的读取器。`reset:true` 表示替换回放，替换后的首个非空批次必须以头记录开始。`more:true` 表示已有下一批可读，`partial:true` 表示末尾有一条未写完的记录，不发送记录片段。停止时有残缺尾部、描述符标记不完整、结束记录报错或不完整、任务不再活跃且宽限期后仍无结束记录，都可能显示为不完整会话。
+- 出错时用 `error:{"code":"transcript-not-found","message":"…"}` 代替 `result`。桥错误码 `unavailable`、`transcript-not-found`、`transcript-permission`、`invalid-transcript` 分别映射为 `unsupported`、`missing`、`denied`、`invalid`，其他读取失败映射为 `failed`。失败批次不推进已验证的游标。当前 daemon 单次读取超时 15 秒，任务结束宽限期 3 秒，每会话最多缓存 16 份记录（空闲 5 分钟清理）。
 
 ### 8. 从某一轮分叉
 
@@ -555,6 +591,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 
 - `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。简体中文界面优先使用非空的 `descriptionZh`，取自 `-- @descriptionZh <中文简介>`。名称和简介均按不可信文本净化。操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
+- 可选的 `PluginInfo.toolViews` 列出运行中插件声明的 `driver:tool` 键，不含模板，也不保证选中。每个键按插件 ID 字典序取第一个。可选的 `PluginInfo.toolViewRPCs` 列出这些声明中去重后的子会话方法名，仅用于设置页展示，客户端不能指定调用方法。
 - 可选的 `PluginInfo.usage` 标记已订阅套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，便于在停用时也能设置来源。该标记本身不订阅额度，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。
 
 **版本与重载能力。** 声明 `pluginReloadV1` 时，`proto.PluginInfo` 的可选字段 `version` 和 `activeVersion` 分别表示文件版本和运行版本，缺失表示未知。即使版本号一致，也应通过 `sourceChanged` 和 `configChanged` 判断变化。配置不可读时后者也为真。最近一次加载失败可设置 `loadError` 为 `source`、`config`、`compile`、`setup` 或 `load`。运行中的插件保留加载时的展示信息，直到成功替换。协议不返回指纹、私有配置或原始 Lua 报错。
@@ -582,7 +619,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 
 ### 其他功能与兼容性
 
-- **旧版计划位置（`pluginsV1`）**。`daemon.info.planPlacement` 与面向所有连接的 `plugins.planChanged`（`{"placement":"..."}`，整体替换）只适用于旧版 `SessionMeta.plan`。官方客户端把 `"floating"` 和 `"sidebar"` 都视为启用，其他值或缺失视为隐藏。新 daemon 不从历史生成 `plan`，旧客户端会忽略[会话扩展视图](#会话扩展视图)。
+- **旧版计划位置（`pluginsV1`）**。`daemon.info.planPlacement` 与面向所有连接的 `plugins.planChanged`（`{"placement":"..."}`，整体替换）只适用于旧版 `SessionMeta.plan`。仍显示该字段的客户端把 `"floating"` 和 `"sidebar"` 都视为启用，其他值或缺失视为隐藏；官方客户端已不再显示。新 daemon 不从历史生成 `plan`，旧客户端会忽略[会话扩展视图](#会话扩展视图)。
 - **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`；旧 daemon 返回 `unknown_method`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
 - **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。只有连接显式订阅或已启用插件订阅时 daemon 才轮询；官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键（与插件看到的 `plan.item` 及 `plugins.setUsageSource` 使用的值相同）；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
@@ -607,7 +644,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |
 | `shutting_down` | daemon 正在退出 | 稍后重连 |
-| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [Worker 任务会话](#7-worker-任务会话) 与 [从某一轮分叉](#8-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
+| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [子会话记录](#7-子会话记录) 与 [从某一轮分叉](#8-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
 
 ## 兼容性
 

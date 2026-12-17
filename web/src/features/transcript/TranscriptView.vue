@@ -50,7 +50,7 @@ import OtherView from './OtherView.vue'
 import QueuedMessages from './QueuedMessages.vue'
 
 /**
- * The conversation. Props are frozen (TranscriptProps in src/ext): Worker
+ * The conversation. Props are frozen (TranscriptProps in src/ext): sub-session
  * recordings reuse this view read-only, without a tab.
  *
  * Items are laid out into blocks (blocks.ts) that keep their identity while
@@ -181,7 +181,7 @@ const content = ref<HTMLElement | null>(null)
 const following = ref(true)
 const unseen = ref(false)
 // Zero is a recent timestamp during the first 600 ms of a page. A layout
-// change (such as expanding PLAN) can scroll before the resize callback.
+// change can scroll the view before the resize callback.
 let intentAt: number | undefined
 let observer: ResizeObserver | undefined
 
@@ -197,6 +197,7 @@ function toBottom(smooth = false) {
   following.value = true
   unseen.value = false
   intentAt = undefined
+  clearAnchor()
   if (smooth && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   else el.scrollTop = el.scrollHeight
 }
@@ -207,6 +208,7 @@ function intent() {
 function onWheel(e: WheelEvent) {
   intent()
   if (e.deltaY < 0) following.value = false
+  else if (e.deltaY > 0 && content.value?.style.marginBottom) toBottom()
 }
 function onKey(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing) return
@@ -217,16 +219,22 @@ function onKey(e: KeyboardEvent) {
     if (e.key === ' ' && e.target.closest('button, [role="button"]')) return
   }
   intent()
-  if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) following.value = false
+  if (['PageUp', 'ArrowUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) following.value = false
+  else if (content.value?.style.marginBottom) toBottom()
 }
 function onScroll() {
   const el = scroller.value
   if (!el) return
   measureSoon()
-  if (distance(el) < 24) {
+  // The clamp can dispatch scroll *before* ResizeObserver. Neither it nor
+  // the scroll event for our own correction means the reader went to Latest.
+  if (clamped(el)) return restore()
+  if (anchor?.scrollTop === el.scrollTop) return
+  if (distance(el) < 24 && (!anchor || el.scrollTop > anchor.scrollTop)) {
     following.value = true
     unseen.value = false
   } else if (intentAt !== undefined && performance.now() - intentAt < 600) following.value = false
+  if (content.value?.style.marginBottom) fitAnchor(el, el.scrollTop)
   snapshot()
 }
 
@@ -237,6 +245,16 @@ function onScroll() {
 // here, so the transcript keeps its own: the first element that starts at
 // or below the top of the view, and where it was.
 let anchor: { el: Element; top: number; scrollTop: number } | null = null
+
+function clearAnchor() {
+  anchor = null
+  if (content.value?.style.marginBottom) content.value.style.marginBottom = ''
+}
+
+// A fold forced us to the end if the previous offset is no longer reachable.
+function clamped(el: HTMLElement) {
+  return anchor && anchor.scrollTop > el.scrollHeight - el.clientHeight + 0.5 && distance(el) < 1
+}
 
 // Stacked wrappers, in document order. Don't force layout of every lazy
 // block just to find the reading anchor or the nearby placeholders.
@@ -278,10 +296,7 @@ function firstInView(top: number): Element | null {
 
 function snapshot() {
   const el = scroller.value
-  if (!el || following.value) {
-    anchor = null
-    return
-  }
+  if (!el || following.value) return clearAnchor()
   const top = el.getBoundingClientRect().top
   const found = firstInView(top)
   anchor = found ? { el: found, top: found.getBoundingClientRect().top - top, scrollTop: el.scrollTop } : null
@@ -314,13 +329,25 @@ watch(
   { flush: 'post' },
 )
 
+// When the lost height was below the reader, the anchor itself may now lie
+// beyond the native scroll range. Keep only the missing space, reclaiming it
+// as the reader scrolls up, output grows or following resumes.
+function fitAnchor(el: HTMLElement, target: number) {
+  const body = content.value
+  if (!body || (!body.style.marginBottom && target <= el.scrollHeight - el.clientHeight)) return
+  const missing = Math.ceil(target + el.clientHeight - body.offsetHeight)
+  body.style.marginBottom = missing > 0 ? `${missing}px` : ''
+}
+
 /** After content changed height: put the anchor back where it was. */
 function restore() {
   const el = scroller.value
   if (!el || following.value || !anchor || !anchor.el.isConnected) return snapshot()
   const top = el.getBoundingClientRect().top
   const delta = anchor.el.getBoundingClientRect().top - top - anchor.top
-  if (Math.abs(delta) > 0.5) el.scrollTop += delta
+  const target = el.scrollTop + delta
+  fitAnchor(el, target)
+  if (Math.abs(delta) > 0.5) el.scrollTop = target
   snapshot()
 }
 
@@ -329,7 +356,8 @@ function restore() {
 watch(() => blocks.value.length, (length, previous) => {
   if (length <= previous || length <= LIVE_TAIL || following.value) return
   // A patch can arrive after a scroll step but before its scroll event.
-  if (anchor && scroller.value?.scrollTop !== anchor.scrollTop) snapshot()
+  const el = scroller.value
+  if (anchor && el && el.scrollTop !== anchor.scrollTop && !clamped(el)) snapshot()
   else restore()
 }, { flush: 'post' })
 
@@ -358,6 +386,7 @@ watch(
   (_, old) => {
     const el = scroller.value
     if (el && old) positions.set(old, { top: el.scrollTop, following: following.value })
+    clearAnchor()
   },
   { flush: 'pre' },
 )

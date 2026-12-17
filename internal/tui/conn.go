@@ -204,7 +204,7 @@ func (m *Model) dropConnection() {
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
 	m.fastSetting = false
-	m.workerDisconnected()
+	m.childDisconnected()
 	uncertain, forking, plugin := false, false, false
 	for _, t := range m.tabs {
 		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {

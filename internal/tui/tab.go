@@ -92,21 +92,6 @@ type tab struct {
 	// like pi-goui ("助手 · ↓6 · 0s").
 	assistantStats map[string]string
 	wasWorking     bool
-	todoScroll     int  // first visible step, local to this tab
-	todoFocus      int  // last running step's index, for auto-follow
-	todoRows       int  // previous list height; zero forces following on open
-	todoReview     bool // explicitly reopened a completed plan during its grace period
-	todosExpanded  bool // this tab's disclosure preference; new tabs start collapsed
-	// pi-goui's completed-plan expiry: planKey is the plan last seen,
-	// planGen discards ticks scheduled for an older plan.
-	planKey    string
-	planHidden bool
-	planGen    uint64
-	planOpen   bool // the last seen plan still had unfinished steps
-	// todoSrc caches the decoded generic "todos" view (todos_view.go).
-	todoSrc     []proto.ExtensionView
-	todoSteps   []view.PlanStep
-	todoGeneric bool
 	// forking: a session.fork request of version forkVersion is in flight.
 	forking     bool
 	forkVersion uint64
@@ -116,59 +101,6 @@ type tab struct {
 	images   []view.Image
 	pasting  int
 	pasteGen uint64
-}
-
-// planExpiry is how long a fully completed plan stays visible.
-var planExpiry = 5 * time.Second
-
-type planExpired struct {
-	tab int
-	gen uint64
-}
-
-// Leaving a session ends its brief completion summary.
-func (t *tab) hideDonePlan() {
-	if t.planKey != "" && !t.planOpen && !t.planHidden {
-		t.planHidden, t.todoReview = true, false
-		t.planGen++
-	}
-}
-
-// Identical refreshes must not restart the expiry.
-func planKey(plan []view.PlanStep) string {
-	var b strings.Builder
-	for _, s := range plan {
-		b.WriteString(s.ID + "\x00" + s.Goal + "\x00" + s.Status + "\x01")
-	}
-	return b.String()
-}
-
-// syncPlan hides a fully completed plan five seconds after it completes.
-// Only a completion watched on the active tab (live) gets that summary; a
-// plan that is already done when it first arrives, or that finishes in the
-// background, stays hidden. Unchanged plans keep their timer; the todo
-// scroll and the disclosure state are left alone.
-func (t *tab) syncPlan(live bool) tea.Cmd {
-	plan, _ := t.todoPlan()
-	key := planKey(plan)
-	if key == t.planKey {
-		return nil
-	}
-	wasOpen := t.planOpen
-	t.planKey, t.planHidden, t.todoReview = key, false, false
-	done := render.TodoComplete(plan)
-	t.planOpen = len(plan) > 0 && !done
-	t.planGen++
-	if !done {
-		return nil
-	}
-	t.todoRows = 0
-	if !live || !wasOpen {
-		t.planHidden = true
-		return nil
-	}
-	gen, id := t.planGen, t.id
-	return tea.Tick(planExpiry, func(time.Time) tea.Msg { return planExpired{id, gen} })
 }
 
 // saveAssistantStats records the settled run's metrics on its last

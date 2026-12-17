@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { h, markRaw, nextTick } from 'vue'
-import { install as worker } from '@/features/worker'
+import { install as plugins } from '@/features/plugins'
 import { Methods, type Item } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
@@ -11,8 +11,10 @@ import TranscriptView from './TranscriptView.vue'
 const prefix: Item = { id: 'first', role: 'tool', toolName: 'read', hasResult: true }
 const live = { id: 'work', role: 'tool', running: true }
 const batch = (title: string): Item => ({
-  ...live, toolName: 'worker', toolId: 'w', text: 'x'.repeat(70 * 1024),
-  details: { kind: 'worker-ui', tasks: [{ index: 0, title, status: 'running', mode: 'executor' }] },
+  ...live, toolName: 'review', toolId: 'w', text: 'x'.repeat(70 * 1024),
+  display: { plugin: 'demo', expanded: true, blocks: [
+    { kind: 'list', rows: [{ spans: [{ text: title }], open: { kind: 'subsession', task: 0 } }] },
+  ] },
 })
 const stub = (title: string) => ({ ...live, deferredBytes: JSON.stringify(batch(title)).length })
 function windowOf(revision: number, item: Item, itemBase = 40) {
@@ -20,7 +22,7 @@ function windowOf(revision: number, item: Item, itemBase = 40) {
 }
 
 let wrapper: VueWrapper
-beforeAll(() => worker())
+beforeAll(() => plugins())
 afterEach(() => {
   wrapper?.unmount()
   sessions.tabs = []
@@ -48,7 +50,7 @@ function show(item = batch('initial')) {
 
 it('keeps the running tail in its group across resets and refreshes the real stub in chunks', async () => {
   const { tab, call } = show()
-  const task = wrapper.get('[data-testid="worker-task"]').element
+  const task = wrapper.get('[data-subsession-task="0"]').element
   for (const revision of [2, 3]) {
     const title = `progress ${revision}`
     const json = JSON.stringify(batch(title))
@@ -62,7 +64,7 @@ it('keeps the running tail in its group across resets and refreshes the real stu
     tab.phase = 'ready'
     await nextTick()
     expect(wrapper.get('[data-testid="tool-group"]').attributes('data-count')).toBe('2')
-    expect(wrapper.get('[data-testid="worker-task"]').element).toBe(task)
+    expect(wrapper.get('[data-subsession-task="0"]').element).toBe(task)
     expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(false)
     expect(tab.snapshot.items[1].deferredBytes).toBe(json.length)
     await vi.advanceTimersByTimeAsync(500)
@@ -93,11 +95,11 @@ it('exposes the normal retry on failure and replaces the preview with the retrie
   tab.snapshot = windowOf(2, stub('retried'))
   await nextTick()
   await vi.advanceTimersByTimeAsync(500)
-  expect(wrapper.find('[data-testid="worker-task"]').exists()).toBe(false)
+  expect(wrapper.find('[data-subsession-task="0"]').exists()).toBe(false)
   call.mockResolvedValueOnce({ revision: 2, data: btoa(json), next: json.length, done: true })
   await wrapper.get('[data-testid="history-deferred"] button').trigger('click')
   await vi.advanceTimersByTimeAsync(10)
-  expect(wrapper.get('[data-testid="worker-task"]').text()).toContain('retried')
+  expect(wrapper.get('[data-subsession-task="0"]').text()).toContain('retried')
 })
 
 it('never borrows a tail across identities, completion, or reconnects', async () => {
@@ -139,5 +141,5 @@ it('expires stale progress if revisions keep interrupting the quiet period', asy
   }
   expect(call).not.toHaveBeenCalled()
   expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(true)
-  expect(wrapper.find('[data-testid="worker-task"]').exists()).toBe(false)
+  expect(wrapper.find('[data-subsession-task="0"]').exists()).toBe(false)
 })

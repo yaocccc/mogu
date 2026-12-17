@@ -179,14 +179,14 @@ func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestToolSummaryWorkerRestoresTasks(t *testing.T) {
+func TestToolSummaryChildRestoresTasks(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	full := workerTool()
+	full := childTool()
 	tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, ToolName: full.ToolName, ToolSummary: true, ToolHint: "2 tasks", Text: "done"}}
 	tb.folds["tool-group:"+full.ID] = true
 	tb.dirty = true
-	mustContain(t, m, "worker", "2 tasks")
+	mustContain(t, m, "review", "2 tasks")
 	mustNotContain(t, m, "done")
 	serveToolDetails(d, full)
 	clickToolHeader(t, m, full.ID)

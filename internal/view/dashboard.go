@@ -17,7 +17,7 @@ type Dashboard struct {
 // to the plain text fallback; clients can ignore unfamiliar styling.
 type PluginSpan struct {
 	Text      string `json:"text"`
-	Tone      string `json:"tone,omitempty"` // default, muted, accent, success, warning, danger
+	Tone      string `json:"tone,omitempty"` // default, muted, dim, accent, success, warning, danger
 	Bold      bool   `json:"bold,omitempty"`
 	Italic    bool   `json:"italic,omitempty"`
 	Underline bool   `json:"underline,omitempty"`

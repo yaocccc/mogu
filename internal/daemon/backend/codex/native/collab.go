@@ -19,7 +19,7 @@ type CollabFields struct {
 
 type agentState struct{ Status, Message string }
 
-func (a agentState) workerStatus(started bool, status string) string {
+func (a agentState) collabStatus(started bool, status string) string {
 	switch a.Status {
 	case "completed":
 		return "completed"
@@ -49,10 +49,10 @@ func collabText(raw json.RawMessage) string {
 	return strings.TrimSpace(s)
 }
 
-// WorkerDisplay projects a point-in-time tool call, not a subscription to the
+// CollabDisplay projects a point-in-time tool call, not a subscription to the
 // child thread. Only a live start can spin. A successful spawn/wait does not
 // establish that any child finished; preserve its last known state in the title.
-func (c CollabFields) WorkerDisplay(tool, status string, started bool) *driver.DisplayUpdate {
+func (c CollabFields) CollabDisplay(tool, status string, started bool) *driver.DisplayUpdate {
 	var receivers []string
 	var states map[string]agentState
 	_ = json.Unmarshal(c.ReceiverThreadIDs, &receivers)
@@ -86,7 +86,7 @@ func (c CollabFields) WorkerDisplay(tool, status string, started bool) *driver.D
 	tasks := make([]map[string]any, 0, len(ids))
 	for i, id := range ids {
 		a := states[id]
-		title, state := tool, a.workerStatus(started, status)
+		title, state := tool, a.collabStatus(started, status)
 		if !started && (a.Status == "running" || a.Status == "pendingInit") {
 			title += " · " + a.Status
 		}
@@ -107,5 +107,5 @@ func (c CollabFields) WorkerDisplay(tool, status string, started bool) *driver.D
 	// Lazy history previews use the argument title until details are loaded.
 	args, _ := json.Marshal(map[string]string{"title": tool})
 	details, _ := json.Marshal(map[string]any{"kind": "worker-ui", "tasks": tasks})
-	return &driver.DisplayUpdate{ToolName: "worker", Arguments: args, Details: details, Finished: !started, Failed: failed}
+	return &driver.DisplayUpdate{ToolName: "worker", DisplayOnly: true, Arguments: args, Details: details, Finished: !started, Failed: failed}
 }

@@ -116,16 +116,16 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 	})
 }
 
-// A Worker task page explains the missing transcript in the UI language.
-func TestWorkerTaskReasonFollowsLanguage(t *testing.T) {
-	m, _ := inspectorFixture(t, 160, 40, false, workerTool())
+// A Child task page explains the missing transcript in the UI language.
+func TestChildTaskReasonFollowsLanguage(t *testing.T) {
+	m, _ := inspectorFixture(t, 160, 40, false, childTool())
 	m.setLanguage(i18n.English)
 	clickInspectTarget(t, m, true)
-	if !m.inspectorOpen() || !strings.Contains(screen(m), "This task saved no session recording") || !strings.Contains(screen(m), "Brief details · Port cards") {
+	if !m.inspectorOpen() || !strings.Contains(screen(m), "No session recording was saved") || !strings.Contains(screen(m), "Brief details · Port cards") {
 		t.Fatalf("en task page\n%s", screen(m))
 	}
 	m.setLanguage(i18n.Chinese)
-	if !strings.Contains(screen(m), "该任务未保存会话记录") || !strings.Contains(screen(m), "简要详情 · Port cards") {
+	if !strings.Contains(screen(m), "未保存会话记录") || !strings.Contains(screen(m), "简要详情 · Port cards") {
 		t.Fatalf("zh task page\n%s", screen(m))
 	}
 }

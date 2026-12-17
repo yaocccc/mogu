@@ -1,14 +1,16 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -24,16 +26,14 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	}
 	checkSizes() // no session at all
 	focusLive(t, m, d, "a")
-	enableTodos(m)
 	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Name: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
 		meta.Widgets = []proto.Widget{{Key: "w", Lines: []string{"Widget content", "two", "three", "four"}}}
-		meta.Plan = []view.PlanStep{{ID: "1", Goal: "first step", Status: "completed"}, {ID: "2", Goal: "second step is long and keeps going", Status: "in_progress"}, {ID: "3", Goal: "third", Status: "pending"}}
 		meta.Steering = []string{"queued message"}
 		meta.Working = view.Working{Active: true, Present: true, Started: time.Now().Add(-75 * time.Second), Turn: 3, Input: 12000, Output: 3400}
 	})
-	mustContain(t, m, "ACTIVE", "Widget content", "second step", "queued message", "3 turns", "↑12k")
+	mustContain(t, m, "ACTIVE", "Widget content", "queued message", "3 turns", "↑12k")
 	mustNotContain(t, m, "\x1b[31m")
 	checkSizes()
 	typeText(t, m, "/")
@@ -52,24 +52,12 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	checkSizes()
 }
 
-func TestPlanLeavesSidebarNavigationAlone(t *testing.T) {
+func TestSidebarNewSessionOpensDraft(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
-	enableTodos(m)
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-		meta.Plan = []view.PlanStep{{ID: "1", Goal: "alpha goal", Status: "in_progress"}, {ID: "2", Goal: "beta goal", Status: "pending"}}
-	})
-	rows := strings.Split(screen(m), "\n")
+	screen(m)
 	side := m.sideX()
-	g := m.lay.plan
-	require.That(t, g.active && g.h == 3 && g.y+g.h == m.lay.editorTop-1, g)
-	for _, r := range rows {
-		require.That(t, !strings.Contains(ansi.Cut(r, side, side+m.lay.sideW), "goal"), r)
-	}
-	mustContain(t, m, "alpha goal", "beta goal")
-	drain(t, m, m.update(tea.MouseMotionMsg{X: side + 3, Y: g.y + 1}))
-	mustNotContain(t, m, "in_progress")
 	// Clicking the New session row opens a local draft: no request.
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
@@ -78,21 +66,41 @@ func TestPlanLeavesSidebarNavigationAlone(t *testing.T) {
 	require.That(t, m.sid() == "" && m.cur.explicit, "New session did not open a draft")
 }
 
-func TestCompletedPlanShowsUntilExpiry(t *testing.T) {
-	m, d := modelFixture(t)
-	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
-	focusLive(t, m, d, "a")
-	enableTodos(m)
-	tb := m.byHandle("a")
-	tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "finished goal", Status: "completed"}}
-	tb.dirty = true
-	mustContain(t, m, "› 1/1 ✓")
-	mustNotContain(t, m, "⌄ 1/1", "PLAN", "finished goal")
-	require.That(t, m.lay.plan.active && m.lay.plan.h == 1 && m.cur.todosExpanded, m.lay.plan)
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-		meta.Plan = append(meta.Plan, view.PlanStep{ID: "2", Goal: "new goal", Status: "pending"})
-	})
-	mustContain(t, m, "finished goal", "new goal")
+func TestLegacyPlansLeaveTranscriptAndEditorUnchanged(t *testing.T) {
+	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "sidebar"})
+	tb.follow = true
+	tb.editor.SetValue("draft")
+	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
+	before := screen(m)
+	body, editor := m.lay.bodyHeight, m.lay.editorTop
+	require.That(t, strings.Contains(before, "queued preview") && strings.Contains(before, "draft"))
+
+	tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "legacy goal", Status: "in_progress"}}
+	require.That(t, screen(m) == before, "legacy plan changed the frame")
+	tb.snapshot.Meta.Extensions = []proto.ExtensionView{{
+		Key: "demo.plan", Renderer: "todos", Revision: 1,
+		Data: []byte(`{"steps":[{"id":"a","goal":"extension goal","status":"in_progress"}]}`),
+	}}
+	require.That(t, screen(m) == before && m.lay.bodyHeight == body && m.lay.editorTop == editor, m.lay)
+
+	for _, action := range m.opts.Keys.Actions() {
+		require.That(t, !strings.HasPrefix(action, "mogu.todos."), action)
+	}
+	for _, k := range keymap {
+		require.That(t, !strings.HasPrefix(k.action, "mogu.todos."), k.action)
+	}
+
+	// An obsolete user binding must not intercept another action on the same key.
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	prefs := `{"keybindings":{"mogu.todos.toggle":"alt+s"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(prefs), 0600))
+	_, keys, err := config.ReadPreferences().Load()
+	require.NoError(t, err)
+	m.opts.Keys = keys
+	press(t, m, key('s', tea.ModAlt))
+	require.That(t, m.sideHidden && tb.editor.Value() == "draft")
 }
 
 func TestIdleClientDoesNotTick(t *testing.T) {

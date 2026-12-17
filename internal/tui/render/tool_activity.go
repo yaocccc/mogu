@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,15 +40,18 @@ func toolActivityGroup(visible []view.Item, opts Options) string {
 	return ""
 }
 
-func toolActivityDefaultExpanded(item view.Item, tools ...*ToolViews) bool {
+func toolActivityDefaultExpanded(item view.Item) bool {
 	if item.ToolSummary {
 		return false // activity alone must never request details
+	}
+	if hasDisplayCard(item.Display) {
+		return item.Display.Expanded
 	}
 	switch visualName(item.ToolName) {
 	case "write", "edit", "filechange":
 		return true
 	default:
-		return extensionPolicy(item.ToolName, at(tools, 0)).DefaultExpanded
+		return false
 	}
 }
 
@@ -67,9 +71,10 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 	}
 	for i, it := range items {
 		child := opts
+		child.loading.offset += len(rows)
 		if !expanded {
-			child.ExpandTools = toolActivityDefaultExpanded(it, opts.Tools)
-		} else if active && toolActivityDefaultExpanded(it, opts.Tools) {
+			child.ExpandTools = toolActivityDefaultExpanded(it)
+		} else if active && toolActivityDefaultExpanded(it) {
 			// The child's default is local; explicit folds still win in isExpanded.
 			child.ExpandTools = i >= len(items)-3
 		}
@@ -81,6 +86,26 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 		}
 	}
 	return rows, blocks
+}
+
+var loadingFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// HasToolAnimation is only a reason to tick while the session is busy.
+func (doc *Document) HasToolAnimation() bool {
+	return len(doc.ActivityRows)+len(doc.loadingRows) > 0
+}
+
+// AnimateToolRow paints one viewport line without changing the cached document.
+func (doc *Document) AnimateToolRow(row int, line string, theme config.Theme, frame int) string {
+	if slices.Contains(doc.ActivityRows, row) {
+		return AnimateToolActivity(line, theme, frame)
+	}
+	if _, ok := slices.BinarySearch(doc.loadingRows, row); ok {
+		// Only frame decoration and indentation precede the marker. Leave
+		// identical glyphs in the label, hint and metadata untouched.
+		return strings.Replace(line, loadingFrames[0], loadingFrames[frame%len(loadingFrames)], 1)
+	}
+	return line
 }
 
 var activityCallLabel = regexp.MustCompile(`[›⌄○] [0-9]+ calls`)
@@ -170,7 +195,7 @@ func animateForeground(row string, theme config.Theme, frame, start, end int) st
 	return out.String()
 }
 
-// RECENTS, working messages, Todo and tool groups share 19 moving
+// RECENTS, working messages and tool groups share 19 moving
 // frames and 7 resting frames, but keep their own colors.
 const sweepPeriod, sweepActive = 26, 19
 
@@ -190,21 +215,6 @@ func highlightSweep(frame, width int) func(int) float64 {
 		}
 		return 0
 	}
-}
-
-// animateTodoText uses the tool activity sweep with a lower neutral-gray
-// highlight. Only the task text is passed to this sweep.
-func animateTodoText(content string, frame int) string {
-	plain := ansi.Strip(content)
-	sweep := highlightSweep(frame, ansi.StringWidth(plain))
-	var out strings.Builder
-	column := 0
-	for seq, cells := range sequences(plain) {
-		gray := 136 + int(math.Round((190-136)*sweep(column)))
-		fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm%s\x1b[39m", gray, gray, gray, seq)
-		column += cells
-	}
-	return out.String()
 }
 
 // These foreground roles and thresholds mirror extensions/ui/folding.ts and
@@ -239,11 +249,8 @@ func withToolBadge(content, badge string, width, minWidth int, right bool) strin
 	}
 	return content + strings.Repeat(" ", padding) + badge
 }
-func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int) string {
-	minimal := minimalStyle(theme)
-	// Every style shares the compact summary cap; full arguments stay in the
-	// expanded body and the inspector.
-	width = min(width, 80)
+
+func toolCallMarker(item view.Item, expanded bool, theme config.Theme) string {
 	arrow := Variant(expanded, "⌄", "›")
 	symbol, color := "✓", theme.Success
 	if !item.HasResult && item.Text == "" {
@@ -255,8 +262,16 @@ func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int
 	if item.Error {
 		symbol, color = "✗", theme.Error
 	}
+	return paint(arrow, theme.Muted) + " " + paint(symbol, color) + " "
+}
+
+func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int) string {
+	minimal := minimalStyle(theme)
+	// Every style shares the compact summary cap; full arguments stay in the
+	// expanded body and the inspector.
+	width = min(width, 80)
 	name := cmp.Or(oneLine(item.ToolName), "tool")
-	header := paint(arrow, theme.Muted) + " " + paint(symbol, color) + " " + paint(name, theme.Text)
+	header := toolCallMarker(item, expanded, theme) + paint(name, theme.Text)
 	if preview := toolPreview(item); preview != "" {
 		// Keep the argument summary readable in the minimal styles.
 		previewColor := Variant(minimal, theme.Muted, visualDim(theme))

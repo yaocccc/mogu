@@ -34,7 +34,7 @@ func TestMultiBackendTimelineBudget(t *testing.T) {
 		err := json.Unmarshal(data, &f)
 		require.That(t, err == nil && f.Event == want && len(data) <= 1024 && !bytes.Contains(data, []byte("\\u003c")), err, f.Event, len(data))
 	}
-	page := h.historyPage(1, minHistoryBytes, false)
+	page := h.historyPage(1, minHistoryBytes, &transcriptWindow{})
 	require.That(t, len(page.Items) == 1 && page.Items[0].DeferredBytes != 0 && page.Items[0].SegmentID == "segment" &&
 		page.Items[0].Source == "fixture", "lost scoped marker")
 }

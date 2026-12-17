@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ func TestPluginCatalog(t *testing.T) {
 	check := func(configured []string, want ...Info) {
 		t.Helper()
 		list, err := m.List(configured)
-		require.Thatf(t, err == nil && slices.Equal(list, want), "list: %+v, %v; want %+v", list, err, want)
+		require.Thatf(t, err == nil && slices.EqualFunc(list, want, func(a, b Info) bool { return reflect.DeepEqual(a, b) }), "list: %+v, %v; want %+v", list, err, want)
 	}
 	missing := Info{ID: "absent", Name: "absent", Enabled: true}
 	check(nil)
@@ -76,7 +77,7 @@ func TestCatalogUnsafePaths(t *testing.T) {
 	}
 	for _, id := range []string{"file", "link", "unsafe"} {
 		list, err := m.List([]string{id})
-		require.Thatf(t, err == nil && slices.Equal(list, []Info{{ID: id, Name: id, Enabled: true}}), "unsafe source exposed: %+v, %v", list, err)
+		require.Thatf(t, err == nil && reflect.DeepEqual(list, []Info{{ID: id, Name: id, Enabled: true}}), "unsafe source exposed: %+v, %v", list, err)
 	}
 	require.NoError(t, os.RemoveAll(plugins))
 	require.NoError(t, os.Symlink(filepath.Dir(filepath.Dir(external)), plugins))

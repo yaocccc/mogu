@@ -17,9 +17,7 @@ import (
 
 func TestQueueScrollsWithTranscript(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "sidebar"})
 	tb.follow = true
-	tb.snapshot.Meta.Plan = []view.PlanStep{{Goal: "todo", Status: "pending"}}
 	screen(m)
 	body, doc, bottom := m.lay.bodyHeight, tb.doc.DocumentRows, tb.offset
 	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
@@ -27,7 +25,7 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 		return slices.IndexFunc(rowsOf(m), func(s string) bool { return strings.Contains(s, "queued preview") })
 	}
 	y := queueRow()
-	require.That(t, y > 0 && y < body && m.lay.bodyHeight == body && m.lay.plan.y == body)
+	require.That(t, y > 0 && y < body && m.lay.bodyHeight == body && body == m.lay.editorTop-1)
 	require.That(t, tb.doc.DocumentRows == doc && tb.offset == bottom+tb.queueHeight && tb.follow)
 	x := m.lay.mainX + m.lay.mainW*3/4
 	_, _, hit := m.transcriptCell(x, y, false)
@@ -36,7 +34,7 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 	releaseAt(m, x, y)
 
 	m.scroll(-1)
-	require.That(t, queueRow() == y+1 && m.lay.plan.y == body)
+	require.That(t, queueRow() == y+1 && m.lay.bodyHeight == body)
 	m.wheel(tea.Mouse{X: x, Y: y, Button: tea.MouseWheelUp})
 	require.That(t, tb.offset == bottom+tb.queueHeight-4)
 	m.scroll(-body)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -20,9 +21,19 @@ import (
 type pluginBridge struct {
 	manager      *plugin.Manager
 	backend      atomic.Pointer[extensionConfig]
+	views        atomic.Pointer[toolview.Registry]
 	enabled      atomic.Bool
 	cardsChanged chan struct{}
 	slots        chan struct{}
+}
+
+func (b *pluginBridge) toolViews() *toolview.Registry {
+	if b != nil {
+		if r := b.views.Load(); r != nil {
+			return r
+		}
+	}
+	return toolview.Defaults()
 }
 
 func validatePlugins(cfg Config) error {
@@ -49,6 +60,7 @@ func (s *Server) initPlugins() {
 		}
 	})
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport)
+	bindToolViews(b.manager, &b.views)
 	b.manager.SetPanelValidator(func(raw string) error {
 		_, err := decodePanel(raw)
 		return err

@@ -258,6 +258,9 @@ const FeaturePluginReload = "pluginReloadV1"
 // FeaturePluginPanels adds session-scoped plugins.run inputs and read-only panels.
 const FeaturePluginPanels = "pluginPanelsV1"
 
+// FeatureToolDisplay advertises resolved view.Item.Display on opt-in subscriptions.
+const FeatureToolDisplay = "toolDisplayV1"
+
 // FeatureFilePreview advertises fs.preview; no client.enableFeatures required.
 const FeatureFilePreview = "filePreviewV1"
 
@@ -311,19 +314,21 @@ type PluginPlan struct {
 // Active means a VM is running, Available means a safe readable source
 // exists (which does not guarantee it loads).
 type PluginInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Description   string `json:"description"`
-	DescriptionZh string `json:"descriptionZh,omitempty"`
-	Enabled       bool   `json:"enabled"`
-	Active        bool   `json:"active"`
-	Available     bool   `json:"available"`
-	Usage         bool   `json:"usage,omitempty"`         // consumes usage or declares @usage
-	Version       string `json:"version,omitempty"`       // source @version, when known
-	ActiveVersion string `json:"activeVersion,omitempty"` // version loaded by the running VM
-	SourceChanged bool   `json:"sourceChanged,omitempty"` // readable source differs, even at the same version
-	ConfigChanged bool   `json:"configChanged,omitempty"` // private group differs or cannot be read
-	LoadError     string `json:"loadError,omitempty"`     // last failed load: source, config, compile, setup or load
+	ToolViews     []string `json:"toolViews,omitempty"`    // active declarations as driver:tool, not source code
+	ToolViewRPCs  []string `json:"toolViewRPCs,omitempty"` // unique subsession RPC methods of active declarations
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	DescriptionZh string   `json:"descriptionZh,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Active        bool     `json:"active"`
+	Available     bool     `json:"available"`
+	Usage         bool     `json:"usage,omitempty"`         // consumes usage or declares @usage
+	Version       string   `json:"version,omitempty"`       // source @version, when known
+	ActiveVersion string   `json:"activeVersion,omitempty"` // version loaded by the running VM
+	SourceChanged bool     `json:"sourceChanged,omitempty"` // readable source differs, even at the same version
+	ConfigChanged bool     `json:"configChanged,omitempty"` // private group differs or cannot be read
+	LoadError     string   `json:"loadError,omitempty"`     // last failed load: source, config, compile, setup or load
 }
 
 // PluginReloadParams selects one already configured plugin, never a path.
@@ -623,6 +628,9 @@ type SessionRef struct {
 	// LazyToolDetails only applies to subscriptions with MaxBytes > 0.
 	// Fetch the originals of toolSummary items explicitly via session.itemChunk.
 	LazyToolDetails bool `json:"lazyToolDetails,omitempty"`
+	// ToolDisplay requests resolved tool presentations for this subscription,
+	// including history, patches and full item fetches. No effect on approvals.
+	ToolDisplay bool `json:"toolDisplay,omitempty"`
 	// BindingEpoch and Operation are for session.abort only, both optional:
 	// the writer generation (SessionInfo.BindingEpoch) and the running
 	// operation the client showed when the user asked to stop. When either

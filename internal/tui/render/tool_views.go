@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/tui/render/tooldetail"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -13,33 +12,9 @@ import (
 // expansion, history loading and inspector actions.
 func IsTool(role string) bool { return role == "tool" || role == "toolResult" }
 
-// ToolViews is an immutable, optional set of instance-bound presentation hooks.
-// A nil provider preserves native tool rendering and generic fallback.
-type ToolViews struct {
-	Policy     func(string) extensionapi.CardPolicy
-	Layout     func(extensionapi.CardHost, view.Item, config.Theme, extensionapi.CardOptions, int) ([]string, []extensionapi.Block, bool)
-	Detail     func(extensionapi.CardHost, view.Item, config.Theme, int) ([]string, bool)
-	FullDetail tooldetail.Provider
-}
-
-func cardHost() extensionapi.CardHost {
-	return extensionapi.CardHost{Map: visualMap, String: visualString, Paint: paint, Clean: Clean, OneLine: oneLine, Fit: fit, Wrap: visualWrap,
-		Badge: withToolBadge, Tokens: tokenBadge, Expanded: func(id string, o extensionapi.CardOptions) bool {
-			return isExpanded(id, Options{ExpandTools: o.ExpandTools, Expanded: o.Expanded})
-		}, Compact: compactBubble, Frame: frame}
-}
-func extensionPolicy(name string, tools *ToolViews) extensionapi.CardPolicy {
-	if tools != nil && tools.Policy != nil {
-		return tools.Policy(name)
-	}
-	return extensionapi.CardPolicy{}
-}
 func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
-	// Summaries never supply enough data for a specialized renderer.
-	if tools := opts.Tools; !item.ToolSummary && tools != nil && tools.Layout != nil {
-		if rows, blocks, ok := tools.Layout(cardHost(), item, theme, extensionapi.CardOptions{ExpandTools: opts.ExpandTools, Expanded: opts.Expanded}, width); ok {
-			return rows, blocks
-		}
+	if hasDisplayCard(item.Display) && IsTool(item.Role) {
+		return displayCard(item, theme, opts, width)
 	}
 	rows := toolBody(item, theme, opts, width)
 	return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, End: len(rows), Foldable: true, Expanded: isExpanded(item.ID, opts)}}
@@ -47,11 +22,14 @@ func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 
 // ToolResultRows is the unabridged, display-only inspector view. It deliberately
 // bypasses transcript snippets, tail limits and single-line code truncation.
-func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...*ToolViews) []string {
-	var provider tooldetail.Provider
-	if tools := at(providers, 0); tools != nil {
-		provider = tools.FullDetail
+func ToolResultRows(item view.Item, theme config.Theme, width int) []string {
+	if item.Display != nil && IsTool(item.Role) {
+		return DisplayDetail(item, theme, width, nil, false).Lines
 	}
+	return nativeToolRows(item, theme, width)
+}
+
+func nativeToolRows(item view.Item, theme config.Theme, width int) []string {
 	return tooldetail.Render(item, theme, width, tooldetail.Hooks{
 		Line: func(text, color string, width int) []string {
 			var rows []string
@@ -62,10 +40,13 @@ func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...
 			return rows
 		},
 		Clean: Clean, CodeRows: codeRows, DiffRows: diffRows, DiffCounts: diffCounts,
-	}, provider)
+	})
 }
 
 func ToolResultTitle(item view.Item) string {
+	if item.Display != nil && IsTool(item.Role) {
+		return oneLine(item.ToolName)
+	}
 	if visualName(item.ToolName) == "filechange" {
 		return strings.TrimSpace(oneLine(item.ToolName + " " + toolPreview(item)))
 	}

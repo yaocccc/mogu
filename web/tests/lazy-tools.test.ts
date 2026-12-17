@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { markRaw } from 'vue'
 import { install as tools } from '@/features/tools'
 import { install as inspector } from '@/features/inspector'
-import { install as worker } from '@/features/worker'
+import { install as plugins } from '@/features/plugins'
 import ToolGroup from '@/features/transcript/ToolGroup.vue'
 import { Methods, type Item } from '@/protocol/types'
 import * as transport from '@/stores/connection'
@@ -12,7 +12,7 @@ import { historyViewport } from '@/stores/sessionHistory'
 import { closeInspector, ui } from '@/stores/ui'
 import { flush, snapshot } from './helpers'
 
-beforeAll(() => { tools(); worker(); inspector() })
+beforeAll(() => { tools(); plugins(); inspector() })
 afterEach(() => {
   closeInspector()
   sessions.tabs = []
@@ -21,14 +21,15 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function show(item: Item) {
+function show(item: Item | Item[]) {
+  const list = Array.isArray(item) ? item : [item]
   const call = vi.spyOn(transport, 'call')
   transport.connection.state = 'open'
-  const snap = markRaw({ ...snapshot('s', 3, [item]), itemBase: 41 })
+  const snap = markRaw({ ...snapshot('s', 3, list), itemBase: 41 })
   sessions.tabs = [{ id: 't', phase: 'ready', session: 's', snapshot: snap } as Tab]
   sessions.activeId = 't'
   const tab = activeTab.value!
-  const group = mount(ToolGroup, { props: { id: item.id, items: snap.items, tab, session: 's', readonly: false } })
+  const group = mount(ToolGroup, { props: { id: list[0].id, items: snap.items, tab, session: 's', readonly: false } })
   return { group, tab, call }
 }
 
@@ -70,9 +71,9 @@ describe('tools in a lazy window', () => {
     pane.unmount(); group.unmount()
   })
 
-  it('opens a specialized inspector directly and retries invalid content without widening the card', async () => {
+  it('opens a display inspector directly and retries invalid content without widening the card', async () => {
     const base = { id: 'ask', role: 'tool', toolName: 'ask_question', hasResult: true }
-    const { group, call } = show({ ...base, toolSummary: true, toolHint: 'question hint', text: 'answer preview' })
+    const { group, call } = show({ ...base, toolSummary: true, display: { plugin: '@host', title: [{ text: 'question hint · answer preview' }] } })
     expect(group.text()).toContain('question hint · answer preview')
     call.mockResolvedValueOnce(chunk({ ...base, id: 'wrong', text: 'another tool' }))
     await group.get('[data-testid="tool-view"]').trigger('click')
@@ -80,7 +81,7 @@ describe('tools in a lazy window', () => {
     const pane = mount(page.component, { props: page.props })
     await flush(12)
     expect(pane.text()).not.toContain('another tool')
-    call.mockResolvedValueOnce(chunk({ ...base, arguments: { question: 'full question' } }))
+    call.mockResolvedValueOnce(chunk({ ...base, display: { plugin: '@host', detail: [{ kind: 'text', text: 'full question' }] } }))
     await pane.get('[data-testid="tool-load"] button').trigger('click')
     await flush(12)
     expect(pane.text()).toContain('full question')
@@ -88,15 +89,45 @@ describe('tools in a lazy window', () => {
     pane.unmount(); group.unmount()
   })
 
-  it('keeps a plan foldable even before it has steps', async () => {
-    const base = { id: 'plan', role: 'tool', toolName: 'update_plan', hasResult: true }
-    const { group, call } = show({ ...base, toolSummary: true, toolHint: 'steps', text: 'updated' })
+  it.each([false, true])('uses native details for a display with reserved rows (flag in summary: %s)', async flag => {
+    const base = { id: 'jobs', role: 'tool', toolName: 'jobs', hasResult: true }
+    const display = { plugin: 'scheduler', title: [{ text: 'batch' }], genericDetail: flag }
+    const { group, call } = show({ ...base, display, toolSummary: true })
+    expect(group.get('[data-display-source]').text()).toBe('scheduler')
     expect(call).not.toHaveBeenCalled()
-    call.mockResolvedValueOnce(chunk({ ...base, arguments: { steps: [{ goal: 'first step', status: 'completed' }] } }))
-    await group.get('[data-testid="tool-toggle"]').trigger('click')
+    call.mockResolvedValueOnce(chunk({
+      ...base, text: '{"out":"<script>"}', arguments: '{"nested":[1]}', details: { result: 'ok' },
+      display: { ...display, genericDetail: true, detail: [{ kind: 'list', rows: [{
+        spans: [{ text: 'reserved row' }], open: { kind: 'subsession', task: 3 },
+      }] }] },
+    }))
+    await group.get('[data-testid="tool-view"]').trigger('click')
+    const page = ui.inspector[0]
+    const pane = mount(page.component, { props: page.props })
     await flush(12)
-    expect(group.get('[data-testid="tool-body"]').text()).toContain('first step')
-    expect(call).toHaveBeenCalledTimes(1)
+    expect(call.mock.calls).toEqual([[Methods.SessionItemChunk, { session: 's', revision: 3, index: 41, offset: 0 }]])
+    expect(pane.get('[data-testid="tool-detail-output"]').text()).toBe('{\n  "out": "<script>"\n}')
+    expect(pane.find('script,[data-display-raw],[data-subsession-task]').exists()).toBe(false)
+    expect(pane.text()).not.toContain('reserved row')
+    await pane.findAll('button').find(b => b.text() === 'Arguments')!.trigger('click')
+    expect(pane.text()).toContain('"nested": [\n    1')
+    expect(group.get('[data-display-source]').text()).toBe('scheduler')
+    pane.unmount(); group.unmount()
+  })
+
+  it('folds projected summary rows without fetching the full item', async () => {
+    const { group, call } = show({
+      id: 'lint', role: 'tool', toolName: 'lint', hasResult: true, toolSummary: true,
+      display: { plugin: '@host', title: [{ text: 'findings' }], blocks: [
+        { kind: 'list', rows: [{ spans: [{ text: 'first finding', tone: 'muted' }] }] },
+      ] },
+    })
+    expect(group.text()).not.toContain('first finding')
+    await group.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(group.get('[data-testid="tool-body"]').text()).toContain('first finding')
+    expect(group.get('li .text-muted').text()).toBe('first finding')
+    expect(group.get('li').find('.line-through').exists()).toBe(false)
+    expect(call).not.toHaveBeenCalled()
     group.unmount()
   })
 
@@ -123,22 +154,85 @@ describe('tools in a lazy window', () => {
     group.unmount()
   })
 
-  it('keeps a live worker visible without fetching on its auto-close timer, then loads tasks on demand', async () => {
+  it('auto-closes a live display without fetching and loads its details on demand', async () => {
     vi.useFakeTimers()
-    const base = { id: 'worker', role: 'tool', toolName: 'worker' }
-    const { group, call, tab } = show({ ...base, running: true, arguments: { task: { title: 'live task' } } })
-    expect(group.text()).toContain('live task')
-    const item = { ...base, toolSummary: true, hasResult: true, toolHint: 'batch', text: 'finished' }
+    const base = { id: 'review', role: 'tool', toolName: 'review' }
+    const display = (text: string): NonNullable<Item['display']> => ({
+      plugin: 'demo', expanded: true, title: [{ text: 'review progress' }],
+      blocks: [{ kind: 'list', rows: [{ spans: [{ text }] }] }],
+    })
+    const { group, call, tab } = show({ ...base, running: true, display: display('live row') })
+    expect(group.get('li').text()).toBe('live row')
+    const item = { ...base, toolSummary: true, hasResult: true, display: display('finished row') }
     tab.snapshot = markRaw(snapshot('s', 3, [item]))
     await group.setProps({ items: [item] })
+    expect(group.get('li').text()).toBe('finished row')
     await vi.advanceTimersByTimeAsync(3100)
-    expect(group.text()).toContain('batch · finished')
+    expect(group.text()).toContain('review progress')
+    expect(group.find('li').exists()).toBe(false)
+    await group.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(group.get('li').text()).toBe('finished row')
     expect(call).not.toHaveBeenCalled()
-    call.mockResolvedValueOnce(chunk({ ...base, hasResult: true, details: { kind: 'worker-ui', tasks: [{ title: 'recorded task', status: 'completed' }] } }))
-    await group.get('[data-testid="worker-toggle"]').trigger('click')
+    call.mockResolvedValueOnce(chunk({ ...base, hasResult: true, display: {
+      ...item.display, detail: [{ kind: 'text', text: 'full report' }],
+    } }))
+    await group.get('[data-testid="tool-view"]').trigger('click')
+    const page = ui.inspector[0]
+    const pane = mount(page.component, { props: page.props })
     await flush(12)
-    expect(group.get('[data-testid="worker-task"]').text()).toContain('recorded task')
+    expect(pane.text()).toContain('full report')
     expect(call).toHaveBeenCalledTimes(1)
-    group.unmount()
+    pane.unmount(); group.unmount()
+  })
+  it('keeps the original lazy preview on folded rows after the full tool loads, is inspected or remounts', async () => {
+    const plan = { id: 'plan', role: 'tool', toolName: 'update_plan', hasResult: true }
+    const bash = { id: 'sh', role: 'tool', toolName: 'bash', hasResult: true }
+    const stubs = [
+      { ...plan, toolSummary: true, toolHint: '3 steps', text: '1/3 done' },
+      { ...bash, toolSummary: true, toolHint: 'make check', text: 'ok' },
+    ]
+    const { group, tab, call } = show(stubs)
+    await group.get('[data-testid="tool-group-toggle"]').trigger('click')
+    const row = (tool: string) => group.get(`[data-tool="${tool}"]`)
+    const folded = (tool: string) => ({
+      summary: row(tool).get('[data-testid="tool-summary"]').text(),
+      title: row(tool).get('[data-testid="tool-toggle"]').attributes('title'),
+    })
+    expect(folded('update_plan')).toEqual({ summary: '3 steps · 1/3 done', title: '3 steps · 1/3 done' })
+    expect(folded('bash')).toEqual({ summary: 'make check · ok', title: 'make check · ok' })
+
+    const steps = [{ step: 'Inspect cards', status: 'completed' }, { step: 'Fix fold', status: 'in_progress' }, { step: 'Verify', status: 'pending' }]
+    call.mockResolvedValueOnce(chunk({ ...plan, arguments: { explanation: 'why', steps }, text: 'Plan updated' }))
+    await row('update_plan').get('[data-testid="tool-toggle"]').trigger('click')
+    await flush(12)
+    expect(row('update_plan').get('[data-testid="tool-body"]').text()).toContain('Plan updated')
+    expect(row('update_plan').get('[data-testid="tool-body"]').text()).toContain('"steps": [')
+    await row('update_plan').get('[data-testid="tool-toggle"]').trigger('click')
+    expect(row('update_plan').find('[data-testid="tool-body"]').exists()).toBe(false)
+    expect(folded('update_plan')).toEqual({ summary: '3 steps · 1/3 done', title: '3 steps · 1/3 done' })
+    await row('update_plan').get('[data-testid="tool-toggle"]').trigger('click')
+    expect(row('update_plan').get('[data-testid="tool-body"]').text()).toContain('Plan updated')
+    await row('update_plan').get('[data-testid="tool-toggle"]').trigger('click')
+
+    // Inspecting directly loads the full bash call; the folded row keeps its preview.
+    call.mockResolvedValueOnce(chunk({ ...bash, arguments: { command: 'make check all' }, text: 'full output' }))
+    await row('bash').get('[data-testid="tool-view"]').trigger('click')
+    const page = ui.inspector[0]
+    const pane = mount(page.component, { props: page.props })
+    await flush(12)
+    expect(pane.text()).toContain('make check all')
+    expect(folded('bash')).toEqual({ summary: 'make check · ok', title: 'make check · ok' })
+    await row('bash').get('[data-testid="tool-toggle"]').trigger('click')
+    expect(row('bash').get('[data-testid="tool-body"]').text()).toContain('full output')
+    await row('bash').get('[data-testid="tool-toggle"]').trigger('click')
+    expect(folded('bash')).toEqual({ summary: 'make check · ok', title: 'make check · ok' })
+    pane.unmount(); group.unmount()
+
+    const again = mount(ToolGroup, { props: { id: 'plan', items: tab.snapshot!.items, tab, session: 's', readonly: false } })
+    const remounted = (tool: string) => again.get(`[data-tool="${tool}"] [data-testid="tool-summary"]`).text()
+    expect(remounted('update_plan')).toBe('3 steps · 1/3 done')
+    expect(remounted('bash')).toBe('make check · ok')
+    expect(call).toHaveBeenCalledTimes(2)
+    again.unmount()
   })
 })

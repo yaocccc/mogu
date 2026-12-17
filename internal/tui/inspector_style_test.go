@@ -25,9 +25,48 @@ func TestToolInspectorStyles(t *testing.T) {
 	}
 }
 
+func TestDisplayHeaderInspect(t *testing.T) {
+	item := resolvedItem()
+	item.Display.Plugin = item.ToolName
+	item.Display.Timer = &view.DisplayTimer{StartedAt: 1000, FinishedAt: 15000}
+	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+		m, tb := inspectorFixture(t, 160, 40, false, item)
+		m.opts.Theme.MessageStyle, tb.dirty = style, true
+		x, y := cellOf(t, m, "fixture CARD")
+		mustNotContain(t, m, "[fixture]")
+		root, task := inspectTarget(t, m, false), inspectTarget(t, m, true)
+		_, first := cellOf(t, m, "ROW")
+		require.That(t, root.y == y && root.x > x && task.y == first && first > y, style, root, task)
+		clickDrain(t, m, x, y)
+		mustContain(t, m, "[fixture]")
+		mustNotContain(t, m, "ROW")
+		clickDrain(t, m, x, y)
+		clickInspectTarget(t, m, true)
+		mustContain(t, m, "INTRO")
+		m.closeInspector()
+		clickInspectTarget(t, m, false)
+		mustContain(t, m, "DetailFold", "[fixture]")
+	}
+
+	m, d, _, script := childSession(t, 160, 40)
+	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: []view.Item{item}, Ended: true}))
+	clickTaskRow(t, m)
+	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	m.inspector.child.toggleTools()
+	x, y := cellOf(t, m, "fixture CARD")
+	for ; x < m.width; x++ {
+		if b, open, _ := m.paneTarget(x, y); open && b.ID == item.ID {
+			clickDrain(t, m, x, y)
+			mustContain(t, m, "DetailFold", "[fixture]")
+			return
+		}
+	}
+	t.Fatal("no inspector button on the nested card header")
+}
+
 func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	t.Helper()
-	m, tb := inspectorFixture(t, w, 40, false, writeTool(), workerTool())
+	m, tb := inspectorFixture(t, w, 40, false, writeTool(), childTool())
 	m.opts.Theme.MessageStyle = style
 	tb.dirty = true
 	rect := inspectTarget(t, m, false)
@@ -56,8 +95,8 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	clickCell(m, rect.x, rect.y)
 	require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
 
-	// Worker tasks keep their own buttons, on the task header row.
-	m2, _ := inspectorFixture(t, w, 40, false, workerTool())
+	// Child tasks keep their own buttons, on the task header row.
+	m2, _ := inspectorFixture(t, w, 40, false, childTool())
 	m2.opts.Theme.MessageStyle = style
 	m2.cur.dirty = true
 	task := inspectTarget(t, m2, true)
@@ -67,9 +106,9 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	require.Thatf(t, m2.inspector.itemID != "", "%s/%d: task click did not open the inspector", style, w)
 }
 
-// The Worker recording pane finds its borderless buttons the same way.
-func TestWorkerPaneInspectorBorderless(t *testing.T) {
-	m, d, _, script := workerSession(t, 160, 40)
+// The Child recording pane finds its borderless buttons the same way.
+func TestChildPaneInspectorBorderless(t *testing.T) {
+	m, d, _, script := childSession(t, 160, 40)
 	m.opts.Theme.MessageStyle = config.MessageStyle3
 	items := append(childItems(1), view.Item{ID: "w1", Role: "tool", ToolName: "write", MessageIndex: 3, HasResult: true, Text: "Wrote file",
 		Arguments: raw(map[string]string{"path": "/tmp/child.go", "content": "package child\n"})},

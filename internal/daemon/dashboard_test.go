@@ -259,7 +259,11 @@ func TestDashboardFailureNewDayShutdown(t *testing.T) {
 // only aggregates in Mogu's state directory, and a restarted daemon paints
 // from that cache before any scan finishes.
 func TestDashboardRealScanAndCache(t *testing.T) {
-	f := setupDashboard(t, nil, nil, time.Hour)
+	t.Cleanup(daemon.SetDashboard(nil, nil, time.Hour))
+	f := setupWith(t, "", func(c *daemon.Config) {
+		c.StateDir = filepath.Join(c.Cwd, "state")
+		daemon.EnableWorkerUsageExample(t, c)
+	})
 	now := time.Now()
 	dir := filepath.Join(f.agent, "sessions", "p")
 	require.NoError(t, os.MkdirAll(dir, 0700))

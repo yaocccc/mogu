@@ -10,6 +10,20 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestEmptyPluginToolViews(t *testing.T) {
+	var zero pluginBridge
+	r := zero.toolViews()
+	require.That(t, r != nil && r == (*pluginBridge)(nil).toolViews())
+	require.That(t, r.Has("codex", "worker") && !r.Has("pi", "worker"))
+	// Without plugins these tools fall back to generic tool rendering on both drivers.
+	for _, name := range []string{"update_plan", "ask_question", "web_search", "fetch_content", "get_search_content",
+		"source_check", "web_enable", "obs_recall"} {
+		require.That(t, !r.Has("pi", name) && !r.Has("codex", name), name)
+		name = "functions." + name
+		require.That(t, !r.Has("pi", name) && !r.Has("codex", name), name)
+	}
+}
+
 func TestPluginSettingsWaitAndShutdown(t *testing.T) {
 	s, err := New(Config{Token: "test", StateDir: filepath.Join(t.TempDir(), "state"), BackendConfigs: []BackendConfig{}, NoPlanUsage: true})
 	require.NoError(t, err)

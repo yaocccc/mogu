@@ -99,8 +99,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	case l.toast.contains(mx, y), l.latest.contains(mx, y):
 		return pointerHand
-	case l.plan.contains(mx, y):
-		return targetPointer(y == l.plan.y)
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		return pointerHand
 	}

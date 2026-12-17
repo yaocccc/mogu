@@ -1,0 +1,52 @@
+{
+  "driver": ["codex"],
+  "tool": "worker",
+  "when": {"path":"details.kind","eq":"worker-ui"},
+  "card": {
+    "title": {"path":"arguments.title","default":"Collaboration"},
+    "badge": [{"count":"details.tasks","where":{"path":".status","eq":"completed"}},"/",{"count":"details.tasks"}," completed"],
+    "blocks": [
+      {
+        "kind": "list",
+        "each": "details.tasks",
+        "max_rows": 6,
+        "row": {
+          "spans": {"first":[{"path":".title"},{"path":".taskId"},{"path":".mode"}]},
+          "meta": {"path":".status","map":{
+            "completed":{"text":"✓ Completed","tone":"success"},
+            "running":{"text":"● Running","tone":"accent"},
+            "queued":{"text":"○ Queued","tone":"muted"},
+            "failed":{"text":"✗ Failed","tone":"danger"},
+            "cancelled":{"text":"■ Cancelled","tone":"muted"},
+            "unknown":{"text":"? Unknown","tone":"warning"}
+          }}
+        }
+      }
+    ]
+  },
+  "detail": [
+    {"kind": "heading", "text": {"path":"arguments.title","default":"Collaboration"}},
+    {
+      "kind": "list",
+      "each": "details.tasks",
+      "row": {
+        "spans": {"first":[{"path":".title"},{"path":".mode"}],"bold":true},
+        "meta": {"path":".status"},
+        "blocks": [
+          {"kind":"field","label":"Thread","value":{"path":".taskId","code":true}},
+          {"kind":"field","label":"Model","value":{"path":".modelId"}},
+          {"kind":"field","label":"Reasoning effort","value":{"path":".thinking"}},
+          {"kind":"field","label":"Objective","value":{"path":".objective"}},
+          {
+            "kind": "section",
+            "title": "Result",
+            "blocks": [
+              {"kind":"list","each":".result.summary","row":{"spans":{"path":"."}}}
+            ]
+          }
+        ]
+      }
+    },
+    {"kind": "output"}
+  ]
+}

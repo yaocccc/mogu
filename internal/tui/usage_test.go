@@ -81,16 +81,11 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		m.opts.SidebarRight = right
 		m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 		focusLive(t, m, d, "a")
-		enableTodos(m)
-		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-			meta.Plan = []view.PlanStep{{ID: "1", Goal: "alpha", Status: "in_progress"}, {ID: "2", Goal: "beta", Status: "pending"}}
-		})
 		setFooter(m, fixtureFooter())
 		x, y := usageRow(t, m)
 		rows := strings.Split(screen(m), "\n")
-		// A plan in the main pane must not insert a divider above the footer.
+		// The footer sits directly below the sidebar content without a divider.
 		require.That(t, !strings.Contains(ansi.Cut(rows[y-1], x, x+10), "─"), rows[y-1])
-		mustContain(t, m, "beta")
 		// The row never restyles on hover; the detail waits for the delay.
 		before := m.View().Content
 		cmd := m.update(tea.MouseMotionMsg{X: x + 2, Y: y})

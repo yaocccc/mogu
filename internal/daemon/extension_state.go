@@ -36,10 +36,11 @@ func (s *Server) refreshBackendSubscriptions() {
 		}
 		next = append(next, decl)
 	}
-	if slices.Equal(prev, next) {
-		return
+	if !slices.Equal(prev, next) {
+		s.plugins.backend.Store(&next)
 	}
-	s.plugins.backend.Store(&next)
+	// A tool-view reload can change transcript projections even if the
+	// backend allowlist is identical. Actors check the registry identity.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, h := range s.handles {
@@ -53,10 +54,11 @@ func (s *Server) refreshBackendSubscriptions() {
 // Only the handle actor accesses the cache. Tool views follow the current
 // projection; RPC streams are additionally pinned to the live writer.
 type handleExtensions struct {
-	client *rpc.Client
-	epoch  uint64
-	config *extensionConfig
-	byKey  map[string]*extensionStream
+	display toolProjection
+	client  *rpc.Client
+	epoch   uint64
+	config  *extensionConfig
+	byKey   map[string]*extensionStream
 }
 
 type extensionStream struct {
@@ -85,7 +87,10 @@ func (h *handle) syncExtensions() {
 				old.cancel()
 			}
 		}
-		*e = handleExtensions{}
+		*e = handleExtensions{display: e.display}
+		if len(h.subs) == 0 {
+			e.display = toolProjection{}
+		}
 		return
 	}
 	sameWriter := e.client == client && e.epoch == h.routes.epoch
@@ -110,7 +115,7 @@ func (h *handle) syncExtensions() {
 			old.cancel()
 		}
 	}
-	*e = handleExtensions{client: client, epoch: h.routes.epoch, config: cfg, byKey: next}
+	*e = handleExtensions{display: e.display, client: client, epoch: h.routes.epoch, config: cfg, byKey: next}
 }
 
 func (h *handle) readExtension(decl *plugin.BackendSubscription) *extensionStream {

@@ -108,10 +108,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if m.pluginsAvailable() {
 			return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
 		}
-	case proto.EventPluginPlanChanged:
-		if m.pluginsAvailable() {
-			return updateJSON(f.Data, func(v proto.PluginPlan) { m.info.PlanPlacement = v.Placement })
-		}
 	case proto.EventDashboardChanged:
 		return updateJSON(f.Data, m.dashboardData)
 	case proto.EventSessionClosed:
@@ -195,7 +191,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		m.resetBinding(t)
 		t.dirty = true // A metadata-only patch can clear historical assistant stats.
 		t.comp = completion{}
-		for w := range m.workerPages {
+		for w := range m.childPages {
 			if w.session == t.session {
 				w.halted, w.pending = true, false
 			}
@@ -224,14 +220,11 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		t.preview = nil
 	}
 	phase := meta.Phase
-	if plan, _ := t.todoPlan(); len(plan) == 0 {
-		t.todoScroll, t.todoRows = 0, 0
-	}
-	cmd := t.syncPlan(t == m.cur)
+	var cmd tea.Cmd
 	if phase != t.phase && phase == proto.PhaseLive {
 		t.commandsLoaded = false // extensions may differ after a restart
 		if t == m.cur {
-			cmd = tea.Batch(cmd, m.loadCommands(t))
+			cmd = m.loadCommands(t)
 		}
 	}
 	t.phase = phase

@@ -2,22 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { Methods } from '@/protocol/types'
-import type { SessionInfo, SessionSummary, PlanStep } from '@/protocol/types'
+import type { SessionInfo, SessionSummary } from '@/protocol/types'
 import { bootTestPage, flush, info, scriptedSockets, snapshot, startTestDaemon } from '../../../tests/helpers'
 import {
   dirCandidates,
   keepHighlight,
   mergeRecents,
-  planVisible,
   projectIndex,
   ringDash,
   RING_RADIUS,
   stateOf,
-  stepTone,
   threadRows,
-  TODO_ROWS,
-  todoFocus,
-  todoScrollRow,
   unsavedLive,
   visibleRings,
 } from './history'
@@ -118,33 +113,6 @@ describe('projects', () => {
     expect(dirCandidates('/srv/', '/srv', ['.git', 'app'])).toEqual(['/srv/app/'])
     expect(dirCandidates('/srv/.c', '/srv', ['.cache'])).toEqual(['/srv/.cache/'])
     expect(dirCandidates('/', '/', ['etc'])).toEqual(['/etc/'])
-  })
-})
-
-describe('Todo and plan usage', () => {
-  it('shows non-empty plans even when all steps are done', () => {
-    expect(planVisible(undefined)).toBe(false)
-    expect(planVisible([])).toBe(false)
-    expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }])).toBe(true)
-    expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }, { id: '2', goal: 'b', status: 'pending' }])).toBe(true)
-  })
-
-  it('keeps the step in progress in sight, else the first not done', () => {
-    const step = (status: string, i: number) => ({ id: String(i), goal: 'g' + i, status })
-    const plan = (...st: string[]) => st.map(step)
-    expect(todoFocus([])).toBe(-1)
-    expect(todoFocus(plan('completed', 'completed', 'in_progress', 'pending'))).toBe(2)
-    expect(todoFocus(plan('completed', 'pending', 'pending'))).toBe(1)
-    expect(todoFocus(plan('completed', 'completed'))).toBe(1)
-    expect(TODO_ROWS).toBe(5)
-    // Center the focus unless the list starts or ends sooner.
-    expect(todoScrollRow(0, 8)).toBe(0)
-    expect(todoScrollRow(1, 8)).toBe(0)
-    expect(todoScrollRow(4, 8)).toBe(2)
-    expect(todoScrollRow(4, 8, 1)).toBe(4) // short viewport
-    expect(todoScrollRow(7, 8)).toBe(3) // never past the last whole page
-    expect(todoScrollRow(5, 4)).toBe(0) // fits: no scrolling
-    expect(todoScrollRow(-1, 8)).toBe(0)
   })
 })
 
@@ -1511,420 +1479,36 @@ describe('Sidebar component', () => {
     expect(ringDash(Number.NaN).offset).toBeCloseTo(c, 10)
   })
 
-  it('shows Todo for the active session on single lines with details on hover', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { features: ['pluginsV1'], planPlacement: 'floating' })
-    const TodoPanel = (await import('./TodoPanel.vue')).default
-    const tab = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
-    const long = 'Port the worker cards and the inspector, keeping the read-only recording view and the brief fallback page'
-    const plan = [
-      { id: '1', goal: 'Read', status: 'completed' },
-      { id: '2', goal: long, status: 'in_progress' },
-      { id: '3', goal: 'Verify', status: 'pending' },
-    ]
-    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { plan }))
-    expect(tab.snapshot?.meta.plan).toHaveLength(3)
-    const w = mount(TodoPanel, { attachTo: document.body })
-    const heading = w.get('[data-testid="todo-heading"]')
-    expect(heading.text()).toBe('2/3' + long)
-    expect(heading.attributes('aria-expanded')).toBe('false')
-    expect(heading.get('[data-testid="todo-current"]').classes()).toContain('truncate')
-    expect(heading.find('.animate-spin').exists()).toBe(false)
-    // The chevron leads the header, pointing right while collapsed.
-    expect(heading.element.firstElementChild?.getAttribute('data-testid')).toBe('todo-chevron')
-    expect(heading.get('[data-testid="todo-chevron"] svg').classes()).toContain('-rotate-90')
-    expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
-    await heading.trigger('click')
-    expect(heading.text()).toBe('2/3')
-    expect(heading.get('.text-accent').text()).toBe('2/3')
-    expect(heading.attributes('aria-expanded')).toBe('true')
-    const steps = w.findAll('[data-testid="todo-step"]')
-    expect(steps.map((s) => s.attributes('data-status'))).toEqual(['completed', 'in_progress', 'pending'])
-    expect(steps[0].find('svg.text-success').exists()).toBe(true)
-    expect(steps[1].find('.animate-spin').exists()).toBe(true)
-    // Only the markers and text distinguish the steps, not borders or fills.
-    for (const el of [w.get('[data-testid="todo-card"]'), heading, ...steps]) {
-      expect(el.classes().some(c => /^(hover:)?(bg-|border(-|$))/.test(c))).toBe(false)
-    }
-    expect(heading.element.firstElementChild?.getAttribute('data-testid')).toBe('todo-chevron')
-    expect(heading.get('[data-testid="todo-chevron"] svg').classes()).not.toContain('-rotate-90')
-    expect(steps[2].find('.border-dim').exists()).toBe(true)
-    const goals = w.findAll('[data-testid="todo-goal"]')
-    for (const g of goals) {
-      expect(g.classes()).toContain('truncate')
-      expect(g.classes()).not.toContain('line-through')
-      expect(g.classes()).not.toContain('line-clamp-2')
-    }
-    expect(goals[0].classes()).toContain('text-muted')
-    expect(goals[1].classes()).toContain('text-fg')
-    expect(goals[1].classes()).toContain('font-semibold')
-    expect(goals[2].classes()).toContain('text-fg')
-    expect(stepTone('completed')).not.toMatch(/line-through/)
-
-    // Hover shows the full goal and status; leaving hides it.
-    await steps[1].element.parentElement!.parentElement!.dispatchEvent(new Event('mouseenter'))
-    await vi.advanceTimersByTimeAsync(350)
-    await nextTick()
-    let detail = document.querySelector('[data-testid="todo-detail"]')
-    expect(detail?.textContent).toContain(long)
-    expect(detail?.textContent).toMatch(/In progress|进行中/)
-    steps[1].element.parentElement!.parentElement!.dispatchEvent(new Event('mouseleave'))
-    await nextTick()
-    expect(document.querySelector('[data-testid="todo-detail"]')).toBeNull()
-    // A tap pins it (touch screens).
-    await steps[2].trigger('click')
-    await nextTick()
-    detail = document.querySelector('[data-testid="todo-detail"]')
-    expect(detail?.textContent).toMatch(/Pending|待开始/)
-
-    tab.snapshot = snapshot('h1', 2, [], { plan: [plan[0], plan[2]] })
-    await nextTick()
-    expect(heading.text()).toBe('1/2') // no step in progress: count only
-    expect(heading.attributes('aria-expanded')).toBe('true')
-    await heading.trigger('click')
-    expect(heading.text()).toBe('1/2') // don't substitute a pending goal
-    await heading.trigger('click')
-    tab.snapshot = snapshot('h1', 3, [], { plan: plan.map((s) => ({ ...s, status: 'completed' })) })
-    await nextTick()
-    expect(heading.text()).toBe('3/3')
-    expect(heading.find('[data-testid="todo-chevron"]').exists()).toBe(true) // completed plans still expand
-    expect(heading.find('.text-success svg').exists()).toBe(true)
-    expect(heading.attributes('aria-label')).toMatch(/^3\/3 · (Completed|已完成)$/)
-    expect(heading.attributes('aria-expanded')).toBe('false')
-    expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
-    await heading.trigger('click') // review while the summary is still visible
-    expect(w.findAll('[data-testid="todo-step"]')).toHaveLength(3)
-    await heading.trigger('click')
-    tab.snapshot = snapshot('h1', 4, [], { plan })
-    await nextTick()
-    expect(heading.attributes('aria-expanded')).toBe('true') // disclosure preference survives completion
-    await heading.trigger('click')
-    expect(heading.text()).toBe('2/3' + long)
-    expect(heading.attributes('aria-expanded')).toBe('false')
-    // A blank goal has no summary; the first in-progress step gets one line.
-    tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: '  ', status: 'in_progress' }, { id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }] })
-    await nextTick()
-    expect(heading.text()).toBe('1/2')
-    tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }, { id: 'c', goal: 'later', status: 'in_progress' }] })
-    await nextTick()
-    expect(heading.text()).toBe('1/2two lines')
-    // Out of order: show the running step's index, not the number done + 1.
-    tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'pending' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'in_progress' }, { id: 'd', goal: 'D', status: 'pending' }] })
-    await nextTick()
-    expect(heading.text()).toBe('3/4C')
-    // Three done, fourth running: n/n but still a live heading.
-    tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'completed' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'completed' }, { id: 'd', goal: '同步双语文档', status: 'in_progress' }] })
-    await nextTick()
-    expect(heading.text()).toBe('4/4同步双语文档')
-    tab.snapshot = snapshot('h1', 5, [], { plan: [] })
-    await nextTick()
-    expect(w.find('[data-testid="todo"]').exists()).toBe(false)
-    w.unmount()
-  })
-
-  it('selects the first valid todos renderer by session, not key, plugin flag or legacy placement', async () => {
-    const env = await boot()
-    const { install } = await import('./index')
-    install()
-    const Region = (await import('@/ui/Region.vue')).default
-    const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
-    const step = { id: 'a', goal: 'Public task', status: 'in_progress' }
-    const view = (key: string, data: unknown) => ({ key, renderer: 'todos', revision: 1, data })
-    const other = { ...view('other', { steps: [step] }), renderer: 'unknown' }
-    const legacy = [{ ...step, goal: 'Legacy task' }]
-    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, [], { plan: legacy, extensions: [other] }))
-    const bottom = mount(Region, { props: { id: 'composer.above' } })
-    const todo = '[data-testid="todo"]'
-    expect(bottom.find(todo).exists()).toBe(false)
-
-    const invalid = [
-      null, [], {}, { steps: null }, { steps: [null] }, { steps: [step, step] },
-      ...[{ id: '' }, { id: 1 }, { goal: '' }, { goal: {} }, { status: 'invalid' }].map(bad => ({ steps: [{ ...step, ...bad }] })),
-      { steps: [step], extra: '宽'.repeat(5500) }, // UTF-8 > 16 KiB
-    ].map((data, i) => view('bad.' + i, data))
-    tab.snapshot = snapshot('a', 2, [], { extensions: invalid })
-    await nextTick()
-    expect(bottom.find(todo).exists()).toBe(false)
-    const first = view('arbitrary.key', { steps: [{ ...step, goal: '\x1b[31m<img src=x>\x00' }] })
-    const next = view('another.key', { steps: [step] })
-    tab.snapshot = snapshot('a', 3, [], { extensions: [other, ...invalid, first, next] })
-    await nextTick()
-    expect(bottom.findAll(todo)).toHaveLength(1)
-    expect(bottom.get(todo).text()).toBe('1/1<img src=x>')
-    expect(bottom.find('img').exists()).toBe(false)
-
-    // A valid empty view clears both the next candidate and legacy fallback.
-    env.daemonStore.daemon.info = info({ features: ['pluginsV1'], planPlacement: 'sidebar' })
-    tab.snapshot = snapshot('a', 4, [], { plan: legacy, extensions: [next] })
-    await nextTick()
-    expect(bottom.get(todo).text()).toBe('1/1Public task')
-    tab.snapshot = snapshot('a', 5, [], { plan: legacy, extensions: [view('clear', { steps: [] }), next] })
-    await nextTick()
-    expect(bottom.find(todo).exists()).toBe(false)
-    tab.snapshot = snapshot('a', 6, [], { plan: legacy, extensions: [other] })
-    await nextTick()
-    expect(bottom.get(todo).text()).toBe('1/1Legacy task')
-    tab.snapshot = snapshot('a', 7, [])
-    await nextTick()
-    expect(bottom.find(todo).exists()).toBe(false)
-    bottom.unmount()
-  })
-
-  it('hides a completed plan a few seconds later, per session and plan content', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false })
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
-    const TodoPanel = (await import('./TodoPanel.vue')).default
-    const { PLAN_LINGER_MS, setTodosExpanded } = await import('./todos')
-    const a = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
-    const done = [{ id: '1', goal: 'Read', status: 'completed' }, { id: '2', goal: 'Write', status: 'completed' }]
-    const withTodos = (id: string, revision: number, steps: PlanStep[]) => snapshot(id, revision, [], {
-      extensions: [{ key: 'fixture.state', renderer: 'todos', revision, data: { steps } }],
-    })
-    await env.reply(Methods.SessionSubscribe, withTodos('h1', 1, [done[0], { ...done[1], status: 'in_progress' }]))
-    const b = env.sessions.openSession({ session: 'h2', cwd: '/home/u/proj' })!
-    await env.reply(Methods.SessionSubscribe, withTodos('h2', 1, done))
-    env.sessions.sessions.activeId = a.id
-    setTodosExpanded(a, true)
-    let w = mount(TodoPanel, { attachTo: document.body })
-    await nextTick()
-    const shown = () => w.find('[data-testid="todo"]').exists()
-    expect(shown()).toBe(true)
-    // The last step running is not complete: no countdown.
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
-    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
-    await nextTick()
-    expect(shown()).toBe(true)
-
-    // Completes; an unrelated refresh with the same steps keeps the countdown.
-    a.snapshot = withTodos('h1', 2, done)
-    await nextTick()
-    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS - 1000)
-    a.snapshot = withTodos('h1', 3, done.map(s => ({ ...s })))
-    // Remounting the panel in the same tab does not restart the countdown either.
-    w.unmount()
-    w = mount(TodoPanel, { attachTo: document.body })
-    await nextTick()
-    expect(shown()).toBe(true)
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
-    await vi.advanceTimersByTimeAsync(1000)
-    await nextTick()
-    expect(shown()).toBe(false)
-
-    // The other session was complete on arrival, so it has no summary.
-    env.sessions.sessions.activeId = b.id
-    await nextTick()
-    expect(shown()).toBe(false)
-
-    // A changed plan shows again with the same disclosure state.
-    env.sessions.sessions.activeId = a.id
-    a.snapshot = withTodos('h1', 4, [...done, { id: '3', goal: 'Ship', status: 'pending' }])
-    await nextTick()
-    expect(shown()).toBe(true)
-    expect(w.get('[data-testid="todo-heading"]').attributes('aria-expanded')).toBe('true')
-    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
-    await nextTick()
-    expect(shown()).toBe(true)
-    w.unmount()
-  })
-
-  it('summarizes only a completion seen in the active tab', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: false })
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
-    const TodoPanel = (await import('./TodoPanel.vue')).default
-    const { PLAN_LINGER_MS } = await import('./todos')
-    const done = [{ id: '1', goal: 'Read', status: 'completed' }, { id: '2', goal: 'Write', status: 'completed' }]
-    const running = [done[0], { ...done[1], status: 'in_progress' }]
-    const withTodos = (id: string, revision: number, steps?: PlanStep[]) => snapshot(id, revision, [], steps ? {
-      extensions: [{ key: 'fixture.state', renderer: 'todos', revision, data: { steps } }],
-    } : {})
-    const a = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
-    await env.reply(Methods.SessionSubscribe, withTodos('h1', 1, running))
-    const b = env.sessions.openSession({ session: 'h2', cwd: '/home/u/proj' })!
-    await env.reply(Methods.SessionSubscribe, withTodos('h2', 1))
-    env.sessions.sessions.activeId = b.id
-    const w = mount(TodoPanel, { attachTo: document.body })
-    await nextTick()
-    const shown = () => w.find('[data-testid="todo"]').exists()
-    expect(shown()).toBe(false)
-    // The first view arrives already complete: nothing to summarize.
-    b.snapshot = withTodos('h2', 2, done)
-    await nextTick()
-    expect(shown()).toBe(false)
-
-    // A completes in the background: entering it shows nothing either.
-    a.snapshot = withTodos('h1', 2, done)
-    env.sessions.sessions.activeId = a.id
-    await nextTick()
-    expect(shown()).toBe(false)
-
-    // Seen running, then completed: a short summary.
-    a.snapshot = withTodos('h1', 3, running)
-    await nextTick()
-    expect(shown()).toBe(true)
-    a.snapshot = withTodos('h1', 4, done)
-    await nextTick()
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('2/2')
-    // Leaving within the linger and coming back does not show it again.
-    env.sessions.sessions.activeId = b.id
-    await nextTick()
-    env.sessions.sessions.activeId = a.id
-    await nextTick()
-    expect(shown()).toBe(false)
-    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
-    await nextTick()
-    expect(shown()).toBe(false)
-
-    // Reopened and completed again: summarized again, then hidden.
-    a.snapshot = withTodos('h1', 5, [...done, { id: '3', goal: 'Ship', status: 'in_progress' }])
-    await nextTick()
-    expect(shown()).toBe(true)
-    a.snapshot = withTodos('h1', 6, [...done, { id: '3', goal: 'Ship', status: 'completed' }])
-    await nextTick()
-    expect(shown()).toBe(true)
-    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS)
-    await nextTick()
-    expect(shown()).toBe(false)
-    w.unmount()
-  })
-
-  it('keeps the todo disclosure per tab: a new tab starts collapsed', async () => {
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
-    const TodoPanel = (await import('./TodoPanel.vue')).default
-    const { todosExpanded } = await import('./todos')
-    const running = (id: string) => snapshot(id, 1, [], {
-      extensions: [{ key: 'fixture.state', renderer: 'todos', revision: 1, data: { steps: [{ id: '1', goal: 'Go ' + id, status: 'in_progress' }] } }],
-    })
-    const a = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
-    await env.reply(Methods.SessionSubscribe, running('h1'))
-    const b = env.sessions.openSession({ session: 'h2', cwd: '/home/u/proj' })!
-    await env.reply(Methods.SessionSubscribe, running('h2'))
-    env.sessions.sessions.activeId = a.id
-    const w = mount(TodoPanel, { attachTo: document.body })
-    await nextTick()
-    const heading = () => w.get('[data-testid="todo-heading"]')
-    expect(heading().attributes('aria-expanded')).toBe('false')
-    await heading().trigger('click')
-    expect(heading().attributes('aria-expanded')).toBe('true')
-
-    env.sessions.sessions.activeId = b.id
-    await nextTick()
-    expect(heading().text()).toContain('Go h2')
-    expect(heading().attributes('aria-expanded')).toBe('false')
-
-    env.sessions.sessions.activeId = a.id
-    await nextTick()
-    expect(heading().attributes('aria-expanded')).toBe('true')
-    expect(todosExpanded(b)).toBe(false)
-
-    // Closing a tab drops its disclosure state.
-    env.sessions.closeSession(a.id)
-    await nextTick()
-    expect(todosExpanded(a)).toBe(false)
-    w.unmount()
-  })
-
-  it('shows only the active plan above the working line, ignoring legacy position preferences', async () => {
+  it('keeps composer rows free of both legacy plans and todos extension views', async () => {
     const env = await boot([], { features: ['pluginsV1'], planPlacement: 'floating' })
     const { install } = await import('./index')
     install()
-    // Stand-ins for the other composer.above rows at their real orders.
-    const { registerRegion } = await import('@/ext')
-    const { defineComponent, h } = await import('vue')
-    const row = (id: string) => defineComponent(() => () => h('div', { 'data-testid': id }))
-    const stubs = [['notice', 60], ['handoff', 190], ['working', 200]].map(([id, order]) => registerRegion('composer.above', row(id as string), { order: order as number }))
-    const { loadUIPrefs } = await import('@/stores/ui')
     const { loadPref, savePref } = await import('@/stores/prefs')
-    const Sidebar = (await import('./Sidebar.vue')).default
-    const Transcript = (await import('@/features/transcript/TranscriptView.vue')).default
-    const Region = (await import('@/ui/Region.vue')).default
-    const open = async (session: string, goal: string) => {
-      const tab = env.sessions.openSession({ session, cwd: '/home/u/proj' })!
-      const plan = [{ id: '1', goal, status: 'in_progress' }]
-      await env.reply(Methods.SessionSubscribe, snapshot(session, 1, [], { plan }))
-      return tab
-    }
-    const first = await open('a', '\x1b[31m第一步')
-    const sidebar = mount(Sidebar)
-    const chat = mount(Transcript, { props: { items: [], session: 'a', readonly: false } })
-    const main = document.createElement('main')
-    Object.defineProperty(main, 'clientHeight', { value: 200 })
-    const bottom = mount(Region, { props: { id: 'composer.above' }, attachTo: main })
-    const todo = '[data-testid="todo"]'
-    const heading = '[data-testid="todo-heading"]'
-    const placement = () => [bottom, chat, sidebar].map(w => w.findAll(todo).length)
-    const plugin = async (placement: string) => {
-      env.sock().event('plugins.planChanged', { placement })
-      await nextTick()
-    }
-    for (const oldPosition of ['topRight', 'sidebar', 'future']) {
-      savePref('todosPosition', oldPosition)
-      loadUIPrefs()
-      await nextTick()
-      expect(placement()).toEqual([1, 0, 0])
-      expect(loadPref('todosPosition', '')).toBe(oldPosition)
-    }
-    expect(bottom.get(heading).text()).toBe('1/1第一步')
-    // Bottom todos sit directly above the working line, below other hints.
-    const order = [...bottom.element.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid'))
-      .filter(id => ['notice', 'handoff', 'todo', 'working'].includes(id!))
-    expect(order).toEqual(['notice', 'handoff', 'todo', 'working'])
-    await bottom.get(heading).trigger('click')
-    expect(bottom.get('[data-testid="todo-goal"]').text()).toBe('第一步')
-    expect(bottom.get('[data-testid="todo-list"]').attributes('style')).toContain('max-height: 28px')
-    await plugin('sidebar')
-    expect(placement()).toEqual([1, 0, 0])
-    expect(bottom.get(heading).text()).toBe('1/1')
-    expect(bottom.get(heading).attributes('aria-expanded')).toBe('true')
+    const { loadUIPrefs } = await import('@/stores/ui')
+    savePref('todosPosition', 'sidebar')
+    loadUIPrefs()
 
-    const second = await open('b', 'Other task')
-    await chat.setProps({ session: 'b' })
-    expect(bottom.get(todo).text()).toContain('Other task')
-    expect(bottom.get(todo).text()).not.toContain('第一步')
-    second.snapshot = snapshot('b', 2, [], { plan: [] })
+    const { registerRegion } = await import('@/ext')
+    const { h } = await import('vue')
+    const rows = [['notice', 60], ['handoff', 190], ['working', 200]] as const
+    const stubs = rows.map(([id, order]) =>
+      registerRegion('composer.above', { render: () => h('div', id) }, { order }))
+    const Region = (await import('@/ui/Region.vue')).default
+    const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
+    const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
+    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, [], { plan: steps }))
+    const bottom = mount(Region, { props: { id: 'composer.above' } })
+    expect(bottom.text()).toBe('noticehandoffworking')
+
+    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
+    tab.snapshot = snapshot('a', 2, [], {
+      extensions: [{ key: 'tasks', renderer: 'todos', revision: 1, data: { steps } }],
+    })
     await nextTick()
-    expect(placement()).toEqual([0, 0, 0])
-    env.sessions.activate(first.id)
-    await chat.setProps({ session: 'a' })
-    expect(bottom.get(todo).text()).toContain('第一步')
-    expect(bottom.get(heading).attributes('aria-expanded')).toBe('true')
-    for (const hidden of ['future', '']) {
-      await plugin(hidden)
-      expect(placement()).toEqual([0, 0, 0])
-      await plugin('floating')
-      expect(placement()).toEqual([1, 0, 0])
-    }
-    chat.unmount()
-    sidebar.unmount()
+    expect(bottom.text()).toBe('noticehandoffworking')
+    expect(loadPref('todosPosition', '')).toBe('sidebar')
     bottom.unmount()
     stubs.forEach(off => off())
-  })
-
-  it('ignores both plan placement sources without pluginsV1', async () => {
-    const env = await boot([], { planPlacement: 'floating' })
-    expect(env.daemonStore.planPlacement.value).toBe('')
-    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
-    expect(env.daemonStore.daemon.info?.planPlacement).toBe('floating')
-    expect(env.daemonStore.planPlacement.value).toBe('')
-  })
-
-  it('shows no legacy plan unless a plugin chooses a placement', async () => {
-    const env = await boot([], { features: ['pluginsV1'] })
-    const { install } = await import('./index')
-    install()
-    const Region = (await import('@/ui/Region.vue')).default
-    env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })
-    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, [], { plan: [{ id: '1', goal: 'Step', status: 'in_progress' }] }))
-    const bottom = mount(Region, { props: { id: 'composer.above' } })
-    const todo = '[data-testid="todo"]'
-    expect(env.daemonStore.planPlacement.value).toBe('')
-    expect(bottom.find(todo).exists()).toBe(false)
-    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
-    await nextTick()
-    expect(bottom.findAll(todo)).toHaveLength(1)
-    env.sock().event('plugins.planChanged', { placement: '' })
-    await nextTick()
-    expect(bottom.find(todo).exists()).toBe(false)
-    bottom.unmount()
   })
 
   it('appends new sidebar registrations after the divider and keeps offline positions', async () => {

@@ -29,6 +29,17 @@ async function mountRouteStatus(tab: Tab) {
   return mount(Status,{props:{tab}})
 }
 
+it.each([false, true])('opts into tool displays only when advertised (%s)', async supported => {
+  const env = await setup({ features: supported ? [...features, 'toolDisplayV1'] : features })
+  env.store.openSession({ session: 'h', logicalId: 'L' })
+  expect(env.sock().request(Methods.ClientEnableFeatures)?.params).toEqual({ features })
+  const params = env.pending(Methods.SessionSubscribe)?.params
+  expect(params).toMatchObject({ session: 'h', lazyToolDetails: true })
+  if (supported) expect(params).toHaveProperty('toolDisplay', true)
+  else expect(params).not.toHaveProperty('toolDisplay')
+  await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L' }))
+})
+
 describe('native handoff', () => {
   const native = [...features, 'nativeHandoff']
   const target = { routeId:'cx:m', backendId:'cx', backendName:'Codex', model:'m', provider:'test', name:'M', available:true, images:true, thinking:['low','high'] }

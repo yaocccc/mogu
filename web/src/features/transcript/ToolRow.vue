@@ -2,7 +2,7 @@
 import { computed, provide } from 'vue'
 import { resolveToolCard, type ToolCardProps } from '@/ext'
 import { seconds } from '@/lib/codemode'
-import { tokenBadge } from '@/lib/format'
+import { tokenBadge, toolPreview } from '@/lib/format'
 import { finite, obj } from '@/lib/values'
 import { toolContent } from '@/stores/sessionHistory'
 import { toolRowKey } from '@/ui/ToolFrame.vue'
@@ -19,6 +19,9 @@ provide(toolRowKey, {
     return seconds(finite(obj(content.value.details)?.durationMs)) || tokenBadge(content.value.estimatedTokens)
   },
   pin: (open) => emit('pin', open),
+  // content swaps to the full tool once loaded; folded, the row keeps the
+  // stub's preview. An empty preview falls back to the full card's summary.
+  get foldedPreview() { return (props.item.toolSummary && toolPreview(props.item)) || undefined },
 })
 </script>
 

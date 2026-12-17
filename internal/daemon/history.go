@@ -25,6 +25,7 @@ const (
 type transcriptWindow struct {
 	budget          int
 	lazyToolDetails bool
+	toolDisplay     bool // budget zero: full opt-in subscription, no history API
 	// A nonzero end identifies the complete tail last sent in a snapshot or replacement.
 	fullTailEnd int
 	fullTailID  string
@@ -39,9 +40,9 @@ func (w *transcriptWindow) rememberTail(start int, items []view.Item) {
 	}
 }
 
-func (h *handle) subscribeWindow(snap *proto.Snapshot, budget int, lazy bool) *transcriptWindow {
-	w := &transcriptWindow{budget: pageBudget(budget), lazyToolDetails: lazy}
-	page := h.historySlice(len(snap.Items), w.budget, maxHistoryItems, lazy)
+func (h *handle) subscribeWindow(snap *proto.Snapshot, opts proto.SessionRef) *transcriptWindow {
+	w := &transcriptWindow{budget: pageBudget(opts.MaxBytes), lazyToolDetails: opts.LazyToolDetails, toolDisplay: opts.ToolDisplay}
+	page := h.historySlice(len(snap.Items), w.budget, maxHistoryItems, w)
 	snap.ItemBase, snap.Items = page.ItemBase, page.Items
 	w.rememberTail(page.ItemBase, page.Items)
 	return w
@@ -126,6 +127,10 @@ func deferredItem(item view.Item, n, budget int) view.Item {
 	if len(v.ID) > budget || len(marshal(v))+2 > budget {
 		v.ID = ""
 	}
+	v.Display = item.Display
+	if v.Display != nil && len(marshal(v))+2 > budget {
+		v.Display = nil
+	}
 	return v
 }
 
@@ -140,37 +145,48 @@ func (h *handle) fullTimelineFits() bool {
 		}
 		h.sizeRevision, h.sizeTracked = h.snapshot.Revision, true
 	}
-	return 2+h.encodedItems+len(h.snapshot.Items) <= 8<<20
+	return h.timelineFits(0)
 }
 
-func (h *handle) historyPage(before, budget int, lazy bool) proto.SessionHistoryPage {
+func (h *handle) timelineFits(extra int) bool {
+	return 2+h.encodedItems+extra+len(h.snapshot.Items) <= 8<<20
+}
+
+func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.SessionHistoryPage {
 	limit := maxHistoryItems
 	if budget > defaultHistoryBytes {
 		limit = maxOlderItems
 	}
-	return h.historySlice(before, budget, limit, lazy)
+	return h.historySlice(before, budget, limit, w)
 }
 
 // The full-size cache belongs to the original items, never their summaries.
-func (h *handle) windowItem(index, budget int, lazy bool) (view.Item, int) {
+func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, int) {
 	item := h.snapshot.Items[index]
-	if lazy && summarizeTool(item) {
+	summary := w.lazyToolDetails && summarizeTool(item)
+	if w.toolDisplay {
+		item.Display = h.toolDisplay(item, summary)
+	}
+	if summary {
 		return toolSummary(item, budget)
 	}
-	n := h.itemSize(index)
+	n := h.itemSize(index) + toolDisplayBytes(item.Display)
 	if n+2 > budget {
+		if item.Display != nil {
+			item.Display = h.toolDisplay(item, true)
+		}
 		item = deferredItem(item, n, budget)
 		n = len(marshal(item))
 	}
 	return item, n
 }
 
-func (h *handle) historySlice(before, budget, limit int, lazy bool) proto.SessionHistoryPage {
+func (h *handle) historySlice(before, budget, limit int, w *transcriptWindow) proto.SessionHistoryPage {
 	page := proto.SessionHistoryPage{Revision: h.snapshot.Revision, ItemBase: before, Items: []view.Item{}}
 	used := 1 // JSON closing bracket; each item pays for '[' or a comma.
 	for page.ItemBase > 0 && len(page.Items) < limit {
 		i := page.ItemBase - 1
-		item, n := h.windowItem(i, budget, lazy)
+		item, n := h.windowItem(i, budget, w)
 		used += 1 + n
 		if used > budget {
 			break
@@ -186,7 +202,7 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 	w := h.subs[p]
 	var result any
 	var err error
-	if w == nil {
+	if w == nil || w.budget == 0 {
 		err = problem(proto.CodeBadRequest, "history requires a window subscription")
 	} else if f.Method == proto.MethodSessionHistory {
 		var opts proto.SessionHistoryParams
@@ -201,7 +217,7 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 				if opts.MaxBytes > 0 {
 					budget = pageBudget(opts.MaxBytes)
 				}
-				result = h.historyPage(opts.Before, budget, w.lazyToolDetails)
+				result = h.historyPage(opts.Before, budget, w)
 			}
 		}
 	} else {
@@ -222,8 +238,12 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 
 func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {
 	if w.chunk == nil || w.chunkIndex != opts.Index {
+		item := h.snapshot.Items[opts.Index]
+		if w.toolDisplay {
+			item.Display = h.toolDisplay(item, false)
+		}
 		var err error
-		w.chunk, err = json.Marshal(h.snapshot.Items[opts.Index])
+		w.chunk, err = json.Marshal(item)
 		if err != nil {
 			return proto.SessionItemChunk{}, problem(proto.CodeInternal, "cannot encode transcript item")
 		}
@@ -279,12 +299,16 @@ func (h *handle) subscriptionMeta(p *peer) proto.SessionMeta {
 // Legacy peers get the original event. Encode it lazily: a large replacement
 // should never need serializing in full just to send window subscribers a reset.
 func (h *handle) emitPatch(patch proto.Patch) {
+	h.emitProjectedPatch(patch, false)
+}
+
+func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	// Only share within this revision. Deltas depend on which complete tail
 	// the peer received; the encoded event also depends on metadata visibility.
 	type windowKey struct {
 		budget, tailEnd int
 		tailID          string
-		lazy            bool
+		lazy, display   bool
 		visibility      metaVisibility
 	}
 	type windowResult struct {
@@ -293,34 +317,55 @@ func (h *handle) emitPatch(patch proto.Patch) {
 		tailID  string
 	}
 	var shared map[windowKey]windowResult
-	if len(h.subs) > 1 && (patch.Items != nil || len(patch.Deltas) != 0) {
+	if len(h.subs) > 1 && (refresh || patch.Items != nil || len(patch.Deltas) != 0) {
 		shared = make(map[windowKey]windowResult)
 	}
-	var frames [metaVariants]outgoing
+	var frames, displayFrames [metaVariants]outgoing
 	var reset outgoing
-	var checkedFull, tooLarge bool
+	var checkedFull, tooLarge, projected, projectedFull bool
+	var withDisplay, fullDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
+		display := w != nil && w.toolDisplay && (refresh || h.extensions.display.registry != nil)
+		windowed := w != nil && w.budget > 0
+		if display {
+			if !projected {
+				withDisplay, projected = h.displayPatch(patch, refresh), true
+			}
+			p = withDisplay
+		}
 		var v metaVisibility
 		if p.Meta != nil {
 			v = h.metaVisibility(peer)
 		}
 		frame := &frames[v]
-		if w == nil && h.segmented() && (p.Items != nil || len(p.Deltas) != 0) {
+		if display {
+			frame = &displayFrames[v]
+		}
+		if !windowed && (p.Items != nil || len(p.Deltas) != 0) {
 			if !checkedFull {
-				tooLarge = !h.fullTimelineFits()
+				tooLarge = h.segmented() && !h.fullTimelineFits()
 				checkedFull = true
 			}
-			if tooLarge {
+			if display && !tooLarge {
+				if !projectedFull {
+					fullDisplay, projectedFull = p, true
+					if a := p.Items; a != nil {
+						fullDisplay.Items = &proto.ItemsPatch{Start: a.Start, Items: h.projectFull(a.Start, a.Items)}
+					}
+				}
+				p = fullDisplay
+			}
+			if tooLarge || display && h.segmented() && !h.displayTimelineFits() {
 				h.removeSubscriber(peer)
 				peer.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "history_too_large"}))
 				continue
 			}
 		}
 		var key windowKey
-		if w != nil {
+		if windowed {
 			w.chunk = nil
-			key = windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, v}
+			key = windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, display, v}
 			if result, ok := shared[key]; ok {
 				w.fullTailEnd, w.fullTailID = result.tailEnd, result.tailID
 				peer.send(result.msg)
@@ -332,7 +377,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 				frame = &reset
 			} else if p.Items != nil {
 				w.rememberTail(p.Items.Start, p.Items.Items)
-				if p.Items != patch.Items {
+				if p.Items != patch.Items || display {
 					frame = &outgoing{}
 				}
 			}
@@ -343,7 +388,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 			}
 			*frame = event(proto.EventSessionPatch, p)
 		}
-		if shared != nil && w != nil {
+		if shared != nil && windowed {
 			shared[key] = windowResult{*frame, w.fullTailEnd, w.fullTailID}
 		}
 		peer.send(*frame)
@@ -357,8 +402,17 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 	budget, used := w.budget, 2
 	for i, d := range p.Deltas {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
-		if !(w.lazyToolDetails && summarizeTool(h.snapshot.Items[d.Index])) &&
-			(completeTail || h.itemSize(d.Index)+2 <= budget) && len(d.Text)+len(d.Thinking) <= budget {
+		item := h.snapshot.Items[d.Index]
+		summary := w.lazyToolDetails && summarizeTool(item)
+		fits := completeTail
+		if !fits && !summary {
+			n := h.itemSize(d.Index)
+			if w.toolDisplay {
+				n += toolDisplayBytes(h.toolDisplay(item, false))
+			}
+			fits = n+2 <= budget
+		}
+		if fits && !summary && len(d.Text)+len(d.Thinking) <= budget {
 			if n := len(marshal(d)) + 1; used+n <= budget {
 				used += n
 				continue
@@ -376,8 +430,8 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 			return false
 		}
 		for i := range a.Items {
-			item, n := h.windowItem(a.Start+i, budget, w.lazyToolDetails)
-			if item.ToolSummary || item.DeferredBytes > 0 {
+			item, n := h.windowItem(a.Start+i, budget, w)
+			if item.Display != nil || item.ToolSummary || item.DeferredBytes > 0 {
 				if p.Items == a {
 					p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}
 				}
