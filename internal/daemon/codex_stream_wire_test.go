@@ -271,7 +271,13 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "continue"})
 		require.That(t, op.State == "accepted", op)
 		snap := e.w.snapshot(h)
+		// Drop the subscription before interrupting: the unpaced burst would
+		// otherwise overflow this slow reader's patch queue. The test checks
+		// writer receipts and events, not slow-reader behavior.
+		e.w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
 		e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
+		// The interrupted turn settles its ordered operations as failed.
+		e.await(t, "steer", "failed")
 		e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
 			return !s.Meta.Working.Active && len(s.Items) == 2*count+3 && s.Items[2*count+2].Text == "interrupted"
 		})
