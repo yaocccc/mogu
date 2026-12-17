@@ -204,7 +204,7 @@ type DisplayOpen  struct { Kind string; Task int }       // Kind 目前只有 "s
   subsession = {
     rpc   = "worker.transcript",        -- Pi 扩展桥方法名
     intro = { { kind = "markdown", value = { path = ".objective" } } },  -- 子会话页顶部的任务说明
-  },
+  }
   ```
 
   行上的 `open = { subsession = { ref = ".transcript" } }` 指向条目数据里的转录描述符。
