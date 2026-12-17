@@ -56,7 +56,7 @@ const counted = computed(() => gitChanges(git.value))
 const cwd = computed(() => meta.value?.cwd ?? '')
 const linesKey = computed(() => {
   const g = git.value
-  if (!props.header || offline.value || !g || !cwd.value || !counted.value || counted.value.lines) return ''
+  if (!props.header || offline.value || !g || !cwd.value || !counted.value || counted.value.known) return ''
   return gitLinesKey(cwd.value, g, !!meta.value?.busy)
 })
 const fetched = useGitLines(linesKey, cwd)
@@ -104,7 +104,7 @@ const count = (n: number) => narrow.value && n >= 1000 ? compactNumber(n) : Stri
       <Icon name="branch" :size="12" class="shrink-0" />
       <span class="min-w-0 truncate" data-testid="header-branch-name">{{ git.branch }}</span>
       <span v-if="changes?.lines" class="inline-flex shrink-0 gap-0.5 tabular-nums" data-testid="header-git-changes"
-        ><span class="text-success">+{{ count(changes.added) }}</span> <span class="text-danger">−{{ count(changes.deleted) }}</span></span
+        ><span v-if="changes.added" class="text-success">+{{ count(changes.added) }}</span> <span v-if="changes.deleted" class="text-danger">−{{ count(changes.deleted) }}</span></span
       >
     </span>
   </template>
