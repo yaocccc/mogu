@@ -51,9 +51,7 @@ func TestForkReplyCompletion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := forkStatusSnapshot(t, tc.messages...)
 			plan, err := PreviewFork("a", raw)
-			if err != nil || plan.ReplyCompleted != tc.complete || plan.NextUserID == "" {
-				t.Fatalf("completion=%v, next=%q, err=%v", plan.ReplyCompleted, plan.NextUserID, err)
-			}
+			require.Thatf(t, err == nil && plan.ReplyCompleted == tc.complete && plan.NextUserID != "", "completion=%v, next=%q, err=%v", plan.ReplyCompleted, plan.NextUserID, err)
 			var state State
 			require.NoError(t, state.LoadEntries(raw))
 			require.That(t, state.ForkCheckpoint().Matches(plan) == tc.complete, "checkpoint completion disagrees with authoritative snapshot")

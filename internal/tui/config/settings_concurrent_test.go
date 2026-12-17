@@ -89,7 +89,7 @@ func TestConcurrentRouteAndProfileEdits(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	list, err := DaemonBookmarks()
+	list, err := ReadPreferences().DaemonBookmarks()
 	require.NoError(t, err)
 	names, err := DaemonAliases()
 	require.NoError(t, err)
@@ -97,9 +97,7 @@ func TestConcurrentRouteAndProfileEdits(t *testing.T) {
 	require.NoError(t, err)
 	levels, err := RouteThinking.read()
 	require.NoError(t, err)
-	if len(list) != writers || len(names) != writers || len(follow) != writers || len(levels) != writers {
-		t.Fatalf("lost updates: bookmarks %d, aliases %d, startup %d, routes %d", len(list), len(names), len(follow), len(levels))
-	}
+	require.Thatf(t, len(list) == writers && len(names) == writers && len(follow) == writers && len(levels) == writers, "lost updates: bookmarks %d, aliases %d, startup %d, routes %d", len(list), len(names), len(follow), len(levels))
 }
 
 func TestRouteIOErrorKeepsSessionChoice(t *testing.T) {

@@ -64,9 +64,8 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	s := open(t, &c, r, 1)
 	src := s.Source()
 	require.That(t, src.Epoch == 1 && src.Key.ID == "original", src)
-	if _, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2}); !errors.Is(err, driver.ErrBusy) {
-		t.Fatal(err)
-	}
+	_, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2})
+	require.That(t, errors.Is(err, driver.ErrBusy), err)
 	receipt, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "hello"})
 	require.That(t, err == nil && receipt.State == driver.Accepted, receipt, err)
 	require.NoError(t, s.Stop(t.Context()))
@@ -75,23 +74,17 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 		require.That(t, ok && e.Kind == k && e.Source == src && e.Seq == uint64(idx+1) && (idx <= 0 || e.TurnID == receipt.TurnID), e)
 	}
 	require.NoError(t, s.Close())
-	if _, ok := <-s.Events(); ok {
-		t.Fatal("pump alive after close")
-	}
-	if _, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 1}); !errors.Is(err, execution.ErrEpoch) {
-		t.Fatal(err)
-	}
+	_, ok := <-s.Events()
+	require.That(t, !ok, "pump alive after close")
+	_, err = c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 1})
+	require.That(t, errors.Is(err, execution.ErrEpoch), err)
 	s2 := open(t, &c, r, 2)
-	if rec, err := s.Send(t.Context(), driver.Input{OperationID: "late", Text: "late"}); rec.State != driver.NotWritten || !errors.Is(err, driver.ErrClosed) {
-		t.Fatal(rec, err)
-	}
+	rec, err := s.Send(t.Context(), driver.Input{OperationID: "late", Text: "late"})
+	require.That(t, rec.State == driver.NotWritten && errors.Is(err, driver.ErrClosed), rec, err)
 	require.NoError(t, s.Close()) // old handle must not release replacement
-	if n := f.Counts(); n.Created != 2 || n.Writers != 1 || n.MaxWriters != 1 || n.NativeSends != 1 || n.AcceptedTurns != 1 || n.Stops != 1 {
-		t.Fatal(n)
-	}
-	if s2.Source().Key.ID != "replacement" {
-		t.Fatal(s2.Source())
-	}
+	n := f.Counts()
+	require.That(t, n.Created == 2 && n.Writers == 1 && n.MaxWriters == 1 && n.NativeSends == 1 && n.AcceptedTurns == 1 && n.Stops == 1, n)
+	require.That(t, s2.Source().Key.ID == "replacement", s2.Source())
 }
 
 type heldFork struct {
@@ -174,15 +167,13 @@ func TestMultiBackendControllerUnknownDelivery(t *testing.T) {
 	defer cancel()
 	go func() { r, e := s.Send(ctx, driver.Input{OperationID: "op", Text: "once"}); out <- outcome{r, e} }()
 	<-entered
-	if r, e := s.Send(t.Context(), driver.Input{OperationID: "another", Text: "busy"}); r.State != driver.NotWritten || !errors.Is(e, driver.ErrBusy) {
-		t.Fatal(r, e)
-	}
+	busy, e := s.Send(t.Context(), driver.Input{OperationID: "another", Text: "busy"})
+	require.That(t, busy.State == driver.NotWritten && errors.Is(e, driver.ErrBusy), busy, e)
 	cancel()
 	o := <-out
 	require.That(t, o.r.State == driver.Unknown && errors.Is(o.err, driver.ErrDeliveryUnknown) && errors.Is(o.err, context.Canceled), o)
-	if n := f.Counts(); n.NativeSends != 1 || n.AcceptedTurns != 1 {
-		t.Fatal(n)
-	}
+	n := f.Counts()
+	require.That(t, n.NativeSends == 1 && n.AcceptedTurns == 1, n)
 }
 
 // Override only the event stream/cleanup result. Creation, sends, identity,
@@ -236,9 +227,8 @@ func TestMultiBackendControllerLateEvents(t *testing.T) {
 		ch <- e
 	}
 	for seq := uint64(1); seq <= 2; seq++ {
-		if e := <-s.Events(); e.Source != src || e.Seq != seq {
-			t.Fatal(e)
-		}
+		e := <-s.Events()
+		require.That(t, e.Source == src && e.Seq == seq, e)
 	}
 	for i := 3; i <= 100; i++ {
 		ch <- driver.Event{Source: src, Seq: uint64(i)}
@@ -271,16 +261,12 @@ func TestMultiBackendControllerPartialOpen(t *testing.T) {
 	_, overlap := c.Open(t.Context(), r, "mem", req)
 	close(release)
 	res := <-out
-	if !errors.Is(overlap, driver.ErrBusy) || !errors.Is(res.err, execution.ErrIdentity) || !errors.Is(res.err, failure) || res.s == nil {
-		t.Fatal(overlap, res.err)
-	}
-	if _, err := c.Open(t.Context(), r, "mem", req); !errors.Is(err, driver.ErrBusy) {
-		t.Fatal(err)
-	}
+	require.That(t, errors.Is(overlap, driver.ErrBusy) && errors.Is(res.err, execution.ErrIdentity) && errors.Is(res.err, failure) && res.s != nil, overlap, res.err)
+	_, err := c.Open(t.Context(), r, "mem", req)
+	require.That(t, errors.Is(err, driver.ErrBusy), err)
 	require.NoError(t, res.s.Close())
-	if n := f.Counts(); n.Writers != 0 || n.MaxWriters != 1 || n.Created != 1 || n.NativeSends != 0 {
-		t.Fatal(n)
-	}
+	n := f.Counts()
+	require.That(t, n.Writers == 0 && n.MaxWriters == 1 && n.Created == 1 && n.NativeSends == 0, n)
 }
 
 func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
@@ -301,12 +287,10 @@ func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
 	<-entered
 	require.NoError(t, s.Stop(t.Context()))
 	require.NoError(t, s.Close())
-	if err := <-result; !errors.Is(err, driver.ErrDeliveryUnknown) || !errors.Is(err, driver.ErrClosed) {
-		t.Fatal(err)
-	}
-	if n := f.Counts(); n.Writers != 0 || n.NativeSends != 1 || n.AcceptedTurns != 0 || n.Stops != 1 {
-		t.Fatal(n)
-	}
+	err := <-result
+	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && errors.Is(err, driver.ErrClosed), err)
+	n := f.Counts()
+	require.That(t, n.Writers == 0 && n.NativeSends == 1 && n.AcceptedTurns == 0 && n.Stops == 1, n)
 }
 
 func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
@@ -317,20 +301,15 @@ func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
 	}})
 	var c execution.Controller
 	s := open(t, &c, r, 1)
-	if err := s.Close(); !errors.Is(err, failure) {
-		t.Fatal(err)
-	}
-	if _, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2}); !errors.Is(err, driver.ErrBusy) {
-		t.Fatal(err)
-	}
-	if rec, err := s.Send(t.Context(), driver.Input{OperationID: "late", Text: "no"}); rec.State != driver.NotWritten || !errors.Is(err, driver.ErrClosed) {
-		t.Fatal(rec, err)
-	}
-	if n := f.Counts(); n.Writers != 1 || n.MaxWriters != 1 || n.NativeSends != 0 {
-		t.Fatal(n)
-	}
+	err := s.Close()
+	require.That(t, errors.Is(err, failure), err)
+	_, err = c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2})
+	require.That(t, errors.Is(err, driver.ErrBusy), err)
+	rec, err := s.Send(t.Context(), driver.Input{OperationID: "late", Text: "no"})
+	require.That(t, rec.State == driver.NotWritten && errors.Is(err, driver.ErrClosed), rec, err)
+	n := f.Counts()
+	require.That(t, n.Writers == 1 && n.MaxWriters == 1 && n.NativeSends == 0, n)
 	require.NoError(t, s.Close())
-	if n := f.Counts(); n.Writers != 0 {
-		t.Fatal(n)
-	}
+	n = f.Counts()
+	require.That(t, n.Writers == 0, n)
 }

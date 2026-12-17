@@ -144,7 +144,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		err = ErrProtocol
 	}
 	if err == nil {
-		_, err = c.writeFrame(ctx, map[string]any{"method": "initialized"})
+		_, err = c.writeChecked(ctx, map[string]any{"method": "initialized"}, nil)
 	}
 	if err != nil {
 		if cerr := c.Close(); cerr != nil {
@@ -320,9 +320,6 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	return true, nil
 }
 
-func (c *Client) writeFrame(ctx context.Context, msg any) (bool, error) {
-	return c.writeChecked(ctx, msg, nil)
-}
 func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) (bool, error) {
 	select {
 	case <-ctx.Done():

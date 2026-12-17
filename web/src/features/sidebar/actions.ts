@@ -24,18 +24,14 @@ export const sidebar = reactive({
   pickerOpen: false,
 })
 
-export { revealSidebar }
-
 export function openProjectPicker(): void {
-  inWorkspace(showProjectPicker)
-}
-
-function showProjectPicker() {
-  if (!daemon.projectsSupported) {
-    toast('info', t('This daemon has no project list (projects.*) · using its directory', '该 daemon 不支持项目列表（projects.*）· 使用其目录'))
-  }
-  revealSidebar()
-  sidebar.pickerOpen = true
+  inWorkspace(() => {
+    if (!daemon.projectsSupported) {
+      toast('info', t('This daemon has no project list (projects.*) · using its directory', '该 daemon 不支持项目列表（projects.*）· 使用其目录'))
+    }
+    revealSidebar()
+    sidebar.pickerOpen = true
+  })
 }
 
 // ---- projects ----

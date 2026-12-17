@@ -42,9 +42,8 @@ func TestCodexContextBeforeReply(t *testing.T) {
 	h.routes.turns = map[string][]catalog.Operation{"fast": {{ID: "op"}}}
 	h.replayDisplay()
 	require.That(t, h.routes.stream.turn == "", "verified history still marked partial after ACK")
-	if pct := h.state.Stats.ContextPercent; pct == nil || *pct != 90 {
-		t.Fatal("lost context on early completion")
-	}
+	pct := h.state.Stats.ContextPercent
+	require.That(t, pct != nil && *pct == 90, "lost context on early completion")
 	var cold session.Stats
 	h.s.contexts.restore(&cold, w.Source().Key, "verified")
 	require.That(t, cold.ContextTokens != nil && *cold.ContextTokens == used, "missing verified reading")
@@ -172,16 +171,49 @@ func TestCodexContextBeforeSegment(t *testing.T) {
 	require.That(t, !h.routes.stream.ended, "unrelated terminal ended the stream")
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
 	require.That(t, h.routes.stream.turn == "fast", "provisional item confirmed history")
+	h.installTimeline(timelineProjection{activeKey: w.Source().Key, activeSegment: "seg"})
+	require.That(t, h.routes.stream.turn == "fast", "empty segment confirmed history")
 	item.MessageIndex = 1
 	h.installTimeline(timelineProjection{activeKey: w.Source().Key, activeSegment: "seg", items: []session.Item{item}})
 	require.That(t, h.routes.stream.turn == "", "verified segment still marked partial")
 }
 
-func TestCodexWorkerStream(t *testing.T) {
+func acceptedCodexDisplay(t *testing.T) *handle {
+	t.Helper()
 	h := codexDisplayHandle(t)
-	w := h.routes.writer
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+	return h
+}
+
+func TestStreamScopedItemBoundaries(t *testing.T) {
+	h := acceptedCodexDisplay(t)
+	src := h.routes.writer.Source()
+	h.timelineMembers = []catalog.Member{{Key: src.Key}}
+	h.routes.displayKey, h.routes.displaySegment = src.Key, "seg"
+	e := driver.Event{Source: src, TurnID: "t", Kind: driver.ToolUpdated, ItemID: "call", Display: &driver.DisplayUpdate{ToolName: "bash", Command: "ls"}}
+	h.routes.prefix = &sealedProjection{items: []session.Item{{ID: "sealed"}}}
+	h.displayUpdate(h.routes.writer, e)
+	require.That(t, len(h.state.Items) == 0, "stream filled an incomplete sealed prefix")
+	h.routes.prefix = nil
+	h.replayDisplay()
+	require.That(t, len(h.state.Items) == 1, h.state.Items)
+	v := h.state.Items[0]
+	require.That(t, v.ID == timelineID("seg", "item", "call") && v.ToolID == timelineID("seg", "tool", "call") &&
+		string(v.Arguments) == `{"command":"ls"}`, v)
+	e.Kind, e.Display = driver.UserUpdated, &driver.DisplayUpdate{Images: []driver.Image{{MIMEType: "image/png", Data: "data"}}}
+	i, _ := h.streamItem(e)
+	require.That(t, i < 0, "user update overwrote a tool with the same native ID")
+	e.ItemID = "user"
+	h.displayUpdate(h.routes.writer, e)
+	require.That(t, len(h.state.Items) == 2 && h.state.Items[1].Role == "user", h.state.Items)
+	images := h.state.Items[1].Images
+	require.That(t, len(images) == 1 && images[0].MimeType == "image/png" && images[0].Data == "data", images)
+}
+
+func TestCodexWorkerStream(t *testing.T) {
+	h := acceptedCodexDisplay(t)
+	w := h.routes.writer
 	for _, status := range []string{"running", "completed"} {
 		done := status == "completed"
 		details := `{"kind":"worker-ui","tasks":[{"status":"` + status + `"}]}`
@@ -199,10 +231,8 @@ func TestCodexWorkerStream(t *testing.T) {
 }
 
 func TestCodexWorkerClippedCompletion(t *testing.T) {
-	h := codexDisplayHandle(t)
+	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
-	h.routes.sending = nil
-	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
 	e := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "worker", Details: []byte(`{"kind":"worker-ui"}`)}}
 	h.displayUpdate(w, e)
 	e.Text = "\n[output truncated]"
@@ -233,28 +263,23 @@ func TestCodexLiveProjection(t *testing.T) {
 	require.That(t, h.snapshot.Meta.Working.Output == 2, "missing live estimate")
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{OutputTokens: &out}})
 	h.replayDisplay()
-	if rows := h.snapshot.Items; len(rows) != 2 || rows[0].Role != "user" || rows[0].Text != "hello" || rows[1].Role != "assistant" {
-		t.Fatal(rows)
-	}
-	if v := h.snapshot.Meta.Working; !v.Active || v.Started != started || v.Input != 31 || v.Output != 4 {
-		t.Fatal(v)
-	}
+	rows := h.snapshot.Items
+	require.That(t, len(rows) == 2 && rows[0].Role == "user" && rows[0].Text == "hello" && rows[1].Role == "assistant", rows)
+	v := h.snapshot.Meta.Working
+	require.That(t, v.Active && v.Started == started && v.Input == 31 && v.Output == 4, v)
 	h.applyRouteHistory(session.ProjectedSpan{Items: []session.Item{{ID: "u", Role: "user", Text: "hello"}, {ID: "a", Role: "assistant", Text: "final"}}}, true)
-	if len(h.state.Items) != 2 || h.state.Items[1].Text != "final" {
-		t.Fatal(h.state.Items)
-	}
-	if st := h.snapshot.Meta.Stats; st.ContextPercent == nil || *st.ContextPercent != 35 || st.ContextWindow != 100 {
-		t.Fatal("lost usage after replay or history refresh", st)
-	}
+	require.That(t, len(h.state.Items) == 2 && h.state.Items[1].Text == "final", h.state.Items)
+	st := h.snapshot.Meta.Stats
+	require.That(t, st.ContextPercent != nil && *st.ContextPercent == 35 && st.ContextWindow == 100,
+		"lost usage after replay or history refresh", st)
 	zero := 0
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &zero}})
-	if st := h.snapshot.Meta.Stats; st.ContextPercent != nil || st.ContextWindow != 0 || st.ContextTokens == nil || *st.ContextTokens != 0 {
-		t.Fatal("used stale window or dropped explicit zero", st)
-	}
+	st = h.snapshot.Meta.Stats
+	require.That(t, st.ContextPercent == nil && st.ContextWindow == 0 && st.ContextTokens != nil && *st.ContextTokens == 0,
+		"used stale window or dropped explicit zero", st)
 	h.endRouteWork()
-	if v := h.working.View(); v.Active || !v.Present || v.Ended.IsZero() || v.Output != 4 {
-		t.Fatal(v)
-	}
+	ended := h.working.View()
+	require.That(t, !ended.Active && ended.Present && !ended.Ended.IsZero() && ended.Output == 4, ended)
 }
 
 func TestCodexWorkingCallProgress(t *testing.T) {
@@ -274,26 +299,22 @@ func TestCodexWorkingCallProgress(t *testing.T) {
 	h.routes.turns["a"] = append(h.routes.turns["a"], catalog.Operation{ID: "steer"})
 	h.beginRouteWork("a")
 	h.replayDisplay()
-	if v := h.working.View(); v.Turn != 2 || v.Input != 40 || v.Output != 14 || v.Started != start {
-		t.Fatal("replay or steer changed usage", v)
-	}
+	v := h.working.View()
+	require.That(t, v.Turn == 2 && v.Input == 40 && v.Output == 14 && v.Started == start, "replay or steer changed usage", v)
 	for _, id := range []string{"tool1", "tool2"} {
 		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "a", ItemID: id, Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "bash"}})
 	}
-	if v := h.snapshot.Meta.Working; v.Turn != 2 || v.Output != 14 {
-		t.Fatal("parallel tools counted as calls", v)
-	}
+	v = h.snapshot.Meta.Working
+	require.That(t, v.Turn == 2 && v.Output == 14, "parallel tools counted as calls", v)
 	stats("a", 3, 63, 35)
 	h.endRouteWork()
-	if v := h.working.View(); v.Active || v.Turn != 3 || v.Output != 35 || v.Input != 63 {
-		t.Fatal("wrong settled usage", v)
-	}
+	v = h.working.View()
+	require.That(t, !v.Active && v.Turn == 3 && v.Output == 35 && v.Input == 63, "wrong settled usage", v)
 	h.routes.turns = map[string][]catalog.Operation{"b": {{ID: "next"}}}
 	h.beginRouteWork("b")
 	stats("b", 1, 71, 4)
-	if v := h.snapshot.Meta.Working; !v.Active || v.Turn != 1 || v.Output != 4 || v.Input != 71 {
-		t.Fatal("usage leaked from last run", v)
-	}
+	v = h.snapshot.Meta.Working
+	require.That(t, v.Active && v.Turn == 1 && v.Output == 4 && v.Input == 71, "usage leaked from last run", v)
 }
 
 func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
@@ -303,20 +324,16 @@ func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
 	h.routes.thinking, h.routes.activeThinking = "high", "high"
 	h.routes.turns = map[string][]catalog.Operation{"a": {{ID: "first"}}}
 	h.beginRouteWork("a")
-	if m := h.meta(); m.Thinking != "high" || m.SelectedThinking != "high" {
-		t.Fatalf("missing accepted effort: %q / %q", m.Thinking, m.SelectedThinking)
-	}
+	m := h.meta()
+	require.Thatf(t, m.Thinking == "high" && m.SelectedThinking == "high", "missing accepted effort: %q / %q", m.Thinking, m.SelectedThinking)
 	h.routes.thinking = "low"
-	if m := h.meta(); m.Thinking != "high" || m.SelectedThinking != "low" {
-		t.Fatal("selection changed the running turn")
-	}
+	m = h.meta()
+	require.That(t, m.Thinking == "high" && m.SelectedThinking == "low", "selection changed the running turn")
 	h.endRouteWork()
 	h.routes.activeThinking = ""
 	h.routes.turns = map[string][]catalog.Operation{"b": {{ID: "next"}}}
 	h.beginRouteWork("b")
-	if m := h.meta(); m.Thinking != "" {
-		t.Fatalf("inherited unrelated effort %q", m.Thinking)
-	}
+	require.That(t, h.meta().Thinking == "", "inherited unrelated effort")
 }
 
 func TestCodexQuestionsAtRowLimit(t *testing.T) {
@@ -354,13 +371,11 @@ func TestRouteAsyncQuestion(t *testing.T) {
 	h.replayDisplay()
 	h.replayDisplay()
 	m := h.meta()
-	if len(m.Dialogs) != 1 || len(h.withoutRouteDialogs(m).Dialogs) != 0 || m.Dialogs[0].BindingEpoch != 1 || m.Dialogs[0].Placeholder != questions.Payload() {
-		t.Fatal(m.Dialogs)
-	}
+	require.That(t, len(m.Dialogs) == 1 && len(h.withoutRouteDialogs(m).Dialogs) == 0 && m.Dialogs[0].BindingEpoch == 1 &&
+		m.Dialogs[0].Placeholder == questions.Payload(), m.Dialogs)
 	q := h.routes.questions[0]
-	if v, ok := q.answer(`{"answers":[{"answers":["B"],"completed":true},{"answers":["custom"],"completed":true}]}`); !ok || v != "1. B\n2. custom" {
-		t.Fatal(v)
-	}
+	answer, ok := q.answer(`{"answers":[{"answers":["B"],"completed":true},{"answers":["custom"],"completed":true}]}`)
+	require.That(t, ok && answer == "1. B\n2. custom", answer)
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
 	p.logical.Store(true)
 	p.routes.Store(true)
@@ -375,10 +390,8 @@ func TestRouteAsyncQuestion(t *testing.T) {
 }
 
 func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
-	h := codexDisplayHandle(t)
+	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
-	h.routes.sending = nil
-	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
 	h.state.Items = []session.Item{{ID: "stable", Role: "assistant", Text: "history", MessageIndex: 1}}
 	h.routes.stableN = 1
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
@@ -463,10 +476,8 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 }
 
 func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
-	h := codexDisplayHandle(t)
+	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
-	h.routes.sending = nil
-	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
 	h.timelineMembers = []catalog.Member{{Key: w.Source().Key}}
 	h.routes.displayKey, h.routes.displaySegment = w.Source().Key, "seg"
 	send := func(id, text string) {

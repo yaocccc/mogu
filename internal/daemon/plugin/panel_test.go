@@ -7,17 +7,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func panelPlugin(t *testing.T, setup string) *Manager {
 	t.Helper()
-	dir := t.TempDir()
+	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", `return {id="demo",setup=function(m) `+setup+` end}`)
-	m := New(dir, nil)
-	t.Cleanup(m.Close)
-	if err := m.Reload([]string{"demo"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"demo"}))
 	return m
 }
 
@@ -74,16 +72,12 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 	calls := 0
 	read := func(ctx context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
 		calls++
-		if id != "demo" || source != SnapshotExtension {
-			t.Fatalf("reader received %q, %d", id, source)
-		}
+		require.Thatf(t, id == "demo" && source == SnapshotExtension, "reader received %q, %d", id, source)
 		return json.RawMessage(`{"title":"标题","rows":[{"ok":true,"n":2.5}],"empty":[]}`), ""
 	}
 	for _, name := range []string{"demo.old", "demo.off"} {
 		got, err := m.RunWithSnapshot(t.Context(), name, "ok", read)
-		if err != nil || got != (Result{Notify: "ok"}) {
-			t.Fatalf("%s: %+v, %v", name, got, err)
-		}
+		require.Thatf(t, err == nil && got == (Result{Notify: "ok"}), "%s: %+v, %v", name, got, err)
 	}
 	for _, name := range []string{"demo.unknown", "missing.show", "demo.show.extra"} {
 		if _, err := m.RunWithSnapshot(t.Context(), name, "", read); err == nil {
@@ -95,9 +89,7 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 	}
 	got, err := m.RunWithSnapshot(t.Context(), "demo.show", "draft", read)
 	want := Result{Notify: "标题", Editor: "draft", Panel: `{"items":["标题",[]]}`}
-	if err != nil || got != want || calls != 1 {
-		t.Fatalf("got %+v, %v, calls=%d", got, err, calls)
-	}
+	require.Thatf(t, err == nil && got == want && calls == 1, "got %+v, %v, calls=%d", got, err, calls)
 }
 
 func TestSnapshotBoundsAndUnavailable(t *testing.T) {
@@ -110,9 +102,7 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 			return json.RawMessage(raw), code
 		})
-		if err != nil || got != (Result{Notify: want}) {
-			t.Fatalf("%d bytes, code %q: %+v, %v, want %q", len(raw), code, got, err, want)
-		}
+		require.Thatf(t, err == nil && got == (Result{Notify: want}), "%d bytes, code %q: %+v, %v, want %q", len(raw), code, got, err, want)
 	}
 	for _, code := range []string{"no_session", "not_live", "unsupported", "unavailable"} {
 		check(`{"ignored":true}`, code, code)
@@ -134,33 +124,24 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	_, err := m.RunWithSnapshot(ctx, "demo.show", "", func(readCtx context.Context, _ string, _ SnapshotSource) (json.RawMessage, string) {
-		if _, ok := readCtx.Deadline(); !ok {
-			t.Fatal("missing caller deadline")
-		}
+		_, ok := readCtx.Deadline()
+		require.That(t, ok, "missing caller deadline")
 		<-readCtx.Done()
 		return json.RawMessage(`{}`), ""
 	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
+	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
 	_, err = m.RunWithSnapshot(ctx, "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 		t.Fatal("read after timeout")
 		return nil, ""
 	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
+	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
 	_, err = m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
 		// The VM and manager must both remain available to the reader.
 		run(t, m, "demo.count", "", Result{Notify: "0"})
-		if err := m.ReloadOne("demo"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.ReloadOne("demo"))
 		return json.RawMessage(`{}`), ""
 	})
-	if !errors.Is(err, errClosed) {
-		t.Fatalf("retired instance: %v", err)
-	}
+	require.Thatf(t, errors.Is(err, errClosed), "retired instance: %v", err)
 	run(t, m, "demo.count", "", Result{Notify: "0"})
 }
 
@@ -178,9 +159,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 	run(t, m, "demo.local", "", Result{Notify: "no_session"})
 	run(t, m, "demo.context", "", Result{Notify: "no_session"})
 	read := func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
-		if id != "demo" {
-			t.Fatal(id)
-		}
+		require.That(t, id == "demo", id)
 		switch source {
 		case SnapshotSession:
 			return json.RawMessage(`{"kind":"session"}`), ""
@@ -197,9 +176,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 		{"local", "session"}, {"context", "context"},
 	} {
 		got, err := m.RunWithSnapshot(t.Context(), "demo."+tc.command, "", read)
-		if err != nil || got.Notify != tc.want {
-			t.Fatalf("%s: %+v, %v", tc.command, got, err)
-		}
+		require.Thatf(t, err == nil && got.Notify == tc.want, "%s: %+v, %v", tc.command, got, err)
 	}
 }
 
@@ -212,13 +189,9 @@ func TestPanelCommandOnly(t *testing.T) {
 		`m.action("a",type,{snapshot="context"})`, `m.command("a",type,{snapshot="Context"})`,
 		`m.command("a",type,{snapshot="context",other=false})`,
 	} {
-		dir := t.TempDir()
+		m, dir := newTestManager(t)
 		write(t, dir, "demo.lua", `return {id="demo",setup=function(m) `+registration+` end}`)
-		m := New(dir, nil)
-		t.Cleanup(m.Close)
-		if err := m.Reload([]string{"demo"}); err == nil {
-			t.Fatalf("accepted %s", registration)
-		}
+		require.Thatf(t, m.Reload([]string{"demo"}) != nil, "accepted %s", registration)
 	}
 	m := panelPlugin(t, `
 		local function click(c) assert(not c.panel and not c.data and not c.unavailable) end
@@ -229,9 +202,8 @@ func TestPanelCommandOnly(t *testing.T) {
 		end})`)
 	c := m.Cards()[0]
 	for _, a := range c.Actions {
-		if _, err := m.Act(t.Context(), c.ID, a.ID); err != nil {
-			t.Fatal(err)
-		}
+		_, err := m.Act(t.Context(), c.ID, a.ID)
+		require.NoError(t, err)
 	}
 }
 
@@ -243,9 +215,8 @@ func TestPanelCannotBeSetDuringRender(t *testing.T) {
 			if saved then saved:panel({title="late"}) end
 			return "ok"
 		end})`)
-	if got, err := m.Run(t.Context(), "demo.show", ""); err == nil || got != (Result{}) {
-		t.Fatalf("late panel: %+v, %v", got, err)
-	}
+	got, err := m.Run(t.Context(), "demo.show", "")
+	require.Thatf(t, err != nil && got == (Result{}), "late panel: %+v, %v", got, err)
 }
 
 func TestPanelBoundedJSON(t *testing.T) {
@@ -271,7 +242,5 @@ func TestPanelBoundedJSON(t *testing.T) {
 		}
 	}
 	got, err := m.Run(t.Context(), "demo.show", "limit")
-	if err != nil || len(got.Panel) != 256<<10 || !json.Valid([]byte(got.Panel)) {
-		t.Fatalf("at limit: panel bytes=%d, %v", len(got.Panel), err)
-	}
+	require.Thatf(t, err == nil && len(got.Panel) == 256<<10 && json.Valid([]byte(got.Panel)), "at limit: panel bytes=%d, %v", len(got.Panel), err)
 }

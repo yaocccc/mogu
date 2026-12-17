@@ -35,10 +35,7 @@ func TestReplayIncrementalMatchesFull(t *testing.T) {
 		require.NoError(t, full.Err)
 		require.NoError(t, incremental.Err)
 		got, want := incremental.View(), full.View()
-		if !reflect.DeepEqual(got.Items, want.Items) || got.MessageCount != want.MessageCount || got.Cwd != want.Cwd ||
-			incremental.Busy() != full.Busy() || incremental.Status != full.Status || incremental.Stopped != full.Stopped || incremental.Incomplete != full.Incomplete {
-			t.Fatalf("batch %d: incremental %+v, full %+v", i, got.Items, want.Items)
-		}
+		require.Thatf(t, reflect.DeepEqual(got.Items, want.Items) && got.MessageCount == want.MessageCount && got.Cwd == want.Cwd && incremental.Busy() == full.Busy() && incremental.Status == full.Status && incremental.Stopped == full.Stopped && incremental.Incomplete == full.Incomplete, "batch %d: incremental %+v, full %+v", i, got.Items, want.Items)
 		if i == 5 {
 			last := got.Items[len(got.Items)-1]
 			require.That(t, last.ToolID == "t" && last.MessageIndex == 0, "unattributed tool disappeared")

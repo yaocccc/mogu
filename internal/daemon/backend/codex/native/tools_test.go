@@ -30,9 +30,7 @@ func TestMultiBackendCodexNativeToolContent(t *testing.T) {
 			p, e := h.Project(driver.Span{})
 			require.That(t, e == nil && len(p.Items) == 1, e)
 			v := p.Items[0]
-			if v.Role != "tool" || v.Text != tc.text || v.Running != tc.running || v.Error != tc.failed || p.History.Records[0].Text != "" {
-				t.Fatalf("wrong tool projection: %+v", v)
-			}
+			require.Thatf(t, v.Role == "tool" && v.Text == tc.text && v.Running == tc.running && v.Error == tc.failed && p.History.Records[0].Text == "", "wrong tool projection: %+v", v)
 			out, _ := json.Marshal(p)
 			require.That(t, !strings.Contains(string(out), "not-for-display"), "returned hidden tool data")
 		})

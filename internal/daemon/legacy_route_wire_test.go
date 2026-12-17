@@ -14,6 +14,71 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// A client without modelRoutes may ask for a model, a level, both or
+// neither. Each requested field must match the final identity-checked
+// get_state; an unrequested one is not checked, even if get_state omits it.
+func TestLegacyDraftConfirmsRequestedSettings(t *testing.T) {
+	low := map[string]any{"thinkingLevel": "low"}
+	otherModel := map[string]any{"model": map[string]string{"provider": "test", "id": "fixture-model"}}
+	noLevel := map[string]any{"thinkingLevel": nil}
+	noModel := map[string]any{"model": nil}
+	for _, tc := range []struct {
+		name            string
+		model, thinking string
+		state           map[string]any
+		ok              bool
+	}{
+		{"none", "", "", nil, true},
+		{"thinking", "", "high", nil, true},
+		{"thinking_mismatch", "", "high", low, false},
+		{"thinking_missing", "", "high", noLevel, false},
+		{"thinking_without_model", "", "high", noModel, true},
+		{"model", "fixture-second", "", nil, true},
+		{"model_mismatch", "fixture-second", "", otherModel, false},
+		{"model_missing", "fixture-second", "", noModel, false},
+		{"model_without_level", "fixture-second", "", noLevel, true},
+		{"both", "fixture-second", "high", nil, true},
+		{"both_level_mismatch", "fixture-second", "high", low, false},
+	} {
+		for _, events := range []string{"0", "1"} {
+			t.Run(tc.name+"/events="+events, func(t *testing.T) {
+				t.Setenv("MOGU_TEST_THINKING_EVENTS", events)
+				e := piProxyFixture(t)
+				if tc.state != nil {
+					e.proxy(t, map[string]any{"state": tc.state})
+				}
+				w := e.connect(t)
+				v := proto.SessionNewParams{Cwd: e.root, Thinking: tc.thinking}
+				if tc.model != "" {
+					v.Provider, v.ModelID = "test", tc.model
+				}
+				var o proto.SessionOpened
+				failure := w.wait(w.send(proto.MethodSessionNew, v), &o)
+				setModel, setThinking := 0, 0
+				if tc.model != "" {
+					setModel = 1
+				}
+				if tc.thinking != "" {
+					setThinking = 1
+				}
+				// Never repeat a setter, restart the writer or send a prompt.
+				require.That(t, commands(t, e.root, "set_model") == setModel && commands(t, e.root, "set_thinking_level") == setThinking, "setters")
+				require.That(t, starts(t, e.root) == 1, "writer restarted")
+				_, inputs := e.piCalls(t)
+				require.That(t, len(inputs) == 0, inputs)
+				if !tc.ok {
+					require.That(t, failure != nil && failure.Code == proto.CodeUnknown, failure)
+					return
+				}
+				require.That(t, failure == nil, failure)
+				m := w.snapshot(o.Session.Session).Meta
+				require.That(t, tc.model == "" || m.Model.Provider == "test" && m.Model.ID == tc.model, m.Model)
+				require.That(t, tc.thinking == "" || m.Thinking == tc.thinking, m.Thinking)
+			})
+		}
+	}
+}
+
 func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto.ModelRoute) {
 	t.Helper()
 	a, b := f.connect(t), f.connect(t)
@@ -33,8 +98,7 @@ func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto
 // Gate a native receipt after the effect, not before dispatch. A different
 // WebSocket can commit a selection while this actor awaits the old reply.
 func TestMultiBackendLegacyLateReceipt(t *testing.T) {
-	fake, e := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, e)
+	fake := fixtureScript(t, fakeRPCScript)
 	bin := filepath.Join(t.TempDir(), "gate")
 	script := fmt.Sprintf(`#!/usr/bin/env python3
 import json,os,pathlib,sys,subprocess,time
@@ -53,9 +117,8 @@ for line in p.stdout:
 	waitFor(t, 3*time.Second, "native setter response held", func() bool { _, e := os.Stat(filepath.Join(f.root, "holding")); return e == nil })
 	v := callResult[proto.SelectionResult](b, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion})
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "release"), nil, 0600))
-	if err := a.wait(setter, nil); err == nil || err.Reason != "selection_conflict" {
-		t.Fatal(err)
-	}
+	err := a.wait(setter, nil)
+	require.That(t, err != nil && err.Reason == "selection_conflict", err)
 	s := b.snapshot(h.Session)
 	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectionVersion == v.SelectionVersion && s.Meta.Thinking == "high", s.Meta)
 	a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
@@ -69,10 +132,7 @@ func TestMultiBackendConfirmedRoutedPiRestoresLegacy(t *testing.T) {
 	a, b, h, r := legacyPair(t, f)
 	v := callResult[proto.SelectionResult](b, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion})
 	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "native", Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &v.SelectionVersion, Intent: "next", Text: "test"})
-	waitFor(t, 5*time.Second, "routed operation terminal", func() bool {
-		b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "native"}, &op)
-		return op.State == "completed"
-	})
+	b.waitCompleted(t, &op, "native", 5*time.Second, "routed operation terminal")
 	// operations.get reads the durable ledger directly. Round-trip through
 	// the actor as well before asserting its published live projection.
 	o := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
@@ -81,9 +141,8 @@ func TestMultiBackendConfirmedRoutedPiRestoresLegacy(t *testing.T) {
 	require.That(t, len(l.Sessions) == 1 && l.Sessions[0].Session == h.Session, l)
 	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: o.Session.Session, Level: "high"}, nil)
 	s := b.snapshot(h.Session)
-	if s.Meta.SelectedRoute != r.RouteID || s.Meta.SelectedThinking != "high" || s.Meta.SelectionVersion <= v.SelectionVersion || starts(t, f.root) != 1 {
-		t.Fatal(s.Meta)
-	}
+	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectedThinking == "high" && s.Meta.SelectionVersion > v.SelectionVersion && starts(t, f.root) == 1,
+		s.Meta)
 }
 
 func TestMultiBackendPiAppliedRestart(t *testing.T) {
@@ -106,11 +165,8 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			old.c.CloseNow()
 			routed.c.CloseNow()
 			require.NoError(t, f.s.Close())
-			bin, e := filepath.Abs("../../tests/fake_rpc.py")
-			require.NoError(t, e)
-			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: bin})
-			a, b := second.connect(t), second.connect(t)
-			enableLogical(b)
+			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: fixtureScript(t, fakeRPCScript)})
+			a, b := second.connectLogicalPair(t)
 			o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 			require.That(t, o.Session.SelectedRoute == r.RouteID && o.Session.SelectionVersion == version, o)
 			alias := proto.SessionOpenParams{File: h.File}
@@ -157,14 +213,11 @@ func TestMultiBackendLegacySetterInvalidatesStaleSelection(t *testing.T) {
 				legacy.call(setter, proto.SetThinkingParams{Session: h.Session, Level: "high"}, nil)
 			}
 			snap := routed.snapshot(h.Session)
-			if setter == proto.MethodSessionSetModel && snap.Meta.Model.ID != target.Model || setter == proto.MethodSessionSetThinking && snap.Meta.Thinking != "high" {
-				t.Fatal("setter did not apply to the shared live binding")
-			}
+			require.That(t, !(setter == proto.MethodSessionSetModel && snap.Meta.Model.ID != target.Model) && !(setter == proto.MethodSessionSetThinking && snap.Meta.Thinking != "high"), "setter did not apply to the shared live binding")
 			v := proto.SelectRouteParams{Session: h.Session, RouteID: original.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion}
 			err := routed.wait(routed.send(proto.MethodSessionSelectRoute, v), nil)
-			if err == nil || err.Code != proto.CodeUnavailable || err.Reason != "selection_conflict" {
-				t.Fatalf("stale selection version %d after confirmed %s: got %v, want unavailable/selection_conflict", opened.Session.SelectionVersion, setter, err)
-			}
+			require.Thatf(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict",
+				"stale selection version %d after confirmed %s: got %v, want unavailable/selection_conflict", opened.Session.SelectionVersion, setter, err)
 		})
 	}
 }

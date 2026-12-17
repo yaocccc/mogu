@@ -337,7 +337,6 @@
   /*
    * Logs and tool output: monospace at 13px / 1.6, kept as written, wrapped
    * at the edge (long lines break anywhere rather than widen the card).
-   * Add .mg-log-scroll to scroll sideways instead of wrapping.
    */
   .mg-log {
     font-family: var(--font-mono);
@@ -347,16 +346,6 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     tab-size: 4;
-  }
-  .mg-log.mg-log-scroll {
-    white-space: pre;
-    overflow-wrap: normal;
-    overflow-x: auto;
-  }
-  /* Paths and identifiers in running text: wrap at any character. */
-  .mg-path {
-    font-family: var(--font-mono);
-    overflow-wrap: anywhere;
   }
 
   /* highlight.js tokens: each palette defines its --mg-hl-* colors. */

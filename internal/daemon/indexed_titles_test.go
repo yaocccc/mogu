@@ -14,6 +14,18 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func waitIndexedTitle[T any](t *testing.T, ch <-chan T, timeout time.Duration, failure string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatal(failure)
+		var zero T
+		return zero
+	}
+}
+
 type titleProbeCounter struct {
 	driver.Driver
 	root  string
@@ -43,14 +55,10 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		s.titles.changed = make(chan struct{}, 1)
 		go s.notifyIndexedTitles()
 		s.titles.changed <- struct{}{}
-		select {
-		case msg := <-current.out:
-			var f proto.Frame
-			require.NoError(t, json.Unmarshal(msg.data, &f))
-			require.That(t, f.Event == proto.EventSessionsChanged && len(legacy.out) == 0, "incorrect subscriber scope")
-		case <-time.After(time.Second):
-			t.Fatal("missing completion notification")
-		}
+		msg := waitIndexedTitle(t, current.out, time.Second, "missing completion notification")
+		var f proto.Frame
+		require.NoError(t, json.Unmarshal(msg.data, &f))
+		require.That(t, f.Event == proto.EventSessionsChanged && len(legacy.out) == 0, "incorrect subscriber scope")
 		require.That(t, d.calls == 0, "title-only refresh inspected live handles", d.calls)
 		s.discoveryChanged()
 		require.That(t, d.calls == 1 && len(current.out) == 1 && len(legacy.out) == 0, "native discovery must still reconcile")
@@ -137,36 +145,22 @@ func TestIndexedTitlesSharedColdSearch(t *testing.T) {
 			}
 			result <- r.(proto.SessionsListResult)
 		}()
-		select {
-		case r := <-result:
-			return r
-		case <-time.After(2 * time.Second):
-			t.Fatal("list waited for a native read")
-			return proto.SessionsListResult{}
-		}
+		return waitIndexedTitle(t, result, 2*time.Second, "list waited for a native read")
 	}
 	page := proto.SessionsListParams{Indexed: true}
 	first := list(a, page)
 	require.That(t, first.Total == 2 && first.TitlesPending && first.Sessions[0].FirstMessage == "", first)
-	select {
-	case req := <-d.batches:
-		require.That(t, len(req) == 2, req)
-	case <-time.After(time.Second):
-		t.Fatal("no background read")
-	}
+	req := waitIndexedTitle(t, d.batches, time.Second, "no background read")
+	require.That(t, len(req) == 2, req)
 	a.cancel() // the read belongs to the daemon, not the first client
 	search := proto.SessionsListParams{Query: "background"}
 	cold := list(b, search)
 	require.That(t, cold.Total == 0 && cold.TitlesPending, cold)
 	close(d.release)
-	select {
-	case msg := <-b.out:
-		var f proto.Frame
-		require.NoError(t, json.Unmarshal(msg.data, &f))
-		require.That(t, f.Event == proto.EventSessionsChanged, f)
-	case <-time.After(3 * time.Second):
-		t.Fatal("no title completion notification")
-	}
+	msg := waitIndexedTitle(t, b.out, 3*time.Second, "no title completion notification")
+	var f proto.Frame
+	require.NoError(t, json.Unmarshal(msg.data, &f))
+	require.That(t, f.Event == proto.EventSessionsChanged, f)
 	for range 3 {
 		ready := list(b, search)
 		require.That(t, ready.Total == 1 && !ready.TitlesPending && ready.Sessions[0].NativeID == "success", ready)
@@ -175,12 +169,8 @@ func TestIndexedTitlesSharedColdSearch(t *testing.T) {
 	changed, err := s.index.NoteActivity(s.ctx, failed, time.Now().Add(time.Hour).UnixMilli())
 	require.NoError(t, err)
 	require.That(t, changed && list(b, page).TitlesPending, "new version suppressed by negative cache")
-	select {
-	case req := <-d.batches:
-		require.That(t, len(req) == 1 && req[0].Key == failed, req)
-	case <-time.After(time.Second):
-		t.Fatal("version change did not retry")
-	}
+	req = waitIndexedTitle(t, d.batches, time.Second, "version change did not retry")
+	require.That(t, len(req) == 1 && req[0].Key == failed, req)
 }
 
 func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
@@ -191,12 +181,8 @@ func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
 	s.titles.mu.Unlock()
 	_, pending := s.indexedTitles("main", req, true)
 	require.That(t, pending, "missing last search job")
-	select {
-	case batch := <-d.batches:
-		require.That(t, len(batch) == 1 && batch[0] == req[0], batch)
-	case <-time.After(time.Second):
-		t.Fatal("no background read")
-	}
+	batch := waitIndexedTitle(t, d.batches, time.Second, "no background read")
+	require.That(t, len(batch) == 1 && batch[0] == req[0], batch)
 	_, pending = s.indexedTitles("main", req[1:], true)
 	require.That(t, !pending, "search would loop on eviction")
 	_, pending = s.indexedTitles("main", req[1:], false)

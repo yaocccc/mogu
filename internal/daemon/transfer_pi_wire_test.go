@@ -35,125 +35,99 @@ func TestCodexToPiSystemSettingsWire(t *testing.T) {
 		}
 		return len(s.Items) >= 4
 	})
-	if s.Meta.ReadOnly || len(s.Items) != 4 || s.Items[0].Text != "Codex task" ||
-		s.Items[2].Source != "pi" || s.Items[2].Role != "user" || s.Items[2].Text != "Continue on Pi" ||
-		s.Items[3].Role != "assistant" || s.Items[3].Text != "Fixture prompt completed" {
-		t.Fatalf("readOnly=%v, items=%v", s.Meta.ReadOnly, s.Items)
-	}
+	require.Thatf(t, !(s.Meta.ReadOnly) && len(s.Items) == 4 && s.Items[0].Text == "Codex task" && s.Items[2].Source == "pi" && s.Items[2].Role == "user" && s.Items[2].Text == "Continue on Pi" && s.Items[3].Role == "assistant" && s.Items[3].Text == "Fixture prompt completed", "readOnly=%v, items=%v", s.Meta.ReadOnly, s.Items)
 	e.submit(m.Session, e.pi, "followup", "Next task", v, "accepted")
 	e.await(t, "followup", "completed")
 }
 
+func writeTransferModels(t *testing.T, agent string, contextWindow int) {
+	t.Helper()
+	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": contextWindow}}}}})
+}
+
 func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
-	var pub []string
-	for i := 1; i <= 18; i++ {
-		pub = append(pub, fmt.Sprintf("turn %d", i), fmt.Sprintf("answer %d", i))
-	}
-	a := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "local", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
-	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
-		*c = daemon.LegacyTransfers(*c)
-		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
-		require.NoError(t, e)
-		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready})
-		require.NoError(t, e)
-		c.NoPlanUsage = true
-		writeJSON(t, filepath.Join(c.AgentDir, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
-	})
-	w := f.connect(t)
-	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	rs := w.routesByBackend(f.root)
-	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "routeId": rs["a"], "cwd": f.root})
-	h := o.Session.Session
-	meta := w.snapshot(h).Meta
-	v := meta.SelectionVersion
-	var binding driver.Binding
-	for n := 1; n <= 18; n++ {
-		text := fmt.Sprintf("turn %d", n)
-		instance := "a"
-		if n >= 11 && n <= 15 {
-			instance = "pi"
-		}
-		if n == 11 || n == 16 {
-			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": rs[instance], "expectedSelectionVersion": v})
-			v = pick.SelectionVersion
-		}
-		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "operationId": text, "text": text, "routeId": rs[instance], "expectedSelectionVersion": v, "intent": "next"})
-		require.Thatf(t, op.State == "accepted", "step %d: %+v", n, op)
-		if instance == "a" {
-			if n == 1 || n == 16 {
-				binding = <-a.opened
-			}
-			require.NoError(t, a.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("reply-%d", n), fmt.Sprintf("answer %d", n)))
-			require.NoError(t, a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-		}
-		w.waitCompleted(t, &op, text, 3*time.Second, "native terminal")
-	}
-	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &o)
-	// A handle that owns a writer confirms its last finished turn asynchronously;
-	// reopening it joins that live projection.
-	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 36 })
-	for n, i := range snap.Items {
-		require.Thatf(t, n%2 != 0 || i.Text == fmt.Sprintf("turn %d", n/2+1), "incorrect projected input %d", n)
-	}
-	if len(snap.Items) != 36 || a.Counts().NativeSends != 13 || a.Counts().Created != 1 || starts(t, f.root) != 1 {
-		t.Fatal("unexpected projected history or extra creation", len(snap.Items), a.Counts(), starts(t, f.root))
-	}
+	testPiRoundTrip(t, false)
 }
 
 func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
-	var pub []string
-	for n := 11; n <= 15; n++ {
-		pub = append(pub, fmt.Sprintf("request %d", n), fmt.Sprintf("reply %d", n))
+	testPiRoundTrip(t, true)
+}
+
+// Run 10 turns on the original backend, 5 on the other, then 3 back on the first.
+func testPiRoundTrip(t *testing.T, piFirst bool) {
+	t.Helper()
+	first, second, creation := "a", "pi", "initial"
+	input, answer, reply, operation := "turn %d", "answer %d", "reply-%d", "turn %d"
+	config := drivertest.Config{Namespace: "local", ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}
+	if piFirst {
+		first, second, creation = "pi", "b", "pi-first"
+		input, answer, reply, operation = "request %d", "reply %d", "a%d", "pi-handoff-%d"
+		config.Namespace = "test-B"
+		config.Models = []driver.Model{{Provider: "local", ID: "B"}}
 	}
-	b := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "test-B", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: "B"}}}), make(chan driver.Binding, 2)}
+	for n := 1; n <= 18; n++ {
+		if !piFirst || n >= 11 && n <= 15 {
+			config.PublicHistory = append(config.PublicHistory, fmt.Sprintf(input, n), fmt.Sprintf(answer, n))
+		}
+	}
+	fake := &captureRouteFake{drivertest.New(config), make(chan driver.Binding, 2)}
 	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
 		*c = daemon.LegacyTransfers(*c)
 		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
 		require.NoError(t, e)
-		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, SetThinking: true}}, driver.Instance{ID: "b", Kind: "fake", Driver: b, Health: driver.Ready})
+		a := driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: fake}
+		b := driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready}
+		if piFirst {
+			a.ID = "b"
+			b.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true}
+			a, b = b, a
+		}
+		c.Backends, e = driver.NewRegistry(a, b)
 		require.NoError(t, e)
 		c.NoPlanUsage = true
-		writeJSON(t, filepath.Join(c.AgentDir, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
+		writeTransferModels(t, c.AgentDir, 200000)
 	})
-	w := f.connect(t)
-	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
+	w := recoveryPeer(t, f)
 	routes := w.routesByBackend(f.root)
-	open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "pi-first", "cwd": f.root, "routeId": routes["pi"]})
-	path := open.Session.File
-	h := open.Session.Session
+	open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": creation, "cwd": f.root, "routeId": routes[first]})
+	path, h := open.Session.File, open.Session.Session
 	meta := w.snapshot(h).Meta
 	v := meta.SelectionVersion
 	var binding driver.Binding
 	for n := 1; n <= 18; n++ {
-		id := fmt.Sprintf("pi-handoff-%d", n)
-		instance := "b"
-		if n <= 10 || n >= 16 {
-			instance = "pi"
-		}
+		id := fmt.Sprintf(operation, n)
 		if n == 11 || n == 16 {
-			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": routes[instance], "expectedSelectionVersion": v})
+			first, second = second, first
+			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": routes[first], "expectedSelectionVersion": v})
 			v = pick.SelectionVersion
 		}
-		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "routeId": routes[instance], "operationId": id, "intent": "next", "text": fmt.Sprintf("request %d", n), "expectedSelectionVersion": v})
+		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "routeId": routes[first], "operationId": id, "intent": "next", "text": fmt.Sprintf(input, n), "expectedSelectionVersion": v})
 		require.Thatf(t, op.State == "accepted", "turn %d: %+v", n, op)
-		if n == 11 {
-			binding = <-b.opened
-		}
-		if n >= 11 && n <= 15 {
-			require.NoError(t, b.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("a%d", n), fmt.Sprintf("reply %d", n)))
-			require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+		if first != "pi" {
+			if n == 1 || n == 11 || n == 16 {
+				binding = <-fake.opened
+			}
+			require.NoError(t, fake.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf(reply, n), fmt.Sprintf(answer, n)))
+			require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		}
 		w.waitCompleted(t, &op, id, 3*time.Second, fmt.Sprintf("terminal %d", n))
 	}
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
+	// A handle that owns a writer confirms its last finished turn asynchronously;
+	// reopening it joins that live projection.
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 36 })
 	require.That(t, len(snap.Items) == 36, len(snap.Items))
 	for n, i := range snap.Items {
-		require.Thatf(t, n%2 != 0 || i.Text == fmt.Sprintf("request %d", n/2+1), "incorrect projected input %d", n)
-		require.That(t, !strings.Contains(i.Text, "Historical reference only;"), "wrapper in projection")
+		require.Thatf(t, n%2 != 0 || i.Text == fmt.Sprintf(input, n/2+1), "incorrect projected input %d", n)
+		if piFirst {
+			require.That(t, !strings.Contains(i.Text, "Historical reference only;"), "wrapper in projection")
+		}
 	}
-	raw, e := os.ReadFile(path)
-	if e != nil || strings.Count(string(raw), "Historical reference only;") != 1 || starts(t, f.root) != 2 {
-		t.Fatal("native resume/dispatch count", e, starts(t, f.root))
+	if piFirst {
+		raw, e := os.ReadFile(path)
+		require.NoError(t, e)
+		require.That(t, strings.Count(string(raw), "Historical reference only;") == 1 && starts(t, f.root) == 2, "native resume/dispatch count")
+	} else {
+		require.That(t, fake.Counts().NativeSends == 13 && fake.Counts().Created == 1 && starts(t, f.root) == 1, "unexpected projected history or extra creation")
 	}
 }

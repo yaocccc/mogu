@@ -120,32 +120,24 @@ describe('tool cards open by themselves', () => {
     expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)
   })
 
-  it('opens the group while a worker runs, then folds it again', async () => {
-    const items: Item[] = [
+  it.each([
+    ['a worker runs', [
       { id: 'r1', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },
       { id: 'w2', role: 'tool', toolName: 'worker', messageIndex: 1, running: true },
-    ]
-    group(items)
-    expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(true)
-    expect(auto('w2')).toBe('true')
-    expect(auto('r1')).toBe('false')
-    await w!.setProps({ items: [items[0], { ...items[1], running: false, hasResult: true }] })
-    vi.advanceTimersByTime(AUTO_CLOSE_MS + 1)
-    await nextTick()
-    expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)
-  })
-
-  it('still opens a merged group while an edit in it runs', async () => {
+    ]],
     // With thinking hidden, calls of several messages form one group.
-    const items: Item[] = [
+    ['an edit in a merged group runs', [
       { id: 'm1', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },
       { id: 'm2', role: 'tool', toolName: 'bash', messageIndex: 2, hasResult: true },
       { id: 'm3', role: 'tool', toolName: 'edit', messageIndex: 3, running: true },
-    ]
+    ]],
+  ] as [string, Item[]][])('opens the group while %s, then folds it again', async (_, items) => {
+    const last = items.at(-1)!
     group(items)
     expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(true)
-    expect(auto('m3')).toBe('true')
-    await w!.setProps({ items: [items[0], items[1], { ...items[2], running: false, hasResult: true }] })
+    expect(auto(last.id)).toBe('true')
+    expect(auto(items[0].id)).toBe('false')
+    await w!.setProps({ items: [...items.slice(0, -1), { ...last, running: false, hasResult: true }] })
     vi.advanceTimersByTime(AUTO_CLOSE_MS + 1)
     await nextTick()
     expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)

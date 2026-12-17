@@ -339,11 +339,9 @@ func (m *Model) inspectorView() []string {
 	}
 	var button hitRect
 	showButton := false
-	if m.side.pointerKnown {
-		_, button, showButton = m.paneInspectBlock(m.side.pointerX, m.side.pointerY)
-	}
 	copyRow, copyAt := -1, render.MessageAction{}
 	if m.side.pointerKnown {
+		_, button, showButton = m.paneInspectBlock(m.side.pointerX, m.side.pointerY)
 		if col, r, ok := m.paneDocCell(m.side.pointerX, m.side.pointerY); ok {
 			if a, ok := w.doc.MessageTargetAt(r, col); ok && a.CopyOnly {
 				copyRow, copyAt = r+w.head, a

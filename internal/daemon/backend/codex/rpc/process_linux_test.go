@@ -68,7 +68,7 @@ func TestLeaderExitReleasesDescendant(t *testing.T) {
 	require.NoError(t, err)
 	defer lock.Close()
 	p.cfg.Bin = filepath.Join(p.cfg.Dir, "fake")
-	if err = os.WriteFile(p.cfg.Bin, []byte(`#!/usr/bin/python3
+	require.NoError(t, os.WriteFile(p.cfg.Bin, []byte(`#!/usr/bin/python3
 import fcntl,json,os,signal,sys
 for line in sys.stdin:
  f=json.loads(line);m=f['method']
@@ -82,9 +82,7 @@ for line in sys.stdin:
   os.close(wr);assert os.read(rd,1)==b'x';os.close(rd);r={'pid':child}
  else: os._exit(0)
  print(json.dumps({'id':f['id'],'result':r}),flush=True)
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+`), 0700))
 	p.open(t)
 	child := int(p.call(t, "fork", nil)["pid"].(float64))
 	t.Cleanup(func() {
@@ -102,14 +100,11 @@ for line in sys.stdin:
 			time.Sleep(time.Millisecond)
 		}
 	})
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-		t.Fatal("child must hold lease before leader exit", err)
-	}
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	require.That(t, errors.Is(err, syscall.EWOULDBLOCK), "child must hold lease before leader exit", err)
 	w, e := p.c.Call(t.Context(), "exit", nil, nil)
 	require.That(t, w && errors.Is(e, ErrUnknown), w, e)
-	if err = p.c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, p.c.Close())
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)

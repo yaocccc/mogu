@@ -494,7 +494,7 @@ func TestSettingPluginLocalPreferencesOnLegacyDaemon(t *testing.T) {
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "仅本机 TUI", "隐藏")
 	require.That(t, !layout[1].Hidden, "previous layout was mutated")
-	got, title := config.DashboardPrefs()
+	got, title := config.ReadPreferences().DashboardPrefs()
 	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("today") && got[1].ID == "meter:quota", got)
 	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
 	press(t, m, key(tea.KeyEscape))

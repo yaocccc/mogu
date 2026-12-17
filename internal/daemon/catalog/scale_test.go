@@ -50,23 +50,19 @@ func TestMultiBackendDiscoveryRace(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("scan remained blocked")
 	}
-	if rows := listing(t, st, "", false); len(rows) != 1 || rows[0].CWD != "/one" {
-		t.Fatal("unbound create escaped")
-	}
+	rows := listing(t, st, "", false)
+	require.That(t, len(rows) == 1 && rows[0].CWD == "/one", "unbound create escaped")
 	bound, err := st.CommitCreate(ctx, "op", "0", late)
 	require.That(t, err == nil && bound.ID == created.ID, bound, err)
-	if rows := listing(t, st, "", false); len(rows) != 2 {
-		t.Fatal("duplicate or lost row", len(rows))
-	}
+	rows = listing(t, st, "", false)
+	require.That(t, len(rows) == 2, "duplicate or lost row", len(rows))
 }
 
 // Scan actual SQLite metadata (not strings sorted in a benchmark). The
 // native sources overlap text IDs/CWDs, but not storage identities.
 func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 	st, err := Open(filepath.Join(b.TempDir(), "state"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	defer st.Close()
 	var ds []*drivertest.Fake
 	var instances []driver.Instance
@@ -79,9 +75,7 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 		instances = append(instances, driver.Instance{ID: kind, Kind: kind, Driver: f, Health: driver.Ready})
 	}
 	reg, err := driver.NewRegistry(instances...)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	s := NewScanner(reg, st, nil)
 	s.Start(b.Context())
 	defer s.Close()
@@ -91,23 +85,17 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 		for {
 			a, c := ds[0].Counts(), ds[1].Counts()
 			status := s.Status()
-			if a.DiscoveryPages > pages[0] || c.DiscoveryPages > pages[1] {
-				b.Fatal("redundant discovery", pages, a, c)
-			}
+			require.That(b, a.DiscoveryPages <= pages[0] && c.DiscoveryPages <= pages[1], "redundant discovery", pages, a, c)
 			if a.DiscoveryPages == pages[0] && c.DiscoveryPages == pages[1] && status[0].Complete && status[1].Complete {
 				return
 			}
-			if time.Now().After(deadline) {
-				b.Fatal(status, pages, a, c)
-			}
+			require.That(b, !(time.Now().After(deadline)), status, pages, a, c)
 			time.Sleep(time.Millisecond)
 		}
 	}
 	wait(b, [2]int{15, 15})
 	dirs, err := st.Dirs(b.Context())
-	if err != nil || len(dirs) != 30 {
-		b.Fatal(len(dirs), err)
-	}
+	require.That(b, err == nil && len(dirs) == 30, len(dirs), err)
 	b.Run("stable-list", func(b *testing.B) {
 		beforeA, beforeB := ds[0].Counts(), ds[1].Counts()
 		b.ReportAllocs()
@@ -116,21 +104,15 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 			seen := make(map[string]bool, 3000)
 			for offset := 0; offset < 3000; offset += 200 {
 				rows, err := st.List(b.Context(), "", false, offset, 200)
-				if err != nil || len(rows) != 200 {
-					b.Fatal(len(rows), err)
-				}
+				require.That(b, err == nil && len(rows) == 200, len(rows), err)
 				for _, r := range rows {
 					seen[r.ID] = true
 				}
 			}
-			if len(seen) != 3000 {
-				b.Fatal("aliased IDs", len(seen))
-			}
+			require.That(b, len(seen) == 3000, "aliased IDs", len(seen))
 		}
 		b.StopTimer()
-		if ds[0].Counts() != beforeA || ds[1].Counts() != beforeB {
-			b.Fatal("stable listing touched native sources")
-		}
+		require.That(b, ds[0].Counts() == beforeA && ds[1].Counts() == beforeB, "stable listing touched native sources")
 	})
 	// Each refresh must scan both sources exactly once, regardless of readers.
 	ds[0].Seed("new-1501", "/project/00", "", nil)
@@ -144,9 +126,7 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 		}
 		b.StopTimer()
 		rows, err := st.List(b.Context(), "/project/00", false, 0, 200)
-		if err != nil || len(rows) != 101 {
-			b.Fatal(len(rows), err)
-		}
+		require.That(b, err == nil && len(rows) == 101, len(rows), err)
 	})
 	for _, d := range ds {
 		if c := d.Counts(); c.Opened != 0 || c.HistoryReads != 0 {
@@ -181,16 +161,13 @@ func BenchmarkRootMembership(b *testing.B) {
 			require.NoError(b, err)
 			sc := NewScanner(reg, s, nil)
 			walk := func(_ context.Context, _ func(driver.Metadata, int64, *driver.NativeKey) error) error {
-				if n := len(s.scans[scanScope{inst.ID, "ns"}].rows); n != rows/roots {
-					b.Fatalf("%d records", n)
-				}
+				n := len(s.scans[scanScope{inst.ID, "ns"}].rows)
+				require.Thatf(b, n == rows/roots, "%d records", n)
 				return nil
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if err := sc.scan(ctx, inst, walk, func() { b.Fatal("unexpected write") }); err != nil {
-					b.Fatal(err)
-				}
+				require.NoError(b, sc.scan(ctx, inst, walk, func() { b.Fatal("unexpected write") }))
 			}
 		})
 	}

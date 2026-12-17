@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Include checkpoint comparison, name allocation, source identity validation,
@@ -13,14 +15,10 @@ import (
 func BenchmarkLongForkPersistence(b *testing.B) {
 	root := b.TempDir()
 	dir := filepath.Join(root, "sessions")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, os.Mkdir(dir, 0700))
 	path := filepath.Join(dir, "source.jsonl")
 	f, e := os.Create(path)
-	if e != nil {
-		b.Fatal(e)
-	}
+	require.NoError(b, e)
 	fmt.Fprintf(f, "{\"type\":\"session\",\"id\":\"s\",\"version\":3,\"cwd\":%q}\n", root)
 	parent := "null"
 	body := strings.Repeat("x", 8192)
@@ -34,10 +32,8 @@ func BenchmarkLongForkPersistence(b *testing.B) {
 	if e = f.Close(); e != nil {
 		b.Fatal(e)
 	}
-	snap, e := ReadFile(path)
-	if e != nil {
-		b.Fatal(e)
-	}
+	snap, e := readEntriesFile(path)
+	require.NoError(b, e)
 	var s State
 	if e = s.LoadEntries(snap); e != nil {
 		b.Fatal(e)
@@ -49,13 +45,9 @@ func BenchmarkLongForkPersistence(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		p, e := PrepareFork(selected, snap)
-		if e != nil || !c.Matches(p.Review()) {
-			b.Fatal(e)
-		}
+		require.That(b, e == nil && c.Matches(p.Review()), e)
 		branch, e := p.PersistNumbered(root, path, "s", root, "source")
-		if e != nil {
-			b.Fatal(e)
-		}
+		require.NoError(b, e)
 		if e = os.Remove(branch.Path); e != nil {
 			b.Fatal(e)
 		}

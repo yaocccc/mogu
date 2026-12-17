@@ -42,7 +42,7 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			contents := []byte(previewHeader + records)
 			require.NoError(t, os.WriteFile(path, contents, 0600))
 			base := State{File: path, ID: "existing", Busy: true, Steering: []string{"retained"}}
-			header, raw, err := ReadPreview(path)
+			header, raw, err := readPreview(path, "", nil)
 			require.NoError(t, err)
 			old, err := base.SnapshotPreparation().Prepare(nil, raw, nil)
 			require.NoError(t, err)
@@ -61,9 +61,7 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			require.Thatf(t, string(a) == string(b), "projected state differs:\nold=%s\nnew=%s", a, b)
 			a, _ = json.Marshal(old.path)
 			b, _ = json.Marshal(got.path)
-			if string(a) != string(b) || old.state.leaf != got.state.leaf || !reflect.DeepEqual(old.state.pathIDs, got.state.pathIDs) {
-				t.Fatal("active branch or metadata changed")
-			}
+			require.That(t, string(a) == string(b) && old.state.leaf == got.state.leaf && reflect.DeepEqual(old.state.pathIDs, got.state.pathIDs), "active branch or metadata changed")
 			require.That(t, len(old.state.records) == len(got.state.records), "record count changed")
 			for i, r := range old.state.records {
 				require.That(t, r.key == got.state.records[i].key, "stable message key changed")
@@ -105,9 +103,7 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 }
 
 func TestHistoryRecordLimit(t *testing.T) {
-	if recordLimit != 256<<20 {
-		t.Fatalf("unexpected history budget: %d", recordLimit)
-	}
+	require.Thatf(t, recordLimit == 256<<20, "unexpected history budget: %d", recordLimit)
 	// Exercise the exact boundary with small fragments, including a newline
 	// arriving in a separate read after the last allowed byte.
 	const limit = 1 << 20
@@ -115,14 +111,10 @@ func TestHistoryRecordLimit(t *testing.T) {
 	for _, suffix := range []string{"", "\n"} {
 		r := bufio.NewReader(strings.NewReader(line + suffix))
 		got, err := readLine(r, nil, limit, false)
-		if string(got) != line || (suffix == "" && !errors.Is(err, io.EOF)) || (suffix != "" && err != nil) {
-			t.Fatalf("at limit: n=%d err=%v", len(got), err)
-		}
+		require.Thatf(t, string(got) == line && !(suffix == "" && !errors.Is(err, io.EOF)) && !(suffix != "" && err != nil), "at limit: n=%d err=%v", len(got), err)
 		r = bufio.NewReader(strings.NewReader(line + "x" + suffix))
 		got, err = readLine(r, nil, limit, false)
-		if got != nil || err == nil || !strings.Contains(err.Error(), "record exceeds 1 MiB") {
-			t.Fatalf("over limit: n=%d err=%v", len(got), err)
-		}
+		require.Thatf(t, got == nil && err != nil && strings.Contains(err.Error(), "record exceeds 1 MiB"), "over limit: n=%d err=%v", len(got), err)
 	}
 }
 
@@ -167,9 +159,7 @@ func BenchmarkPrepareFileLargeHistory(b *testing.B) {
 		body, _ := json.Marshal(map[string]any{"role": "user", "content": text})
 		fmt.Fprintf(&file, "{\"type\":\"message\",\"id\":\"m%d\",\"parentId\":%s,\"message\":%s}\n", i, parent, body)
 	}
-	if err := os.WriteFile(path, []byte(file.String()), 0600); err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, os.WriteFile(path, []byte(file.String()), 0600))
 	b.Run("thinking", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
@@ -180,7 +170,7 @@ func BenchmarkPrepareFileLargeHistory(b *testing.B) {
 	b.Run("unfinished", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_, err := UnfinishedFile(path)
+			_, _, err := branchFileEvidence(path)
 			require.NoError(b, err)
 		}
 	})
@@ -196,18 +186,14 @@ func BenchmarkPrepareFileLargeHistory(b *testing.B) {
 					_, prepared, err = state.SnapshotPreparation().PrepareFile(path)
 				} else {
 					var raw json.RawMessage
-					_, raw, err = ReadPreview(path)
+					_, raw, err = readPreview(path, "", nil)
 					if err == nil {
 						prepared, err = state.SnapshotPreparation().Prepare(nil, raw, nil)
 					}
 				}
-				if err != nil {
-					b.Fatal(err)
-				}
+				require.NoError(b, err)
 				state.ApplySnapshot(prepared)
-				if state.MessageCount != 800 {
-					b.Fatal("lost history")
-				}
+				require.That(b, state.MessageCount == 800, "lost history")
 			}
 		})
 	}

@@ -64,14 +64,11 @@ func wsURL(base, path string) string { return "ws" + strings.TrimPrefix(base, "h
 
 func (f *pairFixture) control(t *testing.T, method, path string, body any, out any) int {
 	t.Helper()
-	var rd *strings.Reader
+	var data []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = strings.NewReader(string(b))
-	} else {
-		rd = strings.NewReader("")
+		data, _ = json.Marshal(body)
 	}
-	req, _ := http.NewRequest(method, f.local+path, rd)
+	req, _ := http.NewRequest(method, f.local+path, strings.NewReader(string(data)))
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -81,12 +78,17 @@ func (f *pairFixture) control(t *testing.T, method, path string, body any, out a
 	return resp.StatusCode
 }
 
+func (f *pairFixture) post(t *testing.T, path string, body, out any, want int) {
+	t.Helper()
+	code := f.control(t, "POST", path, body, out)
+	require.Thatf(t, code == want, "POST %s: got %d, want %d", path, code, want)
+}
+
 func (f *pairFixture) open(t *testing.T) proto.PairingOpened {
 	t.Helper()
 	var o proto.PairingOpened
-	if code := f.control(t, "POST", proto.PairingOpenPath, nil, &o); code != 200 || o.Invite == "" {
-		t.Fatalf("open %d %+v", code, o)
-	}
+	f.post(t, proto.PairingOpenPath, nil, &o, 200)
+	require.That(t, o.Invite != "", "open", o)
 	return o
 }
 
@@ -101,6 +103,14 @@ func readReply(t *testing.T, c *secure.Conn) (proto.PairReply, error) {
 	var r proto.PairReply
 	require.NoError(t, json.Unmarshal(data, &r))
 	return r, nil
+}
+
+func requirePairState(t *testing.T, c *secure.Conn, want string) proto.PairReply {
+	t.Helper()
+	r, err := readReply(t, c)
+	require.NoError(t, err)
+	require.Thatf(t, r.State == want, "got %+v, want %s", r, want)
+	return r
 }
 
 func (f *pairFixture) upgrade(t *testing.T, path string) *websocket.Conn {
@@ -155,14 +165,11 @@ func (f *pairFixture) startPair(t *testing.T, invite, label string) *secure.Conn
 func (f *pairFixture) pair(t *testing.T, label string) (string, string) {
 	t.Helper()
 	c := f.startPair(t, f.open(t).Invite, label)
-	pending, err := readReply(t, c)
-	require.Thatf(t, err == nil && pending.State == proto.PairPending, "pending %+v %v", pending, err)
+	pending := requirePairState(t, c, proto.PairPending)
 	var dev proto.PairedDevice
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, &dev); code != 200 {
-		t.Fatalf("approve %d", code)
-	}
-	ok, err := readReply(t, c)
-	require.Thatf(t, err == nil && ok.State == proto.PairApproved && ok.DeviceID == dev.ID, "approved %+v %v", ok, err)
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, &dev, 200)
+	ok := requirePairState(t, c, proto.PairApproved)
+	require.Thatf(t, ok.DeviceID == dev.ID, "approved %+v", ok)
 	return ok.Credential, ok.DeviceID
 }
 
@@ -205,9 +212,8 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 		"subprotocol": {Subprotocols: []string{proto.WSSubprotocol, proto.WSAuthSubprotocolPrefix + pairMaster}},
 		"forged":      {HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "X-Forwarded-For": {"127.0.0.1"}, "Origin": {"http://127.0.0.1"}, "Host": {"localhost"}}},
 	} {
-		if code := dialStatus(t, ws, opts); code != 401 {
-			t.Fatalf("%s: status %d", name, code)
-		}
+		code := dialStatus(t, ws, opts)
+		require.Thatf(t, code == 401, "%s: status %d", name, code)
 	}
 	if code := dialStatus(t, ws+"?token="+pairMaster, nil); code != 401 {
 		t.Fatalf("query token: %d", code)
@@ -216,15 +222,11 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 		resp, err := http.Get(f.public + p)
 		require.NoError(t, err)
 		resp.Body.Close()
-		if resp.StatusCode != 404 {
-			t.Fatalf("public %s: %d", p, resp.StatusCode)
-		}
+		require.Thatf(t, resp.StatusCode == 404, "public %s: %d", p, resp.StatusCode)
 		resp, err = http.Post(f.public+p, "application/json", strings.NewReader("{}"))
 		require.NoError(t, err)
 		resp.Body.Close()
-		if resp.StatusCode != 405 {
-			t.Fatalf("public POST %s: %d", p, resp.StatusCode)
-		}
+		require.Thatf(t, resp.StatusCode == 405, "public POST %s: %d", p, resp.StatusCode)
 	}
 	resp, err := http.Get(f.public + proto.HealthPath)
 	require.NoError(t, err)
@@ -253,9 +255,7 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 	resp, err = http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	resp.Body.Close()
-	if resp.StatusCode != 403 || f.s.pairing.status().State != proto.PairIdle {
-		t.Fatalf("browser opened a window: %d", resp.StatusCode)
-	}
+	require.Thatf(t, resp.StatusCode == 403 && f.s.pairing.status().State == proto.PairIdle, "browser opened a window: %d", resp.StatusCode)
 }
 
 func TestPairingFlowAndRevoke(t *testing.T) {
@@ -266,14 +266,11 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
 	require.Thatf(t, st.State == proto.PairIdle, "window open by default: %+v", st)
 	opened := f.open(t)
-	if left := time.Until(time.UnixMilli(opened.ExpiresAt)); left <= 0 || left > 2*time.Minute {
-		t.Fatalf("ttl %v", left)
-	}
+	left := time.Until(time.UnixMilli(opened.ExpiresAt))
+	require.Thatf(t, left > 0 && left <= 2*time.Minute, "ttl %v", left)
 	c := f.startPair(t, opened.Invite, "my\x1b[2J laptop\u202e")
-	pending, err := readReply(t, c)
-	if err != nil || pending.State != proto.PairPending || !regexp.MustCompile(`^\d{6}$`).MatchString(pending.Check) || pending.Credential != "" {
-		t.Fatalf("pending %+v %v", pending, err)
-	}
+	pending := requirePairState(t, c, proto.PairPending)
+	require.Thatf(t, regexp.MustCompile(`^\d{6}$`).MatchString(pending.Check) && pending.Credential == "", "pending %+v", pending)
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
 	require.Thatf(t, st.State == proto.PairPending && st.Check == pending.Check && st.Label == "my[2J laptop", "status %+v", st)
 	// The invite is single use: a second client cannot claim it.
@@ -282,31 +279,23 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	if pending.Check == wrong {
 		wrong = "111111"
 	}
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: wrong}, nil); code != 403 {
-		t.Fatalf("wrong check %d", code)
-	}
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: wrong}, nil, 403)
 	var dev proto.PairedDevice
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, &dev); code != 200 {
-		t.Fatalf("approve %d", code)
-	}
-	ok, err := readReply(t, c)
-	if err != nil || ok.State != proto.PairApproved || ok.DeviceID != dev.ID || !regexp.MustCompile(`^mogu_dev_[A-Za-z0-9_-]{43}$`).MatchString(ok.Credential) {
-		t.Fatalf("approved %+v %v", ok, err)
-	}
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, &dev, 200)
+	ok := requirePairState(t, c, proto.PairApproved)
+	require.Thatf(t, ok.DeviceID == dev.ID && regexp.MustCompile(`^mogu_dev_[A-Za-z0-9_-]{43}$`).MatchString(ok.Credential), "approved %+v", ok)
 	cred := ok.Credential
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
 	require.Thatf(t, st.State == proto.PairIdle, "window left open %+v", st)
 
 	// Only a hash is stored, privately, in the state directory.
 	path := devicesPath(state)
-	if _, err := os.Lstat(filepath.Join(home, ".config", "mogud")); err == nil {
-		t.Fatal("devices stored under ~/.config/mogud")
-	}
+	_, err := os.Lstat(filepath.Join(home, ".config", "mogud"))
+	require.That(t, err != nil, "devices stored under ~/.config/mogud")
 	info, err := os.Lstat(path)
 	require.Thatf(t, err == nil && info.Mode().Perm() == 0o600, "devices file %v %v", info, err)
-	if data, _ := os.ReadFile(path); strings.Contains(string(data), cred) || strings.Contains(string(data), strings.TrimPrefix(cred, proto.DeviceCredentialPrefix)) {
-		t.Fatal("credential stored in clear")
-	}
+	data, _ := os.ReadFile(path)
+	require.That(t, !strings.Contains(string(data), cred) && !strings.Contains(string(data), strings.TrimPrefix(cred, proto.DeviceCredentialPrefix)), "credential stored in clear")
 
 	// A valid credential is no exception to the transport policy.
 	for _, path := range []string{proto.WSPath, proto.PairPath} {
@@ -319,13 +308,11 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 			"duplicate": {Subprotocols: []string{proto.WSSubprotocol, proto.WSSubprotocol}},
 			"alongside": {Subprotocols: []string{proto.WSSubprotocol}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}},
 		} {
-			if code := dialStatus(t, ws, opts); code != 401 {
-				t.Fatalf("%s %s: upgrade status %d", path, name, code)
-			}
+			code := dialStatus(t, ws, opts)
+			require.Thatf(t, code == 401, "%s %s: upgrade status %d", path, name, code)
 		}
-		if code := dialStatus(t, ws+"?token="+cred, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}}); code != 401 {
-			t.Fatalf("%s: query credential status %d", path, code)
-		}
+		code := dialStatus(t, ws+"?token="+cred, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}})
+		require.Thatf(t, code == 401, "%s: query credential status %d", path, code)
 	}
 	first, second := f.connect(t, cred), f.connect(t, cred)
 
@@ -336,12 +323,8 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	var list proto.PairingDevices
 	f.control(t, "GET", proto.PairingDevicesPath, nil, &list)
 	require.Thatf(t, len(list.Devices) == 1 && list.Devices[0].ID == dev.ID, "devices %+v", list)
-	if code := f.control(t, "POST", proto.PairingRevokePath, proto.PairingRevoke{ID: "missing"}, nil); code != 404 {
-		t.Fatalf("revoke unknown %d", code)
-	}
-	if code := f.control(t, "POST", proto.PairingRevokePath, proto.PairingRevoke{ID: dev.ID}, nil); code != 200 {
-		t.Fatalf("revoke %d", code)
-	}
+	f.post(t, proto.PairingRevokePath, proto.PairingRevoke{ID: "missing"}, nil, 404)
+	f.post(t, proto.PairingRevokePath, proto.PairingRevoke{ID: dev.ID}, nil, 200)
 	// Active connections end at once and the credential stops working.
 	for _, c := range []*secure.Conn{first, second} {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -415,9 +398,7 @@ func TestPairingRefusals(t *testing.T) {
 	f := newPairFixture(t, "")
 	// No window: refused.
 	f.refusePair(t, "1234567")
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: "123456"}, nil); code != 409 {
-		t.Fatalf("approve without request %d", code)
-	}
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: "123456"}, nil, 409)
 	// Wrong invites spend the budget; then even the right one fails.
 	opened := f.open(t)
 	for range pairInviteGuesses {
@@ -428,9 +409,7 @@ func TestPairingRefusals(t *testing.T) {
 
 	// A client that leaves cancels its request.
 	c := f.startPair(t, f.open(t).Invite, "x")
-	if r, _ := readReply(t, c); r.State != proto.PairPending {
-		t.Fatal(r)
-	}
+	requirePairState(t, c, proto.PairPending)
 	c.CloseNow()
 	waitPairIdle(t, f)
 
@@ -438,9 +417,7 @@ func TestPairingRefusals(t *testing.T) {
 	c = f.startPair(t, f.open(t).Invite, "x")
 	readReply(t, c)
 	f.control(t, "POST", proto.PairingCancelPath, nil, nil)
-	if r, _ := readReply(t, c); r.State != proto.PairFailed {
-		t.Fatalf("cancelled %+v", r)
-	}
+	requirePairState(t, c, proto.PairFailed)
 
 	// Expiry closes the window and fails the waiting client.
 	now := time.Now()
@@ -452,12 +429,8 @@ func TestPairingRefusals(t *testing.T) {
 	f.s.pairing.mu.Lock()
 	f.s.pairing.now = func() time.Time { return now.Add(pairWindowTTL) }
 	f.s.pairing.mu.Unlock()
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, nil); code != 409 {
-		t.Fatalf("expired approve %d", code)
-	}
-	if r, _ := readReply(t, c); r.State != proto.PairFailed {
-		t.Fatalf("expired %+v", r)
-	}
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, nil, 409)
+	requirePairState(t, c, proto.PairFailed)
 }
 
 func waitPairIdle(t *testing.T, f *pairFixture) {
@@ -476,9 +449,8 @@ func TestPairingUnauthenticatedLimit(t *testing.T) {
 		for range limit {
 			stalled = append(stalled, f.upgrade(t, path))
 		}
-		if code := dialStatus(t, wsURL(f.public, path), &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}}); code != 503 {
-			t.Fatalf("%s over limit %d", path, code)
-		}
+		code := dialStatus(t, wsURL(f.public, path), &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}})
+		require.Thatf(t, code == 503, "%s over limit %d", path, code)
 	}
 	require.NoError(t, f.s.Close())
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -517,110 +489,76 @@ func newDaemonErr(t *testing.T, state string) error {
 // legacy ~/.config/mogud location when the state directory has no file.
 func TestDevicesFileFailsClosed(t *testing.T) {
 	pairHome(t)
-	if err := newDaemonErr(t, privateStateDir(t)); err != nil {
-		t.Fatalf("clean home: %v", err) // control: only the setups below fail
-	}
-	mkdirs := func(p string) error { return os.MkdirAll(filepath.Dir(p), 0o700) }
-	write := func(p, data string, mode os.FileMode) error {
-		if err := mkdirs(p); err != nil {
-			return err
-		}
-		return os.WriteFile(p, []byte(data), mode)
+	require.NoError(t, newDaemonErr(t, privateStateDir(t))) // control: only the setups below fail
+	write := func(p, data string, mode os.FileMode) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(data), mode))
 	}
 	const empty = `{"devices":[]}`
-	unsafeFile := map[string]func(string) error{
-		"public":    func(p string) error { return write(p, empty, 0o644) },
-		"malformed": func(p string) error { return write(p, `{"devices":[{"id":"a","hash":"zz"}]}`, 0o600) },
-		"symlink file": func(p string) error {
-			if err := write(p+".real", empty, 0o600); err != nil {
-				return err
-			}
-			return os.Symlink(p+".real", p)
+	unsafeFile := map[string]func(string){
+		"public":    func(p string) { write(p, empty, 0o644) },
+		"malformed": func(p string) { write(p, `{"devices":[{"id":"a","hash":"zz"}]}`, 0o600) },
+		"symlink file": func(p string) {
+			write(p+".real", empty, 0o600)
+			require.NoError(t, os.Symlink(p+".real", p))
 		},
+	}
+	check := func(name, state, path string, setup func(string)) {
+		t.Helper()
+		setup(path)
+		before, _ := os.ReadFile(path)
+		require.That(t, newDaemonErr(t, state) != nil, name, "daemon started")
+		after, _ := os.ReadFile(path)
+		require.That(t, string(after) == string(before), name, "devices file changed")
 	}
 	// In the state directory.
 	for name, setup := range unsafeFile {
 		pairHome(t)
 		state := privateStateDir(t)
-		path := devicesPath(state)
-		if err := setup(path); err != nil {
-			t.Fatal(name, err)
-		}
-		before, _ := os.ReadFile(path)
-		if err := newDaemonErr(t, state); err == nil {
-			t.Fatalf("state %s: daemon started", name)
-		}
-		if after, _ := os.ReadFile(path); string(after) != string(before) {
-			t.Fatalf("state %s: devices file changed", name)
-		}
+		check("state "+name, state, devicesPath(state), setup)
 	}
 	// A state directory others can write.
 	open := t.TempDir()
 	require.NoError(t, os.Chmod(open, 0o777))
-	if err := newDaemonErr(t, open); err == nil {
-		t.Fatal("open state directory: daemon started")
-	}
+	require.That(t, newDaemonErr(t, open) != nil, "open state directory: daemon started")
 
 	// At the legacy location: not migrated, nothing created in the state
 	// directory, the legacy file left as it was.
-	legacy := map[string]func(string) error{
-		"symlink instance": func(p string) error {
+	chmodParent := func(levels int, mode os.FileMode) func(string) {
+		return func(p string) {
+			write(p, empty, 0o600)
+			for range levels {
+				p = filepath.Dir(p)
+			}
+			require.NoError(t, os.Chmod(p, mode))
+		}
+	}
+	legacy := map[string]func(string){
+		"symlink instance": func(p string) {
 			other := t.TempDir()
-			if err := write(filepath.Join(other, "paired-devices.json"), empty, 0o600); err != nil {
-				return err
-			}
-			if err := os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700); err != nil {
-				return err
-			}
-			return os.Symlink(other, filepath.Dir(p))
+			write(filepath.Join(other, "paired-devices.json"), empty, 0o600)
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700))
+			require.NoError(t, os.Symlink(other, filepath.Dir(p)))
 		},
-		"open instance": func(p string) error {
-			if err := write(p, empty, 0o600); err != nil {
-				return err
-			}
-			return os.Chmod(filepath.Dir(p), 0o755)
-		},
-		"open mogud": func(p string) error {
-			if err := write(p, empty, 0o600); err != nil {
-				return err
-			}
-			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(p))), 0o750)
-		},
-		"writable config": func(p string) error {
-			if err := write(p, empty, 0o600); err != nil {
-				return err
-			}
-			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(p)))), 0o777)
-		},
+		"open instance":   chmodParent(1, 0o755),
+		"open mogud":      chmodParent(3, 0o750),
+		"writable config": chmodParent(4, 0o777),
 	}
 	maps.Copy(legacy, unsafeFile)
 	for name, setup := range legacy {
 		home := pairHome(t)
 		state := privateStateDir(t)
-		path := legacyDevicesFile(home, state)
-		if err := setup(path); err != nil {
-			t.Fatal(name, err)
-		}
-		before, _ := os.ReadFile(path)
-		if err := newDaemonErr(t, state); err == nil {
-			t.Fatalf("legacy %s: daemon started", name)
-		}
-		if after, _ := os.ReadFile(path); string(after) != string(before) {
-			t.Fatalf("legacy %s: devices file changed", name)
-		}
-		if _, err := os.Lstat(devicesPath(state)); !os.IsNotExist(err) {
-			t.Fatalf("legacy %s: state file created: %v", name, err)
-		}
+		check("legacy "+name, state, legacyDevicesFile(home, state), setup)
+		_, err := os.Lstat(devicesPath(state))
+		require.Thatf(t, os.IsNotExist(err), "legacy %s: state file created: %v", name, err)
 	}
 	// Without a legacy file, an unsafe ~/.config does not matter.
 	home := pairHome(t)
 	config := filepath.Join(home, ".config")
-	if err := os.MkdirAll(config, 0o777); err != nil || os.Chmod(config, 0o777) != nil {
-		t.Fatal(err)
-	}
-	if err := newDaemonErr(t, privateStateDir(t)); err != nil {
-		t.Fatalf("no legacy file: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(config, 0o777))
+	require.NoError(t, os.Chmod(config, 0o777))
+	require.NoError(t, newDaemonErr(t, privateStateDir(t)))
 }
 
 func TestPairingDeviceFileSizeLimit(t *testing.T) {
@@ -688,41 +626,37 @@ func TestPairingDevicesMigrate(t *testing.T) {
 		Devices []deviceRecord `json:"devices"`
 	}{records})
 
+	writeLegacy := func(state string) string {
+		t.Helper()
+		path := legacyDevicesFile(home, state)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		return path
+	}
 	state := privateStateDir(t)
-	legacy := legacyDevicesFile(home, state)
-	require.NoError(t, os.MkdirAll(filepath.Dir(legacy), 0o700))
-	require.NoError(t, os.WriteFile(legacy, data, 0o600))
-	// Another instance's legacy directory is left alone.
-	other := legacyDevicesFile(home, t.TempDir())
-	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o700))
-	require.NoError(t, os.WriteFile(other, data, 0o600))
+	legacy := writeLegacy(state)
+	other := writeLegacy(t.TempDir()) // Another instance's legacy directory is left alone.
 
 	a := newPairFixture(t, state)
 	require.That(t, a.s.pairing.valid(id), "migrated device not paired")
 	a.connect(t, cred).CloseNow()
 	st, err := os.Lstat(devicesPath(state))
 	require.Thatf(t, err == nil && st.Mode().Perm() == 0o600 && st.Mode().IsRegular(), "state file %v %v", st, err)
-	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy file left: %v", err)
+	for _, path := range []string{legacy, filepath.Dir(legacy)} {
+		_, err := os.Lstat(path)
+		require.Thatf(t, os.IsNotExist(err), "legacy path %s left: %v", path, err)
 	}
-	if _, err := os.Lstat(filepath.Dir(legacy)); !os.IsNotExist(err) {
-		t.Fatalf("empty legacy directory left: %v", err)
-	}
-	if b, err := os.ReadFile(other); err != nil || string(b) != string(data) {
-		t.Fatal("another instance's legacy file changed")
-	}
+	after, err := os.ReadFile(other)
+	require.That(t, err == nil && string(after) == string(data), "another instance's legacy file changed")
 
 	// The state directory's file wins over a legacy one.
 	state2 := privateStateDir(t)
 	require.NoError(t, os.WriteFile(devicesPath(state2), []byte(`{"devices":[]}`), 0o600))
-	legacy2 := legacyDevicesFile(home, state2)
-	require.NoError(t, os.MkdirAll(filepath.Dir(legacy2), 0o700))
-	require.NoError(t, os.WriteFile(legacy2, data, 0o600))
+	legacy2 := writeLegacy(state2)
 	b := newPairFixture(t, state2)
 	require.That(t, !b.s.pairing.valid(id), "legacy file read although the state directory has one")
-	if _, err := os.Lstat(legacy2); err != nil {
-		t.Fatal("legacy file removed although not migrated")
-	}
+	_, err = os.Lstat(legacy2)
+	require.That(t, err == nil, "legacy file removed although not migrated")
 }
 
 // Each state directory is its own instance: devices are stored per
@@ -733,15 +667,13 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 	a := newPairFixture(t, stateA)
 	cred, id := a.pair(t, "phone")
 	path := devicesPath(stateA)
-	if st, err := os.Lstat(path); err != nil || st.Mode().Perm() != 0o600 || !st.Mode().IsRegular() {
-		t.Fatalf("%s: %v %v", path, st, err)
-	}
+	st, err := os.Lstat(path)
+	require.Thatf(t, err == nil && st.Mode().Perm() == 0o600 && st.Mode().IsRegular(), "%s: %v %v", path, st, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var file struct{ Devices []map[string]any }
-	if err := json.Unmarshal(data, &file); err != nil || len(file.Devices) != 1 {
-		t.Fatalf("devices %s %v", data, err)
-	}
+	err = json.Unmarshal(data, &file)
+	require.Thatf(t, err == nil && len(file.Devices) == 1, "devices %s %v", data, err)
 	for k := range file.Devices[0] {
 		require.Thatf(t, k == "id" || k == "label" || k == "hash" || k == "created", "unexpected field %q", k)
 	}
@@ -751,9 +683,8 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 	b := newPairFixture(t, stateB)
 	b.refuseDevice(t, cred)
 	b.pair(t, "tablet")
-	if after, _ := os.ReadFile(path); string(after) != string(data) {
-		t.Fatal("another instance changed the devices file")
-	}
+	after, _ := os.ReadFile(path)
+	require.That(t, string(after) == string(data), "another instance changed the devices file")
 	require.That(t, devicesPath(stateB) != path, "instances share a path")
 }
 
@@ -766,15 +697,11 @@ func TestPairingWindows(t *testing.T) {
 		o := f.open(t)
 		require.Thatf(t, regexp.MustCompile(`^\d{7}$`).MatchString(o.Invite) && o.WindowID != "" && !seen[o.WindowID], "opened %+v", o)
 		seen[o.WindowID] = true
-		if code := f.control(t, "POST", proto.PairingCancelPath, proto.PairingCancel{WindowID: o.WindowID}, nil); code != 200 {
-			t.Fatalf("cancel %d", code)
-		}
+		f.post(t, proto.PairingCancelPath, proto.PairingCancel{WindowID: o.WindowID}, nil, 200)
 	}
 
 	old := f.open(t)
-	if code := f.control(t, "POST", proto.PairingOpenPath, nil, nil); code != 409 {
-		t.Fatalf("second open %d", code)
-	}
+	f.post(t, proto.PairingOpenPath, nil, nil, 409)
 	var st proto.PairingStatus
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
 	require.Thatf(t, st.State == proto.PairOpen && st.WindowID == old.WindowID, "status %+v", st)
@@ -784,34 +711,21 @@ func TestPairingWindows(t *testing.T) {
 	cur := f.open(t)
 	c := f.startPair(t, cur.Invite, "x")
 	pending, _ := readReply(t, c)
-	if code := f.control(t, "POST", proto.PairingCancelPath, proto.PairingCancel{WindowID: old.WindowID}, nil); code != 409 {
-		t.Fatalf("stale cancel %d", code)
-	}
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check, WindowID: old.WindowID}, nil); code != 409 {
-		t.Fatalf("stale approve %d", code)
-	}
-	if st := f.s.pairing.status(); st.State != proto.PairPending {
-		t.Fatalf("stale request changed the window %+v", st)
-	}
-	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check, WindowID: cur.WindowID}, nil); code != 200 {
-		t.Fatalf("approve %d", code)
-	}
-	if r, _ := readReply(t, c); r.State != proto.PairApproved {
-		t.Fatalf("approved %+v", r)
-	}
+	f.post(t, proto.PairingCancelPath, proto.PairingCancel{WindowID: old.WindowID}, nil, 409)
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check, WindowID: old.WindowID}, nil, 409)
+	st = f.s.pairing.status()
+	require.Thatf(t, st.State == proto.PairPending, "stale request changed the window %+v", st)
+	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check, WindowID: cur.WindowID}, nil, 200)
+	requirePairState(t, c, proto.PairApproved)
 	// Naming a window when none is open is refused too.
-	if code := f.control(t, "POST", proto.PairingCancelPath, proto.PairingCancel{WindowID: cur.WindowID}, nil); code != 409 {
-		t.Fatalf("cancel after close %d", code)
-	}
+	f.post(t, proto.PairingCancelPath, proto.PairingCancel{WindowID: cur.WindowID}, nil, 409)
 
 	// Wrong PINs from different connections share one budget.
 	opened := f.open(t)
 	for range pairInviteGuesses - 1 {
 		f.refusePair(t, wrongPIN(opened.Invite))
 	}
-	if r, _ := readReply(t, f.startPair(t, opened.Invite, "x")); r.State != proto.PairPending {
-		t.Fatalf("right PIN within budget %+v", r)
-	}
+	requirePairState(t, f.startPair(t, opened.Invite, "x"), proto.PairPending)
 }
 
 func TestPairingReservationBoundToWindow(t *testing.T) {
@@ -825,9 +739,7 @@ func TestPairingReservationBoundToWindow(t *testing.T) {
 	// handshake claim a replacement window.
 	data, _ := json.Marshal(proto.PairRequest{Invite: cur.Invite, Label: "stale"})
 	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
-	r, err := readReply(t, c)
-	require.NoError(t, err)
-	require.That(t, r.State == proto.PairFailed, "stale handshake claimed a new window")
+	requirePairState(t, c, proto.PairFailed)
 	require.That(t, f.s.pairing.status().State == proto.PairOpen, "new window affected")
 }
 
@@ -843,9 +755,7 @@ func TestPairingReservationBudget(t *testing.T) {
 	f.refusePair(t, o.Invite) // cannot obtain a sixth CPace response
 	data, _ := json.Marshal(proto.PairRequest{Invite: o.Invite, Label: "reserved"})
 	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
-	r, err := readReply(t, c)
-	require.NoError(t, err)
-	require.That(t, r.State == proto.PairPending, "in-flight valid reservation rejected")
+	requirePairState(t, c, proto.PairPending)
 	c.CloseNow()
 	waitPairIdle(t, f)
 
@@ -869,35 +779,29 @@ func TestPairingAbandonRetiresClaim(t *testing.T) {
 	c, _, ok := p.claim(w, o.Invite, "x")
 	p.finish(w)
 	require.That(t, ok, "claim")
-	if _, taken := p.abandon(c); taken {
-		t.Fatal("nothing to take")
-	}
-	if _, err := p.approve(c.check, ""); err == nil {
-		t.Fatal("approved an abandoned claim")
-	}
+	_, taken := p.abandon(c)
+	require.That(t, !taken, "nothing to take")
+	_, err := p.approve(c.check, "")
+	require.That(t, err != nil, "approved an abandoned claim")
 	o, _ = p.open()
 	w = p.reserve()
 	c, _, _ = p.claim(w, o.Invite, "y")
 	p.finish(w)
 	dev, err := p.approve(c.check, o.WindowID)
 	require.NoError(t, err)
-	if res, taken := p.abandon(c); !taken || res.id != dev.ID {
-		t.Fatalf("untaken approval %+v %v", res, taken)
-	}
+	res, taken := p.abandon(c)
+	require.Thatf(t, taken && res.id == dev.ID, "untaken approval %+v %v", res, taken)
 }
 
 // Shutdown fails a waiting client and refuses new windows.
 func TestPairingShutdown(t *testing.T) {
 	f := newPairFixture(t, "")
 	c := f.startPair(t, f.open(t).Invite, "x")
-	if r, _ := readReply(t, c); r.State != proto.PairPending {
-		t.Fatal(r)
-	}
+	requirePairState(t, c, proto.PairPending)
 	_ = f.s.Close()
 	if r, err := readReply(t, c); err == nil && r.State != proto.PairFailed {
 		t.Fatalf("after shutdown %+v", r)
 	}
-	if _, err := f.s.pairing.open(); err == nil {
-		t.Fatal("opened a window while shutting down")
-	}
+	_, err := f.s.pairing.open()
+	require.That(t, err != nil, "opened a window while shutting down")
 }

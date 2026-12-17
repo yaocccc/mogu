@@ -148,16 +148,11 @@ func (c *Client) extensionReply(raw json.RawMessage) bool {
 	c.mu.Lock()
 	ch := c.extensionPending[response.ID]
 	c.mu.Unlock()
-	if ch != nil {
-		result := reply{data: response.Result}
-		if response.Error != nil {
-			result.err = response.Error
-		}
-		select {
-		case ch <- result:
-		default:
-		}
+	result := reply{data: response.Result}
+	if response.Error != nil {
+		result.err = response.Error
 	}
+	tryReply(ch, result)
 	// Late responses for cancelled calls are ours too, not user notifications.
 	return true
 }

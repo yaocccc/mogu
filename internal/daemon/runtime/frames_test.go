@@ -36,20 +36,14 @@ func TestReadFramesLimitAndResync(t *testing.T) {
 		},
 	}
 	require.NoError(t, c.readFrames(limit))
-	if len(c.incoming) != 5 || len(one) != 1 || len(two) != 1 {
-		t.Fatalf("events=%d replies=%d/%d", len(c.incoming), len(one), len(two))
-	}
-	if r := <-one; !errors.Is(r.err, ErrFrameTooLarge) || r.data != nil {
-		t.Fatalf("oversized response became an acknowledgement: %+v", r)
-	}
-	if r := <-two; r.err != nil || string(r.data) != "42" {
-		t.Fatalf("second call: %+v", r)
-	}
+	require.Thatf(t, len(c.incoming) == 5 && len(one) == 1 && len(two) == 1, "events=%d replies=%d/%d", len(c.incoming), len(one), len(two))
+	r := <-one
+	require.Thatf(t, errors.Is(r.err, ErrFrameTooLarge) && r.data == nil, "oversized response became an acknowledgement: %+v", r)
+	r = <-two
+	require.Thatf(t, r.err == nil && string(r.data) == "42", "second call: %+v", r)
 	for i, want := range []string{exact, "", "", `{"type":"agent_end"}`, `{"type":"agent_settled"}`} {
 		e := <-c.incoming
-		if string(e.Data) != want || (want == "" && !errors.Is(e.Err, ErrFrameTooLarge)) || (want != "" && e.Err != nil) {
-			t.Fatalf("event %d: bytes=%d error=%v", i, len(e.Data), e.Err)
-		}
+		require.Thatf(t, string(e.Data) == want && !(want == "" && !errors.Is(e.Err, ErrFrameTooLarge)) && !(want != "" && e.Err != nil), "event %d: bytes=%d error=%v", i, len(e.Data), e.Err)
 	}
 }
 
@@ -63,11 +57,8 @@ func TestReadFramesOversizedTail(t *testing.T) {
 		}
 		ch := make(chan reply, 1)
 		c := &Client{stdout: io.NopCloser(src), incoming: make(chan Event, 2), pending: map[string]pendingCall{"one": {ch: ch}}}
-		if err := c.readFrames(1024); !errors.Is(err, terminal) {
-			t.Fatalf("drain error=%v want %v", err, terminal)
-		}
-		if len(ch) != 0 || len(c.incoming) != 1 || !errors.Is((<-c.incoming).Err, ErrFrameTooLarge) {
-			t.Fatal("unidentified oversized frame must report a single event error, not complete a call")
-		}
+		err := c.readFrames(1024)
+		require.Thatf(t, errors.Is(err, terminal), "drain error=%v want %v", err, terminal)
+		require.That(t, len(ch) == 0 && len(c.incoming) == 1 && errors.Is((<-c.incoming).Err, ErrFrameTooLarge), "unidentified oversized frame must report a single event error, not complete a call")
 	}
 }

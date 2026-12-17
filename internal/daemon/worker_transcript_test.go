@@ -34,9 +34,8 @@ func (w *wire) transcript(p proto.WorkerTranscriptParams) (proto.WorkerTranscrip
 
 func (w *wire) transcriptFails(code, reason string, p proto.WorkerTranscriptParams) {
 	w.t.Helper()
-	if _, e := w.transcript(p); e == nil || e.Code != code || e.Reason != reason {
-		w.t.Fatalf("%+v: got %+v, want %s/%s", p, e, code, reason)
-	}
+	_, e := w.transcript(p)
+	require.Thatf(w.t, e != nil && e.Code == code && e.Reason == reason, "%+v: got %+v, want %s/%s", p, e, code, reason)
 }
 
 func task(n int) *int { return &n }
@@ -77,14 +76,19 @@ func workerToolID(t *testing.T, w *wire, session string) string {
 	return it.ToolID
 }
 
-func TestWorkerTranscriptResumesAfterReadFailure(t *testing.T) {
-	t.Setenv("MOGU_TEST_BRIDGE", "worker")
+func startWorkerRecording(t *testing.T, prompt string) (fixture, *wire, proto.SessionInfo, string) {
+	t.Helper()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
 	w.snapshot(i.Session)
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
-	workerToolID(t, w, i.Session)
+	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: prompt}, nil)
+	return f, w, i, workerToolID(t, w, i.Session)
+}
+
+func TestWorkerTranscriptResumesAfterReadFailure(t *testing.T) {
+	t.Setenv("MOGU_TEST_BRIDGE", "worker")
+	f, w, i, _ := startWorkerRecording(t, "/mogu-worker")
 	ref := proto.WorkerTranscriptParams{Session: i.Session, ID: tLive}
 	read := func() proto.WorkerTranscript {
 		t.Helper()
@@ -169,12 +173,10 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	var va, vb proto.WorkerTranscript
 	a.mustWait(ida, &va)
 	b.mustWait(idb, &vb)
-	if va.ID != tDone || !va.Ended || va.Revision != vb.Revision || !strings.Contains(stringify(va.Items), "WORKER_CHILD_DONE 2") {
-		t.Fatalf("by task: %+v / %+v", va, vb)
-	}
-	if n := transcriptReads(t, f.root, tDone); n != 1 {
-		t.Fatalf("%d reads of a shared, finished recording", n)
-	}
+	require.Thatf(t, va.ID == tDone && va.Ended && va.Revision == vb.Revision &&
+		strings.Contains(stringify(va.Items), "WORKER_CHILD_DONE 2"), "by task: %+v / %+v", va, vb)
+	n := transcriptReads(t, f.root, tDone)
+	require.Thatf(t, n == 1, "%d reads of a shared, finished recording", n)
 	a.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(7)})
 	a.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ToolID: "other", Task: task(0)})
 }
@@ -185,12 +187,7 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	t.Setenv("MOGU_TEST_TRANSCRIPT_DELAY", "1")
 	defer daemon.SetWorkerTranscriptTimeout(300 * time.Millisecond)()
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
-	tool := workerToolID(t, a, i.Session)
+	f, a, i, tool := startWorkerRecording(t, "/mogu-worker-broken")
 	at := func(n int) proto.WorkerTranscriptParams {
 		return proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(n)}
 	}
@@ -200,17 +197,13 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotRecorded, at(2))
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptInvalid, at(3))
 	v, e := a.transcript(at(1))
-	if e != nil || v.ID != tIncomplete || !v.Ended || !v.Incomplete || v.Status != "failed" || v.Error != "WORKER_CHILD_CRASHED" || v.Busy ||
-		!strings.Contains(stringify(v.Items), "WORKER_CHILD_READING") {
-		t.Fatalf("incomplete: %+v %v", v, e)
-	}
+	require.Thatf(t, e == nil && v.ID == tIncomplete && v.Ended && v.Incomplete && v.Status == "failed" && v.Error == "WORKER_CHILD_CRASHED" && !(v.Busy) && strings.Contains(stringify(v.Items), "WORKER_CHILD_READING"), "incomplete: %+v %v", v, e)
 
 	// The slow reply arrives after the read timed out.
 	start := time.Now()
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptFailed, at(4))
-	if d := time.Since(start); d > 900*time.Millisecond {
-		t.Fatalf("timeout took %v", d)
-	}
+	d := time.Since(start)
+	require.Thatf(t, d <= 900*time.Millisecond, "timeout took %v", d)
 	time.Sleep(1200 * time.Millisecond)
 	a.call(proto.MethodSessionCommands, proto.SessionRef{Session: i.Session}, nil) // after the late reply
 	for _, ev := range a.events {
@@ -232,12 +225,7 @@ func TestWorkerTranscriptUnsupported(t *testing.T) {
 	for _, mode := range []string{"", "unavailable"} {
 		t.Run("bridge="+mode, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_BRIDGE", mode)
-			f := setup(t, 0)
-			a := f.connect(t)
-			i := a.create()
-			a.snapshot(i.Session)
-			a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
-			workerToolID(t, a, i.Session) // the recording is declared
+			_, a, i, _ := startWorkerRecording(t, "/mogu-worker-broken") // the recording is declared
 			a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptUnsupported, proto.WorkerTranscriptParams{Session: i.Session, ID: tIncomplete})
 		})
 	}

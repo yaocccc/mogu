@@ -32,9 +32,7 @@ func TestExternalDraftEditor(t *testing.T) {
 						if scenario == "invalid" {
 							data = "\xff"
 						}
-						if e = os.WriteFile(path, []byte(data), 0600); e != nil {
-							t.Fatal(e)
-						}
+						require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 					}
 					if scenario == "stale" {
 						tb.editor.SetValue("newer")
@@ -56,9 +54,8 @@ func TestExternalDraftEditor(t *testing.T) {
 			}
 			settle(t, m, m.key(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}))
 			require.That(t, path != "", "key did not launch editor")
-			if _, err := os.Stat(path); !os.IsNotExist(err) {
-				t.Fatalf("temporary file not removed: %v", err)
-			}
+			_, statErr := os.Stat(path)
+			require.Thatf(t, os.IsNotExist(statErr), "temporary file not removed: %v", statErr)
 			want := before
 			switch scenario {
 			case "changed", "switched":
@@ -66,15 +63,13 @@ func TestExternalDraftEditor(t *testing.T) {
 			case "stale":
 				want = "newer"
 			}
-			if got := tb.editor.Value(); got != want {
-				t.Fatalf("draft: %q want %q", got, want)
-			}
+			got := tb.editor.Value()
+			require.Thatf(t, got == want, "draft: %q want %q", got, want)
 			require.That(t, scenario != "switched" || m.cur.editor.Value() == before, "changed focused tab")
 			if scenario == "changed" {
 				tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
-				if got := tb.editor.Value(); got != before {
-					t.Fatalf("undo: %q", got)
-				}
+				got = tb.editor.Value()
+				require.Thatf(t, got == before, "undo: %q", got)
 			}
 		})
 	}

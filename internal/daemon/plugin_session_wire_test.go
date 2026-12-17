@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,12 +131,8 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.stop()
 	// Only the secondary native file declares this tool, after its first user entry.
 	path := filepath.Join(e.root, "secondary", "sessions", "proj", "existing.jsonl")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString(`{"type":"message","id":"sys","parentId":"seed-u","message":{"role":"system","content":"SYSTEM_PRIVATE","toolsAdded":[{"name":"secondary_list","description":"List files"}]}}
+	appendNativeFixture(t, path, `{"type":"message","id":"sys","parentId":"seed-u","message":{"role":"system","content":"SYSTEM_PRIVATE","toolsAdded":[{"name":"secondary_list","description":"List files"}]}}
 `)
-	require.NoError(t, f.Close())
-	require.NoError(t, err)
 	e.cfg.Plugins = []string{"context"}
 	dir := filepath.Join(e.cfg.StateDir, "plugins")
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -158,8 +153,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	check(cold, proto.PhaseCold, "1")
 	require.That(t, len(edgeRows(t, filepath.Join(e.root, "wire.jsonl"))) == 0, "cold context started Pi")
 
-	e.submit(cold.Session, e.pi, "next", "LIVE_PRIVATE", cold.SelectionVersion, "accepted")
-	e.await(t, "next", "completed")
+	e.submitCompleted(t, cold.Session, e.pi, "next", "LIVE_PRIVATE", cold.SelectionVersion)
 	live := e.w.until(cold.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2
 	}).Meta
@@ -178,8 +172,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Text, "Partial"), tabs)
 
 	// The next verified suffix must reuse the declaration in the original prefix.
-	pid, _ := e.piCalls(t)
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
+	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
 	e.await(t, "held", "completed")
 	settled := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.MessageCount == live.MessageCount+2
@@ -189,11 +182,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	// The writer still proves its identity and idle state, but its native
 	// branch cannot be confirmed against this interrupted file.
 	e.submit(live.Session, e.pi, "stop", "/controller-hold", live.SelectionVersion, "accepted")
-	f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString(`{"type":"message"`)
-	require.NoError(t, f.Close())
-	require.NoError(t, err)
+	appendNativeFixture(t, path, `{"type":"message"`)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")
 	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy }).Meta

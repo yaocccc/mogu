@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/require"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendNativeRoutePreflight(t *testing.T) {
@@ -58,9 +59,7 @@ for line in sys.stdin:
 		idx++
 		in.OperationID = strconv.Itoa(idx)
 		r, err := b.Send(t.Context(), in)
-		if accepted && (r.State != driver.Accepted || err != nil) || !accepted && (r.State != driver.NotWritten || err == nil) {
-			t.Fatalf("%s -> %+v, %v", in.Intent, r, err)
-		}
+		require.Thatf(t, accepted && r.State == driver.Accepted && err == nil || !accepted && r.State == driver.NotWritten && err != nil, "%s -> %+v, %v", in.Intent, r, err)
 	}
 	in := driver.Input{OperationID: "1", Text: "fixture", Model: "hidden", Provider: "p", Thinking: "high", Intent: "next"}
 	send(in, false)

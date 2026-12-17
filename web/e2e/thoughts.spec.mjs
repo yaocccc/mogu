@@ -5,8 +5,7 @@
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, closeSettings, env, pairPage, pickThinking, send, shot, poll } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { browserFixture, closeSettings, pickThinking, send, sendSettled, shot, poll } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -44,8 +43,7 @@ async function wrappedLabels(page) {
 test('the setting hides thinking, persist, and keep labels on one line', async () => {
   const { context, page, errors } = await site.open()
   try {
-    await send(page, 'hi')
-    await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+    await sendSettled(page, 'hi')
     const transcript = page.getByTestId('transcript')
     // Shown by default: the history has THINKING_VISIBLE_MARKER.
     assert.ok((await thinkingCount(page)) >= 1)
@@ -96,28 +94,21 @@ test('the setting hides thinking, persist, and keep labels on one line', async (
 })
 
 test('hidden thinking joins the tool calls it separated into one group', async () => {
-  const context = await site.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'en-US' })
+  // Once armed (after the run has ended), add EXTRA at the end of the
+  // snapshot the page gets when it subscribes again: an idle session gets
+  // no patches that could disagree with it.
+  let armed = false
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { routeRPC: () => ({
+    response(f) {
+      const snap = f.result
+      if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
+        snap.items.push(...EXTRA)
+        return f
+      }
+    },
+  }) })
   try {
-    // Once armed (after the run has ended), add EXTRA at the end of the
-    // snapshot the page gets when it subscribes again: an idle session gets
-    // no patches that could disagree with it.
-    let armed = false
-    await routeRPC(context, site.base, () => ({
-      response(f) {
-        const snap = f.result
-        if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
-          snap.items.push(...EXTRA)
-          return f
-        }
-      },
-    }))
-    const page = await context.newPage()
-    const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
-    await pairPage(page, site.base)
-    await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
-    await send(page, 'hi merge')
-    await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+    await sendSettled(page, 'hi merge')
     await page.waitForTimeout(500)
     armed = true
     await page.reload()

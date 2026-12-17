@@ -24,10 +24,9 @@ func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 	f := setup(t, 0)
 	f.s.Close()
 	if pi == "" {
-		pi = filepath.Join("..", "..", "tests", "fake_rpc.py")
+		pi = fakeRPCScript
 	}
-	bin, err := filepath.Abs(pi)
-	require.NoError(t, err)
+	bin := fixtureScript(t, pi)
 	cfg := daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: bin}
 	edit(&cfg)
 	return f.serve(t, cfg)
@@ -72,9 +71,8 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	b.events = nil
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	a.snapshot(opened.Session.Session)
-	if l := liveList(b); len(l) != 0 || hasEvent(b.events, proto.EventSessionsLive) {
-		t.Fatalf("history view published as running: %+v", l)
-	}
+	l := liveList(b)
+	require.Thatf(t, len(l) == 0 && !hasEvent(b.events, proto.EventSessionsLive), "history view published as running: %+v", l)
 	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
 	require.Thatf(t, len(list.Sessions) == 1 && list.Sessions[0].Session == "" && list.Sessions[0].Status == "", "cold view reported as running: %+v", list)
 	// Starting it makes it shared: every connection is told, and the list
@@ -83,9 +81,8 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	for !hasEvent(b.events, proto.EventSessionsLive) {
 		b.read()
 	}
-	if l := liveList(b); len(l) != 1 || l[0].Session != opened.Session.Session || l[0].Phase != proto.PhaseLive {
-		t.Fatalf("%+v", l)
-	}
+	l = liveList(b)
+	require.Thatf(t, len(l) == 1 && l[0].Session == opened.Session.Session && l[0].Phase == proto.PhaseLive, "%+v", l)
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
 	require.Thatf(t, list.Sessions[0].Session == opened.Session.Session && list.Sessions[0].Status == proto.StatusIdle, "%+v", list)
 	// Another client opening the same file joins the same handle.
@@ -105,9 +102,8 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
 	ref = proto.SessionRef{Session: opened.Session.Session}
-	if s := a.snapshot(ref.Session); s.Meta.Phase != proto.PhaseCold || len(s.Items) == 0 {
-		t.Fatalf("%+v", s.Meta)
-	}
+	s := a.snapshot(ref.Session)
+	require.Thatf(t, s.Meta.Phase == proto.PhaseCold && len(s.Items) != 0, "%+v", s.Meta)
 	// Watched: survives the grace period.
 	time.Sleep(400 * time.Millisecond)
 	a.snapshot(ref.Session)
@@ -137,9 +133,8 @@ func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
 		a.call(proto.MethodSessionUnsubscribe, ref, nil)
 		waitFor(t, 3*time.Second, "idle session stopped", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-		if _, err := os.Stat(i.File); err != nil {
-			t.Fatal("saved history removed: ", err)
-		}
+		_, err := os.Stat(i.File)
+		require.That(t, err == nil, "saved history removed: ", err)
 	})
 	t.Run("busy", func(t *testing.T) {
 		f := setup(t, 150*time.Millisecond)
@@ -151,9 +146,8 @@ func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
 		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 		a.call(proto.MethodSessionUnsubscribe, ref, nil)
 		time.Sleep(500 * time.Millisecond)
-		if l := liveList(a); len(l) != 1 || l[0].Phase != proto.PhaseLive || l[0].Status != proto.StatusWorking || !alive(pidOf(t, i)) {
-			t.Fatalf("busy session stopped when its last tab closed: %+v", l)
-		}
+		l := liveList(a)
+		require.Thatf(t, len(l) == 1 && l[0].Phase == proto.PhaseLive && l[0].Status == proto.StatusWorking && alive(pidOf(t, i)), "busy session stopped when its last tab closed: %+v", l)
 		f.control(t, i, `{"type":"agent_settled"}`)
 		waitFor(t, 3*time.Second, "settled session reclaimed", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
 	})
@@ -164,9 +158,8 @@ func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
 		a.snapshot(i.Session)
 		a.c.CloseNow()
 		time.Sleep(400 * time.Millisecond)
-		if l := liveList(b); len(l) != 1 || !alive(pidOf(t, i)) {
-			t.Fatalf("dropped connection stopped the session: %+v", l)
-		}
+		l := liveList(b)
+		require.Thatf(t, len(l) == 1 && alive(pidOf(t, i)), "dropped connection stopped the session: %+v", l)
 		b.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	})
 }
@@ -186,22 +179,18 @@ func TestLiveWorkingStartedAt(t *testing.T) {
 		}
 		return -1
 	}
-	if v := started(); v != 0 {
-		t.Fatalf("idle session reports a run start: %d", v)
-	}
+	v := started()
+	require.Thatf(t, v == 0, "idle session reports a run start: %d", v)
 	f.control(t, i, `{"type":"agent_start"}`)
 	s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active })
 	want := s.Meta.Working.Started.UnixMilli()
 	waitFor(t, 3*time.Second, "live start", func() bool { return started() == want })
-	if want <= 0 || s.Meta.WorkingStartedAt != want {
-		t.Fatalf("snapshot start %d, working %d", s.Meta.WorkingStartedAt, want)
-	}
+	require.Thatf(t, want > 0 && s.Meta.WorkingStartedAt == want, "snapshot start %d, working %d", s.Meta.WorkingStartedAt, want)
 	// Streaming within the same run keeps its start.
 	f.control(t, i, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)
 	time.Sleep(100 * time.Millisecond)
-	if v := started(); v != want {
-		t.Fatalf("start moved during the run: %d != %d", v, want)
-	}
+	v = started()
+	require.Thatf(t, v == want, "start moved during the run: %d != %d", v, want)
 	f.control(t, i, `{"type":"agent_settled"}`)
 	waitFor(t, 3*time.Second, "start cleared after the run", func() bool { return started() == 0 })
 }
@@ -216,9 +205,8 @@ func TestCloseOutcomes(t *testing.T) {
 		i := a.create()
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
-		if _, err := os.Stat(i.File); err != nil {
-			t.Fatal(err)
-		}
+		_, err := os.Stat(i.File)
+		require.NoError(t, err)
 	})
 	t.Run("unsaved", func(t *testing.T) {
 		f := setupWith(t, blankPi, func(*daemon.Config) {})
@@ -226,18 +214,16 @@ func TestCloseOutcomes(t *testing.T) {
 		i := a.create()
 		a.snapshot(i.Session)
 		b.snapshot(i.Session)
-		if _, err := os.Stat(i.File); err != nil {
-			t.Fatal("Pi did not write the header of its explicit file: ", err)
-		}
+		_, err := os.Stat(i.File)
+		require.That(t, err == nil, "Pi did not write the header of its explicit file: ", err)
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 		gone(t, pidOf(t, i))
 		for !hasEvent(b.events, proto.EventSessionClosed) {
 			b.read()
 		}
 		require.That(t, hasEvent(a.events, proto.EventSessionClosed), "requester not told")
-		if _, err := os.Stat(i.File); !os.IsNotExist(err) {
-			t.Fatal("empty session file left behind: ", err)
-		}
+		_, err = os.Stat(i.File)
+		require.That(t, os.IsNotExist(err), "empty session file left behind: ", err)
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
 	})
 	t.Run("malformed-message-kept", func(t *testing.T) {
@@ -262,12 +248,10 @@ func TestCloseOutcomes(t *testing.T) {
 		a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "hello"}, nil)
 		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "Blank reply") })
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-		if s := a.snapshot(i.Session); s.Meta.Phase != proto.PhaseCold || !strings.Contains(stringify(s.Items), "Blank reply") {
-			t.Fatalf("%+v", s.Meta)
-		}
-		if raw, err := os.ReadFile(i.File); err != nil || !strings.Contains(string(raw), "hello") {
-			t.Fatal("conversation not kept: ", err)
-		}
+		s := a.snapshot(i.Session)
+		require.Thatf(t, s.Meta.Phase == proto.PhaseCold && strings.Contains(stringify(s.Items), "Blank reply"), "%+v", s.Meta)
+		raw, err := os.ReadFile(i.File)
+		require.That(t, err == nil && strings.Contains(string(raw), "hello"), "conversation not kept: ", err)
 	})
 }
 
@@ -277,9 +261,8 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 	f := setupWith(t, blankPi, func(c *daemon.Config) { c.IdleTimeout = 100 * time.Millisecond })
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
-	if _, err := os.Stat(i.File); err != nil {
-		t.Fatal(err)
-	}
+	_, err := os.Stat(i.File)
+	require.NoError(t, err)
 	a.c.CloseNow()
 	waitFor(t, 3*time.Second, "abandoned session reclaimed", func() bool {
 		_, err := os.Stat(i.File)
@@ -296,16 +279,13 @@ func TestNewAppliesDraftSettings(t *testing.T) {
 	a := f.connect(t)
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "blank-second", Thinking: "high"})
 	s := a.snapshot(opened.Session.Session)
-	if s.Meta.Model.ID != "blank-second" || s.Meta.Thinking != "high" || opened.Session.Phase != proto.PhaseLive {
-		t.Fatalf("draft settings not in effect: %+v", s.Meta)
-	}
+	require.Thatf(t, s.Meta.Model.ID == "blank-second" && s.Meta.Thinking == "high" && opened.Session.Phase == proto.PhaseLive, "draft settings not in effect: %+v", s.Meta)
 	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test"})
 	before := len(liveList(a))
 	e := a.wait(a.send(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "missing"}), nil)
 	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "Model not found"), "rejected model: %+v", e)
-	if l := liveList(a); len(l) != before {
-		t.Fatalf("failed creation left a handle: %+v", l)
-	}
+	l := liveList(a)
+	require.Thatf(t, len(l) == before, "failed creation left a handle: %+v", l)
 	// Every process the fixture started has exited except the first session.
 	raw, err := os.ReadFile(filepath.Join(f.root, "blank.jsonl"))
 	require.NoError(t, err)
@@ -317,9 +297,8 @@ func TestNewAppliesDraftSettings(t *testing.T) {
 		}
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "start" && strconv.Itoa(r.PID) != opened.Session.NativeID {
 			gone(t, r.PID)
-			if _, err := os.Stat(r.File); !os.IsNotExist(err) {
-				t.Fatal("failed creation left its file: ", r.File)
-			}
+			_, err := os.Stat(r.File)
+			require.That(t, os.IsNotExist(err), "failed creation left its file: ", r.File)
 		}
 	}
 }

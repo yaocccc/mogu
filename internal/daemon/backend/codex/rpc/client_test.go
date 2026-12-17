@@ -30,13 +30,10 @@ func sandbox(t *testing.T) *peer {
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	for _, dir := range []string{"home", "codex", "proj"} {
-		if err = os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0700))
 	}
 	_, file, _, _ := runtime.Caller(0)
-	p := &peer{cfg: Config{Bin: filepath.Join(filepath.Dir(file), "../../../../../tests/fake_codex_app_server.py"), Dir: filepath.Join(root, "proj"), Home: filepath.Join(root, "codex"), Env: []string{"PATH=/usr/bin:/bin", "MOGU_E2E=" + root, "HOME=" + filepath.Join(root, "home")}}}
-	return p
+	return &peer{cfg: Config{Bin: filepath.Join(filepath.Dir(file), "../../../../../tests/fake_codex_app_server.py"), Dir: filepath.Join(root, "proj"), Home: filepath.Join(root, "codex"), Env: []string{"PATH=/usr/bin:/bin", "MOGU_E2E=" + root, "HOME=" + filepath.Join(root, "home")}}}
 }
 func (p *peer) open(t *testing.T) {
 	t.Helper()
@@ -81,9 +78,8 @@ func TestFixtureNotificationFailureIsSilent(t *testing.T) {
 		Error *struct{ Code int }
 	}
 	// Unmarshal rejects extra frames. Only the request can receive an error.
-	if err := json.Unmarshal(out, &reply); err != nil || reply.ID != 7 || reply.Error == nil || reply.Error.Code != -32602 {
-		t.Fatalf("unexpected replies: %s", out)
-	}
+	err = json.Unmarshal(out, &reply)
+	require.Thatf(t, err == nil && reply.ID == 7 && reply.Error != nil && reply.Error.Code == -32602, "unexpected replies: %s", out)
 }
 
 func (p *peer) call(t *testing.T, m string, params any) map[string]any {
@@ -100,9 +96,7 @@ func (p *peer) event(t *testing.T, method string) Event {
 	for {
 		select {
 		case ev, ok := <-p.c.Events():
-			if !ok {
-				t.Fatal(p.c.Err())
-			}
+			require.That(t, ok, p.c.Err())
 			if ev.Method == method {
 				return ev
 			}
@@ -133,16 +127,14 @@ func TestCorrelationAndLateResponse(t *testing.T) {
 	go func() { _, e := p.c.CallWritten(ctx, "fixture/hold", 13, nil, written); replies <- e }()
 	<-written
 	cancel()
-	if e := <-replies; !errors.Is(e, ErrUnknown) || !errors.Is(e, context.Canceled) {
-		t.Fatal(e)
-	}
+	e := <-replies
+	require.That(t, errors.Is(e, ErrUnknown) && errors.Is(e, context.Canceled), e)
 	p.call(t, "fixture/release", nil)
 	for range 12 {
 		require.NoError(t, <-replies)
 	}
-	if w, e := p.c.Call(ctx, "fixture/hold", nil, nil); w || !errors.Is(e, context.Canceled) || errors.Is(e, ErrUnknown) {
-		t.Fatal(w, e)
-	}
+	w, e := p.c.Call(ctx, "fixture/hold", nil, nil)
+	require.That(t, !w && errors.Is(e, context.Canceled) && !errors.Is(e, ErrUnknown), w, e)
 }
 
 func TestBurstReplyBeforeEventDrain(t *testing.T) {
@@ -172,24 +164,21 @@ func TestProtocolLimitsAndPrivacy(t *testing.T) {
 			p.open(t)
 			w, e := p.c.Call(t.Context(), tc.method, nil, nil)
 			require.That(t, w && errors.Is(e, tc.want) && errors.Is(e, ErrUnknown), w, e)
-			if _, e = p.c.Call(t.Context(), "model/list", nil, nil); !errors.Is(e, tc.want) {
-				t.Fatal(e)
-			}
+			_, e = p.c.Call(t.Context(), "model/list", nil, nil)
+			require.That(t, errors.Is(e, tc.want), e)
 		})
 	}
 	p := sandbox(t)
 	p.config(t, `{"wrongHome":true}`)
-	if c, e := Start(t.Context(), p.cfg); c != nil || !errors.Is(e, ErrProtocol) {
-		t.Fatal(e)
-	}
+	c, e := Start(t.Context(), p.cfg)
+	require.That(t, c == nil && errors.Is(e, ErrProtocol), e)
 	p.config(t, `{}`)
 	p.open(t)
 	var remote *RemoteError
 	w, e := p.c.Call(t.Context(), "fixture/remoteError", nil, nil)
 	require.That(t, w && errors.As(e, &remote) && remote.Code == -32601 && !strings.Contains(e.Error(), "sensitive"), w, e)
-	if w, e = p.c.Call(t.Context(), "fixture/hold", strings.Repeat("a", maxFrame), nil); w || !errors.Is(e, ErrLimit) {
-		t.Fatal(w, e)
-	}
+	w, e = p.c.Call(t.Context(), "fixture/hold", strings.Repeat("a", maxFrame), nil)
+	require.That(t, !w && errors.Is(e, ErrLimit), w, e)
 }
 
 func TestNaturalExitDrainsReplyAndNotifications(t *testing.T) {
@@ -303,9 +292,8 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	p.open(t)
 	m := p.call(t, "model/list", nil)
 	require.That(t, len(m["data"].([]any)) == 1 && m["nextCursor"] != nil, "missing second page")
-	if m = p.call(t, "model/list", map[string]any{"cursor": m["nextCursor"]}); m["nextCursor"] != nil {
-		t.Fatal("unexpected third model")
-	}
+	m = p.call(t, "model/list", map[string]any{"cursor": m["nextCursor"]})
+	require.That(t, m["nextCursor"] == nil, "unexpected third model")
 	th := p.call(t, "thread/start", map[string]any{"cwd": p.cfg.Dir})["thread"].(map[string]any)["id"].(string)
 	param := map[string]any{"threadId": th, "input": []map[string]string{{"type": "text", "text": "original"}}}
 	turn := p.call(t, "turn/start", param)["turn"].(map[string]any)
@@ -317,9 +305,8 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	param["input"] = []map[string]string{{"type": "text", "text": "steer"}}
 	require.That(t, p.call(t, "turn/steer", param)["turnId"] == tid, "steer changed turn")
 	require.NoError(t, cmd.Request.Reply(t.Context(), map[string]string{"decision": "accept"}))
-	if e := cmd.Request.Reply(t.Context(), nil); !errors.Is(e, ErrStale) {
-		t.Fatal(e)
-	}
+	e := cmd.Request.Reply(t.Context(), nil)
+	require.That(t, errors.Is(e, ErrStale), e)
 	p.event(t, "item/commandExecution/outputDelta")
 	file := p.event(t, "item/fileChange/requestApproval")
 	require.NoError(t, file.Request.Reply(t.Context(), map[string]string{"decision": "accept"}))
@@ -328,7 +315,7 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	perm := p.event(t, "item/permissions/requestApproval")
 	require.NoError(t, perm.Request.Reply(t.Context(), map[string]any{"permissions": map[string]any{}}))
 	var term struct{ Turn struct{ Status string } }
-	e := json.Unmarshal(p.event(t, "turn/completed").Params, &term)
+	e = json.Unmarshal(p.event(t, "turn/completed").Params, &term)
 	require.That(t, e == nil && term.Turn.Status == "interrupted", term, e)
 	p.config(t, `{}`)
 	p.call(t, "turn/start", param)
@@ -344,9 +331,8 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	file = p.event(t, "item/fileChange/requestApproval")
 	p.call(t, "turn/interrupt", map[string]any{"threadId": th, "turnId": turn["id"]})
 	p.event(t, "serverRequest/resolved")
-	if e := file.Request.Reject(t.Context(), -32601); !errors.Is(e, ErrStale) {
-		t.Fatal(e)
-	}
+	e = file.Request.Reject(t.Context(), -32601)
+	require.That(t, errors.Is(e, ErrStale), e)
 }
 
 func TestLostReceiptNoReplay(t *testing.T) {

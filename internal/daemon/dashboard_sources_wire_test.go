@@ -21,8 +21,7 @@ func TestDashboardSourcesWire(t *testing.T) {
 	now := time.Date(2026, 4, 18, 12, 0, 0, 0, time.Local)
 	t.Cleanup(daemon.SetDashboard(nil, func() time.Time { return now }, time.Hour))
 	backend := func(id, kind, fake string) daemon.BackendConfig {
-		bin, err := filepath.Abs("../../tests/" + fake)
-		require.NoError(t, err)
+		bin := fixtureScript(t, "../../tests/"+fake)
 		return daemon.BackendConfig{ID: id, Driver: kind, Enabled: true, Root: filepath.Join(root, id), Bin: bin}
 	}
 	a, b := backend("a", "pi", "fake_rpc.py"), backend("b", "pi", "fake_rpc.py")
@@ -57,9 +56,7 @@ func TestDashboardSourcesWire(t *testing.T) {
 		defer stop()
 		w := f.connect(t)
 		ready := func(d view.Dashboard) bool {
-			if d.Failed || turns(d) >= 0 && turns(d) != len(stores) {
-				t.Fatalf("%d stores: failed=%v stale=%v turns=%d", len(stores), d.Failed, d.Stale, turns(d))
-			}
+			require.Thatf(t, !d.Failed && (turns(d) < 0 || turns(d) == len(stores)), "%d stores: failed=%v stale=%v turns=%d", len(stores), d.Failed, d.Stale, turns(d))
 			return !d.Loading && !d.Stale
 		}
 		d := subscribeDashboard(w)
@@ -68,24 +65,17 @@ func TestDashboardSourcesWire(t *testing.T) {
 		}
 		s := d.Window.Stats
 		want := view.ActivityTotals{Sessions: len(stores), Projects: 1}
-		if d.Window.Counts[d.Window.TodayIndex] != len(stores) || s.TodaySessions != len(stores) || s.TodayProjects != 1 || len(s.ByWeeks) == 0 || s.ByWeeks[0] != want {
-			t.Fatalf("%d stores: heatmap=%d stats=%+v", len(stores), d.Window.Counts[d.Window.TodayIndex], s)
-		}
+		require.Thatf(t, d.Window.Counts[d.Window.TodayIndex] == len(stores) && s.TodaySessions == len(stores) && s.TodayProjects == 1 &&
+			len(s.ByWeeks) != 0 && s.ByWeeks[0] == want, "%d stores: heatmap=%d stats=%+v", len(stores), d.Window.Counts[d.Window.TodayIndex], s)
 		return s
 	}
-	if s := scan(cx); s.TodayTools != 1 || s.Input != 4 || s.CacheRead != 8 || s.Output != 5 {
-		t.Fatalf("Codex only: %+v", s)
-	}
+	s := scan(cx)
+	require.Thatf(t, s.TodayTools == 1 && s.Input == 4 && s.CacheRead == 8 && s.Output == 5, "Codex only: %+v", s)
 	scan(a)
 	require.NoError(t, os.Remove(filepath.Join(a.Root, "sessions/p/s.jsonl"))) // retained in the original Pi ledger
 	for _, s := range []*view.DashboardStats{scan(a, b, cx), scan(cx, b, a)} {
-		if s.TodayTools != 1 || s.Input != 8 || s.Output != 11 || s.CacheRead != 8 || s.CacheHit == nil || *s.CacheHit != 0.5 ||
-			!slices.Equal(s.Models, []view.ActivityCount{{Name: "pi-model", Count: 2}, {Name: "cx-model", Count: 1}}) ||
-			!slices.Equal(s.Projects, []view.ActivityCount{{Name: "/shared", Count: 3}}) {
-			t.Fatalf("combined: %+v", s)
-		}
+		require.Thatf(t, s.TodayTools == 1 && s.Input == 8 && s.Output == 11 && s.CacheRead == 8 && s.CacheHit != nil && *s.CacheHit == 0.5 && slices.Equal(s.Models, []view.ActivityCount{{Name: "pi-model", Count: 2}, {Name: "cx-model", Count: 1}}) && slices.Equal(s.Projects, []view.ActivityCount{{Name: "/shared", Count: 3}}), "combined: %+v", s)
 	}
-	if s := scan(a); s.Input != 2 || s.Output != 3 || s.TodayTools != 0 {
-		t.Fatalf("Pi after removing other stores: %+v", s)
-	}
+	s = scan(a)
+	require.Thatf(t, s.Input == 2 && s.Output == 3 && s.TodayTools == 0, "Pi after removing other stores: %+v", s)
 }

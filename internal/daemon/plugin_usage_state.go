@@ -135,10 +135,7 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	for _, item := range items {
 		current[group{item.InstanceID, item.Provider}] = true
 	}
-	items = slices.Clone(items)
-	if items == nil {
-		items = []usageItem{}
-	}
+	items = nonNilJSONSlice(slices.Clone(items))
 	for _, item := range s.pluginUsage.Items {
 		if !current[group{item.InstanceID, item.Provider}] {
 			items = append(items, item)
@@ -147,10 +144,7 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	if slices.Equal(items, s.pluginUsage.Items) && slices.Equal(disabled, s.pluginUsage.Disabled) {
 		return true
 	}
-	if disabled == nil {
-		disabled = []disabledUsage{}
-	}
-	next := pluginUsageState{Disabled: disabled, Items: items}
+	next := pluginUsageState{Disabled: nonNilJSONSlice(disabled), Items: items}
 	if !next.valid() {
 		return false
 	}

@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-func sessionAgent(agent string) (string, error) {
+// SessionAgentDir resolves the same default and missing suffix as Start. It does not create directories.
+func SessionAgentDir(agent string) (string, error) {
 	if agent == "" {
 		agent = os.Getenv("PI_CODING_AGENT_DIR")
 	}
@@ -61,9 +62,7 @@ func NewSessionPath(agent, cwd string) (string, error) {
 	}
 	encoded := "--" + strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(strings.TrimLeft(cwd, "/\\")) + "--"
 	var id [16]byte
-	if _, err = rand.Read(id[:]); err != nil {
-		return "", err
-	}
+	rand.Read(id[:])
 	stamp := strings.ReplaceAll(time.Now().UTC().Format("2006-01-02T15-04-05.000Z"), ".", "-")
 	return filepath.Join(agent, "sessions", encoded, stamp+fmt.Sprintf("_%x.jsonl", id)), nil
 }
@@ -80,7 +79,7 @@ func prepareSessionConfig(cfg Config) (Config, error) {
 		cfg.SessionFile = ""
 		return cfg, nil
 	}
-	agent, err := sessionAgent(cfg.AgentDir)
+	agent, err := SessionAgentDir(cfg.AgentDir)
 	if err != nil {
 		return cfg, err
 	}

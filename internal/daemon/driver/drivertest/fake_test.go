@@ -48,9 +48,8 @@ func TestMultiBackendFakeWriterOverlap(t *testing.T) {
 	require.That(t, b1.Source().Key != b2.Source().Key, "instances share an identity")
 	require.NoError(t, b2.Close())
 	require.NoError(t, b1.Close())
-	if n, high := g.Counts(); n != 0 || high != 2 {
-		t.Fatalf("writer gauge: current=%d peak=%d", n, high)
-	}
+	n, high := g.Counts()
+	require.Thatf(t, n == 0 && high == 2, "writer gauge: current=%d peak=%d", n, high)
 }
 
 func TestMultiBackendFakeCatalog(t *testing.T) {
@@ -70,9 +69,8 @@ func TestMultiBackendFakeCatalog(t *testing.T) {
 		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key == k && p.Next != "", p, err)
 		p, err = f.Discover(t.Context(), p.Next)
 		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key.ID == "second" && p.Next == "", p, err)
-		if c := f.Counts(); c.DiscoveryPages != 2 || c.HistoryReads != 0 || c.AcceptedTurns != 0 {
-			t.Fatal(c)
-		}
+		c := f.Counts()
+		require.That(t, c.DiscoveryPages == 2 && c.HistoryReads == 0 && c.AcceptedTurns == 0, c)
 	}
 }
 func TestMultiBackendFakeHistory(t *testing.T) {
@@ -84,30 +82,25 @@ func TestMultiBackendFakeHistory(t *testing.T) {
 	f.Seed("tree", "/project", "sibling", tree)
 	sealed := history(t, f, k, driver.Span{Through: "b"})
 	require.That(t, len(sealed.Records) == 2 && sealed.Fingerprint == tail.Fingerprint, sealed)
-	if current := history(t, f, k, driver.Span{}); current.Through != "sibling" {
-		t.Fatal(current)
-	}
+	current := history(t, f, k, driver.Span{})
+	require.That(t, current.Through == "sibling", current)
 	sealed.Records[0].Text = "mutation"
-	if h := history(t, f, k, driver.Span{Through: "b"}); h.Fingerprint != sealed.Fingerprint {
-		t.Fatal("read history aliases native storage")
-	}
+	h := history(t, f, k, driver.Span{Through: "b"})
+	require.That(t, h.Fingerprint == sealed.Fingerprint, "read history aliases native storage")
 	tree[0].Text = "external edit"
 	f.Seed("tree", "/project", "b", tree)
-	if h := history(t, f, k, driver.Span{After: "a"}); h.Fingerprint == tail.Fingerprint {
-		t.Fatal("changed prefix not detected")
-	}
+	h = history(t, f, k, driver.Span{After: "a"})
+	require.That(t, h.Fingerprint != tail.Fingerprint, "changed prefix not detected")
 	if _, err := f.ReadHistory(t.Context(), k, driver.Span{After: "sibling"}); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal("accepted unrelated start", err)
 	}
 	for _, invalid := range [][]driver.Record{{{ID: "b", Parent: "missing"}}, {{ID: "b", Parent: "b"}}, {{ID: "b"}, {ID: "b"}}} {
 		f.Seed("tree", "/project", "b", invalid)
-		if _, err := f.ReadHistory(t.Context(), k, driver.Span{}); !errors.Is(err, driver.ErrHistory) {
-			t.Fatal("accepted invalid tree", err)
-		}
+		_, err := f.ReadHistory(t.Context(), k, driver.Span{})
+		require.That(t, errors.Is(err, driver.ErrHistory), "accepted invalid tree", err)
 	}
-	if c := f.Counts(); c.HistoryReads != 9 || c.Opened != 0 || c.Writers != 0 {
-		t.Fatal(c)
-	}
+	c := f.Counts()
+	require.That(t, c.HistoryReads == 9 && c.Opened == 0 && c.Writers == 0, c)
 }
 func TestMultiBackendFakeCrashEvidence(t *testing.T) {
 	crash := errors.New("scripted disconnect")
@@ -174,9 +167,8 @@ func TestMultiBackendFakeControlledReplies(t *testing.T) {
 	h := history(t, f, k, driver.Span{})
 	require.That(t, len(h.Records) == 2 && h.Records[0].Text == "delayed" && h.Records[1].ID == fast.receipt.MessageID, h)
 	close(release)
-	if got := receive(t, ctx, delayed); got.err != nil || got.receipt.MessageID != h.Records[0].ID {
-		t.Fatal(got)
-	}
+	got := receive(t, ctx, delayed)
+	require.That(t, got.err == nil && got.receipt.MessageID == h.Records[0].ID, got)
 	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalRequested, ItemID: "confirm"}))
 	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "confirm"}))
 	require.NoError(t, b.Stop(ctx))
@@ -192,17 +184,14 @@ func TestMultiBackendFakeControlledReplies(t *testing.T) {
 		require.That(t, e.Source == b.Source() && e.Source != next.Source() && e.Seq == seq, e)
 		kinds = append(kinds, e.Kind)
 	}
-	if !slices.Equal(kinds, []driver.EventKind{driver.IdentityReady, driver.TurnStarted, driver.TurnStarted, driver.ApprovalRequested, driver.ApprovalEnded, driver.TurnEnded, driver.TurnEnded}) {
-		t.Fatal(kinds)
-	}
+	require.That(t, slices.Equal(kinds, []driver.EventKind{driver.IdentityReady, driver.TurnStarted, driver.TurnStarted, driver.ApprovalRequested, driver.ApprovalEnded, driver.TurnEnded, driver.TurnEnded}), kinds)
 	if err := f.Emit(b, driver.Event{Kind: driver.BindingError}); !errors.Is(err, driver.ErrClosed) {
 		t.Fatal(err)
 	}
 	identity := receive(t, ctx, next.Events())
 	require.That(t, identity.Kind == driver.IdentityReady && identity.Source == next.Source() && identity.Seq == 1, identity)
-	if c := f.Counts(); c.Writers != 1 || c.MaxWriters != 1 || c.Created != 1 || c.Opened != 2 || c.Stops != 1 {
-		t.Fatal(c)
-	}
+	c := f.Counts()
+	require.That(t, c.Writers == 1 && c.MaxWriters == 1 && c.Created == 1 && c.Opened == 2 && c.Stops == 1, c)
 }
 func TestMultiBackendFakeBlockedWrite(t *testing.T) {
 	for _, closeWriter := range []bool{false, true} {
@@ -217,9 +206,8 @@ func TestMultiBackendFakeBlockedWrite(t *testing.T) {
 			defer abort()
 			pending := send(call, b, "blocked")
 			receive(t, ctx, entered)
-			if c := f.Counts(); c.NativeSends != 0 {
-				t.Fatal(c)
-			}
+			c := f.Counts()
+			require.That(t, c.NativeSends == 0, c)
 			want := error(context.Canceled)
 			if closeWriter {
 				require.NoError(t, b.Close())
@@ -229,9 +217,8 @@ func TestMultiBackendFakeBlockedWrite(t *testing.T) {
 			}
 			r := receive(t, ctx, pending)
 			require.That(t, errors.Is(r.err, want) && r.receipt.State == driver.NotWritten, r)
-			if c := f.Counts(); c.AcceptedTurns != 0 || c.NativeSends != 0 {
-				t.Fatal(c)
-			}
+			c = f.Counts()
+			require.That(t, c.AcceptedTurns == 0 && c.NativeSends == 0, c)
 		})
 	}
 }

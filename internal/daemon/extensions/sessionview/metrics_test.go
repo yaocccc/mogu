@@ -1,4 +1,4 @@
-package solpi
+package sessionview
 
 import (
 	"encoding/json"

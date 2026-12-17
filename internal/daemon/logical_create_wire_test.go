@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -61,8 +62,7 @@ func delayedFixture(t *testing.T) fixture {
 }
 func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 	f := delayedFixture(t)
-	a, b := f.connect(t), f.connect(t)
-	enableLogical(b)
+	a, b := f.connectLogicalPair(t)
 	gate := filepath.Join(f.root, "gate")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
@@ -97,29 +97,25 @@ func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 
 func TestMultiBackendPartialPiHeader(t *testing.T) {
 	f := delayedFixture(t)
-	a, b := f.connect(t), f.connect(t)
-	enableLogical(b)
+	a, b := f.connectLogicalPair(t)
 	gate := filepath.Join(f.root, "partial")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	i := a.create()
-	if e := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "not yet"}), nil); e == nil {
-		t.Fatal("partial header authorized input")
-	}
+	require.That(t, a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "not yet"}), nil) != nil,
+		"partial header authorized input")
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.NoError(t, os.Remove(gate))
 	waitFor(t, 5*time.Second, "same live actor after partial header completed", func() bool {
 		r := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 		return len(r.Sessions) == 1 && r.Sessions[0].Session == i.Session && r.Sessions[0].NativeID == i.NativeID && r.Sessions[0].LogicalID != ""
 	})
-	if _, e := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID)); !os.IsNotExist(e) {
-		t.Fatal("replayed input", e)
-	}
+	_, e := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID))
+	require.That(t, os.IsNotExist(e), "replayed input", e)
 }
 
 func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
 	f := delayedFixture(t)
-	a, b := f.connect(t), f.connect(t)
-	enableLogical(b)
+	a, b := f.connectLogicalPair(t)
 	i := a.create()
 	moved := filepath.Join(filepath.Dir(i.File), "elsewhere.jsonl")
 	require.NoError(t, os.Rename(i.File, moved))
@@ -129,12 +125,9 @@ func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
 		b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: p})
 		b.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: p, Force: true})
 	}
-	if err := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "refuse"}), nil); err == nil {
-		t.Fatal("replacement accepted")
-	}
-	if _, err := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID)); !os.IsNotExist(err) {
-		t.Fatal("unexpected native dispatch", err)
-	}
+	require.That(t, a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "refuse"}), nil) != nil, "replacement accepted")
+	_, err := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID))
+	require.That(t, os.IsNotExist(err), "unexpected native dispatch", err)
 	ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 	require.That(t, len(ls.Sessions) == 0, ls)
 }
@@ -153,14 +146,12 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 	require.That(t, len(rows.Sessions) == 0, "published empty draft", rows)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: x.File})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: x.Session, Text: "not mine"})
-	if st, e := os.Stat(x.File); e != nil || st.Size() != 0 {
-		t.Fatal("foreign prompt wrote", e)
-	}
+	st, e := os.Stat(x.File)
+	require.That(t, e == nil && st.Size() == 0, "foreign prompt wrote", e)
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: x.Session, Text: "owned"}, nil)
 	b.call(proto.MethodSessionPrompt, proto.PromptParams{Session: y.Session, Text: "owned"}, nil)
 	waitFor(t, 5*time.Second, "delayed append without native event", func() bool {
-		rows = proto.SessionsListResult{}
-		watch.call(proto.MethodSessionsList, nil, &rows)
+		rows = callResult[proto.SessionsListResult](watch, proto.MethodSessionsList, nil)
 		return len(rows.Sessions) == 2
 	})
 	m := map[string]string{}
@@ -172,4 +163,48 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 		got := callResult[proto.SessionOpened](watch, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m[i.File]})
 		require.That(t, got.Session.Session == i.Session && got.Session.NativeID == i.NativeID, got, i)
 	}
+}
+
+func TestMultiBackendCreateRecoveryBeforeDiscovery(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	agent, state := filepath.Join(root, "agent"), filepath.Join(root, "state")
+	pending, other := filepath.Join(root, "pending"), filepath.Join(root, "unrelated")
+	ns := filepath.Join(agent, "sessions")
+	file := func(name, cwd string) string {
+		t.Helper()
+		dir := filepath.Join(ns, name)
+		for _, p := range []string{dir, cwd} {
+			require.NoError(t, os.MkdirAll(p, 0700))
+		}
+		path := filepath.Join(dir, name+".jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("{\"type\":\"session\",\"id\":%q,\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"fixture\"}}\n", name, cwd)), 0600))
+		return path
+	}
+	uncertain := file("unknown", pending)
+	otherFile := file("independent", other)
+	index, err := catalog.Open(state)
+	require.NoError(t, err)
+	_, err = index.BeginCreate(t.Context(), catalog.Intent{OperationID: "unfinished", Instance: "pi", Kind: "pi", Namespace: ns, CWD: pending})
+	require.NoError(t, index.Close())
+	require.NoError(t, err)
+	f, stop := startLogicalWire(t, daemon.Config{Pi: fixtureScript(t, fakeRPCScript), Token: "secret", AgentDir: agent, Cwd: root, StateDir: state, NoPlanUsage: true})
+	t.Cleanup(stop)
+	legacy, newClient := f.connectLogicalPair(t)
+	var list proto.SessionsListResult
+	for {
+		list = callResult[proto.SessionsListResult](newClient, proto.MethodSessionsList, nil)
+		if len(list.Discovery) == 1 && list.Discovery[0].Complete {
+			break
+		}
+		for !hasEvent(newClient.events, proto.EventSessionsChanged) {
+			newClient.read()
+		}
+		newClient.events = nil
+	}
+	require.Thatf(t, len(list.Sessions) == 1 && list.Sessions[0].File == otherFile, "recovery promoted ambiguous candidate or blocked unrelated cwd: %+v", list)
+	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: uncertain, Name: "must not write"})
+	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: uncertain, Force: true})
+	legacy.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: uncertain})
+	require.That(t, len(liveList(newClient)) == 0, "recovery started an execution session")
 }

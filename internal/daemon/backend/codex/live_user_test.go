@@ -23,24 +23,16 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	require.NoError(t, err)
 	for _, method := range []string{"item/started", "item/completed"} {
 		send(method, user)
-		select {
-		case e := <-b.events:
-			if e.Kind != driver.UserUpdated || e.ItemID != cursor || e.Text != "hello" || e.Display == nil || len(e.Display.Images) != 1 || e.Display.Images[0].Data != "YWJj" {
-				t.Fatal(e)
-			}
-		default:
-			t.Fatal("missing native user event")
-		}
+		require.That(t, len(b.events) > 0, "missing native user event")
+		e := <-b.events
+		require.That(t, e.Kind == driver.UserUpdated && e.ItemID == cursor && e.Text == "hello" && e.Display != nil && len(e.Display.Images) == 1 && e.Display.Images[0].Data == "YWJj", e)
 	}
 	require.That(t, b.streamBytes == len("helloYWJj"), "double counted user")
 	send("thread/tokenUsage/updated", `{"threadId":"thread","turnId":"turn","tokenUsage":{"total":{"outputTokens":900},"last":{"inputTokens":30,"outputTokens":7,"totalTokens":37}}}`)
-	select {
-	case e := <-b.events:
-		d := e.Display
-		require.That(t, e.Kind == driver.StatsUpdated && d != nil && d.InputTokens != nil && *d.InputTokens == 30 && d.OutputTokens != nil && *d.OutputTokens == 7, e)
-	default:
-		t.Fatal("missing usage event")
-	}
+	require.That(t, len(b.events) > 0, "missing usage event")
+	e := <-b.events
+	d := e.Display
+	require.That(t, e.Kind == driver.StatsUpdated && d != nil && d.InputTokens != nil && *d.InputTokens == 30 && d.OutputTokens != nil && *d.OutputTokens == 7, e)
 	b.prefixedTurn = true
 	send("item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"handoff","type":"userMessage","content":[{"type":"text","text":"private prefix"}]}}`)
 	b.prefixedTurn = false
@@ -54,13 +46,10 @@ func TestCodexCompletedAnswer(t *testing.T) {
 		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"` + phase + `","text":"answer","phase":"` + phase + `"}}`)
 		for _, method := range []string{"item/started", "item/completed"} {
 			require.That(t, b.event(rpc.Event{Method: method, Params: body}), method)
-			select {
-			case e := <-b.events:
-				want := phase == "final_answer" && method == "item/completed"
-				require.That(t, e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished == want, e)
-			default:
-				t.Fatal("missing agent message")
-			}
+			require.That(t, len(b.events) > 0, "missing agent message")
+			e := <-b.events
+			want := phase == "final_answer" && method == "item/completed"
+			require.That(t, e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished == want, e)
 		}
 	}
 }
@@ -80,9 +69,7 @@ func TestCodexRunUsage(t *testing.T) {
 	}
 	check := func(d *driver.DisplayUpdate, calls, output int) {
 		t.Helper()
-		if d == nil || d.ModelCalls != calls || d.OutputTokens == nil || *d.OutputTokens != output {
-			t.Fatalf("want %d calls and %d tokens, got %+v", calls, output, d)
-		}
+		require.Thatf(t, d != nil && d.ModelCalls == calls && d.OutputTokens != nil && *d.OutputTokens == output, "want %d calls and %d tokens, got %+v", calls, output, d)
 	}
 	const first = `{"total":{"totalTokens":1000,"outputTokens":900},"last":{"inputTokens":30,"outputTokens":7,"totalTokens":37}}`
 	const second = `{"total":{"totalTokens":1037,"outputTokens":907},"last":{"inputTokens":30,"outputTokens":7,"totalTokens":37}}`
@@ -111,27 +98,21 @@ func TestCodexAsyncMessageQuestions(t *testing.T) {
 		require.That(t, b.event(rpc.Event{Method: method, Params: body}) && len(b.events) == 1, method)
 		ev := <-b.events
 		require.That(t, i != 1 || len(ev.Display.Questions) == 0, "duplicate prompt")
-		if i == 0 && (len(ev.Display.Questions) != 2 || ev.Display.Questions[0].Options[1] != "no" || ev.Display.Questions[1].Text != "Details?") {
-			t.Fatal(ev.Display)
-		}
+		require.That(t, i != 0 || len(ev.Display.Questions) == 2 && ev.Display.Questions[0].Options[1] == "no" && ev.Display.Questions[1].Text == "Details?", ev.Display)
 	}
 }
 
 func TestCodexQuestionForm(t *testing.T) {
 	const method = "item/tool/requestUserInput"
 	var p params
-	if !decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":false,"questions":[{"id":"a","question":"Choose","isOther":true,"options":[{"label":"one","description":"test"}]},{"id":"b","question":"Why?"}]}`), &p) {
-		t.Fatal("decode")
-	}
+	require.That(t, decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":false,"questions":[{"id":"a","question":"Choose","isOther":true,"options":[{"label":"one","description":"test"}]},{"id":"b","question":"Why?"}]}`), &p), "decode")
 	q, err := ask(method, p, "")
 	require.That(t, err == nil && q.title == driver.QuestionnaireTitle && len(q.form) == 2 && q.keys[1] == "b", q, err)
-	if _, ok := q.form.Answers(`{"answers":[{"completed":true,"answers":["one"]}]}`); ok {
-		t.Fatal("incomplete reply accepted")
-	}
+	_, ok := q.form.Answers(`{"answers":[{"completed":true,"answers":["one"]}]}`)
+	require.That(t, !ok, "incomplete reply accepted")
 	p.Questions[1].IsSecret = true
-	if _, err = ask(method, p, ""); err == nil {
-		t.Fatal("secret prompt exposed")
-	}
+	_, err = ask(method, p, "")
+	require.That(t, err != nil, "secret prompt exposed")
 }
 
 func TestCodexSpeedTiers(t *testing.T) {
@@ -140,9 +121,8 @@ func TestCodexSpeedTiers(t *testing.T) {
 	tiers := m.speeds()
 	require.That(t, len(tiers) == 3 && tiers["normal"] == "default" && tiers["fast"] == "priority" && tiers["ultrafast"] == "ultra_fast", tiers)
 	require.That(t, (model{}).speeds() == nil, "invented tiers")
-	if tiers := (model{AdditionalSpeedTiers: []string{"fast"}}).speeds(); tiers["fast"] != "fast" || tiers["ultrafast"] != "" {
-		t.Fatal(tiers)
-	}
+	tiers = (model{AdditionalSpeedTiers: []string{"fast"}}).speeds()
+	require.That(t, tiers["fast"] == "fast" && tiers["ultrafast"] == "", tiers)
 }
 
 func TestCodexColdDisplaySettings(t *testing.T) {

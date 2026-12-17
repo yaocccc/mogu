@@ -3,11 +3,9 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -70,13 +68,11 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 		require.That(t, op.State == "cancelled", op)
 	}
 	close(release)
-	if e := a.wait(first, &op); e != nil || op.State != "unknown" {
-		t.Fatal(op, e)
-	}
+	firstErr := a.wait(first, &op)
+	require.That(t, firstErr == nil && op.State == "unknown", op, firstErr)
 	for n, w := range peers {
-		if e := w.wait(ids[n], &op); e != nil || op.OperationID != "lost" {
-			t.Fatal(op, e)
-		}
+		replyErr := w.wait(ids[n], &op)
+		require.That(t, replyErr == nil && op.OperationID == "lost", op, replyErr)
 		w.c.CloseNow()
 	}
 	stop()
@@ -86,9 +82,8 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	v.Session = created.Session.Session
 	w.call("session.submit", v, &op)
 	require.That(t, op.State == "unknown", op)
-	if c := fk.Counts(); c.AcceptedTurns != 1 || c.NativeSends != 1 || c.Opened != 1 || c.Writers != 0 {
-		t.Fatal(c)
-	}
+	counts := fk.Counts()
+	require.That(t, counts.AcceptedTurns == 1 && counts.NativeSends == 1 && counts.Opened == 1 && counts.Writers == 0, counts)
 }
 
 func TestMultiBackendTwentySubscribers(t *testing.T) {
@@ -98,14 +93,8 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 		return len(files)
 	}
 	baseFD, baseG := fd(), runtime.NumGoroutine()
-	root := t.TempDir()
-	agent := filepath.Join(root, "agent")
-	t.Setenv("HOME", root)
-	t.Setenv("MOGU_TEST_DIR", root)
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
-	cfg := daemon.Config{Cwd: root, Token: "secret", StateDir: root + "/state", NoPlanUsage: true, AgentDir: agent, Pi: bin}
+	cfg := recoveryPiConfig(t)
+	root := cfg.Cwd
 	f, stop := recoveryDaemon(t, cfg)
 	// Keep one authenticated control socket (not a subscriber) throughout.
 	control := recoveryPeer(t, f)
@@ -121,9 +110,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	snaps := make([]proto.Snapshot, len(peers))
 	for i, w := range peers {
 		snaps[i] = w.snapshot(info.Session)
-		for _, e := range w.events {
-			require.That(t, e.Event != proto.EventSessionPatch, "patch before subscribe response")
-		}
+		require.That(t, !hasEvent(w.events, proto.EventSessionPatch), "patch before subscribe response")
 		w.events = nil
 	}
 	activeFD, activeG := fd(), runtime.NumGoroutine()
@@ -136,15 +123,9 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	for i, w := range peers {
 		want := w.snapshot(info.Session)
 		delta := false
-		for _, ev := range w.events {
-			if ev.Event != proto.EventSessionPatch {
-				continue
-			}
-			var p proto.Patch
-			require.NoError(t, json.Unmarshal(ev.Data, &p))
-			if err := snaps[i].Apply(p); err != nil {
-				t.Fatalf("reader %d: %v", i, err)
-			}
+		for _, p := range decodedWireEvents[proto.Patch](t, w.events, proto.EventSessionPatch) {
+			applyErr := snaps[i].Apply(p)
+			require.Thatf(t, applyErr == nil, "reader %d: %v", i, applyErr)
 			delta = delta || len(p.Deltas) > 0
 		}
 		require.That(t, delta && stringify(want) == stringify(snaps[i]), "snapshot/delta disagreement", i, delta)

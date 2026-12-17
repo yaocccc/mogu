@@ -70,9 +70,7 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 		{"new-mode", driver.Unknown}, {"absent-disposition", driver.Unknown}, {"rejected", driver.Rejected}, {"omitted-command", driver.Accepted},
 	} {
 		r, e := b.Send(ctx, driver.Input{OperationID: tc.name, Text: tc.name})
-		if r.State != tc.state || errors.Is(e, driver.ErrDeliveryUnknown) != (tc.state == driver.Unknown) || (e == nil) != (tc.state == driver.Accepted) {
-			t.Fatalf("%s: %v, %v", tc.name, r, e)
-		}
+		require.Thatf(t, r.State == tc.state && errors.Is(e, driver.ErrDeliveryUnknown) == (tc.state == driver.Unknown) && (e == nil) == (tc.state == driver.Accepted), "%s: %v, %v", tc.name, r, e)
 		expected = append(expected, tc.name)
 	}
 	raw, err := os.ReadFile(filepath.Join(f.root, "prompts"))

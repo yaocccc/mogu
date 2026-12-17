@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Both wire forms produce the same text. Measure decode, apply and projection
@@ -26,9 +28,7 @@ func BenchmarkStreamingWireBatch(b *testing.B) {
 				history[i] = fmt.Sprintf(`{"role":"user","content":"history %d","timestamp":%d}`, i, i)
 			}
 			var base State
-			if err := base.LoadMessages(json.RawMessage(`{"messages":[` + strings.Join(history, ",") + `]}`)); err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, base.LoadMessages(json.RawMessage(`{"messages":[`+strings.Join(history, ",")+`]}`)))
 			base.Apply(json.RawMessage(`{"type":"message_start","message":` + message(prefix) + `}`))
 			events := make([]json.RawMessage, count)
 			want := prefix
@@ -45,9 +45,7 @@ func BenchmarkStreamingWireBatch(b *testing.B) {
 			}
 			check := base.Detached()
 			check.ApplyBatch(events)
-			if check.Items[len(check.Items)-1].Text != want {
-				b.Fatal("wire form did not produce the expected final text")
-			}
+			require.That(b, check.Items[len(check.Items)-1].Text == want, "wire form did not produce the expected final text")
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
@@ -63,8 +61,6 @@ func BenchmarkStreamingWireBatch(b *testing.B) {
 func encodeStreamText(b *testing.B, s string) string {
 	b.Helper()
 	data, err := json.Marshal(s)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	return string(data)
 }

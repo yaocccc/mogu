@@ -35,8 +35,6 @@ func TestObsRecallPreservesUnrecognizedHeadersAndFields(t *testing.T) {
 		got := strings.Join(rows, "\n")
 		require.That(t, strings.Contains(got, text), "lost original header", got)
 		require.That(t, raw != `{"eof":true,"nextOffset":0}` || strings.Contains(got, "End of observation"), got)
-		if raw == `{"eof":"future","nextOffset":{"unknown":true}}` && (details["eof"] != "future" || !strings.Contains(got, "unknown: yes")) {
-			t.Fatal("lost malformed fields", got, details)
-		}
+		require.That(t, !(raw == `{"eof":"future","nextOffset":{"unknown":true}}` && (details["eof"] != "future" || !strings.Contains(got, "unknown: yes"))), "lost malformed fields", got, details)
 	}
 }

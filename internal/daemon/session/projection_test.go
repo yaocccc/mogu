@@ -28,9 +28,7 @@ func assertFreshProjection(t *testing.T, s *State) {
 		fresh.tools[id] = item
 	}
 	fresh.project()
-	if fresh.MessageCount != s.MessageCount || !reflect.DeepEqual(fresh.Items, s.Items) {
-		t.Fatalf("cached projection differs from fresh projection\ncached=%+v\nfresh=%+v", s.Items, fresh.Items)
-	}
+	require.Thatf(t, fresh.MessageCount == s.MessageCount && reflect.DeepEqual(fresh.Items, s.Items), "cached projection differs from fresh projection\ncached=%+v\nfresh=%+v", s.Items, fresh.Items)
 }
 
 func TestRunningToolTailMatchesFullProjection(t *testing.T) {
@@ -94,13 +92,8 @@ func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	s.ApplyLiveBatch([]json.RawMessage{json.RawMessage(`{"type":"agent_start"}`), delta}, &working, now)
 	old, checkpoint := s.Items, s.Detached()
 	s.ApplyLiveBatch([]json.RawMessage{delta, delta}, &working, now)
-	if old[2].Text != "a" || checkpoint.live[2].msg.stream[0].Text != "a" ||
-		checkpoint.live[2].projection.blocks[0].item.Text != "a" {
-		t.Fatal("mutated published or checkpointed tail")
-	}
-	if !reflect.DeepEqual(old[:2], s.Items[:2]) || s.Items[2].Text != "aaa" || working.Parts[0].text != 3 {
-		t.Fatal("batch changed the prefix or lost a delta")
-	}
+	require.That(t, old[2].Text == "a" && checkpoint.live[2].msg.stream[0].Text == "a" && checkpoint.live[2].projection.blocks[0].item.Text == "a", "mutated published or checkpointed tail")
+	require.That(t, reflect.DeepEqual(old[:2], s.Items[:2]) && s.Items[2].Text == "aaa" && working.Parts[0].text == 3, "batch changed the prefix or lost a delta")
 	assertFreshProjection(t, &s)
 
 	// Busy can change without a transcript projection. The next delta must
@@ -108,9 +101,7 @@ func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	s.Busy = false
 	s.Apply(delta)
 	assertFreshProjection(t, &s)
-	if !old[1].Running || s.Items[1].Running || s.Items[2].Text != "aaaa" {
-		t.Fatal("stale or mutated tool state")
-	}
+	require.That(t, old[1].Running && !(s.Items[1].Running) && s.Items[2].Text == "aaaa", "stale or mutated tool state")
 }
 
 func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
@@ -148,9 +139,7 @@ func TestApplyTailRechecksVisibility(t *testing.T) {
 		streamTestDelta(&s, "thinking_delta", 0, "!")
 		assertFreshProjection(t, &s)
 	}
-	if old[1].Thinking != "one" || s.Items[1].Thinking != "one!!!" || s.Items[1].MessageIndex != 2 {
-		t.Fatal("lost thinking or changed an earlier projection")
-	}
+	require.That(t, old[1].Thinking == "one" && s.Items[1].Thinking == "one!!!" && s.Items[1].MessageIndex == 2, "lost thinking or changed an earlier projection")
 }
 
 func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) {
@@ -244,9 +233,7 @@ func BenchmarkApplyStreamingHistory(b *testing.B) {
 			}
 			raw, _ := json.Marshal(map[string]any{"messages": messages})
 			var s State
-			if err := s.LoadMessages(raw); err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, s.LoadMessages(raw))
 			event := json.RawMessage(`{"type":"message_update","message":{"role":"assistant","timestamp":123,"content":[{"type":"thinking","thinking":"current snapshot"}]}}`)
 			s.Apply(event)
 			b.ReportAllocs()

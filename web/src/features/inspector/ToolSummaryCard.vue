@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ToolCardProps } from '@/ext'
-import { openToolPage } from './open'
 import { t } from '@/lib/i18n'
 import { Icon } from '@/ui'
 import ToolFrame from '@/ui/ToolFrame.vue'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
+import { inspectTool } from '@/stores/ui'
 import { summary } from './sections'
+import ToolDetailPage from './ToolDetailPage.vue'
 
 /**
  * A one-line card for ask_question, update_plan, the web tools and
@@ -27,6 +28,9 @@ const ICONS: Record<string, string> = {
 }
 const status = computed(() => (props.item.running ? 'running' : props.item.error ? 'error' : props.item.hasResult ? 'done' : 'none'))
 const text = computed(() => summary(props.item))
+// From a read-only recording (a Worker task page) the details page opens on
+// top, so Back returns to the recording; from a session it replaces the pages.
+const view = () => inspectTool(props, summary(props.item), ToolDetailPage)
 const steps = computed(() => {
   if (props.item.toolName !== 'update_plan') return []
   const d = props.item.details as { plan?: unknown } | null
@@ -52,7 +56,7 @@ const usePlanFold = cardFold(foldChoices(Infinity), false)
     :name="item.toolName" :icon="ICONS[item.toolName ?? ''] ?? 'tool'" :status="status"
     :open="foldable ? open : undefined"
     :title="foldable ? (open ? t('Fold', '折叠') : t('Unfold', '展开')) : t('View details', '查看详情')"
-    @toggle="toggle" @view="openToolPage(props)"
+    @toggle="toggle" @view="view"
   >
     <template #summary>
       <span v-if="text" class="min-w-0 flex-1 truncate text-meta text-muted">{{ text }}</span>

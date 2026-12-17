@@ -18,6 +18,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -34,9 +35,7 @@ func preflightCrash(t *testing.T) {
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
 	require.NoError(t, err)
 	defer unix.Close(fd)
-	if err = unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, unix.PidfdSendSignal(fd, 0, nil, 0))
 	require.That(t, sameFile("/proc/self/exe", "/proc/self/exe"), "missing procfs")
 }
 func sameFile(a, b string) bool {
@@ -59,9 +58,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	sameOwner := func() bool {
 		return parent == os.Getenv("CRASH_PARENT") && strconv.Itoa(os.Getppid()) == parent && sameFile("/proc/self/cwd", root) && sameFile("/proc/self/exe", "/proc/"+parent+"/exe")
 	}
-	if filepath.Dir(root) != "/tmp" || !strings.HasPrefix(filepath.Base(root), "mogu-e2e.crash-") || os.Getenv("HOME") != home || os.Getenv("PI_CODING_AGENT_DIR") != agent || os.Getenv("MOGU_STATE_DIR") != state || !sameOwner() {
-		t.Fatal("not an owned crash fixture")
-	}
+	require.That(t, filepath.Dir(root) == "/tmp" && strings.HasPrefix(filepath.Base(root), "mogu-e2e.crash-") && os.Getenv("HOME") == home && os.Getenv("PI_CODING_AGENT_DIR") == agent && os.Getenv("MOGU_STATE_DIR") == state && sameOwner(), "not an owned crash fixture")
 	real, e := filepath.EvalSymlinks(root)
 	require.That(t, e == nil && real == root, "unsafe root")
 	st, e := os.Stat(root)
@@ -70,9 +67,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	fd, e := unix.PidfdOpen(os.Getpid(), 0)
 	require.NoError(t, e)
 	defer unix.Close(fd)
-	if e = unix.PidfdSendSignal(fd, 0, nil, 0); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, unix.PidfdSendSignal(fd, 0, nil, 0))
 	src := drivertest.New(drivertest.Config{Namespace: "source", Models: []driver.Model{{Provider: "local", ID: "A"}}, ContextBytes: 65536, PublicHistory: []string{"known source task"}})
 	records := []driver.Record{{ID: "u", Role: "user", Text: "known source task"}}
 	if _, err := os.Stat(filepath.Join(root, "outside-append")); err == nil {
@@ -84,11 +79,11 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	require.NoError(t, e)
 	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd})
 	require.NoError(t, e)
-	makeServer := daemon.NewLegacyFixture
-	if os.Getenv("NATIVE_HANDOFF") == "1" {
-		makeServer = daemon.New
+	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true}
+	if os.Getenv("NATIVE_HANDOFF") != "1" {
+		cfg = daemon.LegacyTransfers(cfg)
 	}
-	s, e := makeServer(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true})
+	s, e := daemon.New(cfg)
 	require.NoError(t, e)
 	point := os.Getenv("CRASH_POINT")
 	daemon.InstallCrashBarrier(s, func(p string) {
@@ -106,9 +101,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	case "crash\n":
 		marker, e := os.ReadFile(filepath.Join(root, "reached"))
 		require.That(t, e == nil && string(marker) == point && sameOwner(), "refusing unverified crash")
-		if e = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0))
 		panic("survived SIGKILL")
 	case "stop\n":
 		if e := s.Close(); e != nil {
@@ -148,9 +141,7 @@ func startCrashServer(t *testing.T, root, point string, native bool) (*crashProc
 	cmd.Stdout, cmd.Stderr = log, log
 	p.pipe, e = cmd.StdinPipe()
 	require.NoError(t, e)
-	if e = cmd.Start(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, cmd.Start())
 	go func() { p.err = cmd.Wait(); close(p.done) }()
 	t.Cleanup(func() { p.pipe.Close(); p.wait(t) })
 	var url string
@@ -183,9 +174,8 @@ func (p *crashProcess) stop(t *testing.T, crash bool) {
 	if crash {
 		v = "crash\n"
 	}
-	if _, e := io.WriteString(p.pipe, v); e != nil {
-		t.Fatal(e)
-	}
+	_, e := io.WriteString(p.pipe, v)
+	require.NoError(t, e)
 	p.wait(t)
 	if crash {
 		e, ok := p.err.(*exec.ExitError)
@@ -197,4 +187,41 @@ func (p *crashProcess) stop(t *testing.T, crash bool) {
 	}
 	b, _ := os.ReadFile(p.log)
 	t.Fatalf("unexpected helper outcome: %v %s", p.err, b)
+}
+
+// Reconnect with the client creationId, not the private native path or the
+// handle from the dead daemon. A durable header alone is not a create reply.
+func TestMultiBackendCreationCrashReplay(t *testing.T) {
+	root := crashRoot(t)
+	const point = "created_before_identity"
+	p, w := startCrashProcess(t, root, point)
+	route := crashPiRoute(t, w, root)
+	const id = "client-first-create"
+	params := map[string]string{"creationId": id, "cwd": root, "routeId": route}
+	w.send("session.new", params)
+	waitFor(t, 8*time.Second, "native create before RPC identity", func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == point })
+	p.stop(t, true)
+	_ = w.c.CloseNow()
+	waitFor(t, 5*time.Second, "native pipe exit", func() bool { return journal(t, root).exits == 1 })
+	orig := journal(t, root)
+	require.That(t, orig.native != "" && orig.creates == 1 && orig.effects == 0, orig)
+	q, ws := startCrashProcess(t, root, "recovery")
+	var status, again proto.OperationStatus
+	ref := proto.OperationRef{OperationID: id}
+	ws.call("operations.get", ref, &status)
+	require.That(t, status.OperationID == id && status.LogicalID != "" && status.State == "create_unknown", status)
+	ws.fails(proto.CodeUnavailable, "session.new", params)
+	ws.call("operations.get", ref, &again)
+	require.That(t, again == status, again, status)
+	_ = ws.c.CloseNow()
+	q.stop(t, false)
+	end := journal(t, root)
+	require.That(t, end == orig, end, orig)
+	idx, e := catalog.Open(filepath.Join(root, "state"))
+	require.NoError(t, e)
+	defer idx.Close()
+	intents, e := idx.PendingCreates(t.Context())
+	require.That(t, e == nil && len(intents) == 1 && intents[0].OperationID == id && intents[0].LogicalID == status.LogicalID, intents, e)
+	ms, e := idx.Members(t.Context(), status.LogicalID)
+	require.That(t, e == nil && len(ms) == 0, "guessed native ownership", ms, e)
 }

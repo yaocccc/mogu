@@ -51,6 +51,24 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 		return !slices.ContainsFunc(live.Sessions, func(s proto.SessionInfo) bool { return s.Session == h })
 	})
 }
+func TestControllerPiAbortMissingAck(t *testing.T) {
+	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
+	e, m := controllerPi(t)
+	h := m.Session
+	e.submit(h, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
+	e.submit(h, e.pi, "later", "after", m.SelectionVersion, "queued")
+	require.NoError(t, os.WriteFile(filepath.Join(e.root, "allow-abort-idle"), nil, 0600))
+	epoch := e.w.snapshot(h).Meta.BindingEpoch
+	abort := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch})
+	e.await(t, "run", "failed") // Pi settled and proved idle, but never replies to abort.
+	require.That(t, e.w.wait(abort, nil) != nil, "missing abort ACK reported as success")
+	meta := e.w.snapshot(h).Meta
+	require.That(t, meta.QueuePaused && !meta.Busy && e.op("later").State == "queued", meta)
+	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
+	e.await(t, "later", "completed")
+	e.requirePiInputs(t, "/controller-hold", "after")
+}
+
 func TestCompactionEndPumpsNext(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
@@ -64,10 +82,8 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 }
 func TestHandoffAdmission(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
-	m := openEdgePi(e)
+	m := e.warmPi(t, "warm", "warm")
 	h := m.Session
-	e.submit(h, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
 	wait, allow := make(chan struct{}), make(chan struct{})
 	released := false
 	defer func() {
@@ -88,14 +104,9 @@ func TestHandoffAdmission(t *testing.T) {
 	})
 	v := e.pick(h, e.cx, m.SelectionVersion)
 	j := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: "next", RouteID: e.cx, OperationID: "transfer", Text: "change", ExpectedSelectionVersion: &v})
-	select {
-	case <-wait:
-	case <-time.After(4 * time.Second):
-		t.Fatal("handoff not reached")
-	}
-	if m = e.w.snapshot(h).Meta; m.SwitchState != "transferring" || !slices.Equal(m.Intents, []string{"next"}) {
-		t.Fatal(m)
-	}
+	waitRouteSignal(t, wait, 4*time.Second, "handoff not reached")
+	m = e.w.snapshot(h).Meta
+	require.That(t, m.SwitchState == "transferring" && slices.Equal(m.Intents, []string{"next"}), m)
 	v = e.pick(h, e.cx, v)
 	for _, intent := range []string{"steer", "followUp"} {
 		er := e.w.wait(e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: intent, RouteID: e.cx, OperationID: intent, Text: "no", ExpectedSelectionVersion: &v}), nil)

@@ -48,9 +48,7 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	var want [ActivityDays]int
 	want[0], want[ActivityDays-2] = 1, 4
-	if err != nil || window.Counts != want || !window.Start.Equal(time.Date(2025, 8, 11, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("unexpected window: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts == want && window.Start.Equal(time.Date(2025, 8, 11, 0, 0, 0, 0, time.UTC)), "unexpected window: %+v, %v", window, err)
 }
 
 func TestActivityRefreshAndRollingWindow(t *testing.T) {
@@ -65,34 +63,24 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 	_, first, err := (ActivityCache{}).Refresh(ctx, root, now)
 	require.Thatf(t, err == nil && len(first.files[file].prompts) == 2, "cache retained out-of-window records or failed: %v", err)
 	window, second, err := first.Refresh(ctx, root, now)
-	if err != nil || window.Counts[ActivityDays-1] != 1 || &first.files[file].prompts[0] != &second.files[file].prompts[0] {
-		t.Fatalf("unchanged file was not reused: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[ActivityDays-1] == 1 && &first.files[file].prompts[0] == &second.files[file].prompts[0], "unchanged file was not reused: %+v, %v", window, err)
 	window, rolled, err := second.Refresh(ctx, root, now.AddDate(0, 0, 1))
-	if err != nil || window.Counts[0] != 0 || window.Counts[window.TodayIndex-1] != 1 || window.Counts[window.TodayIndex] != 1 || len(rolled.files[file].prompts) != 1 {
-		t.Fatalf("incorrect rollover: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[window.TodayIndex-1] == 1 && window.Counts[window.TodayIndex] == 1 && len(rolled.files[file].prompts) == 1, "incorrect rollover: %+v, %v", window, err)
 	window, _, err = rolled.Refresh(ctx, root, now.AddDate(0, 0, -1))
-	if err != nil || window.Counts[0] != 1 || window.Counts[1] != 0 || window.Counts[ActivityDays-1] != 0 {
-		t.Fatalf("incorrect backward jump: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[0] == 1 && window.Counts[1] == 0 && window.Counts[ActivityDays-1] == 0, "incorrect backward jump: %+v, %v", window, err)
 	require.That(t, len(first.files[file].prompts) == 2, "refresh mutated old snapshot")
 	file = activityFixture(t, root, "a", "session", "",
 		activityEntry("updated", "2026-04-19T04:00:00Z", "user", "replacement"),
 		activityEntry("new", "2026-04-19T23:00:00Z", "user", "another"))
 	window, next, err := second.Refresh(ctx, root, now)
-	if err != nil || window.Counts[0] != 0 || window.Counts[ActivityDays-1] != 2 {
-		t.Fatalf("change not reflected: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[ActivityDays-1] == 2, "change not reflected: %+v, %v", window, err)
 	backup := filepath.Join(root, "backup")
 	require.NoError(t, os.Rename(file, backup))
 	if err := os.Symlink(backup, file); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	window, _, err = next.Refresh(ctx, root, now)
-	if err != nil || window.Counts[ActivityDays-1] != 0 {
-		t.Fatalf("followed or cached a symlink replacement: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[ActivityDays-1] == 0, "followed or cached a symlink replacement: %+v, %v", window, err)
 }
 
 func TestActivityLocalDaysAcrossDST(t *testing.T) {
@@ -107,9 +95,7 @@ func TestActivityLocalDaysAcrossDST(t *testing.T) {
 		activityEntry("after", "2026-03-09T03:59:59Z", "user", "March 8 before midnight"),
 		activityEntry("next", "2026-03-09T04:00:00Z", "user", "March 9 midnight"))
 	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Date(2026, 11, 8, 12, 0, 0, 0, zone))
-	if err != nil || window.Counts[5] != 1 || window.Counts[6] != 2 || window.Counts[7] != 1 || window.Start != time.Date(2026, 3, 2, 0, 0, 0, 0, zone) {
-		t.Fatalf("local DST boundary was not respected: %+v, %v", window, err)
-	}
+	require.Thatf(t, err == nil && window.Counts[5] == 1 && window.Counts[6] == 2 && window.Counts[7] == 1 && window.Start == time.Date(2026, 3, 2, 0, 0, 0, 0, zone), "local DST boundary was not respected: %+v, %v", window, err)
 }
 
 func TestActivityCancellationAndIOError(t *testing.T) {
@@ -120,9 +106,7 @@ func TestActivityCancellationAndIOError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	window, returned, err := cached.Refresh(ctx, root, now.AddDate(0, 0, 1))
-	if !errors.Is(err, context.Canceled) || window != (ActivityWindow{}) || returned.start != cached.start {
-		t.Fatalf("cancel returned partial result: %+v, %v", window, err)
-	}
+	require.Thatf(t, errors.Is(err, context.Canceled) && window == (ActivityWindow{}) && returned.start == cached.start, "cancel returned partial result: %+v, %v", window, err)
 	if _, err := readActivityFile(context.Background(), io.MultiReader(strings.NewReader("{\"type\":\"session\"}\n"), activityErrorReader{}), time.UTC, 0, 29, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("record I/O error discarded: %v", err)
 	}

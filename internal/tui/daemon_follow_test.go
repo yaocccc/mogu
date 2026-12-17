@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
@@ -18,6 +17,11 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
+
+// liveRows answers sessions.live with rows.
+func liveRows(rows ...proto.SessionInfo) handler {
+	return func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{Sessions: rows}, nil }
+}
 
 func TestDaemonFollowRestart(t *testing.T) {
 	m, front := wideFixture(t)
@@ -44,17 +48,13 @@ func TestDaemonFollowRestart(t *testing.T) {
 	t.Setenv(proto.EnvToken, "mogu_dev_unrelatedEnvironmentToken")
 	require.NoError(t, config.AddVerifiedDaemon(frontKey, "Here", harnessCredential, true))
 	require.NoError(t, config.SetDaemonFollowAtStartup(frontKey, true))
-	front.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	front.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodClientEnableFeatures, func(proto.Frame) (any, *proto.Error) {
 		return proto.ClientFeatures{Features: info.Features}, nil
 	})
 	row := proto.SessionInfo{Session: "a", LogicalID: "id-b", Cwd: "/remote", Status: proto.StatusWaiting, Phase: proto.PhaseLive, Title: "Approve B"}
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsLive{Sessions: []proto.SessionInfo{
-			row, {Session: "hidden", LogicalID: "hidden", Hidden: true, Status: proto.StatusWorking},
-			{Session: "idle", LogicalID: "idle", Status: proto.StatusIdle},
-		}}, nil
-	})
+	b.on(proto.MethodSessionsLive, liveRows(row, proto.SessionInfo{Session: "hidden", LogicalID: "hidden", Hidden: true, Status: proto.StatusWorking},
+		proto.SessionInfo{Session: "idle", LogicalID: "idle", Status: proto.StatusIdle}))
 	m = New(m.ctx, m.conn, m.info, m.dial, m.opts)
 	m.manualPump = true
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
@@ -80,9 +80,7 @@ func TestDaemonFollowRestart(t *testing.T) {
 	m.closeDaemonMenu()
 
 	// Promote an active row, reopening by logical ID on the owning host.
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsLive{Sessions: []proto.SessionInfo{row}}, nil
-	})
+	b.on(proto.MethodSessionsLive, liveRows(row))
 	b.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.ProjectsResult{Projects: []proto.Project{{Name: "Build", Cwd: row.Cwd}}}, nil
 	})
@@ -123,9 +121,7 @@ func TestDaemonFollowMenuAndOptOut(t *testing.T) {
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 10, StartedAt: 123}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "构建机", switchCredential, true))
 	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "b", Status: proto.StatusWorking, Title: "编译"}}}, nil
-	})
+	b.on(proto.MethodSessionsLive, liveRows(proto.SessionInfo{Session: "b", Status: proto.StatusWorking, Title: "编译"}))
 	v := watchStep(t, m.followOnStartup())
 	m.handle(v)
 	m.openDaemonMenu()
@@ -137,11 +133,7 @@ func TestDaemonFollowMenuAndOptOut(t *testing.T) {
 	keys, err := config.ReadPreferences().DaemonFollowAtStartup()
 	require.That(t, err == nil && len(keys) == 0 && m.watches[url] == nil && m.parked[url] == nil)
 	require.That(t, m.handle(v) == nil && len(m.sideChoices().open) == 0 && m.followOnStartup() == nil)
-	select {
-	case <-v.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("watch did not stop")
-	}
+	watchClosed(t, v, "watch did not stop")
 	saved, err := config.SavedDaemonToken(url)
 	require.That(t, err == nil && saved == switchCredential && len(targets) == 1)
 	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
@@ -162,7 +154,7 @@ func TestDaemonFollowOnlyRememberedTargets(t *testing.T) {
 	require.NoError(t, config.AddDaemonBookmark("wss://no-token.example"))
 	keys := []string{url, duplicate, "local", m.daemonURL, "ws://public.example/ws", "wss://no-token.example", "wss://invalid.example", "wss://not-bookmarked.example"}
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
-	saved, err := config.DaemonBookmarks()
+	saved, err := config.ReadPreferences().DaemonBookmarks()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, raw(map[string]any{"daemonBookmarks": saved, "daemonFollowAtStartup": keys}), 0600))
 	var targets []DaemonTarget
@@ -192,13 +184,10 @@ func TestDaemonFollowIndependentReconnect(t *testing.T) {
 		require.NoError(t, config.SetDaemonFollowAtStartup(u, true))
 	}
 	local, localURL := newFakeDaemon(t)
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsLive{Sessions: []proto.SessionInfo{
-			{Session: "a", LogicalID: "approval", Status: proto.StatusWaiting},
-			{Session: "b", LogicalID: "work", Status: proto.StatusWorking},
-			{Session: "c", LogicalID: "hidden", Status: proto.StatusWorking, Hidden: true},
-		}}, nil
-	})
+	b.on(proto.MethodSessionsLive, liveRows(
+		proto.SessionInfo{Session: "a", LogicalID: "approval", Status: proto.StatusWaiting},
+		proto.SessionInfo{Session: "b", LogicalID: "work", Status: proto.StatusWorking},
+		proto.SessionInfo{Session: "c", LogicalID: "hidden", Status: proto.StatusWorking, Hidden: true}))
 	var targets []DaemonTarget
 	switchConnect(m, nil, map[string]string{"local": localURL}, &targets)
 	dial := m.opts.Connect
@@ -310,12 +299,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	infos := map[string]proto.DaemonInfo{url: {PID: 2, StartedAt: 100}}
 	switchConnect(m, infos, nil, &targets)
 	row := proto.SessionInfo{Session: "h", Status: proto.StatusWorking, Title: "First"}
-	live := func(r proto.SessionInfo) handler {
-		return func(proto.Frame) (any, *proto.Error) {
-			return proto.SessionsLive{Sessions: []proto.SessionInfo{r}}, nil
-		}
-	}
-	b.on(proto.MethodSessionsLive, live(row))
+	b.on(proto.MethodSessionsLive, liveRows(row))
 	v := watchStep(t, m.followOnStartup())
 	m.handle(v)
 	s := m.parked[url]
@@ -325,7 +309,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	// A restart reuses the same ephemeral handle for unrelated work.
 	infos[url] = proto.DaemonInfo{PID: 2, StartedAt: 200}
 	row.Title = "Second"
-	b.on(proto.MethodSessionsLive, live(row))
+	b.on(proto.MethodSessionsLive, liveRows(row))
 	next := watchStep(t, m.startWatch(s.item(), 0))
 	m.handle(next)
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] != first && s.cards[s.tabs[0]].title == "Second")
@@ -355,7 +339,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] == third && third.logicalID == "third" && third.session == "")
 	infos[url] = proto.DaemonInfo{PID: 3, StartedAt: 300}
 	row.Title = "Fourth"
-	b.on(proto.MethodSessionsLive, live(row))
+	b.on(proto.MethodSessionsLive, liveRows(row))
 	fourth := watchStep(t, m.startWatch(s.item(), 0))
 	m.handle(fourth)
 	require.That(t, len(s.tabs) == 2 && s.cards[third].title == "Third" && s.cards[third].status == "done")

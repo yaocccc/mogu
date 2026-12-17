@@ -37,13 +37,9 @@ import (
 // dropped) and seams that tests replace. Nil fields mean the real system.
 type targetLauncher struct {
 	seq uint64
-
-	getenv   func(string) string
-	lookPath func(string) (string, error)
-	stat     func(string) (fs.FileInfo, error)
-	goos     string
-	exec     func(*exec.Cmd, tea.ExecCallback) tea.Cmd // the editor
-	run      func(*exec.Cmd) error                     // the browser
+	targetEnv
+	exec func(*exec.Cmd, tea.ExecCallback) tea.Cmd // the editor
+	run  func(*exec.Cmd) error                     // the browser
 }
 
 // targetEnv is the copy a resolving command works with.
@@ -55,7 +51,7 @@ type targetEnv struct {
 }
 
 func (l *targetLauncher) env() targetEnv {
-	e := targetEnv{getenv: l.getenv, lookPath: l.lookPath, stat: l.stat, goos: l.goos}
+	e := l.targetEnv
 	if e.getenv == nil {
 		e.getenv = os.Getenv
 	}

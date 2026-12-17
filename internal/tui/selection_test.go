@@ -84,13 +84,28 @@ func cellOf(t *testing.T, m *Model, text string) (int, int) {
 // cellFrom is cellOf from row top down.
 func cellFrom(t *testing.T, m *Model, text string, top int) (int, int) {
 	t.Helper()
+	return selectionCellIn(t, m, text, top, -1)
+}
+
+// selectionCellIn is cellFrom right of column left.
+func selectionCellIn(t *testing.T, m *Model, text string, top, left int) (int, int) {
+	t.Helper()
 	for y, row := range rowsOf(m) {
-		if i := strings.Index(row, text); i >= 0 && y >= top {
+		if i := strings.Index(row, text); i >= 0 && y >= top && ansi.StringWidth(row[:i]) > left {
 			return ansi.StringWidth(row[:i]), y
 		}
 	}
 	t.Fatalf("%q not on screen:\n%s", text, screen(m))
 	return 0, 0
+}
+
+// selectionDrag presses at (x0, y0), drags to (x1, y1) and returns what the
+// release there copies.
+func selectionDrag(t *testing.T, m *Model, x0, y0, x1, y1 int) (string, bool) {
+	t.Helper()
+	pressAt(m, x0, y0)
+	dragAt(m, x1, y1)
+	return clipboard(t, releaseAt(m, x1, y1))
 }
 
 func selectionFixture(t *testing.T) (*Model, *tab) {
@@ -132,9 +147,7 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 	// Ctrl+C copies again instead of clearing the draft; another key ends
 	// the selection and types as usual.
 	again, ok := clipboard(t, m.update(key('c', tea.ModCtrl)))
-	if !ok || again != want || tb.editor.Value() != "my draft" {
-		t.Fatalf("Ctrl+C with a selection: %q, draft %q", again, tb.editor.Value())
-	}
+	require.Thatf(t, ok && again == want && tb.editor.Value() == "my draft", "Ctrl+C with a selection: %q, draft %q", again, tb.editor.Value())
 	typeText(t, m, "!")
 	require.That(t, !m.sel.active() && tb.editor.Value() == "my draft!" && !strings.Contains(m.View().Content, "\x1b[7m"), "typing did not end the selection")
 	m.update(key('c', tea.ModCtrl))
@@ -144,17 +157,13 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
 	m, _ := selectionFixture(t)
 	x, y := cellOf(t, m, "界")
-	// Drag backward from the right half of 界 to the left of "indented".
-	pressAt(m, x+1, y)
 	ix, _ := cellOf(t, m, "indented")
-	dragAt(m, ix, y)
-	got, _ := clipboard(t, releaseAt(m, ix, y))
+	// Drag backward from the right half of 界 to the left of "indented".
+	got, _ := selectionDrag(t, m, x+1, y, ix, y)
 	require.Thatf(t, got == "indented 界", "backward selection %q", got)
 	// A drag across the bubble's rows never copies its frame or padding.
 	ax, ay := cellOf(t, m, "alpha")
-	pressAt(m, ax-2, ay-1)
-	dragAt(m, m.lay.mainX+m.lay.mainW-1, ay+3)
-	got, _ = clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, ay+3))
+	got, _ = selectionDrag(t, m, ax-2, ay-1, m.lay.mainX+m.lay.mainW-1, ay+3)
 	require.Thatf(t, got == "alpha beta gamma\n\nindented 界é👩‍💻 tail", "frame copied: %q", got)
 }
 
@@ -165,14 +174,11 @@ func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {
 	require.That(t, len(tb.folds) == 0, "a press folded the card")
 	dragAt(m, x+7, y+1)
 	got, _ := clipboard(t, releaseAt(m, x+7, y+1))
-	if len(tb.folds) != 0 || !strings.HasPrefix(got, "line-30 longlong") || !strings.Contains(got, "\n") || !strings.HasSuffix(got, "line-31") {
-		t.Fatalf("drag folded or copied %q", got)
-	}
+	require.Thatf(t, len(tb.folds) == 0 && strings.HasPrefix(got, "line-30 longlong") && strings.Contains(got, "\n") && strings.HasSuffix(got, "line-31"), "drag folded or copied %q", got)
 	pressAt(m, x, y)
 	require.That(t, len(tb.folds) == 0, "folded on press")
-	if _, ok := clipboard(t, releaseAt(m, x, y)); ok || len(tb.folds) != 1 {
-		t.Fatalf("an unmoved click must fold and not copy (folds %v)", tb.folds)
-	}
+	_, ok := clipboard(t, releaseAt(m, x, y))
+	require.Thatf(t, !(ok) && len(tb.folds) == 1, "an unmoved click must fold and not copy (folds %v)", tb.folds)
 	// Shift is the terminal's own selection.
 	m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y, Mod: tea.ModShift})
 	require.That(t, !m.sel.active(), "shift press started a selection")
@@ -193,9 +199,8 @@ func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
 	// After the release the document catches up; unchanged rows keep the
 	// selection, so Ctrl+C still copies it.
 	mustContain(t, m, "LATE OUTPUT")
-	if again, _ := clipboard(t, m.update(key('c', tea.ModCtrl))); again != "alpha" {
-		t.Fatalf("selection lost after a rebuild: %q", again)
-	}
+	again, _ := clipboard(t, m.update(key('c', tea.ModCtrl)))
+	require.Thatf(t, again == "alpha", "selection lost after a rebuild: %q", again)
 	// A resize, a tab switch or an overlay ends it.
 	m.update(tea.WindowSizeMsg{Width: 121, Height: 30})
 	require.That(t, !m.sel.active(), "resize kept the selection")
@@ -211,36 +216,27 @@ func TestEditorDragCopiesDraft(t *testing.T) {
 	// Narrow input box: soft-wrap the first line.
 	m.update(tea.WindowSizeMsg{Width: 50, Height: 30})
 	screen(m)
-	if m.lay.editorRows < 3 {
-		t.Fatalf("editor rows %d", m.lay.editorRows)
-	}
+	require.Thatf(t, m.lay.editorRows >= 3, "editor rows %d", m.lay.editorRows)
 	x0, y0 := cellFrom(t, m, "first", m.lay.editorTop)
-	pressAt(m, x0+6, y0) // "line…"
 	ex, ey := cellFrom(t, m, "end", m.lay.editorTop)
-	dragAt(m, ex+20, ey) // past the text: through the trailing spaces
-	cmd := releaseAt(m, ex+20, ey)
-	got, ok := clipboard(t, cmd)
+	// From "line…" past the text: through the trailing spaces.
+	got, ok := selectionDrag(t, m, x0+6, y0, ex+20, ey)
 	want := draft[6:]
 	require.Thatf(t, ok && got == want, "editor copy %q, want %q", got, want)
 	require.That(t, tb.editor.Value() == draft && tb.editor.Area.Line() == row && tb.editor.Area.Column() == col, "copy moved the caret or changed the draft")
 	require.That(t, strings.Contains(m.View().Content, "\x1b[7m"), "no highlight in the input box")
-	if again, _ := clipboard(t, m.update(key('c', tea.ModCtrl))); again != want || tb.editor.Value() != draft {
-		t.Fatal("Ctrl+C did not copy the draft selection")
-	}
+	again, _ := clipboard(t, m.update(key('c', tea.ModCtrl)))
+	require.That(t, again == want && tb.editor.Value() == draft, "Ctrl+C did not copy the draft selection")
 	// Backward, inside one wrapped row, with a wide grapheme at the end.
 	wx, wy := cellFrom(t, m, "界", m.lay.editorTop)
-	pressAt(m, wx+1, wy)
 	bx, _ := cellFrom(t, m, "第二行", m.lay.editorTop)
-	dragAt(m, bx+2, wy)
-	if got, _ := clipboard(t, releaseAt(m, bx+2, wy)); got != "二行 界" {
+	if got, _ := selectionDrag(t, m, wx+1, wy, bx+2, wy); got != "二行 界" {
 		t.Fatalf("backward copy %q", got)
 	}
 	// Typing ends the selection and edits normally; it never replaces it.
 	press(t, m, key(tea.KeyEnd))
 	typeText(t, m, "Z")
-	if m.sel.active() || tb.editor.Value() != strings.Replace(draft, "  \n", "  Z\n", 1) {
-		t.Fatalf("draft after typing %q", tb.editor.Value())
-	}
+	require.Thatf(t, !m.sel.active() && tb.editor.Value() == strings.Replace(draft, "  \n", "  Z\n", 1), "draft after typing %q", tb.editor.Value())
 }
 
 func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
@@ -248,11 +244,8 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 	tb.editor.SetValue("")
 	screen(m)
 	x, y := cellOf(t, m, "给 pi 发消息")
-	pressAt(m, x, y)
-	dragAt(m, x+8, y)
-	if _, ok := clipboard(t, releaseAt(m, x+8, y)); ok || m.sel.active() {
-		t.Fatal("placeholder was selectable")
-	}
+	_, ok := selectionDrag(t, m, x, y, x+8, y)
+	require.That(t, !(ok) && !(m.sel.active()), "placeholder was selectable")
 	tb.editor.SetValue("abc")
 	screen(m)
 	// The frame's border column and the footer row start nothing.
@@ -264,25 +257,12 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 
 func TestInspectorDragCopiesDetails(t *testing.T) {
 	m, tb := inspectorFixture(t, 160, 40, false, writeTool())
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "inspector not open")
 	screen(m)
 	left, _ := m.inspectorBounds()
-	var x, y int
-	for i, row := range rowsOf(m) {
-		if j := strings.Index(row, "line-02"); j >= 0 && ansi.StringWidth(row[:j]) >= left {
-			x, y = ansi.StringWidth(row[:j]), i
-			break
-		}
-	}
-	if y == 0 {
-		t.Fatalf("no detail row:\n%s", screen(m))
-	}
-	pressAt(m, x, y)
-	dragAt(m, x+6, y)
-	got, _ := clipboard(t, releaseAt(m, x+6, y))
+	x, y := selectionCellIn(t, m, "line-02", 0, left-1)
+	got, _ := selectionDrag(t, m, x, y, x+6, y)
 	require.Thatf(t, got == "line-02", "inspector copy %q", got)
 	require.That(t, strings.Contains(m.View().Content, "\x1b[7m") && m.inspectorOpen() && len(tb.folds) == 0, "inspector selection not shown or closed the pane")
 	press(t, m, key(tea.KeyEscape))
@@ -296,19 +276,8 @@ func TestWorkerPageDragSkipsFrames(t *testing.T) {
 	clickDrain(t, m, x, y)
 	screen(m)
 	left, _ := m.inspectorBounds()
-	var sx, sy int
-	for i, row := range rowsOf(m) {
-		if j := strings.Index(row, "CHILD_REPLY_0"); j >= 0 && ansi.StringWidth(row[:j]) > left {
-			sx, sy = ansi.StringWidth(row[:j]), i
-			break
-		}
-	}
-	if sy == 0 {
-		t.Fatalf("no child reply:\n%s", screen(m))
-	}
-	pressAt(m, sx, sy)
-	dragAt(m, left+m.lay.detailW-3, sy+4)
-	got, _ := clipboard(t, releaseAt(m, left+m.lay.detailW-3, sy+4))
+	sx, sy := selectionCellIn(t, m, "CHILD_REPLY_0", 0, left)
+	got, _ := selectionDrag(t, m, sx, sy, left+m.lay.detailW-3, sy+4)
 	require.Thatf(t, strings.HasPrefix(got, "CHILD_REPLY_0") && !strings.ContainsAny(got, "│╭╮╰╯"), "recording copy %q", got)
 }
 
@@ -326,9 +295,7 @@ func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
 	for range 3 {
 		dragAt(m, x, below)
 	}
-	if tb.offset != 3 {
-		t.Fatalf("offset %d after dragging past the bottom", tb.offset)
-	}
+	require.Thatf(t, tb.offset == 3, "offset %d after dragging past the bottom", tb.offset)
 	got, _ := clipboard(t, releaseAt(m, x, below))
 	require.Thatf(t, strings.HasPrefix(got, "row 0\n") && strings.Count(got, "\n") >= m.lay.bodyHeight, "edge selection %q", got)
 	// Opening an overlay or switching tabs ends the selection.

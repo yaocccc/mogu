@@ -40,9 +40,7 @@ func TestTransparentBackgroundsOutsideCode(t *testing.T) {
 					}
 					continue
 				}
-				if n == 48 || (n >= 40 && n <= 47) || (n >= 100 && n <= 107) {
-					t.Fatalf("explicit background: %q", match[0])
-				}
+				require.Thatf(t, n != 48 && !(n >= 40 && n <= 47) && !(n >= 100 && n <= 107), "explicit background: %q", match[0])
 			}
 		}
 	}
@@ -64,41 +62,27 @@ func TestConsecutiveToolGroupsAndEffectiveState(t *testing.T) {
 	items := toolFixture()
 	id := "tool-group:t1"
 	closed := Transcript(items, testTheme(), Options{Width: 80})
-	if len(closed.Blocks) != 1 || !strings.Contains(ansi.Strip(closed.FullText()), "3 calls · 2read  1bash") {
-		t.Fatalf("not grouped: %+v %s", closed.Blocks, closed.FullText())
-	}
+	require.Thatf(t, len(closed.Blocks) == 1 && strings.Contains(ansi.Strip(closed.FullText()), "3 calls · 2read  1bash"), "not grouped: %+v %s", closed.Blocks, closed.FullText())
 	b := blockByID(t, closed, id)
 	require.Thatf(t, b.Role == "toolGroup" && b.Foldable && !b.Expanded && b.End-b.Start == 1, "header contract: %+v", b)
 	opened := Transcript(items, testTheme(), Options{Width: 80, Expanded: map[string]bool{id: true, "t2": true}})
-	if len(opened.Blocks) != 4 || !strings.Contains(opened.FullText(), "SECOND_OUTPUT") || strings.Contains(opened.FullText(), "FIRST_OUTPUT") {
-		t.Fatalf("independent children: %+v %s", opened.Blocks, opened.FullText())
-	}
-	if !blockByID(t, opened, id).Expanded || !blockByID(t, opened, "t2").Expanded || blockByID(t, opened, "t1").Expanded {
-		t.Fatal("incorrect effective expansion")
-	}
+	require.Thatf(t, len(opened.Blocks) == 4 && strings.Contains(opened.FullText(), "SECOND_OUTPUT") && !strings.Contains(opened.FullText(), "FIRST_OUTPUT"), "independent children: %+v %s", opened.Blocks, opened.FullText())
+	require.That(t, blockByID(t, opened, id).Expanded && blockByID(t, opened, "t2").Expanded && !blockByID(t, opened, "t1").Expanded, "incorrect effective expansion")
 	rows := strings.Split(ansi.Strip(opened.FullText()), "\n")
 	for i, b := range opened.Blocks {
 		require.Thatf(t, b.Start >= 0 && b.End <= len(rows) && b.End > b.Start, "bad offset: %+v", b)
 		require.That(t, i <= 0 || opened.Blocks[i-1].End <= b.Start, "overlapping hit targets")
 	}
 	global := Transcript(items, testTheme(), Options{Width: 80, ExpandTools: true, Expanded: map[string]bool{"t2": false}})
-	if !strings.Contains(global.FullText(), "FIRST_OUTPUT") || strings.Contains(global.FullText(), "SECOND_OUTPUT") || !strings.Contains(global.FullText(), "THIRD_OUTPUT") {
-		t.Fatal("global/child overrides")
-	}
+	require.That(t, strings.Contains(global.FullText(), "FIRST_OUTPUT") && !strings.Contains(global.FullText(), "SECOND_OUTPUT") && strings.Contains(global.FullText(), "THIRD_OUTPUT"), "global/child overrides")
 	hidden := Transcript(items, testTheme(), Options{Width: 80, ExpandTools: true, Expanded: map[string]bool{id: false}})
-	if len(hidden.Blocks) != 1 || blockByID(t, hidden, id).Expanded || strings.Contains(hidden.FullText(), "OUTPUT") {
-		t.Fatal("group false must override global")
-	}
+	require.That(t, len(hidden.Blocks) == 1 && !blockByID(t, hidden, id).Expanded && !strings.Contains(hidden.FullText(), "OUTPUT"), "group false must override global")
 	more := append(items, view.Item{ID: "t4", Role: "tool", ToolName: "bash", Running: true})
 	streaming := Transcript(more, testTheme(), Options{Width: 80, Expanded: map[string]bool{id: true}})
-	if !blockByID(t, streaming, id).Expanded || !strings.Contains(ansi.Strip(streaming.FullText()), "4 calls") || strings.Contains(ansi.Strip(streaming.FullText()), "1 running") {
-		t.Fatal("appended tool lost group state")
-	}
+	require.That(t, blockByID(t, streaming, id).Expanded && strings.Contains(ansi.Strip(streaming.FullText()), "4 calls") && !strings.Contains(ansi.Strip(streaming.FullText()), "1 running"), "appended tool lost group state")
 	more[1].Error = true
 	failed := Transcript(more, testTheme(), Options{Width: 80})
-	if !strings.Contains(ansi.Strip(failed.FullText()), "4 calls") || strings.Contains(ansi.Strip(failed.FullText()), "1 running") || !strings.Contains(ansi.Strip(failed.FullText()), "1❌") {
-		t.Fatal("group must hide running count and retain error summary")
-	}
+	require.That(t, strings.Contains(ansi.Strip(failed.FullText()), "4 calls") && !strings.Contains(ansi.Strip(failed.FullText()), "1 running") && strings.Contains(ansi.Strip(failed.FullText()), "1❌"), "group must hide running count and retain error summary")
 }
 func TestGroupsRespectVisibleBoundaries(t *testing.T) {
 	for _, sep := range []view.Item{{ID: "a", Role: "assistant", Text: "prose"}, {ID: "u", Role: "user", Text: "prompt"}, {ID: "s", Role: "system", Text: "summary"}, {ID: "th", Role: "thinking", Text: "thought"}} {
@@ -127,9 +111,7 @@ func TestSummaryOneContentRowPreservesSource(t *testing.T) {
 		if width >= 8 {
 			wantRows = 3
 		}
-		if len(strings.Split(d.FullText(), "\n")) != wantRows || len(d.Blocks) != 1 || d.Blocks[0].End-d.Blocks[0].Start != wantRows {
-			t.Fatalf("summary not one framed content row: %q %+v", d.FullText(), d.Blocks)
-		}
+		require.Thatf(t, len(strings.Split(d.FullText(), "\n")) == wantRows && len(d.Blocks) == 1 && d.Blocks[0].End-d.Blocks[0].Start == wantRows, "summary not one framed content row: %q %+v", d.FullText(), d.Blocks)
 		require.That(t, width < 16 || strings.HasPrefix(ansi.Strip(d.FullText()), "╭─  system "), "missing left-aligned System title")
 		checkWidth(t, d.FullText(), width)
 		require.That(t, reflect.DeepEqual(items[0], original), "summary source mutated")

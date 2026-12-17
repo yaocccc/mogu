@@ -3,6 +3,8 @@ package session
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestR5TimedTailNearestUserOnActiveBranch(t *testing.T) {
@@ -14,8 +16,6 @@ func TestR5TimedTailNearestUserOnActiveBranch(t *testing.T) {
 {"type":"session_info","id":"info","parentId":"stop"}`
 	for parent, want := range map[string]int64{"first": 10, "latest": 0, "other": 30} {
 		role, stop, terminal, user, err := TimedBranchEvidence(strings.NewReader(strings.Replace(branch, "PARENT", parent, 1)))
-		if err != nil || role != "assistant" || stop != "stop" || terminal != 40 || user != want {
-			t.Fatal(parent, role, stop, terminal, user, err)
-		}
+		require.That(t, err == nil && role == "assistant" && stop == "stop" && terminal == 40 && user == want, parent, role, stop, terminal, user, err)
 	}
 }

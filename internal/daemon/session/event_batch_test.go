@@ -52,9 +52,8 @@ func TestApplyBatchMatchesEveryEvent(t *testing.T) {
 				for _, event := range events[start:end] {
 					wantRefresh = single.Apply(event) || wantRefresh
 				}
-				if got := batch.ApplyBatch(events[start:end]); got != wantRefresh {
-					t.Fatalf("batch %d: refresh=%v, want %v", start, got, wantRefresh)
-				}
+				got := batch.ApplyBatch(events[start:end])
+				require.Thatf(t, got == wantRefresh, "batch %d: refresh=%v, want %v", start, got, wantRefresh)
 				require.Thatf(t, reflect.DeepEqual(single, batch), "batch %d changed final state compared with ordered individual events", start)
 			}
 			before := batch.Detached()
@@ -71,9 +70,7 @@ func TestApplyBatchPreservesPublishedSnapshots(t *testing.T) {
 	before := state.Detached()
 	items := state.Items
 	state.ApplyBatch([]json.RawMessage{delta, delta})
-	if items[0].Text != "prefix!" || before.Items[0].Text != "prefix!" || before.live[0].msg.contentBlocks()[0].Text != "prefix!" {
-		t.Fatal("batch mutated previously published state")
-	}
+	require.That(t, items[0].Text == "prefix!" && before.Items[0].Text == "prefix!" && before.live[0].msg.contentBlocks()[0].Text == "prefix!", "batch mutated previously published state")
 	require.That(t, state.Items[0].Text == "prefix!!!" && state.live[0].msg.contentBlocks()[0].Text == "prefix!!!", "batch did not publish the final message")
 	state.Apply(delta)
 	require.That(t, state.Items[0].Text == "prefix!!!!", "individual event after batch was not projected")
@@ -86,9 +83,7 @@ func BenchmarkApplyEventBatch(b *testing.B) {
 			messages = append(messages, fmt.Sprintf(`{"role":"user","content":"history %d","timestamp":%d}`, i, i))
 		}
 		var base State
-		if err := base.LoadMessages(json.RawMessage(`{"messages":[` + strings.Join(messages, ",") + `]}`)); err != nil {
-			b.Fatal(err)
-		}
+		require.NoError(b, base.LoadMessages(json.RawMessage(`{"messages":[`+strings.Join(messages, ",")+`]}`)))
 		base.Apply(json.RawMessage(`{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":-1}}`))
 		events := make([]json.RawMessage, 64)
 		for i := range events {

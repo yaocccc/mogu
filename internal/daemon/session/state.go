@@ -119,9 +119,6 @@ func parseBlocks(raw json.RawMessage) ([]content, error) {
 	err := json.Unmarshal(raw, &out)
 	return out, err
 }
-func textOf(raw json.RawMessage) string {
-	return blockText(blocks(raw))
-}
 
 func blockText(content []content) string {
 	if len(content) == 1 && content[0].Type == "text" {
@@ -912,7 +909,7 @@ func (s *State) project() {
 			}
 			messageIndex++
 			// Optional visibility does not change native ordinals or caches.
-			if r.summary == "" && s.hideExtensionMessage(r.msg) {
+			if r.summary == "" && s.projection != nil && s.projection.HideMessage(r.msg.Role, r.msg.CustomType) {
 				filtered = true
 				continue
 			}
@@ -981,4 +978,52 @@ func (s *State) project() {
 	if len(items) != 0 && (s.active != "" || items[len(items)-1].Running) {
 		s.tailBase, s.tailBusy = &items[0], s.Busy
 	}
+}
+
+// messageJSON retains the wire fields without recursively calling MarshalJSON.
+// Decoded snapshots continue to own their untouched raw Content; streamed
+// messages instead own immutable structured blocks until a snapshot replaces
+// them. Both representations have the same serialization and content key.
+type messageJSON message
+
+func (m message) MarshalJSON() ([]byte, error) {
+	wire := messageJSON(m)
+	if m.stream != nil {
+		var err error
+		wire.Content, err = json.Marshal(m.stream)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(wire)
+}
+
+// Same backing storage proves the immutable streamed content version is still
+// the same. A record's canonical key is not recomputed for every delta.
+func (m message) sameStreamVersion(other message) bool {
+	return (m.stream == nil) == (other.stream == nil) && len(m.stream) == len(other.stream) &&
+		(len(m.stream) == 0 || &m.stream[0] == &other.stream[0])
+}
+
+// contentBlocks returns a read-only view. A delta must copy a streamed slice
+// before replacing a block, including when it only appends to a string field.
+// Raw snapshots are decoded on their first delta, not on every update.
+func (m message) contentBlocks() []content {
+	if m.stream != nil {
+		return m.stream
+	}
+	return blocks(m.Content)
+}
+
+// DisplayName is presentation-only; it never renames the saved session.
+func DisplayName(state State) string {
+	if strings.TrimSpace(state.Name) != "" {
+		return state.Name
+	}
+	for _, item := range state.Items {
+		if item.Role == "user" && strings.TrimSpace(item.Text) != "" {
+			return item.Text
+		}
+	}
+	return ""
 }

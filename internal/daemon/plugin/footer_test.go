@@ -4,19 +4,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestQuotaExample(t *testing.T) {
 	m := loadExamples(t, "quota")
-	if usage, accounts := m.Subscriptions(); !usage || accounts {
-		t.Fatalf("quota subscriptions = %v %v", usage, accounts)
-	}
-	if _, groups := m.DashboardSnapshot(); len(groups) != 0 {
-		t.Fatal("unexpected initial Dashboard meters", groups)
-	}
-	if _, f := m.SidebarSnapshot(); f.visible() {
-		t.Fatal("unexpected initial footer", f)
-	}
+	usage, accounts := m.Subscriptions()
+	require.Thatf(t, usage && !accounts, "quota subscriptions = %v %v", usage, accounts)
+	_, groups := m.DashboardSnapshot()
+	require.That(t, len(groups) == 0, "unexpected initial Dashboard meters", groups)
+	_, f := m.SidebarSnapshot()
+	require.That(t, !f.visible(), "unexpected initial footer", f)
 	want := Footer{Title: "QUOTA", Meters: []Meter{
 		{Label: "Codex", Short: "Cx", Percent: 25.1, ResetAt: 4000000000000},
 		{Label: "Claude", Short: "Cl", Percent: 25, Tone: "warning"},
@@ -47,9 +46,7 @@ func TestQuotaExample(t *testing.T) {
 			if got.equal(footer) && (hidden || shown) {
 				return
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("footer = %+v; Dashboard = %+v; want %+v", got, groups, want)
-			}
+			require.Thatf(t, !time.Now().After(deadline), "footer = %+v; Dashboard = %+v; want %+v", got, groups, want)
 			time.Sleep(time.Millisecond)
 		}
 	}
@@ -119,9 +116,7 @@ func TestQuotaExample(t *testing.T) {
 }
 
 func TestFooterPopoverSelection(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "other.lua", `return {id="other", setup=function(m)
 		m.sidebar.footer({title="B",render=function() return {{label="Second",percent=1}} end})
 	end}`)
@@ -137,9 +132,7 @@ func TestFooterPopoverSelection(t *testing.T) {
 				render=function() return `+tc.meters+` end,
 				details=function() return {{label="Detail",value="1"}} end})
 		end}`)
-		if err := m.Reload([]string{"other", "first"}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.Reload([]string{"other", "first"}))
 		if _, got := m.SidebarSnapshot(); got.Title != tc.want {
 			t.Errorf("%s meters=%s: got %+v, want %s", tc.option, tc.meters, got, tc.want)
 		}
@@ -147,9 +140,7 @@ func TestFooterPopoverSelection(t *testing.T) {
 }
 
 func TestFooterWinnerAndValidation(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "other.lua", `return {id="other", setup=function(m)
 		m.sidebar.footer({title="B",render=function() return {{label="Second",percent=1}} end})
 	end}`)
@@ -166,13 +157,9 @@ func TestFooterWinnerAndValidation(t *testing.T) {
 	write(t, dir, "first.lua", src)
 	ids := []string{"other", "first"}
 	m.SetPlans([]Plan{{Label: "Cached", Known: true, RemainingPercent: 42}})
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	_, f := m.SidebarSnapshot()
-	if f.Title != "A" || len(f.Meters) != 1 || f.Meters[0].Percent != 42 {
-		t.Fatal(f)
-	}
+	require.That(t, f.Title == "A" && len(f.Meters) == 1 && f.Meters[0].Percent == 42, f)
 	f.Meters[0].Percent = 0
 	for _, result := range []string{
 		`nil`, `{}, {}`, `{bad=1}`, `{[2]={label="x",percent=1}}`,
@@ -182,17 +169,13 @@ func TestFooterWinnerAndValidation(t *testing.T) {
 		`{` + strings.Repeat(`{label="x",percent=1},`, 9) + `}`,
 	} {
 		write(t, dir, "first.lua", strings.Replace(src, `{{label="First",percent=plans[1].remainingPercent}}`, result, 1))
-		if err := m.Reload(ids); err == nil || strings.Contains(err.Error(), "secret") {
-			t.Fatalf("invalid result %s: %v", result, err)
-		}
-		if _, got := m.SidebarSnapshot(); got.Title != "A" || got.Meters[0].Percent != 42 {
-			t.Fatal("lost previous footer", got)
-		}
+		err := m.Reload(ids)
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret"), "invalid result %s: %v", result, err)
+		_, got := m.SidebarSnapshot()
+		require.That(t, got.Title == "A" && got.Meters[0].Percent == 42, "lost previous footer", got)
 	}
-	if _, err := m.Run(t.Context(), "first.hide", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, got := m.SidebarSnapshot(); got.Title != "B" {
-		t.Fatal("empty winner did not yield slot", got)
-	}
+	_, err := m.Run(t.Context(), "first.hide", "")
+	require.NoError(t, err)
+	_, got := m.SidebarSnapshot()
+	require.That(t, got.Title == "B", "empty winner did not yield slot", got)
 }

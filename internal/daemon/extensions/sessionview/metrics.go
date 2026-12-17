@@ -1,5 +1,4 @@
-// Package solpi projects optional compaction metrics for display only.
-package solpi
+package sessionview
 
 import (
 	"encoding/json"
@@ -7,12 +6,11 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 )
 
+// Optional compaction metrics are projected for display only; they describe
+// estimated content, not billed provider usage.
 const MetricsEntryType = "sol-pi-online-context-metrics-v1"
 
-// CompactionMetrics describe estimated content, not billed provider usage.
-type CompactionMetrics = extensionapi.CompactionMetrics
-
-func MetricsFromEntry(entryType, customType string, raw json.RawMessage) (string, *CompactionMetrics) {
+func MetricsFromEntry(entryType, customType string, raw json.RawMessage) (string, *extensionapi.CompactionMetrics) {
 	if entryType != "custom" || customType != MetricsEntryType {
 		return "", nil
 	}
@@ -27,5 +25,5 @@ func MetricsFromEntry(entryType, customType string, raw json.RawMessage) (string
 		data.BeforeTokens == nil || data.AfterTokens == nil || *data.BeforeTokens < 0 || *data.AfterTokens < 0 {
 		return "", nil
 	}
-	return data.CompactionID, &CompactionMetrics{BeforeTokens: *data.BeforeTokens, AfterTokens: *data.AfterTokens}
+	return data.CompactionID, &extensionapi.CompactionMetrics{BeforeTokens: *data.BeforeTokens, AfterTokens: *data.AfterTokens}
 }

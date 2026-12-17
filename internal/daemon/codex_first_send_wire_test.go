@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type firstSendModelCase struct {
@@ -40,9 +41,7 @@ func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
 			writeJSON(t, path, tc.config)
 			if tc.reason != "" {
 				err := e.w.wait(e.w.send("session.new", create), nil)
-				if err == nil || err.Code != proto.CodeUnavailable || err.Reason != tc.reason || e.cxCount(t, "create") != 0 {
-					t.Fatalf("create: got %v, want %s before thread/start", err, tc.reason)
-				}
+				require.Thatf(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == tc.reason && e.cxCount(t, "create") == 0, "create: got %v, want %s before thread/start", err, tc.reason)
 			}
 			cfg := map[string]any{"remoteControlStatus": true}
 			if tc.reason == "" {
@@ -57,17 +56,11 @@ func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
 			var op proto.OperationStatus
 			err := e.w.wait(e.w.send("session.submit", p), &op)
 			if tc.reason != "" {
-				if err == nil || err.Code != proto.CodeUnavailable || err.Reason != tc.reason || e.cxCount(t, "turn/start") != 0 {
-					t.Fatalf("submit: got %v, want %s before turn/start", err, tc.reason)
-				}
+				require.Thatf(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == tc.reason && e.cxCount(t, "turn/start") == 0, "submit: got %v, want %s before turn/start", err, tc.reason)
 			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.That(t, err == nil, err)
 				e.await(t, "first", "completed")
-				if e.cxCount(t, "create") != 1 || e.cxCount(t, "turn/start") != 1 {
-					t.Fatal("expected one thread and one turn")
-				}
+				require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1, "expected one thread and one turn")
 			}
 		})
 	}

@@ -77,9 +77,8 @@ func TestForkButtonStyle2Placement(t *testing.T) {
 				at := strings.Index(raw, label)
 				require.Thatf(t, at >= 0, "label not drawn: %q", raw)
 				before := raw[:at]
-				if bg := strings.LastIndex(before, "\x1b[48;"); bg < 0 || bg < strings.LastIndex(before, "\x1b[49m") || bg < strings.LastIndex(before, "\x1b[m") {
-					t.Fatalf("label lost the bubble background: %q", raw)
-				}
+				bg := strings.LastIndex(before, "\x1b[48;")
+				require.Thatf(t, bg >= 0 && bg >= strings.LastIndex(before, "\x1b[49m") && bg >= strings.LastIndex(before, "\x1b[m"), "label lost the bubble background: %q", raw)
 			}
 			cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
 			require.That(t, tb.forking, "click did not fork")

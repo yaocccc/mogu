@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestValidImageData(t *testing.T) {
@@ -13,9 +15,7 @@ func TestValidImageData(t *testing.T) {
 			for _, tail := range []string{"", "YQ==", "YR==", "YQ==YQ==", "!!", "=\n", "\r\nAAA=", "AA\nAA\nAA\nAA", "\r\n" + strings.Repeat("YWFh", 4097)} {
 				data := prefix + tail
 				_, err := enc.DecodeString(data)
-				if ValidImageData(data, enc) != (err == nil) {
-					t.Fatalf("length %d, suffix %q", n, tail[:min(len(tail), 20)])
-				}
+				require.Thatf(t, ValidImageData(data, enc) == (err == nil), "length %d, suffix %q", n, tail[:min(len(tail), 20)])
 			}
 		}
 	}

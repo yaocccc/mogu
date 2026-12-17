@@ -3,7 +3,7 @@ import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { arr, obj, parseJSON, str } from '@/lib/values'
 import { detailsOf } from './util'
-import { parseDiff, type DiffRow } from './diff'
+import { diffCounts, parseDiff, type DiffRow } from './diff'
 
 export function fileChanges(item: Item) {
   return arr(typeof item.arguments === 'string' ? parseJSON(item.arguments) : item.arguments)
@@ -50,10 +50,5 @@ export function filePatch(value: unknown) {
   } else if (text) {
     rows = parseDiff(text, false)
   }
-  let added = 0, removed = 0
-  for (const row of rows) {
-    if (row.kind === '+') added++
-    if (row.kind === '-') removed++
-  }
-  return { label, name, rows, added, removed }
+  return { label, name, rows, ...diffCounts(rows) }
 }

@@ -18,9 +18,8 @@ func TestHandoffModelWindowFallback(t *testing.T) {
 	}
 	window := func() int { return readModelWindow(t.Context(), dir, "selected") }
 	write(`{"models":[{"slug":"other","context_window":50000},{"slug":"selected","context_window":10000,"effective_context_window_percent":95}]}`)
-	if n := window(); n != 9500 {
-		t.Fatal(n)
-	}
+	n := window()
+	require.That(t, n == 9500, n)
 	old := time.Now().Add(-25 * time.Hour)
 	require.NoError(t, os.Chtimes(path, old, old))
 	require.That(t, window() == 0, "used stale catalog")

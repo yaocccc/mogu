@@ -213,9 +213,7 @@ func TestTodoDeleteOne(t *testing.T) {
 }
 
 func TestPluginActionValidation(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	const src = `return {id="a",setup=function(m)
 		m.command("change",function(c) c:notify("done "..c.args) end)
         m.action("complete",function(c) c:notify("ok") end)

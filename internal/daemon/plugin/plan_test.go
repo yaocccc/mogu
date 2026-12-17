@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPluginPlanPlacement(t *testing.T) {
@@ -19,9 +21,7 @@ end}`)
 	defer m.Close()
 	check := func(want string, n int32, ids ...string) {
 		t.Helper()
-		if err := m.Reload(ids); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.Reload(ids))
 		if got := m.PlanPlacement(); got != want || changes.Load() != n {
 			t.Fatalf("placement %q changes %d, want %q %d", got, changes.Load(), want, n)
 		}
@@ -34,9 +34,7 @@ end}`)
 }
 
 func TestPluginPlanValidation(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	const src = `return {id="demo", setup=function(m)
     local p = "sidebar"
     m.plan.place(function() return p end)
@@ -49,9 +47,7 @@ func TestPluginPlanValidation(t *testing.T) {
 end}`
 	write(t, dir, "demo.lua", src)
 	ids := []string{"demo"}
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	for _, code := range []string{
 		`m.plan.place("floating")`,
 		`m.plan.place(function() return nil end)`,
@@ -69,22 +65,17 @@ end}`
 	checkSnapshot := func(want string) {
 		t.Helper()
 		placement, cards, sidebar := m.PlanPlacement(), m.Cards(), m.Sidebar()
-		if placement != want || len(cards) != 1 || cards[0].Text != want || len(sidebar) != 1 || sidebar[0].Text != want {
-			t.Fatalf("placement %q, cards %+v, sidebar %+v; want %q throughout", placement, cards, sidebar, want)
-		}
+		require.Thatf(t, placement == want && len(cards) == 1 && cards[0].Text == want && len(sidebar) == 1 && sidebar[0].Text == want, "placement %q, cards %+v, sidebar %+v; want %q throughout", placement, cards, sidebar, want)
 	}
 	// The old VM survives failed replacements. A bad placement cannot
 	// publish either type of card, or even the command's reply.
 	for _, name := range []string{"demo.late", "demo.bad"} {
 		r, err := m.Run(t.Context(), name, "secret")
-		if err == nil || strings.Contains(err.Error(), "secret") || r != (Result{}) {
-			t.Fatalf("%s: %+v %v", name, r, err)
-		}
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret") && r == (Result{}), "%s: %+v %v", name, r, err)
 		checkSnapshot("sidebar")
 	}
 	m.Emit("turn.completed", nil)
-	if r, err := m.Run(t.Context(), "demo.sync", ""); err != nil || r != (Result{}) {
-		t.Fatalf("demo.sync: %+v %v", r, err)
-	}
+	r, err := m.Run(t.Context(), "demo.sync", "")
+	require.Thatf(t, err == nil && r == (Result{}), "demo.sync: %+v %v", r, err)
 	checkSnapshot("floating")
 }

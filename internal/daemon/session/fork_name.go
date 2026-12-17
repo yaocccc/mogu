@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -10,24 +9,12 @@ import (
 )
 
 // Serialize allocation and persistence so simultaneous forks in this process
-// cannot choose the same name. CreateFork remains available for explicit names.
+// cannot choose the same name.
 var forkNameMu sync.Mutex
-
-func CreateNumberedFork(root, sourcePath, sourceID, cwd, name, selected string, snapshot json.RawMessage) (Fork, error) {
-	p, err := PrepareFork(selected, snapshot)
-	if err != nil {
-		return Fork{}, err
-	}
-	return p.createNumbered(root, sourcePath, sourceID, cwd, name, true)
-}
 
 // PersistNumbered writes a validated prefix without building a second RPC-sized
 // buffer. The UI prepares its projection from the resulting file identity.
 func (p *ForkPlan) PersistNumbered(root, sourcePath, sourceID, cwd, name string) (Fork, error) {
-	return p.createNumbered(root, sourcePath, sourceID, cwd, name, false)
-}
-
-func (p *ForkPlan) createNumbered(root, sourcePath, sourceID, cwd, name string, includeEntries bool) (Fork, error) {
 	if cwd == "" {
 		return Fork{}, fmt.Errorf("fork source project directory is unavailable")
 	}
@@ -43,7 +30,7 @@ func (p *ForkPlan) createNumbered(root, sourcePath, sourceID, cwd, name string, 
 	// Avoid reading their directory twice when List already covered it.
 	rel, relErr := filepath.Rel(filepath.Join(root, "sessions"), filepath.Dir(sourcePath))
 	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		siblings, err := listSessions(filepath.Dir(sourcePath), cwd, nil, nil)
+		siblings, err := listSessions(filepath.Dir(sourcePath), cwd)
 		if err != nil {
 			return Fork{}, err
 		}
@@ -53,7 +40,7 @@ func (p *ForkPlan) createNumbered(root, sourcePath, sourceID, cwd, name string, 
 	if err != nil {
 		return Fork{}, err
 	}
-	return p.create(sourcePath, sourceID, cwd, name, includeEntries)
+	return p.create(sourcePath, sourceID, cwd, name)
 }
 
 func forkNameParts(name string) (int, string) {

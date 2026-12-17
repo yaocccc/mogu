@@ -28,11 +28,7 @@ func TestServerAndClientIDSpaces(t *testing.T) {
 	require.That(t, r != nil && string(r.ID()) == "3", "missing native request ID")
 	require.NoError(t, r.Reject(t.Context(), -32601))
 	p.event(t, "serverRequest/resolved")
-	select {
-	case <-reply:
-		t.Fatal("server request consumed held client reply")
-	default:
-	}
+	require.That(t, len(reply) == 0, "server request consumed held client reply")
 	p.call(t, "fixture/release", nil)
 	require.NoError(t, <-reply)
 	// Same server reuses its old request ID. Do not grant or display it as a
@@ -40,9 +36,7 @@ func TestServerAndClientIDSpaces(t *testing.T) {
 	_, _ = p.c.Call(t.Context(), "turn/start", params, nil)
 	select {
 	case <-p.c.Done():
-		if !errors.Is(p.c.Err(), ErrProtocol) {
-			t.Fatal(p.c.Err())
-		}
+		require.That(t, errors.Is(p.c.Err(), ErrProtocol), p.c.Err())
 	case <-time.After(3 * time.Second):
 		t.Fatal("accepted reused request token")
 	}

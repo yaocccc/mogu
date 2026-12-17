@@ -39,9 +39,8 @@ func TestMultiBackendPiCertificateMigration(t *testing.T) {
 	require.That(t, !s.CompatiblePi(ctx, l.ID, m.Key), "lost in-flight setter fence on reopen")
 	newer, e := s.SelectRoute(ctx, l.ID, "next", "high", l.SelectionVersion)
 	require.NoError(t, e)
-	if _, e = s.ConfirmPi(ctx, l.ID, m.Key, "late", "medium", l.SelectionVersion, true); !errors.Is(e, ErrSelectionConflict) {
-		t.Fatal(e)
-	}
+	_, e = s.ConfirmPi(ctx, l.ID, m.Key, "late", "medium", l.SelectionVersion, true)
+	require.That(t, errors.Is(e, ErrSelectionConflict), e)
 	_, e = s.ConfirmPi(ctx, l.ID, m.Key, "next", "high", newer.SelectionVersion, false)
 	require.NoError(t, e)
 	require.NoError(t, s.Claim(ctx, l.ID, "other", native("elsewhere", "n", "/project")))

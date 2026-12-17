@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -50,9 +51,7 @@ func TestEventMatchesFrameEncoding(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			want, got := legacy(c.ev, c.v), event(c.ev, c.v).data
-			if !bytes.Equal(got, want) || (got == nil) != (want == nil) {
-				t.Fatalf("event bytes differ:\n got %.200q\nwant %.200q", got, want)
-			}
+			require.Thatf(t, bytes.Equal(got, want) && (got == nil) == (want == nil), "event bytes differ:\n got %.200q\nwant %.200q", got, want)
 		})
 	}
 }

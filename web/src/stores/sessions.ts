@@ -1406,32 +1406,24 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
 }
 
 /** Stop the run shown at invocation; never retry against a newer binding. */
-async function stopRun(id: string, forceClose: boolean): Promise<void> {
+export async function abort(id: string): Promise<void> {
   const tab = getTab(id)
   if (!tab?.session) return
   const routes = routed()
   const epoch = routes ? tab.snapshot?.meta.bindingEpoch : undefined
   const ref = { session: tab.session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
   try {
-    if (forceClose) {
-      await call(Methods.SessionClose, { ...ref, force: true })
-    } else {
-      const accepted = routes ? pendingOperations(tab).filter(op => op.state === 'accepted') : []
-      const op = accepted.length === 1 ? accepted[0] : undefined
-      await call(Methods.SessionAbort, { ...ref, ...(op?.operationId && !uncertain(op) && { operation: op.operationId }) })
-    }
+    const accepted = routes ? pendingOperations(tab).filter(op => op.state === 'accepted') : []
+    const op = accepted.length === 1 ? accepted[0] : undefined
+    await call(Methods.SessionAbort, { ...ref, ...(op?.operationId && !uncertain(op) && { operation: op.operationId }) })
   } catch (e) {
     if (e instanceof MoguError && e.code === Codes.Unavailable && (e.reason === 'stale_binding' || e.reason === 'stale_operation')) {
       toast('info', t('The run changed; nothing was stopped.', '运行已变化，未停止任何内容。'))
       return
     }
-    toast('error', (forceClose ? t('Close failed: ', '关闭失败：') : t('Abort failed: ', '中止失败：')) + errorMessage(e))
+    toast('error', t('Abort failed: ', '中止失败：') + errorMessage(e))
   }
 }
-
-export const abort = (id: string) => stopRun(id, false)
-// Explicit destructive action; ordinary Active-list close only unsubscribes.
-export const forceCloseSession = (id: string) => stopRun(id, true)
 
 // ---- persistence ----
 
@@ -1725,9 +1717,4 @@ export const installSessionStore = once(() => {
 export function _bufferedPatches(id: string): Patch[] {
   const tab = getTab(id)
   return tab ? rt(tab).subToken?.buffer?.slice() ?? [] : []
-}
-
-/** Session identity check used by features: is this snapshot's session the tab's? */
-export function snapshotOf(tab: Tab | null | undefined): Snapshot | null {
-  return tab?.snapshot ?? null
 }

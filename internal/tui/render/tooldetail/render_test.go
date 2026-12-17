@@ -49,23 +49,35 @@ func TestDedicatedDispatchAndAliases(t *testing.T) {
 			rows := Render(item, config.Theme{}, 0, testHooks(t))
 			text := strings.Join(rows, "\n")
 			require.Thatf(t, strings.Contains(text, tt.want), "missing %q in %s", tt.want, text)
-			if !reflect.DeepEqual(rows, Render(item, config.Theme{}, 0, testHooks(t))) || string(item.Arguments) != tt.args || string(item.Details) != tt.details {
-				t.Fatal("rendering mutated input or retained per-call state")
-			}
+			require.That(t, reflect.DeepEqual(rows, Render(item, config.Theme{}, 0, testHooks(t))) && string(item.Arguments) == tt.args && string(item.Details) == tt.details, "rendering mutated input or retained per-call state")
 			require.That(t, tt.name != "future_tool" || strings.Contains(text, "retained"), "unknown detail lost")
 		})
+	}
+}
+
+// Placeholders distinguish a pending call, an empty result and missing input.
+func TestDetailPlaceholders(t *testing.T) {
+	for _, tt := range []struct {
+		item          view.Item
+		want, without string
+	}{
+		{view.Item{ToolName: "read"}, "waiting for result", ""},
+		{view.Item{ToolName: "read", HasResult: true}, "empty result", "waiting"},
+		{view.Item{ToolName: "edit"}, "waiting for changes", ""},
+		{view.Item{ToolName: "write", Arguments: json.RawMessage(`{"content":""}`)}, "0 lines · 0 B", ""},
+		{view.Item{ToolName: "write", Arguments: json.RawMessage(`{}`)}, "waiting for content", ""},
+	} {
+		text := strings.Join(Render(tt.item, config.Theme{}, 40, testHooks(t)), "\n")
+		require.Thatf(t, strings.Contains(text, tt.want) && (tt.without == "" || !strings.Contains(text, tt.without)), "%+v: %s", tt.item, text)
 	}
 }
 
 func TestSharedFailureAndMetadataFallback(t *testing.T) {
 	item := view.Item{ToolName: "write", Error: true, Arguments: json.RawMessage(`{"path":"a.go","content":"not written"}`), Text: "permission denied", Details: json.RawMessage(`["future metadata"]`)}
 	text := strings.Join(Render(item, config.Theme{}, 60, testHooks(t)), "\n")
-	if !strings.HasPrefix(text, "Tool failed\npermission denied") || strings.Contains(text, "not written") || !strings.Contains(text, "future metadata") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.HasPrefix(text, "Tool failed\npermission denied") && !(strings.Contains(text, "not written")) && strings.Contains(text, "future metadata"), text)
 	for _, raw := range []string{`{"a":`, `{} {}`, `not json`} {
-		if _, ok := decodeJSON([]byte(raw)); ok {
-			t.Fatalf("accepted invalid result JSON: %s", raw)
-		}
+		_, ok := decodeJSON([]byte(raw))
+		require.Thatf(t, !(ok), "accepted invalid result JSON: %s", raw)
 	}
 }

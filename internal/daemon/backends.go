@@ -31,8 +31,6 @@ const DefaultHandoffBytes = 256 << 10 // hard ceiling for adaptive planning
 
 var backendID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
-func configuredBackends(cfg Config) (*driver.Registry, error) { return configureBackends(&cfg) }
-
 // Keep the legacy Pi reader and default even when its executable is offline.
 // Only probe known commands on the host PATH. A relative PATH entry must
 // never allow a project to supply the executable for a metadata scan.

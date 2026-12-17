@@ -77,10 +77,6 @@ func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionSetModel, session: r.session}, proto.SetModelParams{Session: r.session, Provider: x.Provider, ID: x.ID})
 }
 
-func (m *Model) setThinking(session, level string) tea.Cmd {
-	return m.call(request{method: proto.MethodSessionSetThinking, session: session}, proto.SetThinkingParams{Session: session, Level: level})
-}
-
 func nextThinking(levels []string, current string) string {
 	return levels[(slices.Index(levels, current)+1)%len(levels)]
 }
@@ -89,7 +85,8 @@ func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 	if len(v.Levels) == 0 {
 		return m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
 	}
-	return m.setThinking(r.session, nextThinking(v.Levels, v.Current))
+	level := nextThinking(v.Levels, v.Current)
+	return m.call(request{method: proto.MethodSessionSetThinking, session: r.session}, proto.SetThinkingParams{Session: r.session, Level: level})
 }
 
 // ---- resume ----
@@ -304,6 +301,7 @@ func sessionTitle(name, caption, nativeID, logicalID, session string) string {
 	}
 	return ""
 }
+
 func (m *Model) summaryTitle(s proto.SessionSummary) string {
 	if text := summaryText(s); text != "" {
 		return text
@@ -359,10 +357,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		if p.resumeBackend != "" && s.Source != p.resumeBackend {
 			continue
 		}
-		var detail string
-		if p.scopeAll {
-			detail = m.displayPath(s.Cwd)
-		}
+		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), "")
 		key := historyKey(s.LogicalID, s.File)
 		page = append(page, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}
@@ -402,10 +397,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if len(p.options) == 0 {
 		empty := m.tr("No past sessions", "没有历史会话")
 		if !p.resumeLegacy && strings.TrimSpace(p.edit.Value()) != "" {
-			empty = m.tr("No matches", "无匹配项")
-			if v.TitlesPending {
-				empty = m.tr("Searching…", "搜索中…")
-			}
+			empty = render.Variant(v.TitlesPending, m.tr("Searching…", "搜索中…"), m.tr("No matches", "无匹配项"))
 		} else if v.TitlesPending {
 			empty = m.tr("Loading…", "加载中…")
 		} else if p.resumeBackend != "" && p.nextPage != "" {

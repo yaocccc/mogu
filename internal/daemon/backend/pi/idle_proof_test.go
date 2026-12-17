@@ -33,9 +33,8 @@ func TestIdleProofTracksFileVersionAndLiveBinding(t *testing.T) {
 	b := f.resume(t, t.Context())
 	defer b.Close()
 	require.That(t, errors.Is(p.Check(), driver.ErrBusy), "live binding left proof valid")
-	if _, err := f.d.AcquireIdle(t.Context(), f.k); !errors.Is(err, driver.ErrBusy) {
-		t.Fatal("live binding certified idle", err)
-	}
+	_, err = f.d.AcquireIdle(t.Context(), f.k)
+	require.That(t, errors.Is(err, driver.ErrBusy), "live binding certified idle", err)
 }
 
 func TestPiSessionIgnoresInaccessibleLegacyRegistry(t *testing.T) {
@@ -56,4 +55,17 @@ func TestPiSessionIgnoresInaccessibleLegacyRegistry(t *testing.T) {
 	require.NoError(t, proof.Close())
 	raw, err := os.ReadFile(legacy)
 	require.That(t, err == nil && string(raw) == "legacy", "legacy registry changed", err)
+}
+
+func TestIdleProofDetectsNewAlias(t *testing.T) {
+	// Create the alias only after the proof has verified the sole native link.
+	f := setup(t)
+	proof, err := f.d.AcquireIdle(t.Context(), f.k)
+	require.NoError(t, err)
+	defer proof.Close()
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Link(f.file, alias))
+	require.That(t, proof.Check() != nil, "accepted a new alias under an idle proof")
+	_, err = f.d.AcquireIdle(t.Context(), f.k)
+	require.That(t, err != nil, "certified file with multiple links")
 }

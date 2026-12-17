@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"slices"
 	"strconv"
 	"time"
 )
 
 // Wall times are optional evidence. A missing/unsupported timestamp is not
-// file corruption and must not change the legacy unfinished-run guard.
+// file corruption and must not change branch completion evidence.
 type nativeMillis int64
 
 func (m *nativeMillis) UnmarshalJSON(raw []byte) error {
@@ -41,36 +39,14 @@ func (m *inspectionMessage) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*fields)(m))
 }
 
-// UnfinishedFile examines only the persisted branch. It cannot distinguish a
-// running agent from an interrupted run, or observe unpersisted tree navigation.
-// Errors are deliberately not interpreted as a completed conversation.
-func UnfinishedFile(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	msg, err := inspectBranchReader(f, path, false)
-	if err != nil {
-		return false, err
-	}
-	switch msg.Role {
-	case "user", "toolResult":
-		return true, nil
-	case "assistant":
-		return !slices.Contains([]string{"stop", "length", "error", "aborted"}, msg.StopReason), nil
-	}
-	return false, nil
-}
-
 // TimedBranchEvidence returns the terminal and nearest user timestamps
 // on this branch. A missing timestamp is not evidence for an earlier user.
 func TimedBranchEvidence(r io.Reader) (role, stop string, terminalMS, userMS int64, err error) {
-	msg, err := inspectBranchReader(r, "session", true)
+	msg, err := inspectBranchReader(r)
 	return msg.Role, msg.StopReason, int64(msg.Timestamp), int64(msg.nearestUser), err
 }
 
-func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspectionMessage, err error) {
+func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 	const limit = 512 << 20
 	limited := &io.LimitedReader{R: src, N: limit + 1}
 	reader := bufio.NewReaderSize(limited, 64*1024)
@@ -100,27 +76,25 @@ func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspecti
 			// Unlike rendering, a send guard must reject an incomplete final
 			// record: a writer may be appending a new, unfinished turn.
 			if err := json.Unmarshal(record, &e); err != nil {
-				return tail, fmt.Errorf("%s:%d: %w", path, line, err)
+				return tail, fmt.Errorf("session:%d: %w", line, err)
 			}
-			if strict {
-				if !header {
-					if e.Type != "session" || e.ID == "" {
-						return tail, errors.New("session header mismatch")
-					}
-					header = true
-				} else if e.Type == "session" || e.Type == "" || e.ID == "" || (e.Type == "message" && e.Message.Role == "") {
-					return tail, errors.New("invalid session record")
+			if !header {
+				if e.Type != "session" || e.ID == "" {
+					return tail, errors.New("session header mismatch")
 				}
+				header = true
+				continue
 			}
-			if e.Type != "session" && e.ID != "" {
-				if _, exists := index[e.ID]; exists {
-					return tail, fmt.Errorf("duplicate session entry %s", e.ID)
-				}
-				index[e.ID], leaf = &e, e.ID
+			if e.Type == "session" || e.Type == "" || e.ID == "" || (e.Type == "message" && e.Message.Role == "") {
+				return tail, errors.New("invalid session record")
 			}
+			if _, exists := index[e.ID]; exists {
+				return tail, fmt.Errorf("duplicate session entry %s", e.ID)
+			}
+			index[e.ID], leaf = &e, e.ID
 		}
 	}
-	if strict && !header {
+	if !header {
 		return tail, errors.New("missing session header")
 	}
 	foundUser := false
@@ -137,9 +111,7 @@ func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspecti
 			e.Message.Timestamp = e.Timestamp
 		}
 		if tail.Role == "" && e.Type == "message" {
-			if strict || e.Message.Role == "user" || e.Message.Role == "toolResult" || e.Message.Role == "assistant" {
-				tail = e.Message
-			}
+			tail = e.Message
 		}
 		if !foundUser && e.Type == "message" && e.Message.Role == "user" {
 			tail.nearestUser, foundUser = e.Message.Timestamp, true

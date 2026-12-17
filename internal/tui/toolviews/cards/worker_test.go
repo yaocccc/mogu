@@ -53,9 +53,7 @@ func TestWorkerTaskRows(t *testing.T) {
 	theme := testTheme()
 	theme.Dim = "#667788"
 	rows, blocks := renderer.WorkerDetailRows(item, theme, cards.Options{}, 20)
-	if len(rows) != 3 || len(blocks) != 2 || !strings.Contains(ansi.Strip(rows[1]), "…") || !strings.HasSuffix(ansi.Strip(rows[1]), "  normal") || ansi.StringWidth(rows[1]) != 20 || ansi.Strip(rows[2]) != "○ executor" {
-		t.Fatalf("compact task rows: %q", rows)
-	}
+	require.Thatf(t, len(rows) == 3 && len(blocks) == 2 && strings.Contains(ansi.Strip(rows[1]), "…") && strings.HasSuffix(ansi.Strip(rows[1]), "  normal") && ansi.StringWidth(rows[1]) == 20 && ansi.Strip(rows[2]) == "○ executor", "compact task rows: %q", rows)
 	for i, b := range blocks {
 		require.That(t, b.Start == i+1 && b.End == i+2 && !b.Foldable && b.Expanded, b)
 	}
@@ -100,9 +98,7 @@ func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
 	}
 	opts.Expanded[item.ID] = false
 	collapsed := render.Transcript([]view.Item{item}, testTheme(), opts)
-	if blockByID(t, collapsed, item.ID).Expanded || strings.Contains(ansi.Strip(collapsed.FullText()), "Improve worker cards") {
-		t.Fatal("card did not collapse")
-	}
+	require.That(t, !(blockByID(t, collapsed, item.ID).Expanded) && !(strings.Contains(ansi.Strip(collapsed.FullText()), "Improve worker cards")), "card did not collapse")
 }
 
 func TestWorkerPartialSnapshotAndCompactPreview(t *testing.T) {
@@ -111,9 +107,7 @@ func TestWorkerPartialSnapshotAndCompactPreview(t *testing.T) {
 	item.Details = json.RawMessage(`{"kind":"worker-ui","snapshotAt":5000,"controlErrors":[{"message":"Cancel was rejected"}],"tasks":[{"index":4,"status":"running","mode":"scout","objective":"Inspect source","requestedPreset":"fast","startedAt":1000,"phase":"Reading source","activities":[{"type":"tool","status":"running","label":"read","detail":"src/main.go"}]}]}`)
 	opts := render.Options{Tools: toolviews.New(), Width: 100}
 	compact := render.Transcript([]view.Item{item}, testTheme(), opts)
-	if len(compact.Blocks) != 1 || compact.Blocks[0].Expanded || strings.Contains(ansi.Strip(compact.FullText()), "Inspect source") || strings.Contains(ansi.Strip(compact.FullText()), "╭─ worker ") {
-		t.Fatal("collapsed running task leaked preview")
-	}
+	require.That(t, len(compact.Blocks) == 1 && !(compact.Blocks[0].Expanded) && !(strings.Contains(ansi.Strip(compact.FullText()), "Inspect source")) && !(strings.Contains(ansi.Strip(compact.FullText()), "╭─ worker ")), "collapsed running task leaked preview")
 	opts.ExpandTools = true
 	first := render.Transcript([]view.Item{item}, testTheme(), opts)
 	second := render.Transcript([]view.Item{item}, testTheme(), opts)
@@ -137,9 +131,7 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 	item.Text = ""
 	item.HasResult = false
 	plain = ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText())
-	if !strings.Contains(plain, "queued") || strings.Contains(plain, "1 turns") || strings.Contains(plain, "0ms") {
-		t.Fatal("arguments-only call invents progress")
-	}
+	require.That(t, strings.Contains(plain, "queued") && !(strings.Contains(plain, "1 turns")) && !(strings.Contains(plain, "0ms")), "arguments-only call invents progress")
 	for _, status := range []string{"failed", "cancelled", "blocked"} {
 		item.Running = false
 		item.Text = `{"status":"` + status + `","error":"Rejected operation"}`
@@ -148,9 +140,7 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 	}
 	item.Text = "Invalid response\nraw error evidence"
 	item.Details = json.RawMessage(`{broken`)
-	if !strings.Contains(ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText()), "raw error evidence") {
-		t.Fatal("non-JSON evidence lost")
-	}
+	require.That(t, strings.Contains(ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText()), "raw error evidence"), "non-JSON evidence lost")
 }
 
 func TestWorkerControlPayloadWithoutTasks(t *testing.T) {
@@ -169,9 +159,7 @@ func TestWorkerWidthsSanitizationAndGroupIndent(t *testing.T) {
 	for _, width := range []int{1, 2, 3, 5, 8, 12, 20, 40, 60, 80, 132} {
 		doc := render.Transcript(items, testTheme(), render.Options{Tools: toolviews.New(), Width: width, ExpandTools: true})
 		checkWidth(t, doc.FullText(), width)
-		if strings.Contains(doc.FullText(), "\x1b[2J") || strings.Contains(doc.FullText(), "\x1b]52") || strings.Contains(doc.FullText(), "48;2;") {
-			t.Fatalf("unsafe style width=%d", width)
-		}
+		require.Thatf(t, !(strings.Contains(doc.FullText(), "\x1b[2J")) && !(strings.Contains(doc.FullText(), "\x1b]52")) && !(strings.Contains(doc.FullText(), "48;2;")), "unsafe style width=%d", width)
 		if width >= 20 {
 			lines := strings.Split(ansi.Strip(doc.FullText()), "\n")
 			group := blockByID(t, doc, "tool-group:w")

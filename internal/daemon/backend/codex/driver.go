@@ -68,10 +68,7 @@ func (d *Driver) DashboardHome(ctx context.Context) (string, error) {
 	return d.scope.Root(), nil
 }
 
-func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
-	return d.startClient(ctx, cwd, false)
-}
-func (d *Driver) startClient(ctx context.Context, cwd string, experimental bool) (*rpc.Client, error) {
+func (d *Driver) start(ctx context.Context, cwd string, experimental bool) (*rpc.Client, error) {
 	if _, e := d.DiscoveryFingerprint(ctx); e != nil {
 		return nil, e
 	}
@@ -84,7 +81,7 @@ func (d *Driver) startClient(ctx context.Context, cwd string, experimental bool)
 func meta[T any](ctx context.Context, d *Driver, cwd string, f func(context.Context, *rpc.Client) (T, error)) (v T, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	c, e := d.start(ctx, cwd)
+	c, e := d.start(ctx, cwd, false)
 	if e != nil {
 		return v, e
 	}

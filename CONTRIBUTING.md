@@ -26,7 +26,6 @@ internal/view       display model produced by the daemon, rendered by clients
 internal/endpoint   state directory and discovery record (daemon.json)
 internal/daemon/**  native adapters, execution, catalog, projections, Git, notifications, WS
 internal/filematch  shared @file ranking
-internal/threads    session ordering
 internal/statefile  state file operations
 internal/require    test assertions
 internal/client     WebSocket client library, no UI

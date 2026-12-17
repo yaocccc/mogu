@@ -10,19 +10,25 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/require"
-
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
+
+func appendNativeFixture(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(text)
+	require.NoError(t, f.Close())
+	require.NoError(t, err)
+}
 
 func TestReconcileRoutedPi(t *testing.T) {
 	for _, mode := range []string{"restart", "persisted", "ack_first", "force", "replaced", "partial", "previous_turn_only"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			h := openEdgePi(e)
 			// A published member is required. Unbound create recovery is separate.
-			e.submit(h.Session, e.pi, "warm", "warm", h.SelectionVersion, "accepted")
-			e.await(t, "warm", "completed")
+			h := e.warmPi(t, "warm", "warm")
 			e.await(t, "pi-create", "bound")
 			previous, err := os.ReadFile(h.File)
 			require.NoError(t, err)
@@ -53,12 +59,9 @@ func TestReconcileRoutedPi(t *testing.T) {
 					for i, role := range []string{"user", "assistant"} {
 						n := len(lines) - 2 + i
 						var entry map[string]any
-						if err = json.Unmarshal(lines[n], &entry); err != nil {
-							t.Fatal(err)
-						}
-						if msg, ok := entry["message"].(map[string]any); !ok || msg["role"] != role {
-							t.Fatalf("expected persisted %s, got %s", role, lines[n])
-						}
+						require.NoError(t, json.Unmarshal(lines[n], &entry))
+						msg, ok := entry["message"].(map[string]any)
+						require.Thatf(t, ok && msg["role"] == role, "expected persisted %s, got %s", role, lines[n])
 						entry["timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
 						lines[n], err = json.Marshal(entry)
 						require.NoError(t, err)
@@ -66,8 +69,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 					require.NoError(t, os.WriteFile(h.File, append(bytes.Join(lines, []byte("\n")), '\n'), 0600))
 				}
 				t.Setenv("MOGU_TEST_BRIDGE", "")
-				e.fixture, e.stop = recoveryDaemon(t, e.cfg)
-				e.w = recoveryPeer(t, e.fixture)
+				restartEdge(t, &e)
 				op := e.op("before")
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Seq == 6, op)
 				negative := mode == "replaced" || mode == "partial"
@@ -75,11 +77,9 @@ func TestReconcileRoutedPi(t *testing.T) {
 					// Delay reconciliation until the cold reader has selected the
 					// original file. Only then replace or damage its history.
 					release := daemon.HoldWriterCleanup(t, e.s, "pi")
-					o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
-					h = e.w.snapshot(o.Session.Session).Meta
-					if op = e.op("before"); op.Reason != "terminal_unknown" {
-						t.Fatal("pending cleanup certified the tail", op)
-					}
+					h = coldEdge(t, e, h.LogicalID)
+					op = e.op("before")
+					require.That(t, op.Reason == "terminal_unknown", "pending cleanup certified the tail", op)
 					release()
 				}
 				switch mode {
@@ -90,21 +90,10 @@ func TestReconcileRoutedPi(t *testing.T) {
 					b, err := os.ReadFile(h.File)
 					require.NoError(t, err)
 					p := filepath.Join(filepath.Dir(h.File), "replacement")
-					if err = os.WriteFile(p, b, 0600); err != nil {
-						t.Fatal(err)
-					}
-					if err = os.Rename(p, h.File); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, os.WriteFile(p, b, 0600))
+					require.NoError(t, os.Rename(p, h.File))
 				case "partial":
-					f, err := os.OpenFile(h.File, os.O_WRONLY|os.O_APPEND, 0)
-					require.NoError(t, err)
-					if _, err = f.WriteString(`{"type":"message"`); err != nil {
-						t.Fatal(err)
-					}
-					if err = f.Close(); err != nil {
-						t.Fatal(err)
-					}
+					appendNativeFixture(t, h.File, `{"type":"message"`)
 				}
 				if negative {
 					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Intent: "next", ExpectedSelectionVersion: &h.SelectionVersion, Text: "blocked"}
@@ -112,51 +101,39 @@ func TestReconcileRoutedPi(t *testing.T) {
 						er := e.w.wait(e.w.send(method, submit), nil)
 						require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
 					}
-					if op = e.op("before"); op.State != "accepted" || op.Reason != "terminal_unknown" {
-						t.Fatal(op)
-					}
-					_, msgs := e.piCalls(t)
-					require.That(t, slices.Equal(msgs, []string{"warm", msg}), msgs)
+					op = e.op("before")
+					require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
+					e.requirePiInputs(t, "warm", msg)
 					return
 				}
-				o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
-				h = e.w.snapshot(o.Session.Session).Meta
+				h = coldEdge(t, e, h.LogicalID)
 			}
 			switch mode {
 			case "persisted":
 				e.await(t, "before", "completed")
 			case "ack_first":
 				// No resume or manual unblock is needed.
-				if op := e.op("before"); op.State != "acknowledged" {
-					t.Fatal(op)
-				}
+				op := e.op("before")
+				require.That(t, op.State == "acknowledged", op)
 			default:
-				if op := e.await(t, "before", "failed"); op.Reason != "interrupted" {
-					t.Fatal(op)
-				}
+				op := e.await(t, "before", "failed")
+				require.That(t, op.Reason == "interrupted", op)
 			}
 			if mode == "force" {
-				o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
-				h = e.w.snapshot(o.Session.Session).Meta
+				h = coldEdge(t, e, h.LogicalID)
 			}
-			if m := e.w.snapshot(h.Session).Meta; m.QueuePaused || len(m.PendingOperations) != 0 {
-				t.Fatal(m)
-			}
-			e.submit(h.Session, e.pi, "after", "new", h.SelectionVersion, "accepted")
-			e.await(t, "after", "completed")
-			_, msgs := e.piCalls(t)
-			require.That(t, slices.Equal(msgs, []string{"warm", msg, "new"}), msgs)
+			m := e.w.snapshot(h.Session).Meta
+			require.That(t, !m.QueuePaused && len(m.PendingOperations) == 0, m)
+			e.submitCompleted(t, h.Session, e.pi, "after", "new", h.SelectionVersion)
+			e.requirePiInputs(t, "warm", msg, "new")
 		})
 	}
 }
 
 func TestRoutedPiPauseAndSeq(t *testing.T) {
-	for _, queued := range []bool{false, true} {
-		name := "empty"
-		if queued {
-			name = "queued"
-		}
+	for _, name := range []string{"empty", "queued"} {
 		t.Run(name, func(t *testing.T) {
+			queued := name == "queued"
 			e := queueEdgeFixture(t)
 			h := openEdgePi(e)
 			e.submit(h.Session, e.pi, "first", "/fixture-hold", h.SelectionVersion, "accepted")
@@ -170,20 +147,16 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 			} else {
 				e.submit(h.Session, e.pi, "third", "third", h.SelectionVersion, "queued")
 				m := e.w.snapshot(h.Session).Meta
-				if !m.QueuePaused || len(m.PendingOperations) != 2 || m.PendingOperations[0].Seq != 2 || m.PendingOperations[1].Seq != 2 {
-					t.Fatal(m)
-				}
+				require.That(t, m.QueuePaused && len(m.PendingOperations) == 2 && m.PendingOperations[0].Seq == 2 && m.PendingOperations[1].Seq == 2, m)
 				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session}, nil)
 			}
-			if op := e.await(t, "second", "completed"); op.Seq != 8 {
-				t.Fatal(op)
-			}
+			op := e.await(t, "second", "completed")
+			require.That(t, op.Seq == 8, op)
 			if queued {
 				e.await(t, "third", "completed")
 				var seq []uint64
-				for _, ev := range e.w.events {
-					var op proto.OperationStatus
-					if ev.Event == proto.EventSessionOperationChanged && json.Unmarshal(ev.Data, &op) == nil && op.OperationID == "second" {
+				for _, op := range decodedWireEvents[proto.OperationStatus](t, e.w.events, proto.EventSessionOperationChanged) {
+					if op.OperationID == "second" {
 						seq = append(seq, op.Seq)
 					}
 				}
@@ -196,11 +169,8 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 func TestHiddenRoutedLive(t *testing.T) {
 	e := queueEdgeFixture(t)
 	b := recoveryPeer(t, e.fixture)
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "cx-create"})
-	m := e.w.snapshot(o.Session.Session).Meta
-	if m.File != "" {
-		t.Fatal(m)
-	}
+	m := e.w.snapshot(e.newEdgeSession(e.cx, "cx-create").Session).Meta
+	require.That(t, m.File == "", m)
 	ref := proto.LogicalRef{LogicalID: m.LogicalID}
 	for _, hide := range []bool{true, false} {
 		method := proto.MethodSessionsRestore
@@ -211,25 +181,84 @@ func TestHiddenRoutedLive(t *testing.T) {
 		e.w.call(method, ref, nil)
 		rows := liveList(b)
 		require.That(t, len(rows) == 1 && rows[0].Hidden == hide && rows[0].LogicalID == ref.LogicalID, rows)
-		var changed, live bool
-		for _, ev := range b.events {
-			if ev.Event == proto.EventSessionsChanged {
-				changed = true
-			}
-			if ev.Event == proto.EventSessionsLive {
-				var v proto.SessionsLive
-				if json.Unmarshal(ev.Data, &v) == nil && len(v.Sessions) == 1 && v.Sessions[0].Hidden == hide {
-					live = true
-				}
-			}
-		}
+		changed := hasEvent(b.events, proto.EventSessionsChanged)
+		live := slices.ContainsFunc(decodedWireEvents[proto.SessionsLive](t, b.events, proto.EventSessionsLive), func(v proto.SessionsLive) bool {
+			return len(v.Sessions) == 1 && v.Sessions[0].Hidden == hide
+		})
 		require.That(t, changed && live, "missing visibility broadcasts", changed, live)
 		for _, hidden := range []bool{false, true} {
 			ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden})
 			require.That(t, slices.ContainsFunc(ls.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == ref.LogicalID }) == (hidden == hide), ls)
 		}
-		if s := e.w.snapshot(m.Session); s.Meta.Hidden != hide || s.Meta.LogicalID != ref.LogicalID {
-			t.Fatal(s.Meta)
-		}
+		s := e.w.snapshot(m.Session)
+		require.That(t, s.Meta.Hidden == hide && s.Meta.LogicalID == ref.LogicalID, s.Meta)
 	}
+}
+
+func openEdgePi(e edgeFixture) proto.SessionMeta {
+	return e.w.snapshot(e.newEdgeSession(e.pi, "pi-create").Session).Meta
+}
+
+// warmPi completes the first turn and returns the original selection.
+func (e edgeFixture) warmPi(t *testing.T, id, text string) proto.SessionMeta {
+	t.Helper()
+	m := openEdgePi(e)
+	e.submitCompleted(t, m.Session, e.pi, id, text, m.SelectionVersion)
+	return m
+}
+
+func TestRoutedPiHandledPromptCompletes(t *testing.T) {
+	e := queueEdgeFixture(t)
+	h := openEdgePi(e)
+	v := h.SelectionVersion
+	for _, x := range []struct{ id, text string }{{"extension", "/fixture-handled"}, {"normal", "plain"}} {
+		e.submitCompleted(t, h.Session, e.pi, x.id, x.text, v)
+	}
+	m := e.w.snapshot(h.Session).Meta
+	require.That(t, !m.Busy && !m.QueuePaused && len(m.PendingOperations) == 0, m)
+}
+
+func TestRoutedPiStartedAckOrdering(t *testing.T) {
+	for _, bridge := range []string{"", "worker"} {
+		t.Run("bridge_"+bridge, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_BRIDGE", bridge)
+			testPiStartedAckOrdering(t)
+		})
+	}
+}
+func testPiStartedAckOrdering(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_ACK", "started")
+	e := queueEdgeFixture(t)
+	h := openEdgePi(e)
+	v := h.SelectionVersion
+	intents := []string{"next", "steer", "followUp"}
+	for _, intent := range intents {
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent})
+		require.That(t, op.State == "accepted", op)
+	}
+	for _, id := range intents {
+		e.await(t, id, "completed")
+	}
+	e.submitCompleted(t, h.Session, e.pi, "again", "again", v)
+	seen := map[string]bool{}
+	for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
+		cmd, ok := row["command"].(map[string]any)
+		if !ok || cmd["type"] != "prompt" {
+			continue
+		}
+		message, _ := cmd["message"].(string)
+		behavior, present := cmd["streamingBehavior"]
+		switch message {
+		case "next", "again":
+			require.That(t, !present, message, behavior)
+		case "steer", "followUp":
+			require.That(t, behavior == message, message, behavior)
+		default:
+			continue
+		}
+		seen[message] = true
+	}
+	require.That(t, len(seen) == 4, seen)
+	m := e.w.snapshot(h.Session).Meta
+	require.That(t, len(m.PendingOperations) == 0, m)
 }

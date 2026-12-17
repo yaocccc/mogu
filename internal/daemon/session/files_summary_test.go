@@ -28,6 +28,12 @@ func writeSessionFixture(t testing.TB, root, name string, raw []byte) string {
 	return path
 }
 
+// readEntriesFile returns the get_entries-compatible view of a saved file.
+func readEntriesFile(path string) (json.RawMessage, error) {
+	_, raw, err := readPreview(path, "", nil)
+	return raw, err
+}
+
 func onlySummary(t *testing.T, root string) Summary {
 	t.Helper()
 	got, err := List(root, "")
@@ -51,9 +57,8 @@ func TestListSummaryFastPathMetadata(t *testing.T) {
 			root := t.TempDir()
 			raw := append(summaryFixture(t.TempDir(), "Original", "/parent", "first"), []byte(tc.record+"\n")...)
 			writeSessionFixture(t, root, "cwd/session", raw)
-			if got := onlySummary(t, root); got.Name != tc.want || got.FirstMessage != "first" {
-				t.Fatalf("summary = %+v, want name %q", got, tc.want)
-			}
+			got := onlySummary(t, root)
+			require.Thatf(t, got.Name == tc.want && got.FirstMessage == "first", "summary = %+v, want name %q", got, tc.want)
 		})
 	}
 }
@@ -86,7 +91,7 @@ func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 		[]string{activityEntry("b1", stamp, "user", "before the record")},
 		[]string{`{"type":"session_info","id":"n","name":"named after"}`, activityEntry("b2", stamp, "user", "after the record")})
 
-	list, cache, err := (SummaryCache{}).Refresh(root, "")
+	list, err := List(root, "")
 	require.Thatf(t, err == nil, "one oversized record failed the whole listing: %v", err)
 	got := map[string]Summary{}
 	for _, s := range list {
@@ -97,28 +102,21 @@ func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 	if s := got["big"]; s.Path != big || s.FirstMessage != "before the record" || s.Name != "named after" {
 		t.Fatalf("oversized session summary: %+v", s)
 	}
-	if again, _, err := cache.Refresh(root, ""); err != nil || len(again) != 2 {
-		t.Fatalf("cached listing: len=%d err=%v", len(again), err)
-	}
 
 	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	require.Thatf(t, err == nil, "one oversized record failed the whole activity scan: %v", err)
-	if window.Counts[window.TodayIndex] != 3 || window.Stats.TodaySessions != 2 {
-		t.Fatalf("activity around the oversized record: turns=%d stats=%+v", window.Counts[window.TodayIndex], window.Stats)
-	}
+	require.Thatf(t, window.Counts[window.TodayIndex] == 3 && window.Stats.TodaySessions == 2, "activity around the oversized record: turns=%d stats=%+v", window.Counts[window.TodayIndex], window.Stats)
 
 	// The same file must be readable in full when selected.
-	raw, err := ReadFile(big)
+	raw, err := readEntriesFile(big)
 	require.NoError(t, err)
-	if !strings.Contains(string(raw), `"id":"large"`) {
-		t.Fatal("large record missing from history")
-	}
+	require.That(t, strings.Contains(string(raw), `"id":"large"`), "large record missing from history")
 	_, err = InspectMutationFile(big, "big")
 	require.NoError(t, err)
 	var state State
 	_, _, err = state.SnapshotPreparation().PrepareFile(big)
 	require.NoError(t, err)
-	_, err = UnfinishedFile(big)
+	_, _, err = branchFileEvidence(big)
 	require.NoError(t, err)
 }
 
@@ -127,10 +125,81 @@ func TestScansSkipFileWithOversizedHeader(t *testing.T) {
 	writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"))
 	path := writeSessionFixture(t, root, "broken/one", nil)
 	require.NoError(t, os.Truncate(path, 64*1024*1024+1))
-	if got := onlySummary(t, root); got.ID != "healthy" {
-		t.Fatalf("listing: %+v", got)
+	got := onlySummary(t, root)
+	require.Thatf(t, got.ID == "healthy", "listing: %+v", got)
+	_, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Now())
+	require.Thatf(t, err == nil, "activity scan: %v", err)
+}
+
+func TestListFollowsFileChanges(t *testing.T) {
+	root, cwd, other := t.TempDir(), t.TempDir(), t.TempDir()
+	raw := summaryFixture(cwd, "Original", "/parent", "first")
+	path := writeSessionFixture(t, root, "cwd/session", raw)
+	writeSessionFixture(t, root, "other/session", summaryFixture(other, "Other", "", "other"))
+	refresh := func(dir string) []Summary {
+		t.Helper()
+		list, err := List(root, dir)
+		require.NoError(t, err)
+		return list
 	}
-	if _, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Now()); err != nil {
-		t.Fatalf("activity scan: %v", err)
+	assert := func(dir, name, first string) {
+		t.Helper()
+		got := refresh(dir)
+		require.Thatf(t, len(got) == 1 && got[0].Name == name && got[0].FirstMessage == first && got[0].Cwd == dir, "summary for %s: %+v, want name %q, first %q", dir, got, name, first)
+	}
+	write := func(path string, raw []byte, ts time.Time) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+		require.NoError(t, os.Chtimes(path, ts, ts))
+	}
+	stamp := time.Unix(1_700_000_000, 0)
+	write(path, raw, stamp)
+	assert(cwd, "Original", "first")
+
+	// A growing log can be seen before all of its final record is persisted.
+	appendRecord := func(text string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(text)
+		closeErr := f.Close()
+		require.Thatf(t, err == nil && closeErr == nil, "append: %v, close: %v", err, closeErr)
+		require.NoError(t, os.Chtimes(path, stamp, stamp))
+	}
+	appendRecord(`{"type":"session_info","name":"Updated`)
+	assert(cwd, "Original", "first")
+	appendRecord("\"}\n")
+	assert(cwd, "Updated", "first") // Only the size has changed.
+	write(path, raw, stamp)
+	assert(cwd, "Original", "first") // Truncation drops the latest name.
+
+	updated := summaryFixture(cwd, "New name", "/parent", "start")
+	require.That(t, len(updated) == len(raw), "fixture must preserve size in the next two cases")
+	stamp = stamp.Add(time.Second)
+	write(path, updated, stamp)
+	assert(cwd, "New name", "start") // Same inode and size, newer mtime.
+
+	replacement := filepath.Join(root, "replacement")
+	write(replacement, raw, stamp)
+	require.NoError(t, os.Rename(replacement, path))
+	assert(cwd, "Original", "first") // Same size and mtime, different inode.
+	assert(other, "Other", "other")
+
+	require.NoError(t, os.Rename(path, replacement))
+	if got := refresh(cwd); len(got) != 0 {
+		t.Fatalf("deleted log retained: %+v", got)
+	}
+}
+
+func TestListDoesNotFollowReplacementSymlink(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	path := writeSessionFixture(t, root, "session", summaryFixture(cwd, "Original", "", "first"))
+	target := filepath.Join(root, "renamed")
+	require.NoError(t, os.Rename(path, target))
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if got, err := List(root, cwd); err != nil || len(got) != 0 {
+		t.Fatalf("symlink retained or followed: %+v, %v", got, err)
 	}
 }

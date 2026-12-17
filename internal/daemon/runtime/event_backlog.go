@@ -39,12 +39,12 @@ func (q *eventBacklog[T]) first() T { return q.items[q.head].value }
 // batch snapshots only headers, leaving the payloads in the charged queue until
 // delivery. The caller may cache this prefix across appends, but must discard it
 // after removing any item. The returned slice does not alias the queue's slots.
-func (q *eventBacklog[T]) batch(maxEvents, maxBytes int) []T {
+func (q *eventBacklog[T]) batch() []T {
 	var bytes int
-	batch := make([]T, 0, min(q.count, maxEvents))
-	for i := range min(q.count, maxEvents) {
+	batch := make([]T, 0, min(q.count, eventBatchLimit))
+	for i := range cap(batch) {
 		item := q.items[(q.head+i)%len(q.items)]
-		if i > 0 && item.bytes > maxBytes-bytes {
+		if i > 0 && item.bytes > eventBatchBytes-bytes {
 			break
 		}
 		batch = append(batch, item.value)

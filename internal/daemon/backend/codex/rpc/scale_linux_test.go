@@ -35,9 +35,8 @@ func TestMultiBackendPendingRPCReclamation(t *testing.T) {
 			t.Fatal("held RPCs did not reach native pipe")
 		}
 	}
-	if ok, err := c.Call(t.Context(), "fixture/hold", "overflow", nil); ok || !errors.Is(err, ErrLimit) {
-		t.Fatal(ok, err)
-	}
+	ok, err := c.Call(t.Context(), "fixture/hold", "overflow", nil)
+	require.That(t, !ok && errors.Is(err, ErrLimit), ok, err)
 	c.mu.Lock()
 	n := len(c.pending)
 	c.mu.Unlock()

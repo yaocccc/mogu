@@ -43,9 +43,8 @@ func TestRecentDirectoriesOrderLimitAndDeduplicate(t *testing.T) {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			got, err := RecentDirectories(root, limit)
 			require.NoError(t, err)
-			if expected := want[:min(limit, len(want))]; !reflect.DeepEqual(got, expected) {
-				t.Fatalf("got %v, want %v", got, expected)
-			}
+			expected := want[:min(limit, len(want))]
+			require.Thatf(t, reflect.DeepEqual(got, expected), "got %v, want %v", got, expected)
 		})
 	}
 }

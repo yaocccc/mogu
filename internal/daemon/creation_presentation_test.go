@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -61,12 +60,7 @@ func TestPiDraftObserverWire(t *testing.T) {
 	patches := func(frames []proto.Frame) []proto.SessionMeta {
 		t.Helper()
 		var metas []proto.SessionMeta
-		for _, event := range frames {
-			if event.Event != proto.EventSessionPatch {
-				continue
-			}
-			var patch proto.Patch
-			require.NoError(t, json.Unmarshal(event.Data, &patch))
+		for _, patch := range decodedWireEvents[proto.Patch](t, frames, proto.EventSessionPatch) {
 			if patch.Session == h && patch.Meta != nil {
 				metas = append(metas, *patch.Meta)
 			}

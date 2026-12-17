@@ -112,8 +112,7 @@ func TestNativeHandoffQueue(t *testing.T) {
 	require.That(t, e.local(localInput(m, e.pi, "local", "local")).State == "queued", "source input not queued")
 	e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: m.Session, OperationID: "cancel"}, nil)
 	require.That(t, e.cxCount(t, "create") == 0, "premature create")
-	pid, _ := e.piCalls(t)
-	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
+	ref := e.piControlRef(t)
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"late reply"}]}}`)
 	e.control(t, ref, `{"type":"agent_settled"}`)
 	one := e.await(t, "first", "completed")
@@ -416,7 +415,7 @@ func TestNativeHandoffCrashReplay(t *testing.T) {
 			root := crashRoot(t)
 			p, w := startCrashServer(t, root, tc.point, true)
 			route := crashPiRoute(t, w, root)
-			row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
+			row := singleDiscoveredRow(t, w)
 			opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 			v := localInput(w.snapshot(opened.Session.Session).Meta, route, "crash", "single effect")
 			w.send(proto.MethodSessionSubmit, v)
@@ -445,8 +444,7 @@ func TestNativeHandoffColdAndIndependentSubmitters(t *testing.T) {
 		a.SelectionVersion = e.pick(a.Session, e.cx, a.SelectionVersion)
 		a.SelectionVersion = e.pick(a.Session, e.pi, a.SelectionVersion)
 	}
-	e.submit(a.Session, e.pi, "same", "still here", a.SelectionVersion, "accepted")
-	e.await(t, "same", "completed")
+	e.submitCompleted(t, a.Session, e.pi, "same", "still here", a.SelectionVersion)
 	require.That(t, starts(t, e.root) == 1 && e.cxCount(t, "create") == 0, "selection started a writer")
 	e.stop()
 	restartEdge(t, &e)
@@ -492,8 +490,7 @@ func TestNativeHandoffReconnectBeforeDispatch(t *testing.T) {
 	e.w = recoveryPeer(t, e.fixture)
 	coldEdge(t, e, m.LogicalID)
 	require.That(t, e.op("approval").State == "queued", "premature handoff")
-	pid, _ := e.piCalls(t)
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+	e.settle(t)
 	op := e.awaitTargetApproval(t, "approval")
 	b := coldEdge(t, e, op.TargetLogicalID)
 	s := e.w.until(b.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
@@ -525,11 +522,9 @@ func TestNativeHandoffSilentPrivacy(t *testing.T) {
 	a := openEdgePi(e)
 	const discussion = "请检查密码输入框的布局，密钥、凭证、口令和凭据这些文字都要保留。"
 	const original = discussion + "\nAPI_KEY=fixturePrivateValue\n保留接口。"
-	e.submit(a.Session, e.pi, "privacy-source", original, a.SelectionVersion, "accepted")
-	e.await(t, "privacy-source", "completed")
+	e.submitCompleted(t, a.Session, e.pi, "privacy-source", original, a.SelectionVersion)
 	const continued = "password=\\\r\nfixtureContinuedValue"
-	e.submit(a.Session, e.pi, "privacy-continued", continued, a.SelectionVersion, "accepted")
-	e.await(t, "privacy-continued", "completed")
+	e.submitCompleted(t, a.Session, e.pi, "privacy-continued", continued, a.SelectionVersion)
 	before := e.w.snapshot(a.Session)
 	require.That(t, len(before.Items) >= 1 && before.Items[0].Text == original, "missing native input")
 

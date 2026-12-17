@@ -18,9 +18,7 @@ func toolItem(t *testing.T, s *State, id string) Item {
 			found = append(found, it)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("want one tool %q, got %#v", id, s.Items)
-	}
+	require.Thatf(t, len(found) == 1, "want one tool %q, got %#v", id, s.Items)
 	return found[0]
 }
 func loadToolHistory(t *testing.T, s *State, details string) {
@@ -32,9 +30,7 @@ func TestToolHistoryDetailsAndFallback(t *testing.T) {
 	var s State
 	loadToolHistory(t, &s, `,"details":{"diff":"-1 a\n+1 b","patch":"@@ -1 +1 @@\n-a\n+b","firstChangedLine":1}`)
 	it := toolItem(t, &s, "edit1")
-	if !it.HasResult || it.Running || it.Error || !strings.Contains(string(it.Details), "firstChangedLine") || !strings.Contains(string(it.Arguments), "edits") {
-		t.Fatalf("lost semantic fields: %#v", it)
-	}
+	require.Thatf(t, it.HasResult && !(it.Running) && !(it.Error) && strings.Contains(string(it.Details), "firstChangedLine") && strings.Contains(string(it.Arguments), "edits"), "lost semantic fields: %#v", it)
 	before := it.EstimatedTokens
 	require.That(t, before != 0, "missing estimate")
 	loadToolHistory(t, &s, "")
@@ -65,15 +61,11 @@ func TestToolPartialFinalAndMessageProjection(t *testing.T) {
 	}
 	apply(&s, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"edit1","content":[]}}`)
 	it = toolItem(t, &s, "edit1")
-	if it.Text != "" || !it.HasResult || !strings.Contains(string(it.Details), "patch") {
-		t.Fatalf("empty final must replace content but retain omitted details: %#v", it)
-	}
+	require.Thatf(t, it.Text == "" && it.HasResult && strings.Contains(string(it.Details), "patch"), "empty final must replace content but retain omitted details: %#v", it)
 	apply(&s, `{"type":"agent_settled"}`)
 	loadToolHistory(t, &s, `,"details":{"diff":"saved diff"}`)
 	it = toolItem(t, &s, "edit1")
-	if it.Text != "saved" || !strings.Contains(string(it.Details), "saved diff") || !strings.Contains(string(it.Arguments), "edits") {
-		t.Fatalf("saved history not authoritative: %#v", it)
-	}
+	require.Thatf(t, it.Text == "saved" && strings.Contains(string(it.Details), "saved diff") && strings.Contains(string(it.Arguments), "edits"), "saved history not authoritative: %#v", it)
 }
 func TestToolMessageOnlyAndMissingFinalFields(t *testing.T) {
 	var s State
@@ -123,9 +115,7 @@ func TestNestedToolEventsDoNotLeakIntoLaterTurns(t *testing.T) {
 		`{"type":"tool_execution_end","toolCallId":"child","parentToolCallId":"parent","toolName":"read","result":{"content":[{"type":"text","text":"done"}]}}`,
 	} {
 		apply(&s, event)
-		if len(s.Items) != 1 || s.Items[0].ToolID != "parent" || len(s.tools) != 1 || len(s.toolIDs) != 1 {
-			t.Fatalf("nested event created top-level tools: %+v", s.Items)
-		}
+		require.Thatf(t, len(s.Items) == 1 && s.Items[0].ToolID == "parent" && len(s.tools) == 1 && len(s.toolIDs) == 1, "nested event created top-level tools: %+v", s.Items)
 	}
 	apply(&s, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"parent","name":"codemode","arguments":{}}]}}`)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"parent","toolName":"codemode","result":{"content":[{"type":"text","text":"done"}],"details":{"calls":[{"name":"read"}]}}}`)

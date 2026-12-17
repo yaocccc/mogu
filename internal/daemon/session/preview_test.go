@@ -15,12 +15,8 @@ func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
 	contents := `{"type":"session","id":"saved","cwd":"/project"}` + "\n" +
 		`{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"history"}]}}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
-	header, raw, err := ReadPreview(path)
-	if err != nil || header.ID != "saved" || header.Cwd != "/project" || !strings.Contains(string(raw), `"leafId":"u"`) {
-		t.Fatalf("preview: %#v %s %v", header, raw, err)
-	}
-	want, _ := ReadFile(path)
-	require.That(t, string(want) == string(raw), "preview diverged from native file projection")
+	header, raw, err := readPreview(path, "", nil)
+	require.Thatf(t, err == nil && header.ID == "saved" && header.Cwd == "/project" && strings.Contains(string(raw), `"leafId":"u"`), "preview: %#v %s %v", header, raw, err)
 	after, _ := os.ReadFile(path)
 	require.That(t, string(after) == contents, "preview wrote to history")
 }
@@ -29,7 +25,7 @@ func TestReadForkSourceChecksSelectedIdentity(t *testing.T) {
 	path := writeSessionFixture(t, t.TempDir(), "fork-source", []byte(previewHeader))
 	selected, err := os.Lstat(path)
 	require.NoError(t, err)
-	header, want, err := ReadPreview(path)
+	header, want, err := readPreview(path, "", nil)
 	require.NoError(t, err)
 	got, err := ReadForkSource(path, header.ID, selected)
 	require.NoError(t, err)
@@ -48,7 +44,7 @@ func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {
 	root := t.TempDir()
 	reject := func(t *testing.T, path string) {
 		t.Helper()
-		if _, _, err := ReadPreview(path); err == nil {
+		if _, _, err := readPreview(path, "", nil); err == nil {
 			t.Errorf("ReadPreview accepted %q", path)
 		}
 		var state State

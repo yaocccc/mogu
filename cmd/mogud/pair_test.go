@@ -49,9 +49,8 @@ func TestListenAddresses(t *testing.T) {
 	t.Setenv(proto.EnvToken, "")
 	err = run(t.Context(), []string{"--listen", "0.0.0.0:0"}, io.Discard, io.Discard)
 	require.Thatf(t, err != nil && strings.Contains(err.Error(), "loopback"), "non-loopback listen: %v", err)
-	if _, err = os.Stat(filepath.Join(home, "state", proto.EndpointFile)); !os.IsNotExist(err) {
-		t.Fatal("refused daemon published a discovery record")
-	}
+	_, err = os.Stat(filepath.Join(home, "state", proto.EndpointFile))
+	require.That(t, os.IsNotExist(err), "refused daemon published a discovery record")
 }
 
 func TestPrivateSocketFile(t *testing.T) {
@@ -63,9 +62,8 @@ func TestPrivateSocketFile(t *testing.T) {
 	if _, _, err := listenPrivateSocket(dir); err == nil {
 		t.Fatal("replaced a regular file")
 	}
-	if b, _ := os.ReadFile(path); string(b) != "keep" {
-		t.Fatal("regular file changed")
-	}
+	b, _ := os.ReadFile(path)
+	require.That(t, string(b) == "keep", "regular file changed")
 	os.Remove(path)
 	// A stale socket of a crashed daemon (the caller holds the lock) is replaced.
 	stale, err := net.Listen("unix", path)
@@ -75,17 +73,13 @@ func TestPrivateSocketFile(t *testing.T) {
 	l, got, err := listenPrivateSocket(dir)
 	require.That(t, err == nil && got == path, got, err)
 	st, err := os.Lstat(path)
-	if err != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {
-		t.Fatalf("socket mode %v %v", st.Mode(), err)
-	}
+	require.Thatf(t, err == nil && st.Mode()&os.ModeSocket != 0 && st.Mode().Perm() == 0600, "socket mode %v %v", st.Mode(), err)
 	l.Close()
-	if _, err = os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatal("socket not removed on close")
-	}
+	_, err = os.Lstat(path)
+	require.That(t, os.IsNotExist(err), "socket not removed on close")
 	long := filepath.Join(dir, strings.Repeat("d", 120))
-	if _, _, err = listenPrivateSocket(long); err == nil || !strings.Contains(err.Error(), "too long") {
-		t.Fatalf("long path: %v", err)
-	}
+	_, _, err = listenPrivateSocket(long)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "too long"), "long path: %v", err)
 }
 
 // socketClient dials the daemon's private socket.
@@ -167,29 +161,23 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 	pending := read()
 	require.Thatf(t, pending.State == proto.PairPending && len(pending.Check) == 6, "%+v", pending)
 	out, err = pair("status")
-	if err != nil || !strings.Contains(out, "Check code: "+pending.Check) || !strings.Contains(out, "laptop") || strings.ContainsAny(out, "\x1b\u202e") {
-		t.Fatalf("status %q %v", out, err)
-	}
+	require.Thatf(t, err == nil && strings.Contains(out, "Check code: "+pending.Check) && strings.Contains(out, "laptop") && !strings.ContainsAny(out, "\x1b\u202e"), "status %q %v", out, err)
 	wrong := "000000"
 	if pending.Check == wrong {
 		wrong = "111111"
 	}
-	if _, err = pair("approve", wrong); err == nil {
-		t.Fatal("wrong check approved")
-	}
-	if out, err = pair("approve", pending.Check); err != nil {
-		t.Fatal(out, err)
-	}
+	_, err = pair("approve", wrong)
+	require.That(t, err != nil, "wrong check approved")
+	out, err = pair("approve", pending.Check)
+	require.That(t, err == nil, out, err)
 	approved := read()
 	require.Thatf(t, approved.State == proto.PairApproved && strings.HasPrefix(approved.Credential, proto.DeviceCredentialPrefix), "%+v", approved)
 	out, err = pair("list")
 	require.That(t, err == nil && strings.Contains(out, approved.DeviceID), out, err)
-	if out, err = pair("revoke", approved.DeviceID); err != nil {
-		t.Fatal(out, err)
-	}
-	if out, _ = pair("list"); !strings.Contains(out, "No paired devices") {
-		t.Fatal(out)
-	}
+	out, err = pair("revoke", approved.DeviceID)
+	require.That(t, err == nil, out, err)
+	out, _ = pair("list")
+	require.That(t, strings.Contains(out, "No paired devices"), out)
 	all := daemonOut.String()
 	require.That(t, !strings.Contains(all, e.Token) && !strings.Contains(all, approved.Credential), "daemon printed a credential")
 	// Without a running daemon the commands say so.

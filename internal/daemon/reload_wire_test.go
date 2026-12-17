@@ -104,14 +104,12 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 	require.That(t, ev.Turn.Output == "new answer", ev)
 	e.await(t, "same", "completed")
 	reload("")
-	e.submit(m.Session, e.pi, "off", "new turn", m.SelectionVersion, "accepted")
-	e.await(t, "off", "completed")
+	e.submitCompleted(t, m.Session, e.pi, "off", "new turn", m.SelectionVersion)
 	events.quiet(t)
 	// A chat without the notifier plugin delivers nothing.
 	plugins = []string{"example"}
 	reload("456")
-	e.submit(m.Session, e.pi, "unplugged", "another turn", m.SelectionVersion, "accepted")
-	e.await(t, "unplugged", "completed")
+	e.submitCompleted(t, m.Session, e.pi, "unplugged", "another turn", m.SelectionVersion)
 	events.quiet(t)
 }
 

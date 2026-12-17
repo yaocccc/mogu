@@ -1,7 +1,7 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, closeSettings, pickTheme, send, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, pickTheme, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -56,8 +56,7 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   assert.ok((await columns(page)) >= 2, 'wide screens use several columns')
   const desktop = await shot(page, 'dashboard-desktop-light')
 
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi')
   assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard stays after the first message')
   await page.getByTestId('new-session').first().click()
   await page.getByTestId('dashboard').waitFor()

@@ -25,14 +25,10 @@ func TestGitWithLinesRoute(t *testing.T) {
 	gitRun(t, repo, "commit", "-q", "-m", "init")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n3\n4\n"), 0o600))
 
-	plain := callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: repo})
-	if g := plain.Git; g == nil || g.Modified != 1 || g.LinesKnown || g.AddedLines != 0 || g.ChangedFiles != 0 {
-		t.Fatalf("plain %+v", plain.Git)
-	}
-	lines := callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: repo, WithLines: true})
-	if g := lines.Git; g == nil || g.Branch != "main" || !g.LinesKnown || g.AddedLines != 2 || g.DeletedLines != 1 || g.ChangedFiles != 1 {
-		t.Fatalf("withLines %+v", lines.Git)
-	}
+	g := callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: repo}).Git
+	require.Thatf(t, g != nil && g.Modified == 1 && !g.LinesKnown && g.AddedLines == 0 && g.ChangedFiles == 0, "plain %+v", g)
+	g = callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: repo, WithLines: true}).Git
+	require.Thatf(t, g != nil && g.Branch == "main" && g.LinesKnown && g.AddedLines == 2 && g.DeletedLines == 1 && g.ChangedFiles == 1, "withLines %+v", g)
 	// Another directory is answered for itself.
 	none := callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: t.TempDir(), WithLines: true})
 	require.Thatf(t, none.Git == nil, "non-repository %+v", none.Git)

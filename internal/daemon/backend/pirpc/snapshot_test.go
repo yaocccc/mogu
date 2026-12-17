@@ -9,6 +9,7 @@ import (
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type snapshotRPC func(string) (json.RawMessage, error)
@@ -34,24 +35,18 @@ func TestLargeFrameDisplaySnapshot(t *testing.T) {
 	for _, limited := range []bool{false, true} {
 		calls = nil
 		p, err := QuerySnapshot(t.Context(), call, "f", "s", state.SnapshotPreparation(), limited)
-		if err != nil || p.HasEntries() {
-			t.Fatalf("expected metadata only: %v", err)
-		}
+		require.Thatf(t, err == nil && !p.HasEntries(), "expected metadata only: %v", err)
 		state.ApplySnapshot(p)
 		want := []string{"get_state", "get_entries", "get_session_stats"}
 		if limited {
 			want = []string{"get_state", "get_session_stats"}
 		}
-		if !slices.Equal(calls, want) || state.Model.ID != "m" || state.Thinking != "high" || state.Stats.TotalMessages != 7 {
-			t.Fatalf("calls=%v model=%s thinking=%s stats=%+v", calls, state.Model.ID, state.Thinking, state.Stats)
-		}
+		require.Thatf(t, slices.Equal(calls, want) && state.Model.ID == "m" && state.Thinking == "high" && state.Stats.TotalMessages == 7, "calls=%v model=%s thinking=%s stats=%+v", calls, state.Model.ID, state.Thinking, state.Stats)
 	}
-	if _, err := Entries(t.Context(), call); !errors.Is(err, rpc.ErrFrameTooLarge) {
-		t.Fatalf("authoritative history lost its error: %v", err)
-	}
-	if _, err := QuerySnapshot(t.Context(), call, "f", "other", state.SnapshotPreparation(), true); err == nil {
-		t.Fatal("metadata-only refresh ignored identity drift")
-	}
+	_, err := Entries(t.Context(), call)
+	require.Thatf(t, errors.Is(err, rpc.ErrFrameTooLarge), "authoritative history lost its error: %v", err)
+	_, err = QuerySnapshot(t.Context(), call, "f", "other", state.SnapshotPreparation(), true)
+	require.That(t, err != nil, "metadata-only refresh ignored identity drift")
 }
 
 func TestLargeFrameSnapshotRejectsOtherFailures(t *testing.T) {
@@ -76,8 +71,7 @@ func TestLargeFrameSnapshotRejectsOtherFailures(t *testing.T) {
 			}
 			return []byte(`{"sessionId":"s","sessionFile":"f"}`), nil
 		})
-		if _, err := QuerySnapshot(t.Context(), call, "f", "s", session.SnapshotPreparation{}, false); err == nil || tc.err != nil && !errors.Is(err, tc.err) {
-			t.Fatalf("%+v: %v", tc, err)
-		}
+		_, err := QuerySnapshot(t.Context(), call, "f", "s", session.SnapshotPreparation{}, false)
+		require.Thatf(t, err != nil && (tc.err == nil || errors.Is(err, tc.err)), "%+v: %v", tc, err)
 	}
 }

@@ -167,19 +167,16 @@ func (h *handle) windowItem(index, budget int, lazy bool) (view.Item, int) {
 
 func (h *handle) historySlice(before, budget, limit int, lazy bool) proto.SessionHistoryPage {
 	page := proto.SessionHistoryPage{Revision: h.snapshot.Revision, ItemBase: before, Items: []view.Item{}}
-	used := 2 // JSON []
+	used := 1 // JSON closing bracket; each item pays for '[' or a comma.
 	for page.ItemBase > 0 && len(page.Items) < limit {
 		i := page.ItemBase - 1
 		item, n := h.windowItem(i, budget, lazy)
-		if len(page.Items) > 0 {
-			used++
-		} // comma
-		if used+n > budget {
+		used += 1 + n
+		if used > budget {
 			break
 		}
 		page.Items = append(page.Items, item)
 		page.ItemBase = i
-		used += n
 	}
 	slices.Reverse(page.Items)
 	return page
@@ -342,8 +339,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 		}
 		if frame.data == nil {
 			if p.Meta != nil && v != 0 {
-				m := h.projectMeta(*p.Meta, v)
-				p.Meta = &m
+				p.Meta = new(h.projectMeta(*p.Meta, v))
 			}
 			*frame = event(proto.EventSessionPatch, p)
 		}

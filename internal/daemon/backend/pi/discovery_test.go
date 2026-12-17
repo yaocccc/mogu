@@ -39,20 +39,16 @@ func TestMultiBackendPiIncrementalHeaders(t *testing.T) {
 		}
 		return nil
 	}
-	if e := scan(t.Context(), read); e != nil || count != 5 || parent != f.k {
-		t.Fatal(count, parent, e)
-	}
-	if e := scan(t.Context(), read); e != nil || count != 5 {
-		t.Fatal("unchanged headers reopened", count, e)
-	}
+	e := scan(t.Context(), read)
+	require.That(t, e == nil && count == 5 && parent == f.k, count, parent, e)
+	e = scan(t.Context(), read)
+	require.That(t, e == nil && count == 5, "unchanged headers reopened", count, e)
 	write(t, child, map[string]any{"type": "session", "id": "child", "cwd": f.cwd, "parentSession": outside, "piGouiFork": map[string]any{"version": 1, "sourceId": "outside"}}, rec("c", "", "new child"))
 	parent = driver.NativeKey{}
-	if e := scan(t.Context(), read); e != nil || count != 6 || parent.ID != "" {
-		t.Fatal(count, parent, e)
-	}
-	if p, e := f.d.Discover(t.Context(), ""); e != nil || len(p.Entries) != 2 {
-		t.Fatal(p, e)
-	}
+	e = scan(t.Context(), read)
+	require.That(t, e == nil && count == 6 && parent.ID == "", count, parent, e)
+	p, e := f.d.Discover(t.Context(), "")
+	require.That(t, e == nil && len(p.Entries) == 2, p, e)
 }
 func TestPiDiscoverySkipsOnlyObservationLedger(t *testing.T) {
 	f := setup(t)
@@ -83,17 +79,14 @@ func TestMultiBackendPiTargetedProbe(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, f.d.ProbeMetadata(ctx, f.k))
 	require.NoError(t, os.Rename(f.file, f.file+".original"))
-	if e := f.d.ProbeMetadata(ctx, f.k); !errors.Is(e, driver.ErrNotFound) {
-		t.Fatal(e)
-	}
+	e := f.d.ProbeMetadata(ctx, f.k)
+	require.That(t, errors.Is(e, driver.ErrNotFound), e)
 	write(t, f.file, hdr(f.k.ID, f.cwd), rec("r", "", "replacement"))
-	if e := f.d.ProbeMetadata(ctx, f.k); !errors.Is(e, driver.ErrHistory) {
-		t.Fatal("replacement must not count as absent", e)
-	}
+	e = f.d.ProbeMetadata(ctx, f.k)
+	require.That(t, errors.Is(e, driver.ErrHistory), "replacement must not count as absent", e)
 	require.NoError(t, os.Rename(f.d.root, f.d.root+"-offline"))
-	if e := f.d.ProbeMetadata(ctx, f.k); errors.Is(e, driver.ErrNotFound) || e == nil {
-		t.Fatal("offline root presented as missing individual file", e)
-	}
+	e = f.d.ProbeMetadata(ctx, f.k)
+	require.That(t, !errors.Is(e, driver.ErrNotFound) && e != nil, "offline root presented as missing individual file", e)
 }
 func TestMultiBackendPiDiscoveryCancellation(t *testing.T) {
 	f := setup(t)

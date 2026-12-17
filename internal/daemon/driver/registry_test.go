@@ -26,28 +26,21 @@ func TestMultiBackendRegistry(t *testing.T) {
 		models, err := got.Driver.Models(t.Context(), "workspace")
 		require.Thatf(t, err == nil && len(models) == 1 && models[0] == m, "preview: %v, %v", models, err)
 	}
-	if _, err := r.Writer("unknown"); !errors.Is(err, driver.ErrUnknownInstance) {
-		t.Fatal(err)
-	}
-	if _, err := r.Writer("b"); !errors.Is(err, driver.ErrUnavailable) {
-		t.Fatal("unknown health allowed execution", err)
-	}
+	_, err = r.Writer("unknown")
+	require.That(t, errors.Is(err, driver.ErrUnknownInstance), err)
+	_, err = r.Writer("b")
+	require.That(t, errors.Is(err, driver.ErrUnavailable), "unknown health allowed execution", err)
 	require.NoError(t, r.SetHealth("b", driver.Ready, ""))
-	if i, err := r.Writer("b"); err != nil || i.Driver != b || i.Capabilities.Images {
-		t.Fatalf("wrong driver or inherited capabilities: %v", err)
-	}
+	i, err := r.Writer("b")
+	require.Thatf(t, err == nil && i.Driver == b && !i.Capabilities.Images, "wrong driver or inherited capabilities: %v", err)
 	require.NoError(t, r.SetHealth("a", driver.Unavailable, "offline"))
-	if _, err := r.Writer("a"); !errors.Is(err, driver.ErrUnavailable) {
-		t.Fatal("unhealthy driver allowed execution", err)
-	}
-	if i, ok := r.Lookup("a"); !ok || i.HealthReason != "offline" || i.Driver != a {
-		t.Fatal("missing read-only metadata after failure")
-	}
+	_, err = r.Writer("a")
+	require.That(t, errors.Is(err, driver.ErrUnavailable), "unhealthy driver allowed execution", err)
+	i, ok := r.Lookup("a")
+	require.That(t, ok && i.HealthReason == "offline" && i.Driver == a, "missing read-only metadata after failure")
 	require.That(t, a.Counts().Opened == 0 && b.Counts().Opened == 0, "registry or preview started writer")
-	if _, err := driver.NewRegistry(x, x); err == nil {
-		t.Fatal("duplicate id accepted")
-	}
-	if _, err := driver.NewRegistry(driver.Instance{ID: "bad", Kind: "fake", Health: driver.Ready}); err == nil {
-		t.Fatal("ready instance without adapter accepted")
-	}
+	_, err = driver.NewRegistry(x, x)
+	require.That(t, err != nil, "duplicate id accepted")
+	_, err = driver.NewRegistry(driver.Instance{ID: "bad", Kind: "fake", Health: driver.Ready})
+	require.That(t, err != nil, "ready instance without adapter accepted")
 }

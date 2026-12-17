@@ -105,9 +105,7 @@ function pick(after: () => void) {
 function tabState(tab: Tab): RowState {
   const m = tabMeta(tab)
   const live = liveSession(tab.session)
-  const st = stateOf(m?.status ?? live?.status, m?.dialogs?.length ?? 0)
-  if (st) return st
-  return isBusy(tab) || tab.sending ? 'working' : ''
+  return stateOf(m?.status ?? live?.status, m?.dialogs?.length ?? 0) || (isBusy(tab) || tab.sending ? 'working' : '')
 }
 
 // ---- RECENTS entries ----

@@ -70,18 +70,14 @@ func TestMessageOrdinalsToolsNeedNativeResultRecord(t *testing.T) {
 	apply(&s, `{"type":"message_end","message":`+result+`}`)
 	requireIndices(t, &s, 3, []int{1, 2, 2, 3})
 	original := s.Items[3]
-	if !original.Error || !original.HasResult || len(original.Details) == 0 || len(original.Arguments) == 0 || original.EstimatedTokens == 0 {
-		t.Fatalf("tool data lost: %+v", original)
-	}
+	require.Thatf(t, original.Error && original.HasResult && len(original.Details) != 0 && len(original.Arguments) != 0 && original.EstimatedTokens != 0, "tool data lost: %+v", original)
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"content":[{"type":"text","text":"late"}]}}`)
 	requireIndices(t, &s, 3, []int{1, 2, 2, 3})
 	apply(&s, `{"type":"agent_settled"}`)
 	entries := []map[string]any{ordinalEntry("u", nil, user), ordinalEntry("a", "u", assistant), ordinalEntry("r", "a", result)}
 	ordinalEntries(t, &s, entries, "r")
 	requireIndices(t, &s, 3, []int{1, 2, 2, 3})
-	if s.Items[3].ID != original.ID || s.Items[3].EstimatedTokens != original.EstimatedTokens || string(s.Items[3].Details) != string(original.Details) {
-		t.Fatal("ordinal projection altered tool identity, payload or estimate")
-	}
+	require.That(t, s.Items[3].ID == original.ID && s.Items[3].EstimatedTokens == original.EstimatedTokens && string(s.Items[3].Details) == string(original.Details), "ordinal projection altered tool identity, payload or estimate")
 	ordinalEntries(t, &s, entries, "r")
 	requireIndices(t, &s, 3, []int{1, 2, 2, 3})
 }

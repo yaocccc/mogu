@@ -53,9 +53,8 @@ func TestClipboardUnavailable(t *testing.T) {
 		"no display": {goos: "linux", getenv: func(string) string { return "" }, lookPath: func(n string) (string, error) { return n, nil }},
 		"no helper":  {goos: "linux", getenv: func(string) string { return "x" }, lookPath: none},
 	} {
-		if _, err := r.read(context.Background()); !errors.Is(err, ErrClipboardUnavailable) {
-			t.Fatalf("%s: err = %v", name, err)
-		}
+		_, err := r.read(context.Background())
+		require.Thatf(t, errors.Is(err, ErrClipboardUnavailable), "%s: err = %v", name, err)
 	}
 }
 
@@ -96,12 +95,9 @@ func TestClipboardFilesPreferredOverImageAndText(t *testing.T) {
 		"text/plain":    "ignored",
 	}).read(context.Background())
 	require.NoError(t, err)
-	if len(got.Images) != 1 || got.Images[0].MimeType != "image/png" || got.Images[0].Data != base64.StdEncoding.EncodeToString(pngHeader) {
-		t.Fatalf("images = %+v", got.Images)
-	}
-	if want := mentionPath(doc) + " "; got.Text != want || !strings.HasPrefix(want, "@\"") {
-		t.Fatalf("text = %q, want %q", got.Text, want)
-	}
+	require.Thatf(t, len(got.Images) == 1 && got.Images[0].MimeType == "image/png" && got.Images[0].Data == base64.StdEncoding.EncodeToString(pngHeader), "images = %+v", got.Images)
+	want := mentionPath(doc) + " "
+	require.Thatf(t, got.Text == want && strings.HasPrefix(want, "@\""), "text = %q, want %q", got.Text, want)
 }
 
 func TestClipboardGnomeCopiedFiles(t *testing.T) {
@@ -115,18 +111,16 @@ func TestClipboardGnomeCopiedFiles(t *testing.T) {
 func TestClipboardRawImageSniffed(t *testing.T) {
 	got, err := fakeClipboard(t, map[string]string{"image/jpeg": string(pngHeader)}).read(context.Background())
 	require.Thatf(t, err == nil && len(got.Images) == 1 && got.Images[0].MimeType == "image/png", "got %+v, %v", got, err)
-	if _, err := fakeClipboard(t, map[string]string{"image/png": "not an image"}).read(context.Background()); err == nil || errors.Is(err, ErrClipboardUnavailable) {
-		t.Fatalf("bad image err = %v", err)
-	}
+	_, err = fakeClipboard(t, map[string]string{"image/png": "not an image"}).read(context.Background())
+	require.Thatf(t, err != nil && !errors.Is(err, ErrClipboardUnavailable), "bad image err = %v", err)
 }
 
 func TestClipboardTextVerbatimAndEmpty(t *testing.T) {
 	text := "  line 1\n@not-a-file \t\n"
 	got, err := fakeClipboard(t, map[string]string{"text/plain;charset=utf-8": text}).read(context.Background())
 	require.Thatf(t, err == nil && got.Text == text, "got %q, %v", got.Text, err)
-	if _, err := fakeClipboard(t, map[string]string{"application/x-foo": "x"}).read(context.Background()); !errors.Is(err, ErrClipboardEmpty) {
-		t.Fatalf("empty err = %v", err)
-	}
+	_, err = fakeClipboard(t, map[string]string{"application/x-foo": "x"}).read(context.Background())
+	require.Thatf(t, errors.Is(err, ErrClipboardEmpty), "empty err = %v", err)
 }
 
 func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
@@ -158,28 +152,23 @@ func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
 func TestReadLocalFileLimit(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "f")
 	require.NoError(t, os.WriteFile(p, make([]byte, 1000), 0o600))
-	if data, ok, err := readLocalFile(p, 100); err != nil || ok || len(data) > 512 {
-		t.Fatalf("len=%d ok=%v err=%v", len(data), ok, err)
-	}
-	if data, ok, err := readLocalFile(p, 1000); err != nil || !ok || len(data) != 1000 {
-		t.Fatalf("len=%d ok=%v err=%v", len(data), ok, err)
-	}
+	data, ok, err := readLocalFile(p, 100)
+	require.Thatf(t, err == nil && !ok && len(data) <= 512, "len=%d ok=%v err=%v", len(data), ok, err)
+	data, ok, err = readLocalFile(p, 1000)
+	require.Thatf(t, err == nil && ok && len(data) == 1000, "len=%d ok=%v err=%v", len(data), ok, err)
 }
 
 func TestRunClipboardHelperLimitAndTimeout(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
-	if out, err := runClipboardHelper(context.Background(), 10, "sh", "-c", "printf hi"); err != nil || string(out) != "hi" {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-	if _, err := runClipboardHelper(context.Background(), 10, "sh", "-c", "head -c 100000 /dev/zero"); err == nil {
-		t.Fatal("expected limit error")
-	}
+	out, err := runClipboardHelper(context.Background(), 10, "sh", "-c", "printf hi")
+	require.Thatf(t, err == nil && string(out) == "hi", "out=%q err=%v", out, err)
+	_, err = runClipboardHelper(context.Background(), 10, "sh", "-c", "head -c 100000 /dev/zero")
+	require.That(t, err != nil, "expected limit error")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := runClipboardHelper(ctx, 10, "sh", "-c", "sleep 5"); err == nil || time.Since(start) > 2*time.Second {
-		t.Fatalf("timeout err=%v after %v", err, time.Since(start))
-	}
+	_, err = runClipboardHelper(ctx, 10, "sh", "-c", "sleep 5")
+	require.Thatf(t, err != nil && time.Since(start) <= 2*time.Second, "timeout err=%v after %v", err, time.Since(start))
 }

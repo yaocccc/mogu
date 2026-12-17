@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A change to canonical keys would affect stable aliases, refresh and fork
@@ -44,9 +46,8 @@ func TestPreviewCanonicalKeyCompatibility(t *testing.T) {
 		cases = append(cases, m)
 	}
 	for i, m := range cases {
-		if got, want := keyOf(m), legacyKey(m); got != want {
-			t.Fatalf("case %d: changed message key", i)
-		}
+		got, want := keyOf(m), legacyKey(m)
+		require.Thatf(t, got == want, "case %d: changed message key", i)
 	}
 }
 
@@ -54,9 +55,7 @@ func TestPreviewCanonicalKeyCompatibility(t *testing.T) {
 func BenchmarkPrepareFileToolTurns(b *testing.B) {
 	file := filepath.Join(b.TempDir(), "tool-turns.jsonl")
 	f, err := os.Create(file)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	w := bufio.NewWriter(f)
 	fmt.Fprintln(w, `{"type":"session","id":"large","version":3}`)
 	payload := strings.Repeat("read output 中文: abcde\n", 512)
@@ -72,27 +71,17 @@ func BenchmarkPrepareFileToolTurns(b *testing.B) {
 			parent = fmt.Sprintf("%q", id)
 		}
 	}
-	if err := w.Flush(); err != nil {
-		b.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, w.Flush())
+	require.NoError(b, f.Close())
 	stat, err := os.Stat(file)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	b.SetBytes(stat.Size())
 	b.ReportAllocs()
 	prep := (&State{}).SnapshotPreparation()
 	b.ResetTimer()
 	for range b.N {
 		_, p, err := prep.PrepareFile(file)
-		if err != nil {
-			b.Fatal(err)
-		}
-		if p.state.MessageCount != 3072 || len(p.state.records[len(p.state.records)-1].msg.Content) < len(payload) {
-			b.Fatalf("missing history: count=%d", p.state.MessageCount)
-		}
+		require.NoError(b, err)
+		require.Thatf(b, p.state.MessageCount == 3072 && len(p.state.records[len(p.state.records)-1].msg.Content) >= len(payload), "missing history: count=%d", p.state.MessageCount)
 	}
 }

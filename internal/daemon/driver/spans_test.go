@@ -3,8 +3,10 @@ package driver_test
 import (
 	"context"
 	"errors"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type singleReader struct{ n int }
@@ -19,9 +21,7 @@ func TestMultiBackendSpanFallback(t *testing.T) {
 	key := driver.NativeKey{ID: "fixture"}
 	spans := []driver.Span{{Through: "a", Fingerprint: "fixture"}, {After: "a", Through: "b", Fingerprint: "fixture"}}
 	out, err := driver.ReadSpans(ctx, &r, key, spans)
-	if err != nil || len(out) != 2 || out[1].Through != "b" || r.n != 2 {
-		t.Fatal(out, err, r.n)
-	}
+	require.That(t, err == nil && len(out) == 2 && out[1].Through == "b" && r.n == 2, out, err, r.n)
 	spans[1].Fingerprint = "stale"
 	if out, err := driver.ReadSpans(ctx, &r, key, spans); out != nil || !errors.Is(err, driver.ErrHistory) {
 		t.Fatal(out, err)

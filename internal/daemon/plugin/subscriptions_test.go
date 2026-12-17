@@ -4,12 +4,23 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
+func waitForPluginCards(t *testing.T, m *Manager, want []Card) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.EqualFunc(m.Cards(), want, Card.equal) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cards %+v; want %+v", m.Cards(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestSubscriptionSnapshots(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "plain.lua", `return {id="plain",setup=function(m)
 		assert(#m.usage.plans()==0 and #m.accounts.list()==0)
 		m.command("late",function() m.accounts.subscribe() end)
@@ -54,31 +65,19 @@ func TestSubscriptionSnapshots(t *testing.T) {
 	accounts[0].Username = "alice"
 	check := func(usage, accounts bool) {
 		t.Helper()
-		if u, a := m.Subscriptions(); u != usage || a != accounts {
-			t.Fatalf("subscriptions %v,%v; want %v,%v", u, a, usage, accounts)
-		}
+		u, a := m.Subscriptions()
+		require.Thatf(t, u == usage && a == accounts, "subscriptions %v,%v; want %v,%v", u, a, usage, accounts)
 	}
-	if err := m.Reload([]string{"plain"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Run(t.Context(), "plain.late", ""); err == nil {
-		t.Fatal("allowed subscription outside setup")
-	}
+	require.NoError(t, m.Reload([]string{"plain"}))
+	_, err := m.Run(t.Context(), "plain.late", "")
+	require.That(t, err != nil, "allowed subscription outside setup")
 	check(false, false)
-	if err := m.Reload([]string{"plain", "acct", "plans"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"plain", "acct", "plans"}))
 	check(true, true)
 	wait := func(account, usage string) {
 		t.Helper()
 		want := []Card{{ID: "acct.card", Title: "Account", Text: account}, {ID: "plans.card", Title: "Plan", Text: usage}}
-		deadline := time.Now().Add(2 * time.Second)
-		for !slices.EqualFunc(m.Cards(), want, Card.equal) {
-			if time.Now().After(deadline) {
-				t.Fatalf("cards %+v; want %+v", m.Cards(), want)
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitForPluginCards(t, m, want)
 	}
 	wait("1:unknown", "1:Weekly")
 	m.SetAccounts(accounts)
@@ -96,12 +95,8 @@ func TestSubscriptionSnapshots(t *testing.T) {
 	wait("empty", "2:Daily")
 
 	write(t, dir, "acct.lua", `return {id="acct",setup=function(m) m.usage.subscribe(); error("fail") end}`)
-	if err := m.Reload([]string{"acct"}); err == nil {
-		t.Fatal("accepted failed replacement")
-	}
+	require.That(t, m.Reload([]string{"acct"}) != nil, "accepted failed replacement")
 	check(false, true)
-	if err := m.Reload(nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(nil))
 	check(false, false)
 }

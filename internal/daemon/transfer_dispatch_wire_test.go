@@ -3,9 +3,7 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,6 +46,20 @@ func (w *wire) waitCompleted(t *testing.T, op *proto.OperationStatus, id string,
 	})
 }
 
+func transferFakes(history []string, gauge *drivertest.WriterGauge, buffer int) func(string) *captureRouteFake {
+	return func(id string) *captureRouteFake {
+		d := drivertest.New(drivertest.Config{Namespace: id, PublicHistory: history, ContextBytes: 65536, Gauge: gauge, Models: []driver.Model{{Provider: "p", ID: id}}})
+		return &captureRouteFake{d, make(chan driver.Binding, buffer)}
+	}
+}
+
+func fakeTransferConfig(t testing.TB, cwd string, a, b driver.Driver) daemon.Config {
+	t.Helper()
+	reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
+	require.NoError(t, err)
+	return daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
+}
+
 func TestMultiBackendDispatchHandoffWire(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -63,26 +75,12 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		pub = append(pub, fmt.Sprintf("task %02d", i), fmt.Sprintf("result %02d", i))
 	}
 	g := new(drivertest.WriterGauge)
-	mk := func(id string) *captureRouteFake {
-		return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: id, PublicHistory: pub, ContextBytes: 65536, Gauge: g, Models: []driver.Model{{Provider: "p", ID: id}}}), make(chan driver.Binding, 3)}
-	}
+	mk := transferFakes(pub, g, 3)
 	a, b := mk("a"), mk("b")
-	reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
-	require.NoError(t, e)
-	cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
-	s, e := daemon.NewLegacyFixture(cfg)
-	require.NoError(t, e)
-	defer func() {
-		if s != nil {
-			_ = s.Close()
-		}
-	}()
-	srv := httptest.NewServer(s.LocalHandler())
-	defer srv.Close()
-	f := fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
-	w := f.connect(t)
+	cfg := fakeTransferConfig(t, cwd, a, b)
+	f, stop := legacyRecoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
 	defer w.c.CloseNow()
-	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 	routes := w.routesByBackend(cwd)
 	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "new", "routeId": routes["a"], "cwd": cwd})
 	h := opened.Session.Session
@@ -134,13 +132,11 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		if sealedReads >= 0 {
 			waitFor(t, time.Second, "confirmed suffix", func() bool { s := w.snapshot(h); return len(s.Items) == 24 && s.Items[23].Text == "result 12" })
 			require.That(t, a.HistoryReads(original) == sealedReads, "stream reread sealed native source")
-			events, _ := json.Marshal(w.events)
-			require.That(t, !strings.Contains(string(events), "unverified stream content"), "unattributed delta escaped")
+			require.That(t, !strings.Contains(stringify(w.events), "unverified stream content"), "unattributed delta escaped")
 		}
 	}
-	if current, peak := g.Counts(); current != 1 || peak != 1 {
-		t.Fatal(current, peak)
-	}
+	current, peak := g.Counts()
+	require.That(t, current == 1 && peak == 1, current, peak)
 	wantCreated := 1
 	if drift {
 		wantCreated = 2
@@ -149,9 +145,8 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		t.Fatal(a.Counts(), b.Counts())
 	}
 	out := a.Dispatches()[10].Text
-	if strings.Contains(out, "not part of this logical session") || strings.Contains(out, "task 01") != drift || !strings.Contains(out, "task 11") || !strings.HasSuffix(out, "task 16") {
-		t.Fatal("return input did not contain just missing delta")
-	}
+	require.That(t, !strings.Contains(out, "not part of this logical session") && strings.Contains(out, "task 01") == drift &&
+		strings.Contains(out, "task 11") && strings.HasSuffix(out, "task 16"), "return input did not contain just missing delta")
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &opened)
 	require.That(t, opened.Session.Session == h, opened)
 	want := 36
@@ -161,11 +156,10 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	// Reopening a handle that owns a writer joins its live projection, which
 	// confirms each finished turn asynchronously; it is not reloaded for us.
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= want })
-	raw, _ := json.Marshal(snap)
 	if drift {
 		require.That(t, len(snap.Items) > 20 && snap.Items[20].HistoryGap == "native_tail_advanced", "missing external tail marker")
 	}
-	require.That(t, !strings.Contains(string(raw), "Historical reference only;") && len(snap.Items) == want, "unsafe or incomplete timeline", len(snap.Items))
+	require.That(t, !strings.Contains(stringify(snap), "Historical reference only;") && len(snap.Items) == want, "unsafe or incomplete timeline", len(snap.Items))
 	i := 0
 	for _, item := range snap.Items {
 		if item.HistoryGap == "native_tail_advanced" {
@@ -175,8 +169,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		i++
 	}
 	_ = w.c.CloseNow()
-	require.NoError(t, s.Close())
-	s = nil
+	stop()
 	store, e := catalog.Open(cfg.StateDir)
 	require.NoError(t, e)
 	gs, e := store.Segments(t.Context(), meta.LogicalID)
@@ -184,19 +177,12 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	ts, e := store.Transfers(t.Context(), meta.LogicalID)
 	require.That(t, e == nil && len(ts) == 2 && ts[0].State == "verified" && ts[1].State == "verified", "unverified ledger", e)
 	require.NoError(t, store.Close())
-	s, e = daemon.NewLegacyFixture(cfg)
-	require.NoError(t, e)
-	srv2 := httptest.NewServer(s.LocalHandler())
-	defer srv2.Close()
-	f.s = s
-	f.url = "ws" + strings.TrimPrefix(srv2.URL, "http") + proto.WSPath
-	peer := f.connect(t)
+	f, _ = legacyRecoveryDaemon(t, cfg)
+	peer := recoveryPeer(t, f)
 	defer peer.c.CloseNow()
-	peer.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 	peer.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &opened)
 	cold := peer.snapshot(opened.Session.Session)
 	require.That(t, reflect.DeepEqual(snap.Items, cold.Items), "restart changed logical timeline")
-	if writers, _ := g.Counts(); writers != 0 {
-		t.Fatal("read started a writer")
-	}
+	writers, _ := g.Counts()
+	require.That(t, writers == 0, "read started a writer")
 }

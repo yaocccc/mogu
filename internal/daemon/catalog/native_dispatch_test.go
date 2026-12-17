@@ -53,16 +53,12 @@ func TestNativeDispatchRecovery(t *testing.T) {
 			require.That(t, s.Redirect(ctx, from.ID, to.ID, []Operation{op, missing}) != nil, "partial redirect")
 			require.NoError(t, s.Redirect(ctx, from.ID, to.ID, []Operation{op}))
 			if stage != "queued" {
-				_, err = s.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", "")
-				require.NoError(t, err)
+				advanceTestOperation(t, s, op.ID, "queued", "send_attempting", "")
 			}
 			if stage == "accepted" {
-				_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "receipt", "")
-				require.NoError(t, err)
+				advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "receipt")
 			}
-			require.NoError(t, s.Close())
-			s = testStore(t, dir)
-			require.NoError(t, s.RecoverOperations(ctx))
+			s = recoverTestStore(t, s, dir)
 			old, fresh, err := s.RegisterOperation(ctx, req, raw)
 			want := map[string]string{"queued": "interrupted_unsent", "send_attempting": "unknown", "accepted": "accepted"}[stage]
 			require.That(t, err == nil && !fresh && old.LogicalID == to.ID && old.OriginID == from.ID && old.State == want, old, err)

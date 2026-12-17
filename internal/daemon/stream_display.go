@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"encoding/json"
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -140,18 +140,12 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 	d := e.Display
 	switch e.Kind {
 	case driver.StatsUpdated:
-		if d.Model != "" {
-			s.model = d.Model
-		}
+		s.model = cmp.Or(d.Model, s.model)
 		if d.ContextTokens != nil {
 			s.tokens, s.window = d.ContextTokens, d.ContextWindow
 		}
-		if d.InputTokens != nil {
-			s.input = d.InputTokens
-		}
-		if d.OutputTokens != nil {
-			s.output = d.OutputTokens
-		}
+		s.input = cmp.Or(d.InputTokens, s.input)
+		s.output = cmp.Or(d.OutputTokens, s.output)
 		s.modelCalls = max(s.modelCalls, d.ModelCalls)
 	case driver.UserUpdated, driver.MessageUpdated, driver.ToolUpdated:
 		if e.ItemID == "" || e.Kind == driver.ToolUpdated && d.ToolName == "" {
@@ -390,15 +384,11 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 		}
 		v.Running, v.HasResult, v.Error = !d.Finished, d.Finished, d.Failed
 		if d.Command != "" {
-			v.Arguments, _ = json.Marshal(map[string]string{"command": d.Command})
+			v.Arguments = marshal(map[string]string{"command": d.Command})
 		}
 	}
 	if h.segmented() {
-		v.Source, v.SegmentID = h.routes.writerInstance, h.routes.displaySegment
-		v.ID = timelineID(v.SegmentID, "item", v.ID)
-		if v.ToolID != "" {
-			v.ToolID = timelineID(v.SegmentID, "tool", v.ToolID)
-		}
+		scopeTimelineItem(&v, h.routes.writerInstance, h.routes.displaySegment)
 	}
 	base := h.streamBase()
 	items := h.state.Items

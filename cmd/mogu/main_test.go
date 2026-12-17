@@ -13,6 +13,8 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"github.com/yaocccc/mogu/internal/version"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestVersionWithoutHomeOrDaemon(t *testing.T) {
@@ -23,9 +25,7 @@ func TestVersionWithoutHomeOrDaemon(t *testing.T) {
 	var out, stderr bytes.Buffer
 	err := run([]string{"--version"}, &out, &stderr)
 	want := fmt.Sprintf("mogu %s (protocol %d)\n", version.Build(), proto.Version)
-	if err != nil || out.String() != want || stderr.Len() != 0 {
-		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
-	}
+	require.Thatf(t, err == nil && out.String() == want && stderr.Len() == 0, "version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
 }
 
 func TestCheckDoesNotOpenSession(t *testing.T) {
@@ -51,9 +51,7 @@ func TestCheckDoesNotOpenSession(t *testing.T) {
 	defer srv.Close()
 	var out, log bytes.Buffer
 	e := run([]string{"--url", "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws", "--token", "mogu_dev_mainCheckCredential0001", "--check"}, &out, &log)
-	if e != nil || !strings.Contains(out.String(), `"hostname":"fixture"`) {
-		t.Fatal(e, out.String())
-	}
+	require.That(t, e == nil && strings.Contains(out.String(), `"hostname":"fixture"`), e, out.String())
 }
 func TestUnavailableFailsBeforeTerminal(t *testing.T) {
 	t.Setenv(proto.EnvURL, "")
@@ -66,9 +64,8 @@ func TestUnavailableFailsBeforeTerminal(t *testing.T) {
 		t.Helper()
 		for _, args := range [][]string{nil, {"--check"}} {
 			var out bytes.Buffer
-			if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), want) || out.Len() != 0 {
-				t.Fatal(args, err, out.String())
-			}
+			err := run(args, &out, &out)
+			require.That(t, err != nil && strings.Contains(err.Error(), want) && out.Len() == 0, args, err, out.String())
 		}
 	}
 	// Without a preference the client locale decides the language.
@@ -77,8 +74,6 @@ func TestUnavailableFailsBeforeTerminal(t *testing.T) {
 	t.Setenv("LANG", "en_US.UTF-8")
 	expect("start mogud in another terminal first")
 	// A saved preference wins over the locale.
-	if err := os.WriteFile(filepath.Join(state, "tui.json"), []byte(`{"language":"zh"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(state, "tui.json"), []byte(`{"language":"zh"}`), 0600))
 	expect("请先在另一个终端启动 mogud")
 }

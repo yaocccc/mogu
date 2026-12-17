@@ -254,15 +254,11 @@ func (r sessionRead) aggregate(ctx context.Context) (json.RawMessage, error) {
 			continue
 		}
 		name := sessionLabel(v.ToolName)
-		if name == "" {
+		if name == "" || names == 64 && tools[name] == nil {
 			out.Partial = true
+			name = ""
 		} else if tools[name] == nil {
-			if names == 64 {
-				out.Partial = true
-				name = ""
-			} else {
-				names++
-			}
+			names++
 		}
 		t := tools[name]
 		if t == nil {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,13 +133,18 @@ func (events notifications) quiet(t *testing.T) {
 	}
 }
 
-func TestNotifyBackgroundPi(t *testing.T) {
+func heldNoticePi(t *testing.T) (edgeFixture, proto.SessionMeta, notifications) {
+	t.Helper()
 	e, events := notifyFixture(t)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "active", "/fixture-hold", m.SelectionVersion, "accepted")
+	return e, m, events
+}
+
+func TestNotifyBackgroundPi(t *testing.T) {
+	e, _, events := heldNoticePi(t)
 	e.w.c.CloseNow()
-	pid, _ := e.piCalls(t)
-	info := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
+	info := e.piControlRef(t)
 	e.control(t, info,
 		`{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`,
 		`{"type":"auto_retry_start"}`, `{"type":"agent_start"}`,
@@ -164,8 +168,7 @@ func TestNotifyPiQueue(t *testing.T) {
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "one", "/fixture-hold", m.SelectionVersion, "accepted")
 	e.submit(m.Session, e.pi, "two", "second", m.SelectionVersion, "queued")
-	pid, _ := e.piCalls(t)
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
+	e.control(t, e.piControlRef(t),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}`,
 		`{"type":"agent_settled"}`)
 	results := map[string]string{}
@@ -183,8 +186,7 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 	m := openEdgePi(e)
 	turn := func(id string) {
 		t.Helper()
-		e.submit(m.Session, e.pi, id, id, m.SelectionVersion, "accepted")
-		e.await(t, id, "completed")
+		e.submitCompleted(t, m.Session, e.pi, id, id, m.SelectionVersion)
 	}
 	set := func(on bool) {
 		t.Helper()
@@ -204,11 +206,8 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 func TestNotifyPiTerminalEvidence(t *testing.T) {
 	for _, kind := range []string{"failed", "cancelled", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
-			e, events := notifyFixture(t)
-			m := openEdgePi(e)
-			e.submit(m.Session, e.pi, "active", "/fixture-hold", m.SelectionVersion, "accepted")
-			pid, _ := e.piCalls(t)
-			info := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
+			e, m, events := heldNoticePi(t)
+			info := e.piControlRef(t)
 			switch kind {
 			case "cancelled":
 				e.w.call("session.abort", proto.SessionRef{Session: m.Session}, nil)
@@ -231,11 +230,8 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 }
 
 func TestNotifyPiDialog(t *testing.T) {
-	e, events := notifyFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "active", "/fixture-hold", m.SelectionVersion, "accepted")
-	pid, _ := e.piCalls(t)
-	info := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
+	e, m, events := heldNoticePi(t)
+	info := e.piControlRef(t)
 	const ask = `{"type":"extension_ui_request","method":"input","id":"ask","title":"pi-goui:ask-question:v1","placeholder":"{\"questions\":[{\"question\":\"Which?\",\"multiSelect\":true,\"options\":[\"a\",\"b\"]},{\"question\":\"Why?\"}]}"}`
 	e.control(t, info,
 		`{"type":"extension_ui_request","method":"input","id":"ui","title":"pi-goui:worker-settings:v1","placeholder":"private"}`,

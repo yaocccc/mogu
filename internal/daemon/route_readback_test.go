@@ -8,25 +8,20 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestReserveNativePathIsPerPiDraft(t *testing.T) {
 	cwd := t.TempDir()
 	d, err := pi.New(pi.Config{AgentDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	i := driver.Instance{Kind: "pi", Driver: d}
 	first, err := reserveNativePath(i, cwd)
-	if err != nil || !filepath.IsLocal(first) || filepath.Ext(first) != ".jsonl" {
-		t.Fatal(first, err)
-	}
-	if second, err := reserveNativePath(i, cwd); err != nil || first == second {
-		t.Fatal(second, err)
-	}
-	if path, err := reserveNativePath(driver.Instance{Kind: "codex"}, cwd); err != nil || path != "" {
-		t.Fatal(path, err)
-	}
+	require.That(t, err == nil && filepath.IsLocal(first) && filepath.Ext(first) == ".jsonl", first, err)
+	second, err := reserveNativePath(i, cwd)
+	require.That(t, err == nil && first != second, second, err)
+	path, err := reserveNativePath(driver.Instance{Kind: "codex"}, cwd)
+	require.That(t, err == nil && path == "", path, err)
 }
 
 type delayedRouteReader struct {
@@ -47,12 +42,9 @@ func TestStableSpanRetriesOnlySameCodexRange(t *testing.T) {
 	span := driver.Span{After: "a", Through: "b"}
 	d := new(delayedRouteReader)
 	data, err := readStableSpan(t.Context(), d, key, span)
-	if err != nil || data.History.Through != "b" || len(d.reads) != 2 || d.reads[0] != span || d.reads[1] != span {
-		t.Fatal(data, d.reads, err)
-	}
+	require.That(t, err == nil && data.History.Through == "b" && len(d.reads) == 2 && d.reads[0] == span && d.reads[1] == span, data, d.reads, err)
 	key.Kind = "pi"
 	d = new(delayedRouteReader)
-	if _, err := readStableSpan(t.Context(), d, key, span); !errors.Is(err, driver.ErrHistory) || len(d.reads) != 1 {
-		t.Fatal(d.reads, err)
-	}
+	_, err = readStableSpan(t.Context(), d, key, span)
+	require.That(t, errors.Is(err, driver.ErrHistory) && len(d.reads) == 1, d.reads, err)
 }

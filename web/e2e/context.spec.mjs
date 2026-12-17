@@ -1,8 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { browserFixture, pairPage, send, shot, Wire } from './helpers.mjs'
+import { browserFixture, pairPage, send, shot, pageErrors, installPlugins } from './helpers.mjs'
 
 // Pi itself has no context extension here: tests/fake_rpc.py replays this turn.
 const prompt = 'Review the current project'
@@ -21,23 +19,7 @@ const secrets = [prompt, 'Fixture prompt', 'project layout', 'inspect the projec
   'README.md', 'src/main.go', 'Directory not found', 'Run the test', 'TODO', 'SYSTEM_PRIVATE',
   'INSTRUCTIONS_PRIVATE', 'SKILL_PRIVATE', 'PATH_PRIVATE', 'SCHEMA_PRIVATE', 'AGENTS.md',
   'Unavailable: system prompt']
-const site = browserFixture(async () => {
-  const root = process.env.MOGU_E2E
-  assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
-  assert.equal(process.env.HOME, join(root, 'home'))
-  assert.equal(process.env.MOGU_STATE_DIR, join(root, 'state'))
-  const dir = join(root, 'state', 'plugins')
-  await mkdir(dir, { mode: 0o700 })
-  const code = await readFile(new URL('../../examples/plugins/context.lua', import.meta.url))
-  await writeFile(join(dir, 'context.lua'), code, { flag: 'wx', mode: 0o600 })
-  const wire = new Wire()
-  await wire.connect()
-  try {
-    await wire.call('plugins.setEnabled', { id: 'context', enabled: true })
-  } finally {
-    wire.close()
-  }
-})
+const site = browserFixture(() => installPlugins(['context']))
 
 for (const mobile of [false, true]) {
   const device = mobile ? 'mobile' : 'desktop'
@@ -48,8 +30,7 @@ for (const mobile of [false, true]) {
     })
     t.after(() => context.close())
     const page = await context.newPage()
-    const errors = []
-    page.on('pageerror', e => errors.push(String(e)))
+    const errors = pageErrors(page)
     page.setDefaultTimeout(10000)
     await pairPage(page, site.base)
     const activate = locator => mobile ? locator.tap() : locator.click()

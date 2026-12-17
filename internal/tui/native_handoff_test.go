@@ -37,56 +37,34 @@ func TestNativeHandoffHintAboveWorkingLine(t *testing.T) {
 	m.width, m.height = 80, 24
 	x.comp = completion{kind: '/', items: []compItem{{label: "/model"}}}
 	m.chooseRoute(x, "A", "")
-	if m.toast.text != "" {
-		t.Fatal("model selection opened a toast", m.toast.text)
-	}
+	require.That(t, m.toast.text == "", "model selection opened a toast", m.toast.text)
 	for _, w := range []int{80, 26} {
 		rows, cursor := m.mainView(w, m.height)
 		top := m.lay.editorTop
 		hint, working := ansi.Strip(rows[top-2]), ansi.Strip(rows[top-1])
-		if !strings.HasPrefix(hint, " 下次发送 → cx") || !strings.HasPrefix(working, " 运行中") ||
-			ansi.StringWidth(hint) != w || len(rows) != m.height || cursor == nil || cursor.Y != top+1 {
-			t.Fatalf("misaligned hint %q, working %q, cursor %+v, editor top %d", hint, working, cursor, top)
-		}
-		if m.lay.compY+m.lay.compRows != top-2 || !strings.Contains(rows[top-3], "/model") {
-			t.Fatal("completion covered the handoff hint")
-		}
+		require.Thatf(t, strings.HasPrefix(hint, " 下次发送 → cx") && strings.HasPrefix(working, " 运行中") && ansi.StringWidth(hint) == w && len(rows) == m.height && cursor != nil && cursor.Y == top+1, "misaligned hint %q, working %q, cursor %+v, editor top %d", hint, working, cursor, top)
+		require.That(t, m.lay.compY+m.lay.compRows == top-2 && strings.Contains(rows[top-3], "/model"), "completion covered the handoff hint")
 	}
 	rows, cursor := m.mainView(50, 6)
-	if !strings.HasPrefix(ansi.Strip(rows[0]), " 下次发送 → cx") ||
-		!strings.HasPrefix(ansi.Strip(rows[1]), " 运行中") || cursor == nil || cursor.Y != 2 {
-		t.Fatal("compact layout displaced the editor", rows, cursor)
-	}
+	require.That(t, strings.HasPrefix(ansi.Strip(rows[0]), " 下次发送 → cx") && strings.HasPrefix(ansi.Strip(rows[1]), " 运行中") && cursor != nil && cursor.Y == 2, "compact layout displaced the editor", rows, cursor)
 	m.chooseRoute(x, "B", "")
-	if m.handoffHint(x) != "" {
-		t.Fatal("hint survived switching back")
-	}
+	require.That(t, m.handoffHint(x) == "", "hint survived switching back")
 	m.chooseRoute(x, "A", "")
 	x.snapshot.Meta.Source = "cx"
-	if m.handoffHint(x) != "" {
-		t.Fatal("hint survived arrival on target")
-	}
+	require.That(t, m.handoffHint(x) == "", "hint survived arrival on target")
 }
 
 func TestNativeRouteLocalChoiceAndFrozenSubmit(t *testing.T) {
 	m, x := nativeRouteFixture()
 	for _, id := range []string{"A", "B", "A"} {
-		if m.chooseRoute(x, id, "") != nil || x.footer.setting || x.meta().SelectedRoute != id || x.snapshot.Meta.SelectedRoute != "B" || x.logicalID != "S" || x.session != "source" {
-			t.Fatal("picker touched the session or sent a request", id)
-		}
-		if id == "B" && (routedIntent(x, false) != "steer" || routedIntent(x, true) != "followUp") {
-			t.Fatal("switching back disabled native input")
-		}
+		require.That(t, m.chooseRoute(x, id, "") == nil && !(x.footer.setting) && x.meta().SelectedRoute == id && x.snapshot.Meta.SelectedRoute == "B" && x.logicalID == "S" && x.session == "source", "picker touched the session or sent a request", id)
+		require.That(t, !(id == "B" && (routedIntent(x, false) != "steer" || routedIntent(x, true) != "followUp")), "switching back disabled native input")
 	}
-	if routedIntent(x, false) != "next" || routedIntent(x, true) != "next" {
-		t.Fatal("handoff would steer the previous writer")
-	}
+	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next", "handoff would steer the previous writer")
 	images := []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	p := m.submitStep(x, x.meta().SelectedRoute, 7, "next", "question", "question", images).p.(proto.SubmitParams)
 	m.chooseRoute(x, "B", "")
-	if !p.LocalRoute || p.Thinking != "high" || p.RouteID != "A" || *p.ExpectedSelectionVersion != 7 || p.Text != "question" || !slices.Equal(p.Images, images) {
-		t.Fatal(p)
-	}
+	require.That(t, p.LocalRoute && p.Thinking == "high" && p.RouteID == "A" && *p.ExpectedSelectionVersion == 7 && p.Text == "question" && slices.Equal(p.Images, images), p)
 }
 
 func TestNativeRouteReattachFromReceipt(t *testing.T) {
@@ -99,14 +77,10 @@ func TestNativeRouteReattachFromReceipt(t *testing.T) {
 	m.cur = other
 	s := proto.OperationStatus{LogicalID: "S", TargetLogicalID: "T", OperationID: op, State: "completed", Seq: 8}
 	cmd, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, tab: x.id, op: op}, Frame: proto.Frame{Result: raw(s)}})
-	if err != nil || cmd == nil || x.logicalID != "T" || !x.opening || x.session != "" || x.editor.Value() != "unrelated draft" || len(x.uncertain) != 0 || m.cur != other || len(m.tabs) != 2 {
-		t.Fatal("failed to reattach only the submitting tab", err)
-	}
+	require.That(t, err == nil && cmd != nil && x.logicalID == "T" && x.opening && x.session == "" && x.editor.Value() == "unrelated draft" && len(x.uncertain) == 0 && m.cur == other && len(m.tabs) == 2, "failed to reattach only the submitting tab", err)
 	// A concurrent open for the source may complete after the receipt lookup.
 	_, err = m.response(client.Message{Tag: request{method: proto.MethodSessionOpen, tab: x.id, logicalID: "S"}, Frame: proto.Frame{Result: raw(proto.SessionOpened{Session: proto.SessionInfo{Session: "old", LogicalID: "S"}})}})
-	if err != nil || x.logicalID != "T" || !x.opening || x.session != "" {
-		t.Fatal("late source open displaced target", err)
-	}
+	require.That(t, err == nil && x.logicalID == "T" && x.opening && x.session == "", "late source open displaced target", err)
 }
 
 func TestNativeRouteEarlyApprovalAndRefusal(t *testing.T) {
@@ -117,26 +91,20 @@ func TestNativeRouteEarlyApprovalAndRefusal(t *testing.T) {
 	x.editor.SetValue("new [image1]")
 	x.images = []view.Image{{Data: "AQ==", MimeType: "image/png"}}
 	s := proto.OperationStatus{LogicalID: "S", TargetLogicalID: "T", OperationID: r.op, State: "send_attempting", Seq: 3}
-	if event(m, proto.EventSessionOperationChanged, s) == nil || x.logicalID != "T" || x.switchOp != r.op || x.oldSession != "source" || len(x.unsent) != 1 {
-		t.Fatal("target unavailable before acknowledgement")
-	}
+	require.That(t, event(m, proto.EventSessionOperationChanged, s) != nil && x.logicalID == "T" && x.switchOp == r.op && x.oldSession == "source" && len(x.unsent) == 1, "target unavailable before acknowledgement")
 	x.session = "target"
 	v := snapshot("target")
 	v.Meta.LogicalID = "T"
 	v.Meta.PendingOperations = []proto.OperationStatus{s}
 	v.Meta.Dialogs = []proto.Dialog{{ID: "approval", Method: "confirm", Title: "Proceed?"}}
 	_, err := m.response(client.Message{Tag: request{method: proto.MethodSessionSubscribe, session: "target", tab: x.id}, Frame: proto.Frame{Result: raw(v)}})
-	if err != nil || !x.canAnswer() || x.ask.session != "target" || x.oldSession != "source" {
-		t.Fatal("approval was not attached to target", err)
-	}
+	require.That(t, err == nil && x.canAnswer() && x.ask.session == "target" && x.oldSession == "source", "approval was not attached to target", err)
 	s.State, s.Reason, s.Seq = "failed", "not_accepted", 8
 	cmd, err := m.response(client.Message{Tag: r, Frame: proto.Frame{Result: raw(s)}})
 	if err != nil || cmd == nil || x.logicalID != "S" || x.switchOp != "" || x.session != "" || x.ask != nil || x.editor.Value() != "first [image1]\n\nnew [image2]" || len(x.images) != 2 || x.images[0] != image || x.images[1].Data != "AQ==" || x.localRoute != "A" {
 		t.Fatal("negative receipt lost submitted or subsequent input", x.editor.Value(), x.images, err)
 	}
-	if event(m, proto.EventSessionOperationChanged, s) != nil || len(x.images) != 2 {
-		t.Fatal("duplicate refusal restored draft again")
-	}
+	require.That(t, event(m, proto.EventSessionOperationChanged, s) == nil && len(x.images) == 2, "duplicate refusal restored draft again")
 }
 
 func TestNativeRouteLateRefusalAndStopIsolation(t *testing.T) {
@@ -169,9 +137,7 @@ func TestNativeRouteSourceCancellationAfterSwitch(t *testing.T) {
 	m.cur = other
 	s.State, s.Seq = "cancelled", 8
 	event(m, proto.EventSessionOperationChanged, s)
-	if other.editor.Value() != "" || x.editor.Value() != "second" || x.logicalID != "T" || x.switchOp != first.op || len(x.unsent) != 1 {
-		t.Fatal("source cancellation restored input to the wrong tab")
-	}
+	require.That(t, other.editor.Value() == "" && x.editor.Value() == "second" && x.logicalID == "T" && x.switchOp == first.op && len(x.unsent) == 1, "source cancellation restored input to the wrong tab")
 }
 
 func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
@@ -192,18 +158,14 @@ func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
 		var p proto.SubmitParams
 		f := req(t, d)
 		require.NoError(t, json.Unmarshal(f.Params, &p))
-		if f.Method != proto.MethodSessionSubmit || !p.LocalRoute || p.Session != "h" || p.Intent != "next" || p.RouteID != "A" || p.Thinking != "low" || p.Text != body || x.logicalID != "L" {
-			t.Fatal(f.Method, p)
-		}
+		require.That(t, f.Method == proto.MethodSessionSubmit && p.LocalRoute && p.Session == "h" && p.Intent == "next" && p.RouteID == "A" && p.Thinking == "low" && p.Text == body && x.logicalID == "L", f.Method, p)
 		inputs = append(inputs, proto.OperationStatus{OperationID: p.OperationID, RouteID: p.RouteID, LogicalID: "L", TargetLogicalID: "T", State: "queued", Seq: 2})
 	}
 	foreign := inputs[0]
 	foreign.OperationID, foreign.State, foreign.Seq = "peer", "accepted", 5
 	drain(t, m, event(m, proto.EventSessionOperationChanged, foreign))
 	noRequest(t, d)
-	if x.logicalID != "L" || x.session != "h" {
-		t.Fatal("followed another client's receipt")
-	}
+	require.That(t, x.logicalID == "L" && x.session == "h", "followed another client's receipt")
 	x.editor.SetValue("next draft")
 	inputs[0].State, inputs[0].Seq = "accepted", 5
 	d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
@@ -235,9 +197,7 @@ func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
 		t.Fatal("expected native user message and local queued preview", x.items())
 	}
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 4, Meta: &proto.SessionMeta{Busy: false}}))
-	if x.snapshot.Revision != target.Revision || !x.meta().Busy {
-		t.Fatal("old patch affected target")
-	}
+	require.That(t, x.snapshot.Revision == target.Revision && x.meta().Busy, "old patch affected target")
 	inputs[1].State, inputs[1].Seq = "cancelled", 8
 	drain(t, m, event(m, proto.EventSessionOperationChanged, inputs[1]))
 	require.That(t, x.editor.Value() == "two\n\nnext draft" && len(x.unsent) == 0, "moved queue lost author input")

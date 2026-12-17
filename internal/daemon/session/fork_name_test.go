@@ -57,7 +57,7 @@ func TestCreateNumberedForkProjectScope(t *testing.T) {
 				require.NoError(t, os.WriteFile(local, summaryFixture(cwd, "[5]Original", "", "same project"), 0600))
 				want = "[6]Original"
 			}
-			fork, err := CreateNumberedFork(root, path, "original", cwd, "Original", "selected", snapshot)
+			fork, err := createNumberedTestFork(root, path, "original", cwd, "Original", "selected", snapshot)
 			require.Thatf(t, err == nil && fork.Name == want, "project-scoped fork: %+v %v; want %q", fork, err, want)
 		})
 	}
@@ -65,7 +65,7 @@ func TestCreateNumberedForkProjectScope(t *testing.T) {
 
 func TestCreateNumberedForkRequiresProject(t *testing.T) {
 	path, snapshot := forkSource(t)
-	if _, err := CreateNumberedFork(t.TempDir(), path, "original", "", "Original", "selected", snapshot); err == nil {
+	if _, err := createNumberedTestFork(t.TempDir(), path, "original", "", "Original", "selected", snapshot); err == nil {
 		t.Fatal("missing project silently fell back to a global scan")
 	}
 	files, err := os.ReadDir(filepath.Dir(path))
@@ -75,29 +75,29 @@ func TestCreateNumberedForkRequiresProject(t *testing.T) {
 func TestCreateNumberedForkObservesRenames(t *testing.T) {
 	path, snapshot := forkSource(t)
 	root := t.TempDir()
-	first, err := CreateNumberedFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
+	first, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
 	require.NoError(t, err)
 	file, err := os.OpenFile(first.Path, os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)
 	_, err = file.WriteString("{\"type\":\"session_info\",\"name\":\"[9]Original\"}\n")
 	closeErr := file.Close()
 	require.Thatf(t, err == nil && closeErr == nil, "rename: %v %v", err, closeErr)
-	next, err := CreateNumberedFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
+	next, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
 	require.Thatf(t, err == nil && next.Name == "[10]Original", "fork numbering ignored external rename: %+v %v", next, err)
 }
 
 func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 	path, snapshot := forkSource(t)
 	root := t.TempDir() // Also exercises sessions opened outside the configured root.
-	first, err := CreateNumberedFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
+	first, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
 	require.Thatf(t, err == nil && first.Name == "[1]Original", "first: %+v %v", first, err)
-	nested, err := CreateNumberedFork(root, first.Path, first.ID, first.Cwd, first.Name, "selected", first.Entries)
+	nested, err := createNumberedTestFork(root, first.Path, first.ID, first.Cwd, first.Name, "selected", forkEntries(t, first))
 	require.Thatf(t, err == nil && nested.Name == "[2]Original", "nested: %+v %v", nested, err)
 	var wg sync.WaitGroup
 	results := make(chan Fork, 3)
 	for i := 0; i < 3; i++ {
 		wg.Go(func() {
-			fork, err := CreateNumberedFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
+			fork, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
 			if err != nil {
 				t.Error(err)
 				return
@@ -114,7 +114,7 @@ func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 	for i := 3; i <= 5; i++ {
 		require.Thatf(t, names[fmt.Sprintf("[%d]Original", i)], "unexpected names: %v", names)
 	}
-	list, err := listSessions(filepath.Dir(path), "", nil, nil)
+	list, err := listSessions(filepath.Dir(path), "")
 	require.NoError(t, err)
 	for _, saved := range list {
 		delete(names, saved.Name)

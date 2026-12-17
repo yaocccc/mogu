@@ -20,9 +20,7 @@ func TestCodemodeCallHierarchyAndUnknownFields(t *testing.T) {
 	for _, want := range []string{"Running script", "Script", "Tool calls", "#1 · read · ⋯ running", "durationMs: 12.5 ms", "Arguments\noffset: 3\npath: 中文.go", "COMPLETE_RESULT", "deep", "retained", "id: 9", "#2 · bash · ✗ error", "Error\nfirst\nsecond", "plain text", "other: kept", "partial\n\n  output"} {
 		require.Thatf(t, strings.Contains(text, want), "missing %q: %s", want, text)
 	}
-	if colors["#1 · read · ⋯ running"] != theme.Warning || colors["#2 · bash · ✗ error"] != theme.Error || colors["first\nsecond"] != theme.Error {
-		t.Fatal(colors)
-	}
+	require.That(t, colors["#1 · read · ⋯ running"] == theme.Warning && colors["#2 · bash · ✗ error"] == theme.Error && colors["first\nsecond"] == theme.Error, colors)
 	require.That(t, !strings.Contains(text, "Script finished"), text)
 }
 
@@ -38,9 +36,8 @@ func TestCodemodeEnvelopePreservesOutputAndExactCallMetadata(t *testing.T) {
 	require.Thatf(t, !strings.Contains(text, "Output:") && strings.Count(text, "Script completed") == 1, "executor envelope duplicated: %s", text)
 	// Ordinary script output resembling the envelope is never partially eaten.
 	item.Text = "Script completed\nWall time unknown seconds\nOutput:\nkept"
-	if got := strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n"); !strings.Contains(got, item.Text) {
-		t.Fatal(got)
-	}
+	got := strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n")
+	require.That(t, strings.Contains(got, item.Text), got)
 }
 
 func TestCodemodePreservesUnexpectedCallValues(t *testing.T) {

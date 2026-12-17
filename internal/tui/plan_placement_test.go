@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -52,9 +53,7 @@ func TestPlanHiddenWithoutPlugin(t *testing.T) {
 
 func TestPluginPlanPlacement(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		focusLive(t, m, d, "a")
+		m, d, _ := wideSideFixture(t, right)
 		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 			meta.Plan = []view.PlanStep{{ID: "a", Goal: "alpha goal", Status: "pending"}}
 		})
@@ -169,9 +168,7 @@ func TestPlanFollowsSessionAndExpiry(t *testing.T) {
 
 func TestTodosStayAtBottomAcrossSidebarChanges(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		tb := focusLive(t, m, d, "a")
+		m, _, tb := wideSideFixture(t, right)
 		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "floating"})
 		tb.snapshot.Meta.Plan = []view.PlanStep{{Goal: "完成", Status: "completed"}, {Goal: "稍后", Status: "pending"}, {Goal: "当前", Status: "in_progress"}}
 		// Only the collapsed header includes the in-progress step, numbered by
@@ -411,10 +408,7 @@ func TestTodosBottomBelowQueuedMessages(t *testing.T) {
 		status := m.lay.editorTop - 1
 		require.That(t, g.active && g.x == 1 && g.h == h && g.y+g.h == status, g, status)
 		// The running step is 2nd: 2/3, collapsed with its goal and no joiner.
-		title := "⌄ 2/3"
-		if h == 1 {
-			title = "› 2/3 进行中的事"
-		}
+		title := render.Variant(h == 1, "› 2/3 进行中的事", "⌄ 2/3")
 		require.That(t, queued >= 0 && queued < g.y && strings.TrimSpace(rows[g.y]) == title, queued, rows[g.y])
 		require.That(t, strings.TrimSpace(rows[status]) != "" && strings.HasPrefix(rows[g.y], " "+title) && strings.HasPrefix(rows[status], " "), rows[status])
 		// The arrow shares the list markers' column.

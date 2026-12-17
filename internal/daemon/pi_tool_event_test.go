@@ -29,9 +29,7 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 		for _, data := range batch {
 			e, record, ok := pirpc.DecodeActorEvent([]byte(data))
 			ref, valid := pirpc.DecodeEvent([]byte(data))
-			if valid != ok || !reflect.DeepEqual(e, ref) {
-				t.Fatalf("classification differs for %s: %+v vs %+v", data, e, ref)
-			}
+			require.Thatf(t, valid == ok && reflect.DeepEqual(e, ref), "classification differs for %s: %+v vs %+v", data, e, ref)
 			if ok {
 				records = append(records, record)
 				raw = append(raw, []byte(data))
@@ -39,9 +37,7 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 		}
 		a, _ := got.ApplyActorRecords(records, &live, now, nil)
 		b, _ := want.ApplyActorBatch(raw, &replay, now, nil)
-		if a != b || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(live, replay) {
-			t.Fatalf("shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
-		}
+		require.Thatf(t, a == b && reflect.DeepEqual(got, want) && reflect.DeepEqual(live, replay), "shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
 	}
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"x",`
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`

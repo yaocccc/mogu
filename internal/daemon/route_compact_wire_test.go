@@ -36,8 +36,7 @@ func TestCodexCompactColdAndLive(t *testing.T) {
 		require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == m.NativeID && s.Items[0].Text == "CLI input" && s.Items[n].Role == "compaction", s)
 	}
 	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "thread/compact/start") == 2 && e.cxCount(t, "turn/start") == 0 && e.cxCount(t, "create") == 0, "wrong native calls")
-	e.submit(m.Session, e.cx, "after", "after compact", m.SelectionVersion, "accepted")
-	e.await(t, "after", "completed")
+	e.submitCompleted(t, m.Session, e.cx, "after", "after compact", m.SelectionVersion)
 }
 
 func TestCodexCompactBusyAndAbort(t *testing.T) {
@@ -56,8 +55,7 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 		proto.MethodSessionClose:   proto.SessionCloseParams{Session: m.Session},
 		proto.MethodSessionSubmit:  proto.SubmitParams{Session: m.Session, OperationID: "overlap", Intent: "next", RouteID: e.cx, Text: "overlap", ExpectedSelectionVersion: &m.SelectionVersion},
 	} {
-		err := e.w.wait(e.w.send(method, params), nil)
-		require.That(t, err != nil && err.Code == proto.CodeBusy, method, err)
+		e.w.fails(proto.CodeBusy, method, params)
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, BindingEpoch: &meta.BindingEpoch}, nil)
 	require.That(t, e.w.wait(id, nil) != nil, "interruption reported success")
@@ -90,8 +88,7 @@ func TestCodexCompactLegacyTimeline(t *testing.T) {
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
 	// The cold resume verifies the full current segment against its checkpoint.
-	e.submit(m.Session, e.cx, "resume", "after compact", v, "accepted")
-	e.await(t, "resume", "completed")
+	e.submitCompleted(t, m.Session, e.cx, "resume", "after compact", v)
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1, "unexpected compact count")
 }
 

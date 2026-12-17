@@ -27,26 +27,32 @@ type clientTrace struct {
 	Final   proto.Snapshot `json:"final"`
 }
 
+func decodedWireEvents[T any](t testing.TB, frames []proto.Frame, event string) []T {
+	t.Helper()
+	var out []T
+	for _, f := range frames {
+		if f.Event == event {
+			var v T
+			require.NoError(t, json.Unmarshal(f.Data, &v))
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func checkClientTrace(t *testing.T, tr clientTrace) {
 	t.Helper()
-	clone := func() proto.Snapshot {
-		var s proto.Snapshot
-		require.NoError(t, json.Unmarshal([]byte(stringify(tr.Initial)), &s))
-		return s
-	}
-	s := clone()
+	var s proto.Snapshot
+	require.NoError(t, json.Unmarshal([]byte(stringify(tr.Initial)), &s))
 	gap := len(tr.Patches) / 2
-	if len(tr.Patches) < 4 || tr.Final.Meta.BindingEpoch <= s.Meta.BindingEpoch || tr.Final.Meta.Source == s.Meta.Source {
-		t.Fatal("trace has no binding transition")
-	}
+	require.That(t, len(tr.Patches) >= 4 && tr.Final.Meta.BindingEpoch > s.Meta.BindingEpoch && tr.Final.Meta.Source != s.Meta.Source, "trace has no binding transition")
 	rich := false
 	for i, p := range tr.Patches {
 		require.That(t, p.Session == s.Meta.Session, "patch for another session")
 		if i == gap {
 			before := stringify(s)
-			if err := s.Apply(tr.Patches[i+1]); !errors.Is(err, proto.ErrResync) || stringify(s) != before {
-				t.Fatal("gap mutated the snapshot or didn't request resync")
-			}
+			err := s.Apply(tr.Patches[i+1])
+			require.That(t, errors.Is(err, proto.ErrResync) && stringify(s) == before, "gap mutated the snapshot or didn't request resync")
 		}
 		require.NoError(t, s.Apply(p))
 		if p.Items != nil {
@@ -84,13 +90,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.Source == "pi" && it.Text == "third task" }) && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "assistant"
 	})
 	tr.Final = observer.snapshot(h)
-	for _, ev := range observer.events {
-		if ev.Event == proto.EventSessionPatch {
-			var p proto.Patch
-			require.NoError(t, json.Unmarshal(ev.Data, &p))
-			tr.Patches = append(tr.Patches, p)
-		}
-	}
+	tr.Patches = decodedWireEvents[proto.Patch](t, observer.events, proto.EventSessionPatch)
 	checkClientTrace(t, tr)
 	if os.Getenv("MOGU_EXPORT_CLIENT_TRACE") == "1" {
 		// Fixed file in the outer sandbox, never a caller-supplied output path.

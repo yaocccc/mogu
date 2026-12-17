@@ -16,19 +16,20 @@ async function setup() {
   return { i18n, ui, prefs, ext }
 }
 
+async function dialog() {
+  const env = await setup()
+  const { mount } = await import('@vue/test-utils')
+  const Modal = (await import('./SettingsModal.vue')).default
+  const w = mount(Modal, { attachTo: document.body })
+  await flush()
+  const option = (row: string, label: string) =>
+    w.findAll(row + ' [role="radio"]').find((b) => b.text() === label)!
+  return { ...env, w, option }
+}
+
 beforeEach(() => vi.useRealTimers())
 
 describe('settings dialog', () => {
-  async function dialog() {
-    const env = await setup()
-    const { mount } = await import('@vue/test-utils')
-    const Modal = (await import('./SettingsModal.vue')).default
-    const w = mount(Modal, { attachTo: document.body })
-    await flush()
-    const option = (row: string, label: string) =>
-      w.findAll(row + ' [role="radio"]').find((b) => b.text() === label)!
-    return { ...env, w, option }
-  }
 
   it('saves each choice the moment it is clicked; closing keeps it', async () => {
     const { i18n, ui, prefs, w, option } = await dialog()
@@ -80,15 +81,11 @@ describe('settings dialog', () => {
   })
 
   it('shows one group at a time and switches using tabs', async () => {
-    const env = await setup()
-    const { mount } = await import('@vue/test-utils')
-    const Modal = (await import('./SettingsModal.vue')).default
-    const ids = env.ext.settingsSections().map((s) => s.id)
+    const { ext, w } = await dialog()
+    const ids = ext.settingsSections().map((s) => s.id)
     expect(ids.slice(0, 1)).toEqual(['appearance'])
     expect(ids).toContain('connection')
 
-    const w = mount(Modal, { attachTo: document.body })
-    await flush()
     const tabs = w.findAll('[role="tab"]')
     expect(tabs.map((b) => b.attributes('data-testid'))).toEqual(ids.map((id) => 'settings-tab-' + id))
     const shown = () => w.findAll('[data-section]').map((s) => s.attributes('data-section'))
@@ -150,11 +147,7 @@ describe('settings commands', () => {
   })
 
   it('the theme picker switches to any theme', async () => {
-    const { ui } = await setup()
-    const { mount } = await import('@vue/test-utils')
-    const Modal = (await import('./SettingsModal.vue')).default
-    const w = mount(Modal, { attachTo: document.body })
-    await flush()
+    const { ui, w } = await dialog()
     const { THEMES } = await import('@/styles/themes')
     for (const th of THEMES) {
       await w.find(`[data-theme-option="${th.id}"]`).trigger('click')

@@ -117,18 +117,11 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 			return apply(m), true
 		}
 		o, ok := p.chosen()
-		if !ok {
+		move, known := map[string]int{"space": 0, "[": -1, "]": 1}[ch]
+		if !ok || !known {
 			return nil, false
 		}
-		switch ch {
-		case "space":
-			return activate(m, o.value, 0), true
-		case "[":
-			return activate(m, o.value, -1), true
-		case "]":
-			return activate(m, o.value, 1), true
-		}
-		return nil, false
+		return activate(m, o.value, move), true
 	}
 	m.refreshDashboardSettings(p, "")
 	m.push(p)

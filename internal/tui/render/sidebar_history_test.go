@@ -28,16 +28,12 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 			start, inner := SidebarContentBounds(tc.width, false)
 			for i := 0; i < layout.HistoryCount; i++ {
 				row := rows[layout.HistoryStart+i]
-				if strings.Contains(row, "38;2;"+workbenchAccent(theme)) || strings.Contains(row, "\x1b[1m") {
-					t.Fatalf("hover changed the foreground of row %d: %q", i, row)
-				}
+				require.Thatf(t, !strings.Contains(row, "38;2;"+workbenchAccent(theme)) && !strings.Contains(row, "\x1b[1m"), "hover changed the foreground of row %d: %q", i, row)
 				require.Thatf(t, ansi.Strip(row) == ansi.Strip(idle[layout.HistoryStart+i]) && ansi.StringWidth(row) == tc.width, "hover changed text or width of row %d", i)
 				lit := backgroundCells(row, cardBackground(theme))
 				for column := range tc.width {
 					want := i+layout.HistoryOffset == hover && column >= start && column < start+inner
-					if lit[column] != want {
-						t.Fatalf("width %d hover %d row %d column %d: background %v", tc.width, hover, i, column, lit[column])
-					}
+					require.Thatf(t, lit[column] == want, "width %d hover %d row %d column %d: background %v", tc.width, hover, i, column, lit[column])
 				}
 				require.Thatf(t, i+layout.HistoryOffset == hover || row == idle[layout.HistoryStart+i], "row %d restyled without hover", i)
 				require.Thatf(t, stripBackground(row, cardBackground(theme)) == idle[layout.HistoryStart+i], "row %d foreground differs apart from background: %q", i, row)
@@ -80,12 +76,8 @@ func TestSidebarHistoryViewport(t *testing.T) {
 			require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, row)
 		}
 		if width == 32 {
-			if !strings.Contains(rows[layout.HistoryStart], "│   third") || !strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "│   sixth") || strings.Contains(ansi.Strip(raw), "second") {
-				t.Fatal("viewport ordinal or offset mismatch")
-			}
-			if !strings.Contains(rows[layout.HistoryStart], "│") || !strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃") {
-				t.Fatal("scrollbar does not indicate bottom position")
-			}
+			require.That(t, strings.Contains(rows[layout.HistoryStart], "│   third") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "│   sixth") && !strings.Contains(ansi.Strip(raw), "second"), "viewport ordinal or offset mismatch")
+			require.That(t, strings.Contains(rows[layout.HistoryStart], "│") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃"), "scrollbar does not indicate bottom position")
 		}
 		require.That(t, width != 12 || strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "…"), "long history name not truncated")
 	}
@@ -109,9 +101,7 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 			for i := 0; i < layout.HistoryCount; i++ {
 				require.That(t, strings.Contains(rows[layout.HistoryStart+i*SidebarHistoryRows], ctx.History[i]), "history row mismatch")
 			}
-			if layout.NewRow != layout.HistoryStart+layout.HistoryCount*SidebarHistoryRows+1 || (layout.HistoryStart-1 < height-1 && strings.Contains(rows[layout.HistoryStart-1], "──")) {
-				t.Fatal("new session must follow history with spacing and no lower separator")
-			}
+			require.That(t, layout.NewRow == layout.HistoryStart+layout.HistoryCount*SidebarHistoryRows+1 && !(layout.HistoryStart-1 < height-1 && strings.Contains(rows[layout.HistoryStart-1], "──")), "new session must follow history with spacing and no lower separator")
 		}
 		require.That(t, !strings.Contains(strings.Join(rows, "\n"), "open card"), "offscreen open session rendered in a separate block")
 	}
@@ -123,20 +113,14 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 		row := func(state string, frame int) string { return sidebarHistoryRow(title, width, 2, state, frame) }
 		idle := ansi.Strip(row("", 0))
 		for frame := 0; frame <= 32; frame++ {
-			if got := ansi.Strip(row("working", frame)); got != idle {
-				t.Fatalf("working title shifted at width %d frame %d: %q", width, frame, got)
-			}
-			if width >= 4 && (row("input", frame) != row("input", 0) || ansi.Strip(row("input", frame)) != "?"+idle[1:]) {
-				t.Fatal("waiting marker moved or changed the title")
-			}
+			got := ansi.Strip(row("working", frame))
+			require.Thatf(t, got == idle, "working title shifted at width %d frame %d: %q", width, frame, got)
+			require.That(t, width < 4 || row("input", frame) == row("input", 0) && ansi.Strip(row("input", frame)) == "?"+idle[1:], "waiting marker moved or changed the title")
 		}
 	}
-	if got := workingTitle(title, 0); !strings.HasPrefix(got, workbenchStyle("修", workbenchMuted, false)) || got == workingTitle(title, 12) {
-		t.Fatal("dim band did not move")
-	}
-	if workingTitle(title, 19) != workbenchStyle(title, workbenchText, false) || workingTitle(title, 26) != workingTitle(title, 0) {
-		t.Fatal("sweep did not pause at normal brightness and repeat")
-	}
+	got := workingTitle(title, 0)
+	require.That(t, strings.HasPrefix(got, workbenchStyle("修", workbenchMuted, false)) && got != workingTitle(title, 12), "dim band did not move")
+	require.That(t, workingTitle(title, 19) == workbenchStyle(title, workbenchText, false) && workingTitle(title, 26) == workingTitle(title, 0), "sweep did not pause at normal brightness and repeat")
 }
 
 func TestSidebarThreadIndentationBounded(t *testing.T) {

@@ -20,13 +20,11 @@ func TestOpenWithoutNativeScopeNeverAttemptsCreation(t *testing.T) {
 	// An invalid scope fails before even starting the metadata process.
 	d := new(Driver)
 	req := driver.OpenRequest{CWD: t.TempDir(), Epoch: 1}
-	if b, err := d.Open(t.Context(), req); b != nil || !errors.Is(err, driver.ErrCreateNotWritten) {
-		t.Fatalf("creation failure: binding=%v err=%v", b, err)
-	}
+	b, err := d.Open(t.Context(), req)
+	require.Thatf(t, b == nil && errors.Is(err, driver.ErrCreateNotWritten), "creation failure: binding=%v err=%v", b, err)
 	req.Resume = &driver.NativeKey{Kind: "codex", ID: "old"}
-	if b, err := d.Open(t.Context(), req); b != nil || err == nil || errors.Is(err, driver.ErrCreateNotWritten) {
-		t.Fatalf("resume failure: binding=%v err=%v", b, err)
-	}
+	b, err = d.Open(t.Context(), req)
+	require.Thatf(t, b == nil && err != nil && !errors.Is(err, driver.ErrCreateNotWritten), "resume failure: binding=%v err=%v", b, err)
 }
 
 type rig struct {
@@ -153,9 +151,8 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	require.That(t, e == nil && len(z.Entries) == 1 && z.Next == "" && z.Entries[0] != p.Entries[0], z, e)
 	rec, e := b.Send(ctx, input("hello"))
 	require.That(t, e == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, e)
-	if ev := waitKind(t, b, driver.MessageUpdated); ev.TurnID != rec.TurnID {
-		t.Fatal(ev)
-	}
+	ev := waitKind(t, b, driver.MessageUpdated)
+	require.That(t, ev.TurnID == rec.TurnID, ev)
 	end := waitKind(t, b, driver.TurnEnded)
 	require.That(t, end.Text == "", end)
 	hist, e := r.d.ReadHistory(ctx, k, driver.Span{})
@@ -181,17 +178,15 @@ func TestNativePrefixEvidence(t *testing.T) {
 			bad.Fingerprint = "changed"
 			wrong := in
 			wrong.PrefixStart = &bad
-			if rec, e := b.Send(ctx, wrong); e == nil || rec.State != driver.NotWritten {
-				t.Fatal(rec, e)
-			}
-			rec, e := b.Send(ctx, in)
+			rec, e := b.Send(ctx, wrong)
+			require.That(t, e != nil && rec.State == driver.NotWritten, rec, e)
+			rec, e = b.Send(ctx, in)
 			require.That(t, e == nil && rec.State == driver.Accepted && rec.MessageID != "", rec, e)
 			waitKind(t, b, driver.TurnEnded)
 			h, row, e := r.d.ReadAcceptedInput(ctx, k, rec)
 			require.That(t, e == nil && h.Fingerprint == before.Fingerprint && row.Text == in.Text, h, row, e)
-			if _, e = r.d.RecoverReceipt(ctx, k, "other-turn", rec.MessageID); e == nil {
-				t.Fatal("accepted mismatched receipt")
-			}
+			_, e = r.d.RecoverReceipt(ctx, k, "other-turn", rec.MessageID)
+			require.That(t, e != nil, "accepted mismatched receipt")
 			require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "inject") == 0, "duplicate injection or prompt")
 		})
 	}
@@ -204,22 +199,19 @@ func TestNativeSteerAbortUnknown(t *testing.T) {
 	in := input("first")
 	rec, e := b.Send(ctx, in)
 	require.NoError(t, e)
-	if ok, e := b.ConfirmIdle(ctx); e != nil || ok {
-		t.Fatal(ok, e)
-	}
+	ok, e := b.ConfirmIdle(ctx)
+	require.That(t, e == nil && !ok, ok, e)
 	in.Intent = "steer"
 	in.Text = "second"
 	in.Thinking = "low"
-	if got, e := b.Send(ctx, in); e == nil || got.State != driver.NotWritten {
-		t.Fatal(got, e)
-	}
-	in.Thinking = "high"
 	got, e := b.Send(ctx, in)
+	require.That(t, e != nil && got.State == driver.NotWritten, got, e)
+	in.Thinking = "high"
+	got, e = b.Send(ctx, in)
 	require.That(t, e == nil && got.TurnID == rec.TurnID, got, e)
 	require.NoError(t, b.Stop(ctx))
-	if ev := waitKind(t, b, driver.TurnEnded); ev.TurnID != rec.TurnID || ev.Text != "interrupted" {
-		t.Fatal(ev)
-	}
+	ev := waitKind(t, b, driver.TurnEnded)
+	require.That(t, ev.TurnID == rec.TurnID && ev.Text == "interrupted", ev)
 	r.config(t, `{"lostTurnAck":true}`)
 	in.Intent = "next"
 	lost, e := b.Send(ctx, in)

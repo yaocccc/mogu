@@ -14,16 +14,12 @@ import (
 func TestMainColumnCappedAndCentered(t *testing.T) { bothSides(t, testMainColumn) }
 
 func testMainColumn(t *testing.T, right bool) {
-	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
-	focusLive(t, m, d, "a")
+	m, _, _ := wideSideFixture(t, right)
 	m.update(tea.WindowSizeMsg{Width: 220, Height: 36})
 	typeText(t, m, "draft")
 	rowsFit(t, m)
 	l := m.lay
-	if l.paneW != 220-l.sideW || l.mainW != mainColumnWidth(l.paneW) || l.mainX != l.paneX+(l.paneW-l.mainW)/2 {
-		t.Fatalf("layout %+v", l)
-	}
+	require.Thatf(t, l.paneW == 220-l.sideW && l.mainW == mainColumnWidth(l.paneW) && l.mainX == l.paneX+(l.paneW-l.mainW)/2, "layout %+v", l)
 	rows := rowsOf(m)
 	top := -1
 	for i, r := range rows {
@@ -35,9 +31,7 @@ func testMainColumn(t *testing.T, right bool) {
 	box := ansi.Cut(rows[top], l.mainX, l.mainX+l.mainW)
 	require.Thatf(t, strings.HasPrefix(box, "┌") && strings.HasSuffix(box, "┐"), "input box does not span the column: %q", box)
 	for _, x := range []int{l.paneX, l.paneX + l.paneW - 1} {
-		if ansi.Cut(rows[top], x, x+1) != " " {
-			t.Fatalf("margin cell %d is not blank: %q", x, rows[top])
-		}
+		require.Thatf(t, ansi.Cut(rows[top], x, x+1) == " ", "margin cell %d is not blank: %q", x, rows[top])
 	}
 	c := m.View().Cursor
 	require.Thatf(t, c != nil && c.X >= l.mainX && c.X < l.mainX+l.mainW, "cursor %+v outside the column %d+%d", c, l.mainX, l.mainW)
@@ -60,7 +54,6 @@ func TestMainColumnNarrowUnchanged(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	screen(m)
-	if l := m.lay; l.mainX != l.paneX || l.mainW != l.paneW || l.paneW != 90 {
-		t.Fatalf("layout %+v", l)
-	}
+	l := m.lay
+	require.Thatf(t, l.mainX == l.paneX && l.mainW == l.paneW && l.paneW == 90, "layout %+v", l)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,15 +79,11 @@ func TestEventBatchesBoundedFIFO(t *testing.T) {
 		largest = max(largest, len(batch))
 		got = append(got, batch...)
 	}
-	if largest != eventBatchLimit || !reflect.DeepEqual(got, want) {
-		t.Fatalf("largest batch=%d, delivered=%d, want %d ordered events", largest, len(got), len(want))
-	}
-	if _, ok := <-c.Events(); ok {
-		t.Fatal("batch delivery duplicated an event in Events")
-	}
-	if !errors.Is(c.Err(), terminal) {
-		t.Fatalf("lost final failure: %v", c.Err())
-	}
+	require.Thatf(t, largest == eventBatchLimit && reflect.DeepEqual(got, want), "largest batch=%d, delivered=%d, want %d ordered events", largest, len(got), len(want))
+	_, ok := <-c.Events()
+	require.That(t, !ok, "batch delivery duplicated an event in Events")
+	err := c.Err()
+	require.Thatf(t, errors.Is(err, terminal), "lost final failure: %v", err)
 }
 
 func TestEventBatchesByteLimitAndOversizedSingleton(t *testing.T) {
@@ -106,33 +103,25 @@ func TestEventBatchesByteLimitAndOversizedSingleton(t *testing.T) {
 		c.incoming <- e
 	}
 	close(c.incoming)
-	if first, ok := readEventBatch(t, c); !ok || !reflect.DeepEqual(first, []Event{warmup}) {
-		t.Fatal("warmup event changed")
-	}
+	first, ok := readEventBatch(t, c)
+	require.That(t, ok && reflect.DeepEqual(first, []Event{warmup}), "warmup event changed")
 	var saved [][]Event
 	at := 0
 	for _, count := range []int{2, 1, 1, 1} {
 		batch, ok := readEventBatch(t, c)
-		if !ok || len(batch) != count || !reflect.DeepEqual(batch, want[at:at+count]) {
-			t.Fatalf("byte boundary at event %d: length=%d, want %d", at, len(batch), count)
-		}
+		require.Thatf(t, ok && len(batch) == count && reflect.DeepEqual(batch, want[at:at+count]), "byte boundary at event %d: length=%d, want %d", at, len(batch), count)
 		require.That(t, len(batch[0].Data) <= 0 || &batch[0].Data[0] == &want[at].Data[0], "batch copied its payload instead of only its headers")
 		saved = append(saved, batch)
 		at += count
 	}
-	if _, ok := readEventBatch(t, c); ok {
-		t.Fatal("stream did not close after the tail")
-	}
-	var retained []Event
-	for _, batch := range saved {
-		retained = append(retained, batch...)
-	}
-	require.That(t, reflect.DeepEqual(retained, want), "subsequent queue removals mutated a previously delivered batch")
+	_, ok = readEventBatch(t, c)
+	require.That(t, !ok, "stream did not close after the tail")
+	require.That(t, reflect.DeepEqual(slices.Concat(saved...), want), "subsequent queue removals mutated a previously delivered batch")
 }
 
 func TestEventBatchesDoesNotWaitToFill(t *testing.T) {
 	c := eventLoopFixture(t, true)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		e := Event{Data: json.RawMessage(fmt.Sprint(i))}
 		c.incoming <- e
 		batch, ok := readEventBatch(t, c)
@@ -147,40 +136,33 @@ func TestEventBatchesDoesNotWaitToFill(t *testing.T) {
 
 func TestEventBatchesAndEventsUseSameQueue(t *testing.T) {
 	c := eventLoopFixture(t, true)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		c.incoming <- Event{Data: json.RawMessage(fmt.Sprint(i))}
 	}
 	close(c.incoming)
 	// Consumers should choose one API. Alternating here specifically verifies
 	// that a single-event read invalidates the cached batch's queue prefix.
-	if e := <-c.Events(); string(e.Data) != "0" {
-		t.Fatalf("first event = %s", e.Data)
-	}
+	e := <-c.Events()
+	require.Thatf(t, string(e.Data) == "0", "first event = %s", e.Data)
 	batch, ok := readEventBatch(t, c)
 	require.Thatf(t, ok && len(batch) == 3, "remaining batch length=%d", len(batch))
 	for i, e := range batch {
-		if string(e.Data) != fmt.Sprint(i+1) {
-			t.Fatalf("batch repeated or skipped event %d: %s", i+1, e.Data)
-		}
+		require.Thatf(t, string(e.Data) == fmt.Sprint(i+1), "batch repeated or skipped event %d: %s", i+1, e.Data)
 	}
-	if _, ok := readEventBatch(t, c); ok {
-		t.Fatal("batch stream did not close")
-	}
-	if _, ok := <-c.Events(); ok {
-		t.Fatal("single-event stream did not close")
-	}
+	_, ok = readEventBatch(t, c)
+	require.That(t, !ok, "batch stream did not close")
+	_, ok = <-c.Events()
+	require.That(t, !ok, "single-event stream did not close")
 }
 
 func TestEventLoopLegacyClientWithoutBatchChannel(t *testing.T) {
 	c := eventLoopFixture(t, false)
 	c.incoming <- Event{Data: json.RawMessage("legacy")}
 	close(c.incoming)
-	if e := <-c.Events(); string(e.Data) != "legacy" {
-		t.Fatal("legacy event delivery changed")
-	}
-	if _, ok := <-c.Events(); ok {
-		t.Fatal("legacy event channel did not close")
-	}
+	e := <-c.Events()
+	require.That(t, string(e.Data) == "legacy", "legacy event delivery changed")
+	_, ok := <-c.Events()
+	require.That(t, !ok, "legacy event channel did not close")
 }
 
 func TestEventBatchesStopClosesBothOutputs(t *testing.T) {
@@ -196,8 +178,7 @@ func TestEventBatchesStopClosesBothOutputs(t *testing.T) {
 			break
 		}
 	}
-	if _, ok := <-c.Events(); ok {
-		t.Fatal("stop left the single-event output open")
-	}
+	_, ok := <-c.Events()
+	require.That(t, !ok, "stop left the single-event output open")
 	require.That(t, errors.Is(c.Err(), failure), "stop discarded the terminal diagnosis")
 }

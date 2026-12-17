@@ -48,6 +48,13 @@ const shown = (page: { vm: unknown }) => ((page.vm as { s: { items: Item[] } }).
 
 const recording = (revision: number, text: string) => ({ id: 'rec-0', revision, items: [{ id: 'r' + revision, role: 'assistant', text }] })
 
+/** The tab is subscribed again with this snapshot. */
+async function resubscribed(tab: Tab, next: Tab['snapshot']) {
+  tab.snapshot = next
+  tab.phase = 'ready'
+  await nextTick()
+}
+
 /** The connection drops and opens again; sessions resubscribe later. */
 async function reconnect(tab: Tab) {
   transport.connection.state = 'reconnecting'
@@ -68,9 +75,7 @@ describe('Worker task page across a reconnect', () => {
 
     await reconnect(tab)
     expect(call).toHaveBeenCalledTimes(1) // not before the new subscription
-    tab.snapshot = snap(1, [batch()])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [batch()]))
     expect(call).toHaveBeenCalledTimes(2)
     expect(call.mock.calls[1]).toEqual([Methods.SessionWorkerTranscript, { session: 's', id: 'rec-0', revision: 0, bindingEpoch: 1 }])
     expect(shown(page)).not.toContain('old content') // no mixing with the old read
@@ -87,9 +92,7 @@ describe('Worker task page across a reconnect', () => {
   it('drops a reply of the old connection that arrives after the reconnect', async () => {
     const { page, call, pending, tab } = setup()
     await reconnect(tab)
-    tab.snapshot = snap(1, [batch()])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [batch()]))
     expect(call).toHaveBeenCalledTimes(2)
     pending[0].resolve(recording(9, 'stale reply'))
     await flush(10)
@@ -105,9 +108,7 @@ describe('Worker task page across a reconnect', () => {
     pending[0].resolve(recording(5, 'old content'))
     await flush(10)
     await reconnect(tab)
-    tab.snapshot = snap(2, [batch()])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(2, [batch()]))
     expect(call).toHaveBeenCalledTimes(1)
     expect(page.get('[data-testid="worker-page"]').attributes('data-incomplete')).toBe('true')
     expect(page.text()).toContain('open the task again')
@@ -127,9 +128,7 @@ describe('Worker task page across a reconnect', () => {
     const { page, call, tab } = setup()
     await reconnect(tab)
     tab.logicalId = 'other'
-    tab.snapshot = snapshot('s', 3, [batch()], { bindingEpoch: 1, logicalId: 'other' })
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snapshot('s', 3, [batch()], { bindingEpoch: 1, logicalId: 'other' }))
     expect(call).toHaveBeenCalledTimes(1)
     expect(page.get('[data-testid="worker-reason"]').text()).toContain('open the task again')
     page.unmount()
@@ -149,9 +148,7 @@ describe('Worker task page across a reconnect', () => {
   it.each([true, false])('retires instead of following a replacement recording (reconnect: %s)', async (renew) => {
     const { page, call, pending, tab } = setup()
     if (renew) await reconnect(tab)
-    tab.snapshot = snap(1, [tasks('rec-B')])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [tasks('rec-B')]))
     pending[0].resolve({ ...recording(2, 'wrong conversation'), id: 'rec-B' })
     await vi.advanceTimersByTimeAsync(500)
     expect(call).toHaveBeenCalledTimes(1)
@@ -195,9 +192,7 @@ describe('Worker task page across a reconnect', () => {
     const { page, call, tab } = setup(legacy)
     expect(call).toHaveBeenCalledTimes(1)
     await reconnect(tab)
-    tab.snapshot = snap(1, [batch({ details: { kind: 'worker-ui', tasks: [{ title: 'B' }, { title: 'A' }] } as never })])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [batch({ details: { kind: 'worker-ui', tasks: [{ title: 'B' }, { title: 'A' }] } as never })]))
     expect(call).toHaveBeenCalledTimes(1)
     expect(page.get('[data-testid="worker-reason"]').text()).toContain('open the task again')
     page.unmount()
@@ -210,9 +205,7 @@ describe('Worker task page across a reconnect', () => {
     pending[0].resolve(recording(3, 'original'))
     await flush()
     await reconnect(tab)
-    tab.snapshot = snap(1, [legacy])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [legacy]))
     expect(call.mock.calls[1][1]).toEqual({ session: 's', id: 'rec-0', revision: 0, bindingEpoch: 1 })
     page.unmount()
   })
@@ -220,9 +213,7 @@ describe('Worker task page across a reconnect', () => {
   it('retires the page when the tool call is gone or the tab now shows another handle', async () => {
     const { page, call, tab } = setup()
     await reconnect(tab)
-    tab.snapshot = snap(1, [batch({ id: 'w1', toolId: 'tool-other' })])
-    tab.phase = 'ready'
-    await nextTick()
+    await resubscribed(tab, snap(1, [batch({ id: 'w1', toolId: 'tool-other' })]))
     expect(call).toHaveBeenCalledTimes(1)
     expect(page.find('[data-testid="worker-reason"]').text()).toContain('open the task again')
     page.unmount()

@@ -34,9 +34,8 @@ func TestSidebarFooterButtonsWithoutUsage(t *testing.T) {
 		m.opts.SidebarRight = right
 		focusLive(t, m, d, "a")
 		y, daemon, gap, end := footerCells(t, m)
-		if row := lastRow(m); !strings.Contains(row, "●") || strings.ContainsAny(row, "☰⚙") {
-			t.Fatalf("footer %q", row)
-		}
+		row := lastRow(m)
+		require.Thatf(t, strings.Contains(row, "●") && !(strings.ContainsAny(row, "☰⚙")), "footer %q", row)
 		require.That(t, m.footerTarget(daemon, y) == footerDaemon && m.footerTarget(end, y) == "" && m.footerTarget(gap, y) == "", "footer targets")
 		// No plans: hovering never arms the usage detail.
 		require.That(t, m.trackUsageHover(gap, y) == nil && !m.usageHover.on, "usage hover without plans")
@@ -45,9 +44,7 @@ func TestSidebarFooterButtonsWithoutUsage(t *testing.T) {
 		require.That(t, m.top() == nil, "gap opened a popup")
 		// The former settings cell opens nothing.
 		clickAt(t, m, end, y)
-		if m.top() != nil {
-			t.Fatalf("footer end opened %+v", m.top())
-		}
+		require.Thatf(t, m.top() == nil, "footer end opened %+v", m.top())
 		// The daemon selector lists the current daemon as a two-line card
 		// (name, then address and status) and a separate add button.
 		clickAt(t, m, daemon, y)
@@ -108,9 +105,7 @@ func TestSidebarFooterConnectionState(t *testing.T) {
 // With plugin meters, only their cells arm the detail.
 func TestSidebarFooterUsageHoverOnlyOnUsage(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		focusLive(t, m, d, "a")
+		m, _, _ := wideSideFixture(t, right)
 		setFooter(m, fixtureFooter())
 		y, daemon, _, _ := footerCells(t, m)
 		for _, x := range []int{daemon} {
@@ -119,20 +114,6 @@ func TestSidebarFooterUsageHoverOnlyOnUsage(t *testing.T) {
 		ux, _ := usageRow(t, m)
 		require.That(t, m.footerTarget(ux, y) == footerUsage && m.trackUsageHover(ux, y) != nil && m.usageHover.on, "usage cells did not arm the detail")
 	})
-}
-
-// The full-screen sidebar of narrow terminals: the footer end opens nothing.
-func TestSidebarFooterFullScreen(t *testing.T) {
-	m, d := wideFixture(t)
-	focusLive(t, m, d, "a")
-	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.sideFocus = true
-	y, _, _, end := footerCells(t, m)
-	require.That(t, m.lay.fullSide, "not full screen")
-	clickAt(t, m, end, y)
-	if p := m.top(); p != nil {
-		t.Fatalf("footer end opened %+v", p)
-	}
 }
 
 // The footer stays usable without dismissing a pending request.
@@ -144,9 +125,8 @@ func TestSidebarFooterKeepsDialog(t *testing.T) {
 	y, daemon, _, end := footerCells(t, m)
 	clickAt(t, m, end, y)
 	clickAt(t, m, daemon, y)
-	if p := m.top(); p == nil || p.tag != "daemon" || q == nil || m.cur.ask != q {
-		t.Fatal("footer menu should open without discarding the answer draft")
-	}
+	p := m.top()
+	require.That(t, p != nil && p.tag == "daemon" && q != nil && m.cur.ask == q, "footer menu should open without discarding the answer draft")
 }
 
 // daemonState is the open daemon menu's state.
@@ -212,9 +192,7 @@ func TestSidebarDaemonMenuAnchored(t *testing.T) {
 			g, st, rows := daemonBox(t, m)
 			require.Thatf(t, g.screen && g.y+g.h == y && g.x >= 0 && g.x+g.w <= m.width, "width %d: menu %+v not above footer row %d", width, g, y)
 			require.Thatf(t, (right || g.x <= daemon) && (!right || g.x+g.w >= end+1), "width %d: menu %+v not on the selector side", width, g)
-			if !strings.Contains(rows[1], "DAEMON") || !strings.Contains(rows[cardRow(st, 0)], "Current daemon") || !strings.Contains(rows[cardRow(st, 0)+1], "online") || !strings.Contains(rows[addRow(st)], "+ Add daemon") {
-				t.Fatalf("width %d: menu rows %q", width, rows)
-			}
+			require.Thatf(t, strings.Contains(rows[1], "DAEMON") && strings.Contains(rows[cardRow(st, 0)], "Current daemon") && strings.Contains(rows[cardRow(st, 0)+1], "online") && strings.Contains(rows[addRow(st)], "+ Add daemon"), "width %d: menu rows %q", width, rows)
 			// A click on the covered sidebar rows stays in the menu.
 			clickBox(t, m, g, 1, 1)
 			require.That(t, m.top() != nil && m.cur == cur, "click passed through the menu")
@@ -234,26 +212,41 @@ func TestSidebarDaemonMenuAnchored(t *testing.T) {
 			clickAt(t, m, daemon, y)
 			screen(m)
 			clickAt(t, m, end, y)
-			if m.top() != nil {
-				t.Fatalf("footer end left %+v open", m.top())
-			}
+			require.Thatf(t, m.top() == nil, "footer end left %+v open", m.top())
 			noRequest(t, d)
 		}
 	})
 }
 
-// Without a visible sidebar the menu falls back to an ordinary popup.
+// The full-screen sidebar of narrow terminals: the footer end opens nothing.
+// Without a visible sidebar the menu falls back to an ordinary popup, which
+// opens the pairing form too.
 func TestSidebarDaemonMenuNarrowFallback(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sideFocus = true
-	y, daemon, _, _ := footerCells(t, m)
-	clickAt(t, m, daemon, y)
-	g, st, rows := daemonBox(t, m)
-	require.Thatf(t, !m.lay.popup.screen && g.active && !m.sideFocus && strings.Contains(rows[addRow(st)], "+"), "fallback popup %+v %q", g, rows)
-	press(t, m, key(tea.KeyEscape))
-	require.That(t, m.top() == nil, "Esc did not close")
+	y, _, _, end := footerCells(t, m)
+	require.That(t, m.lay.fullSide, "not full screen")
+	clickAt(t, m, end, y)
+	p := m.top()
+	require.Thatf(t, p == nil, "footer end opened %+v", p)
+	for _, add := range []bool{false, true} {
+		m.sideFocus = true
+		y, daemon, _, _ := footerCells(t, m)
+		clickAt(t, m, daemon, y)
+		g, st, rows := daemonBox(t, m)
+		require.Thatf(t, !m.lay.popup.screen && g.active && !m.sideFocus && strings.Contains(rows[addRow(st)], "+"), "fallback popup %+v %q", g, rows)
+		if add {
+			press(t, m, key(tea.KeyUp)) // wraps to the add button
+			press(t, m, key(tea.KeyEnter))
+			pairForm(t, m)
+			break
+		}
+		press(t, m, key(tea.KeyEscape))
+		require.That(t, m.top() == nil, "Esc did not close")
+	}
+	noRequest(t, d)
 }
 
 // The add button opens the pairing form; a saved card without a remembered
@@ -283,9 +276,7 @@ func TestSidebarDaemonMenuAddOpensPairing(t *testing.T) {
 		g, st, _ = daemonBox(t, m)
 		clickBox(t, m, g, 3, cardRow(st, 1)+1)
 		f = pairForm(t, m)
-		if f.values[pairFieldAddress] != "wss://box:7777/mogu" || f.focus != pairFieldPIN || !strings.Contains(f.message, "pair again") {
-			t.Fatalf("saved card %+v", f)
-		}
+		require.Thatf(t, f.values[pairFieldAddress] == "wss://box:7777/mogu" && f.focus == pairFieldPIN && strings.Contains(f.message, "pair again"), "saved card %+v", f)
 		noRequest(t, d)
 	})
 }
@@ -293,29 +284,21 @@ func TestSidebarDaemonMenuAddOpensPairing(t *testing.T) {
 // Many saved daemons scroll; the add button stays below the list, outside
 // the scrolled window, and never covers or moves with the cards.
 func TestSidebarDaemonMenuAddStaysFixed(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	for _, u := range []string{"ws://a1:1", "ws://a2:1", "ws://a3:1", "ws://a4:1", "ws://a5:1", "ws://a6:1", "ws://a7:1", "ws://a8:1"} {
 		require.NoError(t, config.AddDaemonBookmark(u))
 	}
 	m.openDaemonMenu()
 	g, st, rows := daemonBox(t, m)
-	if st.entries() != 9 || st.count >= 9 || !strings.Contains(rows[1], "9") || !strings.Contains(rows[addRow(st)], "+ Add daemon") {
-		t.Fatalf("long list %+v %q", st, rows)
-	}
+	require.Thatf(t, st.entries() == 9 && st.count < 9 && strings.Contains(rows[1], "9") && strings.Contains(rows[addRow(st)], "+ Add daemon"), "long list %+v %q", st, rows)
 	for i := 0; i < 8; i++ {
 		press(t, m, key(tea.KeyDown))
 	}
 	g2, st, rows := daemonBox(t, m)
-	if st.selected != 8 || st.top == 0 || g2.h != g.h || !strings.Contains(rows[cardRow(st, 8)], "a8:1") || !strings.Contains(rows[addRow(st)], "+ Add daemon") {
-		t.Fatalf("scrolled %+v %q", st, rows)
-	}
+	require.Thatf(t, st.selected == 8 && st.top != 0 && g2.h == g.h && strings.Contains(rows[cardRow(st, 8)], "a8:1") && strings.Contains(rows[addRow(st)], "+ Add daemon"), "scrolled %+v %q", st, rows)
 	// The wheel moves through the cards too.
 	m.update(tea.MouseWheelMsg{X: daemonScreenX(m, g2, 3), Y: g2.y + 3, Button: tea.MouseWheelUp})
-	if st.selected != 7 {
-		t.Fatalf("wheel selection %d", st.selected)
-	}
+	require.Thatf(t, st.selected == 7, "wheel selection %d", st.selected)
 	clickBox(t, m, g2, 3, addRow(st))
 	pairForm(t, m)
 	noRequest(t, d)
@@ -324,9 +307,7 @@ func TestSidebarDaemonMenuAddStaysFixed(t *testing.T) {
 // An invalid address is refused locally with a fixed message and nothing is
 // saved; Esc returns to the menu.
 func TestSidebarDaemonMenuRejectsAndCancels(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	called := false
 	m.pairDaemon = func(context.Context, string, string, string, func(string)) (string, error) {
 		called = true
@@ -341,30 +322,12 @@ func TestSidebarDaemonMenuRejectsAndCancels(t *testing.T) {
 	f := pairForm(t, m)
 	require.Thatf(t, f.failed && !f.busy() && !strings.Contains(screen(m), "SECRET") && !called, "invalid link accepted: %+v", f)
 	press(t, m, key(tea.KeyEscape))
-	if st := daemonState(t, m); st.selected != st.entries() {
-		t.Fatalf("cancel did not return to the add button: %+v", st)
-	}
+	st := daemonState(t, m)
+	require.Thatf(t, st.selected == st.entries(), "cancel did not return to the add button: %+v", st)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil, "Esc did not close the menu")
-	if saved, err := config.DaemonBookmarks(); err != nil || len(saved) != 0 {
-		t.Fatalf("saved %v %v", saved, err)
-	}
-	noRequest(t, d)
-}
-
-// The narrow fallback popup opens the pairing form too.
-func TestSidebarDaemonMenuAddNarrow(t *testing.T) {
-	m, d := wideFixture(t)
-	focusLive(t, m, d, "a")
-	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.sideFocus = true
-	y, daemon, _, _ := footerCells(t, m)
-	clickAt(t, m, daemon, y)
-	screen(m)
-	require.That(t, !m.lay.popup.screen, "not the fallback popup")
-	press(t, m, key(tea.KeyUp)) // wraps to the add button
-	press(t, m, key(tea.KeyEnter))
-	pairForm(t, m)
+	saved, err := config.ReadPreferences().DaemonBookmarks()
+	require.Thatf(t, err == nil && len(saved) == 0, "saved %v %v", saved, err)
 	noRequest(t, d)
 }
 
@@ -382,9 +345,7 @@ func TestSidebarDaemonNameKeyboard(t *testing.T) {
 		require.Thatf(t, strings.Contains(rows[cardRow(st, 0)], "⋯"), "focused card has no ⋯: %q", rows)
 		press(t, m, key(tea.KeyRight))
 		_, st, rows = daemonBox(t, m)
-		if st.more != 0 || !strings.Contains(strings.Join(rows, "\n"), "Name") || strings.Contains(strings.Join(rows, "\n"), "Delete") {
-			t.Fatalf("current daemon actions %+v %q", st, rows)
-		}
+		require.Thatf(t, st.more == 0 && strings.Contains(strings.Join(rows, "\n"), "Name") && !strings.Contains(strings.Join(rows, "\n"), "Delete"), "current daemon actions %+v %q", st, rows)
 		press(t, m, key(tea.KeyLeft))
 		require.That(t, st.more == -1 && m.top() != nil, "left did not close the actions")
 		press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
@@ -394,9 +355,7 @@ func TestSidebarDaemonNameKeyboard(t *testing.T) {
 		typeText(t, m, "构建机")
 		press(t, m, key(tea.KeyEnter))
 		aliases, err := config.DaemonAliases()
-		if err != nil || aliases[m.daemonKey()] != "构建机" || !strings.HasSuffix(m.daemonKey(), "/ws") {
-			t.Fatalf("aliases %v %v key %q", aliases, err, m.daemonKey())
-		}
+		require.Thatf(t, err == nil && aliases[m.daemonKey()] == "构建机" && strings.HasSuffix(m.daemonKey(), "/ws"), "aliases %v %v key %q", aliases, err, m.daemonKey())
 		if _, _, rows := daemonBox(t, m); !strings.Contains(strings.Join(rows, "\n"), "构建机") {
 			t.Fatalf("menu not reopened with the name: %q", rows)
 		}
@@ -434,18 +393,14 @@ func TestSidebarDaemonNameKeyboard(t *testing.T) {
 // the current endpoint is not listed as a second, unconnected daemon;
 // invalid names are refused and not echoed.
 func TestSidebarDaemonNameSavedMouse(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	require.NoError(t, config.AddDaemonBookmark("ws://box:7777"))
 	require.NoError(t, config.AddDaemonBookmark(m.daemonURL))
 	y, daemon, _, _ := footerCells(t, m)
 	clickAt(t, m, daemon, y)
 	g, st, rows := daemonBox(t, m)
 	require.Thatf(t, st.entries() == 2 && strings.Contains(rows[1], "2"), "current endpoint listed twice: %+v %q", st, rows)
-	if strings.Contains(rows[cardRow(st, 1)], "⋯") {
-		t.Fatalf("⋯ shown before hover: %q", rows[cardRow(st, 1)])
-	}
+	require.Thatf(t, !strings.Contains(rows[cardRow(st, 1)], "⋯"), "⋯ shown before hover: %q", rows[cardRow(st, 1)])
 	hoverBox(m, g, 4, cardRow(st, 1))
 	if _, _, rows = daemonBox(t, m); !strings.Contains(rows[cardRow(st, 1)], "⋯") {
 		t.Fatalf("hover did not reveal ⋯: %q", rows[cardRow(st, 1)])
@@ -463,9 +418,8 @@ func TestSidebarDaemonNameSavedMouse(t *testing.T) {
 		t.Fatalf("invalid name: %+v toast %q", p, m.toast.text)
 	}
 	press(t, m, key(tea.KeyEscape))
-	if a, _ := config.DaemonAliases(); len(a) != 0 {
-		t.Fatalf("invalid name saved: %v", a)
-	}
+	a, _ := config.DaemonAliases()
+	require.Thatf(t, len(a) == 0, "invalid name saved: %v", a)
 	if st := daemonState(t, m); st.selected != 1 {
 		t.Fatalf("cancel did not return to the card: %+v", st)
 	}
@@ -473,9 +427,7 @@ func TestSidebarDaemonNameSavedMouse(t *testing.T) {
 	typeText(t, m, "box")
 	press(t, m, key(tea.KeyEnter))
 	_, st, rows = daemonBox(t, m)
-	if !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rows[cardRow(st, 1)]), "│")), "box") || !strings.Contains(rows[cardRow(st, 1)+1], "box:7777 · needs pairing") {
-		t.Fatalf("saved name not shown: %q", rows)
-	}
+	require.Thatf(t, strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rows[cardRow(st, 1)]), "│")), "box") && strings.Contains(rows[cardRow(st, 1)+1], "box:7777 · needs pairing"), "saved name not shown: %q", rows)
 	require.That(t, m.daemonName() == "", "naming a saved address named the current daemon")
 	noRequest(t, d)
 }
@@ -483,9 +435,7 @@ func TestSidebarDaemonNameSavedMouse(t *testing.T) {
 // Delete from a saved card's ⋯ asks first; cancel keeps everything, and
 // confirming removes exactly that address and its name.
 func TestSidebarDaemonDelete(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	for _, u := range []string{"ws://a:1", "ws://b:1"} {
 		require.NoError(t, config.AddDaemonBookmark(u))
 	}
@@ -494,23 +444,20 @@ func TestSidebarDaemonDelete(t *testing.T) {
 	}
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyDown), key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter))
-	if p := m.top(); p == nil || p.tag != "daemon-delete" || !strings.Contains(p.message, "ws://a:1") {
-		t.Fatalf("confirm %+v", p)
-	}
+	p := m.top()
+	require.Thatf(t, p != nil && p.tag == "daemon-delete" && strings.Contains(p.message, "ws://a:1"), "confirm %+v", p)
 	press(t, m, key(tea.KeyEscape))
 	if st := daemonState(t, m); st.entries() != 3 || st.selected != 1 {
 		t.Fatalf("cancel changed the menu: %+v", st)
 	}
-	if saved, _ := config.DaemonBookmarks(); len(saved) != 2 {
+	if saved, _ := config.ReadPreferences().DaemonBookmarks(); len(saved) != 2 {
 		t.Fatalf("cancel deleted: %v", saved)
 	}
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter))
 	typeText(t, m, "y")
-	saved, _ := config.DaemonBookmarks()
+	saved, _ := config.ReadPreferences().DaemonBookmarks()
 	aliases, _ := config.DaemonAliases()
-	if len(saved) != 1 || saved[0] != "ws://b:1" || aliases["ws://a:1/ws"] != "" || aliases["ws://b:1/ws"] != "B" || aliases[m.daemonKey()] != "Here" {
-		t.Fatalf("after delete %v %v", saved, aliases)
-	}
+	require.Thatf(t, len(saved) == 1 && saved[0] == "ws://b:1" && aliases["ws://a:1/ws"] == "" && aliases["ws://b:1/ws"] == "B" && aliases[m.daemonKey()] == "Here", "after delete %v %v", saved, aliases)
 	if st := daemonState(t, m); st.entries() != 2 || !strings.Contains(m.toast.text, "deleted") {
 		t.Fatalf("menu after delete %+v toast %q", st, m.toast.text)
 	}
@@ -519,9 +466,7 @@ func TestSidebarDaemonDelete(t *testing.T) {
 
 // A lost connection keeps the name and address; the card only says offline.
 func TestSidebarDaemonMenuOffline(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	m.info.Hostname, m.info.Version, m.info.Protocol = "cc", "0.1.0", 1
 	m.info.StartedAt = time.Now().Add(-3 * time.Hour).UnixMilli()
 	m.running = []proto.SessionInfo{{Status: proto.StatusWorking}}
@@ -536,17 +481,13 @@ func TestSidebarDaemonMenuOffline(t *testing.T) {
 	m.openDaemonMenu()
 	_, st, rows := daemonBox(t, m)
 	s := strings.Join(rows, "\n")
-	if !strings.Contains(rows[cardRow(st, 0)], "cc") || !strings.Contains(rows[cardRow(st, 0)+1], "offline") || strings.Contains(s, "3h") || strings.Contains(s, "running") || strings.Contains(s, "PID") {
-		t.Fatalf("offline menu %q", rows)
-	}
+	require.Thatf(t, strings.Contains(rows[cardRow(st, 0)], "cc") && strings.Contains(rows[cardRow(st, 0)+1], "offline") && !strings.Contains(s, "3h") && !strings.Contains(s, "running") && !strings.Contains(s, "PID"), "offline menu %q", rows)
 	_ = d
 }
 
 // A short terminal still fits the menu above the footer with the add button.
 func TestSidebarDaemonMenuShortTerminal(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
+	m, d := wideEnglishFixture(t)
 	for i := 1; i <= 10; i++ {
 		require.NoError(t, config.AddDaemonBookmark(fmt.Sprintf("ws://a%d:1", i)))
 	}
@@ -554,8 +495,6 @@ func TestSidebarDaemonMenuShortTerminal(t *testing.T) {
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyUp)) // the add button
 	g, st, rows := daemonBox(t, m)
-	if !g.screen || g.y < 0 || g.y+g.h > m.height-1 || st.count < 1 || st.count >= st.entries() || !strings.Contains(rows[addRow(st)], "+ Add daemon") {
-		t.Fatalf("short menu %+v %+v %q", g, st, rows)
-	}
+	require.Thatf(t, g.screen && g.y >= 0 && g.y+g.h <= m.height-1 && st.count >= 1 && st.count < st.entries() && strings.Contains(rows[addRow(st)], "+ Add daemon"), "short menu %+v %+v %q", g, st, rows)
 	noRequest(t, d)
 }

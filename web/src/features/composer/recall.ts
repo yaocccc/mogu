@@ -1,5 +1,5 @@
 import type { Item } from '@/protocol/types'
-import { cleanText } from '@/features/notices/notice'
+import { cleanText } from '@/lib/format'
 
 export interface Recall {
   entries: string[] // original draft, then distinct user messages, newest first

@@ -6,24 +6,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // loadExamples loads the shipped examples into a fresh manager.
 func loadExamples(t *testing.T, ids ...string) *Manager {
 	t.Helper()
-	dir := t.TempDir()
+	m, dir := newTestManager(t)
 	for _, id := range ids {
 		code, err := os.ReadFile("../../../examples/plugins/" + id + ".lua")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		write(t, dir, id+".lua", string(code))
 	}
-	m := New(dir, nil)
-	t.Cleanup(m.Close)
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	return m
 }
 
@@ -31,17 +27,13 @@ func loadExamples(t *testing.T, ids ...string) *Manager {
 func run(t *testing.T, m *Manager, name, args string, want Result) {
 	t.Helper()
 	r, err := m.Run(context.Background(), name, args)
-	if err != nil || r != want {
-		t.Fatalf("%s %q = %+v %v, want %+v", name, args, r, err, want)
-	}
+	require.Thatf(t, err == nil && r == want, "%s %q = %+v %v, want %+v", name, args, r, err, want)
 }
 
 func card(t *testing.T, m *Manager) string {
 	t.Helper()
 	c := m.Cards()
-	if len(c) != 1 {
-		t.Fatalf("cards %+v", c)
-	}
+	require.Thatf(t, len(c) == 1, "cards %+v", c)
 	return c[0].Text
 }
 
@@ -50,9 +42,8 @@ func TestExamplesLoadTogether(t *testing.T) {
 	m := loadExamples(t, "todo", "devFlow", "plan")
 	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
 		"todo.todo", "todo.todo_clear"}
-	if got := m.Commands(); !slices.Equal(got, want) {
-		t.Fatalf("commands %v", got)
-	}
+	got := m.Commands()
+	require.Thatf(t, slices.Equal(got, want), "commands %v", got)
 	if got := len(m.Cards()); got != 1 {
 		t.Fatalf("cards %d", got)
 	}
@@ -68,21 +59,16 @@ func TestExamplePlanPlugin(t *testing.T) {
 	m := loadExamples(t, "plan")
 	want := []BackendSubscription{{Driver: "pi", Key: "solpi.plan", Renderer: "todos",
 		Tool: "update_plan", Fields: map[string]string{"steps": "details.plan"}}}
-	if got := m.BackendSubscriptions(); !slices.EqualFunc(got, want, BackendSubscription.Equal) {
-		t.Fatalf("subscriptions %+v", got)
-	}
+	got := m.BackendSubscriptions()
+	require.Thatf(t, slices.EqualFunc(got, want, BackendSubscription.Equal), "subscriptions %+v", got)
 	if m.PlanPlacement() != "" || len(m.Commands()) != 0 || len(m.Cards())+len(m.Sidebar()) != 0 {
 		t.Fatalf("placement %q, commands %v", m.PlanPlacement(), m.Commands())
 	}
-	if _, err := m.Run(context.Background(), "plan.plan_todos", "sidebar"); err == nil {
-		t.Fatal("removed command still runs")
-	}
-	if err := m.Reload(nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.BackendSubscriptions(); len(got) != 0 {
-		t.Fatalf("disabled subscriptions %+v", got)
-	}
+	_, err := m.Run(context.Background(), "plan.plan_todos", "sidebar")
+	require.That(t, err != nil, "removed command still runs")
+	require.NoError(t, m.Reload(nil))
+	got = m.BackendSubscriptions()
+	require.Thatf(t, len(got) == 0, "disabled subscriptions %+v", got)
 }
 
 func TestExampleTodoPlugin(t *testing.T) {
@@ -101,9 +87,8 @@ func TestExampleTodoPlugin(t *testing.T) {
 	}
 	run(t, m, "todo.todo", "over", Result{
 		Notify: "List is full (8 tasks). Use /todo_clear done or /todo_clear", Editor: "/todo over"})
-	if text := card(t, m); !strings.HasPrefix(text, "☐ buy milk\n☐ 买牛奶\n☐ t") || strings.Contains(text, "#") || strings.Count(text, "☐ ") != 8 {
-		t.Fatalf("card %q", text)
-	}
+	text := card(t, m)
+	require.Thatf(t, strings.HasPrefix(text, "☐ buy milk\n☐ 买牛奶\n☐ t") && !strings.Contains(text, "#") && strings.Count(text, "☐ ") == 8, "card %q", text)
 }
 
 func TestExampleDevflowPlugin(t *testing.T) {
@@ -113,25 +98,18 @@ func TestExampleDevflowPlugin(t *testing.T) {
 	draft := func(name, args string) string {
 		t.Helper()
 		r, err := m.Run(context.Background(), name, args)
-		if err != nil || r.Notify != "" || r.Editor == "" {
-			t.Fatalf("%s %q = %+v %v", name, args, r, err)
-		}
+		require.Thatf(t, err == nil && r.Notify == "" && r.Editor != "", "%s %q = %+v %v", name, args, r, err)
 		return r.Editor
 	}
-	if d := draft("devFlow.review", ""); !strings.Contains(d, "评审重点：正确性") || strings.Contains(d, "```") {
-		t.Fatalf("review %q", d)
-	}
+	d := draft("devFlow.review", "")
+	require.Thatf(t, strings.Contains(d, "评审重点：正确性") && !strings.Contains(d, "```"), "review %q", d)
 	// The fence is longer than any backtick run in the user's text.
-	if d := draft("devFlow.review", "check ```go\nx\n``` block"); !strings.Contains(d, "评审重点：\n````text\ncheck ```go\nx\n``` block\n````\n\n按以下格式输出") {
-		t.Fatalf("review focus %q", d)
-	}
-	if d := draft("devFlow.debug", "panic: 中文"); !strings.Contains(d, "现象或日志：\n```text\npanic: 中文\n```\n\n按步骤输出") {
-		t.Fatalf("debug %q", d)
-	}
-	if d := draft("devFlow.handoff", ""); !strings.HasSuffix(d, "- 下一步") {
-		t.Fatalf("handoff %q", d)
-	}
-	if d := draft("devFlow.handoff", "ship it"); !strings.HasSuffix(d, "- 下一步\n\n接下来要做的事：\n```text\nship it\n```") {
-		t.Fatalf("handoff next %q", d)
-	}
+	d = draft("devFlow.review", "check ```go\nx\n``` block")
+	require.Thatf(t, strings.Contains(d, "评审重点：\n````text\ncheck ```go\nx\n``` block\n````\n\n按以下格式输出"), "review focus %q", d)
+	d = draft("devFlow.debug", "panic: 中文")
+	require.Thatf(t, strings.Contains(d, "现象或日志：\n```text\npanic: 中文\n```\n\n按步骤输出"), "debug %q", d)
+	d = draft("devFlow.handoff", "")
+	require.Thatf(t, strings.HasSuffix(d, "- 下一步"), "handoff %q", d)
+	d = draft("devFlow.handoff", "ship it")
+	require.Thatf(t, strings.HasSuffix(d, "- 下一步\n\n接下来要做的事：\n```text\nship it\n```"), "handoff next %q", d)
 }

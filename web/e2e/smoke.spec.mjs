@@ -1,7 +1,7 @@
 // Smoke test of the minimal loop: connect, send, stream, abort, reload.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, env, pairedInto, send, shot } from './helpers.mjs'
+import { browserFixture, env, pairedInto, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -24,8 +24,7 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   assert.match(storage.local, /mogu_dev_/, 'device credential not kept in this browser')
 
   await page.getByTestId('home').waitFor()
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi')
   assert.ok(await page.locator('[data-role="user"]', { hasText: 'hi' }).first().isVisible())
 
   await send(page, '/mogu-slow')

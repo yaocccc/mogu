@@ -183,9 +183,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			})
 			if mode == "external" {
 				raw := stringify(snap.Items)
-				if len(snap.Items) != 37 || snap.Items[30].HistoryGap != "native_tail_advanced" || strings.Contains(raw, "unknown external append") || snap.Meta.MessageCount != 36 || pd.opens.Load() != 0 || fk.Counts().Opened != 0 {
-					t.Fatal("unsafe read-only external tail", len(snap.Items), snap.Meta.MessageCount)
-				}
+				require.That(t, len(snap.Items) == 37 && snap.Items[30].HistoryGap == "native_tail_advanced" && !(strings.Contains(raw, "unknown external append")) && snap.Meta.MessageCount == 36 && pd.opens.Load() == 0 && fk.Counts().Opened == 0, "unsafe read-only external tail", len(snap.Items), snap.Meta.MessageCount)
 				return
 			}
 			n := 36
@@ -195,9 +193,8 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			// A verified timeline with no gap is a write entry point even while cold;
 			// a gap or a read-only alias (renamed instance) stays read-only.
 			writable := mode == "verified" || mode == "accepted_only"
-			if len(snap.Items) != n || snap.Meta.ReadOnly == writable || snap.Meta.Phase != proto.PhaseCold || snap.Meta.BindingEpoch != 0 {
-				t.Fatalf("items %d want %d meta %+v", len(snap.Items), n, snap.Meta)
-			}
+			require.Thatf(t, len(snap.Items) == n && snap.Meta.ReadOnly != writable && snap.Meta.Phase == proto.PhaseCold &&
+				snap.Meta.BindingEpoch == 0, "items %d want %d meta %+v", len(snap.Items), n, snap.Meta)
 			ids := map[string]bool{}
 			toolIDs := map[string]bool{}
 			for i, it := range snap.Items {
@@ -218,17 +215,14 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 					role = "assistant"
 				}
 				if k == "A/" && role == "assistant" && (j == 2 || j == 12) {
-					if it.Source != instance || it.MessageIndex != i+1 || it.ToolName != "read" || it.ToolID == "" || toolIDs[it.ToolID] || string(it.Arguments) != fmt.Sprintf(`{"ordinal":%d}`, j) {
-						t.Fatalf("tool misattributed: %+v", it)
-					}
+					require.Thatf(t, it.Source == instance && it.MessageIndex == i+1 && it.ToolName == "read" && it.ToolID != "" &&
+						!toolIDs[it.ToolID] && string(it.Arguments) == fmt.Sprintf(`{"ordinal":%d}`, j), "tool misattributed: %+v", it)
 					toolIDs[it.ToolID] = true
 					continue
 				}
 				require.Thatf(t, it.Text == body(k+role, j) && it.Source == instance && it.MessageIndex == i+1, "index %d: %+v", i, it)
 			}
-			if verified && (snap.Meta.MessageCount != 36 || len(snap.Items[30].Images) != 1 || snap.Items[30].Images[0].Data != "fixture-image") {
-				t.Fatal("lost message count or original image")
-			}
+			require.That(t, !(verified && (snap.Meta.MessageCount != 36 || len(snap.Items[30].Images) != 1 || snap.Items[30].Images[0].Data != "fixture-image")), "lost message count or original image")
 			raw, e := json.Marshal(snap)
 			must(e)
 			require.That(t, !strings.Contains(string(raw), "PRIVATE_HANDOFF"), "raw wrapper leaked")
@@ -258,9 +252,8 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			open()
 			w.fails(proto.CodeConflict, proto.MethodSessionHistory, proto.SessionHistoryParams{Session: id, Revision: win.Revision, Before: 1})
 			again := w.snapshot(id)
-			if again.Items[20].HistoryGap != "history_unavailable" || again.Items[19].Text != "A/assistant10" {
-				t.Fatal("missing middle not isolated", again.Items[20])
-			}
+			require.That(t, again.Items[20].HistoryGap == "history_unavailable" && again.Items[19].Text == "A/assistant10",
+				"missing middle not isolated", again.Items[20])
 			if verified && again.Items[21].Text != "A/user11" {
 				t.Fatal("lost suffix", again.Items[21])
 			}
@@ -273,9 +266,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 				before := pd.scans.Load()
 				open()
 				broken := w.snapshot(id)
-				if pd.scans.Load() != before+1 || len(broken.Items) != 31 || broken.Items[30].HistoryGap != "history_unavailable" || broken.Items[0].Text != "A/user1" || broken.Items[29].Text != "B/assistant5" {
-					t.Fatalf("same-native loss discarded intact history: %d blocks", len(broken.Items))
-				}
+				require.Thatf(t, pd.scans.Load() == before+1 && len(broken.Items) == 31 && broken.Items[30].HistoryGap == "history_unavailable" && broken.Items[0].Text == "A/user1" && broken.Items[29].Text == "B/assistant5", "same-native loss discarded intact history: %d blocks", len(broken.Items))
 			}
 			require.That(t, pd.opens.Load() == 0 && fk.Counts().Opened == 0, "cold read acquired writer")
 		})

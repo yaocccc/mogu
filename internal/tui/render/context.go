@@ -11,40 +11,26 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func contextSummary(state proto.SessionMeta) (float64, string) {
+// ContextLabel includes the used count even if the backend omits its limit.
+func ContextLabel(state proto.SessionMeta) string {
 	st := state.Stats
 	window := Variant(st.ContextWindow > 0, st.ContextWindow, state.Model.ContextWindow)
+	known := st.ContextTokens != nil && *st.ContextTokens >= 0
 	percent := -1.0
 	if st.ContextPercent != nil {
 		percent = *st.ContextPercent
-	} else if st.ContextTokens != nil && *st.ContextTokens >= 0 && window > 0 {
+	} else if known && window > 0 {
 		percent = float64(*st.ContextTokens) * 100 / float64(window)
 	}
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 {
-		percent = -1
-	}
-	used, total := "—", "—"
-	if st.ContextTokens != nil && *st.ContextTokens >= 0 {
-		used = number(*st.ContextTokens)
-	}
-	if window > 0 {
-		total = number(window)
-	}
-	return percent, used + "/" + total
-}
-
-// ContextLabel includes the used count even if the backend omits its limit.
-func ContextLabel(state proto.SessionMeta) string {
-	percent, tokens := contextSummary(state)
-	if percent < 0 {
-		if n := state.Stats.ContextTokens; n != nil && *n >= 0 {
-			return number(*n) + " tokens"
+		if known {
+			return number(*st.ContextTokens) + " tokens"
 		}
 		return ""
 	}
 	label := fmt.Sprintf("%.1f%%", percent)
-	if !strings.Contains(tokens, "—") {
-		label += " " + tokens
+	if known && window > 0 {
+		label += " " + number(*st.ContextTokens) + "/" + number(window)
 	}
 	return label
 }

@@ -28,18 +28,12 @@ func TestSnapshotMetadataKeepsEventsAfterQueryCheckpoint(t *testing.T) {
 	// Mutating the live metadata after capture cannot mutate the preparation's
 	// version map or field values (the UI also rejects the stale revision).
 	state.Apply(json.RawMessage(`{"type":"thinking_level_changed","level":"off"}`))
-	if preparation.base.metadataChanges["thinkingLevel"] == state.metadataChanges["thinkingLevel"] {
-		t.Fatal("preparation retained the mutable metadata version map")
-	}
+	require.That(t, preparation.base.metadataChanges["thinkingLevel"] != state.metadataChanges["thinkingLevel"], "preparation retained the mutable metadata version map")
 	prepared, err := preparation.PrepareAfter(json.RawMessage(`{"sessionId":"one","sessionName":"old name","thinkingLevel":"low","isStreaming":true,"isCompacting":true,"steering":["old queue"],"followUp":["old followup"],"model":{"id":"fresh-model"}}`), json.RawMessage(`{"entries":[]}`), nil, checkpoint)
 	require.NoError(t, err)
 	state.ApplySnapshot(prepared)
-	if state.Busy || state.Compacting || state.Thinking != "high" || state.Name != "new name" || state.Model.ID != "fresh-model" {
-		t.Fatalf("metadata regressed: busy=%v compacting=%v thinking=%s name=%s model=%s", state.Busy, state.Compacting, state.Thinking, state.Name, state.Model.ID)
-	}
-	if len(state.Steering) != 1 || state.Steering[0] != "new queue" || len(state.FollowUp) != 0 {
-		t.Fatalf("queue metadata regressed: %v / %v", state.Steering, state.FollowUp)
-	}
+	require.Thatf(t, !(state.Busy) && !(state.Compacting) && state.Thinking == "high" && state.Name == "new name" && state.Model.ID == "fresh-model", "metadata regressed: busy=%v compacting=%v thinking=%s name=%s model=%s", state.Busy, state.Compacting, state.Thinking, state.Name, state.Model.ID)
+	require.Thatf(t, len(state.Steering) == 1 && state.Steering[0] == "new queue" && len(state.FollowUp) == 0, "queue metadata regressed: %v / %v", state.Steering, state.FollowUp)
 	// Without intervening events, a later authoritative state may clear flags
 	// and change metadata normally. Compaction must not become sticky.
 	state.Compacting = true

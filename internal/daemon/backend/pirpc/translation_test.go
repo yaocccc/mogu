@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -20,19 +21,11 @@ func TestMultiBackendLegacyPromptWire(t *testing.T) {
 		{proto.PromptParams{Behavior: "followUp", Images: []view.Image{{MimeType: "image/png", Data: "AQ=="}}}, `{"type":"prompt","message":"","streamingBehavior":"followUp","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
 	} {
 		raw, err := json.Marshal(Prompt(tc.v).payload)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var got, want map[string]any
-		if err = json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
-		if err = json.Unmarshal([]byte(tc.want), &want); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("prompt %s; want %s", raw, tc.want)
-		}
+		require.NoError(t, json.Unmarshal(raw, &got))
+		require.NoError(t, json.Unmarshal([]byte(tc.want), &want))
+		require.Thatf(t, reflect.DeepEqual(got, want), "prompt %s; want %s", raw, tc.want)
 	}
 }
 

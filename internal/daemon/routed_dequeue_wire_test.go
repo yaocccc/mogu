@@ -48,8 +48,8 @@ func TestRoutedPiDequeue(t *testing.T) {
 
 func TestDequeueRejectsCodex(t *testing.T) {
 	e := queueEdgeFixture(t)
-	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "codex"})
-	e.w.fails(proto.CodeUnavailable, proto.MethodSessionDequeue, proto.SessionRef{Session: opened.Session.Session})
+	opened := e.newEdgeSession(e.cx, "codex")
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionDequeue, proto.SessionRef{Session: opened.Session})
 }
 
 func TestRoutedPiDequeueCold(t *testing.T) {

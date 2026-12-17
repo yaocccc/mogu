@@ -11,9 +11,7 @@ import (
 )
 
 func TestPresentationCardsAndBindings(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "ui.lua", `return {id="ui", setup=function(m)
 		local tone = "accent"
 		m.command("set",function(c) tone = c.args end)
@@ -59,9 +57,7 @@ func TestPresentationCardsAndBindings(t *testing.T) {
 }
 
 func TestPresentationMeterDetails(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "ui.lua", `return {id="ui",setup=function(m)
 		local mode = "accent"
 		m.command("set",function(c) mode = c.args end)
@@ -104,9 +100,7 @@ func TestPresentationMeterDetails(t *testing.T) {
 }
 
 func TestPresentationFooterStyleChange(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "ui.lua", `return {id="ui",setup=function(m)
 		local bold = false
 		m.command("toggle",function() bold = not bold end)
@@ -128,15 +122,11 @@ func TestPresentationFooterStyleChange(t *testing.T) {
 }
 
 func TestPresentationValidation(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	invalid := func(setup string) {
 		t.Helper()
 		write(t, dir, "ui.lua", `return {id="ui",setup=function(m) m.action("go",function() end) `+setup+` end}`)
-		if err := m.Reload([]string{"ui"}); err == nil {
-			t.Fatalf("accepted invalid presentation: %.120s", setup)
-		}
+		require.Thatf(t, m.Reload([]string{"ui"}) != nil, "accepted invalid presentation: %.120s", setup)
 	}
 	for _, spec := range []struct{ area, body string }{
 		{"sidebar", `markdown="a\nb\nc\nd\ne"`},

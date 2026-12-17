@@ -5,7 +5,6 @@ package daemon_test
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -13,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -68,23 +65,15 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: "history_unavailable"}, {name: "abort_during_read", abort: true, wantReason: "dispatch_paused"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
-			mk := func(id string) *captureRouteFake {
-				return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: id, Models: []driver.Model{{Provider: "p", ID: id}}, PublicHistory: []string{"first", "answer"}, ContextBytes: 65536}), make(chan driver.Binding, 2)}
-			}
+			mk := transferFakes([]string{"first", "answer"}, nil, 2)
 			a := mk("a")
 			b := &settlementReader{captureRouteFake: mk("b"), release: make(chan struct{}), stillMissing: tc.missing}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
-			require.NoError(t, err)
-			f, _ := legacyRecoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
+			f, _ := legacyRecoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
 			release := sync.OnceFunc(func() { close(b.release) })
 			defer release()
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w}
-			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
-			routes := map[string]string{}
-			for _, r := range pv.Routes {
-				routes[r.BackendID] = r.RouteID
-			}
+			routes := w.routesByBackend(cwd)
 			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["a"], "cwd": cwd})
 			h := o.Session.Session
 			v := w.snapshot(h).Meta.SelectionVersion
@@ -147,34 +136,14 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 // The two native fixtures keep their own send journals. Run the Pi-origin
 // rich journey without using transcript visibility as an admission barrier.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
-	cfg := richJourneyConfig(t, "pi")
-	f, _ := legacyRecoveryDaemon(t, cfg)
-	w := recoveryPeer(t, f)
-	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
-	var models proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: f.root}, &models)
-	routes := map[string]string{}
-	for _, r := range models.Routes {
-		if r.Model == "fixture-model" || r.Model == "codex-fixture" {
-			routes[r.BackendID] = r.RouteID
-		}
-	}
-	var list proto.SessionsListResult
-	waitFor(t, 5*time.Second, "imported native session", func() bool {
-		w.call("sessions.list", proto.SessionsListParams{}, &list)
-		return len(list.Sessions) == 1
-	})
-	opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID})
+	e, routes, _, opened := openJourney(t, richJourneyConfig(t, "pi"))
+	w := e.w
 	h := opened.Session.Session
-	dest := "pi"
+	dest, other := "pi", "cx"
 	v := e.pick(h, routes[dest], w.snapshot(h).Meta.SelectionVersion)
 	for n := 2; n <= 18; n++ {
 		if n == 11 || n == 16 {
-			if n == 11 {
-				dest = "cx"
-			} else {
-				dest = "pi"
-			}
+			dest, other = other, dest
 			v = e.pick(h, routes[dest], v)
 		}
 		if n == 12 {
@@ -196,15 +165,7 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 		t.Fatalf("unexpected writes: Pi %d Codex %d", len(pis), e.cxCount(t, "turn/start"))
 	}
 	w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
-		var users []string
-		for _, it := range s.Items {
-			if it.HistoryGap != "" {
-				return false
-			}
-			if it.Role == "user" {
-				users = append(users, it.Text)
-			}
-		}
+		users := journeyUsers(s)
 		if len(users) != 18 {
 			return false
 		}

@@ -2,8 +2,10 @@ package render
 
 import (
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -277,4 +279,124 @@ func appendBlocks(dst, src []Block, offset int) []Block {
 		dst = append(dst, b)
 	}
 	return dst
+}
+
+type coldMarkdown struct {
+	key  markdownKey
+	rows markdownBody
+}
+
+// Format independent Markdown bodies before assembling a large cold document.
+// Only the pure user/assistant Markdown stage runs concurrently; tool providers,
+// section caches, frames, metadata, hitboxes and final row order stay serial.
+func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[markdownKey]*coldMarkdown {
+	lookup := make(map[markdownKey]*coldMarkdown)
+	var work []*coldMarkdown
+	width = messageArea(width, theme) // The transcript's own layout width.
+	for _, item := range items {
+		var w int
+		switch item.Role {
+		case "user":
+			w = userBodyWidth(userBubbleWidth(width), theme)
+		case "assistant":
+			w = assistantInner(width, theme)
+		default:
+			continue
+		}
+		key := markdownKey{item.Text, markdownLayout{w, item.Role == "user"}}
+		// Don't multiply the peak memory of huge individual replies. They
+		// still go through the normal serial path with no truncation.
+		if key.text == "" || len(key.text) > 64<<10 || lookup[key] != nil {
+			continue
+		}
+		d := &coldMarkdown{key: key}
+		lookup[key] = d
+		work = append(work, d)
+	}
+	workers := min(4, runtime.GOMAXPROCS(0), len(work))
+	var group sync.WaitGroup
+	for i := range workers {
+		group.Go(func() {
+			// Renderer instances own mutable parser state. Never share one
+			// between workers or retain it across documents/themes.
+			renderers := make(map[markdownLayout]*markdownRenderer, 2)
+			for j := i; j < len(work); j += workers {
+				d := work[j]
+				w := d.key.markdownLayout
+				r := renderers[w]
+				if r == nil {
+					r = &markdownRenderer{width: w.width, theme: theme, preserveLines: w.preserveLines}
+					renderers[w] = r
+				}
+				d.rows = r.render(d.key.text).withTargets(d.key.text)
+			}
+		})
+	}
+	group.Wait()
+	return lookup
+}
+
+// LiveTranscript owns one tab's navigation slices. Unlike a TranscriptCache it
+// must not be copied: callers may retain DocumentRows (e.g. a selection), but
+// must give back the same document for the next update.
+type LiveTranscript struct {
+	history, tail TranscriptCache
+	start         int
+	prefix        Document
+	prose         markdownPrefix
+}
+
+// Update takes the number of unchanged input items guaranteed by consecutive
+// patches. Pass zero after any other edit, including a fold or stats change.
+func (s *LiveTranscript) Update(doc *Document, items []view.Item, theme config.Theme, opts Options, unchanged int) {
+	// Only a non-assistant boundary can seal a bubble. Include even hidden
+	// thinking in the tail: a later delta may make it visible.
+	start := len(items)
+	for start > 0 && assistantItem(items[start-1]) {
+		start--
+	}
+	reuse := start > 0 && start == s.start && unchanged >= start && s.history.sameLayout(theme, opts)
+	if !reuse {
+		history := opts
+		history.MessageCount = 0 // Count only ordinals belonging to the prefix.
+		history.ShowToolActivity = false
+		s.prefix = s.history.Transcript(items[:start], theme, history)
+		s.start = start
+	} else {
+		// Reclaim only the tab's flat hit regions, never cached sections or
+		// published row indexes. Clear references to superseded tool output.
+		s.prefix.Blocks = keepPrefix(doc.Blocks, len(s.prefix.Blocks))
+		s.prefix.messageTargets = keepPrefix(doc.messageTargets, len(s.prefix.messageTargets))
+		s.prefix.ImageLinks = keepPrefix(doc.ImageLinks, len(s.prefix.ImageLinks))
+	}
+	opts.MessageCount = max(opts.MessageCount, s.prefix.MessageCount)
+	var prose *markdownPrefix
+	if start < len(items) && items[len(items)-1].Role == "assistant" {
+		prose = &s.prose
+	}
+	if prose == nil || !s.tail.sameLayout(theme, opts) {
+		s.prose = markdownPrefix{}
+	}
+	tail := s.tail.transcript(items[start:], theme, opts, reuse, prose)
+	if s.prefix.index == nil {
+		*doc = tail
+		return
+	}
+	*doc = s.prefix
+	doc.MessageCount = tail.MessageCount
+	if tail.index != nil {
+		lines := doc.LineCount()
+		idx := &rowIndex{prefix: doc.index.parts, bytes: doc.ByteLen()}
+		idx.append(tail.DocumentRows, lines)
+		doc.DocumentRows = DocumentRows{idx}
+		doc.appendMetadata(tail, lines)
+	}
+}
+
+func keepPrefix[T any](items []T, n int) []T {
+	clear(items[n:])
+	if n == 0 {
+		return nil
+	}
+	return items[:n]
 }

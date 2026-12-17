@@ -16,9 +16,8 @@ func TestNativeDriverContract(t *testing.T) {
 		r := setup(t)
 		b := r.open(t, nil)
 		k := b.Source().Key
-		if _, e := b.Send(t.Context(), input("seed")); e != nil {
-			t.Fatal(e)
-		}
+		_, e := b.Send(t.Context(), input("seed"))
+		require.NoError(t, e)
 		waitKind(t, b, driver.TurnEnded)
 		require.NoError(t, b.Close())
 		r.config(t, `{"holdTurn":true}`)
@@ -29,26 +28,22 @@ func TestNativeDriverContract(t *testing.T) {
 }
 func TestNativeNoDowngrade(t *testing.T) {
 	r := setup(t)
-	if _, e := New(Config{Home: r.home, Args: []string{"--unsafe"}}); e == nil {
-		t.Fatal("accepted arguments")
-	}
+	_, e := New(Config{Home: r.home, Args: []string{"--unsafe"}})
+	require.That(t, e != nil, "accepted arguments")
 	in := input("private")
 	r.config(t, `{"contextWindow":null}`)
-	if _, e := r.d.PrefixBudget(t.Context(), r.cwd, in); !errors.Is(e, driver.ErrUnavailable) {
-		t.Fatal(e)
-	}
+	_, e = r.d.PrefixBudget(t.Context(), r.cwd, in)
+	require.That(t, errors.Is(e, driver.ErrUnavailable), e)
 	b := r.open(t, nil)
 	in.Model = "absent"
-	if rec, e := b.Send(t.Context(), in); e == nil || rec.State != driver.NotWritten {
-		t.Fatal(rec, e)
-	}
+	rec, e := b.Send(t.Context(), in)
+	require.That(t, e != nil && rec.State == driver.NotWritten, rec, e)
 	require.That(t, r.count(t, "turn/start") == 0, "fell back to another model")
 	r.config(t, `{"archived":true}`)
 	old := r.open(t, nil)
 	k := old.src.Key
 	require.NoError(t, old.Close())
-	if _, e := r.d.Open(t.Context(), driver.OpenRequest{Epoch: 4, Resume: &k, CWD: r.cwd}); !errors.Is(e, driver.ErrNotFound) {
-		t.Fatal(e)
-	}
+	_, e = r.d.Open(t.Context(), driver.OpenRequest{Epoch: 4, Resume: &k, CWD: r.cwd})
+	require.That(t, errors.Is(e, driver.ErrNotFound), e)
 	require.That(t, r.count(t, "thread/resume") == 0, "resumed archived item")
 }

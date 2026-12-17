@@ -12,6 +12,19 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// Capture the callback without running it: each test controls when the
+// actor may consume the result relative to writer exit or epoch changes.
+func nextCodexPost(t *testing.T, h *handle) func() {
+	t.Helper()
+	select {
+	case job := <-h.jobs:
+		return job
+	case <-time.After(3 * time.Second):
+		t.Fatal("no actor result")
+		return nil
+	}
+}
+
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	ctx := t.Context()
 	idx, err := catalog.Open("")
@@ -29,37 +42,21 @@ func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
 	require.NoError(t, err)
 	for _, p := range [][3]string{{"registered", "send_attempting", ""}, {"send_attempting", "accepted", "turn"}} {
-		if _, err = idx.AdvanceOperation(ctx, "sent", p[0], p[1], p[2], ""); err != nil {
-			t.Fatal(err)
-		}
+		_, err = idx.AdvanceOperation(ctx, "sent", p[0], p[1], p[2], "")
+		require.NoError(t, err)
 	}
-	if err = idx.RecoverOperations(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err = f.SetTurnEvidence(key, "turn", driver.TurnInProgress); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, idx.RecoverOperations(ctx))
+	require.NoError(t, f.SetTurnEvidence(key, "turn", driver.TurnInProgress))
 	workerCtx, cancel := context.WithCancel(ctx)
 	h := &handle{s: &Server{ctx: workerCtx, backends: reg, index: idx}, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 	defer func() { cancel(); h.ops.Wait() }()
-	posted := func() func() {
-		t.Helper()
-		select {
-		case cb := <-h.jobs:
-			return cb
-		case <-time.After(3 * time.Second):
-			t.Fatal("no actor result")
-			return nil
-		}
-	}
 	h.reconcilePiTail()
-	first := posted()
-	if _, err = f.AcquireIdle(ctx, key); !errors.Is(err, driver.ErrBusy) {
-		t.Fatal("proof released before actor commit", err)
-	}
+	first := nextCodexPost(t, h)
+	_, err = f.AcquireIdle(ctx, key)
+	require.That(t, errors.Is(err, driver.ErrBusy), "proof released before actor commit", err)
 	h.routes.epoch++ // a later binding came and went before the actor consumed this result
 	first()
-	second := posted() // proof for the new generation; not yet committed
+	second := nextCodexPost(t, h) // proof for the new generation; not yet committed
 	op, err := idx.Operation(ctx, "sent")
 	require.That(t, err == nil && op.State == "accepted" && op.Reason == "terminal_unknown", op, err)
 	h.retired = true

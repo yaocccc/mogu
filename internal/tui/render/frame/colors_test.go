@@ -21,9 +21,8 @@ func TestFrameReferenceEdgePalettes(t *testing.T) {
 		for i, hex := range colors {
 			rgb, _ := strconv.ParseUint(hex, 16, 24)
 			want := fmt.Sprintf("\x1b[38;2;%d;%d;%dm│\x1b[39m", rgb>>16, (rgb>>8)&255, rgb&255)
-			if got := Border(kind, edges[i], "│"); got != want {
-				t.Fatalf("%s/%s = %q want %q", kind, edges[i], got, want)
-			}
+			got := Border(kind, edges[i], "│")
+			require.Thatf(t, got == want, "%s/%s = %q want %q", kind, edges[i], got, want)
 			require.That(t, kind != "input" || Border("system", edges[i], "│") == want, "System must reuse reference purple")
 		}
 	}

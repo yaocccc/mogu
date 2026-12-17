@@ -1,9 +1,10 @@
 // Shared helpers of the browser e2e tests (run by scripts/e2e.sh).
 import { createServer, request } from 'node:http'
 import { after, before } from 'node:test'
+import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync, chmodSync, writeFileSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { chromium } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
@@ -301,6 +302,87 @@ export async function send(page, text) {
   await input.click()
   await input.fill(text)
   await input.press('Enter')
+}
+
+/** sendSettled sends a message and waits for the fixture reply. */
+export async function sendSettled(page, text) {
+  await send(page, text)
+  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+}
+
+/** newLiveSession sends a first turn in a new session and returns its handle, as seen by the wire client. */
+export async function newLiveSession(page, wire) {
+  const known = new Set((await wire.call('sessions.live', {})).sessions.map((s) => s.session))
+  await page.getByTestId('home').waitFor()
+  await sendSettled(page, 'hi')
+  let handle = ''
+  for (let i = 0; i < 50 && !handle; i++) {
+    handle = (await wire.call('sessions.live', {})).sessions.map((s) => s.session).find((s) => !known.has(s)) ?? ''
+    if (!handle) await page.waitForTimeout(100)
+  }
+  assert.ok(handle, 'no new session')
+  return handle
+}
+
+/** installPlugins copies examples/plugins/<id>.lua into the sandbox's own state directory and enables each. */
+export async function installPlugins(ids) {
+  const root = process.env.MOGU_E2E
+  assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
+  assert.equal(process.env.HOME, join(root, 'home'))
+  assert.equal(process.env.MOGU_STATE_DIR, join(root, 'state'))
+  const dir = join(root, 'state', 'plugins')
+  await mkdir(dir, { mode: 0o700 })
+  for (const id of ids) {
+    const code = await readFile(new URL(`../../examples/plugins/${id}.lua`, import.meta.url))
+    await writeFile(join(dir, id + '.lua'), code, { flag: 'wx', mode: 0o600 })
+  }
+  const wire = new Wire()
+  await wire.connect()
+  try {
+    for (const id of ids) await wire.call('plugins.setEnabled', { id, enabled: true })
+  } finally {
+    wire.close()
+  }
+}
+
+/** pageErrors collects the page's uncaught errors. */
+export function pageErrors(page) {
+  const errors = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  return errors
+}
+
+/** setupProject answers the project setup a sandbox daemon without a project for its directory asks for first. */
+export async function setupProject(page, name) {
+  await page.waitForFunction(() => document.querySelector('[data-testid="project-setup"],[data-testid="project-button"]'))
+  if (await page.getByTestId('project-setup').isVisible()) {
+    await page.getByTestId('project-setup').click()
+    await page.getByTestId('project-form').waitFor()
+    if (name) await page.getByTestId('project-name').fill(name)
+    await page.getByTestId('project-save').click()
+    await page.getByTestId('project-form').waitFor({ state: 'detached' })
+  }
+  await page.getByTestId('project-button').waitFor()
+}
+
+/** contentColumns measures the transcript and composer columns (and the run state) on screen. */
+export async function contentColumns(page) {
+  return page.evaluate(() => {
+    const box = (sel) => {
+      const el = document.querySelector(sel)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const s = getComputedStyle(el)
+      return { left: r.left, right: r.right, text: r.width - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) }
+    }
+    return { messages: box('[data-testid="transcript-column"]'), composer: box('[data-testid="composer-column"]'), working: box('[data-testid="working"]') }
+  })
+}
+
+/** assertColumnsAligned checks that the messages and the composer share both edges. */
+export function assertColumnsAligned(c, what) {
+  assert.ok(c.messages && c.composer, what + ': missing column ' + JSON.stringify(c))
+  assert.ok(Math.abs(c.messages.left - c.composer.left) <= 1 && Math.abs(c.messages.right - c.composer.right) <= 1, what + ': edges differ ' + JSON.stringify(c))
 }
 
 /**

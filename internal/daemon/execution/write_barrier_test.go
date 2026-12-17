@@ -23,14 +23,12 @@ func TestMultiBackendStopWithoutBarrier(t *testing.T) {
 	sent := make(chan error, 1)
 	go func() { _, err := s.Send(t.Context(), driver.Input{OperationID: "send", Text: "once"}); sent <- err }()
 	<-entered
-	if err := s.Stop(t.Context()); !errors.Is(err, driver.ErrBusy) || f.Counts().Stops != 0 {
-		t.Fatalf("unguarded stop: %v", err)
-	}
+	err := s.Stop(t.Context())
+	require.Thatf(t, errors.Is(err, driver.ErrBusy) && f.Counts().Stops == 0, "unguarded stop: %v", err)
 	close(release)
 	require.NoError(t, <-sent)
-	if err := s.Stop(t.Context()); err != nil || f.Counts().Stops != 1 {
-		t.Fatal(err)
-	}
+	err = s.Stop(t.Context())
+	require.That(t, err == nil && f.Counts().Stops == 1, err)
 }
 
 func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
@@ -47,19 +45,16 @@ func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
 		go func() { stopped <- s.Stop(ctx) }()
 		synctest.Wait()
 		cancel()
-		if err := <-stopped; !errors.Is(err, context.Canceled) {
-			t.Fatalf("stop crossed pre-write gate: %v", err)
-		}
+		err := <-stopped
+		require.Thatf(t, errors.Is(err, context.Canceled), "stop crossed pre-write gate: %v", err)
 		go func() { stopped <- s.Stop(t.Context()) }()
 		synctest.Wait()
-		if n := f.Counts(); n.NativeSends != 0 || n.Stops != 0 {
-			t.Fatal(n)
-		}
+		n := f.Counts()
+		require.That(t, n.NativeSends == 0 && n.Stops == 0, n)
 		close(write)
 		require.NoError(t, <-stopped)
-		if n := f.Counts(); n.NativeSends != 1 || n.Stops != 1 {
-			t.Fatal(n)
-		}
+		n = f.Counts()
+		require.That(t, n.NativeSends == 1 && n.Stops == 1, n)
 		select {
 		case <-sent:
 			t.Fatal("premature acknowledgement")

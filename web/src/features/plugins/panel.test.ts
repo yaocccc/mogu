@@ -1,8 +1,8 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import { nextTick, type Ref } from 'vue'
 import { Methods, type PluginPanel } from '@/protocol/types'
-import { connectTestDaemon, loadPageStores, scriptedSockets, snapshot, trackRequests } from '../../../tests/helpers'
+import { bootTestPage, snapshot } from '../../../tests/helpers'
 import { panelDocument } from './panel'
 
 const panel: PluginPanel = {
@@ -29,22 +29,11 @@ const panel: PluginPanel = {
 }
 
 async function setup(enabled = true) {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
-  const layers = await import('@/stores/ui')
-  const { runPlugin } = await import('../composer/plugins')
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  sessions.installSessionStore()
-  const { sock } = scriptedSockets(connection.setSocketFactory)
-  await connectTestDaemon(connection, sock, {
+  const { connection, sessions, reply } = await bootTestPage({
     features: ['logicalSessionsV1', 'pluginsV1', ...(enabled ? ['pluginPanelsV1'] : [])], pluginCommands: ['demo.show'],
   })
-  const { reply } = trackRequests(sock)
-  await reply(Methods.SessionsLive, { sessions: [] })
-  await reply(Methods.ProjectsList, { projects: [] })
+  const layers = await import('@/stores/ui')
+  const { runPlugin } = await import('../composer/plugins')
   const draft = sessions.newDraft()
   const tab = sessions.openSession({ session: 's1' })!
   await reply(Methods.SessionSubscribe, snapshot('s1', 1, []))
@@ -59,9 +48,22 @@ const item = '[data-testid="plugin-panel-item"]'
 const detail = '[data-testid="plugin-panel-detail"]'
 const back = '[data-testid="plugin-panel-back"]'
 
+/** Mounts the modal for body, then unmounts it and restores the wide layout. */
+async function withPanel(body: (w: VueWrapper, narrow: Ref<boolean>) => Promise<void>, doc = panelDocument(panel)!, startNarrow = false) {
+  const { default: Panel } = await import('./PluginPanelModal.vue')
+  const { narrow } = await import('@/lib/media')
+  narrow.value = startNarrow
+  const w = mount(Panel, { props: { panel: doc }, attachTo: document.body })
+  try {
+    await body(w, narrow)
+  } finally {
+    w.unmount()
+    narrow.value = false
+  }
+}
+
 describe('plugin panels', () => {
   it('styles heading, text and meter without changing search or accessible names', async () => {
-    const { default: Panel } = await import('./PluginPanelModal.vue')
     const doc = panelDocument({ title: 'Title', tabs: [{ title: 'Main', items: [
       { title: 'One', detail: [{ kind: 'text', text: 'Other' }] },
       { title: 'Two', detail: [
@@ -70,8 +72,7 @@ describe('plugin panels', () => {
         { kind: 'meter', text: 'Live', value: 0.5, spans: [{ text: 'Live', tone: 'warning' }] },
       ] },
     ] }] })!
-    const w = mount(Panel, { props: { panel: doc }, attachTo: document.body })
-    try {
+    await withPanel(async w => {
       await w.get('input').setValue('ok he')
       expect(w.findAll(item)).toHaveLength(1)
       const preview = w.get(detail)
@@ -80,9 +81,7 @@ describe('plugin panels', () => {
       expect(preview.get('.line-through').text()).toBe('here')
       expect(preview.get('.text-warning').text()).toBe('Live')
       expect(preview.get('[role="meter"]').attributes('aria-label')).toBe('Live')
-    } finally {
-      w.unmount()
-    }
+    }, doc)
   })
 
   it('ignores unusable documents and unsupported blocks, and bounds meter fractions', () => {
@@ -108,9 +107,7 @@ describe('plugin panels', () => {
   })
 
   it('previews the current item on wide screens without moving focus to the detail', async () => {
-    const { default: Panel } = await import('./PluginPanelModal.vue')
-    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
-    try {
+    await withPanel(async w => {
       const tabs = w.findAll('[role="tab"]')
       const rows = w.findAll(item)
       const list = w.get('[role="tabpanel"]')
@@ -156,15 +153,11 @@ describe('plugin panels', () => {
       expect(list.element.scrollTop).toBe(0)
       await list.trigger('keydown', { key: 'Tab' })
       expect(document.activeElement).toBe(w.get('[data-close]').element)
-    } finally {
-      w.unmount()
-    }
+    })
   })
 
   it('filters local fields literally, resets the preview and leaves summary tabs unfiltered', async () => {
-    const { default: Panel } = await import('./PluginPanelModal.vue')
-    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
-    try {
+    await withPanel(async w => {
       const tabs = w.findAll('[role="tab"]')
       const list = w.get('[role="tabpanel"]')
       const input = list.get<HTMLInputElement>('input[type="search"]')
@@ -212,17 +205,11 @@ describe('plugin panels', () => {
       await tabs[0].trigger('click')
       expect(list.get<HTMLInputElement>('input').element.value).toBe('')
       expect(w.get(detail).get('h2').text()).toBe('One')
-    } finally {
-      w.unmount()
-    }
+    })
   })
 
   it('respects text editing and IME, then escapes from filtered detail to results, search and close', async () => {
-    const { default: Panel } = await import('./PluginPanelModal.vue')
-    const { narrow } = await import('@/lib/media')
-    narrow.value = true
-    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
-    try {
+    await withPanel(async w => {
       const tab = w.get('[role="tab"]')
       const input = w.get<HTMLInputElement>('input[type="search"]')
       await tab.trigger('keydown', { key: '/', ctrlKey: true })
@@ -259,17 +246,11 @@ describe('plugin panels', () => {
       expect(w.emitted('close')).toBeUndefined()
       await input.trigger('keydown', { key: 'Escape' })
       expect(w.emitted('close')).toHaveLength(1)
-    } finally {
-      w.unmount()
-      narrow.value = false
-    }
+    }, undefined, true)
   })
 
   it('keeps the selected row and reading focus when resizing between panes', async () => {
-    const { default: Panel } = await import('./PluginPanelModal.vue')
-    const { narrow } = await import('@/lib/media')
-    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
-    try {
+    await withPanel(async (w, narrow) => {
       const row = w.findAll(item)[1]
       const list = w.get('[role="tabpanel"]')
       await row.trigger('click')
@@ -303,10 +284,7 @@ describe('plugin panels', () => {
       await nextTick()
       await nextTick()
       expect(document.activeElement).toBe(w.get(detail).element)
-    } finally {
-      w.unmount()
-      narrow.value = false
-    }
+    })
   })
 
   it('sends epoch zero and drills into a plain-text document inside one narrow modal', async () => {

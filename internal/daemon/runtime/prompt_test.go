@@ -68,9 +68,7 @@ func TestSubmitPromptRetainsDispositionAndUnknownOutcome(t *testing.T) {
 				return
 			}
 			var result struct{ Disposition, Message string }
-			if err != nil || json.Unmarshal(data, &result) != nil || result.Disposition != "handled" || result.Message != "queued\n\nlater\n\nhello" {
-				t.Fatalf("lost native disposition/prompt: %s %v", data, err)
-			}
+			require.Thatf(t, err == nil && json.Unmarshal(data, &result) == nil && result.Disposition == "handled" && result.Message == "queued\n\nlater\n\nhello", "lost native disposition/prompt: %s %v", data, err)
 		})
 	}
 }

@@ -35,6 +35,7 @@ type reply struct {
 	data json.RawMessage
 	err  error
 }
+
 type pendingCall struct {
 	command string
 	ch      chan reply
@@ -87,6 +88,16 @@ type Client struct {
 	killOnce             sync.Once
 	readOnce             sync.Once
 	closeDone            chan struct{}
+}
+
+// Never block the stdout reader on a late or duplicate reply.
+func tryReply(ch chan<- reply, r reply) bool {
+	select {
+	case ch <- r:
+		return true
+	default:
+		return false
+	}
 }
 
 // Start selects a fixed native session and launches Pi. On startup failure
@@ -540,11 +551,7 @@ func (c *Client) handleFrame(raw []byte) {
 		call, ok := c.pending[envelope.ID]
 		c.mu.Unlock()
 		if ok {
-			r := decodeReply(raw, call.command)
-			select {
-			case call.ch <- r:
-			default:
-			}
+			tryReply(call.ch, decodeReply(raw, call.command))
 		}
 		return
 	}
@@ -644,7 +651,7 @@ func (c *Client) eventLoop() {
 			next = queue.first()
 			if c.batchMode.Load() {
 				if batch == nil {
-					batch = queue.batch(eventBatchLimit, eventBatchBytes)
+					batch = queue.batch()
 				}
 				batches = c.eventBatches
 			}

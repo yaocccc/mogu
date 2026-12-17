@@ -3,12 +3,12 @@ package plugin
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDashboardMeterCards(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	const src = `return {id="first", setup=function(m)
 		local mode = "ready"
 		m.command("set",function(ctx) mode = ctx.args end)
@@ -24,38 +24,27 @@ func TestDashboardMeterCards(t *testing.T) {
 		m.dashboard.meters({title="Second",render=function() return {{label="B",percent=100}} end})
 	end}`)
 	ids := []string{"second", "first"}
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
-	if usage, accounts := m.Subscriptions(); usage || accounts {
-		t.Fatal("static meter cards must not request backend data")
-	}
+	require.NoError(t, m.Reload(ids))
+	usage, accounts := m.Subscriptions()
+	require.That(t, !usage && !accounts, "static meter cards must not request backend data")
 	check := func() {
 		t.Helper()
 		cards, groups := m.DashboardSnapshot()
-		if len(cards) != 1 || cards[0].Text != "ready" || len(groups) != 2 || groups[1].ID != "second" ||
-			!groups[0].equal(MeterCard{ID: "first", Title: "First", TitleZh: "一", Meters: []Meter{{Label: "A", Percent: 20}}}) {
-			t.Fatalf("inconsistent Dashboard: %+v, %+v", cards, groups)
-		}
+		require.Thatf(t, len(cards) == 1 && cards[0].Text == "ready" && len(groups) == 2 && groups[1].ID == "second" && groups[0].equal(MeterCard{ID: "first", Title: "First", TitleZh: "一", Meters: []Meter{{Label: "A", Percent: 20}}}), "inconsistent Dashboard: %+v, %+v", cards, groups)
 		groups[0].Meters[0].Percent = 0 // snapshots must not alias manager data
 	}
 	check()
-	if _, err := m.Run(t.Context(), "first.set", "invalid"); err == nil {
-		t.Fatal("invalid meter published")
-	}
+	_, err := m.Run(t.Context(), "first.set", "invalid")
+	require.That(t, err != nil, "invalid meter published")
 	check() // even the successfully rendered text must retain the previous value
-	if _, err := m.Run(t.Context(), "first.set", "hidden"); err != nil {
-		t.Fatal(err)
-	}
-	if cards, groups := m.DashboardSnapshot(); cards[0].Text != "hidden" || len(groups) != 1 || groups[0].ID != "second" {
-		t.Fatal(cards, groups)
-	}
+	_, err = m.Run(t.Context(), "first.set", "hidden")
+	require.NoError(t, err)
+	cards, groups := m.DashboardSnapshot()
+	require.That(t, cards[0].Text == "hidden" && len(groups) == 1 && groups[0].ID == "second", cards, groups)
 }
 
 func TestDashboardMeterRegistration(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	const register = `m.dashboard.meters({title="Test",render=function() return {} end})`
 	for _, setup := range []string{
 		register + ";" + register,
@@ -64,15 +53,10 @@ func TestDashboardMeterRegistration(t *testing.T) {
 		strings.Replace(register, `return {}`, `local a={} for i=1,65 do a[i]={label="A",percent=i} end return a`, 1),
 	} {
 		write(t, dir, "bad.lua", `return {id="bad",setup=function(m) `+setup+` end}`)
-		if err := m.Reload([]string{"bad"}); err == nil {
-			t.Fatal("accepted invalid Dashboard meters", setup)
-		}
+		require.That(t, m.Reload([]string{"bad"}) != nil, "accepted invalid Dashboard meters", setup)
 	}
 	write(t, dir, "late.lua", `return {id="late",setup=function(m) m.command("add",function() `+register+` end) end}`)
-	if err := m.Reload([]string{"late"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Run(t.Context(), "late.add", ""); err == nil {
-		t.Fatal("registered meters outside setup")
-	}
+	require.NoError(t, m.Reload([]string{"late"}))
+	_, err := m.Run(t.Context(), "late.add", "")
+	require.That(t, err != nil, "registered meters outside setup")
 }

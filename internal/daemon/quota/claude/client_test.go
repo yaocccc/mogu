@@ -44,18 +44,13 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	require.That(t, c.http.Transport.(*http.Transport).Proxy == nil, "proxy enabled")
 	reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != usageURL || r.URL.Host != "api.anthropic.com" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer local-fixture" || r.Header.Get("anthropic-beta") != "oauth-2025-04-20" || r.Header.Get("Accept") != "application/json" {
-			t.Fatal("incorrect target or headers")
-		}
+		require.That(t, r.URL.String() == usageURL && r.URL.Host == "api.anthropic.com" && r.Method == "GET" && r.Header.Get("Authorization") == "Bearer local-fixture" && r.Header.Get("anthropic-beta") == "oauth-2025-04-20" && r.Header.Get("Accept") == "application/json", "incorrect target or headers")
 		return response(200, fmt.Sprintf(fixture, reset, reset)), nil
 	})
-	s, e := c.Fetch()
-	if e != nil || !s.LoggedIn || *s.Weekly.RemainingPercent != 95.1 || len(s.Models) != 1 || s.Models[0].Name != "Fable" || *s.Models[0].RemainingPercent != 90.8 || s.Models[0].ResetAt.Format(time.RFC3339Nano) != reset {
-		t.Fatal(s, e)
-	}
-	if got, ok := c.LoadCached(); !ok || !got.FetchedAt.Equal(s.FetchedAt) {
-		t.Fatal("missing fresh account cache")
-	}
+	s, e := c.FetchContext(context.Background())
+	require.That(t, e == nil && s.LoggedIn && *s.Weekly.RemainingPercent == 95.1 && len(s.Models) == 1 && s.Models[0].Name == "Fable" && *s.Models[0].RemainingPercent == 90.8 && s.Models[0].ResetAt.Format(time.RFC3339Nano) == reset, s, e)
+	got, ok := c.LoadCached()
+	require.That(t, ok && got.FetchedAt.Equal(s.FetchedAt), "missing fresh account cache")
 	calls := 0
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -64,13 +59,11 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 		resp.Header.Set("Location", "https://elsewhere.invalid/")
 		return resp, nil
 	})
-	if got, e := c.Fetch(); !got.LoggedIn || e == nil || calls != 1 {
-		t.Fatal("redirect not rejected")
-	}
+	got, e = c.FetchContext(context.Background())
+	require.That(t, got.LoggedIn && e != nil && calls == 1, "redirect not rejected")
 	auth(t, c, `{"type":"oauth","access":"different-login"}`)
-	if got, ok := c.LoadCached(); ok || !got.LoggedIn || got.Weekly.RemainingPercent != nil {
-		t.Fatal("account cache leak")
-	}
+	got, ok = c.LoadCached()
+	require.That(t, !ok && got.LoggedIn && got.Weekly.RemainingPercent == nil, "account cache leak")
 }
 func TestUnavailableAndExpiredCredentials(t *testing.T) {
 	c := clientFixture(t)
@@ -82,7 +75,7 @@ func TestUnavailableAndExpiredCredentials(t *testing.T) {
 		if tc.record != "" {
 			auth(t, c, tc.record)
 		}
-		s, _ := c.Fetch()
+		s, _ := c.FetchContext(context.Background())
 		cached, ok := c.LoadCached()
 		require.That(t, s.LoggedIn == tc.in && s.Weekly.RemainingPercent == nil && cached.LoggedIn == tc.in && !ok, s)
 	}
@@ -94,9 +87,7 @@ func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
 	}
 	b, _ := json.Marshal(map[string]any{"seven_day": nil, "limits": limits})
 	s, e := decode(b, time.Now())
-	if e != nil || *s.Weekly.RemainingPercent != 0 || !s.Weekly.ResetAt.IsZero() || len(s.Models) != 4 || s.Models[3].Name != "3" || s.Models[0].RemainingPercent != nil {
-		t.Fatal(s, e)
-	}
+	require.That(t, e == nil && *s.Weekly.RemainingPercent == 0 && s.Weekly.ResetAt.IsZero() && len(s.Models) == 4 && s.Models[3].Name == "3" && s.Models[0].RemainingPercent == nil, s, e)
 	for _, v := range []string{`null`, `"NaN"`, `1e999`} {
 		s, e = decode([]byte(`{"seven_day":{"utilization":`+v+`}}`), time.Now())
 		require.That(t, e == nil && s.Weekly.RemainingPercent == nil, s, e)
@@ -105,9 +96,7 @@ func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
 func TestQuotaTransportDeadlines(t *testing.T) {
 	c := clientFixture(t)
 	tr := c.http.Transport.(*http.Transport)
-	if tr.DialContext == nil || tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 || tr.TLSHandshakeTimeout > c.http.Timeout {
-		t.Fatal("dial, TLS or header phase has no bound")
-	}
+	require.That(t, tr.DialContext != nil && tr.TLSHandshakeTimeout > 0 && tr.ResponseHeaderTimeout > 0 && tr.TLSHandshakeTimeout <= c.http.Timeout, "dial, TLS or header phase has no bound")
 }
 
 func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
@@ -118,7 +107,7 @@ func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
 			reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 			body := fmt.Sprintf(fixture, reset, reset)
 			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, body), nil })
-			_, err := c.Fetch()
+			_, err := c.FetchContext(context.Background())
 			require.NoError(t, err)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
@@ -134,16 +123,14 @@ func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
 				return response(newer, body), nil
 			})
 			old := make(chan error, 1)
-			go func() { _, err := c.Fetch(); old <- err }()
+			go func() { _, err := c.FetchContext(context.Background()); old <- err }()
 			<-entered
-			current, err := c.Fetch()
+			current, err := c.FetchContext(context.Background())
 			close(release)
 			previous := <-old
 			got, hit := c.LoadCached()
 			want := newer == http.StatusOK
-			if hit != want || (err == nil) != want || want && !got.FetchedAt.Equal(current.FetchedAt) {
-				t.Fatalf("late response changed newer cache: status %d, hit %v", newer, hit)
-			}
+			require.Thatf(t, hit == want && (err == nil) == want && !(want && !got.FetchedAt.Equal(current.FetchedAt)), "late response changed newer cache: status %d, hit %v", newer, hit)
 			require.That(t, previous != nil, "superseded request published a result")
 		})
 	}
@@ -153,9 +140,8 @@ func TestAuthorizationFailureAndCancellation(t *testing.T) {
 	c := clientFixture(t)
 	auth(t, c, `{"type":"oauth","access":"fixture"}`)
 	c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(403, "fixture"), nil })
-	if s, e := c.Fetch(); e == nil || !s.LoggedIn || s.Weekly.RemainingPercent != nil || strings.Contains(e.Error(), "fixture") {
-		t.Fatal("request failure must preserve placeholder without leaking secrets")
-	}
+	s, e := c.FetchContext(context.Background())
+	require.That(t, e != nil && s.LoggedIn && s.Weekly.RemainingPercent == nil && !strings.Contains(e.Error(), "fixture"), "request failure must preserve placeholder without leaking secrets")
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -163,7 +149,7 @@ func TestAuthorizationFailureAndCancellation(t *testing.T) {
 		<-r.Context().Done()
 		return nil, context.Canceled
 	})
-	go func() { _, e := c.Fetch(); done <- e }()
+	go func() { _, e := c.FetchContext(context.Background()); done <- e }()
 	<-started
 	c.Close()
 	require.That(t, <-done != nil, "close did not cancel request")

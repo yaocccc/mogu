@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // The caret may sit anywhere, including right before an @token ("a |@b"),
@@ -13,9 +14,7 @@ func TestMentionAtEveryCaret(t *testing.T) {
 		n := len([]rune(text))
 		for cursor := -1; cursor <= n+1; cursor++ {
 			start, query, ok := mention(text, cursor)
-			if ok && (start < 0 || start >= n || []rune(text)[start] != '@' || len([]rune(query)) > n) {
-				t.Fatalf("mention(%q, %d) = %d, %q", text, cursor, start, query)
-			}
+			require.Thatf(t, !(ok && (start < 0 || start >= n || []rune(text)[start] != '@' || len([]rune(query)) > n)), "mention(%q, %d) = %d, %q", text, cursor, start, query)
 		}
 	}
 	if _, _, ok := mention("a @b", 2); ok {
@@ -36,7 +35,6 @@ func TestHoldingRightAcrossMention(t *testing.T) {
 	for range 20 {
 		m.update(key(tea.KeyRight))
 	}
-	if got := m.cur.editor.Value(); got != "see @file now" {
-		t.Fatal(got)
-	}
+	got := m.cur.editor.Value()
+	require.That(t, got == "see @file now", got)
 }

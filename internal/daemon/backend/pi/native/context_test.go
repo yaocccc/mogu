@@ -7,31 +7,33 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func prompt(id, body string) Entry {
 	return Entry{ID: id, Type: "message", Role: "system", Message: json.RawMessage(body)}
 }
 
+func replay(path []Entry) *driver.ContextBreakdown {
+	got, _ := ReplayPrefix(path)
+	return got
+}
+
 func TestSystemReplay(t *testing.T) {
 	const latest = `{"name":"lookup","description":"Search the catalog","parameters":{"private_schema":true}}`
-	got := Replay([]Entry{
+	got := replay([]Entry{
 		prompt("a", `{"role":"system","content":"1234","sections":{"preamble":"xxxx","project_context":"obsolete","skills":"obsolete","cwd":"/private","private_section":"delete me"},"toolsAdded":[{"name":"lookup","description":"obsolete"},{"name":"gone"},{"name":"again","description":"obsolete"}]}`),
 		prompt("b", `{"role":"system","content":"56","sections":{"project_context":"12345","skills":null,"tools":"xxxx","private_section":null},"toolsRemoved":[{"name":"gone"},{"name":"again"}],"toolsAdded":[`+latest+`,{"name":"again","description":"New"}]}`),
 		prompt("c", `{"role":"system","sections":{"skills":"😀😀x","cwd":null}}`),
 	})
-	if got == nil || got.Partial || len(got.Tools) != 2 || got.Tools[0].Description != "New" || got.Tools[1].Name != "lookup" || got.Tools[1].Description != "Search the catalog" || got.Tools[1].Tokens != (len(latest)+3)/4 {
-		t.Fatalf("incorrect active declarations: %+v", got)
-	}
+	require.Thatf(t, got != nil && !got.Partial && len(got.Tools) == 2 && got.Tools[0].Description == "New" && got.Tools[1].Name == "lookup" && got.Tools[1].Description == "Search the catalog" && got.Tools[1].Tokens == (len(latest)+3)/4, "incorrect active declarations: %+v", got)
 	want := map[string]int{"system": 4, "instructions": 2, "skills": 2, "tools": got.Tools[0].Tokens + got.Tools[1].Tokens}
-	if !maps.Equal(got.Categories, want) {
-		t.Fatalf("categories: %v, want %v", got.Categories, want)
-	}
+	require.Thatf(t, maps.Equal(got.Categories, want), "categories: %v, want %v", got.Categories, want)
 	b, _ := json.Marshal(got)
 	for _, hidden := range []string{"private", "obsolete", "gone", "12345", "😀", "parameters"} {
-		if strings.Contains(string(b), hidden) {
-			t.Fatal("non-public declaration or prompt data disclosed")
-		}
+		require.That(t, !strings.Contains(string(b), hidden), "non-public declaration or prompt data disclosed")
 	}
 }
 
@@ -54,27 +56,20 @@ func TestCheckpointAndEdits(t *testing.T) {
 		edit("ext", `{"content":[{"type":"text","text":"ok"}]}`),
 		prompt("new", `{"role":"system","sections":{"skills":"abcd"}}`),
 	}
-	got := Replay(path)
+	got := replay(path)
 	want := map[string]int{"user": 2, "compacted": 2, "extensions": 1, "system": 1, "skills": 1, "tools": tokens(len(`{"name":"active","description":"Current"}`))}
-	if got == nil || got.Partial || len(got.Tools) != 1 || got.Tools[0].Name != "active" || !maps.Equal(got.Categories, want) {
-		t.Fatalf("wrong projection: %+v", got)
-	}
+	require.Thatf(t, got != nil && !got.Partial && len(got.Tools) == 1 && got.Tools[0].Name == "active" && maps.Equal(got.Categories, want), "wrong projection: %+v", got)
 	checkpoint.FirstKeptEntryID = json.RawMessage(`"c"`)
-	if got := Replay([]Entry{old, user, checkpoint}); got == nil || got.Partial || got.Categories["user"] != 0 {
-		t.Fatalf("retain-none: %+v", got)
-	}
+	got = replay([]Entry{old, user, checkpoint})
+	require.Thatf(t, got != nil && !got.Partial && got.Categories["user"] == 0, "retain-none: %+v", got)
 	checkpoint.SystemMessage = nil
-	if got := Replay([]Entry{old, checkpoint}); got != nil {
-		t.Fatal("legacy compaction revived old declarations")
-	}
-	got = Replay([]Entry{old, user, edit("keep", `{"content":"ok"}`), edit("keep", `{"content":42}`)})
-	if got == nil || !got.Partial || got.Categories["user"] != 1 {
-		t.Fatalf("invalid edit replaced last valid content: %+v", got)
-	}
+	require.That(t, replay([]Entry{old, checkpoint}) == nil, "legacy compaction revived old declarations")
+	got = replay([]Entry{old, user, edit("keep", `{"content":"ok"}`), edit("keep", `{"content":42}`)})
+	require.Thatf(t, got != nil && got.Partial && got.Categories["user"] == 1, "invalid edit replaced last valid content: %+v", got)
 }
 
 func TestEditedAssistantAndExcludedBash(t *testing.T) {
-	got := Replay([]Entry{
+	got := replay([]Entry{
 		prompt("s", `{"role":"system","content":"test"}`),
 		{Type: "message", ID: "a", Role: "assistant", Counts: Counts{thinking: 16, calls: 24}},
 		{Type: "context_edit", ID: "edit", Fields: Fields{TargetID: json.RawMessage(`"a"`), Replacement: json.RawMessage(`{"content":"done"}`)}},
@@ -83,9 +78,7 @@ func TestEditedAssistantAndExcludedBash(t *testing.T) {
 		{Type: "branch_summary", ID: "summary", Summary: "1234"},
 	})
 	want := map[string]int{"system": 1, "assistant": 1, "other": 1, "compacted": 1}
-	if got == nil || got.Partial || !maps.Equal(got.Categories, want) {
-		t.Fatalf("unexpected message counts: %+v", got)
-	}
+	require.Thatf(t, got != nil && !got.Partial && maps.Equal(got.Categories, want), "unexpected message counts: %+v", got)
 }
 
 func TestPublicTools(t *testing.T) {
@@ -114,36 +107,29 @@ func TestPublicTools(t *testing.T) {
 			t.Errorf("description(%q) = %q", s, got)
 		}
 	}
-	if d := description(strings.Repeat("文", 300)); len(d) > 512 || len(d) < 500 || !utf8.ValidString(d) {
-		t.Fatal("description not bounded on a UTF-8 boundary")
-	}
+	d := description(strings.Repeat("文", 300))
+	require.That(t, len(d) <= 512 && len(d) >= 500 && utf8.ValidString(d), "description not bounded on a UTF-8 boundary")
 	var tools []string
 	for i := range 67 {
 		tools = append(tools, fmt.Sprintf(`{"name":"tool%02d"}`, i))
 	}
 	tools = append(tools, `{"name":"/tmp/bad"}`, `{"name":"ghp_12345678"}`, `{"name":"sk-123456789"}`, `{"name":"www.example.com"}`, `{"name":"10.0.0.1"}`, `{"name":"mcp__ghp_12345678"}`, `{"name":"mcp__srv__sk-123456789"}`)
-	got := Replay([]Entry{
+	got := replay([]Entry{
 		prompt("a", `{"role":"system","toolsAdded":[`+strings.Join(tools, ",")+`]}`),
 		prompt("b", `{"role":"system","toolsRemoved":[{"name":"tool00"}],"toolsAdded":[{"name":"tool01","description":"password=hidden"}]}`),
 	})
-	if got == nil || !got.Partial || len(got.Tools) != 64 || got.Tools[0].Name != "tool01" || got.Tools[0].Description != "" || got.Tools[63].Name != "tool64" {
-		t.Fatal("list was truncated before replay or exposed unsafe data")
-	}
+	require.That(t, got != nil && got.Partial && len(got.Tools) == 64 && got.Tools[0].Name == "tool01" && got.Tools[0].Description == "" && got.Tools[63].Name == "tool64", "list was truncated before replay or exposed unsafe data")
 	b, _ := json.Marshal(got)
 	for _, hidden := range []string{"ghp_", "sk-", "example", "10.0.0.1", "hidden"} {
-		if strings.Contains(string(b), hidden) {
-			t.Fatalf("filtered name disclosed: %s", hidden)
-		}
+		require.Thatf(t, !strings.Contains(string(b), hidden), "filtered name disclosed: %s", hidden)
 	}
 	names := []string{"Qwen3-Coder-480B-A35B-Instruct-FP8", "ask-question", "mcp__github__create_pull_request_review", "mcp__ghost__search_skills", "mcp__ask__sk-ip", "v1.2.3"}
 	var decls []string
 	for _, n := range names {
 		decls = append(decls, `{"name":"`+n+`"}`)
 	}
-	got = Replay([]Entry{prompt("a", `{"role":"system","toolsAdded":[`+strings.Join(decls, ",")+`]}`)})
-	if got == nil || got.Partial || len(got.Tools) != len(names) {
-		t.Fatalf("common tool names hidden: %+v", got)
-	}
+	got = replay([]Entry{prompt("a", `{"role":"system","toolsAdded":[`+strings.Join(decls, ",")+`]}`)})
+	require.Thatf(t, got != nil && !got.Partial && len(got.Tools) == len(names), "common tool names hidden: %+v", got)
 }
 
 func TestOversizedSystemPatch(t *testing.T) {
@@ -157,17 +143,14 @@ func TestOversizedSystemPatch(t *testing.T) {
 		"invalid":  `{"role":"system","toolsRemoved":[{}]}`,
 		"trailing": `{"role":"system"} {}`,
 	} {
-		if got := Replay([]Entry{base, prompt("b", body)}); got != nil {
+		if got := replay([]Entry{base, prompt("b", body)}); got != nil {
 			t.Errorf("%s: oversized or malformed patch reused stale declarations: %+v", name, got)
 		}
 	}
 	// A single large schema is counted but never disclosed.
 	schema := `{"name":"big","description":"Big tool","parameters":{"private_schema":"` + strings.Repeat("p", 1<<20) + `"}}`
-	got := Replay([]Entry{base, prompt("b", `{"role":"system","toolsAdded":[`+schema+`]}`)})
-	if got == nil || got.Partial || len(got.Tools) != 2 || got.Tools[0].Name != "big" || got.Tools[0].Tokens != tokens(len(schema)) {
-		t.Fatalf("large schema: %+v", got)
-	}
-	if b, _ := json.Marshal(got); strings.Contains(string(b), "private_schema") || len(b) > 4096 {
-		t.Fatal("schema disclosed")
-	}
+	got := replay([]Entry{base, prompt("b", `{"role":"system","toolsAdded":[`+schema+`]}`)})
+	require.Thatf(t, got != nil && !got.Partial && len(got.Tools) == 2 && got.Tools[0].Name == "big" && got.Tools[0].Tokens == tokens(len(schema)), "large schema: %+v", got)
+	b, _ := json.Marshal(got)
+	require.That(t, !strings.Contains(string(b), "private_schema") && len(b) <= 4096, "schema disclosed")
 }

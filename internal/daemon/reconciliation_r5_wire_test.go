@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -39,9 +42,8 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 			defer db.Close()
 			exec := func(q string, args ...any) {
 				t.Helper()
-				if _, err := db.Exec(q, args...); err != nil {
-					t.Fatal(err)
-				}
+				_, err := db.Exec(q, args...)
+				require.NoError(t, err)
 			}
 			exec("UPDATE operations SET stage='accepted', error_category='', created=50 WHERE operation_id IN ('A','B')")
 			exec("UPDATE operations SET kind=? WHERE operation_id='B'", "submit:"+tc.intent)
@@ -72,11 +74,44 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 				op := e.op(id)
 				require.Thatf(t, op.State == want && (want != "failed" || op.Reason == "interrupted"), "%s: %+v, want %s", id, op, want)
 			}
-			if m.QueuePaused || len(m.PendingOperations) > 0 {
-				t.Fatal(m)
-			}
+			require.That(t, !m.QueuePaused && len(m.PendingOperations) == 0, m)
 		})
 	}
+}
+
+func TestControllerPiSteerDebtSingleTurnEndedR5(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_ACK", "started")
+	e, m := controllerPi(t)
+	daemon.InstallAcceptedWriteFailure(e.s)
+	e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
+	pid, _ := e.piCalls(t)
+	v := proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, RouteID: e.pi, OperationID: "write-failure", Intent: "steer", Text: "steer once"}
+	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
+	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected accepted write debt", err)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+	e.await(t, "original", "completed")
+	e.await(t, "write-failure", "completed")
+	_, inputs := e.piCalls(t)
+	require.That(t, slices.Equal(inputs, []string{"/controller-hold", "steer once"}), "ledger retry must not resend", inputs)
+}
+
+func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
+	e, m := controllerPi(t)
+	daemon.InstallAcceptedWriteFailure(e.s)
+	v := localInput(m, e.pi, "write-failure", "/controller-late-start")
+	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
+	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected unrecorded acceptance", err)
+	pid, _ := e.piCalls(t)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
+		`{"type":"agent_start"}`,
+		`{"type":"message_end","message":{"role":"user","content":"once"}}`,
+		`{"type":"message_end","message":{"role":"assistant","content":"done","stopReason":"stop"}}`,
+		`{"type":"agent_settled"}`)
+	e.await(t, v.OperationID, "completed")
+	_, inputs := e.piCalls(t)
+	require.That(t, slices.Equal(inputs, []string{v.Text}), "receipt recovery resubmitted input", inputs)
+	meta := e.w.snapshot(m.Session).Meta
+	require.That(t, !meta.Busy && len(meta.PendingOperations) == 0, "settled run retained", meta.PendingOperations)
 }
 
 func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
@@ -107,9 +142,8 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 				t.Fatal(string(data), err)
 			}
 			e.w.call(proto.MethodSessionsDelete, del, nil)
-			if _, err := os.Stat(file); !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
+			_, err := os.Stat(file)
+			require.That(t, os.IsNotExist(err), err)
 		})
 	}
 }

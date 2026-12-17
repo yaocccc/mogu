@@ -12,6 +12,15 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// onFiles answers fs.files with reply(params).
+func onFiles(t *testing.T, d *fakeDaemon, reply func(proto.FSFilesParams) proto.FSFilesResult) {
+	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.FSFilesParams
+		require.NoError(t, json.Unmarshal(f.Params, &p))
+		return reply(p), nil
+	})
+}
+
 func TestSlashCompletionAndDispatch(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
@@ -26,9 +35,7 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 	typeText(t, m, "mo")
 	mustContain(t, m, "/model")
 	press(t, m, key(tea.KeyTab))
-	if tb.editor.Value() != "/model " {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, tb.editor.Value() == "/model ", "%q", tb.editor.Value())
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionModels, nil)
 	require.That(t, tb.footer.pinned, "/model did not open the model panel")
@@ -67,9 +74,7 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 	v1 := tb.comp.version
 	m.update(key('i'))
 	v2 := tb.comp.version
-	if v1 == v2 || tb.comp.kind != '@' || tb.comp.query != "mai" {
-		t.Fatal(tb.comp)
-	}
+	require.That(t, v1 != v2 && tb.comp.kind == '@' && tb.comp.query == "mai", tb.comp)
 	stale := client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v1}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"STALE.go"}})}}
 	m.receive(stale)
 	require.That(t, len(tb.comp.items) == 0, "stale response applied")
@@ -82,9 +87,7 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v2}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"src/main.go", "my dir/"}})}})
 	mustContain(t, m, "src/main.go", "my dir/")
 	press(t, m, key(tea.KeyTab))
-	if tb.editor.Value() != "see @src/main.go " {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, tb.editor.Value() == "see @src/main.go ", "%q", tb.editor.Value())
 }
 
 func TestDraftFileCompletionQueriesCwd(t *testing.T) {
@@ -96,9 +99,7 @@ func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	for _, r := range "see @ma" {
 		m.update(key(r))
 	}
-	if tb.session != "" || tb.comp.kind != '@' {
-		t.Fatal(tb.session, tb.comp)
-	}
+	require.That(t, tb.session == "" && tb.comp.kind == '@', tb.session, tb.comp)
 	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, cwd: tb.cwd, version: tb.comp.version, query: "ma"}))
 	var q proto.FSFilesParams
 	expect(t, d, proto.MethodFSFiles, &q)
@@ -106,24 +107,20 @@ func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	noRequest(t, d) // no session.new just for completion
 	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, tab: tb.id, version: tb.comp.version}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"main.go"}})}})
 	press(t, m, key(tea.KeyTab))
-	if tb.editor.Value() != "see @main.go " {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, tb.editor.Value() == "see @main.go ", "%q", tb.editor.Value())
 }
 
 func TestFileCompletionNarrowsCachedResults(t *testing.T) {
 	m, d := modelFixture(t)
 	var queries []string
 	files := []string{"aa.go", "ab.go", "AC.go", "ade/", "src/xb.go"}
-	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
-		var p proto.FSFilesParams
-		require.NoError(t, json.Unmarshal(f.Params, &p))
+	onFiles(t, d, func(p proto.FSFilesParams) proto.FSFilesResult {
 		queries = append(queries, p.Query)
 		if p.Query == "big" {
-			return proto.FSFilesResult{Files: make([]string, fileLimit)}, nil
+			return proto.FSFilesResult{Files: make([]string, fileLimit)}
 		}
 		// An older daemon: no Fuzzy echo, so the cache narrows by substring.
-		return proto.FSFilesResult{Files: matchFiles(files, p.Query)}, nil
+		return proto.FSFilesResult{Files: matchFiles(files, p.Query)}
 	})
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "see @a") // "@" asks once; "a" narrows that answer
@@ -159,11 +156,9 @@ func TestFileCompletionFuzzy(t *testing.T) {
 	m, d := modelFixture(t)
 	var queries []proto.FSFilesParams
 	files := []string{"internal/gitignore.go", ".gitignore", "go.mod", "src/gitn/", "tig"}
-	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
-		var p proto.FSFilesParams
-		require.NoError(t, json.Unmarshal(f.Params, &p))
+	onFiles(t, d, func(p proto.FSFilesParams) proto.FSFilesResult {
 		queries = append(queries, p)
-		return proto.FSFilesResult{Files: filematch.Rank(files, p.Query), Fuzzy: true}, nil
+		return proto.FSFilesResult{Files: filematch.Rank(files, p.Query), Fuzzy: true}
 	})
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "@git")
@@ -187,11 +182,9 @@ func TestFileCompletionFuzzy(t *testing.T) {
 func TestFileCompletionCacheFollowsScope(t *testing.T) {
 	m, d := modelFixture(t)
 	var queries []proto.FSFilesParams
-	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
-		var p proto.FSFilesParams
-		require.NoError(t, json.Unmarshal(f.Params, &p))
+	onFiles(t, d, func(p proto.FSFilesParams) proto.FSFilesResult {
 		queries = append(queries, p)
-		return proto.FSFilesResult{Files: []string{p.Cwd + "/ab.go"}}, nil
+		return proto.FSFilesResult{Files: []string{p.Cwd + "/ab.go"}}
 	})
 	drain(t, m, m.newDraft())
 	syncDashboard(t, m)
@@ -277,9 +270,7 @@ func TestFileCompletionClearedOnReconnect(t *testing.T) {
 			m.retry = 0
 			retry := m.disconnected()
 			drain(t, m, m.update(retry()))
-			if tb.comp.visible() {
-				t.Errorf("stale completion after reconnect: %+v", tb.comp)
-			}
+			require.Thatf(t, !tb.comp.visible(), "stale completion after reconnect: %+v", tb.comp)
 			press(t, m, key(tea.KeyTab))
 			require.That(t, tb.editor.Value() == "@", "old path inserted", tb.editor.Value())
 		})

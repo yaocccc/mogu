@@ -105,9 +105,7 @@ func approvedFrame() map[string]any {
 
 func noSecret(t *testing.T, err error) {
 	t.Helper()
-	if err != nil && (strings.Contains(err.Error(), testInvite) || strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "SERVER")) {
-		t.Fatalf("error leaks input: %q", err)
-	}
+	require.Thatf(t, err == nil || !(strings.Contains(err.Error(), testInvite) || strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "SERVER")), "error leaks input: %q", err)
 }
 
 func TestPairingURL(t *testing.T) {
@@ -156,18 +154,14 @@ func TestPairDaemonApprovedAfterPending(t *testing.T) {
 		require.Thatf(t, len(events) == 1 && events[0] == "pending:042917", "tls=%v: callbacks %v", tls, events)
 		seen := <-s.seen
 		// The upgrade contains only the public transport identifier.
-		if seen.path != "/prefix/pair" || seen.query != "" || seen.auth != "" || seen.cookie != "" || seen.protocol != proto.WSSubprotocol {
-			t.Fatalf("tls=%v: upgrade leaked or misrouted: %+v", tls, seen)
-		}
+		require.Thatf(t, seen.path == "/prefix/pair" && seen.query == "" && seen.auth == "" && seen.cookie == "" && seen.protocol == proto.WSSubprotocol, "tls=%v: upgrade leaked or misrouted: %+v", tls, seen)
 		require.Thatf(t, seen.first.Version == proto.AuthVersion && seen.first.Invite == testInvite && seen.first.Label == "my laptop", "tls=%v: first frame %+v", tls, seen.first)
 		select {
 		case <-s.closed:
 		case <-time.After(3 * time.Second):
 			t.Fatalf("tls=%v: connection left open", tls)
 		}
-		if s.hits.Load() != 1 {
-			t.Fatalf("tls=%v: %d connections", tls, s.hits.Load())
-		}
+		require.Thatf(t, s.hits.Load() == 1, "tls=%v: %d connections", tls, s.hits.Load())
 	}
 }
 
@@ -257,9 +251,7 @@ func TestPairDaemonCancelWhileWaiting(t *testing.T) {
 	cred, err := PairDaemon(ctx, s.url+"/ws", testInvite, "x", func(string) {
 		time.AfterFunc(50*time.Millisecond, cancel)
 	})
-	if cred != "" || !errors.Is(err, context.Canceled) || time.Since(start) > 2*time.Second {
-		t.Fatalf("%q %v after %v", cred, err, time.Since(start))
-	}
+	require.Thatf(t, cred == "" && errors.Is(err, context.Canceled) && time.Since(start) <= 2*time.Second, "%q %v after %v", cred, err, time.Since(start))
 	select {
 	case <-s.closed:
 	case <-time.After(3 * time.Second):
@@ -294,9 +286,7 @@ func TestPairDaemonRefusesRedirectAndRejectedUpgrade(t *testing.T) {
 	}))
 	t.Cleanup(redirect.Close)
 	cred, err := PairDaemon(t.Context(), "ws"+strings.TrimPrefix(redirect.URL, "http")+"/ws", testInvite, "", func(string) {})
-	if cred != "" || !errors.Is(err, ErrPairUnreachable) || elsewhere.Load() != 0 {
-		t.Fatalf("redirect: %q %v hits=%d", cred, err, elsewhere.Load())
-	}
+	require.Thatf(t, cred == "" && errors.Is(err, ErrPairUnreachable) && elsewhere.Load() == 0, "redirect: %q %v hits=%d", cred, err, elsewhere.Load())
 	noSecret(t, err)
 
 	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -336,18 +326,13 @@ func TestPairDaemonRejectsInput(t *testing.T) {
 			return PairDaemon(t.Context(), addr, testInvite, strings.Repeat("名", 65), func(string) {})
 		},
 	} {
-		if cred, err := call(); cred != "" || !errors.Is(err, ErrPairInput) {
-			t.Fatalf("%s: %q %v", name, cred, err)
-		}
+		cred, err := call()
+		require.Thatf(t, cred == "" && errors.Is(err, ErrPairInput), "%s: %q %v", name, cred, err)
 	}
-	if s.hits.Load() != 0 {
-		t.Fatalf("invalid input dialed %d times", s.hits.Load())
-	}
+	require.Thatf(t, s.hits.Load() == 0, "invalid input dialed %d times", s.hits.Load())
 }
 
 func TestPairRequestShape(t *testing.T) {
 	b, _ := json.Marshal(pairRequest{Invite: "i", Label: "l"})
-	if string(b) != `{"invite":"i","label":"l"}` {
-		t.Fatal(string(b))
-	}
+	require.That(t, string(b) == `{"invite":"i","label":"l"}`, string(b))
 }

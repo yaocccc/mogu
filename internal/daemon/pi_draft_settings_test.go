@@ -12,6 +12,12 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func piProxyFixture(t *testing.T) edgeFixture {
+	t.Helper()
+	bin := fixtureScript(t, fakeProxyScript)
+	return edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+}
+
 func piDraftParams(t *testing.T, e edgeFixture) proto.SessionNewParams {
 	t.Helper()
 	// The cold catalog must advertise the requested level before session.new.
@@ -39,8 +45,7 @@ func checkPiDraftCalls(t *testing.T, e edgeFixture, reads int) {
 	require.That(t, starts(t, e.root) == 1, "writer restarted")
 	require.That(t, slices.Equal(setters, []string{"set_model", "set_thinking_level"}), setters)
 	require.That(t, afterSetters == reads, afterSetters, reads)
-	_, inputs := e.piCalls(t)
-	require.That(t, len(inputs) == 0, inputs)
+	e.requirePiInputs(t)
 }
 
 func TestPiDraftConfirmsOvertakenSettings(t *testing.T) {
@@ -51,10 +56,8 @@ func TestPiDraftConfirmsOvertakenSettings(t *testing.T) {
 	checkPiDraftCalls(t, e, 2)
 	m := e.w.snapshot(o.Session.Session).Meta
 	require.That(t, m.Model.Provider == "test" && m.Model.ID == "fixture-model" && m.Thinking == v.Thinking, m)
-	e.submit(m.Session, e.pi, "next", "first", m.SelectionVersion, "accepted")
-	e.await(t, "next", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first"}), inputs)
+	e.submitCompleted(t, m.Session, e.pi, "next", "first", m.SelectionVersion)
+	e.requirePiInputs(t, "first")
 	require.That(t, commands(t, e.root, "set_model") == 1 && commands(t, e.root, "set_thinking_level") == 1, "submit repeated settings")
 	row, ok := promptSettings(t, e.root)
 	require.That(t, ok && row.Model == m.Model.ID && row.Thinking == v.Thinking, row)
@@ -82,9 +85,7 @@ func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
 				// An overtaken read without a live level cannot justify a retry.
 				t.Setenv("MOGU_TEST_THINKING_EVENTS", "1")
 			}
-			bin, err := filepath.Abs("../../tests/fake_daemon_cases.py")
-			require.NoError(t, err)
-			e := edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+			e := piProxyFixture(t)
 			e.proxy(t, map[string]any{"state": state})
 			v := piDraftParams(t, e)
 			failure := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)

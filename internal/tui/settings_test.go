@@ -120,9 +120,7 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 			m.renderPopup(p, w, h)
 			p.selectValue("links")
 			box, g := m.renderPopup(p, w, h)
-			if g.h != len(box) || g.w > w || g.h > h || p.selected < g.first || p.selected >= g.first+g.rows {
-				t.Fatalf("%dx%d: selected row outside visible panel: %+v", w, h, g)
-			}
+			require.Thatf(t, g.h == len(box) && g.w <= w && g.h <= h && p.selected >= g.first && p.selected < g.first+g.rows, "%dx%d: selected row outside visible panel: %+v", w, h, g)
 			for _, row := range box {
 				require.Thatf(t, ansi.StringWidth(row) == g.w, "%dx%d: wrong cell width: %q", w, h, row)
 			}
@@ -133,9 +131,7 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 			require.That(t, g.optionRight > 0 && g.optionStride <= 1, "expected a split panel")
 			for i, o := range p.options[g.first : g.first+g.rows] {
 				left := ansi.Cut(ansi.Strip(box[g.optionY+i]), g.optionLeft, g.optionRight)
-				if strings.TrimSpace(strings.TrimPrefix(left, "▎")) != o.label {
-					t.Fatalf("%dx%d: expected only %q in navigation, got %q", w, h, o.label, left)
-				}
+				require.Thatf(t, strings.TrimSpace(strings.TrimPrefix(left, "▎")) == o.label, "%dx%d: expected only %q in navigation, got %q", w, h, o.label, left)
 			}
 			o := p.options[p.selected]
 			var detail strings.Builder
@@ -207,9 +203,8 @@ func TestSettingTerminalPage(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	mode, err := config.ReadPreferences().TerminalMode()
 	require.That(t, err == nil && mode == config.TerminalPane && m.top() == p, mode, err)
-	if o, _ := p.chosen(); o.value != "terminalMode" || o.detail != "替换消息区" {
-		t.Fatalf("row %+v", o)
-	}
+	o, _ := p.chosen()
+	require.Thatf(t, o.value == "terminalMode" && o.detail == "替换消息区", "row %+v", o)
 	// Sizes show their range and bounds; a click selects and steps a row.
 	p.selectValue("terminalHeight")
 	box, g := m.renderPopup(p, 92, 20)
@@ -329,7 +324,7 @@ func TestSettingHelpUsesRemappedKeys(t *testing.T) {
 		"tui.select.confirm":"ctrl+n","tui.select.cancel":"f12",
 		"tui.select.up":"ctrl+left","tui.select.down":"shift+right"
 	}}`), 0600))
-	_, bindings, err := config.Load()
+	_, bindings, err := config.ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = bindings
 	for _, tc := range []struct {
@@ -429,9 +424,7 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 		p.selectValue(tc.value)
 		rows, g := m.renderPopup(p, 92, 20)
 		text := ansi.Strip(strings.Join(rows, "\n"))
-		if len(rows) > 20 || g.rows != len(p.options) || !strings.Contains(text, tc.hint) || !strings.Contains(ansi.Strip(rows[g.h-2]), tc.action) {
-			t.Fatalf("detail or action missing for %s:\n%s", tc.value, text)
-		}
+		require.Thatf(t, len(rows) <= 20 && g.rows == len(p.options) && strings.Contains(text, tc.hint) && strings.Contains(ansi.Strip(rows[g.h-2]), tc.action), "detail or action missing for %s:\n%s", tc.value, text)
 	}
 }
 
@@ -444,29 +437,23 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 
 	// The sidebar row flips and saves in place, keeping the same row.
 	press(t, m, key(tea.KeyEnter))
-	if pos, err := config.SidebarPosition(); !m.opts.SidebarRight || pos != "right" || err != nil {
-		t.Fatal("sidebar not saved right", pos, err)
-	}
+	pos, err := config.ReadPreferences().SidebarPosition()
+	require.That(t, m.opts.SidebarRight && pos == "right" && err == nil, "sidebar not saved right", pos, err)
 	require.That(t, m.findPopup("setting") == p && len(m.modals) == 1, "settings did not stay open once")
-	if o, _ := p.chosen(); o.value != "sidebar" || o.detail != "右侧" {
-		t.Fatalf("row %+v", o)
-	}
+	o, _ := p.chosen()
+	require.Thatf(t, o.value == "sidebar" && o.detail == "右侧", "row %+v", o)
 
 	// Dashboard opens in place. Shift+Tab returns to appearance.
 	press(t, m, key(tea.KeyTab))
-	if m.findPopup("dashboard") != nil || m.top() != p || p.title != "设置 / 首页" || len(m.modals) != 1 {
-		t.Fatal("dashboard page not opened inside settings")
-	}
+	require.That(t, m.findPopup("dashboard") == nil && m.top() == p && p.title == "设置 / 首页" && len(m.modals) == 1, "dashboard page not opened inside settings")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	require.That(t, m.top() == p && p.settings.group == "appearance")
 
 	// Theme: moving previews the palette on the whole client; Esc restores it and returns.
 	original, accent := m.opts.ThemeName, m.opts.Theme.Accent
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
-	if m.top().tag != "setting" || m.top().title != "设置 / 主题" || m.opts.ThemeName == original || m.opts.Theme.Accent == accent {
-		t.Fatal("theme preview not applied to the client")
-	}
-	require.That(t, config.ThemeName() != m.opts.ThemeName, "preview saved the theme")
+	require.That(t, m.top().tag == "setting" && m.top().title == "设置 / 主题" && m.opts.ThemeName != original && m.opts.Theme.Accent != accent, "theme preview not applied to the client")
+	require.That(t, config.ReadPreferences().ThemeName() != m.opts.ThemeName, "preview saved the theme")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.opts.ThemeName == original && m.findPopup("setting") != nil && len(m.modals) == 1, "theme esc did not restore and return")
 	// Leaving the page any other way restores the theme too.
@@ -493,15 +480,13 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 			tab.dirty = false
 		}
 		press(t, m, key(tea.KeyEnter))
-		if got, err := config.MessageStyle(); m.opts.Theme.MessageStyle != want || got != want || err != nil {
-			t.Fatal(want, m.opts.Theme.MessageStyle, got, err)
-		}
+		got, err := config.ReadPreferences().MessageStyle()
+		require.That(t, m.opts.Theme.MessageStyle == want && got == want && err == nil, want, m.opts.Theme.MessageStyle, got, err)
 		for _, tab := range m.tabs {
 			require.That(t, tab.dirty, "tab not invalidated")
 		}
-		if o, _ := p.chosen(); o.value != "messages" || o.detail != "style "+want[len("style"):] || m.findPopup("setting") != p || len(m.modals) != 1 {
-			t.Fatalf("row %+v", o)
-		}
+		o, _ := p.chosen()
+		require.Thatf(t, o.value == "messages" && o.detail == "style "+want[len("style"):] && m.findPopup("setting") == p && len(m.modals) == 1, "row %+v", o)
 	}
 	th, _ := config.LoadTheme("pi")
 	m.setTheme(th, "pi")
@@ -513,9 +498,8 @@ func TestSettingsOnlyPreferenceCommand(t *testing.T) {
 	m, _ := modelFixture(t)
 	for _, name := range []string{"theme", "dashboard", "sidebar", "setting"} {
 		want := name == "setting"
-		if _, ok := findBuiltin(name); ok != want {
-			t.Fatalf("builtin %s: %v", name, ok)
-		}
+		_, ok := findBuiltin(name)
+		require.Thatf(t, ok == want, "builtin %s: %v", name, ok)
 		found := false
 		for _, item := range m.slashItems(m.cur, name) {
 			if item.label == "/"+name {

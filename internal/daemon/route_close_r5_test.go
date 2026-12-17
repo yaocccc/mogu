@@ -20,7 +20,7 @@ import (
 // Drive the actor mailbox by hand until both native results are available.
 // A fast process exit must not make either order probabilistic.
 func TestPiCloseCompletionOrderR5(t *testing.T) {
-	for _, order := range []string{"probe-first", "force-first"} {
+	for _, order := range []string{"probe-first", "force-first", "command-after-close"} {
 		t.Run(order, func(t *testing.T) {
 			root := t.TempDir()
 			agent := filepath.Join(root, "agent")
@@ -56,6 +56,16 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 					return nil
 				}
 			}
+			if order == "command-after-close" {
+				// A command queued on the old writer cannot acknowledge its replacement.
+				var result error
+				h.call(pirpc.Models(), time.Second, func(_ json.RawMessage, err error) { result = err }, func() { t.Error("lost actor") })
+				late := callback()
+				h.client = nil
+				late()
+				require.That(t, result != nil && wireErr(result).Code == proto.CodeUnknown && result.Error() == "Pi instance stopped; command not retried", result)
+				return
+			}
 			reply := func(id uint64, reason string) {
 				t.Helper()
 				for {
@@ -88,9 +98,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 				probe()
 				reply(1, "stale_binding")
 			}
-			if h.retired || h.phase != proto.PhaseCold || h.client != nil {
-				t.Fatal("watched session not cold", h.phase)
-			}
+			require.That(t, !h.retired && h.phase == proto.PhaseCold && h.client == nil, "watched session not cold", h.phase)
 			// Resume normal actor scheduling. A prompt must open a fresh process
 			// on this very handle, not bypass the barrier via another session.
 			s.wg.Add(1)

@@ -751,10 +751,7 @@ func (p *instance) runJob(m *Manager, j job, in inputs) (Result, snapshot, error
 	if err != nil {
 		return Result{}, snapshot{}, err
 	}
-	ctx := j.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := cmp.Or(j.ctx, context.Background())
 	select {
 	case <-p.stop:
 		return Result{}, snapshot{}, errClosed

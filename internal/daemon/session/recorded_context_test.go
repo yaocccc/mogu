@@ -26,33 +26,23 @@ func TestRecordedContextPreparedBranch(t *testing.T) {
 		return json.RawMessage(`{"entries":[` + strings.Join(lines, ",") + `],"leafId":"` + leaf + `"}`)
 	}
 	var s State
-	if s.RecordedContext() != nil {
-		t.Fatal("empty state reported context")
-	}
+	require.That(t, s.RecordedContext() == nil, "empty state reported context")
 	p, err := s.SnapshotPreparation().Prepare(nil, raw("result"), nil)
 	require.NoError(t, err)
 	require.That(t, s.RecordedContext() == nil, "unapplied context published")
 	s.ApplySnapshot(p)
 	got := s.RecordedContext()
-	if got == nil || got.Partial || len(got.Tools) != 1 || got.Tools[0].Name != "find" || got.Tools[0].Description != "Search files" {
-		t.Fatalf("wrong declarations: %+v", got)
-	}
+	require.Thatf(t, got != nil && !(got.Partial) && len(got.Tools) == 1 && got.Tools[0].Name == "find" && got.Tools[0].Description == "Search files", "wrong declarations: %+v", got)
 	want := map[string]int{"user": 2, "assistant": 2, "thinking": 2, "instructions": 2, "calls": 6, "output": 2, "tools": got.Tools[0].Tokens}
-	if !maps.Equal(got.Categories, want) {
-		t.Fatalf("got %v, want %v", got.Categories, want)
-	}
+	require.Thatf(t, maps.Equal(got.Categories, want), "got %v, want %v", got.Categories, want)
 	public, err := json.Marshal(got)
 	require.NoError(t, err)
-	if strings.Contains(string(public), "private") || strings.Contains(string(public), "path") {
-		t.Fatal("context leaked private data")
-	}
+	require.That(t, !(strings.Contains(string(public), "private")) && !(strings.Contains(string(public), "path")), "context leaked private data")
 	require.NoError(t, s.LoadEntries(raw("result")))
 	require.That(t, s.RecordedContext() == got, "digest hit rebuilt context")
 	require.NoError(t, s.LoadEntries(raw("side")))
 	side := s.RecordedContext()
-	if side == nil || len(side.Tools) != 1 || side.Tools[0].Name != "list" || side.Categories["assistant"] != 0 || got.Tools[0].Name != "find" {
-		t.Fatalf("branch cache crossed leaves: %+v", side)
-	}
+	require.Thatf(t, side != nil && len(side.Tools) == 1 && side.Tools[0].Name == "list" && side.Categories["assistant"] == 0 && got.Tools[0].Name == "find", "branch cache crossed leaves: %+v", side)
 	if err := s.LoadEntries(raw("missing")); err == nil || s.RecordedContext() != side {
 		t.Fatal("invalid branch replaced prior snapshot")
 	}
@@ -64,9 +54,7 @@ func TestRecordedContextPreparedBranch(t *testing.T) {
 	require.NoError(t, err)
 	s.ApplySnapshot(p)
 	cold := s.RecordedContext()
-	if cold == nil || len(cold.Tools) != 1 || cold.Tools[0].Description != "New description" || side.Tools[0].Description != "List files" {
-		t.Fatalf("cold projection reused stale declaration: %+v", cold)
-	}
+	require.Thatf(t, cold != nil && len(cold.Tools) == 1 && cold.Tools[0].Description == "New description" && side.Tools[0].Description == "List files", "cold projection reused stale declaration: %+v", cold)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.That(t, string(data) == file, "preview changed session file")
@@ -91,9 +79,7 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 	s.ApplySnapshot(p)
 	s.ID, s.File = header.ID, path
 	got := s.RecordedContext()
-	if got == nil || got.Partial || got.Categories["skills"] != 1 || got.Categories["user"] != 1 || got.Categories["compacted"] != 1 || got.Categories["extensions"] != 3 || len(got.Tools) != 1 {
-		t.Fatalf("cold checkpoint: %+v", got)
-	}
+	require.Thatf(t, got != nil && !(got.Partial) && got.Categories["skills"] == 1 && got.Categories["user"] == 1 && got.Categories["compacted"] == 1 && got.Categories["extensions"] == 3 && len(got.Tools) == 1, "cold checkpoint: %+v", got)
 	require.That(t, s.Items[0].Text == "original text", "edit changed displayed history")
 	for _, e := range s.entriesCache.path {
 		require.That(t, e.contextBytes() == len(e.ID)+len(e.Type)+len(e.Summary), "raw context fields retained")
@@ -182,9 +168,7 @@ func TestRecordedContextFallback(t *testing.T) {
 		p, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
 		require.NoError(t, err)
 		require.That(t, !p.HistoryIncomplete(), "replay failure is not a history gap")
-		if s.RecordedContext() != nil || s.Items[0].Text != "keep" {
-			t.Fatal("fallback hid history or exposed obsolete declarations")
-		}
+		require.That(t, s.RecordedContext() == nil && s.Items[0].Text == "keep", "fallback hid history or exposed obsolete declarations")
 		key := driver.NativeKey{Kind: "pi", ID: "n"}
 		body := strings.ReplaceAll(entries, `,{"type":`, "\n"+`{"type":`)
 		rows, err := WholeRoutePreparation(key, nil).PrepareSpans(t.Context(), Header{Type: "session", ID: key.ID}, "", strings.NewReader(body), []driver.Span{{}}, SpanOptions{Rich: true})

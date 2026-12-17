@@ -104,8 +104,6 @@ func (a Preferences) Load() (Theme, Bindings, error) {
 	return theme, keys, err
 }
 
-func Load() (Theme, Bindings, error) { return ReadPreferences().Load() }
-
 // Client preferences and tokens live in the state directory, never the agent dir.
 func clientPath(name string) (string, error) {
 	dir, err := endpoint.StateDir()
@@ -122,8 +120,6 @@ func (a Preferences) ThemeName() string {
 	}
 	return CanonicalThemeName(cmp.Or(a.raw.Theme.value, DefaultThemeName))
 }
-
-func ThemeName() string { return ReadPreferences().ThemeName() }
 
 // SaveTheme records the theme in tui.json, preserving every other preference.
 func SaveTheme(name string) error {
@@ -210,9 +206,6 @@ func (a Preferences) SidebarPosition() (string, error) {
 func (a Preferences) LinkClick() (string, error)    { return a.choice(link, a.raw.LinkClick) }
 func (a Preferences) MessageStyle() (string, error) { return a.choice(style, a.raw.MessageStyle) }
 
-func SidebarPosition() (string, error)       { return ReadPreferences().SidebarPosition() }
-func LinkClick() (string, error)             { return ReadPreferences().LinkClick() }
-func MessageStyle() (string, error)          { return ReadPreferences().MessageStyle() }
 func MessageStyles() []string                { return slices.Clone(style.values) }
 func SaveSidebarPosition(value string) error { return sidebar.save(value) }
 func SaveLinkClick(value string) error       { return link.save(value) }

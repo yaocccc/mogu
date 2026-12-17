@@ -170,12 +170,8 @@ func TestPairWaitApprovesTypedCheck(t *testing.T) {
 	require.That(t, res.err == nil, res.err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.approved) != 1 || f.approved[0] != (proto.PairingApprove{Check: "123456", WindowID: "w1"}) {
-		t.Fatalf("approvals %+v", f.approved)
-	}
-	if len(f.cancels) != 0 {
-		t.Fatalf("approved window cancelled: %+v", f.cancels)
-	}
+	require.Thatf(t, len(f.approved) == 1 && f.approved[0] == (proto.PairingApprove{Check: "123456", WindowID: "w1"}), "approvals %+v", f.approved)
+	require.Thatf(t, len(f.cancels) == 0, "approved window cancelled: %+v", f.cancels)
 	for _, want := range []string{"PIN: 0142746", "Link: ws://127.0.0.1:8765/ws#pin=0142746", "Check code: 123456", "Device approved", "loopback"} {
 		require.Thatf(t, strings.Contains(res.out, want), "output lacks %q:\n%s", want, res.out)
 	}
@@ -207,9 +203,7 @@ func TestPairWaitCancels(t *testing.T) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			require.Thatf(t, res.err == nil && strings.Contains(res.out, "cancelled"), "%v\n%s", res.err, res.out)
-			if len(f.cancels) != 1 || f.cancels[0].WindowID != "w1" || len(f.approved) != 0 {
-				t.Fatalf("cancels %+v approvals %+v", f.cancels, f.approved)
-			}
+			require.Thatf(t, len(f.cancels) == 1 && f.cancels[0].WindowID == "w1" && len(f.approved) == 0, "cancels %+v approvals %+v", f.cancels, f.approved)
 		})
 	}
 }
@@ -225,9 +219,7 @@ func TestPairWaitWindowIdentity(t *testing.T) {
 	res := finish(t, done)
 	require.That(t, res.err != nil && strings.Contains(res.err.Error(), "closed"), res.err)
 	f.mu.Lock()
-	if len(f.cancels) != 0 {
-		t.Fatalf("cancelled a window that is not ours: %+v", f.cancels)
-	}
+	require.Thatf(t, len(f.cancels) == 0, "cancelled a window that is not ours: %+v", f.cancels)
 	f.mu.Unlock()
 
 	old := &fakeControl{state: proto.PairIdle, noID: true}
@@ -235,101 +227,78 @@ func TestPairWaitWindowIdentity(t *testing.T) {
 	in, done := startWait(t, t.Context(), dir)
 	waitFor(t, func() bool { old.mu.Lock(); defer old.mu.Unlock(); return old.state == proto.PairOpen })
 	in.WriteString("\x1b")
-	if res = finish(t, done); res.err != nil {
-		t.Fatal(res.err)
-	}
+	res = finish(t, done)
+	require.That(t, res.err == nil, res.err)
 	old.mu.Lock()
 	defer old.mu.Unlock()
-	if len(old.cancels) != 1 {
-		t.Fatalf("cancels %+v", old.cancels)
-	}
+	require.Thatf(t, len(old.cancels) == 1, "cancels %+v", old.cancels)
 }
 
 func TestPairWaitWebLinkAndQR(t *testing.T) {
-	f := &fakeControl{state: proto.PairIdle}
-	dir := pairFixture(t, f)
-	in, done := startWait(t, t.Context(), dir, "--public-url", "WSS://Mogu.Example:8443", "--web-url", "https://web.example/app")
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-	in.WriteString("\x1b")
-	res := finish(t, done)
-	require.That(t, res.err == nil, res.err)
+	out := pairShare(t, nil, "", "--public-url", "WSS://Mogu.Example:8443", "--web-url", "https://web.example/app")
 	wantWeb := "https://web.example/app#daemon=" + url.QueryEscape("wss://mogu.example:8443/ws") + "&pin=0142746"
-	if !strings.Contains(res.out, "Link: wss://mogu.example:8443/ws#pin=0142746") || !strings.Contains(res.out, "WebUI: "+wantWeb) || strings.Contains(res.out, "loopback") {
-		t.Fatalf("links:\n%s", res.out)
-	}
+	require.Thatf(t, strings.Contains(out, "Link: wss://mogu.example:8443/ws#pin=0142746") && strings.Contains(out, "WebUI: "+wantWeb) && !strings.Contains(out, "loopback"), "links:\n%s", out)
 	// The QR has its quiet zone: blank rows above the symbol.
-	lines := strings.Split(res.out, "\n")
+	lines := strings.Split(out, "\n")
 	start := -1
 	for i, l := range lines {
 		if strings.HasPrefix(l, "WebUI: ") {
 			start = i + 1
 		}
 	}
-	if start < 0 || strings.TrimSpace(lines[start]) != "" || strings.TrimSpace(lines[start+1]) != "" || !strings.ContainsAny(lines[start+2], "█▀▄") {
-		t.Fatalf("QR quiet zone missing:\n%s", strings.Join(lines[start:start+4], "\n"))
-	}
+	require.Thatf(t, start >= 0 && strings.TrimSpace(lines[start]) == "" && strings.TrimSpace(lines[start+1]) == "" && strings.ContainsAny(lines[start+2], "█▀▄"), "QR quiet zone missing:\n%s", strings.Join(lines[start:start+4], "\n"))
 }
 
 // Plain ws:// and http:// on private addresses: different hosts and ports
 // are fine; the output warns that nothing is encrypted.
 func TestPairWaitPrivateHTTP(t *testing.T) {
-	f := &fakeControl{state: proto.PairIdle}
-	dir := pairFixture(t, f)
-	in, done := startWait(t, t.Context(), dir, "--public-url", "ws://10.147.83.2:8765", "--web-url", "http://192.168.31.141:8888")
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-	in.WriteString("\x1b")
-	res := finish(t, done)
-	require.That(t, res.err == nil, res.err)
+	out := pairShare(t, nil, "", "--public-url", "ws://10.147.83.2:8765", "--web-url", "http://192.168.31.141:8888")
 	wantWeb := "http://192.168.31.141:8888/#daemon=" + url.QueryEscape("ws://10.147.83.2:8765/ws") + "&pin=0142746"
 	for _, want := range []string{"Link: ws://10.147.83.2:8765/ws#pin=0142746", "WebUI: " + wantWeb, "trusted private network", "camera app"} {
-		require.Thatf(t, strings.Contains(res.out, want), "output lacks %q:\n%s", want, res.out)
+		require.Thatf(t, strings.Contains(out, want), "output lacks %q:\n%s", want, out)
 	}
-	require.Thatf(t, !strings.Contains(res.out, "loopback"), "loopback note for a private address:\n%s", res.out)
+	require.Thatf(t, !strings.Contains(out, "loopback"), "loopback note for a private address:\n%s", out)
 }
 
 // Without --public-url, the daemon's first private listen address is
 // shared and the others are listed; mogud.json supplies defaults, and flags
 // win over it.
 func TestPairWaitDefaults(t *testing.T) {
-	// share runs a waiter against a daemon listening on urls, with an
-	// optional mogud.json, cancels it and returns the output.
-	share := func(t *testing.T, urls []string, config string, args ...string) string {
-		t.Helper()
-		f := &fakeControl{state: proto.PairIdle}
-		dir := pairFixture(t, f)
-		require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Token: "MASTER-SECRET"}))
-		if config != "" {
-			writeConfigFile(t, dir, config)
-		}
-		in, done := startWait(t, t.Context(), dir, args...)
-		waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-		in.WriteString("\x1b")
-		res := finish(t, done)
-		require.That(t, res.err == nil, res.err)
-		return res.out
-	}
-
-	out := share(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, "")
+	out := pairShare(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, "")
 	for _, want := range []string{"Link: ws://192.168.31.141:8765/ws#pin=", "Also reachable at: ws://10.147.83.2:8765/ws", "trusted private network"} {
 		require.Thatf(t, strings.Contains(out, want), "output lacks %q:\n%s", want, out)
 	}
-	if strings.Contains(out, "Also reachable at: ws://127.0.0.1") || strings.Contains(out, "camera app") || strings.Contains(out, "MASTER-SECRET") {
-		t.Fatalf("unexpected:\n%s", out)
-	}
+	require.Thatf(t, !strings.Contains(out, "Also reachable at: ws://127.0.0.1") && !strings.Contains(out, "camera app") && !strings.Contains(out, "MASTER-SECRET"), "unexpected:\n%s", out)
 
 	// Only loopback (an older record without urls): shared with the note.
-	out = share(t, nil, "")
+	out = pairShare(t, nil, "")
 	require.Thatf(t, strings.Contains(out, "Link: ws://127.0.0.1:8765/ws#pin=") && strings.Contains(out, "loopback"), "loopback:\n%s", out)
 
 	// mogud.json supplies both addresses.
 	const conf = `{"publicUrl":"wss://mogu.example/ws","webUrl":"https://web.example/"}`
-	out = share(t, []string{"ws://192.168.31.141:8765/ws"}, conf)
-	if !strings.Contains(out, "Link: wss://mogu.example/ws#pin=") || !strings.Contains(out, "WebUI: https://web.example/#daemon=") || strings.Contains(out, "trusted private network") {
-		t.Fatalf("config:\n%s", out)
-	}
+	out = pairShare(t, []string{"ws://192.168.31.141:8765/ws"}, conf)
+	require.Thatf(t, strings.Contains(out, "Link: wss://mogu.example/ws#pin=") && strings.Contains(out, "WebUI: https://web.example/#daemon=") && !strings.Contains(out, "trusted private network"), "config:\n%s", out)
 	// Flags win over mogud.json.
-	out = share(t, nil, conf, "--public-url", "ws://10.0.0.9:1/ws", "--web-url", "http://10.0.0.9:2/")
+	out = pairShare(t, nil, conf, "--public-url", "ws://10.0.0.9:1/ws", "--web-url", "http://10.0.0.9:2/")
 	require.Thatf(t, strings.Contains(out, "Link: ws://10.0.0.9:1/ws#pin=") && strings.Contains(out, "WebUI: http://10.0.0.9:2/#daemon="), "flags:\n%s", out)
+}
+
+// pairShare runs a waiter against a daemon listening on urls, with an
+// optional mogud.json, cancels it and returns the output.
+func pairShare(t *testing.T, urls []string, config string, args ...string) string {
+	t.Helper()
+	f := &fakeControl{state: proto.PairIdle}
+	dir := pairFixture(t, f)
+	require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Token: "MASTER-SECRET"}))
+	if config != "" {
+		writeConfigFile(t, dir, config)
+	}
+	in, done := startWait(t, t.Context(), dir, args...)
+	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
+	in.WriteString("\x1b")
+	res := finish(t, done)
+	require.That(t, res.err == nil, res.err)
+	return res.out
 }
 
 func writeConfigFile(t *testing.T, dir, data string) {

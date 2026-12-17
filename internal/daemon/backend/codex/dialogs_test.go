@@ -25,9 +25,7 @@ func pending(t *testing.T, b *binding) (driver.Event, <-chan error) {
 		ch <- err
 	}()
 	ev := waitKind(t, b, driver.ApprovalRequested)
-	if ev.Dialog == nil || ev.Dialog.ID == "" || ev.TurnID == "" || ev.ItemID == "" || ev.Source != b.Source() || ev.Dialog.TimeoutMS <= 0 {
-		t.Fatal("incomplete dialog", ev)
-	}
+	require.That(t, ev.Dialog != nil && ev.Dialog.ID != "" && ev.TurnID != "" && ev.ItemID != "" && ev.Source == b.Source() && ev.Dialog.TimeoutMS > 0, "incomplete dialog", ev)
 	return ev, ch
 }
 func keyFor(ev driver.Event) driver.Answer {
@@ -60,11 +58,7 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				r.config(t, fmt.Sprintf(`{"serverID":7,"approvalBeforeAck":true,"requests":[%q],"choiceOptions":%t,"pathPermissions":true,"expectedInput":"two"}`, nativeKind, kind == "select"))
 				b := r.open(t, nil)
 				ev, ack := pending(t, b)
-				select {
-				case <-ack:
-					t.Fatal("turn ACK preceded its required decision")
-				default:
-				}
+				require.That(t, len(ack) == 0, "turn ACK preceded its required decision")
 				a := keyFor(ev)
 				require.That(t, ev.Dialog.CanApproveOnce == (nativeKind != "input"), ev.Dialog)
 				if nativeKind == "input" {
@@ -103,9 +97,8 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 					x := a
 					tooLong := strings.Repeat("x", 8193)
 					x.Value = &tooLong
-					if err := b.Answer(t.Context(), x); !errors.Is(err, driver.ErrAnswerNotWritten) {
-						t.Fatal("oversized answer consumed a pending request", err)
-					}
+					err := b.Answer(t.Context(), x)
+					require.That(t, errors.Is(err, driver.ErrAnswerNotWritten), "oversized answer consumed a pending request", err)
 				}
 				if kind == "select" && yes {
 					x := a
@@ -130,9 +123,7 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				if yes {
 					action = "-accepted"
 				}
-				if r.count(t, nativeKind+action) != 1 || r.count(t, "invalid-answer") != 0 || r.count(t, "unexpected-answer") != 0 {
-					t.Fatal("incorrect native frame or duplicate")
-				}
+				require.That(t, r.count(t, nativeKind+action) == 1 && r.count(t, "invalid-answer") == 0 && r.count(t, "unexpected-answer") == 0, "incorrect native frame or duplicate")
 			})
 		}
 	}
@@ -157,9 +148,7 @@ func TestLocalCommandDecisionsWire(t *testing.T) {
 				if yes {
 					action = "-accepted"
 				}
-				if r.count(t, kind+action) != 1 || r.count(t, kind+"-rpc-error") != 0 || r.count(t, "invalid-answer") != 0 {
-					t.Fatal("incorrect native local decision")
-				}
+				require.That(t, r.count(t, kind+action) == 1 && r.count(t, kind+"-rpc-error") == 0 && r.count(t, "invalid-answer") == 0, "incorrect native local decision")
 			})
 		}
 	}
@@ -240,9 +229,7 @@ func TestNativeResponderExpiry(t *testing.T) {
 	a := keyFor(ev)
 	s := "late"
 	a.Value = &s
-	if !errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound) || r.count(t, "input-accepted") != 0 || r.count(t, "input-denied") != 1 || r.count(t, "invalid-answer") != 0 {
-		t.Fatal("expired input was not cancelled exactly once")
-	}
+	require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound) && r.count(t, "input-accepted") == 0 && r.count(t, "input-denied") == 1 && r.count(t, "invalid-answer") == 0, "expired input was not cancelled exactly once")
 }
 func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
 	r, b := openConfigured(t, `{"requests":["command"],"serverID":"reused"}`)
@@ -267,9 +254,7 @@ func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
 	a.Cancelled = true
 	require.NoError(t, b2.Answer(t.Context(), a))
 	checkEnded(t, b2, ev2)
-	if r.count(t, "command-denied") != 1 || r.count(t, "command-accepted") != 0 || r.count(t, "unexpected-answer") != 0 {
-		t.Fatal("stale answer crossed binding")
-	}
+	require.That(t, r.count(t, "command-denied") == 1 && r.count(t, "command-accepted") == 0 && r.count(t, "unexpected-answer") == 0, "stale answer crossed binding")
 }
 
 // A second outbound call can hold the native write gate even before writing.

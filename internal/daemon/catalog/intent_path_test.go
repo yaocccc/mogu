@@ -23,9 +23,8 @@ func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	p, e := s.PendingCreates(ctx)
 	require.That(t, e == nil && len(p) == 1 && p[0].ReservedPath == i.ReservedPath && p[0].Reserved == nil, p, e)
 	require.NoError(t, s.MarkCreateUnknown(ctx, i.OperationID))
-	if again, e := s.BeginCreate(ctx, i); e != nil || again.Dispatch || again.ID != d.ID || again.Stage != "create_unknown" {
-		t.Fatal(again, e)
-	}
+	again, e := s.BeginCreate(ctx, i)
+	require.That(t, e == nil && !again.Dispatch && again.ID == d.ID && again.Stage == "create_unknown", again, e)
 	for _, tc := range []struct {
 		disc, ns string
 		blocked  bool
@@ -44,51 +43,41 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	require.That(t, e == nil && d.Dispatch, d, e)
 	key := driver.NativeKey{Kind: "pi", Namespace: i.Namespace, ID: "live", Discriminator: "1.2:" + i.ReservedPath}
 	m := driver.Metadata{Key: key, CWD: i.CWD}
-	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {
-		t.Fatal("path without lease committed", e)
-	}
+	_, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m)
+	require.That(t, errors.Is(e, ErrConflict), "path without lease committed", e)
 	e = s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.2")
 	require.NoError(t, e)
 	for _, rel := range []string{"../evil.jsonl", "/evil.jsonl", "sub/../x.jsonl"} {
 		bad := i
 		bad.ReservedPath = rel
-		if _, e := s.BeginCreate(ctx, bad); !errors.Is(e, ErrConflict) {
-			t.Fatal(rel, e)
-		}
+		_, e := s.BeginCreate(ctx, bad)
+		require.That(t, errors.Is(e, ErrConflict), rel, e)
 	}
 	exact := i
 	exact.OperationID = "overlap"
 	exact.ReservedPath = ""
 	exact.Reserved = &key
-	if _, e := s.BeginCreate(ctx, exact); !errors.Is(e, ErrPending) {
-		t.Fatal(e)
-	}
-	if l := observe(t, s, "otherInstance", m); l.ID != "" {
-		t.Fatal(l)
-	}
+	_, e = s.BeginCreate(ctx, exact)
+	require.That(t, errors.Is(e, ErrPending), e)
+	l := observe(t, s, "otherInstance", m)
+	require.That(t, l.ID == "", l)
 	replacement := m
 	replacement.Key.Discriminator = "1.3:" + i.ReservedPath
-	if l := observe(t, s, "otherInstance", replacement); l.ID != "" {
-		t.Fatal(l)
-	}
-	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, replacement); !errors.Is(e, ErrConflict) {
-		t.Fatal("replacement at reserved name committed", e)
-	}
+	l = observe(t, s, "otherInstance", replacement)
+	require.That(t, l.ID == "", l)
+	_, e = s.CommitCreate(ctx, i.OperationID, i.Instance, replacement)
+	require.That(t, errors.Is(e, ErrConflict), "replacement at reserved name committed", e)
 	var n int
-	if e = s.db.QueryRow(`SELECT count(*) FROM uncertain_candidates`).Scan(&n); e != nil || n != 2 {
-		t.Fatal(n, e)
-	}
-	if e = s.Claim(ctx, d.ID, "pi1", m); !errors.Is(e, ErrPending) {
-		t.Fatal(e)
-	}
+	e = s.db.QueryRow(`SELECT count(*) FROM uncertain_candidates`).Scan(&n)
+	require.That(t, e == nil && n == 2, n, e)
+	e = s.Claim(ctx, d.ID, "pi1", m)
+	require.That(t, errors.Is(e, ErrPending), e)
 	moved := m
 	moved.Key.Discriminator = "1.2:sub/moved.jsonl"
-	if l := observe(t, s, "pi1", moved); l.ID != "" {
-		t.Fatal("renamed inode published", l)
-	}
-	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, moved); !errors.Is(e, ErrConflict) {
-		t.Fatal(e)
-	}
+	l = observe(t, s, "pi1", moved)
+	require.That(t, l.ID == "", "renamed inode published", l)
+	_, e = s.CommitCreate(ctx, i.OperationID, i.Instance, moved)
+	require.That(t, errors.Is(e, ErrConflict), e)
 	other := i
 	other.OperationID = "another"
 	other.ReservedPath = "sub/other.jsonl"
@@ -96,14 +85,11 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	require.NoError(t, e)
 	pending, e := s.PendingCreates(ctx)
 	require.That(t, e == nil && len(pending) == 2 && pending[1].Reserved == nil && pending[1].ReservedPath == i.ReservedPath, pending, e)
-	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {
-		t.Fatal("accepted after conflicting candidate", e)
-	}
-	if l := observe(t, s, "pi1", m); l.ID != "" {
-		t.Fatal(l)
-	}
+	_, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m)
+	require.That(t, errors.Is(e, ErrConflict), "accepted after conflicting candidate", e)
+	l = observe(t, s, "pi1", m)
+	require.That(t, l.ID == "", l)
 	require.NoError(t, s.DiscardEmptyCreate(ctx, other.OperationID))
-	if a, e := s.BeginCreate(ctx, other); e != nil || a.Dispatch || a.Stage != "discarded_empty" {
-		t.Fatal(a, e)
-	}
+	a, e := s.BeginCreate(ctx, other)
+	require.That(t, e == nil && !a.Dispatch && a.Stage == "discarded_empty", a, e)
 }

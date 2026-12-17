@@ -42,6 +42,5 @@ func timelineDisclosure(gs []catalog.Segment, i int, t catalog.Transfer, verifie
 			h.Status = "excerpted"
 		}
 	}
-	b, _ := json.Marshal(view.SegmentDetails{Handoff: &h})
-	return b
+	return marshal(view.SegmentDetails{Handoff: &h})
 }

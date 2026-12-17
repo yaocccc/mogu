@@ -222,8 +222,6 @@ func (h *handle) presentationWriterAvailable() bool {
 	if e != nil || i.Kind != m.Key.Kind {
 		return false
 	}
-	if d, ok := i.Driver.(interface{ DiscoveryNamespace() string }); ok && d.DiscoveryNamespace() != m.Key.Namespace {
-		return false
-	}
-	return true
+	d, scoped := i.Driver.(interface{ DiscoveryNamespace() string })
+	return !scoped || d.DiscoveryNamespace() == m.Key.Namespace
 }

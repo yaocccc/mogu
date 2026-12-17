@@ -38,9 +38,7 @@ func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(ledger, "sources-v4.json"), filepath.Join(ledger, "sources.json")))
 	for i := 0; i < 2; i++ {
 		s := scan().Stats
-		if s.Input != 3 || s.Output != 2 || s.CacheRead != 7 || s.TokenKnown != AllTokenFields || s.CacheHit == nil || *s.CacheHit != 0.7 || len(s.Models) != 1 || s.Models[0].Count != 2 {
-			t.Fatalf("repair pass %d: %+v", i, s)
-		}
+		require.Thatf(t, s.Input == 3 && s.Output == 2 && s.CacheRead == 7 && s.TokenKnown == AllTokenFields && s.CacheHit != nil && *s.CacheHit == 0.7 && len(s.Models) == 1 && s.Models[0].Count == 2, "repair pass %d: %+v", i, s)
 	}
 }
 
@@ -79,9 +77,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	}
 	first, cache := scan(ActivityCache{}, now)
 	s := first.Stats
-	if s.TodayTurns != 1 || s.TodaySessions != 1 || s.TodayProjects != 1 || s.TodayTools != 2 || s.TokenKnown != AllTokenFields || s.Input != 2 || s.CacheRead != 4 {
-		t.Fatalf("first: %+v", s)
-	}
+	require.Thatf(t, s.TodayTurns == 1 && s.TodaySessions == 1 && s.TodayProjects == 1 && s.TodayTools == 2 && s.TokenKnown == AllTokenFields && s.Input == 2 && s.CacheRead == 4, "first: %+v", s)
 	// A cold process only needs source receipts and the ledger for unchanged files.
 	same, skip := scan(ActivityCache{}, now)
 	require.That(t, len(skip.files) == 0 && reflect.DeepEqual(s, same.Stats), "cold replay read unchanged source or altered stats")
@@ -101,21 +97,15 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	require.That(t, reflect.DeepEqual(kept, appended), "same day delete changed published history")
 	tomorrow, _ := scan(ActivityCache{}, now.AddDate(0, 0, 1))
 	s = tomorrow.Stats
-	if tomorrow.Counts[tomorrow.TodayIndex-1] != 3 || s.TodayTurns != 0 || s.TodayTools != 0 || s.TokenKnown != AllTokenFields || s.CacheRead != 4 || s.Output != 3 || s.Models[0] != (ActivityCount{"real-model", 1}) || s.Projects[0] != (ActivityCount{"/a", 3}) || *s.ActivityTotals != (ActivityTotals{1, 1}) {
-		t.Fatalf("restart after deletion: %+v", s)
-	}
+	require.Thatf(t, tomorrow.Counts[tomorrow.TodayIndex-1] == 3 && s.TodayTurns == 0 && s.TodayTools == 0 && s.TokenKnown == AllTokenFields && s.CacheRead == 4 && s.Output == 3 && s.Models[0] == (ActivityCount{"real-model", 1}) && s.Projects[0] == (ActivityCount{"/a", 3}) && *s.ActivityTotals == (ActivityTotals{1, 1}), "restart after deletion: %+v", s)
 	activityFixture(t, root, "b", "fork", path, p, a)
 	dup, _ := scan(ActivityCache{}, now.AddDate(0, 0, 1))
 	require.That(t, reflect.DeepEqual(dup, tomorrow), "fork resurrected events")
 	expired, _ := scan(ActivityCache{}, now.AddDate(0, 0, 7))
-	if expired.Stats.UsageRecorded || expired.Stats.TokenKnown != 0 || len(expired.Stats.Projects) != 0 || len(expired.Stats.Models) != 0 {
-		t.Fatal("7d expiry changed wrong metric")
-	}
+	require.That(t, !(expired.Stats.UsageRecorded) && expired.Stats.TokenKnown == 0 && len(expired.Stats.Projects) == 0 && len(expired.Stats.Models) == 0, "7d expiry changed wrong metric")
 	dayFile := filepath.Join(ledger, strconv.Itoa(activityDay(now))+".json")
 	data, e := os.ReadFile(dayFile)
-	if e != nil || strings.Contains(string(data), "private-") || strings.Contains(string(data), "assistant-id") || strings.Contains(string(data), path) {
-		t.Fatal("sensitive material or missing shard", e)
-	}
+	require.That(t, e == nil && !(strings.Contains(string(data), "private-")) && !(strings.Contains(string(data), "assistant-id")) && !(strings.Contains(string(data), path)), "sensitive material or missing shard", e)
 	end, _ := scan(ActivityCache{}, now.AddDate(0, 0, ActivityDays+7))
 	require.That(t, len(end.Stats.Models) == 0 && end.Counts == ([ActivityDays]int{}), "expired observations contributed")
 	if _, e = os.Stat(dayFile); !os.IsNotExist(e) {
@@ -136,9 +126,8 @@ func TestActivityLedgerMigratedForkOfDeletedLegacySession(t *testing.T) {
 	original := scan()
 	require.NoError(t, os.Remove(path))
 	activityFixture(t, root, "fork", "s", path, strings.Replace(prompt, `"id":""`, `"id":"new-p"`, 1), strings.Replace(assistant, `"id":""`, `"id":"new-a"`, 1))
-	if got := scan(); !reflect.DeepEqual(got, original) {
-		t.Fatalf("migrated copies were counted twice: %+v", got.Stats)
-	}
+	got := scan()
+	require.Thatf(t, reflect.DeepEqual(got, original), "migrated copies were counted twice: %+v", got.Stats)
 }
 
 func TestActivityLedgerWaitHonorsCancel(t *testing.T) {
@@ -174,9 +163,8 @@ func TestActivityLedgerConcurrentMergeAndCorruption(t *testing.T) {
 	require.NoError(t, os.WriteFile(shard, []byte(`{"events":`), 0600))
 	_, _, e = (ActivityCache{}).RefreshDashboard(context.Background(), roots[0], ledger, now, nil, func(ActivityWindow) error { t.Fatal("published corrupt ledger"); return nil })
 	require.That(t, e != nil, "corruption ignored")
-	if b, _ := os.ReadFile(shard); string(b) != `{"events":` {
-		t.Fatal("overwrote corrupt shard")
-	}
+	b, _ := os.ReadFile(shard)
+	require.That(t, string(b) == `{"events":`, "overwrote corrupt shard")
 }
 
 func TestActivityLedgerLegacyCountsAndLateDiscovery(t *testing.T) {
@@ -213,9 +201,7 @@ func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) 
 	check := func(stage string, w ActivityWindow, n int) {
 		t.Helper()
 		s := w.Stats
-		if w.Counts[w.TodayIndex] != n || s.TodayTurns != n || s.TodayTools != 2*n || s.Input != int64(5*n) || len(s.Models) != 1 || s.Models[0].Count != n {
-			t.Fatalf("%s: want %d event(s), got turns=%d stats=%+v", stage, n, w.Counts[w.TodayIndex], s)
-		}
+		require.Thatf(t, w.Counts[w.TodayIndex] == n && s.TodayTurns == n && s.TodayTools == 2*n && s.Input == int64(5*n) && len(s.Models) == 1 && s.Models[0].Count == n, "%s: want %d event(s), got turns=%d stats=%+v", stage, n, w.Counts[w.TodayIndex], s)
 	}
 	// Migrated copies get new entry IDs. Their ID-less parent is not on disk yet.
 	parent := filepath.Join(root, "sessions", "parent", "s.jsonl.jsonl") // activityFixture's spelling
@@ -225,17 +211,14 @@ func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) 
 	}
 	ledger := t.TempDir()
 	check("copies without a known parent stay independent", scan(ledger), 3)
-	if got := activityFixture(t, root, "parent", "s", "", prompt, assistant); got != parent {
-		t.Fatalf("fixture path %s, want %s", got, parent)
-	}
+	got := activityFixture(t, root, "parent", "s", "", prompt, assistant)
+	require.Thatf(t, got == parent, "fixture path %s, want %s", got, parent)
 	// Only the parent is replayed: the copies are already receipted.
 	check("late parent", scan(ledger), 1)
 	check("replay", scan(ledger), 1)
 	check("rebuilt ledger", scan(t.TempDir()), 1)
 	shard, _, err := loadShard(filepath.Join(ledger, strconv.Itoa(activityDay(now))+".json"))
-	if err != nil || len(shard.Events) != 2 || len(shard.Awaiting) != 0 || len(shard.AwaitingMore) != 0 {
-		t.Fatalf("merged shard: events=%d awaiting=%d more=%d err=%v", len(shard.Events), len(shard.Awaiting), len(shard.AwaitingMore), err)
-	}
+	require.Thatf(t, err == nil && len(shard.Events) == 2 && len(shard.Awaiting) == 0 && len(shard.AwaitingMore) == 0, "merged shard: events=%d awaiting=%d more=%d err=%v", len(shard.Events), len(shard.Awaiting), len(shard.AwaitingMore), err)
 }
 
 // A shard written before copies were tracked keeps the extra copy's event. It
@@ -253,12 +236,9 @@ func TestActivityLedgerFoldsStoredCopyOnReplay(t *testing.T) {
 	replay := observation{key: "copy", parentAlias: "parent", e: shard.Events["copy"]}
 	require.That(t, shard.merge(replay), "fold did not mark the shard dirty")
 	got, exists := shard.Events["first"]
-	if _, orphan := shard.Events["copy"]; orphan || !exists || len(shard.Events) != 1 {
-		t.Fatalf("copy still stored separately: %+v", shard.Events)
-	}
-	if got.Session != "first" || got.Calls != 2 || got.Usage == nil || got.Usage.Values[0] != 5 || shard.Aliases["copy"] != "first" {
-		t.Fatalf("folded event: %+v aliases=%v", got, shard.Aliases)
-	}
+	_, orphan := shard.Events["copy"]
+	require.Thatf(t, !(orphan) && exists && len(shard.Events) == 1, "copy still stored separately: %+v", shard.Events)
+	require.Thatf(t, got.Session == "first" && got.Calls == 2 && got.Usage != nil && got.Usage.Values[0] == 5 && shard.Aliases["copy"] == "first", "folded event: %+v aliases=%v", got, shard.Aliases)
 	require.That(t, !shard.merge(replay) && len(shard.Events) == 1 && shard.Events["first"].Calls == 2, "second replay changed the merged event")
 }
 
@@ -279,13 +259,11 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 				require.NoError(t, err)
 				return w.Stats
 			}
-			if s := scan(ledger, now); s.TodayTools != 0 || s.TodaySessions != 0 {
-				t.Fatalf("yesterday's calls counted today: %+v", s)
-			}
+			s := scan(ledger, now)
+			require.Thatf(t, s.TodayTools == 0 && s.TodaySessions == 0, "yesterday's calls counted today: %+v", s)
 			rebuilt := scan(t.TempDir(), moved)
-			if got := scan(ledger, moved); got.TodayTools != 2 || got.TodayTools != rebuilt.TodayTools || got.TodaySessions != rebuilt.TodaySessions {
-				t.Fatalf("persistent ledger: %+v, rebuilt: %+v", got, rebuilt)
-			}
+			got := scan(ledger, moved)
+			require.Thatf(t, got.TodayTools == 2 && got.TodayTools == rebuilt.TodayTools && got.TodaySessions == rebuilt.TodaySessions, "persistent ledger: %+v, rebuilt: %+v", got, rebuilt)
 		})
 	}
 	// A shard stored by a reader that skipped the count is repaired on replay.

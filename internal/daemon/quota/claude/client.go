@@ -110,12 +110,8 @@ func (c *Client) LoadCached() (Snapshot, bool) {
 	return empty, false
 }
 
-// Fetch uses only the fixed endpoint, and never exposes raw HTTP/JSON errors
+// FetchContext uses only the fixed endpoint, and never exposes raw HTTP/JSON errors
 // (which may contain credentials).
-func (c *Client) Fetch() (Snapshot, error) {
-	return c.FetchContext(context.Background())
-}
-
 func (c *Client) FetchContext(parent context.Context) (Snapshot, error) {
 	if err := parent.Err(); err != nil {
 		return Snapshot{}, err

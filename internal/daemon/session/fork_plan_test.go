@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -29,15 +28,14 @@ func TestForkPlanOwnsPrefixAndRevalidatesSource(t *testing.T) {
 	if _, err = (&ForkPlan{}).PersistNumbered(root, path, "original", "/tmp", "name"); err == nil {
 		t.Fatal("unvalidated plan accepted")
 	}
-	branch, err := plan.createNumbered(root, path, "original", "/tmp", "name", true)
+	branch, err := plan.PersistNumbered(root, path, "original", "/tmp", "name")
 	require.NoError(t, err)
-	if branch.Origin.Fork.Turn != 2 || branch.Origin.Fork.CutoffEntryID != "error" {
-		t.Fatalf("review mutated plan: %+v", branch.Origin.Fork)
+	require.Thatf(t, branch.Origin.Fork.Turn == 2 && branch.Origin.Fork.CutoffEntryID == "error", "review mutated plan: %+v", branch.Origin.Fork)
+	var onDisk struct{ Entries []json.RawMessage }
+	require.NoError(t, json.Unmarshal(forkEntries(t, branch), &onDisk))
+	want, err := PreviewFork("selected", snapshot)
+	require.Thatf(t, err == nil && len(onDisk.Entries) == len(want.Prefix)+1, "JSONL reload disagrees with fork snapshot: %v", err)
+	for i, raw := range want.Prefix {
+		require.That(t, string(raw) == string(onDisk.Entries[i]), "JSONL reload differs at", i)
 	}
-	raw, err := ReadFile(branch.Path)
-	require.NoError(t, err)
-	var onDisk, inMemory any
-	require.NoError(t, json.Unmarshal(raw, &onDisk))
-	require.NoError(t, json.Unmarshal(branch.Entries, &inMemory))
-	require.That(t, reflect.DeepEqual(onDisk, inMemory), "JSONL reload disagrees with fork snapshot")
 }

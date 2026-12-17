@@ -44,9 +44,8 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	b.until(h.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 	close(gate)
 	var op proto.OperationStatus
-	if er := a.wait(request, &op); er != nil || op.State != "completed" || op.Seq != 8 {
-		t.Fatal(op, er)
-	}
+	er := a.wait(request, &op)
+	require.That(t, er == nil && op.State == "completed" && op.Seq == 8, op, er)
 	got := callResult[proto.OperationStatus](b, proto.MethodOperationsGet, proto.OperationRef{OperationID: "early"})
 	require.That(t, got == op, got, op)
 	for _, ev := range b.events {

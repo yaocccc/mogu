@@ -35,9 +35,8 @@ func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	require.Thatf(t, err == nil, "git %v: %v\n%s", args, err, out)
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -90,10 +89,10 @@ func observeGit(t *testing.T) func() [][]string {
 	}
 }
 
-func diffCalls(calls [][]string) int {
+func gitCommandCount(calls [][]string, command string) int {
 	n := 0
 	for _, c := range calls {
-		if len(c) > 0 && c[0] == "diff" {
+		if len(c) > 0 && c[0] == command {
 			n++
 		}
 	}
@@ -114,16 +113,14 @@ func TestGitLinesStagedUnstagedUntracked(t *testing.T) {
 
 	calls := observeGit(t)
 	light := queryGit(t, s, repo, false)
-	if n := diffCalls(calls()); n != 0 {
-		t.Fatalf("plain status ran %d diffs", n)
-	}
+	n := gitCommandCount(calls(), "diff")
+	require.Thatf(t, n == 0, "plain status ran %d diffs", n)
 	require.Thatf(t, light != nil && light.Branch == "main" && light.Staged == 1 && light.Modified == 3 && light.Untracked == 1, "light %+v", light)
 	require.Thatf(t, !light.LinesKnown && light.ChangedFiles == 0 && light.AddedLines == 0 && !light.Truncated, "plain status carries Dashboard fields: %+v", light)
 
 	g := queryGit(t, s, repo, true)
-	if n := diffCalls(calls()); n != 2 {
-		t.Fatalf("line counts ran %d diffs, want staged+unstaged", n)
-	}
+	n = gitCommandCount(calls(), "diff")
+	require.Thatf(t, n == 2, "line counts ran %d diffs, want staged+unstaged", n)
 	// a.txt: index vs HEAD +2 -1 (2b, 4 / 2); worktree vs index +1 (5).
 	// b.txt: +1 -1. bin.dat binary. new.txt untracked: excluded.
 	require.Thatf(t, g != nil && g.LinesKnown && g.AddedLines == 4 && g.DeletedLines == 2, "lines %+v", g)
@@ -146,9 +143,8 @@ func TestGitLinesUnknownOnConflict(t *testing.T) {
 	calls := observeGit(t)
 	g := queryGit(t, s, repo, true)
 	require.Thatf(t, g != nil && g.Conflicts == 1 && !g.LinesKnown && g.AddedLines == 0 && g.DeletedLines == 0, "conflict %+v", g)
-	if n := diffCalls(calls()); n != 0 {
-		t.Fatalf("conflicted index ran %d diffs", n)
-	}
+	n := gitCommandCount(calls(), "diff")
+	require.Thatf(t, n == 0, "conflicted index ran %d diffs", n)
 }
 
 func TestGitNumstatParsing(t *testing.T) {
@@ -163,6 +159,9 @@ func TestGitNumstatParsing(t *testing.T) {
 	data := "## main\x00 M a\x00?? b\x00 M partial"
 	g := parseGitStatus([]byte(data), true)
 	require.Thatf(t, g != nil && g.Truncated && g.ChangedFiles == 2, "%+v", g)
+	// A rename's source can look like a status record; neither it nor an ignored file counts.
+	g = parseGitStatus([]byte("## main...origin/main\x00R  new\x00?? old\x00!! ignored\x00"), false)
+	require.Thatf(t, g != nil && g.Branch == "main" && g.Staged == 1 && g.Untracked == 0 && g.ChangedFiles == 1, "%+v", g)
 }
 
 func TestGitLinesFlightsAndCache(t *testing.T) {
@@ -183,16 +182,10 @@ func TestGitLinesFlightsAndCache(t *testing.T) {
 		s.gitStatusFor(repo, true, func(g *view.GitStatus) { results[i] = g; wg.Done() })
 	}
 	wg.Wait()
-	statuses := 0
 	shared := calls()
-	for _, c := range shared {
-		if c[0] == "status" {
-			statuses++
-		}
-	}
-	if statuses != 1 || diffCalls(shared) != 1 {
-		t.Fatalf("%d requests ran %d status and %d diff queries, want 1 each", n, statuses, diffCalls(shared))
-	}
+	statuses := gitCommandCount(shared, "status")
+	diffs := gitCommandCount(shared, "diff")
+	require.Thatf(t, statuses == 1 && diffs == 1, "%d requests ran %d status and %d diff queries, want 1 each", n, statuses, diffs)
 	for _, g := range results {
 		require.Thatf(t, g != nil && g.LinesKnown && g.AddedLines == 1 && g.DeletedLines == 0, "%+v", g)
 	}
@@ -201,23 +194,18 @@ func TestGitLinesFlightsAndCache(t *testing.T) {
 	require.That(t, results[1].AddedLines != 99, "results share memory")
 
 	// Within the TTL the result is served from the cache without Git.
-	if g := queryGit(t, s, repo, true); g == nil || g.AddedLines != 1 {
-		t.Fatalf("cached %+v", g)
-	}
-	if c := calls(); len(c) != 0 {
-		t.Fatalf("cached request ran git: %v", c)
-	}
+	g := queryGit(t, s, repo, true)
+	require.Thatf(t, g != nil && g.AddedLines == 1, "cached %+v", g)
+	c := calls()
+	require.Thatf(t, len(c) == 0, "cached request ran git: %v", c)
 	// The plain status never uses the line cache.
-	if g := queryGit(t, s, repo, false); g == nil || g.LinesKnown {
-		t.Fatalf("plain %+v", g)
-	}
-	if c := calls(); len(c) == 0 || diffCalls(c) != 0 {
-		t.Fatalf("plain status calls %v", c)
-	}
+	g = queryGit(t, s, repo, false)
+	require.Thatf(t, g != nil && !g.LinesKnown, "plain %+v", g)
+	c = calls()
+	require.Thatf(t, len(c) != 0 && gitCommandCount(c, "diff") == 0, "plain status calls %v", c)
 	// Another directory is never served this one's result.
-	if g := queryGit(t, s, other, true); g == nil || g.AddedLines != 2 || g.DeletedLines != 0 {
-		t.Fatalf("other %+v", g)
-	}
+	g = queryGit(t, s, other, true)
+	require.Thatf(t, g != nil && g.AddedLines == 2 && g.DeletedLines == 0, "other %+v", g)
 	calls()
 
 	// After the TTL a fresh read sees new changes.
@@ -225,9 +213,8 @@ func TestGitLinesFlightsAndCache(t *testing.T) {
 	gitLinesTTL = 0
 	t.Cleanup(func() { gitLinesTTL = old })
 	writeFile(t, filepath.Join(repo, "a.txt"), "1\n")
-	if g := queryGit(t, s, repo, true); g == nil || g.AddedLines != 0 || g.DeletedLines != 2 {
-		t.Fatalf("fresh %+v", g)
-	}
+	g = queryGit(t, s, repo, true)
+	require.Thatf(t, g != nil && g.AddedLines == 0 && g.DeletedLines == 2, "fresh %+v", g)
 }
 
 func TestGitLinesCacheBounded(t *testing.T) {

@@ -53,6 +53,8 @@ func TestCancelledQueueCommitReadback(t *testing.T) {
 	require.That(t, got == statusOf(saved) && len(h.routes.queue) == 0 && h.routes.queueBytes == 0 && h.s.queueMemory.Load() == 0)
 	require.That(t, len(h.snapshot.Meta.PendingOperations) == 0 && h.snapshot.Meta.QueuedPreviews == nil)
 	require.That(t, before.QueuedPreviews[op.ID].Text == "waiting" && before.PendingOperations[0].State == "queued")
+	_, err = h.cancelRoute(op.ID)
+	require.That(t, err != nil && wireErr(err).Reason == "already_dispatched" && h.s.queueMemory.Load() == 0, err)
 }
 
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
@@ -77,16 +79,6 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
-			posted := func() func() {
-				t.Helper()
-				select {
-				case job := <-h.jobs:
-					return job
-				case <-time.After(3 * time.Second):
-					t.Fatal("no actor result")
-					return nil
-				}
-			}
 			read := func() catalog.Operation {
 				t.Helper()
 				row, err := idx.Operation(ctx, op.ID)
@@ -116,7 +108,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 					t.Fatal("no native send")
 				}
 			} else {
-				receipt = posted() // SendAdmitted returned; delay only the actor callback.
+				receipt = nextCodexPost(t, h) // SendAdmitted returned; delay only the actor callback.
 			}
 			wantAccepted := 1
 			if mode == "in_flight" {
@@ -140,7 +132,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			h.routes.writer = nil
 			h.reconcilePiTail() // release ran first, with no turn ID yet
 			if receipt == nil {
-				receipt = posted()
+				receipt = nextCodexPost(t, h)
 			}
 			if mode == "accepted_write_failure" {
 				InstallReviewFault(s, op.ID, "accepted")
@@ -174,7 +166,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			}
 			require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.Counts().NativeSends == 1, f.Counts())
 			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || mode == "acknowledged") {
-				posted()()
+				nextCodexPost(t, h)()
 			}
 			row := read()
 			switch mode {
@@ -185,7 +177,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
 				require.That(t, errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), "unfenced before idle proof")
-				posted()()
+				nextCodexPost(t, h)()
 				row = read()
 				require.That(t, row.State == "completed" && row.Receipt == "turn-1" && f.Counts().NativeSends == 1, row, f.Counts())
 			}

@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type streamBenchDriver struct {
@@ -27,14 +28,10 @@ func BenchmarkRouteStream10000(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			d := &streamBenchDriver{Fake: drivertest.New(drivertest.Config{Kind: "codex", Namespace: "test"})}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
-			if err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, err)
 			h := newHandle(&Server{ctx: b.Context(), backends: reg}, "", b.TempDir())
 			w, err := h.routes.controller.Open(b.Context(), reg, "cx", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
-			if err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, err)
 			b.Cleanup(func() {
 				close(h.done)
 				_ = w.Close()
@@ -80,15 +77,11 @@ func BenchmarkRouteStream10000(b *testing.B) {
 					h.replayDisplay()
 					h.publish()
 				case "MessageUpdated":
-					if err := d.Emit(d.binding, ev); err != nil {
-						b.Fatal(err)
-					}
+					require.NoError(b, d.Emit(d.binding, ev))
 					(<-h.jobs)()
 				}
 			}
-			if int(h.snapshot.Revision-rev) != b.N || h.snapshot.Items[10000+n-1].Text != ev.Text {
-				b.Fatal("missing publication")
-			}
+			require.That(b, int(h.snapshot.Revision-rev) == b.N && h.snapshot.Items[10000+n-1].Text == ev.Text, "missing publication")
 		})
 	}
 }

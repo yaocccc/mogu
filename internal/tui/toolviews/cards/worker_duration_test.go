@@ -2,7 +2,11 @@
 
 package cards
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
+)
 
 func TestWorkerDurationWholeSeconds(t *testing.T) {
 	for _, tc := range []struct {
@@ -11,11 +15,8 @@ func TestWorkerDurationWholeSeconds(t *testing.T) {
 	}{
 		{0, "0s"}, {400, "0s"}, {900, "1s"}, {10400, "10s"}, {11900, "12s"}, {59900, "1m0s"}, {62300, "1m2s"},
 	} {
-		if got := WorkerDuration(WorkerCard{Started: 1000, Finished: 1000 + tc.elapsed}, 0); got != tc.want {
-			t.Fatalf("duration %v = %q, want %q", tc.elapsed, got, tc.want)
-		}
+		got := WorkerDuration(WorkerCard{Started: 1000, Finished: 1000 + tc.elapsed}, 0)
+		require.Thatf(t, got == tc.want, "duration %v = %q, want %q", tc.elapsed, got, tc.want)
 	}
-	if WorkerDuration(WorkerCard{}, 12000) != "" {
-		t.Fatal("missing timestamps fabricated duration")
-	}
+	require.That(t, WorkerDuration(WorkerCard{}, 12000) == "", "missing timestamps fabricated duration")
 }

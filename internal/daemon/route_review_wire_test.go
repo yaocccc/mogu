@@ -22,8 +22,7 @@ import (
 func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
 	m := e.warmPi(t, "warm", "warm")
 	v := e.pick(m.Session, e.cx, m.SelectionVersion)
-	e.submit(m.Session, e.cx, "switch", "switch", v, "accepted")
-	e.await(t, "switch", "completed")
+	e.submitCompleted(t, m.Session, e.cx, "switch", "switch", v)
 	return m, v
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {
@@ -36,8 +35,7 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "steer"})
 	e.await(t, "steer", "completed")
 	e.await(t, "held", "completed")
-	e.submit(m.Session, e.cx, "after", "after", v, "accepted")
-	e.await(t, "after", "completed")
+	e.submitCompleted(t, m.Session, e.cx, "after", "after", v)
 	require.That(t, e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, "native send count")
 }
 func TestSharedTurnSettlementRetries(t *testing.T) {
@@ -46,8 +44,8 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	daemon.InstallReviewFault(e.s, "steer", "completed")
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true, "holdSteerAck": true})
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
-	h, v := o.Session.Session, o.Session.SelectionVersion
+	o := e.newEdgeSession(e.cx, "create")
+	h, v := o.Session, o.SelectionVersion
 	e.submit(h, e.cx, "root", "first", v, "accepted")
 	b := recoveryPeer(t, e.fixture)
 	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v}
@@ -60,21 +58,18 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	e.await(t, "steer", "completed")
 	b.call(proto.MethodSessionSubmit, params, nil)
 	writeJSON(t, path, map[string]any{})
-	e.submit(h, e.cx, "after", "after", v, "accepted")
-	e.await(t, "after", "completed")
+	e.submitCompleted(t, h, e.cx, "after", "after", v)
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
 func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	e.stop()
-	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
-	e.w = recoveryPeer(t, e.fixture)
+	restartEdge(t, &e)
 	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 	snap := e.w.snapshot(o.Session.Session)
 	require.That(t, !snap.Meta.ReadOnly && snap.Meta.Phase == proto.PhaseCold && snap.Meta.BindingEpoch == 0, snap.Meta)
-	e.submit(o.Session.Session, e.cx, "cold-next", "cold-next", v, "accepted")
-	e.await(t, "cold-next", "completed")
+	e.submitCompleted(t, o.Session.Session, e.cx, "cold-next", "cold-next", v)
 	s := e.w.until(o.Session.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.Text == "cold-next" })
 	})
@@ -91,8 +86,7 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	files := edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))
 	require.That(t, len(files) == 1, files)
 	require.NoError(t, os.Remove(files[0]))
-	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
-	e.w = recoveryPeer(t, e.fixture)
+	restartEdge(t, &e)
 	// The startup scan marks the removed member unavailable concurrently with
 	// this open. A reader built from the older membership is refused with
 	// binding_changed (reopen from current evidence); nothing else is tolerated.
@@ -105,10 +99,26 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 		require.That(t, er == nil || (er.Code == proto.CodeUnavailable && er.Reason == "binding_changed"), er)
 		return er == nil
 	})
-	if !gap.Meta.ReadOnly || gap.Meta.Phase != proto.PhaseCold || !slices.ContainsFunc(gap.Items, func(it view.Item) bool { return it.HistoryGap != "" }) {
-		t.Fatal(gap.Meta)
-	}
+	require.That(t, gap.Meta.ReadOnly && gap.Meta.Phase == proto.PhaseCold && slices.ContainsFunc(gap.Items, func(it view.Item) bool { return it.HistoryGap != "" }), gap.Meta)
 }
+func TestTerminalCheckpointFailurePausesNext(t *testing.T) {
+	e := legacyQueueEdgeFixture(t)
+	arm := daemon.InstallCheckpointFailure(e.s)
+	m := e.warmPi(t, "first", "first")
+	h := m.Session
+	v := e.pick(h, e.cx, m.SelectionVersion)
+	e.submitCompleted(t, h, e.cx, "transfer", "transfer", v)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
+	e.submit(h, e.cx, "sent", "sent", v, "accepted")
+	dialog := e.w.singleRouteDialog(h, 3*time.Second)
+	e.submit(h, e.cx, "depends", "depends", v, "queued")
+	arm()
+	edgeAnswer(e.w, h, dialog)
+	e.await(t, "sent", "completed")
+	meta := e.w.snapshot(h).Meta
+	require.That(t, meta.QueuePaused && meta.Error == "history_checkpoint_unverified" && meta.SwitchState == "blocked" && e.op("depends").State == "queued" && e.cxCount(t, "turn/start") == 2, meta)
+}
+
 func TestCheckpointBarrierReverification(t *testing.T) {
 	for _, queued := range []bool{false, true} {
 		t.Run(map[bool]string{true: "resume", false: "empty"}[queued], func(t *testing.T) {
@@ -118,13 +128,13 @@ func TestCheckpointBarrierReverification(t *testing.T) {
 			path := filepath.Join(e.cxHome, "fixture.json")
 			writeJSON(t, path, map[string]any{"requests": []string{"command"}})
 			e.submit(m.Session, e.cx, "edge", "edge", v, "accepted")
-			s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+			dialog := e.w.singleRouteDialog(m.Session, 3*time.Second)
 			if queued {
 				e.submit(m.Session, e.cx, "after", "after", v, "queued")
 			}
 			writeJSON(t, path, map[string]any{})
 			arm()
-			edgeAnswer(e.w, m.Session, s.Meta.Dialogs[0])
+			edgeAnswer(e.w, m.Session, dialog)
 			e.await(t, "edge", "completed")
 			require.That(t, e.w.snapshot(m.Session).Meta.Error == "history_checkpoint_unverified", "missing barrier")
 			method := proto.MethodSessionSubmit
@@ -191,9 +201,8 @@ func TestLegacyPiStopPreconditions(t *testing.T) {
 			}
 		}
 	}
-	if s := old.snapshot(m.Session); s.Meta.Phase != proto.PhaseLive {
-		t.Fatal(s.Meta)
-	}
+	s := old.snapshot(m.Session)
+	require.That(t, s.Meta.Phase == proto.PhaseLive, s.Meta)
 }
 
 func TestPresentationBurstUsesCache(t *testing.T) {
@@ -241,9 +250,7 @@ func (b *reviewCloseBinding) Close() error {
 func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	cwd := t.TempDir()
 	d := &reviewCloseDriver{drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", Models: []driver.Model{{Provider: "p", ID: "m"}}}), make(chan struct{}, 1), make(chan struct{}), true}
-	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready})
-	require.NoError(t, err)
-	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: filepath.Join(cwd, "state"), Backends: reg, NoPlanUsage: true})
+	f, _ := recoveryDaemon(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready}))
 	released := false
 	defer func() {
 		if !released {
@@ -261,35 +268,23 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	d.Plan("one", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
 	params := proto.SubmitParams{Session: h, RouteID: route, Intent: "next", OperationID: "one", ExpectedSelectionVersion: &v, Text: "once"}
 	ack := a.send(proto.MethodSessionSubmit, params)
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no write")
-	}
+	waitRouteSignal(t, entered, 3*time.Second, "no write")
 	closeID := b.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true})
-	select {
-	case <-d.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no close")
-	}
-	if s := c.snapshot(h); s.Meta.SwitchState != "unknown" && s.Meta.SwitchState != "blocked" {
-		t.Fatal(s.Meta)
-	}
+	waitRouteSignal(t, d.entered, 3*time.Second, "no close")
+	s := c.snapshot(h)
+	require.That(t, s.Meta.SwitchState == "unknown" || s.Meta.SwitchState == "blocked", s.Meta)
 	var op proto.OperationStatus
-	if e := a.wait(ack, &op); e != nil || op.State != "unknown" {
-		t.Fatal(op, e)
-	}
+	e := a.wait(ack, &op)
+	require.That(t, e == nil && op.State == "unknown", op, e)
 	params.OperationID = "other"
 	er := c.wait(c.send(proto.MethodSessionSubmit, params), nil)
 	require.That(t, er != nil && er.Reason == "binding_closing", er)
 	close(d.release)
 	released = true
-	if e := b.wait(closeID, nil); e == nil || e.Reason != "cleanup_pending" {
-		t.Fatal(e)
-	}
-	if e := c.wait(c.send(proto.MethodSessionSubmit, params), nil); e == nil || e.Reason != "binding_closing" {
-		t.Fatal(e)
-	}
+	e = b.wait(closeID, nil)
+	require.That(t, e != nil && e.Reason == "cleanup_pending", e)
+	e = c.wait(c.send(proto.MethodSessionSubmit, params), nil)
+	require.That(t, e != nil && e.Reason == "binding_closing", e)
 	b.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true}, nil)
 	if d.Counts().NativeSends != 1 {
 		t.Fatal(d.Counts())

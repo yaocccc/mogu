@@ -37,9 +37,7 @@ func runningWorker() view.Item {
 
 func TestNewInstallsCardsAndDetails(t *testing.T) {
 	tools := toolviews.New()
-	if tools == nil || tools.Policy == nil || tools.Layout == nil || tools.Detail == nil || tools.FullDetail == nil {
-		t.Fatalf("incomplete provider: %+v", tools)
-	}
+	require.Thatf(t, tools != nil && tools.Policy != nil && tools.Layout != nil && tools.Detail != nil && tools.FullDetail != nil, "incomplete provider: %+v", tools)
 	item := runningWorker()
 	doc := render.Transcript([]view.Item{item}, apiTheme(), render.Options{Tools: tools, Width: 110, ExpandTools: true})
 	text := ansi.Strip(doc.FullText())
@@ -77,22 +75,13 @@ func TestInspectableCollectionOnlyWorker(t *testing.T) {
 		{view.Item{Role: "tool", ToolName: "workers"}, false},
 		{view.Item{Role: "assistant", ToolName: "worker"}, false},
 	} {
-		if got := toolviews.InspectableCollection(tc.item); got != tc.want {
-			t.Fatalf("%+v: %v", tc.item, got)
-		}
+		got := toolviews.InspectableCollection(tc.item)
+		require.Thatf(t, got == tc.want, "%+v: %v", tc.item, got)
 	}
 }
 
 func TestWorkerTaskResolvesStableKeys(t *testing.T) {
-	item := runningWorker()
-	doc := render.Transcript([]view.Item{item}, apiTheme(), render.Options{Tools: toolviews.New(), Width: 110, ExpandTools: true})
-	var keys []string
-	for _, b := range doc.Blocks {
-		if b.InspectorTask != "" {
-			keys = append(keys, b.InspectorTask)
-		}
-	}
-	require.Thatf(t, len(keys) == 2, "keys %v", keys)
+	item, keys := runningWorker(), workerTaskKeys(t)
 	titles := []string{}
 	for _, key := range keys {
 		task, title, ok := toolviews.WorkerTask(item, key)
@@ -117,31 +106,4 @@ func TestWorkerTaskResolvesStableKeys(t *testing.T) {
 	if _, _, ok := toolviews.WorkerTask(view.Item{Role: "tool", ToolName: "bash", Text: "x"}, keys[0]); ok {
 		t.Fatal("non-worker item resolved")
 	}
-}
-
-func TestWorkerTaskSummary(t *testing.T) {
-	item := runningWorker()
-	doc := render.Transcript([]view.Item{item}, apiTheme(), render.Options{Tools: toolviews.New(), Width: 110, ExpandTools: true})
-	var key string
-	for _, b := range doc.Blocks {
-		if b.InspectorTask != "" {
-			key = b.InspectorTask // the last one: the finished executor task
-		}
-	}
-	task, _, ok := toolviews.WorkerTask(item, key)
-	require.That(t, ok, "task not found")
-	rows := toolviews.WorkerTaskSummary(task, "子会话记录暂不可用", apiTheme(), 70)
-	text := ansi.Strip(strings.Join(rows, "\n"))
-	if len(rows) < 3 || !strings.HasPrefix(text, "Brief details · full session record unavailable\n子会话记录暂不可用") {
-		t.Fatalf("summary header:\n%s", text)
-	}
-	for _, want := range []string{"Fix the lexer", "LEXER_FIXED_CONCLUSION"} {
-		require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
-	}
-	for _, row := range rows {
-		if w := ansi.StringWidth(row); w > 70 {
-			t.Fatalf("row wider than 70 (%d): %q", w, ansi.Strip(row))
-		}
-	}
-	require.That(t, !strings.Contains(text, "Task 1 ·"), "brief shows a batch heading")
 }

@@ -39,9 +39,7 @@ func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
 	for i := 0; i < workingDedupLimit+5; i++ {
 		apply(fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","id":"%d","content":[{"type":"text","text":"body"}],"usage":{"input":2,"output":1}}}`, i), time.Minute)
 	}
-	if len(state.Finished) != workingDedupLimit || len(state.Order) != workingDedupLimit || state.View().Output != workingDedupLimit+5 {
-		t.Fatal("completion ledger no longer bounded/cumulative")
-	}
+	require.That(t, len(state.Finished) == workingDedupLimit && len(state.Order) == workingDedupLimit && state.View().Output == workingDedupLimit+5, "completion ledger no longer bounded/cumulative")
 }
 
 // The snapshot counts at most workingPartLimit blocks and must not pay for the

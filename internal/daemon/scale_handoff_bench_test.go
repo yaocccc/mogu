@@ -69,13 +69,9 @@ func BenchmarkMultiBackendColdOpenMixed(b *testing.B) {
 		w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}, &opened)
 		snap := w.snapshot(opened.Session.Session)
 		b.StopTimer()
-		if len(snap.Items) != 62 || snap.Meta.Phase != proto.PhaseCold {
-			b.Fatalf("bad cold mixed snapshot: phase=%s items=%d", snap.Meta.Phase, len(snap.Items))
-		}
+		require.Thatf(b, len(snap.Items) == 62 && snap.Meta.Phase == proto.PhaseCold, "bad cold mixed snapshot: phase=%s items=%d", snap.Meta.Phase, len(snap.Items))
 		for i := range 31 {
-			if snap.Items[2*i].Text != fmt.Sprintf("task %d", i) || snap.Items[2*i+1].Text != fmt.Sprintf("answer %d", i) {
-				b.Fatalf("incorrect cold history at turn %d", i)
-			}
+			require.Thatf(b, snap.Items[2*i].Text == fmt.Sprintf("task %d", i) && snap.Items[2*i+1].Text == fmt.Sprintf("answer %d", i), "incorrect cold history at turn %d", i)
 		}
 		w.c.CloseNow()
 		stop()
@@ -90,33 +86,18 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		public = append(public, fmt.Sprintf("task %d", i), fmt.Sprintf("answer %d", i))
 	}
 	var adapters [2]*scaleAdapter
-	var instances []driver.Instance
+	mk := transferFakes(public, g, 1)
 	for i, id := range []string{"a", "b"} {
-		f := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: id, PublicHistory: public, ContextBytes: 65536, Gauge: g, Models: []driver.Model{{Provider: "p", ID: id}}}), make(chan driver.Binding, 1)}
-		adapters[i] = &scaleAdapter{captureRouteFake: f, lower: make(map[string]int)}
-		instances = append(instances, driver.Instance{ID: id, Kind: "fake", Health: driver.Ready, Driver: adapters[i]})
+		adapters[i] = &scaleAdapter{captureRouteFake: mk(id), lower: make(map[string]int)}
 	}
-	reg, err := driver.NewRegistry(instances...)
-	require.NoError(b, err)
-	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}
+	cfg := fakeTransferConfig(b, root, adapters[0], adapters[1])
 	f, stop := legacyRecoveryDaemon(b, cfg)
 	w := f.connect(b)
 	defer w.c.CloseNow()
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": root}, &preview)
-	var r [2]string
-	for _, m := range preview.Routes {
-		switch m.BackendID {
-		case "a":
-			r[0] = m.RouteID
-		case "b":
-			r[1] = m.RouteID
-		}
-	}
-	if r[0] == "" || r[1] == "" {
-		b.Fatal("missing routes")
-	}
+	routes := w.routesByBackend(root)
+	r := [2]string{routes["a"], routes["b"]}
+	require.That(b, r[0] != "" && r[1] != "", "missing routes")
 	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "create", "routeId": r[0], "cwd": root})
 	h := opened.Session.Session
 	first := w.snapshot(h)
@@ -131,9 +112,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 	for i := range 100 {
 		selectRoute(r[(i+1)%2])
 	}
-	if adapters[0].Counts().Opened != 1 || adapters[1].Counts().Opened != 0 || adapters[0].Counts().NativeSends+adapters[1].Counts().NativeSends != 0 {
-		b.Fatal("selection executed native work")
-	}
+	require.That(b, adapters[0].Counts().Opened == 1 && adapters[1].Counts().Opened == 0 && adapters[0].Counts().NativeSends+adapters[1].Counts().NativeSends == 0, "selection executed native work")
 	var keys [2]driver.NativeKey
 	var previousLower [2][]string
 	for i := range 31 {
@@ -144,18 +123,14 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		}
 		id := fmt.Sprintf("op-%d", i)
 		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "operationId": id, "routeId": r[n], "expectedSelectionVersion": version, "text": public[2*i], "intent": "next"})
-		if op.State != "accepted" {
-			b.Fatal(i, op.State, op.Reason)
-		}
+		require.That(b, op.State == "accepted", i, op.State, op.Reason)
 		var binding driver.Binding
 		select {
 		case binding = <-a.opened:
 		case <-time.After(time.Second):
 			b.Fatal("no target writer")
 		}
-		if i >= 2 && binding.Source().Key != keys[n] {
-			b.Fatal("target not reused")
-		}
+		require.That(b, !(i >= 2 && binding.Source().Key != keys[n]), "target not reused")
 		keys[n] = binding.Source().Key
 		// A visible answer can precede checkpoint confirmation. Wait for
 		// idle as well before submitting the next turn or stopping the server.
@@ -166,9 +141,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 				if len(snap.Items) == size && snap.Items[size-1].Text == public[size-1] && (!waitIdle || !snap.Meta.Busy) {
 					return
 				}
-				if time.Now().After(deadline) {
-					b.Fatalf("turn %d got %d items (busy=%t), want %d (waitIdle=%t)", i, len(snap.Items), snap.Meta.Busy, size, waitIdle)
-				}
+				require.Thatf(b, !(time.Now().After(deadline)), "turn %d got %d items (busy=%t), want %d (waitIdle=%t)", i, len(snap.Items), snap.Meta.Busy, size, waitIdle)
 				time.Sleep(time.Millisecond)
 			}
 		}
@@ -186,13 +159,9 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		require.NoError(b, a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		require.NoError(b, a.Emit(binding, driver.Event{Kind: driver.HistoryStable, TurnID: op.NativeReceipt, ItemID: fmt.Sprintf("result-%d", i)}))
 		waitItems(2*i+2, true)
-		if i > 0 && other.HistoryReads(keys[1-n]) != reads {
-			b.Fatal("stream reread sealed native history")
-		}
+		require.That(b, !(i > 0 && other.HistoryReads(keys[1-n]) != reads), "stream reread sealed native history")
 		for lower, count := range sealed {
-			if a.readsAt(lower) != count {
-				b.Fatalf("turn %d: reread sealed projection of reused native writer, lower %q", i, lower)
-			}
+			require.Thatf(b, a.readsAt(lower) == count, "turn %d: reread sealed projection of reused native writer, lower %q", i, lower)
 		}
 		lower := ""
 		if i >= 2 {
@@ -204,9 +173,8 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 	if measure {
 		b.StopTimer()
 	}
-	if current, peak := g.Counts(); current != 1 || peak != 1 {
-		b.Fatal(current, peak)
-	}
+	current, peak := g.Counts()
+	require.That(b, current == 1 && peak == 1, current, peak)
 	if a, c := adapters[0].Counts(), adapters[1].Counts(); a.Created+c.Created != 2 || a.AcceptedTurns+c.AcceptedTurns != 31 || a.NativeSends+c.NativeSends != 31 {
 		b.Fatal(a, c)
 	}
@@ -219,13 +187,9 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 	require.NoError(b, err)
 	defer st.Close()
 	ts, err := st.Transfers(b.Context(), first.Meta.LogicalID)
-	if err != nil || len(ts) != 30 {
-		b.Fatal("handoffs", len(ts), err)
-	}
+	require.That(b, err == nil && len(ts) == 30, "handoffs", len(ts), err)
 	for _, t := range ts {
-		if t.State != "verified" {
-			b.Fatal(t.State)
-		}
+		require.That(b, t.State == "verified", t.State)
 	}
 	return cfg, first.Meta.LogicalID
 }

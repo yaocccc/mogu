@@ -10,6 +10,7 @@ import (
 	"time"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type stateCaller func(context.Context, string, any) (json.RawMessage, error)
@@ -25,9 +26,7 @@ func statePush(t *testing.T, state string) UIUpdate {
 		"method":  "notify",
 		"message": `pi-goui:event:v1:{"name":"extension.state.changed","data":` + state + `}`,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return DecodeUI(raw, time.Time{})
 }
 
@@ -43,24 +42,16 @@ func TestExtensionStateReadAndPush(t *testing.T) {
 		raw := json.RawMessage(fmt.Sprintf(`{"key":%q,"revision":9007199254740991,"data":%s}`, key, data))
 		get := stateCaller(func(got context.Context, method string, params any) (json.RawMessage, error) {
 			body, err := json.Marshal(params)
-			if err != nil || got != ctx || method != "extension.state.get" || string(body) != `{"key":"`+key+`"}` {
-				t.Fatalf("unexpected extension request %s %s", method, body)
-			}
+			require.Thatf(t, err == nil && got == ctx && method == "extension.state.get" && string(body) == `{"key":"`+key+`"}`, "unexpected extension request %s %s", method, body)
 			return raw, nil
 		})
 		view, err := ReadExtensionState(ctx, get, key)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		push := statePush(t, string(raw))
-		if push.Extension == nil || push.Notice != nil {
-			t.Fatalf("expected only an extension update: %+v", push)
-		}
+		require.Thatf(t, push.Extension != nil && push.Notice == nil, "expected only an extension update: %+v", push)
 		clear(raw)
 		for _, state := range []ExtensionState{view, *push.Extension} {
-			if state.Key != key || state.Revision != 1<<53-1 || string(state.Data) != data {
-				t.Fatal("wrong state or aliased input")
-			}
+			require.That(t, state.Key == key && state.Revision == 1<<53-1 && string(state.Data) == data, "wrong state or aliased input")
 		}
 	}
 }
@@ -104,8 +95,6 @@ func TestExtensionStateKeysAndErrors(t *testing.T) {
 			return []byte(`{"key":"secret","revision":1,"data":{}}`), cause
 		})
 		_, err := ReadExtensionState(t.Context(), get, "demo")
-		if err == nil || strings.Contains(err.Error(), "secret") || errors.Is(err, rpc.ErrExtensionUnavailable) != errors.Is(cause, rpc.ErrExtensionUnavailable) {
-			t.Fatalf("mismatched key or untrusted error not handled: %v", err)
-		}
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret") && errors.Is(err, rpc.ErrExtensionUnavailable) == errors.Is(cause, rpc.ErrExtensionUnavailable), "mismatched key or untrusted error not handled: %v", err)
 	}
 }

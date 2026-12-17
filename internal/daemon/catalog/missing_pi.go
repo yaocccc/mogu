@@ -26,7 +26,7 @@ func missingPiFileOwner(ctx context.Context, q reader, instance, ns, rel string)
 // unambiguous path; logical requests already specify the exact owner.
 func (s *Store) RecordMissingPiDeletion(ctx context.Context, row Logical, m Member, rootID string, byFile bool) error {
 	k := m.Key
-	path := keyPath(k)
+	path, _ := piReservation(k)
 	if path == "" || rootID == "" {
 		return ErrConflict
 	}

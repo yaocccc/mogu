@@ -35,9 +35,7 @@ func BenchmarkWordBoundary(b *testing.B) {
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			for b.Loop() {
-				if piWordBoundary(text, size, true) != 0 {
-					b.Fatal("wrong boundary")
-				}
+				require.That(b, piWordBoundary(text, size, true) == 0, "wrong boundary")
 			}
 		})
 	}

@@ -41,9 +41,7 @@ func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 	}
 	m.historyReply(request{method: proto.MethodSessionHistory, session: tb.session}, tb, raw(page))
 	draw()
-	if tb.snapshot.ItemBase != 0 || len(tb.snapshot.Items) != 257 || tb.doc.Blocks[256].Start-tb.offset != before {
-		t.Fatal("large prepend moved the reading anchor")
-	}
+	require.That(t, tb.snapshot.ItemBase == 0 && len(tb.snapshot.Items) == 257 && tb.doc.Blocks[256].Start-tb.offset == before, "large prepend moved the reading anchor")
 }
 
 func TestHistoryWindowPageAndAnchor(t *testing.T) {
@@ -78,19 +76,15 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	m.update(key(tea.KeyPgUp))
 	cmd := m.pollDeferred(time.Now().Add(deferredQuiet))
 	require.That(t, cmd != nil, "upward gesture in short transcript did not fetch")
-	if dup := m.scrollTranscript(-1); dup != nil || tb.follow {
-		t.Fatal("duplicate page request")
-	}
+	dup := m.scrollTranscript(-1)
+	require.That(t, dup == nil && !(tb.follow), "duplicate page request")
 	drain(t, m, cmd)
 	var p proto.SessionHistoryParams
 	expect(t, d, proto.MethodSessionHistory, &p)
-	if p.Before != 1 || p.MaxBytes != olderPageBytes || p.Revision != tb.snapshot.Revision || p.Session != "a" || tb.snapshot.ItemBase != 0 || len(tb.snapshot.Items) != 2 {
-		t.Fatalf("bad page: %+v", p)
-	}
+	require.Thatf(t, p.Before == 1 && p.MaxBytes == olderPageBytes && p.Revision == tb.snapshot.Revision && p.Session == "a" && tb.snapshot.ItemBase == 0 && len(tb.snapshot.Items) == 2, "bad page: %+v", p)
 	_ = screen(m)
-	if got := row(); got != before {
-		t.Fatalf("reading anchor moved: row %d -> %d", before, got)
-	}
+	got := row()
+	require.Thatf(t, got == before, "reading anchor moved: row %d -> %d", before, got)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1, Deltas: []proto.ItemDelta{{ID: item.ID, Index: 1, Text: "!"}}}))
 	require.That(t, tb.snapshot.Items[1].Text == "latest message!", "live delta after prepend was not applied")
 	require.That(t, m.previousHistory(tb) == nil, "fetched beyond first page")
@@ -140,9 +134,8 @@ func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 		expect(t, d, proto.MethodSessionItemChunk, &p)
 		require.Thatf(t, p.Index == 8 && p.Offset == off && p.Revision == tb.snapshot.Revision, "bad chunk cursor %+v", p)
 	}
-	if got := tb.snapshot.Items[0]; got.Text != full.Text || got.DeferredBytes != 0 {
-		t.Fatal("item was not reassembled")
-	}
+	got := tb.snapshot.Items[0]
+	require.That(t, got.Text == full.Text && got.DeferredBytes == 0, "item was not reassembled")
 	noRequest(t, d)
 }
 
@@ -365,12 +358,9 @@ func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {
 			case "disconnect":
 				m.dropConnection()
 			}
-			if cmd := m.historyReply(r, tb, raw(page)); cmd != nil {
-				t.Fatal("unexpected follow-up")
-			}
-			if tb.snapshot.ItemBase != 5 || len(tb.snapshot.Items) != 1 || tb.snapshot.Items[0].Text != "preserve" || tb.deferred != nil && tb.deferred.pending {
-				t.Fatal("stale/invalid page changed the transcript or prevented retry")
-			}
+			cmd := m.historyReply(r, tb, raw(page))
+			require.That(t, cmd == nil, "unexpected follow-up")
+			require.That(t, tb.snapshot.ItemBase == 5 && len(tb.snapshot.Items) == 1 && tb.snapshot.Items[0].Text == "preserve" && !(tb.deferred != nil && tb.deferred.pending), "stale/invalid page changed the transcript or prevented retry")
 		})
 	}
 }

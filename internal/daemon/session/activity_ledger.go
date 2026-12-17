@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -490,4 +491,62 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 		}
 	}
 	return nil
+}
+
+// Receipts are an optimization, never the source of statistics. A missing
+// receipt only causes a replay; the durable event keys decide what is new.
+type sourceReceipt struct {
+	Sig         sourceVersion
+	Zone        string
+	Day, Future int
+}
+type sourceVersion struct {
+	Size, Modified int64
+	Sample         string
+}
+type activityReceipts struct{ previous, current map[string]sourceReceipt }
+
+func sourceSignature(f *os.File, st os.FileInfo) (sourceVersion, error) {
+	hash := sha256.New()
+	const sample = 256
+	for _, off := range []int64{0, max(0, st.Size()-sample)} {
+		if _, e := io.Copy(hash, io.NewSectionReader(f, off, min(sample, st.Size()-off))); e != nil {
+			return sourceVersion{}, e
+		}
+	}
+	return sourceVersion{st.Size(), st.ModTime().UnixNano(), hex.EncodeToString(hash.Sum(nil))}, nil
+}
+func loadReceipts(path string) *activityReceipts {
+	r := &activityReceipts{current: map[string]sourceReceipt{}}
+	if ok, _ := readLedgerJSON(path, &r.previous); !ok {
+		r.previous = nil // json.Unmarshal may have populated a partial map.
+	}
+	return r
+}
+
+func activityLock(ctx context.Context, path string) (func(), error) {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	st, se := f.Stat()
+	ls, le := os.Lstat(path)
+	if se != nil || le != nil || !ls.Mode().IsRegular() || !os.SameFile(st, ls) {
+		f.Close()
+		return nil, fmt.Errorf("invalid ledger lock")
+	}
+	// Project locks also support Solaris and illumos. Sharing the file
+	// primitive must not enable ledger writes on either platform.
+	if runtime.GOOS == "solaris" || runtime.GOOS == "illumos" {
+		f.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("activity ledger locking unsupported")
+	}
+	if err := statefile.Lock(ctx, f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }

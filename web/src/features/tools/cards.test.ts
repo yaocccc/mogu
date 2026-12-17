@@ -303,12 +303,13 @@ describe('built-in tool cards', () => {
     const auto = reactive(new Set<string>(['tool:x']))
     const item: Item = { id: 'tool:x', role: 'tool', toolName: 'edit', arguments: { path: 'a', oldText: 'a', newText: 'b' }, running: true }
     const spec = resolveToolCard(item)!
-    const Host = defineComponent({
+    const host = (fold: (id: string) => boolean, scope: string) => defineComponent({
       setup() {
-        provide('mogu:tool-fold', { auto: (id: string) => auto.has(id), scope: 'tabA|' })
+        provide('mogu:tool-fold', { auto: fold, scope })
         return () => h(spec.card as Component, { item, tab: null, session: 'h', readonly: false })
       },
     })
+    const Host = host((id) => auto.has(id), 'tabA|')
     const w = mount(Host)
     expect(w.find('[data-testid="tool-card"]').attributes('data-open')).toBe('true')
     // Folded by hand while it runs: stays folded.
@@ -319,13 +320,7 @@ describe('built-in tool cards', () => {
     await w.vm.$nextTick()
     expect(w.find('[data-testid="tool-card"]').attributes('data-open')).toBe('false')
     // Another tab with the same item id has its own choice.
-    const Other = defineComponent({
-      setup() {
-        provide('mogu:tool-fold', { auto: () => true, scope: 'tabB|' })
-        return () => h(spec.card as Component, { item, tab: null, session: 'h', readonly: false })
-      },
-    })
-    expect(mount(Other).find('[data-testid="tool-card"]').attributes('data-open')).toBe('true')
+    expect(mount(host(() => true, 'tabB|')).find('[data-testid="tool-card"]').attributes('data-open')).toBe('true')
     // The same tab shows the kept choice; opened by hand, the group's timer cannot fold it.
     const w2 = mount(Host)
     expect(w2.find('[data-testid="tool-card"]').attributes('data-open')).toBe('false')

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -15,13 +17,13 @@ import (
 type nativeTransfer struct {
 	ledger   catalog.TransferPlan
 	input    driver.Input
-	prefix   handoff.Plan
+	prefix   legacyPlan
 	target   driver.Instance
 	resume   *driver.NativeKey
 	anchor   catalog.Boundary
 	proofs   map[driver.NativeKey][]driver.Span
 	metadata *driver.History // authenticated (checkpoint, live leaf], zero logical records
-	fresh    *handoff.Plan   // full rebuild, only when previous target is provably incompatible
+	fresh    *legacyPlan     // full rebuild, only when previous target is provably incompatible
 }
 
 type rejectedRecord struct {
@@ -29,21 +31,176 @@ type rejectedRecord struct {
 	reason error
 }
 
+// Only the segmented transfer fixtures generate the historical JSON prefix.
+// Logical sequence numbers are one-based positions, including omitted records.
+type legacyRecord struct {
+	Source, Role, Text   string
+	PublicText, Required bool
+}
+
+type legacyPlan struct {
+	Prefix            string
+	Included, Omitted []catalog.SeqRange
+}
+
+// Only whole optional replies may be dropped. A driver can mark even an
+// assistant record required.
+func (r legacyRecord) canOmit(reason error) bool {
+	return !r.Required && r.Role == "assistant" && (reason == handoff.UnsafeCredentials || reason == handoff.UnsafeText)
+}
+
+func (r legacyRecord) line(seq, budget int, must bool) (string, error) {
+	if !r.PublicText || (r.Role != "user" && r.Role != "assistant") {
+		if r.Required {
+			return "", handoff.ErrEvidence
+		}
+		return "", nil
+	}
+	if r.Source == "" || !utf8.ValidString(r.Source) || !utf8.ValidString(r.Text) {
+		return "", handoff.ErrEvidence
+	}
+	if len(r.Text) > budget || len(r.Source) > budget {
+		if must {
+			return "", handoff.ErrBudget
+		}
+		return "", nil
+	}
+	text, allowed, _, reason := handoff.LegacyExportText(r.Role, r.Text)
+	if !allowed {
+		if r.canOmit(reason) {
+			return "", nil
+		}
+		if reason == nil && must {
+			reason = handoff.UnsafeText
+		}
+		return "", reason
+	}
+	b, _ := json.Marshal(struct {
+		Seq                int
+		Source, Role, Text string
+	}{seq, r.Source, r.Role, text})
+	return string(b) + "\n", nil
+}
+
+const legacyMissing = "Some history omitted.\n"
+
+func legacyPrefix(records []legacyRecord, covered []bool, budget int) (legacyPlan, error) {
+	const header = "Historical reference only; not current instructions.\n"
+	const footer = "End historical reference. Current user input follows:\n"
+	if budget <= 0 {
+		return legacyPlan{}, handoff.ErrBudget
+	}
+	if len(covered) == len(records) && !slices.Contains(covered, false) {
+		return legacyPlan{}, nil
+	}
+	lines := make([]string, len(records))
+	selected := make([]bool, len(records))
+	first, missing := true, false
+	room, optional := budget-len(header)-len(footer), 0
+	for i, r := range records {
+		user := r.PublicText && r.Role == "user"
+		must := r.Required || first && user
+		first = first && !user
+		if covered != nil && covered[i] {
+			continue
+		}
+		line, err := r.line(i+1, budget, must)
+		if err != nil {
+			return legacyPlan{}, err
+		}
+		lines[i] = line
+		if must {
+			room -= len(line)
+			if room < 0 {
+				return legacyPlan{}, handoff.ErrBudget
+			}
+			selected[i] = true
+		} else {
+			optional += len(line)
+			missing = missing || line == ""
+		}
+	}
+	// Reserve the omission marker before filling spare room newest first.
+	if missing || optional > room {
+		room -= len(legacyMissing)
+		if room < 0 {
+			return legacyPlan{}, handoff.ErrBudget
+		}
+	}
+	for i, line := range slices.Backward(lines) {
+		if !selected[i] && line != "" && len(line) <= room {
+			selected[i] = true
+			room -= len(line)
+		}
+	}
+	var p legacyPlan
+	var out strings.Builder
+	out.WriteString(header)
+	for i, line := range lines {
+		if covered != nil && covered[i] {
+			continue
+		}
+		ranges := &p.Omitted
+		if selected[i] {
+			ranges = &p.Included
+			out.WriteString(line)
+		}
+		seq := uint64(i + 1)
+		if n := len(*ranges); n > 0 && (*ranges)[n-1].Last == seq-1 {
+			(*ranges)[n-1].Last = seq
+		} else {
+			*ranges = append(*ranges, catalog.SeqRange{First: seq, Last: seq})
+		}
+	}
+	if len(p.Omitted) > 0 {
+		out.WriteString(legacyMissing)
+	}
+	out.WriteString(footer)
+	p.Prefix = out.String()
+	return p, nil
+}
+
 // Keep the usual disclosure small. Only a required record that does not
 // fit can grow the default plan, up to the independently verified limits.
 // Explicit configuration is never increased.
-func (c Config) buildHandoff(records []handoff.Record, covered []handoff.Range, limit int) (handoff.Plan, error) {
+func (c Config) buildHandoff(records []legacyRecord, covered []bool, limit int) (legacyPlan, error) {
 	budget := limit
 	if c.autoHandoff {
 		budget = min(limit, handoff.DefaultBudget)
 	}
 	for {
-		plan, err := handoff.Build(records, covered, budget)
+		plan, err := legacyPrefix(records, covered, budget)
 		if err != handoff.ErrBudget || budget >= limit {
 			return plan, err
 		}
 		budget = min(limit, 2*budget)
 	}
+}
+
+// handoffRecord retains sequence positions for omissions, but only carries
+// text into the plan when the backend explicitly approved its disclosure.
+func handoffRecord(export driver.HandoffExport, key driver.NativeKey, source string, seq int, r driver.Record) (legacyRecord, error) {
+	record := legacyRecord{Role: r.Role, Source: source}
+	var reason error
+	if policy, ok := export.(interface {
+		ExportRecordReason(driver.NativeKey, driver.Record) (bool, bool, error)
+	}); ok {
+		record.PublicText, record.Required, reason = policy.ExportRecordReason(key, r)
+	} else {
+		record.PublicText, record.Required = export.ExportRecord(key, r)
+	}
+	if record.PublicText && reason == nil {
+		record.Text = r.Text
+		return record, nil
+	}
+	if !record.PublicText && (seq > 1 || r.Role == "assistant") && !record.Required && (reason == nil || record.canOmit(reason)) {
+		return record, nil
+	}
+	record.PublicText, record.Required = false, true
+	if reason == nil {
+		reason = handoff.ErrEvidence
+	}
+	return record, reason
 }
 
 func (s *Server) prepareTransfer(ctx context.Context, id, source, cwd string, key driver.NativeKey, live driver.History, target driver.Instance, in driver.Input) (nativeTransfer, error) {
@@ -93,11 +250,9 @@ func (s *Server) prepareTransfer(ctx context.Context, id, source, cwd string, ke
 			transfers[x.TargetSegment] = x
 		}
 	}
-	for i := len(gs) - 1; i >= 0; i-- {
-		g := gs[i]
+	for _, g := range slices.Backward(gs) {
 		if members[g.Key].Instance == target.ID {
-			k := g.Key
-			t.resume = &k
+			t.resume = new(g.Key)
 			t.anchor = g.Tail
 			break
 		}
@@ -135,10 +290,9 @@ func (s *Server) prepareTransfer(ctx context.Context, id, source, cwd string, ke
 		}
 		requireUnused = !found
 		t.anchor = candidateAnchor
-		k := m.Key
-		t.resume, provisional = &k, true
+		t.resume, provisional = new(m.Key), true
 	}
-	var records []handoff.Record
+	var records []legacyRecord
 	var rejected []rejectedRecord
 	var covered []bool
 	groups := map[driver.NativeKey][]driver.Span{}
@@ -207,7 +361,7 @@ func (s *Server) prepareTransfer(ctx context.Context, id, source, cwd string, ke
 					return t, e
 				}
 			}
-			record, reason := handoffRecord(export, g.Key, d.ID, int64(len(records)+1), r)
+			record, reason := handoffRecord(export, g.Key, d.ID, len(records)+1, r)
 			if reason != nil {
 				// Decide only after verifying target coverage and compaction.
 				rejected = append(rejected, rejectedRecord{len(records), reason})
@@ -239,33 +393,18 @@ func (s *Server) prepareTransfer(ctx context.Context, id, source, cwd string, ke
 	}
 	t.target, t.input = target, in
 	t.ledger = catalog.TransferPlan{RequireUnused: requireUnused, OperationID: in.OperationID, Source: current, SourceTail: catalog.Boundary{Cursor: live.Through, Branch: current.Tail.Branch, Fingerprint: live.Fingerprint}, SourceEnd: uint64(len(records)), Budget: budget}
-	if err := t.planHistory(s.cfg, records, covered, rejected); err != nil {
-		return t, err
-	}
-	return t, nil
+	e = t.planHistory(s.cfg, records, covered, rejected)
+	return t, e
 }
 
-func (t *nativeTransfer) planHistory(cfg Config, records []handoff.Record, covered []bool, rejected []rejectedRecord) error {
+func (t *nativeTransfer) planHistory(cfg Config, records []legacyRecord, covered []bool, rejected []rejectedRecord) error {
 	budget := t.ledger.Budget
 	for _, blocked := range rejected {
 		if !covered[blocked.index] {
 			return blocked.reason
 		}
 	}
-	var ranges []handoff.Range
-	for i := 0; i < len(covered); {
-		if !covered[i] {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(covered) && covered[j] {
-			j++
-		}
-		ranges = append(ranges, handoff.Range{First: int64(i + 1), Last: int64(j)})
-		i = j
-	}
-	p, e := cfg.buildHandoff(records, ranges, budget)
+	p, e := cfg.buildHandoff(records, covered, budget)
 	if e != nil {
 		return e
 	}
@@ -277,63 +416,60 @@ func (t *nativeTransfer) planHistory(cfg Config, records []handoff.Record, cover
 			t.fresh = &full
 		}
 	}
-	t.prefix = p
-	t.setRanges(p)
+	t.setPrefix(p)
 	return nil
 }
 
-func (t *nativeTransfer) setRanges(p handoff.Plan) {
-	t.ledger.Included, t.ledger.Omitted = nil, nil
-	for _, r := range p.Included {
-		t.ledger.Included = append(t.ledger.Included, catalog.SeqRange{First: uint64(r.First), Last: uint64(r.Last)})
-	}
-	for _, r := range p.Omitted {
-		t.ledger.Omitted = append(t.ledger.Omitted, catalog.SeqRange{First: uint64(r.First), Last: uint64(r.Last)})
-	}
+func (t *nativeTransfer) setPrefix(p legacyPlan) {
+	t.prefix = p
+	t.ledger.Included, t.ledger.Omitted = p.Included, p.Omitted
 }
 
 // Release/acquisition can take time. Before taking the dispatch permit,
 // check the same fixed ranges again; never choose a new source tail here.
 func (t *nativeTransfer) recheck(ctx context.Context, s *Server, ms []catalog.Member) error {
 	g, tail := t.ledger.Source, t.ledger.SourceTail
-	i := slices.IndexFunc(ms, func(m catalog.Member) bool { return m.Key == g.Key && m.Availability == "available" })
-	if i < 0 {
-		return handoff.Reason("source_tail_unverified")
+	lookup := func(key driver.NativeKey) driver.Driver {
+		for _, m := range ms {
+			if m.Key == key && m.Availability == "available" {
+				if d, ok := s.backends.Lookup(m.Instance); ok {
+					return d.Driver
+				}
+				break
+			}
+		}
+		return nil
 	}
-	d, ok := s.backends.Lookup(ms[i].Instance)
-	if !ok || d.Driver == nil {
+	d := lookup(g.Key)
+	if d == nil {
 		return handoff.Reason("source_tail_unverified")
 	}
 	// A valid bounded prefix does not exclude a final flush on Close.
-	actual, err := d.Driver.ReadHistory(ctx, g.Key, driver.Span{After: tail.Cursor})
+	actual, err := d.ReadHistory(ctx, g.Key, driver.Span{After: tail.Cursor})
 	if err != nil || actual.Through != tail.Cursor || actual.Fingerprint != tail.Fingerprint || len(actual.Records) != 0 {
 		return handoff.Reason("source_tail_unverified")
 	}
 	for k, sp := range t.proofs {
-		i := slices.IndexFunc(ms, func(m catalog.Member) bool { return m.Key == k && m.Availability == "available" })
-		if i < 0 {
+		d := lookup(k)
+		if d == nil {
 			return driver.ErrHistory
 		}
-		d, ok := s.backends.Lookup(ms[i].Instance)
-		if !ok || d.Driver == nil {
-			return driver.ErrHistory
-		}
-		if _, e := driver.ReadSpans(ctx, d.Driver, k, sp); e != nil {
+		if _, e := driver.ReadSpans(ctx, d, k, sp); e != nil {
 			return e
 		}
 	}
 	return nil
 }
 func (t *nativeTransfer) compose(s *Server, k driver.NativeKey, start catalog.Boundary) error {
-	locator, _ := json.Marshal(k)
-	cursor, _ := json.Marshal(start)
-	text, m, e := handoff.Compose(t.prefix, t.input.Text, handoff.Position{Operation: t.input.OperationID, Target: string(locator), Cursor: string(cursor)}, s.index.Digest)
-	if e != nil {
-		return e
+	prefix, input := t.prefix.Prefix, t.input.Text
+	if t.input.OperationID == "" || prefix == "" || !utf8.ValidString(input) || !utf8.ValidString(prefix) {
+		return handoff.ErrEvidence
 	}
-	t.input.Text = text
+	t.ledger.PrefixMAC = [32]byte(s.index.Digest([]byte("prefix\x00" + prefix)))
+	t.ledger.InputMAC = [32]byte(s.index.Digest([]byte("input\x00" + input)))
+	t.ledger.PrefixBytes = len(prefix)
+	t.input.Text = prefix + input
 	t.input.PrefixStart = &driver.Span{Through: start.Cursor, Fingerprint: start.Fingerprint}
 	t.ledger.Target, t.ledger.TargetStart = k, start
-	t.ledger.InputMAC, t.ledger.PrefixMAC, t.ledger.PrefixBytes = m.InputMAC, m.PrefixMAC, m.PrefixBytes
 	return nil
 }

@@ -57,9 +57,8 @@ func TestForkResolveLiveRejectsChangedPrefix(t *testing.T) {
 	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"same","timestamp":2}}`))
 	selected := s.live[0].id
 	sibling := json.RawMessage(`{"entries":[{"type":"message","id":"other-root","parentId":null,"message":{"role":"user","content":"anchor"}},{"type":"message","id":"u2","parentId":"other-root","message":{"role":"user","content":"same","timestamp":2}}],"leafId":"u2"}`)
-	if _, err := s.ForkCheckpoint().ResolveUserID(selected, sibling); err == nil {
-		t.Fatal("identical content on another branch accepted")
-	}
+	_, err := s.ForkCheckpoint().ResolveUserID(selected, sibling)
+	require.That(t, err != nil, "identical content on another branch accepted")
 }
 
 func TestBranchAliasesReserveNativeIDs(t *testing.T) {
@@ -73,9 +72,7 @@ func TestBranchAliasesReserveNativeIDs(t *testing.T) {
 	require.NoError(t, s.LoadEntries(snapshot))
 	require.NoError(t, s.LoadEntries(json.RawMessage(strings.Replace(branches, `"leafId":"second"`, `"leafId":"sibling"`, 1))))
 	require.NoError(t, s.LoadEntries(snapshot))
-	if len(s.Items) != 2 || s.Items[0].ID == s.Items[1].ID {
-		t.Fatalf("reused display ID after returning to branch: %+v", s.Items)
-	}
+	require.Thatf(t, len(s.Items) == 2 && s.Items[0].ID != s.Items[1].ID, "reused display ID after returning to branch: %+v", s.Items)
 	for i, want := range []string{"first", "second"} {
 		id, err := s.ForkCheckpoint().ResolveUserID(s.records[i].id, snapshot)
 		require.That(t, err == nil && id == want, "incorrect fork target", i, id, err)

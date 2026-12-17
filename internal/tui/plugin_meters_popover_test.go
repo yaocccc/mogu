@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -33,24 +34,12 @@ func meterDashboard(t *testing.T, right bool) *Model {
 	return m
 }
 
-// Resolve the trigger from painted cells, independently of the hit geometry.
-func meterCell(t *testing.T, m *Model, label string) (int, int) {
-	t.Helper()
-	s := screen(m)
-	for y, row := range strings.Split(s, "\n") {
-		if i := strings.Index(row, label); i >= 0 {
-			return ansi.StringWidth(row[:i]), y
-		}
-	}
-	t.Fatalf("no %q in %s", label, s)
-	return 0, 0
-}
-
 func TestDashboardMeterPopover(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m := meterDashboard(t, right)
-		x, y := meterCell(t, m, "Tests")
-		x2, y2 := meterCell(t, m, "Jobs")
+		// Resolve the trigger from painted cells, independently of the hit geometry.
+		x, y := cellOf(t, m, "Tests")
+		x2, y2 := cellOf(t, m, "Jobs")
 		line := strings.Split(screen(m), "\n")[y]
 		require.That(t, !strings.Contains(ansi.Cut(line, x, x2), "━") && strings.Contains(ansi.TruncateLeft(line, x2, ""), "━"), line)
 		mustNotContain(t, m, "Runner", "Waiting")
@@ -94,7 +83,7 @@ func TestDashboardMeterPopover(t *testing.T) {
 
 func TestDashboardMeterSwitchAndDefaults(t *testing.T) {
 	m := meterDashboard(t, true)
-	x, y := meterCell(t, m, "Jobs")
+	x, y := cellOf(t, m, "Jobs")
 	clickAt(t, m, x, y)
 	mustContain(t, m, "Waiting")
 	previous := m.cur
@@ -124,11 +113,11 @@ func TestDashboardMeterScrollAndOcclusion(t *testing.T) {
 	for i := range 30 {
 		cards[1].Details = append(cards[1].Details, view.PluginFooterDetail{Label: fmt.Sprintf("Task%02d", i), Value: "pending"})
 	}
-	x, y := meterCell(t, m, "Tests")
+	x, y := cellOf(t, m, "Tests")
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "Runner")
 	m.cur.dashOffset = 1000
-	x, y = meterCell(t, m, "Jobs")
+	x, y = cellOf(t, m, "Jobs")
 	offset := m.cur.dashOffset
 	require.That(t, offset > 0 && m.lay.sideW == 0)
 	for _, mask := range []*popupGeom{&m.lay.toast, &m.lay.activityTip} {
@@ -163,4 +152,61 @@ func TestDashboardMeterScrollAndOcclusion(t *testing.T) {
 			require.That(t, ansi.StringWidth(row) <= w, row)
 		}
 	}
+}
+
+func TestPluginMetersHiddenPerPlugin(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setLanguage(i18n.English)
+	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:build"}, {ID: "meter:planUsage"}}.Normalized()
+	for i := 2; i < len(m.opts.Dashboard); i++ {
+		m.opts.Dashboard[i].Hidden = true
+	}
+	plan := proto.PluginWidget{Kind: "meter", ID: "planUsage"}
+	build := proto.PluginWidget{Kind: "meter", ID: "build"}
+	reset := time.Now().Add(3 * time.Hour).UnixMilli()
+	data := view.Dashboard{Revision: 1, PluginMeters: []view.PluginMeterCard{
+		{ID: "build", Title: "Build", Meters: []view.PluginMeter{{Label: "Tests", Percent: 83}}},
+		{ID: "planUsage", Title: "Plan usage", Meters: []view.PluginMeter{{Label: "Weekly", Percent: 41, ResetAt: reset}}},
+	}}
+	onDashboard(d, func() view.Dashboard { return data })
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	mustContain(t, m, "Build", "83%", "Plan usage", "41%")
+
+	require.That(t, len(m.pluginWidgets()) == 2)
+	require.That(t, m.widgetVisible(plan) && m.widgetVisible(build))
+
+	// Hiding planUsage leaves the other plugin, the order and the snapshot alone.
+	require.NoError(t, m.togglePluginWidget(plan, nil))
+	require.That(t, !m.widgetVisible(plan) && m.widgetVisible(build))
+	mustContain(t, m, "Build", "83%")
+	mustNotContain(t, m, "Plan usage", "41%")
+	require.That(t, len(m.dash.data.PluginMeters) == 2 && m.opts.Dashboard[0].ID == "meter:build" && m.opts.Dashboard[1].ID == "meter:planUsage", m.dash.data.PluginMeters)
+	// Only the hidden card has a countdown: no timer is scheduled for it.
+	require.That(t, m.dashboardMeterTick() == nil, "hidden meter scheduled a timer")
+	layout, _ := config.ReadPreferences().DashboardPrefs()
+	require.That(t, !layout.Enabled("meter:planUsage") && layout.Enabled("meter:build"), layout)
+
+	// The hidden record keeps the entry discoverable without current meters.
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 2}))
+	require.That(t, len(m.pluginWidgetOptions(proto.PluginInfo{ID: plan.ID})) == 1 && len(m.pluginWidgets()) == 0)
+	data.Revision = 3
+	drain(t, m, event(m, proto.EventDashboardChanged, data))
+	mustContain(t, m, "Build")
+	mustNotContain(t, m, "Plan usage")
+
+	// The other meter can be toggled independently from the Dashboard.
+	m.opts.Dashboard[0].Hidden = true
+	mustNotContain(t, m, "Build", "Plan usage")
+	require.NoError(t, m.togglePluginWidget(plan, nil))
+	mustContain(t, m, "Plan usage", "41%")
+	mustNotContain(t, m, "Build")
+	m.opts.Dashboard[0].Hidden = false
+	mustContain(t, m, "Build", "Plan usage", "41%")
+	require.That(t, m.dashboardMeterTick() != nil, "visible countdown has no timer")
+	layout, _ = config.ReadPreferences().DashboardPrefs()
+	require.That(t, layout.Enabled("meter:planUsage") && !layout.Enabled("meter:build"), layout)
+	require.That(t, strings.Index(m.dash.doc.Text(), "Build") < strings.Index(m.dash.doc.Text(), "Plan usage"))
+	noRequest(t, d)
 }

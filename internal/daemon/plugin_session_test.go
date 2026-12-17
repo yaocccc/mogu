@@ -2,12 +2,17 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -120,9 +125,7 @@ func TestPluginSessionProjection(t *testing.T) {
 		t.Helper()
 		raw, err := r.aggregate(t.Context())
 		var got, expected any
-		if err != nil || json.Unmarshal(raw, &got) != nil || json.Unmarshal([]byte(want), &expected) != nil || !reflect.DeepEqual(got, expected) {
-			t.Fatalf("stats: %s, %v; want %s", raw, err, want)
-		}
+		require.Thatf(t, err == nil && json.Unmarshal(raw, &got) == nil && json.Unmarshal([]byte(want), &expected) == nil && reflect.DeepEqual(got, expected), "stats: %s, %v; want %s", raw, err, want)
 	}
 	check(want)
 	r.snap.Items = nil
@@ -158,52 +161,39 @@ func TestPluginSessionLimits(t *testing.T) {
 		r.snap.Items = items
 		raw, err := r.aggregate(t.Context())
 		var out sessionStats
-		if err != nil || len(raw) > 128<<10 || json.Unmarshal(raw, &out) != nil || !out.Partial {
-			t.Fatalf("expected bounded partial stats: %.500s, %v", raw, err)
-		}
+		require.Thatf(t, err == nil && len(raw) <= 128<<10 && json.Unmarshal(raw, &out) == nil && out.Partial, "expected bounded partial stats: %.500s, %v", raw, err)
 		return out
 	}
 	items := make([]view.Item, 8193)
 	items[0].Role = "user"
-	if out := check(items); out.Groups["user"].Count != 0 || out.Groups["other"].Count != 8192 {
-		t.Fatal("did not limit to newest rows")
-	}
-	out := check([]view.Item{{Role: "user", Text: "a"}, {Role: "tool", ToolName: "read", Text: strings.Repeat("b", 8<<20)}})
-	if out.Groups["user"].Count != 0 || out.Groups["tool"].Tokens != 2<<20 {
-		t.Fatal("incorrect scan budget")
-	}
+	out := check(items)
+	require.That(t, out.Groups["user"].Count == 0 && out.Groups["other"].Count == 8192, "did not limit to newest rows")
+	out = check([]view.Item{{Role: "user", Text: "a"}, {Role: "tool", ToolName: "read", Text: strings.Repeat("b", 8<<20)}})
+	require.That(t, out.Groups["user"].Count == 0 && out.Groups["tool"].Tokens == 2<<20, "incorrect scan budget")
 	items = []view.Item{{Role: "tool", ToolName: "invalid name"}}
 	for i := range 65 {
 		items = append(items, view.Item{Role: "tool", ToolName: "tool" + strconv.Itoa(i), Text: "x"})
 	}
 	out = check(items)
-	if len(out.Tools) != 65 || out.Tools[0].Name != "tool64" || out.Tools[64].Name != "" || out.Tools[64].Count != 2 {
-		t.Fatalf("unexpected overflow buckets: %+v", out.Tools)
-	}
+	require.Thatf(t, len(out.Tools) == 65 && out.Tools[0].Name == "tool64" && out.Tools[64].Name == "" && out.Tools[64].Count == 2, "unexpected overflow buckets: %+v", out.Tools)
 	out = check([]view.Item{{Role: "tool", ToolName: "read", EstimatedTokens: math.MaxInt}, {Role: "tool", ToolName: "read", EstimatedTokens: 1}})
-	if out.Tools[0].Tokens != math.MaxInt || out.Groups["tool"].Tokens != math.MaxInt {
-		t.Fatal("overflow")
-	}
+	require.That(t, out.Tools[0].Tokens == math.MaxInt && out.Groups["tool"].Tokens == math.MaxInt, "overflow")
 	check([]view.Item{{Role: "history_gap", HistoryGap: "private"}})
 	r.stamp.segment = "current"
 	out = check([]view.Item{{Role: "tool", SegmentID: "previous"}, {Role: "user", SegmentID: "current"}})
-	if len(out.Tools) != 0 || out.Groups["user"].Count != 1 {
-		t.Fatal("crossed segment boundary")
-	}
+	require.That(t, len(out.Tools) == 0 && out.Groups["user"].Count == 1, "crossed segment boundary")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if raw, err := r.aggregate(ctx); raw != nil || err != context.Canceled {
-		t.Fatal("ignored cancellation")
-	}
+	raw, err := r.aggregate(ctx)
+	require.That(t, raw == nil && err == context.Canceled, "ignored cancellation")
 }
 
 func TestPluginSessionCanceledWhileQueued(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	h := &handle{s: &Server{ctx: t.Context()}, jobs: make(chan func())}
-	if raw, code := h.pluginSession(ctx, &peer{ctx: t.Context()}, 0, plugin.SnapshotSession); raw != nil || code != "unavailable" {
-		t.Fatalf("canceled read: %s, %s", code, raw)
-	}
+	raw, code := h.pluginSession(ctx, &peer{ctx: t.Context()}, 0, plugin.SnapshotSession)
+	require.Thatf(t, raw == nil && code == "unavailable", "canceled read: %s, %s", code, raw)
 }
 
 func TestPluginSessionBinding(t *testing.T) {
@@ -257,12 +247,86 @@ func TestPluginSessionBinding(t *testing.T) {
 			raw, code := read(t.Context(), "demo", plugin.SnapshotSession)
 			if change == "cold" || change == "live" {
 				var got sessionStats
-				if code != "" || json.Unmarshal(raw, &got) != nil || got.Driver != "pi" || string(got.Phase) != change || got.Groups["user"].Count != 1 {
-					t.Fatalf("%s: %s", code, raw)
-				}
+				require.Thatf(t, code == "" && json.Unmarshal(raw, &got) == nil && got.Driver == "pi" && string(got.Phase) == change && got.Groups["user"].Count == 1, "%s: %s", code, raw)
 			} else if raw != nil || code != "unavailable" {
 				t.Fatalf("stale read: %s, %s", code, raw)
 			}
 		})
 	}
+}
+
+func TestPluginSessionTotalBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := pluginContextFixture(t)
+		for p := range h.subs {
+			// Consume a second before the first capture, then withhold the
+			// verification job. It must not receive a fresh 1.5 s budget.
+			go func() {
+				time.Sleep(time.Second)
+				(<-h.jobs)()
+			}()
+			start := time.Now()
+			raw, code := h.pluginSession(t.Context(), p, 0, plugin.SnapshotContext)
+			require.That(t, raw == nil && code == "unavailable" && time.Since(start) == 1500*time.Millisecond)
+		}
+	})
+}
+
+func TestPluginSessionCatalogBudget(t *testing.T) {
+	root := privateStateDir(t)
+	h, sub := pluginControllerFixture(t, root)
+	index := h.s.index
+	read := h.s.pluginReader(sub, proto.PluginRunParams{Session: h.id, BindingEpoch: new(h.routes.epoch)})
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case job := <-h.jobs:
+				job()
+			}
+		}
+	}()
+	raw, code := read(t.Context(), "demo", plugin.SnapshotContext)
+	require.That(t, raw != nil && code == "", code)
+
+	// Hold the catalog's only connection in a conflicting write. No test
+	// access to the store's private connection pool is needed.
+	db, err := sql.Open("sqlite", filepath.Join(root, "sessions", "index.sqlite")+"?_txlock=immediate")
+	require.NoError(t, err)
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	written := make(chan error, 1)
+	go func() { written <- index.Rename(t.Context(), h.logicalID, "test") }()
+	for {
+		probe, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		_, err := index.Members(probe, h.logicalID)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		require.NoError(t, err)
+		select {
+		case err := <-written:
+			t.Fatalf("expected a blocked catalog write, got %v", err)
+		default:
+		}
+	}
+	for _, source := range []plugin.SnapshotSource{plugin.SnapshotContext, plugin.SnapshotSession, plugin.SnapshotExtension} {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		raw, code := read(ctx, "demo", source)
+		require.That(t, raw == nil && code == "unavailable" && ctx.Err() == context.DeadlineExceeded, source, code)
+		cancel()
+		select {
+		case h.jobs <- func() {}:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("source %v still occupied the actor after its deadline", source)
+		}
+	}
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, <-written)
 }

@@ -1,6 +1,13 @@
 package tui
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
+
+var keyGlyphs = map[string]string{
+	"enter": "⏎", "escape": "esc", "up": "↑", "down": "↓", "left": "←", "right": "→", "pageup": "pg↑", "pagedown": "pg↓",
+}
 
 // keyName formats one canonical binding for display only. Consume modifier prefixes,
 // not every '+': the key itself may be '+' or an unfamiliar custom name.
@@ -21,27 +28,10 @@ func keyName(chord string) string {
 			key = strings.ToUpper(key)
 		}
 	}
-	switch key {
-	case "enter":
-		key = "⏎"
-	case "escape":
-		key = "esc"
-	case "up":
-		key = "↑"
-	case "down":
-		key = "↓"
-	case "left":
-		key = "←"
-	case "right":
-		key = "→"
-	case "pageup":
-		key = "pg↑"
-	case "pagedown":
-		key = "pg↓"
-	default:
-		if len(key) > 1 && key[0] == 'f' && strings.Trim(key[1:], "0123456789") == "" {
-			key = strings.ToUpper(key)
-		}
+	if glyph, ok := keyGlyphs[key]; ok {
+		key = glyph
+	} else if len(key) > 1 && key[0] == 'f' && strings.Trim(key[1:], "0123456789") == "" {
+		key = strings.ToUpper(key)
 	}
 	return line(prefix + key)
 }
@@ -55,10 +45,8 @@ func (m *Model) compactKey(action, preferred string) string {
 	if len(keys) == 0 {
 		return "—"
 	}
-	for _, key := range keys {
-		if preferred != "" && key == preferred {
-			return keyName(key)
-		}
+	if preferred != "" && slices.Contains(keys, preferred) {
+		return keyName(preferred)
 	}
 	return keyName(keys[0])
 }

@@ -67,9 +67,8 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	found, err := s.Members(ctx, l.ID)
 	require.That(t, err == nil && len(found) == 3, found, err)
 	other := observe(t, s, "inst", d)
-	if err := s.Claim(ctx, other.ID, "alias", c); !errors.Is(err, ErrOwnership) {
-		t.Fatal(err)
-	}
+	err = s.Claim(ctx, other.ID, "alias", c)
+	require.That(t, errors.Is(err, ErrOwnership), err)
 	require.NoError(t, s.Rename(ctx, l.ID, "edited"))
 	require.NoError(t, s.Hide(ctx, l.ID, true))
 	require.NoError(t, s.Close())
@@ -94,9 +93,8 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 		q    string
 		args []any
 	}{{`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) VALUES('wrong',?,2,?,'sealed')`, []any{other.ID, keyID(a.Key)}}, {`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) VALUES('extra',?,2,?,'open')`, []any{l.ID, keyID(b.Key)}}} {
-		if _, err := s.db.Exec(q.q, q.args...); err == nil {
-			t.Fatal("invalid segment accepted")
-		}
+		_, err := s.db.Exec(q.q, q.args...)
+		require.That(t, err != nil, "invalid segment accepted")
 	}
 }
 func TestMultiBackendStoreConcurrent(t *testing.T) {
@@ -118,9 +116,8 @@ func TestMultiBackendStoreConcurrent(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if l := listing(t, ss[0], "", false); len(l) != 3 {
-		t.Fatal(l)
-	}
+	l := listing(t, ss[0], "", false)
+	require.That(t, len(l) == 3, l)
 }
 func TestMultiBackendStoreCreateFence(t *testing.T) {
 	ctx := t.Context()
@@ -134,37 +131,29 @@ func TestMultiBackendStoreCreateFence(t *testing.T) {
 	require.That(t, err == nil && r.ID == l.ID && l.Dispatch && !r.Dispatch, r, err)
 	bad := i
 	bad.CWD = "/bad"
-	if _, err := s.BeginCreate(ctx, bad); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
-	if got := observe(t, s, "alias", m); got.ID != "" || len(listing(t, s, "", false)) != 0 {
-		t.Fatal("provisional record leaked")
-	}
-	if err := s.Claim(ctx, l.ID, "a", m); !errors.Is(err, ErrPending) {
-		t.Fatal(err)
-	}
+	_, err = s.BeginCreate(ctx, bad)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	got := observe(t, s, "alias", m)
+	require.That(t, got.ID == "" && len(listing(t, s, "", false)) == 0, "provisional record leaked")
+	err = s.Claim(ctx, l.ID, "a", m)
+	require.That(t, errors.Is(err, ErrPending), err)
 	require.NoError(t, s.Close())
 	s = testStore(t, path)
 	pending, err := s.PendingCreates(ctx)
 	require.That(t, err == nil && len(pending) == 1 && pending[0].LogicalID == l.ID, pending, err)
-	if got := observe(t, s, "alias", m); got.ID != "" {
-		t.Fatal("restart lost fence")
-	}
-	if got := observe(t, s, "a", native("n", "external", "/another/cwd")); got.ID != "" {
-		t.Fatal("active namespace fence lost")
-	}
+	got = observe(t, s, "alias", m)
+	require.That(t, got.ID == "", "restart lost fence")
+	got = observe(t, s, "a", native("n", "external", "/another/cwd"))
+	require.That(t, got.ID == "", "active namespace fence lost")
 	require.NoError(t, s.MarkCreateUnknown(ctx, "op"))
 	drift := m
 	drift.CWD = "/changed"
-	if got := observe(t, s, "a", drift); got.ID != "" {
-		t.Fatal("quarantine lost on cwd change")
-	}
-	if got := observe(t, s, "a", native("n", "external", "/another/cwd")); got.ID == "" {
-		t.Fatal("unrelated directory blocked")
-	}
-	if _, err := s.CommitCreate(ctx, "op", "changed-instance", m); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
+	got = observe(t, s, "a", drift)
+	require.That(t, got.ID == "", "quarantine lost on cwd change")
+	got = observe(t, s, "a", native("n", "external", "/another/cwd"))
+	require.That(t, got.ID != "", "unrelated directory blocked")
+	_, err = s.CommitCreate(ctx, "op", "changed-instance", m)
+	require.That(t, errors.Is(err, ErrConflict), err)
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Go(func() {
@@ -188,28 +177,22 @@ func TestMultiBackendStoreCreateFence(t *testing.T) {
 	require.That(t, err == nil && len(p) == 0, p, err)
 	wrong := m
 	wrong.Key.ID = "different"
-	if _, err := s.CommitCreate(ctx, "op", "a", wrong); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
-	if got := observe(t, s, "alias", m); got.ID != l.ID {
-		t.Fatal(got)
-	}
+	_, err = s.CommitCreate(ctx, "op", "a", wrong)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	got = observe(t, s, "alias", m)
+	require.That(t, got.ID == l.ID, got)
 	i.OperationID = "reserved"
 	i.Reserved = &wrong.Key
 	i.LogicalID = l.ID
-	if _, err := s.BeginCreate(ctx, i); err != nil {
-		t.Fatal(err)
-	}
-	if got := observe(t, s, "alias", wrong); got.ID != "" {
-		t.Fatal(got)
-	}
-	if _, err := s.CommitCreate(ctx, i.OperationID, "a", m); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
+	_, err = s.BeginCreate(ctx, i)
+	require.NoError(t, err)
+	got = observe(t, s, "alias", wrong)
+	require.That(t, got.ID == "", got)
+	_, err = s.CommitCreate(ctx, i.OperationID, "a", m)
+	require.That(t, errors.Is(err, ErrConflict), err)
 	require.NoError(t, s.EndUnsentCreate(ctx, i.OperationID))
-	if _, err := s.BeginCreate(ctx, i); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
+	_, err = s.BeginCreate(ctx, i)
+	require.That(t, errors.Is(err, ErrConflict), err)
 }
 func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	s := testStore(t, "")
@@ -219,29 +202,23 @@ func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	x, e := s.BeginScan(ctx, "a", "n")
 	require.NoError(t, e)
 	require.NoError(t, s.FinishScan(ctx, x, false))
-	if _, e := s.NoteMissing(ctx, x, m.Key, driver.ErrNotFound); !errors.Is(e, ErrStaleScan) {
-		t.Fatal(e)
-	}
+	_, e = s.NoteMissing(ctx, x, m.Key, driver.ErrNotFound)
+	require.That(t, errors.Is(e, ErrStaleScan), e)
 	y, e := s.BeginScan(ctx, "a", "n")
 	require.NoError(t, e)
-	if _, _, e := s.ObserveScan(ctx, x, m); !errors.Is(e, ErrStaleScan) {
-		t.Fatal(e)
-	}
+	_, _, e = s.ObserveScan(ctx, x, m)
+	require.That(t, errors.Is(e, ErrStaleScan), e)
 	require.NoError(t, s.FinishScan(ctx, y, true))
-	if _, e := s.NoteMissing(ctx, y, m.Key, context.DeadlineExceeded); e == nil {
-		t.Fatal("timeout accepted as missing")
-	}
-	if ch, e := s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound); e != nil || !ch {
-		t.Fatal(ch, e)
-	}
+	_, e = s.NoteMissing(ctx, y, m.Key, context.DeadlineExceeded)
+	require.That(t, e != nil, "timeout accepted as missing")
+	ch, e := s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound)
+	require.That(t, e == nil && ch, ch, e)
 	ms, e := s.Members(ctx, l.ID)
 	require.That(t, e == nil && len(ms) == 1 && ms[0].Availability == "missing", ms, e)
-	if _, ch, e := s.Observe(ctx, "a", m); !ch || e != nil {
-		t.Fatal(ch, e)
-	}
-	if ch, e := s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound); ch || e != nil {
-		t.Fatal("positive observation overtaken", ch, e)
-	}
+	_, ch, e = s.Observe(ctx, "a", m)
+	require.That(t, ch && e == nil, ch, e)
+	ch, e = s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound)
+	require.That(t, !ch && e == nil, "positive observation overtaken", ch, e)
 }
 func TestMultiBackendStorePrivateDigest(t *testing.T) {
 	a, b := testStore(t, ""), testStore(t, "")
@@ -250,13 +227,9 @@ func TestMultiBackendStorePrivateDigest(t *testing.T) {
 	p := a.temp
 	raw, e := os.ReadFile(filepath.Join(p, "sessions", "index.sqlite"))
 	require.That(t, e == nil && !bytes.Contains(raw, in), "input persisted", e)
-	if e = a.Close(); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = os.Stat(p); !os.IsNotExist(e) {
-		t.Fatal("temporary index not removed", e)
-	}
-	if _, e = b.Get(t.Context(), "missing"); !errors.Is(e, sql.ErrNoRows) {
-		t.Fatal(e)
-	}
+	require.NoError(t, a.Close())
+	_, e = os.Stat(p)
+	require.That(t, os.IsNotExist(e), "temporary index not removed", e)
+	_, e = b.Get(t.Context(), "missing")
+	require.That(t, errors.Is(e, sql.ErrNoRows), e)
 }

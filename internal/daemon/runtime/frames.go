@@ -83,12 +83,8 @@ func (c *Client) lostFrame(raw []byte, reason error) {
 		c.mu.Lock()
 		call, ok := c.pending[id]
 		c.mu.Unlock()
-		if ok && (command == "" || command == call.command) {
-			select {
-			case call.ch <- reply{err: reason}:
-				return
-			default:
-			}
+		if ok && (command == "" || command == call.command) && tryReply(call.ch, reply{err: reason}) {
+			return
 		}
 	}
 	// A burst of garbage must not fill the event queue ahead of an ACK.

@@ -97,7 +97,7 @@ const candidateSQL = `SELECT CASE
 // original creation inode was confirmed empty. Never retire a send permit (even
 // a failed one) or an unknown creation on the strength of an empty file.
 func (s *Store) RetireUnpermittedPi(ctx context.Context, id, create string, k driver.NativeKey) error {
-	receipt := leaseReceipt(k)
+	_, receipt := piReservation(k)
 	if receipt == "" {
 		return ErrConflict
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestColdTitleReadsBodyOnlyOnVersionChange(t *testing.T) {
@@ -23,18 +24,15 @@ func TestColdTitleReadsBodyOnlyOnVersionChange(t *testing.T) {
 	check := func(want string, n int) {
 		t.Helper()
 		title, ok := f.d.fileTitle(req, scan)
-		if !ok || title.FirstMessage != want || scans != n {
-			t.Fatalf("title=%+v scans=%d", title, scans)
-		}
+		require.Thatf(t, ok && title.FirstMessage == want && scans == n, "title=%+v scans=%d", title, scans)
 	}
 	check("native seed", 1)
 	check("native seed", 1)
 	write(t, f.file, hdr("seed-id", f.cwd), rec("a", "", "new longer seed"))
 	check("new longer seed", 2)
 	write(t, f.file, hdr("replaced", f.cwd), rec("a", "", "different identity"))
-	if _, ok := f.d.fileTitle(req, scan); ok || scans != 2 {
-		t.Fatal("accepted mismatched header")
-	}
+	_, ok := f.d.fileTitle(req, scan)
+	require.That(t, !ok && scans == 2, "accepted mismatched header")
 }
 
 // A replacement inode with identical content, size and mtime is a
@@ -42,64 +40,41 @@ func TestColdTitleReadsBodyOnlyOnVersionChange(t *testing.T) {
 func TestColdTitleRejectsReplacedInode(t *testing.T) {
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd}
-	if _, ok := f.d.fileTitle(req, session.ReadFileSummary); !ok {
-		t.Fatal("seed title")
-	}
+	_, ok := f.d.fileTitle(req, session.ReadFileSummary)
+	require.That(t, ok, "seed title")
 	st, err := os.Stat(f.file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	tmp := f.file + ".tmp"
 	write(t, tmp, hdr("seed-id", f.cwd), rec("a", "", "native seed"))
-	if err = os.Chtimes(tmp, st.ModTime(), st.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(tmp, f.file); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := f.d.fileTitle(req, session.ReadFileSummary); ok {
-		t.Fatal("replaced inode reused title")
-	}
+	require.NoError(t, os.Chtimes(tmp, st.ModTime(), st.ModTime()))
+	require.NoError(t, os.Rename(tmp, f.file))
+	_, ok = f.d.fileTitle(req, session.ReadFileSummary)
+	require.That(t, !ok, "replaced inode reused title")
 }
 
 func TestCachedTitleIsMemoryOnlyAndFollowsDiscovery(t *testing.T) {
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 42}
-	if _, ok := f.d.CachedTitle(req); ok {
-		t.Fatal("cold cache hit")
-	}
-	if got := f.d.ReadTitles(t.Context(), []driver.TitleRequest{req}); got[f.k].FirstMessage != "native seed" {
-		t.Fatal("read", got)
-	}
+	_, ok := f.d.CachedTitle(req)
+	require.That(t, !ok, "cold cache hit")
+	got := f.d.ReadTitles(t.Context(), []driver.TitleRequest{req})
+	require.That(t, got[f.k].FirstMessage == "native seed", "read", got)
 	walk := f.d.NewMetadataWalk()
 	none := func(driver.Metadata, int64, *driver.NativeKey) error { return nil }
-	if err := walk(context.Background(), none); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, walk(context.Background(), none))
 	// Unchanged discovery keeps the entry; a removed file proves no I/O.
 	data, err := os.ReadFile(f.file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Remove(f.file); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := f.d.CachedTitle(req); !ok || got.FirstMessage != "native seed" {
-		t.Fatal("memory read", got, ok)
-	}
-	if _, ok := f.d.CachedTitle(driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 43}); ok {
-		t.Fatal("different catalog activity hit")
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(f.file))
+	title, ok := f.d.CachedTitle(req)
+	require.That(t, ok && title.FirstMessage == "native seed", "memory read", title, ok)
+	_, ok = f.d.CachedTitle(driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 43})
+	require.That(t, !ok, "different catalog activity hit")
 	// Same path, new inode: discovery drops the old version's title.
-	if err = os.WriteFile(f.file, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = walk(context.Background(), none); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := f.d.CachedTitle(req); ok {
-		t.Fatal("discovered version change kept stale title")
-	}
+	require.NoError(t, os.WriteFile(f.file, data, 0600))
+	require.NoError(t, walk(context.Background(), none))
+	_, ok = f.d.CachedTitle(req)
+	require.That(t, !ok, "discovered version change kept stale title")
 }
 
 // Discovery re-verifies a file whose atime/ctime moved, but an unchanged
@@ -109,32 +84,17 @@ func TestDiscoveryKeepsTitleOnMetadataOnlyChange(t *testing.T) {
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 42}
 	walk := f.d.NewMetadataWalk()
 	none := func(driver.Metadata, int64, *driver.NativeKey) error { return nil }
-	if err := walk(context.Background(), none); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.d.ReadTitles(t.Context(), []driver.TitleRequest{req}); got[f.k].FirstMessage != "native seed" {
-		t.Fatal("read", got)
-	}
+	require.NoError(t, walk(context.Background(), none))
+	got := f.d.ReadTitles(t.Context(), []driver.TitleRequest{req})
+	require.That(t, got[f.k].FirstMessage == "native seed", "read", got)
 	st, err := os.Stat(f.file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chtimes(f.file, st.ModTime().Add(time.Hour), st.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	if err = walk(context.Background(), none); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := f.d.CachedTitle(req); !ok {
-		t.Fatal("atime-only change dropped title")
-	}
-	if err = os.Chtimes(f.file, st.ModTime(), st.ModTime().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err = walk(context.Background(), none); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := f.d.CachedTitle(req); ok {
-		t.Fatal("mtime change kept title")
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(f.file, st.ModTime().Add(time.Hour), st.ModTime()))
+	require.NoError(t, walk(context.Background(), none))
+	_, ok := f.d.CachedTitle(req)
+	require.That(t, ok, "atime-only change dropped title")
+	require.NoError(t, os.Chtimes(f.file, st.ModTime(), st.ModTime().Add(time.Second)))
+	require.NoError(t, walk(context.Background(), none))
+	_, ok = f.d.CachedTitle(req)
+	require.That(t, !ok, "mtime change kept title")
 }

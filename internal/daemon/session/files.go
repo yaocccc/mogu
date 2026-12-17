@@ -15,24 +15,6 @@ import (
 	"strings"
 )
 
-// ReadFile returns get_entries-compatible JSON. Like pi on reopening a JSONL
-// file, its default leaf is the last persisted entry (navigation alone is not
-// persisted). Prefer live get_entries when a process has navigated its tree.
-func ReadFile(path string) (json.RawMessage, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return readEntries(bufio.NewReaderSize(f, 64*1024), path, 1)
-}
-
-// ReadPreview reads a saved header and entries from one stable descriptor.
-// This is a read-only display snapshot, never an authority for sending.
-func ReadPreview(path string) (Header, json.RawMessage, error) {
-	return readPreview(path, "", nil)
-}
-
 // ReadForkSource binds the cold fork's history to the inode and session ID
 // selected by the handle. Check the open descriptor, not a prior path lookup.
 func ReadForkSource(path, id string, selected os.FileInfo) (json.RawMessage, error) {
@@ -43,6 +25,8 @@ func ReadForkSource(path, id string, selected os.FileInfo) (json.RawMessage, err
 	return entries, err
 }
 
+// readPreview reads a saved header and entries from one stable descriptor: a
+// read-only display snapshot, never an authority for sending.
 func readPreview(path, id string, selected os.FileInfo) (Header, json.RawMessage, error) {
 	header, f, r, opened, err := openPreview(path)
 	if err != nil {
@@ -52,7 +36,7 @@ func readPreview(path, id string, selected os.FileInfo) (Header, json.RawMessage
 	if selected != nil && (header.ID != id || !os.SameFile(selected, opened) || opened.Size() < selected.Size()) {
 		return header, nil, errors.New("fork source changed before reading")
 	}
-	entries, err := readEntries(r, path, 2)
+	entries, err := readEntries(r, path)
 	if err != nil {
 		return header, nil, err
 	}
@@ -132,7 +116,7 @@ func readPreviewHistory(path string) (Header, previewHistory, error) {
 	var history previewHistory
 	var e entry
 	var budget contextBudget
-	history.incomplete, err = readHistory(r, path, 2, func(raw []byte) error {
+	history.incomplete, err = readHistory(r, path, func(raw []byte) error {
 		e = entry{} // Reuse the decode target, never a previous entry's fields.
 		parseErr := json.Unmarshal(raw, &e)
 		if e.Type == "session" {
@@ -155,24 +139,19 @@ func readPreviewHistory(path string) (Header, previewHistory, error) {
 	return header, history, nil
 }
 
-func readEntries(r *bufio.Reader, path string, firstLine int) (json.RawMessage, error) {
+// readEntries returns get_entries-compatible JSON for the records after an
+// already validated header. Like pi on reopening a JSONL file, its leaf is the
+// last persisted entry (navigation alone is not persisted).
+func readEntries(r *bufio.Reader, path string) (json.RawMessage, error) {
 	entries := []json.RawMessage{}
 	var leaf *string
-	// ReadPreview has already validated the header. ReadFile also displays
-	// legacy headerless histories, but cannot vouch for their identity.
-	seenHeader := firstLine > 1
-	validHeader := seenHeader
-	incomplete, err := readHistory(r, path, firstLine, func(raw []byte) error {
+	incomplete, err := readHistory(r, path, func(raw []byte) error {
 		var e struct{ Type, ID string }
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return err
 		}
 		if e.Type == "session" {
-			if seenHeader || len(entries) != 0 {
-				return errExtraHeader
-			}
-			seenHeader, validHeader = true, e.ID != ""
-			return nil
+			return errExtraHeader
 		}
 		entries = append(entries, bytes.Clone(raw))
 		if e.ID != "" {
@@ -187,17 +166,17 @@ func readEntries(r *bufio.Reader, path string, firstLine int) (json.RawMessage, 
 		Entries    []json.RawMessage `json:"entries"`
 		LeafID     *string           `json:"leafId"`
 		Incomplete bool              `json:"moguIncomplete,omitempty"`
-	}{entries, leaf, incomplete || !validHeader})
+	}{entries, leaf, incomplete})
 }
 
 var errExtraHeader = errors.New("unexpected session header")
 
 // Stop at the first identity boundary or unfinished final record. The saved
 // prefix is still displayable, but cannot establish the current declarations.
-func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte) error) (incomplete bool, readErr error) {
+func readHistory(r *bufio.Reader, path string, visit func([]byte) error) (incomplete bool, readErr error) {
 	var raw []byte
 	var err error
-	for line := firstLine; ; line++ {
+	for line := 2; ; line++ { // Line 1 is the validated header.
 		raw, err = readLine(r, raw[:0], recordLimit, false)
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if parseErr := visit(raw); parseErr != nil {
@@ -262,28 +241,7 @@ func readLine(r *bufio.Reader, out []byte, limit int, skipOversized bool) ([]byt
 // List reads native session metadata without changing sessions or following
 // symlinked directories/files. Missing session directories are normal.
 func List(root, cwd string) ([]Summary, error) {
-	return listSessions(filepath.Join(root, "sessions"), cwd, nil, nil)
-}
-
-// SummaryCache is an immutable snapshot of the summaries from one scan.
-// The zero value is ready to use. Refresh creates a new snapshot so background
-// scans can share the previous one without modifying it.
-type SummaryCache struct {
-	files map[string]cachedSummary
-}
-
-type cachedSummary struct {
-	info    os.FileInfo
-	summary Summary
-}
-
-func (c SummaryCache) Refresh(root, cwd string) ([]Summary, SummaryCache, error) {
-	next := SummaryCache{files: make(map[string]cachedSummary)}
-	list, err := listSessions(filepath.Join(root, "sessions"), cwd, c.files, next.files)
-	if err != nil {
-		return nil, c, err
-	}
-	return list, next, nil
+	return listSessions(filepath.Join(root, "sessions"), cwd)
 }
 
 // walkSessionFiles opens regular session logs for an in-place read. The
@@ -335,7 +293,7 @@ func checkSessionFileIdentity(path string, opened os.FileInfo) error {
 	return nil
 }
 
-func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]Summary, error) {
+func listSessions(dir, cwd string) ([]Summary, error) {
 	var result []Summary
 	if cwd != "" {
 		abs, err := filepath.Abs(cwd)
@@ -345,16 +303,9 @@ func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]S
 		cwd = filepath.Clean(abs)
 	}
 	err := walkSessionFiles(dir, func(path string, f *os.File, opened os.FileInfo) error {
-		v, err := readSessionSummary(f, path, cwd, opened, previous[path])
+		v, err := readSessionSummary(f, path, cwd, opened)
 		if err != nil || v.Path == "" {
 			return err
-		}
-		if next != nil {
-			next[path] = cachedSummary{info: opened, summary: v}
-			// Keep the snapshot isolated from callers modifying the returned list.
-			if v.Fork != nil {
-				v.Fork = new(*v.Fork)
-			}
 		}
 		result = append(result, v)
 		return nil
@@ -370,18 +321,14 @@ func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]S
 
 // ReadFileSummary scans one already opened native file, not its directory.
 func ReadFileSummary(f *os.File, path, cwd string, opened os.FileInfo) (Summary, error) {
-	v, e := readSessionSummary(f, path, cwd, opened, cachedSummary{})
+	v, e := readSessionSummary(f, path, cwd, opened)
 	if e == nil {
 		e = checkSessionFileVersion(path, opened)
 	}
 	return v, e
 }
 
-func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cached cachedSummary) (Summary, error) {
-	if cached.info != nil && (cwd == "" || filepath.Clean(cached.summary.Cwd) == cwd) &&
-		SameFileVersion(cached.info, opened) && checkSessionFileVersion(path, opened) == nil {
-		return cached.summary, nil
-	}
+func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summary, error) {
 	r := bufio.NewReaderSize(f, 32*1024)
 	raw, err := readScanRecord(r, nil)
 	if err != nil && !errors.Is(err, io.EOF) {

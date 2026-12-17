@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,13 +16,22 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPluginQuotaOverWire(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+func installQuotaPlugin(t *testing.T, dir string) {
+	t.Helper()
 	src, err := os.ReadFile("../../examples/plugins/quota.lua")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), src, 0600))
+}
+
+func (w *wire) quotaFooter() *view.PluginFooter {
+	w.t.Helper()
+	return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
+}
+
+func TestPluginQuotaOverWire(t *testing.T) {
+	dir := pluginWireDir(t)
+	installQuotaPlugin(t, dir)
 	fs := newFakeScan()
 	fs.gate = make(chan struct{}) // hold the ordinary subscriber's history scan
 	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
@@ -33,40 +41,24 @@ func TestPluginQuotaOverWire(t *testing.T) {
 	delete(auth, "anthropic")
 	writeAuth(t, f.agent, auth)
 	w := f.connect(t)
-	info := func() *view.PluginFooter {
-		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
-	}
 	passive := f.connect(t)
 	first := callResult[view.Dashboard](passive, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
 	require.That(t, len(first.PluginMeters) == 0 && q.count("chatgpt.com") == 0, first)
 	plans(w)
 	usageEvents(w, 1)
-	require.That(t, len(plans(w)) == 2 && info() == nil, "usage without plugin should not populate the footer")
+	require.That(t, len(plans(w)) == 2 && w.quotaFooter() == nil, "usage without plugin should not populate the footer")
 
 	reload := func(config string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(config), 0600))
 		require.NoError(t, f.s.Reload())
 	}
-	n := len(w.events)
+	nextSidebar := pluginSidebarUpdates(w)
 	check := func(want *view.PluginFooter) {
 		t.Helper()
-		for {
-			if n == len(w.events) {
-				w.read()
-				continue
-			}
-			e := w.events[n]
-			n++
-			if e.Event != proto.EventPluginSidebarChanged {
-				continue
-			}
-			var update proto.PluginSidebar
-			require.NoError(t, json.Unmarshal(e.Data, &update))
-			require.That(t, update.Items != nil && len(update.Items) == 0 && reflect.DeepEqual(update.Footer, want), string(e.Data))
-			require.That(t, reflect.DeepEqual(info(), want), "stale daemon.info footer")
-			return
-		}
+		update := nextSidebar()
+		require.That(t, len(update.Items) == 0 && reflect.DeepEqual(update.Footer, want), update)
+		require.That(t, reflect.DeepEqual(w.quotaFooter(), want), "stale daemon.info footer")
 	}
 	nextMeters := func(client *wire, after uint64, want *view.PluginFooter) uint64 {
 		t.Helper()

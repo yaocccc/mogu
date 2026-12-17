@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, shot } from './helpers.mjs'
+import { browserFixture, shot, send } from './helpers.mjs'
 
 const WIRE = join(process.env.MOGU_TEST_DIR ?? '', 'wire.jsonl')
 // What the TUI sends for the same answers (internal/tui/questionnaire.go).
@@ -43,10 +43,8 @@ async function answered(id, action) {
 
 /** run sends a slash command to Pi (a second Enter if a completion took the first). */
 async function run(page, text) {
+  await send(page, text)
   const input = page.getByTestId('composer-input')
-  await input.click()
-  await input.fill(text)
-  await input.press('Enter')
   await page.waitForTimeout(150)
   if ((await input.inputValue()).trim() === text) await input.press('Enter')
 }

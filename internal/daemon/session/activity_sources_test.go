@@ -33,10 +33,7 @@ func TestDashboardStoreFloorsAndSharedProjects(t *testing.T) {
 	}
 	w := read(a, b)
 	s := w.Stats
-	if w.Counts[w.TodayIndex] != 11 || s.TodayTurns != 2 || s.TodaySessions != 2 || s.TodayProjects != 1 ||
-		*s.TotalsForWeeks(1) != (ActivityTotals{Sessions: 2, Projects: 1}) || s.CacheHit == nil || *s.CacheHit != 18.0/110 {
-		t.Fatalf("combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
-	}
+	require.Thatf(t, w.Counts[w.TodayIndex] == 11 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && *s.TotalsForWeeks(1) == (ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
 	a.Legacy, b.Legacy = nil, nil
 	require.That(t, reflect.DeepEqual(w, read(b, a)), "reordering or replaying sources changed the window")
 	require.That(t, read(a).Counts[w.TodayIndex] == 4, "second store bled into first ledger")
@@ -118,10 +115,7 @@ func TestDashboardRolloutCopiedTurn(t *testing.T) {
 				tools = 1
 			}
 			s := w.Stats
-			if w.Counts[w.TodayIndex-1] != 1-tools || w.Counts[w.TodayIndex] != 1+tools ||
-				s.TodayTurns != 1+tools || s.TodayTools != tools || s.Output != 11 || !reflect.DeepEqual(s.Models, []ActivityCount{{"m", 2}}) {
-				t.Fatalf("fork replayed parent work: %+v", s)
-			}
+			require.Thatf(t, w.Counts[w.TodayIndex-1] == 1-tools && w.Counts[w.TodayIndex] == 1+tools && s.TodayTurns == 1+tools && s.TodayTools == tools && s.Output == 11 && reflect.DeepEqual(s.Models, []ActivityCount{{"m", 2}}), "fork replayed parent work: %+v", s)
 			require.That(t, reflect.DeepEqual(w, read(0)), "receipt replay changed fork totals")
 		})
 	}

@@ -21,9 +21,8 @@ func TestMultiBackendCLIOnlyCodex(t *testing.T) {
 	e, _ := startDaemon(t, state, "--listen", "127.0.0.1:0", "--no-plan-usage")
 	require.That(t, e.AgentDir == "", "advertised a disabled Pi root", e.AgentDir)
 	health(t, e.URL)
-	if _, err := os.Stat(os.Getenv("CODEX_HOME")); !os.IsNotExist(err) {
-		t.Fatal("created native store", err)
-	}
+	_, err := os.Stat(os.Getenv("CODEX_HOME"))
+	require.That(t, os.IsNotExist(err), "created native store", err)
 }
 func TestMultiBackendCLIOverridesInstance(t *testing.T) {
 	state := daemonHome(t)

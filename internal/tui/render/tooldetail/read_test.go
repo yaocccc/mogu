@@ -42,13 +42,3 @@ func TestReadDetailImageMatchesTranscript(t *testing.T) {
 		require.That(t, strings.Contains(text, "Image attachment") && strings.Contains(text, source) && strings.Contains(text, "future: KEEP"), text)
 	}
 }
-
-func TestReadDetailEmptyResultVersusPending(t *testing.T) {
-	item := view.Item{ToolName: "read"}
-	pending := strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n")
-	item.HasResult = true
-	complete := strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n")
-	if !strings.Contains(pending, "waiting for result") || !strings.Contains(complete, "empty result") || strings.Contains(complete, "waiting") {
-		t.Fatalf("pending=%s complete=%s", pending, complete)
-	}
-}

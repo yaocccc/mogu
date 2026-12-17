@@ -15,11 +15,6 @@ export interface OpenTaskOptions {
   nested: boolean
 }
 
-/** pageKey identifies a task page: opening it again replaces the content. */
-export function pageKey(itemId: string, task: WorkerTask): string {
-  return 'worker-task:' + itemId + ':' + task.index + ':' + task.position
-}
-
 let opened = 0
 
 /**
@@ -31,7 +26,7 @@ let opened = 0
 export function openTask(o: OpenTaskOptions): void {
   const title = o.task.title || o.task.objective || t('Task ' + (o.task.position + 1), '任务 ' + (o.task.position + 1))
   openInspector({
-    key: pageKey(o.item.id, o.task) + '#' + ++opened,
+    key: 'worker-task:' + o.item.id + ':' + o.task.index + ':' + o.task.position + '#' + ++opened,
     title: truncate(title, 80),
     component: WorkerTaskPage,
     props: { item: o.item, session: o.session, index: o.task.index, position: o.task.position, nested: o.nested },

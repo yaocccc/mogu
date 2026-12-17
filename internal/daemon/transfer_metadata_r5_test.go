@@ -42,10 +42,6 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	for _, mode := range []string{"live", "close_flush", "divergent_flush"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			must := func(err error) {
-				t.Helper()
-				require.NoError(t, err)
-			}
 			dst := &r5Target{entered: make(chan struct{}), proceed: make(chan struct{})}
 			var src *pi.Driver
 			f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
@@ -54,28 +50,22 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 				c.StateDir = c.Cwd + "/state"
 				targetDir := c.Cwd + "/other-pi"
 				for _, dir := range []string{c.AgentDir, targetDir} {
-					must(os.MkdirAll(dir, 0700))
-					writeJSON(t, filepath.Join(dir, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 65536}}}}})
+					require.NoError(t, os.MkdirAll(dir, 0700))
+					writeTransferModels(t, dir, 65536)
 				}
 				var err error
 				src, err = pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
-				must(err)
+				require.NoError(t, err)
 				dst.Driver, err = pi.New(pi.Config{Bin: c.Pi, AgentDir: targetDir, Args: []string{"--fixture-reserved"}})
-				must(err)
+				require.NoError(t, err)
 				c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}})
-				must(err)
+				require.NoError(t, err)
 			})
 			unblock := sync.OnceFunc(func() { close(dst.proceed) })
 			defer unblock()
-			w := f.connect(t)
-			w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
+			w := recoveryPeer(t, f)
 			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
-			routes := map[string]string{}
-			for _, r := range pv.Routes {
-				if r.Model == "fixture-model" {
-					routes[r.BackendID] = r.RouteID
-				}
-			}
+			routes := map[string]string{"pi": routeIDFor(pv, "pi", "fixture-model"), "other": routeIDFor(pv, "other", "fixture-model")}
 			opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]})
 			handle := opened.Session.Session
 			meta := w.snapshot(handle).Meta
@@ -94,32 +84,31 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			poll("source")
 			meta = w.snapshot(handle).Meta
 			idx, err := catalog.Open(f.root + "/state")
-			must(err)
+			require.NoError(t, err)
 			defer idx.Close()
 			m, err := idx.CurrentMember(ctx, meta.LogicalID)
-			must(err)
-			must(idx.Claim(ctx, meta.LogicalID, m.Instance, driver.Metadata{Key: m.Key, CWD: f.root}))
+			require.NoError(t, err)
+			require.NoError(t, idx.Claim(ctx, meta.LogicalID, m.Instance, driver.Metadata{Key: m.Key, CWD: f.root}))
 			seg, err := idx.OpenSegment(ctx, meta.LogicalID)
-			must(err)
+			require.NoError(t, err)
 			history, err := src.ReadHistory(ctx, seg.Key, driver.Span{})
-			must(err)
+			require.NoError(t, err)
 			// Legacy Pi may not yet have needed an indexed checkpoint.
 			if seg.Tail.Cursor == "" {
-				must(idx.Checkpoint(ctx, seg, catalog.Boundary{Cursor: history.Through, Fingerprint: history.Fingerprint, Branch: seg.Tail.Branch}, uint64(len(history.Records))))
+				require.NoError(t, idx.Checkpoint(ctx, seg, catalog.Boundary{Cursor: history.Through, Fingerprint: history.Fingerprint, Branch: seg.Tail.Branch}, uint64(len(history.Records))))
 				seg, err = idx.OpenSegment(ctx, meta.LogicalID)
-				must(err)
+				require.NoError(t, err)
 			}
 			require.That(t, seg.Tail.Cursor == history.Through && seg.SeqEnd == uint64(len(history.Records)), "missing source checkpoint", seg)
 			var retired driver.NativeKey
 			if mode == "live" {
 				w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: opened.Session.File, Name: "live metadata"}, nil)
 				suffix, err := src.ReadHistory(ctx, seg.Key, driver.Span{After: seg.Tail.Cursor})
-				must(err)
+				require.NoError(t, err)
 				old, err := idx.OpenSegment(ctx, meta.LogicalID)
-				must(err)
-				if starts(t, f.root) != 1 || w.snapshot(handle).Meta.Phase != proto.PhaseLive || old != seg || suffix.Through == seg.Tail.Cursor || len(suffix.Records) != 0 {
-					t.Fatal("expected live writer with metadata beyond the durable checkpoint")
-				}
+				require.NoError(t, err)
+				require.That(t, starts(t, f.root) == 1 && w.snapshot(handle).Meta.Phase == proto.PhaseLive && old == seg &&
+					suffix.Through != seg.Tail.Cursor && len(suffix.Records) == 0, "expected live writer with metadata beyond the durable checkpoint")
 				unblock()
 			}
 			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": handle, "routeId": routes["other"], "expectedSelectionVersion": v})
@@ -133,13 +122,13 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 					t.Fatal("target not opened")
 				}
 				file, err := os.OpenFile(opened.Session.File, os.O_WRONLY|os.O_APPEND, 0)
-				must(err)
+				require.NoError(t, err)
 				var parent any = history.Through
 				if mode == "divergent_flush" {
 					parent = nil
 				}
-				must(json.NewEncoder(file).Encode(map[string]any{"type": "session_info", "name": "late", "id": "late-info", "parentId": parent}))
-				must(file.Close())
+				require.NoError(t, json.NewEncoder(file).Encode(map[string]any{"type": "session_info", "name": "late", "id": "late-info", "parentId": parent}))
+				require.NoError(t, file.Close())
 				unblock()
 			}
 			w.mustWait(req, &op)
@@ -147,24 +136,24 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			if mode != "live" {
 				require.That(t, op.State == "failed" && op.Reason == "source_tail_unverified", op)
 				files, err := filepath.Glob(f.root + "/other-pi/sessions/*/*.jsonl")
-				must(err)
+				require.NoError(t, err)
 				require.Thatf(t, len(files) == 1, "expected one claimed inode, got %d", len(files))
 				st, err := os.Stat(files[0])
-				must(err)
+				require.NoError(t, err)
 				require.That(t, st.Size() == 0, "unexpected header or send")
 				ms, err := idx.Members(ctx, meta.LogicalID)
-				must(err)
+				require.NoError(t, err)
 				require.That(t, len(ms) == 2, ms)
 				for _, m := range ms {
 					if m.Instance == "other" {
 						retired = m.Key
 						state, err := idx.CandidateState(ctx, meta.LogicalID, m.Key)
-						must(err)
+						require.NoError(t, err)
 						require.That(t, state == "retired", state)
 					}
 				}
 				ts, err := idx.Transfers(ctx, meta.LogicalID)
-				must(err)
+				require.NoError(t, err)
 				require.That(t, len(ts) == 0, "unexpected permit")
 				w.call("session.submit", p, &op)
 				require.That(t, retired.ID != "" && op.State == "failed", "missing retired target or replay not fenced", op)
@@ -173,7 +162,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 				if mode == "divergent_flush" {
 					require.That(t, op.State == "failed", "unproven ancestry", op)
 					ts, err = idx.Transfers(ctx, meta.LogicalID)
-					must(err)
+					require.NoError(t, err)
 					require.That(t, len(ts) == 0, "divergent branch dispatched")
 					return
 				}
@@ -181,20 +170,18 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			require.That(t, op.State == "accepted", op)
 			poll(id)
 			segments, err := idx.Segments(ctx, meta.LogicalID)
-			must(err)
-			if len(segments) != 2 || segments[0].SeqEnd != seg.SeqEnd || segments[0].Tail.Cursor == seg.Tail.Cursor || segments[0].Tail.Fingerprint == seg.Tail.Fingerprint || segments[1].SeqStart != seg.SeqEnd {
-				t.Fatal("incorrect native-only progress", segments)
-			}
+			require.NoError(t, err)
+			require.That(t, len(segments) == 2 && segments[0].SeqEnd == seg.SeqEnd && segments[0].Tail.Cursor != seg.Tail.Cursor &&
+				segments[0].Tail.Fingerprint != seg.Tail.Fingerprint && segments[1].SeqStart == seg.SeqEnd, "incorrect native-only progress", segments)
 			ts, err := idx.Transfers(ctx, meta.LogicalID)
-			must(err)
+			require.NoError(t, err)
 			require.That(t, len(ts) == 1 && ts[0].OperationID == id && ts[0].State == "verified" && ts[0].Target != retired, "unexpected permit", ts)
 			target, err := dst.ReadHistory(ctx, ts[0].Target, driver.Span{})
-			must(err)
+			require.NoError(t, err)
 			require.That(t, len(target.Records) == 2, "duplicate or missing target prompt")
 			prompt := target.Records[0].Text
-			if strings.Contains(prompt, pw) || strings.Count(prompt, "[redacted]") != 4 || !strings.Contains(prompt, ordinary) || !strings.HasSuffix(prompt, "continue") {
-				t.Fatal("unsafe or incomplete native target prompt")
-			}
+			require.That(t, !strings.Contains(prompt, pw) && strings.Count(prompt, "[redacted]") == 4 &&
+				strings.Contains(prompt, ordinary) && strings.HasSuffix(prompt, "continue"), "unsafe or incomplete native target prompt")
 		})
 	}
 }

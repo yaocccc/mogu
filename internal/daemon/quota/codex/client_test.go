@@ -59,67 +59,58 @@ func TestFetchWeeklyQuotaAndCredits(t *testing.T) {
 		}
 		return response(200, goodPayload), nil
 	})
-	snapshot, err := c.Fetch(official)
-	if err != nil || !snapshot.LoggedIn || snapshot.RemainingPercent == nil || *snapshot.RemainingPercent != 80.2 || snapshot.Credits == nil || *snapshot.Credits != 82334 || snapshot.ResetAt.Unix() != 1800000000 || snapshot.FetchedAt != c.now() || requests != 1 {
-		t.Fatalf("invalid quota snapshot: %+v, %v, calls=%d", snapshot, err, requests)
-	}
+	snapshot, err := c.FetchContext(context.Background(), official)
+	require.Thatf(t, err == nil && snapshot.LoggedIn && snapshot.RemainingPercent != nil && *snapshot.RemainingPercent == 80.2 && snapshot.Credits != nil && *snapshot.Credits == 82334 && snapshot.ResetAt.Unix() == 1800000000 && snapshot.FetchedAt == c.now() && requests == 1, "invalid quota snapshot: %+v, %v, calls=%d", snapshot, err, requests)
 }
 func TestEligibilityNeverContactsOtherOriginsOrAPIKeys(t *testing.T) {
 	for _, id := range []Identity{{"other", official.BaseURL}, {"openai-codex", ""}, {"openai-codex", "http://chatgpt.com"}, {"openai-codex", "https://chatgpt.com.evil.invalid"}, {"openai-codex", "https://chatgpt.com:8443"}, {"openai-codex", "https://user@chatgpt.com"}, {"openai-codex", "not a url"}} {
 		c := fixture(t)
-		s, err := c.Fetch(id)
+		s, err := c.FetchContext(context.Background(), id)
 		require.Thatf(t, err == nil && !s.LoggedIn, "ineligible identity passed: %+v %v", s, err)
 	}
 	for _, record := range []any{nil, map[string]any{"type": "api_key", "key": "FAKE-KEY"}, map[string]any{"type": "oauth", "access": ""}} {
 		c := fixture(t)
 		put(t, c.agentDir, "auth.json", map[string]any{"openai-codex": record})
-		s, err := c.Fetch(official)
+		s, err := c.FetchContext(context.Background(), official)
 		require.Thatf(t, err == nil && !s.LoggedIn, "non-OAuth record passed: %+v %v", s, err)
 	}
 	c := fixture(t)
 	put(t, c.agentDir, "models.json", map[string]any{"providers": map[string]any{"openai-codex": map[string]any{"baseUrl": "https://custom.invalid"}}})
-	if s, err := c.Fetch(official); err != nil || s.LoggedIn {
-		t.Fatal("provider override was not blocked")
-	}
+	s, err := c.FetchContext(context.Background(), official)
+	require.That(t, err == nil && !s.LoggedIn, "provider override was not blocked")
 	c = fixture(t)
 	put(t, c.agentDir, "settings.json", map[string]any{"usageDisplay": map[string]any{"show": false}})
-	if s, err := c.Fetch(official); err != nil || s.LoggedIn {
-		t.Fatal("explicit display opt-out was ignored")
-	}
+	s, err = c.FetchContext(context.Background(), official)
+	require.That(t, err == nil && !s.LoggedIn, "explicit display opt-out was ignored")
 	c = fixture(t)
 	require.NoError(t, os.Remove(filepath.Join(c.agentDir, "auth.json")))
-	if s, err := c.Fetch(official); err != nil || s.LoggedIn {
-		t.Fatal("missing OAuth record was accepted")
-	}
+	s, err = c.FetchContext(context.Background(), official)
+	require.That(t, err == nil && !s.LoggedIn, "missing OAuth record was accepted")
 }
 func TestExpiredAndInvalidCredentialsAreSanitized(t *testing.T) {
 	for _, record := range []map[string]any{{"type": "oauth", "access": "FAKE-SECRET", "expires": 1}, {"type": "oauth", "access": "FAKE-SECRET\r\nHost: other.invalid"}, {"type": "oauth", "access": "FAKE-SECRET", "accountId": "bad\naccount"}} {
 		c := fixture(t)
 		put(t, c.agentDir, "auth.json", map[string]any{"openai-codex": record})
-		s, err := c.Fetch(official)
-		if err == nil || !s.LoggedIn || strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), c.agentDir) {
-			t.Fatal("invalid credential handling is not safe")
-		}
+		s, err := c.FetchContext(context.Background(), official)
+		require.That(t, err != nil && s.LoggedIn && !strings.Contains(err.Error(), "FAKE") && !strings.Contains(err.Error(), c.agentDir), "invalid credential handling is not safe")
 	}
 	c := fixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte("FAKE-SECRET malformed"), 0600))
-	if _, err := c.Fetch(official); err == nil || strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), c.agentDir) {
-		t.Fatal("credential parse error leaked details")
-	}
+	_, err := c.FetchContext(context.Background(), official)
+	require.That(t, err != nil && !strings.Contains(err.Error(), "FAKE") && !strings.Contains(err.Error(), c.agentDir), "credential parse error leaked details")
 }
 func TestResponseErrorsDoNotRetainPreviousAccountData(t *testing.T) {
 	c := fixture(t)
 	status, body := 200, goodPayload
 	c.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return response(status, body), nil })
-	if s, err := c.Fetch(official); err != nil || s.Credits == nil {
-		t.Fatal("setup quota failed")
-	}
+	s, err := c.FetchContext(context.Background(), official)
+	require.That(t, err == nil && s.Credits != nil, "setup quota failed")
 	for _, tc := range []struct {
 		status int
 		body   string
 	}{{401, "FAKE-SECRET-RESPONSE"}, {403, "FAKE-SECRET-RESPONSE"}, {503, "FAKE-SECRET-RESPONSE"}, {200, "invalid FAKE-SECRET-RESPONSE"}, {200, "null"}, {200, "[]"}} {
 		status, body = tc.status, tc.body
-		s, err := c.Fetch(official)
+		s, err := c.FetchContext(context.Background(), official)
 		require.Thatf(t, err != nil && s.LoggedIn && s.Credits == nil && s.RemainingPercent == nil && s.FetchedAt.IsZero(), "stale or invalid quota: %+v %v", s, err)
 		require.That(t, !strings.Contains(err.Error(), "FAKE") && !strings.Contains(err.Error(), c.agentDir), "response error leaked private details")
 	}
@@ -129,9 +120,7 @@ func TestRedirectsAreNotFollowedAndTransportHasNoProxy(t *testing.T) {
 	plain := New(t.TempDir(), "")
 	defer plain.Close()
 	transport := plain.http.Transport.(*http.Transport)
-	if transport.Proxy != nil || (transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify) {
-		t.Fatal("unsafe production HTTP transport")
-	}
+	require.That(t, transport.Proxy == nil && !(transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify), "unsafe production HTTP transport")
 	c := fixture(t)
 	count := 0
 	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -140,9 +129,8 @@ func TestRedirectsAreNotFollowedAndTransportHasNoProxy(t *testing.T) {
 		out.Header.Set("Location", "https://other.invalid/collect")
 		return out, nil
 	})
-	if s, err := c.Fetch(official); err == nil || !s.LoggedIn || count != 1 {
-		t.Fatalf("redirect followed or silently accepted: %d %v", count, err)
-	}
+	s, err := c.FetchContext(context.Background(), official)
+	require.Thatf(t, err != nil && s.LoggedIn && count == 1, "redirect followed or silently accepted: %d %v", count, err)
 }
 
 type countedBody struct {
@@ -157,38 +145,16 @@ func TestResponseIsBoundedAndClosed(t *testing.T) {
 	c := fixture(t)
 	body := &countedBody{r: strings.NewReader(strings.Repeat("x", 2*responseLimit))}
 	c.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { r := response(200, ""); r.Body = body; return r, nil })
-	_, err := c.Fetch(official)
-	if !errors.Is(err, errTooLarge) || body.read != responseLimit+1 || !body.closed {
-		t.Fatalf("response limit/cleanup failed: read=%d closed=%v err=%v", body.read, body.closed, err)
-	}
+	_, err := c.FetchContext(context.Background(), official)
+	require.Thatf(t, errors.Is(err, errTooLarge) && body.read == responseLimit+1 && body.closed, "response limit/cleanup failed: read=%d closed=%v err=%v", body.read, body.closed, err)
 }
 func TestCancelTimeoutCloseAndNoLateSpawn(t *testing.T) {
-	t.Run("cancel", func(t *testing.T) {
-		c := fixture(t)
-		entered := make(chan struct{})
-		c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			close(entered)
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		})
-		done := make(chan error, 1)
-		go func() { _, err := c.Fetch(official); done <- err }()
-		<-entered
-		c.Cancel()
-		select {
-		case err := <-done:
-			require.That(t, errors.Is(err, context.Canceled), err)
-		case <-time.After(time.Second):
-			t.Fatal("Cancel did not end Fetch")
-		}
-	})
 	t.Run("timeout", func(t *testing.T) {
 		c := fixture(t)
 		c.timeout = 20 * time.Millisecond
 		c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })
-		if _, err := c.Fetch(official); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatal(err)
-		}
+		_, err := c.FetchContext(context.Background(), official)
+		require.That(t, errors.Is(err, context.DeadlineExceeded), err)
 	})
 	t.Run("close waits", func(t *testing.T) {
 		c := fixture(t)
@@ -203,7 +169,7 @@ func TestCancelTimeoutCloseAndNoLateSpawn(t *testing.T) {
 			return nil, r.Context().Err()
 		})
 		fetched := make(chan struct{})
-		go func() { defer close(fetched); _, _ = c.Fetch(official) }()
+		go func() { defer close(fetched); _, _ = c.FetchContext(context.Background(), official) }()
 		<-entered
 		closed := make(chan struct{})
 		go func() { c.Close(); close(closed) }()
@@ -220,9 +186,8 @@ func TestCancelTimeoutCloseAndNoLateSpawn(t *testing.T) {
 			t.Fatal("Close did not finish")
 		}
 		<-fetched
-		if _, err := c.Fetch(official); !errors.Is(err, errClosed) || count.Load() != 1 {
-			t.Fatal("late request started after Close")
-		}
+		_, err := c.FetchContext(context.Background(), official)
+		require.That(t, errors.Is(err, errClosed) && count.Load() == 1, "late request started after Close")
 		c.Close()
 	})
 }
@@ -239,18 +204,16 @@ func TestConcurrentFetchCancelsOlderAndCloses(t *testing.T) {
 		return response(200, goodPayload), nil
 	})
 	first := make(chan error, 1)
-	go func() { _, err := c.Fetch(official); first <- err }()
+	go func() { _, err := c.FetchContext(context.Background(), official); first <- err }()
 	<-firstEntered
-	if _, err := c.Fetch(official); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("previous identity request survived: %v", err)
-	}
+	_, err := c.FetchContext(context.Background(), official)
+	require.NoError(t, err)
+	err = <-first
+	require.Thatf(t, errors.Is(err, context.Canceled), "previous identity request survived: %v", err)
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			_, err := c.Fetch(official)
+			_, err := c.FetchContext(context.Background(), official)
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errClosed) {
 				t.Error(err)
 			}

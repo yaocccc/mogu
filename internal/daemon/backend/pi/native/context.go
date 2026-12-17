@@ -20,7 +20,7 @@ type Fields struct {
 	Content          json.RawMessage `json:"content,omitempty"`
 }
 
-// Entry borrows the authenticated branch's data for the duration of Replay.
+// Entry borrows the authenticated branch's data for the duration of ReplayPrefix.
 type Entry struct {
 	Fields
 	ID, Type, Role, Summary string
@@ -119,14 +119,9 @@ func retained(path []Entry) (start, checkpoint int, partial bool) {
 	return 0, -1, false
 }
 
-// Replay reads a bounded, validated root-to-leaf path. Apply the last valid
-// edit to each message's counts, never to the cached projection or transcript.
-func Replay(path []Entry) *driver.ContextBreakdown {
-	result, _ := ReplayPrefix(path)
-	return result
-}
-
-// ReplayPrefix distinguishes an authenticated path with no effective system
+// ReplayPrefix reads a bounded, validated root-to-leaf path. Apply the last
+// valid edit to each message's counts, never to the cached projection or
+// transcript. It distinguishes an authenticated path with no effective system
 // declaration (nil, true) from a failed replay. Only this replay knows which
 // declarations survived the last compaction.
 func ReplayPrefix(path []Entry) (*driver.ContextBreakdown, bool) {

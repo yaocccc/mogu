@@ -34,9 +34,7 @@ func TestResizeUsesNativeWordWrap(t *testing.T) {
 	e.SetValue(text)
 	row, col := e.Area.Line(), e.Area.Column()
 	e.Resize(20, 7)
-	if e.Value() != text || e.Area.Line() != row || e.Area.Column() != col || e.Area.Height() <= 1 {
-		t.Fatal("Unicode reflow changed content/cursor or failed to wrap")
-	}
+	require.That(t, e.Value() == text && e.Area.Line() == row && e.Area.Column() == col && e.Area.Height() > 1, "Unicode reflow changed content/cursor or failed to wrap")
 	for _, line := range strings.Split(e.Area.View(), "\n") {
 		require.Thatf(t, ansi.StringWidth(line) <= 20, "wide Unicode row: %q", line)
 	}

@@ -43,10 +43,7 @@ func (s *Store) SelectRoute(ctx context.Context, id, route, thinking string, exp
 	err := s.write(ctx, func(tx *writeTx) error {
 		return tx.setSelection(&l, id, route, thinking, expected)
 	})
-	if err != nil {
-		return Logical{}, err
-	}
-	return l, nil
+	return committedValue(l, err)
 }
 
 // Update the shared choice only for the exact generation just read.
@@ -290,10 +287,7 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		saved.State = to
 		return tx.saveOp(o, to, o.Receipt, o.Reason)
 	})
-	if err != nil {
-		return Operation{}, err
-	}
-	return saved, nil
+	return committedValue(saved, err)
 }
 
 // RecoverOperations is run once by the exclusive daemon owner before serving

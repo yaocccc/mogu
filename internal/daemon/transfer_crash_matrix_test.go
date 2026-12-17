@@ -60,9 +60,7 @@ func journal(t *testing.T, root string) nativeJournal {
 			continue
 		}
 		var v struct{ Event, Receipt, Native string }
-		if e = json.Unmarshal(line, &v); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, json.Unmarshal(line, &v))
 		switch v.Event {
 		case "create":
 			j.creates++
@@ -93,57 +91,52 @@ func crashRoot(t *testing.T) string {
 		}
 	})
 	for _, dir := range []string{"home", "agent", "state", "codex", "tmp", "run"} {
-		if e = os.Mkdir(filepath.Join(root, dir), 0700); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0700))
 	}
 	for dst, src := range map[string]string{"pi": "testdata/crash_pi.py", "fake_rpc.py": "../../tests/fake_rpc.py"} {
 		b, e := os.ReadFile(src)
 		require.NoError(t, e)
 		crashFile(t, filepath.Join(root, dst), b, 0700)
 	}
-	writeJSON(t, filepath.Join(root, "agent", "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
+	writeTransferModels(t, filepath.Join(root, "agent"), 200000)
 	return root
+}
+
+func crashPiRoute(t *testing.T, w *wire, root string) string {
+	t.Helper()
+	models := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
+	route := routeIDFor(models, "pi", "fixture-model")
+	require.That(t, route != "", models)
+	return route
+}
+
+func seedTransferCrash(t *testing.T, root string, claim bool) (catalog.Logical, driver.NativeKey) {
+	t.Helper()
+	idx, e := catalog.Open(filepath.Join(root, "state"))
+	require.NoError(t, e)
+	src := driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}
+	meta := driver.Metadata{Key: src, CWD: root}
+	row, _, e := idx.Observe(t.Context(), "source", meta)
+	require.NoError(t, e)
+	if claim {
+		// The old schema already had an open segment before registration.
+		require.NoError(t, idx.Claim(t.Context(), row.ID, "source", meta))
+	}
+	require.NoError(t, idx.Close())
+	return row, src
+}
+
+func openTransferCrash(w *wire, id string) proto.SessionInfo {
+	return callResult[proto.SessionOpened](w, "session.open", map[string]string{"logicalId": id}).Session
 }
 
 func crashAt(t *testing.T, c cut) {
 	t.Helper()
 	root := crashRoot(t)
-	state := filepath.Join(root, "state")
-	idx, e := catalog.Open(state)
-	require.NoError(t, e)
-	src := driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}
-	row, _, e := idx.Observe(t.Context(), "source", driver.Metadata{Key: src, CWD: root})
-	require.NoError(t, e)
-	// The old schema already had an open segment before registration.
-	require.NoError(t, idx.Claim(t.Context(), row.ID, "source", driver.Metadata{Key: src, CWD: root}))
-	require.NoError(t, idx.Close())
+	row, src := seedTransferCrash(t, root, true)
 	p, w := startCrashProcess(t, root, c.point)
 	route := crashPiRoute(t, w, root)
-	runCrashSubmit(t, c, root, state, src, row, p, w, route)
-}
-
-func crashPiRoute(t *testing.T, w *wire, root string) string {
-	t.Helper()
-	var models proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": root}, &models)
-	route := ""
-	for _, r := range models.Routes {
-		if r.BackendID == "pi" && r.Model == "fixture-model" {
-			route = r.RouteID
-		}
-	}
-	require.That(t, route != "", models)
-	return route
-}
-
-func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKey, row catalog.Logical, p *crashProcess, w *wire, route string) {
-	t.Helper()
-	open := func(w *wire) proto.SessionInfo {
-		v := callResult[proto.SessionOpened](w, "session.open", map[string]string{"logicalId": row.ID})
-		return v.Session
-	}
-	h := open(w)
+	h := openTransferCrash(w, row.ID)
 	sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h.Session, "expectedSelectionVersion": h.SelectionVersion, "routeId": route})
 	const opID = "one-dispatch"
 	params := map[string]any{"session": h.Session, "operationId": opID, "expectedSelectionVersion": sel.SelectionVersion, "routeId": route, "intent": "next", "text": "one tool effect"}
@@ -158,9 +151,7 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 	if c.point == "received_before_effect" {
 		sent = 1
 	}
-	if before.creates != c.creates || before.effects != c.effects || before.receives != sent || before.effects > 0 && (before.receipt == "" || before.receivedID != before.receipt) {
-		t.Fatalf("at cut: %+v", before)
-	}
+	require.Thatf(t, before.creates == c.creates && before.effects == c.effects && before.receives == sent && !(before.effects > 0 && (before.receipt == "" || before.receivedID != before.receipt)), "at cut: %+v", before)
 	if c.members == 2 {
 		crashFile(t, filepath.Join(root, "outside-append"), []byte("after crash"), 0600)
 	}
@@ -171,25 +162,21 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		ws.fails(proto.CodeNotFound, "operations.get", ref)
 	} else {
 		ws.call("operations.get", ref, &got)
-		if got.OperationID != opID || got.LogicalID != row.ID || got.State != c.state || got.RouteID != route || got.SelectionVersion != sel.SelectionVersion || (got.State == "accepted") != (got.NativeReceipt != "") || got.State == "accepted" && got.Reason != "terminal_unknown" {
-			t.Fatalf("recovered operation: %+v", got)
-		}
+		require.Thatf(t, got.OperationID == opID && got.LogicalID == row.ID && got.State == c.state && got.RouteID == route && got.SelectionVersion == sel.SelectionVersion && (got.State == "accepted") == (got.NativeReceipt != "") && !(got.State == "accepted" && got.Reason != "terminal_unknown"), "recovered operation: %+v", got)
 	}
-	newHandle := open(ws)
+	newHandle := openTransferCrash(ws, row.ID)
 	require.Thatf(t, newHandle.Session != h.Session && newHandle.Phase == proto.PhaseCold && newHandle.BindingEpoch == 0, "stale writer on restart: %+v", newHandle)
 	snap := ws.snapshot(newHandle.Session)
-	raw, _ := json.Marshal(snap.Items)
-	if !strings.Contains(string(raw), "known source task") || strings.Contains(string(raw), "outside source append") || strings.Contains(string(raw), "Historical reference only;") {
-		t.Fatal("incomplete or unsafe recovered history", string(raw))
-	}
-	if observed := journal(t, root); observed != before {
-		t.Fatal("recovery/open dispatched", observed)
-	}
+	raw := stringify(snap.Items)
+	require.That(t, strings.Contains(raw, "known source task") && !strings.Contains(raw, "outside source append") &&
+		!strings.Contains(raw, "Historical reference only;"), "incomplete or unsafe recovered history", raw)
+	observed := journal(t, root)
+	require.That(t, observed == before, "recovery/open dispatched", observed)
 	params["session"] = newHandle.Session
 	replay := callResult[proto.OperationStatus](ws, "session.submit", params)
 	if c.state == "" { // Only an explicit send of a request never registered can dispatch.
 		require.That(t, replay.State == "accepted", replay)
-		waitFor(t, 5*time.Second, "explicit first dispatch terminal", func() bool { ws.call("operations.get", ref, &got); return got.State == "completed" })
+		ws.waitCompleted(t, &got, opID, 5*time.Second, "explicit first dispatch terminal")
 		ws.call("session.submit", params, &replay)
 		require.That(t, replay == got, "first explicit replay changed outcome", replay, got)
 	} else if c.state == "accepted" {
@@ -220,10 +207,9 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		require.That(t, end.effects == 1 && end.receives == 1 && end.receipt == end.receivedID && end.creates == 1 && end.exits == 1, end)
 		return
 	}
-	if after := journal(t, root); after != before {
-		t.Fatalf("replay changed native journal: %+v -> %+v", before, after)
-	}
-	idx, e := catalog.Open(state)
+	after := journal(t, root)
+	require.Thatf(t, after == before, "replay changed native journal: %+v -> %+v", before, after)
+	idx, e := catalog.Open(filepath.Join(root, "state"))
 	require.NoError(t, e)
 	defer idx.Close()
 	ms, e := idx.Members(t.Context(), row.ID)
@@ -251,14 +237,50 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		require.That(t, len(ts) == 0, ts)
 		return
 	}
-	if len(ts) != 1 || ts[0].State != c.transfer || ts[0].Target.ID != before.native || ts[0].Source.Key != src || ts[0].OperationID != opID || ts[0].Receipt != got.NativeReceipt {
-		t.Fatal(ts, got)
-	}
+	require.That(t, len(ts) == 1 && ts[0].State == c.transfer && ts[0].Target.ID == before.native && ts[0].Source.Key == src &&
+		ts[0].OperationID == opID && ts[0].Receipt == got.NativeReceipt, ts, got)
 	require.That(t, n != 2 || (got.NativeReceipt == before.receipt && ts[0].MessageID != ""), "wrong native receipt or uncorrelated message", got, ts)
 	// Settling the turn and crediting the target's progress are one transaction,
 	// taken only after the arrival and prefix were re-verified under the idle
 	// proof: the checkpoint now covers the handoff message and its one effect.
 	if n == 2 && (segments[0].State != "sealed" || segments[1].Key != ts[0].Target || segments[1].ID != ts[0].TargetSegment || segments[0].SeqEnd == 0 || segments[1].SeqStart != segments[0].SeqEnd || segments[1].SeqEnd != segments[1].SeqStart+2 || segments[1].Tail == ts[0].TargetStart || segments[1].Tail.Cursor == "" || segments[1].Tail.Fingerprint == "") {
 		t.Fatal("settled turn without its verified checkpoint", segments)
+	}
+}
+
+// Crash the actual daemon on either side of the post-creation setup, before
+// BeginTransfer commits. The native journal survives both daemon processes.
+func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
+	for _, point := range []string{"bound", "before_permit"} {
+		t.Run(point, func(t *testing.T) {
+			root := crashRoot(t)
+			row, _ := seedTransferCrash(t, root, false)
+			p, w := startCrashProcess(t, root, point)
+			route := crashPiRoute(t, w, root)
+			h := openTransferCrash(w, row.ID)
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h.Session, "routeId": route, "expectedSelectionVersion": h.SelectionVersion})
+			params := map[string]any{"session": h.Session, "operationId": "before-crash", "routeId": route, "expectedSelectionVersion": sel.SelectionVersion, "intent": "next", "text": "one effect"}
+			w.send("session.submit", params)
+			waitFor(t, 8*time.Second, point, func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == point })
+			p.stop(t, true)
+			w.c.CloseNow()
+			waitFor(t, 5*time.Second, "writer process exited", func() bool { return journal(t, root).exits == 1 })
+			before := journal(t, root)
+			require.That(t, before.creates == 1 && before.receives == 0, before)
+			q, ws := startCrashProcess(t, root, "explicit-retry")
+			h = openTransferCrash(ws, row.ID)
+			params["session"] = h.Session
+			op := callResult[proto.OperationStatus](ws, "session.submit", params)
+			require.That(t, op.State == "interrupted_unsent" && journal(t, root) == before, "old operation dispatched", op)
+			params["operationId"] = "explicit-retry"
+			ws.call("session.submit", params, &op)
+			require.That(t, op.State == "accepted", op)
+			ws.waitCompleted(t, &op, "explicit-retry", 5*time.Second, "retry completed")
+			ws.call("session.submit", params, &op)
+			ws.c.CloseNow()
+			q.stop(t, false)
+			end := journal(t, root)
+			require.That(t, end.creates == 1 && end.native == before.native && end.effects == 1 && end.receives == 1, end)
+		})
 	}
 }

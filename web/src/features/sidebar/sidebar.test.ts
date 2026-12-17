@@ -3,12 +3,9 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { Methods } from '@/protocol/types'
 import type { SessionInfo, SessionSummary, PlanStep } from '@/protocol/types'
-import { connectTestDaemon, flush, info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../tests/helpers'
+import { bootTestPage, flush, info, scriptedSockets, snapshot, startTestDaemon } from '../../../tests/helpers'
 import {
-  daemonAddress,
-  daemonDisplayName,
   dirCandidates,
-  isLoopback,
   keepHighlight,
   mergeRecents,
   planVisible,
@@ -153,20 +150,21 @@ describe('Todo and plan usage', () => {
 
 // ---- components on the real stores, driven by a scripted daemon ----
 
-async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}) {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  sessions.installSessionStore()
-  const { sock } = scriptedSockets(connection.setSocketFactory)
-  await connectTestDaemon(connection, sock, over)
-  const { pending, reply, fail } = trackRequests(sock)
-  await reply(Methods.SessionsLive, { sessions: [] })
-  await reply(Methods.ProjectsList, { projects })
-  return { daemonStore, workspace, sessions, sock, reply, pending, fail }
+async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}, holdLive = false) {
+  return bootTestPage(over, { projects, live: holdLive ? null : [] })
+}
+
+/** Boots a logical-sessions daemon and opens the resume dialog for /p. */
+async function bootResume() {
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  return { ...env, picker: mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } }) }
+}
+
+/** Mounts the sidebar attached to the page and lets its first list request go out. */
+async function mountSidebar() {
+  const w = mount((await import('./Sidebar.vue')).default, { attachTo: document.body })
+  await vi.advanceTimersByTimeAsync(200)
+  return w
 }
 
 afterEach(() => {
@@ -226,8 +224,7 @@ it.each([
   const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
   const { ui } = await import('@/stores/ui')
   const logicalId = 'logical-A'
-  const sidebar = mount((await import('./Sidebar.vue')).default, { attachTo: document.body })
-  await vi.advanceTimersByTimeAsync(200)
+  const sidebar = await mountSidebar()
   await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, name: 'A' })] })
   await sidebar.get('[data-testid="history-more"]').trigger('click')
   const hiding = method === Methods.SessionsHide
@@ -281,8 +278,7 @@ it('archives the selected file-backed row by logical ID without deleting it', as
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
   const { ui } = await import('@/stores/ui')
-  const sidebar = mount((await import('./Sidebar.vue')).default, { attachTo: document.body })
-  await vi.advanceTimersByTimeAsync(200)
+  const sidebar = await mountSidebar()
   await env.reply(Methods.SessionsList, { sessions: [sum('/p/A', { logicalId: 'A' }), sum('/p/B', { logicalId: 'B' })] })
   await sidebar.findAll('[data-testid="history-more"]')[1].trigger('click')
   const menu = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
@@ -300,8 +296,7 @@ it('archives the selected file-backed row by logical ID without deleting it', as
 
 it('debounces indexed search, scopes it on the daemon and refreshes title matches in place', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   const input = picker.get('[data-testid="resume-filter"]')
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', indexed: true, limit: 20 })
   await env.reply(Methods.SessionsList, { total: 601, sessions: [sum('/a')], next: 'more', discovery: [{ instance: 'pi' }, { instance: 'cx' }] })
@@ -340,8 +335,7 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
 
 it('keeps the resume selection until a complete title page arrives and releases a truly untitled row', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   const change = async () => {
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(200)
@@ -377,8 +371,7 @@ it('keeps the resume selection until a complete title page arrives and releases 
 
 it('appends pages on demand, preserves them on background refresh and restarts a stale cursor once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   const params = { cwd: '/p', indexed: true, limit: 20 }
   const first = { total: 3, next: 'page2', sessions: [sum('/a')] }
   await env.reply(Methods.SessionsList, first)
@@ -419,8 +412,7 @@ it('appends pages on demand, preserves them on background refresh and restarts a
 })
 
 it('keeps the selected session when loading an older parent moves a fork', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   const input = picker.get('[data-testid="resume-filter"]')
   const sessions = Array.from({ length: 20 }, (_, i) => sum('', {
     logicalId: 's' + i, name: 'Session ' + i, parentLogicalId: i === 0 ? 'parent' : undefined,
@@ -472,8 +464,7 @@ it('only enumerates the full archive for explicit clear, never confirming a part
 })
 
 it('preserves the query and ignores late results when switching resume scopes', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   const input = picker.get('[data-testid="resume-filter"]')
   await input.setValue('find')
   await input.trigger('keydown', { key: 'Tab' })
@@ -596,8 +587,7 @@ it('shows no backend filter for a single instance, however many routes or source
 })
 
 it('forgets the old backend selection and results on reconnect', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const { picker, ...env } = await bootResume()
   await env.reply(Methods.SessionsList, { discovery: [{ instance: 'all' }, { instance: 'second' }], sessions: [] })
   await picker.get('[data-backend="all"]').trigger('click')
   await env.reply(Methods.SessionsList, { sessions: [sum('/old', { name: 'Old row', source: 'all' })] })
@@ -936,23 +926,20 @@ describe('project selection', () => {
 
   it('falls back to the daemon directory on an older daemon without projects.*', async () => {
     vi.resetModules()
-    const env = await (async () => {
-      localStorage.clear()
-      const connection = await import('@/stores/connection')
-      const daemonStore = await import('@/stores/daemon')
-      const workspace = await import('@/stores/workspace')
-      daemonStore.installDaemonStore()
-      workspace.installWorkspaceStore()
-      const { sock } = scriptedSockets(connection.setSocketFactory)
-      await startTestDaemon(connection, sock, undefined, 'wss://x/ws')
-      await flush()
-      const f = sock().request(Methods.ProjectsList)!
-      sock().fail(f.id!, 'unknown_method')
-      await flush(10)
-      return { daemonStore, workspace }
-    })()
-    expect(env.daemonStore.daemon.projectsSupported).toBe(false)
-    expect(env.workspace.workspace.cwd).toBe('/home/u/proj')
+    localStorage.clear()
+    const connection = await import('@/stores/connection')
+    const daemonStore = await import('@/stores/daemon')
+    const workspace = await import('@/stores/workspace')
+    daemonStore.installDaemonStore()
+    workspace.installWorkspaceStore()
+    const { sock } = scriptedSockets(connection.setSocketFactory)
+    await startTestDaemon(connection, sock, undefined, 'wss://x/ws')
+    await flush()
+    const f = sock().request(Methods.ProjectsList)!
+    sock().fail(f.id!, 'unknown_method')
+    await flush(10)
+    expect(daemonStore.daemon.projectsSupported).toBe(false)
+    expect(workspace.workspace.cwd).toBe('/home/u/proj')
   })
 })
 
@@ -1143,9 +1130,7 @@ describe('Sidebar component', () => {
   it('renders threads with live state markers and reloads after sessions.changed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
-    const Sidebar = (await import('./Sidebar.vue')).default
-    const w = mount(Sidebar, { attachTo: document.body })
-    await vi.advanceTimersByTimeAsync(200)
+    const w = await mountSidebar()
     const list = env.pending(Methods.SessionsList)!
     expect(list.params).toMatchObject({ cwd: '/home/u/proj' })
     env.sock().event('sessions.live', {
@@ -1205,9 +1190,7 @@ describe('Sidebar component', () => {
   it('previews five recent sessions and expands a single page without another request', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
-    const Sidebar = (await import('./Sidebar.vue')).default
-    const w = mount(Sidebar, { attachTo: document.body })
-    await vi.advanceTimersByTimeAsync(200)
+    const w = await mountSidebar()
     const names = Array.from({ length: 14 }, (_, i) => 'S' + (i + 1))
     env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working')] })
     await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
@@ -1252,9 +1235,7 @@ describe('Sidebar component', () => {
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
       { name: 'alpha', cwd: '/home/u/alpha', lastUsed: 1 },
     ], { hostname: 'devbox' })
-    const Sidebar = (await import('./Sidebar.vue')).default
-    const w = mount(Sidebar, { attachTo: document.body })
-    await vi.advanceTimersByTimeAsync(200)
+    const w = await mountSidebar()
     expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no section
     env.sock().event('sessions.live', { sessions: [live('h1', '/s/run.jsonl', 'working', { cwd: '/home/u/proj' }), live('h2', '/a/idle.jsonl', 'idle', { cwd: '/home/u/alpha' })] })
     await env.reply(Methods.SessionsList, { sessions: [sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' })] })
@@ -2031,19 +2012,69 @@ describe('Sidebar component', () => {
   })
 })
 
-describe('sidebar footer', () => {
-  it('names a loopback daemon localhost and never shows more than host:port', () => {
-    for (const u of ['ws://127.0.0.1:8765/ws', 'ws://localhost:1/ws', 'ws://[::1]:8765/ws', 'ws://127.3.0.9/ws?token=s3cret']) expect(isLoopback(u)).toBe(true)
-    for (const u of ['ws://10.0.0.2:8765/ws', 'wss://mogu.example.com/ws', 'not a url', '']) expect(isLoopback(u)).toBe(false)
-    expect(daemonDisplayName('ws://127.0.0.1:8765/ws', 'devbox')).toBe('localhost')
-    expect(daemonDisplayName('wss://mogu.example.com/ws', 'devbox')).toBe('devbox')
-    expect(daemonDisplayName('wss://mogu.example.com/ws', '')).toBe('mogu.example.com')
-    expect(daemonAddress('ws://127.0.0.1:8765/ws?token=s3cret#x')).toBe('127.0.0.1:8765')
-    expect(daemonAddress('wss://user:pw@mogu.example.com/ws?token=s3cret')).toBe('mogu.example.com:443')
-    expect(daemonAddress('ws://[::1]:9/ws')).toBe('[::1]:9')
-    expect(daemonAddress('nope')).toBe('')
+async function bootLoading(holdLive = false) {
+  const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }], {}, holdLive)
+  return { ...env, w: await mountSidebar() }
+}
+
+describe('Sidebar history loading', () => {
+  it('shows an inert skeleton instead of loading or empty text until the first list arrives', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await bootLoading()
+    expect(env.pending(Methods.SessionsList)).toBeTruthy()
+    const skeleton = env.w.get('[data-testid="history-skeleton"]')
+    expect(skeleton.attributes('role')).toBe('status')
+    const rows = skeleton.findAll('[aria-hidden="true"]')
+    expect(rows).toHaveLength(6)
+    expect(rows.slice(0, 5).every(row => row.element.children.length === 2)).toBe(true)
+    expect(rows[5].element.children).toHaveLength(1) // Load more
+    expect(skeleton.findAll('button, a, [tabindex]')).toHaveLength(0)
+    expect(env.w.text()).not.toMatch(/No sessions found|暂未找到会话/)
+
+    await env.reply(Methods.SessionsList, { sessions: [] })
+    expect(env.w.find('[data-testid="history-skeleton"]').exists()).toBe(false)
+    expect(env.w.text()).toMatch(/No sessions found|暂未找到会话/)
+    env.w.unmount()
   })
 
+  it.each([true, false])('reserves active rows only until the first live request settles (success: %s)', async success => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await bootLoading(true)
+    const active = '[data-testid="active-skeleton"]'
+    expect(env.w.get(active).findAll('[aria-hidden="true"]')).toHaveLength(2)
+    await env.w.get('[data-testid="active-fold"]').trigger('click')
+    expect(env.w.find(active).exists()).toBe(false)
+    await env.w.get('[data-testid="active-fold"]').trigger('click')
+    expect(env.w.find(active).exists()).toBe(true)
+    if (success) await env.reply(Methods.SessionsLive, { sessions: [] })
+    else await env.fail(Methods.SessionsLive, 'unavailable')
+    expect(env.w.find('[data-testid="active-heading"]').exists()).toBe(false)
+    env.w.unmount()
+  })
+
+  it('replaces the skeleton with the failure notice', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await bootLoading()
+    await env.fail(Methods.SessionsList, 'backend')
+    expect(env.w.find('[data-testid="history-skeleton"]').exists()).toBe(false)
+    expect(env.w.text()).toMatch(/History unavailable|历史不可用/)
+    env.w.unmount()
+  })
+
+  it('keeps loaded rows while a background refresh is in flight', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await bootLoading()
+    await env.reply(Methods.SessionsList, { sessions: [{ file: '/s/a.jsonl', nativeId: 'na', cwd: '/home/u/proj', modified: 1, name: 'Alpha' }] })
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    expect(env.pending(Methods.SessionsList)).toBeTruthy()
+    expect(env.w.find('[data-testid="history-skeleton"]').exists()).toBe(false)
+    expect(env.w.get('[data-testid="history-title"]').text()).toContain('Alpha')
+    env.w.unmount()
+  })
+})
+
+describe('sidebar footer', () => {
   it('folds the plans that do not fit beside the daemon name into +N', () => {
     expect(visibleRings(0, 288)).toBe(0)
     expect(visibleRings(3, 288)).toBe(3)

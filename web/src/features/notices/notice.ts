@@ -128,17 +128,3 @@ export type NoticeLevel = 'info' | 'warning' | 'error'
 export function noticeLevel(level: string | undefined): NoticeLevel {
   return level === 'error' ? 'error' : level === 'warning' ? 'warning' : 'info'
 }
-
-// Terminal escapes (CSI, OSC, other ESC sequences) and control characters.
-// eslint-disable-next-line no-control-regex
-const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]|[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f]/g
-
-/** cleanText removes terminal escapes and control characters, keeping line breaks and tabs. */
-export function cleanText(s: string | undefined | null): string {
-  return (s ?? '').replace(/\r\n?/g, '\n').replace(ESCAPES, '').trim()
-}
-
-/** plainLine makes extension text one safe line: escapes and control characters removed. */
-export function plainLine(s: string | undefined | null): string {
-  return (s ?? '').replace(ESCAPES, '').replace(/[\t\n\r]+/g, ' ').replace(/\s+/g, ' ').trim()
-}

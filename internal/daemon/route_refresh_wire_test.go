@@ -3,10 +3,10 @@
 package daemon_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -20,8 +20,7 @@ import (
 // entries-noise makes it emit a non-UI event before answering get_entries, so
 // the pre-send snapshot is overtaken without anything being written.
 func refreshNoiseFixture(t *testing.T) edgeFixture {
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
+	bin := fixtureScript(t, fakeRPCScript)
 	return edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
 }
 
@@ -41,11 +40,13 @@ func (e edgeFixture) noise(t *testing.T, value string) {
 func (e edgeFixture) settle(t *testing.T) {
 	t.Helper()
 	pid, _ := e.piCalls(t)
-	file, err := os.OpenFile(filepath.Join(e.root, fmt.Sprintf("control-%d.jsonl", pid)), os.O_APPEND|os.O_WRONLY, 0600)
-	require.NoError(t, err)
-	defer file.Close()
-	_, err = fmt.Fprintln(file, `{"type":"agent_settled"}`)
-	require.NoError(t, err)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+}
+
+func (e edgeFixture) requirePiInputs(t *testing.T, want ...string) {
+	t.Helper()
+	_, got := e.piCalls(t)
+	require.That(t, slices.Equal(got, want), got)
 }
 
 func (e edgeFixture) submitNext(h, id, text string, v uint64) proto.OperationStatus {
@@ -61,8 +62,7 @@ func (e edgeFixture) holdsQueued(t *testing.T, id string, inputs []string) {
 		require.That(t, op.State == "queued", id, op)
 		time.Sleep(50 * time.Millisecond)
 	}
-	_, got := e.piCalls(t)
-	require.That(t, slices.Equal(got, inputs), got)
+	e.requirePiInputs(t, inputs...)
 }
 
 func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
@@ -103,10 +103,8 @@ func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
 func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "2")
-	e.submit(h, e.pi, "next", "second", v, "accepted")
-	e.await(t, "next", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first", "second"}), inputs)
+	e.submitCompleted(t, h, e.pi, "next", "second", v)
+	e.requirePiInputs(t, "first", "second")
 }
 
 // Persistent overtaking must not surface as a failure: the same operation
@@ -122,8 +120,7 @@ func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
 	e.noise(t, "0")
 	e.await(t, "next", "completed")
 	e.await(t, "later", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first", "second", "third"}), inputs)
+	e.requirePiInputs(t, "first", "second", "third")
 }
 
 func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
@@ -131,14 +128,12 @@ func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
 	e.noise(t, "always")
 	e.submitNext(h, "next", "second", v)
 	waitFor(t, 5*time.Second, "next queued", func() bool { return e.op("next").State == "queued" })
-	var op proto.OperationStatus
-	e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "next"}, &op)
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "next"})
 	require.That(t, op.State == "cancelled", op)
 	e.noise(t, "0")
 	time.Sleep(300 * time.Millisecond)
 	require.That(t, e.op("next").State == "cancelled", e.op("next"))
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first"}), inputs)
+	e.requirePiInputs(t, "first")
 }
 
 // A run that starts between admission and the write queues the next input
@@ -151,8 +146,7 @@ func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
 	e.holdsQueued(t, "next", []string{"first"})
 	e.settle(t)
 	e.await(t, "next", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first", "second"}), inputs)
+	e.requirePiInputs(t, "first", "second")
 }
 
 // A queue waiting only for its settlement timer has no wake-up once the
@@ -167,13 +161,11 @@ func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
 	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL)) // the fixture's own process
 	e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.QueuePaused })
 	require.That(t, e.op("next").State == "queued", e.op("next"))
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first"}), inputs)
+	e.requirePiInputs(t, "first")
 	e.noise(t, "0")
 	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
 	e.await(t, "next", "completed")
-	_, inputs = e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first", "second"}), inputs)
+	e.requirePiInputs(t, "first", "second")
 }
 
 func TestPiSteerAndFollowUpWhileStreaming(t *testing.T) {
@@ -189,6 +181,5 @@ func TestPiSteerAndFollowUpWhileStreaming(t *testing.T) {
 		_, inputs := e.piCalls(t)
 		return len(inputs) == 4
 	})
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"first", "/fixture-hold", "steer", "followUp"}), inputs)
+	e.requirePiInputs(t, "first", "/fixture-hold", "steer", "followUp")
 }

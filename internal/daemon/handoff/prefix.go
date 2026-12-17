@@ -3,7 +3,6 @@ package handoff
 import (
 	"crypto/hmac"
 	"crypto/sha256"
-	"unicode/utf8"
 )
 
 // Position scopes a native position to one operation and native identity.
@@ -32,22 +31,6 @@ func sum(d Digest, domain, s string) ([sha256.Size]byte, error) {
 	}
 	copy(a[:], b)
 	return a, nil
-}
-
-// Compose is for nonempty handoffs. Persist the returned mapping before sending.
-func Compose(p Plan, input string, pos Position, d Digest) (string, Mapping, error) {
-	if !pos.valid() || p.Prefix == "" || !utf8.ValidString(input) || !utf8.ValidString(p.Prefix) {
-		return "", Mapping{}, ErrEvidence
-	}
-	pre, e := sum(d, "prefix", p.Prefix)
-	if e != nil {
-		return "", Mapping{}, e
-	}
-	in, e := sum(d, "input", input)
-	if e != nil {
-		return "", Mapping{}, e
-	}
-	return p.Prefix + input, Mapping{Position: pos, PrefixBytes: len(p.Prefix), PrefixMAC: pre, InputMAC: in}, nil
 }
 
 // Strip returns unmodified ordinary input only when no handoff was registered.

@@ -70,9 +70,7 @@ func health(t *testing.T, wsURL string) {
 	resp, err := http.Get("http" + strings.TrimSuffix(strings.TrimPrefix(wsURL, "ws"), proto.WSPath) + proto.HealthPath)
 	require.NoError(t, err)
 	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("%s: HTTP %d", wsURL, resp.StatusCode)
-	}
+	require.Thatf(t, resp.StatusCode == 200, "%s: HTTP %d", wsURL, resp.StatusCode)
 }
 
 // Several listen addresses: all are served by the same handler and listed
@@ -143,28 +141,20 @@ func TestListenFailureClosesAll(t *testing.T) {
 // mogud.json: listen applies without --listen; --listen wins over it.
 func TestConfigListen(t *testing.T) {
 	state := daemonHome(t)
-	writeConfig(t, state, `{"listen": "127.0.0.3:0,127.0.0.4:0"}`)
+	writeConfigFile(t, state, `{"listen": "127.0.0.3:0,127.0.0.4:0"}`)
 	e, _ := startDaemon(t, state)
-	if len(e.URLs) != 2 || !strings.HasPrefix(e.URLs[0], "ws://127.0.0.3:") || !strings.HasPrefix(e.URLs[1], "ws://127.0.0.4:") {
-		t.Fatalf("config listen %v", e.URLs)
-	}
+	require.Thatf(t, len(e.URLs) == 2 && strings.HasPrefix(e.URLs[0], "ws://127.0.0.3:") && strings.HasPrefix(e.URLs[1], "ws://127.0.0.4:"), "config listen %v", e.URLs)
 
 	state = daemonHome(t)
-	writeConfig(t, state, `{"listen": ["127.0.0.3:0"]}`)
+	writeConfigFile(t, state, `{"listen": ["127.0.0.3:0"]}`)
 	e, _ = startDaemon(t, state, "--listen", "127.0.0.5:0")
 	require.Thatf(t, len(e.URLs) == 1 && strings.HasPrefix(e.URLs[0], "ws://127.0.0.5:"), "flag listen %v", e.URLs)
 
 	// A bad listen in the file names the file.
 	state = daemonHome(t)
-	writeConfig(t, state, `{"listen": ["0.0.0.0:0"]}`)
-	if err := run(t.Context(), nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), proto.DaemonConfigFile) {
-		t.Fatalf("bad config listen: %v", err)
-	}
-}
-
-func writeConfig(t *testing.T, dir, data string) {
-	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0o600))
+	writeConfigFile(t, state, `{"listen": ["0.0.0.0:0"]}`)
+	err := run(t.Context(), nil, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), proto.DaemonConfigFile), "bad config listen: %v", err)
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -172,11 +162,9 @@ func TestLoadConfig(t *testing.T) {
 	if c, err := daemon.LoadConfig(dir); err != nil || len(c.Listen) != 0 || c.PublicURL != "" {
 		t.Fatalf("missing file: %+v %v", c, err)
 	}
-	writeConfig(t, dir, `{"listen":["127.0.0.1:1","10.0.0.2:1"],"publicUrl":"ws://10.0.0.2:1/ws","webUrl":"http://10.0.0.2:8080/"}`)
+	writeConfigFile(t, dir, `{"listen":["127.0.0.1:1","10.0.0.2:1"],"publicUrl":"ws://10.0.0.2:1/ws","webUrl":"http://10.0.0.2:8080/"}`)
 	c, err := daemon.LoadConfig(dir)
-	if err != nil || !slices.Equal(c.Listen, []string{"127.0.0.1:1", "10.0.0.2:1"}) || c.PublicURL != "ws://10.0.0.2:1/ws" || c.WebURL != "http://10.0.0.2:8080/" {
-		t.Fatalf("config %+v %v", c, err)
-	}
+	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1", "10.0.0.2:1"}) && c.PublicURL == "ws://10.0.0.2:1/ws" && c.WebURL == "http://10.0.0.2:8080/", "config %+v %v", c, err)
 	for name, data := range map[string]string{
 		"unknown field": `{"listen":"127.0.0.1:1","token":"x"}`,
 		"bad listen":    `{"listen":1}`,
@@ -184,13 +172,13 @@ func TestLoadConfig(t *testing.T) {
 		"malformed":     `{`,
 		"empty":         ``,
 	} {
-		writeConfig(t, dir, data)
+		writeConfigFile(t, dir, data)
 		if _, err := daemon.LoadConfig(dir); err == nil || !strings.Contains(err.Error(), proto.DaemonConfigFile) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	path := filepath.Join(dir, proto.DaemonConfigFile)
-	writeConfig(t, dir, `{}`)
+	writeConfigFile(t, dir, `{}`)
 	require.NoError(t, os.Chmod(path, 0o666))
 	if _, err := daemon.LoadConfig(dir); err == nil {
 		t.Error("writable by others accepted")

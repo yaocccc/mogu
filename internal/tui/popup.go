@@ -402,10 +402,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	// /resume uses a scrollbar in the frame margin instead of a position row.
 	showPosition := listed && p.tag != "resume"
-	fixed := 2 + len(head) + editRows + 1
-	if showPosition {
-		fixed++
-	}
+	fixed := 2 + len(head) + editRows + 1 + render.Variant(showPosition, 1, 0)
 	// /resume adds a rule below the tabs, a rule above the shortcuts and a
 	// blank row below the search. Short screens drop the blank row first,
 	// then the lower rule.
@@ -543,7 +540,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	} else {
 		body = append(body, paint(clip(m.askHelp(p, help), inner), th.Muted))
 	}
-	rows := m.popupFrame(body, pw, maxH)
+	rows := m.boxFrame(body, pw, min(len(body)+2, maxH), false)
 	if p.tag == "resume" && len(vis) > optRows {
 		start, size := transcriptThumb(len(vis), optRows, p.top)
 		for i := 0; i < optRows; i++ {
@@ -557,10 +554,6 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		g.editable = g.editRows > 0
 	}
 	return rows, g
-}
-
-func (m *Model) popupFrame(body []string, width, available int) []string {
-	return m.boxFrame(body, width, min(len(body)+2, available), false)
 }
 
 func (m *Model) boxFrame(body []string, width, height int, sidebar bool) []string {
@@ -605,11 +598,8 @@ func optionWindow(lines [][]string, selected, top, budget int) (first, count int
 // input, then the selected option (or the title).
 func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popupGeom) {
 	th := m.opts.Theme
-	h := min(avail, 3)
 	inline := m.cur.ask == p
-	if inline {
-		h = avail
-	}
+	h := render.Variant(inline, avail, min(avail, 3))
 	if w < 1 || h < 1 {
 		return nil, popupGeom{}
 	}

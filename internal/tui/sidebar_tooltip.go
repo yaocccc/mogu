@@ -84,16 +84,12 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if index < 0 || index >= len(entries) {
 		return sidebarTooltip{}, false
 	}
-	e := entries[index]
-	stamp := "—"
-	if e.sum.Modified > 0 {
-		stamp = time.UnixMilli(e.sum.Modified).Local().Format("2006-01-02 15:04:05")
+	entry := entries[index]
+	detail := "—"
+	if entry.sum.Modified > 0 {
+		detail = time.UnixMilli(entry.sum.Modified).Local().Format("2006-01-02 15:04:05")
 	}
 	itemY := layout.HistoryStart + (index-layout.HistoryOffset)*render.SidebarHistoryRows
-	return m.detailTooltip(itemY, e, stamp)
-}
-
-func (m *Model) detailTooltip(itemY int, entry sideEntry, detail string) (sidebarTooltip, bool) {
 	width := min(40, m.lay.sideW-2)
 	if width < 12 {
 		return sidebarTooltip{}, false

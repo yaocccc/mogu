@@ -3,32 +3,13 @@ package filematch
 import (
 	"slices"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestRank(t *testing.T) {
 	files := []string{"src/gitn/", "internal/gitignore.go", ".gitignore", "go.mod", "docs/指南.md"}
-	for _, c := range []struct {
-		query string
-		want  []string
-	}{
-		{"", files},
-		{"gitn", []string{"src/gitn/", ".gitignore", "internal/gitignore.go"}}, // exact name, then subsequences
-		{"GITN", []string{"src/gitn/", ".gitignore", "internal/gitignore.go"}},
-		{"指南", []string{"docs/指南.md"}},
-		{"dz", nil},
-		{"d指", []string{"docs/指南.md"}},               // only across the path
-		{"src/gitn/", nil},                           // a directory's "/" is not matched
-		{"src/g", []string{"src/gitn/"}},             // path prefix
-		{"intgo", []string{"internal/gitignore.go"}}, // path subsequence
-	} {
-		if got := Rank(files, c.query); !slices.Equal(got, c.want) {
-			t.Errorf("Rank(%q) = %q, want %q", c.query, got, c.want)
-		}
-	}
-}
-
-func TestRankTiers(t *testing.T) {
-	files := []string{
+	tiers := []string{
 		"x/ab/c",  // path contains
 		"ab/x",    // path prefix
 		"a_x_b",   // name subsequence, span 4
@@ -39,22 +20,23 @@ func TestRankTiers(t *testing.T) {
 		"ab",      // name exact
 		"a/x/b/q", // path subsequence
 	}
-	want := []string{"ab", "y/ab", "x/abz", "x/zab", "a_b", "a_x_b", "ab/x", "x/ab/c", "a/x/b/q"}
-	if got := Rank(files, "ab"); !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-	// Ties: shorter path, then code point order (the trailing "/" included).
-	if got, want := Rank([]string{"ab/", "Ab", "aab"}, "a"), []string{"Ab", "ab/", "aab"}; !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-func TestRankUnicodeAndInvalidUTF8(t *testing.T) {
 	for _, c := range []struct {
 		files []string
 		query string
 		want  []string
 	}{
+		{files, "", files},
+		{files, "gitn", []string{"src/gitn/", ".gitignore", "internal/gitignore.go"}}, // exact name, then subsequences
+		{files, "GITN", []string{"src/gitn/", ".gitignore", "internal/gitignore.go"}},
+		{files, "指南", []string{"docs/指南.md"}},
+		{files, "dz", nil},
+		{files, "d指", []string{"docs/指南.md"}},               // only across the path
+		{files, "src/gitn/", nil},                           // a directory's "/" is not matched
+		{files, "src/g", []string{"src/gitn/"}},             // path prefix
+		{files, "intgo", []string{"internal/gitignore.go"}}, // path subsequence
+		{tiers, "ab", []string{"ab", "y/ab", "x/abz", "x/zab", "a_b", "a_x_b", "ab/x", "x/ab/c", "a/x/b/q"}},
+		// Ties: shorter path, then code point order (the trailing "/" included).
+		{[]string{"ab/", "Ab", "aab"}, "a", []string{"Ab", "ab/", "aab"}},
 		// Measure spans in runes, not bytes, and keep the first start even
 		// when a later start would give a narrower subsequence.
 		{[]string{"Äyyyä_Z", "a/Ä__Z", "Ä界Z"}, "äz", []string{"Ä界Z", "a/Ä__Z", "Äyyyä_Z"}},
@@ -73,9 +55,7 @@ func TestRankDoesNotChangeInput(t *testing.T) {
 	files := []string{"b", "a"}
 	Rank(files, "")[0] = "x"
 	Rank(files, "a")
-	if !slices.Equal(files, []string{"b", "a"}) {
-		t.Fatal(files)
-	}
+	require.That(t, slices.Equal(files, []string{"b", "a"}), files)
 }
 
 // A client narrows an earlier complete answer; it must equal asking anew.

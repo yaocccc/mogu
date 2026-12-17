@@ -45,9 +45,8 @@ func TestMultiBackendPiStartupRejectsWrongIdentity(t *testing.T) {
 	faultPeer(t, f)
 	mode(t, f, "wrong-id")
 	req := driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1}
-	if b, err := f.d.Open(t.Context(), req); b != nil || !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("accepted an unauthenticated writer", b, err)
-	}
+	b, err := f.d.Open(t.Context(), req)
+	require.That(t, b == nil && errors.Is(err, driver.ErrHistory), "accepted an unauthenticated writer", b, err)
 	mode(t, f, "normal")
 	req.Epoch++
 	next, err := f.d.Open(t.Context(), req)
@@ -68,9 +67,8 @@ func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 				r, err := b.Send(t.Context(), driver.Input{OperationID: "op", Text: "never"})
 				require.That(t, r.State == driver.NotWritten && errors.Is(err, driver.ErrHistory), r, err)
 			}
-			if err := b.Stop(t.Context()); !errors.Is(err, driver.ErrHistory) {
-				t.Fatal("aborted unknown owner", err)
-			}
+			err := b.Stop(t.Context())
+			require.That(t, errors.Is(err, driver.ErrHistory), "aborted unknown owner", err)
 			raw, err := os.ReadFile(filepath.Join(f.root, "fault-wire"))
 			require.Thatf(t, err == nil && string(raw) == "get_state\nget_state\n", "unexpected native commands %q: %v", raw, err)
 		})
@@ -116,13 +114,11 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 	require.That(t, err == nil && hot.Through == "b" && len(hot.Records) == 1 && hot.Records[0].Text == "active", hot, err)
 	fixed, err := f.d.ReadHistory(t.Context(), f.k, driver.Span{After: "a", Through: "b"})
 	require.That(t, err == nil && fixed.Fingerprint == hot.Fingerprint, fixed, err)
-	if _, err := probe.ReadLiveHistory(t.Context(), "c"); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("unrelated lower bound accepted", err)
-	}
+	_, err = probe.ReadLiveHistory(t.Context(), "c")
+	require.That(t, errors.Is(err, driver.ErrHistory), "unrelated lower bound accepted", err)
 	// Same IDs and parent links but different persisted content cannot seal.
 	rows[1] = rec("a", "", strings.Repeat("changed", 8))
 	write(t, f.file, rows...)
-	if _, err := probe.ReadLiveHistory(t.Context(), "a"); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("unverified persisted ancestor", err)
-	}
+	_, err = probe.ReadLiveHistory(t.Context(), "a")
+	require.That(t, errors.Is(err, driver.ErrHistory), "unverified persisted ancestor", err)
 }

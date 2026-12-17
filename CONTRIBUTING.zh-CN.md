@@ -26,7 +26,6 @@ internal/view       daemon 产出、客户端渲染的展示模型
 internal/endpoint   状态目录与发现记录（daemon.json）
 internal/daemon/**  原生适配、执行控制、索引、状态投影、Git、通知和 WS 服务
 internal/filematch  共用的 @文件补全排序
-internal/threads    会话排序
 internal/statefile  状态文件操作
 internal/require    测试断言
 internal/client     WebSocket 客户端库，不含界面

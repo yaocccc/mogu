@@ -48,13 +48,10 @@ func TestUnlocatedNativePage(t *testing.T) {
 	})
 	require.That(t, e == nil && n == 2, n, e)
 	for _, cwd := range []string{"", r.cwd} {
-		if b, e := r.d.Open(t.Context(), driver.OpenRequest{Resume: &keys[0], CWD: cwd, Epoch: 1}); e == nil || b != nil {
-			t.Fatal("resumed unlocated thread", cwd, e)
-		}
+		b, e := r.d.Open(t.Context(), driver.OpenRequest{Resume: &keys[0], CWD: cwd, Epoch: 1})
+		require.That(t, e != nil && b == nil, "resumed unlocated thread", cwd, e)
 	}
-	if r.count(t, "create") != 2 || r.count(t, "thread/resume") != 0 || r.count(t, "turn/start") != 0 {
-		t.Fatal("metadata adopted a directory or started a writer")
-	}
+	require.That(t, r.count(t, "create") == 2 && r.count(t, "thread/resume") == 0 && r.count(t, "turn/start") == 0, "metadata adopted a directory or started a writer")
 }
 
 func TestMetadataScanNeverLoadsThread(t *testing.T) {
@@ -81,10 +78,7 @@ func TestMetadataScanNeverLoadsThread(t *testing.T) {
 		return nil
 	})
 	require.That(t, e == nil && n == 2 && r.count(t, "thread/resume") == 0 && r.count(t, "thread/read") == 0 && r.count(t, "thread/list") == 2, n, e)
-	if e = os.Remove(f); e != nil {
-		t.Fatal(e)
-	}
-	if e = r.d.ProbeMetadata(t.Context(), k); !errors.Is(e, driver.ErrNotFound) {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Remove(f))
+	e = r.d.ProbeMetadata(t.Context(), k)
+	require.That(t, errors.Is(e, driver.ErrNotFound), e)
 }

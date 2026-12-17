@@ -151,10 +151,6 @@ func (d *Driver) inspect(rel string) (session.Header, os.FileInfo, error) {
 
 const pageSize = 200
 
-func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, error) {
-	return d.discoveryPage(ctx, cursor)
-}
-
 type message struct {
 	Role    string
 	Content json.RawMessage

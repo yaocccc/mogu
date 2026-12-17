@@ -155,14 +155,3 @@ export function installDashboardState(): void {
   // Showing or hiding every history widget changes whether a subscription is needed.
   watch(needsHistory, () => reconcile())
 }
-
-/** For tests: forget module state. */
-export function _resetForTest(): void {
-  resetConnection()
-  visible = 0
-  version = 0
-  gen = -1
-  gitVersion = 0
-  forgetDaemon()
-  installed = false
-}

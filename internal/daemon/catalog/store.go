@@ -145,6 +145,15 @@ func (s *Store) write(ctx context.Context, f func(*writeTx) error) error {
 	return raw.Commit()
 }
 
+// A failed write must not publish a provisional result or a dispatch grant.
+func committedValue[T any](v T, err error) (T, error) {
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return v, nil
+}
+
 func (s *Store) Digest(input []byte) []byte {
 	h := hmac.New(sha256.New, s.digestKey)
 	_, _ = h.Write(input)
@@ -382,7 +391,8 @@ func (tx *writeTx) attach(id, instance string, m driver.Metadata, source string)
 }
 func blocked(ctx context.Context, q reader, m driver.Metadata) (bool, error) {
 	key, cwd := keyID(m.Key), canon(m.CWD)
-	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents i JOIN operations o USING(operation_id) WHERE i.driver=? AND i.namespace=? AND (i.reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (i.reserved_key='' AND (o.stage='creating' OR i.cwd=? OR ?='')))) OR EXISTS(SELECT 1 FROM uncertain_candidates WHERE native_key=?)`, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd, key))
+	path, lease := piReservation(m.Key)
+	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents i JOIN operations o USING(operation_id) WHERE i.driver=? AND i.namespace=? AND (i.reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (i.reserved_key='' AND (o.stage='creating' OR i.cwd=? OR ?='')))) OR EXISTS(SELECT 1 FROM uncertain_candidates WHERE native_key=?)`, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd, key))
 }
 
 // Observe returns zero,false,nil for a candidate under a creation fence. Its
@@ -425,7 +435,8 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 			if pending {
 				// Keep ambiguous keys isolated even if the next scan reports a different cwd.
 				cwd := canon(m.CWD)
-				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd)
+				path, lease := piReservation(m.Key)
+				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
 				return tx.err
 			}
 			id = tx.create(m.CWD, "visible")

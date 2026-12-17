@@ -22,15 +22,11 @@ func TestHistoryUsageOnlyReportedFinalTasks(t *testing.T) {
  {"index":2,"status":"blocked","usage":{"turns":0,"input":0}},
  {"index":3,"status":"completed","usage":{"turns":999},"result":{"execution":{"actual_model_id":"provider/real","usage":{"turns":3,"cacheRead":12}}}}]}`)
 	tasks := HistoryUsage("worker", "continue", raw)
-	if len(tasks) != 2 || tasks[0].ID != "original:1" || tasks[0].Turns != 2 || tasks[0].Model != "family/model" || tasks[1].Turns != 3 || tasks[1].Model != "real" || tasks[1].At.UnixMilli() != 1786873893852 {
-		t.Fatal(tasks)
-	}
-	if got := HistoryUsage("other", "id", raw); len(got) != 0 {
-		t.Fatal(got)
-	}
-	if got := HistoryUsage("worker", "original", json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":1}}]}`)); len(got) != 1 || got[0].ID != "original:0" || !got[0].At.IsZero() {
-		t.Fatal(got)
-	}
+	require.That(t, len(tasks) == 2 && tasks[0].ID == "original:1" && tasks[0].Turns == 2 && tasks[0].Model == "family/model" && tasks[1].Turns == 3 && tasks[1].Model == "real" && tasks[1].At.UnixMilli() == 1786873893852, tasks)
+	got := HistoryUsage("other", "id", raw)
+	require.That(t, len(got) == 0, got)
+	got = HistoryUsage("worker", "original", json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":1}}]}`))
+	require.That(t, len(got) == 1 && got[0].ID == "original:0" && got[0].At.IsZero(), got)
 }
 
 func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
@@ -63,9 +59,8 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 		require.NoError(t, err)
 		return w
 	}
-	if base := scan(nil, now); base.Stats.TodayTurns != 1 || base.Stats.Input != 2 {
-		t.Fatal(base.Stats)
-	}
+	base := scan(nil, now)
+	require.That(t, base.Stats.TodayTurns == 1 && base.Stats.Input == 2, base.Stats)
 	check := func(w session.ActivityWindow) {
 		t.Helper()
 		s := w.Stats
@@ -80,7 +75,5 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 	require.NoError(t, os.RemoveAll(dir))
 	check(scan(HistoryUsage, now))
 	later := scan(HistoryUsage, now.AddDate(0, 0, 7))
-	if later.Stats.UsageRecorded || len(later.Stats.Models) != 0 || later.Counts[later.TodayIndex-7] != 10 {
-		t.Fatal("weekly expiry changed heatmap or retained tokens", later.Stats)
-	}
+	require.That(t, !later.Stats.UsageRecorded && len(later.Stats.Models) == 0 && later.Counts[later.TodayIndex-7] == 10, "weekly expiry changed heatmap or retained tokens", later.Stats)
 }

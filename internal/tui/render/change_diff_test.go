@@ -1,14 +1,15 @@
 package render
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
-
-	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestChangeContentWidthAndSingleLine(t *testing.T) {
@@ -71,9 +72,7 @@ func TestChangeGridLayouts(t *testing.T) {
 	item := visualItem("edit", map[string]any{"path": "file.ts"}, map[string]any{"diff": "@@ -10,2 +10,3 @@\n-old value\n+new value\n+extra value\n context"}, "done")
 	wide := strings.Join(toolDetailRows(item, testTheme(), 100), "\n")
 	mustContainVisual(t, wide, "split", "old", "new", "10 │ old value", "10 │ new value", "11 │ extra value", "12 │ context")
-	if !strings.Contains(wide, paint("▌ 10", testTheme().Error)) || !strings.Contains(wide, paint("▌ 10", testTheme().Success)) {
-		t.Fatal("missing change rail colors")
-	}
+	require.That(t, strings.Contains(wide, paint("▌ 10", testTheme().Error)) && strings.Contains(wide, paint("▌ 10", testTheme().Success)), "missing change rail colors")
 	narrow := strings.Join(toolDetailRows(item, testTheme(), 40), "\n")
 	mustContainVisual(t, narrow, "unified", "10 │ old value", "10 │ new value")
 	for _, width := range []int{1, 2, 4, 8, 20, 71, 72, 100} {
@@ -104,9 +103,7 @@ func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
 	for _, name := range []string{"edit", "write"} {
 		item := visualItem(name, map[string]any{"path": "file.go", "content": "not authoritative", "oldText": "before", "newText": "after"}, map[string]any{"diff": "-old\n+new", "firstChangedLine": 1}, "Operation completed")
 		plain := ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-		if !strings.Contains(plain, "│ old") || !strings.Contains(plain, "│ new") || strings.Contains(plain, "not authoritative") || strings.Contains(plain, "before") {
-			t.Fatalf("%s card ignored recorded diff: %s", name, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, "│ old") && strings.Contains(plain, "│ new") && !strings.Contains(plain, "not authoritative") && !strings.Contains(plain, "before"), "%s card ignored recorded diff: %s", name, plain)
 		for _, width := range []int{1, 2, 4, 8, 20, 80} {
 			checkWidth(t, strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, width), "\n"), width)
 		}
@@ -115,4 +112,32 @@ func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
 		plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
 		require.That(t, strings.Contains(plain, "Permission denied") && !strings.Contains(plain, "+new"), "failed operation shown as applied diff")
 	}
+}
+
+// The daemon normalizes both Pi's partial JSON and full-message events into
+// ItemsPatch on the wire. The preview must update without stale cache hits.
+func TestWriteStreamingPreview(t *testing.T) {
+	var state proto.Snapshot
+	var cache TranscriptCache
+	opts := Options{Width: 100, ExpandTools: true}
+	render := func(path, source string, done bool) string {
+		t.Helper()
+		args, _ := json.Marshal(map[string]string{"path": path, "content": source})
+		item := view.Item{ID: "stream", Role: "tool", ToolName: "write", Running: !done, HasResult: done, Arguments: args}
+		require.NoError(t, state.Apply(proto.Patch{Revision: state.Revision + 1, Items: &proto.ItemsPatch{Items: []view.Item{item}}}))
+		return ansi.Strip(assertCachedTranscript(t, &cache, state.Items, testTheme(), opts).FullText())
+	}
+	mustContainVisual(t, render("", "", false), "writing (awaiting path)", "╭─ write")
+	source := ""
+	for i := 1; i <= 15; i++ {
+		source += fmt.Sprintf("stream-line-%02d\n", i)
+		text := render("stream.txt", source, false)
+		mustContainVisual(t, text, "writing stream.txt", fmt.Sprintf("%d │ stream-line-%02d", i, i))
+		require.That(t, !strings.Contains(text, "written") && (i <= 10 || !strings.Contains(text, "stream-line-01")), text)
+	}
+	mustContainVisual(t, render("stream.txt", source, false), "5 earlier lines hidden", "6 │ stream-line-06")
+	mustContainVisual(t, render("final.txt", "final authoritative content", false), "writing final.txt", "final authoritative content")
+	text := render("final.txt", "final authoritative content", true)
+	mustContainVisual(t, text, "written final.txt")
+	require.That(t, !strings.Contains(text, "writing "), text)
 }

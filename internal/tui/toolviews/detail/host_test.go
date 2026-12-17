@@ -22,9 +22,7 @@ func TestIsolatedWorkerSnapshotIdentityAndPrivacy(t *testing.T) {
 	item := view.Item{ToolName: "functions.worker", Text: "OTHER_TASK_SECRET", Details: json.RawMessage(`{"kind":"worker-ui","batchId":"b","snapshotAt":42,"controlErrors":[{"message":"OTHER_TASK_SECRET"}],"tasks":[{"index":7,"objective":"chosen","future":"KEPT"},{"index":9,"objective":"other"}]}`)}
 	tasks := WorkerTasks(item)
 	require.Thatf(t, len(tasks) == 2 && tasks[0].Key == "index:b:7" && tasks[0].Title == "chosen", "unexpected tasks: %+v", tasks)
-	if tasks[0].Item.Text != "" || strings.Contains(string(tasks[0].Item.Details), "OTHER_TASK_SECRET") || !strings.Contains(string(tasks[0].Item.Details), "KEPT") {
-		t.Fatal("snapshot lost unknown fields or leaked another task")
-	}
+	require.That(t, tasks[0].Item.Text == "" && !(strings.Contains(string(tasks[0].Item.Details), "OTHER_TASK_SECRET")) && strings.Contains(string(tasks[0].Item.Details), "KEPT"), "snapshot lost unknown fields or leaked another task")
 	item.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":7},{"index":7}]}`)
 	for _, task := range WorkerTasks(item) {
 		require.That(t, task.Key == "", "ambiguous identity must not offer inspection")

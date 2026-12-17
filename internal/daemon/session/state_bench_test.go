@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Use a fixed iteration count (-benchtime=100x) to keep the growing reply
@@ -27,9 +29,7 @@ func BenchmarkApplyTailDelta(b *testing.B) {
 				messages[i] = fmt.Sprintf(tc.message, i+1)
 			}
 			var s State
-			if err := s.LoadMessages([]byte(`{"messages":[` + strings.Join(messages, ",") + `]}`)); err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, s.LoadMessages([]byte(`{"messages":[`+strings.Join(messages, ",")+`]}`)))
 			n := len(s.Items)
 			delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 			s.Apply(delta)
@@ -37,9 +37,7 @@ func BenchmarkApplyTailDelta(b *testing.B) {
 			for b.Loop() {
 				s.Apply(delta)
 			}
-			if len(s.Items) != n+1 || len(s.Items[n].Text) != b.N+1 {
-				b.Fatal("missing history or tail delta")
-			}
+			require.That(b, len(s.Items) == n+1 && len(s.Items[n].Text) == b.N+1, "missing history or tail delta")
 		})
 	}
 }
@@ -61,9 +59,7 @@ func BenchmarkStreamAppend(b *testing.B) {
 				s.ApplyBatch(batch)
 			}
 			c := s.live[0].msg.stream[0]
-			if len(c.Text)+len(c.Thinking)+len(c.Data) != n+4*b.N {
-				b.Fatal("lost streamed data")
-			}
+			require.That(b, len(c.Text)+len(c.Thinking)+len(c.Data) == n+4*b.N, "lost streamed data")
 		})
 	}
 }

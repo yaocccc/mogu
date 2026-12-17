@@ -29,9 +29,7 @@ func BenchmarkPublishTailDelta(b *testing.B) {
 			for b.Loop() {
 				h.apply(delta)
 			}
-			if len(h.snapshot.Items[n].Text) != b.N+1 {
-				b.Fatal("lost output")
-			}
+			require.That(b, len(h.snapshot.Items[n].Text) == b.N+1, "lost output")
 		})
 	}
 }
@@ -63,9 +61,7 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 		h.state.Items = items
 		h.publish()
 		patch := receiveWindowPatch(t, p)
-		if step == 1 && (patch.Items == nil || patch.Items.Start != 1 || len(patch.Deltas) != 1 || patch.Deltas[0].Text != "A") {
-			t.Fatalf("mixed text/tail not incremental: %+v", patch)
-		}
+		require.Thatf(t, !(step == 1 && (patch.Items == nil || patch.Items.Start != 1 || len(patch.Deltas) != 1 || patch.Deltas[0].Text != "A")), "mixed text/tail not incremental: %+v", patch)
 		require.NoError(t, receiver.Apply(patch))
 		want, _ := json.Marshal(h.snapshot)
 		got, _ := json.Marshal(receiver)

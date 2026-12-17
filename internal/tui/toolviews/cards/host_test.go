@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/view"
@@ -36,8 +37,6 @@ func TestCardHostPrimitivesAreInstanceLocal(t *testing.T) {
 		want, absent string
 	}{{first, "first:", "second:"}, {second, "second:", "first:"}, {first, "first:", "second:"}} {
 		text := strings.Join(check.renderer.QuestionRows(item, config.Theme{}, 80), "\n")
-		if !strings.Contains(text, check.want+"Pick") || strings.Contains(text, check.absent) || !strings.Contains(text, "✓") {
-			t.Fatalf("hooks leaked or question lost: %s", text)
-		}
+		require.Thatf(t, strings.Contains(text, check.want+"Pick") && !(strings.Contains(text, check.absent)) && strings.Contains(text, "✓"), "hooks leaked or question lost: %s", text)
 	}
 }

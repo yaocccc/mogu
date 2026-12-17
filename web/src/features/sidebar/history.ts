@@ -1,7 +1,6 @@
 import type { PlanStep, Project, ProjectRef, SessionInfo, SessionSummary } from '@/protocol/types'
 import { t } from '@/lib/i18n'
 import { oneLine, knownSummaryTitle } from '@/lib/format'
-import { autoName, hostPort, isLoopbackURL } from '@/lib/daemonurl'
 
 /**
  * Pure helpers of the sidebar (no store access), so they are unit tested
@@ -222,23 +221,6 @@ export function todoScrollRow(focus: number, count: number, rows = TODO_ROWS): n
   if (focus < 0 || count <= rows) return 0
   return Math.max(0, Math.min(focus - Math.floor(rows / 2), count - rows))
 }
-
-// ---- daemon footer ----
-
-/** isLoopback reports a daemon reached on this machine (127.0.0.0/8, ::1, localhost). */
-export const isLoopback = isLoopbackURL
-
-/**
- * daemonDisplayName names the daemon in the footer: "localhost" for a
- * loopback address, else the daemon's host name, else the URL's host.
- */
-export const daemonDisplayName = autoName
-
-/**
- * daemonAddress is the URL's host and port only: never the scheme's
- * credentials, path, query or fragment (a token may travel in the query).
- */
-export const daemonAddress = hostPort
 
 // ---- plan usage rings ----
 

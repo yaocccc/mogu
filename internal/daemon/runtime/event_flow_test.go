@@ -98,12 +98,7 @@ func TestLargeNativeBurstProcess(t *testing.T) {
 func largeNativeClient(t *testing.T) *Client {
 	t.Helper()
 	t.Setenv("MOGU_LARGE_NATIVE_BURST", "1")
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	c, err := Start(Config{NoSession: true, Bin: exe, Args: []string{"-test.run=^TestLargeNativeBurstProcess$", "--"}})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return rpcFixtureClient(t, "TestLargeNativeBurstProcess", Config{NoSession: true})
 }
 func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
 	for _, mib := range []int{6, 20} {
@@ -119,19 +114,13 @@ func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
 			// and event consumption remain concurrent, as in the real UI.
 			time.Sleep(50 * time.Millisecond)
 			for _, kind := range []string{"tool_execution_end", "message_start", "message_end"} {
-				select {
-				case e := <-c.Events():
-					require.That(t, e.Err == nil, e.Err)
-					var envelope struct{ Type string }
-					require.Thatf(t, json.Unmarshal(e.Data, &envelope) == nil && envelope.Type == kind && len(e.Data) >= mib<<20, "lost/reordered large native %s", kind)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
+				e := readTestEvent(t, ctx, c)
+				var envelope struct{ Type string }
+				require.Thatf(t, json.Unmarshal(e.Data, &envelope) == nil && envelope.Type == kind && len(e.Data) >= mib<<20, "lost/reordered large native %s", kind)
 			}
 			require.NoError(t, <-reply)
-			if err := c.Err(); err != nil {
-				t.Fatalf("slow consumer ended transport: %v", err)
-			}
+			transportErr := c.Err()
+			require.Thatf(t, transportErr == nil, "slow consumer ended transport: %v", transportErr)
 		})
 	}
 }

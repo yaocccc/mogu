@@ -11,36 +11,34 @@ import (
 )
 
 func TestClientPreferencesAreLocal(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	agent := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	require.NoError(t, os.WriteFile(filepath.Join(agent, "goui.json"), []byte(`invalid`), 0600))
-	theme, keys, err := Load()
+	theme, keys, err := ReadPreferences().Load()
 	require.That(t, err == nil && theme.Accent != "" && keys.Match("app.exit", "ctrl+d"), theme, err)
 	file := filepath.Join(dir, "tui.json")
 	for _, name := range ThemeNames() {
 		require.NoError(t, os.WriteFile(file, []byte(`{"theme":"`+name+`","keybindings":{"app.exit":[],"app.session.new":"ctrl+z"}}`), 0600))
-		theme, keys, err = Load()
+		theme, keys, err = ReadPreferences().Load()
 		want, e := LoadTheme(name)
 		require.That(t, err == nil && e == nil && theme == want && !keys.Match("app.exit", "ctrl+d") && keys.Match("app.session.new", "ctrl+z"), name, err)
 	}
 	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"not-a-theme"}`), 0600))
-	if _, _, err := Load(); err == nil {
+	if _, _, err := ReadPreferences().Load(); err == nil {
 		t.Fatal("invalid theme accepted")
 	}
 }
 
 func TestSaveThemePreservesOtherPreferences(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(file, []byte(`{"Theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`), 0600))
 	require.NoError(t, SaveTheme("solid-jade"))
-	theme, keys, err := Load()
+	theme, keys, err := ReadPreferences().Load()
 	want, _ := LoadTheme("solid-jade")
-	if err != nil || theme != want || !keys.Match("app.session.new", "ctrl+z") || ThemeName() != "solid-jade" {
-		t.Fatal(err, ThemeName())
+	if err != nil || theme != want || !keys.Match("app.session.new", "ctrl+z") || ReadPreferences().ThemeName() != "solid-jade" {
+		t.Fatal(err, ReadPreferences().ThemeName())
 	}
 	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatal(st, err)
@@ -48,14 +46,13 @@ func TestSaveThemePreservesOtherPreferences(t *testing.T) {
 	require.That(t, SaveTheme("no-such-theme") != nil, "invalid theme saved")
 }
 
-func checkChoice(t *testing.T, read func() (string, error), save func(string) error, fallback, valid, invalid, detail string, cases map[string]string) {
+func checkChoice(t *testing.T, read func(Preferences) (string, error), save func(string) error, fallback, valid, invalid, detail string, cases map[string]string) {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	check := func(want string) {
 		t.Helper()
-		v, err := read()
+		v, err := read(ReadPreferences())
 		require.That(t, err == nil && v == want, v, err, want)
 	}
 	check(fallback) // no file
@@ -64,7 +61,7 @@ func checkChoice(t *testing.T, read func() (string, error), save func(string) er
 		check(want)
 	}
 	require.NoError(t, os.WriteFile(file, []byte(invalid), 0600))
-	v, err := read()
+	v, err := read(ReadPreferences())
 	require.That(t, v == fallback && err != nil && strings.Contains(err.Error(), detail), v, err)
 	require.NoError(t, save(valid))
 	check(valid)
@@ -73,34 +70,33 @@ func checkChoice(t *testing.T, read func() (string, error), save func(string) er
 }
 
 func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
-	checkChoice(t, LinkClick, SaveLinkClick, LinkClickOpen, LinkClickCopy, `{"linkClick":"run","theme":"pi"}`, `"open" or "copy"`, map[string]string{
+	checkChoice(t, Preferences.LinkClick, SaveLinkClick, LinkClickOpen, LinkClickCopy, `{"linkClick":"run","theme":"pi"}`, `"open" or "copy"`, map[string]string{
 		`{"theme":"pi"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open",
 	})
 	require.That(t, SaveLinkClick("run") != nil, "saved an unknown mode")
 }
 
 func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
-	checkChoice(t, MessageStyle, SaveMessageStyle, MessageStyle2, MessageStyle3, `{"messageStyle":"fancy","theme":"pi"}`, "style3", map[string]string{
+	checkChoice(t, Preferences.MessageStyle, SaveMessageStyle, MessageStyle2, MessageStyle3, `{"messageStyle":"fancy","theme":"pi"}`, "style3", map[string]string{
 		`{"theme":"pi"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3",
 	})
 	require.That(t, SaveMessageStyle("fancy") != nil, "saved an unknown style")
 }
 
 func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
-	checkChoice(t, SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
+	checkChoice(t, Preferences.SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
 		`{"theme":"pi"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left",
 	})
 	require.NoError(t, SaveTheme("solid-jade"))
-	_, keys, err := Load()
-	if p, _ := SidebarPosition(); p != "right" || err != nil || ThemeName() != "solid-jade" || !keys.Match("app.session.new", "ctrl+z") {
-		t.Fatal(p, err, ThemeName())
+	_, keys, err := ReadPreferences().Load()
+	if p, _ := ReadPreferences().SidebarPosition(); p != "right" || err != nil || ReadPreferences().ThemeName() != "solid-jade" || !keys.Match("app.session.new", "ctrl+z") {
+		t.Fatal(p, err, ReadPreferences().ThemeName())
 	}
 	require.That(t, SaveSidebarPosition("middle") != nil, "invalid position saved")
 }
 
 func TestLegacyTodosPositionIgnored(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(file, []byte(`{"todosPosition":"topRight","sidebarPosition":"right"}`), 0600))
 	pos, err := ReadPreferences().SidebarPosition()
@@ -112,8 +108,7 @@ func TestLegacyTodosPositionIgnored(t *testing.T) {
 }
 
 func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	check := func(body string, w, h int, bad string) {
 		t.Helper()
@@ -131,7 +126,7 @@ func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
 	check(`{"terminalWidth":70,"terminalHeight":101}`, 70, 85, "terminalHeight")
 	check(`{"terminalWidth":"90","terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
 	check(`{"terminalWidth":90.5,"terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
-	v, err := LinkClick()
+	v, err := ReadPreferences().LinkClick()
 	require.That(t, v == LinkClickCopy && err == nil, v, err)
 
 	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","futureKey":{"a":1}}`), 0600))
@@ -146,8 +141,7 @@ func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
 }
 
 func TestTerminalModeDefaultsAndSaves(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	check := func(body, want, bad string) {
 		t.Helper()
@@ -175,8 +169,7 @@ func TestTerminalModeDefaultsAndSaves(t *testing.T) {
 }
 
 func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	env := func(vars map[string]string) func(string) string {
 		return func(k string) string { return vars[k] }
@@ -198,9 +191,9 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 	// Saving keeps every other preference and replaces any spelling of the key.
 	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"right"}`), 0600))
 	require.NoError(t, SaveLanguage(i18n.Chinese))
-	_, keys, err := Load()
-	if p, _ := SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ThemeName() != CanonicalThemeName("pi") || !keys.Match("app.session.new", "ctrl+z") {
-		t.Fatal(p, err, ThemeName())
+	_, keys, err := ReadPreferences().Load()
+	if p, _ := ReadPreferences().SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ReadPreferences().ThemeName() != CanonicalThemeName("pi") || !keys.Match("app.session.new", "ctrl+z") {
+		t.Fatal(p, err, ReadPreferences().ThemeName())
 	}
 	data, _ := os.ReadFile(file)
 	require.Thatf(t, strings.Count(strings.ToLower(string(data)), `"language"`) == 1, "duplicate language keys: %s", data)
@@ -211,8 +204,7 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 }
 
 func TestPreferencesAndRouteChoicesIsolateInvalidFields(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","sidebarPosition":42,"dashboardWelcome":"Hi","routeSpeed":true}`), 0600))
 	a := ReadPreferences()
@@ -240,7 +232,7 @@ func TestEditorActionUsesEffectiveBindingsInNameOrder(t *testing.T) {
 		"tui.editor.zz": "ctrl+f10", "tui.editor.aa": "CTRL+F10",
 		"tui.input.newLine": []string{"ctrl+f10", "ctrl+f11", ""},
 	}))
-	_, keys, err := Load()
+	_, keys, err := ReadPreferences().Load()
 	require.NoError(t, err)
 	for _, multiline := range []bool{true, false} {
 		require.That(t, keys.EditorAction("ctrl+f10", multiline) == "tui.editor.aa", "wrong action priority")
@@ -251,8 +243,7 @@ func TestEditorActionUsesEffectiveBindingsInNameOrder(t *testing.T) {
 }
 
 func TestRepeatedPreferenceKeysPreserveBindingsAndRoutes(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{
 		"theme":"gradient-amber","Theme":null,

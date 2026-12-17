@@ -20,9 +20,8 @@ func TestWebContentMetadataAndCompleteText(t *testing.T) {
 				t.Errorf("missing %q: %s", fragment, got)
 			}
 		}
-		if n := strings.Count(got, item.Text); n != 1 {
-			t.Fatalf("content appears %d times, want 1", n)
-		}
+		n := strings.Count(got, item.Text)
+		require.Thatf(t, n == 1, "content appears %d times, want 1", n)
 	}
 	for _, mode := range []string{"readable", "raw", "answer"} {
 		t.Run("fetch/"+mode, func(t *testing.T) {

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Codes, Events, Methods } from '@/protocol/types'
 import type { Frame, PluginList } from '@/protocol/types'
-import { FakeSocket, flush, info } from '../../../tests/helpers'
+import { flush, info, scriptedSockets } from '../../../tests/helpers'
 
 const FEATURES = { features: ['pluginsV1', 'pluginSettingsV1'] }
 
@@ -16,13 +16,7 @@ async function setup(infoFields: Record<string, unknown> = FEATURES) {
   i18n.language.value = 'en'
   daemonStore.installDaemonStore()
   plugins.installPluginSettings()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const sock = () => sockets[sockets.length - 1]
+  const { sock } = scriptedSockets(connection.setSocketFactory)
   const answered = new Set<Frame>()
   const all = (method: string) => sock().sent.filter((f) => f.method === method && !answered.has(f))
   async function reply(method: string, result: unknown, which = 0) {

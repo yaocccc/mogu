@@ -8,7 +8,8 @@ import { language } from '@/lib/i18n'
 import BelowWidgets from './BelowWidgets.vue'
 import ExtensionStrip from './ExtensionStrip.vue'
 import Toasts from './Toasts.vue'
-import { cleanText, localizedNotice, noticeLevel } from './notice'
+import { cleanText } from '@/lib/format'
+import { localizedNotice, noticeLevel } from './notice'
 
 /** showNotice turns a session.notify event into a toast in the client's language. */
 export function showNotice(v: Notify | null | undefined): void {

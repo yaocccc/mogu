@@ -15,9 +15,17 @@ func TestSnapshotMetricsPreferNewestActiveAncestor(t *testing.T) {
 	}
 	var s State
 	p := s.NewSnapshot([]Entry{metric("new", 40), metric("old", 20)})
-	if got := p.Compaction("c"); got == nil || got.BeforeTokens != 40 {
-		t.Fatalf("newest metric lost: %#v", got)
-	}
+	got := p.Compaction("c")
+	require.Thatf(t, got != nil && got.BeforeTokens == 40, "newest metric lost: %#v", got)
 	require.That(t, p.Compaction("unrelated") == nil && s.NewSnapshot(nil).Compaction("c") == nil, "metrics escaped their active branch")
 	require.That(t, HideMessage("custom", "web-search-content-ready") && !HideMessage("custom", "other"), "Web composition is missing or too broad")
+}
+
+func TestSnapshotsDoNotShareAnnotations(t *testing.T) {
+	var first State
+	entries := []Entry{{Type: "custom", CustomType: "sol-pi-online-context-metrics-v1", Data: json.RawMessage(`{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":2}`)}}
+	a := first.NewSnapshot(entries)
+	b := first.Clone().NewSnapshot(entries)
+	a.Compaction("c").BeforeTokens = 1
+	require.That(t, b.Compaction("c").BeforeTokens == 40 && first.NewSnapshot(nil).Compaction("c") == nil, "a snapshot retained another owner's annotations")
 }

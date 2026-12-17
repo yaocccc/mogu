@@ -17,9 +17,8 @@ func summaryRequest(t *testing.T, h *handle, p *peer, method string, params, res
 	t.Helper()
 	h.request(p, testSessionCall(t, proto.Frame{ID: 1, Method: method, Params: marshal(params)}))
 	var f proto.Frame
-	if err := json.Unmarshal((<-p.out).data, &f); err != nil || f.Error != nil {
-		t.Fatalf("%s: %v %v", method, err, f.Error)
-	}
+	err := json.Unmarshal((<-p.out).data, &f)
+	require.Thatf(t, err == nil && f.Error == nil, "%s: %v %v", method, err, f.Error)
 	require.NoError(t, json.Unmarshal(f.Result, result))
 }
 
@@ -38,18 +37,15 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 	p := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
 	var snap proto.Snapshot
 	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, map[string]any{"maxBytes": 2048, "lazyToolDetails": true, "unknownOption": true}, &snap)
-	if snap.ItemBase != 0 || len(snap.Items) != len(items) || len(marshal(snap.Items)) > 2048 || bytes.Contains(marshal(snap.Items), []byte("hidden")) {
-		t.Fatal("window lost the conversation, leaked tool content, or exceeded its budget")
-	}
+	require.That(t, snap.ItemBase == 0 && len(snap.Items) == len(items) && len(marshal(snap.Items)) <= 2048 &&
+		!bytes.Contains(marshal(snap.Items), []byte("hidden")), "window lost the conversation, leaked tool content, or exceeded its budget")
 	require.That(t, snap.Items[0].Text == "question" && snap.Items[4].Text == "answer", "non-tool content changed")
 	for i, hint := range []string{"pwd", "src/main.go", "tasks: …"} {
 		v := snap.Items[i+1]
-		if !v.ToolSummary || v.DeferredBytes != 0 || v.ToolHint != hint || v.Arguments != nil || v.Details != nil || v.Images != nil || v.Thinking != "" {
-			t.Fatalf("bad summary at %d", i+1)
-		}
-		if _, ok := h.itemSizes[i+1]; ok {
-			t.Fatal("summary paged using full encoded size")
-		}
+		require.Thatf(t, v.ToolSummary && v.DeferredBytes == 0 && v.ToolHint == hint && v.Arguments == nil && v.Details == nil &&
+			v.Images == nil && v.Thinking == "", "bad summary at %d", i+1)
+		_, ok := h.itemSizes[i+1]
+		require.That(t, !ok, "summary paged using full encoded size")
 	}
 	if v := snap.Items[1]; !v.Error || !v.HasResult || v.MessageIndex != 2 || v.EstimatedTokens != 10000 || v.ToolID != "call" || v.Source != "codex" || v.SegmentID != "seg" || !strings.HasPrefix(v.Text, "中") || len(v.Text) > 260 {
 		t.Fatal("lost status, identity or output preview")
@@ -83,9 +79,8 @@ func TestLazyToolSummaryMinimumBudget(t *testing.T) {
 	for _, id := range []string{"id", strings.Repeat("<", 2000)} {
 		v.ID = id
 		s, n := toolSummary(v, minHistoryBytes)
-		if !s.ToolSummary || s.DeferredBytes != 0 || n != len(marshal(s)) || n+2 > minHistoryBytes || s.Text == "" || s.ToolHint == "" {
-			t.Fatal("escaped content would force automatic loading")
-		}
+		require.That(t, s.ToolSummary && s.DeferredBytes == 0 && n == len(marshal(s)) && n+2 <= minHistoryBytes && s.Text != "" &&
+			s.ToolHint != "", "escaped content would force automatic loading")
 	}
 	hint := toolHint(marshal(map[string]string{"command": strings.Repeat("界", 10000)}))
 	require.That(t, utf8.ValidString(hint) && strings.HasPrefix(hint, "界") && strings.HasSuffix(hint, "…"), "expected a bounded command prefix")
@@ -119,9 +114,8 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 			require.That(t, proto.ApplyPatch(snap, got) && (len(snap.Meta.Dialogs) != 0) == p.nativeDialogsEnabled(), "unusable patch or mixed dialog visibility")
 			v := snap.Items[0]
 			if w := h.subs[p]; w != nil && w.lazyToolDetails && !tool.Running {
-				if len(got.Deltas) != 0 || !v.ToolSummary || v.DeferredBytes != 0 || v.ToolHint != "ls" || v.Details != nil || strings.Contains(v.Text, "secret") {
-					t.Fatal("tool replacement or delta leaked details")
-				}
+				require.That(t, len(got.Deltas) == 0 && v.ToolSummary && v.DeferredBytes == 0 && v.ToolHint == "ls" && v.Details == nil &&
+					!strings.Contains(v.Text, "secret"), "tool replacement or delta leaked details")
 			} else if !bytes.Equal(marshal(v), marshal(tool)) {
 				t.Fatal("legacy or running tool changed")
 			}

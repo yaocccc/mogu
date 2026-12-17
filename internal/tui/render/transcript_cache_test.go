@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -345,5 +347,178 @@ func TestMarkdownMarginPreservesCachedRows(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func foldHistory(turns int) []view.Item {
+	var items []view.Item
+	for i := range turns {
+		n := fmt.Sprint(i)
+		items = append(items,
+			view.Item{ID: "u" + n, Role: "user", Text: "Question " + n},
+			view.Item{ID: "a" + n, Role: "assistant", Text: strings.Repeat("**Markdown** `code` 中文 text.\n\n", 8)},
+			view.Item{ID: "r" + n, Role: "tool", ToolName: "read", Text: strings.Repeat("line\n", 12)},
+			view.Item{ID: "b" + n, Role: "tool", ToolName: "bash", Text: "output"})
+	}
+	return items
+}
+
+func BenchmarkTranscriptCacheFold(b *testing.B) {
+	items := foldHistory(128)
+	theme := testTheme()
+	for _, id := range []string{"tool-group:r64", "b64"} {
+		b.Run(id, func(b *testing.B) {
+			opts := Options{Width: 96, Expanded: map[string]bool{"tool-group:r64": true}}
+			var cache TranscriptCache
+			cache.Transcript(items, theme, opts)
+			b.ReportAllocs()
+			for b.Loop() {
+				opts.Expanded[id] = !opts.Expanded[id]
+				cache.Transcript(items, theme, opts)
+			}
+		})
+	}
+}
+
+func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
+	items := foldHistory(6)
+	theme := testTheme()
+	opts := Options{Width: 80, Expanded: map[string]bool{}, ShowToolActivity: true}
+	var c TranscriptCache
+	assertCachedTranscript(t, &c, items, theme, opts)
+	change := func(id string, section int, value bool, unset bool) {
+		t.Helper()
+		var blocks []*Block
+		for _, s := range c.sections {
+			blocks = append(blocks, &s.doc.Blocks[0])
+		}
+		if unset {
+			delete(opts.Expanded, id)
+		} else {
+			opts.Expanded[id] = value
+		}
+		assertCachedTranscript(t, &c, items, theme, opts)
+		for i, s := range c.sections {
+			require.Thatf(t, i == section || &s.doc.Blocks[0] == blocks[i], "%s re-rendered unrelated section %d", id, i)
+		}
+	}
+	change("tool-group:r3", 7, true, false)
+	change("r3", 7, true, false)
+	change("b3", 7, true, false)
+	change("r3", 7, false, false)
+	change("tool-group:r3", 7, false, true)
+	// A hidden child's override must still take effect on the next group open.
+	change("b3", 7, false, true)
+	change("tool-group:r3", 7, true, false)
+	// A recent child is visible before its group opens (activity preview).
+	change("b5", 11, true, false)
+	change("b5", 11, false, true)
+}
+
+// Compare the whole document, including private link coordinates, block spans,
+// styles, selections and numbering against the ordinary serial renderer.
+func TestColdManyTurnDocumentEquivalence(t *testing.T) {
+	var items []view.Item
+	forms := []string{"[a](https://example.org/x)", "```go\nvar n = 3\n```", "| H | V |\n|---|---|\n| hi | [v](https://example.org) |", "你好 🙂 **bold**\n\n> note", "[ref]: https://example.org/hidden", "[alias][ref]", "<b>text</b> &amp;", "\x1b[2K\x1b]0;unsafe\aabc"}
+	for i := range 70 {
+		items = append(items, view.Item{ID: fmt.Sprintf("u%d", i), Role: "user", Text: forms[i%len(forms)]}, view.Item{ID: fmt.Sprintf("a%d", i), Role: "assistant", Text: fmt.Sprintf("%s\n\nAnswer %d.", forms[(i+1)%len(forms)], i), MessageIndex: i + 1})
+	}
+	items = append(items, view.Item{ID: "tool", Role: "tool", ToolName: "read", Text: "details"})
+	for _, width := range []int{19, 88} {
+		opts := Options{Width: width, ExpandTools: true}
+		theme := testTheme()
+		var cache TranscriptCache
+		got := cache.Transcript(items, theme, opts)
+		want := Transcript(items, theme, opts)
+		require.Thatf(t, equalDocuments(got, want), "serial and cold document differ at width %d", width)
+	}
+}
+
+func TestUserMessagePreservesNewline(t *testing.T) {
+	var cache TranscriptCache
+	doc := cache.Transcript([]view.Item{{Role: "user", Text: "first line\nsecond line"}}, testTheme(), Options{Width: 80})
+	for i := 1; i < doc.LineCount(); i++ {
+		if strings.Contains(doc.Line(i-1), "first") && strings.Contains(doc.Line(i), "second") {
+			return
+		}
+	}
+	t.Fatalf("expected consecutive message lines: %q", doc.FullText())
+}
+
+func TestColdMarkdownSkipsHugeBodiesAndDeduplicates(t *testing.T) {
+	const text = "same"
+	items := []view.Item{{Role: "assistant", Text: strings.Repeat("a", (64<<10)+1)}, {Role: "user", Text: text}, {Role: "user", Text: text}, {Role: "assistant", Text: text}, {Role: "tool", Text: "t"}}
+	work := prepareColdMarkdown(items, 80, testTheme())
+	require.Thatf(t, len(work) == 2 && work[markdownKey{text, markdownLayout{60, true}}] != nil && work[markdownKey{text, markdownLayout{76, false}}] != nil, "preparation should be scoped to small, distinct (text,width) pairs")
+}
+
+// Isolate a cold layout after native history has been decoded. Distinct message
+// bodies rule out savings from memoizing a repeated fixture paragraph.
+func BenchmarkColdManyTurnTranscript(b *testing.B) {
+	var items []view.Item
+	for i := range 600 {
+		items = append(items, view.Item{ID: fmt.Sprint("q", i), Role: "user", Text: fmt.Sprintf("Question %d: please explain the next change.", i)}, view.Item{ID: fmt.Sprint("a", i), Role: "assistant", Text: fmt.Sprintf("Step %d: update **the adapter** to call `dispatch`.\n\n- Verify the status.\n- Run the unit tests.", i)})
+	}
+	theme, opts := testTheme(), Options{Width: 92, MessageCount: len(items)}
+	b.ReportAllocs()
+	for b.Loop() {
+		var c TranscriptCache
+		_ = c.Transcript(items, theme, opts)
+	}
+}
+
+// The same ToolID survives a partial result, a late replacement, then a
+// branch refresh. Hold an older layout open inside a hostile card provider.
+func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
+	var state proto.Snapshot
+	branch := func(value string) {
+		t.Helper()
+		next := view.Item{ID: "t", Role: "tool", ToolName: "example", Text: "ok", HasResult: true, Arguments: []byte(fmt.Sprintf(`{"arg":%q}`, value)), Details: []byte(fmt.Sprintf(`{"result":%q}`, value))}
+		require.NoError(t, state.Apply(proto.Patch{Revision: state.Revision + 1, Items: &proto.ItemsPatch{Items: []view.Item{next}}}))
+	}
+	branch("left")
+	old := state.Items[0].LayoutSnapshot()
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var c TranscriptCache
+		views := &ToolViews{Layout: func(_ extensionapi.CardHost, it view.Item, _ config.Theme, _ extensionapi.CardOptions, _ int) ([]string, []extensionapi.Block, bool) {
+			close(entered)
+			<-release
+			it.Arguments[0] = 'X'
+			it.Details[0] = 'X'
+			return []string{"mutated private view"}, nil, true
+		}}
+		c.Transcript([]view.Item{old}, testTheme(), Options{Width: 80, Tools: views, ExpandTools: true})
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("card provider not called")
+	}
+	original := state.Items[0]
+	branch("right")
+	close(release)
+	<-done
+	for _, check := range []struct {
+		item  view.Item
+		value string
+	}{{original, "left"}, {old.MaterializeLayoutJSON(), "left"}, {state.Items[0].LayoutSnapshot().MaterializeLayoutJSON(), "right"}} {
+		require.Thatf(t, string(check.item.Arguments) == fmt.Sprintf(`{"arg":%q}`, check.value) && string(check.item.Details) == fmt.Sprintf(`{"result":%q}`, check.value), "aliased/stale version: %s %s", check.item.Arguments, check.item.Details)
+	}
+	// The public RawMessages can themselves be retained/mutated by an extension
+	// while the immutable layout input remains the native projection version.
+	state.Items[0].Arguments[0] = 'x'
+	got := state.Items[0].LayoutSnapshot().MaterializeLayoutJSON()
+	require.That(t, got.Arguments[0] == '{', "mutable view reached native layout version")
+	var versions []view.Item
+	for n := 1; n <= 3; n++ {
+		err := state.Apply(proto.Patch{Revision: state.Revision + 1, Items: &proto.ItemsPatch{Items: []view.Item{{ID: "t", Arguments: []byte(`{"x":1}`), Details: []byte(fmt.Sprintf(`{"n":%d}`, n))}}}})
+		require.NoError(t, err)
+		versions = append(versions, state.Items[0].LayoutSnapshot())
+	}
+	for n, it := range versions {
+		it = it.MaterializeLayoutJSON()
+		require.That(t, string(it.Arguments) == `{"x":1}` && string(it.Details) == fmt.Sprintf(`{"n":%d}`, n+1), "lost/inherited wrong field version", string(it.Arguments), string(it.Details))
 	}
 }

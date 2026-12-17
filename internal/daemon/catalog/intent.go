@@ -30,22 +30,14 @@ func validReservedPath(rel string) bool {
 	return valid(rel, 8192) && filepath.IsLocal(rel) && filepath.Clean(rel) == rel && filepath.Ext(rel) == ".jsonl"
 }
 
-func keyPath(k driver.NativeKey) string {
-	tag, rel, ok := strings.Cut(k.Discriminator, ":")
-	if k.Kind == "pi" && ok && tag != "" && validReservedPath(rel) {
-		return pathTag + rel
-	}
-	return ""
-}
-
 // An inode receipt pins a provisional file across renames. It is not a
 // create response and never suffices to CommitCreate during recovery.
-func leaseReceipt(k driver.NativeKey) string {
-	if keyPath(k) == "" {
-		return ""
+func piReservation(k driver.NativeKey) (path, receipt string) {
+	tag, rel, ok := strings.Cut(k.Discriminator, ":")
+	if k.Kind == "pi" && ok && tag != "" && validReservedPath(rel) {
+		return pathTag + rel, "pi-lease:" + tag
 	}
-	tag, _, _ := strings.Cut(k.Discriminator, ":")
-	return "pi-lease:" + tag
+	return "", ""
 }
 
 func (s *Store) RecordCreateLease(ctx context.Context, op, rel, tag string) error {
@@ -81,7 +73,8 @@ func (s *Store) BeginClientCreate(ctx context.Context, i Intent, request []byte)
 }
 
 func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) (v CreateDecision, err error) {
-	if i.OperationID == "" || !valid(i.OperationID, 256) || !valid(i.LogicalID, 256) || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || canon(i.CWD) == "" {
+	cwd := canon(i.CWD)
+	if i.OperationID == "" || !valid(i.OperationID, 256) || !valid(i.LogicalID, 256) || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || cwd == "" {
 		return v, errors.New("invalid native creation intent")
 	}
 	reserved := ""
@@ -121,7 +114,8 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 			if _, found := tx.findOwner(reserved); found {
 				return ErrOwnership
 			}
-			path = strings.TrimPrefix(keyPath(*i.Reserved), pathTag)
+			tagged, _ := piReservation(*i.Reserved)
+			path = strings.TrimPrefix(tagged, pathTag)
 		}
 		if path != "" {
 			// Include exact-key reservations at the same location. A colon in
@@ -137,7 +131,7 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		}
 		// Two uncorrelatable creations in the same native namespace/cwd must
 		// not race each other. Exact keys can proceed independently.
-		tx.require(false, ErrPending, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, canon(i.CWD), reserved)
+		tx.require(false, ErrPending, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, cwd, reserved)
 		id = i.LogicalID
 		if id == "" {
 			id = tx.create(i.CWD, "creating")
@@ -145,7 +139,7 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 			tx.requireResolved(id)
 		}
 		v.Logical = tx.logical(id)
-		if v.CWD != canon(i.CWD) {
+		if v.CWD != cwd {
 			return ErrConflict
 		}
 		now := time.Now().UnixMilli()
@@ -153,14 +147,11 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		if clientDigest != nil {
 			tx.exec(`INSERT INTO client_creates(operation_id,client_digest) VALUES(?,?)`, i.OperationID, clientDigest)
 		}
-		tx.exec(`INSERT INTO create_intents VALUES(?,?,?,?,?,?)`, i.OperationID, i.Instance, i.Kind, i.Namespace, canon(i.CWD), reserved)
+		tx.exec(`INSERT INTO create_intents VALUES(?,?,?,?,?,?)`, i.OperationID, i.Instance, i.Kind, i.Namespace, cwd, reserved)
 		v.Dispatch, v.Stage = true, "creating"
 		return tx.err
 	})
-	if err != nil {
-		return CreateDecision{}, err
-	}
-	return
+	return committedValue(v, err)
 }
 
 // CommitCreate is called with identity evidence obtained from the actual
@@ -176,8 +167,9 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 		if e != nil {
 			return e
 		}
+		native := keyID(m.Key)
 		if stage == "bound" {
-			if key != keyID(m.Key) {
+			if key != native {
 				return ErrConflict
 			}
 			v = tx.logical(id)
@@ -188,30 +180,28 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 		if e != nil {
 			return e
 		}
-		if expect != instance || kind != m.Key.Kind || ns != m.Key.Namespace || cwd != canon(m.CWD) || (r != "" && r != keyID(m.Key) && r != keyPath(m.Key)) {
+		path, lease := piReservation(m.Key)
+		if expect != instance || kind != m.Key.Kind || ns != m.Key.Namespace || cwd != canon(m.CWD) || (r != "" && r != native && r != path) {
 			return ErrConflict
 		}
 		if strings.HasPrefix(r, pathTag) {
-			if receipt == "" || receipt != leaseReceipt(m.Key) {
+			if receipt == "" || receipt != lease {
 				return ErrConflict
 			}
 			// A different header, inode or locator was actually observed
 			// during this reservation. Do not clear its quarantine just
 			// because the expected file is now back at the expected path.
-			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, keyID(m.Key))
+			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, native)
 		}
 		if e = tx.attach(id, instance, m, "creation"); e != nil {
 			return e
 		}
-		tx.exec(`UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, keyID(m.Key), time.Now().UnixMilli(), op)
+		tx.exec(`UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, native, time.Now().UnixMilli(), op)
 		tx.exec(`DELETE FROM create_intents WHERE operation_id=?`, op)
 		v = tx.logical(id)
 		return tx.err
 	})
-	if err != nil {
-		return Logical{}, err
-	}
-	return
+	return committedValue(v, err)
 }
 
 // MarkCreateUnknown is a recovery action, not evidence of rejection. Call

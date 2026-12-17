@@ -51,7 +51,7 @@ func TestDaemonAliasesSetClearAndKeep(t *testing.T) {
 	if err := json.Unmarshal(data, &prefs); err != nil || string(prefs["theme"]) != `"pi"` || prefs["daemonBookmarks"] == nil {
 		t.Fatalf("other keys lost: %s", data)
 	}
-	if list, err := DaemonBookmarks(); err != nil || !reflect.DeepEqual(list, []string{"ws://a"}) {
+	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || !reflect.DeepEqual(list, []string{"ws://a"}) {
 		t.Fatal(list, err)
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
@@ -71,24 +71,12 @@ func TestDaemonAliasRejects(t *testing.T) {
 			t.Errorf("key %q: %v", key, err)
 		}
 	}
-	if got, _ := DaemonAliases(); len(got) != 0 {
-		t.Fatal(got)
-	}
+	got, _ := DaemonAliases()
+	require.That(t, len(got) == 0, got)
 }
 
 func TestDaemonAliasesMalformedKept(t *testing.T) {
-	dir := bookmarkDir(t)
-	path := filepath.Join(dir, "tui.json")
-	for _, body := range []string{`{`, `{"daemonAliases":["x"]}`, `{"daemonAliases":{"http://h":"x"}}`, `{"daemonAliases":{"local":"a\u001b"}}`} {
-		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
-		if _, err := DaemonAliases(); err == nil {
-			t.Errorf("%s read", body)
-		}
-		if err := SetDaemonAlias("local", "x"); err == nil {
-			t.Errorf("%s overwritten", body)
-		}
-		if data, _ := os.ReadFile(path); string(data) != body {
-			t.Errorf("%s changed to %s", body, data)
-		}
-	}
+	bodies := []string{`{`, `{"daemonAliases":["x"]}`, `{"daemonAliases":{"http://h":"x"}}`, `{"daemonAliases":{"local":"a\u001b"}}`}
+	requireMalformedKept(t, filepath.Join(bookmarkDir(t), "tui.json"), bodies,
+		func() error { _, err := DaemonAliases(); return err }, func() error { return SetDaemonAlias("local", "x") })
 }

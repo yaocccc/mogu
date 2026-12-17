@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,17 +24,14 @@ import (
 
 func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *codex.Driver) {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
-	require.NoError(t, err)
-	t.Cleanup(func() { os.RemoveAll(root) })
+	root := wireTestRoot(t)
 	home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
 	for _, p := range []string{home, cx, cwd} {
 		require.NoError(t, os.Mkdir(p, 0700))
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
-	bin, err := filepath.Abs(script)
-	require.NoError(t, err)
+	bin := fixtureScript(t, script)
 	d, err := codex.New(codex.Config{Bin: bin, Home: cx})
 	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), NoPlanUsage: true}
@@ -87,7 +85,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			}
 			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: "on cx", RouteID: route, ExpectedSelectionVersion: &version, Intent: "next"}
 			if !mixed {
-				input.Images = []view.Image{{Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS5sAAAAASUVORK5CYII=", MimeType: "image/png"}}
+				input.Images = []view.Image{{Data: journeyPNG, MimeType: "image/png"}}
 			}
 			w.call("session.submit", input, &op)
 			require.That(t, op.State == "accepted", op)
@@ -97,12 +95,11 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			tick := func() {
 				w.call("operations.get", proto.OperationRef{OperationID: "cx-turn"}, &op)
 				for _, ev := range w.events {
-					if strings.Contains(string(ev.Data), "UNATTRIBUTED_STREAM_SENTINEL") || strings.Contains(string(ev.Data), "Historical reference only;") || strings.Contains(string(ev.Data), "PRIVATE_REASONING_SENTINEL") {
-						t.Fatal("unsafe native content on WS", ev.Event)
-					}
-					if unverified && (strings.Contains(string(ev.Data), "UNVERIFIED_INPUT_SENTINEL") || strings.Contains(string(ev.Data), "provisional answer") || strings.Contains(string(ev.Data), "progress output")) {
-						t.Fatal("unverified segment leaked native presentation", ev.Event)
-					}
+					data := string(ev.Data)
+					require.That(t, !strings.Contains(data, "UNATTRIBUTED_STREAM_SENTINEL") && !strings.Contains(data, "Historical reference only;") &&
+						!strings.Contains(data, "PRIVATE_REASONING_SENTINEL"), "unsafe native content on WS", ev.Event)
+					require.That(t, !unverified || !strings.Contains(data, "UNVERIFIED_INPUT_SENTINEL") && !strings.Contains(data, "provisional answer") &&
+						!strings.Contains(data, "progress output"), "unverified segment leaked native presentation", ev.Event)
 				}
 				follow(t, w, &snap)
 			}
@@ -134,15 +131,12 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			}
 			checkContext := func(stats view.Stats) {
 				t.Helper()
-				if stats.ContextTokens == nil || *stats.ContextTokens != 321 || stats.ContextWindow != 8192 || stats.ContextPercent == nil || *stats.ContextPercent != 32100.0/8192 {
-					t.Fatal("missing or inconsistent Codex context", stats)
-				}
+				require.That(t, stats.ContextTokens != nil && *stats.ContextTokens == 321 && stats.ContextWindow == 8192 &&
+					stats.ContextPercent != nil && *stats.ContextPercent == 32100.0/8192, "missing or inconsistent Codex context", stats)
 			}
 			checkContext(snap.Meta.Stats)
 			work := snap.Meta.Working
-			if !work.Active || !work.Present || work.Turn != 1 || work.Started.IsZero() || work.Input != 298 || work.Output != 23 {
-				t.Fatal("missing live native usage", work)
-			}
+			require.That(t, work.Active && work.Present && work.Turn == 1 && !work.Started.IsZero() && work.Input == 298 && work.Output == 23, "missing live native usage", work)
 			var userID string
 			for _, it := range snap.Items {
 				if it.Role == "user" && it.Text == input.Text {
@@ -154,9 +148,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			for _, it := range snap.Items {
 				if it.Role == "tool" && it.Text == "progress output" {
 					liveID = it.ID
-					if it.ToolName != "bash" || !it.Running || !strings.Contains(string(it.Arguments), "fixture action") || mixed && (it.Source != "cx" || it.SegmentID == "") {
-						t.Fatal(it)
-					}
+					require.That(t, it.ToolName == "bash" && it.Running && strings.Contains(string(it.Arguments), "fixture action") && (!mixed || it.Source == "cx" && it.SegmentID != ""), it)
 				}
 			}
 			yes := true
@@ -166,18 +158,11 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				return op.State == "completed" && has("tool", "fixture output") && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "thinking" && i.Thinking == "visible summary" }) && has("assistant", "fixture answer")
 			})
 			require.That(t, !has("assistant", "ephemeral progress"), "unpersisted progress became settled history")
-			if !slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.ID == liveID && i.HasResult && !i.Running }) {
-				t.Fatal("native tool identity changed on settlement")
-			}
-			if !mixed && !slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && reflect.DeepEqual(i.Images, input.Images) }) {
-				t.Fatal("missing native attachment")
-			}
-			if !slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && i.ID == userID && i.Text == input.Text }) {
-				t.Fatal("user item changed identity")
-			}
-			if settled := snap.Meta.Working; settled.Active || !settled.Ended.After(work.Started) || settled.Output != work.Output {
-				t.Fatal("missing settled metrics", settled)
-			}
+			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.ID == liveID && i.HasResult && !i.Running }), "native tool identity changed on settlement")
+			require.That(t, mixed || slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && reflect.DeepEqual(i.Images, input.Images) }), "missing native attachment")
+			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && i.ID == userID && i.Text == input.Text }), "user item changed identity")
+			settled := snap.Meta.Working
+			require.That(t, !settled.Active && settled.Ended.After(work.Started) && settled.Output == work.Output, "missing settled metrics", settled)
 			checkContext(snap.Meta.Stats)
 			final := snap.Items
 			writers := func() [3]int {
@@ -208,45 +193,142 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 	}
 }
 
+func (e edgeFixture) codexStreamDraft() (string, uint64) {
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
+	return o.Session.Session, o.Session.SelectionVersion
+}
+
+// The usage event follows all the output for the corresponding input.
+func (e edgeFixture) waitCodexProgress(t *testing.T, snap *proto.Snapshot, tokens int) {
+	t.Helper()
+	waitFor(t, 8*time.Second, "Codex usage after live output", func() bool {
+		e.op("start")
+		follow(t, e.w, snap)
+		n := snap.Meta.Stats.ContextTokens
+		return n != nil && *n == tokens && snap.Meta.Working.Active
+	})
+}
+
+const codexProgressCount = 1100
+
+func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapshot) proto.Snapshot {
+	t.Helper()
+	e.waitCodexProgress(t, &snap, 1)
+	fresh := callResult[proto.Snapshot](recoveryPeer(t, e.fixture), proto.MethodSessionSubscribe, proto.SessionRef{Session: h, MaxBytes: 64 << 10, LazyToolDetails: true})
+	for name, s := range map[string]proto.Snapshot{"live": snap, "refreshed": fresh} {
+		n := len(s.Items)
+		require.That(t, s.Meta.Working.Active && n >= 3, "missing live tail", name, n)
+		tail := s.Items[n-3:]
+		require.That(t, tail[0].Text == "progress 1099" && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
+	}
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
+	return e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Working.Active && len(s.Items) == codexProgressCount+4 && s.Items[codexProgressCount+3].Text == "interrupted"
+	})
+}
+
 // A fresh Web subscription used to stop at row 256 until turn/completed,
 // even though token usage kept advancing and the steer was accepted.
 func TestCodexLiveSteerAfterLongOutput(t *testing.T) {
 	e := queueEdgeFixture(t)
-	const count = 1100
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": count})
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
-	h, v := o.Session.Session, o.Session.SelectionVersion
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount})
+	h, v := e.codexStreamDraft()
 	snap := e.w.snapshot(h)
 	e.submit(h, e.cx, "start", "begin", v, "accepted")
-	// The usage event follows all the output for the corresponding input.
-	progress := func(tokens int) {
-		waitFor(t, 8*time.Second, "Codex usage after live output", func() bool {
-			e.op("start")
-			follow(t, e.w, &snap)
-			n := snap.Meta.Stats.ContextTokens
-			return n != nil && *n == tokens && snap.Meta.Working.Active
-		})
-	}
-	progress(count)
+	e.waitCodexProgress(t, &snap, codexProgressCount)
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "continue"})
 	require.That(t, op.State == "accepted", op)
-	progress(1)
-	other := recoveryPeer(t, e.fixture)
-	fresh := callResult[proto.Snapshot](other, proto.MethodSessionSubscribe, proto.SessionRef{Session: h, MaxBytes: 64 << 10, LazyToolDetails: true})
-	for name, s := range map[string]proto.Snapshot{"live": snap, "refreshed": fresh} {
-		n := len(s.Items)
-		require.That(t, n >= 3 && s.Meta.Working.Active)
-		if tail := s.Items[n-3:]; tail[0].Text != "progress 1099" || tail[1].Role != "user" || tail[1].Text != "continue" || tail[2].Text != "steer received" {
-			t.Errorf("%s missing live output, tail %q / %q / %q", name, tail[0].Text, tail[1].Text, tail[2].Text)
-		}
-	}
-	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
-	final := e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Working.Active && len(s.Items) == count+4 && s.Items[count+3].Text == "interrupted"
-	})
-	require.That(t, final.Items[0].Text == "begin" && final.Items[count+1].Text == "continue" && final.Items[count+2].Text == "steer received")
-	for i := range count {
+	final := e.finishCodexSteer(t, h, snap)
+	require.That(t, final.Items[0].Text == "begin" && final.Items[codexProgressCount+1].Text == "continue" && final.Items[codexProgressCount+2].Text == "steer received")
+	for i := range codexProgressCount {
 		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)
 	}
 	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1)
+}
+
+func TestCodexBurstBeforeReceipt(t *testing.T) {
+	// Each burst is larger than both the binding outbox and controller queue.
+	const count = 100
+	t.Run("start", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"liveProgress": count, "liveBurst": "normal", "startAckAfterEnd": "matching"})
+		h, v := e.codexStreamDraft()
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "start", Intent: "next", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "begin"})
+		// The actor may already have settled the turn by the time it replies.
+		require.That(t, op.RouteID == e.cx && op.NativeReceipt != "" && (op.State == "accepted" || op.State == "completed"), op)
+		final := e.await(t, "start", "completed")
+		require.That(t, final.NativeReceipt == op.NativeReceipt, final)
+		e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Working.Active && len(s.Items) == count+2 && s.Items[count+1].Text == "fixture answer"
+		})
+		require.That(t, e.cxCount(t, "turn/start") == 1)
+	})
+	t.Run("steer and interrupt", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "preAckProgress": count})
+		h, v := e.codexStreamDraft()
+		e.submit(h, e.cx, "start", "begin", v, "accepted")
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "continue"})
+		require.That(t, op.State == "accepted", op)
+		snap := e.w.snapshot(h)
+		e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
+		e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Working.Active && len(s.Items) == 2*count+3 && s.Items[2*count+2].Text == "interrupted"
+		})
+		require.That(t, e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
+	})
+	t.Run("compact", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := discoveredCodex(t, e)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"completeBeforeCompactAck": true, "preAckProgress": count})
+		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
+		e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Compacting && len(s.Items) == count+2 && s.Items[count+1].Role == "compaction"
+		})
+		require.That(t, e.cxCount(t, "thread/compact/start") == 1)
+	})
+}
+
+func TestCodexBurst(t *testing.T) {
+	for _, mode := range []string{"normal", "gated"} {
+		t.Run(mode, func(t *testing.T) {
+			e := queueEdgeFixture(t)
+			// Each message produces both a start and a completion, without pacing.
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount, "liveBurst": mode})
+			var hold atomic.Bool
+			blocked, release := make(chan struct{}), make(chan struct{})
+			if mode == "gated" {
+				daemon.InstallCrashBarrier(e.s, func(stage string) {
+					if stage == "registered" && hold.Swap(false) {
+						close(blocked)
+						<-release
+					}
+				})
+			}
+			h, v := e.codexStreamDraft()
+			e.submit(h, e.cx, "start", "begin", v, "accepted")
+			hold.Store(true)
+			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "continue"})
+			if mode == "gated" {
+				// Stall the actor in steer admission for the entire burst.
+				func() {
+					defer close(release)
+					select {
+					case <-blocked:
+					case <-time.After(3 * time.Second):
+						t.Fatal("actor did not enter registration")
+					}
+					require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-burst"), nil, 0600))
+					waitFor(t, 3*time.Second, "native burst while actor blocked", func() bool { return e.cxCount(t, "burst/finished") == 1 })
+				}()
+			}
+			var op proto.OperationStatus
+			e.w.mustWait(id, &op)
+			require.That(t, op.State == "accepted", op)
+			// Subscribe after the burst to isolate the writer from the peer's
+			// separate patch queue. The turn is still held open.
+			e.finishCodexSteer(t, h, e.w.snapshot(h))
+			require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
+		})
+	}
 }

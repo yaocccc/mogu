@@ -685,10 +685,6 @@ export function openDaemonPanel(): void {
   daemons.panel = true
 }
 
-export function closeDaemonPanel(): void {
-  daemons.panel = false
-}
-
 /** requestPairing asks the switcher to show the pairing form (of a profile, or a new daemon for ''). */
 export function requestPairing(id = ''): void {
   daemons.pairRequest = { id, n: daemons.pairRequest.n + 1 }

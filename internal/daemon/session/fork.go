@@ -16,10 +16,9 @@ import (
 )
 
 // Fork is a separately persisted native v3 session, never a mutation of its
-// source. Entries is omitted when only the durable file was requested.
+// source.
 type Fork struct {
 	ID, Path, Name, Cwd string
-	Entries             json.RawMessage
 	Origin              Header
 }
 
@@ -274,18 +273,11 @@ func (p *ForkPlan) Review() ForkPreview {
 	return v
 }
 
-// CreateFork copies the active branch through the selected user entry's reply,
-// stopping before the next user message. The snapshot comes from get_entries,
-// not the file's last leaf (which may differ after in-memory tree navigation).
-func CreateFork(source, sourceID, cwd, name, selected string, snapshot json.RawMessage) (Fork, error) {
-	p, err := PrepareFork(selected, snapshot)
-	if err != nil {
-		return Fork{}, err
-	}
-	return p.create(source, sourceID, cwd, name, true)
-}
-
-func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries bool) (Fork, error) {
+// create copies the active branch through the selected user entry's reply,
+// stopping before the next user message. The plan's snapshot comes from
+// get_entries, not the file's last leaf (which may differ after in-memory tree
+// navigation).
+func (p *ForkPlan) create(source, sourceID, cwd, name string) (Fork, error) {
 	var out Fork
 	if p == nil || p.selected == "" || len(p.preview.Prefix) == 0 {
 		return out, errors.New("missing validated fork plan")
@@ -330,16 +322,6 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries boo
 	// copied entries, labels, compaction references or extension metadata.
 	nameID := "fork-" + out.ID
 	nameEntry, _ := json.Marshal(map[string]any{"type": "session_info", "id": nameID, "parentId": parent, "timestamp": now.Format(time.RFC3339Nano), "name": name})
-	// Each record was already validated by PreviewFork. Build the RPC view
-	// directly rather than remarshal the entire history. nameID is generated
-	// exclusively from the UUID above and contains no JSON metacharacters.
-	if includeEntries {
-		size := len(nameEntry) + len(nameID) + 32
-		for _, r := range preview.Prefix {
-			size += len(r) + 1
-		}
-		out.Entries = append(make([]byte, 0, size), `{"entries":[`...)
-	}
 	file, err := os.OpenFile(out.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return out, err
@@ -375,19 +357,9 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries boo
 		if err = writeLine(r); err != nil {
 			return out, err
 		}
-		if includeEntries {
-			out.Entries = append(out.Entries, r...)
-			out.Entries = append(out.Entries, ',')
-		}
 	}
 	if err = writeLine(nameEntry); err != nil {
 		return out, err
-	}
-	if includeEntries {
-		out.Entries = append(out.Entries, nameEntry...)
-		out.Entries = append(out.Entries, `],"leafId":"`...)
-		out.Entries = append(out.Entries, nameID...)
-		out.Entries = append(out.Entries, '"', '}')
 	}
 	if err = writer.Flush(); err != nil {
 		return out, err

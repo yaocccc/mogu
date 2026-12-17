@@ -95,9 +95,8 @@ func TestCompactUnknownNoReplay(t *testing.T) {
 			}
 			err := <-result
 			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
-			if err := b.Compact(t.Context()); err == nil || r.count(t, "thread/compact/start") != 1 {
-				t.Fatal("allowed another write after unknown delivery", err)
-			}
+			err = b.Compact(t.Context())
+			require.That(t, err != nil && r.count(t, "thread/compact/start") == 1, "allowed another write after unknown delivery", err)
 		})
 	}
 }

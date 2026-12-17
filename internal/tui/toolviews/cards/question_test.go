@@ -65,7 +65,5 @@ func TestQuestionCardWaitingAndErrors(t *testing.T) {
 	item.Text = "用户取消了选择。"
 	require.That(t, strings.Contains(ansi.Strip(visualText(item, 80)), "Cancelled"), "missing legacy cancellation state")
 	item = visualItem("ask_question", map[string]any{"question": "unsafe\u001b[2J", "options": []string{"safe"}}, map[string]any{"answer": "\u001b]52;c;SECRET\u0007custom", "wasCustom": true}, "")
-	if strings.Contains(visualText(item, 80), "\u001b]52") || strings.Contains(visualText(item, 80), "\u001b[2J") {
-		t.Fatal("untrusted terminal escape leaked")
-	}
+	require.That(t, !(strings.Contains(visualText(item, 80), "\u001b]52")) && !(strings.Contains(visualText(item, 80), "\u001b[2J")), "untrusted terminal escape leaked")
 }

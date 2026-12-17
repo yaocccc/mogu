@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMissingIndexWithBackupRefused(t *testing.T) {
@@ -13,9 +15,7 @@ func TestMissingIndexWithBackupRefused(t *testing.T) {
 	s.Close()
 	dir := filepath.Join(root, "sessions")
 	index := filepath.Join(dir, "index.sqlite")
-	if err := os.Rename(index, filepath.Join(dir, "backup-v6-123456789.sqlite")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(index, filepath.Join(dir, "backup-v6-123456789.sqlite")))
 	if s, err := Open(root); err == nil {
 		s.Close()
 		t.Fatal("recreated empty index")

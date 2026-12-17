@@ -66,13 +66,7 @@ func (m *Model) allocTab(cwd string) *tab {
 
 // listedTabs are the open cards: every tab except the unlisted startup draft.
 func (m *Model) listedTabs() []*tab {
-	var out []*tab
-	for _, t := range m.tabs {
-		if !t.unlisted() {
-			out = append(out, t)
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(m.tabs), (*tab).unlisted)
 }
 
 func (m *Model) subscribe(t *tab) tea.Cmd {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Any plugin ID may opt into event bodies per event and post once per such
@@ -64,14 +65,9 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 	end}`)
 	m, tg := tgManager(t, dir)
 	before := m.NotificationGeneration()
-	if err := m.Reload([]string{"alpha", "beta", "observer"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"alpha", "beta", "observer"}))
 	gen := m.NotificationGeneration()
-	if !m.NotificationSubscribed(gen, "turn.completed") || m.NotificationSubscribed(gen, "turn.failed") ||
-		m.NotificationSubscribed(before, "") {
-		t.Fatal("wrong body subscriptions")
-	}
+	require.That(t, m.NotificationSubscribed(gen, "turn.completed") && !m.NotificationSubscribed(gen, "turn.failed") && !m.NotificationSubscribed(before, ""), "wrong body subscriptions")
 	emit := func(gen uint64, input string) {
 		m.EmitNotice(gen, notify.Event{
 			Event: "turn.completed", Backend: "pi", Session: notify.Session{LogicalID: "L"},
@@ -96,13 +92,9 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 		got[by] = r
 	}
 	alpha, beta := got["alpha"], got["beta"]
-	if alpha.url != "https://hooks.example.com/alpha" || beta.url != "https://hooks.example.com/beta" ||
-		alpha.body["input"] != "send" || beta.body["input"] != "send" || alpha.body["source"] != "fixture" {
-		t.Fatalf("expected the Lua-defined requests, got %s %s / %s %s", alpha.url, alpha.raw, beta.url, beta.raw)
-	}
-	if id, _ := alpha.body["id"].(string); id == "" || id != beta.body["id"] || alpha.body["ts"] == nil || alpha.body["ts"] != beta.body["ts"] {
-		t.Fatalf("subscribers saw different events: %s / %s", alpha.raw, beta.raw)
-	}
+	require.Thatf(t, alpha.url == "https://hooks.example.com/alpha" && beta.url == "https://hooks.example.com/beta" && alpha.body["input"] == "send" && beta.body["input"] == "send" && alpha.body["source"] == "fixture", "expected the Lua-defined requests, got %s %s / %s %s", alpha.url, alpha.raw, beta.url, beta.raw)
+	id, _ := alpha.body["id"].(string)
+	require.Thatf(t, id != "" && id == beta.body["id"] && alpha.body["ts"] != nil && alpha.body["ts"] == beta.body["ts"], "subscribers saw different events: %s / %s", alpha.raw, beta.raw)
 	tg.quiet(t)
 }
 
@@ -120,14 +112,10 @@ func TestReloadRetargetsOnlyChangedSubscriber(t *testing.T) {
 	write(t, dir, "config.json", `{"keep":{"url":"https://keep.example.com/a"},"moved":{"url":"https://old.example.com/a"}}`)
 	m, tg := tgManager(t, dir)
 	ids := []string{"keep", "moved"}
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	old := m.NotificationGeneration()
 	write(t, dir, "config.json", `{"keep":{"url":"https://keep.example.com/a"},"moved":{"url":"https://new.example.com/a"}}`)
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	emit := func(gen uint64, input string) {
 		m.EmitNotice(gen, notify.Event{Event: "turn.completed", Turn: &notify.Turn{Input: input}})
 	}
@@ -141,9 +129,7 @@ func TestReloadRetargetsOnlyChangedSubscriber(t *testing.T) {
 	for range len(want) {
 		r := tg.next(t)
 		key := r.body["by"].(string) + "/" + r.body["input"].(string)
-		if want[key] != r.url {
-			t.Fatalf("unexpected delivery %s to %s", key, r.url)
-		}
+		require.Thatf(t, want[key] == r.url, "unexpected delivery %s to %s", key, r.url)
 		delete(want, key)
 	}
 	tg.quiet(t)

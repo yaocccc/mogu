@@ -27,15 +27,11 @@ func switchConnect(m *Model, infos map[string]proto.DaemonInfo, urls map[string]
 	m.opts.Connect = func(dt DaemonTarget) Dialer {
 		*targets = append(*targets, dt)
 		return func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-			address, token := dt.URL, dt.Token
+			address, token, key := dt.URL, dt.Token, dt.URL
 			if dt.Local {
-				address, token = urls["local"], localSwitchCredential
+				address, token, key = urls["local"], localSwitchCredential, "local"
 			}
 			c, err := client.Dial(ctx, address, token)
-			key := address
-			if dt.Local {
-				key = "local"
-			}
 			return c, infos[key], err
 		}
 	}
@@ -90,7 +86,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	rev := a.snapshot.Revision
 
 	dB, urlB := newFakeDaemon(t)
-	dB.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	dB.on(proto.MethodSessionsLive, liveRows())
 	dB.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.ProjectsResult{Projects: []proto.Project{{Name: "bee", Cwd: "/b", LastUsed: 1}}}, nil
 	})
@@ -100,22 +96,14 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	keyB := config.DaemonAliasKey(urlB, false)
 
 	drain(t, m, chooseKey(t, m, keyB))
-	if got, err := config.LastDaemon(); err != nil || got != keyB {
-		t.Fatalf("successful switch not remembered: %q %v", got, err)
-	}
-	if m.daemonKey() != keyB || m.conn == nil || m.conn == connA || connA.Err() == nil {
-		t.Fatalf("not switched: key %q conn %v old err %v", m.daemonKey(), m.conn, connA.Err())
-	}
+	got, err := config.LastDaemon()
+	require.Thatf(t, err == nil && got == keyB, "successful switch not remembered: %q %v", got, err)
+	require.Thatf(t, m.daemonKey() == keyB && m.conn != nil && m.conn != connA && connA.Err() != nil, "not switched: key %q conn %v old err %v", m.daemonKey(), m.conn, connA.Err())
 	require.Thatf(t, len(targets) == 1 && targets[0].URL == urlB && targets[0].Token == switchCredential && !targets[0].Local, "dialed %+v", targets)
-	if len(m.tabs) != 1 || m.cur.session != "" || m.opts.Cwd != "/b" || m.cur.cwd != "/b" || m.byHandle("a") != nil || m.info.PID != 9 {
-		t.Fatalf("B scope: tabs %d cur %+v cwd %q", len(m.tabs), m.cur.session, m.opts.Cwd)
-	}
-	if !strings.Contains(m.toast.text, "Switched to Bee") || strings.Contains(m.toast.text, switchCredential) {
-		t.Fatalf("toast %q", m.toast.text)
-	}
-	if s := screen(m); !strings.Contains(s, "Bee") || strings.Contains(s, switchCredential) {
-		t.Fatalf("footer:\n%s", s)
-	}
+	require.Thatf(t, len(m.tabs) == 1 && m.cur.session == "" && m.opts.Cwd == "/b" && m.cur.cwd == "/b" && m.byHandle("a") == nil && m.info.PID == 9, "B scope: tabs %d cur %+v cwd %q", len(m.tabs), m.cur.session, m.opts.Cwd)
+	require.Thatf(t, strings.Contains(m.toast.text, "Switched to Bee") && !strings.Contains(m.toast.text, switchCredential), "toast %q", m.toast.text)
+	mustContain(t, m, "Bee")
+	mustNotContain(t, m, switchCredential)
 	expect(t, dB, proto.MethodSessionsLive, nil)
 	noRequest(t, dA)
 
@@ -124,9 +112,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 		Data: raw(proto.Patch{Session: "a", Revision: rev + 1, Meta: &proto.SessionMeta{}})}}})
 	m.update(wireMsg{gen: genA, closed: true})
 	m.update(localFailure{gen: genA, req: request{method: proto.MethodSessionPrompt}, err: errors.New("late")})
-	if m.conn == nil || m.daemonKey() != keyB || a.snapshot.Revision != rev {
-		t.Fatalf("stale message applied: conn %v key %q rev %d", m.conn, m.daemonKey(), a.snapshot.Revision)
-	}
+	require.Thatf(t, m.conn != nil && m.daemonKey() == keyB && a.snapshot.Revision == rev, "stale message applied: conn %v key %q rev %d", m.conn, m.daemonKey(), a.snapshot.Revision)
 	// Requests now go to B only.
 	flush(dB)
 	drain(t, m, m.history())
@@ -137,23 +123,17 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 
 	// Back to A, the startup daemon (not saved): restored and resubscribed.
 	drain(t, m, chooseKey(t, m, keyA))
-	if m.daemonKey() != keyA || m.conn == nil || m.cur != a || a.editor.Value() != "draft A" || !slices.Equal(tabIDs(m), order) {
-		t.Fatalf("A not restored: key %q cur %v draft %q ids %v/%v", m.daemonKey(), m.cur == a, a.editor.Value(), tabIDs(m), order)
-	}
+	require.Thatf(t, m.daemonKey() == keyA && m.conn != nil && m.cur == a && a.editor.Value() == "draft A" && slices.Equal(tabIDs(m), order), "A not restored: key %q cur %v draft %q ids %v/%v", m.daemonKey(), m.cur == a, a.editor.Value(), tabIDs(m), order)
 	require.Thatf(t, len(targets) == 1, "the startup daemon was not dialed with its own dialer: %+v", targets)
 	var ref proto.SessionRef
 	expect(t, dA, proto.MethodSessionSubscribe, &ref)
 	require.Thatf(t, ref.Session == "a", "resubscribed %q", ref.Session)
-	if !strings.Contains(m.toast.text, "Switched to") || m.opts.Cwd != "/project" {
-		t.Fatalf("toast %q cwd %q", m.toast.text, m.opts.Cwd)
-	}
+	require.Thatf(t, strings.Contains(m.toast.text, "Switched to") && m.opts.Cwd == "/project", "toast %q cwd %q", m.toast.text, m.opts.Cwd)
 	noRequest(t, dB)
 
 	// B again: its parked draft comes back.
 	drain(t, m, chooseKey(t, m, keyB))
-	if m.daemonKey() != keyB || len(m.tabs) != 1 || m.cur.editor.Value() != "draft B" || m.opts.Cwd != "/b" {
-		t.Fatalf("B not restored: %q %q", m.cur.editor.Value(), m.opts.Cwd)
-	}
+	require.Thatf(t, m.daemonKey() == keyB && len(m.tabs) == 1 && m.cur.editor.Value() == "draft B" && m.opts.Cwd == "/b", "B not restored: %q %q", m.cur.editor.Value(), m.opts.Cwd)
 }
 
 // A switch whose daemon cannot be reached keeps retrying and says so once;
@@ -171,25 +151,17 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 	require.NoError(t, config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal))
 	cmd := chooseKey(t, m, keyB)
 	retry := m.update(cmd()) // the immediate dial fails
-	if got, err := config.LastDaemon(); err != nil || got != keyA {
-		t.Fatalf("failed switch replaced last daemon: %q %v", got, err)
-	}
-	if retry == nil || m.conn != nil || !m.link.switching || !strings.Contains(m.toast.text, "Cannot connect") {
-		t.Fatalf("failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
-	}
-	if s := screen(m); !strings.Contains(s, "Connecting to") {
-		t.Fatalf("status:\n%s", s)
-	}
+	got, err := config.LastDaemon()
+	require.Thatf(t, err == nil && got == keyA, "failed switch replaced last daemon: %q %v", got, err)
+	require.Thatf(t, retry != nil && m.conn == nil && m.link.switching && strings.Contains(m.toast.text, "Cannot connect"), "failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
+	mustContain(t, m, "Connecting to")
 	m.openDaemonMenu()
-	if _, _, rows := daemonBox(t, m); !strings.Contains(strings.Join(rows, "\n"), "connecting") {
-		t.Fatalf("card:\n%s", strings.Join(rows, "\n"))
-	}
+	_, _, rows := daemonBox(t, m)
+	require.Thatf(t, strings.Contains(strings.Join(rows, "\n"), "connecting"), "card:\n%s", strings.Join(rows, "\n"))
 	m.closeDaemonMenu()
 
 	drain(t, m, chooseKey(t, m, keyA))
-	if m.conn == nil || m.daemonKey() != keyA || m.cur != a {
-		t.Fatalf("not back on A: %v %q", m.conn, m.daemonKey())
-	}
+	require.Thatf(t, m.conn != nil && m.daemonKey() == keyA && m.cur == a, "not back on A: %v %q", m.conn, m.daemonKey())
 	expect(t, dA, proto.MethodSessionSubscribe, nil)
 	conn := m.conn
 	drain(t, m, retry) // the old retry fires late: dropped by generation
@@ -215,12 +187,10 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 	<-calls
 	require.That(t, m.top() == nil && m.daemonKey() == config.DaemonAliasKey(urlB, false), "pairing did not enter the workspace")
 	require.That(t, m.parked[old] != nil && m.parked[old].cur == cur && cur.editor.Value() == "unsent draft")
-	if tok, err := config.SavedDaemonToken(urlB); err != nil || tok != testCredential {
-		t.Fatalf("credential not saved: %v", err)
-	}
-	if last, err := config.LastDaemon(); err != nil || last != m.daemonKey() {
-		t.Fatalf("did not remember workspace: %q %v", last, err)
-	}
+	tok, err := config.SavedDaemonToken(urlB)
+	require.Thatf(t, err == nil && tok == testCredential, "credential not saved: %v", err)
+	last, err := config.LastDaemon()
+	require.Thatf(t, err == nil && last == m.daemonKey(), "did not remember workspace: %q %v", last, err)
 	dir := os.Getenv(proto.EnvStateDir)
 	filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
 		if err == nil && !e.IsDir() {
@@ -240,16 +210,11 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 	require.NoError(t, config.AddDaemonBookmark("wss://nocred.example/ws"))
 	m.openDaemonMenu()
 	_, _, rows := daemonBox(t, m)
-	if !strings.Contains(strings.Join(rows, "\n"), "needs pairing") {
-		t.Fatalf("status:\n%s", strings.Join(rows, "\n"))
-	}
+	require.Thatf(t, strings.Contains(strings.Join(rows, "\n"), "needs pairing"), "status:\n%s", strings.Join(rows, "\n"))
 	m.closeDaemonMenu()
-	if cmd := chooseKey(t, m, config.DaemonAliasKey("wss://nocred.example/ws", false)); cmd != nil {
-		t.Fatal("dialed without a credential")
-	}
-	if f := pairForm(t, m); f.values[pairFieldAddress] != "wss://nocred.example/ws" || len(targets) != 1 {
-		t.Fatalf("form %+v targets %d", f, len(targets))
-	}
+	require.That(t, chooseKey(t, m, config.DaemonAliasKey("wss://nocred.example/ws", false)) == nil, "dialed without a credential")
+	f := pairForm(t, m)
+	require.Thatf(t, f.values[pairFieldAddress] == "wss://nocred.example/ws" && len(targets) == 1, "form %+v targets %d", f, len(targets))
 }
 
 // A refused credential stops the retries and asks to pair again; pairing
@@ -266,19 +231,14 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	cmd := chooseKey(t, m, keyB)
 	if next := m.update(cmd()); next != nil {
 		if msg := next(); msg != nil {
-			if _, retry := msg.(retryMsg); retry {
-				t.Fatal("retrying a refused credential")
-			}
+			_, retry := msg.(retryMsg)
+			require.That(t, !retry, "retrying a refused credential")
 		}
 	}
-	if m.conn != nil || !m.link.authFailed || !strings.Contains(m.toast.text, "pair again") || strings.Contains(m.toast.text, switchCredential) {
-		t.Fatalf("link %+v toast %q", m.link, m.toast.text)
-	}
+	require.Thatf(t, m.conn == nil && m.link.authFailed && strings.Contains(m.toast.text, "pair again") && !strings.Contains(m.toast.text, switchCredential), "link %+v toast %q", m.link, m.toast.text)
 	saved, err := config.SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == switchCredential, "unauthenticated refusal cleared pairing")
-	if s := screen(m); !strings.Contains(s, "pairing was refused") {
-		t.Fatalf("status:\n%s", s)
-	}
+	mustContain(t, m, "pairing was refused")
 	// The current card offers pairing again.
 	m.openDaemonMenu()
 	st := daemonState(t, m)
@@ -292,9 +252,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	<-calls
 	saved, err = config.SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == testCredential && m.top() == nil, "did not save replacement or close pairing form")
-	if m.conn == nil || m.daemonKey() != keyB || m.link.authFailed {
-		t.Fatalf("not reconnected: %v %+v", m.conn, m.link)
-	}
+	require.Thatf(t, m.conn != nil && m.daemonKey() == keyB && !m.link.authFailed, "not reconnected: %v %+v", m.conn, m.link)
 	expect(t, dB, proto.MethodSessionsLive, nil)
 }
 
@@ -306,9 +264,8 @@ func TestDaemonSwitchLocal(t *testing.T) {
 	focusLive(t, m, dA, "a")
 	m.opts.LocalAddress = func() string { return "" }
 	m.openDaemonMenu()
-	if st := daemonState(t, m); len(st.items) != 0 {
-		t.Fatalf("local offered without a daemon: %+v", st.items)
-	}
+	st := daemonState(t, m)
+	require.Thatf(t, len(st.items) == 0, "local offered without a daemon: %+v", st.items)
 	m.closeDaemonMenu()
 	dL, urlL := newFakeDaemon(t)
 	m.opts.LocalAddress = func() string { return urlL }
@@ -317,17 +274,12 @@ func TestDaemonSwitchLocal(t *testing.T) {
 	switchConnect(m, map[string]proto.DaemonInfo{"local": {PID: 11, StartedAt: 11, DefaultCwd: "/elsewhere"}}, map[string]string{"local": urlL}, &targets)
 	m.openDaemonMenu()
 	_, st, rows := daemonBox(t, m)
-	if len(st.items) != 1 || !st.items[0].local || !strings.Contains(strings.Join(rows, "\n"), "This machine") {
-		t.Fatalf("menu %+v\n%s", st.items, strings.Join(rows, "\n"))
-	}
+	require.Thatf(t, len(st.items) == 1 && st.items[0].local && strings.Contains(strings.Join(rows, "\n"), "This machine"), "menu %+v\n%s", st.items, strings.Join(rows, "\n"))
 	m.closeDaemonMenu()
 	drain(t, m, chooseKey(t, m, config.LocalDaemonAliasKey))
-	if len(targets) != 1 || !targets[0].Local || targets[0].Token != "" || m.daemonKey() != config.LocalDaemonAliasKey || m.launchCwd != "/home/u/work" {
-		t.Fatalf("targets %+v key %q launch %q", targets, m.daemonKey(), m.launchCwd)
-	}
-	if got, err := config.LastDaemon(); err != nil || got != config.LocalDaemonAliasKey {
-		t.Fatalf("local discovery not remembered: %q %v", got, err)
-	}
+	require.Thatf(t, len(targets) == 1 && targets[0].Local && targets[0].Token == "" && m.daemonKey() == config.LocalDaemonAliasKey && m.launchCwd == "/home/u/work", "targets %+v key %q launch %q", targets, m.daemonKey(), m.launchCwd)
+	got, err := config.LastDaemon()
+	require.Thatf(t, err == nil && got == config.LocalDaemonAliasKey, "local discovery not remembered: %q %v", got, err)
 	expect(t, dL, proto.MethodSessionsLive, nil)
 	noRequest(t, dA)
 }

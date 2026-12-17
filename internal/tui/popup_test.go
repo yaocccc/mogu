@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -53,12 +54,8 @@ func TestExtensionDialogAnswers(t *testing.T) {
 		press(t, m, c.keys...)
 		var r proto.DialogResponse
 		expect(t, d, proto.MethodSessionDialog, &r)
-		if r.Session != "a" || r.Dialog != c.dialog.ID || !c.check(r) {
-			t.Fatalf("%s: %+v", c.dialog.ID, r)
-		}
-		if m.cur.ask != nil || m.top() != nil {
-			t.Fatalf("%s: popup still open", c.dialog.ID)
-		}
+		require.Thatf(t, r.Session == "a" && r.Dialog == c.dialog.ID && c.check(r), "%s: %+v", c.dialog.ID, r)
+		require.Thatf(t, m.cur.ask == nil && m.top() == nil, "%s: popup still open", c.dialog.ID)
 		withDialogs(t, m, "a") // daemon removes it
 	}
 }
@@ -136,9 +133,8 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
 	require.That(t, m.top() == nil && m.cur.ask == nil, "unfocused session's dialog popped up")
 	focusTab(m, "a")
-	if p := m.cur.ask; p == nil || p.dialog != "q" {
-		t.Fatal("dialog not shown on focus")
-	}
+	p := m.cur.ask
+	require.That(t, p != nil && p.dialog == "q", "dialog not shown on focus")
 	withDialogs(t, m, "a") // another client answered
 	require.That(t, m.cur.ask == nil, "stale dialog stayed open")
 	// A not-found reply is silent.
@@ -185,15 +181,12 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 		Cancelled bool `json:"cancelled"`
 	}
 	require.That(t, r.Value != nil && json.Unmarshal([]byte(*r.Value), &v) == nil, r)
-	if v.Cancelled || len(v.Answers) != 2 || v.Answers[0].Answers[0] != "blue" || strings.Join(v.Answers[1].Answers, ",") != "cat,hamster" || v.Answers[1].CustomAnswers[0] != "hamster" || !v.Answers[1].Completed {
-		t.Fatal(*r.Value)
-	}
+	require.That(t, !v.Cancelled && len(v.Answers) == 2 && v.Answers[0].Answers[0] == "blue" && strings.Join(v.Answers[1].Answers, ",") == "cat,hamster" && v.Answers[1].CustomAnswers[0] == "hamster" && v.Answers[1].Completed, *r.Value)
 	// Malformed payload falls back to the plain input dialog.
 	withDialogs(t, m, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "bad", Method: "input", Title: askQuestionTitle, Placeholder: "{", Created: time.Now().UnixMilli()})
-	if p := m.cur.ask; p == nil || p.quest != nil || p.kind != kindInput {
-		t.Fatal("malformed questionnaire did not fall back")
-	}
+	p := m.cur.ask
+	require.That(t, p != nil && p.quest == nil && p.kind == kindInput, "malformed questionnaire did not fall back")
 }
 
 func TestModelPanelOnRunningSession(t *testing.T) {
@@ -328,20 +321,14 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			m, d := modelFixture(t)
 			m.logical = true
-			id := "logical-A"
-			if action == "noID" {
-				id = ""
-			}
+			id := render.Variant(action == "noID", "", "logical-A")
 			d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
 				var p proto.SessionsDeleteParams
 				_ = json.Unmarshal(f.Params, &p)
 				if action == "force" && !p.Force {
 					return nil, &proto.Error{Code: proto.CodeBusy}
 				}
-				reason := "logical_session_required"
-				if action == "other" {
-					reason = "unverified_identity"
-				}
+				reason := render.Variant(action == "other", "unverified_identity", "logical_session_required")
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
 			})
 			drain(t, m, m.remove(target{file: "/history", logicalID: id}, false))
@@ -349,9 +336,7 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 			if action == "noID" {
 				expect(t, d, proto.MethodSessionsList, nil)
 			} else if action == "other" {
-				if m.toast.level != levelError || !strings.Contains(m.toast.text, "unverified_identity") {
-					t.Fatal(m.toast)
-				}
+				require.That(t, m.toast.level == levelError && strings.Contains(m.toast.text, "unverified_identity"), m.toast)
 			} else {
 				if action == "force" {
 					press(t, m, key('y'))
@@ -419,24 +404,19 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	untouched := func() {
 		t.Helper()
-		if m.top() != p || len(m.modals) != 1 || m.opts.Theme != orig || m.opts.ThemeName != name || disk() != initial {
-			t.Fatal("preview changed applied preferences or popup")
-		}
+		require.That(t, m.top() == p && len(m.modals) == 1 && m.opts.Theme == orig && m.opts.ThemeName == name && disk() == initial, "preview changed applied preferences or popup")
 	}
 	// Browsing previews on the whole client, never on disk.
 	previewing := func(i int) {
 		t.Helper()
 		o := p.options[p.visible()[i]]
-		if p.selected != i || m.top() != p || m.opts.ThemeName != o.value || m.opts.Theme == orig || disk() != initial || m.opts.Theme.MessageStyle != config.MessageStyle3 {
-			t.Fatalf("not previewing %q: %q", o.value, m.opts.ThemeName)
-		}
+		require.Thatf(t, p.selected == i && m.top() == p && m.opts.ThemeName == o.value && m.opts.Theme != orig && disk() == initial && m.opts.Theme.MessageStyle == config.MessageStyle3, "not previewing %q: %q", o.value, m.opts.ThemeName)
 	}
 	_, g := m.renderPopup(p, 100, 28)
 	press(t, m, key(tea.KeyDown))
 	previewing(1)
-	if rows, _ := m.renderPopup(p, 100, 28); !strings.Contains(rows[0], "\x1b[38;2;") {
-		t.Fatal("the list is not drawn in the previewed palette")
-	}
+	rows, _ := m.renderPopup(p, 100, 28)
+	require.That(t, strings.Contains(rows[0], "\x1b[38;2;"), "the list is not drawn in the previewed palette")
 	drain(t, m, m.wheel(tea.Mouse{Button: tea.MouseWheelDown}))
 	require.That(t, p.selected != 1, "wheel did not browse")
 	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY+2))
@@ -451,9 +431,7 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	candidate, _ := p.chosen()
 	press(t, m, key(tea.KeyEnter))
-	if m.top() != p || m.opts.ThemeName != candidate.value || config.ThemeName() != candidate.value || disk() == initial || m.opts.Theme.MessageStyle != config.MessageStyle3 {
-		t.Fatal("confirmation did not apply and persist selection independently of message style")
-	}
+	require.That(t, m.top() == p && m.opts.ThemeName == candidate.value && config.ReadPreferences().ThemeName() == candidate.value && disk() != initial && m.opts.Theme.MessageStyle == config.MessageStyle3, "confirmation did not apply and persist selection independently of message style")
 }
 
 func TestHelpUsesEffectiveKeys(t *testing.T) {

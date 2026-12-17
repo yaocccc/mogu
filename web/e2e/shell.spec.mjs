@@ -9,7 +9,7 @@
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, env, pickWidth, send, shot, poll } from './helpers.mjs'
+import { assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -72,8 +72,7 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
       }
     },
   }))
-  await send(page, 'hi shell')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi shell')
   await page.waitForTimeout(400)
   armed = true
   await page.reload()
@@ -92,45 +91,26 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
   return { context, page, errors }
 }
 
-/** Edges of the message column's content box and of the composer column. */
-async function columns(page) {
-  return page.evaluate(() => {
-    const box = (sel) => {
-      const el = document.querySelector(sel)
-      if (!el) return null
-      const r = el.getBoundingClientRect()
-      const s = getComputedStyle(el)
-      return { left: r.left, right: r.right, text: r.width - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) }
-    }
-    return { messages: box('[data-testid="transcript-column"]'), composer: box('[data-testid="composer-column"]') }
-  })
-}
-
-function aligned(c, what) {
-  assert.ok(c.messages && c.composer, what + ': missing column ' + JSON.stringify(c))
-  assert.ok(Math.abs(c.messages.left - c.composer.left) <= 1 && Math.abs(c.messages.right - c.composer.right) <= 1, what + ': edges differ ' + JSON.stringify(c))
-}
-
 const pageOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
 
 test('conversation width: 900 by default, 760 and 1200 from Settings, aligned with the composer', async () => {
   const { context, page, errors } = await sample()
   const shots = []
-  let c = await columns(page)
-  aligned(c, '900')
+  let c = await contentColumns(page)
+  assertColumnsAligned(c, '900')
   assert.ok(Math.abs(c.messages.text - 900) <= 1, 'default text width ' + c.messages.text)
   shots.push(await shot(page, 'shell-width-900'))
   // 760: exactly; 1200: as wide as the main column allows (it is narrower
   // than 1200 + padding at 1440 with the sidebar), never wider than 1200.
   await pickWidth(page, 760)
-  await poll(async () => Math.abs((await columns(page)).messages.text - 760) <= 1, 4000, 'timed out waiting for width 760')
-  aligned(await columns(page), '760')
+  await poll(async () => Math.abs((await contentColumns(page)).messages.text - 760) <= 1, 4000, 'timed out waiting for width 760')
+  assertColumnsAligned(await contentColumns(page), '760')
   shots.push(await shot(page, 'shell-width-760'))
   await pickWidth(page, 1200)
-  await poll(async () => (await columns(page)).messages.text > 1000, 4000, 'timed out waiting for width 1200')
-  c = await columns(page)
+  await poll(async () => (await contentColumns(page)).messages.text > 1000, 4000, 'timed out waiting for width 1200')
+  c = await contentColumns(page)
   assert.ok(c.messages.text <= 1200, 'wider than 1200: ' + c.messages.text)
-  aligned(c, '1200')
+  assertColumnsAligned(c, '1200')
   shots.push(await shot(page, 'shell-width-1200'))
   assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:columnWidth')), '1200')
   // Saved: a reload keeps 1200.
@@ -151,7 +131,7 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
   // A narrow window: no sideways scrolling, still aligned.
   await page.setViewportSize({ width: 900, height: 900 })
   await page.waitForTimeout(200)
-  aligned(await columns(page), 'tablet')
+  assertColumnsAligned(await contentColumns(page), 'tablet')
   assert.ok((await pageOverflow(page)) <= 0, 'page scrolls sideways at 900')
   shots.push(await shot(page, 'shell-tablet'))
   assert.deepEqual(errors, [])
@@ -227,8 +207,7 @@ test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tabl
 test('top bar: sidebar toggle, working directory, session menu, connection status', async () => {
   const { context, page, errors } = await site.open()
   const shots = []
-  await send(page, 'hi header')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi header')
   const header = page.getByTestId('main-header')
   // The sidebar has its own two-line project header.
   const heights = await page.evaluate(() => [document.querySelector('[data-testid="main-header"]').getBoundingClientRect().height, document.querySelector('[data-testid="project-button"],[data-testid="project-setup"]').parentElement.getBoundingClientRect().height])
@@ -356,8 +335,7 @@ test('panes: drag to resize, double-click to reset, keys', async () => {
   assert.equal(Math.round(await sidebarWidth()), 288)
 
   // The details pane: drag wider, double-click back to 440.
-  await send(page, 'hi panes')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi panes')
   const transcript = page.getByTestId('transcript')
   const group = transcript.getByTestId('tool-group-toggle').first()
   if ((await group.getAttribute('aria-expanded')) !== 'true') await group.click()

@@ -71,7 +71,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return nil, e
 		}
 	}
-	b.c, e = d.start(ctx, r.CWD)
+	b.c, e = d.start(ctx, r.CWD, false)
 	if e != nil {
 		if r.Resume == nil {
 			// Initialization has no thread side effects, even if its reply was lost.

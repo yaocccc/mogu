@@ -3,13 +3,19 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -57,16 +63,13 @@ func TestSemanticEditNativeAndUnifiedDiff(t *testing.T) {
 		text := visualText(item, 100)
 		mustContainVisual(t, text, "old()", "new()")
 		require.That(t, !strings.Contains(text, "wrong guessed"), "ignored authoritative diff")
-		if !strings.Contains(text, paint(strings.Split(diff, "\n")[len(strings.Split(diff, "\n"))-2], testTheme().Success)) && !strings.Contains(text, "\x1b[") {
-			t.Fatal("missing diff styles")
-		}
+		require.That(t, strings.Contains(text, paint(strings.Split(diff, "\n")[len(strings.Split(diff, "\n"))-2], testTheme().Success)) || strings.Contains(text, "\x1b["), "missing diff styles")
 		item.Error = true
 		text = visualText(item, 100)
 		mustContainVisual(t, text, "Change failed")
 	}
-	if added, removed := diffCounts("--- a/test\n+++ b/test\n@@ -1 +1 @@\n--- removed code\n+++ added code"); added != 1 || removed != 1 {
-		t.Fatalf("hunk text confused with file headers: +%d -%d", added, removed)
-	}
+	added, removed := diffCounts("--- a/test\n+++ b/test\n@@ -1 +1 @@\n--- removed code\n+++ added code")
+	require.Thatf(t, added == 1 && removed == 1, "hunk text confused with file headers: +%d -%d", added, removed)
 	patch := visualItem("edit", map[string]any{"path": "a.go"}, map[string]any{"patch": "@@ -1 +1 @@\n-old\n+new"}, "changed")
 	mustContainVisual(t, visualText(patch, 80), "split", "1 │ old", "1 │ new")
 }
@@ -169,9 +172,7 @@ func TestSemanticWidthsControlSafetyAndTransparency(t *testing.T) {
 							}
 							continue
 						}
-						if n == "48" || n == "40" || n == "41" || n == "42" || n == "43" || n == "44" || n == "45" || n == "46" || n == "47" || n == "100" || n == "101" || n == "102" || n == "103" || n == "104" || n == "105" || n == "106" || n == "107" {
-							t.Fatalf("background SGR: %s", m[0])
-						}
+						require.Thatf(t, n != "48" && n != "40" && n != "41" && n != "42" && n != "43" && n != "44" && n != "45" && n != "46" && n != "47" && n != "100" && n != "101" && n != "102" && n != "103" && n != "104" && n != "105" && n != "106" && n != "107", "background SGR: %s", m[0])
 					}
 				}
 			})
@@ -182,9 +183,7 @@ func TestSemanticConcurrentHighlightAndCompleteLargeOutput(t *testing.T) {
 	source := strings.Repeat("const retained = '中文';\n", 12000) + "FINAL_CONTENT_MARKER"
 	item := visualItem("write", map[string]any{"path": "large.ts", "content": source}, nil, "done")
 	text := ansi.Strip(strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, 80), "\n"))
-	if strings.Count(text, "const retained") != 9 || !strings.Contains(text, "FINAL_CONTENT_MARKER") || !strings.Contains(text, "11991 earlier lines hidden") {
-		t.Fatal("large saved output tail was not rendered correctly")
-	}
+	require.That(t, strings.Count(text, "const retained") == 9 && strings.Contains(text, "FINAL_CONTENT_MARKER") && strings.Contains(text, "11991 earlier lines hidden"), "large saved output tail was not rendered correctly")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Go(func() {
@@ -197,4 +196,273 @@ func TestSemanticConcurrentHighlightAndCompleteLargeOutput(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestBashCompactCard(t *testing.T) {
+	command := "git -C .worker-question-demo status --short"
+	item := visualItem("bash", map[string]any{"command": command, "timeout": 10}, nil, "")
+	for _, width := range []int{80, 160} {
+		rows := toolBody(item, testTheme(), Options{ExpandTools: true}, width)
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		mustHave(t, plain, command+" (Timeout: 10)", "(no output)")
+		for _, bad := range []string{"1 │", "Parameters", "Result"} {
+			require.Thatf(t, !strings.Contains(plain, bad), "unwanted %q: %s", bad, plain)
+		}
+		require.That(t, ansi.StringWidth(rows[1]) == ansi.StringWidth(command+" (Timeout: 10)")+4, "bash frame did not shrink to command width")
+	}
+	detail := bashDetailRows(item, testTheme(), 100)
+	require.That(t, strings.Contains(detail[0], paint("(Timeout: 10)", visualDim(testTheme()))), "parameters are not dim-colored on the command row")
+	for _, width := range []int{1, 8, 20, 40} {
+		checkWidth(t, strings.Join(bashDetailRows(item, testTheme(), width), "\n"), width)
+	}
+	item = visualItem("bash", map[string]any{"command": "pwd"}, nil, "")
+	plain := ansi.Strip(strings.Join(bashDetailRows(item, testTheme(), 80), "\n"))
+	require.That(t, plain == "pwd\n\n(no output)", plain)
+}
+
+func TestBashOutputHeadLimit(t *testing.T) {
+	for _, output := range []string{strings.Repeat("line\n", 20) + "HIDDEN_TAIL", strings.Repeat("界", 300) + "HIDDEN_TAIL"} {
+		item := visualItem("bash", map[string]any{"command": "echo test"}, nil, output)
+		rows := bashDetailRows(item, testTheme(), 30)
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		require.That(t, !strings.Contains(plain, "HIDDEN_TAIL") && strings.Contains(plain, "… (truncated)"), plain)
+		require.Thatf(t, len(rows) <= 2+bashOutputRows+1, "too many output rows: %d", len(rows))
+		require.That(t, item.Text == output, "saved output was changed")
+	}
+	item := visualItem("bash", map[string]any{"command": "echo test"}, nil, strings.Repeat("line\n", bashOutputRows))
+	require.That(t, !strings.Contains(strings.Join(bashDetailRows(item, testTheme(), 30), "\n"), "truncated"), "exactly eight lines marked truncated")
+	for _, width := range []int{1, 2, 4, 8, 20, 40} {
+		checkWidth(t, strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, width), "\n"), width)
+	}
+}
+
+func codemodeFixture() view.Item {
+	return view.Item{ID: "cm1", Role: "tool", ToolName: "codemode", HasResult: true, EstimatedTokens: 5400,
+		Arguments: json.RawMessage(`{"code":"const r = await tools.read({path: \"src/main.go\"});\ntext(r);"}`),
+		Details:   json.RawMessage(`{"calls":[{"id":0,"name":"read","args":"{\"path\":\"src/main.go\",\"offset\":1}","status":"ok","durationMs":409},{"id":1,"name":"bash","args":"{\"command\":\"pwd\"}","status":"running"}],"execution":{"internal":"not a display dump"}}`),
+		Text:      "Script completed\nWall time 0.5 seconds\nOutput:\n\nUSER_RETURNED_TEXT"}
+}
+func TestCodemodeScreenshotTraceAndTitle(t *testing.T) {
+	item := codemodeFixture()
+	theme := testTheme()
+	rows := toolBody(item, theme, Options{ExpandTools: true}, 100)
+	raw := strings.Join(rows, "\n")
+	plain := ansi.Strip(raw)
+	mustHave(t, plain, "┌─ codemode ≈5.4k tok", "const r = await tools.read", "text(r);", "✓ read", "path: src/main.go", "offset: 1", "409ms", "○ bash", "USER_RETURNED_TEXT")
+	for _, bad := range []string{"JavaScript", "Metadata", "\nResult\n", "Script completed", "1 │", "\"calls\":", "not a display dump", "codemode · result"} {
+		require.Thatf(t, !strings.Contains(plain, bad), "generic/protocol presentation leaked %q", bad)
+	}
+	require.That(t, strings.Contains(rows[1], tokenBadge(5400, theme)), "token title lost deliberate badge color")
+	require.That(t, strings.Contains(raw, paint("read", theme.Accent)) && strings.Contains(raw, paint("✓", theme.Success)), "call name/status colors missing")
+	require.That(t, len(toolBody(item, theme, Options{}, 100)) == 1, "collapsed invocation changed")
+	ordinary := item
+	ordinary.ToolName = "read"
+	ordinary.Text = "hello"
+	require.That(t, strings.Contains(ansi.Strip(strings.Join(toolBody(ordinary, theme, Options{ExpandTools: true}, 100), "\n")), "╭─ read "), "non-codemode frame changed")
+}
+func TestCodemodeErrorsPartialAndReturnedStructures(t *testing.T) {
+	item := codemodeFixture()
+	item.Running = true
+	item.Error = true
+	item.Details = json.RawMessage(`{"calls":[{"name":"edit","args":"{\"path\":\"x.go\"}","status":"error","durationMs":1200,"error":"missing old text\nsecond line"},{"name":"model","args":"small","status":"cancelled","cost":0.00012}],"fullOutputPath":"/tmp/saved-output.txt"}`)
+	item.Text = "Script failed\nWall time 1.2 seconds\nOutput:\n{\"records\":[{\"name\":\"kept-value\"}]}"
+	plain := ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
+	mustHave(t, plain, "✗ edit", "1.2s", "missing old text", "second line", "⊘ model", "$0.00012", "kept-value", "Script failed", "/tmp/saved-output.txt")
+	require.That(t, !strings.Contains(plain, `{"records":`), "returned JSON was dumped instead of structured")
+	item.Details = nil
+	item.Text = "partial explicit output"
+	item.Error = false
+	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
+	require.That(t, strings.Contains(plain, "partial explicit output") && strings.Contains(plain, "○ Running"), "partial output hidden")
+	item.Arguments = json.RawMessage(`{"code":"await tools.read({path:'not-a-trace'});"}`)
+	item.Running = false
+	item.Text = ""
+	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
+	require.That(t, !strings.Contains(plain, "✓ read"), "invented internal call from source")
+	item.Details = json.RawMessage(`{"calls":[{"name":"read","args":"{\"path\":...","status":"running"},null]}`)
+	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
+	require.That(t, strings.Contains(plain, "incomplete preview") && strings.Contains(plain, "entry unavailable"), "malformed trace not explained")
+}
+func TestCodemodeWidthsAndTerminalSafety(t *testing.T) {
+	item := codemodeFixture()
+	source := "const 界 = '👩‍💻';\n\ttext(界);\x1b]52;c;ATTACK\x07"
+	item.Arguments, _ = json.Marshal(map[string]string{"code": source})
+	item.Details, _ = json.Marshal(map[string]any{"calls": []any{map[string]any{"name": "read\x1b[2J", "args": "{\"path\":\"中文.go\"}", "status": "error", "durationMs": 409, "error": "bad\x1b]0;ATTACK\x07"}}})
+	for width := 1; width <= 132; width++ {
+		body := strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, width), "\n")
+		checkWidth(t, body, width)
+		require.Thatf(t, !strings.Contains(body, "ATTACK") && !strings.Contains(body, "\x1b]") && !strings.Contains(body, "\x1b[2J"), "hostile terminal command leaked at width %d", width)
+		require.That(t, !strings.Contains(body, "\x1b[48;"), "background fill")
+	}
+}
+
+func TestFileChangeResults(t *testing.T) {
+	theme := testTheme()
+	item := view.Item{ID: "f", Role: "tool", ToolName: "fileChange", HasResult: true, Text: "Completed · 3 files", Details: json.RawMessage(`{"status":"completed","summary":true,"future":"kept"}`), Arguments: json.RawMessage(`[
+		{"path":"new.md","kind":{"type":"add"},"diff":"+ real content\n12 words\n"},
+		{"path":"old.go","kind":{"type":"update","move_path":"new.go"},"diff":"@@ -5 +5 @@\n-old\n+new\n\nMoved to: new.go"},
+		{"path":"gone","kind":{"type":"delete"},"diff":"- real content\n\u001b]52;c;payload\u0007safe"}
+	]`)}
+	require.That(t, toolActivityDefaultExpanded(item) && !genericTool("fileChange") && strings.Contains(toolPreview(item), "new.md"), "fileChange folding")
+	rows := func(full bool, width int) string {
+		t.Helper()
+		var got []string
+		if full {
+			got = ToolResultRows(item, theme, width)
+		} else {
+			got = toolBody(item, theme, Options{ExpandTools: true}, width)
+		}
+		checkRowsWidth(t, got, width)
+		text := ansi.Strip(strings.Join(got, "\n"))
+		require.That(t, !strings.Contains(text, "payload") && !strings.Contains(text, "Moved to:") && !strings.Contains(text, "Completed · 3 files"), text)
+		return text
+	}
+	for _, full := range []bool{false, true} {
+		for _, w := range []int{1, 9, 27, 80} {
+			text := rows(full, w)
+			if w != 80 {
+				continue
+			}
+			mustHave(t, text, "Changes applied", "Add · new.md", "+2 −0", "+ real content", "12 words", "Move · old.go → new.go", "+1 −1", "Delete · gone", "- real content", "safe")
+			require.That(t, strings.Contains(text, "kept") == full, "unrecognized metadata should survive in the inspector")
+		}
+	}
+	item.Error = true
+	item.Details = json.RawMessage(`{"status":"declined"}`)
+	item.Text = "explicit error"
+	theme.Language = i18n.Chinese
+	for _, full := range []bool{false, true} {
+		text := rows(full, 80)
+		require.That(t, strings.Contains(text, "已拒绝") && strings.Contains(text, "explicit error") && !strings.Contains(text, "已应用") && strings.Contains(text, "12 words") == full, text)
+	}
+	item.Arguments = json.RawMessage(`[{"path":"legacy","diff":"-before\n+after"}]`)
+	item.Details = nil
+	item.Text, item.Error = "", false
+	require.That(t, strings.Contains(rows(true, 80), "legacy  +1 −1") && strings.Contains(rows(false, 80), "after"), "legacy path + diff")
+	item.Running, item.HasResult = true, false
+	item.Arguments = json.RawMessage("[]")
+	item.Details = json.RawMessage(`{"deferred":true}`)
+	require.That(t, strings.Contains(rows(true, 80), "大补丁") && strings.Contains(rows(false, 80), "预览"), "large live patch")
+}
+
+func TestResultTablesAndNarrowFallback(t *testing.T) {
+	for _, name := range []string{"unknown", "mcp.inventory.list"} {
+		item := visualItem(name, nil, nil, `[{"name":"東京","count":2},{"name":"Paris","count":3}]`)
+		wide := ansi.Strip(visualText(item, 80))
+		mustContainVisual(t, wide, "Count", "Name", "東京", "Paris", "─┼─")
+		for _, width := range []int{1, 5, 12, 20, 80} {
+			rendered := visualText(item, width)
+			checkWidth(t, rendered, width)
+		}
+		narrow := ansi.Strip(visualText(item, 12))
+		require.Thatf(t, !strings.Contains(narrow, "─┼─"), "table did not fall back: %s", narrow)
+		mustContainVisual(t, strings.Join(strings.Fields(narrow), ""), "Paris", "東京")
+	}
+}
+
+func TestResultTableLosslessFallbacks(t *testing.T) {
+	for _, payload := range []string{
+		`[{"a":1,"b":"line\nbreak"},{"a":2,"b":"plain"}]`,
+		`[{"a":1,"b":{"nested":true}},{"a":2,"b":{}}]`,
+		`[{"a":1,"b":2},{"a":3,"c":4}]`,
+		`[{"data":"SECRET","mimeType":"image/png"},{"data":"SECRET","mimeType":"image/png"}]`,
+	} {
+		text := ansi.Strip(visualText(visualItem("mcp.any", nil, nil, payload), 100))
+		require.Thatf(t, !strings.Contains(text, "─┼─") && !strings.Contains(text, "SECRET"), "unsafe table: %s", text)
+	}
+	item := visualItem("mcp.any", nil, nil, `[{"name":"\u001b]52;c;SECRET\u0007safe","ok":true},{"name":"normal","ok":false}]`)
+	text := visualText(item, 100)
+	require.That(t, !strings.Contains(text, "\x1b]52"), "untrusted terminal control retained")
+	malformed := visualItem("unknown", nil, nil, `{"unfinished":`)
+	mustContainVisual(t, visualText(malformed, 80), `{"unfinished":`)
+}
+
+func TestUsefulResultSynopsis(t *testing.T) {
+	cases := []struct {
+		item view.Item
+		want string
+	}{
+		{visualItem("mcp.any", nil, nil, `{"count":12,"items":[1,2]}`), "Count: 12 · Items: 2 items"},
+		{visualItem("mcp.any", nil, nil, "first\nsecond\nthird"), "first · 3 lines"},
+		{visualItem("mcp.any", nil, nil, ""), "Empty result"},
+		{view.Item{ToolName: "unknown", Running: true}, "Waiting for output"},
+		{view.Item{ToolName: "unknown", Error: true}, "Failed · no error output"},
+		{visualItem("mcp.any", nil, nil, `{"data":"SECRET","mimeType":"image/png"}`), "Image attachment · image/png"},
+	}
+	for _, tc := range cases {
+		preview := toolPreview(tc.item)
+		require.Thatf(t, strings.Contains(preview, tc.want) && !strings.Contains(preview, "SECRET"), "preview %q, want %q", preview, tc.want)
+	}
+	failed := visualItem("edit", map[string]any{"path": "x.go", "oldText": "a", "newText": "b"}, nil, `{"error":"denied","status":"failed"}`)
+	failed.Error = true
+	mustContainVisual(t, toolPreview(failed), "denied")
+	failed.Text = ""
+	mustContainVisual(t, toolPreview(failed), "Failed · no error output")
+}
+
+// Keep the previous concatenating implementation as a small-input oracle for
+// exact ANSI, blank-line and trailing-newline behavior, not as production code.
+func concatenatedHighlight(source, path, language string, theme config.Theme) []string {
+	source = cleanCode(source)
+	lexer := lexers.Get(language)
+	if language == "" {
+		lexer = lexers.Match(filepath.Base(path))
+	}
+	if lexer == nil || len(source) > 256<<10 {
+		return strings.Split(source, "\n")
+	}
+	iterator, err := chroma.Coalesce(lexer).Tokenise(nil, source)
+	if err != nil {
+		return strings.Split(source, "\n")
+	}
+	rows := []string{""}
+	for token := iterator(); token != chroma.EOF; token = iterator() {
+		for i, part := range strings.Split(token.Value, "\n") {
+			if i > 0 {
+				rows = append(rows, "")
+			}
+			rows[len(rows)-1] += paint(part, visualTokenColor(token.Type, theme))
+		}
+	}
+	return rows
+}
+
+func TestHighlightBuilderPreservesOutput(t *testing.T) {
+	for _, tc := range []struct{ source, path, language string }{
+		{"", "empty.go", ""},
+		{"\n\n", "empty.js", ""},
+		{"const x = 1;\n\n// 中文 e\u0301 👩‍💻\nconsole.log(x);\n", "code.js", ""},
+		{"def f(x):\r\n\treturn x + 1\r\n", "", "python"},
+		{strings.Repeat("x+=1;", 400), "code.js", ""},
+		{"plain\n\ntext\n", "unknown.extension", ""},
+		{strings.Repeat("a", 256<<10+1), "large.js", ""},
+	} {
+		got := highlightedLines(tc.source, tc.path, tc.language, testTheme())
+		want := concatenatedHighlight(tc.source, tc.path, tc.language, testTheme())
+		require.Thatf(t, reflect.DeepEqual(got, want), "highlight output changed for path=%q language=%q length=%d", tc.path, tc.language, len(tc.source))
+	}
+}
+
+func BenchmarkHighlightSingleLine(b *testing.B) {
+	for _, size := range []int{2048, 8192, 32768} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			source := strings.Repeat("x+=1;", size/5)
+			b.SetBytes(int64(len(source)))
+			b.ReportAllocs()
+			for b.Loop() {
+				require.That(b, len(highlightedLines(source, "code.js", "", testTheme())) == 1, "unexpected line break")
+			}
+		})
+	}
+}
+
+func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"\x1b[31mA\x1b[0m\tB", "A   B"},
+		{"中\t界\tX\r\n\te\u0301\t", "中  界  X\n    e\u0301   "},
+		{"\x1b]8;;https://example.test\aabc\x1b]8;;\a\tX", "abc X"},
+	} {
+		got := cleanCode(tc.source)
+		require.Thatf(t, got == tc.want, "cleanCode(%q) = %q, want %q", tc.source, got, tc.want)
+	}
 }

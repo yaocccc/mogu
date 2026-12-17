@@ -36,7 +36,9 @@ func resolveTarget(address, token string) (client.Target, error) {
 // An empty credential here means only the saved pairing for this exact URL.
 // Never consult the environment or local discovery for a restored address.
 func remoteTarget(address, token string) (client.Target, error) {
-	if !remoteTransportAllowed(address) {
+	// wss://, or ws:// only to a literal loopback address or "localhost" (an
+	// SSH tunnel's local end) or to a private IPv4 literal.
+	if !client.AddressAllowed(address) {
 		return client.Target{}, errRemoteTransport
 	}
 	if token == "" {
@@ -52,11 +54,4 @@ func remoteTarget(address, token string) (client.Target, error) {
 		return client.Target{}, errRemoteToken
 	}
 	return client.Target{URL: address, Token: token}, nil
-}
-
-// remoteTransportAllowed accepts wss://, and ws:// only to a literal
-// loopback address or "localhost" (an SSH tunnel's local end) or to a private
-// IPv4 literal: the same check as the client.
-func remoteTransportAllowed(address string) bool {
-	return client.AddressAllowed(address)
 }

@@ -288,11 +288,10 @@ function entries(p: Page, m: Obj, key: string, label: string, titleKey: string, 
 export const webSearch = webPage(['Search', '搜索'], (p, args, d) => {
   const queries = t('Queries', '查询')
   if (!p.field(d, 'queries', queries) && !p.field(args, 'queries', queries)) p.field(args, 'query', t('Query', '查询'))
-  meta(p, d, 'queryCount', t('Queries', '查询数'))
-  meta(p, d, 'successfulQueries', t('Succeeded', '成功'))
-  meta(p, d, 'totalResults', t('Results', '结果数'))
-  meta(p, d, 'searchId', t('Search ID', '搜索 ID'))
-  meta(p, d, 'fetchId', t('Content ID', '内容 ID'))
+  metaFields(p, d, [
+    ['queryCount', 'Queries', '查询数'], ['successfulQueries', 'Succeeded', '成功'], ['totalResults', 'Results', '结果数'],
+    ['searchId', 'Search ID', '搜索 ID'], ['fetchId', 'Content ID', '内容 ID'],
+  ])
   p.field(d, 'queryProviders', t('Providers by query', '各查询的服务商'))
   entries(p, d, 'curatedQueries', t('Curated queries', '整理后的查询'), 'query')
   truncation(p, d)
@@ -312,16 +311,14 @@ export const fetchContent = webPage(['Fetch', '抓取'], (p, args, d) => {
 
 export const sourceCheck = webPage(['Source check', '来源核查'], (p, args, d) => {
   p.field(args, 'claim', t('Claim', '论断'))
-  meta(p, d, 'responseId', t('Research ID', '研究 ID'))
-  meta(p, d, 'sourceCount', t('Sources', '来源数'))
-  meta(p, d, 'passageCount', t('Passages', '段落数'))
-  meta(p, d, 'searchCount', t('Searches', '搜索数'))
+  metaFields(p, d, [
+    ['responseId', 'Research ID', '研究 ID'], ['sourceCount', 'Sources', '来源数'],
+    ['passageCount', 'Passages', '段落数'], ['searchCount', 'Searches', '搜索数'],
+  ])
   const artifact = obj(d.artifact)
   if (artifact) {
     const a = { ...artifact }
-    meta(p, a, 'id', t('Artifact ID', '产物 ID'))
-    meta(p, a, 'query', t('Research query', '研究查询'))
-    meta(p, a, 'provider', t('Provider', '服务商'))
+    metaFields(p, a, [['id', 'Artifact ID', '产物 ID'], ['query', 'Research query', '研究查询'], ['provider', 'Provider', '服务商']])
     entries(p, a, 'claims', t('Assessments', '评估'), 'claim')
     p.field(a, 'summary', t('Summary', '摘要'))
     entries(p, a, 'sources', t('Sources', '来源'), 'title', 'url')

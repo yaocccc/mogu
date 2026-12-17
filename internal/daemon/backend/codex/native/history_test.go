@@ -54,24 +54,15 @@ func TestProjection(t *testing.T) {
 	require.NoError(t, e)
 	full, e := h.Project(driver.Span{})
 	require.NoError(t, e)
-	if len(full.Items) != 9 || len(full.ItemEntries) != len(full.Items) || full.MessageCount != 9 || len(full.History.Records) != 9 || !full.History.Compacted {
-		t.Fatalf("projection count=%d", full.MessageCount)
-	}
+	require.Thatf(t, len(full.Items) == 9 && len(full.ItemEntries) == len(full.Items) && full.MessageCount == 9 && len(full.History.Records) == 9 && full.History.Compacted, "projection count=%d", full.MessageCount)
 	for n, r := range full.History.Records {
 		v := full.Items[n]
-		if r.ID != full.ItemEntries[n] || v.ID != r.ID || v.MessageIndex != n+1 || n > 0 && r.Parent != full.Items[n-1].ID {
-			t.Fatalf("unstable ownership at %d", n)
-		}
+		require.Thatf(t, r.ID == full.ItemEntries[n] && v.ID == r.ID && v.MessageIndex == n+1 && (n == 0 || r.Parent == full.Items[n-1].ID), "unstable ownership at %d", n)
 	}
-	if full.Items[0].Images[0].Data != "YWJj" || !strings.Contains(full.Items[0].Text, "[local image]") || full.History.Records[0].Text != "question" || full.Items[1].Thinking != "summary" || full.History.Records[1].Text != "" {
-		t.Fatal("image or reasoning projection")
-	}
-	if v := full.Items[2]; v.ToolID != v.ID || !v.HasResult || v.Text != "output" || string(v.Arguments) != `{"command":"pwd"}` || full.History.Records[2].Text != "" {
-		t.Fatal("tool projection")
-	}
-	if !full.Items[5].Error || !strings.Contains(string(full.Items[5].Arguments), "+new") || !full.Items[8].Error || full.Items[8].Text != "Codex turn error" {
-		t.Fatal("error/file projection")
-	}
+	require.That(t, full.Items[0].Images[0].Data == "YWJj" && strings.Contains(full.Items[0].Text, "[local image]") && full.History.Records[0].Text == "question" && full.Items[1].Thinking == "summary" && full.History.Records[1].Text == "", "image or reasoning projection")
+	v := full.Items[2]
+	require.That(t, v.ToolID == v.ID && v.HasResult && v.Text == "output" && string(v.Arguments) == `{"command":"pwd"}` && full.History.Records[2].Text == "", "tool projection")
+	require.That(t, full.Items[5].Error && strings.Contains(string(full.Items[5].Arguments), "+new") && full.Items[8].Error && full.Items[8].Text == "Codex turn error", "error/file projection")
 	serialized, _ := json.Marshal(full)
 	require.That(t, !strings.Contains(string(serialized), "private") && !strings.Contains(string(serialized), "/not-read"), "hidden fields leaked")
 	one, _ := Cursor(k, "a", "1")
@@ -93,9 +84,8 @@ func TestProjection(t *testing.T) {
 		require.That(t, e != nil || (len(p.Items) == 3 && p.Items[0].MessageIndex == 1 && p.History.Records[0].Parent == one), "interval/parent mismatch")
 	}
 	for _, bad := range []driver.Span{{After: other, Through: id}, {After: "missing"}, {Through: "unknown"}, {Fingerprint: first.History.Fingerprint}} {
-		if _, e := h.Project(bad); !errors.Is(e, driver.ErrHistory) {
-			t.Fatal("did not reject", bad)
-		}
+		_, e := h.Project(bad)
+		require.That(t, errors.Is(e, driver.ErrHistory), "did not reject", bad)
 	}
 	full.Items[0].Images[0].Data = "bad"
 	full.Items[2].Arguments[0] = 'z'
@@ -123,12 +113,10 @@ func TestIncompleteRead(t *testing.T) {
 		}
 	}
 	p := strings.Replace(mixedRead, `"turns":`, `"historyMode":"paginated","turns":`, 1)
-	if _, e := DecodeRead(t.Context(), s, k, "/work", []byte(p)); !errors.Is(e, driver.ErrHistory) {
-		t.Fatal("unhydrated paginated read")
-	}
-	if _, e := DecodeHydrated(t.Context(), s, k, "/work", []byte(p)); e != nil {
-		t.Fatal(e)
-	}
+	_, e := DecodeRead(t.Context(), s, k, "/work", []byte(p))
+	require.That(t, errors.Is(e, driver.ErrHistory), "unhydrated paginated read")
+	_, e = DecodeHydrated(t.Context(), s, k, "/work", []byte(p))
+	require.NoError(t, e)
 	const empty = `{"thread":{"id":"th","cwd":"/work","sessionId":"tree","turns":[]}}`
 	h, e := DecodeRead(t.Context(), s, k, "/work", []byte(empty))
 	require.NoError(t, e)
@@ -136,14 +124,12 @@ func TestIncompleteRead(t *testing.T) {
 	require.That(t, e == nil && len(v.Items) == 0 && v.History.Through == "" && h.RootFingerprint() == v.History.Fingerprint, "empty read")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, e := DecodeRead(ctx, s, k, "/work", []byte(empty)); !errors.Is(e, context.Canceled) {
-		t.Fatal(e)
-	}
+	_, e = DecodeRead(ctx, s, k, "/work", []byte(empty))
+	require.That(t, errors.Is(e, context.Canceled), e)
 	wrong := k
 	wrong.Namespace = "other"
-	if _, e := DecodeRead(t.Context(), s, wrong, "/work", []byte(empty)); !errors.Is(e, ErrOwnership) {
-		t.Fatal(e)
-	}
+	_, e = DecodeRead(t.Context(), s, wrong, "/work", []byte(empty))
+	require.That(t, errors.Is(e, ErrOwnership), e)
 }
 func TestScopeIdentity(t *testing.T) {
 	s, k := scopeForTest(t)
@@ -152,33 +138,27 @@ func TestScopeIdentity(t *testing.T) {
 	a, e := NewScope(alias, "")
 	require.That(t, e == nil && a.Namespace() == s.Namespace(), "alias changed scope", e)
 	require.NoError(t, os.Chmod(filepath.Dir(alias), 0777))
-	if _, e := NewScope(alias, ""); e == nil {
-		t.Fatal("trusted an alias in an untrusted directory")
-	}
+	_, e = NewScope(alias, "")
+	require.That(t, e != nil, "trusted an alias in an untrusted directory")
 	foreign, e := NewScope(s.Root(), "other-account")
 	require.That(t, e == nil && foreign.Check(k) != nil, "account alias accepted")
 	require.NoError(t, os.Rename(s.Root(), s.Root()+"-old"))
 	require.NoError(t, os.Mkdir(s.Root(), 0700))
 	require.That(t, s.Check(k) != nil, "replaced root accepted")
 	require.NoError(t, os.Chmod(s.Root(), 0777))
-	if _, e := NewScope(s.Root(), ""); e == nil {
-		t.Fatal("unsafe native root accepted")
-	}
+	_, e = NewScope(s.Root(), "")
+	require.That(t, e != nil, "unsafe native root accepted")
 }
 
 func TestCodexPublicTextForHandoff(t *testing.T) {
 	const body = `[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"},{"type":"unknown","text":"private"}]`
 	_, role, text, err := project(wireItem{Type: "userMessage", Content: json.RawMessage(body)}, "user")
-	if err != nil || role != "user" || text != "question" {
-		t.Fatal("unexpected user history", role, text, err)
-	}
+	require.That(t, err == nil && role == "user" && text == "question", "unexpected user history", role, text, err)
 	answer, private := "answer", "private"
 	var reply wireItem
 	require.NoError(t, json.Unmarshal([]byte(`{"type":"agentMessage","text":"answer","questions":[{"title":"private","options":["private"]}]}`), &reply))
 	_, role, text, err = project(reply, "assistant")
-	if err != nil || role != "assistant" || text != answer {
-		t.Fatal("unexpected assistant history", role, text, err)
-	}
+	require.That(t, err == nil && role == "assistant" && text == answer, "unexpected assistant history", role, text, err)
 	for _, item := range []wireItem{
 		{Type: "reasoning", Summary: []string{private}},
 		{Type: "commandExecution", Command: &private, AggregatedOutput: &private, Status: "completed"},
@@ -187,9 +167,7 @@ func TestCodexPublicTextForHandoff(t *testing.T) {
 		{Type: "plan", Text: &private},
 	} {
 		_, role, text, err = project(item, "other")
-		if err != nil || role == "user" || role == "assistant" || text != "" {
-			t.Fatal("unexpected public text", item.Type, role, text, err)
-		}
+		require.That(t, err == nil && role != "user" && role != "assistant" && text == "", "unexpected public text", item.Type, role, text, err)
 	}
 }
 

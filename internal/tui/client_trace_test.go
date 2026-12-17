@@ -39,9 +39,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 			images := []view.Image{{MimeType: "image/png", Data: "AQID"}}
 			tb.images = slices.Clone(images)
 			_ = screen(m)
-			if tb.doc.LineCount() <= m.lay.bodyHeight {
-				t.Fatalf("fixture does not scroll: %d lines", tb.doc.LineCount())
-			}
+			require.Thatf(t, tb.doc.LineCount() > m.lay.bodyHeight, "fixture does not scroll: %d lines", tb.doc.LineCount())
 			drain(t, m, m.scrollTranscript(-8))
 			_ = screen(m)
 			first := tb.snapshot.Items[0].ID
@@ -91,9 +89,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 			if loss {
 				wantRepairs = 1
 			}
-			if repairs.Load() != wantRepairs || tb != m.cur || tb.logicalID != tr.Final.Meta.LogicalID || tb.editor.Value() != draft || !slices.Equal(tb.images, images) || tb.follow || tb.offset != offset || anchor() != before || slices.ContainsFunc(tb.commands, func(c proto.Command) bool { return c.Name == "expired" }) {
-				t.Fatalf("lost client state: resync=%d offset=%d/%d row=%d/%d", repairs.Load(), tb.offset, offset, anchor(), before)
-			}
+			require.Thatf(t, repairs.Load() == wantRepairs && tb == m.cur && tb.logicalID == tr.Final.Meta.LogicalID && tb.editor.Value() == draft && slices.Equal(tb.images, images) && !tb.follow && tb.offset == offset && anchor() == before && !slices.ContainsFunc(tb.commands, func(c proto.Command) bool { return c.Name == "expired" }), "lost client state: resync=%d offset=%d/%d row=%d/%d", repairs.Load(), tb.offset, offset, anchor(), before)
 			require.That(t, string(raw(tb.snapshot)) == string(raw(tr.Final)), "TUI differs from the independent wire snapshot")
 		})
 	}

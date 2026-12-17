@@ -193,12 +193,10 @@ func TestMultiBackendScannerRecovers(t *testing.T) {
 		}
 	}
 	wait()
-	if x := s.Status()[0]; x.Complete || x.State != "timeout" {
-		t.Fatal(x)
-	}
+	x := s.Status()[0]
+	require.That(t, !x.Complete && x.State == "timeout", x)
 	s.Refresh()
 	wait()
-	if x := s.Status()[0]; !x.Complete || x.State != "available" {
-		t.Fatal(x)
-	}
+	x = s.Status()[0]
+	require.That(t, x.Complete && x.State == "available", x)
 }

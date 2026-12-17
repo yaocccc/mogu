@@ -77,9 +77,7 @@ func BenchmarkIndexedSessionList(b *testing.B) {
 	}
 	check := func(b *testing.B, v proto.SessionsListParams, total, size int) proto.SessionsListResult {
 		r, err := s.logicalList(ctx, v)
-		if err != nil || r.Total != total || len(r.Sessions) != size || r.TitlesPending {
-			b.Fatalf("err=%v total=%d len=%d pending=%t", err, r.Total, len(r.Sessions), r.TitlesPending)
-		}
+		require.Thatf(b, err == nil && r.Total == total && len(r.Sessions) == size && !(r.TitlesPending), "err=%v total=%d len=%d pending=%t", err, r.Total, len(r.Sessions), r.TitlesPending)
 		return r
 	}
 	b.Run("first-page", func(b *testing.B) {

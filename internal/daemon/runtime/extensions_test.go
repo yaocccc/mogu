@@ -87,11 +87,7 @@ func extensionClient(t *testing.T, mode string) (*Client, string) {
 	wire := filepath.Join(root, "wire")
 	t.Setenv("MOGU_EXTENSION_RPC_TEST", mode)
 	t.Setenv("MOGU_EXTENSION_RPC_WIRE", wire)
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	c, err := Start(Config{NoSession: true, Bin: executable, Args: []string{"-test.run=^TestExtensionRPCProcess$", "--"}, Cwd: root, AgentDir: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
+	c := rpcFixtureClient(t, "TestExtensionRPCProcess", Config{NoSession: true, Cwd: root, AgentDir: root})
 	return c, wire
 }
 
@@ -207,29 +203,16 @@ func TestPluginSnapshotOnlyReservedInputsAreHidden(t *testing.T) {
 }
 
 func TestExtensionRPCDiscoveryNeverPromptsWithoutBridge(t *testing.T) {
-	for _, mode := range []string{"absent", "template"} {
+	// A malformed catalog cannot prove absence: callers (idle release) must treat
+	// it as unknown rather than fall back to the native idle signal.
+	for _, mode := range []string{"absent", "template", "catalog-object", "catalog-null", "catalog-commands-null", "catalog-commands-string"} {
 		t.Run(mode, func(t *testing.T) {
 			c, wire := extensionClient(t, mode)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_, err := c.CallExtension(ctx, "example.echo", nil)
-			require.Thatf(t, errors.Is(err, ErrExtensionUnavailable), "err=%v", err)
-			raw, _ := os.ReadFile(wire)
-			require.That(t, !strings.Contains(string(raw), `"type":"prompt"`), "sent unknown command")
-		})
-	}
-}
-
-// A malformed catalog cannot prove absence: callers (idle release) must treat
-// it as unknown rather than fall back to the native idle signal.
-func TestExtensionRPCMalformedCatalogIsNotAbsence(t *testing.T) {
-	for _, mode := range []string{"catalog-object", "catalog-null", "catalog-commands-null", "catalog-commands-string"} {
-		t.Run(mode, func(t *testing.T) {
-			c, wire := extensionClient(t, mode)
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, err := c.CallExtension(ctx, "example.echo", nil)
-			require.Thatf(t, err != nil && !errors.Is(err, ErrExtensionUnavailable), "err=%v", err)
+			absent := mode == "absent" || mode == "template"
+			require.Thatf(t, err != nil && errors.Is(err, ErrExtensionUnavailable) == absent, "err=%v", err)
 			raw, _ := os.ReadFile(wire)
 			require.That(t, !strings.Contains(string(raw), `"type":"prompt"`), "sent unknown command")
 		})
@@ -240,15 +223,13 @@ func TestExtensionRPCCorrelatesConcurrentRepliesAndPreservesNotifications(t *tes
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
+	for i := range 8 {
+		wg.Go(func() {
 			raw, err := c.CallExtension(ctx, "example.echo", i)
 			if err != nil || string(raw) != fmt.Sprint(i) {
 				t.Errorf("reply %d: %s %v", i, raw, err)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	_, err := c.CallExtension(ctx, "example.error", nil)
@@ -284,6 +265,7 @@ func TestExtensionRPCCancellationAndExitCleanPending(t *testing.T) {
 func TestExtensionReplyDoesNotConsumeUnrelatedMessages(t *testing.T) {
 	c := &Client{}
 	for _, raw := range []string{
+		`{"type":"message","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"goui-ext-1\",\"result\":0}"}`,
 		`{"type":"extension_ui_request","method":"notify","message":"ordinary"}`,
 		`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{broken"}`,
 		`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"another-client\",\"result\":0}"}`,
@@ -291,7 +273,5 @@ func TestExtensionReplyDoesNotConsumeUnrelatedMessages(t *testing.T) {
 		require.Thatf(t, !c.extensionReply([]byte(raw)), "consumed %s", raw)
 	}
 	// Our late cancelled response must not become a user-visible JSON notice.
-	if !c.extensionReply([]byte(`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"goui-ext-1\",\"result\":0}"}`)) {
-		t.Fatal("late response leaked")
-	}
+	require.That(t, c.extensionReply([]byte(`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"goui-ext-1\",\"result\":0}"}`)), "late response leaked")
 }

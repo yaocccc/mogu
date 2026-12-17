@@ -36,16 +36,14 @@ func TestCodexContextCache(t *testing.T) {
 	path := filepath.Join(dir, contextCacheFile)
 	data, err := os.ReadFile(path)
 	require.That(t, err == nil && !bytes.Contains(data, []byte("private-")), "missing or unsafe context cache", err)
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
-		t.Fatal("incorrect cache mode", err)
-	}
+	info, err := os.Stat(path)
+	require.That(t, err == nil && info.Mode().Perm() == 0600, "incorrect cache mode", err)
 	s := &Server{}
 	s.contexts.load(dir)
 	h := &handle{s: s}
 	h.installTimeline(timelineProjection{activeKey: k, activeSegment: "now", activeFingerprint: "private-history"})
-	if v := h.state.Stats; v.ContextPercent == nil || *v.ContextPercent != 75 || *v.ContextTokens != 75 || v.ContextWindow != 100 {
-		t.Fatal(v)
-	}
+	v := h.state.Stats
+	require.That(t, v.ContextPercent != nil && *v.ContextPercent == 75 && *v.ContextTokens == 75 && v.ContextWindow == 100, v)
 	for _, fp := range []string{"old", "other", ""} {
 		h.installTimeline(timelineProjection{activeKey: k, activeSegment: "now", activeFingerprint: fp})
 		require.That(t, h.state.Stats.ContextTokens == nil, "stale context", fp)

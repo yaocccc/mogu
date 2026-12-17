@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -73,9 +72,8 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 				t.Fatalf("button %+v not left of the bubble at %d (pane %d)", rect, x, m.lay.mainX)
 			}
 			row := strings.Split(screen(m), "\n")[y]
-			if got := ansi.Cut(row, rect.x, rect.x+rect.w); got != label {
-				t.Fatalf("drawn %q at %d in %q", got, rect.x, row)
-			}
+			got := ansi.Cut(row, rect.x, rect.x+rect.w)
+			require.Thatf(t, got == label, "drawn %q at %d in %q", got, rect.x, row)
 			if s := m.pointerShapeAt(rect.x, rect.y); s != pointerHand {
 				t.Fatal("pointer", s)
 			}
@@ -101,9 +99,7 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 			var o proto.SessionOpenParams
 			expect(t, d, proto.MethodSessionOpen, &o)
 			require.That(t, o.File == "/sessions/f.jsonl", o)
-			if m.cur == src || m.cur.file != "/sessions/f.jsonl" || m.cur.editor.Value() != "" {
-				t.Fatalf("fork tab: %+v", m.cur.file)
-			}
+			require.Thatf(t, m.cur != src && m.cur.file == "/sessions/f.jsonl" && m.cur.editor.Value() == "", "fork tab: %+v", m.cur.file)
 			require.That(t, !src.forking && src.editor.Value() == "my draft" && src.offset == 0 && !src.follow && src.session == "a", "source tab changed")
 			mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
 		})
@@ -111,7 +107,7 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 }
 
 func TestForkButtonHiddenWhereCovered(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.Chinese)
+	m, _, src := forkFixture(t, false, i18n.Chinese)
 	x, y := userHeader(t, m, "first question")
 	visible := func() bool {
 		m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
@@ -154,7 +150,6 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 	if _, _, ok := m.forkTarget(x, y+1); ok {
 		t.Fatal("shown on a draft")
 	}
-	_ = d
 }
 
 func TestForkStaleAndRefusedReplies(t *testing.T) {
@@ -206,12 +201,9 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 			expect(t, d, proto.MethodSessionFork, nil)
 			noRequest(t, d)
 			require.Thatf(t, !src.forking && src.session == "a" && m.cur == src && len(m.tabs) == tabs, "%v: source tab disturbed", c.err)
-			if want := lang.Text(c.en, c.zh); !strings.Contains(m.toast.text, want) {
-				t.Fatalf("%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
-			}
-			if strings.Contains(m.toast.text, "logical session") {
-				t.Fatalf("%s %v: toast leaks daemon detail %q", lang, c.err, m.toast.text)
-			}
+			want := lang.Text(c.en, c.zh)
+			require.Thatf(t, strings.Contains(m.toast.text, want), "%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
+			require.Thatf(t, !(strings.Contains(m.toast.text, "logical session")), "%s %v: toast leaks daemon detail %q", lang, c.err, m.toast.text)
 		}
 	}
 }
@@ -222,16 +214,12 @@ func TestForkLocalRefusals(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = true })
 	drain(t, m, m.requestFork(src, "u2/0"))
 	noRequest(t, d)
-	if src.forking || !strings.Contains(m.toast.text, "still running") {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, !(src.forking) && strings.Contains(m.toast.text, "still running"), m.toast.text)
 	// Disconnecting forgets an in-flight fork and says the result is unknown.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = false })
 	src.forking = true
 	m.disconnected()
-	if src.forking || !strings.Contains(m.toast.text, "fork result is unknown") {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, !(src.forking) && strings.Contains(m.toast.text, "fork result is unknown"), m.toast.text)
 }
 
 func TestLogicalForkOpensChild(t *testing.T) {
@@ -315,9 +303,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	p := m.top()
 	require.Thatf(t, p != nil && p.tag == "fork" && len(p.options) == 2, "popup %+v", p)
-	if p.options[0].label != "第 2 轮 · second question" || p.options[0].detail != "回复：second answer" || p.options[1].value != "u1/0" {
-		t.Fatalf("%+v", p.options)
-	}
+	require.Thatf(t, p.options[0].label == "第 2 轮 · second question" && p.options[0].detail == "回复：second answer" && p.options[1].value == "u1/0", "%+v", p.options)
 	mustContain(t, m, "从某一轮分叉", "第 1 轮 · first question")
 	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionForked{File: "/sessions/f2.jsonl", Cwd: "/project", Turn: 2}, nil
@@ -327,17 +313,12 @@ func TestForkCommandListsTurns(t *testing.T) {
 	expect(t, d, proto.MethodSessionFork, &fp)
 	require.That(t, !fp.AllowLogical && fp.Entry == "u2/0", fp)
 	expect(t, d, proto.MethodSessionOpen, nil)
-	if m.cur.file != "/sessions/f2.jsonl" || src.forking {
-		t.Fatal(m.cur.file)
-	}
+	require.That(t, m.cur.file == "/sessions/f2.jsonl" && !(src.forking), m.cur.file)
 	// A draft says why instead of listing.
 	drain(t, m, m.newDraft())
 	typeText(t, m, "/fork")
 	press(t, m, key(tea.KeyEnter))
-	if m.top() != nil || !strings.Contains(m.toast.text, "草稿无法分叉") {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, m.top() == nil && strings.Contains(m.toast.text, "草稿无法分叉"), m.toast.text)
 	// app.session.fork is unbound by default.
 	require.That(t, len(m.opts.Keys.Keys("app.session.fork")) == 0, "bound by default")
-	_ = time.Second
 }

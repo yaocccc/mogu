@@ -20,17 +20,14 @@ func TestSelectedModelBudgetEvidence(t *testing.T) {
 		require.That(t, e == nil && n == 4000, "per-model window ignored", n, e)
 	}
 	m.ContextWindow = 0
-	if _, e := modelRoom(m, "default", 8192, 96); !errors.Is(e, handoff.Reason("handoff_model_window_unconfirmed")) {
-		t.Fatal("borrowed unrelated model window", e)
-	}
+	_, e := modelRoom(m, "default", 8192, 96)
+	require.That(t, errors.Is(e, handoff.Reason("handoff_model_window_unconfirmed")), "borrowed unrelated model window", e)
 	m.IsDefault = true
-	if n, e := modelRoom(m, "", 8192, 96); e != nil || n != 4000 {
-		t.Fatal("effective default lost", n, e)
-	}
+	n, e := modelRoom(m, "", 8192, 96)
+	require.That(t, e == nil && n == 4000, "effective default lost", n, e)
 	m.InputModalities = nil
-	if _, e := modelRoom(m, "", 8192, 96); !errors.Is(e, handoff.Reason("handoff_model_text_input_unconfirmed")) {
-		t.Fatal("missing modality accepted", e)
-	}
+	_, e = modelRoom(m, "", 8192, 96)
+	require.That(t, errors.Is(e, handoff.Reason("handoff_model_text_input_unconfirmed")), "missing modality accepted", e)
 }
 func TestCodexPagedNonDefaultBudget(t *testing.T) {
 	r := setup(t)
@@ -63,12 +60,10 @@ func TestCodexHandoffImageReadbackReason(t *testing.T) {
 	r := setup(t)
 	in := input("task")
 	in.Images = []driver.Image{{MIMEType: "image/png", Data: "eA=="}}
-	if _, e := r.d.PrefixBudget(t.Context(), r.cwd, in); !errors.Is(e, handoff.Reason("handoff_image_readback_unsupported")) {
-		t.Fatal(e)
-	}
+	_, e := r.d.PrefixBudget(t.Context(), r.cwd, in)
+	require.That(t, errors.Is(e, handoff.Reason("handoff_image_readback_unsupported")), e)
 	in.Images = nil
 	in.Model = "codex-fixture-mini"
-	if _, e := r.d.PrefixBudget(t.Context(), r.cwd, in); !errors.Is(e, handoff.Reason("handoff_model_window_unconfirmed")) {
-		t.Fatal("nondefault with no native window should fail", e)
-	}
+	_, e = r.d.PrefixBudget(t.Context(), r.cwd, in)
+	require.That(t, errors.Is(e, handoff.Reason("handoff_model_window_unconfirmed")), "nondefault with no native window should fail", e)
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -39,27 +40,18 @@ func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
 	}
 	before := h.queuedPreviews()
 	h.snapshot.Meta.QueuedPreviews = before
-	if before["one"].Text != long+"…" || before["one"].ImageCount != 1 || before["two"].Text != "second" {
-		t.Fatalf("bad previews: %+v", before)
-	}
+	require.Thatf(t, before["one"].Text == long+"…" && before["one"].ImageCount == 1 && before["two"].Text == "second", "bad previews: %+v", before)
 	data, err := json.Marshal(proto.SessionMeta{QueuedPreviews: before})
-	if err != nil || strings.Contains(string(data), "attachment") || strings.Contains(string(data), "tail") {
-		t.Fatal("metadata included more than the preview", err)
-	}
+	require.That(t, err == nil && !strings.Contains(string(data), "attachment") && !strings.Contains(string(data), "tail"), "metadata included more than the preview", err)
 	h.routes.sending = h.popRoute(0)
-	if len(h.queuedPreviews()) != 1 || len(before) != 2 || h.routes.sending.v.Text != long+"tail" {
-		t.Fatal("dispatch changed the old view or the original input")
-	}
+	require.That(t, len(h.queuedPreviews()) == 1 && len(before) == 2 && h.routes.sending.v.Text == long+"tail", "dispatch changed the old view or the original input")
 	h.popRoute(0)
-	if h.queuedPreviews() != nil {
-		t.Fatal("retained preview after dequeue")
-	}
+	require.That(t, h.queuedPreviews() == nil, "retained preview after dequeue")
 	// Queue size alone cannot identify an unchanged queue.
 	h.routes.queue = []*routeInput{
 		{op: catalog.Operation{ID: "two"}, v: proto.SubmitParams{Text: "second"}},
 		{op: catalog.Operation{ID: "three"}, v: proto.SubmitParams{Text: "third"}},
 	}
-	if next := h.queuedPreviews(); len(next) != 2 || next["three"].Text != "third" || before["one"].Text != long+"…" {
-		t.Fatal("stale queue membership or overwritten snapshot", next)
-	}
+	next := h.queuedPreviews()
+	require.That(t, len(next) == 2 && next["three"].Text == "third" && before["one"].Text == long+"…", "stale queue membership or overwritten snapshot", next)
 }

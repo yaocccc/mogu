@@ -330,10 +330,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	divider := ""
 	detailWidth := width
 	if d.split() {
-		divider = paint(" │ ", th.Border)
-		if d.detail {
-			divider = bold(" ┃ ", th.Accent)
-		}
+		divider = render.Variant(d.detail, bold(" ┃ ", th.Accent), paint(" │ ", th.Border))
 		g.previewLeft = g.optionRight + 3
 		detailWidth = width - (g.previewLeft - g.optionLeft)
 	}
@@ -365,10 +362,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	if p.hasEdit || d.filtered != nil {
 		// Reuse the top rule (or footer on short screens) so entering
 		// search never pushes the selected row out of the viewport.
-		g.editY = height - 2
-		if height >= 9 {
-			g.editY = 2
-		}
+		g.editY = render.Variant(height >= 9, 2, height-2)
 		rows[g.editY] = body(m.panelSearchRow(p, &g))
 	}
 	title := ansi.Truncate(p.title, bw-5, "…")
@@ -432,23 +426,11 @@ func (m *Model) pluginPanelHelp(p *popup) string {
 	if d.detail {
 		top, total = d.detailTop, len(d.preview)
 	}
-	pos := ""
-	if total > d.height {
-		pos = fmt.Sprintf(" %d/%d", top+d.height, total)
-	}
+	pos := render.Variant(total > d.height, fmt.Sprintf(" %d/%d", top+d.height, total), "")
 	cancel := m.keyLabel("tui.select.cancel")
-	action := cancel + m.tr(" close", " 关闭")
-	if p.hasEdit || d.filtered != nil {
-		action = cancel + m.tr(" clear", " 清除")
-	}
-	search := ""
-	if !d.detail && !p.hasEdit && len(d.tabs[d.group].Items) > 0 {
-		search = m.tr("/ search · ", "/ 搜索 · ")
-	}
-	groups := ""
-	if len(d.tabs) > 1 {
-		groups = m.tr("←→/tab group · ", "←→/tab 分组 · ")
-	}
+	action := render.Variant(p.hasEdit || d.filtered != nil, cancel+m.tr(" clear", " 清除"), cancel+m.tr(" close", " 关闭"))
+	search := render.Variant(!d.detail && !p.hasEdit && len(d.tabs[d.group].Items) > 0, m.tr("/ search · ", "/ 搜索 · "), "")
+	groups := render.Variant(len(d.tabs) > 1, m.tr("←→/tab group · ", "←→/tab 分组 · "), "")
 	if p.hasEdit {
 		action, groups = m.popupConfirmKey()+m.tr(" done · ", " 完成 · ")+action, ""
 	} else if d.detail {
@@ -463,10 +445,7 @@ func (m *Model) pluginPanelHelp(p *popup) string {
 	}
 	move := m.selectionMoveKeys() + m.tr(" scroll · ", " 滚动 · ")
 	space := d.width - len(pos)
-	short := cancel
-	if p.hasEdit || !d.detail && len(d.items()) > 0 {
-		short = m.popupConfirmKey() + " · " + short
-	}
+	short := render.Variant(p.hasEdit || !d.detail && len(d.items()) > 0, m.popupConfirmKey()+" · "+cancel, cancel)
 	if groups != "" {
 		short = "tab · " + short
 	}

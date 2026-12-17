@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -106,11 +105,8 @@ func (h *handle) checkAppliedPi(snapshot *session.PreparedSnapshot) error {
 		return nil
 	}
 	ms, e := h.s.index.Members(h.s.ctx, h.logicalID)
-	if e != nil {
+	if e != nil || len(ms) != 1 {
 		return e
-	}
-	if len(ms) != 1 {
-		return nil
 	}
 	route, thinking, e := h.s.index.AppliedPi(h.s.ctx, h.logicalID, h.routes.version, ms[0].Key)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -180,8 +176,7 @@ func (h *handle) legacySetter(p *peer, f proto.Frame, cmd pirpc.Command, verify 
 				done(logicalUnavailable("settings_unconfirmed"))
 				return
 			}
-			var row catalog.Logical
-			row, e = h.s.index.ConfirmPi(h.s.ctx, h.logicalID, m.Key, h.actualPiRoute(obs.provider, obs.model), obs.thinking, version, true)
+			row, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, m.Key, h.actualPiRoute(obs.provider, obs.model), obs.thinking, version, true)
 			if e == nil {
 				h.setSelection(row)
 				if !h.runActive() {

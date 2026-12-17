@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -16,13 +17,9 @@ import (
 func rowsFit(t *testing.T, m *Model) {
 	t.Helper()
 	rows := rowsOf(m)
-	if len(rows) != m.height {
-		t.Fatalf("%d rows, want %d", len(rows), m.height)
-	}
+	require.Thatf(t, len(rows) == m.height, "%d rows, want %d", len(rows), m.height)
 	for i, r := range rows {
-		if ansi.StringWidth(r) != m.width {
-			t.Fatalf("row %d is %d wide, want %d: %q", i, ansi.StringWidth(r), m.width, r)
-		}
+		require.Thatf(t, ansi.StringWidth(r) == m.width, "row %d is %d wide, want %d: %q", i, ansi.StringWidth(r), m.width, r)
 	}
 }
 
@@ -38,77 +35,51 @@ func sideDivider(m *Model) int {
 func TestSidebarDividerResizes(t *testing.T) { bothSides(t, testSidebarDivider) }
 
 func testSidebarDivider(t *testing.T, right bool) {
-	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
-	tb := focusLive(t, m, d, "a")
+	m, _, tb := wideSideFixture(t, right)
 	typeText(t, m, "keep this draft")
 	screen(m)
-	if m.lay.sideW != 30 || m.lay.mainW != 90 {
-		t.Fatalf("default split: side=%d main=%d", m.lay.sideW, m.lay.mainW)
-	}
+	require.Thatf(t, m.lay.sideW == 30 && m.lay.mainW == 90, "default split: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	x := sideDivider(m)
 	require.That(t, m.pointerShapeAt(x, 5) == pointerResize && m.pointerShapeAt(x, m.height-1) == pointerResize, "divider is not a resize target")
 	// Wider by ten: the pointer moves into the main pane.
-	to := x + 10
-	if right {
-		to = x - 10
-	}
+	to := render.Variant(right, x-10, x+10)
 	require.That(t, pressAt(m, x, 5) == nil && m.resizing() && !m.sel.active(), "press on the divider did not start a resize")
 	dragAt(m, to, 7)
 	require.That(t, m.pointerShapeAt(to, 7) == pointerResize, "pointer lost its resize shape while dragging")
 	require.That(t, !m.sel.active(), "dragging a divider selected text")
 	cmd := releaseAt(m, to, 7)
-	if _, copied := clipboard(t, cmd); copied || m.resizing() || m.sel.active() {
-		t.Fatal("releasing the divider copied or kept the gesture")
-	}
+	_, copied := clipboard(t, cmd)
+	require.That(t, !copied && !m.resizing() && !m.sel.active(), "releasing the divider copied or kept the gesture")
 	screen(m)
-	if m.lay.sideW != 40 || m.lay.mainW != 80 {
-		t.Fatalf("after drag: side=%d main=%d", m.lay.sideW, m.lay.mainW)
-	}
-	if tb.editor.Value() != "keep this draft" {
-		t.Fatalf("draft changed: %q", tb.editor.Value())
-	}
+	require.Thatf(t, m.lay.sideW == 40 && m.lay.mainW == 80, "after drag: side=%d main=%d", m.lay.sideW, m.lay.mainW)
+	require.Thatf(t, tb.editor.Value() == "keep this draft", "draft changed: %q", tb.editor.Value())
 	checkGeometry(t, m, 120, 36)
 
 	// The main pane keeps 40 columns; the sidebar at least 24.
 	x = sideDivider(m)
 	pressAt(m, x, 3)
-	far := m.width - 1
-	if right {
-		far = 0
-	}
+	far := render.Variant(right, 0, m.width-1)
 	dragAt(m, far, 3)
 	releaseAt(m, far, 3)
 	screen(m)
-	if m.lay.mainW != minMain || m.lay.sideW != 80 {
-		t.Fatalf("widest: side=%d main=%d", m.lay.sideW, m.lay.mainW)
-	}
+	require.Thatf(t, m.lay.mainW == minMain && m.lay.sideW == 80, "widest: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	x = sideDivider(m)
 	pressAt(m, x, 3)
-	near := 0
-	if right {
-		near = m.width - 1
-	}
+	near := render.Variant(right, m.width-1, 0)
 	dragAt(m, near, 3)
 	releaseAt(m, near, 3)
 	screen(m)
-	if m.lay.sideW != minSidebar {
-		t.Fatalf("narrowest: side=%d", m.lay.sideW)
-	}
+	require.Thatf(t, m.lay.sideW == minSidebar, "narrowest: side=%d", m.lay.sideW)
 	checkGeometry(t, m, 120, 36)
 
 	// A smaller terminal clamps the width without forgetting it.
 	m.resize.sidebar = 70
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	screen(m)
-	if m.lay.sideW != 60 || m.lay.mainW != 40 {
-		t.Fatalf("clamped: side=%d main=%d", m.lay.sideW, m.lay.mainW)
-	}
+	require.Thatf(t, m.lay.sideW == 60 && m.lay.mainW == 40, "clamped: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	m.update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	screen(m)
-	if m.lay.sideW != 70 {
-		t.Fatalf("restored: side=%d", m.lay.sideW)
-	}
+	require.Thatf(t, m.lay.sideW == 70, "restored: side=%d", m.lay.sideW)
 	checkGeometry(t, m, 160, 40)
 }
 
@@ -136,16 +107,12 @@ func TestDividerGestureGuards(t *testing.T) {
 	m.update(key('n', tea.ModCtrl))
 	require.That(t, !m.resizing(), "tab switch kept the gesture")
 	screen(m)
-	if m.lay.sideW != 35 {
-		t.Fatalf("width after interrupted drag: %d", m.lay.sideW)
-	}
+	require.Thatf(t, m.lay.sideW == 35, "width after interrupted drag: %d", m.lay.sideW)
 	// A motion without the button ends it too.
 	x = sideDivider(m)
 	pressAt(m, x, 4)
 	m.update(tea.MouseMotionMsg{X: x + 3, Y: 4})
-	if m.resizing() || m.resize.sidebar != 35 {
-		t.Fatalf("buttonless motion: resizing=%v width=%d", m.resizing(), m.resize.sidebar)
-	}
+	require.Thatf(t, !m.resizing() && m.resize.sidebar == 35, "buttonless motion: resizing=%v width=%d", m.resizing(), m.resize.sidebar)
 	// A window resize lets go.
 	pressAt(m, x, 4)
 	m.update(tea.WindowSizeMsg{Width: 130, Height: 36})
@@ -166,13 +133,9 @@ func TestDetailDividerResizes(t *testing.T) { bothSides(t, testDetailDivider) }
 
 func testDetailDivider(t *testing.T, right bool) {
 	m, tb := inspectorFixture(t, 160, 40, right, writeTool())
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	screen(m)
-	if !m.inspectorOpen() || m.lay.detailW != 53 || m.lay.sideW != 30 {
-		t.Fatalf("open: side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
-	}
+	require.Thatf(t, m.inspectorOpen() && m.lay.detailW == 53 && m.lay.sideW == 30, "open: side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
 	x := m.lay.detailX
 	require.That(t, m.pointerShapeAt(x, 10) == pointerResize, "details border is not a resize target")
 	// The sidebar's divider stays a separate target.
@@ -185,34 +148,25 @@ func testDetailDivider(t *testing.T, right bool) {
 	dragAt(m, x-7, 12)
 	screen(m)
 	// While held, the transcript is not rebuilt; its rows are clipped.
-	if tb.docWidth != docWidth || m.lay.detailW != 60 {
-		t.Fatalf("while held: docWidth=%d (was %d) detail=%d", tb.docWidth, docWidth, m.lay.detailW)
-	}
+	require.Thatf(t, tb.docWidth == docWidth && m.lay.detailW == 60, "while held: docWidth=%d (was %d) detail=%d", tb.docWidth, docWidth, m.lay.detailW)
 	rowsFit(t, m)
-	if _, copied := clipboard(t, releaseAt(m, x-7, 12)); copied {
-		t.Fatal("resize copied text")
-	}
+	_, copied := clipboard(t, releaseAt(m, x-7, 12))
+	require.That(t, !copied, "resize copied text")
 	screen(m)
-	if tb.docWidth != m.lay.mainW || m.lay.mainW != 70 {
-		t.Fatalf("after release: docWidth=%d main=%d", tb.docWidth, m.lay.mainW)
-	}
+	require.Thatf(t, tb.docWidth == m.lay.mainW && m.lay.mainW == 70, "after release: docWidth=%d main=%d", tb.docWidth, m.lay.mainW)
 	// At most down to a 40-column conversation, at least 20 columns.
 	x = m.lay.detailX
 	pressAt(m, x, 10)
 	dragAt(m, 0, 10)
 	releaseAt(m, 0, 10)
 	screen(m)
-	if m.lay.mainW != minMain || m.lay.detailW != 90 {
-		t.Fatalf("widest details: main=%d detail=%d", m.lay.mainW, m.lay.detailW)
-	}
+	require.Thatf(t, m.lay.mainW == minMain && m.lay.detailW == 90, "widest details: main=%d detail=%d", m.lay.mainW, m.lay.detailW)
 	x = m.lay.detailX
 	pressAt(m, x, 10)
 	dragAt(m, m.width-1, 10)
 	releaseAt(m, m.width-1, 10)
 	screen(m)
-	if m.lay.detailW != minDetail {
-		t.Fatalf("narrowest details: %d", m.lay.detailW)
-	}
+	require.Thatf(t, m.lay.detailW == minDetail, "narrowest details: %d", m.lay.detailW)
 	checkGeometry(t, m, 160, 40)
 
 	// Closing the details mid-gesture ends it; reopening keeps the width.
@@ -220,13 +174,9 @@ func testDetailDivider(t *testing.T, right bool) {
 	pressAt(m, x, 10)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, !m.resizing(), "closing the details kept the gesture")
-	rect = inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	screen(m)
-	if m.lay.detailW != minDetail {
-		t.Fatalf("reopened width %d", m.lay.detailW)
-	}
+	require.Thatf(t, m.lay.detailW == minDetail, "reopened width %d", m.lay.detailW)
 
 	// Full-screen details (below 60 columns) have no divider.
 	m.update(tea.WindowSizeMsg{Width: 56, Height: 30})
@@ -242,9 +192,7 @@ func testDetailDivider(t *testing.T, right bool) {
 // Text in the details pane is still selected by dragging next to the border.
 func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
 	m, _ := inspectorFixture(t, 160, 40, false, writeTool())
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	screen(m)
 	left, width := m.inspectorContentBounds()
 	pressAt(m, left, 1)
@@ -272,18 +220,15 @@ func TestTranscriptScrollbar(t *testing.T) {
 		return b.String()
 	}
 	// Following the end shows no bar.
-	if strings.ContainsAny(lastColumn(), "│┃") {
-		t.Fatalf("bar without a scroll: %q", lastColumn())
+	if col := lastColumn(); strings.ContainsAny(col, "│┃") {
+		t.Fatalf("bar without a scroll: %q", col)
 	}
 	wheelAt(m, m.lay.mainX+10, 5, false)
 	bar := lastColumn()
-	if tb.follow || !strings.Contains(bar, "┃") || strings.Count(bar, "┃")+strings.Count(bar, "│") != m.lay.bodyHeight {
-		t.Fatalf("bar after a wheel: %q", bar)
-	}
+	require.Thatf(t, !tb.follow && strings.Contains(bar, "┃") && strings.Count(bar, "┃")+strings.Count(bar, "│") == m.lay.bodyHeight, "bar after a wheel: %q", bar)
 	start, size := transcriptThumb(tb.doc.LineCount(), m.lay.bodyHeight, tb.offset)
-	if want := strings.Repeat("│", start) + strings.Repeat("┃", size) + strings.Repeat("│", m.lay.bodyHeight-start-size); bar != want {
-		t.Fatalf("thumb %q, want %q", bar, want)
-	}
+	want := strings.Repeat("│", start) + strings.Repeat("┃", size) + strings.Repeat("│", m.lay.bodyHeight-start-size)
+	require.Thatf(t, bar == want, "thumb %q, want %q", bar, want)
 	if ok, _ := m.needsTick(time.Now()); !ok {
 		t.Fatal("no frame scheduled to hide the bar")
 	}

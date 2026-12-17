@@ -98,25 +98,16 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 		theme.Language = tc.lang
 		rows := sidebarSessionCards([]SessionRow{session}, width, 2, theme, 0)
 		header := ansi.Strip(rows[0])
-		if !strings.HasSuffix(header, tc.close+" ") || !strings.Contains(header, tc.state) || ansi.StringWidth(header) != width {
-			t.Fatalf("%q header %q", tc.lang, header)
-		}
+		require.Thatf(t, strings.HasSuffix(header, tc.close+" ") && strings.Contains(header, tc.state) && ansi.StringWidth(header) == width, "%q header %q", tc.lang, header)
 		// The close label starts exactly where the hit test says.
-		if got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width-1); got != tc.close {
-			t.Fatalf("%q close at the wrong cell: %q", tc.lang, got)
-		}
+		got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width-1)
+		require.Thatf(t, got == tc.close, "%q close at the wrong cell: %q", tc.lang, got)
 		require.That(t, len(rows) == SidebarSessionRows, "expected one complete session card")
 	}
-	for _, col := range []int{0, 10, 23, 24, 27, 28} {
-		require.Thatf(t, SidebarNewHit(width, col) == SidebarNewHit(width, col, i18n.Chinese), "new-session hit moved at %d", col)
-	}
-	if got := ansi.Strip(sidebarNewRow(width, "", zhTheme())); !strings.Contains(got, "+ 新会话") {
-		t.Fatal(got)
-	}
-	if got := ansi.Strip(sidebarNewRow(width, "", testTheme())); !strings.Contains(got, "+ New session") {
-		t.Fatal(got)
-	}
-	require.That(t, strings.Contains(ansi.Strip(SessionSectionTitle(i18n.Chinese)), "会话") && ansi.Strip(SessionSectionTitle()) == "SESSIONS", "section title")
+	got := ansi.Strip(sidebarNewRow(width, "", zhTheme()))
+	require.That(t, strings.Contains(got, "+ 新会话"), got)
+	got = ansi.Strip(sidebarNewRow(width, "", testTheme()))
+	require.That(t, strings.Contains(got, "+ New session"), got)
 	zh := ansi.Strip(Sidebar(nil, zhTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, zh, "选择…", "+ 新会话")
 	en := ansi.Strip(Sidebar(nil, testTheme(), 40, 30, SidebarContext{}))
@@ -139,23 +130,17 @@ func TestDashboardCopyFollowsLanguage(t *testing.T) {
 	// The branch name is data.
 	mustHave(t, zh, "main")
 	for width := 1; width <= 120; width++ {
-		for _, line := range d.Document(width, 60, zhTheme()).Rows {
-			require.Thatf(t, ansi.StringWidth(line) <= width, "width %d overflow: %q", width, line)
-		}
+		checkRowsWidth(t, d.Document(width, 60, zhTheme()).Rows, width)
 	}
 }
 
 func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
 	d := weeklyChartFixture([7]int{1, 2, 3, 4, 5, 6, 7})
 	for w := 1; w <= 40; w++ {
-		for _, line := range d.weeklyWidget(w, zhTheme()).rows {
-			require.Thatf(t, ansi.StringWidth(line) <= w, "width %d overflow: %q", w, line)
-		}
+		checkRowsWidth(t, d.weeklyWidget(w, zhTheme()).rows, w)
 	}
 	got := ansi.Strip(strings.Join(d.weeklyWidget(40, zhTheme()).rows, "\n"))
-	if strings.Count(got, "一")+strings.Count(got, "二")+strings.Count(got, "三")+strings.Count(got, "四")+strings.Count(got, "五")+strings.Count(got, "六")+strings.Count(got, "日") != 7 {
-		t.Fatalf("weekday labels:\n%s", got)
-	}
+	require.Thatf(t, strings.Count(got, "一")+strings.Count(got, "二")+strings.Count(got, "三")+strings.Count(got, "四")+strings.Count(got, "五")+strings.Count(got, "六")+strings.Count(got, "日") == 7, "weekday labels:\n%s", got)
 }
 
 func TestDashboardWelcomeDefaultOnlyIsTranslated(t *testing.T) {

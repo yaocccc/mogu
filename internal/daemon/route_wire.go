@@ -162,15 +162,13 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 	h.routes.writer = w
 	// Reserve this logical actor across publication of the newly allocated key.
+	var key driver.NativeKey
 	release, e := s.reserveLogicalOpen(s.ctx, d.ID)
-	if e != nil {
-		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
-		h.releaseRoute(w)
-		return proto.SessionOpened{}, e
+	if e == nil {
+		defer release()
+		key = w.Source().Key
+		e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
 	}
-	defer release()
-	key := w.Source().Key
-	e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
 	if e == nil {
 		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, driver.Metadata{Key: key, CWD: v.Cwd})
 	}

@@ -19,9 +19,7 @@ func TestCompactionMetricsLiveAndHistory(t *testing.T) {
 	restored.SetExtensionProjection(&sessionview.State{})
 	for _, s := range []*State{&live, &restored} {
 		require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+compact+`,`+metrics+`],"leafId":"m"}`)))
-		if len(s.Items) != 1 || s.MessageCount != 1 {
-			t.Fatalf("display-only metadata added transcript records: %#v", s.Items)
-		}
+		require.Thatf(t, len(s.Items) == 1 && s.MessageCount == 1, "display-only metadata added transcript records: %#v", s.Items)
 		m := s.Items[0].Compaction
 		require.Thatf(t, m != nil && m.BeforeTokens == 80000 && m.AfterTokens == 24000, "missing checkpoint metrics: %#v", m)
 		// Metadata on another branch must not leak into an older checkpoint.

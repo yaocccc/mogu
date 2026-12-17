@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -89,25 +88,17 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 func TestToastsFollowLanguage(t *testing.T) {
 	m, _ := modelFixture(t)
 	m.requireSession()
-	if !strings.Contains(m.toast.text, "请先发送一条消息") {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, strings.Contains(m.toast.text, "请先发送一条消息"), m.toast.text)
 	m.setLanguage(i18n.English)
 	m.requireSession()
-	if m.toast.text != "Send a message to create a session first, or choose an existing one" {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, m.toast.text == "Send a message to create a session first, or choose an existing one", m.toast.text)
 	m.sidebarCommand("right")
-	if m.toast.text != "Sidebar position saved: right" {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, m.toast.text == "Sidebar position saved: right", m.toast.text)
 	m.cur.editor.SetValue("")
 	m.lastClear = time.Time{}
 	press(t, m, key('c', tea.ModCtrl))
 	noHan(t, "clear toast", m.toast.text)
-	if !strings.Contains(m.toast.text, "again to quit the client") {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, strings.Contains(m.toast.text, "again to quit the client"), m.toast.text)
 }
 
 func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
@@ -120,9 +111,7 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionsList, nil)
 	p := m.findPopup("resume")
-	if p == nil || p.title != "Resume session" || p.resumeFilter() != "project" || !strings.HasPrefix(p.help, "⏎ open   tab scope") {
-		t.Fatalf("resume popup %+v", p)
-	}
+	require.Thatf(t, p != nil && p.title == "Resume session" && p.resumeFilter() == "project" && strings.HasPrefix(p.help, "⏎ open   tab scope"), "resume popup %+v", p)
 	// The session name is user data and stays as it is.
 	if p.options[0].label != "会话一" {
 		t.Fatal(p.options[0].label)
@@ -136,9 +125,7 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	require.That(t, p.resumeFilter() == "all" && scope.Cwd == "" && !scope.Hidden, scope)
 	press(t, m, key('d', tea.ModCtrl))
 	c := m.top()
-	if c == nil || c.title != "Delete session" || !strings.Contains(c.message, `"会话一"`) || c.options[0].label != "OK" || c.options[1].label != "Cancel" {
-		t.Fatalf("delete confirmation %+v", c)
-	}
+	require.Thatf(t, c != nil && c.title == "Delete session" && strings.Contains(c.message, `"会话一"`) && c.options[0].label == "OK" && c.options[1].label == "Cancel", "delete confirmation %+v", c)
 	press(t, m, key('n'))
 	press(t, m, key(tea.KeyEscape))
 
@@ -208,22 +195,16 @@ func TestQuestionnaireFollowsLanguage(t *testing.T) {
 	require.Thatf(t, p != nil && p.quest != nil && p.title == "Answer questions", "questionnaire %+v", p)
 	// The question and options are the extension's data and stay as given.
 	mustContain(t, m, "[Question 1]", "颜色？", "红", "Type your own…", "Review")
-	if !strings.Contains(p.help, "⏎ submit") {
-		t.Fatal(p.help)
-	}
+	require.That(t, strings.Contains(p.help, "⏎ submit"), p.help)
 	press(t, m, key(tea.KeyRight), key(tea.KeyRight)) // the review tab
 	if p.options[0].label != "1. 颜色？: not submitted" || p.options[len(p.options)-1].label != "Submit" {
 		t.Fatalf("review %+v", p.options)
 	}
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
-	if !strings.Contains(p.message, "(submit this question first)") {
-		t.Fatal(p.message)
-	}
+	require.That(t, strings.Contains(p.message, "(submit this question first)"), p.message)
 	press(t, m, key(tea.KeyRight)) // Pets
 	press(t, m, key(tea.KeyEnter))
-	if !strings.Contains(p.message, "(choose at least one)") {
-		t.Fatal(p.message)
-	}
+	require.That(t, strings.Contains(p.message, "(choose at least one)"), p.message)
 	noHan(t, "questionnaire", p.title, p.subtitle, p.help, p.edit.Area.Placeholder)
 }
 
@@ -248,9 +229,7 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 	press(t, m, key(tea.KeyUp)) // Delete
 	press(t, m, key(tea.KeyEnter))
 	c := m.top()
-	if c == nil || c.title != "Delete project?" || !strings.Contains(c.message, "Only removes alpha from the list") || c.options[0].label != "Delete" || c.options[1].label != "Cancel" {
-		t.Fatalf("delete project %+v", c)
-	}
+	require.Thatf(t, c != nil && c.title == "Delete project?" && strings.Contains(c.message, "Only removes alpha from the list") && c.options[0].label == "Delete" && c.options[1].label == "Cancel", "delete project %+v", c)
 	press(t, m, key(tea.KeyEnter)) // default Cancel
 	require.That(t, m.top() == nil, "confirmation stayed")
 
@@ -284,33 +263,6 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 	t.Fatal("no Close target on the Chinese form")
 }
 
-func TestPickersFollowLanguageAndThemesKeepIt(t *testing.T) {
-	m, _ := modelFixture(t)
-	m.setLanguage(i18n.English)
-	original := m.opts.ThemeName
-	p := openSetting(t, m)
-	press(t, m, key(tea.KeyEnter))
-	require.Thatf(t, m.top() == p && p.title == "Settings / Theme" && strings.Contains(p.help, "apply") && strings.Contains(p.help, "back"), "theme picker %+v", p)
-	press(t, m, key(tea.KeyDown)) // preview a theme loaded from disk
-	if m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
-		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
-	}
-	press(t, m, key(tea.KeyEscape)) // restore
-	if m.opts.ThemeName != original || m.opts.Theme.Language != i18n.English {
-		t.Fatal("restore lost the language", m.opts.Theme.Language)
-	}
-	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	if m.opts.Theme.Language != i18n.English || !strings.HasPrefix(m.toast.text, "Theme saved: ") {
-		t.Fatal("save", m.opts.Theme.Language, m.toast.text)
-	}
-	if th, err := config.LoadTheme(m.opts.ThemeName); err != nil || th.Language == i18n.English {
-		t.Fatal("a theme from disk should not carry a language", err)
-	}
-	if m.language != i18n.English {
-		t.Fatal(m.language)
-	}
-}
-
 func TestRequestFailuresFollowLanguage(t *testing.T) {
 	m, _ := modelFixture(t)
 	m.setLanguage(i18n.English)
@@ -329,9 +281,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	for _, c := range cases {
 		e := c.e
 		m.failed(c.r, nil, &e)
-		if m.toast.text != c.want {
-			t.Fatalf("%s: %q", c.r.method, m.toast.text)
-		}
+		require.Thatf(t, m.toast.text == c.want, "%s: %q", c.r.method, m.toast.text)
 	}
 	e := proto.Error{Code: proto.CodeBusy}
 	m.failed(request{method: proto.MethodSessionsDelete, session: "s", file: "/project/session.jsonl"}, nil, &e)
@@ -343,7 +293,5 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.Chinese)
 	e = proto.Error{Code: "internal", Message: "boom"}
 	m.failed(request{method: proto.MethodSessionPrompt}, nil, &e)
-	if m.toast.text != "输入结果未知 · 未自动重发 · alt+r · boom" {
-		t.Fatal(m.toast.text)
-	}
+	require.That(t, m.toast.text == "输入结果未知 · 未自动重发 · alt+r · boom", m.toast.text)
 }

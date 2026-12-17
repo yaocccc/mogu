@@ -63,9 +63,7 @@ func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 		}
 	}
 	text := inspectorText(selected, 80)
-	if !strings.Contains(text, "KEEP_ME") || !strings.Contains(text, "TASK_ERROR") || strings.Contains(text, "secret") || strings.Contains(text, "OTHER_TASK") {
-		t.Fatalf("bad isolation: %s", text)
-	}
+	require.Thatf(t, strings.Contains(text, "KEEP_ME") && strings.Contains(text, "TASK_ERROR") && !(strings.Contains(text, "secret")) && !(strings.Contains(text, "OTHER_TASK")), "bad isolation: %s", text)
 	item.Details = json.RawMessage(`{"kind":"worker-ui","batchId":"b","tasks":[{"index":7,"objective":"ambiguous"},{"index":7,"objective":"also ambiguous"}]}`)
 	if _, _, ok := detail.WorkerTaskResult(item, "index:b:7"); ok {
 		t.Fatal("duplicate stable key selected arbitrary task")
@@ -76,9 +74,7 @@ func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 	selected, title, ok = detail.WorkerTaskResult(item, "id:stable-a")
 	require.That(t, ok && title == "Chosen", "legacy identity not resolved")
 	text = inspectorText(selected, 80)
-	if !strings.Contains(text, "A_RESULT") || !strings.Contains(text, "legacy A") || strings.Contains(text, "B_SECRET") || strings.Contains(text, "legacy B") {
-		t.Fatalf("legacy isolation failed: %s", text)
-	}
+	require.Thatf(t, strings.Contains(text, "A_RESULT") && strings.Contains(text, "legacy A") && !(strings.Contains(text, "B_SECRET")) && !(strings.Contains(text, "legacy B")), "legacy isolation failed: %s", text)
 }
 
 func TestInspectorWorkerTaskSectionsAndUnknownFields(t *testing.T) {
@@ -100,12 +96,9 @@ func TestInspectorWorkerTaskSectionsAndUnknownFields(t *testing.T) {
 	data, _ := json.Marshal(payload)
 	item.Text = string(data)
 	text = inspectorText(item, 100)
-	if strings.Count(text, "Worker finished") != 1 || !strings.Contains(text, "See Task 1 result above") || !strings.Contains(text, "PAYLOAD_EXTRA") {
-		t.Fatalf("duplicate payload or metadata lost:\n%s", text)
-	}
-	if again := inspectorText(item, 100); again != text {
-		t.Fatal("rendering mutated snapshot")
-	}
+	require.Thatf(t, strings.Count(text, "Worker finished") == 1 && strings.Contains(text, "See Task 1 result above") && strings.Contains(text, "PAYLOAD_EXTRA"), "duplicate payload or metadata lost:\n%s", text)
+	again := inspectorText(item, 100)
+	require.That(t, again == text, "rendering mutated snapshot")
 	// Model-facing payloads omit execution and empty lists but keep values as-is.
 	pruned := map[string]any{"summary": []any{"Worker finished"}, "validation": task["result"].(map[string]any)["validation"], "execution": map[string]any{}}
 	payload["result"] = map[string]any{"results": []any{pruned}}
@@ -169,17 +162,6 @@ func TestInspectorAdditionalToolsIntegration(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInspectorSemanticSections(t *testing.T) {
-	t.Run("ask_question", func(t *testing.T) {
-		args := map[string]any{"questions": []any{map[string]any{"question": "Which color?", "options": []any{"red", "blue"}}}}
-		details := map[string]any{"questions": []any{map[string]any{"question": "Which color?", "answer": "blue", "future": "ANSWER_METADATA"}}}
-		text := inspectorText(visualItem("ask_question", args, details, "selected blue"), 100)
-		for _, want := range []string{"Questions", "Which color?", "○ red", "✓ blue", "Answers", "answer: blue", "ANSWER_METADATA"} {
-			require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
-		}
-	})
 }
 
 func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {

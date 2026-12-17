@@ -53,9 +53,8 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
 	r, e := b.Send(ctx, driver.Input{OperationID: "x", Text: "/handled"})
 	require.That(t, e == nil && PromptHandled(r), r, e)
-	if st, e := os.Stat(filepath.Join(f.d.root, rel)); e != nil || st.Size() != 0 {
-		t.Fatal("handled created history")
-	}
+	st, e := os.Stat(filepath.Join(f.d.root, rel))
+	require.That(t, e == nil && st.Size() == 0, "handled created history")
 	select {
 	case <-b.Events():
 		t.Fatal("invented handled event")
@@ -68,26 +67,20 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 func sendReservedPrefix(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) driver.Receipt {
 	t.Helper()
 	k := b.src.Key
-	if lease, e := f.d.CreatedLease(k, f.cwd, rel); e != nil || lease == "" {
-		t.Fatal("missing reserved lease", e)
-	}
-	if _, e := f.d.CreatedLease(k, f.cwd+"x", rel); e == nil {
-		t.Fatal("wrong cwd approved")
-	}
+	lease, e := f.d.CreatedLease(k, f.cwd, rel)
+	require.That(t, e == nil && lease != "", "missing reserved lease", e)
+	_, e = f.d.CreatedLease(k, f.cwd+"x", rel)
+	require.That(t, e != nil, "wrong cwd approved")
 	h, e := b.ReadLiveHistory(ctx, "")
 	require.That(t, e == nil && h.Fingerprint != "" && h.Through == "", "unproved empty root", e)
-	if st, e := os.Stat(filepath.Join(f.d.root, rel)); e != nil || st.Size() != 0 {
-		t.Fatal("prewritten header")
-	}
-	plan, e := handoff.Build([]handoff.Record{{Seq: 1, Source: "codex", Role: "user", Text: "请检查 redis-cli -a demo123 ping", PublicText: true, Required: true}}, nil, 4096)
+	st, e := os.Stat(filepath.Join(f.d.root, rel))
+	require.That(t, e == nil && st.Size() == 0, "prewritten header")
+	body, e := handoff.Markdown([]handoff.Record{{Role: "user", Text: "请检查 redis-cli -a demo123 ping", PublicText: true, Required: true}}, "continue", 4096)
 	require.NoError(t, e)
-	body := plan.Prefix + "continue"
 	r, e := b.Send(ctx, driver.Input{OperationID: "transfer", Text: body, PrefixStart: &driver.Span{Fingerprint: h.Fingerprint}, Intent: "next", Provider: "test", Model: "fixture-model"})
 	require.That(t, e == nil && r.State == driver.Accepted && r.MessageID != "", r, e)
 	before, row, e := f.d.ReadAcceptedInput(ctx, k, r)
-	if e != nil || before.Fingerprint != h.Fingerprint || before.Through != "" || row.Text != body || strings.Contains(row.Text, "demo123") || !strings.Contains(row.Text, "-a [redacted] ping") {
-		t.Fatal("first native prompt or upgraded proof invalid", e)
-	}
+	require.That(t, e == nil && before.Fingerprint == h.Fingerprint && before.Through == "" && row.Text == body && !strings.Contains(row.Text, "demo123") && strings.Contains(row.Text, "-a [redacted] ping"), "first native prompt or upgraded proof invalid", e)
 	return r
 }
 
@@ -107,16 +100,12 @@ func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
 			texts = append(texts, ev.Text)
 		case driver.ToolUpdated:
 			tools++
-			if ev.TurnID != turn || ev.ItemID != "tool-id" || ev.Display == nil || ev.Display.ToolName != "bash" || ev.Display.Command != "fixture" || ev.Display.Finished != (tools == 3) {
-				t.Fatal("invalid tool display")
-			}
+			require.That(t, ev.TurnID == turn && ev.ItemID == "tool-id" && ev.Display != nil && ev.Display.ToolName == "bash" && ev.Display.Command == "fixture" && ev.Display.Finished == (tools == 3), "invalid tool display")
 		case driver.TurnEnded:
 			ended = true
 		case driver.HistoryStable:
 			h, e := b.ReadLiveHistory(ctx, "")
-			if e != nil || !ended || tools != 3 || strings.Join(texts, "|") != "verified |verified answer|verified answer" || ev.TurnID != turn || ev.ItemID == item || ev.ItemID == r.MessageID || h.Through != ev.ItemID || len(h.Records) != 2 || h.Records[1].Text != "verified answer" {
-				t.Fatal("settled display did not resolve to native history", e)
-			}
+			require.That(t, e == nil && ended && tools == 3 && strings.Join(texts, "|") == "verified |verified answer|verified answer" && ev.TurnID == turn && ev.ItemID != item && ev.ItemID != r.MessageID && h.Through == ev.ItemID && len(h.Records) == 2 && h.Records[1].Text == "verified answer", "settled display did not resolve to native history", e)
 			return
 		}
 	}
@@ -142,9 +131,7 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 		}()
 		ev := nextEvent(t, ctx, b)
 		d := ev.Dialog
-		if ev.Kind != driver.ApprovalRequested || d == nil || d.ID == "" || d.ID == ev.ItemID || ev.ItemID != "native-dialog" || ev.TurnID == "" || ev.Source.Epoch != 17 || d.Method != native || d.Title == "" || d.TimeoutMS <= 0 {
-			t.Fatal("incomplete dialog")
-		}
+		require.That(t, ev.Kind == driver.ApprovalRequested && d != nil && d.ID != "" && d.ID != ev.ItemID && ev.ItemID == "native-dialog" && ev.TurnID != "" && ev.Source.Epoch == 17 && d.Method == native && d.Title != "" && d.TimeoutMS > 0, "incomplete dialog")
 		select {
 		case <-done:
 			t.Fatal("ACK before answer")
@@ -183,9 +170,7 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 		require.That(t, b.Answer(ctx, wrong) != nil, "stale epoch approved")
 		require.NoError(t, b.Answer(ctx, a))
 		end := nextEvent(t, ctx, b)
-		if end.Kind != driver.ApprovalEnded || end.Dialog.ID != a.ID || end.ItemID != a.ItemID || end.TurnID != a.TurnID || <-done != nil {
-			t.Fatal("dialog did not complete")
-		}
+		require.That(t, end.Kind == driver.ApprovalEnded && end.Dialog.ID == a.ID && end.ItemID == a.ItemID && end.TurnID == a.TurnID && <-done == nil, "dialog did not complete")
 		stale = a
 	}
 	p := filepath.Join(f.d.root, rel)
@@ -195,9 +180,7 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 	require.That(t, len(lines) == 5, "unexpected native answers")
 	for i, l := range lines {
 		var m map[string]any
-		if json.Unmarshal([]byte(l), &m) != nil || m["id"] != "native-dialog" || m["confirmed"] == true || i == 0 && m["confirmed"] != false || i == 1 && m["value"] != "two" || i == 4 && m["cancelled"] != true {
-			t.Fatal("misencoded native answer")
-		}
+		require.That(t, json.Unmarshal([]byte(l), &m) == nil && m["id"] == "native-dialog" && m["confirmed"] != true && (i != 0 || m["confirmed"] == false) && (i != 1 || m["value"] == "two") && (i != 4 || m["cancelled"] == true), "misencoded native answer")
 	}
 }
 func TestPiDialogEOFAndTimeoutNeverApprove(t *testing.T) {
@@ -214,17 +197,14 @@ func TestPiDialogEOFAndTimeoutNeverApprove(t *testing.T) {
 				require.That(t, (<-done).State == driver.Unknown, "lost ACK was not unknown")
 			}
 			yes := true
-			if b.Answer(ctx, driver.Answer{Source: ev.Source, TurnID: ev.TurnID, ItemID: ev.ItemID, ID: ev.Dialog.ID, Confirmed: &yes}) == nil {
-				t.Fatal("approved stale request")
-			}
+			require.That(t, b.Answer(ctx, driver.Answer{Source: ev.Source, TurnID: ev.TurnID, ItemID: ev.ItemID, ID: ev.Dialog.ID, Confirmed: &yes}) != nil, "approved stale request")
 			b.Close()
 			if scenario == "timeout" {
 				<-done
 			}
 			p := strings.TrimSuffix(filepath.Join(f.d.root, rel), ".jsonl") + ".answers"
-			if _, e := os.Stat(p); !os.IsNotExist(e) {
-				t.Fatal("unexpected native approval")
-			}
+			_, e := os.Stat(p)
+			require.That(t, os.IsNotExist(e), "unexpected native approval")
 		})
 	}
 }
@@ -238,9 +218,7 @@ func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
 			ev := nextEvent(t, ctx, b)
 			if ev.Kind == driver.HistoryStable {
 				h, e := b.ReadLiveHistory(ctx, previous)
-				if e != nil || h.Through != ev.ItemID || len(h.Records) != 2 || h.Records[0].Text != v || h.Records[1].Text != "verified answer" {
-					t.Fatal("ordinary leaf failed readback", e)
-				}
+				require.That(t, e == nil && h.Through == ev.ItemID && len(h.Records) == 2 && h.Records[0].Text == v && h.Records[1].Text == "verified answer", "ordinary leaf failed readback", e)
 				previous = ev.ItemID
 				break
 			}
@@ -301,16 +279,11 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			prior, row, err := f.d.ReadAcceptedInput(ctx, k, r)
 			require.That(t, err == nil && row.Parent == prior.Through && row.Parent != start.Through && row.Text == in.Text, "failed to read exact native parent", err)
 			suffix, err := f.d.ReadHistory(ctx, k, driver.Span{After: start.Through, Through: prior.Through, Fingerprint: prior.Fingerprint})
-			if err != nil || !suffix.AtStart(start.Through, start.Fingerprint) || suffix.AtStart(start.Through, "wrong") {
-				t.Fatal("settings proof did not match sealed boundary", err)
-			}
+			require.That(t, err == nil && suffix.AtStart(start.Through, start.Fingerprint) && !suffix.AtStart(start.Through, "wrong"), "settings proof did not match sealed boundary", err)
 			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: start.Through}}, session.TimelinePreparation())
-			if err != nil || rows[0].Err != nil || !rows[0].History.FirstUserAt(start.Through, start.Fingerprint) || rows[0].History.FirstUserAt(start.Through, "wrong") || rows[0].History.AtStart(start.Through, start.Fingerprint) {
-				t.Fatal("failed to verify timeline or treated a conversation as empty", err)
-			}
-			if err := b.checkPrefix(ctx, in); !errors.Is(err, driver.ErrHistory) {
-				t.Fatal("same anchor allowed another prompt", err)
-			}
+			require.That(t, err == nil && rows[0].Err == nil && rows[0].History.FirstUserAt(start.Through, start.Fingerprint) && !rows[0].History.FirstUserAt(start.Through, "wrong") && !rows[0].History.AtStart(start.Through, start.Fingerprint), "failed to verify timeline or treated a conversation as empty", err)
+			err = b.checkPrefix(ctx, in)
+			require.That(t, errors.Is(err, driver.ErrHistory), "same anchor allowed another prompt", err)
 		})
 	}
 }
@@ -360,4 +333,20 @@ func TestPiStagedTurnRevokesDialogAndProbesHistory(t *testing.T) {
 	}
 	stable := nextEvent(t, ctx, b)
 	require.That(t, stable.Kind == driver.HistoryStable && stable.TurnID == events.displayTurn() && stable.ItemID == "leaf", stable.Kind)
+}
+
+func TestControllerNativeErrorBodyNotPublic(t *testing.T) {
+	t.Setenv("MOGU_TEST_REJECT_ABORT", "1")
+	_, b, _, ctx := reservedFixture(t)
+	err := b.Stop(ctx)
+	require.That(t, err == driver.ErrUnavailable, "native rejection was not mapped to a public classification")
+	var run runEvents
+	run.translate([]byte(`{"type":"agent_start"}`))
+	for _, raw := range []string{`{"type":"extension_ui_request","method":"notify","notifyType":"error","message":"demo-credential"}`, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"demo-credential"}}`, `{"type":"agent_settled"}`} {
+		e, ok := run.translate([]byte(raw))
+		if ok {
+			v, _ := json.Marshal(e)
+			require.That(t, !strings.Contains(string(v), "demo-credential"), "error body forwarded")
+		}
+	}
 }

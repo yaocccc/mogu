@@ -131,9 +131,8 @@ func codexLateReadback(t *testing.T, lost bool) {
 			other := recoveryPeer(t, f)
 			request := other.send("session.open", map[string]string{"logicalId": id})
 			waitFor(t, 5*time.Second, "metadata readback barrier", func() bool { _, err := os.Stat(filepath.Join(cx, "reader-waiting")); return err == nil })
-			if got := w.snapshot(o.Session.Session); got.Meta.LogicalID != id {
-				t.Fatal("wrong actor at barrier")
-			}
+			got := w.snapshot(o.Session.Session)
+			require.That(t, got.Meta.LogicalID == id, "wrong actor at barrier")
 			if _, e := os.Stat(filepath.Join(cx, "gate-timed-out")); !errors.Is(e, os.ErrNotExist) {
 				t.Fatal("subscribe waited for readback timeout", e)
 			}

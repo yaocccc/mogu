@@ -285,10 +285,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 	if !reflect.DeepEqual(&old.Meta, &m) {
 		p.Meta = &m
 	}
-	next := h.state.Items
-	if next == nil {
-		next = []view.Item{}
-	}
+	next := nonNilJSONSlice(h.state.Items)
 	if len(next) == 0 || len(old.Items) == 0 || &old.Items[0] != &next[0] {
 		h.snapshotShared = false
 	}
@@ -341,4 +338,13 @@ func diffItem(p *proto.Patch, i int, a *view.Item, next []view.Item) {
 	} else if len(a.Text) != len(b.Text) || len(a.Thinking) != len(b.Thinking) {
 		p.Deltas = append(p.Deltas, proto.ItemDelta{Index: i, ID: b.ID, Text: b.Text[len(a.Text):], Thinking: b.Thinking[len(a.Thinking):]})
 	}
+}
+
+// nonNilJSONSlice is for wire and state-file fields that require [] instead of null.
+// Preserve the original backing array for immutable projections.
+func nonNilJSONSlice[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
 }

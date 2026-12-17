@@ -55,9 +55,7 @@ func TestWebRenderersDelegateWidthWithoutTruncating(t *testing.T) {
 		for _, width := range []int{1, 2, 5, 20, 40, 60} {
 			rows := webTestRows(t, method, item, width, true)
 			joined := strings.Join(rows, "")
-			if !strings.Contains(joined, item.Text) || !strings.Contains(joined, "UNKNOWN_END") || !strings.Contains(joined, "running") {
-				t.Fatalf("width %d truncated result: %q", width, joined)
-			}
+			require.Thatf(t, strings.Contains(joined, item.Text) && strings.Contains(joined, "UNKNOWN_END") && strings.Contains(joined, "running"), "width %d truncated result: %q", width, joined)
 			// Parent hook supplies the one-cell replacement for double-width
 			// graphemes. At >=2 cells every row must fit with this test hook.
 			if width >= 2 {

@@ -73,9 +73,7 @@ func TestStaleStopLeavesInputAlone(t *testing.T) {
 				cmd = m.stopSession("h", true)
 			}
 			sendStop(t, m, d, cmd, tc.method)
-			if m.toast.text != want || m.cur.editor.Value() != "draft" || m.cur.operations["q"].State != "queued" {
-				t.Fatalf("%s: toast=%q draft=%q operations=%v", tc.reason, m.toast.text, m.cur.editor.Value(), m.cur.operations)
-			}
+			require.Thatf(t, m.toast.text == want && m.cur.editor.Value() == "draft" && m.cur.operations["q"].State == "queued", "%s: toast=%q draft=%q operations=%v", tc.reason, m.toast.text, m.cur.editor.Value(), m.cur.operations)
 			noRequest(t, d)
 		}
 	}

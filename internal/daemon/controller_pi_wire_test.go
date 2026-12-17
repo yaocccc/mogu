@@ -3,12 +3,12 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +17,14 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func waitFixtureMarker(t *testing.T, timeout time.Duration, what, dir, marker string) {
+	t.Helper()
+	waitFor(t, timeout, what, func() bool {
+		_, err := os.Stat(filepath.Join(dir, marker))
+		return err == nil
+	})
+}
 
 func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
@@ -72,12 +80,7 @@ func TestControllerPiSettlement(t *testing.T) {
 		t.Helper()
 		for !want(snapshot.Items) {
 			observer.read()
-			for _, ev := range observer.events {
-				if ev.Event != proto.EventSessionPatch {
-					continue
-				}
-				var patch proto.Patch
-				require.NoError(t, json.Unmarshal(ev.Data, &patch))
+			for _, patch := range decodedWireEvents[proto.Patch](t, observer.events, proto.EventSessionPatch) {
 				if patch.Session == h {
 					require.NoError(t, snapshot.Apply(patch))
 				}
@@ -97,7 +100,7 @@ func TestControllerPiSettlement(t *testing.T) {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
 	})
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final reply"}]}}`, `{"type":"agent_settled"}`)
-	waitFor(t, 2*time.Second, "idle probe while busy", func() bool { _, err := os.Stat(filepath.Join(e.root, "controller-idle-probed")); return err == nil })
+	waitFixtureMarker(t, 2*time.Second, "idle probe while busy", e.root, "controller-idle-probed")
 	require.That(t, e.op("run").State == "accepted" && e.op("dependent").State == "queued", "advanced without idle")
 	untilPatch(func(rows []view.Item) bool {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "/controller-hold" }) && slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "final reply" }) && !slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
@@ -125,10 +128,7 @@ func TestControllerPiSteerPendingIdle(t *testing.T) {
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-	waitFor(t, 2*time.Second, "idle probe", func() bool {
-		_, err := os.Stat(filepath.Join(e.root, "controller-idle-probed"))
-		return err == nil
-	})
+	waitFixtureMarker(t, 2*time.Second, "idle probe", e.root, "controller-idle-probed")
 	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
 	})
@@ -183,10 +183,7 @@ func TestControllerPiStaleAbort(t *testing.T) {
 			require.NoError(t, os.WriteFile(gate, nil, 0600))
 			epoch := e.w.snapshot(h).Meta.BindingEpoch
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-			waitFor(t, 2*time.Second, "controller idle probe", func() bool {
-				_, err := os.Stat(filepath.Join(e.root, "controller-idle-probed"))
-				return err == nil
-			})
+			waitFixtureMarker(t, 2*time.Second, "controller idle probe", e.root, "controller-idle-probed")
 			er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch}), nil)
 			require.That(t, er != nil && er.Reason == "stale_operation", er)
 			require.That(t, e.op("run").State == "accepted" && e.op("later").State == "queued", "advanced without idle")
@@ -218,9 +215,8 @@ func TestRejectedControlDoesNotFailTurn(t *testing.T) {
 			pid, _ := e.piCalls(t)
 			if mode == "abort" {
 				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
-				if er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil); er == nil {
-					t.Fatal("abort not rejected")
-				}
+				er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil)
+				require.That(t, er != nil, "abort not rejected")
 			} else {
 				op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.pi, Intent: "steer", Text: "/reject-steer", ExpectedSelectionVersion: &m.SelectionVersion})
 				require.That(t, op.State == "failed", op)
@@ -228,5 +224,28 @@ func TestRejectedControlDoesNotFailTurn(t *testing.T) {
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
 			e.await(t, "original", "completed")
 		})
+	}
+}
+
+func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
+	e, m := controllerPi(t)
+	observer := recoveryPeer(t, e.fixture)
+	_ = observer.snapshot(m.Session)
+	observer.events = nil
+	e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
+	require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
+	er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil)
+	require.That(t, er != nil && !strings.Contains(stringify(er), "fixture rejected"), "raw abort rejection escaped")
+	pid, _ := e.piCalls(t)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
+		`{"type":"extension_ui_request","method":"notify","notifyType":"error","message":"auth: demo-credential"}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ordinary reply"}],"stopReason":"error","errorMessage":"auth: demo-credential"}}`,
+		`{"type":"agent_settled"}`)
+	e.await(t, "original", "failed")
+	observer.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "original"}, nil)
+	for _, w := range []*wire{e.w, observer} {
+		for _, f := range w.events {
+			require.That(t, f.Event != proto.EventSessionNotify || !strings.Contains(string(f.Data), "demo-credential"), "native error escaped in session.notify")
+		}
 	}
 }

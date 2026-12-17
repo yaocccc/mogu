@@ -1,5 +1,5 @@
 import type { Widget } from '@/protocol/types'
-import { plainLine } from './notice'
+import { plainLine } from '@/lib/format'
 
 /**
  * Extension statuses and widgets as plain text. Pi extensions may send
@@ -33,11 +33,7 @@ export function extensionStatuses(statuses: Record<string, string> | undefined |
  * Widgets without a placement belong above the editor (Pi's default).
  */
 export function widgetLines(widgets: readonly Widget[] | undefined | null, placement: 'aboveEditor' | 'belowEditor'): string[] {
-  const out: string[] = []
-  for (const w of widgets ?? []) {
-    const where = w.placement === 'belowEditor' ? 'belowEditor' : 'aboveEditor'
-    if (where !== placement) continue
-    for (const l of w.lines ?? []) out.push(plainKeepSpaces(l))
-  }
-  return out
+  return (widgets ?? [])
+    .filter((w) => (w.placement === 'belowEditor' ? 'belowEditor' : 'aboveEditor') === placement)
+    .flatMap((w) => (w.lines ?? []).map((l) => plainKeepSpaces(l)))
 }

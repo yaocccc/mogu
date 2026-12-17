@@ -37,22 +37,42 @@ func forkSource(t *testing.T) (string, json.RawMessage) {
 	return path, snapshot
 }
 
+func createTestFork(source, sourceID, cwd, name, selected string, snapshot json.RawMessage) (Fork, error) {
+	p, err := PrepareFork(selected, snapshot)
+	if err != nil {
+		return Fork{}, err
+	}
+	return p.create(source, sourceID, cwd, name)
+}
+
+func createNumberedTestFork(root, source, sourceID, cwd, name, selected string, snapshot json.RawMessage) (Fork, error) {
+	p, err := PrepareFork(selected, snapshot)
+	if err != nil {
+		return Fork{}, err
+	}
+	return p.PersistNumbered(root, source, sourceID, cwd, name)
+}
+
+// forkEntries reloads the persisted fork as get_entries-compatible JSON.
+func forkEntries(t *testing.T, fork Fork) json.RawMessage {
+	t.Helper()
+	raw, err := readEntriesFile(fork.Path)
+	require.NoError(t, err)
+	return raw
+}
+
 func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
 	path, snapshot := forkSource(t)
 	for _, selected := range []string{"u1", "selected"} {
 		preview, err := PreviewFork(selected, snapshot)
 		require.NoError(t, err)
 		require.Thatf(t, preview.Turn >= 1 && len(preview.Prefix) != 0 && preview.Reply != "", "incomplete preview: %+v", preview)
-		if selected == "u1" && (preview.Turn != 1 || preview.ExcludedTurns != 1 || preview.NextUserID != "selected" || preview.LeafID != "compact") {
-			t.Fatalf("wrong boundary: %+v", preview)
-		}
-		if selected == "selected" && (preview.Turn != 2 || preview.ExcludedTurns != 0 || preview.NextUserID != "" || preview.LeafID != "error" || preview.Text != "edit me [image1]") {
-			t.Fatalf("wrong last round: %+v", preview)
-		}
-		fork, err := CreateFork(path, "original", "/tmp", "preview test", selected, snapshot)
+		require.Thatf(t, !(selected == "u1" && (preview.Turn != 1 || preview.ExcludedTurns != 1 || preview.NextUserID != "selected" || preview.LeafID != "compact")), "wrong boundary: %+v", preview)
+		require.Thatf(t, !(selected == "selected" && (preview.Turn != 2 || preview.ExcludedTurns != 0 || preview.NextUserID != "" || preview.LeafID != "error" || preview.Text != "edit me [image1]")), "wrong last round: %+v", preview)
+		fork, err := createTestFork(path, "original", "/tmp", "preview test", selected, snapshot)
 		require.NoError(t, err)
 		var data struct{ Entries []json.RawMessage }
-		require.NoError(t, json.Unmarshal(fork.Entries, &data))
+		require.NoError(t, json.Unmarshal(forkEntries(t, fork), &data))
 		require.That(t, len(data.Entries) == len(preview.Prefix)+1, "preview and persistence disagree")
 		for i, raw := range preview.Prefix {
 			require.That(t, string(raw) == string(data.Entries[i]), "preview and persistence differ at", i)
@@ -63,9 +83,7 @@ func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
 func TestForkPreviewToolsAndInvalidBranches(t *testing.T) {
 	snapshot := json.RawMessage(`{"entries":[{"id":"u","type":"message","parentId":null,"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"question"}},{"id":"call","type":"message","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}},{"id":"result","type":"message","parentId":"call","message":{"role":"toolResult","toolCallId":"t","content":"result"}},{"id":"reply","type":"message","parentId":"result","message":{"role":"assistant","content":"answer"}},{"id":"next","type":"message","parentId":"reply","message":{"role":"user","content":"later"}}],"leafId":"next"}`)
 	p, err := PreviewFork("u", snapshot)
-	if err != nil || len(p.Prefix) != 4 || p.LeafID != "reply" || p.Reply != "answer" || p.Timestamp != "2026-01-01T00:00:00Z" {
-		t.Fatalf("tool round preview: %+v %v", p, err)
-	}
+	require.Thatf(t, err == nil && len(p.Prefix) == 4 && p.LeafID == "reply" && p.Reply == "answer" && p.Timestamp == "2026-01-01T00:00:00Z", "tool round preview: %+v %v", p, err)
 	for _, raw := range []string{
 		`{"entries":[],"leafId":null}`,
 		`{"entries":[{"id":"u","type":"message","parentId":"missing","message":{"role":"user"}}],"leafId":"u"}`,
@@ -81,15 +99,13 @@ func TestForkPreviewToolsAndInvalidBranches(t *testing.T) {
 func TestCreateForkPrefixAndIdentity(t *testing.T) {
 	path, snapshot := forkSource(t)
 	before, _ := os.ReadFile(path)
-	fork, err := CreateFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
+	fork, err := createTestFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
 	require.NoError(t, err)
 	require.Thatf(t, fork.ID != "original" && fork.Path != path && fork.Name == "fork from Original", "fork metadata: %+v", fork)
 	after, _ := os.ReadFile(path)
 	require.That(t, string(before) == string(after), "source changed")
 	data, _ := os.ReadFile(fork.Path)
-	if !strings.Contains(string(data), "This operation was aborted") || strings.Contains(string(data), "other branch") || !strings.Contains(string(data), "edit me") {
-		t.Fatal("selected exchange missing or unrelated branch copied")
-	}
+	require.That(t, strings.Contains(string(data), "This operation was aborted") && !(strings.Contains(string(data), "other branch")) && strings.Contains(string(data), "edit me"), "selected exchange missing or unrelated branch copied")
 	for _, keep := range []string{"valid earlier error", "thinking_level_change", "test-model", "compaction", "firstKeptEntryId", `"customType":"fixture"`, `"type":"label"`} {
 		require.Thatf(t, strings.Contains(string(data), keep), "lost prefix metadata %s", keep)
 	}
@@ -102,32 +118,31 @@ func TestCreateForkPrefixAndIdentity(t *testing.T) {
 	if _, err := InspectMutationFile(fork.Path, fork.ID); err != nil {
 		t.Fatal("invalid native file:", err)
 	}
-	raw, err := ReadFile(fork.Path)
+	raw, err := readEntriesFile(fork.Path)
 	require.NoError(t, err)
 	var state State
 	require.NoError(t, state.LoadEntries(raw))
 	require.That(t, len(state.Items) != 0 && strings.Contains(texts(&state), "aborted"), "bad projection")
-	second, err := CreateFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
+	second, err := createTestFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
 	require.That(t, err == nil && second.ID != fork.ID && second.Path != fork.Path, "fork not unique", err)
 }
 
 func TestCreateForkFirstMessageAndRejections(t *testing.T) {
 	path, snapshot := forkSource(t)
-	fork, err := CreateFork(path, "original", "/tmp", "fork from Original", "u1", snapshot)
+	fork, err := createTestFork(path, "original", "/tmp", "fork from Original", "u1", snapshot)
 	require.NoError(t, err)
-	if !strings.Contains(string(fork.Entries), "first") || !strings.Contains(string(fork.Entries), "valid earlier error") || strings.Contains(string(fork.Entries), "edit me") || strings.Contains(string(fork.Entries), "This operation was aborted") {
-		t.Fatal("first-message fork must include its reply but not the next exchange")
-	}
+	entries := string(forkEntries(t, fork))
+	require.That(t, strings.Contains(entries, "first") && strings.Contains(entries, "valid earlier error") && !(strings.Contains(entries, "edit me")) && !(strings.Contains(entries, "This operation was aborted")), "first-message fork must include its reply but not the next exchange")
 	for _, id := range []string{"missing", "other", "error"} {
-		if _, err := CreateFork(path, "original", "/tmp", "fork from Original", id, snapshot); err == nil {
+		if _, err := createTestFork(path, "original", "/tmp", "fork from Original", id, snapshot); err == nil {
 			t.Fatal("accepted invalid selection", id)
 		}
 	}
-	if _, err := CreateFork(path, "replacement", "/tmp", "name", "u1", snapshot); err == nil {
+	if _, err := createTestFork(path, "replacement", "/tmp", "name", "u1", snapshot); err == nil {
 		t.Fatal("accepted changed identity")
 	}
 	broken := json.RawMessage(`{"entries":[{"id":"u","type":"message","parentId":"u","message":{"role":"user","content":"x"}}],"leafId":"u"}`)
-	if _, err := CreateFork(path, "original", "/tmp", "name", "u", broken); err == nil {
+	if _, err := createTestFork(path, "original", "/tmp", "name", "u", broken); err == nil {
 		t.Fatal("accepted cycle")
 	}
 	files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.jsonl"))

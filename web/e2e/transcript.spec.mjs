@@ -3,7 +3,7 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, shot, pairPage, poll, Wire } from './helpers.mjs'
+import { assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, Wire, newLiveSession } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -70,16 +70,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const metrics = {}
 
   // ---- a session with the fake Pi's initial history ----
-  const known = new Set((await wire.call('sessions.live', {})).sessions.map((s) => s.session))
-  await page.getByTestId('home').waitFor()
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  let handle = ''
-  for (let i = 0; i < 50 && !handle; i++) {
-    handle = (await wire.call('sessions.live', {})).sessions.map((s) => s.session).find((s) => !known.has(s)) ?? ''
-    if (!handle) await page.waitForTimeout(100)
-  }
-  assert.ok(handle, 'no new session')
+  const handle = await newLiveSession(page, wire)
   await wire.bind(handle)
 
   const transcript = page.getByTestId('transcript')
@@ -548,38 +539,21 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
   } finally { await context.close() }
 })
 
-/** columns returns the edges of the message column and of the composer box. */
-async function columns(page) {
-  return page.evaluate(() => {
-    const box = (sel) => {
-      const r = document.querySelector(sel)?.getBoundingClientRect()
-      return r ? { left: r.left, right: r.right } : null
-    }
-    return { messages: box('[data-testid="transcript-column"]'), composer: box('[data-testid="composer-column"]'), working: box('[data-testid="working"]') }
-  })
-}
-
-function aligned(c, what) {
-  assert.ok(c.messages && c.composer, what + ': missing column ' + JSON.stringify(c))
-  assert.ok(Math.abs(c.messages.left - c.composer.left) <= 1 && Math.abs(c.messages.right - c.composer.right) <= 1, what + ': edges differ ' + JSON.stringify(c))
-}
-
 test('the composer lines up with the messages; the run state stays above it', async () => {
   const { context, page, errors } = await site.open()
   const shots = []
   const transcript = page.getByTestId('transcript')
   await page.getByTestId('home').waitFor()
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi')
   await send(page, '/mogu-big')
   await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
   await page.waitForTimeout(300)
   // The transcript overflows: its scroll bar is there.
   assert.ok(await transcript.evaluate((el) => el.scrollHeight > el.clientHeight + 100), 'no overflow')
 
-  aligned(await columns(page), 'desktop')
+  assertColumnsAligned(await contentColumns(page), 'desktop')
   // The idle run state is above the composer, in the same column.
-  const idle = await columns(page)
+  const idle = await contentColumns(page)
   if (idle.working) assert.ok(Math.abs(idle.working.left - idle.composer.left) <= 1, 'run state not in the column ' + JSON.stringify(idle))
   shots.push(await shot(page, 'layout-desktop'))
 
@@ -588,7 +562,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   await big.getByTestId('tool-view').click()
   await page.getByTestId('tool-detail-output').waitFor()
   await page.waitForTimeout(300)
-  aligned(await columns(page), 'details pane open')
+  assertColumnsAligned(await contentColumns(page), 'details pane open')
   shots.push(await shot(page, 'layout-desktop-details'))
   await page.keyboard.press('Escape')
   await page.getByTestId('tool-detail-output').waitFor({ state: 'hidden' })
@@ -607,7 +581,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   await page.waitForTimeout(200)
   const after = await working.boundingBox()
   assert.ok(after && Math.abs(after.y - before.y) < 1, `the run state moved: ${before.y} → ${after?.y}`)
-  aligned(await columns(page), 'while working')
+  assertColumnsAligned(await contentColumns(page), 'while working')
   shots.push(await shot(page, 'layout-desktop-working'))
   await page.getByTestId('stop').click()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
@@ -615,12 +589,12 @@ test('the composer lines up with the messages; the run state stays above it', as
   // A medium window and a phone, light and dark.
   await page.setViewportSize({ width: 900, height: 800 })
   await page.waitForTimeout(300)
-  aligned(await columns(page), '900 wide')
+  assertColumnsAligned(await contentColumns(page), '900 wide')
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
   if (await page.getByTestId('latest').isVisible()) await page.getByTestId('latest').click()
   await page.waitForTimeout(400)
-  aligned(await columns(page), 'phone')
+  assertColumnsAligned(await contentColumns(page), 'phone')
   shots.push(await shot(page, 'layout-mobile-dark'))
   await page.emulateMedia({ colorScheme: 'light' })
   await page.waitForTimeout(200)

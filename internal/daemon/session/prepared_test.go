@@ -54,9 +54,7 @@ func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 	targetProjection := &ownerProjection{State: &sessionview.State{}}
 	target.SetExtensionProjection(targetProjection)
 	target.ApplySnapshot(prepared)
-	if targetProjection.calls != 1 || projection.calls != 1 || len(target.Items) != 2 || target.Items[1].Text != "answer" {
-		t.Fatalf("prepared state contaminated by later live updates: %+v", target.Items)
-	}
+	require.Thatf(t, targetProjection.calls == 1 && projection.calls == 1 && len(target.Items) == 2 && target.Items[1].Text == "answer", "prepared state contaminated by later live updates: %+v", target.Items)
 	// Adoption must not make the reusable immutable result alias target maps.
 	target.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"next"}}`))
 	var other State
@@ -75,9 +73,7 @@ func TestPreparedSnapshotFailureIsAtomic(t *testing.T) {
 	prepared, err := state.SnapshotPreparation().Prepare(json.RawMessage(`{"sessionId":"replacement","sessionFile":"replacement.jsonl"}`), bad, nil)
 	require.That(t, err != nil && prepared == nil, "invalid history produced a commit candidate")
 	state.ApplySnapshot(prepared)
-	if state.ID != before.ID || state.File != before.File || !reflect.DeepEqual(state.Items, beforeItems) || state.leaf != before.leaf {
-		t.Fatal("failed preparation partially replaced existing history")
-	}
+	require.That(t, state.ID == before.ID && state.File == before.File && reflect.DeepEqual(state.Items, beforeItems) && state.leaf == before.leaf, "failed preparation partially replaced existing history")
 }
 
 func TestPreparedSnapshotRetainsHistoryOnOptionalStatsError(t *testing.T) {
@@ -124,9 +120,7 @@ func TestDetachedStateReplaysWithoutOwnerCapabilitiesOrContainers(t *testing.T) 
 		original.Apply(json.RawMessage(`{"type":"tool_execution_start","toolCallId":"foreground","toolName":"read","args":{"path":"foreground"}}`))
 	}
 	wg.Wait()
-	if original.Steering[0] != "original" || original.tools["background"].ToolID != "" || next.tools["foreground"].ToolID != "" {
-		t.Fatal("detached replay shared mutable owner containers")
-	}
+	require.That(t, original.Steering[0] == "original" && original.tools["background"].ToolID == "" && next.tools["foreground"].ToolID == "", "detached replay shared mutable owner containers")
 	for _, item := range original.Items {
 		require.That(t, !strings.Contains(item.Text, "background"), "background replay changed the owner message")
 	}
@@ -136,9 +130,7 @@ func BenchmarkPreparedSnapshotCommit(b *testing.B) {
 	raw := json.RawMessage(strings.Replace(preparedHistory, "answer", strings.Repeat("x", 1<<20), 1))
 	var state State
 	prepared, err := state.SnapshotPreparation().Prepare(nil, raw, nil)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

@@ -51,19 +51,14 @@ func TestNativeWordPunctuation(t *testing.T) {
 	e.SetValue("foo/bar")
 	press(&e, "tui.editor.cursorLineStart")
 	press(&e, "tui.editor.deleteWordForward")
-	if e.Value() != "/bar" {
-		t.Fatal(e.Value())
-	}
+	wantValue(t, &e, "/bar")
 	press(&e, "tui.editor.deleteWordForward")
-	if e.Value() != "bar" {
-		t.Fatal(e.Value())
-	}
+	wantValue(t, &e, "bar")
 }
 
 func TestWordMultilineAndUnicodeSafety(t *testing.T) {
-	if got := piWordBoundary("one\t two", 8, true); got != 5 {
-		t.Fatalf("tab word boundary: %d", got)
-	}
+	got := piWordBoundary("one\t two", 8, true)
+	require.Thatf(t, got == 5, "tab word boundary: %d", got)
 	e := editor()
 	e.SetValue("first\nsecond")
 	press(&e, "tui.editor.cursorWordLeft")

@@ -20,7 +20,7 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 `
 	const cut = `{"type":"message","id":"change","parentId":"u","message":{"role":"system","toolsRemoved":[{"name":"old"}`
 	const complete = cut + `],"toolsAdded":[{"name":"new"}]}}`
-	for _, mode := range []string{"ReadFile", "ReadPreview", "PrepareFile"} {
+	for _, mode := range []string{"LoadEntries", "ReadPreview", "PrepareFile"} {
 		for name, tail := range map[string]string{"cut": cut, "second": second} {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				root := t.TempDir()
@@ -30,13 +30,13 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 					t.Helper()
 					require.NoError(t, os.WriteFile(path, []byte(first+tail), 0600))
 					switch mode {
-					case "ReadFile":
-						raw, err := ReadFile(path)
+					case "LoadEntries":
+						raw, err := readEntriesFile(path)
 						require.NoError(t, err)
 						require.That(t, !strings.Contains(string(raw), "only_in_B"), "foreign declaration in file envelope")
 						require.NoError(t, s.LoadEntries(raw))
 					case "ReadPreview":
-						h, raw, err := ReadPreview(path)
+						h, raw, err := readPreview(path, "", nil)
 						require.NoError(t, err)
 						require.That(t, h.ID == "A" && !strings.Contains(string(raw), "only_in_B"), "foreign declaration in preview envelope")
 						p, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
@@ -107,14 +107,7 @@ func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
 func TestRecordedContextFileIdentity(t *testing.T) {
 	const body = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"lookup"}]}}
 {"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"saved"}}`
-	path := writeSessionFixture(t, t.TempDir(), "legacy", []byte(body))
-	raw, err := ReadFile(path)
-	require.NoError(t, err)
-	var legacy State
-	require.NoError(t, legacy.LoadEntries(raw))
-	require.That(t, legacy.Leaf() == "u" && legacy.RecordedContext() == nil, "headerless file supplied declarations")
-
-	require.NoError(t, os.WriteFile(path, []byte(previewHeader+body), 0600))
+	path := writeSessionFixture(t, t.TempDir(), "legacy", []byte(previewHeader+body))
 	for _, s := range []State{{ID: "other", File: path}, {ID: "preview", File: path + ".other"}} {
 		_, p, err := s.SnapshotPreparation().PrepareFile(path)
 		require.NoError(t, err)

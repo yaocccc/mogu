@@ -14,20 +14,14 @@ import (
 )
 
 // Borderless styles have no frame corners to find: the View button sits at
-// the right edge of the message area on the result's first row.
-func TestToolInspectorBorderlessStyles(t *testing.T) {
-	for _, style := range []string{config.MessageStyle2, config.MessageStyle3} {
+// the right edge of the message area on the result's first row. style1 keeps
+// the framed assistant message but draws results as a gutter; the button ends
+// inside that compact frame, not at the pane edge.
+func TestToolInspectorStyles(t *testing.T) {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, w := range []int{160, 70} {
 			checkToolInspectorStyle(t, style, w)
 		}
-	}
-}
-
-// style1 keeps the framed assistant message but draws results as a gutter;
-// the button ends inside that compact frame, not at the pane edge.
-func TestToolInspectorStyle1Gutter(t *testing.T) {
-	for _, w := range []int{160, 70} {
-		checkToolInspectorStyle(t, config.MessageStyle1, w)
 	}
 }
 
@@ -45,9 +39,7 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 		}
 	} else {
 		_, right, _ := render.MessageColumns(tb.docWidth, m.opts.Theme)
-		if end != right-1 {
-			t.Fatalf("%s/%d: button ends at %d, area ends at %d", style, w, end, right)
-		}
+		require.Thatf(t, end == right-1, "%s/%d: button ends at %d, area ends at %d", style, w, end, right)
 	}
 
 	// Hover draws the label at that place; clicking opens the inspector.

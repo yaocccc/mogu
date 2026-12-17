@@ -54,9 +54,7 @@ func transferOK(t *testing.T, s *Store, p TransferPlan) {
 	v := proof(p)
 	require.NoError(t, s.CommitHandoff(ctx, p.OperationID, p.Target, v.Receipt, v.MessageID))
 	require.NoError(t, s.VerifyTransfer(ctx, p.OperationID, v))
-	if _, e := s.AdvanceOperation(ctx, p.OperationID, "accepted", "completed", "", ""); e != nil {
-		t.Fatal(e)
-	}
+	advanceTestOperation(t, s, p.OperationID, "accepted", "completed", "")
 }
 func TestMultiBackendHandoffSegments(t *testing.T) {
 	for _, reuse := range []bool{true, false} {
@@ -78,19 +76,15 @@ func TestMultiBackendHandoffSegments(t *testing.T) {
 			if reuse {
 				drift := q
 				drift.TargetStart = boundary("externally_changed")
-				if e := s.BeginTransfer(ctx, drift); !errors.Is(e, ErrConflict) {
-					t.Fatal("accepted drift", e)
-				}
+				e := s.BeginTransfer(ctx, drift)
+				require.That(t, errors.Is(e, ErrConflict), "accepted drift", e)
 			}
 			transferOK(t, s, q)
 			gs := segmentList(t, s, id)
 			require.NoError(t, s.Checkpoint(ctx, gs[2], boundary(upper), 18))
-			if e := s.Checkpoint(ctx, gs[2], boundary("stale"), 20); !errors.Is(e, ErrConflict) {
-				t.Fatal(e)
-			}
-			require.NoError(t, s.Close())
-			s = testStore(t, path)
-			require.NoError(t, s.RecoverOperations(ctx))
+			e := s.Checkpoint(ctx, gs[2], boundary("stale"), 20)
+			require.That(t, errors.Is(e, ErrConflict), e)
+			s = recoverTestStore(t, s, path)
 			gs = segmentList(t, s, id)
 			require.That(t, len(gs) == 3, gs)
 			for i, want := range []struct {
@@ -99,9 +93,7 @@ func TestMultiBackendHandoffSegments(t *testing.T) {
 				lo, hi                uint64
 			}{{a.Key, "", "p10", "sealed", 0, 10}, {b.Key, "", "b5", "sealed", 10, 15}, {back.Key, lower, upper, "open", 15, 18}} {
 				g := gs[i]
-				if g.Key != want.k || g.After != want.after || g.Tail != boundary(want.through) || g.SeqStart != want.lo || g.SeqEnd != want.hi || g.State != want.state || g.Ordinal != uint64(i) {
-					t.Fatal(g, want)
-				}
+				require.That(t, g.Key == want.k && g.After == want.after && g.Tail == boundary(want.through) && g.SeqStart == want.lo && g.SeqEnd == want.hi && g.State == want.state && g.Ordinal == uint64(i), g, want)
 			}
 			m, e := s.CurrentMember(ctx, id)
 			require.That(t, e == nil && m.Key == back.Key, m, e)
@@ -129,12 +121,10 @@ func TestMultiBackendHandoffBoundaries(t *testing.T) {
 			v := proof(p)
 			if phase != "registered" {
 				require.NoError(t, s.BeginTransfer(ctx, p))
-				if e := s.BeginTransfer(ctx, p); e == nil {
-					t.Fatal("duplicate dispatch grant")
-				}
-				if _, e := s.AdvanceOperation(ctx, "one", "send_attempting", "accepted", "unsafe", ""); e == nil {
-					t.Fatal("bypassed transfer commit")
-				}
+				e := s.BeginTransfer(ctx, p)
+				require.That(t, e != nil, "duplicate dispatch grant")
+				_, e = s.AdvanceOperation(ctx, "one", "send_attempting", "accepted", "unsafe", "")
+				require.That(t, e != nil, "bypassed transfer commit")
 			}
 			switch phase {
 			case "accepted", "verified":
@@ -145,12 +135,9 @@ func TestMultiBackendHandoffBoundaries(t *testing.T) {
 			case "not_sent":
 				require.NoError(t, s.FailTransfer(ctx, "one", true, "rejected"))
 			}
-			require.NoError(t, s.Close())
-			s = testStore(t, path)
-			require.NoError(t, s.RecoverOperations(ctx))
-			if e := s.BeginTransfer(ctx, p); e == nil {
-				t.Fatal("restart granted dispatch")
-			}
+			s = recoverTestStore(t, s, path)
+			e := s.BeginTransfer(ctx, p)
+			require.That(t, e != nil, "restart granted dispatch")
 			gs := segmentList(t, s, id)
 			o, e := s.Operation(ctx, "one")
 			want := map[string]string{"registered": "interrupted_unsent", "attempting": "unknown", "not_sent": "failed", "accepted": "accepted", "verified": "accepted"}[phase]
@@ -160,31 +147,24 @@ func TestMultiBackendHandoffBoundaries(t *testing.T) {
 				for _, alter := range []func(*Verification){func(v *Verification) { v.InputMAC[0] ^= 1 }, func(v *Verification) { v.PrefixMAC[0] ^= 1 }, func(v *Verification) { v.PrefixBytes++ }, func(v *Verification) { v.Target.ID = "other" }, func(v *Verification) { v.Receipt = "other" }, func(v *Verification) { v.Start.Cursor = "wrong" }} {
 					bad := v
 					alter(&bad)
-					if e := s.VerifyTransfer(ctx, "one", bad); !errors.Is(e, ErrConflict) {
-						t.Fatal(e)
-					}
+					e := s.VerifyTransfer(ctx, "one", bad)
+					require.That(t, errors.Is(e, ErrConflict), e)
 				}
-				if e = s.VerifyTransfer(ctx, "one", v); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.VerifyTransfer(ctx, "one", v))
 				bad := v
 				bad.MessageID = "another"
-				if e = s.VerifyTransfer(ctx, "one", bad); !errors.Is(e, ErrConflict) {
-					t.Fatal(e)
-				}
+				e = s.VerifyTransfer(ctx, "one", bad)
+				require.That(t, errors.Is(e, ErrConflict), e)
 			} else if len(gs) != 1 || gs[0].State != "open" || gs[0].SeqEnd != 0 {
 				t.Fatal("failed attempt published a segment", gs)
 			}
 			if phase == "attempting" {
-				if _, e = s.AcknowledgeOperation(ctx, "one"); e != nil {
-					t.Fatal(e)
-				}
-				if e = s.CheckTail(ctx, id); !errors.Is(e, ErrUnresolved) {
-					t.Fatal(e)
-				}
-				if e = s.CommitHandoff(ctx, "one", b.Key, v.Receipt, v.MessageID); e == nil {
-					t.Fatal("ack authorized promotion")
-				}
+				_, e = s.AcknowledgeOperation(ctx, "one")
+				require.NoError(t, e)
+				e = s.CheckTail(ctx, id)
+				require.That(t, errors.Is(e, ErrUnresolved), e)
+				e = s.CommitHandoff(ctx, "one", b.Key, v.Receipt, v.MessageID)
+				require.That(t, e != nil, "ack authorized promotion")
 			}
 		})
 	}
@@ -196,44 +176,40 @@ func TestMultiBackendHandoffAtomic(t *testing.T) {
 	id := observe(t, s, "a", native("pi", "a", "/project")).ID
 	b := native("other", "b", "/project")
 	p := planFor(t, s, id, "o", b.Key, "p10", "", 10)
-	if e := s.BeginTransfer(ctx, p); !errors.Is(e, ErrOwnership) {
-		t.Fatal(e)
-	}
+	e := s.BeginTransfer(ctx, p)
+	require.That(t, errors.Is(e, ErrOwnership), e)
 	require.NoError(t, s.Claim(ctx, id, "b", b))
-	bad := p
-	bad.Omitted = []SeqRange{{2, 5}}
-	if e := s.BeginTransfer(ctx, bad); !errors.Is(e, ErrConflict) {
-		t.Fatal(e)
+	for _, tc := range []struct{ included, omitted []SeqRange }{
+		{p.Included, []SeqRange{{2, 5}}}, // overlap
+		{[]SeqRange{{3, 1}}, nil},        // reversed
+	} {
+		bad := p
+		bad.Included, bad.Omitted = tc.included, tc.omitted
+		e = s.BeginTransfer(ctx, bad)
+		require.That(t, errors.Is(e, ErrConflict), e)
 	}
 	require.NoError(t, s.BeginTransfer(ctx, p))
 	queued := Operation{ID: "queued", LogicalID: id, Route: b.Key.ID, Version: 1, State: "queued", Intent: "next"}
-	if _, fresh, e := s.RegisterOperation(ctx, queued, []byte("a different input")); e != nil || !fresh {
-		t.Fatal("failed to enqueue during transfer", e)
-	}
-	if _, e := s.AdvanceOperation(ctx, queued.ID, "queued", "send_attempting", "", ""); !errors.Is(e, ErrUnresolved) {
-		t.Fatal("queued work overtook transfer", e)
-	}
-	if e := s.Checkpoint(ctx, p.Source, p.SourceTail, 10); !errors.Is(e, ErrUnresolved) {
-		t.Fatal("source not frozen", e)
-	}
-	if _, e := s.db.Exec(`CREATE TEMP TRIGGER simulate_failure BEFORE UPDATE OF stage ON operations WHEN NEW.stage='accepted' BEGIN SELECT RAISE(ABORT,'test failure'); END`); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.CommitHandoff(ctx, "o", b.Key, "turn", "item"); e == nil {
-		t.Fatal("expected simulated commit failure")
-	}
+	_, fresh, e := s.RegisterOperation(ctx, queued, []byte("a different input"))
+	require.That(t, e == nil && fresh, "failed to enqueue during transfer", e)
+	_, e = s.AdvanceOperation(ctx, queued.ID, "queued", "send_attempting", "", "")
+	require.That(t, errors.Is(e, ErrUnresolved), "queued work overtook transfer", e)
+	e = s.Checkpoint(ctx, p.Source, p.SourceTail, 10)
+	require.That(t, errors.Is(e, ErrUnresolved), "source not frozen", e)
+	_, e = s.db.Exec(`CREATE TEMP TRIGGER simulate_failure BEFORE UPDATE OF stage ON operations WHEN NEW.stage='accepted' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	require.NoError(t, e)
+	e = s.CommitHandoff(ctx, "o", b.Key, "turn", "item")
+	require.That(t, e != nil, "expected simulated commit failure")
 	gs := segmentList(t, s, id)
 	l, e := s.Get(ctx, id)
 	require.That(t, e == nil && len(gs) == 1 && gs[0] == p.Source && l.HistorySeq == 0, gs, l, e)
 	ts, e := s.Transfers(ctx, id)
 	require.That(t, e == nil && len(ts) == 1 && ts[0].State == "attempting" && ts[0].Receipt == "", ts, e)
-	if _, e := s.db.Exec(`DROP TRIGGER simulate_failure`); e != nil {
-		t.Fatal(e)
-	}
+	_, e = s.db.Exec(`DROP TRIGGER simulate_failure`)
+	require.NoError(t, e)
 	require.NoError(t, s.FailTransfer(ctx, "o", false, "io_unknown"))
-	if _, e = s.SelectRoute(ctx, id, "later", "", 1); e != nil {
-		t.Fatal(e)
-	}
+	_, e = s.SelectRoute(ctx, id, "later", "", 1)
+	require.NoError(t, e)
 	require.NoError(t, s.CommitHandoff(ctx, "o", b.Key, "turn", "item"))
 	l, e = s.Get(ctx, id)
 	require.That(t, e == nil && l.SelectedRoute == "later" && l.SelectionVersion == 2 && l.HistorySeq == 10, l, e)

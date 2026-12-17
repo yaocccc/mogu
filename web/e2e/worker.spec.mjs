@@ -4,7 +4,7 @@
 //   MOGU_TEST_BRIDGE=worker bash scripts/e2e.sh e2e/worker.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, shot } from './helpers.mjs'
+import { browserFixture, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture(() => {
   if (process.env.MOGU_TEST_BRIDGE !== 'worker') throw new Error('run with MOGU_TEST_BRIDGE=worker')
@@ -156,8 +156,7 @@ test('tool details open in the pane and close with Esc', async () => {
 test('fork from a turn opens a new tab and keeps the source', async () => {
   const { context, page, errors } = await site.open()
   await page.getByTestId('home').waitFor()
-  await send(page, 'FORK_FIRST_TURN')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'FORK_FIRST_TURN')
   await send(page, 'FORK_SECOND_TURN')
   await page.locator('[data-role="user"]', { hasText: 'FORK_SECOND_TURN' }).waitFor({ timeout: 15000 })
   await page.waitForFunction(() => document.querySelectorAll('[data-role="user"]').length >= 2)

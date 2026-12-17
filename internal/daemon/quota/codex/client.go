@@ -29,7 +29,7 @@ var (
 	errTooLarge     = errors.New("Codex quota response too large")
 )
 
-// Client does not poll or refresh OAuth tokens. Fetch cancels an older Fetch;
+// Client does not poll or refresh OAuth tokens. FetchContext cancels an older request;
 // Close cancels outstanding requests and waits until their resources are closed.
 // The agent directory is read only, and credentials never leave the fixed origin.
 type Client struct {
@@ -46,7 +46,6 @@ type Client struct {
 func New(agentDir, cacheDir string) *Client {
 	return &Client{agentDir: agentDir, cacheDir: cacheDir, now: time.Now, timeout: quota.QueryTimeout, http: quota.NewHTTPClient()}
 }
-func (c *Client) Cancel() { c.requests.Cancel() }
 func (c *Client) Close() {
 	c.requests.Close()
 	c.http.CloseIdleConnections()
@@ -157,10 +156,6 @@ func (c *Client) credentials(now time.Time) (oauthRecord, bool, error) {
 		}
 	}
 	return record, true, nil
-}
-
-func (c *Client) Fetch(identity Identity) (Snapshot, error) {
-	return c.FetchContext(context.Background(), identity)
 }
 
 func (c *Client) FetchContext(parent context.Context, identity Identity) (snapshot Snapshot, err error) {

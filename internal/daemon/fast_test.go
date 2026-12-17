@@ -21,16 +21,9 @@ import (
 // Codex Fast mode (pi-goui hostui instance_mode.go): one desired level per
 // daemon, restored on each writer, saved by one writer.
 
-func codexPi(t *testing.T) string {
-	t.Helper()
-	bin, err := filepath.Abs("../../tests/fake_daemon_codex.py")
-	require.NoError(t, err)
-	return bin
-}
-
 func setupCodex(t *testing.T, cfg map[string]any) fixture {
 	t.Helper()
-	f := setupPi(t, 0, codexPi(t))
+	f := setupPi(t, 0, fixtureScript(t, fakeCodexScript))
 	f.codex(t, cfg)
 	return f
 }
@@ -39,15 +32,13 @@ func setupCodex(t *testing.T, cfg map[string]any) fixture {
 func (f fixture) restart(t *testing.T) fixture {
 	t.Helper()
 	f.s.Close()
-	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: codexPi(t)})
+	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: fixtureScript(t, fakeCodexScript)})
 }
 
 func (f fixture) codex(t *testing.T, cfg map[string]any) {
 	t.Helper()
-	b, err := json.Marshal(cfg)
-	require.NoError(t, err)
 	tmp := filepath.Join(f.root, "codex.tmp")
-	require.NoError(t, os.WriteFile(tmp, b, 0600))
+	writeJSON(t, tmp, cfg)
 	require.NoError(t, os.Rename(tmp, filepath.Join(f.root, "codex.json")))
 }
 
@@ -70,7 +61,7 @@ func codexCalls(t *testing.T, f fixture, i proto.SessionInfo) []string {
 		var c codexCall
 		require.NoError(t, json.Unmarshal([]byte(line), &c))
 		// The proxy's pid is not Pi's; match by the order of starts instead.
-		if i.Session == "" || c.PID == proxyPID(t, f, i) {
+		if i.Session == "" || c.PID == proxyPID(t, i) {
 			out = append(out, strings.TrimPrefix(c.Method, "codex-fast.")+" "+c.Level)
 		}
 	}
@@ -78,7 +69,7 @@ func codexCalls(t *testing.T, f fixture, i proto.SessionInfo) []string {
 }
 
 // proxyPID finds the proxy that runs the fake Pi of session i.
-func proxyPID(t *testing.T, f fixture, i proto.SessionInfo) int {
+func proxyPID(t *testing.T, i proto.SessionInfo) int {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pidOf(t, i)))
 	require.NoError(t, err)
@@ -122,35 +113,36 @@ func fastIs(level string) func(proto.Snapshot) bool {
 	return func(s proto.Snapshot) bool { return s.Meta.Fast == level }
 }
 
+func (w *wire) createFastWriter() proto.SessionInfo {
+	w.t.Helper()
+	i := w.create()
+	w.until(i.Session, 2*time.Second, fastIs("fast"))
+	return i
+}
+
 func TestFastStartupDefaultAndSharedLevel(t *testing.T) {
 	f := setupCodex(t, map[string]any{})
 	writeJSON(t, filepath.Join(f.agent, "codex-fast.json"), map[string]any{"fast": true}) // legacy flag
 	f = f.restart(t)                                                                      // read at daemon start
 	a, b := f.connect(t), f.connect(t)
-	if st := b.fastState(); st.Level != "fast" || !slices.Equal(st.Levels, []string{"normal", "fast", "ultrafast"}) {
-		t.Fatalf("startup default: %+v", st)
-	}
+	initial := b.fastState()
+	require.Thatf(t, initial.Level == "fast" && slices.Equal(initial.Levels, []string{"normal", "fast", "ultrafast"}), "startup default: %+v", initial)
 	i, j := a.create(), a.create()
 	for _, s := range []proto.SessionInfo{i, j} {
 		a.until(s.Session, 2*time.Second, fastIs("fast"))
 		// A saved default is restored in memory, never written again.
-		if calls := codexCalls(t, f, s); !slices.Equal(calls, []string{"get ", "apply fast"}) {
-			t.Fatalf("start calls: %v", calls)
-		}
+		calls := codexCalls(t, f, s)
+		require.Thatf(t, slices.Equal(calls, []string{"get ", "apply fast"}), "start calls: %v", calls)
 	}
 	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
-	if st.Level != "ultrafast" || savedLevel(t, f) != "ultrafast" {
-		t.Fatalf("set: %+v file %q", st, savedLevel(t, f))
-	}
+	require.Thatf(t, st.Level == "ultrafast" && savedLevel(t, f) == "ultrafast", "set: %+v or unexpected saved level", st)
 	b.fastChanged("ultrafast")
 	for _, s := range []proto.SessionInfo{i, j} {
 		b.until(s.Session, 2*time.Second, fastIs("ultrafast"))
 	}
 	// One writer saves, the other restores the level in memory only.
 	all := append(codexCalls(t, f, i), codexCalls(t, f, j)...)
-	if n := slices.Index(all, "set ultrafast"); n < 0 || slices.Contains(all[n+1:], "set ultrafast") || !slices.Contains(all, "apply ultrafast") {
-		t.Fatalf("set/apply split: %v", all)
-	}
+	require.Thatf(t, countCalls(all, "set ultrafast") == 1 && slices.Contains(all, "apply ultrafast"), "set/apply split: %v", all)
 	a.fails(proto.CodeBadRequest, proto.MethodFastSet, proto.FastSetParams{Level: "warp"})
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "fixture"}, nil)
 }
@@ -162,23 +154,14 @@ func TestFastChosenWithoutWriterIsSavedByNextWriter(t *testing.T) {
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
-	if st.Level != "fast" || savedLevel(t, f) != "" {
-		t.Fatalf("choose: %+v file %q", st, savedLevel(t, f))
-	}
+	require.Thatf(t, st.Level == "fast" && savedLevel(t, f) == "", "choose: %+v or unexpected saved level", st)
 	b.fastChanged("fast")
-	if _, err := os.Stat(filepath.Join(f.root, "wire.jsonl")); !os.IsNotExist(err) {
-		t.Fatal("choosing a mode started Pi")
-	}
-	i := a.create()
-	a.until(i.Session, 2*time.Second, fastIs("fast"))
-	if calls := codexCalls(t, f, i); !slices.Equal(calls, []string{"get ", "set fast"}) || savedLevel(t, f) != "fast" {
-		t.Fatalf("first writer: %v file %q", calls, savedLevel(t, f))
-	}
-	j := a.create()
-	a.until(j.Session, 2*time.Second, fastIs("fast"))
-	if calls := codexCalls(t, f, j); !slices.Equal(calls, []string{"get ", "apply fast"}) {
-		t.Fatalf("second writer saved again: %v", calls)
-	}
+	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, os.IsNotExist(err), "choosing a mode started Pi")
+	calls := codexCalls(t, f, a.createFastWriter())
+	require.Thatf(t, slices.Equal(calls, []string{"get ", "set fast"}) && savedLevel(t, f) == "fast", "first writer: %v", calls)
+	calls = codexCalls(t, f, a.createFastWriter())
+	require.Thatf(t, slices.Equal(calls, []string{"get ", "apply fast"}), "second writer saved again: %v", calls)
 }
 
 // A Pi without the capability runs normally and shows no mode.
@@ -188,9 +171,8 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 			f := setupCodex(t, map[string]any{"mode": mode})
 			a := f.connect(t)
 			i := a.create()
-			if s := a.snapshot(i.Session); s.Meta.Fast != "" || s.Meta.Error != "" {
-				t.Fatalf("meta: %+v", s.Meta)
-			}
+			s := a.snapshot(i.Session)
+			require.Thatf(t, s.Meta.Fast == "" && s.Meta.Error == "", "meta: %+v", s.Meta)
 			a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "fixture"}, nil)
 			// No writer can save it: the level is only chosen.
 			st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
@@ -199,9 +181,8 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 			if mode == "absent" {
 				want = nil
 			}
-			if calls := codexCalls(t, f, i); !slices.Equal(calls, want) {
-				t.Fatalf("calls on a writer without the capability: %v", calls)
-			}
+			calls := codexCalls(t, f, i)
+			require.Thatf(t, slices.Equal(calls, want), "calls on a writer without the capability: %v", calls)
 		})
 	}
 }
@@ -223,9 +204,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	s := a.snapshot(i.Session)
 	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Fast == "", "writer: %+v", s.Meta)
 	e := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "blocked"}), nil)
-	if e == nil || e.Code != proto.CodeBackend || !strings.Contains(e.Message, "update codex-fast and pi-ui") || promptSent(t, f, "blocked") {
-		t.Fatalf("prompt at a stale level: %+v", e)
-	}
+	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "update codex-fast and pi-ui") && !promptSent(t, f, "blocked"), "prompt at a stale level: %+v", e)
 	a.call(proto.MethodSessionThinkingLevels, proto.SessionRef{Session: i.Session}, nil) // other commands work
 	f.codex(t, map[string]any{"mode": "normal"})
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "retried"}, nil)
@@ -238,22 +217,15 @@ func TestFastFailedSaveLeavesItToNextWriter(t *testing.T) {
 	f := setupCodex(t, map[string]any{"mode": "readonly"})
 	a := f.connect(t)
 	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, nil)
-	i := a.create()
-	a.until(i.Session, 2*time.Second, fastIs("fast"))
-	if calls := codexCalls(t, f, i); !slices.Equal(calls, []string{"get ", "set fast", "apply fast"}) || savedLevel(t, f) != "" {
-		t.Fatalf("failed save: %v", calls)
-	}
+	calls := codexCalls(t, f, a.createFastWriter())
+	require.Thatf(t, slices.Equal(calls, []string{"get ", "set fast", "apply fast"}) && savedLevel(t, f) == "", "failed save: %v", calls)
 	f.codex(t, map[string]any{"mode": "normal"})
-	j := a.create()
-	if calls := codexCalls(t, f, j); !slices.Equal(calls, []string{"get ", "set fast"}) || savedLevel(t, f) != "fast" {
-		t.Fatalf("next writer: %v", calls)
-	}
+	calls = codexCalls(t, f, a.create())
+	require.Thatf(t, slices.Equal(calls, []string{"get ", "set fast"}) && savedLevel(t, f) == "fast", "next writer: %v", calls)
 	// An explicit save that the capability rejects is reported, not chosen.
 	f.codex(t, map[string]any{"mode": "readonly"})
 	e := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"}), nil)
-	if e == nil || e.Code != proto.CodeBackend || !strings.Contains(e.Message, "Save Codex mode failed") || a.fastState().Level != "fast" {
-		t.Fatalf("rejected save: %+v", e)
-	}
+	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "Save Codex mode failed") && a.fastState().Level == "fast", "rejected save: %+v", e)
 }
 
 // A save whose outcome is unknown is never sent again automatically.
@@ -262,18 +234,9 @@ func TestFastUnknownSaveNotRetried(t *testing.T) {
 	f := setupCodex(t, map[string]any{"hang": []string{"codex-fast.set"}})
 	a := f.connect(t)
 	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, nil)
-	i := a.create()
-	a.until(i.Session, 2*time.Second, fastIs("fast"))
-	j := a.create()
-	a.until(j.Session, 2*time.Second, fastIs("fast"))
+	i, j := a.createFastWriter(), a.createFastWriter()
 	all := append(codexCalls(t, f, i), codexCalls(t, f, j)...)
-	n := 0
-	for _, c := range all {
-		if c == "set fast" {
-			n++
-		}
-	}
-	require.Thatf(t, n == 1, "save repeated: %v", all)
+	require.Thatf(t, countCalls(all, "set fast") == 1, "save repeated: %v", all)
 	e := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "normal"}), nil)
 	require.Thatf(t, e != nil && e.Code == proto.CodeUnknown, "unknown outcome reported as %+v", e)
 }
@@ -285,17 +248,13 @@ func TestFastSavedFactSharedWithOtherWriters(t *testing.T) {
 	a := f.connect(t)
 	i, j := a.create(), a.create()
 	a.until(j.Session, 2*time.Second, fastIs("normal"))
-	control, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	require.NoError(t, err)
 	fact, _ := json.Marshal(map[string]any{"name": "codex.settings-saved", "data": map[string]string{"level": "ultrafast"}})
 	line, _ := json.Marshal(map[string]any{"type": "extension_ui_request", "method": "notify", "message": "pi-goui:event:v1:" + string(fact)})
-	fmt.Fprintln(control, string(line))
-	control.Close()
+	f.control(t, i, string(line))
 	a.fastChanged("ultrafast")
 	a.until(j.Session, 2*time.Second, fastIs("ultrafast"))
-	if calls := codexCalls(t, f, j); !slices.Contains(calls, "apply ultrafast") || slices.Contains(calls, "set ultrafast") {
-		t.Fatalf("other writer: %v", calls)
-	}
+	calls := codexCalls(t, f, j)
+	require.Thatf(t, slices.Contains(calls, "apply ultrafast") && !slices.Contains(calls, "set ultrafast"), "other writer: %v", calls)
 }
 
 // An unreadable startup default never invents a level; fixing it recovers.
@@ -304,9 +263,8 @@ func TestFastUnknownStartupDefault(t *testing.T) {
 	writeJSON(t, filepath.Join(f.agent, "codex-fast.json"), map[string]any{"level": "future"})
 	f = f.restart(t)
 	a := f.connect(t)
-	if st := a.fastState(); st.Level != "" || len(st.Levels) != 0 {
-		t.Fatalf("invented: %+v", st)
-	}
+	st := a.fastState()
+	require.Thatf(t, st.Level == "" && len(st.Levels) == 0, "invented: %+v", st)
 	a.fails(proto.CodeBackend, proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
 	i := a.create()
 	e := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "blocked"}), nil)
@@ -325,9 +283,7 @@ func TestSessionModelsScoped(t *testing.T) {
 	require.Thatf(t, len(m.Models) == 2 && m.Scoped == nil, "unscoped: %+v", m)
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{"enabledModels": []string{"test/*second:high"}})
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
-	if len(m.Models) != 2 || len(m.Scoped) != 1 || m.Scoped[0] != (view.ModelInfo{ID: "fixture-second", Name: "fixture-second", Provider: "test", ContextWindow: 200000}) {
-		t.Fatalf("scoped: %+v", m)
-	}
+	require.Thatf(t, len(m.Models) == 2 && len(m.Scoped) == 1 && m.Scoped[0] == (view.ModelInfo{ID: "fixture-second", Name: "fixture-second", Provider: "test", ContextWindow: 200000}), "scoped: %+v", m)
 }
 
 func countCalls(calls []string, call string) int {
@@ -362,23 +318,17 @@ func TestFastConcurrentSetsSaveOneAtATime(t *testing.T) {
 		t.Fatalf("a %+v %+v, b %+v %+v", sa, ea, sb, eb)
 	}
 	all := codexCalls(t, f, proto.SessionInfo{})
-	if countCalls(all, "set fast")+countCalls(all, "set ultrafast") != 1 || savedLevel(t, f) != won {
-		t.Fatalf("saves %v file %q, want one save of %s", all, savedLevel(t, f), won)
-	}
-	if st := b.fastState(); st.Level != won {
-		t.Fatalf("daemon level %+v, want %s", st, won)
-	}
+	require.Thatf(t, countCalls(all, "set fast")+countCalls(all, "set ultrafast") == 1 && savedLevel(t, f) == won, "saves %v, want one save of %s", all, won)
+	st := b.fastState()
+	require.Thatf(t, st.Level == won, "daemon level %+v, want %s", st, won)
 	a.until(i.Session, 2*time.Second, fastIs(won))
 	// The slot is free again: a later change goes through.
-	st := callResult[proto.FastState](b, proto.MethodFastSet, proto.FastSetParams{Level: "normal"})
-	if st.Level != "normal" || savedLevel(t, f) != "normal" {
-		t.Fatalf("later set: %+v file %q", st, savedLevel(t, f))
-	}
+	st = callResult[proto.FastState](b, proto.MethodFastSet, proto.FastSetParams{Level: "normal"})
+	require.Thatf(t, st.Level == "normal" && savedLevel(t, f) == "normal", "later set: %+v or unexpected saved level", st)
 	a.until(i.Session, 2*time.Second, fastIs("normal"))
 	f = f.restart(t)
-	if st := f.connect(t).fastState(); st.Level != "normal" {
-		t.Fatalf("restart read %+v", st)
-	}
+	st = f.connect(t).fastState()
+	require.Thatf(t, st.Level == "normal", "restart read %+v", st)
 }
 
 // A level chosen without a writer is saved by exactly one of several writers
@@ -396,13 +346,8 @@ func TestFastPendingLevelSavedOnceByConcurrentWriters(t *testing.T) {
 	a.until(oa.Session.Session, 3*time.Second, fastIs("fast"))
 	b.until(ob.Session.Session, 3*time.Second, fastIs("fast"))
 	all := codexCalls(t, f, proto.SessionInfo{})
-	if countCalls(all, "set fast") != 1 || countCalls(all, "apply fast") != 1 || savedLevel(t, f) != "fast" {
-		t.Fatalf("calls %v file %q", all, savedLevel(t, f))
-	}
+	require.Thatf(t, countCalls(all, "set fast") == 1 && countCalls(all, "apply fast") == 1 && savedLevel(t, f) == "fast", "calls %v, expected saved fast level", all)
 	// Nothing is pending any more: a third writer only restores.
-	j := a.create()
-	a.until(j.Session, 2*time.Second, fastIs("fast"))
-	if calls := codexCalls(t, f, j); !slices.Equal(calls, []string{"get ", "apply fast"}) {
-		t.Fatalf("third writer: %v", calls)
-	}
+	calls := codexCalls(t, f, a.createFastWriter())
+	require.Thatf(t, slices.Equal(calls, []string{"get ", "apply fast"}), "third writer: %v", calls)
 }

@@ -158,14 +158,9 @@ export function trimContext(rows: DiffRow[], context = 3): DiffRow[] {
   return out
 }
 
-function count(rows: DiffRow[]): Pick<Change, 'added' | 'removed'> {
-  let added = 0
-  let removed = 0
-  for (const r of rows) {
-    if (r.kind === '+') added++
-    else if (r.kind === '-') removed++
-  }
-  return { added, removed }
+/** diffCounts counts added and removed rows. */
+export function diffCounts(rows: DiffRow[]): Pick<Change, 'added' | 'removed'> {
+  return { added: rows.filter((r) => r.kind === '+').length, removed: rows.filter((r) => r.kind === '-').length }
 }
 
 /** changeOf returns the change rows of an edit or write call, or null. */
@@ -174,14 +169,14 @@ export function changeOf(item: Item): Change | null {
   const recorded = str(details, 'diff', 'patch')
   if (recorded) {
     const rows = parseDiff(recorded)
-    return { rows, recorded: true, ...count(rows) }
+    return { rows, recorded: true, ...diffCounts(rows) }
   }
   const args = argsOf(item)
   if (toolKind(item.toolName) === 'write') {
     const content = typeof args.content === 'string' ? args.content : ''
     if (!content) return null
     const rows = lineDiff('', content).map((r, i) => ({ ...r, new: i + 1 }))
-    return { rows, recorded: false, ...count(rows) }
+    return { rows, recorded: false, ...diffCounts(rows) }
   }
   const pairs = editPairs(args)
   if (!pairs.length) return null
@@ -190,5 +185,5 @@ export function changeOf(item: Item): Change | null {
     if (i > 0) rows.push({ kind: '@', text: '…', old: 0, new: 0 })
     rows.push(...trimContext(lineDiff(p.oldText, p.newText)))
   })
-  return { rows, recorded: false, ...count(rows) }
+  return { rows, recorded: false, ...diffCounts(rows) }
 }

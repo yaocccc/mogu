@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -28,7 +27,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	dialog := func(kind string) proto.Dialog {
 		t.Helper()
 		events.next(t, kind+".required")
-		return e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
+		return e.w.singleRouteDialog(h, 2*time.Second)
 	}
 	trust := func(d proto.Dialog) proto.DialogResponse {
 		return proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}
@@ -98,6 +97,46 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	require.That(t, e.cxCount(t, "command-accepted") == 5 && e.cxCount(t, "unexpected-answer") == 0, "wrong resumed answer")
 }
 
+// Trust granted from any approval type covers every other supported type on
+// the same writer: file, managed network (one-time only), command and
+// permissions. Ordinary questions are not approvals and stay manual.
+func TestCodexDirectoryTrustAcrossTypes(t *testing.T) {
+	e, events := notifyFixture(t)
+	config := filepath.Join(e.cxHome, "fixture.json")
+	for i, requests := range [][]string{
+		{"file", "network", "command", "permissions"},
+		{"network", "file", "permissions", "command"},
+		{"permissions", "command", "network", "file"},
+	} {
+		writeJSON(t, filepath.Join(e.root, "state", proto.DaemonConfigFile), map[string]any{})
+		start := requests[0]
+		writeJSON(t, config, map[string]any{"requests": requests, "pathPermissions": true})
+		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx})
+		h := o.Session.Session
+		m := e.w.snapshot(h).Meta
+		e.submit(h, e.cx, "op-"+start, "trust from "+start, m.SelectionVersion, "accepted")
+		events.next(t, "approval.required")
+		d := e.w.singleRouteDialog(h, 2*time.Second)
+		// Without native acceptForSession the host approval is a one-time confirm.
+		require.That(t, d.TrustDirectory == e.root && d.Method == "confirm" && len(d.Options) == 0, start, d)
+		e.w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}, nil)
+		events.next(t, "turn.completed")
+		e.await(t, "op-"+start, "completed")
+		for _, kind := range requests {
+			got := e.cxCount(t, kind+"-accepted")
+			require.That(t, got == i+1, start, kind, got)
+		}
+		require.That(t, e.cxCount(t, "invalid-answer") == 0 && e.cxCount(t, "unexpected-answer") == 0 && e.cxCount(t, "command-session") == 0, "wrong native payload")
+	}
+}
+
+func (fb *dialogBackend) openTrustSession(w *wire, cwd, id string) (string, *dialogWriter) {
+	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
+	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
+	w.snapshot(o.Session.Session)
+	return o.Session.Session, <-fb.opened
+}
+
 func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	root := t.TempDir()
 	child := filepath.Join(root, "child")
@@ -105,41 +144,26 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	state := filepath.Join(root, "state")
 	path := filepath.Join(state, proto.DaemonConfigFile)
 	fb := newDialogBackendKind("test", "codex")
-	reg, err := driver.NewRegistry(driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
-	require.NoError(t, err)
-	cfg := daemon.Config{Token: "secret", StateDir: state, Cwd: root, Backends: reg, NoPlanUsage: true}
+	cfg := routeWireConfig(t, root, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
 	f, stop := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	request := func(cwd, id string) string {
 		t.Helper()
-		var preview proto.ModelsPreviewResult
-		w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
-		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
-		h := o.Session.Session
-		w.snapshot(h)
-		writer := <-fb.opened
+		h, writer := fb.openTrustSession(w, cwd, id)
 		d := driver.Dialog{ID: id, Title: id, Method: "confirm", CanApproveOnce: true}
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", ItemID: id, Dialog: &d}))
 		return h
 	}
-	shown := func(h string) proto.Dialog {
-		t.Helper()
-		return w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
-	}
 	approved := func(id string) {
 		t.Helper()
-		select {
-		case a := <-fb.answers:
-			require.That(t, a.ID == id && a.ApproveOnce, a)
-			fb.results <- nil
-		case <-time.After(2 * time.Second):
-			t.Fatal("not approved", id)
-		}
+		a := fb.takeAnswer(t, "not approved", id)
+		require.That(t, a.ID == id && a.ApproveOnce, a)
+		fb.results <- nil
 	}
 	other := request(root, "pending")
-	require.That(t, shown(other).TrustDirectory == root, "wrong cwd")
+	require.That(t, w.singleRouteDialog(other, 2*time.Second).TrustDirectory == root, "wrong cwd")
 	h := request(root, "grant")
-	d := shown(h)
+	d := w.singleRouteDialog(h, 2*time.Second)
 	id := w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true})
 	approved("grant")
 	require.That(t, w.wait(id, nil) == nil, "failed to persist")
@@ -149,12 +173,12 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	w = recoveryPeer(t, f)
 	request(root, "restarted")
 	approved("restarted")
-	require.That(t, shown(request(child, "descendant")).TrustDirectory == child, "descendant inherited trust")
+	require.That(t, w.singleRouteDialog(request(child, "descendant"), 2*time.Second).TrustDirectory == child, "descendant inherited trust")
 	writeJSON(t, path, map[string]any{"trustAll": true})
 	request(child, "global")
 	approved("global")
 	writeJSON(t, path, map[string]any{"trustAll": false})
-	require.That(t, shown(request(child, "revoked")).TrustDirectory == child, "global grant survived revocation")
+	require.That(t, w.singleRouteDialog(request(child, "revoked"), 2*time.Second).TrustDirectory == child, "global grant survived revocation")
 }
 
 func TestLegacyPiRejectsTrust(t *testing.T) {
@@ -163,7 +187,7 @@ func TestLegacyPiRejectsTrust(t *testing.T) {
 	h := w.create().Session
 	w.snapshot(h)
 	id := w.send(proto.MethodSessionPrompt, proto.PromptParams{Session: h, Text: "/ask"})
-	d := w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
+	d := w.singleRouteDialog(h, 2*time.Second)
 	require.That(t, d.TrustDirectory == "" && d.Method == "confirm", d)
 	yes := true
 	v := proto.DialogResponse{Session: h, Dialog: d.ID, Confirmed: &yes, TrustDirectory: true}
@@ -180,12 +204,7 @@ func TestDirectoryTrustInFlight(t *testing.T) {
 	fb := newDialogBackendKind("test", "codex")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
 	w := recoveryPeer(t, f)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
-	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "trust", RouteID: preview.Routes[0].RouteID})
-	h := o.Session.Session
-	w.snapshot(h)
-	writer := <-fb.opened
+	h, writer := fb.openTrustSession(w, cwd, "trust")
 	emit := func(kind driver.EventKind, id string, eligible bool) {
 		t.Helper()
 		d := driver.Dialog{ID: id, Title: id, Method: "confirm", CanApproveOnce: eligible}
@@ -199,12 +218,8 @@ func TestDirectoryTrustInFlight(t *testing.T) {
 	}
 	take := func(id string) {
 		t.Helper()
-		select {
-		case a := <-fb.answers:
-			require.That(t, a.ID == id && a.ApproveOnce && !a.Cancelled && a.Confirmed == nil && a.Value == nil, a)
-		case <-time.After(2 * time.Second):
-			t.Fatal("no native answer", id)
-		}
+		a := fb.takeAnswer(t, "no native answer", id)
+		require.That(t, a.ID == id && a.ApproveOnce && !a.Cancelled && a.Confirmed == nil && a.Value == nil, a)
 	}
 	emit(driver.ApprovalRequested, "first", true)
 	for _, step := range []struct {
@@ -261,12 +276,7 @@ func TestDirectoryTrustPendingApprovals(t *testing.T) {
 	fb := newDialogBackendKind("test", "codex")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
 	w := recoveryPeer(t, f)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
-	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "pending", RouteID: preview.Routes[0].RouteID})
-	h := o.Session.Session
-	w.snapshot(h)
-	writer := <-fb.opened
+	h, writer := fb.openTrustSession(w, cwd, "pending")
 	emit := func(d driver.Dialog) {
 		t.Helper()
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", ItemID: d.ID, Dialog: &d}))
@@ -295,16 +305,7 @@ func TestDirectoryTrustPendingApprovals(t *testing.T) {
 			return len(m) == len(titles)
 		}))
 	}
-	take := func() driver.Answer {
-		t.Helper()
-		select {
-		case a := <-fb.answers:
-			return a
-		case <-time.After(2 * time.Second):
-			t.Fatal("no native answer")
-		}
-		return driver.Answer{}
-	}
+	take := func() driver.Answer { return fb.takeAnswer(t, "no native answer") }
 	quiet := func() {
 		t.Helper()
 		select {

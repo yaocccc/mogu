@@ -14,9 +14,8 @@ import (
 func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "") // Seed a long list deterministically, without any native execution or timestamp ties.
-	if _, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2001) INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) SELECT printf('row%d',x),'/proj','/proj','visible',0,x FROM n`); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2001) INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) SELECT printf('row%d',x),'/proj','/proj','visible',0,x FROM n`)
+	require.NoError(t, err)
 	tail := observe(t, s, "inst", native("n", "early", "/elsewhere"))
 	pg, err := s.List(ctx, "", false, 0, 0)
 	require.That(t, err == nil && len(pg) == 200 && pg[0].ID == "row2001", len(pg), err)
@@ -32,9 +31,8 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 	require.NoError(t, os.Mkdir(real, 0700))
 	require.NoError(t, os.Symlink(real, alias))
 	for i, d := range []string{real, alias, filepath.Join(root, "missing")} {
-		if x := observe(t, s, "inst", native("n", fmt.Sprint(i), d)); x.CWD != d {
-			t.Fatal(x)
-		}
+		x := observe(t, s, "inst", native("n", fmt.Sprint(i), d))
+		require.That(t, x.CWD == d, x)
 	}
 	require.That(t, len(listing(t, s, alias, false)) == 1 && len(listing(t, s, real, false)) == 1, "symlink alias grouped by target")
 }

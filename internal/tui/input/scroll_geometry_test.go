@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestScrollGeometryMatchesTextarea(t *testing.T) {
@@ -103,13 +105,9 @@ func TestScrollGeometryDoesNotMutateEditor(t *testing.T) {
 	for range 3 {
 		copy := e // View works with a shallow editor copy.
 		gotOffset, total, browsing := copy.ScrollPosition()
-		if gotOffset != offset || total <= height || !browsing {
-			t.Fatalf("bad scroll geometry: offset=%d total=%d browsing=%v", gotOffset, total, browsing)
-		}
+		require.Thatf(t, gotOffset == offset && total > height && browsing, "bad scroll geometry: offset=%d total=%d browsing=%v", gotOffset, total, browsing)
 	}
-	if e.Value() != text || e.Area.Line() != row || e.Area.Column() != col || e.Area.ScrollYOffset() != offset || e.Area.Height() != height || e.Area.Width() != width || e.Area.LineInfo() != info || *e.Area.Cursor() != cursor {
-		t.Fatal("geometry query changed draft, cursor or viewport")
-	}
+	require.That(t, e.Value() == text && e.Area.Line() == row && e.Area.Column() == col && e.Area.ScrollYOffset() == offset && e.Area.Height() == height && e.Area.Width() == width && e.Area.LineInfo() == info && *e.Area.Cursor() == cursor, "geometry query changed draft, cursor or viewport")
 	e.SetValue("short")
 	e.Resize(17, 4)
 	if offset, total, browsing := e.ScrollPosition(); offset != 0 || total != 1 || browsing {
@@ -126,9 +124,8 @@ func BenchmarkScrollPosition(b *testing.B) {
 			b.SetBytes(int64(len(e.Value())))
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, total, _ := e.ScrollPosition(); total < 1 {
-					b.Fatal("missing visual lines")
-				}
+				_, total, _ := e.ScrollPosition()
+				require.That(b, total >= 1, "missing visual lines")
 			}
 		})
 	}

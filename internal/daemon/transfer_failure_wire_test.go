@@ -4,14 +4,11 @@ package daemon_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -45,22 +42,10 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			if mode == "unverified" {
 				target = withheldInput{b}
 			}
-			reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Driver: source, Health: driver.Ready}, driver.Instance{ID: "b", Kind: "fake", Driver: target, Health: driver.Ready})
-			require.NoError(t, e)
-			cfg := daemon.Config{Token: "secret", Backends: reg, Cwd: cwd, StateDir: cwd + "/state", NoPlanUsage: true}
-			s, e := daemon.NewLegacyFixture(cfg)
-			require.NoError(t, e)
-			defer func() {
-				if s != nil {
-					_ = s.Close()
-				}
-			}()
-			srv := httptest.NewServer(s.LocalHandler())
-			defer srv.Close()
-			f := fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
-			w := f.connect(t)
+			cfg := fakeTransferConfig(t, cwd, source, target)
+			f, stop := legacyRecoveryDaemon(t, cfg)
+			w := recoveryPeer(t, f)
 			defer w.c.CloseNow()
-			w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 			rs := w.routesByBackend(cwd)
 			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "create", "cwd": cwd, "routeId": rs["a"]})
 			h := open.Session.Session
@@ -83,9 +68,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 					return op.State == "accepted"
 				})
 				calls := b.Dispatches()
-				if len(calls) != 1 || !strings.Contains(calls[0].Text, "finished after enqueue") || !strings.HasSuffix(calls[0].Text, "next") || w.snapshot(h).Meta.SelectedRoute != rs["a"] {
-					t.Fatal("wrong frozen route, source tail or selected route")
-				}
+				require.That(t, len(calls) == 1 && strings.Contains(calls[0].Text, "finished after enqueue") && strings.HasSuffix(calls[0].Text, "next") && w.snapshot(h).Meta.SelectedRoute == rs["a"], "wrong frozen route, source tail or selected route")
 				return
 			}
 			require.NoError(t, a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
@@ -143,9 +126,8 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				req["operationId"] = "new-switch"
 				w.call("session.submit", req, &op)
 				after := b.Counts()
-				if op.State != "accepted" || after.Created != before.Created || after.Opened != before.Opened+1 || after.NativeSends != before.NativeSends+1 {
-					t.Fatal("retry must reacquire same target exactly once", op, before, after)
-				}
+				require.That(t, op.State == "accepted" && after.Created == before.Created && after.Opened == before.Opened+1 &&
+					after.NativeSends == before.NativeSends+1, "retry must reacquire same target exactly once", op, before, after)
 			case "lost_ack", "unverified":
 				require.That(t, before.AcceptedTurns == 1, before)
 				if mode == "unverified" {
@@ -154,34 +136,23 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 					require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 					w.waitCompleted(t, &op, "switch", time.Second, "terminal without verification")
 					want = "completed"
-					events, _ := json.Marshal(w.events)
-					require.That(t, !strings.Contains(string(events), "Historical reference only;"), "unverified prefix in streamed events")
+					require.That(t, !strings.Contains(stringify(w.events), "Historical reference only;"), "unverified prefix in streamed events")
 					w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
 					snap := w.snapshot(h)
-					raw, _ := json.Marshal(snap)
-					if strings.Contains(string(raw), "Historical reference only;") || !strings.Contains(string(raw), "handoff_unverified") {
-						t.Fatal("unsafe or misleading timeline")
-					}
+					raw := stringify(snap)
+					require.That(t, !strings.Contains(raw, "Historical reference only;") && strings.Contains(raw, "handoff_unverified"), "unsafe or misleading timeline")
 				}
 				w.fails(proto.CodeUnavailable, "session.resumePending", map[string]string{"session": h})
 				_ = w.c.CloseNow()
-				require.NoError(t, s.Close())
-				s = nil
-				s, e = daemon.NewLegacyFixture(cfg)
-				require.NoError(t, e)
-				next := httptest.NewServer(s.LocalHandler())
-				defer next.Close()
-				f.s = s
-				f.url = "ws" + strings.TrimPrefix(next.URL, "http") + proto.WSPath
-				peer := f.connect(t)
+				stop()
+				f, _ = legacyRecoveryDaemon(t, cfg)
+				peer := recoveryPeer(t, f)
 				defer peer.c.CloseNow()
-				peer.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 				peer.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
 				req["session"] = open.Session.Session
 				peer.call("session.submit", req, &op)
 				cold := peer.snapshot(open.Session.Session)
-				raw, _ := json.Marshal(cold)
-				if strings.Contains(string(raw), "Historical reference only;") || len(cold.Items) == 0 || cold.Items[0].Text != "prior" || op.State != want || b.Counts().NativeSends != 1 || b.Counts().Writers != 0 {
+				if strings.Contains(stringify(cold), "Historical reference only;") || len(cold.Items) == 0 || cold.Items[0].Text != "prior" || op.State != want || b.Counts().NativeSends != 1 || b.Counts().Writers != 0 {
 					t.Fatal("recovery replayed or disclosed uncertain target", op, b.Counts())
 				}
 				if mode == "lost_ack" {

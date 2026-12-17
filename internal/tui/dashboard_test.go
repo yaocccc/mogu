@@ -118,16 +118,13 @@ func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 	sub := m.ensureDashboard() // subscribe requested, response not yet in
 	require.That(t, sub != nil && m.dash.inflight, "no subscribe")
 	focusLive(t, m, d, "a")
-	if cmd := m.ensureDashboard(); cmd != nil {
-		t.Fatal("second dashboard request while one is in flight")
-	}
+	cmd := m.ensureDashboard()
+	require.That(t, cmd == nil, "second dashboard request while one is in flight")
 	drain(t, m, sub)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	syncDashboard(t, m) // now the unsubscribe, strictly after
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
-	if m.dash.active || m.dash.inflight {
-		t.Fatalf("state %+v", m.dash)
-	}
+	require.Thatf(t, !m.dash.active && !m.dash.inflight, "state %+v", m.dash)
 }
 
 func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
@@ -157,16 +154,13 @@ func TestDashboardOlderDaemonDegradesQuietly(t *testing.T) {
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	expect(t, d, proto.MethodFSGit, nil)
-	if m.conn == nil || m.toast.text != "" {
-		t.Fatalf("older daemon: conn %v toast %q", m.conn != nil, m.toast.text)
-	}
+	require.Thatf(t, m.conn != nil && m.toast.text == "", "older daemon: conn %v toast %q", m.conn != nil, m.toast.text)
 	mustContain(t, m, "History unavailable", "Not a worktree", "SHORTCUTS")
 	mustNotContain(t, m, "Loading history")
 	syncDashboard(t, m)
 	noRequest(t, d) // no retry on this connection
-	if ok, _ := m.needsTick(time.Now()); ok {
-		t.Fatal("an unavailable dashboard animates")
-	}
+	ok, _ := m.needsTick(time.Now())
+	require.That(t, !ok, "an unavailable dashboard animates")
 }
 
 func TestDashboardLoadingPulsesUntilData(t *testing.T) {
@@ -181,22 +175,18 @@ func TestDashboardLoadingPulsesUntilData(t *testing.T) {
 	})
 	syncDashboard(t, m)
 	mustContain(t, m, "Loading history…")
-	if ok, every := m.needsTick(time.Now()); !ok || every != frameEvery {
-		t.Fatal("loading skeleton does not pulse")
-	}
+	ok, every := m.needsTick(time.Now())
+	require.That(t, ok && every == frameEvery, "loading skeleton does not pulse")
+	ticking := func() bool { ok, _ := m.needsTick(time.Now()); return ok }
 	drain(t, m, event(m, proto.EventDashboardChanged, dashboardFixture(2)))
 	mustNotContain(t, m, "Loading history…")
-	if ok, _ := m.needsTick(time.Now()); ok {
-		t.Fatal("idle dashboard ticks")
-	}
+	require.That(t, !ticking(), "idle dashboard ticks")
 	// A failed rescan keeps the last window and its numbers, without pulsing.
 	failed := dashboardFixture(3)
 	failed.Failed = true
 	drain(t, m, event(m, proto.EventDashboardChanged, failed))
 	mustContain(t, m, "Turns", "12 sessions", "Thursday, April 30")
-	if ok, _ := m.needsTick(time.Now()); ok {
-		t.Fatal("failed dashboard ticks")
-	}
+	require.That(t, !ticking(), "failed dashboard ticks")
 	// A same-day cached snapshot (cold start) keeps the daemon's statistics.
 	stale := dashboardFixture(4)
 	stale.Stale = true
@@ -213,9 +203,7 @@ func TestDashboardLoadingPulsesUntilData(t *testing.T) {
 	drain(t, m, event(m, proto.EventDashboardChanged, yesterday))
 	mustNotContain(t, m, "Turns", "Loading history")
 	mustContain(t, m, "History unavailable")
-	if ok, _ := m.needsTick(time.Now()); ok {
-		t.Fatal("failed stale dashboard ticks")
-	}
+	require.That(t, !ticking(), "failed stale dashboard ticks")
 }
 
 // Without a connection and without data the dashboard says so and does not
@@ -238,7 +226,7 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	// No live sessions: the view stays on the draft's Dashboard after reconnecting.
-	d.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	d.on(proto.MethodSessionsLive, liveRows())
 	rev := uint64(5)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
 	syncDashboard(t, m)
@@ -317,9 +305,7 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	require.That(t, tb.dashOffset != 0, "wheel did not scroll the dashboard")
 	press(t, m, key(tea.KeyEnd, tea.ModCtrl))
 	screen(m)
-	if tb.dashOffset != m.dash.doc.LineCount()-m.lay.bodyHeight {
-		t.Fatalf("bottom: %d", tb.dashOffset)
-	}
+	require.Thatf(t, tb.dashOffset == m.dash.doc.LineCount()-m.lay.bodyHeight, "bottom: %d", tb.dashOffset)
 	press(t, m, key(tea.KeyHome, tea.ModCtrl))
 	require.That(t, tb.dashOffset == 0 && m.lay.latest.w == 0, "top or latest button")
 	// A pending echo (just sent) replaces it, like pi-goui.
@@ -354,12 +340,10 @@ func testDashboardHeatmapHover(t *testing.T, right bool) {
 	m.update(tea.MouseMotionMsg{X: sx, Y: hy})
 	// The daemon's calendar day, not the client's.
 	mustContain(t, m, "2026-04-30", "3 turns")
-	if got := m.pointerShapeAt(sx, hy); got != pointerHand {
-		t.Fatalf("pointer on a tile: %q", got)
-	}
-	if got := m.pointerShapeAt(sx+1, hy); got != pointerText {
-		t.Fatalf("pointer on a gutter: %q", got)
-	}
+	got := m.pointerShapeAt(sx, hy)
+	require.Thatf(t, got == pointerHand, "pointer on a tile: %q", got)
+	got = m.pointerShapeAt(sx+1, hy)
+	require.Thatf(t, got == pointerText, "pointer on a gutter: %q", got)
 	// Its neighbour a week earlier has its own date.
 	m.update(tea.MouseMotionMsg{X: sx - 2, Y: hy})
 	mustContain(t, m, "2026-04-23", "0 turns")
@@ -367,9 +351,8 @@ func testDashboardHeatmapHover(t *testing.T, right bool) {
 	drain(t, m, m.openHelp())
 	m.update(tea.MouseMotionMsg{X: sx, Y: hy})
 	mustNotContain(t, m, "3 turns")
-	if _, ok := m.activityHoverAt(tb, hx, hy); ok {
-		t.Fatal("tile target under a popup")
-	}
+	_, ok := m.activityHoverAt(tb, hx, hy)
+	require.That(t, !ok, "tile target under a popup")
 	m.modals = nil
 	for _, s := range [][2]int{{40, 12}, {80, 24}, {140, 40}} {
 		checkGeometry(t, m, s[0], s[1])
@@ -395,22 +378,15 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 11 && p.options[0].label == "[✓] 活动", "settings %+v", p)
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
 	press(t, m, key(' '))
-	if p.options[0].label != "[ ] 活动" || m.top() != p {
-		t.Fatal(p.options[0])
-	}
+	require.That(t, p.options[0].label == "[ ] 活动" && m.top() == p, p.options[0])
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
 	draft := p.stash.(*dashboardPage)
-	if draft.layout[0].ID != "today" || draft.layout[1].ID != "activity" || !draft.layout[1].Hidden {
-		t.Fatalf("draft layout %+v", draft.layout)
-	}
-	if layout, welcome := config.DashboardPrefs(); layout[0].ID != "activity" || layout[0].Hidden || welcome != nil || m.opts.Dashboard.Normalized()[0].Hidden {
-		t.Fatal("layout applied before confirmation")
-	}
+	require.Thatf(t, draft.layout[0].ID == "today" && draft.layout[1].ID == "activity" && draft.layout[1].Hidden, "draft layout %+v", draft.layout)
+	layout, welcome := config.ReadPreferences().DashboardPrefs()
+	require.That(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome == nil && !m.opts.Dashboard.Normalized()[0].Hidden, "layout applied before confirmation")
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
-	if json.Unmarshal(data, &prefs) != nil || string(prefs["sidebarPosition"]) != `"right"` || string(prefs["custom"]) != "1" || prefs["keybindings"] == nil || string(prefs["theme"]) != `"gradient-classic"` {
-		t.Fatalf("other preferences lost: %s", data)
-	}
+	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["sidebarPosition"]) == `"right"` && string(prefs["custom"]) == "1" && prefs["keybindings"] != nil && string(prefs["theme"]) == `"gradient-classic"`, "other preferences lost: %s", data)
 	// The welcome message: blank hides the heading.
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
@@ -419,14 +395,11 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	ed.edit.SetValue("  \n ")
 	press(t, m, key('s', tea.ModCtrl))
 	require.That(t, m.top() == p, "settings list not restored under the editor")
-	if _, w := config.DashboardPrefs(); w != nil || m.opts.DashboardWelcome != nil || draft.welcome == nil || *draft.welcome != "" {
-		t.Fatal("welcome edit did not stay in draft")
-	}
+	_, welcome = config.ReadPreferences().DashboardPrefs()
+	require.That(t, welcome == nil && m.opts.DashboardWelcome == nil && draft.welcome != nil && *draft.welcome == "", "welcome edit did not stay in draft")
 	press(t, m, key('s', tea.ModCtrl))
-	layout, w := config.DashboardPrefs()
-	if w == nil || *w != "" || layout[0].ID != "today" || !layout[1].Hidden || !m.opts.Dashboard[1].Hidden || m.top() != p || p.stash != draft {
-		t.Fatalf("save %+v %v", layout, w)
-	}
+	layout, w := config.ReadPreferences().DashboardPrefs()
+	require.Thatf(t, w != nil && *w == "" && layout[0].ID == "today" && layout[1].Hidden && m.opts.Dashboard[1].Hidden && m.top() == p && p.stash == draft, "save %+v %v", layout, w)
 	m.modals = nil
 	mustNotContain(t, m, "■ 活动")
 	mustNotContain(t, m, render.DefaultDashboardWelcomeZh, "A quiet place to work.")
@@ -436,9 +409,8 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	p.selectValue(dashboardApplyID)
 	press(t, m, key(tea.KeyEnter))
-	if layout, w := config.DashboardPrefs(); layout[0].ID != "activity" || layout[0].Hidden || w == nil || *w != "" {
-		t.Fatalf("restore %+v %v", layout, w)
-	}
+	layout, welcome = config.ReadPreferences().DashboardPrefs()
+	require.Thatf(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome != nil && *welcome == "", "restore %+v %v", layout, welcome)
 	// Hiding the history widgets releases the subscription only on apply.
 	p = enterDashboardPage(t, m)
 	for _, widget := range m.opts.Dashboard.Normalized() {
@@ -447,9 +419,8 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 			press(t, m, key(' '))
 		}
 	}
-	if cmd := m.ensureDashboard(); cmd != nil {
-		t.Fatal("layout preview requested a subscription change")
-	}
+	cmd := m.ensureDashboard()
+	require.That(t, cmd == nil, "layout preview requested a subscription change")
 	press(t, m, key('s', tea.ModCtrl))
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
@@ -485,12 +456,10 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("broken"), 0600))
 	press(t, m, key('s', tea.ModCtrl))
 	data, _ = os.ReadFile(path)
-	if string(data) != "broken" || m.top() != p || !p.stash.(*dashboardPage).layout[0].Hidden || m.opts.Dashboard.Normalized()[0].Hidden {
-		t.Fatal("failed save applied or dropped draft")
-	}
+	require.That(t, string(data) == "broken" && m.top() == p && p.stash.(*dashboardPage).layout[0].Hidden && !m.opts.Dashboard.Normalized()[0].Hidden, "failed save applied or dropped draft")
 	require.NoError(t, os.WriteFile(path, original, 0600))
 	press(t, m, key('s', tea.ModCtrl))
-	layout, w := config.DashboardPrefs()
+	layout, w := config.ReadPreferences().DashboardPrefs()
 	data, _ = os.ReadFile(path)
 	require.That(t, layout[0].Hidden && w == nil && strings.Contains(string(data), `"custom": 1`), "retry did not preserve default welcome and unrelated prefs")
 }

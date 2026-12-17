@@ -52,9 +52,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	drain(t, m, m.send(false))
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	if p.Session != "h" || p.RouteID != "A" || p.ExpectedSelectionVersion == nil || *p.ExpectedSelectionVersion != 7 || p.Intent != "next" || p.Text != "next text" || x.editor.Value() != "" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == "next" && p.Text == "next text" && x.editor.Value() == "", p)
 	// A busy, unsegmented Pi file on the active selection retains its old
 	// default even when an older daemon omits intents and preview failed.
 	meta := &x.snapshot.Meta
@@ -121,9 +119,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 			}
 			drain(t, m, m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.SessionsListResult{Sessions: rows("stale")})}}))
 			o, ok := p.chosen()
-			if !seen || !ok || o.value != "logical:keep" || p.edit.Value() != "find" || p.version == old.version || p.selected != 0 || len(p.options) != 2 || p.options[1].value != "logical:other" || p.nextPage != "page2" {
-				t.Fatal(seen, p.options, p.selected, p.edit.Value())
-			}
+			require.That(t, seen && ok && o.value == "logical:keep" && p.edit.Value() == "find" && p.version != old.version && p.selected == 0 && len(p.options) == 2 && p.options[1].value == "logical:other" && p.nextPage == "page2", seen, p.options, p.selected, p.edit.Value())
 		})
 	}
 }
@@ -146,15 +142,11 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	visible := func() bool {
 		return slices.ContainsFunc(m.sideEntries(), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })
 	}
-	if ref.LogicalID != row.LogicalID || !m.hidden[row.LogicalID] || visible() {
-		t.Fatal(ref, m.hidden, m.sideEntries())
-	}
+	require.That(t, ref.LogicalID == row.LogicalID && m.hidden[row.LogicalID] && !visible(), ref, m.hidden, m.sideEntries())
 	press(t, m, key(tea.KeyEsc)) // exercise the ordinary sidebar request alone
 	d.on(proto.MethodSessionsList, listed)
 	drain(t, m, event(m, proto.EventSessionsChanged, struct{}{}))
-	if m.hidden[row.LogicalID] || !visible() || len(m.running) != 0 {
-		t.Fatal(m.hidden, m.sideEntries(), m.running)
-	}
+	require.That(t, !m.hidden[row.LogicalID] && visible() && len(m.running) == 0, m.hidden, m.sideEntries(), m.running)
 	m.hidden[row.LogicalID] = true
 	m.openedLive = true
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return proto.SessionsListResult{}, nil })
@@ -179,9 +171,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 2, Meta: &meta}))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodOperationsGet, &ref)
-	if ref.OperationID != old.OperationID || len(x.operations) != 0 || strings.Contains(strings.Join(m.extraLines(x, 100), ""), "排队") || x.editor.Value() != "new input" {
-		t.Fatal(ref, x.operations, x.editor.Value())
-	}
+	require.That(t, ref.OperationID == old.OperationID && len(x.operations) == 0 && !strings.Contains(strings.Join(m.extraLines(x, 100), ""), "排队") && x.editor.Value() == "new input", ref, x.operations, x.editor.Value())
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
 	drain(t, m, m.send(false))
 	var next proto.SubmitParams
@@ -192,9 +182,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	for range 2 {
 		drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
 	}
-	if x.editor.Value() != "old body" || len(x.unsent) != 0 {
-		t.Fatal(x.editor.Value(), x.unsent)
-	}
+	require.That(t, x.editor.Value() == "old body" && len(x.unsent) == 0, x.editor.Value(), x.unsent)
 	noRequest(t, d)
 }
 
@@ -202,9 +190,8 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	m, d, x := boundFixture(t)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
 	x.editor.SetValue("first")
-	if msg := m.send(false)(); msg != nil {
-		t.Fatal(msg)
-	}
+	msg := m.send(false)()
+	require.That(t, msg == nil, msg)
 	var first proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &first)
 	meta := x.meta()
@@ -221,9 +208,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("missing first submit reply")
 	}
-	if !x.sending || x.echo == nil || x.echo.text != "second" || len(x.operations) != 1 {
-		t.Fatal("late receipt replaced new input", x.operations)
-	}
+	require.That(t, x.sending && x.echo != nil && x.echo.text == "second" && len(x.operations) == 1, "late receipt replaced new input", x.operations)
 	drain(t, m, next)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
@@ -252,9 +237,8 @@ func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) 
 			x.editor.SetValue(body)
 			drain(t, m, m.send(false))
 			expect(t, d, proto.MethodSessionSubmit, nil)
-			if got := x.editor.Value(); got != want || len(x.unsent) != 0 || len(x.operations) != 0 {
-				t.Fatalf("draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
-			}
+			got := x.editor.Value()
+			require.Thatf(t, got == want && len(x.unsent) == 0 && len(x.operations) == 0, "draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
 			noRequest(t, d)
 		})
 	}

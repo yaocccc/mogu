@@ -280,10 +280,8 @@ func samePluginCards(a view.Dashboard, cards []view.PluginCard, meters []view.Pl
 
 // sameDashboard compares content, ignoring the revision and the scan time.
 func sameDashboard(a, b view.Dashboard) bool {
-	if !samePluginCards(a, b.PluginCards, b.PluginMeters) {
-		return false
-	}
-	if a.Loading != b.Loading || a.Failed != b.Failed || a.Stale != b.Stale || (a.Window == nil) != (b.Window == nil) {
+	if !samePluginCards(a, b.PluginCards, b.PluginMeters) ||
+		a.Loading != b.Loading || a.Failed != b.Failed || a.Stale != b.Stale || (a.Window == nil) != (b.Window == nil) {
 		return false
 	}
 	if a.Window == nil {
@@ -311,14 +309,13 @@ func activityView(w *session.ActivityWindow) *view.ActivityWindow {
 			UsageRecorded: s.UsageRecorded, TokenKnown: uint8(s.TokenKnown),
 		}
 		if t := s.ActivityTotals; t != nil {
-			st.ActivityTotals = &view.ActivityTotals{Sessions: t.Sessions, Projects: t.Projects}
+			st.ActivityTotals = new(view.ActivityTotals(*t))
 		}
 		for _, t := range s.ByWeeks {
 			st.ByWeeks = append(st.ByWeeks, view.ActivityTotals(t))
 		}
 		if r := s.CacheHit; r != nil {
-			hit := *r
-			st.CacheHit = &hit
+			st.CacheHit = new(*r)
 		}
 		v.Stats = st
 	}

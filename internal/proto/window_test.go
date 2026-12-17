@@ -19,9 +19,7 @@ func TestWindowPatchGlobalIndices(t *testing.T) {
 	s := Snapshot{Revision: 1, ItemBase: 4, Items: []view.Item{{ID: "4", Text: "old"}, {ID: "5", Text: "tail"}}}
 	// A replacement may straddle and precede the visible window.
 	require.NoError(t, s.Apply(Patch{Revision: 2, Items: &ItemsPatch{Start: 3, Items: []view.Item{{ID: "3"}, {ID: "new4"}}}, Deltas: []ItemDelta{{Index: 2, ID: "not loaded", Text: "ignored"}, {Index: 4, ID: "new4", Text: "kept"}}}))
-	if len(s.Items) != 1 || s.Items[0].Text != "kept" || s.ItemBase != 4 {
-		t.Fatal(s)
-	}
+	require.That(t, len(s.Items) == 1 && s.Items[0].Text == "kept" && s.ItemBase == 4, s)
 	// A delta must never append to a placeholder.
 	s.Items[0].DeferredBytes = 90000
 	for _, p := range []Patch{
@@ -32,9 +30,8 @@ func TestWindowPatchGlobalIndices(t *testing.T) {
 	} {
 		before := s
 		before.Items = append([]view.Item(nil), s.Items...)
-		if err := s.Apply(p); !errors.Is(err, ErrResync) {
-			t.Fatalf("accepted %v", p)
-		}
+		err := s.Apply(p)
+		require.Thatf(t, errors.Is(err, ErrResync), "accepted %v", p)
 		require.That(t, reflect.DeepEqual(s, before), "partially applied rejected revision")
 	}
 }

@@ -45,9 +45,7 @@ func BenchmarkStreamItemPreview(b *testing.B) {
 		for range count {
 			item.preview(&e, delta, streamBudget)
 		}
-		if len(e.Text) != count*len(delta) {
-			b.Fatal("lost streamed text")
-		}
+		require.That(b, len(e.Text) == count*len(delta), "lost streamed text")
 	}
 }
 

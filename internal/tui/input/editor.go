@@ -616,4 +616,3 @@ func (m *Editor) SetValue(v string) {
 	m.Area.SetValue(v)
 	m.state = piEditorState{kills: m.state.kills}
 }
-func (m *Editor) Jumping() bool { return m.state.jump != 0 }

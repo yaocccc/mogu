@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,16 +44,9 @@ func TestWireTranscriptWindow(t *testing.T) {
 	require.Thatf(t, len(full.Items) >= 151 && full.ItemBase == 0, "legacy snapshot: %d items", len(full.Items))
 	win := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536})
 	require.That(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == len(full.Items), "wrong suffix")
-	var item view.Item
-	index := -1
-	for i, v := range win.Items {
-		if v.DeferredBytes > 0 {
-			item = v
-			index = win.ItemBase + i
-			break
-		}
-	}
-	require.That(t, index >= 0, "expected deferred item")
+	i := slices.IndexFunc(win.Items, func(v view.Item) bool { return v.DeferredBytes > 0 })
+	require.That(t, i >= 0, "expected deferred item")
+	item, index := win.Items[i], win.ItemBase+i
 	require.That(t, item.Role == full.Items[index].Role && item.ID == full.Items[index].ID, "lost identity")
 	var buf bytes.Buffer
 	request := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: win.Revision}
@@ -67,9 +61,8 @@ func TestWireTranscriptWindow(t *testing.T) {
 	}
 	encoded, err := json.Marshal(full.Items[index])
 	require.That(t, err == nil && bytes.Equal(encoded, buf.Bytes()) && buf.Len() == item.DeferredBytes, "original item did not round trip")
-	var page proto.SessionHistoryPage
 	opts := proto.SessionHistoryParams{Session: sid, Revision: win.Revision, Before: win.ItemBase, MaxBytes: 65536}
-	w.call(proto.MethodSessionHistory, opts, &page)
+	page := callResult[proto.SessionHistoryPage](w, proto.MethodSessionHistory, opts)
 	require.That(t, page.ItemBase == 0 && len(page.Items) == win.ItemBase && page.Items[0].ID == full.Items[0].ID, "wrong preceding page")
 	opts.Revision++
 	w.fails(proto.CodeConflict, proto.MethodSessionHistory, opts)

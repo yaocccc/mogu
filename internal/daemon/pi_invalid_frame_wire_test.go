@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +54,7 @@ func TestPiInvalidFrameWire(t *testing.T) {
 func TestControllerPiInvalidFrameWire(t *testing.T) {
 	e, m := controllerPi(t)
 	e.submit(m.Session, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
-	pid, _ := e.piCalls(t)
-	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
+	ref := e.piControlRef(t)
 	before := e.w.snapshot(m.Session).Meta
 	e.control(t, ref, invalidPiEvent, afterInvalidPiEvent)
 	after := waitAfterInvalidFrame(t, e.w, m.Session)

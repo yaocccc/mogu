@@ -19,7 +19,7 @@ func (d *Driver) generateTitle(ctx context.Context, cwd, provider, model, text s
 	if !valid(provider) || strings.TrimSpace(provider) != provider || !valid(model) || len(text) > 960 || strings.TrimSpace(text) == "" {
 		return ""
 	}
-	c, err := d.startClient(ctx, cwd, true)
+	c, err := d.start(ctx, cwd, true)
 	if err != nil {
 		return ""
 	}

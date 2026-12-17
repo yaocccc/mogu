@@ -512,36 +512,26 @@ func inputRejectedBeforeWrite(e *proto.Error) bool {
 }
 
 func commonAdmissionRefusal(e *proto.Error) bool {
-	if e.Code == proto.CodeBadRequest || e.Code == proto.CodeReadOnly || e.Code == proto.CodeNotFound {
+	switch e.Code {
+	case proto.CodeBadRequest, proto.CodeReadOnly, proto.CodeNotFound:
 		return true
 	}
-	if e.Code != proto.CodeUnavailable {
-		return false
-	}
-	switch e.Reason {
-	case "binding_closing", "identity_pending", "history_unavailable", "binding_changed", "cleanup_pending",
+	return e.Code == proto.CodeUnavailable && slices.Contains([]string{"binding_closing", "identity_pending", "history_unavailable", "binding_changed", "cleanup_pending",
 		"selection_conflict", "unsupported_images", "queue_limit", "active_route_mismatch", "unsupported_intent",
 		"handoff_required", "unlocated_cwd", "settings_pending", "unsupported_thinking", "route_unavailable",
-		"model_catalog_timeout", "model_catalog_unavailable":
-		return true
-	}
-	return false
+		"model_catalog_timeout", "model_catalog_unavailable"}, e.Reason)
 }
 
 // A failed turn can follow delivery. Only reasons proved before the
 // dispatch permit (or a definite negative write receipt) return the body.
 func failedBeforeWrite(reason string) bool {
-	switch reason {
-	case "not_accepted", "writer_unavailable", "writer_closed", "preparation_failed", "writer_busy", "settings_unconfirmed",
+	return slices.Contains([]string{"not_accepted", "writer_unavailable", "writer_closed", "preparation_failed", "writer_busy", "settings_unconfirmed",
 		"route_unavailable", "unsupported_images", "unsupported_thinking", "binding_changed", "history_unavailable", "cleanup_pending",
 		"model_catalog_timeout", "model_catalog_unavailable", "handoff_unavailable", "handoff_budget",
 		"handoff_credential_material", "handoff_unextractable_text", "handoff_unverified",
 		"handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported",
 		"source_unavailable", "source_unverified", "source_tail_unverified", "target_unverified",
-		"dispatch_fenced", "dispatch_paused", "target_receipt_missing":
-		return true
-	}
-	return false
+		"dispatch_fenced", "dispatch_paused", "target_receipt_missing"}, reason)
 }
 
 func (m *Model) receiptNotice(s proto.OperationStatus) bool {

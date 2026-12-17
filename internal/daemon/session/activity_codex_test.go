@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 var codexScanNow = time.Date(2026, 5, 12, 0, 5, 0, 0, time.FixedZone("test", 8*3600))
@@ -22,9 +24,7 @@ func codexScan(t *testing.T, raw string) activityFile {
 	t.Helper()
 	w := NewActivityWindow(codexScanNow)
 	f, err := readCodexActivityFile(t.Context(), strings.NewReader(raw), codexScanNow.Location(), activityDay(w.Start), activityDay(codexScanNow))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return f
 }
 
@@ -35,9 +35,7 @@ func codexCounts(t *testing.T, files ...activityFile) *DashboardStats {
 	for i, f := range files {
 		c.files[fmt.Sprint(i)] = f
 	}
-	if err := c.countActivity(t.Context(), &w, codexScanNow); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, c.countActivity(t.Context(), &w, codexScanNow))
 	return w.Stats
 }
 
@@ -56,25 +54,16 @@ func TestCodexActivityLegacy(t *testing.T) {
 	}
 	first := codexScan(t, raw+tokens(58))
 	f := codexScan(t, raw+tokens(58)+tokens(58)+tokens(116)+tokens(58))
-	if f.id != "thread" || f.cwd != "/work" || len(f.prompts) != 1 || f.prompts[0].day != activityDay(now) || f.futureDay != math.MaxInt {
-		t.Fatalf("metadata/prompts: %+v", f)
-	}
+	require.Thatf(t, f.id == "thread" && f.cwd == "/work" && len(f.prompts) == 1 && f.prompts[0].day == activityDay(now) && f.futureDay == math.MaxInt, "metadata/prompts: %+v", f)
 	// A growing rollout must preserve identities already observed by the ledger.
 	s := codexCounts(t, first, f)
-	if s.TodayTurns != 1 || s.TodayTools != 1 || s.TodaySessions != 1 || s.TodayProjects != 1 || !reflect.DeepEqual(s.Models, []ActivityCount{{"test-model", 2}}) ||
-		s.Input != 72 || s.Output != 16 || s.CacheRead != 24 || s.CacheWrite != 4 || s.TokenKnown != AllTokenFields {
-		t.Fatalf("wrong response/usage accounting: %+v", s)
-	}
+	require.Thatf(t, s.TodayTurns == 1 && s.TodayTools == 1 && s.TodaySessions == 1 && s.TodayProjects == 1 && reflect.DeepEqual(s.Models, []ActivityCount{{"test-model", 2}}) && s.Input == 72 && s.Output == 16 && s.CacheRead == 24 && s.CacheWrite == 4 && s.TokenKnown == AllTokenFields, "wrong response/usage accounting: %+v", s)
 	obs, err := (ActivityCache{files: map[string]activityFile{"private-path": f}}).observations(t.Context(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, day := range obs {
 		for _, o := range day {
 			b, err := json.Marshal(o.e)
-			if err != nil || strings.Contains(string(b), "secret") || strings.Contains(string(b), "thread") || strings.Contains(string(b), "private-path") {
-				t.Fatalf("unexpected ledger data: %s, %v", b, err)
-			}
+			require.Thatf(t, err == nil && !(strings.Contains(string(b), "secret")) && !(strings.Contains(string(b), "thread")) && !(strings.Contains(string(b), "private-path")), "unexpected ledger data: %s, %v", b, err)
 		}
 	}
 }
@@ -92,9 +81,7 @@ func TestCodexActivityPaginatedFork(t *testing.T) {
 		row("event_msg", `{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3},"total_token_usage":{"total_tokens":423}}}`) +
 		row("event_msg", `{"type":"item_completed","thread_id":"child","item":{"type":"AgentMessage"}}`)
 	s := codexCounts(t, codexScan(t, raw))
-	if s.TodayTurns != 1 || s.Input != 6 || s.Output != 3 || s.CacheRead != 4 || s.CacheWrite != 0 || !reflect.DeepEqual(s.Models, []ActivityCount{{"model", 1}}) {
-		t.Fatalf("inherited work or repeated usage: %+v", s)
-	}
+	require.Thatf(t, s.TodayTurns == 1 && s.Input == 6 && s.Output == 3 && s.CacheRead == 4 && s.CacheWrite == 0 && reflect.DeepEqual(s.Models, []ActivityCount{{"model", 1}}), "inherited work or repeated usage: %+v", s)
 }
 
 func TestCodexActivityCopiedTurnAndUnmeteredReply(t *testing.T) {
@@ -109,9 +96,7 @@ func TestCodexActivityCopiedTurnAndUnmeteredReply(t *testing.T) {
 	parentFile := codexScan(t, row("session_meta", `{"id":"parent"}`)+common)
 	childFile := codexScan(t, row("session_meta", `{"id":"child","forked_from_id":"parent"}`)+common+child)
 	s := codexCounts(t, parentFile, childFile)
-	if s.TodayTurns != 2 || s.TodaySessions != 2 || s.TokenKnown != TokenOutput || s.Output != 6 || !reflect.DeepEqual(s.Models, []ActivityCount{{"model", 2}}) {
-		t.Fatalf("copied prefix or unknown token fields counted: %+v", s)
-	}
+	require.Thatf(t, s.TodayTurns == 2 && s.TodaySessions == 2 && s.TokenKnown == TokenOutput && s.Output == 6 && reflect.DeepEqual(s.Models, []ActivityCount{{"model", 2}}), "copied prefix or unknown token fields counted: %+v", s)
 }
 
 func TestCodexActivityChildSettingsBoundary(t *testing.T) {
@@ -128,9 +113,7 @@ func TestCodexActivityChildSettingsBoundary(t *testing.T) {
 		codexLine(now, "event_msg", `{"type":"user_message"}`) +
 		codexLine(now, "event_msg", `{"type":"token_count","info":{"total_token_usage":{"output_tokens":11}}}`) + settings
 	s := codexCounts(t, codexScan(t, raw))
-	if s.TodayTurns != 1 || s.TodayTools != 0 || s.Output != 3 || !reflect.DeepEqual(s.Models, []ActivityCount{{"m", 1}}) {
-		t.Fatalf("copied prefix counted without the parent file: %+v", s)
-	}
+	require.Thatf(t, s.TodayTurns == 1 && s.TodayTools == 0 && s.Output == 3 && reflect.DeepEqual(s.Models, []ActivityCount{{"m", 1}}), "copied prefix counted without the parent file: %+v", s)
 }
 
 func TestCodexActivityWindowsAndPartialRecords(t *testing.T) {
@@ -149,15 +132,11 @@ func TestCodexActivityWindowsAndPartialRecords(t *testing.T) {
 		codexLine(now, "event_msg", prompt) + codexLine(future, "event_msg", prompt) + `{"type":"event_msg","payload":`
 	f := codexScan(t, raw)
 	s := codexCounts(t, f)
-	if len(f.prompts) != 3 || f.futureDay != activityDay(future) || s.TodayTurns != 1 || s.Input != 3 || s.Output != 2 || s.CacheRead != 2 {
-		t.Fatalf("unexpected window or usage delta: %+v, %+v", f, s)
-	}
-	if bad := codexScan(t, codexLine(now, "session_meta", `{}`)+codexLine(now, "event_msg", prompt)); len(bad.prompts) != 0 {
-		t.Fatalf("missing session identity: %+v", bad)
-	}
+	require.Thatf(t, len(f.prompts) == 3 && f.futureDay == activityDay(future) && s.TodayTurns == 1 && s.Input == 3 && s.Output == 2 && s.CacheRead == 2, "unexpected window or usage delta: %+v, %+v", f, s)
+	bad := codexScan(t, codexLine(now, "session_meta", `{}`)+codexLine(now, "event_msg", prompt))
+	require.Thatf(t, len(bad.prompts) == 0, "missing session identity: %+v", bad)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := readCodexActivityFile(ctx, strings.NewReader(raw), now.Location(), activityDay(start), activityDay(now)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation ignored: %v", err)
-	}
+	_, err := readCodexActivityFile(ctx, strings.NewReader(raw), now.Location(), activityDay(start), activityDay(now))
+	require.Thatf(t, errors.Is(err, context.Canceled), "cancellation ignored: %v", err)
 }

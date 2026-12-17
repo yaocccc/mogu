@@ -21,19 +21,22 @@ func TestShortFrameRowsMatchHardwrap(t *testing.T) {
 	for _, s := range []string{"", "a b ", "\n👩‍💻e\u0301\n中文", "\x1b[1m字\x1b[m", "\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\"} {
 		for w := 1; w <= len(s)+1; w++ {
 			want := lines(ansi.Hardwrap(s, w, true))
-			if got := wrap(s, w); !slices.Equal(got, want) {
-				t.Fatalf("wrap(%q, %d) = %q; want %q", s, w, got, want)
-			}
+			got := wrap(s, w)
+			require.Thatf(t, slices.Equal(got, want), "wrap(%q, %d) = %q; want %q", s, w, got, want)
 		}
 	}
 }
 
 func checkWidth(t *testing.T, s string, width int) {
 	t.Helper()
-	for i, row := range strings.Split(s, "\n") {
-		if n := ansi.StringWidth(row); n > width {
-			t.Fatalf("line %d is %d cells, maximum %d: %q", i, n, width, row)
-		}
+	checkRowsWidth(t, strings.Split(s, "\n"), width)
+}
+
+func checkRowsWidth(t *testing.T, rows []string, width int) {
+	t.Helper()
+	for i, row := range rows {
+		n := ansi.StringWidth(row)
+		require.Thatf(t, n <= width, "line %d is %d cells, maximum %d: %q", i, n, width, row)
 	}
 }
 func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
@@ -45,9 +48,7 @@ func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
 			require.Thatf(t, len(doc.Blocks) == 2, "blocks=%+v", doc.Blocks)
 			plain := ansi.Strip(doc.FullText())
 			require.That(t, !strings.Contains(plain, "```go") && !strings.Contains(plain, "**strong**"), "raw Markdown leaked")
-			if width >= 40 && (!strings.Contains(plain, "你") || !strings.Contains(plain, "助手") || !strings.Contains(plain, "Heading")) {
-				t.Fatalf("missing bubble/Markdown label: %s", plain)
-			}
+			require.Thatf(t, width < 40 || strings.Contains(plain, "你") && strings.Contains(plain, "助手") && strings.Contains(plain, "Heading"), "missing bubble/Markdown label: %s", plain)
 		})
 	}
 }
@@ -58,16 +59,12 @@ func TestToolsFoldOffsetsAndBashPreview(t *testing.T) {
 	require.That(t, !strings.Contains(collapsed.FullText(), "FINAL_RESULT_MARKER"), "default output not folded")
 	require.Thatf(t, len(collapsed.Blocks) == 3, "blocks %+v", collapsed.Blocks)
 	b := collapsed.Blocks[1]
-	if b.ID != "tool-group:tool1" || !b.Foldable || b.End-b.Start != 1 || !strings.Contains(ansi.Strip(collapsed.FullText()), "1 calls") {
-		t.Fatalf("tool not single row: %+v", b)
-	}
+	require.Thatf(t, b.ID == "tool-group:tool1" && b.Foldable && b.End-b.Start == 1 && strings.Contains(ansi.Strip(collapsed.FullText()), "1 calls"), "tool not single row: %+v", b)
 	rows := strings.Split(ansi.Strip(collapsed.FullText()), "\n")
 	require.Thatf(t, strings.Contains(rows[b.Start], "bash"), "bad tool offset: %+v", b)
 	require.That(t, strings.Count(ansi.Strip(collapsed.FullText()), "助手") == 1, "assistant turn was not grouped")
 	expanded := Transcript(items, testTheme(), Options{Width: 70, Expanded: map[string]bool{"tool-group:tool1": true, "tool1": true}})
-	if strings.Contains(ansi.Strip(expanded.FullText()), "FINAL_RESULT_MARKER") || !strings.Contains(ansi.Strip(expanded.FullText()), "(truncated)") {
-		t.Fatal("expanded bash must show only the output head")
-	}
+	require.That(t, !strings.Contains(ansi.Strip(expanded.FullText()), "FINAL_RESULT_MARKER") && strings.Contains(ansi.Strip(expanded.FullText()), "(truncated)"), "expanded bash must show only the output head")
 	require.That(t, items[1].Text == output, "preview changed saved output")
 	checkWidth(t, expanded.FullText(), 70)
 	global := Transcript(items, testTheme(), Options{Width: 70, ExpandTools: true, Expanded: map[string]bool{"tool1": false}})
@@ -92,9 +89,7 @@ func TestThinkingHiddenWithoutMutation(t *testing.T) {
 	hidden := Transcript(items, testTheme(), Options{Width: 80})
 	require.That(t, !strings.Contains(hidden.FullText(), "REASONING") && !strings.Contains(hidden.FullText(), "SECOND_THOUGHT"), "thinking exposed")
 	shown := Transcript(items, testTheme(), Options{Width: 80, ShowThinking: true})
-	if !strings.Contains(shown.FullText(), "PRIVATE_REASONING_MARKER") || !strings.Contains(shown.FullText(), "SECOND_THOUGHT_MARKER") {
-		t.Fatal("thinking missing")
-	}
+	require.That(t, strings.Contains(shown.FullText(), "PRIVATE_REASONING_MARKER") && strings.Contains(shown.FullText(), "SECOND_THOUGHT_MARKER"), "thinking missing")
 	require.That(t, items[0].Thinking == "PRIVATE_REASONING_MARKER", "input mutated")
 }
 func TestTerminalControlsCannotEscape(t *testing.T) {
@@ -115,18 +110,14 @@ func TestCompleteHistoryAndCompactionBoundary(t *testing.T) {
 	}
 	items = append(items, view.Item{ID: "compact", Role: "compaction", Text: "Context compacted; full history retained"}, view.Item{ID: "last", Role: "assistant", Text: "LATEST_MESSAGE"})
 	d := Transcript(items, testTheme(), Options{Width: 60})
-	if len(d.Blocks) != 122 || strings.Count(ansi.Strip(d.FullText()), "Original entry") != 120 || !strings.Contains(ansi.Strip(d.FullText()), "LATEST_MESSAGE") {
-		t.Fatalf("history clipped: blocks=%d originals=%d", len(d.Blocks), strings.Count(ansi.Strip(d.FullText()), "Original entry"))
-	}
+	require.Thatf(t, len(d.Blocks) == 122 && strings.Count(ansi.Strip(d.FullText()), "Original entry") == 120 && strings.Contains(ansi.Strip(d.FullText()), "LATEST_MESSAGE"), "history clipped: blocks=%d originals=%d", len(d.Blocks), strings.Count(ansi.Strip(d.FullText()), "Original entry"))
 }
 
 func TestLocalizedTitlesAndModelName(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "hello"}, {ID: "s", Role: "system", Text: "note"}}
 	doc := Transcript(items, zhTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
 	plain := ansi.Strip(doc.FullText())
-	for _, title := range []string{"╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  系统 "} {
-		require.That(t, strings.Contains(plain, title), plain)
-	}
+	mustHave(t, plain, "╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  系统 ")
 	require.That(t, !strings.Contains(doc.FullText(), "\x1b[2J"), "model title injected terminal commands")
 }
 
@@ -137,9 +128,7 @@ func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 	check := func(name, out string) {
 		t.Helper()
 		for _, bad := range []string{"\x1b[2J", "\x1b[8m", "\x1b]52", "\x1b]8;;https://evil.example"} {
-			if strings.Contains(out, bad) {
-				t.Errorf("%s: %q survived: %q", name, bad, out)
-			}
+			require.Thatf(t, !strings.Contains(out, bad), "%s: %q survived: %q", name, bad, out)
 		}
 		rest := generated.ReplaceAllString(out, "")
 		if i := strings.IndexFunc(rest, func(r rune) bool {
@@ -161,28 +150,20 @@ func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 		out := strings.Join(markdown(text, 400, testTheme(), false).rows, "\n")
 		check(name, out)
 		// The reference stays visible as written instead of vanishing.
-		if name != "link" && !strings.Contains(ansi.Strip(out), "&#27;[2J") {
-			t.Errorf("%s: literal reference lost: %q", name, ansi.Strip(out))
-		}
+		require.Thatf(t, name == "link" || strings.Contains(ansi.Strip(out), "&#27;[2J"), "%s: literal reference lost: %q", name, ansi.Strip(out))
 		for _, role := range []string{"user", "assistant"} {
 			d := Transcript([]view.Item{{ID: "x", Role: role, Text: text}}, testTheme(), Options{Width: 70})
 			check(name+"/"+role, d.FullText())
 			for _, hit := range d.messageTargets {
-				if hit.target == "https://evil.example" {
-					t.Errorf("%s/%s: entity-encoded OSC link became a target", name, role)
-				}
+				require.Thatf(t, hit.target != "https://evil.example", "%s/%s: entity-encoded OSC link became a target", name, role)
 			}
 		}
 	}
 
 	normal := strings.Join(markdown("**bold** [link](https://example.com/a?x=1&y=2) `R&D` AT&T &amp; &lt;b&gt; &copy; &#x4e2d;&#9;tab", 400, testTheme(), false).rows, "\n")
 	plain := ansi.Strip(normal)
-	if !strings.Contains(normal, ";1mbold\x1b[m") || !strings.Contains(normal, ";https://example.com/a?x=1&y=2\a") || strings.Count(normal, "\x1b]8;;\a") != 2 {
-		t.Errorf("renderer styles or links changed: %q", normal)
-	}
-	if !strings.Contains(plain, "R&D") || !strings.Contains(plain, "AT&T & <b> © 中 tab") {
-		t.Errorf("ordinary entities changed: %q", plain)
-	}
+	require.Thatf(t, strings.Contains(normal, ";1mbold\x1b[m") && strings.Contains(normal, ";https://example.com/a?x=1&y=2\a") && strings.Count(normal, "\x1b]8;;\a") == 2, "renderer styles or links changed: %q", normal)
+	require.Thatf(t, strings.Contains(plain, "R&D") && strings.Contains(plain, "AT&T & <b> © 中 tab"), "ordinary entities changed: %q", plain)
 	if cleanRendered(normal) != normal {
 		t.Error("clean renderer output was rewritten")
 	}
@@ -190,7 +171,6 @@ func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 	// The output filter alone rejects everything but SGR and OSC 8.
 	raw := "a\x1b[2Jb\x1b[1;38:5:1mc\x1b]52;c;x\ad\u202e\u009b\te\x1b]8;id=1;https://x/" + string(entityMark) + "#27;\af\x1b]8;;\x1b\\\x1b]8;;bad\u009c\a\x1b]8;;open\x1b[?25l\xff\x1b"
 	want := "a[2Jb\x1b[1;38:5:1mc]52;c;xd e\x1b]8;id=1;https://x/&#27;\af\x1b]8;;\x1b\\]8;;bad]8;;open[?25l\ufffd"
-	if got := cleanRendered(raw); got != want {
-		t.Errorf("cleanRendered = %q, want %q", got, want)
-	}
+	got := cleanRendered(raw)
+	require.Thatf(t, got == want, "cleanRendered = %q, want %q", got, want)
 }

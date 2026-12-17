@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -20,15 +21,11 @@ func TestSourceCheckArtifactCitationsAndUnknowns(t *testing.T) {
 			t.Errorf("missing %q: %s", want, got)
 		}
 	}
-	if strings.Count(got, "PASSAGE_EXTRA") != 1 || strings.Count(got, item.Text) != 1 {
-		t.Fatal("repeated artifact dump")
-	}
+	require.That(t, strings.Count(got, "PASSAGE_EXTRA") == 1 && strings.Count(got, item.Text) == 1, "repeated artifact dump")
 }
 
 func TestSourceCheckMalformedArtifactRetained(t *testing.T) {
 	item := view.Item{Details: json.RawMessage(`{"artifact":["unexpected",123],"sourceCount":{"future":"KEEP"}}`)}
 	got := strings.Join(webTestRows(t, "source_check", item, 40, false), "\n")
-	if !strings.Contains(got, "unexpected") || !strings.Contains(got, "123") || !strings.Contains(got, "KEEP") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "unexpected") && strings.Contains(got, "123") && strings.Contains(got, "KEEP"), got)
 }

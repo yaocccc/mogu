@@ -61,9 +61,7 @@ func TestReviewMixedSessionList(t *testing.T) {
 	e.submit(h, cx, "mixed-list", "native target input", v, "accepted")
 	w.until(h, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 	rows := discoveryList(w).Sessions
-	if len(rows) != 1 || rows[0].LogicalID != id || rows[0].Session != h || rows[0].Status == "" || rows[0].Source != "mixed" || !strings.Contains(rows[0].FirstMessage, "turn 01") || strings.Contains(rows[0].FirstMessage, "Historical reference only;") {
-		t.Fatal(rows)
-	}
+	require.That(t, len(rows) == 1 && rows[0].LogicalID == id && rows[0].Session == h && rows[0].Status != "" && rows[0].Source == "mixed" && strings.Contains(rows[0].FirstMessage, "turn 01") && !strings.Contains(rows[0].FirstMessage, "Historical reference only;"), rows)
 	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, map[string]any{"logicalId": id, "force": true})
 }
 
@@ -110,13 +108,10 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])
 	require.Thatf(t, err == nil && bytes.Contains(after, []byte(`"name":"second root"`)), "missing native rename: %v", err)
-	if e := w.wait(w.send("sessions.delete", map[string]string{"file": files[1]}), nil); e == nil {
-		t.Fatal("legacy file whitelist expanded")
-	}
+	require.That(t, w.wait(w.send("sessions.delete", map[string]string{"file": files[1]}), nil) != nil, "legacy file whitelist expanded")
 	w.call("sessions.delete", map[string]string{"logicalId": row.LogicalID}, nil)
-	if _, err = os.Lstat(files[1]); !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
+	_, err = os.Lstat(files[1])
+	require.That(t, os.IsNotExist(err), err)
 	after, err = os.ReadFile(files[0])
 	require.That(t, err == nil && bytes.Equal(before, after), "wrong root changed", err)
 }
@@ -127,15 +122,9 @@ func TestReviewPiScanReplacement(t *testing.T) {
 	old := reviewSecondRow(t, w)
 	raw, err := os.ReadFile(files[1])
 	require.NoError(t, err)
-	if err = os.Rename(files[1], files[1]+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(files[1], raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(filepath.Dir(files[1]), "sibling.jsonl"), bytes.Replace(raw, []byte("e2e00000"), []byte("e2e11111"), 1), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(files[1], files[1]+".old"))
+	require.NoError(t, os.WriteFile(files[1], raw, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(files[1]), "sibling.jsonl"), bytes.Replace(raw, []byte("e2e00000"), []byte("e2e11111"), 1), 0600))
 	w.call("sessions.list", proto.SessionsListParams{Refresh: true}, nil)
 	l := discoveryWait(t, w, func(l proto.SessionsListResult) bool {
 		return len(l.Sessions) == 4 && discoveryStatus(l, "other").Complete

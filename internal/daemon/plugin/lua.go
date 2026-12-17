@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -184,10 +185,7 @@ func (v *vm) call(fn *lua.LFunction, n int, args ...lua.LValue) error {
 
 func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
 	v.inputs = in
-	ctx := j.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := cmp.Or(j.ctx, context.Background())
 	var result Result
 	var out snapshot
 	err := v.execute(ctx, func() error {

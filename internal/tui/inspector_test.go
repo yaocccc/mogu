@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -59,6 +60,14 @@ func inspectTarget(t *testing.T, m *Model, task bool) hitRect {
 	return hitRect{}
 }
 
+// clickInspectTarget hovers and clicks the first revealed button of the kind.
+func clickInspectTarget(t *testing.T, m *Model, task bool) {
+	t.Helper()
+	rect := inspectTarget(t, m, task)
+	move(m, rect.x, rect.y)
+	clickCell(m, rect.x, rect.y)
+}
+
 func hasInspectTarget(m *Model) bool {
 	screen(m)
 	for y := 0; y < m.height; y++ {
@@ -77,11 +86,7 @@ func clickCell(m *Model, x, y int) {
 	m.update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y})
 }
 func wheelAt(m *Model, x, y int, down bool) {
-	b := tea.MouseWheelUp
-	if down {
-		b = tea.MouseWheelDown
-	}
-	m.update(tea.MouseWheelMsg{Button: b, X: x, Y: y})
+	m.update(tea.MouseWheelMsg{Button: render.Variant(down, tea.MouseWheelDown, tea.MouseWheelUp), X: x, Y: y})
 }
 
 func rowsOf(m *Model) []string { return strings.Split(screen(m), "\n") }
@@ -95,9 +100,8 @@ func testToolInspector(t *testing.T, right bool) {
 	before := rowsOf(m)
 	move(m, rect.x, rect.y)
 	rows := rowsOf(m)
-	if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != m.toolInspectButton() {
-		t.Fatalf("button geometry: %q in %q", got, rows[rect.y])
-	}
+	got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w)
+	require.Thatf(t, got == m.toolInspectButton(), "button geometry: %q in %q", got, rows[rect.y])
 	require.That(t, rows[rect.y-1] == before[rect.y-1], "hover changed the card's top border")
 	require.That(t, m.pointerShapeAt(rect.x, rect.y) == pointerHand, "button is not a pointer target")
 	// Two cells before the label still reveal it; two rows away does not.
@@ -111,13 +115,9 @@ func testToolInspector(t *testing.T, right bool) {
 	// The padded label is clickable; the card does not fold.
 	move(m, rect.x, rect.y)
 	clickCell(m, rect.x+rect.w-1, rect.y)
-	if !m.inspectorOpen() || !tb.expanded || len(tb.folds) != 0 {
-		t.Fatalf("click did not open the inspector (folds %v)", tb.folds)
-	}
+	require.Thatf(t, m.inspectorOpen() && tb.expanded && len(tb.folds) == 0, "click did not open the inspector (folds %v)", tb.folds)
 	rows = rowsOf(m)
-	if m.lay.sideW != 30 || m.lay.detailW != 53 || m.lay.mainW != 77 {
-		t.Fatalf("panes side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
-	}
+	require.Thatf(t, m.lay.sideW == 30 && m.lay.detailW == 53 && m.lay.mainW == 77, "panes side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
 	wantX := 30 + 77
 	if right {
 		wantX = 77
@@ -125,49 +125,36 @@ func testToolInspector(t *testing.T, right bool) {
 	require.That(t, m.lay.detailX == wantX, "misplaced detail pane")
 	for _, row := range rows {
 		pane := ansi.Cut(row, wantX, wantX+53)
-		if !strings.HasPrefix(pane, "│ ") || !strings.HasSuffix(pane, " ") {
-			t.Fatalf("expected a single divider beside the details: %q", pane)
-		}
+		require.Thatf(t, strings.HasPrefix(pane, "│ ") && strings.HasSuffix(pane, " "), "expected a single divider beside the details: %q", pane)
 	}
 	title := ansi.Cut(rows[0], wantX, wantX+53)
 	require.Thatf(t, strings.Contains(title, "write /tmp/inspect.go") && strings.Contains(title, m.inspectorCloseButton()), "title row %q", title)
-	if !strings.Contains(ansi.Cut(rows[39], wantX, wantX+53), "1–38 / ") || !strings.Contains(rows[39], "· 滚轮 · esc") {
-		t.Fatalf("status row %q", rows[39])
-	}
+	require.Thatf(t, strings.Contains(ansi.Cut(rows[39], wantX, wantX+53), "1–38 / ") && strings.Contains(rows[39], "· 滚轮 · esc"), "status row %q", rows[39])
 	require.That(t, strings.Contains(screen(m), "line-01 long"), "details lack the file content")
 
 	// The wheel scrolls three rows and stops at the end.
 	n := inspectorRowCount(m.inspector.rows)
 	wheelAt(m, wantX+5, 10, true)
-	if m.inspector.offset != 3 {
-		t.Fatalf("offset %d after one wheel step", m.inspector.offset)
-	}
+	require.Thatf(t, m.inspector.offset == 3, "offset %d after one wheel step", m.inspector.offset)
 	for range n {
 		wheelAt(m, wantX+5, 10, true)
 	}
-	if bottom := n - m.inspectorBodyHeight(); m.inspector.offset != bottom {
-		t.Fatalf("offset %d, bottom %d", m.inspector.offset, bottom)
-	}
+	bottom := n - m.inspectorBodyHeight()
+	require.Thatf(t, m.inspector.offset == bottom, "offset %d, bottom %d", m.inspector.offset, bottom)
 	wheelAt(m, wantX+5, 10, false)
 	require.That(t, m.inspector.offset == n-m.inspectorBodyHeight()-3, "wheel up")
 	require.That(t, strings.Contains(screen(m), fmt.Sprintf("/ %d · 滚轮 · esc", n)), "status lacks the row count")
 
 	// The close button is a pointer target and closes the pane.
 	closeRect, ok := m.inspectorCloseRect()
-	if !ok || m.pointerShapeAt(closeRect.x, closeRect.y) != pointerHand || m.pointerShapeAt(closeRect.x, closeRect.y+3) != pointerText {
-		t.Fatal("close button pointer")
-	}
+	require.That(t, ok && m.pointerShapeAt(closeRect.x, closeRect.y) == pointerHand && m.pointerShapeAt(closeRect.x, closeRect.y+3) == pointerText, "close button pointer")
 	clickCell(m, closeRect.x+1, closeRect.y)
 	require.That(t, !m.inspectorOpen() && m.inspector.itemID == "", "close button did not close")
 	screen(m)
-	if m.lay.detailW != 0 || m.lay.paneW != 130 || m.lay.mainW != mainColumnWidth(130) {
-		t.Fatalf("main pane not restored: %d %d", m.lay.paneW, m.lay.mainW)
-	}
+	require.Thatf(t, m.lay.detailW == 0 && m.lay.paneW == 130 && m.lay.mainW == mainColumnWidth(130), "main pane not restored: %d %d", m.lay.paneW, m.lay.mainW)
 
 	// Esc closes too and does not reach the editor or the run.
-	rect = inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "reopen")
 	m.update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.That(t, !m.inspectorOpen(), "Esc did not close")
@@ -178,13 +165,9 @@ func testToolInspector(t *testing.T, right bool) {
 func TestToolInspectorSplitSizes(t *testing.T) {
 	for _, c := range []struct{ w, h, side, main, detail int }{{120, 36, 0, 80, 40}, {80, 24, 0, 54, 26}, {144, 40, 30, 66, 48}} {
 		m, _ := inspectorFixture(t, c.w, c.h, false, writeTool())
-		rect := inspectTarget(t, m, false)
-		move(m, rect.x, rect.y)
-		clickCell(m, rect.x, rect.y)
+		clickInspectTarget(t, m, false)
 		screen(m)
-		if !m.inspectorOpen() || m.lay.sideW != c.side || m.lay.mainW != c.main || m.lay.detailW != c.detail {
-			t.Fatalf("%dx%d: side=%d main=%d detail=%d", c.w, c.h, m.lay.sideW, m.lay.mainW, m.lay.detailW)
-		}
+		require.Thatf(t, m.inspectorOpen() && m.lay.sideW == c.side && m.lay.mainW == c.main && m.lay.detailW == c.detail, "%dx%d: side=%d main=%d detail=%d", c.w, c.h, m.lay.sideW, m.lay.mainW, m.lay.detailW)
 		checkGeometry(t, m, c.w, c.h)
 		require.Thatf(t, !strings.Contains(screen(m), m.toolInspectButton()), "%dx%d: button left behind under the pointer", c.w, c.h)
 	}
@@ -193,9 +176,7 @@ func TestToolInspectorSplitSizes(t *testing.T) {
 // Below 60 columns the details replace the main pane and own the keys.
 func TestToolInspectorFullscreen(t *testing.T) {
 	m, tb := inspectorFixture(t, 50, 24, false, writeTool())
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorFullscreen(), "not full screen")
 	rows := rowsOf(m)
 	if len(rows) != 24 || !strings.HasPrefix(rows[0], " write /tmp/inspect.go") || !strings.Contains(rows[23], "· 滚轮 · esc") {
@@ -226,9 +207,7 @@ func TestToolInspectorWithoutToolViews(t *testing.T) {
 	m, tb := inspectorFixture(t, 120, 36, false, bash)
 	m.tools = nil
 	tb.dirty = true
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "not open")
 	require.That(t, strings.Contains(screen(m), "BIG_LINE_1"), "details lack the output")
 	for range 5 {
@@ -257,9 +236,8 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 	require.That(t, g.active, "no toast")
 	for y := g.y; y < g.y+g.h; y++ {
 		for x := g.x; x < g.x+g.w; x++ {
-			if _, _, ok := m.toolInspectBlock(m.lay.mainX+x, y); ok {
-				t.Fatal("button under the toast")
-			}
+			_, _, ok := m.toolInspectBlock(m.lay.mainX+x, y)
+			require.That(t, !(ok), "button under the toast")
 		}
 	}
 	m.toast = toast{}
@@ -283,18 +261,15 @@ func TestToolInspectorWorkerTask(t *testing.T) {
 	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "worker card not rendered by the tool views:\n%s", s)
 	for y := 0; y < m.height; y++ {
 		for x := 0; x < m.width; x++ {
-			if b, _, ok := m.toolInspectBlock(x, y); ok && b.InspectorTask == "" {
-				t.Fatalf("worker card itself has a button at %d,%d", x, y)
-			}
+			b, _, ok := m.toolInspectBlock(x, y)
+			require.Thatf(t, !(ok && b.InspectorTask == ""), "worker card itself has a button at %d,%d", x, y)
 		}
 	}
 	rect := inspectTarget(t, m, true)
 	move(m, rect.x, rect.y)
 	require.That(t, strings.Contains(screen(m), m.toolInspectButton()), "task button not drawn")
 	clickCell(m, rect.x, rect.y)
-	if !m.inspectorOpen() || m.inspector.itemID != "w" || m.inspector.task == "" {
-		t.Fatalf("task not inspected: %+v", m.inspector)
-	}
+	require.Thatf(t, m.inspectorOpen() && m.inspector.itemID == "w" && m.inspector.task != "", "task not inspected: %+v", m.inspector)
 	s = screen(m)
 	require.Thatf(t, strings.Contains(s, m.workerReasonText(proto.WorkerTranscriptNotRecorded)) && strings.Contains(s, "Port cards"), "task summary:\n%s", s)
 	// The task vanishes with a reloaded batch: the pane closes.
@@ -311,9 +286,7 @@ func TestToolInspectorClosesOnTabSwitch(t *testing.T) {
 	a := focusLive(t, m, d, "a")
 	a.snapshot.Items = []view.Item{writeTool()}
 	a.expanded, a.follow, a.offset, a.dirty = true, false, 0, true
-	rect := inspectTarget(t, m, false)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "not open")
 	focusLive(t, m, d, "b")
 	require.That(t, m.inspector.itemID == "", "inspector kept on another tab")

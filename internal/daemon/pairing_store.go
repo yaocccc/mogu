@@ -41,11 +41,8 @@ func (p *pairing) save(devices []deviceRecord) error {
 	if p.path == "" {
 		return nil
 	}
-	if devices == nil {
-		devices = []deviceRecord{}
-	}
 	w := statefile.WriteOptions{Pattern: ".devices-*.tmp", ExactMode: true, Sync: true}
-	return w.WriteJSON(p.path, devicesFileLimit, pairedDevicesFile{devices})
+	return w.WriteJSON(p.path, devicesFileLimit, pairedDevicesFile{nonNilJSONSlice(devices)})
 }
 
 // pairingInstanceID is the legacy directory name for a state directory.
@@ -182,14 +179,10 @@ func (p *pairing) loadDevices(stateDir string) error {
 // empty, its instance, pairing and mogud directories. Failures are ignored:
 // the state directory's file is authoritative from now on.
 func removeLegacyDevices(path string) {
-	if os.Remove(path) != nil {
-		return
-	}
-	dir := filepath.Dir(path)
-	for range 3 {
-		if os.Remove(dir) != nil {
+	for range 4 {
+		if os.Remove(path) != nil {
 			return
 		}
-		dir = filepath.Dir(dir)
+		path = filepath.Dir(path)
 	}
 }

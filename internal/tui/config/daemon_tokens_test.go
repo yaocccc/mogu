@@ -82,7 +82,6 @@ func TestRemoveDaemonBookmarkForgetsToken(t *testing.T) {
 		t.Fatal("other token removed")
 	}
 	require.NoError(t, RemoveDaemonBookmark("ws://b:2"))
-	if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
-		t.Fatalf("empty token file kept: %v", err)
-	}
+	_, err := os.Lstat(filepath.Join(dir, daemonTokensFile))
+	require.Thatf(t, os.IsNotExist(err), "empty token file kept: %v", err)
 }

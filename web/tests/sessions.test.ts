@@ -1,28 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
 import type { SessionMeta } from '@/protocol/types'
-import { type FakeSocket, connectTestDaemon, flush, info, items, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
+import { type FakeSocket, bootTestPage, connectTestDaemon, flush, info, items, snapshot, startTestDaemon } from './helpers'
 import { storageKey } from '@/lib/storage'
+import type { Tab } from '@/stores/sessions'
 
 // Fresh store modules per test: the stores are page singletons.
 async function setup(over: Record<string, unknown> = {}, keepStorage = false, live: unknown[] = []) {
-  vi.resetModules()
-  if (!keepStorage) {
-    localStorage.clear()
-    sessionStorage.clear()
-  }
-  const { connection, daemonStore, workspace, sessions: store } = await loadPageStores()
+  const { connection, sessions: store, sockets, sock, pending, reply, fail: failRequest } = await bootTestPage(over, { live, keepStorage })
   const ui = await import('@/stores/ui')
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  store.installSessionStore()
-  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
-  await connectTestDaemon(connection, sock, over)
-  const { pending, reply, fail: failRequest } = trackRequests(sock)
   const fail = (method: string, code: string, reason = '', message = code) => failRequest(method, code, reason, message)
-  // Bootstrap calls of the daemon store.
-  await reply(Methods.SessionsLive, { sessions: live })
-  await reply(Methods.ProjectsList, { projects: [] })
   return { connection, store, ui, sockets, sock, reply, fail, pending }
 }
 
@@ -34,6 +21,12 @@ async function routeSetup(meta: Partial<SessionMeta> = {}, keepStorage = false) 
   const submitId = () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId
   const count = () => env.sock().methods().filter(m=>m===Methods.SessionSubmit).length
   return {...env,tab,submitId,count}
+}
+
+async function mountRouteStatus(tab: Tab) {
+  const {mount} = await import('@vue/test-utils')
+  const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+  return mount(Status,{props:{tab}})
 }
 
 describe('native handoff', () => {
@@ -596,9 +589,7 @@ describe('routed operation recovery', () => {
   it('keeps routine receipts out of the composer without losing stop or cancel state',async () => {
     const ops = ['accepted','send_attempting','registered','queued'].map(state => ({logicalId:'L',operationId:'id-'+state,state}))
     const {tab,store} = await routeSetup({busy:true,switchState:'waiting',pendingOperations:ops})
-    const {mount} = await import('@vue/test-utils')
-    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
-    const w = mount(Status,{props:{tab}})
+    const w = await mountRouteStatus(tab)
     try {
       expect(w.text()).not.toMatch(/id-|Check receipt|查询回执|Pending|待结算/)
       expect(w.text()).toBe('')
@@ -610,9 +601,7 @@ describe('routed operation recovery', () => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
     const {tab,pending,reply} = await routeSetup({switchState,pendingOperations:[a,b]})
-    const {mount} = await import('@vue/test-utils')
-    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
-    const w = mount(Status,{props:{tab}})
+    const w = await mountRouteStatus(tab)
     try {
       expect(w.text()).not.toMatch(/Route switch|路由切换/)
       const buttons = w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
@@ -669,9 +658,7 @@ describe('routed operation recovery', () => {
 
   it.each(['timeout','unknown'])('offers a read-only receipt check for an own submit with no reply or event (%s)', async outcome => {
     const {tab,store,reply,fail,submitId,pending,count,sock} = await routeSetup()
-    const {mount} = await import('@vue/test-utils')
-    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
-    const w = mount(Status,{props:{tab}})
+    const w = await mountRouteStatus(tab)
     const checks = () => w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
     try {
       const sent = store.send(tab.id,'body')
@@ -709,9 +696,7 @@ describe('routed operation recovery', () => {
 
   it('hands a missing local receipt to the existing recovery row and drops it on an authoritative snapshot', async () => {
     const {tab,store,reply,fail,submitId,count} = await routeSetup()
-    const {mount} = await import('@vue/test-utils')
-    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
-    const w = mount(Status,{props:{tab}})
+    const w = await mountRouteStatus(tab)
     try {
       const first = store.send(tab.id,'lost')
       const a = submitId()
@@ -741,9 +726,7 @@ describe('routed operation recovery', () => {
   it('replaces pending membership on resubscribe; a late lookup cannot resurrect a row', async () => {
     const remote = {operationId:'remote',logicalId:'L',state:'accepted',reason:'terminal_unknown',seq:5}
     const {tab,store,reply,submitId,sock} = await routeSetup({pendingOperations:[remote]})
-    const {mount} = await import('@vue/test-utils')
-    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
-    const w = mount(Status,{props:{tab}})
+    const w = await mountRouteStatus(tab)
     try {
       expect(w.text()).toMatch(/Check receipt|查询回执/)
       const check = store.queryReceipt(tab,remote.operationId)
@@ -1854,15 +1837,12 @@ afterEach(() => vi.useRealTimers())
 describe('guarded session stop', () => {
   const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
   const queued = { ...running, operationId: 'later', state: 'queued' }
-  it('sends the observed epoch and unique accepted operation only on routed abort, and the epoch on forced close', async () => {
+  it('sends the observed epoch and unique accepted operation only on routed abort', async () => {
     const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, queued]})
     tab.receipt = running // duplicate evidence for the same run
     const abort = store.abort(tab.id)
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 0, operation: 'run'})
     await reply(Methods.SessionAbort, {}); await abort
-    const close = store.forceCloseSession(tab.id)
-    expect(pending(Methods.SessionClose)?.params).toEqual({session: 'h', force: true, bindingEpoch: 0})
-    await reply(Methods.SessionClose, {}); await close
   })
   it('chooses an abort target only from current daemon evidence', async () => {
     const {store, tab, pending, reply, sock} = await routeSetup()
@@ -1883,17 +1863,14 @@ describe('guarded session stop', () => {
     const abort = store.abort(tab.id)
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h'})
     await reply(Methods.SessionAbort, {}); await abort
-    const close = store.forceCloseSession(tab.id)
-    expect(pending(Methods.SessionClose)?.params).toEqual({session: 'h', force: true})
-    await reply(Methods.SessionClose, {}); await close
   })
-  it.each([[Methods.SessionAbort, 'stale_operation'], [Methods.SessionClose, 'stale_binding']])('handles %s %s without retry or draft/queue changes', async (method, reason) => {
+  it.each(['stale_operation', 'stale_binding'])('handles an abort refused as %s without retry or draft/queue changes', async (reason) => {
     const {store, tab, sock, fail, ui} = await routeSetup({bindingEpoch: 2, pendingOperations: [running, queued]})
     store.setDraft(tab.id, 'unsent')
     const before = store.pendingOperations(tab)
-    const done = method === Methods.SessionAbort ? store.abort(tab.id) : store.forceCloseSession(tab.id)
+    const done = store.abort(tab.id)
     const frames = sock().sent.length
-    await fail(method, 'unavailable', reason); await done
+    await fail(Methods.SessionAbort, 'unavailable', reason); await done
     expect(sock().sent).toHaveLength(frames)
     expect(tab.draft).toBe('unsent')
     expect(store.pendingOperations(tab)).toEqual(before)
@@ -1902,6 +1879,16 @@ describe('guarded session stop', () => {
 })
 
 describe('session store', () => {
+  async function historyTab(list = items('tail'), itemBase = 1, revision = 1) {
+    const env = await setup()
+    vi.useFakeTimers()
+    const history = await import('@/stores/sessionHistory')
+    const tab = env.store.openSession({ session: 'h' })!
+    await env.reply(Methods.SessionSubscribe, { ...snapshot('h', revision, list), itemBase })
+    const patch = () => env.sock().event('session.patch', { session: 'h', revision: tab.snapshot!.revision + 1 })
+    return { ...env, ...history, tab, patch }
+  }
+
   it('follows only visible work and waits, respecting a closed view on reconnect but not a daemon switch', async () => {
     const remote = { session: 'a', file: '/x/a', cwd: '/x', status: 'waiting' }
     const local = { session: 'b', cwd: '/p', status: 'working' }
@@ -1917,10 +1904,7 @@ describe('session store', () => {
     expect(store.isDraft(draft)).toBe(true)
     store.closeSession(store.activeTabs.value[0].id)
     const reconnect = async (url: string) => {
-      const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000', remember: false })
-      sock().open()
-      sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
-      await ready
+      await startTestDaemon(connection, sock, {}, url)
       sock().event('sessions.live', { sessions: [remote] })
       await flush()
     }
@@ -1934,9 +1918,7 @@ describe('session store', () => {
 
   it('ignores legacy live handles received while reconnecting and negotiating logical sessions', async () => {
     const { connection, sock } = await setup({features})
-    const ready = connection.connect({ url: URL, credential: 'mogu_dev_testcredential00000000', remember: false })
-    sock().open()
-    sock().reply(sock().request(Methods.DaemonInfo)!.id!, info({features}))
+    const ready = startTestDaemon(connection, sock, {features}, URL)
     await flush()
     sock().event('sessions.live', {sessions:[{ session:'legacy', status:'working' }]})
     await flush()
@@ -2045,11 +2027,7 @@ describe('session store', () => {
   })
 
   it('prefetches a larger contiguous history page and keeps absolute patch indices', async () => {
-    const { store, reply, pending, sock } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 3, items('tail')), itemBase: 300 })
+    const { reply, pending, sock, historyViewport, tab } = await historyTab(items('tail'), 300, 3)
     historyViewport(tab, [], true)
     await vi.advanceTimersByTimeAsync(350)
     expect(pending(Methods.SessionHistory)?.params).toEqual({ session: 'h', before: 300, revision: 3, maxBytes: 262144 })
@@ -2064,12 +2042,8 @@ describe('session store', () => {
   })
 
   it('loads earlier history at the top during continuous patches without starting nearby chunks', async () => {
-    const { store, reply, pending, sock } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
     const stub = { id: 'stub', role: 'user', deferredBytes: 100 }
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, [stub, ...items('tail')]), itemBase: 2 })
+    const { reply, pending, sock, historyViewport, tab } = await historyTab([stub, ...items('tail')], 2)
     const patch = () => sock().event('session.patch', {
       session: 'h', revision: tab.snapshot!.revision + 1, deltas: [{ index: 3, id: 'tail', text: '!' }],
     })
@@ -2098,13 +2072,8 @@ describe('session store', () => {
   })
 
   it('pauses stale page probes without exhausting retries and resumes when patches stop', async () => {
-    const { store, reply, pending, sock } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport, historyFailed } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('tail')), itemBase: 1 })
+    const { reply, pending, historyViewport, historyFailed, tab, patch } = await historyTab()
     historyViewport(tab, [], true)
-    const patch = () => sock().event('session.patch', { session: 'h', revision: tab.snapshot!.revision + 1 })
     for (let i = 0; i < 4; i++) {
       for (let j = 0; j < 7; j++) {
         patch()
@@ -2130,11 +2099,7 @@ describe('session store', () => {
   })
 
   it('bounds quiet page reads overtaken by patches every 500 ms', async () => {
-    const { store, reply, pending, sock } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport, historyFailed } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('tail')), itemBase: 1 })
+    const { reply, pending, sock, historyViewport, historyFailed, tab } = await historyTab()
     historyViewport(tab, [], true)
     for (let revision = 1; revision <= 20; revision++) {
       await vi.advanceTimersByTimeAsync(500)
@@ -2151,12 +2116,7 @@ describe('session store', () => {
   })
 
   it('counts late probe conflicts across patches but not across tab switches', async () => {
-    const { store, reply, pending, sock, fail } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport, historyFailed } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('tail')), itemBase: 1 })
-    const patch = () => sock().event('session.patch', { session: 'h', revision: tab.snapshot!.revision + 1 })
+    const { store, pending, fail, historyViewport, historyFailed, tab, patch } = await historyTab()
     for (let i = 0; i <= 4; i++) {
       historyViewport(tab, [], true)
       for (let j = 0; j < 7; j++) {
@@ -2174,13 +2134,8 @@ describe('session store', () => {
   })
 
   it('renews exhausted page probes when a patch overtakes an explicit retry', async () => {
-    const { store, reply, pending, sock, fail } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport, historyFailed, loadOlder } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('tail')), itemBase: 1 })
+    const { reply, pending, fail, historyViewport, historyFailed, loadOlder, tab, patch } = await historyTab()
     historyViewport(tab, [], true)
-    const patch = () => sock().event('session.patch', { session: 'h', revision: tab.snapshot!.revision + 1 })
     const waitForProbe = async () => {
       for (let i = 0; i < 7; i++) {
         patch()
@@ -2208,11 +2163,7 @@ describe('session store', () => {
   })
 
   it('bounds history conflicts and waits for an explicit retry after failure', async () => {
-    const { store, reply, pending, fail } = await setup()
-    vi.useFakeTimers()
-    const { historyViewport, historyFailed, loadOlder } = await import('@/stores/sessionHistory')
-    const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('tail')), itemBase: 1 })
+    const { reply, pending, fail, historyViewport, historyFailed, loadOlder, tab } = await historyTab()
     historyViewport(tab, [], true)
     for (let i = 0; i < 4; i++) {
       await vi.advanceTimersByTimeAsync(350)

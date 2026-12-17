@@ -82,7 +82,7 @@ func run(args []string, out, stderr io.Writer) error {
 				}
 				return connectTarget(ctx, target)
 			}
-			if !remoteTransportAllowed(t.URL) {
+			if !client.AddressAllowed(t.URL) {
 				return nil, proto.DaemonInfo{}, errRemoteTransport
 			}
 			return connectTarget(ctx, client.Target{URL: t.URL, Token: t.Token})

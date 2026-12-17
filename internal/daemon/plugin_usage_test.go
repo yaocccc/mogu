@@ -25,8 +25,7 @@ func (pluginUsageDriver) Discover(context.Context, string) (driver.Page, error) 
 }
 
 func TestPluginUsageSettings(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := privateStateDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	for id, src := range map[string]string{
 		"live": `return {id="live", setup=function(m)
@@ -285,8 +284,7 @@ func TestPluginUsageLabels(t *testing.T) {
 // A successful empty report replaces its group's saved catalog; a group
 // that is no longer registered keeps its items and its disabled keys.
 func TestPluginUsageSaveEmptyGroup(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := privateStateDir(t)
 	cl := plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
 	gone := plugin.UsageSource{InstanceID: "old", Provider: "anthropic", Item: "claude"}
 	s := &Server{ctx: t.Context(), usageGroups: []usageGroup{{instanceID: "pi", provider: "anthropic"}}}
@@ -298,8 +296,19 @@ func TestPluginUsageSaveEmptyGroup(t *testing.T) {
 	require.That(t, ok && slices.Equal(state.Items, []usageItem{{gone, "Claude"}}) && slices.Equal(state.Disabled, off), state)
 	s.usageGroups = append(s.usageGroups, usageGroup{instanceID: "old", provider: "anthropic"})
 	require.That(t, s.savePluginUsage(off, nil))
-	state, ok = readPluginUsage(filepath.Join(dir, pluginUsageFile))
-	require.That(t, ok && state.Items != nil && len(state.Items) == 0 && len(state.Disabled) == 2, state)
+	checkEmpty := func() {
+		t.Helper()
+		state, ok := readPluginUsage(filepath.Join(dir, pluginUsageFile))
+		require.That(t, ok && state.Items != nil && len(state.Items) == 0 && slices.Equal(state.Disabled, off), state)
+	}
+	checkEmpty()
+	// Neither an invalid replacement nor shutdown may clear the saved keys.
+	require.That(t, !s.savePluginUsage([]disabledUsage{off[0], off[0]}, nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.ctx = ctx
+	require.That(t, !s.savePluginUsage(nil, nil))
+	checkEmpty()
 }
 
 func TestQuotaExampleUpgrade(t *testing.T) {
@@ -309,8 +318,7 @@ func TestQuotaExampleUpgrade(t *testing.T) {
 
 func checkQuotaUpgrade(t *testing.T, hot bool) {
 	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := privateStateDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	code, err := os.ReadFile("../../examples/plugins/quota.lua")
 	require.NoError(t, err)

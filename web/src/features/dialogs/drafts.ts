@@ -45,9 +45,3 @@ export function firstShow(key: string): boolean {
   if (seen.size > 256) seen.delete(seen.values().next().value as string)
   return true
 }
-
-/** resetDialogDrafts forgets everything (tests). */
-export function resetDialogDrafts(): void {
-  states.clear()
-  seen.clear()
-}

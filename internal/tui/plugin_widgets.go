@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -159,19 +160,12 @@ func (m *Model) pluginWidgetOptions(v proto.PluginInfo) []option {
 	quota := v.ID == config.QuotaPluginID || v.ID == config.LegacyQuotaPluginID
 	if counts["meter"] == 0 && (quota ||
 		m.info.PluginWidgets == nil && slices.Contains(m.opts.Dashboard, config.DashboardWidget{ID: config.MeterPrefix + v.ID, Hidden: true})) {
-		w := proto.PluginWidget{Kind: "meter", ID: v.ID, Title: v.ID}
-		if quota {
-			w.Title = "QUOTA"
-		}
-		widgets = append(widgets, w)
+		widgets = append(widgets, proto.PluginWidget{Kind: "meter", ID: v.ID, Title: render.Variant(quota, "QUOTA", v.ID)})
 	}
 	var options []option
 	for _, w := range widgets {
-		label := m.tr("Dashboard", "首页")
 		side := w.Kind == "sidebar"
-		if side {
-			label = m.tr("Sidebar", "侧栏")
-		}
+		label := render.Variant(side, m.tr("Sidebar", "侧栏"), m.tr("Dashboard", "首页"))
 		title := m.widgetTitle(w)
 		if w.Kind == "meter" || counts[w.Kind] > 1 || !side && counts["meter"] != 0 {
 			if slices.ContainsFunc(widgets, func(other proto.PluginWidget) bool {

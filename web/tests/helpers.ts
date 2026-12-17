@@ -1,6 +1,8 @@
+import { vi } from 'vitest'
 import type { SocketFactory, SocketLike } from '@/protocol/client'
 import { Methods } from '@/protocol/types'
 import type { Frame, Item, SessionMeta, Snapshot } from '@/protocol/types'
+import type { Tab } from '@/stores/sessions'
 
 /** A scripted WebSocket: tests answer requests and push events. */
 export class FakeSocket implements SocketLike {
@@ -88,6 +90,37 @@ export async function connectTestDaemon(connection: typeof import('@/stores/conn
   if (enable) sock().reply(enable.id!, enable.params)
   await ready
   await flush()
+}
+
+/** Fresh, installed page stores (daemon, workspace, sessions) on scripted sockets, not yet connected. */
+export async function installTestPage(keepStorage = false) {
+  vi.resetModules()
+  if (!keepStorage) {
+    localStorage.clear()
+    sessionStorage.clear()
+  }
+  const stores = await loadPageStores()
+  stores.daemonStore.installDaemonStore()
+  stores.workspace.installWorkspaceStore()
+  stores.sessions.installSessionStore()
+  return { ...stores, ...scriptedSockets(stores.connection.setSocketFactory) }
+}
+
+/**
+ * installTestPage connected to a scripted daemon, with the bootstrap
+ * sessions.live and projects.list answered. live: null leaves sessions.live pending.
+ */
+export async function bootTestPage(
+  over: Record<string, unknown> = {},
+  { live = [], projects = [], keepStorage = false }: { live?: unknown[] | null; projects?: unknown[]; keepStorage?: boolean } = {},
+) {
+  const page = await installTestPage(keepStorage)
+  const { sock } = page
+  await connectTestDaemon(page.connection, sock, over)
+  const requests = trackRequests(sock)
+  if (live) await requests.reply(Methods.SessionsLive, { sessions: live })
+  await requests.reply(Methods.ProjectsList, { projects })
+  return { ...page, ...requests }
 }
 
 /** Match the oldest unanswered request, independently on each socket. */
@@ -186,6 +219,23 @@ export function meta(session: string, over: Partial<SessionMeta> = {}): SessionM
 
 export function snapshot(session: string, revision: number, list: Item[], over: Partial<SessionMeta> = {}): Snapshot {
   return { revision, meta: meta(session, over), items: list }
+}
+
+/** A ready tab on session h1 whose snapshot meta has over. */
+export function readyTab(over: Partial<SessionMeta> = {}): Tab {
+  return {
+    id: 't1',
+    session: 'h1',
+    file: '',
+    cwd: '/p',
+    phase: 'ready',
+    snapshot: snapshot('h1', 1, [], over),
+    draft: '',
+    pending: '',
+    sending: false,
+    unread: false,
+    staged: {},
+  } as Tab
 }
 
 /** flush waits for pending promise callbacks. */

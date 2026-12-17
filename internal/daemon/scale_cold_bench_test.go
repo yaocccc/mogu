@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
@@ -27,9 +28,7 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 	agent := filepath.Join(root, "agent")
 	state := filepath.Join(root, "state")
 	dir := filepath.Join(agent, "sessions", "project")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, os.MkdirAll(dir, 0700))
 	path := filepath.Join(dir, "scale.jsonl")
 	var body strings.Builder
 	fmt.Fprintf(&body, "{\"type\":\"session\",\"id\":\"scale\",\"cwd\":%q}\n", root)
@@ -41,14 +40,10 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 		}
 		fmt.Fprintf(&body, "{\"type\":\"message\",\"id\":\"m%d\",\"parentId\":%s,\"message\":%s}\n", i, parent, content)
 	}
-	if err := os.WriteFile(path, []byte(body.String()), 0600); err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, os.WriteFile(path, []byte(body.String()), 0600))
 	// Short path under a private directory (Unix sockaddr paths are bounded).
 	sockdir, err := os.MkdirTemp("", "mbsock-")
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	defer os.RemoveAll(sockdir)
 	socket := filepath.Join(sockdir, "sock")
 	b.ReportAllocs()
@@ -58,23 +53,17 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 	for range b.N {
 		func() {
 			s, err := daemon.New(daemon.Config{Token: "secret", Cwd: root, StateDir: state, AgentDir: agent, Pi: "/bin/false", NoPlanUsage: true})
-			if err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, err)
 			defer s.Close()
 			l, err := net.Listen("unix", socket)
-			if err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, err)
 			h := http.Server{Handler: s.LocalHandler()}
 			go h.Serve(l)
 			defer h.Close()
 			ctx, cancel := context.WithTimeout(b.Context(), 10*time.Second)
 			defer cancel()
 			c, err := client.DialLocal(ctx, "ws://localhost/ws", "secret", socket)
-			if err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, err)
 			defer c.Close()
 			call := func(method string, v, out any) {
 				if err := c.Call(ctx, method, v, out); err != nil {
@@ -109,9 +98,7 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 			call("session.open", ref, &opened)
 			call("session.subscribe", proto.SessionRef{Session: opened.Session.Session}, &snap)
 			b.StopTimer()
-			if snap.Meta.Phase != proto.PhaseCold || len(snap.Items) != 800 || snap.Items[799].Text != strings.Repeat("historical content <tag>\n", 512) {
-				b.Fatalf("cold snapshot phase=%s count=%d", snap.Meta.Phase, len(snap.Items))
-			}
+			require.Thatf(b, snap.Meta.Phase == proto.PhaseCold && len(snap.Items) == 800 && snap.Items[799].Text == strings.Repeat("historical content <tag>\n", 512), "cold snapshot phase=%s count=%d", snap.Meta.Phase, len(snap.Items))
 		}()
 	}
 }

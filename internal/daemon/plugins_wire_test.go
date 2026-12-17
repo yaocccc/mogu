@@ -39,9 +39,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
 	e := edgeBackendFixture(t, false, func(cfg *daemon.Config) {
 		cfg.Plugins = []string{"missing", "example"} // isolate startup failures
-		dir := filepath.Join(cfg.StateDir, "plugins")
-		require.NoError(t, os.MkdirAll(dir, 0700))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "example.lua"), []byte(pluginExample), 0600))
+		writeExamplePlugin(t, cfg.StateDir)
 	})
 	w := e.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
@@ -53,25 +51,20 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "op", "private input", m.SelectionVersion, "accepted")
 	want := "turn.completed:pi:" + m.LogicalID
-	d, skip := nextDashboard(w, 0, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == want
-	})
+	d, skip := nextPluginCardText(w, 0, want)
 	require.That(t, d.Revision > first.Revision && d.Loading, d)
 	items := sidebar()
 	require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want}}), items)
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review", Args: "x"})
 	require.That(t, r.Notify == want && r.Editor == "draft x", r)
-	next, _ := nextDashboard(w, skip, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == "called"
-	})
+	next, _ := nextPluginCardText(w, skip, "called")
 	require.That(t, next.Revision > d.Revision && fs.count() == 1, next)
 	e.w.call(proto.MethodDaemonInfo, nil, nil)
 	require.That(t, len(dashboardEvents(e.w)) == 0, "card sent to a non-subscriber")
 }
 
 func TestPluginConfigReloadAndUnload(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := pluginWireDir(t)
 	config := filepath.Join(dir, proto.DaemonConfigFile)
 	for _, bad := range []string{`null`, `["../escape"]`, `["same","same"]`, `"name"`} {
 		require.NoError(t, os.WriteFile(config, []byte(`{"plugins":`+bad+`}`), 0600))
@@ -104,13 +97,9 @@ func TestPluginConfigReloadAndUnload(t *testing.T) {
 	w.fails(proto.CodeBackend, proto.MethodPluginsRun, params)
 	require.That(t, len(subscribeDashboard(w).PluginCards) == 0, "stale plugin card")
 	var lists [][]string
-	for _, ev := range w.events {
-		if ev.Event == proto.EventPluginCommandsChanged {
-			var v proto.PluginCommands
-			require.NoError(t, json.Unmarshal(ev.Data, &v))
-			require.That(t, v.Commands != nil, "null command list")
-			lists = append(lists, v.Commands)
-		}
+	for _, v := range decodedWireEvents[proto.PluginCommands](t, w.events, proto.EventPluginCommandsChanged) {
+		require.That(t, v.Commands != nil, "null command list")
+		lists = append(lists, v.Commands)
 	}
 	require.That(t, len(lists) == 2 && slices.Equal(lists[0], []string{params.Name}) && len(lists[1]) == 0, lists)
 }
@@ -135,9 +124,7 @@ func TestPassiveDashboardSkipsScansButFollowsCards(t *testing.T) {
 	first := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, passive)
 	require.That(t, len(first.PluginCards) == 1 && first.PluginCards[0].Text == "ready", first)
 	w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}, nil)
-	nextDashboard(w, 0, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == "called"
-	})
+	nextPluginCardText(w, 0, "called")
 	time.Sleep(50 * time.Millisecond)
 	require.That(t, fs.count() == 0, "passive subscription started a scan")
 	// Switching the same connection to a full subscription starts history.
@@ -163,17 +150,49 @@ func TestPassiveDashboardWithoutHistorySources(t *testing.T) {
 	d := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
 	require.That(t, d.Failed && !d.Loading && d.Window == nil && len(d.PluginCards) == 1, d)
 	w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}, nil)
-	next, _ := nextDashboard(w, 0, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == "called"
-	})
+	next, _ := nextPluginCardText(w, 0, "called")
 	require.That(t, next.Failed && !next.Loading, next)
 }
 
 // Each reader follows its own connection, including events received while
 // waiting for a command reply. Empty replacements must be [], not null.
+func pluginWireDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	return dir
+}
+
+// No history source: the plugin alone supplies the dashboard and sidebar.
+func standalonePluginFixture(t *testing.T, dir, id string, code []byte) (fixture, string, string) {
+	t.Helper()
+	path := filepath.Join(dir, "plugins", id+".lua")
+	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, code, 0600))
+	config := filepath.Join(dir, proto.DaemonConfigFile)
+	require.NoError(t, os.WriteFile(config, []byte(stringify(map[string][]string{"plugins": {id}})), 0600))
+	f := setupWith(t, "", func(c *daemon.Config) {
+		c.StateDir, c.Plugins = dir, []string{id}
+		c.BackendConfigs = []daemon.BackendConfig{}
+	})
+	return f, path, config
+}
+
+func nextPluginCardText(w *wire, skip int, want string) (view.Dashboard, int) {
+	w.t.Helper()
+	return nextDashboard(w, skip, func(d view.Dashboard) bool {
+		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == want
+	})
+}
+
 func sidebarChanges(w *wire) func() []view.PluginCard {
+	next := pluginSidebarUpdates(w)
+	return func() []view.PluginCard { return next().Items }
+}
+
+func pluginSidebarUpdates(w *wire) func() proto.PluginSidebar {
 	n := len(w.events)
-	return func() []view.PluginCard {
+	return func() proto.PluginSidebar {
 		w.t.Helper()
 		for {
 			if n == len(w.events) {
@@ -186,7 +205,7 @@ func sidebarChanges(w *wire) func() []view.PluginCard {
 				var update proto.PluginSidebar
 				require.NoError(w.t, json.Unmarshal(f.Data, &update))
 				require.That(w.t, update.Items != nil, string(f.Data))
-				return update.Items
+				return update
 			}
 		}
 	}
@@ -198,18 +217,7 @@ func TestPluginSidebarOverWire(t *testing.T) {
   m.command("set", function(ctx) text = ctx.args end)
   m.sidebar.register("note", {title="Note", render=function() return text end})
 end}`
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
-	path := filepath.Join(dir, "plugins", "notes.lua")
-	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
-	config := filepath.Join(dir, proto.DaemonConfigFile)
-	require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["notes"]}`), 0600))
-	f := setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir = dir
-		c.BackendConfigs = []daemon.BackendConfig{}
-		c.Plugins = []string{"notes"}
-	})
+	f, path, config := standalonePluginFixture(t, pluginWireDir(t), "notes", []byte(source))
 	check := func(items []view.PluginCard, text string) {
 		t.Helper()
 		require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "notes.note", Title: "Note", Text: text}}), items)
@@ -278,18 +286,7 @@ return {id="place", setup=function(m)
   m.plan.place(function() return placement end)
   m.command("set", function(ctx) placement = ctx.args end)
 end}`)
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
-	path := filepath.Join(dir, "plugins", id+".lua")
-	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, src, 0600))
-	config := filepath.Join(dir, proto.DaemonConfigFile)
-	require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["place"]}`), 0600))
-	f := setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir = dir
-		c.BackendConfigs = []daemon.BackendConfig{}
-		c.Plugins = []string{id}
-	})
+	f, _, config := standalonePluginFixture(t, pluginWireDir(t), id, src)
 	info := func(w *wire) string {
 		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PlanPlacement
 	}
@@ -336,8 +333,7 @@ end}`)
 
 // Command local names may be Unicode; the wire still uses pluginID.command.
 func TestPluginUnicodeCommandOverWire(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
+	dir := pluginWireDir(t)
 	path := filepath.Join(dir, "plugins", "todo.lua")
 	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte(`return {id="todo", setup=function(m)

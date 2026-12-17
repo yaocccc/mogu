@@ -72,9 +72,7 @@ func TestStartupDaemonSelection(t *testing.T) {
 				return nil, proto.DaemonInfo{DefaultCwd: target.URL}, nil
 			}
 			s, err := connectStartup(context.Background(), tc.address, "mogu_dev_flag", tc.check, tc.session, i18n.English, connect)
-			if tc.fail != (err != nil) || !slices.Equal(attempted, tc.want) || (s.notice != "") != tc.fallback {
-				t.Fatalf("attempted %v, notice %q, err %v", attempted, s.notice, err)
-			}
+			require.Thatf(t, tc.fail == (err != nil) && slices.Equal(attempted, tc.want) && (s.notice != "") == tc.fallback, "attempted %v, notice %q, err %v", attempted, s.notice, err)
 			if err != nil {
 				require.That(t, !tc.session || strings.Contains(err.Error(), "session not opened"), err)
 				return

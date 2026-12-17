@@ -177,14 +177,8 @@ export class TranscriptPoller {
     s.paused = false
     if (s.id && v.id !== s.id) return this.retire(STALE)
     if (!s.id && typeof v.id === 'string') s.id = v.id
-    if (v.unchanged) {
-      s.busy = !!v.busy
-      s.ended = !!v.ended
-      s.loaded = true
-      return
-    }
     s.loaded = true
-    Object.assign(s, recording(v))
+    Object.assign(s, v.unchanged ? { busy: !!v.busy, ended: !!v.ended } : recording(v))
   }
 
   private failed(e: unknown): void {

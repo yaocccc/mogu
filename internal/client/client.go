@@ -43,12 +43,15 @@ type Client struct {
 	url     string
 }
 
-func Dial(ctx context.Context, address, token string) (*Client, error) {
-	c, _, err := dial(ctx, address, token)
-	return c, err
-}
-
 var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback or private IPv4 address such as ws://127.0.0.1:8765/ws or ws://192.168.1.10:8765/ws; supply credentials separately)")
+
+var (
+	// ErrDaemonProtocol: the peer is not a compatible mogud (bad reply or
+	// another protocol version).
+	ErrDaemonProtocol = errors.New("daemon protocol mismatch")
+	// ErrDaemonUnreachable: no WebSocket session could be established.
+	ErrDaemonUnreachable = errors.New("daemon unreachable")
+)
 
 // ErrUnauthorized indicates a refused credential (HTTP 401 or close 4401).
 // This is not authenticated evidence of revocation; retain saved credentials.
@@ -70,38 +73,37 @@ func (e upgradeError) Is(target error) bool {
 // the client must be paired again with `mogud --pair`.
 var ErrNotPaired = errors.New("this credential is not a paired device credential; pair this client again (run mogud --pair on the daemon host)")
 
-// dial is Dial that also reports the HTTP status of a refused upgrade (0
-// when there was no HTTP response). Over TCP only a paired device
-// credential is sent, and only to wss:// or to ws:// whose resolved peer is
+// Dial connects to a daemon over TCP. Only a paired device credential is
+// sent, and only to wss:// or to ws:// whose resolved peer is
 // loopback or exactly the private IPv4 address and port of the URL; no
 // proxy, cookie jar or redirect is used. Both checks happen before any
 // network activity.
-func dial(ctx context.Context, address, token string) (*Client, int, error) {
+func Dial(ctx context.Context, address, token string) (*Client, error) {
 	u, peer, err := checkedAddress(address)
 	if err != nil {
-		return nil, 0, errDaemonURL
+		return nil, errDaemonURL
 	}
 	if !ValidDeviceCredential(token) {
-		return nil, 0, ErrNotPaired
+		return nil, ErrNotPaired
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = proto.WSPath
 	}
 	setup, cancel := context.WithTimeout(ctx, pairSetupTimeout)
 	defer cancel()
-	ws, status, err := upgrade(setup, u.String(), remoteOptions(peer))
+	ws, err := upgrade(setup, u.String(), remoteOptions(peer))
 	if err != nil {
-		return nil, status, err
+		return nil, err
 	}
 	conn, err := secure.Client(setup, ws, token, readLimit)
 	if err != nil {
 		_ = ws.CloseNow()
 		if errors.Is(err, secure.ErrUnauthorized) {
-			return nil, 0, ErrUnauthorized
+			return nil, ErrUnauthorized
 		}
-		return nil, 0, err
+		return nil, err
 	}
-	return newClient(conn, u.String()), 0, nil
+	return newClient(conn, u.String()), nil
 }
 
 // The Unix socket dial retains the public WebSocket URL for display only.
@@ -129,18 +131,18 @@ func remoteOptions(peer peerRule) *websocket.DialOptions {
 	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: []string{proto.WSSubprotocol}}
 }
 
-func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (*websocket.Conn, int, error) {
+func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (*websocket.Conn, error) {
 	ws, resp, err := websocket.Dial(ctx, address, opts)
 	if err != nil {
 		if resp != nil {
-			return nil, resp.StatusCode, upgradeError{resp.StatusCode}
+			return nil, upgradeError{resp.StatusCode}
 		}
 		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return nil, 0, ErrDaemonUnreachable
+		return nil, ErrDaemonUnreachable
 	}
-	return ws, 0, nil
+	return ws, nil
 }
 
 func newClient(ws transport, address string) *Client {

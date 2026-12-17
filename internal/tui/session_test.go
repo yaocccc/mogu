@@ -81,9 +81,7 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	drain(t, m, cmd)
 	var p proto.PromptParams
 	expect(t, d, proto.MethodSessionPrompt, &p)
-	if p.Behavior != proto.BehaviorSteer || p.Text != "urgent" || tb.editor.Value() != "edited while sending" || tb.echo != nil {
-		t.Fatalf("%+v %q", p, tb.editor.Value())
-	}
+	require.Thatf(t, p.Behavior == proto.BehaviorSteer && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
 	press(t, m, key(tea.KeyEnter, tea.ModAlt))
 	expect(t, d, proto.MethodSessionPrompt, &p)
 	require.That(t, p.Behavior == proto.BehaviorFollowUp && tb.editor.Value() == "", p)
@@ -112,9 +110,7 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionPrompt, nil)
 	noRequest(t, d)
-	if tb.sending || tb.echo != nil || tb.editor.Value() != "newer" || len(tb.uncertain) != 1 {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, !tb.sending && tb.echo == nil && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
 	mustContain(t, m, "结果未知", "未自动重发")
 	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
@@ -149,12 +145,8 @@ func TestFailedNewSessionShowsError(t *testing.T) {
 	typeText(t, m, "hello")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionNew, nil)
-	if m.sid() != "" || m.toast.level != levelError || !strings.Contains(m.toast.text, "pi missing") {
-		t.Fatalf("no error toast or bound something: %q %+v", m.sid(), m.toast)
-	}
-	if m.cur.editor.Value() != "hello" || m.cur.sending || m.cur.creating || m.cur.echo != nil {
-		t.Fatalf("draft not restored: %q", m.cur.editor.Value())
-	}
+	require.Thatf(t, m.sid() == "" && m.toast.level == levelError && strings.Contains(m.toast.text, "pi missing"), "no error toast or bound something: %q %+v", m.sid(), m.toast)
+	require.Thatf(t, m.cur.editor.Value() == "hello" && !m.cur.sending && !m.cur.creating && m.cur.echo == nil, "draft not restored: %q", m.cur.editor.Value())
 	m.acceptLive(nil) // The initial list was empty.
 	// A failed handle broadcast later (another client's) never becomes a tab.
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "x", Cwd: "/project", Phase: proto.PhaseFailed, Status: proto.StatusError}}}))
@@ -205,9 +197,7 @@ func TestReconnectReattachesTabsAndRestartReopensByFile(t *testing.T) {
 	retry = m.update(wireMsg{gen: m.generation, closed: true})
 	seen = reconnect(proto.DaemonInfo{PID: 8, StartedAt: 2, Home: "/home/u"})
 	require.That(t, seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionNew] == 0, seen)
-	if m.sid() != "b" || m.current().editor.Value() != "keep" || !slices.Equal(order(), before) || m.tabs[2].editor.Value() != "draft text" || m.tabs[2].session != "" {
-		t.Fatal("restart lost tabs, focus or typing")
-	}
+	require.That(t, m.sid() == "b" && m.current().editor.Value() == "keep" && slices.Equal(order(), before) && m.tabs[2].editor.Value() == "draft text" && m.tabs[2].session == "", "restart lost tabs, focus or typing")
 }
 
 func TestReclaimedHandleIsReopenedByFile(t *testing.T) {
@@ -230,9 +220,7 @@ func TestReclaimedHandleIsReopenedByFile(t *testing.T) {
 	var o proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &o)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
-	if o.File != "/sessions/a.jsonl" || tb.session != "a2" || !tb.ready || tb.editor.Value() != "typing" || m.cur != tb {
-		t.Fatal(o, tb.session)
-	}
+	require.That(t, o.File == "/sessions/a.jsonl" && tb.session == "a2" && tb.ready && tb.editor.Value() == "typing" && m.cur == tb, o, tb.session)
 }
 
 func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
@@ -246,14 +234,11 @@ func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
 	var ref proto.SessionRef
 	f := expect(t, d, proto.MethodSessionUnsubscribe, &ref)
 	require.That(t, ref.Session == "a" && f.Method != proto.MethodSessionClose, ref)
-	if m.byHandle("a") != nil || !strings.Contains(m.toast.text, "后台继续") {
-		t.Fatalf("tab kept or no background notice: %+v", m.toast)
-	}
+	require.Thatf(t, m.byHandle("a") == nil && strings.Contains(m.toast.text, "后台继续"), "tab kept or no background notice: %+v", m.toast)
 	// The last tab closing leaves an empty draft; Ctrl+D there quits.
 	require.That(t, len(m.tabs) == 1 && m.cur.unlisted(), "no fresh draft")
-	if cmd := m.update(key('d', tea.ModCtrl)); cmd == nil {
-		t.Fatal("ctrl+d on the empty draft did not quit")
-	}
+	cmd := m.update(key('d', tea.ModCtrl))
+	require.That(t, cmd != nil, "ctrl+d on the empty draft did not quit")
 }
 
 // The typed command is not a draft, so /close must not ask about one.
@@ -264,9 +249,7 @@ func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
 	drain(t, m, m.send(false))
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionUnsubscribe, &ref)
-	if ref.Session != "a" || m.byHandle("a") != nil {
-		t.Fatal(ref, len(m.tabs))
-	}
+	require.That(t, ref.Session == "a" && m.byHandle("a") == nil, ref, len(m.tabs))
 }
 
 func TestSessionClosedEventClosesTab(t *testing.T) {
@@ -274,9 +257,7 @@ func TestSessionClosedEventClosesTab(t *testing.T) {
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b"}))
-	if m.byHandle("b") != nil || m.sid() != "a" {
-		t.Fatalf("closed tab kept or focus lost: %q", m.sid())
-	}
+	require.Thatf(t, m.byHandle("b") == nil && m.sid() == "a", "closed tab kept or focus lost: %q", m.sid())
 	for {
 		select {
 		case f := <-d.requests:
@@ -304,17 +285,11 @@ func TestInputHistoryRecall(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u1", Role: "user", Text: "first"}, {ID: "u2", Role: "user", Text: "second"}}}}))
 	press(t, m, key(tea.KeyUp))
-	if tb.editor.Value() != "second" {
-		t.Fatal(tb.editor.Value())
-	}
+	require.That(t, tb.editor.Value() == "second", tb.editor.Value())
 	press(t, m, key(tea.KeyUp))
-	if tb.editor.Value() != "first" {
-		t.Fatal(tb.editor.Value())
-	}
+	require.That(t, tb.editor.Value() == "first", tb.editor.Value())
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
-	if tb.editor.Value() != "" {
-		t.Fatal(tb.editor.Value())
-	}
+	require.That(t, tb.editor.Value() == "", tb.editor.Value())
 }
 
 func TestSidebarStatusesAndKeyboard(t *testing.T) {

@@ -1,26 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
+import type { VueWrapper } from '@vue/test-utils'
 import type { Dialog, Frame } from '@/protocol/types'
-import { FakeSocket, flush, info, snapshot } from '../../../../tests/helpers'
+import { flush, info, installTestPage, snapshot, trackRequests } from '../../../../tests/helpers'
 
 const fruit: Dialog = { id: 'd1', method: 'select', title: 'Pick a fruit', options: ['apple', 'banana', 'cherry'], created: 100 }
 const sure: Dialog = { id: 'd2', method: 'confirm', title: 'Sure?', created: 200 }
 
 // The stores are page singletons: fresh modules for every test.
 async function setup() {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
   document.body.innerHTML = ''
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const store = await import('@/stores/sessions')
+  const { connection, sessions: store, sock } = await installTestPage()
   const ui = await import('@/stores/ui')
   const { mount } = await import('@vue/test-utils')
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  store.installSessionStore()
   ;(await import('../index')).install()
   const clock = await import('../clock')
   const Inline = (await import('../InlineDialogs.vue')).default
@@ -36,14 +28,6 @@ async function setup() {
   })
   const { ref } = await import('vue')
   const readonly = ref(false)
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const sock = () => sockets[sockets.length - 1]
-  const done = new Set<string>()
   async function boot() {
     sock().open()
     sock().reply(sock().request('daemon.info')!.id!, info())
@@ -52,27 +36,15 @@ async function setup() {
   const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   await boot()
   await ready
-  function pending(method: string): Frame | undefined {
-    return sock().sent.find((f) => f.method === method && !done.has(sockets.indexOf(sock()) + ':' + f.id))
-  }
-  async function reply(method: string, result: unknown) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
-    done.add(sockets.indexOf(sock()) + ':' + f.id)
-    sock().reply(f.id!, result)
-    await flush(10)
+  const requests = trackRequests(sock)
+  const { pending } = requests
+  const settle = async (f: Promise<Frame>) => {
+    const frame = await f
     await nextTick()
-    return f
+    return frame
   }
-  async function fail(method: string, code: string) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method)
-    done.add(sockets.indexOf(sock()) + ':' + f.id)
-    sock().fail(f.id!, code)
-    await flush(10)
-    await nextTick()
-    return f
-  }
+  const reply = (method: string, result: unknown) => settle(requests.reply(method, result))
+  const fail = (method: string, code: string) => settle(requests.fail(method, code))
   await reply('sessions.live', { sessions: [] })
   await reply('projects.list', { projects: [] })
   const host = mount(Host, { attachTo: document.body })
@@ -88,7 +60,7 @@ async function setup() {
     await flush()
     await nextTick()
   }
-  return { connection, store, ui, clock, drafts, readonly, sock, sockets, boot, reply, fail, pending, host, hint, open, patchMeta }
+  return { connection, store, ui, clock, drafts, readonly, sock, boot, reply, fail, pending, host, hint, open, patchMeta }
 }
 
 beforeEach(() => vi.useRealTimers())
@@ -228,6 +200,14 @@ const colours = JSON.stringify({
 const TUI_VECTOR =
   '{"answers":[{"answers":["blue"],"wasCustom":false,"completed":true},{"answers":["cat","hamster"],"customAnswers":["hamster"],"wasCustom":false,"completed":true}],"cancelled":false}'
 
+/** Answers blue, checks cat and starts typing a pet of your own. */
+async function startPets(host: VueWrapper, typed: string) {
+  await host.find('[data-testid="quest-row-1"]').trigger('click')
+  await host.find('[data-testid="quest-row-0"]').trigger('click')
+  await host.find('[data-testid="quest-row-2"]').trigger('click')
+  await host.find('[data-testid="quest-input"]').setValue(typed)
+}
+
 describe('questionnaire card', () => {
   it('sends the native binding epoch and selected answer for a Codex async question', async () => {
     const { host, open, sock } = await setup()
@@ -244,11 +224,8 @@ describe('questionnaire card', () => {
     await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
     expect(host.find('[data-testid="questionnaire"]').exists()).toBe(true)
     expect(host.text()).toContain('Favourite colour?')
-    await host.find('[data-testid="quest-row-1"]').trigger('click') // blue
+    await startPets(host, 'hamster')
     expect(host.text()).toContain('Which pets?')
-    await host.find('[data-testid="quest-row-0"]').trigger('click') // check cat
-    await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own
-    await host.find('[data-testid="quest-input"]').setValue('hamster')
     await host.find('form').trigger('submit')
     await host.find('[data-testid="quest-submit"]').trigger('click') // submit the question
     expect(host.text()).toMatch(/cat、hamster|cat, hamster/)
@@ -259,10 +236,7 @@ describe('questionnaire card', () => {
   it('keeps its page and choices while another tab is in front', async () => {
     const { host, open, store, sock } = await setup()
     const a = await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
-    await host.find('[data-testid="quest-row-1"]').trigger('click') // blue
-    await host.find('[data-testid="quest-row-0"]').trigger('click') // check cat
-    await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own
-    await host.find('[data-testid="quest-input"]').setValue('hams')
+    await startPets(host, 'hams')
     await open('h2', [])
     await nextTick()
     expect(host.find('[data-testid="questionnaire"]').exists()).toBe(false)
@@ -282,10 +256,7 @@ describe('questionnaire card', () => {
   it('keeps a typed answer per question while visiting other questions', async () => {
     const { host, open, sock } = await setup()
     await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
-    await host.find('[data-testid="quest-row-1"]').trigger('click') // blue
-    await host.find('[data-testid="quest-row-0"]').trigger('click') // check cat
-    await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own
-    await host.find('[data-testid="quest-input"]').setValue('hams')
+    await startPets(host, 'hams')
     await host.find('[data-testid="quest-tab-0"]').trigger('click')
     expect(host.text()).toContain('Favourite colour?')
     expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)

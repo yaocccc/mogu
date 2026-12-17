@@ -28,9 +28,6 @@ func cardHost() extensionapi.CardHost {
 			return isExpanded(id, Options{ExpandTools: o.ExpandTools, Expanded: o.Expanded})
 		}, Compact: compactBubble, Frame: frame}
 }
-func cardOptions(o Options) extensionapi.CardOptions {
-	return extensionapi.CardOptions{ExpandTools: o.ExpandTools, Expanded: o.Expanded}
-}
 func extensionPolicy(name string, tools *ToolViews) extensionapi.CardPolicy {
 	if tools != nil && tools.Policy != nil {
 		return tools.Policy(name)
@@ -40,7 +37,7 @@ func extensionPolicy(name string, tools *ToolViews) extensionapi.CardPolicy {
 func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
 	// Summaries never supply enough data for a specialized renderer.
 	if tools := opts.Tools; !item.ToolSummary && tools != nil && tools.Layout != nil {
-		if rows, blocks, ok := tools.Layout(cardHost(), item, theme, cardOptions(opts), width); ok {
+		if rows, blocks, ok := tools.Layout(cardHost(), item, theme, extensionapi.CardOptions{ExpandTools: opts.ExpandTools, Expanded: opts.Expanded}, width); ok {
 			return rows, blocks
 		}
 	}

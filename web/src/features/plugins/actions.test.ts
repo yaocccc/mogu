@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { Events, Methods, type PluginCard } from '@/protocol/types'
-import { connectTestDaemon, flush, loadPageStores, scriptedSockets, trackRequests } from '../../../tests/helpers'
+import { bootTestPage, flush } from '../../../tests/helpers'
 
 const features = ['logicalSessionsV1', 'pluginsV1', 'pluginActionsV1']
 const card: PluginCard = {
@@ -11,24 +11,13 @@ const card: PluginCard = {
 }
 
 async function setup(enabled = true) {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  sessions.installSessionStore()
-  const { sock } = scriptedSockets(connection.setSocketFactory)
-  await connectTestDaemon(connection, sock, { features: enabled ? features : ['pluginsV1'], pluginSidebar: [card] })
-  const requests = trackRequests(sock)
-  await requests.reply(Methods.SessionsLive, { sessions: [] })
-  await requests.reply(Methods.ProjectsList, { projects: [] })
-  const tab = sessions.newDraft()
+  const env = await bootTestPage({ features: enabled ? features : ['pluginsV1'], pluginSidebar: [card] })
+  const tab = env.sessions.newDraft()
   const panel = (await import('../sidebar/PluginPanel.vue')).default
   const dashboard = (await import('../dashboard/EmptyMain.vue')).default
   const { dash } = await import('../dashboard/state')
   dash.data = { revision: 1, pluginCards: [card] }
-  return { panel, dashboard, workspace, connection, sessions, sock, tab, ...requests }
+  return { ...env, panel, dashboard, tab }
 }
 
 const action = '[data-testid="plugin-action"]'

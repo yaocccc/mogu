@@ -12,11 +12,29 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// bookmarkDir points the client state directory at a fresh temporary directory.
 func bookmarkDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv(proto.EnvStateDir, dir)
 	return dir
+}
+
+// requireMalformedKept writes each body to path, then checks that every op
+// fails and the file is left byte-for-byte unchanged.
+func requireMalformedKept(t *testing.T, path string, bodies []string, ops ...func() error) {
+	t.Helper()
+	for _, body := range bodies {
+		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
+		for i, op := range ops {
+			if op() == nil {
+				t.Errorf("%s: op %d succeeded", body, i)
+			}
+		}
+		if data, _ := os.ReadFile(path); string(data) != body {
+			t.Errorf("%s overwritten with %s", body, data)
+		}
+	}
 }
 
 func TestNormalizeDaemonURL(t *testing.T) {
@@ -49,12 +67,12 @@ func TestNormalizeDaemonURL(t *testing.T) {
 
 func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 	dir := bookmarkDir(t)
-	if list, err := DaemonBookmarks(); err != nil || len(list) != 0 {
+	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || len(list) != 0 {
 		t.Fatalf("missing file: %v %v", list, err)
 	}
 	path := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","linkClick":"copy"}`), 0600))
-	if list, err := DaemonBookmarks(); err != nil || len(list) != 0 {
+	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || len(list) != 0 {
 		t.Fatalf("missing key: %v %v", list, err)
 	}
 	for _, raw := range []string{"ws://Box:7777/", "WS://box:7777/", "ws://box:7777", "wss://other/mogu"} {
@@ -66,7 +84,7 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 		t.Fatal("query accepted")
 	}
 	want := []string{"ws://box:7777/", "ws://box:7777", "wss://other/mogu"}
-	if list, err := DaemonBookmarks(); err != nil || !reflect.DeepEqual(list, want) {
+	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || !reflect.DeepEqual(list, want) {
 		t.Fatalf("got %v %v, want %v", list, err, want)
 	}
 	data, err := os.ReadFile(path)
@@ -83,26 +101,13 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 
 // Malformed files, keys or entries are reported and never overwritten.
 func TestDaemonBookmarksMalformedKept(t *testing.T) {
-	dir := bookmarkDir(t)
-	path := filepath.Join(dir, "tui.json")
-	for _, body := range []string{
+	requireMalformedKept(t, filepath.Join(bookmarkDir(t), "tui.json"), []string{
 		`{"theme":`,
 		`{"daemonBookmarks":"ws://h"}`,
 		`{"daemonBookmarks":["ws://h", 3]}`,
 		`{"daemonBookmarks":["ws://h","http://x"]}`,
 		`{"DaemonBookmarks":["ws://u:p@h"]}`,
-	} {
-		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
-		if list, err := DaemonBookmarks(); err == nil {
-			t.Errorf("%s: read %v without error", body, list)
-		}
-		if err := AddDaemonBookmark("ws://new:1"); err == nil {
-			t.Errorf("%s: add succeeded", body)
-		}
-		if data, _ := os.ReadFile(path); string(data) != body {
-			t.Errorf("%s overwritten with %s", body, data)
-		}
-	}
+	}, func() error { _, err := ReadPreferences().DaemonBookmarks(); return err }, func() error { return AddDaemonBookmark("ws://new:1") })
 }
 
 // The key is matched case-insensitively and replaced, not duplicated.
@@ -113,12 +118,10 @@ func TestDaemonBookmarksKeyCase(t *testing.T) {
 	require.NoError(t, AddDaemonBookmark("ws://b"))
 	data, _ := os.ReadFile(path)
 	var prefs map[string]json.RawMessage
-	if err := json.Unmarshal(data, &prefs); err != nil || len(prefs) != 1 || string(prefs[daemonBookmarksKey]) == "" {
-		t.Fatalf("keys %s", data)
-	}
-	if list, _ := DaemonBookmarks(); !reflect.DeepEqual(list, []string{"ws://a", "ws://b"}) {
-		t.Fatal(list)
-	}
+	err := json.Unmarshal(data, &prefs)
+	require.Thatf(t, err == nil && len(prefs) == 1 && string(prefs[daemonBookmarksKey]) != "", "keys %s", data)
+	list, _ := ReadPreferences().DaemonBookmarks()
+	require.That(t, reflect.DeepEqual(list, []string{"ws://a", "ws://b"}), list)
 }
 
 func TestRemoveDaemonBookmark(t *testing.T) {
@@ -134,12 +137,11 @@ func TestRemoveDaemonBookmark(t *testing.T) {
 	}
 	// Removing one of two addresses of the same endpoint keeps its name.
 	require.NoError(t, RemoveDaemonBookmark("WS://B:2/"))
-	if a, _ := DaemonAliases(); a["ws://b:2/ws"] != "B" {
-		t.Fatalf("shared endpoint name cleared: %v", a)
-	}
+	a, _ := DaemonAliases()
+	require.Thatf(t, a["ws://b:2/ws"] == "B", "shared endpoint name cleared: %v", a)
 	// Removing the last address of an endpoint removes only its name.
 	require.NoError(t, RemoveDaemonBookmark("ws://a:1"))
-	list, _ := DaemonBookmarks()
+	list, _ := ReadPreferences().DaemonBookmarks()
 	aliases, _ := DaemonAliases()
 	require.That(t, reflect.DeepEqual(list, []string{"ws://b:2/ws", "ws://c:3"}), list)
 	require.That(t, reflect.DeepEqual(aliases, map[string]string{"local": "Home", "ws://b:2/ws": "B", "ws://c:3/ws": "C"}), aliases)
@@ -158,22 +160,11 @@ func TestRemoveDaemonBookmark(t *testing.T) {
 }
 
 func TestRemoveDaemonBookmarkMalformedKept(t *testing.T) {
-	dir := bookmarkDir(t)
-	path := filepath.Join(dir, "tui.json")
-	for _, body := range []string{
+	requireMalformedKept(t, filepath.Join(bookmarkDir(t), "tui.json"), []string{
 		`{"daemonBookmarks":["ws://a"],"daemonAliases":[1]}`,
 		`{"daemonBookmarks":"ws://a"}`,
 		`{"daemonBookmarks":["ws://a"],`,
-	} {
-		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
-		if err := RemoveDaemonBookmark("ws://a"); err == nil {
-			t.Errorf("%s: removed without error", body)
-		}
-		if data, _ := os.ReadFile(path); string(data) != body {
-			t.Errorf("%s overwritten with %s", body, data)
-		}
-	}
-	if err := RemoveDaemonBookmark("ws://h/?token=secret"); err != errDaemonURL {
-		t.Fatal(err)
-	}
+	}, func() error { return RemoveDaemonBookmark("ws://a") })
+	err := RemoveDaemonBookmark("ws://h/?token=secret")
+	require.That(t, err == errDaemonURL, err)
 }

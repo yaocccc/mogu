@@ -57,31 +57,21 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	})
 	a := f.connect(t)
 	id := a.send(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
-	for {
-		if _, ok := a.replies[id]; ok {
-			break
-		}
-		a.read()
-	}
-	raw := string(a.replies[id].Result)
+	raw := string(a.readWireReply(id).Result)
 	require.Thatf(t, !strings.Contains(raw, "SECRET") && !strings.Contains(raw, "baseUrl"), "credentials or base URL leaked: %s", raw)
 	var draft proto.ModelsPreviewResult
 	a.mustWait(id, &draft)
+	models := []proto.ModelPreview{
+		{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"off", "low", "medium", "xhigh"}},
+		{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
+		{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
+	}
 	want := proto.ModelsPreviewResult{
-		Current:  view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000},
+		Current:  models[0].ModelInfo,
 		Thinking: "high",
-		Models: []proto.ModelPreview{
-			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"off", "low", "medium", "xhigh"}},
-			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
-			{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
-		},
+		Models:   models,
 		// The whole local catalog, for the all-models view.
-		Available: []proto.ModelPreview{
-			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"off", "low", "medium", "xhigh"}},
-			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
-			{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
-			{ModelInfo: view.ModelInfo{ID: "unscoped", Provider: "other"}},
-		},
+		Available: append(models, proto.ModelPreview{ModelInfo: view.ModelInfo{ID: "unscoped", Provider: "other"}}),
 	}
 	if !reflect.DeepEqual(draft, want) {
 		t.Fatalf("draft preview\n got %s\nwant %s", stringify(draft), stringify(want))
@@ -102,20 +92,18 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 	require.NoError(t, os.WriteFile(file, body, 0600))
 	hist := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file})
-	other := view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}
-	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], proto.ModelPreview{ModelInfo: other, Levels: []string{"off"}}) {
+	other := models[1].ModelInfo
+	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], models[1]) {
 		t.Fatalf("history preview: %s", stringify(hist))
 	}
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	cold := a.snapshot(opened.Session.Session)
-	if cold.Meta.Model != other || cold.Meta.Thinking != "minimal" || cold.Meta.Stats.ContextWindow != 2000 {
-		t.Fatalf("cold view model: %+v %q", cold.Meta.Model, cold.Meta.Thinking)
-	}
+	require.Thatf(t, cold.Meta.Model == other && cold.Meta.Thinking == "minimal" && cold.Meta.Stats.ContextWindow == 2000,
+		"cold view model: %+v %q", cold.Meta.Model, cold.Meta.Thinking)
 	a.fails(proto.CodeBadRequest, proto.MethodModelsPreview, proto.ModelsPreviewParams{File: "/elsewhere/s.jsonl"})
 	a.fails(proto.CodeNotFound, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: "/does/not/exist"})
-	if _, err := os.Stat(filepath.Join(f.root, "wire.jsonl")); !os.IsNotExist(err) {
-		t.Fatal("a preview started Pi")
-	}
+	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, os.IsNotExist(err), "a preview started Pi")
 	// Without a scope only the current model is known; nothing is guessed.
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{})
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".pi", "settings.json")))

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import { answerDaemonBootstrap, flush, info, loadPageStores, scriptedSockets } from './helpers'
+import { answerDaemonBootstrap, flush, info, installTestPage } from './helpers'
 
 const NS = 'mogu.web.v1'
 const A = 'ws://127.0.0.1:8765/ws'
@@ -8,16 +8,9 @@ const B = 'ws://127.0.0.1:9000/ws'
 
 /** Fresh stores per test (page singletons), with scripted sockets. */
 async function setup() {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
+  const { connection, daemonStore, sessions, sockets, sock } = await installTestPage()
   const ui = await import('@/stores/ui')
   const store = await import('@/stores/daemons')
-  daemonStore.installDaemonStore()
-  workspace.installWorkspaceStore()
-  sessions.installSessionStore()
-  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
   /** open answers daemon.info on the newest socket and the bootstrap calls. */
   async function open(over: Record<string, unknown> = {}, live: unknown[] = []) {
     const s = sock()
@@ -417,12 +410,17 @@ describe('probes of the switcher', () => {
 })
 
 describe('the address helpers', () => {
-  it('derive names, host:port, /healthz and the mixed-content rule', async () => {
+  it('derive names, loopback, host:port, /healthz and the mixed-content rule', async () => {
     const d = await import('@/lib/daemonurl')
     expect(d.autoName(A, 'devbox')).toBe('localhost')
     expect(d.autoName('wss://mogu.example.com/ws', 'devbox')).toBe('devbox')
     expect(d.autoName('wss://mogu.example.com/ws', '')).toBe('mogu.example.com')
-    expect(d.hostPort('wss://mogu.example.com/ws?token=secret')).toBe('mogu.example.com:443')
+    for (const u of ['ws://127.0.0.1:8765/ws', 'ws://localhost:1/ws', 'ws://[::1]:8765/ws', 'ws://127.3.0.9/ws?token=s3cret']) expect(d.isLoopbackURL(u)).toBe(true)
+    for (const u of ['ws://10.0.0.2:8765/ws', 'wss://mogu.example.com/ws', 'not a url', '']) expect(d.isLoopbackURL(u)).toBe(false)
+    expect(d.hostPort('ws://127.0.0.1:8765/ws?token=s3cret#x')).toBe('127.0.0.1:8765')
+    expect(d.hostPort('wss://user:pw@mogu.example.com/ws?token=s3cret')).toBe('mogu.example.com:443')
+    expect(d.hostPort('ws://[::1]:9/ws')).toBe('[::1]:9')
+    expect(d.hostPort('nope')).toBe('')
     expect(d.healthURL('wss://h.example/mogu/ws')).toBe('https://h.example/mogu/healthz')
     expect(d.healthURL(A)).toBe('http://127.0.0.1:8765/healthz')
     expect(d.isBlockedByPage('ws://10.0.0.5:8765/ws', 'https:')).toBe(true)

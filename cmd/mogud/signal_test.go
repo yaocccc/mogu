@@ -96,9 +96,8 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSignalHelper$")
 	cmd.Dir = home
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	err = cmd.Start()
+	require.That(t, err == nil, err)
 	defer func() {
 		if cmd.ProcessState == nil {
 			cmd.Process.Signal(syscall.SIGTERM)
@@ -128,28 +127,23 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		_, b, err := c.Read(ctx)
 		require.NoError(t, err)
 		var reply proto.Frame
-		if err = json.Unmarshal(b, &reply); err != nil {
-			t.Fatal(err)
-		}
+		err = json.Unmarshal(b, &reply)
+		require.That(t, err == nil, err)
 		if reply.ID != 1 {
 			continue
 		}
 		require.That(t, reply.Error == nil, reply.Error)
-		if err = json.Unmarshal(reply.Result, &opened); err != nil {
-			t.Fatal(err)
-		}
+		err = json.Unmarshal(reply.Result, &opened)
+		require.That(t, err == nil, err)
 		break
 	}
 	pid, err := strconv.Atoi(opened.Session.NativeID)
 	require.NoError(t, err)
-	if err = cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	if err = cmd.Wait(); err != nil {
-		t.Fatal(err)
-	}
+	err = cmd.Process.Signal(syscall.SIGTERM)
+	require.That(t, err == nil, err)
+	err = cmd.Wait()
+	require.That(t, err == nil, err)
 	require.Thatf(t, errors.Is(syscall.Kill(pid, 0), syscall.ESRCH), "writer %d survived SIGTERM", pid)
-	if _, err = os.Stat(filepath.Join(state, proto.EndpointFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("daemon discovery not withdrawn")
-	}
+	_, err = os.Stat(filepath.Join(state, proto.EndpointFile))
+	require.That(t, errors.Is(err, os.ErrNotExist), "daemon discovery not withdrawn")
 }

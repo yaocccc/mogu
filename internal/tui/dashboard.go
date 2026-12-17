@@ -102,12 +102,7 @@ func (m *Model) dashboardVisible() bool {
 
 // needsHistory reports whether any history-fed widget is enabled.
 func (m *Model) needsHistory() bool {
-	for _, id := range render.HistoryWidgets {
-		if m.opts.Dashboard.Enabled(id) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(render.HistoryWidgets[:], m.opts.Dashboard.Enabled)
 }
 
 // ensureDashboard reconciles the subscription and the worktree card with

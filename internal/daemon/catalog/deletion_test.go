@@ -59,9 +59,8 @@ func TestDeleteAllHandoffRequiresTerminalOperation(t *testing.T) {
 				t.Helper()
 				ms, err := s.Members(ctx, id)
 				require.NoError(t, err)
-				if err := s.CheckDeleteAll(ctx, id, ms); !errors.Is(err, ErrUnresolved) {
-					t.Fatal("expected deletion fence", err)
-				}
+				err = s.CheckDeleteAll(ctx, id, ms)
+				require.That(t, errors.Is(err, ErrUnresolved), "expected deletion fence", err)
 			}
 			require.NoError(t, s.BeginTransfer(ctx, p))
 			blocked()
@@ -75,21 +74,17 @@ func TestDeleteAllHandoffRequiresTerminalOperation(t *testing.T) {
 			if outcome == "terminal_unknown" {
 				require.NoError(t, s.RecoverOperations(ctx))
 				blocked()
-				if _, err := s.AcknowledgeOperation(ctx, "one"); err != nil {
-					t.Fatal(err)
-				}
+				_, err := s.AcknowledgeOperation(ctx, "one")
+				require.NoError(t, err)
 				blocked()
 				return
 			}
-			if _, err := s.AdvanceOperation(ctx, "one", "accepted", outcome, "", ""); err != nil {
-				t.Fatal(err)
-			}
+			advanceTestOperation(t, s, "one", "accepted", outcome, "")
 			ms, err := s.Members(ctx, id)
 			require.NoError(t, err)
 			require.NoError(t, s.CheckDeleteAll(ctx, id, ms))
-			if err := s.CheckTail(ctx, id); !errors.Is(err, ErrUnresolved) {
-				t.Fatal("unverified history must still block writes", err)
-			}
+			err = s.CheckTail(ctx, id)
+			require.That(t, errors.Is(err, ErrUnresolved), "unverified history must still block writes", err)
 		})
 	}
 }

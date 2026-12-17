@@ -42,19 +42,11 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	for _, n := range seen {
 		require.That(t, n == 1, "scanned twice", seen)
 	}
-	if rows[0].Items[0].ID != alias+"/0" || rows[2].Items[0].ID == alias+"/0" || rows[2].Items[0].Text != "repeat" {
-		t.Fatal("dedup used text or lost fork alias")
-	}
+	require.That(t, rows[0].Items[0].ID == alias+"/0" && rows[2].Items[0].ID != alias+"/0" && rows[2].Items[0].Text == "repeat", "dedup used text or lost fork alias")
 	r := rows[1]
-	if !slices.Equal(r.ItemEntries, []string{"image", "answer", "answer", "result", "compact"}) || r.MessageCount != 4 {
-		t.Fatalf("owners=%v count=%d", r.ItemEntries, r.MessageCount)
-	}
-	if r.Items[0].Images[0].Data != "fixture-image" || r.Items[1].Thinking != "fixture-reasoning" || r.Items[2].Text != "answer-text" || r.Items[3].Text != "tool-output" || r.Items[3].ToolID != "call-1" || string(r.Items[3].Arguments) != `{"path":"example"}` || string(r.Items[3].Details) != `{"ok":true}` || !strings.Contains(r.Items[4].Text, "fixture summary") {
-		t.Fatal("rich display lost data")
-	}
-	if len(r.History.Records) != 2 || r.History.Records[0].Text != "see" || r.History.Records[1].Text != "answer-text" {
-		t.Fatal("handoff received display-only content", r.History.Records)
-	}
+	require.Thatf(t, slices.Equal(r.ItemEntries, []string{"image", "answer", "answer", "result", "compact"}) && r.MessageCount == 4, "owners=%v count=%d", r.ItemEntries, r.MessageCount)
+	require.That(t, r.Items[0].Images[0].Data == "fixture-image" && r.Items[1].Thinking == "fixture-reasoning" && r.Items[2].Text == "answer-text" && r.Items[3].Text == "tool-output" && r.Items[3].ToolID == "call-1" && string(r.Items[3].Arguments) == `{"path":"example"}` && string(r.Items[3].Details) == `{"ok":true}` && strings.Contains(r.Items[4].Text, "fixture summary"), "rich display lost data")
+	require.That(t, len(r.History.Records) == 2 && r.History.Records[0].Text == "see" && r.History.Records[1].Text == "answer-text", "handoff received display-only content", r.History.Records)
 	// A live suffix remains attributable after the record becomes persistent.
 	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"assistant","content":"stream"}}`))
 	items, count, err := state.ItemsAfter("compact")
@@ -112,9 +104,8 @@ func TestPiColdDisplaySettings(t *testing.T) {
 {"type":"session_info","id":"name","parentId":"b","name":"Imported Pi"}`
 	rows, err := TimelinePreparation().PrepareSpans(t.Context(), Header{Type: "session", ID: "s", Cwd: "/fixture"}, "", strings.NewReader(body), []driver.Span{{}, {Through: "a"}}, SpanOptions{Rich: true})
 	require.That(t, err == nil && len(rows) == 2, rows, err)
-	if p := rows[0]; p.Model.ID != "native-model" || p.Model.Provider != "original" || p.Thinking != "high" || p.Name != "Imported Pi" {
-		t.Fatal(p)
-	}
+	p := rows[0]
+	require.That(t, p.Model.ID == "native-model" && p.Model.Provider == "original" && p.Thinking == "high" && p.Name == "Imported Pi", p)
 	require.That(t, rows[1].Thinking == "" && rows[1].Name == "", "sealed range inherited later settings")
 }
 
@@ -138,9 +129,7 @@ func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
 	} {
 		system := `{"type":"message","id":"model","message":{"role":"system","content":"","timestamp":1,` + patch + `}}`
 		h := project(system, level, user)
-		if !project(system, level).AtStart("", root) || !h.FirstUserAt("", root) || h.FirstUserAt("", "wrong") || h.Records[0].Parent != "level" {
-			t.Fatal("invalid system settings boundary", patch)
-		}
+		require.That(t, project(system, level).AtStart("", root) && h.FirstUserAt("", root) && !(h.FirstUserAt("", "wrong")) && h.Records[0].Parent == "level", "invalid system settings boundary", patch)
 	}
 	for _, other := range []string{
 		`{"type":"message","id":"model","message":{"role":"system","content":""}}`,
@@ -161,11 +150,7 @@ func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
 		`{"type":"model_change","id":"model","provider":"fixture"}`,
 		`{"type":"model_change","id":"model","provider":"fixture","modelId":"new","message":{"role":"user","content":"hidden"}}`,
 	} {
-		if project(other, level).AtStart("", root) || project(other, level, user).FirstUserAt("", root) {
-			t.Fatal("non-setting entry treated as transparent", other)
-		}
+		require.That(t, !(project(other, level).AtStart("", root)) && !(project(other, level, user).FirstUserAt("", root)), "non-setting entry treated as transparent", other)
 	}
-	if project(`{"type":"message","id":"sibling","message":{"role":"user","content":"other branch"}}`, model, level).AtStart("", root) {
-		t.Fatal("accepted a branched target as fresh")
-	}
+	require.That(t, !(project(`{"type":"message","id":"sibling","message":{"role":"user","content":"other branch"}}`, model, level).AtStart("", root)), "accepted a branched target as fresh")
 }

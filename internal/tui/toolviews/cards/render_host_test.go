@@ -6,6 +6,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"encoding/json"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -23,9 +24,8 @@ func testTheme() config.Theme {
 func checkWidth(t *testing.T, s string, width int) {
 	t.Helper()
 	for i, row := range strings.Split(s, "\n") {
-		if n := ansi.StringWidth(row); n > width {
-			t.Fatalf("line %d is %d cells, maximum %d: %q", i, n, width, row)
-		}
+		n := ansi.StringWidth(row)
+		require.Thatf(t, n <= width, "line %d is %d cells, maximum %d: %q", i, n, width, row)
 	}
 }
 

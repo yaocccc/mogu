@@ -90,18 +90,13 @@ func TestUsageGroupCatalog(t *testing.T) {
 		check := func(items []usageItem, live, changes int) {
 			t.Helper()
 			synctest.Wait()
-			if got := s.usageItems(); !slices.Equal(got, items) {
-				t.Fatalf("catalog: %+v, want %+v", got, items)
-			}
+			catalog := s.usageItems()
+			require.Thatf(t, slices.Equal(catalog, items), "catalog: %+v, want %+v", catalog, items)
 			s.usage.mu.Lock()
 			got := len(s.usage.snapshot)
 			s.usage.mu.Unlock()
-			if got != live {
-				t.Fatalf("live plans %d, want %d", got, live)
-			}
-			if got := len(watch.out); got != changes {
-				t.Fatalf("catalog events %d, want %d", got, changes)
-			}
+			require.Thatf(t, got == live, "live plans %d, want %d", got, live)
+			require.Thatf(t, len(watch.out) == changes, "catalog events %d, want %d", len(watch.out), changes)
 			for range changes {
 				var frame proto.Frame
 				require.NoError(t, json.Unmarshal((<-watch.out).data, &frame))
@@ -179,9 +174,8 @@ func TestUsageGroupDemand(t *testing.T) {
 		check := func(a, b, c int32) {
 			t.Helper()
 			synctest.Wait()
-			if x, y, z := callsCX.Load(), callsCL.Load(), cancelled.Load(); x != a || y != b || z != c {
-				t.Fatalf("calls/cancellations %d/%d/%d, want %d/%d/%d", x, y, z, a, b, c)
-			}
+			x, y, z := callsCX.Load(), callsCL.Load(), cancelled.Load()
+			require.Thatf(t, x == a && y == b && z == c, "calls/cancellations %d/%d/%d, want %d/%d/%d", x, y, z, a, b, c)
 			require.That(t, slices.Equal(s.usageItems(), want), s.usageItems())
 		}
 		time.Sleep(2 * time.Minute)
@@ -212,5 +206,54 @@ func TestUsageGroupDemand(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		want = want[:2]
 		check(2, 4, 1)
+	})
+}
+
+func TestUsagePollDemandAndRateLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		snapshots := make(chan []string, 8)
+		feed := newUsageFeed(ctx, 2, "test", func(v []string) any { return v }, func(v []string) {
+			snapshots <- v
+		})
+		feed.interval = time.Minute
+		var slow, fast atomic.Int32
+		go feed.poll(0, func(ctx context.Context) []string {
+			if slow.Add(1) == 1 {
+				<-ctx.Done()
+				return []string{"stale"}
+			}
+			return []string{"first"}
+		})
+		go feed.poll(1, func(context.Context) []string {
+			fast.Add(1)
+			return []string{"second"}
+		})
+		check := func(calls int32, want ...string) {
+			t.Helper()
+			synctest.Wait()
+			a, b := slow.Load(), fast.Load()
+			require.Thatf(t, a == calls && b == calls, "calls: slow %d fast %d, want %d each", a, b, calls)
+			if want != nil {
+				require.Thatf(t, len(snapshots) == 1 && slices.Equal(<-snapshots, want), "expected one change to %v", want)
+			} else if len(snapshots) != 0 {
+				t.Fatalf("unexpected change: %v", <-snapshots)
+			}
+		}
+		check(0)
+		feed.setPlugin(true)
+		check(1, "second") // the slow instance does not delay the other
+		// Cancel the blocked read and immediately restore demand. Neither a
+		// stale result nor an early retry may escape the cancelled round.
+		feed.setPlugin(false)
+		feed.setPlugin(true)
+		time.Sleep(59 * time.Second)
+		check(1)
+		time.Sleep(time.Second)
+		check(2, "first", "second")
+		feed.setPlugin(false)
+		time.Sleep(2 * time.Minute)
+		check(2)
 	})
 }

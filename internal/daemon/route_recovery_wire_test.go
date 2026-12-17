@@ -4,10 +4,8 @@ package daemon_test
 
 import (
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,32 +28,30 @@ func legacyRecoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 
 func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 	t.Helper()
-	s, err := daemon.New(cfg)
-	require.NoError(t, err)
-	http := httptest.NewServer(s.LocalHandler())
+	f, http := fixture{root: cfg.Cwd, agent: cfg.AgentDir}.listen(t, cfg)
 	closed := false
 	closeServer := func() {
 		if !closed {
 			closed = true
-			if err := s.Close(); err != nil {
+			if err := f.s.Close(); err != nil {
 				t.Error(err)
 			}
 			http.Close()
 		}
 	}
 	t.Cleanup(closeServer)
-	return fixture{s: s, root: cfg.Cwd, agent: cfg.AgentDir, url: "ws" + strings.TrimPrefix(http.URL, "http") + proto.WSPath}, closeServer
+	return f, closeServer
+}
+
+func recoveryPiConfig(t *testing.T) daemon.Config {
+	t.Helper()
+	root, agent := fakePiHome(t)
+	return daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: fixtureScript(t, fakeRPCScript), NoPlanUsage: true}
 }
 
 func TestMultiBackendPiCreationReplayWire(t *testing.T) {
-	root := t.TempDir()
-	agent := filepath.Join(root, "agent")
-	t.Setenv("HOME", root)
-	t.Setenv("MOGU_TEST_DIR", root)
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
-	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true}
+	cfg := recoveryPiConfig(t)
+	root, agent := cfg.Cwd, cfg.AgentDir
 	f, stop := recoveryDaemon(t, cfg)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
@@ -68,9 +64,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	duplicate := b.send(proto.MethodSessionNew, v)
 	a.mustWait(first, &original)
 	b.mustWait(duplicate, &replay)
-	if original.Session.Session != replay.Session.Session || original.Session.NativeID != replay.Session.NativeID || starts(t, root) != 1 {
-		t.Fatal(original, replay)
-	}
+	require.That(t, original.Session.Session == replay.Session.Session && original.Session.NativeID == replay.Session.NativeID && starts(t, root) == 1, original, replay)
 	changed := v
 	changed.Cwd = filepath.Join(root, "missing")
 	b.fails(proto.CodeConflict, proto.MethodSessionNew, changed)
@@ -86,9 +80,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	f, _ = recoveryDaemon(t, cfg)
 	b = recoveryPeer(t, f)
 	b.call(proto.MethodSessionNew, v, &replay)
-	if replay.Session.LogicalID != original.Session.LogicalID || replay.Session.NativeID != original.Session.NativeID || replay.Session.Session == original.Session.Session || starts(t, root) != 1 {
-		t.Fatal("replay should cold open the same logical/native identity", original, replay)
-	}
+	require.That(t, replay.Session.LogicalID == original.Session.LogicalID && replay.Session.NativeID == original.Session.NativeID && replay.Session.Session != original.Session.Session && starts(t, root) == 1, "replay should cold open the same logical/native identity", original, replay)
 	b.fails(proto.CodeConflict, proto.MethodSessionNew, changed)
 }
 
@@ -104,7 +96,7 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	id := a.send(proto.MethodSessionNew, v)
 	// This fixture has saved the native history but has not returned a live
 	// identity yet. Once released, it rejects the initial set_model command.
-	waitFor(t, 3*time.Second, "gated create", func() bool { _, e := os.Stat(filepath.Join(f.root, "waiting")); return e == nil })
+	waitFixtureMarker(t, 3*time.Second, "gated create", f.root, "waiting")
 	duplicate := b.send(proto.MethodSessionNew, v)
 	require.NoError(t, os.Remove(gate))
 	for _, e := range []*proto.Error{a.wait(id, nil), b.wait(duplicate, nil), b.wait(b.send(proto.MethodSessionNew, v), nil)} {
@@ -114,34 +106,32 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	require.That(t, op.State == "create_unknown" && op.LogicalID != "" && len(liveList(b)) == 0, op)
 }
 
-func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
+func routedFakeConfig(t *testing.T, id, namespace string) (daemon.Config, *drivertest.Fake) {
+	t.Helper()
 	root := t.TempDir()
-	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "live", Models: []driver.Model{{Provider: "p", ID: "m"}}})
-	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: fk, Health: driver.Ready})
-	require.NoError(t, err)
-	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true})
+	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: namespace, Models: []driver.Model{{Provider: "p", ID: "m"}}})
+	return routeWireConfig(t, root, driver.Instance{ID: id, Kind: "fake", Driver: fk, Health: driver.Ready}), fk
+}
+
+func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
+	cfg, fk := routedFakeConfig(t, "local", "live")
+	f, _ := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
-	var opened proto.SessionOpened
 	r := models.Routes[0].RouteID
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{CreationID: "live", RouteID: r}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "live", RouteID: r})
 	h := opened.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})
 	v := proto.SubmitParams{OperationID: "lost", Session: h.Session, RouteID: r, ExpectedSelectionVersion: &h.SelectionVersion, Intent: "next", Text: "one"}
 	id := a.send(proto.MethodSessionSubmit, v)
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("not accepted")
-	}
+	waitRouteSignal(t, entered, 2*time.Second, "not accepted")
 	v.OperationID, v.Text = "later", "two"
 	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
 	require.That(t, op.State == "queued", op)
 	close(release)
-	if e := a.wait(id, &op); e != nil || op.State != "unknown" {
-		t.Fatal(op, e)
-	}
+	e := a.wait(id, &op)
+	require.That(t, e == nil && op.State == "unknown", op, e)
 	b.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "lost"}, &op)
 	require.That(t, op.State == "acknowledged", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session})
@@ -150,21 +140,16 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	b.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h.Session, OperationID: "later"}, &op)
 	require.That(t, op.State == "cancelled", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session})
-	if c := fk.Counts(); c.NativeSends != 1 || c.AcceptedTurns != 1 || c.Writers != 1 || c.Stops != 0 {
-		t.Fatal("ack changed writer or input", c)
-	}
+	c := fk.Counts()
+	require.That(t, c.NativeSends == 1 && c.AcceptedTurns == 1 && c.Writers == 1 && c.Stops == 0, "ack changed writer or input", c)
 }
 
 func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
-	root := t.TempDir()
-	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "m"}}})
-	reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "fake", Driver: fk, Health: driver.Ready})
-	require.NoError(t, err)
-	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true}
+	cfg, fk := routedFakeConfig(t, "native", "store")
 	f, stop := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
-	v := proto.SessionNewParams{CreationID: "create", RouteID: models.Routes[0].RouteID, Cwd: root}
+	v := proto.SessionNewParams{CreationID: "create", RouteID: models.Routes[0].RouteID, Cwd: cfg.Cwd}
 	// Concurrent equivalent creates have one dispatch and share a handle.
 	i, j := a.send(proto.MethodSessionNew, v), b.send(proto.MethodSessionNew, v)
 	var original, opened proto.SessionOpened
@@ -181,11 +166,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	h := opened.Session
 	send := proto.SubmitParams{Session: h.Session, RouteID: v.RouteID, ExpectedSelectionVersion: &h.SelectionVersion, OperationID: "uncertain", Intent: "next", Text: "never repeat"}
 	a.send(proto.MethodSessionSubmit, send)
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("native did not accept")
-	}
+	waitRouteSignal(t, entered, 2*time.Second, "native did not accept")
 	stop()
 	f, stop = recoveryDaemon(t, cfg)
 	b = recoveryPeer(t, f)
@@ -211,7 +192,6 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	send.OperationID = "fresh"
 	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, send)
 	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "fresh"})
-	if c := fk.Counts(); c.Opened != 1 || c.Writers != 0 || c.NativeSends != 1 || c.AcceptedTurns != 1 {
-		t.Fatal("acknowledgement reused, unlocked or resent", c)
-	}
+	c := fk.Counts()
+	require.That(t, c.Opened == 1 && c.Writers == 0 && c.NativeSends == 1 && c.AcceptedTurns == 1, "acknowledgement reused, unlocked or resent", c)
 }

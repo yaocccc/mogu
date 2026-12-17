@@ -2,8 +2,10 @@ package render
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -71,4 +73,68 @@ func equalDocuments(a, b Document) bool {
 	}
 	a.DocumentRows = b.DocumentRows
 	return reflect.DeepEqual(a, b)
+}
+
+func TestReadAndGenericToolBoundedPreviews(t *testing.T) {
+	for _, name := range []string{"read", "grep", "find", "ls", "mcp.example", "custom"} {
+		t.Run(name, func(t *testing.T) {
+			output := strings.Repeat("retained line\n", 20) + "HIDDEN_TAIL"
+			item := visualItem(name, map[string]any{"path": "example.go", "offset": 7}, map[string]any{"debug": "HIDDEN_METADATA"}, output)
+			for _, width := range []int{1, 2, 8, 20, 80} {
+				rows := toolDetailRows(item, testTheme(), width)
+				checkWidth(t, strings.Join(rows, "\n"), width)
+				plain := ansi.Strip(strings.Join(rows, "\n"))
+				require.That(t, !strings.Contains(plain, "HIDDEN_TAIL") && !strings.Contains(plain, "HIDDEN_METADATA"), "unbounded output or metadata shown")
+				require.Thatf(t, len(rows) <= 11, "preview too tall: %d", len(rows))
+				require.That(t, width != 80 || strings.Contains(plain, "… (truncated)"), "missing truncation marker")
+				require.That(t, width != 80 || name != "read" || strings.Contains(plain, "7 │ retained line"), "lost saved line offset")
+			}
+			require.That(t, item.Text == output, "preview changed saved output")
+		})
+	}
+}
+
+func TestShortReadAndGenericCardsShrink(t *testing.T) {
+	for _, name := range []string{"read", "ls", "mcp.example"} {
+		item := visualItem(name, map[string]any{"path": "a.go"}, nil, "hello")
+		rows := toolBody(item, testTheme(), Options{ExpandTools: true}, 120)
+		require.Thatf(t, ansi.StringWidth(rows[1]) < 40, "%s frame stretched: %s", name, ansi.Strip(rows[1]))
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		for _, hidden := range []string{"Parameters", "Result", "Metadata", "Read preview"} {
+			require.Thatf(t, !strings.Contains(plain, hidden), "unwanted heading %s", hidden)
+		}
+	}
+}
+
+func TestToolGroupHasNoAutomaticPreviews(t *testing.T) {
+	items := []view.Item{
+		{ID: "a", Role: "tool", ToolName: "first", HasResult: true, Text: "short summary\nhidden output"},
+		{ID: "b", Role: "tool", ToolName: "second", HasResult: true, Text: "short summary\nhidden output"},
+		{ID: "c", Role: "tool", ToolName: "third", HasResult: true, Text: "short summary\nhidden output"},
+		{ID: "d", Role: "tool", ToolName: "fourth", Running: true},
+	}
+	opts := Options{Width: 100}
+	doc := Transcript(items, testTheme(), opts)
+	group := blockByID(t, doc, "tool-group:a")
+	require.Thatf(t, !group.Expanded && group.End-group.Start == 1, "expected a collapsed single-line header: %+v", group)
+	plain := ansi.Strip(doc.FullText())
+	mustHave(t, plain, "› 4 calls")
+	require.That(t, !strings.Contains(plain, "✓ first") && !strings.Contains(plain, "✓ second") && !strings.Contains(plain, "✓ third") && !strings.Contains(plain, "○ fourth") && !strings.Contains(plain, "……") && !strings.Contains(plain, "hidden output"), "preview exposed extra tools or results")
+	items[3].Running = false
+	items[3].HasResult = true
+	settled := Transcript(items, testTheme(), opts)
+	if b := blockByID(t, settled, "tool-group:a"); b.Expanded || b.End-b.Start != 1 {
+		t.Fatal("tool completion changed the collapsed header")
+	}
+	for _, global := range []bool{false, true} {
+		collapsed := Transcript(items, testTheme(), Options{Width: 100, ExpandTools: global, Expanded: map[string]bool{"tool-group:a": false}})
+		b := blockByID(t, collapsed, "tool-group:a")
+		require.Thatf(t, !b.Expanded && b.End-b.Start == 1 && !strings.Contains(ansi.Strip(collapsed.FullText()), "✓ second"), "explicit collapse must hide every preview: %+v\n%s", b, collapsed.FullText())
+	}
+	opened := Transcript(items, testTheme(), Options{Width: 100, Expanded: map[string]bool{"tool-group:a": true}})
+	require.That(t, blockByID(t, opened, "tool-group:a").Expanded && strings.Contains(ansi.Strip(opened.FullText()), "✓ first"), "explicit expansion must show all calls")
+	items = append(items, view.Item{ID: "answer", Role: "assistant", Text: "Done."})
+	done := Transcript(items, testTheme(), opts)
+	group = blockByID(t, done, "tool-group:a")
+	require.Thatf(t, !group.Expanded && group.End-group.Start == 1, "completed group did not collapse: %+v", group)
 }

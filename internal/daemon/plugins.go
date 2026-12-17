@@ -159,10 +159,7 @@ func (s *Server) publishPluginRegistry() {
 	defer s.mu.Unlock()
 	if !slices.Equal(s.info.PluginCommands, names) {
 		s.info.PluginCommands = names
-		if names == nil {
-			names = []string{}
-		}
-		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: names}))
+		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names)}))
 	}
 	var changed proto.PluginsChanged
 	if !slices.Equal(s.info.PluginWidgets, widgets) {

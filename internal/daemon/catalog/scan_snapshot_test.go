@@ -32,9 +32,8 @@ func TestStableScanIsReadOnly(t *testing.T) {
 		t.Helper()
 		changed := false
 		require.NoError(t, sc.scan(ctx, i, walk, func() { changed = true }))
-		if p := s.scans[scanScope{i.ID, "ns"}]; p.rows != nil {
-			t.Fatal("retained snapshot after scan")
-		}
+		p := s.scans[scanScope{i.ID, "ns"}]
+		require.That(t, p.rows == nil, "retained snapshot after scan")
 		return changed
 	}
 	require.That(t, scan(a), "new sessions not published")

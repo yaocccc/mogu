@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestBackendSubscriptions(t *testing.T) {
@@ -24,14 +26,11 @@ func TestBackendSubscriptions(t *testing.T) {
 	var m *Manager
 	m = New(dir, func() { m.BackendSubscriptions(); changes++ })
 	defer m.Close()
-	if err := m.Reload([]string{"z", "a"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"z", "a"}))
 	check := func(n int, want []BackendSubscription) {
 		t.Helper()
-		if got := m.BackendSubscriptions(); changes != n || !slices.EqualFunc(got, want, BackendSubscription.Equal) {
-			t.Fatalf("changes=%d, subscriptions=%+v, want %d %+v", changes, got, n, want)
-		}
+		got := m.BackendSubscriptions()
+		require.Thatf(t, changes == n && slices.EqualFunc(got, want, BackendSubscription.Equal), "changes=%d, subscriptions=%+v, want %d %+v", changes, got, n, want)
 	}
 	z := []BackendSubscription{{Driver: "pi", Key: "shared", Renderer: "other"}}
 	for _, k := range []string{"z1", "z2", "z3", "z4", "z5", "z6", "z7"} {
@@ -40,28 +39,17 @@ func TestBackendSubscriptions(t *testing.T) {
 	both := append([]BackendSubscription{{Driver: "pi", Key: "shared", Renderer: "selected"}, {Driver: "pi", Key: "A._-0", Renderer: "selected"}}, z[1:7]...)
 	check(1, both)
 	m.BackendSubscriptions()[0].Key = "clobbered"
-	if _, err := m.Run(t.Context(), "a.late", ""); err == nil {
-		t.Fatal("registered a subscription after setup")
-	}
-	if err := m.SetEnabled("a", false, func() error { return errors.New("commit failed") }); err == nil {
-		t.Fatal("disabled despite failed commit")
-	}
+	_, err := m.Run(t.Context(), "a.late", "")
+	require.That(t, err != nil, "registered a subscription after setup")
+	require.That(t, m.SetEnabled("a", false, func() error { return errors.New("commit failed") }) != nil, "disabled despite failed commit")
 	check(1, both)
-	if err := m.SetEnabled("a", false, func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.SetEnabled("a", false, func() error { return nil }))
 	check(2, z)
-	if err := m.SetEnabled("a", true, func() error { return errors.New("commit failed") }); err == nil {
-		t.Fatal("enabled despite failed commit")
-	}
+	require.That(t, m.SetEnabled("a", true, func() error { return errors.New("commit failed") }) != nil, "enabled despite failed commit")
 	check(2, z)
-	if err := m.Reload([]string{"z"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"z"}))
 	check(2, z)
-	if err := m.Reload(nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(nil))
 	check(3, nil)
 }
 
@@ -76,13 +64,9 @@ func TestBackendSubscriptionFieldReload(t *testing.T) {
 			m.backend.subscribe({driver="pi",key="k",renderer="r",source="tool_result",
 				tool="sample",fields={data="details.`+field+`"}})
 		end}`)
-		if err := m.Reload([]string{"demo"}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.Reload([]string{"demo"}))
 		got := m.BackendSubscriptions()
-		if changes != want || len(got) != 1 || got[0].Fields["data"] != "details."+field {
-			t.Fatalf("changes=%d subscriptions=%+v", changes, got)
-		}
+		require.Thatf(t, changes == want && len(got) == 1 && got[0].Fields["data"] == "details."+field, "changes=%d subscriptions=%+v", changes, got)
 		got[0].Fields["data"] = "mutated"
 	}
 	reload("first", 1)
@@ -91,17 +75,13 @@ func TestBackendSubscriptionFieldReload(t *testing.T) {
 }
 
 func TestBackendSubscriptionValidationAndRollback(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	reload := func(code string) error {
 		write(t, dir, "demo.lua", `return {id="demo",setup=function(m) local add=m.backend.subscribe; `+code+` end}`)
 		return m.Reload([]string{"demo"})
 	}
 	key := strings.Repeat("A", 64)
-	if err := reload(`add({driver="pi",key="` + key + `",renderer="View.custom_1"})`); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, reload(`add({driver="pi",key="`+key+`",renderer="View.custom_1"})`))
 	want := []BackendSubscription{{Driver: "pi", Key: key, Renderer: "View.custom_1"}}
 	for _, code := range []string{
 		`add()`, `add(42)`, `add({})`, `add({driver="pi",key="k"})`,
@@ -128,11 +108,9 @@ func TestBackendSubscriptionValidationAndRollback(t *testing.T) {
 		`add({driver="pi",key="k",renderer="r"});add({driver="pi",key="k",renderer="other"})`,
 		`for i=1,9 do add({driver="pi",key="k"..i,renderer="r"}) end`,
 	} {
-		if err := reload(code); err == nil || strings.Contains(err.Error(), "secret") {
-			t.Fatalf("bad setup %s: %v", code, err)
-		}
-		if got := m.BackendSubscriptions(); !slices.EqualFunc(got, want, BackendSubscription.Equal) {
-			t.Fatalf("failed replacement changed subscriptions: %+v", got)
-		}
+		err := reload(code)
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret"), "bad setup %s: %v", code, err)
+		got := m.BackendSubscriptions()
+		require.Thatf(t, slices.EqualFunc(got, want, BackendSubscription.Equal), "failed replacement changed subscriptions: %+v", got)
 	}
 }

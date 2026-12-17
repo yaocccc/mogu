@@ -46,7 +46,3 @@ func (s *State) replayExtensions(path []entry) {
 		recordIndex++
 	}
 }
-
-func (s *State) hideExtensionMessage(m message) bool {
-	return s.projection != nil && s.projection.HideMessage(m.Role, m.CustomType)
-}

@@ -17,9 +17,8 @@ func TestMultiBackendHandoffProcessExit(t *testing.T) {
 		root, err := os.Getwd()
 		require.NoError(t, err)
 		// Require a fresh test-owned directory initialized by the parent.
-		if _, err = os.Stat(filepath.Join(root, "fixture")); err != nil {
-			t.Fatal(err)
-		}
+		_, err = os.Stat(filepath.Join(root, "fixture"))
+		require.NoError(t, err)
 		s := testStore(t, filepath.Join(root, "state"))
 		a, b := native("pi", "a", "/project"), native("fake", "b", "/project")
 		l := observe(t, s, "a", a)
@@ -45,12 +44,10 @@ func TestMultiBackendHandoffProcessExit(t *testing.T) {
 	require.That(t, err == nil && o.State == "unknown", o, err)
 	ts, err := s.Transfers(ctx, o.LogicalID)
 	require.That(t, err == nil && len(ts) == 1 && ts[0].State == "unknown", ts, err)
-	if gs := segmentList(t, s, o.LogicalID); len(gs) != 1 || gs[0] != ts[0].Source {
-		t.Fatal(gs)
-	}
-	if err = s.BeginTransfer(ctx, ts[0].TransferPlan); err == nil {
-		t.Fatal("replayed interrupted dispatch")
-	}
+	gs := segmentList(t, s, o.LogicalID)
+	require.That(t, len(gs) == 1 && gs[0] == ts[0].Source, gs)
+	err = s.BeginTransfer(ctx, ts[0].TransferPlan)
+	require.That(t, err != nil, "replayed interrupted dispatch")
 }
 
 func TestMultiBackendHandoffExclusive(t *testing.T) {
@@ -68,19 +65,7 @@ func TestMultiBackendHandoffExclusive(t *testing.T) {
 	go func() { <-start; c <- s.BeginTransfer(ctx, p) }()
 	go func() { <-start; c <- s2.BeginTransfer(ctx, q) }()
 	close(start)
-	var grants, blocked int
-	for range 2 {
-		err := <-c
-		switch {
-		case err == nil:
-			grants++
-		case errors.Is(err, ErrUnresolved):
-			blocked++
-		default:
-			t.Fatal(err)
-		}
-	}
-	require.That(t, grants == 1 && blocked == 1, grants, blocked)
+	requireOneGrant(t, <-c, <-c, ErrUnresolved)
 	ts, err := s.Transfers(ctx, id)
 	require.That(t, err == nil && len(ts) == 1 && ts[0].State == "attempting", ts, err)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 	"testing"
 )
@@ -17,9 +18,8 @@ func TestSegmentSizeMatchesSnapshotRevision(t *testing.T) {
 			total += len(marshal(v))
 		}
 		_ = h.fullTimelineFits()
-		if h.encodedItems != total || h.sizeRevision != h.snapshot.Revision {
-			t.Fatalf("revision %d: incremental bytes %d want %d", h.sizeRevision, h.encodedItems, total)
-		}
+		require.Thatf(t, h.encodedItems == total && h.sizeRevision == h.snapshot.Revision,
+			"revision %d: incremental bytes %d want %d", h.sizeRevision, h.encodedItems, total)
 	}
 	check()
 	update := func(p proto.Patch, next []view.Item) {
@@ -42,11 +42,9 @@ func TestSegmentSizeMatchesSnapshotRevision(t *testing.T) {
 }
 func TestTransferReasonOnlyKnownCodes(t *testing.T) {
 	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText, "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
-		if got := transferReason(errors.Join(errors.New("private"), r)); got != string(r) {
-			t.Fatal(got)
-		}
+		got := transferReason(errors.Join(errors.New("private"), r))
+		require.That(t, got == string(r), got)
 	}
-	if transferReason(handoff.ErrBudget) != "handoff_budget" || transferReason(errors.New("private")) != "handoff_unverified" {
-		t.Fatal("incorrect fallback")
-	}
+	require.That(t, transferReason(handoff.ErrBudget) == "handoff_budget" &&
+		transferReason(errors.New("private")) == "handoff_unverified", "incorrect fallback")
 }

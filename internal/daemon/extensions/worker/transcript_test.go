@@ -45,23 +45,19 @@ func TestReplayLiveAndEnd(t *testing.T) {
 	d := Transcript{Version: 1, ID: fixtureID}
 	var r Replay
 	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user, delta("CHILD_"), delta("PART"))}})
-	if got := text(&r); strings.Contains(got, "INHERITED") || !strings.Contains(got, "user:CHILD_PROMPT") || !strings.Contains(got, "CHILD_PART") {
-		t.Fatalf("live view: %s", got)
-	}
+	got := text(&r)
+	require.Thatf(t, !strings.Contains(got, "INHERITED") && strings.Contains(got, "user:CHILD_PROMPT") && strings.Contains(got, "CHILD_PART"), "live view: %s", got)
 	require.That(t, r.Busy() && !r.Stopped, "live recording not busy")
 	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Records: records(reply, `{"type":"agent_end"}`, end)}})
-	if got := text(&r); !strings.Contains(got, "assistant:CHILD_DONE") || r.Busy() || !r.Stopped || r.Status != "completed" || r.Incomplete {
-		t.Fatalf("ended: %s %+v", got, r)
-	}
+	got = text(&r)
+	require.Thatf(t, strings.Contains(got, "assistant:CHILD_DONE") && !r.Busy() && r.Stopped && r.Status == "completed" && !r.Incomplete, "ended: %s %+v", got, r)
 }
 
 func TestReplayIncompleteAndInvalid(t *testing.T) {
 	d := Transcript{Version: 1, ID: fixtureID}
 	var r Replay
 	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user, `{"type":"worker_transcript_end","status":"failed","complete":false,"error":"CRASH"}`)}})
-	if !r.Stopped || !r.Incomplete || r.Detail != "CRASH" || r.Status != "failed" {
-		t.Fatalf("incomplete end: %+v", r)
-	}
+	require.Thatf(t, r.Stopped && r.Incomplete && r.Detail == "CRASH" && r.Status == "failed", "incomplete end: %+v", r)
 
 	// A replacement without a header keeps the readable recording.
 	var k Replay
@@ -75,9 +71,7 @@ func TestReplayIncompleteAndInvalid(t *testing.T) {
 	var e Replay
 	e.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user)}})
 	e.Apply(ReplayRead{Descriptor: d, TaskEnded: true})
-	if !e.Stopped || !e.Incomplete || e.Busy() {
-		t.Fatalf("task ended: %+v", e)
-	}
+	require.Thatf(t, e.Stopped && e.Incomplete && !e.Busy(), "task ended: %+v", e)
 }
 
 func TestReplayRetriesTransientReadFromLastGoodBatch(t *testing.T) {
@@ -117,18 +111,16 @@ func TestCursorReadValidatesAndClassifies(t *testing.T) {
 	c := &fakeClient{raw: json.RawMessage(`{"cursor":"` + fixtureID + `","reset":true,"records":[` + header + `],"more":true,"partial":true}`)}
 	next, batch, err := Cursor{}.Read(t.Context(), c, d)
 	require.Thatf(t, err == nil && batch.Reset && batch.More && len(batch.Records) == 1 && next.Partial(), "read: %+v %v", batch, err)
-	if b, _ := json.Marshal(c.got); strings.Contains(string(b), "/") {
-		t.Fatalf("request carries a path: %s", b)
-	}
+	b, _ := json.Marshal(c.got)
+	require.Thatf(t, !strings.Contains(string(b), "/"), "request carries a path: %s", b)
 	for _, raw := range []string{`{"cursor":"x","records":[]}`, `{"cursor":"` + fixtureID + `","records":[{"no":"type"}]}`, `[]`} {
 		c.raw = json.RawMessage(raw)
 		if _, _, err := (Cursor{}).Read(t.Context(), c, d); Reason(err) != ReasonInvalid {
 			t.Fatalf("%s: %v", raw, err)
 		}
 	}
-	if _, _, err := (Cursor{}).Read(t.Context(), c, Transcript{Version: 1, ID: "../x"}); Reason(err) != ReasonInvalid {
-		t.Fatal(err)
-	}
+	_, _, err = (Cursor{}).Read(t.Context(), c, Transcript{Version: 1, ID: "../x"})
+	require.That(t, Reason(err) == ReasonInvalid, err)
 	for code, want := range map[string]string{"transcript-not-found": ReasonMissing, "transcript-permission": ReasonDenied, "invalid-transcript": ReasonInvalid, "unavailable": ReasonUnsupported, "transcript-read-failed": ReasonFailed} {
 		c.raw, c.err = nil, &rpc.ExtensionError{Code: code, Message: code}
 		if _, _, err := (Cursor{}).Read(t.Context(), c, d); Reason(err) != want {

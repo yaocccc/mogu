@@ -3,12 +3,12 @@ package plugin
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestFooterDetails(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "detail.lua", `return {id="detail", setup=function(m)
 		local state = "zero"
 		m.command("set", function(c) state = c.args end)
@@ -23,42 +23,31 @@ func TestFooterDetails(t *testing.T) {
 			return {{label="Credits",value=state,tone="warning",resetAt=1000}}
 		end})
 	end}`)
-	if err := m.Reload([]string{"detail"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"detail"}))
 	check := func(value string) {
 		t.Helper()
 		cards, got := m.SidebarSnapshot()
 		want := Footer{Title: "Balance", Details: []FooterDetail{{Label: "Credits", Value: value, Tone: "warning", ResetAt: 1000}}}
-		if !got.equal(want) || len(cards) != 1 || cards[0].Text != value {
-			t.Fatalf("snapshot = %+v, %+v; want %q", cards, got, value)
-		}
+		require.Thatf(t, got.equal(want) && len(cards) == 1 && cards[0].Text == value, "snapshot = %+v, %+v; want %q", cards, got, value)
 		got.Details[0].Value = "mutated"
-		if _, again := m.SidebarSnapshot(); !again.equal(want) {
-			t.Fatal("footer snapshot aliases the published details")
-		}
+		_, again := m.SidebarSnapshot()
+		require.That(t, again.equal(want), "footer snapshot aliases the published details")
 	}
 	check("zero")
-	if _, err := m.Run(t.Context(), "detail.set", "one"); err != nil {
-		t.Fatal(err)
-	}
+	_, err := m.Run(t.Context(), "detail.set", "one")
+	require.NoError(t, err)
 	check("one")
-	if _, err := m.Run(t.Context(), "detail.set", "bad"); err == nil {
-		t.Fatal("accepted invalid details")
-	}
+	_, err = m.Run(t.Context(), "detail.set", "bad")
+	require.That(t, err != nil, "accepted invalid details")
 	check("one")
-	if _, err := m.Run(t.Context(), "detail.set", "hide"); err != nil {
-		t.Fatal(err)
-	}
-	if _, got := m.SidebarSnapshot(); got.visible() {
-		t.Fatal("empty details left a visible footer")
-	}
+	_, err = m.Run(t.Context(), "detail.set", "hide")
+	require.NoError(t, err)
+	_, got := m.SidebarSnapshot()
+	require.That(t, !got.visible(), "empty details left a visible footer")
 }
 
 func TestFooterDetailsValidation(t *testing.T) {
-	dir := t.TempDir()
-	m := New(dir, nil)
-	defer m.Close()
+	m, dir := newTestManager(t)
 	const source = `return {id="detail",setup=function(m)
 		m.sidebar.footer({title="Title",render=function() return {} end, details=DETAILS})
 	end}`

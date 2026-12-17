@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -25,18 +26,16 @@ func TestSegmentTurnRechecksOwnershipAndBarriers(t *testing.T) {
 			l, err = s.Get(ctx, l.ID)
 			require.NoError(t, err)
 			for _, id := range []string{"mine", "other"} {
-				_, _, err = s.RegisterOperation(ctx, Operation{ID: id, LogicalID: l.ID, Intent: "next", Route: l.SelectedRoute, Version: l.SelectionVersion}, []byte(id))
-				require.NoError(t, err)
-				_, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", "")
-				require.NoError(t, err)
-				_, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", "turn-"+id, "")
-				require.NoError(t, err)
+				op := Operation{ID: id, LogicalID: l.ID, Intent: "next", Route: l.SelectedRoute, Version: l.SelectionVersion}
+				stageTestTurn(t, s, op, id, "turn-"+id)
 			}
 			require.NoError(t, s.RecoverOperations(ctx))
 			_, err = s.AcknowledgeOperation(ctx, "other")
 			require.NoError(t, err)
 			op, err := s.Operation(ctx, "mine")
 			require.NoError(t, err)
+			candidates, err := s.SegmentTurnCandidates(ctx, g)
+			require.That(t, err == nil && len(candidates) == 2 && slices.Contains(candidates, op), candidates, err)
 			expect := g
 			owner := "cx"
 			switch mode {
@@ -60,17 +59,16 @@ func TestSegmentTurnRechecksOwnershipAndBarriers(t *testing.T) {
 			progress.Tail = boundary("b-tail")
 			progress.SeqEnd += 2
 			_, err = s.ResolveSegmentTurn(ctx, owner, expect, progress, op, driver.TurnCompleted)
-			if (err == nil) != (mode == "match") {
-				t.Fatal(mode, err)
-			}
+			require.That(t, (err == nil) == (mode == "match"), mode, err)
 			now, err := s.OpenSegment(ctx, l.ID)
 			require.NoError(t, err)
 			saved, err := s.Operation(ctx, "mine")
 			require.NoError(t, err)
-			var n int
-			require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM tail_fences WHERE operation_id='other'`).Scan(&n))
-			if n != 1 || mode == "match" && (now != progress || saved.State != "completed") || mode != "match" && (now != g || saved.State != "accepted") {
-				t.Fatal(mode, now, saved, n)
+			requireTestFence(t, s, "other", true)
+			if mode == "match" {
+				require.That(t, now == progress && saved.State == "completed", mode, now, saved)
+			} else {
+				require.That(t, now == g && saved.State == "accepted", mode, now, saved)
 			}
 		})
 	}

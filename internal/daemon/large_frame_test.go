@@ -14,21 +14,17 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 10)}
 	h := &handle{s: &Server{fast: &fastMode{}}, id: "handle", file: "f", phase: proto.PhaseLive, subs: map[*peer]*transcriptWindow{p: nil}}
 	h.state.ID, h.state.File = "s", "f"
-	if err := h.state.LoadEntries([]byte(`{"entries":[{"type":"message","id":"a","message":{"role":"user","content":"previous"}}]}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"type":"message","id":"a","message":{"role":"user","content":"previous"}}]}`)))
 	h.state.Apply([]byte(`{"type":"agent_start"}`))
 	h.resetLive()
 	meta, err := session.SnapshotPreparation{}.Prepare([]byte(`{"sessionId":"s","sessionFile":"f","model":{"id":"new"}}`), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	h.observePiHistoryLimit(meta)
 	h.observePiHistoryLimit(meta)
 	h.applyStartSnapshot(session.State{}, "s", meta)
-	if !h.skipEntries || !h.piHistoryGap || len(p.out) != 1 || h.state.Busy || len(h.state.Items) != 1 || h.state.Items[0].Text != "previous" || h.state.Model.ID != "new" {
-		t.Fatal("expected one warning, retained history, new model and no stale run")
-	}
+	require.That(t, h.skipEntries && h.piHistoryGap && len(p.out) == 1 && !h.state.Busy &&
+		len(h.state.Items) == 1 && h.state.Items[0].Text == "previous" && h.state.Model.ID == "new",
+		"expected one warning, retained history, new model and no stale run")
 	h.apply([]rpc.Event{
 		{Err: rpc.ErrFrameTooLarge},
 		{Data: []byte(`{"type":"message_end","message":{"role":"assistant","content":"later"}}`)},
@@ -36,34 +32,25 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	h.refreshing = 1
 	h.finishRefresh(1, h.client, h.rev, snapshotResult{prepared: meta})
 	require.That(t, h.piHistoryGap, "metadata-only refresh cleared the missing history")
-	if h.rev != 2 || h.phase != proto.PhaseLive || len(h.state.Items) != 2 || h.state.Items[1].Text != "later" {
-		t.Fatalf("lost live update: rev=%d phase=%s items=%+v", h.rev, h.phase, h.state.Items)
-	}
+	require.Thatf(t, h.rev == 2 && h.phase == proto.PhaseLive && len(h.state.Items) == 2 && h.state.Items[1].Text == "later",
+		"lost live update: rev=%d phase=%s items=%+v", h.rev, h.phase, h.state.Items)
 	warnings := 0
 	for len(p.out) > 0 {
 		var frame proto.Frame
-		if err := json.Unmarshal((<-p.out).data, &frame); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal((<-p.out).data, &frame))
 		if frame.Event == proto.EventSessionNotify {
 			warnings++
 		}
 	}
-	if warnings != 2 {
-		t.Fatalf("got %d notifications, want one per degradation and skipped event", warnings)
-	}
+	require.Thatf(t, warnings == 2, "got %d notifications, want one per degradation and skipped event", warnings)
 	h.resetLive()
-	if h.skipEntries {
-		t.Fatal("replacement writer must retry get_entries")
-	}
+	require.That(t, !h.skipEntries, "replacement writer must retry get_entries")
 	h.phase = proto.PhaseCold
 	h.publish()
 	require.That(t, h.sessionRead(p, 0).stamp.partial, "cold read forgot the history limit")
 	h.state.ID = "different"
 	h.applyStartSnapshot(session.State{}, "s", meta)
-	if len(h.state.Items) != 0 {
-		t.Fatal("history reused across native session identities")
-	}
+	require.That(t, len(h.state.Items) == 0, "history reused across native session identities")
 }
 
 func TestLargeFrameSkippedEventRecovery(t *testing.T) {

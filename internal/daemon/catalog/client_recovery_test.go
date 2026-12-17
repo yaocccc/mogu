@@ -19,18 +19,15 @@ func TestMultiBackendClientCreateReservation(t *testing.T) {
 	v.ReservedPath = "dir/different.jsonl"
 	replay, err := s.BeginClientCreate(ctx, v, request)
 	require.That(t, err == nil && !replay.Dispatch && replay.ID == first.ID, replay, err)
-	if _, err := s.BeginClientCreate(ctx, v, []byte("different client request")); !errors.Is(err, ErrConflict) {
-		t.Fatal(err)
-	}
+	_, err = s.BeginClientCreate(ctx, v, []byte("different client request"))
+	require.That(t, errors.Is(err, ErrConflict), err)
 	for path, want := range map[string]bool{"dir/original.jsonl": true, "dir/different.jsonl": false} {
-		if blocked, err := s.ReservedPathPending(ctx, v.Namespace, path); blocked != want || err != nil {
-			t.Fatal(path, blocked, err)
-		}
+		blocked, err := s.ReservedPathPending(ctx, v.Namespace, path)
+		require.That(t, blocked == want && err == nil, path, blocked, err)
 	}
 	var reserveDigest, clientDigest []byte
-	if err := s.db.QueryRow(`SELECT request_digest,client_digest FROM operations JOIN client_creates USING(operation_id) WHERE operation_id=?`, v.OperationID).Scan(&reserveDigest, &clientDigest); err != nil || bytes.Equal(reserveDigest, clientDigest) || !bytes.Equal(clientDigest, s.Digest(request)) {
-		t.Fatal("incorrect digest domains", err)
-	}
+	err = s.db.QueryRow(`SELECT request_digest,client_digest FROM operations JOIN client_creates USING(operation_id) WHERE operation_id=?`, v.OperationID).Scan(&reserveDigest, &clientDigest)
+	require.That(t, err == nil && !bytes.Equal(reserveDigest, clientDigest) && bytes.Equal(clientDigest, s.Digest(request)), "incorrect digest domains", err)
 }
 
 func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
@@ -42,24 +39,19 @@ func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
 	req := []byte("original")
 	d, err := s.BeginClientCreate(ctx, i, req)
 	require.That(t, err == nil && d.Dispatch, d, err)
-	if _, err := s.CommitCreate(ctx, i.OperationID, i.Instance, m); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.CommitCreate(ctx, i.OperationID, i.Instance, m)
+	require.NoError(t, err)
 	// Native creation was proven. Finishing initial route configuration was not.
-	require.NoError(t, s.Close())
-	s = testStore(t, dir)
-	require.NoError(t, s.RecoverOperations(ctx))
+	s = recoverTestStore(t, s, dir)
 	for _, state := range []string{"create_unknown", "acknowledged"} {
 		op, err := s.Operation(ctx, i.OperationID)
 		require.That(t, err == nil && op.State == state && op.LogicalID == d.ID, op, err)
 		replay, err := s.BeginClientCreate(ctx, i, req)
 		require.That(t, err == nil && replay.ID == d.ID && !replay.Dispatch && replay.ClientResult == "unconfirmed", replay, err)
-		if err := s.CheckTail(ctx, d.ID); !errors.Is(err, ErrUnresolved) {
-			t.Fatal(err)
-		}
-		if _, err := s.AcknowledgeOperation(ctx, i.OperationID); err != nil {
-			t.Fatal(err)
-		}
+		err = s.CheckTail(ctx, d.ID)
+		require.That(t, errors.Is(err, ErrUnresolved), err)
+		_, err = s.AcknowledgeOperation(ctx, i.OperationID)
+		require.NoError(t, err)
 	}
 	if err := s.FinishClientCreate(ctx, i.OperationID, req, true); err == nil {
 		t.Fatal("late completion overwrote crash uncertainty")

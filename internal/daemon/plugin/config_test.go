@@ -3,6 +3,8 @@ package plugin
 import (
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // relayScript is a Telegram-style notifier under any ID: it validates only
@@ -39,9 +41,7 @@ func TestSharedPluginConfig(t *testing.T) {
 	end}`)
 	write(t, dir, "notifier.lua", relayScript("notifier"))
 	m, _ := tgManager(t, dir)
-	if err := m.Reload([]string{"one"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"one"}))
 	run(t, m, "one.show", "", Result{Notify: "default"})
 	// A broken group of a plugin that is not enabled is just data: it blocks nobody.
 	write(t, dir, "config.json", `{
@@ -49,65 +49,43 @@ func TestSharedPluginConfig(t *testing.T) {
 		"two":{"secret":"second"},"notifier":{"tg_token":"123:fake","tg_chat":"42"},
 		"tgNotify":{"tg_token":"SECRET"}
 	}`)
-	if err := m.SetEnabled("two", true, func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.SetEnabled("two", true, func() error { return nil }))
 	run(t, m, "two.show", "", Result{Notify: "second"})
 	run(t, m, "one.show", "", Result{Notify: "default"}) // unrelated VM is not reloaded
 	ids := []string{"one", "two", "notifier"}
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	run(t, m, "one.show", "", Result{Notify: "first"})
 	run(t, m, "notifier.chat", "", Result{Notify: "42"}) // its own group, unfiltered
 	gen := m.NotificationGeneration()
-	if !m.NotificationSubscribed(gen, "turn.completed") {
-		t.Fatal("configured notifier did not subscribe")
-	}
+	require.That(t, m.NotificationSubscribed(gen, "turn.completed"), "configured notifier did not subscribe")
 	// An invalid file keeps the VMs but withdraws every body subscription.
 	write(t, dir, "config.json", `{"one":null,"notifier":{"tg_token":"123:fake","tg_chat":"42"}}`)
-	if m.Reload(ids) == nil || m.NotificationSubscribed(gen, "") || m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("malformed snapshot left old delivery active")
-	}
+	require.That(t, m.Reload(ids) != nil && !m.NotificationSubscribed(gen, "") && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "malformed snapshot left old delivery active")
 	run(t, m, "one.show", "", Result{Notify: "first"})
 	// Restore, then break only the notifier's own group: the others still update,
 	// and the old delivery is withdrawn because its group changed.
 	write(t, dir, "config.json", `{"one":{"label":"first"},"notifier":{"tg_token":"123:fake","tg_chat":"42"}}`)
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	gen = m.NotificationGeneration()
 	write(t, dir, "config.json", `{"one":{"label":"again"},"two":{"secret":"kept"},"notifier":{"tg_token":"SECRET/x","tg_chat":"42"}}`)
 	err := m.Reload(ids)
-	if err == nil || strings.Contains(err.Error(), "SECRET") {
-		t.Fatalf("invalid notifier group accepted or exposed: %v", err)
-	}
-	if m.NotificationSubscribed(gen, "") || m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("changed group kept the old delivery")
-	}
+	require.Thatf(t, err != nil && !strings.Contains(err.Error(), "SECRET"), "invalid notifier group accepted or exposed: %v", err)
+	require.That(t, !m.NotificationSubscribed(gen, "") && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "changed group kept the old delivery")
 	run(t, m, "one.show", "", Result{Notify: "again"})
 	run(t, m, "two.show", "", Result{Notify: "kept"})
 	write(t, dir, "config.json", `{"one":{"label":"updated"}}`)
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	run(t, m, "one.show", "", Result{Notify: "updated"})
 	run(t, m, "two.show", "", Result{Notify: "empty"})
 	run(t, m, "notifier.chat", "", Result{Notify: "nil"})
-	if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("unconfigured notifier subscribed")
-	}
+	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "unconfigured notifier subscribed")
 }
 
 func TestInvalidSharedPluginConfig(t *testing.T) {
-	dir := t.TempDir()
+	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", sample)
-	m := New(dir, nil)
-	defer m.Close()
 	ids := []string{"demo"}
-	if err := m.Reload(ids); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload(ids))
 	run(t, m, "demo.add", "", Result{})
 	for _, raw := range []string{
 		`[]`, `null`, ``, `{} {}`, `{"demo":false}`, `{"demo":[]}`, `{"bad.id":{}}`,
@@ -115,15 +93,11 @@ func TestInvalidSharedPluginConfig(t *testing.T) {
 		`{"demo":{"inner":[null]}}`, `{"demo":{"x":1e999}}`, `{"tgNotify":{"tg_token":"SECRET"}} {}`,
 	} {
 		write(t, dir, "config.json", raw)
-		if err := m.Reload(ids); err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), dir) {
-			t.Fatalf("malformed config accepted or exposed: %v", err)
-		}
+		err := m.Reload(ids)
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "SECRET") && !strings.Contains(err.Error(), dir), "malformed config accepted or exposed: %v", err)
 		run(t, m, "demo.show", "", Result{Notify: "1", Editor: "draft "})
 	}
-	if err := m.SetEnabled("demo", false, func() error { return nil }); err != nil || len(m.IDs()) != 0 {
-		t.Fatal("bad config prevented disable", err)
-	}
-	if err := m.SetEnabled("demo", true, func() error { t.Fatal("committed invalid config"); return nil }); err == nil {
-		t.Fatal("bad config accepted on enable")
-	}
+	err := m.SetEnabled("demo", false, func() error { return nil })
+	require.That(t, err == nil && len(m.IDs()) == 0, "bad config prevented disable", err)
+	require.That(t, m.SetEnabled("demo", true, func() error { t.Fatal("committed invalid config"); return nil }) != nil, "bad config accepted on enable")
 }

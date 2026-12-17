@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 	"time"
 )
 
@@ -17,20 +19,15 @@ func TestMultiBackendCancelledIndexRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	rows, err := a.db.QueryContext(ctx, `SELECT logical_id FROM logical_sessions`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer rows.Close()
 	cancel()
 	deadline, stop := context.WithTimeout(t.Context(), 3*time.Second)
 	defer stop()
-	if _, err := a.Get(deadline, l.ID); err != nil {
-		t.Fatalf("cancelled read kept pooled connection: %v", err)
-	}
-	if err := rows.Err(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled read reported %v", err)
-	}
-	if err := b.Hide(deadline, l.ID, true); err != nil {
-		t.Fatalf("cancelled read kept SQLite file lock: %v", err)
-	}
+	_, err = a.Get(deadline, l.ID)
+	require.Thatf(t, err == nil, "cancelled read kept pooled connection: %v", err)
+	err = rows.Err()
+	require.Thatf(t, errors.Is(err, context.Canceled), "cancelled read reported %v", err)
+	err = b.Hide(deadline, l.ID, true)
+	require.Thatf(t, err == nil, "cancelled read kept SQLite file lock: %v", err)
 }

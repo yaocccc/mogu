@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -22,13 +24,9 @@ func TestCompactionStats(t *testing.T) {
 		{-1, 10, ""},
 	} {
 		got := compactionStats(&view.CompactionMetrics{BeforeTokens: tc.before, AfterTokens: tc.after})
-		if got != tc.want {
-			t.Errorf("%d → %d: got %q, want %q", tc.before, tc.after, got, tc.want)
-		}
+		require.Thatf(t, got == tc.want, "%d → %d: got %q, want %q", tc.before, tc.after, got, tc.want)
 	}
-	if compactionStats(nil) != "" {
-		t.Fatal("invented missing metrics")
-	}
+	require.That(t, compactionStats(nil) == "", "invented missing metrics")
 }
 
 func TestCompactionStatsInvalidateTranscriptCache(t *testing.T) {
@@ -51,25 +49,34 @@ func TestCompactionStatsTranscript(t *testing.T) {
 		doc := Transcript([]view.Item{item}, testTheme(), Options{Width: width})
 		plain := ansi.Strip(doc.FullText())
 		for _, token := range []string{"≈80K", "24K", "tokens", "−70%"} {
-			if !strings.Contains(plain, token) {
-				t.Errorf("width %d lost %q:\n%s", width, token, plain)
-			}
+			require.Thatf(t, strings.Contains(plain, token), "width %d lost %q:\n%s", width, token, plain)
 		}
-		if strings.Contains(plain, "×") {
-			t.Fatal("multiplicative ratio should not be shown")
-		}
-		for _, line := range strings.Split(doc.FullText(), "\n") {
-			if ansi.StringWidth(line) > width {
-				t.Errorf("width %d overflow: %q", width, line)
-			}
-		}
-		if len(doc.Blocks) != 1 || doc.Blocks[0].End != len(strings.Split(doc.FullText(), "\n")) {
-			t.Fatalf("metrics escaped their checkpoint block: %#v", doc.Blocks)
-		}
+		require.That(t, !strings.Contains(plain, "×"), "multiplicative ratio should not be shown")
+		checkWidth(t, doc.FullText(), width)
+		require.Thatf(t, len(doc.Blocks) == 1 && doc.Blocks[0].End == len(strings.Split(doc.FullText(), "\n")), "metrics escaped their checkpoint block: %#v", doc.Blocks)
 	}
 	item.Compaction = nil
 	plain := ansi.Strip(Transcript([]view.Item{item}, testTheme(), Options{Width: 80}).FullText())
-	if !strings.Contains(plain, "Context compacted · Continue verification") || strings.Contains(plain, "tokens") {
-		t.Fatal("old checkpoint rendering changed:", plain)
+	require.That(t, strings.Contains(plain, "Context compacted · Continue verification") && !strings.Contains(plain, "tokens"), "old checkpoint rendering changed:", plain)
+}
+
+func TestContextLabel(t *testing.T) {
+	percent, tokens := 12.34, 132000
+	for _, tc := range []struct {
+		name  string
+		state proto.SessionMeta
+		want  string
+	}{
+		{"known", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent, ContextTokens: &tokens}}, "12.3% 132K/1M"},
+		{"derived percent", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextTokens: &tokens}}, "13.2% 132K/1M"},
+		// Unknown parts are left out, never shown as placeholders or zero.
+		{"percent only", proto.SessionMeta{Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
+		{"percent and window", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
+		{"window only", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}}, ""},
+		{"tokens without window", proto.SessionMeta{Stats: view.Stats{ContextTokens: &tokens}}, "132K tokens"},
+		{"unknown", proto.SessionMeta{}, ""},
+	} {
+		got := ContextLabel(tc.state)
+		require.Thatf(t, got == tc.want, "%s: %q, want %q", tc.name, got, tc.want)
 	}
 }

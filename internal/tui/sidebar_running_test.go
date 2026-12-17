@@ -149,9 +149,7 @@ func TestInitialLiveTabs(t *testing.T) {
 		{Session: "one", Cwd: "/work/other"},
 	}}
 	event(m, proto.EventSessionsLive, list)
-	if len(m.tabs) != 4 || m.tabs[2].session != "one" || m.tabs[3].session != "two" || m.tabs[2].cwd != "/work/other" || !m.tabs[2].subscribing || !m.tabs[3].subscribing {
-		t.Fatal("live handles not subscribed in order or already-open file duplicated")
-	}
+	require.That(t, len(m.tabs) == 4 && m.tabs[2].session == "one" && m.tabs[3].session == "two" && m.tabs[2].cwd == "/work/other" && m.tabs[2].subscribing && m.tabs[3].subscribing, "live handles not subscribed in order or already-open file duplicated")
 	require.That(t, m.cur == cur && m.opts.Cwd == cwd && m.sideFocus && cur.draftOnly(), "background open changed the current project, tab, draft or focus")
 	m.closeTab(m.tabs[2])
 	list.Sessions = append(list.Sessions, proto.SessionInfo{Session: "later"})
@@ -162,9 +160,7 @@ func TestInitialLiveTabs(t *testing.T) {
 	// An untouched draft stays selected; live sessions open in the background.
 	m.switchDaemon("other", false, "ws://other", m.dial)
 	m.liveReady(list)
-	if m.byHandle("later") == nil || m.byHandle("one") == nil || m.cur.session != "" {
-		t.Fatalf("new daemon did not open its live tabs in the background: %q", m.cur.session)
-	}
+	require.Thatf(t, m.byHandle("later") != nil && m.byHandle("one") != nil && m.cur.session == "", "new daemon did not open its live tabs in the background: %q", m.cur.session)
 	// Unless startup names its own session.
 	m.switchDaemon("third", false, "ws://third", m.dial)
 	m.startup, m.opts.Continue = true, true

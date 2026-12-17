@@ -18,9 +18,8 @@ func chooseLanguageRow(t *testing.T, m *Model, p *popup) {
 	t.Helper()
 	p.selected = 0
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
-	if o, _ := p.chosen(); o.value != "language" {
-		t.Fatalf("row %+v", o)
-	}
+	o, _ := p.chosen()
+	require.Thatf(t, o.value == "language", "row %+v", o)
 	press(t, m, key(tea.KeyEnter))
 }
 
@@ -35,9 +34,7 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	}
 
 	chooseLanguageRow(t, m, p)
-	if m.language != i18n.English || m.opts.Theme.Language != i18n.English || m.tr("en", "zh") != "en" {
-		t.Fatal("language not applied", m.language, m.opts.Theme.Language)
-	}
+	require.That(t, m.language == i18n.English && m.opts.Theme.Language == i18n.English && m.tr("en", "zh") == "en", "language not applied", m.language, m.opts.Theme.Language)
 	require.That(t, background.dirty && m.cur.dirty, "tabs not invalidated; a reopened tab would keep the old language")
 	require.That(t, m.findPopup("setting") == p && len(m.modals) == 1 && m.top() == p, "settings did not stay open and focused")
 	if o, _ := p.chosen(); o.value != "language" || o.detail != "English" {
@@ -47,12 +44,9 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "Dashboard", "Dock the sidebar")
 	press(t, m, key(tea.KeyDown))
-	if got := config.LoadLanguage(); got != i18n.English {
-		t.Fatal("not saved", got)
-	}
-	if m.toast.level != levelInfo || !strings.Contains(m.toast.text, "Language saved: English") {
-		t.Fatalf("toast %+v", m.toast)
-	}
+	got := config.LoadLanguage()
+	require.That(t, got == i18n.English, "not saved", got)
+	require.Thatf(t, m.toast.level == levelInfo && strings.Contains(m.toast.text, "Language saved: English"), "toast %+v", m.toast)
 
 	// Toggling again returns to Chinese on the same row.
 	press(t, m, key(tea.KeyEnter))
@@ -70,17 +64,17 @@ func TestThemeChangesKeepLanguage(t *testing.T) {
 	original := m.opts.ThemeName
 
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
-	if m.top() != p || p.title != "Settings / Theme" || m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
-		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
-	}
+	require.That(t, m.top() == p && p.title == "Settings / Theme" && strings.Contains(p.help, "apply") && strings.Contains(p.help, "back") && m.opts.ThemeName != original && m.opts.Theme.Language == i18n.English, "preview lost the language", p.help, m.opts.ThemeName, m.opts.Theme.Language)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.opts.ThemeName == original && m.opts.Theme.Language == i18n.English && m.findPopup("setting") != nil, "restore lost the language")
-	if o, _ := m.findPopup("setting").chosen(); o.value != "theme" {
-		t.Fatalf("returned to row %+v", o)
-	}
+	o, _ := m.findPopup("setting").chosen()
+	require.Thatf(t, o.value == "theme", "returned to row %+v", o)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.opts.ThemeName != original && m.opts.Theme.Language == i18n.English && m.language == i18n.English, "saving a theme lost the language")
-	require.That(t, config.LoadLanguage() == i18n.English, "theme save dropped the language preference")
+	require.That(t, config.LoadLanguage() == i18n.English && strings.HasPrefix(m.toast.text, "Theme saved: "), "theme save dropped the language preference", m.toast.text)
+	if th, err := config.LoadTheme(m.opts.ThemeName); err != nil || th.Language == i18n.English {
+		t.Fatal("a theme from disk should not carry a language", err)
+	}
 
 	// setTheme is the helper for theme changes: it never takes a language
 	// from the loaded theme.
@@ -107,20 +101,14 @@ func TestLanguageSaveFailureIsReported(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, nil, 0600))
 	t.Setenv(proto.EnvStateDir, file)
 	chooseLanguageRow(t, m, p)
-	if m.language != i18n.English || m.toast.level != levelError || !strings.Contains(m.toast.text, "Language switched, but saving failed") {
-		t.Fatalf("language %s toast %+v", m.language, m.toast)
-	}
+	require.Thatf(t, m.language == i18n.English && m.toast.level == levelError && strings.Contains(m.toast.text, "Language switched, but saving failed"), "language %s toast %+v", m.language, m.toast)
 	require.That(t, m.findPopup("setting") == p, "settings closed after a failed save")
 }
 
 // An unset language in Options means English, never the zero value.
 func TestNewDefaultsToEnglish(t *testing.T) {
 	m, _ := modelFixture(t)
-	if m.language != i18n.Chinese {
-		t.Fatal("fixture language", m.language)
-	}
+	require.That(t, m.language == i18n.Chinese, "fixture language", m.language)
 	m2 := New(m.ctx, nil, m.info, nil, Options{Theme: config.Theme{Language: "fr"}})
-	if m2.language != i18n.English || m2.opts.Theme.Language != i18n.English {
-		t.Fatal("invalid language not normalized", m2.language)
-	}
+	require.That(t, m2.language == i18n.English && m2.opts.Theme.Language == i18n.English, "invalid language not normalized", m2.language)
 }

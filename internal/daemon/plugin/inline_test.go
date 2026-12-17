@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func inlineTable(t *testing.T, L *lua.LState, expr string) *lua.LTable {
 	t.Helper()
-	if err := L.DoString("return " + expr); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, L.DoString("return "+expr))
 	v := L.Get(-1).(*lua.LTable)
 	L.Pop(1)
 	return v
@@ -111,13 +111,11 @@ func TestInlineLimits(t *testing.T) {
 	for i := 1; i <= 65; i++ {
 		list.RawSetInt(i, item)
 	}
-	if _, _, ok := readInline(obj, "text", 128, true); ok {
-		t.Fatal("accepted 65 spans")
-	}
+	_, _, ok := readInline(obj, "text", 128, true)
+	require.That(t, !ok, "accepted 65 spans")
 	list.RawSetInt(65, lua.LNil)
-	if text, spans, ok := readInline(obj, "text", 64, true); !ok || len(text) != 64 || len(spans) != 64 {
-		t.Fatal("rejected 64 spans")
-	}
+	text, spans, ok := readInline(obj, "text", 64, true)
+	require.That(t, ok && len(text) == 64 && len(spans) == 64, "rejected 64 spans")
 	for _, src := range []string{strings.Repeat("*", 8192), strings.Repeat("`", 8192), strings.Repeat("x~", 4096), strings.Repeat("*a*b", 32), "中\t\n"} {
 		var row lua.LTable
 		row.RawSetString("markdown", lua.LString(src))
@@ -142,23 +140,15 @@ func TestInlinePanel(t *testing.T) {
 		{kind="heading",markdown="**标题**"}, {kind="meter",text="*a*",tone="accent",value=0.25},
 		{kind="table",rows={{"*a*"}}}}, items={{title="x",detail={{kind="text",spans={{text="a\n",underline=true},{text="b",tone="danger"}}}}}}}}}`)
 	before, err := encodePostJSON(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got, err := encodePanel(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	after, err := encodePostJSON(root)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("mutated input")
-	}
+	require.That(t, err == nil && bytes.Equal(before, after), "mutated input")
 	want := `{"title":"**literal**","tabs":[{"blocks":[{"kind":"heading","text":"标题","spans":[{"text":"标题","bold":true}]},{"kind":"meter","text":"*a*","spans":[{"text":"*a*","tone":"accent"}],"value":0.25},{"kind":"table","rows":[["*a*"]]}],"items":[{"title":"x","detail":[{"kind":"text","text":"a\nb","spans":[{"text":"a\n","underline":true},{"text":"b","tone":"danger"}]}]}]}]}`
 	canonical := func(b []byte) string {
 		var data any
-		if err := json.Unmarshal(b, &data); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(b, &data))
 		raw, _ := json.Marshal(data)
 		return string(raw)
 	}
@@ -171,17 +161,11 @@ func TestInlinePanelLegacy(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()
 	obj, err := payloadTable(L, []byte(`{"unknown":{},"empty":[],"x":[true,0.01,"<x>"],"tabs":[{"blocks":[{"kind":"text","text":"**literal**"}],"items":[]}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	want, err := encodePostJSON(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got, err := encodePanel(obj)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("legacy encoding changed: %s, %v", got, err)
-	}
+	require.Thatf(t, err == nil && bytes.Equal(got, want), "legacy encoding changed: %s, %v", got, err)
 }
 
 func TestInlinePanelShared(t *testing.T) {
@@ -195,10 +179,7 @@ func TestInlinePanelShared(t *testing.T) {
 	item.RawGetString("detail").(*lua.LTable).RawSetInt(1, block)
 	root.RawSetString("other", block)
 	body, err := encodePanel(root)
-	if err != nil || bytes.Count(body, []byte(`"markdown":`)) != 1 || bytes.Count(body, []byte(`"bold":true`)) != 2 ||
-		bytes.Count(body, []byte(`"kind":"text"`)) != 3 || bytes.Contains(body, []byte(`"kind":"table"`)) {
-		t.Fatalf("shared references or injected key: %s, %v", body, err)
-	}
+	require.Thatf(t, err == nil && bytes.Count(body, []byte(`"markdown":`)) == 1 && bytes.Count(body, []byte(`"bold":true`)) == 2 && bytes.Count(body, []byte(`"kind":"text"`)) == 3 && !bytes.Contains(body, []byte(`"kind":"table"`)), "shared references or injected key: %s, %v", body, err)
 }
 
 func TestInlinePanelReject(t *testing.T) {

@@ -65,18 +65,15 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 		require.Thatf(t, p.Index == 36 && p.Revision == tb.snapshot.Revision && p.Offset == off && p.Session == "a", "bad tool cursor %+v", p)
 	}
 	got := tb.snapshot.Items[0]
-	if got.ToolSummary || got.Text != full.Text || string(got.Arguments) != string(full.Arguments) || string(got.Details) != string(full.Details) || len(got.Images) != 1 || got.Images[0] != full.Images[0] {
-		t.Fatal("incomplete tool detail")
-	}
+	require.That(t, !got.ToolSummary && got.Text == full.Text && string(got.Arguments) == string(full.Arguments) && string(got.Details) == string(full.Details) && len(got.Images) == 1 && got.Images[0] == full.Images[0], "incomplete tool detail")
 	tb.snapshot.ItemBase = 0
 	tb.follow = false
 	tb.offset = 0
 	clickToolHeader(t, m, full.ID)
 	clickToolHeader(t, m, full.ID)
 	drain(t, m, m.openInspector(tb, render.Block{ID: full.ID}))
-	if it, _, ok := m.inspectedTool(); !ok || it.Text != full.Text {
-		t.Fatal("inspector did not reuse cached detail")
-	}
+	it, _, ok := m.inspectedTool()
+	require.That(t, ok && it.Text == full.Text, "inspector did not reuse cached detail")
 	noQueuedRequest(t, d)
 }
 
@@ -154,9 +151,7 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 	for range 2 {
 		expect(t, d, proto.MethodSessionItemChunk, nil)
 	}
-	if tb.snapshot.Items[0].ID != full.ID || !tb.snapshot.Items[1].ToolSummary || !tb.folds[full.ID] || !tb.folds["tool-group:"+full.ID] {
-		t.Fatal("lost identity or fold state restoring an omitted ID")
-	}
+	require.That(t, tb.snapshot.Items[0].ID == full.ID && tb.snapshot.Items[1].ToolSummary && tb.folds[full.ID] && tb.folds["tool-group:"+full.ID], "lost identity or fold state restoring an omitted ID")
 }
 
 func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"time"
@@ -32,8 +31,7 @@ func (s *Server) recoverCreates(ctx context.Context) error {
 // selected route after creation, expanded provider/model and native path are
 // deliberately not part of the original client request.
 func clientCreateRequest(v proto.SessionNewParams) []byte {
-	b, _ := json.Marshal([4]string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking})
-	return b
+	return marshal([4]string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking})
 }
 
 func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {

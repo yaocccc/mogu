@@ -6,22 +6,15 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/yaocccc/mogu/internal/threads"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/threads"
 
 	"github.com/charmbracelet/x/ansi"
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
 const SidebarSessionRows = 2
-
-// SidebarSessionCapacity reports how many complete cards fit in the sidebar.
-func SidebarSessionCapacity(height int, contexts ...SidebarContext) int {
-	context := at(contexts, 0)
-	context.OpenCount = 10 // Measure the viewport without limiting it to existing tabs.
-	return SidebarGeometry(height, context).OpenCount
-}
 
 const (
 	workbenchText  = "200;200;204"
@@ -170,10 +163,7 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 // ScrollbarMark shares the muted palette between RECENTS and the transcript.
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
 
-// SessionSectionTitle and NewSessionLabel use the workbench palette.
-func SessionSectionTitle(langs ...i18n.Language) string {
-	return workbenchStyle(at(langs, 0).Text("SESSIONS", "会话"), workbenchText, true)
-}
+// NewSessionLabel uses the workbench palette.
 func NewSessionLabel(theme config.Theme) string {
 	return workbenchStyle("+", workbenchAccent(theme), false) + " " + workbenchStyle(tr(theme, "New session", "新会话"), workbenchMuted, false)
 }
@@ -198,17 +188,6 @@ func sidebarMoreStart(width int) int {
 	return Variant(width < sidebarNewActionsWidth, width, width-sidebarNewMoreCells)
 }
 
-// SidebarNewHit maps a 0-based column within the content width to the action
-// there on the New session row: "chat", "more" (the trailing cells around ⋯)
-// or "". The hit areas are fixed cells, so the optional language (matching
-// the other sidebar layout helpers) does not move them.
-func SidebarNewHit(width, column int, _ ...i18n.Language) string {
-	if column < 0 || column >= width {
-		return ""
-	}
-	return Variant(column >= sidebarMoreStart(width), SidebarNewMore, SidebarNewChat)
-}
-
 // sidebarNewRow draws the New session row at exactly the content width. Hover
 // never changes colors or backgrounds; it only reveals ⋯ when hover is "more".
 func sidebarNewRow(width int, hover string, theme config.Theme) string {
@@ -227,7 +206,7 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 
 // Status never shifts a history title.
 func sidebarHistoryRow(name string, width, depth int, status string, frame int) string {
-	prefix := ThreadPrefix(depth)
+	prefix := threads.Prefix(depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
 	if status == "input" && width >= 4 {
@@ -380,7 +359,3 @@ func cardDetail(host, project, backend string, room int) string {
 	}
 	return head(n) + sep + backend
 }
-
-// ThreadPrefix is deliberately bounded, not a precise tree diagram.
-// Ported from pi-goui internal/core/session/threads.go.
-func ThreadPrefix(depth int) string { return threads.Prefix(depth) }

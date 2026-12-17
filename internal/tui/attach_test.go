@@ -55,9 +55,8 @@ func TestPasteTextPreservesLineBreaks(t *testing.T) {
 				press(t, m, pasteKey(m))
 				drain(t, m, m.update(tea.ClipboardMsg{Content: input, Selection: 'c'}))
 			}
-			if got := m.cur.editor.Value(); got != want {
-				t.Fatalf("editor value = %q, want %q", got, want)
-			}
+			got := m.cur.editor.Value()
+			require.Thatf(t, got == want, "editor value = %q, want %q", got, want)
 			noRequest(t, d)
 		})
 	}
@@ -72,9 +71,7 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	typeText(t, m, " and ")
 	press(t, m, pasteKey(m))
 	tb := m.cur
-	if tb.editor.Value() != "see [image1] and @\"/tmp/my notes.txt\" " || len(tb.images) != 1 || tb.session != "" {
-		t.Fatalf("%q %d", tb.editor.Value(), len(tb.images))
-	}
+	require.Thatf(t, tb.editor.Value() == "see [image1] and @\"/tmp/my notes.txt\" " && len(tb.images) == 1 && tb.session == "", "%q %d", tb.editor.Value(), len(tb.images))
 	noRequest(t, d) // pasting starts nothing
 	press(t, m, key(tea.KeyEnter))
 	nextOf(t, d, proto.MethodSessionNew)
@@ -88,9 +85,7 @@ func TestPastedImagesFollowMarkers(t *testing.T) {
 	tb := focusLive(t, m, d, "a") // busy: Enter steers
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m), pasteKey(m))
-	if tb.editor.Value() != "[image1][image2]" {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, tb.editor.Value() == "[image1][image2]", "%q", tb.editor.Value())
 	// Deleting a marker drops its image; the rest is renumbered.
 	tb.editor.SetValue("x [image2] y [image2] [image9]")
 	press(t, m, key(tea.KeyEnter))
@@ -133,9 +128,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	typeText(t, m, " new")
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionPrompt, nil)
-	if tb.editor.Value() != "[image1] old\n\n[image2] new" || len(tb.images) != 2 || tb.images[0] != imgA || tb.images[1] != imgB {
-		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
-	}
+	require.Thatf(t, tb.editor.Value() == "[image1] old\n\n[image2] new" && len(tb.images) == 2 && tb.images[0] == imgA && tb.images[1] == imgB, "%q %v", tb.editor.Value(), tb.images)
 	// A disconnect while sending keeps the images as well.
 	d.on(proto.MethodSessionPrompt, nil)
 	tb.editor.SetValue("[image2] only")
@@ -145,9 +138,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	m.disconnected()
 	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
 	choosePending(t, m, "retrieve")
-	if tb.editor.Value() != "[image1] only" || len(tb.images) != 1 || tb.images[0] != imgB {
-		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
-	}
+	require.Thatf(t, tb.editor.Value() == "[image1] only" && len(tb.images) == 1 && tb.images[0] == imgB, "%q %v", tb.editor.Value(), tb.images)
 	noRequest(t, d)
 }
 
@@ -159,16 +150,12 @@ func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionPrompt, nil)
 	text, sent := referencedImages(tb.editor.Value(), tb.images)
-	if text != "[image1]\n\n[image2]" || len(sent) != 2 || sent[0] != imgA || sent[1] != imgB {
-		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
-	}
+	require.Thatf(t, text == "[image1]\n\n[image2]" && len(sent) == 2 && sent[0] == imgA && sent[1] == imgB, "%q %v", tb.editor.Value(), tb.images)
 	// A plain-text draft already back in the editor is not duplicated.
 	tb.editor.SetValue("same")
 	tb.clearImages()
 	tb.restoreDraft("same", nil)
-	if tb.editor.Value() != "same" {
-		t.Fatalf("%q", tb.editor.Value())
-	}
+	require.Thatf(t, tb.editor.Value() == "same", "%q", tb.editor.Value())
 }
 
 func TestPasteWaitsAndClearDiscards(t *testing.T) {
@@ -179,21 +166,15 @@ func TestPasteWaitsAndClearDiscards(t *testing.T) {
 	typeText(t, m, "hi")
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
-	if tb.editor.Value() != "hi" || !strings.Contains(m.toast.text, "剪贴板") {
-		t.Fatal(tb.editor.Value(), m.toast)
-	}
+	require.That(t, tb.editor.Value() == "hi" && strings.Contains(m.toast.text, "剪贴板"), tb.editor.Value(), m.toast)
 	// The read lands at the caret of Ctrl+V; the caret stays after newer typing.
 	drain(t, m, read)
-	if tb.editor.Value() != "[image1]hi" || tb.editor.CursorOffset() != len("[image1]hi") || tb.pasting != 0 {
-		t.Fatalf("%q %d", tb.editor.Value(), tb.editor.CursorOffset())
-	}
+	require.Thatf(t, tb.editor.Value() == "[image1]hi" && tb.editor.CursorOffset() == len("[image1]hi") && tb.pasting == 0, "%q %d", tb.editor.Value(), tb.editor.CursorOffset())
 	// Clearing drops the attachments and a read still in flight.
 	read = m.update(pasteKey(m))
 	press(t, m, key('c', tea.ModCtrl))
 	drain(t, m, read)
-	if tb.editor.Value() != "" || len(tb.images) != 0 || tb.pasting != 0 {
-		t.Fatalf("%q %d", tb.editor.Value(), len(tb.images))
-	}
+	require.Thatf(t, tb.editor.Value() == "" && len(tb.images) == 0 && tb.pasting == 0, "%q %d", tb.editor.Value(), len(tb.images))
 }
 
 func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
@@ -205,18 +186,14 @@ func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
 	require.That(t, m.termPaste != nil && a.pasting == 0, "no OSC 52 fallback, or send blocked by it")
 	b := focusLive(t, m, d, "b")
 	drain(t, m, m.update(tea.ClipboardMsg{Content: "pasted\x1b[31m", Selection: 'c'}))
-	if a.editor.Value() != "xpasted" {
-		t.Fatalf("%q", a.editor.Value())
-	}
+	require.Thatf(t, a.editor.Value() == "xpasted", "%q", a.editor.Value())
 	require.That(t, b.editor.Value() == "", "pasted into the wrong tab")
 	// An answer nobody waits for, or a late one, is dropped.
 	drain(t, m, m.update(tea.ClipboardMsg{Content: "stray"}))
 	press(t, m, pasteKey(m))
 	m.termPaste.until = time.Now().Add(-time.Second)
 	drain(t, m, m.update(tea.ClipboardMsg{Content: "late"}))
-	if b.editor.Value() != "" || strings.Contains(a.editor.Value(), "stray") {
-		t.Fatal(a.editor.Value(), b.editor.Value())
-	}
+	require.That(t, b.editor.Value() == "" && !strings.Contains(a.editor.Value(), "stray"), a.editor.Value(), b.editor.Value())
 }
 
 func TestImagesStayUnderFrameLimit(t *testing.T) {
@@ -225,20 +202,16 @@ func TestImagesStayUnderFrameLimit(t *testing.T) {
 	big := view.Image{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}
 	stubClipboard(m, ClipboardContent{Images: []view.Image{big}}, ClipboardContent{Images: []view.Image{big}})
 	press(t, m, pasteKey(m), pasteKey(m))
-	if tb.editor.Value() != "[image1]" || len(tb.images) != 1 || !strings.Contains(m.toast.text, "16 MiB") {
-		t.Fatalf("%q %d %q", tb.editor.Value(), len(tb.images), m.toast.text)
-	}
+	require.Thatf(t, tb.editor.Value() == "[image1]" && len(tb.images) == 1 && strings.Contains(m.toast.text, "16 MiB"), "%q %d %q", tb.editor.Value(), len(tb.images), m.toast.text)
 	// Deleting the big image's marker frees its budget for another image.
 	other := view.Image{Data: strings.Repeat("B", 9<<20), MimeType: "image/png"}
 	tb.editor.SetValue("")
 	stubClipboard(m, ClipboardContent{Images: []view.Image{other}})
 	press(t, m, pasteKey(m))
-	if v := tb.editor.Value(); v != "[image2]" {
-		t.Fatalf("%q", v)
-	}
-	if text, sent := referencedImages(tb.editor.Value(), tb.images); text != "[image1]" || len(sent) != 1 || sent[0].Data != other.Data {
-		t.Fatalf("%q %d", text, len(sent))
-	}
+	v := tb.editor.Value()
+	require.Thatf(t, v == "[image2]", "%q", v)
+	text, sent := referencedImages(tb.editor.Value(), tb.images)
+	require.Thatf(t, text == "[image1]" && len(sent) == 1 && sent[0].Data == other.Data, "%q %d", text, len(sent))
 	tb.images = []view.Image{big}
 	// Markers typed by hand can still exceed the limit: the send is refused.
 	tb.images = append(tb.images, big)

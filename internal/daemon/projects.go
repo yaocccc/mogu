@@ -82,10 +82,7 @@ func readProjects(path string) ([]proto.Project, error) {
 	if err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &projects); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if projects == nil {
-		projects = []proto.Project{}
-	}
-	return projects, nil
+	return nonNilJSONSlice(projects), nil
 }
 
 // writeProjects replaces the file atomically, like pi-goui writeFrontendJSON.

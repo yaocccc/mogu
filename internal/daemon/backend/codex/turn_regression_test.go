@@ -121,9 +121,7 @@ func TestCompletedBeforeHistoryVisible(t *testing.T) {
 	rec, err := b.Send(t.Context(), input("one turn"))
 	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
 	stable := waitKind(t, b, driver.HistoryStable)
-	if stable.ItemID == "" || stable.TurnID != rec.TurnID || waitKind(t, b, driver.TurnEnded).TurnID != rec.TurnID || r.count(t, "turn/start") != 1 {
-		t.Fatal("expected one verified turn", stable)
-	}
+	require.That(t, stable.ItemID != "" && stable.TurnID == rec.TurnID && waitKind(t, b, driver.TurnEnded).TurnID == rec.TurnID && r.count(t, "turn/start") == 1, "expected one verified turn", stable)
 }
 
 func TestTurnDiagnosticThenFailedAllowsExplicitSubmit(t *testing.T) {
@@ -156,25 +154,18 @@ events:
 	spans, err := r.d.ReadProjectedSpans(t.Context(), b.src.Key, []driver.Span{{}}, session.TimelinePreparation())
 	require.That(t, err == nil && len(spans) == 1 && spans[0].Err == nil, "cold read", err)
 	raw, _ := json.Marshal(spans)
-	if strings.Contains(string(raw), "SYNTHETIC_PRIVATE_DIAGNOSTIC") || !strings.Contains(string(raw), "MCP tool failed") || !strings.Contains(string(raw), "Codex turn error") {
-		t.Fatal("unsafe or missing diagnostic in cold transcript")
-	}
-	if n := r.count(t, "turn/start"); n != 1 {
-		t.Fatal("unexpected resubmission", n)
-	}
+	require.That(t, !strings.Contains(string(raw), "SYNTHETIC_PRIVATE_DIAGNOSTIC") && strings.Contains(string(raw), "MCP tool failed") && strings.Contains(string(raw), "Codex turn error"), "unsafe or missing diagnostic in cold transcript")
+	n := r.count(t, "turn/start")
+	require.That(t, n == 1, "unexpected resubmission", n)
 	r.config(t, `{}`)
 	next, err := b.Send(t.Context(), input("explicit second"))
-	if err != nil || next.State != driver.Accepted || next.TurnID == rec.TurnID || waitKind(t, b, driver.TurnEnded).Text != "" || r.count(t, "turn/start") != 2 {
-		t.Fatal(next, err)
-	}
+	require.That(t, err == nil && next.State == driver.Accepted && next.TurnID != rec.TurnID && waitKind(t, b, driver.TurnEnded).Text == "" && r.count(t, "turn/start") == 2, next, err)
 }
 
 func TestFilePatchScopeAtApproval(t *testing.T) {
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["file"],"patchBeforeRequest":true}`)
 	ev, ack := pending(t, b)
-	if !strings.Contains(ev.Dialog.Message, "update: "+r.cwd+"/updated.txt") || strings.Contains(ev.Dialog.Message, "example.txt") {
-		t.Fatal(ev.Dialog.Message)
-	}
+	require.That(t, strings.Contains(ev.Dialog.Message, "update: "+r.cwd+"/updated.txt") && !strings.Contains(ev.Dialog.Message, "example.txt"), ev.Dialog.Message)
 	a := keyFor(ev)
 	yes := true
 	a.Confirmed = &yes
@@ -202,14 +193,10 @@ func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
 		ch <- err
 	}()
 	ev := waitKind(t, b, driver.ApprovalRequested)
-	if ev.Dialog.TimeoutMS <= int(b.ackWait.Milliseconds()) || ev.Dialog.TimeoutMS >= 1000 {
-		t.Fatal("incorrect UI TTL", ev.Dialog.TimeoutMS)
-	}
+	require.That(t, ev.Dialog.TimeoutMS > int(b.ackWait.Milliseconds()) && ev.Dialog.TimeoutMS < 1000, "incorrect UI TTL", ev.Dialog.TimeoutMS)
 	checkEnded(t, b, ev)
 	checkACK(t, ch)
-	if r.count(t, "command-denied") != 1 || r.count(t, "turn/start") != 1 || r.count(t, "command-accepted") != 0 {
-		t.Fatal("did not safely expire original request")
-	}
+	require.That(t, r.count(t, "command-denied") == 1 && r.count(t, "turn/start") == 1 && r.count(t, "command-accepted") == 0, "did not safely expire original request")
 }
 
 func TestSlowPreACKDialog(t *testing.T) {
@@ -238,9 +225,8 @@ func TestSlowPreACKDialog(t *testing.T) {
 			case "withdraw", "withdrawMissingACK":
 				require.NoError(t, b.Stop(t.Context()))
 				checkEnded(t, b, ev)
-				if err := b.Answer(t.Context(), a); !errors.Is(err, driver.ErrNotFound) {
-					t.Fatal("withdrawn approval", err)
-				}
+				err := b.Answer(t.Context(), a)
+				require.That(t, errors.Is(err, driver.ErrNotFound), "withdrawn approval", err)
 				require.That(t, r.count(t, "command-accepted")+r.count(t, "command-denied") == 0, "answered withdrawn request")
 			default:
 				if mode == "cancel" {

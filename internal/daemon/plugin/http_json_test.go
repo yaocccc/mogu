@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/require"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -16,20 +17,15 @@ func TestHTTPJSONPayload(t *testing.T) {
 	defer L.Close()
 	body := []byte(`{"session":{},"questions":[{"question":"选一个","options":["X","Y"],"multiSelect":false},{"options":[]}],"timestamp":1753222234567}`)
 	event, err := payloadTable(L, body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	encoded, err := encodePostJSON(event)
 	var got, want any
-	if err != nil || json.Unmarshal(body, &want) != nil || json.Unmarshal(encoded, &got) != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("event round trip: %s (%v)", encoded, err)
-	}
+	require.Thatf(t, err == nil && json.Unmarshal(body, &want) == nil && json.Unmarshal(encoded, &got) == nil && reflect.DeepEqual(got, want), "event round trip: %s (%v)", encoded, err)
 	question := event.RawGetString("questions").(*lua.LTable).RawGetInt(1).(*lua.LTable)
 	out := L.NewTable()
 	out.RawSetString("text", question.RawGetString("question"))
-	if custom, err := encodePostJSON(out); err != nil || string(custom) != `{"text":"选一个"}` {
-		t.Fatalf("custom JSON: %s (%v)", custom, err)
-	}
+	custom, err := encodePostJSON(out)
+	require.Thatf(t, err == nil && string(custom) == `{"text":"选一个"}`, "custom JSON: %s (%v)", custom, err)
 	for _, data := range []string{`[]`, `null`, `{`, `{"field":null}`, strings.Repeat(" ", notify.MaxBody) + `{}`} {
 		if _, err := payloadTable(L, []byte(data)); err == nil {
 			t.Fatal("invalid event accepted")
@@ -63,9 +59,8 @@ func TestHTTPJSONBounds(t *testing.T) {
 	}
 	text := strings.Repeat("x", notify.MaxBody-len(`{"k":""}`))
 	table.RawSetString("k", lua.LString(text))
-	if body, err := encodePostJSON(table); err != nil || len(body) != notify.MaxBody {
-		t.Fatalf("exact size: %d (%v)", len(body), err)
-	}
+	body, err := encodePostJSON(table)
+	require.Thatf(t, err == nil && len(body) == notify.MaxBody, "exact size: %d (%v)", len(body), err)
 	table.RawSetString("k", lua.LString(text+"x"))
 	reject(table)
 
@@ -80,9 +75,8 @@ func TestHTTPJSONBounds(t *testing.T) {
 	reject(shared) // exponential expansion at a legal depth
 	root, wrap := L.NewTable(), L.NewTable()
 	root.RawSetInt(1, deep)
-	if _, err := encodePostJSON(root); err != nil {
-		t.Fatal(err)
-	}
+	_, err = encodePostJSON(root)
+	require.NoError(t, err)
 	wrap.RawSetInt(1, deep)
 	root.RawSetInt(2, wrap)
 	reject(root) // same table, now referenced one level too deep

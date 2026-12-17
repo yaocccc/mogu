@@ -30,9 +30,6 @@ func normalizeDaemonURL(raw string) (string, error) {
 // DaemonBookmarks returns the saved list. A missing file or key is an
 // empty list; a malformed file, key or entry is an error, so callers never
 // overwrite it.
-func DaemonBookmarks() ([]string, error) {
-	return ReadPreferences().DaemonBookmarks()
-}
 func (a Preferences) DaemonBookmarks() ([]string, error) {
 	if a.err != nil {
 		return nil, prefError(a.err)
@@ -60,7 +57,7 @@ func AddDaemonBookmark(raw string) error {
 		return err
 	}
 	return editPreferences(func() error {
-		list, err := DaemonBookmarks()
+		list, err := ReadPreferences().DaemonBookmarks()
 		if err != nil {
 			return err
 		}

@@ -43,9 +43,7 @@ func TestFrameGradientVariesAcrossBothAxes(t *testing.T) {
 			}
 			for _, row := range rows {
 				left[colors.FindString(row)] = true
-				if ansi.StringWidth(row) != 30 || strings.Contains(row, "[48;") || strings.Contains(row, "[0m") {
-					t.Fatal("gradient changed geometry or introduced a background/reset")
-				}
+				require.That(t, ansi.StringWidth(row) == 30 && !(strings.Contains(row, "[48;")) && !(strings.Contains(row, "[0m")), "gradient changed geometry or introduced a background/reset")
 			}
 			require.Thatf(t, len(top) >= 20 && len(left) >= 8, "edge colors are not continuous: horizontal=%d vertical=%d", len(top), len(left))
 		})

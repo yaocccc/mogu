@@ -12,13 +12,9 @@ func TestUserImageProjectionOneRecordOneItem(t *testing.T) {
 	raw := json.RawMessage(`[{"type":"text","text":"你照这个图改 [image1]，然后参考这个图 [image2]"},{"type":"image","data":"PRIVATE_FIRST","mimeType":"image/png"},{"type":"image","data":"PRIVATE_SECOND","mimeType":"image/jpeg"}]`)
 	r := record{id: "user", msg: message{Role: "user", Content: raw}}
 	p := r.project()
-	if len(p.blocks) != 1 {
-		t.Fatalf("user record split into %d blocks", len(p.blocks))
-	}
+	require.Thatf(t, len(p.blocks) == 1, "user record split into %d blocks", len(p.blocks))
 	item := p.blocks[0].item
-	if item.ID != "user/0" || item.Text != "你照这个图改 [image1]，然后参考这个图 [image2]" || len(item.Images) != 2 {
-		t.Fatalf("wrong projection: %+v", item)
-	}
+	require.Thatf(t, item.ID == "user/0" && item.Text == "你照这个图改 [image1]，然后参考这个图 [image2]" && len(item.Images) == 2, "wrong projection: %+v", item)
 	require.That(t, item.Images[0].Data == "PRIVATE_FIRST" && item.Images[1].MimeType == "image/jpeg", "saved image order/data lost")
 	require.That(t, !strings.Contains(item.Text, "PRIVATE_") && string(raw) == string(r.msg.Content), "image leaked or source mutated")
 	require.That(t, r.project() == p, "record projection cache lost")
@@ -48,7 +44,6 @@ func TestLegacyUserImagesKeepInlineOrderAndParagraphs(t *testing.T) {
 		require.That(t, userText(json.RawMessage(tc.content)) == text, "history preview differs from message projection")
 	}
 	raw := json.RawMessage(`[{"type":"text","text":"tool result"},{"type":"image","data":"PRIVATE"}]`)
-	if got := textOf(raw); got != "tool result\n[image]" {
-		t.Fatalf("tool output changed: %q", got)
-	}
+	got := blockText(blocks(raw))
+	require.Thatf(t, got == "tool result\n[image]", "tool output changed: %q", got)
 }

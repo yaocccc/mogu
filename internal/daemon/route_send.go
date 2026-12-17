@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -166,7 +165,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	}
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
-	raw, _ := json.Marshal(v)
+	raw := marshal(v)
 	j := &routeInput{sender: p, v: v, publicInput: v.Text, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
 	if v.LocalRoute {
 		j.op.LocalRoute = true

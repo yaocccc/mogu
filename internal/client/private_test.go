@@ -77,9 +77,7 @@ func TestPrivateAddressPinsPeer(t *testing.T) {
 	if err == nil {
 		resp.Body.Close()
 	}
-	if err == nil || hits.Load() != 0 {
-		t.Fatalf("connected elsewhere: %v hits=%d", err, hits.Load())
-	}
+	require.Thatf(t, err != nil && hits.Load() == 0, "connected elsewhere: %v hits=%d", err, hits.Load())
 	ok := requireExact("10.0.0.5:8888")
 	require.That(t, ok("tcp", "10.0.0.5:8888", nil) == nil && ok("tcp", "[::ffff:10.0.0.5]:8888", nil) == nil, "expected peer refused")
 	for _, p := range []string{"10.0.0.5:8889", "10.0.0.6:8888", "127.0.0.1:8888", "[fd00::1]:8888", "bad"} {

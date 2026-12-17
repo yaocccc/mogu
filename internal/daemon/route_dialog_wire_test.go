@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -62,25 +61,41 @@ func (w *dialogWriter) Answer(ctx context.Context, a driver.Answer) error {
 		return ctx.Err()
 	}
 }
-func newDialogBackend(id string) *dialogBackend {
-	return newDialogBackendKind(id, "fake")
+func (w *wire) singleRouteDialog(h string, timeout time.Duration) proto.Dialog {
+	w.t.Helper()
+	return w.until(h, timeout, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
 }
+
+func waitRouteSignal(t *testing.T, ch <-chan struct{}, timeout time.Duration, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatal(what)
+	}
+}
+
+func (f *dialogBackend) takeAnswer(t *testing.T, details ...any) driver.Answer {
+	t.Helper()
+	select {
+	case a := <-f.answers:
+		return a
+	case <-time.After(2 * time.Second):
+		t.Fatal(details...)
+	}
+	return driver.Answer{}
+}
+
 func newDialogBackendKind(id, kind string) *dialogBackend {
 	return &dialogBackend{drivertest.New(drivertest.Config{Kind: kind, Namespace: id, PublicHistory: []string{"task", "result"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
 }
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()
-	reg, err := driver.NewRegistry(instances...)
-	require.NoError(t, err)
-	s, err := daemon.NewLegacyFixture(daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.LocalHandler())
-	t.Cleanup(func() { s.Close(); srv.Close() })
-	return fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
+	return fixture{}.serve(t, daemon.LegacyTransfers(routeWireConfig(t, cwd, instances...)))
 }
 func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	cwd := t.TempDir()
-	fb := newDialogBackend("test")
+	fb := newDialogBackendKind("test", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})
 	join := func(routes bool) *wire {
 		w := f.connect(t)
@@ -92,8 +107,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 		return w
 	}
 	a, b, reader := join(true), join(true), join(false)
-	var preview proto.ModelsPreviewResult
-	a.call("models.preview", map[string]any{"cwd": cwd}, &preview)
+	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
 	r := preview.Routes[0].RouteID
 	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd})
 	h := opened.Session.Session
@@ -104,11 +118,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fb.Plan("dlg-turn", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
 	submit := a.send("session.submit", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": m.SelectionVersion, "operationId": "dlg-turn", "intent": "next", "text": "perform action"})
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("turn not admitted")
-	}
+	waitRouteSignal(t, entered, 3*time.Second, "turn not admitted")
 	turn := "turn-1"
 	mk := func(id string) driver.Dialog {
 		return driver.Dialog{ID: id, Method: "select", Title: "Command approval", Message: "Run go test in the fixture project only", Options: []string{"Allow this invocation", "Decline"}}
@@ -117,23 +127,15 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 		t.Helper()
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: kind, TurnID: turn, ItemID: "item-7", Dialog: &d}))
 	}
-	dialog := func(w *wire) proto.Dialog {
-		t.Helper()
-		return w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
-	}
+	dialog := func(w *wire) proto.Dialog { return w.singleRouteDialog(h, 2*time.Second) }
 	none := func(w *wire) {
 		w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
 	}
 	take := func(id string) driver.Answer {
 		t.Helper()
-		select {
-		case ans := <-fb.answers:
-			require.That(t, ans.ID == id && ans.Source == writer.Source() && ans.TurnID == turn && ans.ItemID == "item-7", ans)
-			return ans
-		case <-time.After(2 * time.Second):
-			t.Fatal("no native answer", id)
-		}
-		return driver.Answer{}
+		ans := fb.takeAnswer(t, "no native answer", id)
+		require.That(t, ans.ID == id && ans.Source == writer.Source() && ans.TurnID == turn && ans.ItemID == "item-7", ans)
+		return ans
 	}
 	params := func(d proto.Dialog) proto.DialogResponse {
 		return proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[0]}
@@ -169,9 +171,8 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	none(b)
 	close(release)
 	var op proto.OperationStatus
-	if e := a.wait(submit, &op); e != nil || op.State != "accepted" {
-		t.Fatal(op, e)
-	}
+	e := a.wait(submit, &op)
+	require.That(t, e == nil && op.State == "accepted", op, e)
 	// Disconnect preserves an unresolved request but cannot supply a decision.
 	d = mk("file-request")
 	d.Method = "confirm"
@@ -204,9 +205,8 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	d.Message = "allow \u001b[2Jtool"
 	fb.results <- nil
 	emit(driver.ApprovalRequested, d)
-	if ans = take(d.ID); !ans.Cancelled || ans.Confirmed != nil {
-		t.Fatal(ans)
-	}
+	ans = take(d.ID)
+	require.That(t, ans.Cancelled && ans.Confirmed == nil, ans)
 	none(b)
 	// A definitive pre-write failure is offered under a fresh token. Neither an
 	// old client replay nor an ambiguous outcome is an implicit retry.
@@ -235,9 +235,8 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	emit(driver.ApprovalRequested, barrier)
 	dialog(a)
 	fb.results <- driver.ErrAnswerNotWritten
-	if e := b.wait(id, nil); e == nil || e.Code != proto.CodeNotFound {
-		t.Fatal("withdrawn request outcome", e)
-	}
+	e = b.wait(id, nil)
+	require.That(t, e != nil && e.Code == proto.CodeNotFound, "withdrawn request outcome", e)
 	emit(driver.ApprovalEnded, barrier)
 	none(a)
 	d = mk("timeout")
@@ -262,8 +261,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	// not establish resolution of its native request. Do not auto-release.
 	a.fails(proto.CodeBusy, "session.close", map[string]any{"session": h})
 	a.call("session.close", map[string]any{"session": h, "force": true}, nil)
-	var next proto.OperationStatus
-	a.call("session.submit", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": m.SelectionVersion, "operationId": "new-generation", "intent": "next", "text": "second turn"}, &next)
+	next := callResult[proto.OperationStatus](a, "session.submit", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": m.SelectionVersion, "operationId": "new-generation", "intent": "next", "text": "second turn"})
 	writer = <-fb.opened
 	turn = next.NativeReceipt
 	d = mk("native-1")
@@ -302,14 +300,13 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 // segment. The source epoch is no authority to answer that request.
 func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	cwd := t.TempDir()
-	src, dst := newDialogBackend("a"), newDialogBackend("b")
+	src, dst := newDialogBackendKind("a", "fake"), newDialogBackendKind("b", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: dst})
 	sender, answerer := f.connect(t), f.connect(t)
 	for _, w := range []*wire{sender, answerer} {
 		w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 	}
-	var preview proto.ModelsPreviewResult
-	sender.call("models.preview", map[string]string{"cwd": cwd}, &preview)
+	preview := callResult[proto.ModelsPreviewResult](sender, "models.preview", map[string]string{"cwd": cwd})
 	routes := map[string]string{}
 	for _, r := range preview.Routes {
 		routes[r.BackendID] = r.RouteID
@@ -323,9 +320,8 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 		return sender.send("session.submit", map[string]any{"session": h, "routeId": routes[target], "operationId": target, "expectedSelectionVersion": v, "text": txt, "intent": "next"})
 	}
 	var op proto.OperationStatus
-	if err := sender.wait(submit("a", "task", meta.SelectionVersion), &op); err != nil || op.State != "accepted" {
-		t.Fatal(op, err)
-	}
+	err := sender.wait(submit("a", "task", meta.SelectionVersion), &op)
+	require.That(t, err == nil && op.State == "accepted", op, err)
 	require.NoError(t, src.AppendAssistant(sw.Source().Key, op.NativeReceipt, "answer", "result"))
 	require.NoError(t, src.Emit(sw.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 	waitFor(t, 2*time.Second, "confirmed source", func() bool {
@@ -336,16 +332,11 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	dst.Plan("b", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
 	id := submit("b", "new input", pick.SelectionVersion)
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no target send")
-	}
+	waitRouteSignal(t, entered, 3*time.Second, "no target send")
 	dw := <-dst.opened
 	d := driver.Dialog{ID: "42/occurrence-1", Method: "input", Title: "Tool input", Message: "Which fixture file?"}
 	require.NoError(t, dst.Emit(dw.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn-1", ItemID: "input-1", Dialog: &d}))
-	s := answerer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
-	q := s.Meta.Dialogs[0]
+	q := answerer.singleRouteDialog(h, 3*time.Second)
 	require.That(t, q.BindingEpoch == dw.Source().Epoch && q.BindingEpoch != sw.Source().Epoch && q.Message == d.Message, q)
 	choice := "fixture.txt"
 	v := proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &meta.BindingEpoch, Value: &choice}
@@ -361,9 +352,8 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	default:
 	}
 	close(release)
-	if err := sender.wait(id, &op); err != nil || op.State != "accepted" {
-		t.Fatal(op, err)
-	}
+	err = sender.wait(id, &op)
+	require.That(t, err == nil && op.State == "accepted", op, err)
 	if dst.Counts().AcceptedTurns != 1 {
 		t.Fatal(dst.Counts())
 	}

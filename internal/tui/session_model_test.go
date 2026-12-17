@@ -34,9 +34,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 	}
 	s := proto.Snapshot{Revision: 1, Meta: proto.SessionMeta{SessionInfo: info, Thinking: "high"}}
 	r := request{method: proto.MethodSessionSubscribe, tab: x.id, session: x.session}
-	if m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(s)}}) == nil || !x.footer.loading || x.footer.pinned {
-		t.Fatal("expected an automatic lookup with the model panel closed")
-	}
+	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(s)}}) != nil && x.footer.loading && !(x.footer.pinned), "expected an automatic lookup with the model panel closed")
 	if got := ansi.Strip(m.inputFooter(x, 100, 20)); !strings.Contains(got, "加载模型中") {
 		t.Fatal(got)
 	}
@@ -49,12 +47,9 @@ func TestStartupSessionModel(t *testing.T) {
 	require.That(t, m.activate(x) == nil, "duplicate lookup while loading")
 	rows := append(routeRowsFixture(), proto.ModelRoute{RouteID: "cx", Model: "gpt-6.3-astra", Provider: "codex", Available: true})
 	m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: rows})}})
-	if got := ansi.Strip(m.inputFooter(x, 100, 20)); !strings.Contains(got, "gpt-6.3-astra(high)") || x.footer.pinned {
-		t.Fatal(got)
-	}
-	if m.activate(x) != nil || event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &x.snapshot.Meta}) != nil {
-		t.Fatal("repeated lookup for known route")
-	}
+	got := ansi.Strip(m.inputFooter(x, 100, 20))
+	require.That(t, strings.Contains(got, "gpt-6.3-astra(high)") && !(x.footer.pinned), got)
+	require.That(t, m.activate(x) == nil && event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &x.snapshot.Meta}) == nil, "repeated lookup for known route")
 }
 
 func TestStartupSessionModelRebind(t *testing.T) {
@@ -63,9 +58,7 @@ func TestStartupSessionModelRebind(t *testing.T) {
 	meta := x.meta()
 	meta.BindingEpoch++
 	meta.SelectedRoute = "next"
-	if event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &meta}) == nil || !x.footer.loading {
-		t.Fatal("missing lookup after handoff")
-	}
+	require.That(t, event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &meta}) != nil && x.footer.loading, "missing lookup after handoff")
 	m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}})
 	require.That(t, x.footer.loading && x.footer.modelsFor == "", "stale binding replaced the new lookup")
 }
@@ -73,14 +66,11 @@ func TestStartupSessionModelRebind(t *testing.T) {
 func TestStartupSessionModelPreviewFallback(t *testing.T) {
 	m, r := startupSessionModel(t)
 	x := m.cur
-	if m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}}) == nil || !x.footer.previewing {
-		t.Fatal("incomplete live directory should trigger a project preview")
-	}
+	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}}) != nil && x.footer.previewing, "incomplete live directory should trigger a project preview")
 	pv := proto.ModelsPreviewResult{DefaultRoute: "A", Routes: append(routeRowsFixture(), proto.ModelRoute{RouteID: "cx", Model: "astra"})}
 	m.receive(client.Message{Tag: request{method: proto.MethodModelsPreview, tab: x.id, epoch: x.epoch, cwd: x.cwd, action: actFooter}, Frame: proto.Frame{Result: raw(pv)}})
-	if model, _ := m.shownSettings(x); model.ID != "astra" || x.footer.previewing {
-		t.Fatal(model)
-	}
+	model, _ := m.shownSettings(x)
+	require.That(t, model.ID == "astra" && !(x.footer.previewing), model)
 }
 
 func TestStartupSessionModelSelectionChanged(t *testing.T) {
@@ -91,9 +81,7 @@ func TestStartupSessionModelSelectionChanged(t *testing.T) {
 	meta.SelectionVersion++
 	event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &meta})
 	conflict := &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict"}
-	if m.receive(client.Message{Tag: old, Frame: proto.Frame{Error: conflict}}) == nil || !x.footer.loading || x.footer.version == old.version || x.subscribing {
-		t.Fatal("stale selection should refresh the model without resubscribing")
-	}
+	require.That(t, m.receive(client.Message{Tag: old, Frame: proto.Frame{Error: conflict}}) != nil && x.footer.loading && x.footer.version != old.version && !x.subscribing, "stale selection should refresh the model without resubscribing")
 	next := old
 	next.version, next.model = x.footer.version, meta.SelectedRoute
 	m.receive(client.Message{Tag: next, Frame: proto.Frame{Error: &proto.Error{Code: proto.CodeUnavailable}}})
@@ -101,9 +89,8 @@ func TestStartupSessionModelSelectionChanged(t *testing.T) {
 	pv := proto.ModelsPreviewResult{DefaultRoute: "A", Routes: routeRowsFixture()}
 	r := request{method: proto.MethodModelsPreview, tab: x.id, epoch: x.epoch, cwd: x.cwd, action: actFooter}
 	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(pv)}}) == nil && !x.footer.previewing, "missing route caused repeated requests")
-	if got := ansi.Strip(m.inputFooter(x, 100, 20)); !strings.Contains(got, "模型未知") {
-		t.Fatal(got)
-	}
+	got := ansi.Strip(m.inputFooter(x, 100, 20))
+	require.That(t, strings.Contains(got, "模型未知"), got)
 }
 
 func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
@@ -134,9 +121,7 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	drain(t, m, m.activate(m.byHandle(info.Session)))
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionModels, &ref)
-	if ref.Session != info.Session || m.cur.footer.pinned || !strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra(high)") {
-		t.Fatal("wrong startup model", ref)
-	}
+	require.That(t, ref.Session == info.Session && !m.cur.footer.pinned && strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra(high)"), "wrong startup model", ref)
 	noRequest(t, d)
 	drain(t, m, m.activate(m.byHandle(other.Session)))
 	expect(t, d, proto.MethodSessionModels, &ref)

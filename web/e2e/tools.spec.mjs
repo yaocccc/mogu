@@ -8,34 +8,18 @@
 // write call and no codemode script, so those are covered by unit tests.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, shot, poll, Wire } from './helpers.mjs'
+import { browserFixture, send, sendSettled, shot, poll, Wire, newLiveSession } from './helpers.mjs'
 
 const site = browserFixture()
 
 // A second client of the sandbox daemon, for driving the session directly.
 const gap = (page) => page.getByTestId('transcript').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
 
-/** A new session with one finished turn; returns its handle. */
-async function session(page, wire) {
-  const known = new Set((await wire.call('sessions.live', {})).sessions.map((s) => s.session))
-  await page.getByTestId('home').waitFor()
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  let handle = ''
-  for (let i = 0; i < 50 && !handle; i++) {
-    handle = (await wire.call('sessions.live', {})).sessions.map((s) => s.session).find((s) => !known.has(s)) ?? ''
-    if (!handle) await page.waitForTimeout(100)
-  }
-  assert.ok(handle, 'no new session')
-  return handle
-}
-
 test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async () => {
   const { context, page, errors } = await site.open()
   const shots = []
   await page.getByTestId('home').waitFor()
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi')
   // History cards (the fixture's read and bash) are one-line headers.
   const transcript = page.getByTestId('transcript')
   const group = transcript.locator('[data-testid="tool-group"][data-count="2"]').first()
@@ -103,7 +87,7 @@ test('folding above the view does not move what is on screen', async () => {
   const { context, page, errors } = await site.open({ width: 1440, height: 640 })
   try {
   const transcript = page.getByTestId('transcript')
-  const handle = await session(page, wire)
+  const handle = await newLiveSession(page, wire)
   await send(page, '/mogu-worker')
   const card = transcript.getByTestId('worker-card').last()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })

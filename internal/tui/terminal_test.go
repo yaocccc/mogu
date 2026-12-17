@@ -87,7 +87,7 @@ func TestTerminalCommandAndCustomKey(t *testing.T) {
 	m, d := terminalFixture(t)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"mogu.terminal.toggle":"f12"}}`), 0600))
-	_, bindings, err := config.Load()
+	_, bindings, err := config.ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = bindings
 	m.update(key('t', tea.ModCtrl))
@@ -299,9 +299,8 @@ func TestSettingTerminalSize(t *testing.T) {
 	press(t, m, key('['))
 	checkSize(40, 95)
 	require.That(t, m.top() == p && len(m.modals) == 1, "settings did not stay open")
-	if o, _ := p.chosen(); o.value != "terminalHeight" || o.detail != "95%" {
-		t.Fatalf("row %+v", o)
-	}
+	o, _ := p.chosen()
+	require.Thatf(t, o.value == "terminalHeight" && o.detail == "95%", "row %+v", o)
 	rows, _ := m.renderPopup(p, 92, 30)
 	require.That(t, strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "[ ] -/+5%"), "missing adjust hint")
 

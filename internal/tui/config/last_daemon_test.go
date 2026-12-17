@@ -6,13 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestLastDaemonIdentity(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
+	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
 	if key, err := LastDaemon(); err != nil || key != "" {
 		t.Fatalf("initial %q %v", key, err)

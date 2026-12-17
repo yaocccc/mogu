@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -84,11 +85,7 @@ func (q *questionnaire) inputRow() int {
 func (q *questionnaire) tabs() string {
 	labels := make([]string, len(q.Questions))
 	for i, x := range q.Questions {
-		label := x.Label
-		if label == "" {
-			label = fmt.Sprintf(q.lang.Text("Question %d", "问题 %d"), i+1)
-		}
-		label = line(label)
+		label := line(cmp.Or(x.Label, fmt.Sprintf(q.lang.Text("Question %d", "问题 %d"), i+1)))
 		if q.answers[i].Completed {
 			label += " ✓"
 		}
@@ -129,10 +126,7 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 	if q.active == len(q.Questions) {
 		p.message = l.Text("Check your answers; choose a question to change it, or Submit to finish.", "请检查答案；选择问题可返回修改，选择确认提交完成。")
 		for i, x := range q.Questions {
-			a := strings.Join(q.answers[i].Answers, l.Text(", ", "、"))
-			if !q.answers[i].Completed {
-				a = l.Text("not submitted", "未提交")
-			}
+			a := render.Variant(!q.answers[i].Completed, l.Text("not submitted", "未提交"), strings.Join(q.answers[i].Answers, l.Text(", ", "、")))
 			p.options = append(p.options, option{label: fmt.Sprintf(l.Text("%d. %s: %s", "%d. %s：%s"), i+1, x.Question, a)})
 		}
 		p.options = append(p.options, option{label: l.Text("Submit", "确认提交")})
@@ -189,10 +183,7 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	case submit:
 		return m.questSubmit(p)
 	case ch == "left" || ch == "right":
-		count := len(q.Questions)
-		if q.Review || count > 1 {
-			count++
-		}
+		count := len(q.Questions) + render.Variant(q.Review || len(q.Questions) > 1, 1, 0)
 		d := render.Variant(ch == "left", -1, 1)
 		q.active = (q.active + d + count) % count
 		q.note = ""

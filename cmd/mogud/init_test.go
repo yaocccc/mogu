@@ -14,6 +14,8 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestInitDryRun(t *testing.T) {
@@ -35,19 +37,11 @@ func TestInitDryRun(t *testing.T) {
 				t.Fatalf("dry-run: %v, stderr: %s", err, &stderr)
 			}
 			var got, example daemon.FileConfig
-			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
 			data, err := os.ReadFile(filepath.Join("..", "..", "examples", "backends", tc.example))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(data, &example); err != nil {
-				t.Fatal(err)
-			}
-			if got.DefaultBackend != tc.primary || !slices.Equal(got.Backends, example.Backends) {
-				t.Fatalf("unexpected generated configuration: %s", &out)
-			}
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(data, &example))
+			require.Thatf(t, got.DefaultBackend == tc.primary && slices.Equal(got.Backends, example.Backends), "unexpected generated configuration: %s", &out)
 			initAssertMissing(t, state)
 		})
 	}
@@ -71,9 +65,7 @@ func TestInitInteractive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			err := runInit([]string{"--state-dir", state}, strings.NewReader(tc.input), io.Discard, io.Discard)
-			if (err != nil) != tc.wantError {
-				t.Fatalf("unexpected error: %v", err)
-			}
+			require.Thatf(t, (err != nil) == tc.wantError, "unexpected error: %v", err)
 			if tc.primary == "" {
 				initAssertMissing(t, state)
 				return
@@ -90,9 +82,7 @@ func TestInitProtectsExistingState(t *testing.T) {
 			state := filepath.Join(parent, "state")
 			target := filepath.Join(parent, "target")
 			path := filepath.Join(state, proto.DaemonConfigFile)
-			if err := os.Mkdir(state, 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Mkdir(state, 0700))
 			var err error
 			switch kind {
 			case "file":
@@ -102,14 +92,10 @@ func TestInitProtectsExistingState(t *testing.T) {
 			case "public directory":
 				err = os.Chmod(state, 0755)
 			case "directory symlink":
-				if err := os.Rename(state, target); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.Rename(state, target))
 				err = os.Symlink(target, state)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if err := runInit([]string{"--state-dir", state, "--backend", "codex"}, nil, io.Discard, io.Discard); err == nil {
 				t.Fatalf("init accepted %s", kind)
 			}
@@ -133,9 +119,8 @@ func TestInitProtectsExistingState(t *testing.T) {
 func TestInitInvalidFlags(t *testing.T) {
 	for _, args := range [][]string{{"--backend", "unknown"}, {"--backend", "pi", "--default", "codex"}, {"extra"}} {
 		state := filepath.Join(t.TempDir(), "absent")
-		if err := runInit(append([]string{"--state-dir", state}, args...), nil, io.Discard, io.Discard); err == nil {
-			t.Fatalf("accepted %v", args)
-		}
+		err := runInit(append([]string{"--state-dir", state}, args...), nil, io.Discard, io.Discard)
+		require.Thatf(t, err != nil, "accepted %v", args)
 		initAssertMissing(t, state)
 	}
 }
@@ -145,14 +130,10 @@ func TestInitStateDir(t *testing.T) {
 	state := filepath.Join(parent, "from-env")
 	t.Setenv("MOGU_STATE_DIR", state)
 	override := filepath.Join(parent, "from-flag")
-	if err := runInit([]string{"--state-dir", override, "--backend", "pi"}, nil, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, runInit([]string{"--state-dir", override, "--backend", "pi"}, nil, io.Discard, io.Discard))
 	initAssertConfig(t, override, "pi")
 	initAssertMissing(t, state)
-	if err := runInit([]string{"--backend", "codex"}, nil, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, runInit([]string{"--backend", "codex"}, nil, io.Discard, io.Discard))
 	initAssertConfig(t, state, "codex")
 }
 
@@ -172,39 +153,26 @@ func TestInitConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if len(results) != 1 {
-		t.Fatalf("got %d successful initializations, want 1", len(results))
-	}
+	require.Thatf(t, len(results) == 1, "got %d successful initializations, want 1", len(results))
 	initAssertConfig(t, state, <-results)
 }
 
 func initAssertMissing(t *testing.T, path string) {
 	t.Helper()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected no entry at %s: %v", path, err)
-	}
+	_, err := os.Lstat(path)
+	require.Thatf(t, errors.Is(err, os.ErrNotExist), "expected no entry at %s: %v", path, err)
 }
 
 func initAssertConfig(t *testing.T, state, primary string) {
 	t.Helper()
 	for path, want := range map[string]os.FileMode{state: 0700, filepath.Join(state, proto.DaemonConfigFile): 0600} {
 		st, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Mode().Perm() != want {
-			t.Fatalf("mode of %s = %o; want %o", path, st.Mode().Perm(), want)
-		}
+		require.NoError(t, err)
+		require.Thatf(t, st.Mode().Perm() == want, "mode of %s = %o; want %o", path, st.Mode().Perm(), want)
 	}
 	config, err := daemon.LoadConfig(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.DefaultBackend != primary || len(config.Plugins) != 0 {
-		t.Fatalf("unexpected default or plugins: %q, %v", config.DefaultBackend, config.Plugins)
-	}
+	require.NoError(t, err)
+	require.Thatf(t, config.DefaultBackend == primary && len(config.Plugins) == 0, "unexpected default or plugins: %q, %v", config.DefaultBackend, config.Plugins)
 	files, err := os.ReadDir(state)
-	if err != nil || len(files) != 1 || files[0].Name() != proto.DaemonConfigFile {
-		t.Fatalf("unexpected state files: %v, %v", files, err)
-	}
+	require.Thatf(t, err == nil && len(files) == 1 && files[0].Name() == proto.DaemonConfigFile, "unexpected state files: %v, %v", files, err)
 }

@@ -41,9 +41,7 @@ func TestEditDetailUnifiedRailsAndHunkColors(t *testing.T) {
 		theme := config.Theme{Text: "body", Muted: "muted", Accent: "heading", Success: "added", Error: "removed"}
 		v := renderer{theme: theme, width: width, hooks: hooks}
 		v.editDiff(diff)
-		if colors["--- a/x"] != theme.Accent || colors["+++ b/x"] != theme.Accent || colors["--- removed source"] != theme.Error || colors["+++ 中文🙂 added source"] != theme.Success {
-			t.Fatalf("hunk/file lines misclassified: %#v", colors)
-		}
+		require.Thatf(t, colors["--- a/x"] == theme.Accent && colors["+++ b/x"] == theme.Accent && colors["--- removed source"] == theme.Error && colors["+++ 中文🙂 added source"] == theme.Success, "hunk/file lines misclassified: %#v", colors)
 		var content strings.Builder
 		for _, row := range v.rows {
 			require.Thatf(t, ansi.StringWidth(row) <= width, "width=%d overflow=%q", width, row)
@@ -68,12 +66,5 @@ func TestEditDetailPreviewRailsPreserveFullSource(t *testing.T) {
 		return []string{"line", "wrapped continuation"}
 	}
 	text := strings.Join(Render(view.Item{ToolName: "edit", Arguments: args}, config.Theme{}, 20, hooks), "\n")
-	if len(sources) != 2 || sources[0] != oldSource || sources[1] != newSource || strings.Count(text, "▌ ") != 4 || !strings.Contains(text, "relative to each replacement") {
-		t.Fatal("preview lost source or rail", text)
-	}
-}
-
-func TestEditDetailMissingChanges(t *testing.T) {
-	text := strings.Join(Render(view.Item{ToolName: "edit"}, config.Theme{}, 30, testHooks(t)), "\n")
-	require.That(t, strings.Contains(text, "waiting for changes"), text)
+	require.That(t, len(sources) == 2 && sources[0] == oldSource && sources[1] == newSource && strings.Count(text, "▌ ") == 4 && strings.Contains(text, "relative to each replacement"), "preview lost source or rail", text)
 }

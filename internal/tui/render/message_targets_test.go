@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -34,22 +35,17 @@ func TestTranscriptMessageTargets(t *testing.T) {
 			span, _ := d.Span(hit.row)
 			require.Thatf(t, span.Content && hit.start >= span.Start && hit.end <= span.End, "%+v outside body %+v", hit, span)
 			for x := hit.start; x < hit.end; x++ {
-				if got, ok := d.MessageTargetAt(hit.row, x); !ok || got.Text != hit.target || got.CopyOnly {
-					t.Fatalf("bad hit at %+v cell %d: %+v", hit, x, got)
-				}
+				got, ok := d.MessageTargetAt(hit.row, x)
+				require.Thatf(t, ok && got.Text == hit.target && !got.CopyOnly, "bad hit at %+v cell %d: %+v", hit, x, got)
 			}
 		}
 		for target, want := range map[string]string{site: "文档" + site, "my notes/README.md": "file/my%20notes/README.md", path: path, "~/其它/文件.txt": "~/其它/文件.txt"} {
-			if got := displayed[target]; got != want {
-				t.Errorf("width %d target %q: displayed %q, want %q", width, target, got, want)
-			}
+			got := displayed[target]
+			require.Thatf(t, got == want, "width %d target %q: displayed %q, want %q", width, target, got, want)
 		}
-		if len(displayed) != 4 {
-			t.Errorf("unexpected hits: %+v", displayed)
-		}
-		if _, ok := d.MessageTargetAt(0, 0); ok {
-			t.Fatal("frame accepts hits")
-		}
+		require.Thatf(t, len(displayed) == 4, "unexpected hits: %+v", displayed)
+		_, ok := d.MessageTargetAt(0, 0)
+		require.That(t, !ok, "frame accepts hits")
 	}
 }
 
@@ -70,9 +66,8 @@ func TestMessageTargetsRespectHardBreaks(t *testing.T) {
 		d := Document{messageTargets: targets}
 		for y, want := range tc.want {
 			for x := range tc.rows[y] {
-				if hit, ok := d.MessageTargetAt(y, x); ok != (want != "") || hit.Text != want {
-					t.Fatalf("%q row %d cell %d: got %q, want %q", tc.source, y, x, hit.Text, want)
-				}
+				hit, ok := d.MessageTargetAt(y, x)
+				require.Thatf(t, ok == (want != "") && hit.Text == want, "%q row %d cell %d: got %q, want %q", tc.source, y, x, hit.Text, want)
 			}
 		}
 	}
@@ -86,9 +81,8 @@ func TestWrappedMessageTargetPrefersCompletePath(t *testing.T) {
 	d := Document{messageTargets: targets}
 	for y, want := range []string{short, "other.go", "", long, long, long, "", "", long, long, "other.go"} {
 		for x := range ansi.StringWidth(rows[y]) {
-			if hit, ok := d.MessageTargetAt(y, x); ok != (want != "") || hit.Text != want {
-				t.Errorf("row %d cell %d: got %q, want %q", y, x, hit.Text, want)
-			}
+			hit, ok := d.MessageTargetAt(y, x)
+			require.Thatf(t, ok == (want != "") && hit.Text == want, "row %d cell %d: got %q, want %q", y, x, hit.Text, want)
 		}
 	}
 }
@@ -113,25 +107,58 @@ func TestNarrowNoticeRowsKeepHitGeometry(t *testing.T) {
 		for _, hit := range d.messageTargets {
 			displayed += ansi.Cut(rows[hit.row], hit.start, hit.end)
 		}
-		if displayed != path {
-			t.Errorf("width %d: target covers %q, want %q", width, displayed, path)
-		}
-		if len(d.Blocks) != 3 || d.Blocks[0].Start != 1 || d.Blocks[2].End != len(rows)-1 {
-			t.Fatalf("width %d: blocks %+v do not fill the %d-row bubble", width, d.Blocks, len(rows))
-		}
+		require.Thatf(t, displayed == path, "width %d: target covers %q, want %q", width, displayed, path)
+		require.Thatf(t, len(d.Blocks) == 3 && d.Blocks[0].Start == 1 && d.Blocks[2].End == len(rows)-1, "width %d: blocks %+v do not fill the %d-row bubble", width, d.Blocks, len(rows))
 		for i, want := range []string{"thinkingwhy", "thinkingmoresee" + path + "Responseendedwithanerror", "tail"} {
 			b := d.Blocks[i]
 			if i > 0 && b.Start != d.Blocks[i-1].End {
-				t.Errorf("width %d: block %s starts at %d after %d", width, b.ID, b.Start, d.Blocks[i-1].End)
+				t.Fatalf("width %d: block %s starts at %d after %d", width, b.ID, b.Start, d.Blocks[i-1].End)
 			}
 			got := ""
 			for y := b.Start; y < b.End; y++ {
 				span, _ := d.Span(y)
 				got += strings.Join(strings.Fields(ansi.Cut(rows[y], span.Start, span.End)), "")
 			}
-			if got != want {
-				t.Errorf("width %d: block %s covers %q, want %q", width, b.ID, got, want)
-			}
+			require.Thatf(t, got == want, "width %d: block %s covers %q, want %q", width, b.ID, got, want)
 		}
 	}
+}
+
+func TestTranscriptContentSpansExcludeOnlyOuterFrame(t *testing.T) {
+	items := []view.Item{{ID: "u", Role: "user", Text: "user"}, {ID: "a", Role: "assistant", Text: "assistant"}}
+	body := []string{"  │ genuine box text │", "", "    界é👩‍💻"}
+	doc := transcript(items, testTheme(), Options{Width: 60}, func(string, int, config.Theme, bool) markdownBody { return markdownBody{rows: body} })
+	rows := strings.Split(doc.FullText(), "\n")
+	require.Thatf(t, len(rows) == len(allSpans(doc)), "rows=%d spans=%d", len(rows), len(allSpans(doc)))
+	var selected []string
+	for i, span := range allSpans(doc) {
+		if !span.Content {
+			continue
+		}
+		selected = append(selected, ansi.Cut(ansi.Strip(rows[i]), span.Start, span.End))
+	}
+	want := append(append([]string{}, body...), body...)
+	require.Thatf(t, reflect.DeepEqual(selected, want), "content=%q want=%q", selected, want)
+	require.That(t, allSpans(doc)[1].Start > 2, "right-aligned user padding not represented")
+}
+
+func TestTranscriptCachePreservesContentSpans(t *testing.T) {
+	var cache TranscriptCache
+	items := []view.Item{{ID: "u", Role: "user", Text: "hello"}, {ID: "a", Role: "assistant", Text: "world"}}
+	opts := Options{Width: 60}
+	for i := 0; i < 2; i++ {
+		got := cache.Transcript(items, testTheme(), opts)
+		want := Transcript(items, testTheme(), opts)
+		require.Thatf(t, reflect.DeepEqual(allSpans(got), allSpans(want)), "cached spans differ: %+v / %+v", allSpans(got), allSpans(want))
+	}
+}
+
+func allSpans(d Document) []ContentSpan {
+	var out []ContentSpan
+	for i := 0; i < d.LineCount(); i++ {
+		if v, ok := d.Span(i); ok {
+			out = append(out, v)
+		}
+	}
+	return out
 }

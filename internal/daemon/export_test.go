@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
@@ -71,4 +75,38 @@ func (s *Server) ProjectsTemp() string {
 	s.projectsMu.Lock()
 	defer s.projectsMu.Unlock()
 	return s.projectsTemp
+}
+
+func InstallAcceptedWriteFailure(s *Server) { InstallReviewFault(s, "write-failure", "accepted") }
+
+type checkpointFault struct {
+	routeLedger
+	armed atomic.Bool
+}
+
+func (l *checkpointFault) Checkpoint(ctx context.Context, g catalog.Segment, b catalog.Boundary, end uint64) error {
+	if l.armed.CompareAndSwap(true, false) {
+		return errors.New("checkpoint unavailable")
+	}
+	return l.routeLedger.Checkpoint(ctx, g, b, end)
+}
+func InstallCheckpointFailure(s *Server) func() {
+	l := &checkpointFault{routeLedger: s.ledger}
+	s.ledger = l
+	return func() { l.armed.Store(true) }
+}
+
+// DashboardScanner replaces the Dashboard's history scan.
+type DashboardScanner = func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error)
+
+// SetDashboard replaces the scan (nil keeps the real one), the clock (nil
+// keeps time.Now) and the rescan interval for servers created afterwards.
+// Restore after those servers are closed.
+func SetDashboard(scan DashboardScanner, clock func() time.Time, interval time.Duration) (restore func()) {
+	oldScan, oldClock, oldInterval := dashboardScanner, dashboardClock, dashboardInterval
+	dashboardScanner, dashboardInterval = scan, interval
+	if clock != nil {
+		dashboardClock = clock
+	}
+	return func() { dashboardScanner, dashboardClock, dashboardInterval = oldScan, oldClock, oldInterval }
 }

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestAdaptersDoNotImportHostImplementationsOrIO(t *testing.T) {
@@ -38,7 +40,5 @@ func TestAdaptersDoNotImportHostImplementationsOrIO(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 }

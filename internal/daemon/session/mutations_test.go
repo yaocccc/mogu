@@ -26,10 +26,8 @@ func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
 	require.That(t, strings.HasPrefix(string(after), string(before)), "history bytes rewritten")
 	var entry map[string]any
 	require.NoError(t, json.Unmarshal(after[len(before):], &entry))
-	if entry["type"] != "session_info" || entry["parentId"] != "root" || entry["name"] != "新名称 next" || len(entry["id"].(string)) != 8 {
-		t.Fatalf("invalid native entry: %v", entry)
-	}
-	read, err := ReadFile(path)
+	require.Thatf(t, entry["type"] == "session_info" && entry["parentId"] == "root" && entry["name"] == "新名称 next" && len(entry["id"].(string)) == 8, "invalid native entry: %v", entry)
+	read, err := readEntriesFile(path)
 	require.NoError(t, err)
 	var decoded struct {
 		LeafID string `json:"leafId"`

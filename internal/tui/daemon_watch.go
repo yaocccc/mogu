@@ -165,14 +165,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		return nil
 	}
 	switch {
-	case v.info.Protocol != 0 && v.info.Protocol != proto.Version:
-		m.stopWatch(key)
-		m.watches[key] = &daemonWatch{item: w.item, incompatible: true}
-		return nil
-	case v.refused:
+	case v.refused || v.info.Protocol != 0 && v.info.Protocol != proto.Version:
 		// A refusal is unauthenticated. Stop retrying, but retain the credential.
 		m.stopWatch(key)
-		m.watches[key] = &daemonWatch{item: w.item, refused: true}
+		m.watches[key] = &daemonWatch{item: w.item, refused: v.refused, incompatible: !v.refused}
 		return nil
 	case v.conn == nil:
 		return m.startWatch(w.item, min(15*time.Second, max(time.Second, 2*w.retry)))

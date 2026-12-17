@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NoticeCodes } from '@/protocol/types'
-import { cleanText, goFixed, localizedNotice, noticeFacts, noticeLevel, noticeText, plainLine } from '../notice'
+import { cleanText, plainLine } from '@/lib/format'
+import { goFixed, localizedNotice, noticeFacts, noticeLevel, noticeText } from '../notice'
 import { extensionStatuses, plainKeepSpaces, widgetLines } from '../extension'
 
 describe('localized notices', () => {

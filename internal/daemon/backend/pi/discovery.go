@@ -257,7 +257,7 @@ func (d *Driver) walkFiles(ctx context.Context, cursor string, visit func(string
 	}
 	return nil
 }
-func (d *Driver) discoveryPage(ctx context.Context, cursor string) (driver.Page, error) {
+func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, error) {
 	var out driver.Page
 	last := ""
 	e := d.walkFiles(ctx, cursor, func(rel string, _ fs.DirEntry) error {

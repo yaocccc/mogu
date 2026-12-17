@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,9 +97,7 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 		owned = &piOwnedCatalog{c: c, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
 		live = owned
 	} else if w != nil {
-		if h.routes.writerInstance != "" {
-			instance = h.routes.writerInstance
-		}
+		instance = cmp.Or(h.routes.writerInstance, instance)
 		live = w
 	}
 	h.ops.Go(func() {

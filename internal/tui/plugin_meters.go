@@ -190,10 +190,7 @@ func (m *Model) dashboardMeterPopup(r *render.DashboardMeter) (rows []string, x,
 	rows, h.top = render.PlanUsageFrameIn(m.tr(c.Title, cmp.Or(c.TitleZh, c.Title)), render.PluginMeters(c.Meters, now),
 		width, max(above, below), h.top, m.opts.Theme, render.PluginDetails(c.Details, now)...)
 	x = l.mainX + min(r.X, l.mainW-width)
-	y = end
-	if above > below {
-		y = start - len(rows)
-	}
+	y = render.Variant(above > below, start-len(rows), end)
 	return rows, x, y, len(rows) != 0
 }
 

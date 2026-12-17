@@ -1,9 +1,13 @@
 package pi
 
 import (
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPiSettleAfterAgentEnd(t *testing.T) {
@@ -11,12 +15,10 @@ func TestPiSettleAfterAgentEnd(t *testing.T) {
 	run.translate([]byte(`{"type":"agent_start"}`))
 	run.translate([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`))
 	// Post-processing and queued input may still be active at agent_end.
-	if ev, emitted := run.translate([]byte(`{"type":"agent_end"}`)); emitted && ev.Kind == driver.TurnEnded {
-		t.Fatal("agent_end consumed the unkeyed turn before agent_settled")
-	}
-	if ev, emitted := run.translate([]byte(`{"type":"agent_settled"}`)); !emitted || ev.Kind != driver.TurnEnded || ev.TurnID != "" || ev.Text != "turn_failed" || ev.Outcome != driver.TurnInterrupted {
-		t.Fatal("settled lost the aborted turn", ev)
-	}
+	ev, emitted := run.translate([]byte(`{"type":"agent_end"}`))
+	require.That(t, !emitted || ev.Kind != driver.TurnEnded, "agent_end consumed the unkeyed turn before agent_settled")
+	ev, emitted = run.translate([]byte(`{"type":"agent_settled"}`))
+	require.That(t, emitted && ev.Kind == driver.TurnEnded && ev.TurnID == "" && ev.Text == "turn_failed" && ev.Outcome == driver.TurnInterrupted, "settled lost the aborted turn", ev)
 }
 
 func TestPiSettledEvidence(t *testing.T) {
@@ -36,23 +38,30 @@ func TestPiSettledEvidence(t *testing.T) {
 	} {
 		run.translate([]byte(`{"type":"agent_start"}`))
 		for _, msg := range tc.messages {
-			if ev, _ := run.translate([]byte(msg)); ev.Kind == driver.TurnEnded {
-				t.Fatal("premature end", ev)
-			}
+			ev, _ := run.translate([]byte(msg))
+			require.That(t, ev.Kind != driver.TurnEnded, "premature end", ev)
 		}
 		ev, ok := run.translate([]byte(`{"type":"agent_settled"}`))
-		if !ok || ev.Outcome != tc.want || (ev.Text != "") != (tc.want == driver.TurnFailed) {
-			t.Fatalf("got %+v, want outcome %q", ev, tc.want)
-		}
+		require.Thatf(t, ok && ev.Outcome == tc.want && (ev.Text != "") == (tc.want == driver.TurnFailed), "got %+v, want outcome %q", ev, tc.want)
 	}
 }
 
 func TestPiAssistantText(t *testing.T) {
 	msg := []byte(`{"message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"toolCall","text":"args"},{"type":"text","text":"answer"}]}}`)
-	if got := AssistantText(msg); got != "answer" {
-		t.Fatal(got)
+	got := AssistantText(msg)
+	require.That(t, got == "answer", got)
+	require.That(t, AssistantText([]byte(`{"message":{"role":"toolResult","content":"secret"}}`)) == "", "tool output emitted")
+}
+
+func TestLargeFrameIsNotTerminalEvidence(t *testing.T) {
+	var run runEvents
+	run.translate([]byte(`{"type":"agent_start"}`))
+	for _, loss := range []error{rpc.ErrFrameTooLarge, rpc.ErrInvalidFrame} {
+		e, ok, err := run.translateFrame(rpc.Event{Err: loss})
+		require.Thatf(t, err == nil && ok && e.Kind == driver.TurnDiagnostic && e.Text == loss.Error() && e.Dialog == nil && run.active, "lost frame: %+v %v", e, err)
 	}
-	if AssistantText([]byte(`{"message":{"role":"toolResult","content":"secret"}}`)) != "" {
-		t.Fatal("tool output emitted")
-	}
+	e, ok, err := run.translateFrame(rpc.Event{Data: []byte(`{"type":"agent_settled","aborted":true}`)})
+	require.Thatf(t, err == nil && ok && e.Kind == driver.TurnEnded && e.Outcome == driver.TurnInterrupted, "subsequent settlement: %+v %v", e, err)
+	_, _, err = run.translateFrame(rpc.Event{Err: io.ErrUnexpectedEOF})
+	require.Thatf(t, errors.Is(err, io.ErrUnexpectedEOF), "stream error swallowed: %v", err)
 }

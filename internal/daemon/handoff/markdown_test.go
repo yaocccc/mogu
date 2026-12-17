@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func public(role, text string) Record {
@@ -28,9 +30,7 @@ func TestMarkdownPublicConversation(t *testing.T) {
 	current := "  检查工作区\n\n\t原样保留\n"
 	got, err := Markdown(records, current, 4096)
 	want := introduction + userHeading + "第一个任务\n\n" + assistantHeading + code + "\n\n" + assistantHeading + "Authorization: [redacted]\n\n" + assistantHeading + "Output: \n```\nAPI_KEY=[redacted]\n```\n\n" + userHeading + "![图]([image omitted])\n\n" + request + current
-	if err != nil || got != want {
-		t.Fatalf("unexpected handoff %q, %v", got, err)
-	}
+	require.Thatf(t, err == nil && got == want, "unexpected handoff %q, %v", got, err)
 }
 
 func TestMarkdownDisclosureBeforeCropping(t *testing.T) {
@@ -41,20 +41,16 @@ func TestMarkdownDisclosureBeforeCropping(t *testing.T) {
 		{public("user", "bad\x1bcontrol"), UnsafeText},
 		{Record{Role: "user", Required: true, Text: "HIDDEN"}, ErrEvidence},
 	} {
-		if got, err := Markdown([]Record{tc.r}, "now", 500); got != "" || err != tc.err {
-			t.Fatal("disclosed private text", err)
-		}
+		got, err := Markdown([]Record{tc.r}, "now", 500)
+		require.That(t, got == "" && err == tc.err, "disclosed private text", err)
 	}
 	for _, text := range []string{strings.Repeat("example ", 500) + "API_KEY=HIDDEN", "mysql -p [redacted]HIDDEN"} {
 		got, err := Markdown([]Record{public("user", text)}, "now", 500)
-		if err != nil || strings.Contains(got, "HIDDEN") || !strings.HasSuffix(got, request+"now") || len(got) > 503 {
-			t.Fatal("sensitive history must be sanitized before cropping without blocking", err)
-		}
+		require.That(t, err == nil && !strings.Contains(got, "HIDDEN") && strings.HasSuffix(got, request+"now") && len(got) <= 503, "sensitive history must be sanitized before cropping without blocking", err)
 	}
 	// Explicit current input is not a copy of historical content.
-	if got, err := Markdown(nil, "API_KEY=latest", 500); err != nil || !strings.HasSuffix(got, request+"API_KEY=latest") {
-		t.Fatal("changed latest request", err)
-	}
+	got, err := Markdown(nil, "API_KEY=latest", 500)
+	require.That(t, err == nil && strings.HasSuffix(got, request+"API_KEY=latest"), "changed latest request", err)
 }
 
 func TestMarkdownChainedWithoutSource(t *testing.T) {
@@ -64,30 +60,21 @@ func TestMarkdownChainedWithoutSource(t *testing.T) {
 		public("assistant", "done"),
 	}
 	body, err := Markdown(first, "复查一下", 4096)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, latest := range []string{"再测试", "记录结果", "继续"} {
 		body, err = Markdown([]Record{public("user", body), public("assistant", "ok")}, latest, 4096)
-		if err != nil || strings.Count(body, introduction) != 1 || strings.Count(body, "原始约束") != 1 || strings.Contains(body, "demo") || !strings.Contains(body, "mysql -p [redacted] ping") || !strings.HasSuffix(body, request+latest) {
-			t.Fatal("incorrect nested handoff", err, body)
-		}
+		require.That(t, err == nil && strings.Count(body, introduction) == 1 && strings.Count(body, "原始约束") == 1 && !strings.Contains(body, "demo") && strings.Contains(body, "mysql -p [redacted] ping") && strings.HasSuffix(body, request+latest), "incorrect nested handoff", err, body)
 	}
 	for _, text := range []string{"复查一下", "再测试", "记录结果"} {
-		if strings.Count(body, userHeading+text+"\n\n") != 1 {
-			t.Fatal("lost prior current request", body)
-		}
+		require.That(t, strings.Count(body, userHeading+text+"\n\n") == 1, "lost prior current request", body)
 	}
-	if strings.Count(body, "\n"+assistantHeading) != 4 || strings.Count(body, "\n"+request) != 1 {
-		t.Fatal("misinterpreted user headings", body)
-	}
+	require.That(t, strings.Count(body, "\n"+assistantHeading) == 4 && strings.Count(body, "\n"+request) == 1, "misinterpreted user headings", body)
 }
 
 func TestMarkdownBudget(t *testing.T) {
 	images := []Record{public("user", ""), public("assistant", strings.Repeat("图片说明", 100))}
-	if got, err := Markdown(images, "", 400); err != nil || len(got) > 400 || !strings.Contains(got, assistantHeading+"图片说明") || !strings.HasSuffix(got, request) {
-		t.Fatal("lost the response to an image-only request", err, got)
-	}
+	got, err := Markdown(images, "", 400)
+	require.That(t, err == nil && len(got) <= 400 && strings.Contains(got, assistantHeading+"图片说明") && strings.HasSuffix(got, request), "lost the response to an image-only request", err, got)
 	rows := []Record{
 		public("user", "原始任务"),
 		public("assistant", strings.Repeat("large old reply\n", 100)),
@@ -98,29 +85,20 @@ func TestMarkdownBudget(t *testing.T) {
 	}
 	want := introduction + omission + userHeading + "原始任务\n\n" + userHeading + "保留原有接口\n\n" + userHeading + "复查\n\n" + assistantHeading + "通过\n\n" + request
 	current := strings.Repeat("新", 200)
-	got, err := Markdown(rows, current, len(want))
-	if err != nil || got != want+current {
-		t.Fatal("lost prioritized history", err, got)
-	}
+	got, err = Markdown(rows, current, len(want))
+	require.That(t, err == nil && got == want+current, "lost prioritized history", err, got)
 	next, err := Markdown([]Record{public("user", got), public("assistant", "本轮已完成")}, "继续", 420)
-	if err != nil || strings.Count(next, introduction) != 1 || strings.Count(next, omission) != 1 || !strings.Contains(next, "原始任务") || !strings.Contains(next, "本轮已完成") || !strings.HasSuffix(next, request+"继续") || len(next) > 420+len("继续") {
-		t.Fatal("could not reuse the cropped conversation", err, next)
-	}
+	require.That(t, err == nil && strings.Count(next, introduction) == 1 && strings.Count(next, omission) == 1 && strings.Contains(next, "原始任务") && strings.Contains(next, "本轮已完成") && strings.HasSuffix(next, request+"继续") && len(next) <= 420+len("继续"), "could not reuse the cropped conversation", err, next)
 	rows[0].Text += strings.Repeat("很长", 100)
 	for budget := 0; budget < 640; budget += 7 {
 		got, err := Markdown(rows, current, budget)
 		if err == ErrBudget && got == "" && budget < 360 {
 			continue
 		}
-		if err != nil || len(got)-len(current) > budget || !utf8.ValidString(got) || !strings.HasSuffix(got, request+current) {
-			t.Fatalf("budget %d, length %d, %v", budget, len(got), err)
-		}
-		if again, e := Markdown(rows, current, budget); e != nil || got != again {
-			t.Fatal("unstable crop", e)
-		}
-		if budget >= 440 && (!strings.Contains(got, "原始任务") || !strings.Contains(got, userHeading+"复查\n\n"+assistantHeading+"通过")) {
-			t.Fatal("missing recent exchange", got)
-		}
+		require.Thatf(t, err == nil && len(got)-len(current) <= budget && utf8.ValidString(got) && strings.HasSuffix(got, request+current), "budget %d, length %d, %v", budget, len(got), err)
+		again, e := Markdown(rows, current, budget)
+		require.That(t, e == nil && got == again, "unstable crop", e)
+		require.That(t, budget < 440 || strings.Contains(got, "原始任务") && strings.Contains(got, userHeading+"复查\n\n"+assistantHeading+"通过"), "missing recent exchange", got)
 	}
 }
 
@@ -135,9 +113,7 @@ func TestHandoffPrivacyPreservesDiscussion(t *testing.T) {
 		"go test \\\n  -p 1 ./... && \\\r\n  ssh -p 2222 example.org",
 	} {
 		got, err := Markdown([]Record{public("user", value), public("assistant", value)}, "continue", 4096)
-		if err != nil || strings.Count(got, value) != 2 || strings.Contains(got, "[redacted]") {
-			t.Fatal("ordinary discussion changed", err, got)
-		}
+		require.That(t, err == nil && strings.Count(got, value) == 2 && !strings.Contains(got, "[redacted]"), "ordinary discussion changed", err, got)
 	}
 }
 

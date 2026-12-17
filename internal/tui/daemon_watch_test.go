@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,16 @@ func watchStep(t *testing.T, cmd tea.Cmd) watchMsg {
 	}
 }
 
+// watchClosed fails with why unless v's connection closes within a second.
+func watchClosed(t *testing.T, v watchMsg, why string) {
+	t.Helper()
+	select {
+	case <-v.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal(why)
+	}
+}
+
 func TestMultiDaemonActive(t *testing.T) {
 	m, a := wideFixture(t)
 	m.setLanguage(i18n.English)
@@ -62,10 +73,10 @@ func TestMultiDaemonActive(t *testing.T) {
 	b.on(proto.MethodClientEnableFeatures, func(f proto.Frame) (any, *proto.Error) {
 		return proto.ClientFeatures{Features: features}, nil
 	})
-	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	b.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var ref proto.SessionRef
-		_ = jsonUnmarshal(f.Params, &ref)
+		_ = json.Unmarshal(f.Params, &ref)
 		s := snapshot(ref.Session)
 		s.Meta.LogicalID, s.Meta.Title = row.LogicalID, row.Title
 		return s, nil
@@ -137,7 +148,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return list, nil })
 	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		var q proto.SessionsListParams
-		_ = jsonUnmarshal(f.Params, &q)
+		_ = json.Unmarshal(f.Params, &q)
 		if q.Cursor == "more-b" {
 			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{{Name: "Older B", File: "/project/older-b.jsonl"}}}, nil
 		}
@@ -160,9 +171,8 @@ func TestMultiDaemonActive(t *testing.T) {
 	mustContain(t, m, "New note B")
 	mustNotContain(t, m, "Parked B")
 	// The browsed workspace's footer comes from its own daemon, not A's.
-	if _, meters := m.footerMeters(); len(meters) != 1 || meters[0].RemainingPercent != 77 || m.info.PluginFooter != nil {
-		t.Fatalf("workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
-	}
+	_, meters := m.footerMeters()
+	require.Thatf(t, len(meters) == 1 && meters[0].RemainingPercent == 77 && m.info.PluginFooter == nil, "workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
 	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
 	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)
@@ -217,7 +227,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	// The replacement daemon has the same endpoint and a new process
 	// identity. Returning to the workspace still resolves by logical ID.
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project", Features: features}}, nil, &targets)
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	b.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
 		s := row
 		s.Session = "fresh"
@@ -231,11 +241,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	expect(t, b, proto.MethodSessionSubscribe, &ref)
 	require.That(t, opened.LogicalID == "shared" && ref.Session == "fresh" && m.cur == bee && bee.ready && m.daemonKey() == url && m.form == nil)
 	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && m.sideChoices().open[0] == original)
-	select {
-	case <-first.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("watch still connected after foreground attach")
-	}
+	watchClosed(t, first, "watch still connected after foreground attach")
 	require.That(t, m.handle(update) == nil && m.cur.session == "fresh")
 	// On the next visit, deleting a bookmark releases the parked feed.
 	m.manualPump = false
@@ -249,11 +255,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyDown), key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter), key('y'))
 	require.That(t, m.watches[url] == nil && m.parked[url] == nil && m.handle(resumed) == nil && len(m.sideChoices().open) == 2)
-	select {
-	case <-resumed.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("deleting the daemon did not stop its watch")
-	}
+	watchClosed(t, resumed, "deleting the daemon did not stop its watch")
 }
 
 func TestActiveKeepsWorkspace(t *testing.T) {
@@ -265,12 +267,10 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	require.NoError(t, config.SetDaemonAlias(keyA, "Host A"))
 	require.NoError(t, config.AddVerifiedDaemon(keyB, "Host B", switchCredential, true))
 	for d, cwd := range map[*fakeDaemon]string{a: "/project", b: "/bee"} {
-		d.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-			return proto.SessionsLive{}, nil
-		})
+		d.on(proto.MethodSessionsLive, liveRows())
 		d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
 			var ref proto.SessionRef
-			_ = jsonUnmarshal(f.Params, &ref)
+			_ = json.Unmarshal(f.Params, &ref)
 			s := snapshot(ref.Session)
 			s.Meta.Cwd, s.Meta.Title = cwd, "Chat "+cwd
 			return s, nil
@@ -393,10 +393,8 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	nowB := time.Now().Add(-time.Hour)
 	infos := map[string]proto.DaemonInfo{url: {Now: nowB.UnixMilli()}}
 	switchConnect(m, infos, nil, &targets)
-	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "s", LogicalID: "id", Status: proto.StatusWorking,
-			WorkingStartedAt: nowB.Add(-time.Minute).UnixMilli()}}}, nil
-	})
+	b.on(proto.MethodSessionsLive, liveRows(proto.SessionInfo{Session: "s", LogicalID: "id", Status: proto.StatusWorking,
+		WorkingStartedAt: nowB.Add(-time.Minute).UnixMilli()}))
 	require.NoError(t, config.AddVerifiedDaemon(url, "", switchCredential, true))
 	it := daemonItem{key: url, url: url, saved: true, ready: true}
 	require.That(t, m.startWatch(it, 0) == nil)
@@ -419,11 +417,7 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	require.That(t, m.watches[url].online && elapsed() == "1m10s", "reconnect should remeasure skew without restarting the run")
 	m.stopWatch(it.key)
 	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
-	select {
-	case <-v.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("stopping the monitor did not close connection")
-	}
+	watchClosed(t, v, "stopping the monitor did not close connection")
 	_, rejected := newGuardedDaemon(t)
 	require.NoError(t, config.AddVerifiedDaemon(rejected, "", switchCredential, true))
 	m.parked[rejected] = &daemonScope{key: rejected, url: rejected, visited: true}
@@ -438,19 +432,11 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
-	select {
-	case <-v.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("re-pairing did not stop the old watch")
-	}
+	watchClosed(t, v, "re-pairing did not stop the old watch")
 	require.That(t, m.daemonKey() == url && m.conn != nil && targets[len(targets)-1].Token == testCredential)
 	require.That(t, m.watches[rejected] != nil && m.watches[rejected].refused)
 	v = watchStep(t, m.startWatch(m.parked[m.startKey].item(), 0))
 	m.handle(v)
 	cancel()
-	select {
-	case <-v.conn.Done():
-	case <-time.After(time.Second):
-		t.Fatal("watch outlived application")
-	}
+	watchClosed(t, v, "watch outlived application")
 }

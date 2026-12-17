@@ -58,9 +58,8 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	require.NoError(t, e)
 	scan := NewScanner(r, s, nil)
 	e = scan.scan(ctx, i, nil, func() {})
-	if ce := s.Close(); e != nil || ce != nil {
-		t.Fatal(e, ce)
-	}
+	ce := s.Close()
+	require.That(t, e == nil && ce == nil, e, ce)
 	s = testStore(t, path)
 	scan = NewScanner(r, s, nil)
 	d.page = func(context.Context, string) (driver.Page, error) { return driver.Page{}, nil }
@@ -68,16 +67,14 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	d.probe = func(context.Context, driver.NativeKey) error { probes++; return driver.ErrNotFound }
 	for _, other := range []string{"", "different"} {
 		d.fingerprint = other
-		if e := scan.scan(ctx, i, nil, func() { t.Fatal("replacement mutated the list") }); !errors.Is(e, driver.ErrHistory) || probes != 0 {
-			t.Fatal(other, probes, e)
-		}
+		e := scan.scan(ctx, i, nil, func() { t.Fatal("replacement mutated the list") })
+		require.That(t, errors.Is(e, driver.ErrHistory) && probes == 0, other, probes, e)
 	}
 	l, e := s.Resolve(ctx, m.Key)
 	require.NoError(t, e)
 	ms, e := s.Members(ctx, l.ID)
 	require.That(t, e == nil && len(ms) == 1 && ms[0].Availability == "available", ms, e)
 	d.fingerprint = "original"
-	if e := scan.scan(ctx, i, nil, func() {}); e != nil || probes != 1 {
-		t.Fatal("confirmed absence after restoration", probes, e)
-	}
+	e = scan.scan(ctx, i, nil, func() {})
+	require.That(t, e == nil && probes == 1, "confirmed absence after restoration", probes, e)
 }

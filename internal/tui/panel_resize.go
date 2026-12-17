@@ -1,6 +1,9 @@
 package tui
 
-import tea "charm.land/bubbletea/v2"
+import (
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/tui/render"
+)
 
 // Panel resizing is ported from pi-goui internal/core/ui/panel_resize.go
 // (MIT, Copyright (c) 2026 cavaldos): pressing the left button on the
@@ -73,10 +76,8 @@ func (m *Model) resizeEdge(x, y int) (detail, ok bool) {
 		return true, true
 	}
 	if l.sideW > 0 {
-		edge := m.sideX() // a right sidebar's divider is its first column
-		if m.sideLeft() {
-			edge = l.sideW - 1
-		}
+		// A right sidebar's divider is its first column.
+		edge := render.Variant(m.sideLeft(), l.sideW-1, m.sideX())
 		if x == edge {
 			return false, true
 		}
@@ -155,19 +156,12 @@ func (m *Model) resizeValid() bool {
 	if full {
 		return false
 	}
-	if r.isDetail {
-		return detail > 0
-	}
-	return side > 0
+	return render.Variant(r.isDetail, detail, side) > 0
 }
 
 // finishResize ends the gesture; the next frame reflows at the new widths.
 func (m *Model) finishResize() {
-	if !m.resize.dragging {
-		return
-	}
-	m.resize.dragging = false
-	m.resize.tab = 0
+	m.resize.dragging, m.resize.tab = false, 0
 }
 
 // resizing reports whether a divider is being dragged.

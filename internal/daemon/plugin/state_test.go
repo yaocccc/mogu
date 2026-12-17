@@ -37,11 +37,9 @@ const withState = `return {id="memo", setup=function(m)
 end}`
 
 func TestPluginStateCommit(t *testing.T) {
-	dir := t.TempDir()
+	m, dir := newTestManager(t)
 	write(t, dir, "memo.lua", withState)
 	write(t, dir, "other.lua", strings.Replace(withState, "memo", "other", 1))
-	m := New(dir, nil)
-	defer m.Close()
 	ids := []string{"memo", "other"}
 	require.NoError(t, m.Reload(ids))
 	path := filepath.Join(dir, stateDirectory, "memo.json")

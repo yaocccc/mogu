@@ -81,9 +81,7 @@ func TestMultiBackendPiFixedBoundary(t *testing.T) {
 	lines := []any{hdr("seed-id", f.cwd), rec("a", "", "one"), rec("b", "a", "two"), rec("c", "a", "other branch")}
 	write(t, f.file, lines...)
 	active, err := f.d.ReadHistory(ctx, f.k, driver.Span{})
-	if err != nil || active.Through != "c" || len(active.Records) != 2 || active.Records[1].Text != "other branch" {
-		t.Fatalf("active branch: %+v %v", active, err)
-	}
+	require.Thatf(t, err == nil && active.Through == "c" && len(active.Records) == 2 && active.Records[1].Text == "other branch", "active branch: %+v %v", active, err)
 	span := driver.Span{After: "a", Through: "b"}
 	sealed, err := f.d.ReadHistory(ctx, f.k, span)
 	require.That(t, err == nil && len(sealed.Records) == 1 && sealed.Records[0].Text == "two", sealed, err)
@@ -97,9 +95,8 @@ func TestMultiBackendPiFixedBoundary(t *testing.T) {
 	require.That(t, err == nil && changed.Fingerprint != sealed.Fingerprint, "ancestor edit undetected", err)
 	for _, n := range []any{rec("e", "missing", "gap"), rec("e", "e", "loop"), rec("b", "c", "duplicate")} {
 		write(t, f.file, append(lines, n)...)
-		if _, err := f.d.ReadHistory(ctx, f.k, driver.Span{}); !errors.Is(err, driver.ErrHistory) {
-			t.Fatal("invalid chain accepted", err)
-		}
+		_, err := f.d.ReadHistory(ctx, f.k, driver.Span{})
+		require.That(t, errors.Is(err, driver.ErrHistory), "invalid chain accepted", err)
 	}
 }
 func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
@@ -114,22 +111,18 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 	}
 	require.NoError(t, os.Rename(f.file, f.file+".old"))
 	write(t, f.file, hdr("seed-id", f.cwd), rec("a", "", "replacement"))
-	if err := open(f.k); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("replaced inode accepted", err)
-	}
+	err := open(f.k)
+	require.That(t, errors.Is(err, driver.ErrHistory), "replaced inode accepted", err)
 	bad := f.k
 	bad.Discriminator = "fake:../outside.jsonl"
-	if _, err := f.d.ReadHistory(ctx, bad, driver.Span{}); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal(err)
-	}
+	_, err = f.d.ReadHistory(ctx, bad, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
 	require.NoError(t, os.Remove(f.file))
 	require.NoError(t, os.Symlink(f.file+".old", f.file))
-	if err := open(f.k); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("symlink accepted", err)
-	}
-	if _, err := os.Stat(filepath.Join(f.root, "wire.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("failed validation started Pi", err)
-	}
+	err = open(f.k)
+	require.That(t, errors.Is(err, driver.ErrHistory), "symlink accepted", err)
+	_, err = os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, errors.Is(err, os.ErrNotExist), "failed validation started Pi", err)
 }
 func TestPluginSnapshotLiveBinding(t *testing.T) {
 	f := setup(t)
@@ -226,9 +219,8 @@ func TestMultiBackendPiColdModelsAndGuardedSend(t *testing.T) {
 	require.That(t, err == nil && len(models) == 1 && models[0].Provider == "local", models, err)
 	cfg := ReadPreviewConfig(f.d.cfg.AgentDir, f.cwd)
 	require.That(t, cfg.defaultProvider == "", "preview followed project symlink")
-	if _, err := os.Stat(filepath.Join(f.root, "wire.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("preview spawned Pi", err)
-	}
+	_, err = os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, errors.Is(err, os.ErrNotExist), "preview spawned Pi", err)
 	req := driver.OpenRequest{Resume: &f.k, CWD: f.cwd, Epoch: 2}
 	b, err := f.d.Open(t.Context(), req)
 	require.NoError(t, err)
@@ -259,7 +251,6 @@ func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
 		require.That(t, !seen[e.Key], "duplicate", e.Key)
 		seen[e.Key] = true
 	}
-	if _, err := f.d.Discover(ctx, "gone.jsonl"); err == nil {
-		t.Fatal("stale scan presented as complete")
-	}
+	_, err = f.d.Discover(ctx, "gone.jsonl")
+	require.That(t, err != nil, "stale scan presented as complete")
 }

@@ -1,4 +1,4 @@
-// Package extensions contains optional third-party UI protocol adapters.
+// Package protocol contains optional third-party UI protocol adapters.
 // It is not part of Pi RPC and must never be required for ordinary sessions.
 package protocol
 

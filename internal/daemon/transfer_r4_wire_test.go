@@ -40,9 +40,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 			cwd := t.TempDir()
 			task := strings.Repeat("initial task ", 50)
 			g := new(drivertest.WriterGauge)
-			mk := func(id string) *captureRouteFake {
-				return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: id, PublicHistory: []string{task, "middle task", "external flush"}, ContextBytes: 65536, Gauge: g, Models: []driver.Model{{Provider: "p", ID: id}}}), make(chan driver.Binding, 4)}
-			}
+			mk := transferFakes([]string{task, "middle task", "external flush"}, g, 4)
 			a, b, c := mk("a"), mk("b"), mk("c")
 			slow := newDelayedRelease(a)
 			var ad driver.Driver = a
@@ -58,12 +56,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 			f, stop := legacyRecoveryDaemon(t, cfg)
 			peer := recoveryPeer(t, f)
 			defer slow.unblock()
-			var preview proto.ModelsPreviewResult
-			peer.call("models.preview", map[string]string{"cwd": cwd}, &preview)
-			routes := map[string]string{}
-			for _, r := range preview.Routes {
-				routes[r.BackendID] = r.RouteID
-			}
+			routes := peer.routesByBackend(cwd)
 			opened := callResult[proto.SessionOpened](peer, "session.new", map[string]string{"creationId": "r4-create", "routeId": routes["a"], "cwd": cwd})
 			h := opened.Session.Session
 			v := peer.snapshot(h).Meta.SelectionVersion
@@ -78,10 +71,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 			settle := func(adapter *captureRouteFake, binding driver.Binding, id string) {
 				require.That(t, op.State == "accepted", op)
 				require.NoError(t, adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-				waitFor(t, 3*time.Second, id, func() bool {
-					peer.call("operations.get", map[string]string{"operationId": id}, &op)
-					return op.State == "completed"
-				})
+				peer.waitCompleted(t, &op, id, 3*time.Second, id)
 			}
 			appendOutside := func(adapter *captureRouteFake, key driver.NativeKey, body string) {
 				hist, err := adapter.ReadHistory(t.Context(), key, driver.Span{})
@@ -125,9 +115,8 @@ func TestR4TransferBoundaries(t *testing.T) {
 				other := recoveryPeer(t, f)
 				again := callResult[proto.SessionOpened](other, "session.open", map[string]string{"logicalId": opened.Session.LogicalID})
 				require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
-				if delta := a.HistoryReads(source.Source().Key) - reads; delta != 0 {
-					t.Fatal("sealed native reads during stream", delta)
-				}
+				delta := a.HistoryReads(source.Source().Key) - reads
+				require.That(t, delta == 0, "sealed native reads during stream", delta)
 				settle(b, bb, "middle")
 				return
 			}
@@ -143,9 +132,8 @@ func TestR4TransferBoundaries(t *testing.T) {
 				peer = recoveryPeer(t, f)
 				peer.call("session.open", map[string]string{"logicalId": opened.Session.LogicalID}, &opened)
 				raw := stringify(peer.snapshot(opened.Session.Session).Items)
-				if !strings.Contains(raw, "middle task") || strings.Contains(raw, "third task") || strings.Contains(raw, "external suffix after lost ACK") || c.Counts().NativeSends != 1 {
-					t.Fatal("cold timeline not pinned")
-				}
+				require.That(t, strings.Contains(raw, "middle task") && !strings.Contains(raw, "third task") &&
+					!strings.Contains(raw, "external suffix after lost ACK") && c.Counts().NativeSends == 1, "cold timeline not pinned")
 				return
 			}
 			selectRoute("a")
@@ -157,9 +145,8 @@ func TestR4TransferBoundaries(t *testing.T) {
 			} else if op.State != "accepted" || a.Counts().Created != 2 || len(a.Dispatches()) != 2 || !strings.Contains(a.Dispatches()[1].Text, task) || strings.Count(a.Dispatches()[1].Text, "Historical reference only;") != 1 {
 				t.Fatal("not a full fresh plan", op, a.Counts())
 			}
-			if _, peak := g.Counts(); peak != 1 {
-				t.Fatal("concurrent writers", peak)
-			}
+			_, peak := g.Counts()
+			require.That(t, peak == 1, "concurrent writers", peak)
 		})
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -45,19 +44,6 @@ func (s *Server) draftDefault(i driver.Instance, models []driver.RouteModel, row
 		id = rows[n].RouteID
 	}
 	return id
-}
-
-// Validate the handoff destination using only its owned, identity-checked
-// binding. Neither other instances nor cold hints authorize a live model.
-func (s *Server) liveRouteCatalog(ctx context.Context, cwd, instanceID string, b driver.LiveCatalog) ([]proto.ModelRoute, error) {
-	if b == nil {
-		return nil, driver.ErrUnavailable
-	}
-	if _, ok := s.backends.Lookup(instanceID); !ok {
-		return nil, driver.ErrUnknownInstance
-	}
-	d, err := s.catalogFor(ctx, cwd, instanceID, b, instanceID)
-	return d.rows, err
 }
 
 const (
@@ -210,11 +196,7 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 		if m.ID == "" {
 			return nil, fmt.Errorf("backend %s: empty model ID", i.ID)
 		}
-		raw, err := json.Marshal([5]string{i.Kind, i.ID, scope, m.Provider, m.ID})
-		if err != nil {
-			return nil, err
-		}
-		hash := sha256.Sum256(raw)
+		hash := sha256.Sum256(marshal([5]string{i.Kind, i.ID, scope, m.Provider, m.ID}))
 		id := "r1_" + base64.RawURLEncoding.EncodeToString(hash[:])
 		if seen[id] {
 			return nil, fmt.Errorf("backend %s: duplicate model route", i.ID)

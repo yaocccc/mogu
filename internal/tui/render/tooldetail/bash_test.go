@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -24,9 +25,7 @@ func TestCommandStatusAndExitColors(t *testing.T) {
 		}
 		item := view.Item{ToolName: "bash", HasResult: true, Arguments: json.RawMessage(`{"command":"printf output"}`), Details: json.RawMessage(`{"exitCode":` + tc.exit + `,"future":"kept"}`), Text: "first\n\n  last  "}
 		text := strings.Join(Render(item, theme, 30, hooks), "\n")
-		if !seen || !strings.HasPrefix(text, "$ Command\n") || !strings.Contains(text, "■ Finished") || !strings.Contains(text, "Output\nfirst\n\n  last  ") || !strings.Contains(text, "future: kept") {
-			t.Fatal(text)
-		}
+		require.That(t, seen && strings.HasPrefix(text, "$ Command\n") && strings.Contains(text, "■ Finished") && strings.Contains(text, "Output\nfirst\n\n  last  ") && strings.Contains(text, "future: kept"), text)
 	}
 }
 
@@ -45,14 +44,10 @@ func TestExecutionDetailsWidthAndFullContent(t *testing.T) {
 			item := view.Item{ToolName: name, HasResult: true, Arguments: args, Text: long + "\n\n  REAL BLANK LINE\n", Details: json.RawMessage(`{"futureDetails":"DETAIL_END"}`)}
 			rows := Render(item, config.Theme{}, width, hooks)
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("%s width %d: %q", name, width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "%s width %d: %q", name, width, row)
 			}
 			text := strings.Join(rows, "\n")
-			if !strings.Contains(text, "\n\n  REAL BLANK LINE\n") || !strings.Contains(strings.Join(rows, ""), strings.ReplaceAll(long, "\n", "")) || !strings.Contains(text, "FUTURE") || !strings.Contains(strings.Join(rows, ""), "DETAIL_END") {
-				t.Fatalf("%s width %d lost content: %s", name, width, text)
-			}
+			require.Thatf(t, strings.Contains(text, "\n\n  REAL BLANK LINE\n") && strings.Contains(strings.Join(rows, ""), strings.ReplaceAll(long, "\n", "")) && strings.Contains(text, "FUTURE") && strings.Contains(strings.Join(rows, ""), "DETAIL_END"), "%s width %d lost content: %s", name, width, text)
 		}
 	}
 }
@@ -60,13 +55,9 @@ func TestExecutionDetailsWidthAndFullContent(t *testing.T) {
 func TestCommandStreamingAndFailure(t *testing.T) {
 	item := view.Item{ToolName: "powershell", Running: true, Arguments: json.RawMessage(`{"script":"Get-Location"}`), Text: "partial"}
 	text := strings.Join(Render(item, config.Theme{}, 20, testHooks(t)), "\n")
-	if !strings.Contains(text, "Running") || strings.Contains(text, "Finished") || !strings.Contains(text, "code::powershell:1") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "Running") && !(strings.Contains(text, "Finished")) && strings.Contains(text, "code::powershell:1"), text)
 	item.Error, item.HasResult, item.Running = true, true, false
 	item.Details = json.RawMessage(`{"exitCode":7}`)
 	text = strings.Join(Render(item, config.Theme{}, 20, testHooks(t)), "\n")
-	if !strings.HasPrefix(text, "Tool failed\npartial") || strings.Contains(text, "Finished") || !strings.Contains(text, "✗ Exit code · 7") || !strings.Contains(text, "code::powershell:1") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.HasPrefix(text, "Tool failed\npartial") && !(strings.Contains(text, "Finished")) && strings.Contains(text, "✗ Exit code · 7") && strings.Contains(text, "code::powershell:1"), text)
 }

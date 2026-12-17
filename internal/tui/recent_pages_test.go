@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -23,8 +22,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 	m.logical = true
 	serve := func(pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
-			var q proto.SessionsListParams
-			_ = json.Unmarshal(f.Params, &q)
+			q, _ := decode[proto.SessionsListParams](f.Params)
 			switch q.Cursor {
 			case "second":
 				l := recentPage(20, "third")
@@ -114,8 +112,7 @@ func TestSidebarRecentStale(t *testing.T) {
 	m, d := wideFixture(t)
 	m.logical = true
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
-		var q proto.SessionsListParams
-		_ = json.Unmarshal(f.Params, &q)
+		q, _ := decode[proto.SessionsListParams](f.Params)
 		if q.Cursor != "" {
 			return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "list_changed"}
 		}

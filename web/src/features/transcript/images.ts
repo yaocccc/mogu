@@ -19,10 +19,8 @@ export function imageURL(img: Image | undefined | null): string {
 
 /** The displayable images of a list, with their original index. */
 export function displayImages(list: Image[] | undefined): { src: string; index: number }[] {
-  const out: { src: string; index: number }[] = []
-  ;(list ?? []).forEach((img, index) => {
+  return (list ?? []).flatMap((img, index) => {
     const src = imageURL(img)
-    if (src) out.push({ src, index })
+    return src ? [{ src, index }] : []
   })
-  return out
 }

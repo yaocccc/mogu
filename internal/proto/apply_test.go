@@ -29,9 +29,7 @@ func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
 		Deltas:   []ItemDelta{{Index: 0, ID: "a", Text: "+"}, {Index: 3, ID: "z", Thinking: "t"}},
 	})
 	require.NoError(t, err)
-	if s.Revision != 5 || !s.Meta.Busy || len(s.Items) != 4 {
-		t.Fatalf("unexpected snapshot: %+v", s)
-	}
+	require.Thatf(t, s.Revision == 5 && s.Meta.Busy && len(s.Items) == 4, "unexpected snapshot: %+v", s)
 	require.Thatf(t, s.Items[0].Text == "a+" && s.Items[1].ID == "x" && s.Items[3].Thinking == "t", "unexpected items: %+v", s.Items)
 	require.Thatf(t, earlier[1].ID == "b", "patch wrote through a previous copy's backing array: %+v", earlier)
 }
@@ -78,11 +76,8 @@ func TestApplyRejectsWithoutMutation(t *testing.T) {
 		"truncated": {Revision: 2, Items: &ItemsPatch{Start: 1}, Deltas: []ItemDelta{{Index: 1, ID: "b"}}},
 	} {
 		s := Snapshot{Revision: 1, Items: items("a", "b")}
-		if err := s.Apply(p); !errors.Is(err, ErrResync) {
-			t.Fatalf("%s: got %v, want ErrResync", name, err)
-		}
-		if s.Revision != 1 || len(s.Items) != 2 || s.Items[1].Text != "b" {
-			t.Fatalf("%s: snapshot mutated: %+v", name, s)
-		}
+		err := s.Apply(p)
+		require.Thatf(t, errors.Is(err, ErrResync), "%s: got %v, want ErrResync", name, err)
+		require.Thatf(t, s.Revision == 1 && len(s.Items) == 2 && s.Items[1].Text == "b", "%s: snapshot mutated: %+v", name, s)
 	}
 }

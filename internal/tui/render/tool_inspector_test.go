@@ -21,16 +21,12 @@ func TestConversationDrilldownCompleteToolBodies(t *testing.T) {
 		for _, item := range items {
 			rows = append(rows, ToolResultRows(item, testTheme(), width)...)
 		}
-		for _, row := range rows {
-			require.Thatf(t, ansi.StringWidth(row) <= width, "width %d: %q", width, row)
-		}
+		checkRowsWidth(t, rows, width)
 		if width < 40 {
 			continue
 		}
 		all := ansi.Strip(strings.Join(rows, "\n"))
-		for _, word := range []string{"FIRST_SOURCE", "LAST_SOURCE", "FIRST_RESULT", "LAST_RESULT"} {
-			require.Thatf(t, strings.Contains(all, word), "width %d missing %q", width, word)
-		}
+		mustHave(t, all, "FIRST_SOURCE", "LAST_SOURCE", "FIRST_RESULT", "LAST_RESULT")
 	}
 }
 
@@ -41,9 +37,7 @@ func TestToolResultUnabridgedAndSafe(t *testing.T) {
 		rows := ToolResultRows(item, testTheme(), width)
 		content := joinInspectorContent(rows)
 		require.Thatf(t, strings.Contains(content, "FIRST_LINE") && strings.Contains(content, "LAST_COLUMN"), "truncated full tool at %d", width)
-		for _, row := range rows {
-			require.Thatf(t, ansi.StringWidth(row) <= width, "overflow %d", width)
-		}
+		checkRowsWidth(t, rows, width)
 	}
 	hostile := visualItem("bash", nil, nil, "before\x1b]52;c;ATTACK\a\x1b[2Jafter")
 	output := strings.Join(ToolResultRows(hostile, testTheme(), 40), "\n")
@@ -100,9 +94,7 @@ func TestToolResultEditWorkerAndError(t *testing.T) {
 	require.That(t, strings.Contains(text, "AUTHORITATIVE") && !strings.Contains(text, "GUESSED"), "ignored actual diff")
 	item.Details = nil
 	text = inspectorText(item, 80)
-	if !strings.Contains(text, "not a recorded diff") || !strings.Contains(text, "GUESSED") || !strings.Contains(text, "GUESS_NEW") {
-		t.Fatal("missing preview semantics")
-	}
+	require.That(t, strings.Contains(text, "not a recorded diff") && strings.Contains(text, "GUESSED") && strings.Contains(text, "GUESS_NEW"), "missing preview semantics")
 	item.Error = true
 	item.Text = "ERROR_MESSAGE"
 	text = inspectorText(item, 40)
@@ -166,9 +158,7 @@ func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 	for _, width := range []int{1, 2, 8, 20, 56, 100} {
 		for _, item := range items {
 			rows := ToolResultRows(item, testTheme(), width)
-			for _, row := range rows {
-				require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
-			}
+			checkRowsWidth(t, rows, width)
 			require.Thatf(t, strings.Contains(joinInspectorContent(rows), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
 		}
 	}
@@ -181,9 +171,7 @@ func TestInspectorFailureAndStreamingSections(t *testing.T) {
 	item := visualItem("bash", map[string]any{"command": "exit 2"}, map[string]any{"exitCode": 2}, "failure reason")
 	item.Error = true
 	text := inspectorText(item, 80)
-	if !strings.HasPrefix(text, "Tool failed\nfailure reason") || !strings.Contains(text, "exit 2") || !strings.Contains(text, "✗ Exit code · 2") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.HasPrefix(text, "Tool failed\nfailure reason") && strings.Contains(text, "exit 2") && strings.Contains(text, "✗ Exit code · 2"), text)
 	item = visualItem("write", map[string]any{"path": "stream.go", "content": "partial"}, nil, "")
 	item.Running = true
 	item.HasResult = false

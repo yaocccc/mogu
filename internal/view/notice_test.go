@@ -1,6 +1,10 @@
 package view
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
+)
 
 func TestNoticeTextBothLanguages(t *testing.T) {
 	applied := NoticeParams{BeforeTokens: 1000, AfterTokens: 400, GenerationMS: 1500, DurationMS: 3000, Path: "ignored"}
@@ -23,9 +27,8 @@ func TestNoticeTextBothLanguages(t *testing.T) {
 			t.Errorf("%s:\n en %q\n zh %q", c.code, en, zh)
 		}
 	}
-	if _, ok := NoticeText("future.fact", NoticeParams{Message: "x"}, "en"); ok {
-		t.Fatal("unknown code formatted")
-	}
+	_, ok := NoticeText("future.fact", NoticeParams{Message: "x"}, "en")
+	require.That(t, !(ok), "unknown code formatted")
 	if p, _ := NoticeFacts(NoticeContextApplied, applied); p.Path != "" {
 		t.Fatal("facts not filtered")
 	}

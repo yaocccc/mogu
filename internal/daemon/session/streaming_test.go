@@ -91,9 +91,7 @@ func TestStreamedBlocksWireProjectionAndVersionIsolation(t *testing.T) {
 			require.That(t, reflect.DeepEqual(wire.project(), state.live[0].projection), "streamed and wire projections differ")
 		})
 	}
-	if !strings.Contains(texts(&state), "authoritative text suffix") || !strings.Contains(texts(&state), "authoritative thinking") {
-		t.Fatal("terminal block content did not replace deltas")
-	}
+	require.That(t, strings.Contains(texts(&state), "authoritative text suffix") && strings.Contains(texts(&state), "authoritative thinking"), "terminal block content did not replace deltas")
 }
 
 func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
@@ -113,9 +111,7 @@ func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
 				raw, _ = json.Marshal(map[string]any{"type": terminal, "message": msg})
 			}
 			state.Apply(raw)
-			if len(state.live) != 1 || state.live[0].msg.stream != nil || strings.Contains(texts(&state), "old delta") || !strings.Contains(texts(&state), "replacement") {
-				t.Fatal("authoritative snapshot did not replace in-flight blocks")
-			}
+			require.That(t, len(state.live) == 1 && state.live[0].msg.stream == nil && !(strings.Contains(texts(&state), "old delta")) && strings.Contains(texts(&state), "replacement"), "authoritative snapshot did not replace in-flight blocks")
 			encoded, _ := json.Marshal(state.live[0].msg)
 			require.That(t, bytes.Contains(encoded, []byte(`"signature":{"future":true}`)), "snapshot raw content lost an unknown field")
 			require.That(t, terminal == "message_update" || state.active == "", "terminal event left assistant active")
@@ -164,9 +160,7 @@ func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 	require.That(t, bytes.Equal(before, after), "checkpoint retained mutable content")
 	var target State
 	target.ApplySnapshot(candidate)
-	if strings.Contains(texts(&target), "later") || !strings.Contains(texts(&target), "captured") {
-		t.Fatal("background preparation observed a later content version")
-	}
+	require.That(t, !(strings.Contains(texts(&target), "later")) && strings.Contains(texts(&target), "captured"), "background preparation observed a later content version")
 	// Two owners may adopt the same prepared result and continue independently.
 	streamTestDelta(&target, "text_delta", 0, " target")
 	var other State
@@ -187,9 +181,7 @@ func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
 		`{"id":"a","type":"message","parentId":"u","message":{"role":"assistant","content":"old","stopReason":"stop"}},` +
 		`{"id":"next","type":"message","parentId":"a","message":` + string(messageBytes) + `}],"leafId":"next"}`)
 	require.NoError(t, state.LoadEntries(snapshot))
-	if len(state.live) != 0 || len(state.records) != 3 || state.records[2].id != alias || state.records[2].entryID != "next" {
-		t.Fatal("native reconciliation duplicated or renamed the streamed record")
-	}
+	require.That(t, len(state.live) == 0 && len(state.records) == 3 && state.records[2].id == alias && state.records[2].entryID == "next", "native reconciliation duplicated or renamed the streamed record")
 	require.That(t, strings.Count(texts(&state), "first second") == 1, "reconciled transcript lost or duplicated streamed content")
 }
 
@@ -283,7 +275,5 @@ func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
 		{Type: "toolCall", ID: "y", Name: "read", Arguments: json.RawMessage(`null`)},
 	}}}
 	p := explicit.project()
-	if len(p.blocks) != 2 || string(p.blocks[0].item.Arguments) != `{"path":"explicit.go"}` || string(p.blocks[1].item.Arguments) != `null` {
-		t.Fatalf("explicit arguments changed: %+v", p.blocks)
-	}
+	require.Thatf(t, len(p.blocks) == 2 && string(p.blocks[0].item.Arguments) == `{"path":"explicit.go"}` && string(p.blocks[1].item.Arguments) == `null`, "explicit arguments changed: %+v", p.blocks)
 }

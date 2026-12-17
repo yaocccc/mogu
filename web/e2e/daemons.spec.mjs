@@ -5,7 +5,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { env, launch, open, pairForm, pairedInto, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { env, launch, open, pairForm, pairedInto, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -45,19 +45,6 @@ async function openSwitcher(page) {
   await page.getByTestId('daemon-panel').waitFor({ timeout: 3000 })
 }
 
-async function project(page, name) {
-  // A sandbox daemon without a project for its directory asks for one first.
-  await page.waitForFunction(() => document.querySelector('[data-testid="project-setup"],[data-testid="project-button"]'))
-  if (await page.getByTestId('project-setup').isVisible()) {
-    await page.getByTestId('project-setup').click()
-    await page.getByTestId('project-form').waitFor()
-    if (name) await page.getByTestId('project-name').fill(name)
-    await page.getByTestId('project-save').click()
-    await page.getByTestId('project-form').waitFor({ state: 'detached' })
-  }
-  await page.getByTestId('project-button').waitFor()
-}
-
 test('workspace skeleton spans a daemon switch and a page reload until the viewed session is restored', async t => {
   // Hold real requests before they reach the sandbox; never rely on network timing.
   const gates = new Map()
@@ -81,7 +68,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
     } }),
   })
   t.after(() => context.close())
-  await project(page)
+  await setupProject(page)
   await send(page, 'SKELETON_SESSION')
   await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
   await openSwitcher(page)
@@ -218,7 +205,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   }
   const shots = []
   const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { daemons: [b.url] })
-  await project(page)
+  await setupProject(page)
   await connectedTo(page, 'localhost')
 
   // ---- daemon A: a message, then an unsent draft ----
@@ -246,7 +233,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('connect-submit').click()
   await page.keyboard.press('Escape')
   await connectedTo(page, 'Daemon B')
-  await project(page, 'Beta')
+  await setupProject(page, 'Beta')
   assert.notEqual(await input(page).inputValue(), 'UNSENT_ON_A', 'A’s draft does not follow to B')
   await assert.rejects(userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 500 }))
 

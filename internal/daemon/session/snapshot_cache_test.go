@@ -29,9 +29,7 @@ func TestSnapshotCacheReusesParsingButRefreshesStateAndStats(t *testing.T) {
 	require.That(t, s.Thinking == "low" && s.Stats.Input == 3, "Prepare mutated its owner")
 	projection.forbid = false
 	s.ApplySnapshot(p)
-	if s.Thinking != "high" || s.Stats.Input != 9 || !s.Busy || s.Stats.Cost != .5 || projection.calls != 2 {
-		t.Fatalf("cache hid fresh metadata/extension replay: %+v, calls=%d", s, projection.calls)
-	}
+	require.Thatf(t, s.Thinking == "high" && s.Stats.Input == 9 && s.Busy && s.Stats.Cost == .5 && projection.calls == 2, "cache hid fresh metadata/extension replay: %+v, calls=%d", s, projection.calls)
 	for _, e := range cache.path {
 		require.That(t, len(e.Message) == 0, "cache retained duplicate message envelope bytes")
 	}
@@ -98,12 +96,8 @@ func TestSnapshotCacheStillReconcilesLiveToolsAndAliases(t *testing.T) {
 	got, err := cached.SnapshotPreparation().Prepare(nil, raw, nil)
 	require.NoError(t, err)
 	require.That(t, got.state.entriesCache == cache, "did not exercise cache hit")
-	if !reflect.DeepEqual(got.state.Items, want.state.Items) || !reflect.DeepEqual(got.state.aliases, want.state.aliases) || !reflect.DeepEqual(got.state.live, want.state.live) {
-		t.Fatal("cache skipped live/tool/alias reconciliation")
-	}
-	if len(got.state.live) != 1 || len(got.state.records[1].msg.Details) == 0 || len(cache.messages["r"].message.Details) != 0 {
-		t.Fatal("fallback details were lost or contaminated immutable parsed cache")
-	}
+	require.That(t, reflect.DeepEqual(got.state.Items, want.state.Items) && reflect.DeepEqual(got.state.aliases, want.state.aliases) && reflect.DeepEqual(got.state.live, want.state.live), "cache skipped live/tool/alias reconciliation")
+	require.That(t, len(got.state.live) == 1 && len(got.state.records[1].msg.Details) != 0 && len(cache.messages["r"].message.Details) == 0, "fallback details were lost or contaminated immutable parsed cache")
 }
 
 func TestSnapshotCacheConcurrentPreparationAndOwnerUpdates(t *testing.T) {
@@ -141,15 +135,11 @@ func BenchmarkSnapshotPreparationCache(b *testing.B) {
 		entries[i] = map[string]any{"type": "message", "id": fmt.Sprint(i), "parentId": parent, "message": map[string]any{"role": "assistant", "content": []map[string]string{{"type": "text", "text": strings.Repeat("history content ", 2048)}}, "stopReason": "stop"}}
 	}
 	raw, err := json.Marshal(map[string]any{"entries": entries})
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	for _, cached := range []bool{false, true} {
 		b.Run(fmt.Sprintf("cached=%t", cached), func(b *testing.B) {
 			var state State
-			if err := state.LoadEntries(raw); err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, state.LoadEntries(raw))
 			if !cached {
 				state.entriesCache = nil
 			}
@@ -200,10 +190,6 @@ func TestSnapshotCacheReusesOnlyUnchangedMessages(t *testing.T) {
 	updated := strings.Replace(preparedHistory, "answer", "updated", 1)
 	require.NoError(t, s.LoadEntries(json.RawMessage(updated)))
 	current := s.entriesCache
-	if current == old || &old.messages["u"].message.Content[0] != &current.messages["u"].message.Content[0] {
-		t.Fatal("unchanged user message was copied during refresh")
-	}
-	if s.Items[1].Text != "updated" || old.messages["a"].projection.blocks[0].item.Text != "answer" {
-		t.Fatal("changed message reused stale content or mutated the previous snapshot")
-	}
+	require.That(t, current != old && &old.messages["u"].message.Content[0] == &current.messages["u"].message.Content[0], "unchanged user message was copied during refresh")
+	require.That(t, s.Items[1].Text == "updated" && old.messages["a"].projection.blocks[0].item.Text == "answer", "changed message reused stale content or mutated the previous snapshot")
 }

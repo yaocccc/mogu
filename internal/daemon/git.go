@@ -159,8 +159,7 @@ func cloneGit(g *view.GitStatus) *view.GitStatus {
 	if g == nil {
 		return nil
 	}
-	c := *g
-	return &c
+	return new(*g)
 }
 
 // readGitStatus optionally adds pi-goui's worktree line counts to the status.
@@ -272,14 +271,10 @@ func (b *cappedGitOutput) Write(p []byte) (int, error) {
 }
 
 func gitEnvironment() []string {
-	var env []string
-	for _, entry := range os.Environ() {
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(strings.ToUpper(name), "GIT_") || name == proto.EnvToken {
-			continue
-		}
-		env = append(env, entry)
-	}
+		return strings.HasPrefix(strings.ToUpper(name), "GIT_") || name == proto.EnvToken
+	})
 	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 

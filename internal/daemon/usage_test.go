@@ -39,12 +39,13 @@ type fakeQuota struct {
 	entered chan struct{}
 	calls   map[string]int
 	auth    map[string]string
+	seen    map[string]bool // fake credentials sent to either quota endpoint
 }
 
 func newFakeQuota(t *testing.T) *fakeQuota {
 	return &fakeQuota{t: t, status: map[string]int{"chatgpt.com": 200, "api.anthropic.com": 200},
 		body:  map[string]string{"chatgpt.com": codexBody, "api.anthropic.com": claudeBody},
-		calls: map[string]int{}, auth: map[string]string{}, entered: make(chan struct{}, 16)}
+		calls: map[string]int{}, auth: map[string]string{}, seen: map[string]bool{}, entered: make(chan struct{}, 16)}
 }
 
 func (q *fakeQuota) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -56,6 +57,7 @@ func (q *fakeQuota) RoundTrip(r *http.Request) (*http.Response, error) {
 	q.mu.Lock()
 	q.calls[host]++
 	q.auth[host] = r.Header.Get("Authorization")
+	q.seen[q.auth[host]] = true
 	status, body, block := q.status[host], q.body[host], q.block
 	q.mu.Unlock()
 	if block {
@@ -77,6 +79,14 @@ func (q *fakeQuota) count(host string) int {
 	defer q.mu.Unlock()
 	return q.calls[host]
 }
+
+func (q *fakeQuota) sent(h string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.seen[h]
+}
+
+func (q *fakeQuota) total() int { return q.count("chatgpt.com") + q.count("api.anthropic.com") }
 
 func writeAuth(t *testing.T, agent string, v any) {
 	t.Helper()
@@ -116,16 +126,7 @@ func noSecrets(t *testing.T, w *wire) {
 func usageEvents(w *wire, n int) []proto.UsagePlans {
 	w.t.Helper()
 	for {
-		var out []proto.UsagePlans
-		for _, f := range w.events {
-			if f.Event == proto.EventUsageChanged {
-				var u proto.UsagePlans
-				if err := json.Unmarshal(f.Data, &u); err != nil {
-					w.t.Fatal(err)
-				}
-				out = append(out, u)
-			}
-		}
+		out := decodedWireEvents[proto.UsagePlans](w.t, w.events, proto.EventUsageChanged)
 		if len(out) >= n {
 			return out
 		}
@@ -135,28 +136,13 @@ func usageEvents(w *wire, n int) []proto.UsagePlans {
 
 func plans(w *wire) []view.PlanQuota {
 	w.t.Helper()
-	id := w.send(proto.MethodUsagePlans, nil)
-	f := func() proto.Frame {
-		for {
-			if f, ok := w.replies[id]; ok {
-				delete(w.replies, id)
-				return f
-			}
-			w.read()
-		}
-	}()
+	raw := callResult[json.RawMessage](w, proto.MethodUsagePlans, nil)
 	for _, s := range usageSecrets {
-		if strings.Contains(string(f.Result), s) {
-			w.t.Fatal("usage.plans leaks a credential")
-		}
+		require.That(w.t, !strings.Contains(string(raw), s), "usage.plans leaks a credential")
 	}
-	if f.Error != nil || !strings.Contains(string(f.Result), `"plans":[`) {
-		w.t.Fatalf("usage.plans: %s %v", f.Result, f.Error)
-	}
+	require.Thatf(w.t, strings.Contains(string(raw), `"plans":[`), "usage.plans: %s", raw)
 	var u proto.UsagePlans
-	if err := json.Unmarshal(f.Result, &u); err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, json.Unmarshal(raw, &u))
 	return u.Plans
 }
 
@@ -182,7 +168,7 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
 	time.Sleep(150 * time.Millisecond)
-	require.That(t, q.count("chatgpt.com")+q.count("api.anthropic.com") == 0, "queried without a subscription")
+	require.That(t, q.total() == 0, "queried without a subscription")
 	require.That(t, len(plans(w)) == 0, "first reply should precede the first poll")
 	// Each provider publishes independently, in either arrival order.
 	got := usageEvents(w, 2)[1].Plans
@@ -216,30 +202,26 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 }
 
 func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
-	t.Run("logged out", func(t *testing.T) {
-		q := newFakeQuota(t)
-		f := setupUsage(t, q, 20*time.Millisecond, nil)
+	check := func(t *testing.T, q *fakeQuota, f fixture) {
+		t.Helper()
 		w := f.connect(t)
 		plans(w)
 		time.Sleep(100 * time.Millisecond)
-		if p := plans(w); len(p) != 0 || q.count("chatgpt.com")+q.count("api.anthropic.com") != 0 {
-			t.Fatalf("plans %+v without a login", p)
-		}
+		p := plans(w)
+		require.Thatf(t, len(p) == 0 && q.total() == 0, "unexpected quota request or plans: %+v", p)
+	}
+	t.Run("logged out", func(t *testing.T) {
+		q := newFakeQuota(t)
+		check(t, q, setupUsage(t, q, 20*time.Millisecond, nil))
 	})
 	t.Run("disabled", func(t *testing.T) {
 		q := newFakeQuota(t)
 		state := filepath.Join(t.TempDir(), "state")
 		f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.NoPlanUsage, c.StateDir = true, state })
 		writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
-		w := f.connect(t)
-		plans(w)
-		time.Sleep(100 * time.Millisecond)
-		if p := plans(w); len(p) != 0 || q.count("chatgpt.com")+q.count("api.anthropic.com") != 0 {
-			t.Fatalf("disabled plan usage still queried: %+v", p)
-		}
-		if _, err := os.Lstat(filepath.Join(state, "cache")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("disabled plan usage touched the cache: %v", err)
-		}
+		check(t, q, f)
+		_, err := os.Lstat(filepath.Join(state, "cache"))
+		require.Thatf(t, errors.Is(err, os.ErrNotExist), "disabled plan usage touched the cache: %v", err)
 	})
 }
 
@@ -265,9 +247,8 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	require.That(t, len(want) == 4 && float(want[0].RemainingPercent) == 80.2 && float(want[1].Credits) == 82334 && float(want[2].RemainingPercent) == 70 && float(want[3].RemainingPercent) == 50, "incomplete initial poll")
 	f.s.Close()
 	for _, dir := range []string{"quota-v1", "claude-quota-v1"} {
-		if m, _ := filepath.Glob(filepath.Join(state, "cache", dir, "*.json")); len(m) != 1 {
-			t.Fatalf("%s: %d cache files in the state directory", dir, len(m))
-		}
+		m, _ := filepath.Glob(filepath.Join(state, "cache", dir, "*.json"))
+		require.Thatf(t, len(m) == 1, "%s: %d cache files in the state directory", dir, len(m))
 	}
 
 	// A failing provider falls back to the private cache of the same login.
@@ -278,9 +259,8 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	w2 := f2.connect(t)
 	require.That(t, len(plans(w2)) == 0, "read cache before subscription")
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
-	if got := plans(w2); !reflect.DeepEqual(got, want) {
-		t.Fatalf("cache fallback: %+v want %+v", got, want)
-	}
+	fallback := plans(w2)
+	require.Thatf(t, reflect.DeepEqual(fallback, want), "cache fallback: %+v want %+v", fallback, want)
 
 	// Another Codex account never sees the old account's cached numbers:
 	// without its own cache the failed group reports nothing, while Claude
@@ -294,12 +274,10 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	noSecrets(t, w2)
 
 	for name, data := range legacyFiles {
-		if got, err := os.ReadFile(name); err != nil || string(got) != data {
-			t.Fatalf("legacy cache %s changed: %v", name, err)
-		}
-		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(name), "*")); len(m) != 1 {
-			t.Fatalf("legacy cache directory written: %v", m)
-		}
+		got, err := os.ReadFile(name)
+		require.Thatf(t, err == nil && string(got) == data, "legacy cache %s changed: %v", name, err)
+		m, _ := filepath.Glob(filepath.Join(filepath.Dir(name), "*"))
+		require.Thatf(t, len(m) == 1, "legacy cache directory written: %v", m)
 	}
 }
 
@@ -327,13 +305,11 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	got := plans(w2)
 	require.Thatf(t, len(got) == 0, "rows without a successful read or cache: %+v", got)
 	for _, dir := range []string{home, f.root, f.agent} {
-		if m, _ := filepath.Glob(filepath.Join(dir, "*", "*quota-v1")); len(m) != 0 {
-			t.Fatalf("quota cache written: %v", m)
-		}
+		m, _ := filepath.Glob(filepath.Join(dir, "*", "*quota-v1"))
+		require.Thatf(t, len(m) == 0, "quota cache written: %v", m)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".pi", "cache")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("HOME cache touched: %v", err)
-	}
+	_, err := os.Lstat(filepath.Join(home, ".pi", "cache"))
+	require.Thatf(t, errors.Is(err, os.ErrNotExist), "HOME cache touched: %v", err)
 }
 
 // A failed read without a cache must neither shrink the plugin's usage
@@ -341,23 +317,16 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 // credits on, a failure hides just that group and the next success brings
 // the row back. No usage.plans subscriber keeps the poll alive.
 func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
-	state := t.TempDir()
-	require.NoError(t, os.Chmod(state, 0700))
-	src, err := os.ReadFile("../../examples/plugins/quota.lua")
-	require.NoError(t, err)
-	require.NoError(t, os.Mkdir(filepath.Join(state, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "quota.lua"), src, 0600))
+	state := pluginWireDir(t)
+	installQuotaPlugin(t, state)
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"quota"} })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
-	footer := func() *view.PluginFooter {
-		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
-	}
 	// shows reports whether the footer has the Claude meters (the Codex
 	// weekly row is off) and exactly the given hover rows.
 	shows := func(want []view.PluginFooterDetail) bool {
-		ft := footer()
+		ft := w.quotaFooter()
 		return ft != nil && len(ft.Meters) == 2 && ft.Meters[0].Label == "Claude" && reflect.DeepEqual(ft.Details, want)
 	}
 	codexSources := func() map[string]bool {
@@ -393,9 +362,7 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	q.set("chatgpt.com", 200, codexBody)
 	eventually(t, func() bool { return shows(credits) })
 	require.Thatf(t, reflect.DeepEqual(codexSources(), wantSources), "recovery changed the catalog: %v", codexSources())
-	for _, e := range w.events {
-		require.That(t, e.Event != proto.EventUsageChanged, "test subscribed to usage.plans")
-	}
+	require.That(t, !hasEvent(w.events, proto.EventUsageChanged), "test subscribed to usage.plans")
 	noSecrets(t, w)
 }
 

@@ -47,20 +47,6 @@ func imageRow(row string, count int) (string, []ImageLink) {
 	return out.String(), links
 }
 
-// StyleImageReferences colors complete valid references in rendered textarea
-// lines. Wrapped/incomplete references and surrounding styles are left untouched;
-// cell geometry is unchanged.
-func StyleImageReferences(text string, count int) string {
-	if count <= 0 {
-		return text
-	}
-	rows := strings.Split(text, "\n")
-	for i, row := range rows {
-		rows[i], _ = imageRow(row, count)
-	}
-	return strings.Join(rows, "\n")
-}
-
 func imageRows(rows []string, itemID string, count, rowOffset int) ([]string, []ImageLink) {
 	if count <= 0 {
 		return rows, nil

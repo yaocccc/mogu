@@ -1,7 +1,9 @@
 package render
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 
 	gansi "charm.land/glamour/v2/ansi"
@@ -208,5 +210,156 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 	}
 	if r.width >= 6 {
 		body.labels = append(body.labels, codeLabel{start, len(body.rows), code})
+	}
+}
+
+// Goldmark records whether there was a blank line, not how many. Find the
+// first source line (containers such as lists store it on their children).
+func blankLinesBefore(n ast.Node, source []byte) int {
+	for n.Lines().Len() == 0 && n.FirstChild() != nil && n.FirstChild().Type() == ast.TypeBlock {
+		n = n.FirstChild()
+	}
+	var start int
+	if fence, ok := n.(*ast.FencedCodeBlock); ok && fence.Info != nil {
+		start = fence.Info.Segment.Start
+	} else if n.Lines().Len() > 0 {
+		start = n.Lines().At(0).Start
+		if n.Kind() == ast.KindFencedCodeBlock {
+			// No info string: the first segment follows the opening fence.
+			start = max(0, bytes.LastIndexByte(source[:start], '\n'))
+		}
+	} else {
+		return Variant(n.HasBlankPreviousLines(), 1, 0)
+	}
+	count := 0
+	for end := bytes.LastIndexByte(source[:start], '\n'); end >= 0; {
+		prev := bytes.LastIndexByte(source[:end], '\n')
+		if len(bytes.TrimSpace(source[prev+1:end])) != 0 {
+			break
+		}
+		count++
+		end = prev
+	}
+	return count
+}
+
+// Keep lists intact for numbering, nesting and task markers. Glamour supplies
+// one newline between items, but drops the blank lines in loose lists.
+func preserveListSpacing(n ast.Node, source []byte) {
+	if n.Kind() != ast.KindList {
+		return
+	}
+	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
+		if prev := item.PreviousSibling(); prev != nil {
+			appendBreaks(prev, blankLinesBefore(item, source))
+		}
+		for child := item.FirstChild(); child != nil; child = child.NextSibling() {
+			// Inside one item, adjacent paragraphs get no separator at all.
+			if prev := child.PreviousSibling(); prev != nil && prev.Kind() == ast.KindParagraph && child.Kind() == ast.KindParagraph {
+				appendBreaks(prev, 1+blankLinesBefore(child, source))
+			}
+			preserveListSpacing(child, source)
+		}
+	}
+}
+
+func appendBreaks(n ast.Node, count int) {
+	for range count {
+		br := ast.NewText()
+		br.SetHardLineBreak(true)
+		n.AppendChild(n, br)
+	}
+}
+
+// Keep one checkpoint in the live assistant's first prose section. Goldmark
+// still parses the entire message; only Glamour and wrapping skip old blocks.
+// Rows are raw (before link extraction or compaction), and never edited.
+type markdownPrefix struct {
+	source []byte // through the unchanged paragraph at the join
+	start  int
+	rows   []string // up to, but not including, that paragraph
+
+	compacted []string
+	cells     int
+}
+
+func (r *markdownRenderer) renderProse(source []byte, section ast.Node, first bool) ([]string, error) {
+	p := r.prefix
+	if p == nil || !first {
+		return r.proseRows(source, section)
+	}
+	// A later reference definition can change even the first rendered line.
+	// Skip HTML too, and don't pay for a second render on short messages.
+	if len(source) < 512 || bytes.ContainsAny(source, "[<") {
+		*p = markdownPrefix{}
+		return r.proseRows(source, section)
+	}
+
+	// Only cross top-level prose and headings. A flush-left paragraph
+	// surrounded by blank lines is an independent wrapping boundary. Check
+	// it again in the new tree (e.g. a definition list can absorb a term).
+	var join, next ast.Node
+	var start, end int
+	for n := section.FirstChild(); n != nil; n = n.NextSibling() {
+		if n.Kind() == ast.KindHeading {
+			continue
+		}
+		if n.Kind() != ast.KindParagraph || n.Lines().Len() == 0 {
+			break
+		}
+		i := n.Lines().At(0).Start
+		j := n.Lines().At(n.Lines().Len() - 1).Stop
+		if !bytes.HasSuffix(source[:i], []byte("\n\n")) || !bytes.HasPrefix(source[j:], []byte("\n\n")) {
+			continue
+		}
+		if i == p.start && j+2 == len(p.source) {
+			join = n
+		}
+		next, start, end = n, i, j+2
+	}
+	if join == nil || !bytes.HasPrefix(source, p.source) {
+		*p = markdownPrefix{}
+	} else {
+		dropBefore(section, join)
+	}
+	rows, err := r.proseRows(source, section)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.rows) > 0 {
+		rows = slices.Concat(p.rows, rows)
+	}
+
+	// Glamour prepends a newline to non-first paragraphs. Keep its exact
+	// padding and ANSI bytes by matching the standalone suffix, including
+	// the unchanged paragraph, rather than guessing the number of gap rows.
+	// Only probe a short suffix, and amortize probes across several deltas.
+	if start >= p.start+256 && len(source)-start <= 1024 {
+		dropBefore(section, next)
+		suffix, err := r.proseRows(source, section)
+		cut := len(rows) - len(suffix)
+		if err == nil && cut > len(p.rows) && len(suffix) > 0 && slices.Equal(rows[cut:], suffix) {
+			p.source, p.start, p.rows = source[:end], start, rows[:cut:cut]
+		}
+	}
+	return rows, nil
+}
+
+// Link extraction can remove OSC sequences. Only reuse measurements when
+// the rows going into compaction still match the raw prefix exactly.
+func (p *markdownPrefix) compact(rows []string) int {
+	n := len(p.rows)
+	if n == 0 || n > len(rows) || !slices.Equal(rows[:n], p.rows) {
+		return compactRows(rows)
+	}
+	prev := copy(rows[:n], p.compacted)
+	p.cells = max(p.cells, compactRows(rows[prev:n]))
+	p.compacted = rows[:n:n]
+	return max(p.cells, compactRows(rows[n:]))
+}
+
+func dropBefore(section, n ast.Node) {
+	for section.FirstChild() != n {
+		section.RemoveChild(section, section.FirstChild())
 	}
 }

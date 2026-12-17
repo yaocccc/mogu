@@ -210,7 +210,7 @@ const editorPlaceholder = "Message pi…  /command  @file"
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
 	t.editor.Area.SetStyles(m.editorStyles())
-	t.editor.Area.Placeholder = m.tr("Message pi…  /command  @file", "给 pi 发消息…  /命令  @文件")
+	t.editor.Area.Placeholder = m.tr(editorPlaceholder, "给 pi 发消息…  /命令  @文件")
 	if m.routes {
 		t.editor.Area.Placeholder = m.tr("Message…  /command  @file", "输入消息…  /命令  @文件")
 	}
@@ -350,13 +350,7 @@ func (m *Model) toggleTodos() {
 // Follow the active step on open, resize and step changes, but keep manual
 // scrolling intact across animation frames and unrelated session updates.
 func (t *tab) updateTodoOffset(plan []view.PlanStep, rows int) {
-	focus := -1
-	for i, step := range plan {
-		if step.Status == "in_progress" {
-			focus = i
-			break
-		}
-	}
+	focus := slices.IndexFunc(plan, func(step view.PlanStep) bool { return step.Status == "in_progress" })
 	if focus != t.todoFocus || rows != t.todoRows {
 		t.todoFocus, t.todoRows = focus, rows
 		if focus >= 0 {
@@ -947,4 +941,51 @@ func workingText(v view.Working, end time.Time, detailed bool) string {
 		parts = append(parts, fmt.Sprintf("%.1f TPS", v.Output/elapsed.Seconds()))
 	}
 	return strings.Join(append(parts, dur), " · ")
+}
+
+// The transcript scrollbar is ported from pi-goui
+// internal/core/ui/transcript_scrollbar.go (MIT, Copyright (c) 2026
+// cavaldos): while the conversation overflows and the user has just scrolled
+// it (wheel, keys, [↓ Latest] or dragging a selection past the edge), the
+// last column of the visible rows shows a track (│) and a thumb (┃) for a
+// short while. It is drawn over the screen rows only, so it is never part of
+// a copied selection, and it is not a click target. Streaming that follows
+// the end does not show it.
+
+// scrollbarShown is how long the bar stays after the last scroll.
+const scrollbarShown = 800 * time.Millisecond
+
+// noteScroll shows the bar for a while after a manual scroll.
+func (t *tab) noteScroll() { t.scrollbarUntil = time.Now().Add(scrollbarShown) }
+
+// scrollbarVisible reports whether t's bar is still shown at now.
+func (t *tab) scrollbarVisible(now time.Time) bool { return now.Before(t.scrollbarUntil) }
+
+// transcriptThumb places a thumb of at least one row; its position follows
+// offset over the scrollable range. size is zero when nothing overflows.
+func transcriptThumb(total, height, offset int) (start, size int) {
+	if height <= 0 || total <= height {
+		return 0, 0
+	}
+	size = max(1, height*height/total)
+	start = min(max(0, offset), total-height) * (height - size) / (total - height)
+	return start, size
+}
+
+// overlayScrollbar draws the bar over the last column of the visible
+// transcript rows (main-pane coordinates, w cells wide).
+func (m *Model) overlayScrollbar(t *tab, rows []string, w int, now time.Time) {
+	if w < 2 || !t.scrollbarVisible(now) {
+		return
+	}
+	start, size := transcriptThumb(t.transcriptLines(), len(rows), t.offset)
+	if size == 0 {
+		return
+	}
+	for i := range rows {
+		mark := render.Variant(i >= start && i < start+size, "┃", "│")
+		// Overlay one terminal cell; a wide glyph split by the edge becomes
+		// a space so nothing shifts.
+		rows[i] = backdrop(rows[i], 0, w-1) + render.ScrollbarMark(mark)
+	}
 }

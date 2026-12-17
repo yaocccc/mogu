@@ -23,7 +23,7 @@ import (
 
 func TestRemoteTransportPolicy(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, t.TempDir())
-	checkRemoteTransport(t, map[string]bool{
+	for addr, want := range map[string]bool{
 		"wss://mogu.example/ws":     true,
 		"wss://mogu.example/a/ws":   true,
 		"ws://127.0.0.1:9000/ws":    true,
@@ -38,16 +38,22 @@ func TestRemoteTransportPolicy(t *testing.T) {
 		"wss://u:p@mogu.example/ws": false,
 		"wss://mogu.example/ws?x=1": false,
 		"ws://127.0.0.1.example/ws": false,
-	})
-}
-
-func checkRemoteTransport(t *testing.T, addresses map[string]bool) {
-	t.Helper()
-	for addr, want := range addresses {
-		if got := remoteTransportAllowed(addr); got != want {
+		// A ws:// address on a private IPv4 network is allowed without any
+		// list: any RFC 1918 literal and port, never a name or a public address.
+		"ws://192.168.31.141:8888/ws":     true,
+		"ws://192.168.31.142:8765/ws":     true,
+		"ws://172.20.0.3/ws":              true,
+		"ws://u@192.168.31.141:8888/ws":   false,
+		"ws://192.168.31.141:8888/ws?x=1": false,
+		"ws://box.lan:8888/ws":            false,
+		"ws://100.64.0.1:8888/ws":         false,
+	} {
+		if got := client.AddressAllowed(addr); got != want {
 			t.Errorf("%s: %v, want %v", addr, got, want)
 		}
 	}
+	_, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a")
+	require.That(t, err != errRemoteTransport, "private address refused")
 }
 
 // Remote credentials: flag, then environment, then the one saved for exactly
@@ -125,13 +131,9 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	t.Setenv(proto.EnvURL, "")
 	t.Setenv(proto.EnvToken, "")
 	t.Setenv("HTTP_PROXY", trap.URL)
-	if err = endpoint.Write(state, proto.Endpoint{URL: public, Token: "private", Socket: socket}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, endpoint.Write(state, proto.Endpoint{URL: public, Token: "private", Socket: socket}))
 	const remembered = "wss://remembered.example/ws"
-	if err = config.SaveLastDaemon(remembered, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.SaveLastDaemon(remembered, false))
 	var out, log bytes.Buffer
 	if err = run([]string{"--check"}, &out, &log); err != nil || !strings.Contains(out.String(), "local-fixture") {
 		t.Fatal(err, out.String())
@@ -139,29 +141,10 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	if got, err := config.LastDaemon(); err != nil || got != remembered {
 		t.Fatalf("--check changed the preference: %q %v", got, err)
 	}
-	if err = endpoint.Write(state, proto.Endpoint{URL: public, Token: "private"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, endpoint.Write(state, proto.Endpoint{URL: public, Token: "private"}))
 	out.Reset()
 	if err = run([]string{"--check"}, &out, &log); err == nil || !strings.Contains(err.Error(), client.ErrNoLocalSocket.Error()) {
 		t.Fatalf("record without socket: %v", err)
 	}
 	require.That(t, tcpHits.Load() == 0, "the private token reached TCP")
-}
-
-// A ws:// address on a private IPv4 network is allowed without any list:
-// any RFC 1918 literal and port, never a name or a public address.
-func TestRemoteTransportPrivateNetwork(t *testing.T) {
-	t.Setenv(proto.EnvStateDir, t.TempDir())
-	checkRemoteTransport(t, map[string]bool{
-		"ws://192.168.31.141:8888/ws":     true,
-		"ws://192.168.31.142:8765/ws":     true,
-		"ws://172.20.0.3/ws":              true,
-		"ws://u@192.168.31.141:8888/ws":   false,
-		"ws://192.168.31.141:8888/ws?x=1": false,
-		"ws://box.lan:8888/ws":            false,
-		"ws://100.64.0.1:8888/ws":         false,
-	})
-	_, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a")
-	require.That(t, err != errRemoteTransport, "private address refused")
 }

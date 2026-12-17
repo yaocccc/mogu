@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -49,13 +50,8 @@ func TestDialRefusesNonDeviceCredentialWithoutSending(t *testing.T) {
 	for _, tok := range []string{"", "SECRETmasterTOKEN0123456789abcdef", "mogu_dev_", "mogu_dev_SECRET", "mogu_dev_SECRET with space 0000", "Mogu_dev_SECRETcredential000001"} {
 		c, err := Dial(t.Context(), address, tok)
 		require.Thatf(t, c == nil && errors.Is(err, ErrNotPaired) && !strings.Contains(err.Error(), "SECRET"), "%q: %v", tok, err)
-		if err := ProbeDaemon(t.Context(), address, tok); !errors.Is(err, ErrNotPaired) {
-			t.Fatalf("probe %q: %v", tok, err)
-		}
 	}
-	if hits.Load() != 0 {
-		t.Fatalf("%d requests reached the daemon", hits.Load())
-	}
+	require.Thatf(t, hits.Load() == 0, "%d requests reached the daemon", hits.Load())
 }
 
 // Plain ws:// is allowed only to loopback or a private IPv4 literal;
@@ -69,9 +65,7 @@ func TestDialRefusesUnsafeAddressWithoutDialing(t *testing.T) {
 		"ws://127.0.0.1/ws#pin=SECRET", "ws://127.0.0.1/%2Fws", "SECRET",
 	} {
 		c, err := Dial(t.Context(), a, dialTestCredential)
-		if c != nil || !errors.Is(err, errDaemonURL) || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), dialTestCredential) {
-			t.Fatalf("%q: %v", a, err)
-		}
+		require.Thatf(t, c == nil && errors.Is(err, errDaemonURL) && !strings.Contains(err.Error(), "SECRET") && !strings.Contains(err.Error(), dialTestCredential), "%q: %v", a, err)
 	}
 }
 
@@ -86,15 +80,23 @@ func TestDialAcceptsLoopbackAndTLS(t *testing.T) {
 			}
 			c, err := Dial(t.Context(), a, dialTestCredential)
 			require.Thatf(t, err == nil, "%s: %v", a, err)
-			if !strings.HasSuffix(c.URL(), "/ws") {
-				t.Fatalf("path changed: %s", c.URL())
-			}
+			require.Thatf(t, strings.HasSuffix(c.URL(), "/ws"), "path changed: %s", c.URL())
 			c.Close()
-			if got := <-auths; got != "" {
-				t.Fatalf("authorization %q", got)
-			}
+			got := <-auths
+			require.Thatf(t, got == "", "authorization %q", got)
 		}
 	}
+}
+
+// Without an HTTP response the error is ErrDaemonUnreachable, or the
+// context's error once it is done.
+func TestDialUnreachable(t *testing.T) {
+	_, err := Dial(t.Context(), "ws://127.0.0.1:1/ws", dialTestCredential)
+	require.That(t, errors.Is(err, ErrDaemonUnreachable), err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = Dial(ctx, "ws://127.0.0.1:1/ws", dialTestCredential)
+	require.That(t, errors.Is(err, context.Canceled), err)
 }
 
 // A redirect is not followed: the credential never reaches the target.
@@ -105,9 +107,7 @@ func TestDialRefusesRedirect(t *testing.T) {
 	}))
 	t.Cleanup(redirect.Close)
 	c, err := Dial(t.Context(), "ws"+strings.TrimPrefix(redirect.URL, "http")+"/ws", dialTestCredential)
-	if c != nil || err == nil || hits.Load() != 0 {
-		t.Fatalf("redirect followed: %v hits=%d", err, hits.Load())
-	}
+	require.Thatf(t, c == nil && err != nil && hits.Load() == 0, "redirect followed: %v hits=%d", err, hits.Load())
 }
 
 // The TCP client ignores proxy settings, so a loopback or tunnel address is

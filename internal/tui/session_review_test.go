@@ -49,9 +49,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			expect(t, d, tc.method, &ref)
 			require.That(t, ref.File == tc.file && (tc.file != "" || ref.LogicalID == row.LogicalID) && (tc.file == "" || ref.LogicalID == "") && !ref.Force, ref)
 			if tc.hideOnly {
-				if m.top() != p || !strings.Contains(m.toast.text, "只能归档") {
-					t.Fatal(m.toast)
-				}
+				require.That(t, m.top() == p && strings.Contains(m.toast.text, "只能归档"), m.toast)
 				noRequest(t, d)
 			}
 		})
@@ -88,9 +86,7 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	m.askDelete(target{session: row.Session, logicalID: row.LogicalID})
 	mustContain(t, m, "/resume", "已归档")
 	press(t, m, key('y'))
-	if p.version == old || m.top() != p || !strings.Contains(m.toast.text, "已归档，原生历史保留") || m.byID(x.id) != nil {
-		t.Fatalf("hide result: %v %v", m.top(), m.toast)
-	}
+	require.Thatf(t, p.version != old && m.top() == p && strings.Contains(m.toast.text, "已归档，原生历史保留") && m.byID(x.id) == nil, "hide result: %v %v", m.top(), m.toast)
 	require.That(t, len(m.sideEntries()) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
 	hidden := row
 	hidden.Hidden = true
@@ -138,9 +134,7 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "page2"}}}, nil
 	})
 	press(t, m, key(tea.KeyDown))
-	if len(p.options) != 2 || p.options[1].data.(proto.SessionSummary).LogicalID != "page2" {
-		t.Fatal(p.options)
-	}
+	require.That(t, len(p.options) == 2 && p.options[1].data.(proto.SessionSummary).LogicalID == "page2", p.options)
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	var ref proto.LogicalRef
 	expect(t, d, proto.MethodSessionOpen, &ref)
@@ -182,9 +176,7 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 	drain(t, m, m.send(false))
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	if p.Text != "first [image1]" || len(p.Images) != 1 || p.OperationID == "" || x.operations[p.OperationID].State != "accepted" || len(x.unsent) != 0 {
-		t.Fatal(p)
-	}
+	require.That(t, p.Text == "first [image1]" && len(p.Images) == 1 && p.OperationID != "" && x.operations[p.OperationID].State == "accepted" && len(x.unsent) == 0, p)
 }
 
 func TestFirstSubscribeRejectsChangedSelection(t *testing.T) {
@@ -259,17 +251,13 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
 	m.runPendingAction(x)
-	if m.top() != nil || operationOutstanding(ack) || x.orderedStatus(o).State != "acknowledged" || len(x.operations) != 0 {
-		t.Fatal("stale or acknowledgeable state")
-	}
+	require.That(t, m.top() == nil && !operationOutstanding(ack) && x.orderedStatus(o).State == "acknowledged" && len(x.operations) == 0, "stale or acknowledgeable state")
 	x.editor.SetValue("manual")
 	drain(t, m, m.send(false))
 	expect(t, d, proto.MethodSessionSubmit, nil)
 	ack.State, ack.Reason, ack.Seq = "failed", "interrupted", 4
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
-	if !strings.Contains(m.toast.text, "轮次被中断（输入已送达，未重发）") {
-		t.Fatal(m.toast)
-	}
+	require.That(t, strings.Contains(m.toast.text, "轮次被中断（输入已送达，未重发）"), m.toast)
 }
 
 func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
@@ -294,9 +282,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 			expect(t, d, proto.MethodSessionSubmit, &p)
 			_, tracked := x.operations[p.OperationID]
 			held, uncertain := x.uncertain[p.OperationID]
-			if tracked == test.known || uncertain == test.known || test.known && x.editor.Value() != "manual" || !test.known && (x.editor.Value() != "" || held.draft != "manual") {
-				t.Fatal(tracked, x.editor.Value())
-			}
+			require.That(t, tracked != test.known && uncertain != test.known && (!test.known || x.editor.Value() == "manual") && (test.known || x.editor.Value() == "" && held.draft == "manual"), tracked, x.editor.Value())
 			if test.known {
 				drain(t, m, m.send(false))
 				var retry proto.SubmitParams
@@ -342,9 +328,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	expect(t, d, proto.MethodSessionSubmit, &p)
 	x.editor.SetValue("new typing")
 	m.dropConnection()
-	if x.editor.Value() != "new typing" || x.uncertain[p.OperationID].draft != "original" || x.operations[p.OperationID].OperationID != p.OperationID {
-		t.Fatal("input or query identity lost")
-	}
+	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
 	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")
 	noRequest(t, d)

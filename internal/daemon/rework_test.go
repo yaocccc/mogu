@@ -27,9 +27,7 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 }
 func setupProxy(t *testing.T, idle time.Duration) fixture {
 	t.Helper()
-	bin, err := filepath.Abs("../../tests/fake_daemon_cases.py")
-	require.NoError(t, err)
-	return setupPi(t, idle, bin)
+	return setupPi(t, idle, fixtureScript(t, fakeProxyScript))
 }
 func (f fixture) proxy(t *testing.T, cfg map[string]any) {
 	t.Helper()
@@ -45,9 +43,8 @@ func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	require.NoError(t, err)
 	defer file.Close()
 	for _, l := range lines {
-		if _, err = fmt.Fprintln(file, l); err != nil {
-			t.Fatal(err)
-		}
+		_, err = fmt.Fprintln(file, l)
+		require.NoError(t, err)
 	}
 }
 
@@ -81,9 +78,7 @@ func (w *wire) until(session string, d time.Duration, ok func(proto.Snapshot) bo
 		if ok(s) {
 			return s
 		}
-		if time.Now().After(deadline) {
-			w.t.Fatalf("condition not reached: %+v", s.Meta)
-		}
+		require.Thatf(w.t, !(time.Now().After(deadline)), "condition not reached: %+v", s.Meta)
 		time.Sleep(20 * time.Millisecond)
 	}
 }
@@ -96,16 +91,14 @@ func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
 	f.proxy(t, map[string]any{"flood": 3000})
 	start := time.Now()
 	i := a.create()
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("start took %v", d)
-	}
+	d := time.Since(start)
+	require.Thatf(t, d <= 5*time.Second, "start took %v", d)
 	a.snapshot(i.Session)
 	f.proxy(t, map[string]any{"flood": 3000})
 	start = time.Now()
 	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: i.Session, Provider: "test", ID: "fixture-second"}, nil)
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("refresh took %v", d)
-	}
+	d = time.Since(start)
+	require.Thatf(t, d <= 5*time.Second, "refresh took %v", d)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && s.Meta.Model.ID == "fixture-second"
 	})
@@ -126,9 +119,7 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 			// set_thinking_level refreshes the projection afterwards.
 			a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: i.Session, Level: "high"}, nil)
 			s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
-			if !strings.Contains(s.Meta.Error, "identity") {
-				t.Fatal(s.Meta.Error)
-			}
+			require.That(t, strings.Contains(s.Meta.Error, "identity"), s.Meta.Error)
 			gone(t, pidOf(t, i))
 			prompts := commands(t, f.root, "prompt")
 			// The next write starts from disk; the drift is detected again
@@ -170,9 +161,8 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 		}
 		return *s.Meta.Stats.ContextTokens
 	}
-	if got := tokens(a.snapshot(i.Session)); got != 10000 {
-		t.Fatalf("startup tokens %d", got)
-	}
+	got := tokens(a.snapshot(i.Session))
+	require.Thatf(t, got == 10000, "startup tokens %d", got)
 	f.control(t, i, `{"type":"turn_end"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 20000 })
 
@@ -182,20 +172,17 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 40000 })
 	time.Sleep(500 * time.Millisecond)
-	if n := commands(t, f.root, "get_session_stats") - before; n != 2 {
-		t.Fatalf("%d stats queries for three coalesced turns", n)
-	}
+	n := commands(t, f.root, "get_session_stats") - before
+	require.Thatf(t, n == 2, "%d stats queries for three coalesced turns", n)
 
 	// An answer overtaken by an authoritative boundary is discarded.
 	before = commands(t, f.root, "get_session_stats")
 	f.control(t, i, `{"type":"turn_end"}`, `{"type":"compaction_start"}`)
 	time.Sleep(800 * time.Millisecond)
-	if n := commands(t, f.root, "get_session_stats") - before; n != 1 {
-		t.Fatalf("%d stats queries", n)
-	}
-	if got := tokens(a.snapshot(i.Session)); got != 40000 {
-		t.Fatalf("stale answer applied: %d", got)
-	}
+	n = commands(t, f.root, "get_session_stats") - before
+	require.Thatf(t, n == 1, "%d stats queries", n)
+	got = tokens(a.snapshot(i.Session))
+	require.Thatf(t, got == 40000, "stale answer applied: %d", got)
 }
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -239,17 +226,14 @@ func TestGitStatus(t *testing.T) {
 	}
 	for _, id := range ids {
 		var g proto.FSGitResult
-		if e := a.wait(id, &g); e != nil || g.Git == nil || g.Git.Branch != "main" {
-			t.Fatalf("%v %+v", e, g.Git)
-		}
+		e := a.wait(id, &g)
+		require.Thatf(t, e == nil && g.Git != nil && g.Git.Branch == "main", "%v %+v", e, g.Git)
 	}
 
 	// Meta.Git: filled on open/subscribe, refreshed after a settled run.
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: repo})
 	s := a.until(opened.Session.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Git != nil })
-	if s.Meta.Git.Branch != "main" || s.Meta.Git.Untracked != 1 {
-		t.Fatalf("%+v", s.Meta.Git)
-	}
+	require.Thatf(t, s.Meta.Git.Branch == "main" && s.Meta.Git.Untracked == 1, "%+v", s.Meta.Git)
 	// An unchanged status publishes nothing.
 	time.Sleep(200 * time.Millisecond)
 	a.snapshot(opened.Session.Session)
@@ -308,9 +292,7 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 			a := f.connect(t)
 			ids := []uint64{a.send(proto.MethodSessionNew, proto.SessionNewParams{}), a.send(proto.MethodSessionNew, proto.SessionNewParams{})}
 			for _, id := range ids {
-				if e := a.wait(id, nil); e == nil {
-					t.Fatal("start unexpectedly succeeded")
-				}
+				require.That(t, a.wait(id, nil) != nil, "start unexpectedly succeeded")
 			}
 			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			require.Thatf(t, len(live.Sessions) == 0, "failed handles left behind: %+v", live)

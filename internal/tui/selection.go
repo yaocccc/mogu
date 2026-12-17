@@ -306,10 +306,7 @@ func (m *Model) drag(v tea.Mouse) {
 // the click it was.
 func (m *Model) release(v tea.Mouse) tea.Cmd {
 	s := &m.sel
-	if !s.dragging {
-		return nil
-	}
-	if v.Button != tea.MouseLeft && v.Button != tea.MouseNone {
+	if !s.dragging || (v.Button != tea.MouseLeft && v.Button != tea.MouseNone) {
 		return nil
 	}
 	v.Button = tea.MouseLeft // some terminals report a release without a button

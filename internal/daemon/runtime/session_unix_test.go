@@ -77,11 +77,7 @@ func TestSessionBackendProcess(t *testing.T) {
 func sessionClient(t *testing.T, agent, path, mode string) *Client {
 	t.Helper()
 	t.Setenv("MOGU_SESSION_BACKEND", mode)
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	c, err := Start(Config{Bin: exe, AgentDir: agent, SessionFile: path, Args: []string{"-test.run=^TestSessionBackendProcess$", "--"}})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
+	c := rpcFixtureClient(t, "TestSessionBackendProcess", Config{AgentDir: agent, SessionFile: path})
 	require.That(t, len(c.cmd.ExtraFiles) == 0, "unexpected inherited descriptors")
 	select {
 	case event := <-c.Events():
@@ -98,36 +94,29 @@ func TestSessionStartOwnsFixedPathAndCloseWaitsForCleanup(t *testing.T) {
 	c := sessionClient(t, agent, "", "slow-cleanup")
 	path := c.SessionFile()
 	require.Thatf(t, filepath.IsAbs(path) && strings.HasPrefix(path, agent+string(filepath.Separator)), "new path %q", path)
-	if info, err := os.Stat(path); err != nil || info.Size() != 0 || info.Mode().Perm() != 0600 {
-		t.Fatal("new session inode was not reserved empty and private before Pi writes")
-	}
+	info, err := os.Stat(path)
+	require.That(t, err == nil && info.Size() == 0 && info.Mode().Perm() == 0600, "new session inode was not reserved empty and private before Pi writes")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := c.Call(ctx, map[string]any{"type": "create"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Call(ctx, map[string]any{"type": "switch_session", "sessionPath": "elsewhere"}); err == nil {
-		t.Fatal("backend changed its fixed path")
-	}
+	_, err = c.Call(ctx, map[string]any{"type": "create"})
+	require.NoError(t, err)
+	_, err = c.Call(ctx, map[string]any{"type": "switch_session", "sessionPath": "elsewhere"})
+	require.That(t, err != nil, "backend changed its fixed path")
 	start := time.Now()
 	require.NoError(t, c.Close())
 	require.That(t, time.Since(start) >= 100*time.Millisecond, "Close returned before actual shutdown")
-	if _, err := os.Stat(path + ".closed"); err != nil {
-		t.Fatal("Close returned before writer cleanup")
-	}
-	if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".config", "mogu", "locks")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("startup created a session lock registry", err)
-	}
+	_, err = os.Stat(path + ".closed")
+	require.That(t, err == nil, "Close returned before writer cleanup")
+	_, err = os.Lstat(filepath.Join(os.Getenv("HOME"), ".config", "mogu", "locks"))
+	require.That(t, errors.Is(err, os.ErrNotExist), "startup created a session lock registry", err)
 }
 
 func TestSessionStartFailureReleasesReservation(t *testing.T) {
 	agent, path := sessionFixture(t)
-	if _, err := Start(Config{Bin: filepath.Join(t.TempDir(), "missing-pi"), AgentDir: agent, SessionFile: path}); err == nil {
-		t.Fatal("missing executable accepted")
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("failed exec left its empty reservation")
-	}
+	_, err := Start(Config{Bin: filepath.Join(t.TempDir(), "missing-pi"), AgentDir: agent, SessionFile: path})
+	require.That(t, err != nil, "missing executable accepted")
+	_, err = os.Stat(path)
+	require.That(t, errors.Is(err, os.ErrNotExist), "failed exec left its empty reservation")
 }
 
 func TestSessionStartRejectsSymlinkAndReplacement(t *testing.T) {
@@ -136,52 +125,45 @@ func TestSessionStartRejectsSymlinkAndReplacement(t *testing.T) {
 	require.NoError(t, os.WriteFile(original, []byte("history"), 0600))
 	require.NoError(t, os.Symlink(original, path))
 	cfg := Config{Bin: "/bin/false", AgentDir: agent, SessionFile: path}
-	if c, err := Start(cfg); err == nil {
-		c.Close()
-		t.Fatal("accepted a session symlink")
+	rejectStart := func(reason string) {
+		t.Helper()
+		if c, err := Start(cfg); err == nil {
+			c.Close()
+			t.Fatal(reason)
+		}
 	}
+	rejectStart("accepted a session symlink")
 	require.NoError(t, os.Remove(path))
 	cfg.ResumeThinking = func(path string) (string, error) {
 		require.NoError(t, os.Rename(path, path+".moved"))
 		return "", os.WriteFile(path, nil, 0600)
 	}
-	if c, err := Start(cfg); err == nil {
-		c.Close()
-		t.Fatal("started Pi on a substituted file")
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal("failed startup removed a replacement file", err)
-	}
+	rejectStart("started Pi on a substituted file")
+	_, err := os.Stat(path)
+	require.That(t, err == nil, "failed startup removed a replacement file", err)
 	cfg.SessionFile = original
 	cfg.ResumeThinking = func(path string) (string, error) {
 		return "", os.Rename(path, path+".moved")
 	}
-	if c, err := Start(cfg); err == nil {
-		c.Close()
-		t.Fatal("started Pi on vanished history")
-	}
-	if _, err := os.Lstat(original); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("recreated vanished session", err)
-	}
-	if raw, err := os.ReadFile(original + ".moved"); err != nil || string(raw) != "history" {
-		t.Fatal("failed startup modified the moved history")
-	}
+	rejectStart("started Pi on vanished history")
+	_, err = os.Lstat(original)
+	require.That(t, errors.Is(err, os.ErrNotExist), "recreated vanished session", err)
+	raw, err := os.ReadFile(original + ".moved")
+	require.That(t, err == nil && string(raw) == "history", "failed startup modified the moved history")
 }
 
 func TestSessionCloseDrainsCleanupOutput(t *testing.T) {
 	agent, path := sessionFixture(t)
 	c := sessionClient(t, agent, path, "tail-cleanup")
 	require.NoError(t, c.Close())
-	if _, err := os.Stat(path + ".closed"); err != nil {
-		t.Fatal("shutdown output was cut off before cleanup")
-	}
+	_, err := os.Stat(path + ".closed")
+	require.That(t, err == nil, "shutdown output was cut off before cleanup")
 }
 
 func TestSessionForcedCloseReportsFailureWithoutBlockingReopen(t *testing.T) {
 	agent, path := sessionFixture(t)
 	c := sessionClient(t, agent, path, "orphan")
-	if err := c.Close(); err == nil || !strings.Contains(err.Error(), "forced") || err != c.Close() {
-		t.Fatal("forced shutdown result was lost", err)
-	}
+	err := c.Close()
+	require.That(t, err != nil && strings.Contains(err.Error(), "forced") && err == c.Close(), "forced shutdown result was lost", err)
 	require.NoError(t, sessionClient(t, agent, path, "plain").Close())
 }

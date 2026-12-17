@@ -19,8 +19,7 @@ import (
 func setContextUsage(stats *session.Stats, used, window int) {
 	stats.ContextTokens, stats.ContextWindow, stats.ContextPercent = &used, window, nil
 	if window > 0 {
-		pct := float64(used) * 100 / float64(window)
-		stats.ContextPercent = &pct
+		stats.ContextPercent = new(float64(used) * 100 / float64(window))
 	}
 }
 

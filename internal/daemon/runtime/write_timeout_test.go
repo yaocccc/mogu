@@ -62,22 +62,23 @@ func writeTestClient(t *testing.T) (*Client, string, string) {
 	gate, log := filepath.Join(root, "drain"), filepath.Join(root, "received")
 	t.Setenv("MOGU_RPC_WRITE_GATE", gate)
 	t.Setenv("MOGU_RPC_WRITE_LOG", log)
-	bin, err := os.Executable()
-	require.NoError(t, err)
-	c, err := Start(Config{NoSession: true, Bin: bin, Args: []string{"-test.run=^TestRPCWriteChild$", "--"}, AgentDir: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
+	c := rpcFixtureClient(t, "TestRPCWriteChild", Config{NoSession: true, AgentDir: root})
 	return c, gate, log
 }
 
-func waitWriteStarted(t *testing.T, c *Client) {
+func beginLargeTestWrite(t *testing.T, c *Client, ctx context.Context, kind string) <-chan error {
 	t.Helper()
+	result := make(chan error, 1)
+	go func() {
+		result <- c.Send(ctx, map[string]any{"type": kind, "value": strings.Repeat("x", 4<<20)})
+	}()
 	select {
 	case event := <-c.Events():
 		require.Thatf(t, bytes.Contains(event.Data, []byte(`"write_started"`)), "missing write handshake: %+v", event)
 	case <-time.After(5 * time.Second):
 		t.Fatal("write did not start")
 	}
+	return result
 }
 
 func releaseWrite(t *testing.T, gate string) {
@@ -85,21 +86,32 @@ func releaseWrite(t *testing.T, gate string) {
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 }
 
+// Isolate the pre-enqueue paths: with a live write queue, select could
+// accept the command before observing cancellation or shutdown.
+func TestSendBeforeEnqueue(t *testing.T) {
+	closed := make(chan struct{})
+	close(closed)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for _, c := range []*Client{{stop: closed}, {done: closed}} {
+		c.exitErr = io.ErrClosedPipe
+		err := c.Send(ctx, nil)
+		require.That(t, errors.Is(err, io.ErrClosedPipe), err)
+	}
+	cancel()
+	err := new(Client).Send(ctx, nil)
+	require.That(t, errors.Is(err, context.Canceled), err)
+}
+
 func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
-	for _, deadline := range []bool{false, true} {
-		name := "cancel"
-		if deadline {
-			name = "deadline"
-		}
+	for _, name := range []string{"cancel", "deadline"} {
 		t.Run(name, func(t *testing.T) {
 			c, gate, log := writeTestClient(t)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- c.Send(ctx, map[string]any{"type": "expired", "value": strings.Repeat("x", 4<<20)}) }()
-			waitWriteStarted(t, c)
+			result := beginLargeTestWrite(t, c, ctx, "expired")
 			want := context.DeadlineExceeded
-			if !deadline {
+			if name == "cancel" {
 				want = context.Canceled
 				cancel()
 			}
@@ -119,18 +131,16 @@ func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
 			releaseWrite(t, gate)
 			next, stop := context.WithTimeout(context.Background(), time.Second)
 			defer stop()
-			if err := c.Send(next, map[string]any{"type": "later"}); err == nil || next.Err() != nil {
-				t.Fatalf("subsequent send did not fail promptly: %v", err)
-			}
+			err := c.Send(next, map[string]any{"type": "later"})
+			require.Thatf(t, err != nil && next.Err() == nil, "subsequent send did not fail promptly: %v", err)
 			_ = c.Close()
 			select {
 			case <-c.writeDone:
 			default:
 				t.Fatal("writer survived close")
 			}
-			if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("cancelled command reached the backend: %v", err)
-			}
+			_, err = os.Stat(log)
+			require.Thatf(t, errors.Is(err, os.ErrNotExist), "cancelled command reached the backend: %v", err)
 		})
 	}
 }
@@ -139,14 +149,11 @@ func TestQueuedWriteCancellationKeepsTransportHealthy(t *testing.T) {
 	c, gate, log := writeTestClient(t)
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
-	result := make(chan error, 1)
-	go func() { result <- c.Send(first, map[string]any{"type": "first", "value": strings.Repeat("x", 4<<20)}) }()
-	waitWriteStarted(t, c)
+	result := beginLargeTestWrite(t, c, first, "first")
 	queued, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if err := c.Send(queued, map[string]any{"type": "cancelled"}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
+	err := c.Send(queued, map[string]any{"type": "cancelled"})
+	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
 	select {
 	case <-c.stop:
 		t.Fatal("cancelling a queued request killed the active writer")
@@ -162,9 +169,8 @@ func TestQueuedWriteCancellationKeepsTransportHealthy(t *testing.T) {
 	cancelFirst() // A completed write must not close the connection later.
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	if _, err := c.Call(ctx, map[string]any{"type": "healthy", "value": "ok"}); err != nil {
-		t.Fatal(err)
-	}
+	_, err = c.Call(ctx, map[string]any{"type": "healthy", "value": "ok"})
+	require.NoError(t, err)
 	received, err := os.ReadFile(log)
 	require.Thatf(t, err == nil && string(received) == "first\nhealthy\n", "unexpected delivered commands: %q (%v)", received, err)
 }
@@ -173,11 +179,7 @@ func TestWriteCancellationAndConcurrentClose(t *testing.T) {
 	c, _, _ := writeTestClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		result <- c.Send(ctx, map[string]any{"type": "cancelled", "value": strings.Repeat("x", 4<<20)})
-	}()
-	waitWriteStarted(t, c)
+	result := beginLargeTestWrite(t, c, ctx, "cancelled")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Go(func() { _ = c.Close() })
@@ -190,7 +192,6 @@ func TestWriteCancellationAndConcurrentClose(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("concurrent cancellation/close deadlocked")
 	}
-	if err := <-result; err == nil {
-		t.Fatal("cancelled partial write succeeded")
-	}
+	err := <-result
+	require.That(t, err != nil, "cancelled partial write succeeded")
 }

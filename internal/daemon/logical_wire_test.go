@@ -3,13 +3,13 @@
 package daemon_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,12 +27,26 @@ import (
 func enableLogical(w *wire) {
 	w.t.Helper()
 	d := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	if !slices.Contains(d.Features, proto.FeatureLogicalSessions) || !slices.Contains(d.Features, proto.FeatureModelRoutes) {
-		w.t.Fatal("incorrect advertised features", d.Features)
-	}
+	require.That(w.t, slices.Contains(d.Features, proto.FeatureLogicalSessions) && slices.Contains(d.Features, proto.FeatureModelRoutes), "incorrect advertised features", d.Features)
 	enabled := callResult[proto.ClientFeatures](w, proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, "unknown"}})
-	if !slices.Equal(enabled.Features, []string{proto.FeatureLogicalSessions}) {
-		w.t.Fatal(enabled)
+	require.That(w.t, slices.Equal(enabled.Features, []string{proto.FeatureLogicalSessions}), enabled)
+}
+
+func (f fixture) connectLogicalPair(t *testing.T) (*wire, *wire) {
+	t.Helper()
+	legacy, logical := f.connect(t), f.connect(t)
+	enableLogical(logical)
+	return legacy, logical
+}
+
+func startLogicalWire(t *testing.T, cfg daemon.Config) (fixture, func()) {
+	t.Helper()
+	f, srv := fixture{}.listen(t, cfg)
+	return f, func() {
+		srv.Close()
+		if err := f.s.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -80,8 +94,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	for _, p := range []string{cwd, filepath.Join(agent, "sessions", "proj"), state} {
 		require.NoError(t, os.MkdirAll(p, 0700))
 	}
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
+	bin := fixtureScript(t, fakeRPCScript)
 	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
 	require.NoError(t, err)
 	file := filepath.Join(agent, "sessions", "proj", "mixed.jsonl")
@@ -111,20 +124,13 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	}
 	require.NoError(t, index.Close())
 	start := func() (*wire, *wire, func()) {
-		s, err := daemon.New(daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true})
-		require.NoError(t, err)
-		srv := httptest.NewServer(s.LocalHandler())
-		f := fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
+		f, closeServer := startLogicalWire(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true})
 		a, b := f.connect(t), f.connect(t)
-		stop := func() {
+		return a, b, func() {
 			a.c.CloseNow()
 			b.c.CloseNow()
-			srv.Close()
-			if err := s.Close(); err != nil {
-				t.Error(err)
-			}
+			closeServer()
 		}
-		return a, b, stop
 	}
 	a, b, stop := start()
 	defer func() {
@@ -145,8 +151,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	b.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: file, Name: "oops"})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: known.ID})
 	a.fails(proto.CodeBadRequest, proto.MethodSessionOpen, proto.SessionOpenParams{File: file, LogicalID: mixed.ID})
-	ls = proto.SessionsListResult{}
-	a.call(proto.MethodSessionsList, nil, &ls)
+	ls = callResult[proto.SessionsListResult](a, proto.MethodSessionsList, nil)
 	require.That(t, len(ls.Sessions) == 2, "scanner published undiscovered member", ls)
 	close(walk.resume)
 	var last proto.SessionSummary
@@ -164,13 +169,11 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 			a.events = nil
 		}
 	}
-	ls = proto.SessionsListResult{}
-	a.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2}, &ls)
+	ls = callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2})
 	require.That(t, len(ls.Sessions) == 2 && ls.Next != "" && len(ls.Discovery) == 2, ls)
 	tail := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2, Cursor: ls.Next})
-	if len(tail.Sessions) != 1 || tail.Next != "" || tail.Sessions[0].LogicalID == ls.Sessions[0].LogicalID || tail.Sessions[0].LogicalID == ls.Sessions[1].LogicalID {
-		t.Fatal(tail)
-	}
+	require.That(t, len(tail.Sessions) == 1 && tail.Next == "" && tail.Sessions[0].LogicalID != ls.Sessions[0].LogicalID && tail.Sessions[0].LogicalID != ls.Sessions[1].LogicalID,
+		tail)
 	dirs := callResult[proto.DirsResult](a, proto.MethodSessionsDirs, nil)
 	require.That(t, slices.Equal(dirs.Dirs, []string{cwd}), dirs)
 	var x, y proto.SessionOpened
@@ -202,22 +205,18 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	snap := a.snapshot(x.Session.Session)
 	// Available history with no route chosen yet is not read-only: choosing a
 	// route is how it becomes writable.
-	if len(snap.Items) != 1 || snap.Items[0].Text != "n3" || snap.Meta.ReadOnly || snap.Meta.Title != "n3" || snap.Meta.Cwd != cwd {
-		t.Fatal(snap)
-	}
+	require.That(t, len(snap.Items) == 1 && snap.Items[0].Text == "n3" && !snap.Meta.ReadOnly && snap.Meta.Title == "n3" && snap.Meta.Cwd == cwd, snap)
 	b.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: x.Session.Session}, nil)
-	if after := a.snapshot(x.Session.Session); after.Meta.LogicalID != last.LogicalID || len(after.Items) != 1 {
-		t.Fatal("closing a writer-less reader evicted another peer's subscription", after)
-	}
-	if n := fk.Counts().HistoryReads; n != 2 {
-		t.Fatal("concurrent opens read history", n)
-	}
+	after := a.snapshot(x.Session.Session)
+	require.That(t, after.Meta.LogicalID == last.LogicalID && len(after.Items) == 1,
+		"closing a writer-less reader evicted another peer's subscription", after)
+	n := fk.Counts().HistoryReads
+	require.That(t, n == 2, "concurrent opens read history", n)
 	live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 	require.That(t, len(live.Sessions) == 0, live)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: last.LogicalID, Name: "local alias"}, nil)
 	a.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: last.LogicalID}, nil)
-	ls = proto.SessionsListResult{}
-	b.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: true}, &ls)
+	ls = callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
 	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].Name == "local alias", ls)
 	stop()
 	stop = nil
@@ -240,9 +239,8 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	// binding; the former view must not claim to be the complete transcript.
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: known.ID}, &y)
 	prior := y.Session.Session
-	if s := a.snapshot(prior); len(s.Items) != 1 {
-		t.Fatal(s)
-	}
+	s := a.snapshot(prior)
+	require.That(t, len(s.Items) == 1, s)
 	writer, err := catalog.Open(state)
 	require.NoError(t, err)
 	key := fk.Seed("extra", cwd, "u", []driver.Record{{ID: "u", Role: "user", Text: "other native"}})
@@ -253,12 +251,10 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: known.ID}, &y)
 	require.That(t, y.Session.Availability == "segments_unavailable" && y.Session.Source == "mixed" && y.Session.Session != prior, y)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: y.Session.Session})
-	if c := fk.Counts(); c.Opened != 0 || c.Created != 0 || c.NativeSends != 0 {
-		t.Fatal(c)
-	}
-	if _, err := os.Stat(file); err != nil {
-		t.Fatal(err)
-	}
+	c := fk.Counts()
+	require.That(t, c.Opened == 0 && c.Created == 0 && c.NativeSends == 0, c)
+	_, err = os.Stat(file)
+	require.NoError(t, err)
 	stop()
 	stop = nil
 	// Metadata survives an unavailable adapter. A stale single native row
@@ -277,4 +273,67 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: alias})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: alias, Name: "forbidden"})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: alias, Force: true})
+}
+
+func TestLogicalDiscoveryFencesLegacySubscriber(t *testing.T) {
+	f := setup(t, 0)
+	legacy, logical := f.connectLogicalPair(t)
+	i := legacy.create()
+	legacy.snapshot(i.Session)
+	o := callResult[proto.SessionOpened](logical, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	logical.snapshot(i.Session)
+	logical.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: o.Session.LogicalID}, nil)
+	// Force a discovery change even if the writer's own metadata was already scanned.
+	writeColdPiTitle(t, f, "sibling", "another prompt", "")
+	logical.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
+	closed := readWireEvent[proto.SessionClosed](legacy, proto.EventSessionClosed)
+	require.That(t, closed.Session == i.Session && closed.Reason == "logical_session_required" && len(liveList(legacy)) == 0, closed)
+	require.That(t, len(liveList(logical)) == 1 && !hasEvent(logical.events, proto.EventSessionClosed), "negotiated subscriber detached")
+}
+
+func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
+	f := setup(t, 0)
+	legacy, logical := f.connectLogicalPair(t)
+	i := legacy.create() // sandbox fake RPC writes the fixture's first turn
+	open := callResult[proto.SessionOpened](logical, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	id := open.Session.LogicalID
+	require.That(t, id != "" && open.Session.Source == "pi" && open.Session.Session == i.Session, "did not adopt live Pi handle", open)
+	ref := proto.SessionRef{Session: i.Session}
+	logical.snapshot(i.Session)
+	live := callResult[proto.SessionsLive](logical, proto.MethodSessionsLive, nil)
+	require.That(t, len(live.Sessions) == 1 && live.Sessions[0].LogicalID == id && live.Sessions[0].Source == "pi", live)
+	legacy.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "Native title"}, nil)
+	logical.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Cwd: f.root, Name: "Project alias"}, nil)
+	manual := callResult[proto.ProjectsResult](logical, proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Cwd: f.root, Name: "Project alias"}, Pinned: true})
+	legacy.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+	for _, w := range []*wire{logical, legacy} {
+		empty := callResult[proto.SessionsLive](w, proto.MethodSessionsLive, nil)
+		require.That(t, len(empty.Sessions) == 0, empty)
+	}
+	s := logical.snapshot(ref.Session)
+	require.That(t, s.Meta.Phase == proto.PhaseCold && s.Meta.Name == "Native title" && s.Meta.Source == "pi" && s.Meta.LogicalID == id && s.Meta.Cwd == f.root,
+		s.Meta)
+	ls := callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})
+	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].LogicalID == id && ls.Sessions[0].Session == "" && ls.Sessions[0].Name == "Native title", ls)
+	dirs := callResult[proto.DirsResult](logical, proto.MethodSessionsDirs, nil)
+	after := callResult[proto.ProjectsResult](logical, proto.MethodProjectsList, nil)
+	require.That(t, slices.Equal(dirs.Dirs, []string{f.root}) && slices.Equal(after.Projects, manual.Projects), dirs, after, manual)
+	// Simulate external metadata drift with the writer already stopped: the
+	// same native ID and inode must not authorize resuming in another CWD.
+	raw, err := os.ReadFile(i.File)
+	require.NoError(t, err)
+	line, entries, ok := bytes.Cut(raw, []byte{'\n'})
+	var header map[string]any
+	require.That(t, ok && json.Unmarshal(line, &header) == nil, "missing sandbox header")
+	other := filepath.Join(f.root, "other")
+	require.NoError(t, os.Mkdir(other, 0700))
+	header["cwd"] = other
+	line, err = json.Marshal(header)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(i.File, append(append(line, '\n'), entries...), 0600))
+	before := starts(t, f.root)
+	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
+	legacy.fails(proto.CodeUnavailable, proto.MethodSessionModels, ref)
+	require.That(t, before == starts(t, f.root), "project drift started a writer")
 }

@@ -96,9 +96,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	expect(t, d, proto.MethodProjectsList, nil)
 	// The launch directory's project is selected; the header shows its name
 	// and the number of projects.
-	if m.selected.Name != "project" || m.form != nil {
-		t.Fatalf("launch project not selected: %+v", m.selected)
-	}
+	require.Thatf(t, m.selected.Name == "project" && m.form == nil, "launch project not selected: %+v", m.selected)
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "2 ⌄")
 	// /project opens the dropdown under the sidebar header, not centred.
@@ -106,9 +104,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsList, nil)
 	b := m.pickerBox()
-	if m.picker == nil || b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW {
-		t.Fatalf("dropdown not in the sidebar: %+v side=%d", b, m.sideX())
-	}
+	require.Thatf(t, m.picker != nil && b.x >= m.sideX() && b.x+b.width <= m.sideX()+m.lay.sideW, "dropdown not in the sidebar: %+v side=%d", b, m.sideX())
 	mustContain(t, m, "alpha", "~/alpha", "+ 添加项目…")
 	// Switch: RECENTS, branch and drafts follow; the project becomes recent.
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
@@ -116,9 +112,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	expect(t, d, proto.MethodProjectsUse, &use)
 	var list proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &list)
-	if use.Name != "alpha" || m.opts.Cwd != "/home/u/alpha" || list.Cwd != "/home/u/alpha" || m.cur.cwd != "/home/u/alpha" || m.picker != nil {
-		t.Fatal(use, m.opts.Cwd, list)
-	}
+	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && list.Cwd == "/home/u/alpha" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd, list)
 	mustProjectHeading(t, m, "alpha")
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
 	drain(t, m, m.openProjectPicker())
@@ -126,12 +120,9 @@ func testProjectDropdown(t *testing.T, right bool) {
 	require.That(t, m.form != nil && m.picker == nil, "add form not opened")
 	v := m.View()
 	fb := m.formBox()
-	if x, y := m.lay.mainX+(m.lay.mainW-fb.width)/2, m.lay.bodyTop+(m.lay.bodyHeight-fb.height)/2; fb.x != x || fb.y != y {
-		t.Fatalf("add form not centred in main area: %+v, want origin (%d,%d)", fb, x, y)
-	}
-	if v.Cursor == nil || v.Cursor.X != fb.x+4 || v.Cursor.Y != fb.y+2 {
-		t.Fatalf("cursor not at start of centred name field: %+v in %+v", v.Cursor, fb)
-	}
+	x, y := m.lay.mainX+(m.lay.mainW-fb.width)/2, m.lay.bodyTop+(m.lay.bodyHeight-fb.height)/2
+	require.Thatf(t, fb.x == x && fb.y == y, "add form not centred in main area: %+v, want origin (%d,%d)", fb, x, y)
+	require.Thatf(t, v.Cursor != nil && v.Cursor.X == fb.x+4 && v.Cursor.Y == fb.y+2, "cursor not at start of centred name field: %+v in %+v", v.Cursor, fb)
 	typeText(t, m, "beta")
 	press(t, m, key(tea.KeyTab), key('u', tea.ModCtrl))
 	typeText(t, m, "/srv/b")
@@ -145,9 +136,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	clickProjectFormButton(t, m, "+ 添加")
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)
-	if add.Name != "beta" || add.Cwd != "/srv/beta" || m.form != nil || m.opts.Cwd != "/srv/beta" || m.selected.Name != "beta" {
-		t.Fatal(add, m.opts.Cwd, m.selected)
-	}
+	require.That(t, add.Name == "beta" && add.Cwd == "/srv/beta" && m.form == nil && m.opts.Cwd == "/srv/beta" && m.selected.Name == "beta", add, m.opts.Cwd, m.selected)
 	// The ⋯ menu: pin, rename, delete (delete asks, defaulting to 取消).
 	drain(t, m, m.openProjectPicker())
 	m.picker.selected = 2
@@ -168,9 +157,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	press(t, m, key(tea.KeyEnter))
 	var rn proto.ProjectRenameParams
 	expect(t, d, proto.MethodProjectsRename, &rn)
-	if rn.Name != "beta" || rn.NewName != "gamma" || m.selected.Name != "gamma" {
-		t.Fatal(rn, m.selected)
-	}
+	require.That(t, rn.Name == "beta" && rn.NewName == "gamma" && m.selected.Name == "gamma", rn, m.selected)
 	m.picker.selected = 2
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "删除项目？", "不会删除目录或会话")
@@ -181,14 +168,10 @@ func testProjectDropdown(t *testing.T, right bool) {
 	var del proto.ProjectRef
 	expect(t, d, proto.MethodProjectsDelete, &del)
 	// Deleting the selected project falls back to the launch directory's.
-	if del.Name != "gamma" || m.selected.Name != "project" || m.opts.Cwd != "/project" {
-		t.Fatal(del, m.selected)
-	}
+	require.That(t, del.Name == "gamma" && m.selected.Name == "project" && m.opts.Cwd == "/project", del, m.selected)
 	// Another client's change replaces the list.
 	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{{Name: "project", Cwd: "/project"}, {Name: "zeta", Cwd: "/z"}}}))
-	if len(m.projects) != 2 || m.projects[1].Name != "zeta" {
-		t.Fatal(m.projects)
-	}
+	require.That(t, len(m.projects) == 2 && m.projects[1].Name == "zeta", m.projects)
 	// Clicking outside the dropdown closes it.
 	drain(t, m, m.openProjectPicker())
 	drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + 40, Y: 5, Button: tea.MouseLeft}))
@@ -205,9 +188,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	press(t, m, key(tea.KeyEscape)) // like pi-goui, Esc creates it too
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)
-	if add.Name != "project" || add.Cwd != "/project" || m.selected.Cwd != "/project" || m.form != nil {
-		t.Fatal(add, m.selected)
-	}
+	require.That(t, add.Name == "project" && add.Cwd == "/project" && m.selected.Cwd == "/project" && m.form == nil, add, m.selected)
 }
 
 func TestOlderDaemonWithoutProjects(t *testing.T) {
@@ -226,15 +207,12 @@ func TestOlderDaemonWithoutProjects(t *testing.T) {
 func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, _ := inspectorFixture(t, 160, 40, right, writeTool())
-		r := inspectTarget(t, m, false)
-		move(m, r.x, r.y)
-		clickCell(m, r.x, r.y)
+		clickInspectTarget(t, m, false)
 		m.openProjectForm(false, nil)
 		screen(m)
 		require.That(t, m.lay.sideW > 0 && m.lay.detailW > 0, "expected sidebar and inspector")
-		if b := m.formBox(); b.x != m.lay.mainX+(m.lay.mainW-b.width)/2 {
-			t.Fatalf("add form not centred beside inspector: %+v, main=%d+%d", b, m.lay.mainX, m.lay.mainW)
-		}
+		b := m.formBox()
+		require.Thatf(t, b.x == m.lay.mainX+(m.lay.mainW-b.width)/2, "add form not centred beside inspector: %+v, main=%d+%d", b, m.lay.mainX, m.lay.mainW)
 	})
 }
 
@@ -322,19 +300,14 @@ func TestStartupSelectsWorkspaceProjectWithoutUse(t *testing.T) {
 	m.launchCwd, m.opts.Cwd, m.cur.cwd = "/srv/app/pkg", "/srv/app/pkg", "/srv/app/pkg"
 	projectDaemon(d, []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 9}, {Name: "srv", Cwd: "/srv", LastUsed: 8}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	if m.selected.Name != "app" || m.opts.Cwd != "/srv/app" || m.cur.cwd != "/srv/app" || m.form != nil {
-		t.Fatalf("selected %+v cwd %s", m.selected, m.opts.Cwd)
-	}
-	if got := methods(d); slices.Contains(got, proto.MethodProjectsUse) {
-		t.Fatalf("startup told other clients: %v", got)
-	}
+	require.Thatf(t, m.selected.Name == "app" && m.opts.Cwd == "/srv/app" && m.cur.cwd == "/srv/app" && m.form == nil, "selected %+v cwd %s", m.selected, m.opts.Cwd)
+	got := methods(d)
+	require.Thatf(t, !slices.Contains(got, proto.MethodProjectsUse), "startup told other clients: %v", got)
 	mustProjectHeading(t, m, "app")
 	// Another client using a project reorders the list; this client keeps
 	// its own selection and says nothing.
 	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 10}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}, {Name: "srv", Cwd: "/srv", LastUsed: 8}}}))
-	if m.selected.Name != "app" || m.opts.Cwd != "/srv/app" {
-		t.Fatal(m.selected)
-	}
+	require.That(t, m.selected.Name == "app" && m.opts.Cwd == "/srv/app", m.selected)
 	noRequest(t, d)
 }
 
@@ -349,17 +322,13 @@ func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
 		m.localCwd = tc.local // m.launchCwd is the daemon default, /project
 		projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 5}, {Name: "work", Cwd: "/home/u/work", LastUsed: 1}})
 		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-		if m.selected.Name != tc.want || m.opts.Cwd != tc.cwd || slices.Contains(methods(d), proto.MethodProjectsUse) {
-			t.Fatalf("%s: selected %+v cwd %s", tc.local, m.selected, m.opts.Cwd)
-		}
+		require.Thatf(t, m.selected.Name == tc.want && m.opts.Cwd == tc.cwd && !slices.Contains(methods(d), proto.MethodProjectsUse), "%s: selected %+v cwd %s", tc.local, m.selected, m.opts.Cwd)
 	}
 	m, d := wideFixture(t)
 	m.localCwd = "/home/u/laptop-only"
 	projectDaemon(d, []proto.Project{{Name: "work", Cwd: "/home/u/work"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	if m.form == nil || !m.form.startup || m.form.path.Value() != "/project" || m.form.name.Value() != "project" {
-		t.Fatal("the setup form must offer the daemon's directory, not the local one")
-	}
+	require.That(t, m.form != nil && m.form.startup && m.form.path.Value() == "/project" && m.form.name.Value() == "project", "the setup form must offer the daemon's directory, not the local one")
 }
 
 // --continue waits for the first project list: the project may move.
@@ -394,13 +363,9 @@ func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
 		drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: p}))
 	}
 	reorder(proto.Project{Name: "gamma", Cwd: "/g"}, proto.Project{Name: "beta", Cwd: "/b"}, proto.Project{Name: "project", Cwd: "/project"})
-	if m.picker.selected != 1 || m.picker.more != 0 {
-		t.Fatalf("rows moved: %+v", *m.picker)
-	}
+	require.Thatf(t, m.picker.selected == 1 && m.picker.more == 0, "rows moved: %+v", *m.picker)
 	reorder(proto.Project{Name: "beta", Cwd: "/b"}, proto.Project{Name: "gamma", Cwd: "/g"}, proto.Project{Name: "project", Cwd: "/project"})
-	if m.picker.selected != 0 || m.picker.more != 1 {
-		t.Fatalf("rows moved: %+v", *m.picker)
-	}
+	require.Thatf(t, m.picker.selected == 0 && m.picker.more == 1, "rows moved: %+v", *m.picker)
 	// The ⋯ action acts on gamma, wherever it now is.
 	*list = m.projects
 	press(t, m, key(tea.KeyEnter))
@@ -410,14 +375,10 @@ func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
 	// The Add row stays the Add row; a deleted highlight falls back in range.
 	m.picker.selected = len(m.projects)
 	reorder(proto.Project{Name: "project", Cwd: "/project"}, proto.Project{Name: "gamma", Cwd: "/g"})
-	if m.picker.selected != 2 {
-		t.Fatal(m.picker.selected)
-	}
+	require.That(t, m.picker.selected == 2, m.picker.selected)
 	m.picker.selected = 1
 	reorder(proto.Project{Name: "project", Cwd: "/project"})
-	if m.picker.selected != 1 || m.picker.more != -1 {
-		t.Fatalf("%+v", *m.picker)
-	}
+	require.Thatf(t, m.picker.selected == 1 && m.picker.more == -1, "%+v", *m.picker)
 	// Many projects: the highlight stays inside the visible window.
 	var many []proto.Project
 	for i := range 20 {

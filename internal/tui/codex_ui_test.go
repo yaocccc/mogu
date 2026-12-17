@@ -18,28 +18,20 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	x.id, x.session, x.logicalID, x.ready = 1, "h", "l", true
 	x.snapshot.Meta.SelectedRoute = "r"
 	m := &Model{routes: true, cur: x, tabs: []*tab{x}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
-	if row := m.settingRow(x, true); len(row.values) != 4 || row.labels[3] != "ultrafast" {
-		t.Fatal(row)
-	}
-	if m.setNativeSpeed(x, "ultrafast"); m.preferredSpeed(m.previews[""].Routes[0]) != "ultrafast" {
-		t.Fatal(m.routeSpeed)
-	}
+	row := m.settingRow(x, true)
+	require.That(t, len(row.values) == 4 && row.labels[3] == "ultrafast", row)
+	m.setNativeSpeed(x, "ultrafast")
+	require.That(t, m.preferredSpeed(m.previews[""].Routes[0]) == "ultrafast", m.routeSpeed)
 	x.echo = &echo{text: "hello", draft: "hello"}
 	x.sending = true
 	step := m.submitStep(x, "r", 1, "next", "hello", "hello", nil)
-	if p := step.p.(proto.SubmitParams); p.Speed != "ultrafast" {
-		t.Fatal(p)
-	}
+	require.That(t, step.p.(proto.SubmitParams).Speed == "ultrafast", step.p)
 	_, err := m.response(client.Message{Tag: step.r, Frame: proto.Frame{Result: raw(proto.OperationStatus{OperationID: step.r.op, LogicalID: "l", State: "accepted", Seq: 5})}})
-	if err != nil || m.showDashboard(x) || len(x.items()) != 1 || x.items()[0].Text != "hello" {
-		t.Fatal(err, x.items())
-	}
+	require.That(t, err == nil && !m.showDashboard(x) && len(x.items()) == 1 && x.items()[0].Text == "hello", err, x.items())
 	x.snapshot.Items = []view.Item{{ID: "native", Role: "user", Text: "hello"}}
 	x.settleEcho()
 	require.That(t, x.echo == nil && len(x.items()) == 1, "duplicated user item")
-	if p := m.submitStep(x, "r", 1, "steer", "other", "other", nil).p.(proto.SubmitParams); p.Speed != "" {
-		t.Fatal("speed on steer")
-	}
+	require.That(t, m.submitStep(x, "r", 1, "steer", "other", "other", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
 }
 
 func TestCodexNativeSpeedPersists(t *testing.T) {
@@ -102,9 +94,8 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 func TestWorkingTurnLabel(t *testing.T) {
 	start := time.Now()
 	for i, want := range []string{"1 turn ·", "2 turns ·"} {
-		if got := workingText(view.Working{Started: start, Turn: i + 1}, start.Add(time.Second), true); !strings.HasPrefix(got, want) {
-			t.Fatal(got)
-		}
+		got := workingText(view.Working{Started: start, Turn: i + 1}, start.Add(time.Second), true)
+		require.That(t, strings.HasPrefix(got, want), got)
 	}
 }
 
@@ -115,9 +106,7 @@ func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 	m.recent = []proto.SessionSummary{{LogicalID: x.logicalID, NativeID: "native"}}
 	require.That(t, m.tabName(x) != "opaque", "exposed logical id")
 	m.running = []proto.SessionInfo{{LogicalID: "opaque", Session: "h", Title: "real title"}}
-	if m.tabName(x) != "real title" {
-		t.Fatal(m.tabName(x))
-	}
+	require.That(t, m.tabName(x) == "real title", m.tabName(x))
 	x.snapshot.Meta.Dialogs = []proto.Dialog{{Method: "input", ID: "q", Title: askQuestionTitle, BindingEpoch: 1, Placeholder: `{"questions":[{"question":"Where?","options":["A","B"]}]}`}}
 	m.syncDialogs()
 	require.That(t, x.canAnswer() && x.ask.quest != nil && x.ask.quest.Questions[0].Options[1] == "B", "question not interactive")
@@ -132,9 +121,7 @@ func TestCodexHandoffReason(t *testing.T) {
 		OperationID: step.r.op, LogicalID: x.logicalID, State: "failed",
 		Reason: "handoff_credential_material", Seq: 7,
 	})
-	if x.editor.Value() != "continue" || !strings.Contains(m.toast.text, "sensitive data") || !strings.Contains(m.toast.text, "Switch back") || strings.Contains(m.toast.text, "handoff_") {
-		t.Fatal("handoff failure did not explain the restored draft", m.toast.text)
-	}
+	require.That(t, x.editor.Value() == "continue" && strings.Contains(m.toast.text, "sensitive data") && strings.Contains(m.toast.text, "Switch back") && !strings.Contains(m.toast.text, "handoff_"), "handoff failure did not explain the restored draft", m.toast.text)
 }
 
 func TestCrossProjectTabTitles(t *testing.T) {
@@ -147,9 +134,7 @@ func TestCrossProjectTabTitles(t *testing.T) {
 	require.That(t, m.requestTabTitles() != nil, "missing title request")
 	r := request{version: 2, titleTabs: map[string]int{"one": a.id, "two": b.id}}
 	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "two", FirstMessage: "Second task"}, {LogicalID: "one", Name: "First task"}})
-	if m.tabName(a) != "First task" || m.tabName(b) != "Second task" || len(m.recent) != 1 {
-		t.Fatal("mixed title rows", m.tabName(a), m.tabName(b), m.recent)
-	}
+	require.That(t, m.tabName(a) == "First task" && m.tabName(b) == "Second task" && len(m.recent) == 1, "mixed title rows", m.tabName(a), m.tabName(b), m.recent)
 	m.historyVersion++
 	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "one", Name: "Stale"}})
 	require.That(t, m.tabName(a) == "First task", "accepted stale name")
@@ -166,16 +151,13 @@ func TestImportedModelExactRoute(t *testing.T) {
 	other.BackendID, other.RouteID = "other", "wrong-id"
 	pv := &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{other, match}, DefaultRoute: other.RouteID, Current: view.ModelInfo{ID: "unrelated"}}
 	m := &Model{routes: true, cur: x, previews: map[string]*proto.ModelsPreviewResult{"": pv}}
-	if r, level := m.selectedRoute(x); r.RouteID != "original-id" || level != "high" {
-		t.Fatal(r, level)
-	}
+	r, level := m.selectedRoute(x)
+	require.That(t, r.RouteID == "original-id" && level == "high", r, level)
 	pv.Routes = pv.Routes[:1]
-	if r, _ := m.selectedRoute(x); r.RouteID != "" {
-		t.Fatal("guessed same model on different instance")
-	}
-	if model, level := m.shownSettings(x); model.ID != "same" || level != "high" {
-		t.Fatal(model, level)
-	}
+	r, _ = m.selectedRoute(x)
+	require.That(t, r.RouteID == "", "guessed same model on different instance")
+	model, level := m.shownSettings(x)
+	require.That(t, model.ID == "same" && level == "high", model, level)
 }
 
 func TestHandoffFailureHints(t *testing.T) {
@@ -187,8 +169,6 @@ func TestHandoffFailureHints(t *testing.T) {
 		"target_unverified":          "target session",
 		"handoff_unverified":         "verify the handoff",
 	} {
-		if !failedBeforeWrite(reason) || !strings.Contains(m.unsentReason(reason), hint) {
-			t.Fatal(reason, m.unsentReason(reason))
-		}
+		require.That(t, failedBeforeWrite(reason) && strings.Contains(m.unsentReason(reason), hint), reason, m.unsentReason(reason))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // TGNotifyID is the shipped example's ID. Production code no longer knows it:
@@ -81,22 +82,13 @@ func tgManager(t *testing.T, dir string) (*Manager, fakeTelegram) {
 	return m, tg
 }
 
-func installTGNotify(t *testing.T, dir string) {
-	t.Helper()
-	installTGNotifyAs(t, dir, TGNotifyID)
-}
-
 // installTGNotifyAs installs the shipped script under another plugin ID.
 func installTGNotifyAs(t *testing.T, dir, id string) {
 	t.Helper()
 	code, err := os.ReadFile("../../../examples/plugins/tgNotify.lua")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	src := strings.Replace(string(code), `id = "tgNotify"`, `id = "`+id+`"`, 1)
-	if id != TGNotifyID && src == string(code) {
-		t.Fatal("example ID not found")
-	}
+	require.That(t, id == TGNotifyID || src != string(code), "example ID not found")
 	write(t, dir, id+".lua", src)
 }
 
@@ -108,22 +100,16 @@ func emitNow(m *Manager, event string) {
 // The shipped plugin formats every event and selects Telegram's HTML mode.
 func TestTGNotifyExample(t *testing.T) {
 	dir := t.TempDir()
-	installTGNotify(t, dir)
+	installTGNotifyAs(t, dir, TGNotifyID)
 	m, tg := tgManager(t, dir)
-	if err := m.Reload([]string{TGNotifyID}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{TGNotifyID}))
 	// Without plugins/config.json the plugin loads but subscribes to nothing.
-	if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("unconfigured plugin subscribed to event bodies")
-	}
+	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "unconfigured plugin subscribed to event bodies")
 	emitNow(m, "turn.failed")
 	tg.quiet(t)
 
 	write(t, dir, "config.json", tgConfig(tgTarget))
-	if err := m.Reload([]string{TGNotifyID}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{TGNotifyID}))
 	gen := m.NotificationGeneration()
 	session := notify.Session{LogicalID: "L", Title: "修复 bug", Project: "mogu", CWD: "/w/mogu"}
 	long := strings.Repeat("长", 2000) // 6000 bytes
@@ -135,9 +121,7 @@ func TestTGNotifyExample(t *testing.T) {
 		{Event: "approval.required", Session: session, Approval: &notify.Approval{Type: "command", Title: "运行命令", Description: "make test"}},
 	}
 	for _, e := range events {
-		if !m.NotificationSubscribed(gen, e.Event) {
-			t.Fatalf("%s not subscribed", e.Event)
-		}
+		require.Thatf(t, m.NotificationSubscribed(gen, e.Event), "%s not subscribed", e.Event)
 		m.EmitNotice(gen, e)
 	}
 	want := map[string]string{
@@ -151,17 +135,11 @@ func TestTGNotifyExample(t *testing.T) {
 		r := tg.next(t)
 		text, _ := r.body["text"].(string)
 		preview, _ := r.body["link_preview_options"].(map[string]any)
-		if r.url != tgURL || !strings.HasPrefix(r.contentType, "application/json") || r.body["chat_id"] != "-100123" ||
-			len(r.body) != 4 || r.body["parse_mode"] != "HTML" || preview["is_disabled"] != true || strings.Contains(r.raw, tgToken) {
-			t.Fatalf("request %s %s", r.url, r.raw)
-		}
-		if !utf8.ValidString(text) || len(text) > 4000 {
-			t.Fatalf("text not clipped safely: %d bytes", len(text))
-		}
+		require.Thatf(t, r.url == tgURL && strings.HasPrefix(r.contentType, "application/json") && r.body["chat_id"] == "-100123" && len(r.body) == 4 && r.body["parse_mode"] == "HTML" && preview["is_disabled"] == true && !strings.Contains(r.raw, tgToken), "request %s %s", r.url, r.raw)
+		require.Thatf(t, utf8.ValidString(text) && len(text) <= 4000, "text not clipped safely: %d bytes", len(text))
 		head, _, _ := strings.Cut(text, "\n")
-		if body, ok := want[head]; !ok || text != head+body {
-			t.Fatalf("unexpected message %q", text)
-		}
+		body, ok := want[head]
+		require.Thatf(t, ok && text == head+body, "unexpected message %q", text)
 		delete(want, head)
 	}
 	tg.quiet(t)
@@ -169,12 +147,10 @@ func TestTGNotifyExample(t *testing.T) {
 
 func TestTGNotifyHTML(t *testing.T) {
 	dir := t.TempDir()
-	installTGNotify(t, dir)
+	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "config.json", tgConfig(tgTarget))
 	m, tg := tgManager(t, dir)
-	if err := m.Reload([]string{TGNotifyID}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{TGNotifyID}))
 	render := func(e notify.Event) string {
 		t.Helper()
 		m.EmitNotice(m.NotificationGeneration(), e)
@@ -200,9 +176,7 @@ func TestTGNotifyHTML(t *testing.T) {
 		"• 部分采集失败时，仅返回成功项或有效缓存，不生成失败占位项。\n" +
 		"• 保留原有额度目录和开关状态，不因采集失败停止轮询。\n" +
 		"• 服务恢复后自动重新显示额度，无需手动操作。\n\n" + result
-	if got != want {
-		t.Fatalf("layout: %q", got)
-	}
+	require.Thatf(t, got == want, "layout: %q", got)
 
 	got = render(notify.Event{
 		Event:   "turn.completed",
@@ -212,13 +186,9 @@ func TestTGNotifyHTML(t *testing.T) {
 	want = "✅ <b>已完成</b> · <code>&lt;p&gt;</code>\n<b>A &amp; B</b>\n\n" +
 		"<blockquote expandable>&lt;/blockquote&gt;&amp;</blockquote>\n\n" +
 		"&lt;b&gt;unsafe&lt;/b&gt; " + strings.Repeat("&amp;", 2997-len("<b>unsafe</b> ")) + "…"
-	if got != want {
-		t.Fatalf("unescaped or damaged markup (%d bytes)", len(got))
-	}
+	require.Thatf(t, got == want, "unescaped or damaged markup (%d bytes)", len(got))
 	got = render(notify.Event{Event: "approval.required", Approval: &notify.Approval{Description: "a && b </pre>"}})
-	if got != "🔐 <b>等待审批</b>\n<pre>a &amp;&amp; b &lt;/pre&gt;</pre>" {
-		t.Fatalf("unsafe command or invented project: %q", got)
-	}
+	require.Thatf(t, got == "🔐 <b>等待审批</b>\n<pre>a &amp;&amp; b &lt;/pre&gt;</pre>", "unsafe command or invented project: %q", got)
 
 	// The raw HTML can exceed 4096 bytes. Count decoded text and check
 	// that repeated clipping never leaves an open tag or partial entity.
@@ -238,23 +208,19 @@ func TestTGNotifyHTML(t *testing.T) {
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if data, ok := token.(xml.CharData); ok {
 			n += utf8.RuneCount(data)
 		}
 	}
-	if n < 3000 || n > 4096 || !strings.HasSuffix(got, "…") {
-		t.Fatalf("question budget: %d characters", n)
-	}
+	require.Thatf(t, n >= 3000 && n <= 4096 && strings.HasSuffix(got, "…"), "question budget: %d characters", n)
 }
 
 // The script validates its own group; a bad group fails only its setup,
 // never leaks the token and never starts delivery.
 func TestTGNotifyConfig(t *testing.T) {
 	dir := t.TempDir()
-	installTGNotify(t, dir)
+	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "other.lua", `return {id="other", setup=function(m) m.command("ping", function(c) c:notify("pong") end) end}`)
 	m, tg := tgManager(t, dir)
 	ids := []string{"other", TGNotifyID}
@@ -262,9 +228,7 @@ func TestTGNotifyConfig(t *testing.T) {
 		t.Helper()
 		write(t, dir, "config.json", raw)
 		err := m.Reload(ids)
-		if valid != (err == nil) || err != nil && strings.Contains(err.Error(), "SECRET") {
-			t.Fatalf("%s: %v", raw, err)
-		}
+		require.Thatf(t, valid == (err == nil) && (err == nil || !strings.Contains(err.Error(), "SECRET")), "%s: %v", raw, err)
 	}
 	// Rejected by the script itself: the other plugin keeps working.
 	for _, raw := range []string{
@@ -279,33 +243,24 @@ func TestTGNotifyConfig(t *testing.T) {
 		`{"tg_token":"123:SECRET","tg_chat":"@a-b"}`, `{"tg_token":"123:SECRET","tg_chat":["1"]}`,
 	} {
 		reload(tgConfig(raw), false)
-		if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-			t.Fatalf("%s left delivery enabled", raw)
-		}
-		if r, err := m.Run(t.Context(), "other.ping", ""); err != nil || r.Notify != "pong" {
-			t.Fatalf("%s blocked another plugin: %v", raw, err)
-		}
+		require.Thatf(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "%s left delivery enabled", raw)
+		r, err := m.Run(t.Context(), "other.ping", "")
+		require.Thatf(t, err == nil && r.Notify == "pong", "%s blocked another plugin: %v", raw, err)
 	}
 	// A malformed file is still rejected as a whole by the host.
 	for _, raw := range []string{`null`, `[]`, `{"tg_token":"123:SECRET","tg_chat":null}`,
 		`{"tg_token":"123:SECRET","tg_token":"1:a","tg_chat":"1"}`, `{"tg_token":"123:SECRET","tg_chat":"1"} {}`} {
 		reload(tgConfig(raw), false)
-		if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-			t.Fatalf("%s left delivery enabled", raw)
-		}
+		require.Thatf(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "%s left delivery enabled", raw)
 	}
 	// Both fields empty, or no group of its own, means "not configured".
 	for _, raw := range []string{`{}`, `{"tg_token":"","tg_chat":""}`} {
 		reload(tgConfig(raw), true)
-		if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-			t.Fatal("empty configuration enabled delivery")
-		}
+		require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "empty configuration enabled delivery")
 	}
 	reload(`{"other":{"tg_token":"123:fake","tg_chat":"1"}}`, true)
 	emitNow(m, "turn.failed")
-	if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("another plugin's group enabled delivery")
-	}
+	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "another plugin's group enabled delivery")
 	tg.quiet(t)
 	// Integer chat IDs keep full precision and are sent as strings.
 	for raw, chat := range map[string]string{
@@ -316,49 +271,33 @@ func TestTGNotifyConfig(t *testing.T) {
 	} {
 		reload(tgConfig(raw), true)
 		emitNow(m, "turn.failed")
-		if r := tg.next(t); r.body["chat_id"] != chat || r.url != tgURL {
-			t.Fatalf("chat %s: %s", chat, r.raw)
-		}
+		r := tg.next(t)
+		require.Thatf(t, r.body["chat_id"] == chat && r.url == tgURL, "chat %s: %s", chat, r.raw)
 	}
 	reload(tgConfig(`{"tg_token":"456:a-b_C","tg_chat":"1"}`), true)
 	emitNow(m, "turn.failed")
-	if r := tg.next(t); r.url != "https://api.telegram.org/bot456:a-b_C/sendMessage" {
-		t.Fatalf("url %s", r.url)
-	}
+	r := tg.next(t)
+	require.Thatf(t, r.url == "https://api.telegram.org/bot456:a-b_C/sendMessage", "url %s", r.url)
 
 	path := write(t, dir, "config.json", tgConfig(tgTarget)+strings.Repeat(" ", maxSource))
-	if m.Reload(ids) == nil {
-		t.Fatal("accepted oversized configuration")
-	}
+	require.That(t, m.Reload(ids) != nil, "accepted oversized configuration")
 	write(t, dir, "config.json", tgConfig(tgTarget))
-	if err := os.Chmod(path, 0640); err != nil {
-		t.Fatal(err)
-	}
-	if m.Reload(ids) == nil {
-		t.Fatal("accepted a group-readable configuration")
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(write(t, dir, "other.json", tgConfig(tgTarget)), path); err != nil {
-		t.Fatal(err)
-	}
-	if m.Reload(ids) == nil || m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("accepted a symlinked configuration")
-	}
+	require.NoError(t, os.Chmod(path, 0640))
+	require.That(t, m.Reload(ids) != nil, "accepted a group-readable configuration")
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(write(t, dir, "other.json", tgConfig(tgTarget)), path))
+	require.That(t, m.Reload(ids) != nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "accepted a symlinked configuration")
 	emitNow(m, "turn.failed")
 	tg.quiet(t)
 }
 
 func TestTGNotifyTransactions(t *testing.T) {
 	dir := t.TempDir()
-	installTGNotify(t, dir)
+	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "config.json", tgConfig(tgTarget))
 	m, tg := tgManager(t, dir)
 	fail := func() error { return errors.New("not saved") }
-	if err := m.SetEnabled(TGNotifyID, true, fail); err == nil || m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("failed enable started delivery")
-	}
+	require.That(t, m.SetEnabled(TGNotifyID, true, fail) != nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "failed enable started delivery")
 	emitNow(m, "turn.failed")
 	tg.quiet(t)
 	delivers := func(gen uint64, want bool) {
@@ -372,28 +311,20 @@ func TestTGNotifyTransactions(t *testing.T) {
 	}
 	enable := func() uint64 {
 		t.Helper()
-		if err := m.SetEnabled(TGNotifyID, true, func() error { return nil }); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.SetEnabled(TGNotifyID, true, func() error { return nil }))
 		gen := m.NotificationGeneration()
-		if !m.NotificationSubscribed(gen, "turn.failed") {
-			t.Fatal("not subscribed")
-		}
+		require.That(t, m.NotificationSubscribed(gen, "turn.failed"), "not subscribed")
 		return gen
 	}
 	first := enable()
 	delivers(first, true)
-	if err := m.SetEnabled(TGNotifyID, false, fail); err == nil || !m.NotificationSubscribed(first, "turn.failed") {
-		t.Fatal("failed disable interrupted delivery")
-	}
+	require.That(t, m.SetEnabled(TGNotifyID, false, fail) != nil && m.NotificationSubscribed(first, "turn.failed"), "failed disable interrupted delivery")
 	delivers(first, true)
 
 	// A changed group that fails the script's own check revokes delivery.
 	write(t, dir, "config.json", tgConfig(`{"tg_token":"123:SECRET","tg_chat":"1","x":1}`))
 	err := m.Reload([]string{TGNotifyID})
-	if err == nil || strings.Contains(err.Error(), "SECRET") || m.NotificationSubscribed(first, "") {
-		t.Fatal("invalid configuration was not safely rejected")
-	}
+	require.That(t, err != nil && !strings.Contains(err.Error(), "SECRET") && !m.NotificationSubscribed(first, ""), "invalid configuration was not safely rejected")
 	delivers(first, false)
 	write(t, dir, "config.json", tgConfig(tgTarget))
 	second := enable()
@@ -402,32 +333,22 @@ func TestTGNotifyTransactions(t *testing.T) {
 
 	// A broken script with an unchanged group keeps the old VM and delivery.
 	write(t, dir, "tgNotify.lua", `error("broken")`)
-	if err := m.Reload([]string{TGNotifyID}); err == nil || !m.NotificationSubscribed(second, "turn.failed") {
-		t.Fatal("unchanged configuration lost delivery on a failed reload")
-	}
+	require.That(t, m.Reload([]string{TGNotifyID}) != nil && m.NotificationSubscribed(second, "turn.failed"), "unchanged configuration lost delivery on a failed reload")
 	delivers(second, true)
 	// A broken script with a changed group cannot validate the new target:
 	// the retained VM stops delivering rather than reuse the old token.
 	write(t, dir, "config.json", tgConfig(`{"tg_token":"456:other","tg_chat":"-100123"}`))
-	if err := m.Reload([]string{TGNotifyID}); err == nil || m.NotificationSubscribed(second, "") ||
-		m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("retained VM kept delivering after its group changed")
-	}
+	require.That(t, m.Reload([]string{TGNotifyID}) != nil && !m.NotificationSubscribed(second, "") && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "retained VM kept delivering after its group changed")
 	delivers(second, false)
 	delivers(m.NotificationGeneration(), false)
 
-	installTGNotify(t, dir)
+	installTGNotifyAs(t, dir, TGNotifyID)
 	third := enable()
 	delivers(third, true)
-	if err := m.SetEnabled(TGNotifyID, false, func() error { return nil }); err != nil ||
-		m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("disabled plugin still delivers")
-	}
+	require.That(t, m.SetEnabled(TGNotifyID, false, func() error { return nil }) == nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "disabled plugin still delivers")
 	delivers(third, false)
 	m.Close()
-	if m.NotificationSubscribed(m.NotificationGeneration(), "") {
-		t.Fatal("delivery survived Close")
-	}
+	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "delivery survived Close")
 }
 
 // Nothing in the host depends on the ID: a renamed copy reads its own
@@ -437,14 +358,11 @@ func TestTGNotifyRenamed(t *testing.T) {
 	installTGNotifyAs(t, dir, "alerts")
 	write(t, dir, "config.json", `{"tgNotify":{"tg_token":"999:x","tg_chat":"5"},"alerts":`+tgTarget+`}`)
 	m, tg := tgManager(t, dir)
-	if err := m.Reload([]string{"alerts"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, m.Reload([]string{"alerts"}))
 	m.EmitNotice(m.NotificationGeneration(), notify.Event{Event: "approval.required",
 		Session: notify.Session{Project: "mogu"}, Approval: &notify.Approval{Title: "运行命令"}})
 	r := tg.next(t)
-	if text, _ := r.body["text"].(string); r.url != tgURL || r.body["chat_id"] != "-100123" || !strings.HasPrefix(text, "🔐 <b>等待审批</b> · <code>mogu</code>") {
-		t.Fatalf("request %s %s", r.url, r.raw)
-	}
+	text, _ := r.body["text"].(string)
+	require.Thatf(t, r.url == tgURL && r.body["chat_id"] == "-100123" && strings.HasPrefix(text, "🔐 <b>等待审批</b> · <code>mogu</code>"), "request %s %s", r.url, r.raw)
 	tg.quiet(t)
 }

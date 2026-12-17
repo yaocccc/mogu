@@ -3,7 +3,7 @@
 // in the accessible header description when viewing a different machine.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, holdRow, launch, open, pairForm, pairPage, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { env, holdRow, launch, open, pairForm, pairPage, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -19,15 +19,7 @@ const TOUCH = 40
 /** project sets up the daemon's project from the drawer, then closes it. */
 async function project(page, name) {
   await openDrawer(page)
-  await page.waitForFunction(() => document.querySelector('[data-testid="project-setup"],[data-testid="project-button"]'))
-  if (await page.getByTestId('project-setup').isVisible()) {
-    await page.getByTestId('project-setup').click()
-    await page.getByTestId('project-form').waitFor()
-    if (name) await page.getByTestId('project-name').fill(name)
-    await page.getByTestId('project-save').click()
-    await page.getByTestId('project-form').waitFor({ state: 'detached' })
-  }
-  await page.getByTestId('project-button').waitFor()
+  await setupProject(page, name)
   await closeDrawer(page)
 }
 

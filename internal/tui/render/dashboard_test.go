@@ -25,14 +25,8 @@ func TestDashboardActivityMatrix(t *testing.T) {
 		doc := (Dashboard{Activity: &window}).Document(tc.width, 36, testTheme())
 		a := doc.activity
 		firstWeek := view.ActivityWeeks - tc.cols
-		if a.columns != tc.cols || strings.Count(doc.Text(), activityGlyph) < window.TodayIndex+1-firstWeek*7 {
-			t.Fatalf("expected daily tiles through today at width %d", tc.width)
-		}
-		for i := 0; i < doc.LineCount(); i++ {
-			if ansi.StringWidth(doc.Line(i)) > tc.width {
-				t.Fatalf("overflow: %q", doc.Line(i))
-			}
-		}
+		require.Thatf(t, a.columns == tc.cols && strings.Count(doc.Text(), activityGlyph) >= window.TodayIndex+1-firstWeek*7, "expected daily tiles through today at width %d", tc.width)
+		checkRowsWidth(t, doc.Rows, tc.width)
 		for day := firstWeek * 7; day <= window.TodayIndex; day++ {
 			want := window.Counts[day]
 			date := window.Start.AddDate(0, 0, day)
@@ -66,18 +60,15 @@ func TestDashboardActivityMatrix(t *testing.T) {
 func TestWireActivityWindowKeepsDaemonCalendar(t *testing.T) {
 	wire := &view.ActivityWindow{Start: "2025-11-03", TodayIndex: 178}
 	w, ok := WireActivityWindow(wire)
-	if !ok || w.Start.Weekday() != time.Monday || w.Today().Format(time.DateOnly) != "2026-04-30" {
-		t.Fatal(w.Start, w.Today())
-	}
+	require.That(t, ok && w.Start.Weekday() == time.Monday && w.Today().Format(time.DateOnly) == "2026-04-30", w.Start, w.Today())
 	for _, bad := range []*view.ActivityWindow{nil, {Start: "2025-11-3"}, {Start: "2025-11-03", TodayIndex: view.ActivityDays}, {Start: "2025-11-03", TodayIndex: -1}} {
 		if _, ok := WireActivityWindow(bad); ok {
 			t.Fatal("accepted", bad)
 		}
 	}
 	local := time.FixedZone("far", 13*3600)
-	if got := NewActivityWindow(time.Date(2026, 4, 30, 23, 0, 0, 0, local)).Today(); got.Format(time.DateOnly) != "2026-04-30" {
-		t.Fatal(got)
-	}
+	got := NewActivityWindow(time.Date(2026, 4, 30, 23, 0, 0, 0, local)).Today()
+	require.That(t, got.Format(time.DateOnly) == "2026-04-30", got)
 }
 
 func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
@@ -88,12 +79,9 @@ func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
 	visible := []string{doc.Line(a.gridRow)}
 	old := visible[0]
 	doc.Pulse(visible, a.gridRow, 8)
-	if visible[0] == old || ansi.Strip(visible[0]) != ansi.Strip(old) {
-		t.Fatalf("pulse changed geometry: %q -> %q", ansi.Strip(old), ansi.Strip(visible[0]))
-	}
-	if _, ok := doc.ActivityAt(a.gridRow, 0); ok {
-		t.Fatal("loading cell has tooltip")
-	}
+	require.Thatf(t, visible[0] != old && ansi.Strip(visible[0]) == ansi.Strip(old), "pulse changed geometry: %q -> %q", ansi.Strip(old), ansi.Strip(visible[0]))
+	_, ok := doc.ActivityAt(a.gridRow, 0)
+	require.That(t, !ok, "loading cell has tooltip")
 }
 
 func TestActivityPaletteTracksThemeAccent(t *testing.T) {
@@ -126,9 +114,7 @@ func TestDashboardWidgetSnapshots(t *testing.T) {
 	d.PluginMeters = []view.PluginMeterCard{{ID: "build", Title: "Build status", Meters: []view.PluginMeter{{Label: "Tests", Percent: 42}}}}
 	doc := d.Document(90, 4, testTheme())
 	s := ansi.Strip(doc.Text())
-	for _, want := range []string{"A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/help", "Build status", "Tests", "42%"} {
-		require.Thatf(t, strings.Contains(strings.Join(strings.Fields(s), " "), want), "missing %q:\n%s", want, s)
-	}
+	mustHave(t, strings.Join(strings.Fields(s), " "), "A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/help", "Build status", "Tests", "42%")
 	require.That(t, doc.LineCount() > 4, "document cropped to viewport")
 	d.PluginMeters = nil
 	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); strings.Contains(s, "Build status") || strings.Contains(s, "No plan usage available") {
@@ -162,13 +148,10 @@ func TestDashboardModelStackMatchesLegend(t *testing.T) {
 	d.Activity.Stats.Models = []view.ActivityCount{{Name: "Z", Count: 44}, {Name: "A", Count: 28}, {Name: "B", Count: 12}, {Name: "C", Count: 10}, {Name: "D", Count: 6}}
 	rows := d.modelWidget(53, theme).rows // 50 filled cells; Other (16%) outranks B.
 	want := strings.Repeat("━", 22) + " " + strings.Repeat("━", 14) + " " + strings.Repeat("━", 8) + " " + strings.Repeat("━", 6)
-	if len(rows) != 5 || ansi.Strip(rows[0]) != want || !strings.Contains(rows[0], paint(strings.Repeat("━", 8), theme.Muted)) {
-		t.Fatalf("unexpected model stack: %v", rows)
-	}
+	require.Thatf(t, len(rows) == 5 && ansi.Strip(rows[0]) == want && strings.Contains(rows[0], paint(strings.Repeat("━", 8), theme.Muted)), "unexpected model stack: %v", rows)
 	for i, label := range []string{"■ Z 44%", "■ A 28%", "■ Other 16%", "■ B 12%"} {
-		if got := strings.Join(strings.Fields(ansi.Strip(rows[i+1])), " "); got != label {
-			t.Fatalf("legend row %d: %q, want %q", i, got, label)
-		}
+		got := strings.Join(strings.Fields(ansi.Strip(rows[i+1])), " ")
+		require.Thatf(t, got == label, "legend row %d: %q, want %q", i, got, label)
 	}
 }
 
@@ -178,22 +161,18 @@ func TestDashboardConfiguredFlowAndHeatmap(t *testing.T) {
 	doc := d.Document(124, 45, testTheme())
 	a := doc.activity
 	head := ansi.Strip(doc.Line(a.gridRow - 2))
-	if today := strings.Index(head, "TODAY"); today < 0 || strings.Index(head, "ACTIVITY") < today || strings.Contains(ansi.Strip(doc.Text()), "WORKTREE") || a.columns != 23 || !strings.Contains(head, "23 weeks") {
-		t.Fatalf("hidden/reordered widgets left holes: %s", head)
-	}
+	today := strings.Index(head, "TODAY")
+	require.Thatf(t, today >= 0 && strings.Index(head, "ACTIVITY") >= today && !(strings.Contains(ansi.Strip(doc.Text()), "WORKTREE")) && a.columns == 23 && strings.Contains(head, "23 weeks"), "hidden/reordered widgets left holes: %s", head)
 	x := a.left + (a.columns-1)*a.stride
-	if cell, ok := doc.ActivityAt(a.gridRow+d.Activity.TodayIndex%7, x); !ok || cell.Count != 8 {
-		t.Fatal("misplaced reordered heatmap", cell)
-	}
+	cell, ok := doc.ActivityAt(a.gridRow+d.Activity.TodayIndex%7, x)
+	require.That(t, ok && cell.Count == 8, "misplaced reordered heatmap", cell)
 	d.Layout = d.Layout.Normalized()
 	for i := range d.Layout {
 		d.Layout[i].Hidden = true
 	}
 	doc = d.Document(124, 45, testTheme())
 	content := strings.TrimSpace(ansi.Strip(doc.Text()))
-	if doc.activity != nil || len(strings.Split(content, "\n")) != 2 || !strings.Contains(content, "A quiet place to work.") {
-		t.Fatal("all-off should show only the welcome and date", content)
-	}
+	require.That(t, doc.activity == nil && len(strings.Split(content, "\n")) == 2 && strings.Contains(content, "A quiet place to work."), "all-off should show only the welcome and date", content)
 }
 
 func TestEmptyWelcomeOmitsOnlyTheGreetingRow(t *testing.T) {
@@ -202,9 +181,7 @@ func TestEmptyWelcomeOmitsOnlyTheGreetingRow(t *testing.T) {
 	blank := ""
 	d.Welcome = &blank
 	doc := d.Document(72, 8, testTheme())
-	if doc.LineCount() != original.LineCount()-1 || strings.TrimSpace(ansi.Strip(doc.Line(0))) != d.Date.Format("Monday, January 2") {
-		t.Fatal("hidden greeting left a placeholder or removed the date")
-	}
+	require.That(t, doc.LineCount() == original.LineCount()-1 && strings.TrimSpace(ansi.Strip(doc.Line(0))) == d.Date.Format("Monday, January 2"), "hidden greeting left a placeholder or removed the date")
 }
 
 func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
@@ -260,9 +237,7 @@ func TestDashboardUnavailableAndMeasuredZero(t *testing.T) {
 	d.Activity.Stats = &view.DashboardStats{}
 	d.Git = &view.GitStatus{Branch: "main"}
 	s = ansi.Strip(d.Document(80, 5, testTheme()).Text())
-	for _, want := range []string{"No model activity", "No project activity", "Uncached input", "Tracked lines unavailable", "main · clean"} {
-		require.That(t, strings.Contains(s, want), want, s)
-	}
+	mustHave(t, s, "No model activity", "No project activity", "Uncached input", "Tracked lines unavailable", "main · clean")
 	d.Git = &view.GitStatus{Branch: "dev", ChangedFiles: 40, Truncated: true}
 	if s = ansi.Strip(d.Document(80, 5, testTheme()).Text()); !strings.Contains(s, "dev · 40+ changed files · partial") {
 		t.Fatal(s)
@@ -275,14 +250,10 @@ func TestChartProjectScaleAndNumericColumns(t *testing.T) {
 	require.That(t, len(rows) == 5, rows)
 	for i, r := range rows {
 		rows[i] = ansi.Strip(r)
-		if ansi.StringWidth(rows[i]) != 46 {
-			t.Fatalf("un-aligned row %q", rows[i])
-		}
+		require.Thatf(t, ansi.StringWidth(rows[i]) == 46, "un-aligned row %q", rows[i])
 	}
 	for i, want := range []string{"8 42%", "4 21%", "3 16%", "2 11%", "2 11%"} {
-		if !strings.HasSuffix(rows[i], want) {
-			t.Fatal(i, rows[i])
-		}
+		require.That(t, strings.HasSuffix(rows[i], want), i, rows[i])
 	}
 	require.That(t, strings.HasPrefix(rows[4], "Other") && strings.Contains(rows[0], "/src/api"), rows)
 	items = nil
@@ -290,9 +261,7 @@ func TestChartProjectScaleAndNumericColumns(t *testing.T) {
 		items = append(items, view.ActivityCount{Name: strconv.Itoa(i), Count: math.MaxInt64})
 	}
 	rows = projectDistribution(items, 46, testTheme()).rows
-	if !strings.Contains(ansi.Strip(rows[4]), "36893488147419103228 50%") {
-		t.Fatal(rows[4])
-	}
+	require.That(t, strings.Contains(ansi.Strip(rows[4]), "36893488147419103228 50%"), rows[4])
 }
 
 func weeklyChartFixture(counts [7]int) Dashboard {
@@ -307,26 +276,20 @@ func TestChartWeeklyBaselineAndTodayColor(t *testing.T) {
 	d := weeklyChartFixture([7]int{32, 0, 8, 4, 0, 31, 1})
 	rows := d.weeklyWidget(35, theme).rows
 	require.That(t, len(rows) == 6, rows)
-	if strings.Join(strings.Fields(ansi.Strip(rows[4])), " ") != "Sat Sun Mon Tue Wed Thu Fri" || !strings.Contains(rows[4], paint("Fri", theme.Accent)) || strings.Join(strings.Fields(ansi.Strip(rows[5])), " ") != "32 0 8 4 0 31 1" {
-		t.Fatal(rows[4:])
-	}
+	require.That(t, strings.Join(strings.Fields(ansi.Strip(rows[4])), " ") == "Sat Sun Mon Tue Wed Thu Fri" && strings.Contains(rows[4], paint("Fri", theme.Accent)) && strings.Join(strings.Fields(ansi.Strip(rows[5])), " ") == "32 0 8 4 0 31 1", rows[4:])
 	d.Activity.Counts[d.Activity.TodayIndex] = math.MaxInt64
 	for w := 1; w <= 47; w++ {
-		for _, r := range d.weeklyWidget(w, theme).rows {
-			require.Thatf(t, ansi.StringWidth(r) <= w, "width %d: %q", w, r)
-		}
+		checkRowsWidth(t, d.weeklyWidget(w, theme).rows, w)
 	}
 	d.Activity.Stats = nil
-	if got := ansi.Strip(d.weeklyWidget(31, theme).rows[0]); got != "History unavailable" {
-		t.Fatal(got)
-	}
+	got := ansi.Strip(d.weeklyWidget(31, theme).rows[0])
+	require.That(t, got == "History unavailable", got)
 }
 
 func TestDashboardNumberPromotion(t *testing.T) {
 	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1K", 1250: "1.3K", 999949: "999.9K", 999950: "1M", 999949999: "999.9M", 999950000: "1B", 1_995_000_000: "2B", 999950000000: "1e+12", math.MaxInt64: "9.22e+18"} {
-		if got := dashboardNumber(n); got != want {
-			t.Errorf("%d -> %s, want %s", n, got, want)
-		}
+		got := dashboardNumber(n)
+		require.Thatf(t, got == want, "%d -> %s, want %s", n, got, want)
 	}
 }
 
@@ -336,9 +299,7 @@ func TestDashboardChineseCacheHitRightAligned(t *testing.T) {
 	for _, w := range []int{16, 46} { // one-cell rail and a normal two-column dashboard
 		rows := d.tokenWidget(w, zhTheme()).rows
 		last := ansi.Strip(rows[len(rows)-1])
-		if !strings.HasPrefix(last, "缓存命中 ") || !strings.HasSuffix(last, " 95.1%") || ansi.StringWidth(last) != w {
-			t.Errorf("width %d: cache hit row %q occupies %d cells", w, last, ansi.StringWidth(last))
-		}
+		require.Thatf(t, strings.HasPrefix(last, "缓存命中 ") && strings.HasSuffix(last, " 95.1%") && ansi.StringWidth(last) == w, "width %d: cache hit row %q occupies %d cells", w, last, ansi.StringWidth(last))
 	}
 }
 
@@ -357,17 +318,12 @@ func TestDashboardTokenRailAndCoverage(t *testing.T) {
 		}
 		rows := d.tokenWidget(42, testTheme()).rows
 		require.Thatf(t, len(rows) == 5 && rows[2] == "", "expected traffic and cache-reuse groups: %q", rows)
-		if tc.known&tokenOutput == 0 && !strings.HasSuffix(ansi.Strip(rows[1]), "—") {
-			t.Fatal(rows[1])
-		}
-		if last := ansi.Strip(rows[4]); !strings.HasSuffix(last, tc.want) || !strings.HasPrefix(last, "Cache hit ") {
-			t.Fatal(last)
-		}
+		require.That(t, tc.known&tokenOutput != 0 || strings.HasSuffix(ansi.Strip(rows[1]), "—"), rows[1])
+		last := ansi.Strip(rows[4])
+		require.That(t, strings.HasSuffix(last, tc.want) && strings.HasPrefix(last, "Cache hit "), last)
 	}
 	s.Input = math.MaxInt64
 	for w := 1; w <= 60; w++ {
-		for _, row := range d.tokenWidget(w, testTheme()).rows {
-			require.Thatf(t, ansi.StringWidth(row) <= w, "%d: %q", w, row)
-		}
+		checkRowsWidth(t, d.tokenWidget(w, testTheme()).rows, w)
 	}
 }

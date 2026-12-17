@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,14 +24,13 @@ func TestLogicalListCodexPagePreview(t *testing.T) {
 	home := addDiscoveryHome(t, &cfg, "codex", discoveryPages{{{"one", cfg.Cwd}, {"two", cfg.Cwd}}, {}})
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	var rows proto.SessionsListResult
 	waitFor(t, 5*time.Second, "Codex discovery complete", func() bool {
 		dirs := callResult[proto.DirsResult](w, proto.MethodSessionsDirs, nil)
 		return len(dirs.Discovery) == 1 && dirs.Discovery[0].Complete
 	})
-	w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd, Limit: 1}, &rows)
+	rows := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd, Limit: 1})
 	require.That(t, len(rows.Sessions) == 1 && rows.Next != "", rows)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		r := rows.Sessions[0]
 		require.That(t, r.FirstMessage == "Sample "+r.NativeID && r.Session == "", r)
 		w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd, Limit: 1}, &rows)
@@ -39,26 +39,30 @@ func TestLogicalListCodexPagePreview(t *testing.T) {
 	require.Thatf(t, e == nil && strings.Count(string(calls), "thread/read") == 1, "unnecessary metadata reads: %s %v", calls, e)
 	id := rows.Sessions[0].LogicalID
 	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "Logical title"}, nil)
-	rows = proto.SessionsListResult{}
-	w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd}, &rows)
-	for _, row := range rows.Sessions {
-		if row.LogicalID == id && row.Name == "Logical title" && row.FirstMessage == "" {
-			noDiscoveryWriter(t, home)
-			return
-		}
+	rows = callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd})
+	require.That(t, slices.ContainsFunc(rows.Sessions, func(row proto.SessionSummary) bool {
+		return row.LogicalID == id && row.Name == "Logical title" && row.FirstMessage == ""
+	}), rows)
+	noDiscoveryWriter(t, home)
+}
+
+func writeColdPiTitle(t *testing.T, f fixture, id, prompt, name string) {
+	t.Helper()
+	dir := filepath.Join(f.agent, "sessions", "cold")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	body := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"cwd":%q}`+"\n", id, f.root) +
+		fmt.Sprintf(`{"type":"message","id":"msg","parentId":null,"message":{"role":"user","content":%q}}`+"\n", prompt)
+	if name != "" {
+		body += fmt.Sprintf(`{"type":"session_info","id":"title","parentId":"msg","name":%q}`+"\n", name)
 	}
-	t.Fatal(rows)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(body), 0600))
 }
 
 func TestIndexedTitlesColdPiSearch(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
 	enableLogical(w)
-	dir := filepath.Join(f.agent, "sessions", "cold")
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	body := fmt.Sprintf(`{"type":"session","version":3,"id":"cold","cwd":%q}`+"\n", f.root) +
-		`{"type":"message","id":"msg","parentId":null,"message":{"role":"user","content":"cold Pi preview"}}` + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "cold.jsonl"), []byte(body), 0600))
+	writeColdPiTitle(t, f, "cold", "cold Pi preview", "")
 	q := proto.SessionsListParams{Indexed: true, Cwd: f.root, Query: "PI PREVIEW", Refresh: true}
 	var pending bool
 	waitFor(t, 5*time.Second, "cold Pi title searchable", func() bool {
@@ -74,17 +78,9 @@ func TestIndexedTitlesColdPiSearch(t *testing.T) {
 
 func TestLogicalListColdPiTitles(t *testing.T) {
 	f := setup(t, 0)
-	legacy, logical := f.connect(t), f.connect(t)
-	enableLogical(logical)
-	dir := filepath.Join(f.agent, "sessions", "cold")
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	for _, id := range []string{"named", "unnamed"} {
-		body := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"cwd":%q}`+"\n", id, f.root) + `{"type":"message","id":"msg","parentId":null,"message":{"role":"user","content":"initial prompt"}}` + "\n"
-		if id == "named" {
-			body += `{"type":"session_info","id":"title","parentId":"msg","name":"Cold title"}` + "\n"
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(body), 0600))
-	}
+	legacy, logical := f.connectLogicalPair(t)
+	writeColdPiTitle(t, f, "named", "initial prompt", "Cold title")
+	writeColdPiTitle(t, f, "unnamed", "initial prompt", "")
 	q := proto.SessionsListParams{Cwd: f.root}
 	want := callResult[proto.SessionsListResult](legacy, proto.MethodSessionsList, q)
 	require.That(t, len(want.Sessions) == 2, want)
@@ -123,4 +119,61 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 		}
 	}
 	t.Fatal(got)
+}
+
+func TestMultiBackendColdPiRenameWire(t *testing.T) {
+	cfg := recoveryPiConfig(t)
+	root, agent := cfg.Cwd, cfg.AgentDir
+	file := filepath.Join(agent, "sessions", "proj", "original.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+	raw := []byte(fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"native\",\"cwd\":%q}\n", root))
+	raw = append(raw, []byte(`{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"seed"}}`+"\n")...)
+	require.NoError(t, os.WriteFile(file, raw, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "wire.jsonl"), nil, 0600))
+	f, stop := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	list := func(id string) proto.SessionSummary {
+		t.Helper()
+		until := time.Now().Add(4 * time.Second)
+		for time.Now().Before(until) {
+			r := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: root})
+			for _, s := range r.Sessions {
+				if s.File == file && (id == "" || s.LogicalID == id) {
+					return s
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("missing indexed fixture")
+		return proto.SessionSummary{}
+	}
+	id := list("").LogicalID
+	const name = "Renamed fork"
+	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: " Renamed\nfork "}, nil)
+	for i := range 2 {
+		if i != 0 {
+			stop()
+			f, stop = recoveryDaemon(t, cfg)
+			w = recoveryPeer(t, f)
+		}
+		got := list(id)
+		require.Thatf(t, got.Name == name && got.Session == "", "list before opening: %+v", got)
+		opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
+		require.That(t, opened.Session.Name == name && opened.Session.Phase == proto.PhaseCold && opened.Session.NativeID == "native", opened)
+	}
+	stop()
+	f, _ = recoveryDaemon(t, cfg)
+	w = recoveryPeer(t, f)
+	require.That(t, list(id).Name == name, "name changed on discovery")
+	// No actor retains an open-file identity after restart.
+	// The replacement has the same path, CWD, native header ID and bytes.
+	// It is not the selected native resource, even before discovery runs.
+	before, err := os.ReadFile(file)
+	require.Thatf(t, err == nil && bytes.Count(before, []byte(`"type":"session_info"`)) == 1, "native rename record: %q, %v", before, err)
+	require.NoError(t, os.Rename(file, file+".away"))
+	require.NoError(t, os.WriteFile(file, before, 0600))
+	w.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "wrong owner"})
+	after, err := os.ReadFile(file)
+	require.That(t, err == nil && bytes.Equal(after, before) && list(id).Name == name && starts(t, root) == 0,
+		"stale selection mutated history, catalog, or started a writer", err)
 }

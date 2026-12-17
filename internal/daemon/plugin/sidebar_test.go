@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPluginSidebar(t *testing.T) {
@@ -25,9 +27,7 @@ end}`
 	ids := []string{"demo"}
 	reload := func(ids []string) {
 		t.Helper()
-		if err := m.Reload(ids); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, m.Reload(ids))
 	}
 	fixed := Card{ID: "demo.fixed", Title: "Fixed", Text: "one"}
 	check := func(text, detail string, count int32) {
@@ -36,12 +36,10 @@ end}`
 		if text != "" {
 			want = append(want, Card{ID: "demo.status", Title: "Side", Text: text})
 		}
-		if got := m.Sidebar(); !slices.EqualFunc(got, want, Card.equal) {
-			t.Fatalf("sidebar: %+v, want %+v", got, want)
-		}
-		if got := m.Cards(); !slices.EqualFunc(got, []Card{{ID: "demo.status", Title: "Dashboard", Text: detail}}, Card.equal) {
-			t.Fatalf("dashboard: %+v", got)
-		}
+		got := m.Sidebar()
+		require.Thatf(t, slices.EqualFunc(got, want, Card.equal), "sidebar: %+v, want %+v", got, want)
+		got = m.Cards()
+		require.Thatf(t, slices.EqualFunc(got, []Card{{ID: "demo.status", Title: "Dashboard", Text: detail}}, Card.equal), "dashboard: %+v", got)
 		if got := changes.Load(); got != count {
 			t.Fatalf("changes: %d, want %d", got, count)
 		}
@@ -64,9 +62,8 @@ end}`
 	set("", 3)
 	// Only the sidebar changes on a turn event.
 	m.Emit("turn.completed", map[string]string{"backend": "pi"})
-	if _, err := m.Run(t.Context(), "demo.sync", ""); err != nil {
-		t.Fatal(err)
-	}
+	_, err := m.Run(t.Context(), "demo.sync", "")
+	require.NoError(t, err)
 	check("pi", "", 4)
 	// Failure in the second area must not publish the first or return a command result.
 	for _, text := range []string{limit + "!", "secret\n2\n3\n4\n5"} {
@@ -76,14 +73,11 @@ end}`
 		check("pi", "", 4)
 	}
 	write(t, dir, "demo.lua", strings.Replace(src, `return "one"`, `error("secret")`, 1))
-	if err := m.Reload(ids); err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatal("expected safe reload error", err)
-	}
+	err = m.Reload(ids)
+	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), "expected safe reload error", err)
 	check("pi", "", 4)
 	reload(nil)
-	if len(m.Cards())+len(m.Sidebar()) != 0 || changes.Load() != 5 {
-		t.Fatal("unload did not clear both areas")
-	}
+	require.That(t, len(m.Cards())+len(m.Sidebar()) == 0 && changes.Load() == 5, "unload did not clear both areas")
 }
 
 func TestSidebarRegistration(t *testing.T) {
@@ -107,17 +101,10 @@ func TestSidebarRegistration(t *testing.T) {
 		`add("a","bad\ntitle","x")`, `add("a","bad\ttitle","x")`,
 		`add("a","A",nil)`, `add("a","A",42)`, `add("a","A",string.char(27))`,
 	} {
-		if err := load(body); err == nil {
-			t.Fatalf("accepted %s", body)
-		}
+		require.Thatf(t, load(body) != nil, "accepted %s", body)
 	}
-	if err := load(`add("a","` + strings.Repeat("x", 64) + `","ok"); m.command("late",function() add("b","B","no") end)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Run(t.Context(), "demo.late", ""); err == nil {
-		t.Fatal("late registration")
-	}
-	if len(m.Cards()) != 0 || len(m.Sidebar()) != 1 || changes.Load() != 1 {
-		t.Fatal("expected exactly one sidebar-only notification")
-	}
+	require.NoError(t, load(`add("a","`+strings.Repeat("x", 64)+`","ok"); m.command("late",function() add("b","B","no") end)`))
+	_, err := m.Run(t.Context(), "demo.late", "")
+	require.That(t, err != nil, "late registration")
+	require.That(t, len(m.Cards()) == 0 && len(m.Sidebar()) == 1 && changes.Load() == 1, "expected exactly one sidebar-only notification")
 }

@@ -87,9 +87,7 @@ func discoveryIDs(t *testing.T, rows []proto.SessionSummary) map[string]string {
 	ids := make(map[string]string, len(rows))
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		if row.NativeID == "" || row.LogicalID == "" || ids[row.NativeID] != "" || seen[row.LogicalID] {
-			t.Fatalf("missing or duplicate discovery identity: %+v", row)
-		}
+		require.Thatf(t, row.NativeID != "" && row.LogicalID != "" && ids[row.NativeID] == "" && !seen[row.LogicalID], "missing or duplicate discovery identity: %+v", row)
 		ids[row.NativeID] = row.LogicalID
 		seen[row.LogicalID] = true
 	}
@@ -139,9 +137,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 		c.Dir = repo
 		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + cfg.Cwd, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
 		b, e := c.CombinedOutput()
-		if e != nil {
-			t.Fatalf("git %s: %s (%v)", args[0], b, e)
-		}
+		require.Thatf(t, e == nil, "git %s: %s (%v)", args[0], b, e)
 		return string(b)
 	}
 	git("init", "--template=")
@@ -180,9 +176,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 		var prev proto.DirsResult
 		for i, w := range []*wire{a, b} {
 			dirs := callResult[proto.DirsResult](w, proto.MethodSessionsDirs, proto.DirsParams{})
-			if len(dirs.Dirs) != 4 || dirs.Dirs[0] != repo || !slices.Contains(dirs.Dirs, tree) || !slices.Contains(dirs.Dirs, alias) || !slices.Contains(dirs.Dirs, "") {
-				t.Fatal(dirs)
-			}
+			require.That(t, len(dirs.Dirs) == 4 && dirs.Dirs[0] == repo && slices.Contains(dirs.Dirs, tree) && slices.Contains(dirs.Dirs, alias) && slices.Contains(dirs.Dirs, ""), dirs)
 			require.Thatf(t, i <= 0 || slices.Equal(prev.Dirs, dirs.Dirs), "different groups: %v / %v", prev, dirs)
 			prev = dirs
 			l := discoveryList(w)
@@ -209,28 +203,24 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	route := models.Routes[0].RouteID
 	sel := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
 	git("worktree", "remove", tree)
-	if _, e := os.Stat(tree); !errors.Is(e, os.ErrNotExist) {
-		t.Fatalf("worktree still present: %v", e)
-	}
-	if err := a.wait(a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: route, ExpectedSelectionVersion: &sel.SelectionVersion, OperationID: "after-remove", Intent: "next", Text: "must not run"}), nil); err == nil || err.Reason != "unlocated_cwd" {
-		t.Fatalf("removed cwd submit: %v", err)
-	}
+	_, e = os.Stat(tree)
+	require.Thatf(t, errors.Is(e, os.ErrNotExist), "worktree still present: %v", e)
+	err := a.wait(a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: route, ExpectedSelectionVersion: &sel.SelectionVersion, OperationID: "after-remove", Intent: "next", Text: "must not run"}), nil)
+	require.Thatf(t, err != nil && err.Reason == "unlocated_cwd", "removed cwd submit: %v", err)
 	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["tree2"]}, &opened)
 	snap := b.snapshot(opened.Session.Session)
 	require.Thatf(t, len(snap.Items) == 1 && snap.Items[0].Text == "history of tree2", "cold read after removal: %+v", snap.Items)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["unknown"]}, &opened)
 	require.That(t, opened.Session.Cwd == "" && opened.Session.ReadOnly, opened)
-	if err := a.wait(a.send(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: opened.Session.Session, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion}), nil); err == nil || err.Reason != "unlocated_cwd" {
-		t.Fatalf("unlocated selection: %v", err)
-	}
+	err = a.wait(a.send(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: opened.Session.Session, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion}), nil)
+	require.Thatf(t, err != nil && err.Reason == "unlocated_cwd", "unlocated selection: %v", err)
 	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: opened.Session.Session, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion, Intent: "next", OperationID: "unknown-cwd", Text: "must not run"})
 	// Force a fresh, completed scan after the actual directory disappeared.
 	discoveryFile(t, filepath.Join(home, "hold"), "")
-	if e := os.Remove(filepath.Join(home, "entered")); e != nil && !errors.Is(e, os.ErrNotExist) {
-		t.Fatal(e)
-	}
+	e = os.Remove(filepath.Join(home, "entered"))
+	require.That(t, e == nil || errors.Is(e, os.ErrNotExist), e)
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
-	waitFor(t, 5*time.Second, "rescan entered native page two", func() bool { _, e := os.Stat(filepath.Join(home, "entered")); return e == nil })
+	waitFixtureMarker(t, 5*time.Second, "rescan entered native page two", home, "entered")
 	releaseDiscoveryPage(t, home)
 	discoveryWait(t, b, func(l proto.SessionsListResult) bool { return discoveryStatus(l, "codex").Complete })
 	checkPeers()
@@ -238,9 +228,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	after, e := os.ReadFile(manifest)
 	require.NoError(t, e)
 	now, e := os.Stat(manifest)
-	if e != nil || !os.SameFile(st, now) || !st.ModTime().Equal(now.ModTime()) || !bytes.Equal(before, after) {
-		t.Fatalf("discovery rewrote the project manifest: %v", e)
-	}
+	require.Thatf(t, e == nil && os.SameFile(st, now) && st.ModTime().Equal(now.ModTime()) && bytes.Equal(before, after), "discovery rewrote the project manifest: %v", e)
 }
 
 func TestMultiBackendDiscoveryAuthLossWire(t *testing.T) {
@@ -263,7 +251,7 @@ func TestMultiBackendDiscoveryAuthLossWire(t *testing.T) {
 	writeJSON(t, filepath.Join(healthy, "pages"), discoveryPages{{{"healthy-first", d}}, {{"healthy-new", d}}})
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	for _, home := range []string{bad, healthy} {
-		waitFor(t, 5*time.Second, "second page reached", func() bool { _, e := os.Stat(filepath.Join(home, "entered")); return e == nil })
+		waitFixtureMarker(t, 5*time.Second, "second page reached", home, "entered")
 	}
 	releaseDiscoveryPage(t, healthy)
 	whileBlocked := discoveryWait(t, b, func(l proto.SessionsListResult) bool {
@@ -284,19 +272,16 @@ func TestMultiBackendDiscoveryAuthLossWire(t *testing.T) {
 			require.That(t, s.NativeID != "prior" || s.Source == failed.Instance, "old row detached from scan error", s)
 		}
 	}
-	if _, e := os.Stat(filepath.Join(bad, "sent-auth-error")); e != nil {
-		t.Fatalf("missing native page-two authentication failure: %v", e)
-	}
+	_, e := os.Stat(filepath.Join(bad, "sent-auth-error"))
+	require.Thatf(t, e == nil, "missing native page-two authentication failure: %v", e)
 	require.NoError(t, os.Remove(filepath.Join(bad, "denied")))
 	b.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	l := discoveryWait(t, b, func(l proto.SessionsListResult) bool {
 		return discoveryStatus(l, "expires").Complete && discoveryStatus(l, "healthy").Complete
 	})
-	if !reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)) || !slices.ContainsFunc(l.Sessions, func(s proto.SessionSummary) bool {
+	require.That(t, reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)) && slices.ContainsFunc(l.Sessions, func(s proto.SessionSummary) bool {
 		return s.LogicalID == ids["prior"] && s.NativeID == "prior" && s.Availability == "available"
-	}) {
-		t.Fatal(l)
-	}
+	}), l)
 	noDiscoveryWriter(t, bad)
 	noDiscoveryWriter(t, healthy)
 }

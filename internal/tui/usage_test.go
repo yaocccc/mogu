@@ -57,21 +57,18 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	for len(d.requests) > 0 {
 		require.That(t, (<-d.requests).Method != proto.MethodUsagePlans, "client requested native quotas")
 	}
-	if got := lastRow(m); strings.Contains(got, "%") || m.usageRowAt(0, m.height-1) {
-		t.Fatalf("usage shown without a plugin: %q", got)
-	}
+	got := lastRow(m)
+	require.Thatf(t, !strings.Contains(got, "%") && !m.usageRowAt(0, m.height-1), "usage shown without a plugin: %q", got)
 	// Without pluginsV1 a footer is ignored.
 	m.info.PluginFooter = fixtureFooter()
 	require.That(t, !strings.Contains(lastRow(m), "%"), "footer shown without pluginsV1")
 	setFooter(m, nil)
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: fixtureFooter()}))
-	if got := lastRow(m); !strings.Contains(got, "56% | 25%") {
-		t.Fatalf("plugin footer row %q", got)
-	}
+	got = lastRow(m)
+	require.Thatf(t, strings.Contains(got, "56% | 25%"), "plugin footer row %q", got)
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{{Label: "Codex", Percent: 0}}}}))
-	if got := lastRow(m); !strings.Contains(got, " 0%") || strings.Contains(got, " | ") {
-		t.Fatalf("changed footer row %q", got)
-	}
+	got = lastRow(m)
+	require.Thatf(t, strings.Contains(got, " 0%") && !strings.Contains(got, " | "), "changed footer row %q", got)
 	// A replacement without a footer (plugin unloaded) clears it.
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
 	require.That(t, !strings.Contains(lastRow(m), "%") && !m.usageRowAt(0, m.height-1), "unloaded footer kept a row or hover target")
@@ -97,12 +94,9 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		// The row never restyles on hover; the detail waits for the delay.
 		before := m.View().Content
 		cmd := m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-		if cmd == nil || !m.usageHover.on || m.usageHover.shown || strings.Contains(screen(m), "Quota") {
-			t.Fatalf("right=%v: detail opened without delay", right)
-		}
-		if got := m.pointerShapeAt(x+2, y); got != pointerHand {
-			t.Fatalf("right=%v: pointer before hover delay = %q", right, got)
-		}
+		require.Thatf(t, cmd != nil && m.usageHover.on && !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "right=%v: detail opened without delay", right)
+		got := m.pointerShapeAt(x+2, y)
+		require.Thatf(t, got == pointerHand, "right=%v: pointer before hover delay = %q", right, got)
 		require.That(t, strings.Split(m.View().Content, "\n")[y] == strings.Split(before, "\n")[y], "hover restyled the usage row")
 		// Moving along the row does not restart the timer.
 		require.That(t, m.update(tea.MouseMotionMsg{X: x + 3, Y: y}) == nil, "timer restarted on the same row")
@@ -123,47 +117,36 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		}
 		require.Thatf(t, bx == wantX, "right=%v: popup x %d, want %d", right, bx, wantX)
 		rows = strings.Split(screen(m), "\n")
-		if !strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") || !strings.Contains(rows[by+1], "Quota") || !strings.Contains(rows[by+3], "Codex") {
-			t.Fatalf("right=%v: popup not drawn:\n%s", right, strings.Join(rows[by:], "\n"))
-		}
-		if !strings.Contains(rows[by+3], "3d2h") && !strings.Contains(rows[by+3], "3d1h") {
-			t.Fatalf("right=%v: countdown missing: %q", right, rows[by+3])
-		}
+		require.Thatf(t, strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "right=%v: popup not drawn:\n%s", right, strings.Join(rows[by:], "\n"))
+		require.Thatf(t, strings.Contains(rows[by+3], "3d2h") || strings.Contains(rows[by+3], "3d1h"), "right=%v: countdown missing: %q", right, rows[by+3])
 		// The plugin's tone colors the detail; no threshold applies.
-		if !strings.Contains(rows[by+4], "25%") || !strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)) {
-			t.Fatalf("right=%v: tone missing: %q", right, rows[by+4])
-		}
+		require.Thatf(t, strings.Contains(rows[by+4], "25%") && strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)), "right=%v: tone missing: %q", right, rows[by+4])
 		// The open detail follows a language switch (the plugin's titleZh).
 		m.setLanguage(i18n.Chinese)
-		if s := screen(m); !strings.Contains(s, "额度") || strings.Contains(s, "Quota") {
-			t.Fatalf("right=%v: detail not in Chinese:\n%s", right, s)
-		}
+		s := screen(m)
+		require.Thatf(t, strings.Contains(s, "额度") && !strings.Contains(s, "Quota"), "right=%v: detail not in Chinese:\n%s", right, s)
 		m.setLanguage(i18n.English)
 		// A popup owns the pointer: the detail closes and cannot reopen.
 		drain(t, m, m.openHelp())
-		if _, _, _, ok := m.usagePopup(); ok {
-			t.Fatal("detail shown under a popup")
-		}
+		_, _, _, ok = m.usagePopup()
+		require.That(t, !ok, "detail shown under a popup")
 		require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "Quota"), "usage row hoverable under a popup")
-		if got := m.pointerShapeAt(x+2, y); got != pointerText {
-			t.Fatalf("right=%v: pointer on inactive usage row = %q", right, got)
-		}
+		got = m.pointerShapeAt(x+2, y)
+		require.Thatf(t, got == pointerText, "right=%v: pointer on inactive usage row = %q", right, got)
 		m.modals = nil
 		// Moving off closes it.
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 		m.update(usageHoverMsg{m.usageHover.seq})
-		if _, _, _, ok := m.usagePopup(); !ok {
-			t.Fatal("detail did not reopen")
-		}
+		_, _, _, ok = m.usagePopup()
+		require.That(t, ok, "detail did not reopen")
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
 		require.That(t, !strings.Contains(screen(m), "Quota"), "detail stayed after leaving")
 		// Unloading the plugin closes an open detail.
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 		m.update(usageHoverMsg{m.usageHover.seq})
 		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
-		if _, _, _, ok := m.usagePopup(); ok || strings.Contains(screen(m), "Quota") {
-			t.Fatalf("right=%v: detail stayed after unload", right)
-		}
+		_, _, _, ok = m.usagePopup()
+		require.Thatf(t, !ok && !strings.Contains(screen(m), "Quota"), "right=%v: detail stayed after unload", right)
 	}
 }
 
@@ -311,9 +294,8 @@ func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
 	m.skew = 2 * time.Hour
 	setFooter(m, &view.PluginFooter{Title: "Q", Meters: []view.PluginMeter{{Label: "Codex", Percent: 80, ResetAt: time.Now().Add(3 * time.Hour).UnixMilli()}}})
 	_, f := m.footerMeters()
-	if got := f[0].ResetAt.Sub(f[0].Now); got < 59*time.Minute || got > 61*time.Minute {
-		t.Fatalf("footer countdown base %v", got)
-	}
+	got := f[0].ResetAt.Sub(f[0].Now)
+	require.Thatf(t, got >= 59*time.Minute && got <= 61*time.Minute, "footer countdown base %v", got)
 }
 
 func TestPlanUsageNeverOverflows(t *testing.T) {

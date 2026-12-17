@@ -33,9 +33,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 		t.Fatalf("en footer %q", f)
 	}
 	screen(m)
-	if tb.editor.Area.Placeholder != "Message pi…  /command  @file" {
-		t.Fatalf("placeholder %q", tb.editor.Area.Placeholder)
-	}
+	require.Thatf(t, tb.editor.Area.Placeholder == "Message pi…  /command  @file", "placeholder %q", tb.editor.Area.Placeholder)
 
 	// Ownership and failure states keep the owner and the error verbatim.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })
@@ -58,7 +56,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	}
 	// Disconnected: the reconnect line.
 	m.conn = nil
-	if s := ansi.Strip(m.workingLine(tb)); !strings.HasPrefix(s, "⚠ Disconnected from the daemon · reconnecting in ") || containsHan(s) {
+	if s := ansi.Strip(m.workingLine(tb)); !strings.HasPrefix(s, "⚠ Disconnected from the daemon · reconnecting in ") || han.MatchString(s) {
 		t.Fatalf("en disconnected %q", s)
 	}
 }
@@ -66,24 +64,18 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 func TestDashboardSettingsFollowLanguage(t *testing.T) {
 	m, _ := modelFixture(t)
 	p := enterDashboardPage(t, m)
-	if p.title != "设置 / 首页" || p.options[0].label != "[✓] 活动" || p.options[len(p.options)-2].label != "恢复默认布局" || p.options[len(p.options)-1].label != "应用并保存" {
-		t.Fatalf("zh settings %q %+v", p.title, p.options)
-	}
+	require.Thatf(t, p.title == "设置 / 首页" && p.options[0].label == "[✓] 活动" && p.options[len(p.options)-2].label == "恢复默认布局" && p.options[len(p.options)-1].label == "应用并保存", "zh settings %q %+v", p.title, p.options)
 	m.setLanguage(i18n.English)
 	m.refreshDashboardSettings(p, "")
-	if p.title != "Settings / Dashboard" || p.options[0].label != "[✓] Activity" || p.options[len(p.options)-3].label != "Welcome message…" ||
-		p.options[len(p.options)-2].label != "Restore default layout" || p.options[len(p.options)-1].label != "Apply and save" || !strings.HasPrefix(p.help, "space toggle · [ ] move · ^S save · esc close") {
-		t.Fatalf("en settings %q %+v %q", p.title, p.options, p.help)
-	}
+	require.Thatf(t, p.title == "Settings / Dashboard" && p.options[0].label == "[✓] Activity" && p.options[len(p.options)-3].label == "Welcome message…" && p.options[len(p.options)-2].label == "Restore default layout" && p.options[len(p.options)-1].label == "Apply and save" && strings.HasPrefix(p.help, "space toggle · [ ] move · ^S save · esc close"), "en settings %q %+v %q", p.title, p.options, p.help)
 	for _, o := range p.options {
-		require.Thatf(t, !containsHan(o.label+o.detail), "Chinese left in %+v", o)
+		require.Thatf(t, !han.MatchString(o.label+o.detail), "Chinese left in %+v", o)
 	}
 	shortcuts := m.dashboardModel(m.cur).Shortcuts
 	require.Thatf(t, len(shortcuts) == 4 && shortcuts[0].Label == "Select model" && shortcuts[3].Label == "All shortcuts", "en shortcuts %+v", shortcuts)
 	m.setLanguage(i18n.Chinese)
-	if s := m.dashboardModel(m.cur).Shortcuts; s[0].Label != "选择模型" || s[3].Label != "全部快捷键" {
-		t.Fatalf("zh shortcuts %+v", s)
-	}
+	s := m.dashboardModel(m.cur).Shortcuts
+	require.Thatf(t, s[0].Label == "选择模型" && s[3].Label == "全部快捷键", "zh shortcuts %+v", s)
 }
 
 // The inspector buttons are measured in the current language: English
@@ -128,9 +120,7 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 func TestWorkerTaskReasonFollowsLanguage(t *testing.T) {
 	m, _ := inspectorFixture(t, 160, 40, false, workerTool())
 	m.setLanguage(i18n.English)
-	rect := inspectTarget(t, m, true)
-	move(m, rect.x, rect.y)
-	clickCell(m, rect.x, rect.y)
+	clickInspectTarget(t, m, true)
 	if !m.inspectorOpen() || !strings.Contains(screen(m), "This task saved no session recording") || !strings.Contains(screen(m), "Brief details · Port cards") {
 		t.Fatalf("en task page\n%s", screen(m))
 	}
@@ -151,16 +141,6 @@ func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
 	mustContain(t, m, " Delete ")
 	mustNotContain(t, m, "删除")
 	drain(t, m, m.update(tea.MouseClickMsg{X: dx + dw - 1, Y: dy, Button: tea.MouseLeft}))
-	if p := m.top(); p == nil || !strings.Contains(p.message, "Old talk") {
-		t.Fatal("the last cell of Delete did not ask for confirmation")
-	}
-}
-
-func containsHan(s string) bool {
-	for _, r := range s {
-		if r >= 0x4e00 && r <= 0x9fff {
-			return true
-		}
-	}
-	return false
+	p := m.top()
+	require.That(t, p != nil && strings.Contains(p.message, "Old talk"), "the last cell of Delete did not ask for confirmation")
 }

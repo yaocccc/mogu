@@ -13,6 +13,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/proto"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const (
@@ -34,9 +36,7 @@ func sockets(t *testing.T, protocol string) (context.Context, *websocket.Conn, *
 	}))
 	t.Cleanup(srv.Close)
 	a, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{protocol}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	b := <-accepted
 	t.Cleanup(func() { a.CloseNow(); b.CloseNow() })
 	return ctx, a, b
@@ -72,9 +72,7 @@ func connected(t *testing.T, pairing bool, limit int64) (context.Context, *Conn,
 		c, err = Client(ctx, a, device, limit)
 	}
 	s := <-peer
-	if err != nil || s == nil {
-		t.Fatalf("handshake failed: %v", err)
-	}
+	require.Thatf(t, err == nil && s != nil, "handshake failed: %v", err)
 	return ctx, c, s
 }
 
@@ -93,9 +91,8 @@ func TestRoundTrip(t *testing.T) {
 				written := make(chan error, 1)
 				go func() { written <- from.Write(ctx, websocket.MessageText, data) }()
 				kind, got, err := to.Read(ctx)
-				if writeErr := <-written; err != nil || writeErr != nil || kind != websocket.MessageText || !bytes.Equal(got, want) || !bytes.Equal(data, want) {
-					t.Fatalf("pairing=%v size=%d read=%v write=%v received=%d", pairing, n, err, writeErr, len(got))
-				}
+				writeErr := <-written
+				require.Thatf(t, err == nil && writeErr == nil && kind == websocket.MessageText && bytes.Equal(got, want) && bytes.Equal(data, want), "pairing=%v size=%d read=%v write=%v received=%d", pairing, n, err, writeErr, len(got))
 			}
 		}
 	}
@@ -107,22 +104,16 @@ func TestInvalidRecordsTerminateConnection(t *testing.T) {
 			ctx, c, s := connected(t, false, maxPart+1)
 			seal := func(part []byte) []byte {
 				packet, err := c.send.Encrypt(nil, nil, part)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				return packet
 			}
 			send := func(data []byte) {
-				if err := c.ws.Write(ctx, websocket.MessageBinary, data); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, c.ws.Write(ctx, websocket.MessageBinary, data))
 			}
 			data := []byte{0, 'a'}
 			switch tc {
 			case "plain":
-				if err := c.ws.Write(ctx, websocket.MessageText, []byte(`{"method":"daemon.info"}`)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, c.ws.Write(ctx, websocket.MessageText, []byte(`{"method":"daemon.info"}`)))
 			case "tamper":
 				packet := seal(data)
 				packet[0] ^= 1
@@ -156,9 +147,7 @@ func TestInvalidRecordsTerminateConnection(t *testing.T) {
 			if _, part, err := s.Read(ctx); !errors.Is(err, errChannel) || part != nil {
 				t.Fatalf("accepted invalid record or returned partial data (%d): %v", len(part), err)
 			}
-			if s.Write(ctx, websocket.MessageText, data) == nil {
-				t.Fatal("wrote after terminal error")
-			}
+			require.That(t, s.Write(ctx, websocket.MessageText, data) != nil, "wrote after terminal error")
 		})
 	}
 }
@@ -174,14 +163,10 @@ func TestDeviceHandshakeRefusals(t *testing.T) {
 	})
 	t.Run("no close acknowledgement", func(t *testing.T) {
 		ctx, a, b := sockets(t, proto.WSSubprotocol)
-		if err := a.Write(ctx, websocket.MessageBinary, make([]byte, 64+noiseSize)); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, a.Write(ctx, websocket.MessageBinary, make([]byte, 64+noiseSize)))
 		start := time.Now()
 		_, _, err := Server(ctx, b, nil, 100)
-		if !errors.Is(err, ErrUnauthorized) || time.Since(start) > time.Second {
-			t.Fatal("stalled on rejected device")
-		}
+		require.That(t, errors.Is(err, ErrUnauthorized) && time.Since(start) <= time.Second, "stalled on rejected device")
 	})
 	t.Run("no downgrade", func(t *testing.T) {
 		ctx, a, b := sockets(t, "mogu.v1")
@@ -197,9 +182,7 @@ func TestDeviceHandshakeRefusals(t *testing.T) {
 		done := make(chan error)
 		go func() { _, err := Client(ctx, a, device, 100); done <- err }()
 		kind, data, err := b.Read(ctx)
-		if err != nil || kind != websocket.MessageBinary || len(data) != 64+noiseSize || bytes.Contains(data, []byte(device)) {
-			t.Fatal("invalid first device message")
-		}
+		require.That(t, err == nil && kind == websocket.MessageBinary && len(data) == 64+noiseSize && !bytes.Contains(data, []byte(device)), "invalid first device message")
 		_ = b.Close(websocket.StatusInternalError, device)
 		if err := <-done; err != errChannel {
 			t.Fatal("propagated peer-controlled error")
@@ -225,24 +208,16 @@ func TestDeviceProofRequired(t *testing.T) {
 			}
 			c, err := initiate(ctx, a, psk, append([]byte(wsDomain), prefix...), prefix, 100)
 			if tc == "bad PSK" {
-				if err == nil {
-					t.Fatal("accepted bad PSK")
-				}
+				require.That(t, err != nil, "accepted bad PSK")
 			} else {
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				proof := v[:]
 				if tc == "long proof" {
 					proof = make([]byte, maxCredential+1)
 				}
-				if err := c.Write(ctx, websocket.MessageText, proof); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, c.Write(ctx, websocket.MessageText, proof))
 			}
-			if !<-done || ctx.Err() != nil {
-				t.Fatal("missing proof did not immediately fail closed")
-			}
+			require.That(t, <-done && ctx.Err() == nil, "missing proof did not immediately fail closed")
 		})
 	}
 }
@@ -254,22 +229,16 @@ func TestClientWaitsForAuthenticatedServerAndAck(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { _, err := Client(ctx, a, device, 4096); done <- err }()
 			packet, err := readFixed(ctx, b, 64+noiseSize, false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if tc == "fake server" {
-				if err := b.Write(ctx, websocket.MessageBinary, make([]byte, noiseSize)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, b.Write(ctx, websocket.MessageBinary, make([]byte, noiseSize)))
 				if _, _, err := b.Read(ctx); err == nil {
 					t.Fatal("client sent proof before authenticating server")
 				}
 			} else {
 				v := sha256.Sum256([]byte(device))
 				c, err := respond(ctx, b, derive(v, key, packet[:32]), append([]byte(wsDomain), packet[:64]...), packet[64:], maxCredential)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if _, proof, err := c.Read(ctx); err != nil || string(proof) != device {
 					t.Fatal("missing proof after handshake")
 				}
@@ -277,9 +246,7 @@ func TestClientWaitsForAuthenticatedServerAndAck(t *testing.T) {
 				if tc == "oversize ack" {
 					ack = "ok!"
 				}
-				if err := c.Write(ctx, websocket.MessageText, []byte(ack)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(ack)))
 			}
 			if err := <-done; err != errChannel {
 				t.Fatalf("client failed to reject untrusted reply: %v", err)
@@ -308,18 +275,14 @@ func TestPairAttemptBudget(t *testing.T) {
 					t.Fatal("paired with wrong PIN")
 				}
 			case "invalid element":
-				if err := a.Write(ctx, websocket.MessageBinary, make([]byte, 48)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, a.Write(ctx, websocket.MessageBinary, make([]byte, 48)))
 			case "short", "plaintext":
 				want = 0
 				kind, size := websocket.MessageBinary, 47
 				if tc == "plaintext" {
 					kind, size = websocket.MessageText, 48
 				}
-				if err := a.Write(ctx, kind, make([]byte, size)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, a.Write(ctx, kind, make([]byte, size)))
 			}
 			if n := <-done; n != want || ctx.Err() != nil {
 				t.Fatalf("charged %d trials, want %d (%v)", n, want, ctx.Err())

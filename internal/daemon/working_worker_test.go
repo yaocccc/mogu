@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Mirrors pi-goui internal/core/ui/working_worker_test.go at the daemon: the
@@ -14,7 +16,11 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	now := time.Unix(1700000000, 0)
 	apply := func(raw string) { h.working.Apply(json.RawMessage(raw), now) }
-	io := func() (float64, float64) { w := h.meta().Working; return w.Input, w.Output }
+	check := func(in, out float64) {
+		t.Helper()
+		w := h.meta().Working
+		require.Thatf(t, w.Input == in && w.Output == out, "worker usage: ↑%v ↓%v, want ↑%v ↓%v", w.Input, w.Output, in, out)
+	}
 
 	apply(`{"type":"agent_start"}`)
 	apply(`{"type":"message_end","message":{"role":"assistant","id":"m1","timestamp":1,"content":[{"type":"text","text":"x"}],"usage":{"input":35,"output":4}}}`)
@@ -29,45 +35,27 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	apply(`{"type":"tool_execution_end","toolCallId":"continue","result":{"details":` + details(2, 120) + `}}`)
 	apply(`{"type":"message_end","message":{"role":"toolResult","toolCallId":"continue","details":` + details(2, 120) + `}}`)
 	// Main last turn 35 + worker task 0 last turn 120; task 1 has no lastInput.
-	if in, out := io(); in != 155 || out != 20 {
-		t.Fatalf("worker usage: ↑%v ↓%v, want ↑155 ↓20", in, out)
-	}
+	check(155, 20)
 	// A separate batch adds its own tasks even with equal indices.
 	apply(`{"type":"tool_execution_end","result":{"details":` + strings.ReplaceAll(details(3, 70), "batch-a", "batch-b") + `}}`)
-	if in, out := io(); in != 225 || out != 36 {
-		t.Fatalf("second batch: ↑%v ↓%v, want ↑225 ↓36", in, out)
-	}
+	check(225, 36)
 	// A completed turn without lastInput clears the value, never falls back.
 	apply(`{"type":"tool_execution_update","partialResult":{"details":` + strings.ReplaceAll(details(4, 0), `,"lastInput":0`, "") + `}}`)
-	if in, out := io(); in != 105 || out != 36 {
-		t.Fatalf("unknown lastInput: ↑%v ↓%v, want ↑105 ↓36", in, out)
-	}
+	check(105, 36)
 	// Other tool results never count.
 	apply(`{"type":"tool_execution_end","toolCallId":"b","result":{"details":{"kind":"bash","tasks":[{"index":0,"usage":{"output":999,"lastInput":999}}]}}}`)
-	if in, out := io(); in != 105 || out != 36 {
-		t.Fatalf("non-worker result counted: ↑%v ↓%v", in, out)
-	}
+	check(105, 36)
 	// Settled runs are frozen.
 	apply(`{"type":"agent_settled"}`)
 	apply(`{"type":"tool_execution_update","partialResult":{"details":` + details(9, 900) + `}}`)
-	if in, out := io(); in != 105 || out != 36 {
-		t.Fatalf("late update changed settled metrics: ↑%v ↓%v", in, out)
-	}
+	check(105, 36)
 	// The next run starts a fresh tracker.
 	apply(`{"type":"agent_start"}`)
-	if in, out := io(); in != 0 || out != 0 {
-		t.Fatalf("worker usage leaked into next run: ↑%v ↓%v", in, out)
-	}
+	check(0, 0)
 	apply(`{"type":"tool_execution_update","partialResult":{"details":` + details(1, 7) + `}}`)
-	if in, _ := io(); in != 7 {
-		t.Fatalf("fresh tracker not observing: ↑%v", in)
-	}
+	require.That(t, h.meta().Working.Input == 7, "fresh tracker not observing")
 	// Dismiss (idle reclamation of a running handle) also resets it.
 	h.working.Dismiss()
-	if h.working.Extensions == nil {
-		t.Fatal("dismiss dropped the worker tracker")
-	}
-	if in, out := io(); in != 0 || out != 0 {
-		t.Fatalf("dismiss kept worker usage: ↑%v ↓%v", in, out)
-	}
+	require.That(t, h.working.Extensions != nil, "dismiss dropped the worker tracker")
+	check(0, 0)
 }

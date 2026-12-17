@@ -30,9 +30,7 @@ func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
 			if used == 105 {
 				want = 0
 			}
-			if *s.RemainingPercent != want {
-				t.Fatalf("remaining=%v want %v", *s.RemainingPercent, want)
-			}
+			require.Thatf(t, *s.RemainingPercent == want, "remaining=%v want %v", *s.RemainingPercent, want)
 		}
 	}
 	for _, raw := range []string{
@@ -83,9 +81,7 @@ func TestCreditShapesAndUnknowns(t *testing.T) {
 	} {
 		s, err := decode([]byte(`{"credits":`+tc.raw+`}`), time.Unix(1700000000, 0))
 		require.NoError(t, err)
-		if (s.Credits == nil) != (tc.balance == nil) || s.Credits != nil && *s.Credits != *tc.balance || s.UnlimitedCredits != tc.unlimited {
-			t.Fatalf("credit %s => %+v", tc.raw, s)
-		}
+		require.Thatf(t, (s.Credits == nil) == (tc.balance == nil) && !(s.Credits != nil && *s.Credits != *tc.balance) && s.UnlimitedCredits == tc.unlimited, "credit %s => %+v", tc.raw, s)
 	}
 }
 func ptr(v float64) *float64 { return &v }

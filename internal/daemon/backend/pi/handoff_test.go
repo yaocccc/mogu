@@ -28,11 +28,9 @@ func TestHandoffPiUncachedDefault(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"defaultProvider":"p","defaultModel":"new","enabledModels":["new"]}`), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "models-store.json"), []byte(`{"p":{"models":[{"id":"old","contextWindow":1000000}]}}`), 0600))
 	model := driver.Input{Model: "new", Provider: "p", Text: "small input"}
-	if n, err := d.PrefixBudget(t.Context(), dir, model); err != nil || n != handoff.DefaultBudget {
-		t.Fatal(n, err)
-	}
+	n, err := d.PrefixBudget(t.Context(), dir, model)
+	require.That(t, err == nil && n == handoff.DefaultBudget, n, err)
 	model.Model = "old"
-	if _, err := d.PrefixBudget(t.Context(), dir, model); err != handoff.Reason("handoff_model_unconfirmed") {
-		t.Fatal("used disabled model", err)
-	}
+	_, err = d.PrefixBudget(t.Context(), dir, model)
+	require.That(t, err == handoff.Reason("handoff_model_unconfirmed"), "used disabled model", err)
 }

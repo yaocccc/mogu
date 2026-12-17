@@ -18,15 +18,13 @@ func TestIdleProofExcludesBinding(t *testing.T) {
 			continue
 		}
 		resume := driver.OpenRequest{Resume: &k, CWD: "/cwd"}
-		if _, err := f.Open(t.Context(), resume); !errors.Is(err, driver.ErrBusy) {
-			t.Fatal(err)
-		}
+		_, err = f.Open(t.Context(), resume)
+		require.That(t, errors.Is(err, driver.ErrBusy), err)
 		require.That(t, p.Check() == nil && p.Close() == nil && errors.Is(p.Check(), driver.ErrClosed), "bad proof lifecycle")
 		b, err := f.Open(t.Context(), resume)
 		require.NoError(t, err)
 		defer b.Close()
-		if _, err := f.AcquireIdle(t.Context(), k); !errors.Is(err, driver.ErrBusy) {
-			t.Fatal(err)
-		}
+		_, err = f.AcquireIdle(t.Context(), k)
+		require.That(t, errors.Is(err, driver.ErrBusy), err)
 	}
 }

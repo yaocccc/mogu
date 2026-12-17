@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
@@ -34,12 +35,11 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	if err == nil {
 		return nil
 	}
-	if row, e := h.s.index.Operation(h.s.ctx, j.op.ID); e == nil {
-		if terminalOperation(row.State) || row.State == state && row.Reason == reason {
-			j.op = row
-			h.notifyOperation(row)
-			return nil
-		}
+	row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
+	if e == nil && (terminalOperation(row.State) || row.State == state && row.Reason == reason) {
+		j.op = row
+		h.notifyOperation(row)
+		return nil
 	}
 	h.deferReceipt(terminalWrite{op: j.op, state: state, receipt: receipt, reason: reason})
 	return err
@@ -70,11 +70,7 @@ func (h *handle) retryTerminal() {
 }
 
 func terminalOperation(state string) bool {
-	switch state {
-	case "completed", "failed", "cancelled", "acknowledged":
-		return true
-	}
-	return false
+	return state == "completed" || state == "failed" || state == "cancelled" || state == "acknowledged"
 }
 
 type checkpointBarrier struct {
@@ -208,10 +204,8 @@ func (h *handle) currentRouteOperation(id string) bool {
 
 func (h *handle) operationTurn(id string) (string, bool) {
 	for turn, ops := range h.routes.turns {
-		for _, op := range ops {
-			if op.ID == id {
-				return turn, true
-			}
+		if slices.ContainsFunc(ops, func(op catalog.Operation) bool { return op.ID == id }) {
+			return turn, true
 		}
 	}
 	return "", false

@@ -44,17 +44,14 @@ func (w *wire) fork(session, entry string) (proto.SessionForked, *proto.Error) {
 
 func (w *wire) forkFails(code, reason, session, entry string) {
 	w.t.Helper()
-	if _, e := w.fork(session, entry); e == nil || e.Code != code || e.Reason != reason {
-		w.t.Fatalf("fork %s: got %+v, want %s/%s", entry, e, code, reason)
-	}
+	_, e := w.fork(session, entry)
+	require.Thatf(w.t, e != nil && e.Code == code && e.Reason == reason, "fork %s: got %+v, want %s/%s", entry, e, code, reason)
 }
 
 func (w *wire) forked(session, entry string) proto.SessionForked {
 	w.t.Helper()
 	v, e := w.fork(session, entry)
-	if e != nil {
-		w.t.Fatalf("fork %s: %+v", entry, e)
-	}
+	require.Thatf(w.t, e == nil, "fork %s: %+v", entry, e)
 	return v
 }
 
@@ -71,9 +68,7 @@ func readFork(t *testing.T, file string) (forkHeader, string) {
 	t.Helper()
 	st, err := os.Stat(file)
 	require.NoError(t, err)
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("fork mode %v", st.Mode())
-	}
+	require.Thatf(t, st.Mode().Perm() == 0o600, "fork mode %v", st.Mode())
 	b, err := os.ReadFile(file)
 	require.NoError(t, err)
 	first, _, _ := bytes.Cut(b, []byte("\n"))
@@ -82,13 +77,20 @@ func readFork(t *testing.T, file string) (forkHeader, string) {
 	return h, string(b)
 }
 
+func (w *wire) forkSource(prompts ...string) proto.SessionInfo {
+	w.t.Helper()
+	i := w.create()
+	w.snapshot(i.Session)
+	for _, text := range prompts {
+		w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: text}, nil)
+	}
+	return i
+}
+
 func TestForkLiveAndCold(t *testing.T) {
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
-	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_TURN_TWO"}, nil)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_TURN_THREE"}, nil)
+	i := a.forkSource("FORK_TURN_TWO", "FORK_TURN_THREE")
 	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	source, err := os.ReadFile(i.File)
 	require.NoError(t, err)
@@ -102,17 +104,14 @@ func TestForkLiveAndCold(t *testing.T) {
 	a.forkFails(proto.CodeUnavailable, proto.ForkNoTurn, i.Session, "nope/0")
 
 	v := a.forked(i.Session, users[1])
-	if v.Turn != 2 || v.ParentFile != i.File || filepath.Dir(v.File) != filepath.Dir(i.File) || v.File == i.File || !strings.HasPrefix(v.Name, "[1]") || v.Cwd == "" || v.NativeID == "" {
-		t.Fatalf("%+v", v)
-	}
+	require.Thatf(t, v.Turn == 2 && v.ParentFile == i.File && filepath.Dir(v.File) == filepath.Dir(i.File) && v.File != i.File &&
+		strings.HasPrefix(v.Name, "[1]") && v.Cwd != "" && v.NativeID != "", "%+v", v)
 	h, body := readFork(t, v.File)
 	selected, _, _ := strings.Cut(users[1], "/")
-	if h.Type != "session" || h.ID != v.NativeID || h.ParentSession != i.File || h.Fork.Version != 1 || h.Fork.SourceID != i.NativeID || h.Fork.UserEntryID == "" || h.Fork.Turn != 2 {
-		t.Fatalf("header %+v; native %q selected %q file %q", h, i.NativeID, selected, i.File)
-	}
-	if !strings.Contains(body, "FORK_TURN_TWO") || !strings.Contains(body, "Fixture prompt completed") || strings.Contains(body, "FORK_TURN_THREE") {
-		t.Fatalf("fork content:\n%s", body)
-	}
+	require.Thatf(t, h.Type == "session" && h.ID == v.NativeID && h.ParentSession == i.File &&
+		h.Fork.Version == 1 && h.Fork.SourceID == i.NativeID && h.Fork.UserEntryID != "" && h.Fork.Turn == 2,
+		"header %+v; native %q selected %q file %q", h, i.NativeID, selected, i.File)
+	require.Thatf(t, strings.Contains(body, "FORK_TURN_TWO") && strings.Contains(body, "Fixture prompt completed") && !strings.Contains(body, "FORK_TURN_THREE"), "fork content:\n%s", body)
 	// Every client learns about it; the list nests it under its source.
 	for !hasEvent(b.events, proto.EventSessionsChanged) {
 		b.read()
@@ -124,23 +123,19 @@ func TestForkLiveAndCold(t *testing.T) {
 	}
 	require.Thatf(t, found, "fork not listed: %+v", list)
 	// Repeated forks never reuse a name; a bare entry id works too.
-	if again := a.forked(i.Session, selected); again.File == v.File || !strings.HasPrefix(again.Name, "[2]") {
-		t.Fatalf("%+v after %+v", again, v)
-	}
+	again := a.forked(i.Session, selected)
+	require.Thatf(t, again.File != v.File && strings.HasPrefix(again.Name, "[2]"), "%+v after %+v", again, v)
 	// The whole conversation while idle (pi-goui allows the last turn).
-	if last := a.forked(i.Session, users[2]); last.Turn != 3 {
-		t.Fatalf("%+v", last)
-	}
-	if after, _ := os.ReadFile(i.File); !bytes.Equal(after, source) {
-		t.Fatal("source file changed")
-	}
+	last := a.forked(i.Session, users[2])
+	require.Thatf(t, last.Turn == 3, "%+v", last)
+	after, _ := os.ReadFile(i.File)
+	require.That(t, bytes.Equal(after, source), "source file changed")
 	require.That(t, starts(t, f.root) == before, "fork started Pi")
 
 	// The fork is an ordinary session: it opens cold and takes a prompt.
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: v.File})
-	if s := a.snapshot(opened.Session.Session); opened.Session.Phase != proto.PhaseCold || !strings.Contains(stringify(s.Items), "FORK_TURN_TWO") {
-		t.Fatalf("%+v", opened.Session)
-	}
+	s := a.snapshot(opened.Session.Session)
+	require.Thatf(t, opened.Session.Phase == proto.PhaseCold && strings.Contains(stringify(s.Items), "FORK_TURN_TWO"), "%+v", opened.Session)
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: opened.Session.Session, Text: "AFTER_FORK"}, nil)
 	usersUntil(a, opened.Session.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 
@@ -151,9 +146,8 @@ func TestForkLiveAndCold(t *testing.T) {
 	ref := opened.Session.Session
 	cold := usersUntil(a, ref, 3, nil)
 	before = starts(t, f.root)
-	if c := a.forked(ref, cold[0]); c.Turn != 1 || !strings.HasPrefix(c.Name, "[") {
-		t.Fatalf("%+v", c)
-	}
+	c := a.forked(ref, cold[0])
+	require.Thatf(t, c.Turn == 1 && strings.HasPrefix(c.Name, "["), "%+v", c)
 	require.That(t, starts(t, f.root) == before, "cold fork started Pi")
 	// An unreadable source fails plainly.
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
@@ -164,11 +158,8 @@ func TestForkLiveAndCold(t *testing.T) {
 
 // While a turn streams, earlier turns can be forked; the running one cannot.
 func TestForkWhileRunning(t *testing.T) {
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_EARLIER"}, nil)
+	a := setup(t, 0).connect(t)
+	i := a.forkSource("FORK_EARLIER")
 	usersUntil(a, i.Session, 2, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-slow"}, nil)
 	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return s.Meta.Busy && strings.Contains(stringify(s.Items), "slow1") })
@@ -176,20 +167,15 @@ func TestForkWhileRunning(t *testing.T) {
 	v := a.forked(i.Session, users[1])
 	_, body := readFork(t, v.File)
 	require.Thatf(t, strings.Contains(body, "FORK_EARLIER") && !strings.Contains(body, "/mogu-slow") && !strings.Contains(body, "slow1"), "fork content:\n%s", body)
-	if s := a.snapshot(i.Session); !s.Meta.Busy {
-		t.Fatal("fork interrupted the run")
-	}
+	require.That(t, a.snapshot(i.Session).Meta.Busy, "fork interrupted the run")
 	a.forked(i.Session, users[0])
 	a.call(proto.MethodSessionAbort, proto.SessionRef{Session: i.Session}, nil)
 }
 
 // A reply that stopped at an unanswered tool call is not a forkable turn.
 func TestForkIncompleteReply(t *testing.T) {
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-incomplete"}, nil)
+	a := setup(t, 0).connect(t)
+	i := a.forkSource("/mogu-incomplete")
 	usersUntil(a, i.Session, 2, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_NEXT"}, nil)
 	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
@@ -199,12 +185,8 @@ func TestForkIncompleteReply(t *testing.T) {
 
 // The history shown when choosing must still be the history on disk.
 func TestForkRejectsChangedHistory(t *testing.T) {
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_TURN_TWO"}, nil)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_TURN_THREE"}, nil)
+	a := setup(t, 0).connect(t)
+	i := a.forkSource("FORK_TURN_TWO", "FORK_TURN_THREE")
 	usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	gone(t, pidOf(t, i))

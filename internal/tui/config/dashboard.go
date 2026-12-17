@@ -179,8 +179,6 @@ func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
 	return layout.withPlugins(hidden, true), welcome
 }
 
-func DashboardPrefs() (DashboardLayout, *string) { return ReadPreferences().DashboardPrefs() }
-
 // SaveDashboardPrefs commits both draft preferences in one file replacement.
 // A nil welcome keeps the language-dependent default rather than its translation.
 func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
@@ -213,9 +211,4 @@ func normalizeIDs(ids []string) []string {
 		}
 	}
 	return out
-}
-
-// SaveDashboardWelcome records the welcome message; "" hides the heading.
-func SaveDashboardWelcome(text string) error {
-	return savePref("dashboardWelcome", text)
 }

@@ -47,9 +47,7 @@ func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 	// Native history can omit details already known from the live result.
 	result := `{"type":"message","id":"result","parentId":null,"message":{"role":"toolResult","toolName":"custom","toolCallId":"live","content":"saved"}}`
 	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+result+`],"leafId":"result"}`)))
-	if len(s.Items) != 1 || string(s.Items[0].Details) != details {
-		t.Fatalf("reconciliation discarded live details: %+v", s.Items)
-	}
+	require.Thatf(t, len(s.Items) == 1 && string(s.Items[0].Details) == details, "reconciliation discarded live details: %+v", s.Items)
 }
 
 func TestInvalidHistoryCannotPartiallyInstallExtensionSnapshot(t *testing.T) {
@@ -58,10 +56,7 @@ func TestInvalidHistoryCannotPartiallyInstallExtensionSnapshot(t *testing.T) {
 	s.SetExtensionProjection(projection)
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
 	invalid := `{"type":"message","id":"bad","parentId":"old","message":"not a message object"}`
-	if err := s.LoadEntries(json.RawMessage(`{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},` + invalid + `],"leafId":"bad"}`)); err == nil {
-		t.Fatal("invalid native history was accepted")
-	}
-	if projection.calls != 1 || len(s.Items) != 2 || s.Items[1].Text != "answer" {
-		t.Fatal("failed native load committed a provisional extension projection")
-	}
+	err := s.LoadEntries(json.RawMessage(`{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},` + invalid + `],"leafId":"bad"}`))
+	require.That(t, err != nil, "invalid native history was accepted")
+	require.That(t, projection.calls == 1 && len(s.Items) == 2 && s.Items[1].Text == "answer", "failed native load committed a provisional extension projection")
 }

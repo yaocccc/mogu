@@ -41,9 +41,7 @@ func TestKittyDrawChunks(t *testing.T) {
 	body, moved := strings.CutPrefix(seq, "\x1b7\x1b[4;5H\x1b_G")
 	body, restored := strings.CutSuffix(body, "\x1b\\\x1b8")
 	chunks := strings.Split(body, "\x1b\\\x1b_G")
-	if !moved || !restored || len(chunks) < 2 {
-		t.Fatal("missing cursor protection, absolute position or chunking")
-	}
+	require.That(t, moved && restored && len(chunks) >= 2, "missing cursor protection, absolute position or chunking")
 	var data strings.Builder
 	for i, chunk := range chunks {
 		info, payload, _ := strings.Cut(chunk, ";")
@@ -58,15 +56,11 @@ func TestKittyDrawChunks(t *testing.T) {
 		if i == len(chunks)-1 {
 			more = "m=0"
 		}
-		if len(payload) > 4096 || !strings.Contains(info, "q=1") || !strings.Contains(info, more) {
-			t.Fatalf("chunk %d: %s, %d bytes", i, info, len(payload))
-		}
+		require.Thatf(t, len(payload) <= 4096 && strings.Contains(info, "q=1") && strings.Contains(info, more), "chunk %d: %s, %d bytes", i, info, len(payload))
 		data.WriteString(payload)
 	}
 	thumb, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data.String())))
-	if err != nil || thumb.Bounds() != image.Rect(0, 0, 384, 120) {
-		t.Fatalf("failed to reconstruct scaled PNG: %v", err)
-	}
+	require.Thatf(t, err == nil && thumb.Bounds() == image.Rect(0, 0, 384, 120), "failed to reconstruct scaled PNG: %v", err)
 }
 
 func TestKittyDrawCellSize(t *testing.T) {
@@ -84,9 +78,7 @@ func TestKittyDrawCellSize(t *testing.T) {
 		_, payload, _ := strings.Cut(seq, "H\x1b_G")
 		_, payload, _ = strings.Cut(payload, ";")
 		cfg, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload)))
-		if err != nil || cfg.Width > 384 || cfg.Height > 240 {
-			t.Fatalf("invalid thumbnail for %v: %+v, %v", cell, cfg, err)
-		}
+		require.Thatf(t, err == nil && cfg.Width <= 384 && cfg.Height <= 240, "invalid thumbnail for %v: %+v, %v", cell, cfg, err)
 	}
 }
 
@@ -101,9 +93,8 @@ func TestKittyDrawValidation(t *testing.T) {
 		{MimeType: "image/webp", Data: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="},
 	} {
 		p.Image = img
-		if seq := kittyDraw(1, p, uv.CellSizeEvent{}); !strings.Contains(seq, "c=8,r=4") {
-			t.Fatalf("cannot place square %s", img.MimeType)
-		}
+		seq := kittyDraw(1, p, uv.CellSizeEvent{})
+		require.Thatf(t, strings.Contains(seq, "c=8,r=4"), "cannot place square %s", img.MimeType)
 	}
 	for _, img := range []view.Image{
 		{MimeType: "image/jpeg", Data: layerTestPNG.Data},
@@ -111,14 +102,10 @@ func TestKittyDrawValidation(t *testing.T) {
 		{MimeType: "image/png", Data: layerTestPNG.Data[:48]},
 	} {
 		p.Image = img
-		if kittyDraw(1, p, uv.CellSizeEvent{}) != "" {
-			t.Fatal("unsafe or invalid attachment accepted")
-		}
+		require.That(t, kittyDraw(1, p, uv.CellSizeEvent{}) == "", "unsafe or invalid attachment accepted")
 	}
 	// A valid 8192x8192 GIF header; refuse before decoding pixels.
 	header := []byte("GIF89a\x00\x20\x00\x20\x00\x00\x00")
 	p.Image = view.Image{MimeType: "image/gif", Data: base64.StdEncoding.EncodeToString(header)}
-	if previewImageBytes(p.Image) != nil || kittyDraw(1, p, uv.CellSizeEvent{}) != "" {
-		t.Fatal("oversized bitmap accepted")
-	}
+	require.That(t, previewImageBytes(p.Image) == nil && kittyDraw(1, p, uv.CellSizeEvent{}) == "", "oversized bitmap accepted")
 }

@@ -103,13 +103,7 @@ func workerInputMarkdown(original string, open bool, lang i18n.Language) (string
 		case string:
 			out.WriteString(v + "\n\n")
 		case []any:
-			allStrings := len(v) > 0
-			for _, x := range v {
-				if _, ok := x.(string); !ok {
-					allStrings = false
-				}
-			}
-			if !allStrings {
+			if len(v) == 0 || slices.ContainsFunc(v, func(x any) bool { _, ok := x.(string); return !ok }) {
 				workerReportJSON(&out, v)
 				return
 			}
@@ -261,10 +255,7 @@ func workerInputFence(line string) string {
 	if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
 		return ""
 	}
-	n := 0
-	for n < len(line) && line[n] == line[0] {
-		n++
-	}
+	n := len(line) - len(strings.TrimLeft(line, line[:1]))
 	if n < 3 {
 		return ""
 	}
@@ -494,19 +485,21 @@ func workerReportJSON(out *strings.Builder, value any) {
 	}
 }
 
-func workerReportFence(out *strings.Builder, language, text string) {
-	fence := "```"
+// workerFenceFor grows fence until no run of it occurs inside text.
+func workerFenceFor(text, fence string) string {
 	for strings.Contains(text, fence) {
 		fence += "`"
 	}
+	return fence
+}
+
+func workerReportFence(out *strings.Builder, language, text string) {
+	fence := workerFenceFor(text, "```")
 	out.WriteString(fence + language + "\n" + text + "\n" + fence + "\n\n")
 }
 
 func workerReportInline(text string) string {
 	// Fence runs must not occur inside the text; spaces keep edge backticks.
-	fence := "`"
-	for strings.Contains(text, fence) {
-		fence += "`"
-	}
+	fence := workerFenceFor(text, "`")
 	return fence + " " + text + " " + fence
 }

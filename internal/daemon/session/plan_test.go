@@ -30,12 +30,8 @@ func TestPlanToolIsOrdinaryTranscriptData(t *testing.T) {
 	require.NoError(t, restored.LoadEntries(json.RawMessage(history)))
 	require.NoError(t, native.LoadEntries(json.RawMessage(history)))
 	for _, s := range []*State{&live, &restored, &fallback} {
-		if len(s.Items) != 1 || s.MessageCount != 1 || !reflect.DeepEqual(s.Items, native.Items) {
-			t.Fatalf("optional projection changed native transcript: %+v", s.Items)
-		}
+		require.Thatf(t, len(s.Items) == 1 && s.MessageCount == 1 && reflect.DeepEqual(s.Items, native.Items), "optional projection changed native transcript: %+v", s.Items)
 		item := s.Items[0]
-		if item.Role != "tool" || item.ToolName != "update_plan" || item.Text != "updated" || string(item.Details) != details {
-			t.Fatalf("tool result lost: %+v", item)
-		}
+		require.Thatf(t, item.Role == "tool" && item.ToolName == "update_plan" && item.Text == "updated" && string(item.Details) == details, "tool result lost: %+v", item)
 	}
 }

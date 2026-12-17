@@ -47,27 +47,46 @@ func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	return cfg
 }
 
+func openJourney(t *testing.T, cfg daemon.Config) (edgeFixture, map[string]string, string, proto.SessionOpened) {
+	t.Helper()
+	f, stop := legacyRecoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME"), stop: stop}
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
+	routes := map[string]string{}
+	for _, r := range pv.Routes {
+		if r.Model == "fixture-model" || r.Model == "codex-fixture" {
+			routes[r.BackendID] = r.RouteID
+		}
+	}
+	var list proto.SessionsListResult
+	waitFor(t, 5*time.Second, "imported native session", func() bool {
+		w.call("sessions.list", proto.SessionsListParams{}, &list)
+		return len(list.Sessions) == 1
+	})
+	id := list.Sessions[0].LogicalID
+	return e, routes, id, callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
+}
+
+func journeyUsers(s proto.Snapshot) []string {
+	var users []string
+	for _, it := range s.Items {
+		if it.HistoryGap != "" {
+			return nil
+		}
+		if it.Role == "user" {
+			users = append(users, it.Text)
+		}
+	}
+	return users
+}
+
 func TestMultiBackendRichJourneyTrace(t *testing.T) {
 	for _, origin := range []string{"pi", "cx"} {
 		t.Run(origin, func(t *testing.T) {
 			cfg := richJourneyConfig(t, origin)
-			f, stop := legacyRecoveryDaemon(t, cfg)
-			w := recoveryPeer(t, f)
-			e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
-			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
-			routes := map[string]string{}
-			for _, r := range pv.Routes {
-				if r.Model == "fixture-model" || r.Model == "codex-fixture" {
-					routes[r.BackendID] = r.RouteID
-				}
-			}
-			var list proto.SessionsListResult
-			waitFor(t, 5*time.Second, "imported native session", func() bool {
-				w.call("sessions.list", proto.SessionsListParams{}, &list)
-				return len(list.Sessions) == 1
-			})
-			id := list.Sessions[0].LogicalID
-			o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
+			e, routes, id, o := openJourney(t, cfg)
+			w := e.w
 			h := o.Session.Session
 			other := "pi"
 			if origin == "pi" {
@@ -100,8 +119,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				op := fmt.Sprintf("rich-%d", n)
 				e.submit(h, routes[dest], op, text, v, "accepted")
 				if toolTurn && dest == "cx" {
-					q := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
-					edgeAnswer(w, h, q.Meta.Dialogs[0])
+					edgeAnswer(w, h, w.singleRouteDialog(h, 3*time.Second))
 				}
 				e.await(t, op, "completed")
 				if toolTurn && dest == "cx" {
@@ -113,16 +131,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					if s.Meta.Busy || len(s.Items) == 0 || s.Items[len(s.Items)-1].Role != "assistant" {
 						return false
 					}
-					var visible []string
-					for _, it := range s.Items {
-						if it.HistoryGap != "" {
-							return false
-						}
-						if it.Role == "user" {
-							visible = append(visible, it.Text)
-						}
-					}
-					return slices.Equal(visible, users)
+					return slices.Equal(journeyUsers(s), users)
 				})
 			}
 			// Codex may have published the last text as a streaming delta.
@@ -144,29 +153,22 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					src = append(src, it.Source)
 				}
 				if it.Role == "tool" && it.ToolName == "bash" {
-					if _, duplicate := tools[it.Source]; duplicate {
-						t.Fatal("duplicate tool projection", it.Source)
-					}
+					_, duplicate := tools[it.Source]
+					require.That(t, !duplicate, "duplicate tool projection", it.Source)
 					tools[it.Source] = it
 				}
 				if it.Source == origin && (origin == "cx" && it.Role == "compaction" || origin == "pi" && it.Compaction != nil && it.Compaction.BeforeTokens == 8000 && it.Compaction.AfterTokens == 1234) {
 					compact = true
 				}
 			}
-			if !slices.Equal(users, got) || !slices.Equal(src, sources) || len(segments) != 3 || segments[0] == segments[2] || !compact {
-				t.Fatal("incorrect rich segment order", src, segments, compact)
-			}
-			if !slices.Equal(hot.Items[0].Images, []view.Image{{MimeType: "image/png", Data: journeyPNG}}) || strings.Contains(stringify(hot.Items), "Historical reference only;") {
-				t.Fatal("image or wrapper regression")
-			}
+			require.That(t, slices.Equal(users, got) && slices.Equal(src, sources) && len(segments) == 3 && segments[0] != segments[2] && compact, "incorrect rich segment order", src, segments, compact)
+			require.That(t, slices.Equal(hot.Items[0].Images, []view.Image{{MimeType: "image/png", Data: journeyPNG}}) && !strings.Contains(stringify(hot.Items), "Historical reference only;"), "image or wrapper regression")
 			seed, next := tools[origin], tools[other]
 			output, cmd := "fixture output", "fixture action"
 			if other == "pi" {
 				output, cmd = "BIG_LINE_300", "fixture-big-output"
 			}
-			if seed.Text != "seed tool result" || !strings.Contains(string(seed.Arguments), "seed only") || !strings.Contains(next.Text, output) || !strings.Contains(string(next.Arguments), cmd) || seed.ID == next.ID || seed.ToolID == next.ToolID {
-				t.Fatal("same-name tools lost their distinct result, arguments or identity")
-			}
+			require.That(t, seed.Text == "seed tool result" && strings.Contains(string(seed.Arguments), "seed only") && strings.Contains(next.Text, output) && strings.Contains(string(next.Arguments), cmd) && seed.ID != next.ID && seed.ToolID != next.ToolID, "same-name tools lost their distinct result, arguments or identity")
 			counts := func() [4]int {
 				_, inputs := e.piCalls(t)
 				return [4]int{len(inputs), e.cxCount(t, "turn/start"), starts(t, e.root), e.cxCount(t, "thread/resume") + e.cxCount(t, "create")}
@@ -176,11 +178,9 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				wantPi = 12
 			}
-			if before[0] != wantPi || before[1] != 17-wantPi || len(edgeFileSet(t, filepath.Join(cfg.AgentDir, "sessions"))) != 1 || len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) != 1 {
-				t.Fatal("extra writer/send", before)
-			}
-			stop()
-			f, _ = legacyRecoveryDaemon(t, cfg)
+			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.AgentDir, "sessions"))) == 1 && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == 1, "extra writer/send", before)
+			e.stop()
+			f, _ := legacyRecoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)
 			w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
 			cold := w.snapshot(o.Session.Session)

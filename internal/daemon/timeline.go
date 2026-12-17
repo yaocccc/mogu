@@ -266,12 +266,7 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 					v.Details = timelineDisclosure(plan.segments, i, transfer[g.ID], true)
 				}
 			}
-			v.ID = timelineID(g.ID, "item", v.ID)
-			if v.ToolID != "" {
-				v.ToolID = timelineID(g.ID, "tool", v.ToolID)
-			}
-			v.Source = source
-			v.SegmentID = g.ID
+			scopeTimelineItem(&v, source, g.ID)
 			if v.MessageIndex > 0 {
 				v.MessageIndex += out.count
 			}
@@ -351,6 +346,15 @@ func (h *handle) installTimeline(t timelineProjection) {
 	h.replayDisplay()
 	h.routes.historyGap = hasHistoryGap(t.items)
 	h.routes.timelineVersion++
+}
+
+// Native history and provisional updates must use the same scoped IDs.
+func scopeTimelineItem(v *session.Item, source, segment string) {
+	v.Source, v.SegmentID = source, segment
+	v.ID = timelineID(segment, "item", v.ID)
+	if v.ToolID != "" {
+		v.ToolID = timelineID(segment, "tool", v.ToolID)
+	}
 }
 
 func hasHistoryGap(items []session.Item) bool {

@@ -32,9 +32,7 @@ func TestVersionWithoutHomeOrBackend(t *testing.T) {
 	var out, stderr bytes.Buffer
 	err := run(context.Background(), []string{"--version", "--pi", filepath.Join(t.TempDir(), "absent-pi")}, &out, &stderr)
 	want := "mogud " + version.Build() + "\n"
-	if err != nil || out.String() != want || stderr.Len() != 0 {
-		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
-	}
+	require.Thatf(t, err == nil && out.String() == want && stderr.Len() == 0, "version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
 }
 
 // Idempotent resources can hide a second Close from the shutdown tests.
@@ -68,9 +66,7 @@ func TestRunClosesDaemonOnce(t *testing.T) {
 			return true
 		})
 	}
-	if len(calls) != 1 {
-		t.Fatalf("want one daemon Close in run, got calls on lines %v", calls)
-	}
+	require.Thatf(t, len(calls) == 1, "want one daemon Close in run, got calls on lines %v", calls)
 }
 
 func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
@@ -103,9 +99,7 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 		require.That(t, !time.Now().After(deadline), err)
 		time.Sleep(5 * time.Millisecond)
 	}
-	if e.Token == "" || e.AgentDir != filepath.Join(home, ".pi", "agent") || e.Socket != filepath.Join(state, proto.LocalSocketFile) {
-		t.Fatalf("invalid discovery identity, missing token or socket")
-	}
+	require.Thatf(t, e.Token != "" && e.AgentDir == filepath.Join(home, ".pi", "agent") && e.Socket == filepath.Join(state, proto.LocalSocketFile), "invalid discovery identity, missing token or socket")
 	for _, n := range []string{proto.TokenFile, proto.EndpointFile} {
 		st, err := os.Stat(filepath.Join(state, n))
 		require.Thatf(t, err == nil && st.Mode().Perm() == 0600, "unsafe %s permissions", n)
@@ -128,12 +122,10 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	err = <-finished
 	stopped = true
 	require.NoError(t, err)
-	if _, err = os.Stat(filepath.Join(state, proto.EndpointFile)); !os.IsNotExist(err) {
-		t.Fatal("stale endpoint after exit")
-	}
-	if _, err = os.Lstat(e.Socket); !os.IsNotExist(err) {
-		t.Fatal("private socket left after exit")
-	}
+	_, err = os.Stat(filepath.Join(state, proto.EndpointFile))
+	require.That(t, os.IsNotExist(err), "stale endpoint after exit")
+	_, err = os.Lstat(e.Socket)
+	require.That(t, os.IsNotExist(err), "private socket left after exit")
 	require.That(t, !strings.Contains(out.String(), token), "daemon printed token")
 }
 func TestPiArgumentBoundary(t *testing.T) {

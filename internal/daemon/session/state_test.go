@@ -64,9 +64,7 @@ func TestToolsQueueAndState(t *testing.T) {
 	require.Thatf(t, len(s.Items) == 1 && s.Items[0].Running && s.Items[0].Text == "partial", "bad partial: %+v", s.Items)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"call1","isError":true,"result":{"content":[{"type":"text","text":"final"}]}}`)
 	apply(&s, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call1","toolName":"bash","isError":true,"timestamp":2,"content":[{"type":"text","text":"final"}]}}`)
-	if len(s.Items) != 1 || s.Items[0].Running || !s.Items[0].Error || string(s.Items[0].Arguments) != `{"command":"pwd"}` {
-		t.Fatalf("duplicate/bad tool: %+v", s.Items)
-	}
+	require.Thatf(t, len(s.Items) == 1 && !(s.Items[0].Running) && s.Items[0].Error && string(s.Items[0].Arguments) == `{"command":"pwd"}`, "duplicate/bad tool: %+v", s.Items)
 	apply(&s, `{"type":"queue_update","steering":["steer"],"followUp":["later"]}`)
 	require.That(t, len(s.Steering) == 1 && len(s.FollowUp) == 1, "queue missing")
 	require.NoError(t, s.LoadStats([]byte(`{"tokens":{"input":20,"output":5,"cacheRead":2,"cacheWrite":3},"cost":0,"contextUsage":{"tokens":null,"percent":null,"contextWindow":1000}}`)))
@@ -89,9 +87,7 @@ func TestRefreshDoesNotEraseLiveTail(t *testing.T) {
 	apply(&s, `{"type":"message_start","message":{"role":"assistant","timestamp":2,"content":[]}}`)
 	apply(&s, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"live tail"}}`)
 	require.NoError(t, s.LoadEntries(base))
-	if !strings.Contains(texts(&s), "live tail") || !s.Busy {
-		t.Fatalf("refresh regressed stream: %+v", s)
-	}
+	require.Thatf(t, strings.Contains(texts(&s), "live tail") && s.Busy, "refresh regressed stream: %+v", s)
 }
 
 func TestInvalidBranchRejected(t *testing.T) {
@@ -109,7 +105,7 @@ func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
 	header, _ := json.Marshal(map[string]any{"type": "session", "id": "native-id", "cwd": cwd})
 	data := string(header) + "\n" + `{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"你好","timestamp":1}}` + "\n" + `{"type":"session_info","id":"b","parentId":"a","name":"test session"}` + "\n" + `{"type":"message"`
 	os.WriteFile(path, []byte(data), 0600)
-	raw, err := ReadFile(path)
+	raw, err := readEntriesFile(path)
 	require.NoError(t, err)
 	var s State
 	require.NoError(t, s.LoadEntries(raw))
@@ -124,9 +120,8 @@ func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
 
 func TestDisplayNamePrefersExplicitThenFirstUserInput(t *testing.T) {
 	s := State{Items: []Item{{Role: "system", Text: "summary"}, {Role: "assistant", Text: "answer"}, {Role: "user", Text: "first input\ncontinued"}, {Role: "user", Text: "second input"}}}
-	if got := DisplayName(s); got != "first input\ncontinued" {
-		t.Fatal(got)
-	}
+	got := DisplayName(s)
+	require.That(t, got == "first input\ncontinued", got)
 	require.That(t, s.Name == "", "display fallback changed saved name")
 	s.Name = "Explicit name"
 	require.That(t, DisplayName(s) == s.Name, "explicit name must supersede preview")

@@ -192,9 +192,7 @@ func TestAccountFailureAndCancellation(t *testing.T) {
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for r.count(t, "account/rateLimits/read") != 2 {
-		if time.Now().After(deadline) {
-			t.Fatal("rate limits RPC did not start")
-		}
+		require.That(t, !time.Now().After(deadline), "rate limits RPC did not start")
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()

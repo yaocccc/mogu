@@ -16,9 +16,13 @@ import (
 func TestLayoutNeverOverflows(t *testing.T) {
 	m, d := modelFixture(t)
 	sizes := [][2]int{{1, 1}, {4, 3}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
-	for _, s := range sizes { // no session at all
-		checkGeometry(t, m, s[0], s[1])
+	checkSizes := func() {
+		t.Helper()
+		for _, s := range sizes {
+			checkGeometry(t, m, s[0], s[1])
+		}
 	}
+	checkSizes() // no session at all
 	focusLive(t, m, d, "a")
 	enableTodos(m)
 	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Name: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
@@ -31,33 +35,21 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	})
 	mustContain(t, m, "ACTIVE", "Widget content", "second step", "queued message", "3 turns", "↑12k")
 	mustNotContain(t, m, "\x1b[31m")
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 	typeText(t, m, "/")
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 	m.current().editor.SetValue("")
 	m.current().comp = completion{}
 	withDialogs(t, m, "a", proto.Dialog{ID: "s", Method: "select", Title: "A very long dialog title that will not fit anywhere at all", Message: "Line\nline\nline\nline", Options: []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}, Created: time.Now().UnixMilli()})
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 	drain(t, m, m.openHelp())
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 	m.modals = nil
 	m.sideFocus = true // full-screen sidebar on narrow terminals
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 	m.sideFocus = false
 	m.update(wireMsg{gen: m.generation, closed: true})
-	for _, s := range sizes {
-		checkGeometry(t, m, s[0], s[1])
-	}
+	checkSizes()
 }
 
 func TestPlanLeavesSidebarNavigationAlone(t *testing.T) {
@@ -125,7 +117,6 @@ func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
 	noRequest(t, d) // no answer was sent
 	require.That(t, m.sid() == "b" && m.top() == nil && m.cur.ask == nil, "did not switch away from the dialog")
 	press(t, m, key(tea.KeyUp, tea.ModCtrl))
-	if p := m.cur.ask; m.sid() != "a" || p == nil || p.dialog != "q" || p.selected != 1 {
-		t.Fatal("dialog not restored")
-	}
+	p := m.cur.ask
+	require.That(t, m.sid() == "a" && p != nil && p.dialog == "q" && p.selected == 1, "dialog not restored")
 }

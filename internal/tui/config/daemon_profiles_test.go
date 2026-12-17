@@ -47,26 +47,24 @@ func TestValidateDaemonProfile(t *testing.T) {
 			t.Errorf("error echoes input: %v", err)
 		}
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-		t.Fatalf("validation wrote files: %v", entries)
-	}
+	entries, _ := os.ReadDir(dir)
+	require.Thatf(t, len(entries) == 0, "validation wrote files: %v", entries)
 }
 
 func TestAddVerifiedDaemonWithoutRemember(t *testing.T) {
 	dir := bookmarkDir(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"theme":"pi"}`), 0600))
 	require.NoError(t, AddVerifiedDaemon("ws://Box:7777", "构建机", testToken, false))
-	if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
-		t.Fatalf("token file created without remember: %v", err)
-	}
-	list, _ := DaemonBookmarks()
+	_, err := os.Lstat(filepath.Join(dir, daemonTokensFile))
+	require.Thatf(t, os.IsNotExist(err), "token file created without remember: %v", err)
+	list, _ := ReadPreferences().DaemonBookmarks()
 	aliases, _ := DaemonAliases()
 	require.Thatf(t, reflect.DeepEqual(list, []string{"ws://box:7777"}) && aliases["ws://box:7777/ws"] == "构建机", "%v %v", list, aliases)
 	data, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
 	require.Thatf(t, !strings.Contains(string(data), "SECRET") && strings.Contains(string(data), `"theme"`), "tui.json: %s", data)
 	// Adding again neither duplicates the address nor clears the name.
 	require.NoError(t, AddVerifiedDaemon("ws://box:7777", "", testToken, false))
-	list, _ = DaemonBookmarks()
+	list, _ = ReadPreferences().DaemonBookmarks()
 	aliases, _ = DaemonAliases()
 	require.Thatf(t, len(list) == 1 && aliases["ws://box:7777/ws"] == "构建机", "%v %v", list, aliases)
 }
@@ -127,32 +125,23 @@ func TestAddVerifiedDaemonRollsBackToken(t *testing.T) {
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, daemonTokensFile))
 	require.Thatf(t, string(after) == string(before) && !strings.Contains(string(after), "SECRET"), "token file changed: %s", after)
-	if tuiAfter, _ := os.ReadFile(filepath.Join(dir, "tui.json")); string(tuiAfter) != string(tuiBefore) {
-		t.Fatalf("tui.json changed: %s", tuiAfter)
-	}
+	tuiAfter, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
+	require.Thatf(t, string(tuiAfter) == string(tuiBefore), "tui.json changed: %s", tuiAfter)
 	// Forgetting is rolled back too: the old token stays with its address.
 	if err := AddVerifiedDaemon("ws://old:1", "", "old-token", false); err == nil {
 		t.Fatal("saved without tui.json")
 	}
-	if tok, _ := SavedDaemonToken("ws://old:1"); tok != "old-token" {
-		t.Fatalf("token lost on failed save: %q", tok)
-	}
+	tok, _ := SavedDaemonToken("ws://old:1")
+	require.Thatf(t, tok == "old-token", "token lost on failed save: %q", tok)
 }
 
 // Malformed tui.json is never overwritten and no token is written.
 func TestAddVerifiedDaemonMalformedKept(t *testing.T) {
 	dir := bookmarkDir(t)
-	tui := filepath.Join(dir, "tui.json")
-	for _, body := range []string{`{"theme":`, `{"daemonBookmarks":"ws://h"}`, `{"daemonAliases":[1]}`} {
-		require.NoError(t, os.WriteFile(tui, []byte(body), 0600))
-		if err := AddVerifiedDaemon("ws://h", "n", testToken, true); err == nil {
-			t.Errorf("%s: saved", body)
-		}
-		if data, _ := os.ReadFile(tui); string(data) != body {
-			t.Errorf("%s overwritten", body)
-		}
-		if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
-			t.Errorf("%s: token written", body)
-		}
+	requireMalformedKept(t, filepath.Join(dir, "tui.json"), []string{`{"theme":`, `{"daemonBookmarks":"ws://h"}`, `{"daemonAliases":[1]}`},
+		func() error { return AddVerifiedDaemon("ws://h", "n", testToken, true) })
+	// Nothing removes the token file, so any earlier write would still show.
+	if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
+		t.Errorf("token written: %v", err)
 	}
 }

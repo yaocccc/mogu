@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -18,14 +17,7 @@ import (
 func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	t.Helper()
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("MOGU_TEST_DIR", root)
-	agent := filepath.Join(root, "agent")
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
-	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true})
+	f, _ := recoveryDaemon(t, recoveryPiConfig(t))
 	old, w := f.connect(t), recoveryPeer(t, f)
 	i := old.create()
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
@@ -64,14 +56,11 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 	index, e := catalog.Open(filepath.Join(f.root, "state"))
 	require.NoError(t, e)
 	defer index.Close()
-	if e = index.Claim(t.Context(), i.LogicalID, "other", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "other", ID: "x", Discriminator: "x"}, CWD: f.root}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, index.Claim(t.Context(), i.LogicalID, "other", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "other", ID: "x", Discriminator: "x"}, CWD: f.root}))
 	ref.Revision = v.Revision
 	w.transcriptFails(proto.CodeUnavailable, "logical_session_required", ref)
-	if n := transcriptReads(t, f.root, tDone); n != 1 {
-		t.Fatalf("native bridge reads %d, want 1", n)
-	}
+	n := transcriptReads(t, f.root, tDone)
+	require.Thatf(t, n == 1, "native bridge reads %d, want 1", n)
 }
 
 // Admission is not a capability token: recheck before returning a delayed
@@ -86,9 +75,8 @@ func TestMultiBackendWorkerLateRead(t *testing.T) {
 	waitFor(t, 2*time.Second, "native read", func() bool { return transcriptReads(t, f.root, tSlow) == 1 })
 	w.call(proto.MethodSessionsHide, proto.SessionsRenameParams{LogicalID: i.LogicalID}, nil)
 	var body proto.WorkerTranscript
-	if err := w.wait(id, &body); err == nil || err.Reason != "logical_session_required" || len(body.Items) != 0 {
-		t.Fatalf("late reply: %+v %v", body, err)
-	}
+	err := w.wait(id, &body)
+	require.Thatf(t, err != nil && err.Reason == "logical_session_required" && len(body.Items) == 0, "late reply: %+v %v", body, err)
 }
 
 func TestMultiBackendWorkerReadReopened(t *testing.T) {
@@ -97,9 +85,8 @@ func TestMultiBackendWorkerReadReopened(t *testing.T) {
 	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
 	tool := workerToolID(t, w, i.Session)
 	ref := proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1)}
-	if v, e := w.transcript(ref); e != nil || v.ID != tDone {
-		t.Fatalf("initial read %v %v", v, e)
-	}
+	v, e := w.transcript(ref)
+	require.Thatf(t, e == nil && v.ID == tDone, "initial read %v %v", v, e)
 	old.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "reopen same Pi"}, nil)
 	after := w.snapshot(i.Session).Meta.BindingEpoch
@@ -110,9 +97,8 @@ func TestMultiBackendWorkerReadReopened(t *testing.T) {
 	// Even echoing the new epoch cannot authorize an item recovered from disk.
 	ref.BindingEpoch = &after
 	w.transcriptFails(proto.CodeNotFound, "", ref)
-	if n := transcriptReads(t, f.root, tDone); n != 1 {
-		t.Fatalf("old tool reached replacement bridge: %d", n)
-	}
+	n := transcriptReads(t, f.root, tDone)
+	require.Thatf(t, n == 1, "old tool reached replacement bridge: %d", n)
 }
 
 func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
@@ -125,9 +111,7 @@ func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
 			if strings.HasSuffix(r.File, "-FORKED_CHILD.jsonl") && r.ParentLogicalID == i.LogicalID {
 				require.Thatf(t, r.FirstMessage == "" && r.Session == "" && starts(t, f.root) == 1, "enumeration loaded child: %+v", r)
 				child := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: r.LogicalID})
-				if child.Session.Name != "FORKED_CHILD" || child.Session.ParentLogicalID != i.LogicalID || starts(t, f.root) != 1 {
-					t.Fatalf("cold open did not confirm native metadata: %+v", child.Session)
-				}
+				require.Thatf(t, child.Session.Name == "FORKED_CHILD" && child.Session.ParentLogicalID == i.LogicalID && starts(t, f.root) == 1, "cold open did not confirm native metadata: %+v", child.Session)
 				return
 			}
 		}

@@ -251,10 +251,7 @@ func (m *Model) projectsFailed(r request, e *proto.Error) tea.Cmd {
 	msg := line(e.Message)
 	if m.form != nil && (r.action == actProjectAdd || r.action == actProjectRename) {
 		m.form.busy = false
-		m.form.message = m.tr("Cannot save project: ", "无法保存项目：") + msg
-		if r.action == actProjectRename {
-			m.form.message = m.tr("Cannot rename: ", "无法重命名：") + msg
-		}
+		m.form.message = render.Variant(r.action == actProjectRename, m.tr("Cannot rename: ", "无法重命名：")+msg, m.tr("Cannot save project: ", "无法保存项目：")+msg)
 		return nil
 	}
 	m.fail(fmt.Sprintf(m.tr("Project action failed (%s): ", "项目操作失败（%s）："), e.Code) + msg)
@@ -413,9 +410,7 @@ func (m *Model) pickerRows(b projBox) []string {
 func (m *Model) cardFrame(body []string, b projBox, add string, selected bool) []string {
 	th := m.opts.Theme
 	add = render.SidebarHoverText(add, th)
-	if selected {
-		add = "\x1b[1m" + add + "\x1b[22m"
-	}
+	add = render.Variant(selected, "\x1b[1m"+add+"\x1b[22m", add)
 	return m.boxFrame(append(body, paint(strings.Repeat("─", b.inner), th.Border), add), b.width, b.height, true)
 }
 
@@ -666,10 +661,7 @@ func (m *Model) formRows(b projBox) []string {
 	hint := f.message
 	if hint == "" {
 		cancel := m.keyLabel("tui.select.cancel")
-		hint = m.tr("tab next · ", "tab 切换 · ") + cancel + m.tr(" close", " 关闭")
-		if f.pathActive && f.candidate != "" {
-			hint = "tab " + f.candidate
-		}
+		hint = render.Variant(f.pathActive && f.candidate != "", "tab "+f.candidate, m.tr("tab next · ", "tab 切换 · ")+cancel+m.tr(" close", " 关闭"))
 		if f.rename != nil {
 			hint = m.popupConfirmKey() + m.tr(" save · ", " 保存 · ") + cancel + m.tr(" cancel", " 取消")
 		}
@@ -813,10 +805,7 @@ func (m *Model) formDirsReady(r request, v proto.FSDirsResult) {
 		return
 	}
 	text := strings.TrimSpace(f.path.Value())
-	prefix := ""
-	if !strings.HasSuffix(text, "/") {
-		prefix = path.Base(text)
-	}
+	prefix := render.Variant(!strings.HasSuffix(text, "/"), path.Base(text), "")
 	for _, e := range v.Entries {
 		if strings.HasPrefix(e, ".") && !strings.HasPrefix(prefix, ".") {
 			continue

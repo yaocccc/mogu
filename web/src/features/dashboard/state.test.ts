@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Codes, Events, Methods } from '@/protocol/types'
-import type { Frame } from '@/protocol/types'
-import { FakeSocket, flush, info } from '../../../tests/helpers'
+import { flush, info, scriptedSockets, trackRequests } from '../../../tests/helpers'
 
 // Fresh store modules per test: the stores are page singletons.
 async function setup(infoFields = {}) {
@@ -15,32 +14,8 @@ async function setup(infoFields = {}) {
   daemonStore.installDaemonStore()
   layout.loadDashboardPrefs()
   state.installDashboardState()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const sock = () => sockets[sockets.length - 1]
-  const answered = new Set<string>()
-  const key = (f: Frame) => sockets.indexOf(sock()) + ':' + f.id
-  function pending(method: string): Frame | undefined {
-    return sock().sent.find((f) => f.method === method && !answered.has(key(f)))
-  }
-  async function reply(method: string, result: unknown) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
-    answered.add(key(f))
-    sock().reply(f.id!, result)
-    await flush(10)
-  }
-  async function fail(method: string, code: string) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method)
-    answered.add(key(f))
-    sock().fail(f.id!, code)
-    await flush(10)
-  }
+  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
+  const { pending, reply, fail } = trackRequests(sock)
   async function open(over: Record<string, unknown> = {}) {
     sock().open()
     sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))

@@ -57,7 +57,7 @@ func TestCardsFollowThemeLanguage(t *testing.T) {
 }
 
 func TestWorkerTaskSummaryFollowsThemeLanguage(t *testing.T) {
-	item, _, ok := toolviews.WorkerTask(runningWorker(), workerTaskKey(t, 1))
+	item, _, ok := toolviews.WorkerTask(runningWorker(), workerTaskKeys(t)[1])
 	require.That(t, ok, "task not found")
 	for _, c := range []struct {
 		lang i18n.Language
@@ -68,16 +68,22 @@ func TestWorkerTaskSummaryFollowsThemeLanguage(t *testing.T) {
 	} {
 		theme := apiTheme()
 		theme.Language = c.lang
-		text := ansi.Strip(strings.Join(toolviews.WorkerTaskSummary(item, "REASON", theme, 80), "\n"))
+		rows := toolviews.WorkerTaskSummary(item, "REASON", theme, 70)
+		text := ansi.Strip(strings.Join(rows, "\n"))
+		// The header and reason come first; there is no batch heading.
+		require.Thatf(t, strings.HasPrefix(text, c.want[0]+"\nREASON") && !strings.Contains(text, "Task 1 ·") && !strings.Contains(text, "任务 1 ·"), "%s summary header:\n%s", c.lang, text)
 		for _, want := range c.want {
 			require.Thatf(t, strings.Contains(text, want), "%s summary lacks %q:\n%s", c.lang, want, text)
+		}
+		for _, row := range rows {
+			require.Thatf(t, ansi.StringWidth(row) <= 70, "row wider than 70: %q", ansi.Strip(row))
 		}
 		require.Thatf(t, c.lang != i18n.English || !hasHan(text), "English summary shows Chinese copy:\n%s", text)
 	}
 }
 
-// workerTaskKey returns the inspector key of the task at position i.
-func workerTaskKey(t *testing.T, i int) string {
+// workerTaskKeys returns the inspector keys of runningWorker's two task blocks.
+func workerTaskKeys(t *testing.T) []string {
 	t.Helper()
 	doc := render.Transcript([]view.Item{runningWorker()}, apiTheme(), render.Options{Tools: toolviews.New(), Width: 110, ExpandTools: true})
 	var keys []string
@@ -86,6 +92,6 @@ func workerTaskKey(t *testing.T, i int) string {
 			keys = append(keys, b.InspectorTask)
 		}
 	}
-	require.Thatf(t, i < len(keys), "only %d task blocks", len(keys))
-	return keys[i]
+	require.Thatf(t, len(keys) == 2, "task blocks %v", keys)
+	return keys
 }

@@ -15,12 +15,10 @@ func TestConfiguredTurnEvidence(t *testing.T) {
 		got, err := f.ReadTurnEvidence(t.Context(), k, "turn")
 		require.That(t, got == v && err == nil, got, err)
 	}
-	if v, e := f.ReadTurnEvidence(t.Context(), k, "absent"); v != driver.NoTurnEvidence || e != nil {
-		t.Fatal(v, e)
-	}
+	v, e := f.ReadTurnEvidence(t.Context(), k, "absent")
+	require.That(t, v == driver.NoTurnEvidence && e == nil, v, e)
 	k.ID = "missing"
-	if v, e := f.ReadTurnEvidence(t.Context(), k, "turn"); v != driver.NoTurnEvidence || e == nil {
-		t.Fatal(v, e)
-	}
+	v, e = f.ReadTurnEvidence(t.Context(), k, "turn")
+	require.That(t, v == driver.NoTurnEvidence && e != nil, v, e)
 	require.That(t, f.Counts().Opened == 0, "evidence opened writer")
 }

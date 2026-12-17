@@ -68,10 +68,6 @@ export function newClient(url: string, credential: string, opts: { callTimeout?:
   return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
 }
 
-export function getClient(): MoguClient | null {
-  return client
-}
-
 export function isOpen(): boolean {
   return connection.state === 'open' && client !== null
 }

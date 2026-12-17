@@ -44,12 +44,9 @@ func TestLogicalDeleteNeverForcesRunningLegacyPrompt(t *testing.T) {
 		if force {
 			params["force"] = true
 		}
-		if err := e.w.wait(e.w.send(proto.MethodSessionsDelete, params), nil); err == nil {
-			t.Fatal("deleted running prompt", force)
-		}
-		if _, err := os.Stat(o.File); err != nil || !alive(pid) || !old.snapshot(o.Session).Meta.Busy {
-			t.Fatal("interrupted or deleted running prompt", force, err)
-		}
+		require.That(t, e.w.wait(e.w.send(proto.MethodSessionsDelete, params), nil) != nil, "deleted running prompt", force)
+		_, err := os.Stat(o.File)
+		require.That(t, err == nil && alive(pid) && old.snapshot(o.Session).Meta.Busy, "interrupted or deleted running prompt", force, err)
 	}
 }
 
@@ -64,12 +61,10 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	require.NoError(t, err)
 	for _, intent := range []string{"next", "steer"} {
 		id := "old-" + intent
-		if _, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,expected_version,stage,native_receipt,error_category,created,updated) SELECT ?,?,logical_id,request_digest,route,thinking,expected_version,'acknowledged',native_receipt,'terminal_unknown',created,updated FROM operations WHERE operation_id='ordinary'`, id, "submit:"+intent); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.Exec(`INSERT INTO tail_fences VALUES(?,?)`, m.LogicalID, id); err != nil {
-			t.Fatal(err)
-		}
+		_, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,expected_version,stage,native_receipt,error_category,created,updated) SELECT ?,?,logical_id,request_digest,route,thinking,expected_version,'acknowledged',native_receipt,'terminal_unknown',created,updated FROM operations WHERE operation_id='ordinary'`, id, "submit:"+intent)
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO tail_fences VALUES(?,?)`, m.LogicalID, id)
+		require.NoError(t, err)
 	}
 	// Recreate the v6 scan columns and root pins before exercising the upgrade.
 	if _, err = db.Exec(`ALTER TABLE native_sessions ADD COLUMN discovery_batch INTEGER NOT NULL DEFAULT 0;
@@ -85,16 +80,13 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	if len(m.PendingOperations) != 0 || m.QueuePaused || e.op("ordinary").Reason != "interrupted" || e.op("old-next").State != "acknowledged" || e.op("old-steer").State != "acknowledged" {
 		t.Fatal(m, e.op("ordinary"))
 	}
-	e.submit(m.Session, e.pi, "new", "fresh", m.SelectionVersion, "accepted")
-	e.await(t, "new", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"warm", "/fixture-hold", "fresh"}), inputs)
+	e.submitCompleted(t, m.Session, e.pi, "new", "fresh", m.SelectionVersion)
+	e.requirePiInputs(t, "warm", "/fixture-hold", "fresh")
 }
 
 func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	e, m := controllerPi(t)
-	e.submit(m.Session, e.pi, "wake", "hello", m.SelectionVersion, "accepted")
-	e.await(t, "wake", "completed")
+	e.submitCompleted(t, m.Session, e.pi, "wake", "hello", m.SelectionVersion)
 	pid, _ := e.piCalls(t)
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
@@ -102,15 +94,12 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 	for _, method := range []string{proto.MethodSessionsRename, proto.MethodSessionsDelete} {
-		if e := e.w.wait(e.w.send(method, map[string]any{"logicalId": m.LogicalID, "name": "refused", "force": true}), nil); e == nil {
-			t.Fatal("ignored idle refusal", method)
-		}
+		require.That(t, e.w.wait(e.w.send(method, map[string]any{"logicalId": m.LogicalID, "name": "refused", "force": true}), nil) != nil, "ignored idle refusal", method)
 		after, err := os.ReadFile(path)
 		require.That(t, err == nil && string(before) == string(after) && alive(pid), "changed writer/history", method, err)
 	}
-	if _, err := os.Stat(filepath.Join(e.root, "controller-idle-probed")); err != nil {
-		t.Fatal("no native probe", err)
-	}
+	_, err = os.Stat(filepath.Join(e.root, "controller-idle-probed"))
+	require.That(t, err == nil, "no native probe", err)
 	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "renamed"}, nil)
 	require.That(t, !alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "idle writer not released before rename")
@@ -135,9 +124,8 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				}
 				m = coldEdge(t, e, m.LogicalID)
 				if release != nil {
-					if op := e.op("old"); op.State != "accepted" || op.Reason != "terminal_unknown" {
-						t.Fatal(op)
-					}
+					op := e.op("old")
+					require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 					release()
 					switch mode {
 					case "ack_handle":
@@ -145,9 +133,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 					case "submit":
 						checkReconcileBlockedSecondary(t, e, m)
 					case "resume":
-						if err := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: m.Session}), nil); err == nil {
-							t.Fatal("missing refusal")
-						}
+						require.That(t, e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: m.Session}), nil) != nil, "missing refusal")
 					}
 				}
 			}
@@ -160,17 +146,15 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				require.That(t, op.Reason == "interrupted", op)
 			}
 			m = coldEdge(t, e, m.LogicalID)
-			e.submit(m.Session, e.pi, "new", "fresh", m.SelectionVersion, "accepted")
-			e.await(t, "new", "completed")
+			e.submitCompleted(t, m.Session, e.pi, "new", "fresh", m.SelectionVersion)
 		})
 	}
 }
 func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.SessionMeta) {
 	t.Helper()
 	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Intent: "next", Text: "blocked", ExpectedSelectionVersion: &m.SelectionVersion}
-	if err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil); err == nil || err.Reason != "reconciliation_required" {
-		t.Fatal(err)
-	}
+	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
+	require.That(t, err != nil && err.Reason == "reconciliation_required", err)
 }
 
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
@@ -179,14 +163,12 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			e := legacyQueueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
 			v := e.pick(m.Session, e.cx, m.SelectionVersion)
-			e.submit(m.Session, e.cx, "handoff", "to codex", v, "accepted")
-			e.await(t, "handoff", "completed")
+			e.submitCompleted(t, m.Session, e.cx, "handoff", "to codex", v)
 			r, text, want := e.cx, "interrupted connection", "completed"
 			if target == "pi" {
 				r, text, want = e.pi, "/controller-hold", "failed"
 				v = e.pick(m.Session, r, v)
-				e.submit(m.Session, r, "back", "to pi", v, "accepted")
-				e.await(t, "back", "completed")
+				e.submitCompleted(t, m.Session, r, "back", "to pi", v)
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
 			}
@@ -198,17 +180,12 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			restartEdge(t, &e)
 			m = coldEdge(t, e, m.LogicalID)
 			op := e.await(t, "in-flight", want)
-			if target == "pi" && op.Reason != "interrupted" || len(m.PendingOperations) > 0 || m.QueuePaused || m.ReadOnly {
-				t.Fatal(m, op)
-			}
+			require.That(t, (target != "pi" || op.Reason == "interrupted") && len(m.PendingOperations) == 0 && !m.QueuePaused && !m.ReadOnly, m, op)
 			_, after := e.piCalls(t)
 			require.That(t, slices.Equal(after, inputs) && e.cxCount(t, "turn/start") == cx, "replayed on reopen")
-			e.submit(m.Session, r, "new", "fresh", v, "accepted")
-			e.await(t, "new", "completed")
+			e.submitCompleted(t, m.Session, r, "new", "fresh", v)
 			_, after = e.piCalls(t)
-			if target == "pi" && !slices.Equal(after, append(inputs, "fresh")) || target == "codex" && e.cxCount(t, "turn/start") != cx+1 {
-				t.Fatal("unexpected native dispatches", after)
-			}
+			require.That(t, !(target == "pi" && !slices.Equal(after, append(inputs, "fresh"))) && !(target == "codex" && e.cxCount(t, "turn/start") != cx+1), "unexpected native dispatches", after)
 		})
 	}
 }

@@ -4,12 +4,10 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,34 +17,12 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// authLog records which fake credentials reached the quota endpoints.
-type authLog struct {
-	*fakeQuota
-	mu   sync.Mutex
-	seen map[string]bool
-}
-
-func (a *authLog) RoundTrip(r *http.Request) (*http.Response, error) {
-	a.mu.Lock()
-	a.seen[r.Header.Get("Authorization")] = true
-	a.mu.Unlock()
-	return a.fakeQuota.RoundTrip(r)
-}
-
-func (a *authLog) sent(h string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.seen[h]
-}
-
-func (a *authLog) total() int { return a.count("chatgpt.com") + a.count("api.anthropic.com") }
-
 // twoPi is a daemon with Pi instances "a" and "b", each with its own store.
 // "a" has a Codex OAuth login with an email and an Anthropic API key; "b"
 // has only an Anthropic OAuth login without a display name.
 type twoPi struct {
 	fixture
-	q      *authLog
+	q      *fakeQuota
 	a, b   string
 	secret []string
 }
@@ -61,9 +37,8 @@ func setupTwoPi(t *testing.T, edit func(*daemon.Config)) twoPi {
 		"anthropic":    map[string]any{"type": "api_key", "key": "FAKE-CL-KEY"},
 	})
 	writeAuth(t, b, map[string]any{"anthropic": map[string]any{"type": "oauth", "access": "FAKE-CL-OTHER", "expires": future}})
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, err)
-	q := &authLog{fakeQuota: newFakeQuota(t), seen: map[string]bool{}}
+	bin := fixtureScript(t, fakeRPCScript)
+	q := newFakeQuota(t)
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) {
 		c.BackendConfigs = []daemon.BackendConfig{
 			{ID: "a", Driver: "pi", Enabled: true, Root: a, Bin: bin},
@@ -87,16 +62,9 @@ func (p twoPi) leaks(t *testing.T, what string, b []byte) {
 // raw sends method and returns its result, failing on a protocol error.
 func (p twoPi) raw(t *testing.T, w *wire, method string) json.RawMessage {
 	t.Helper()
-	id := w.send(method, nil)
-	for {
-		if f, ok := w.replies[id]; ok {
-			delete(w.replies, id)
-			require.Thatf(t, f.Error == nil, "%s: %v", method, f.Error)
-			p.leaks(t, method, f.Result)
-			return f.Result
-		}
-		w.read()
-	}
+	raw := callResult[json.RawMessage](w, method, nil)
+	p.leaks(t, method, raw)
+	return raw
 }
 
 // await subscribes with method and returns the first snapshot, from the reply
@@ -122,16 +90,11 @@ func await[T any](t *testing.T, p twoPi, w *wire, method, event string, ok func(
 }
 
 func eventSince(w *wire, event string, from int) bool {
-	for _, e := range w.events[from:] {
-		if e.Event == event {
-			return true
-		}
-	}
-	return false
+	return hasEvent(w.events[from:], event)
 }
 
 // quiet asserts that no quota request starts once in-flight polls settle.
-func quiet(t *testing.T, q *authLog, what string) {
+func quiet(t *testing.T, q *fakeQuota, what string) {
 	t.Helper()
 	time.Sleep(100 * time.Millisecond)
 	n := q.total()
@@ -139,7 +102,7 @@ func quiet(t *testing.T, q *authLog, what string) {
 	require.Thatf(t, q.total() == n, "%s: quota still polled (%d -> %d)", what, n, q.total())
 }
 
-func polling(t *testing.T, q *authLog) {
+func polling(t *testing.T, q *fakeQuota) {
 	t.Helper()
 	n := q.total()
 	eventually(t, func() bool { return q.total() > n })

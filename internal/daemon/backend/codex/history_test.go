@@ -64,9 +64,7 @@ func TestPaginatedHistoryRejectsAmbiguousEvidence(t *testing.T) {
 			require.NoError(t, err)
 			r.config(t, string(config))
 			h, err := r.d.ReadHistory(t.Context(), key, driver.Span{})
-			if len(h.Records) != 0 || (!errors.Is(err, rpc.ErrProtocol) && !errors.Is(err, driver.ErrHistory)) {
-				t.Fatalf("accepted incomplete history or wrong failure: %d records, %v", len(h.Records), err)
-			}
+			require.Thatf(t, len(h.Records) == 0 && (errors.Is(err, rpc.ErrProtocol) || errors.Is(err, driver.ErrHistory)), "accepted incomplete history or wrong failure: %d records, %v", len(h.Records), err)
 		})
 	}
 }
@@ -102,7 +100,7 @@ func TestPaginatedHistoryChargesHydratedItemsOnce(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	r.config(t, string(config))
-	c, err := r.d.start(t.Context(), r.cwd)
+	c, err := r.d.start(t.Context(), r.cwd, false)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, c.Close()) }()
 	want := len(`{"id":"t","status":"completed","itemsView":"full","items":[]}`) + len(item)
@@ -141,15 +139,13 @@ func BenchmarkPaginatedHistory(b *testing.B) {
 			raw, err = json.Marshal(thread)
 			require.NoError(b, err)
 			require.NoError(b, os.WriteFile(file, raw, 0600))
-			c, err := r.d.start(b.Context(), r.cwd)
+			c, err := r.d.start(b.Context(), r.cwd, false)
 			require.NoError(b, err)
 			defer func() { require.NoError(b, c.Close()) }()
 			b.ReportAllocs()
 			for b.Loop() {
 				s, err := r.d.load(b.Context(), c, k, r.cwd)
-				if err != nil || len(s.header.Turns) != len(turns) || s.projection.LastTurn() != "3" {
-					b.Fatal(err)
-				}
+				require.That(b, err == nil && len(s.header.Turns) == len(turns) && s.projection.LastTurn() == "3", err)
 			}
 		})
 	}

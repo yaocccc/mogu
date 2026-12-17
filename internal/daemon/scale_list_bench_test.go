@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
@@ -26,9 +27,7 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 		instances = append(instances, driver.Instance{ID: kind, Kind: kind, Health: driver.Ready, Driver: f})
 	}
 	reg, err := driver.NewRegistry(instances...)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	f, stop := recoveryDaemon(b, daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", NoPlanUsage: true, Backends: reg})
 	defer stop()
 	peers := make([]*wire, 20)
@@ -56,18 +55,13 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 	var h string
 	for _, w := range peers {
 		opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
-		if h != "" && opened.Session.Session != h {
-			b.Fatal("multiple actors")
-		}
+		require.That(b, !(h != "" && opened.Session.Session != h), "multiple actors")
 		h = opened.Session.Session
-		if snap := w.snapshot(h); len(snap.Items) != 1 || snap.Items[0].Text != "cold body" {
-			b.Fatal("cold transcript")
-		}
+		snap := w.snapshot(h)
+		require.That(b, len(snap.Items) == 1 && snap.Items[0].Text == "cold body", "cold transcript")
 	}
 	before := [2]drivertest.Counters{ds[0].Counts(), ds[1].Counts()}
-	if before[0].HistoryReads+before[1].HistoryReads != 1 || before[0].Opened+before[1].Opened != 0 || before[0].DiscoveryPages+before[1].DiscoveryPages != 30 {
-		b.Fatal("duplicated read/scan or acquired writer", before)
-	}
+	require.That(b, before[0].HistoryReads+before[1].HistoryReads == 1 && before[0].Opened+before[1].Opened == 0 && before[0].DiscoveryPages+before[1].DiscoveryPages == 30, "duplicated read/scan or acquired writer", before)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -75,37 +69,27 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 		cursor := ""
 		for i, w := range peers {
 			page := callResult[proto.SessionsListResult](w, "sessions.list", proto.SessionsListParams{Limit: 150, Cursor: cursor})
-			if len(page.Sessions) != 150 || (page.Next == "") != (i == 19) {
-				b.Fatal("wrong page", i, len(page.Sessions), page.Next)
-			}
+			require.That(b, len(page.Sessions) == 150 && (page.Next == "") == (i == 19), "wrong page", i, len(page.Sessions), page.Next)
 			for _, r := range page.Sessions {
 				seen[r.LogicalID] = true
 			}
 			cursor = page.Next
 		}
-		if len(seen) != 3000 {
-			b.Fatal("duplicate rows")
-		}
+		require.That(b, len(seen) == 3000, "duplicate rows")
 	}
 	b.StopTimer()
-	if ds[0].Counts() != before[0] || ds[1].Counts() != before[1] {
-		b.Fatal("stable listing triggered native work")
-	}
+	require.That(b, ds[0].Counts() == before[0] && ds[1].Counts() == before[1], "stable listing triggered native work")
 	// A real external addition and a single explicit refresh from one peer.
 	ds[1].Seed("new", cwd, "", nil)
 	peers[0].call("sessions.list", proto.SessionsListParams{Refresh: true, Limit: 1}, nil)
 	wait([2]int{15 + 15, 15 + 16})
 	for _, w := range peers {
 		p := callResult[proto.SessionsListResult](w, "sessions.list", proto.SessionsListParams{Cwd: cwd})
-		if len(p.Sessions) != 1 || p.Sessions[0].NativeID != "new" {
-			b.Fatal("refresh not shared")
-		}
+		require.That(b, len(p.Sessions) == 1 && p.Sessions[0].NativeID == "new", "refresh not shared")
 	}
 	for i, d := range ds {
 		c := d.Counts()
-		if c.DiscoveryPages != 30+i || c.HistoryReads != before[i].HistoryReads || c.Opened != 0 {
-			b.Fatal(c)
-		}
+		require.That(b, c.DiscoveryPages == 30+i && c.HistoryReads == before[i].HistoryReads && c.Opened == 0, c)
 	}
 	b.ReportMetric(20, "subscribers/op")
 	b.ReportMetric(3000, "rows/op")

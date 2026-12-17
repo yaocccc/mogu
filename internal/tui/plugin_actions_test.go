@@ -33,9 +33,8 @@ func drawnAction(t *testing.T, m *Model, id string) render.PluginButton {
 		}
 		require.Thatf(t, ansi.Cut(rows[b.Y], b.X, b.X+b.Width) == "[Done]", "bad target %+v on %q", b, rows[b.Y])
 		require.That(t, m.pointerShapeAt(b.X+1, b.Y) == pointerHand)
-		if _, ok := m.pluginButtonAt(b.X-1, b.Y); ok {
-			t.Fatal("clicked padding")
-		}
+		_, ok := m.pluginButtonAt(b.X-1, b.Y)
+		require.That(t, !ok, "clicked padding")
 		return b
 	}
 	t.Fatalf("button %q missing: %v\n%s", id, m.lay.pluginButtons, strings.Join(rows, "\n"))
@@ -46,10 +45,7 @@ func TestPluginButtons(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
-		m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
-		for i := range m.opts.Dashboard {
-			m.opts.Dashboard[i].Hidden = true
-		}
+		hideAllDashboardWidgets(m)
 		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
 		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
 		mustContain(t, m, "legacy list")
@@ -191,10 +187,7 @@ func TestPluginChecklistReopen(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
-		m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
-		for i := range m.opts.Dashboard {
-			m.opts.Dashboard[i].Hidden = true
-		}
+		hideAllDashboardWidgets(m)
 		publish := func(open int) {
 			card := func(prefix string) view.PluginCard {
 				c := checklistCard()
@@ -251,10 +244,7 @@ func TestPluginChecklistDelete(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
-		m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
-		for i := range m.opts.Dashboard {
-			m.opts.Dashboard[i].Hidden = true
-		}
+		hideAllDashboardWidgets(m)
 		card := func(prefix string) view.PluginCard {
 			c := checklistCard()
 			c.Actions[0].CanUncheck = true
@@ -322,10 +312,7 @@ func TestPluginChecklistDelete(t *testing.T) {
 
 func TestPluginChecklistDashboardAndScroll(t *testing.T) {
 	m, d := wideFixture(t)
-	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
-	for i := range m.opts.Dashboard {
-		m.opts.Dashboard[i].Hidden = true
-	}
+	hideAllDashboardWidgets(m)
 	c := checklistCard()
 	c.Actions[2].Text = strings.Repeat("长任务", 14)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginActions}})
@@ -389,4 +376,12 @@ func TestPluginDeleteInFullscreenSidebar(t *testing.T) {
 	var q proto.PluginActParams
 	expect(t, d, proto.MethodPluginsAct, &q)
 	require.That(t, q.ActionID == "delete-third" && m.sideFocus)
+}
+
+// hideAllDashboardWidgets leaves only plugin cards on the dashboard.
+func hideAllDashboardWidgets(m *Model) {
+	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
+	for i := range m.opts.Dashboard {
+		m.opts.Dashboard[i].Hidden = true
+	}
 }

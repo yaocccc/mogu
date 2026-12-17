@@ -64,24 +64,17 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	require.NoError(t, err)
 	defer c.Close()
 	var ok bool
-	if err = c.Call(ctx, "x", nil, &ok); err != nil || !ok {
-		t.Fatal(err)
-	}
-	if auth.Load() != "Bearer private" || path.Load() != proto.WSPath {
-		t.Fatalf("auth %v path %v", auth.Load(), path.Load())
-	}
-	if c.URL() != public {
-		t.Fatalf("URL %q, want the public address", c.URL())
-	}
+	err = c.Call(ctx, "x", nil, &ok)
+	require.That(t, err == nil && ok, err)
+	require.Thatf(t, auth.Load() == "Bearer private" && path.Load() == proto.WSPath, "auth %v path %v", auth.Load(), path.Load())
+	require.Thatf(t, c.URL() == public, "URL %q, want the public address", c.URL())
 	require.That(t, tcpHits.Load() == 0, "local dial reached TCP or a proxy")
 	for _, s := range []string{"", "relative.sock"} {
-		if _, err = DialLocal(ctx, public, "private", s); !errors.Is(err, ErrNoLocalSocket) {
-			t.Fatalf("socket %q: %v", s, err)
-		}
+		_, err = DialLocal(ctx, public, "private", s)
+		require.Thatf(t, errors.Is(err, ErrNoLocalSocket), "socket %q: %v", s, err)
 	}
-	if _, err = DialLocal(ctx, public+"?token=x", "private", socket); err == nil {
-		t.Fatal("accepted a query in the public address")
-	}
+	_, err = DialLocal(ctx, public+"?token=x", "private", socket)
+	require.That(t, err != nil, "accepted a query in the public address")
 }
 
 // An explicit address never receives the locally discovered credential, and

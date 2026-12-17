@@ -3,6 +3,7 @@ package tui
 import (
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -19,9 +20,7 @@ func TestCompactionSummaryClickExpands(t *testing.T) {
 	click := func() {
 		for _, b := range tb.doc.Blocks {
 			if b.ID == "c" {
-				if !b.Foldable {
-					t.Fatal("compaction summary is not foldable")
-				}
+				require.That(t, b.Foldable, "compaction summary is not foldable")
 				m.transcriptTap(m.lay.mainX+4, m.lay.bodyTop+b.Start-tb.offset, false)
 				screen(m)
 				return

@@ -58,13 +58,9 @@ func TestHelpDefaultDirectionLabels(t *testing.T) {
 
 func TestHelpWrappedColumns(t *testing.T) {
 	rows := wrapHelp("  /name [名称]  Rename the current session without closing it", 34)
-	if len(rows) < 2 || !strings.HasPrefix(rows[0], "  /name [名称]  Rename") {
-		t.Fatal(rows)
-	}
+	require.That(t, len(rows) >= 2 && strings.HasPrefix(rows[0], "  /name [名称]  Rename"), rows)
 	for _, row := range rows[1:] {
-		if !strings.HasPrefix(row, strings.Repeat(" ", ansi.StringWidth("  /name [名称]  "))) {
-			t.Fatalf("continuation is not aligned: %q", row)
-		}
+		require.Thatf(t, strings.HasPrefix(row, strings.Repeat(" ", ansi.StringWidth("  /name [名称]  "))), "continuation is not aligned: %q", row)
 	}
 	label := "shift+^P / alt++ / F9 / super+f"
 	if rows := wrapHelp("  "+label+"  New session", 68); len(rows) != 2 || rows[0] != label || rows[1] != "  New session" {
@@ -76,21 +72,15 @@ func TestHelpEffectiveKeyColumns(t *testing.T) {
 	m, _ := modelFixture(t)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"app.session.new":["ctrl+shift+p","alt++","f9"],"app.model.select":[]}}`), 0600))
-	_, keys, err := config.Load()
+	_, keys, err := config.ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
-	if m.keyLabel("app.session.new") != "shift+^P" || m.compactKey("app.session.new", "alt++") != "alt++" || m.keyLabel("app.model.select") != "—" {
-		t.Fatal("first, preferred or unbound key label lost")
-	}
-	if !keys.Match("app.session.new", "shift+ctrl+p") || keys.Match("app.session.new", "shift+^P") {
-		t.Fatal("display formatting changed the actual binding")
-	}
+	require.That(t, m.keyLabel("app.session.new") == "shift+^P" && m.compactKey("app.session.new", "alt++") == "alt++" && m.keyLabel("app.model.select") == "—", "first, preferred or unbound key label lost")
+	require.That(t, keys.Match("app.session.new", "shift+ctrl+p") && !(keys.Match("app.session.new", "shift+^P")), "display formatting changed the actual binding")
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m.setLanguage(lang)
 		help := m.helpText()
-		if !strings.Contains(help, "shift+^P / alt++ / F9") || !strings.Contains(help, "shift+⏎ / ^J") {
-			t.Fatalf("missing alternative keys:\n%s", help)
-		}
+		require.Thatf(t, strings.Contains(help, "shift+^P / alt++ / F9") && strings.Contains(help, "shift+⏎ / ^J"), "missing alternative keys:\n%s", help)
 		column := -1
 		for row := range strings.SplitSeq(help, "\n") {
 			if !strings.HasPrefix(row, "  ") {
@@ -98,21 +88,15 @@ func TestHelpEffectiveKeyColumns(t *testing.T) {
 			}
 			_, rest, ok := strings.Cut(row[2:], "  ")
 			pos := ansi.StringWidth(row) - ansi.StringWidth(strings.TrimLeft(rest, " "))
-			if !ok || column != -1 && pos != column {
-				t.Fatalf("description at %d, want %d: %q", pos, column, row)
-			}
+			require.Thatf(t, ok && !(column != -1 && pos != column), "description at %d, want %d: %q", pos, column, row)
 			column = pos
 		}
 		for _, width := range []int{68, 28, 12} {
 			rows := wrapHelp(help, width)
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("row wider than %d: %q", width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "row wider than %d: %q", width, row)
 			}
-			if strings.Join(strings.Fields(strings.Join(rows, "")), "") != strings.Join(strings.Fields(help), "") {
-				t.Fatalf("lost or duplicated help text at width %d", width)
-			}
+			require.Thatf(t, strings.Join(strings.Fields(strings.Join(rows, "")), "") == strings.Join(strings.Fields(help), ""), "lost or duplicated help text at width %d", width)
 		}
 	}
 }

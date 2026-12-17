@@ -18,6 +18,7 @@ internal/view       展示模型（Item/Stats/Model…），daemon 产出、客�
 internal/endpoint   状态目录与发现记录 daemon.json 的读写
 internal/daemon/**  driver 中立契约、backend/{pi,codex} 原生适配、execution 执行控制、catalog SQLite 原生索引和操作收据、状态投影、项目列表、模型预览、git 摘要、WS 服务。只有 daemon 可以导入
                     （runtime/、session/ 中部分文件移植自 pi-goui，保留源码注释中的来源说明）
+internal/{secure,statefile,filematch,maputil,version,require}  共享工具包（加密传输、状态文件、@文件排序、map 辅助、版本号、测试断言），不依赖 daemon、client、tui
 internal/client     WS 客户端库（发现、连接、请求/响应、事件），不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json。只有 TUI 可以导入
 internal/archtest   依赖方向测试（仅 _test.go）

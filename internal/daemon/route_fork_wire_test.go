@@ -16,11 +16,9 @@ import (
 
 func codexForkSource(t *testing.T, e edgeFixture) (proto.Snapshot, proto.SessionForkParams) {
 	t.Helper()
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "source"})
-	m := e.w.snapshot(o.Session.Session).Meta
+	m := e.w.snapshot(e.newEdgeSession(e.cx, "source").Session).Meta
 	for _, text := range []string{"first", "second"} {
-		e.submit(m.Session, e.cx, text, text, m.SelectionVersion, "accepted")
-		e.await(t, text, "completed")
+		e.submitCompleted(t, m.Session, e.cx, text, text, m.SelectionVersion)
 	}
 	s := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) == 4 && s.Items[3].MessageIndex == 4
@@ -84,8 +82,7 @@ func TestCodexForkLive(t *testing.T) {
 	after := e.w.snapshot(m.Session)
 	require.That(t, after.Meta.Phase == proto.PhaseLive && after.Meta.NativeID == m.NativeID && after.Meta.BindingEpoch == m.BindingEpoch && after.Meta.SelectedRoute == m.SelectedRoute, after.Meta)
 	require.That(t, reflect.DeepEqual(before.Items, after.Items), "fork changed source history", after.Items)
-	e.submit(m.Session, e.cx, "third", "third", m.SelectionVersion, "accepted")
-	e.await(t, "third", "completed")
+	e.submitCompleted(t, m.Session, e.cx, "third", "third", m.SelectionVersion)
 	s := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) == 6 })
 	require.That(t, s.Items[4].Text == "third" && len(e.w.snapshot(c.Session).Items) == 2, s.Items)
 	checkCodexForkCalls(t, e, m.NativeID, 3, 1)
@@ -138,16 +135,20 @@ func TestCodexForkNoReplay(t *testing.T) {
 	checkCodexForkCalls(t, e, s.Meta.NativeID, 2, 3)
 }
 
+func routedPiForkSource(t *testing.T) (edgeFixture, string, uint64, string) {
+	t.Helper()
+	e := queueEdgeFixture(t)
+	h := e.newEdgeSession(e.pi, "source").Session
+	v := e.w.snapshot(h).Meta.SelectionVersion
+	e.submitCompleted(t, h, e.pi, "first", "first question", v)
+	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	return e, h, v, first
+}
+
 // A negotiated Pi alias can fork completed turns without the legacy Pi
 // certificate. Old peers stay fenced out of the logical session.
 func TestRoutedPiFork(t *testing.T) {
-	e := queueEdgeFixture(t)
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "source"})
-	h := o.Session.Session
-	v := e.w.snapshot(h).Meta.SelectionVersion
-	e.submit(h, e.pi, "first", "first question", v, "accepted")
-	e.await(t, "first", "completed")
-	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	e, h, v, first := routedPiForkSource(t)
 	before := len(e.w.snapshot(h).Items)
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.LogicalID == "" && got.Turn == 1, got)
@@ -163,13 +164,7 @@ func TestRoutedPiFork(t *testing.T) {
 
 // Changing the tab's route without sending it does not hide fork.
 func TestRoutedPiForkAfterUnsentPick(t *testing.T) {
-	e := queueEdgeFixture(t)
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "source"})
-	h := o.Session.Session
-	v := e.w.snapshot(h).Meta.SelectionVersion
-	e.submit(h, e.pi, "first", "first question", v, "accepted")
-	e.await(t, "first", "completed")
-	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	e, h, v, first := routedPiForkSource(t)
 	e.pick(h, e.cx, v)
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.Turn == 1, got)

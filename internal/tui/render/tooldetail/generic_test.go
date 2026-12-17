@@ -53,9 +53,7 @@ func TestGenericHierarchyAndPrecision(t *testing.T) {
 			t.Errorf("missing %q in %s", want, got)
 		}
 	}
-	if colors["query: 中文查询"] != theme.Muted || colors["count: 900719925474099312345"] != theme.Accent || colors["● Running"] != theme.Warning {
-		t.Fatalf("parameter/status/scalar colors: %#v", colors)
-	}
+	require.Thatf(t, colors["query: 中文查询"] == theme.Muted && colors["count: 900719925474099312345"] == theme.Accent && colors["● Running"] == theme.Warning, "parameter/status/scalar colors: %#v", colors)
 	require.That(t, string(item.Arguments) == originalArgs && string(item.Details) == originalDetails, "mutated inputs")
 }
 
@@ -73,6 +71,10 @@ func TestGenericEmptyAndPendingStates(t *testing.T) {
 		{view.Item{ToolName: "unknown", Text: "false"}, "Result\nfalse"},
 		{view.Item{ToolName: "unknown", Text: "{}"}, "Object · 0 fields\nResult\n{}"},
 		{view.Item{ToolName: "unknown", Text: "[]"}, "List · 0 items\nResult\n[]"},
+		// Text that is blank or not JSON stays exactly as reported.
+		{view.Item{ToolName: "plugin", Text: "first\n\n  last \n"}, "Output\nfirst\n\n  last \n"},
+		{view.Item{ToolName: "plugin", Text: " \n\n"}, "Output\n \n\n"},
+		{view.Item{ToolName: "plugin", Text: "{broken\n\ntext"}, "Output\n{broken\n\ntext"},
 	} {
 		got := strings.Join(Render(tc.item, config.Theme{}, 40, testHooks(t)), "\n")
 		if got != tc.want {
@@ -81,9 +83,7 @@ func TestGenericEmptyAndPendingStates(t *testing.T) {
 	}
 	item := view.Item{ToolName: "unknown", Arguments: json.RawMessage(`{"partial":"value`), Text: "stream"}
 	got := strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n")
-	if !strings.Contains(got, "Parameters unavailable") || !strings.Contains(got, string(item.Arguments)) || !strings.HasSuffix(got, "Output\nstream") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "Parameters unavailable") && strings.Contains(got, string(item.Arguments)) && strings.HasSuffix(got, "Output\nstream"), got)
 	item.Error = true
 	got = strings.Join(Render(item, config.Theme{}, 40, testHooks(t)), "\n")
 	if !strings.HasPrefix(got, "Tool failed\nstream") || strings.Contains(got, "Parameters") {
@@ -118,13 +118,7 @@ func TestGenericWrapsWithoutTruncating(t *testing.T) {
 	}
 }
 
-func TestGenericPreservesTextAndUsesCleanHook(t *testing.T) {
-	for _, input := range []string{"first\n\n  last \n", " \n\n", "{broken\n\ntext"} {
-		got := strings.Join(Render(view.Item{ToolName: "plugin", Text: input}, config.Theme{}, 80, testHooks(t)), "\n")
-		if got != "Output\n"+input {
-			t.Errorf("got %q, want original %q", got, input)
-		}
-	}
+func TestGenericUsesCleanHook(t *testing.T) {
 	hooks := testHooks(t)
 	hooks.Clean = func(s string) string { return strings.ReplaceAll(s, "\x1b", "") }
 	got := strings.Join(Render(view.Item{ToolName: "plugin", Text: `{"value":"\u001b[31mtext"}`}, config.Theme{}, 80, hooks), "\n")

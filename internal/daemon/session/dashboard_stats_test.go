@@ -29,24 +29,15 @@ func TestDashboardRecordedStats(t *testing.T) {
 	require.NoError(t, err)
 	s := w.Stats
 	require.Thatf(t, s != nil && s.TodayTurns == 1 && s.TodaySessions == 2 && s.TodayProjects == 2 && s.TodayTools == 2, "today: %+v", s)
-	if !reflect.DeepEqual(s.Projects, []ActivityCount{{"/a/prj", 2}, {"/z/prj", 2}}) || !reflect.DeepEqual(s.Models, []ActivityCount{{"z", 1}}) {
-		t.Fatalf("distributions: %+v", s)
-	}
-	if s.ActivityTotals == nil || *s.ActivityTotals != (ActivityTotals{Sessions: 2, Projects: 2}) {
-		t.Fatal("heatmap contributors not deduplicated", s.ActivityTotals)
-	}
+	require.Thatf(t, reflect.DeepEqual(s.Projects, []ActivityCount{{"/a/prj", 2}, {"/z/prj", 2}}) && reflect.DeepEqual(s.Models, []ActivityCount{{"z", 1}}), "distributions: %+v", s)
+	require.That(t, s.ActivityTotals != nil && *s.ActivityTotals == (ActivityTotals{Sessions: 2, Projects: 2}), "heatmap contributors not deduplicated", s.ActivityTotals)
 	require.Thatf(t, s.UsageRecorded && s.TokenKnown == AllTokenFields && s.Input == 12 && s.Output == 3 && s.CacheRead == 5 && s.CacheWrite == 2, "usage: %+v", s)
-	if got := w.Counts[w.TodayIndex-6 : w.TodayIndex+1]; !reflect.DeepEqual(got, []int{1, 0, 0, 0, 0, 2, 1}) {
-		t.Fatalf("weekly turns: %v", got)
-	}
+	got := w.Counts[w.TodayIndex-6 : w.TodayIndex+1]
+	require.Thatf(t, reflect.DeepEqual(got, []int{1, 0, 0, 0, 0, 2, 1}), "weekly turns: %v", got)
 	w2, c2, err := c.Refresh(ctx, root, now.Add(time.Hour))
-	if err != nil || &c.files[file].messages[0] != &c2.files[file].messages[0] || w2.Counts != w.Counts {
-		t.Fatalf("cache/hour rollover: %+v, %v", w2, err)
-	}
+	require.Thatf(t, err == nil && &c.files[file].messages[0] == &c2.files[file].messages[0] && w2.Counts == w.Counts, "cache/hour rollover: %+v, %v", w2, err)
 	rolled, _, err := c2.Refresh(ctx, root, now.AddDate(0, 0, 2))
-	if err != nil || rolled.Stats.TodayTools != 0 || rolled.Stats.TodaySessions != 0 || !reflect.DeepEqual(rolled.Stats.Models, []ActivityCount{{"z", 1}}) {
-		t.Fatalf("daily/weekly rollover: %+v, %v", rolled, err)
-	}
+	require.Thatf(t, err == nil && rolled.Stats.TodayTools == 0 && rolled.Stats.TodaySessions == 0 && reflect.DeepEqual(rolled.Stats.Models, []ActivityCount{{"z", 1}}), "daily/weekly rollover: %+v, %v", rolled, err)
 }
 func TestDashboardTokenFieldCoverage(t *testing.T) {
 	now := time.Now()
@@ -82,9 +73,8 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 	w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	require.NoError(t, err)
 	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3, 35: 3, 36: 4} {
-		if got := w.Stats.TotalsForWeeks(weeks); got == nil || *got != (ActivityTotals{Sessions: num, Projects: num}) {
-			t.Fatalf("%d weeks: %+v", weeks, got)
-		}
+		got := w.Stats.TotalsForWeeks(weeks)
+		require.Thatf(t, got != nil && *got == (ActivityTotals{Sessions: num, Projects: num}), "%d weeks: %+v", weeks, got)
 	}
 }
 
@@ -93,9 +83,7 @@ func TestDashboardCacheHitUsesSameResponseCoverage(t *testing.T) {
 	activityFixture(t, root, "p", "s", "", dashboardAssistant("complete", now, "m", `{"input":5,"cacheRead":5,"cacheWrite":0}`),
 		dashboardAssistant("partial", now, "m", `{"input":100,"output":3}`), dashboardAssistant("unmetered", now, "m", "null"))
 	w, _, e := (ActivityCache{}).Refresh(context.Background(), root, now)
-	if e != nil || w.Stats.Input != 105 || w.Stats.Output != 3 || w.Stats.CacheHit == nil || *w.Stats.CacheHit != 0.5 {
-		t.Fatalf("missing input categories poisoned totals or distorted cache hits: %+v, %v", w.Stats, e)
-	}
+	require.Thatf(t, e == nil && w.Stats.Input == 105 && w.Stats.Output == 3 && w.Stats.CacheHit != nil && *w.Stats.CacheHit == 0.5, "missing input categories poisoned totals or distorted cache hits: %+v, %v", w.Stats, e)
 }
 func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
 	ctx, root := context.Background(), t.TempDir()
@@ -113,12 +101,8 @@ func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
 		w, next, err := cache.Refresh(ctx, root, now.AddDate(0, 0, day))
 		require.NoError(t, err)
 		s := w.Stats
-		if s.UsageRecorded != (want > 0) || s.Input != want || s.Output != 2*want || s.CacheRead != 3*want || s.CacheWrite != 4*want {
-			t.Fatalf("token totals on day +%d: %+v", day, s)
-		}
-		if (want == 0 && len(s.Models) != 0) || (want > 0 && !reflect.DeepEqual(s.Models, []ActivityCount{{"model", int(want)}})) {
-			t.Fatal("model usage includes responses outside the weekly window", s.Models)
-		}
+		require.Thatf(t, s.UsageRecorded == (want > 0) && s.Input == want && s.Output == 2*want && s.CacheRead == 3*want && s.CacheWrite == 4*want, "token totals on day +%d: %+v", day, s)
+		require.That(t, !(want == 0 && len(s.Models) != 0) && !(want > 0 && !reflect.DeepEqual(s.Models, []ActivityCount{{"model", int(want)}})), "model usage includes responses outside the weekly window", s.Models)
 		cache = next
 	}
 }
@@ -130,8 +114,6 @@ func TestDashboardUsageDegradationAndDSTFold(t *testing.T) {
 	now := time.Date(2026, 11, 1, 6, 40, 0, 0, time.UTC).In(zone)
 	activityFixture(t, root, "p", "session", "", activityEntry("u1", "2026-11-01T01:25:00-04:00", "user", "one"), activityEntry("u2", "2026-11-01T01:10:00-05:00", "user", "two"), dashboardAssistant("bad", now, "m", `{"input":"missing"}`), dashboardAssistant("null", now, "m", `null`))
 	w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-	if err != nil || w.Stats == nil || w.Stats.UsageRecorded || w.Counts[w.TodayIndex] != 2 || w.Stats.TodayTurns != 2 || !reflect.DeepEqual(w.Stats.Models, []ActivityCount{{"m", 2}}) {
-		t.Fatalf("fold / malformed usage: %+v, %v", w.Stats, err)
-	}
+	require.Thatf(t, err == nil && w.Stats != nil && !(w.Stats.UsageRecorded) && w.Counts[w.TodayIndex] == 2 && w.Stats.TodayTurns == 2 && reflect.DeepEqual(w.Stats.Models, []ActivityCount{{"m", 2}}), "fold / malformed usage: %+v, %v", w.Stats, err)
 	require.That(t, NewActivityWindow(now).Stats == nil, "placeholder should not impersonate a scanned snapshot")
 }

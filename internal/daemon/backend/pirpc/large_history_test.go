@@ -57,9 +57,7 @@ for line in sys.stdin:
 	write(suffix)
 	require.NoError(b, f.Close())
 	check := func(s *session.State) {
-		if len(s.Items) != 2 || len(s.Items[0].Text) <= 64<<20 || s.Items[1].Text != "tail" {
-			b.Fatalf("incomplete history: %d items", len(s.Items))
-		}
+		require.Thatf(b, len(s.Items) == 2 && len(s.Items[0].Text) > 64<<20 && s.Items[1].Text == "tail", "incomplete history: %d items", len(s.Items))
 	}
 	b.ResetTimer()
 	for b.Loop() {
@@ -76,9 +74,7 @@ for line in sys.stdin:
 		role, stop, end, user, err := session.TimedBranchEvidence(in)
 		require.NoError(b, in.Close())
 		require.NoError(b, err)
-		if role != "assistant" || stop != "stop" || end != 2000 || user != 1000 {
-			b.Fatalf("bad evidence: %q %q %d %d", role, stop, end, user)
-		}
+		require.Thatf(b, role == "assistant" && stop == "stop" && end == 2000 && user == 1000, "bad evidence: %q %q %d %d", role, stop, end, user)
 		b.Log("evidence", time.Since(start))
 		c, err := rpc.Start(rpc.Config{Bin: "python3", Cwd: dir, AgentDir: dir, NoSession: true, Args: []string{script, file}})
 		require.NoError(b, err)

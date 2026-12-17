@@ -44,9 +44,8 @@ func nextOf(t *testing.T, d *fakeDaemon, methods ...string) proto.Frame {
 // firstSubscribedPrompt checks wire order without skipping an early prompt.
 func firstSubscribedPrompt(t *testing.T, d *fakeDaemon) proto.PromptParams {
 	t.Helper()
-	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
-		t.Fatal("prompt before subscribe")
-	}
+	f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt)
+	require.That(t, f.Method == proto.MethodSessionSubscribe, "prompt before subscribe")
 	var p proto.PromptParams
 	expect(t, d, proto.MethodSessionPrompt, &p)
 	return p
@@ -98,9 +97,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	_ = json.Unmarshal(f.Params, &n)
 	require.That(t, n.Cwd == "/project" && n.Provider == "p" && n.ModelID == "m2" && n.Thinking == "high", n)
 	p := firstSubscribedPrompt(t, d)
-	if p.Session != "n" || p.Text != "hello" || m.sid() != "n" || !m.cur.staged.empty() || m.cur.editor.Value() != "again" {
-		t.Fatal(p, m.sid(), m.cur.editor.Value())
-	}
+	require.That(t, p.Session == "n" && p.Text == "hello" && m.sid() == "n" && m.cur.staged.empty() && m.cur.editor.Value() == "again", p, m.sid(), m.cur.editor.Value())
 }
 
 func TestLegacyModelSwitchClearsStagedThinking(t *testing.T) {
@@ -126,9 +123,7 @@ func TestDraftCreateFailureRestoresInput(t *testing.T) {
 	typeText(t, m, "keep me")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionNew, nil)
-	if m.cur.editor.Value() != "keep me" || m.cur.session != "" || !strings.Contains(m.toast.text, "未自动重发") {
-		t.Fatal(m.cur.editor.Value(), m.toast)
-	}
+	require.That(t, m.cur.editor.Value() == "keep me" && m.cur.session == "" && strings.Contains(m.toast.text, "未自动重发"), m.cur.editor.Value(), m.toast)
 	noRequest(t, d)
 }
 
@@ -164,15 +159,12 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	// The first send applies the staged settings, then prompts.
 	typeText(t, m, "go")
 	press(t, m, key(tea.KeyEnter))
-	if f := nextOf(t, d, proto.MethodSessionSetModel); f.Method != proto.MethodSessionSetModel {
-		t.Fatal(f.Method)
-	}
+	f = nextOf(t, d, proto.MethodSessionSetModel)
+	require.That(t, f.Method == proto.MethodSessionSetModel, f.Method)
 	nextOf(t, d, proto.MethodSessionSetThinking)
 	var p proto.PromptParams
 	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
-	if p.Text != "go" || !tb.staged.empty() {
-		t.Fatal(p, tb.staged)
-	}
+	require.That(t, p.Text == "go" && tb.staged.empty(), p, tb.staged)
 }
 
 func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
@@ -201,12 +193,9 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 		t.Fatalf("%q not in RECENTS:\n%s", name, strings.Join(rows, "\n"))
 		return ""
 	}
-	if icon("One busy") != icon("Two idle") || !strings.HasSuffix(icon("Fresh run"), "?") {
-		t.Fatalf("unexpected working or waiting marker: %q %q", icon("One busy"), icon("Fresh run"))
-	}
-	if s := icon("Two idle"); strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") {
-		t.Fatalf("idle row has an icon: %q", s)
-	}
+	require.Thatf(t, icon("One busy") == icon("Two idle") && strings.HasSuffix(icon("Fresh run"), "?"), "unexpected working or waiting marker: %q %q", icon("One busy"), icon("Fresh run"))
+	s := icon("Two idle")
+	require.Thatf(t, !strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "idle row has an icon: %q", s)
 	mustNotContain(t, m, "Other project")
 	// A fileless running session is attached by its handle.
 	entries := m.sideEntries()
@@ -218,7 +207,5 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	var ref proto.SessionRef
 	f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionOpen)
 	_ = json.Unmarshal(f.Params, &ref)
-	if f.Method != proto.MethodSessionSubscribe || ref.Session != "s2" || m.sid() != "s2" || len(m.tabs) != 2 {
-		t.Fatal(f.Method, ref, m.sid())
-	}
+	require.That(t, f.Method == proto.MethodSessionSubscribe && ref.Session == "s2" && m.sid() == "s2" && len(m.tabs) == 2, f.Method, ref, m.sid())
 }

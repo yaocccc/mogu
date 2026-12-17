@@ -326,15 +326,9 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *
 }
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
-	if query == "" {
-		return true
-	}
-	for _, field := range [...]string{row.Name, row.FirstMessage, row.Cwd, row.NativeID, row.LogicalID} {
-		if strings.Contains(strings.ToLower(field), query) {
-			return true
-		}
-	}
-	return false
+	return query == "" || slices.ContainsFunc([]string{row.Name, row.FirstMessage, row.Cwd, row.NativeID, row.LogicalID}, func(field string) bool {
+		return strings.Contains(strings.ToLower(field), query)
+	})
 }
 
 func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, needDetails func(int) bool) error {
@@ -367,11 +361,8 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 				a.Availability = "available"
 				// Only the original source can supply an unnamed mixed row's
 				// summary. A destination may begin with a synthetic handoff.
-				for _, m := range ms {
-					if m.Key == plan.segments[0].Key {
-						titleMember = m
-						break
-					}
+				if i := slices.IndexFunc(ms, func(m catalog.Member) bool { return m.Key == plan.segments[0].Key }); i >= 0 {
+					titleMember = ms[i]
 				}
 			}
 		}
@@ -623,17 +614,15 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}
-			if len(plan.segments) > 0 {
-				r := &h.routes
-				if resting && r.writer == nil && !r.timelineLoading && r.timelineVersion == version && r.epoch == epoch {
-					fresh, e := s.timelineEvidence(p.ctx, row.ID)
-					if e != nil || !reflect.DeepEqual(fresh, plan) {
-						p.reply(request, nil, logicalUnavailable("binding_changed"))
-						return
-					}
-					h.installTimeline(reload)
-					h.publish()
+			r := &h.routes
+			if resting && r.writer == nil && !r.timelineLoading && r.timelineVersion == version && r.epoch == epoch {
+				fresh, e := s.timelineEvidence(p.ctx, row.ID)
+				if e != nil || !reflect.DeepEqual(fresh, plan) {
+					p.reply(request, nil, logicalUnavailable("binding_changed"))
+					return
 				}
+				h.installTimeline(reload)
+				h.publish()
 			}
 			if !p.logical.Load() && !s.legacyVisible(row, ms) {
 				p.reply(request, nil, logicalUnavailable("logical_session_required"))

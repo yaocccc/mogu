@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, holdRow, pairPage, send, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, holdRow, pairPage, send, sendSettled, shot, waitBeforeDeadline } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
@@ -74,15 +74,6 @@ async function clipShot(page, name, testid) {
 /** setSidebarWidth stores a width preference and reloads (before any connection, on a new page). */
 function widthInit(width) {
   return (w) => localStorage.setItem('mogu.web.v1:pref:sidebarWidth', JSON.stringify(w))
-}
-
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (await fn()) return
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error('timed out: ' + what)
 }
 
 // Model a configured renderer at the WS boundary, not the Pi tool or its
@@ -156,7 +147,7 @@ async function ensureProjects(page) {
     // The dialog leaves room for the candidates: at least three are fully visible.
     await path.fill(projDir.replace(/[^/]+\/?$/, ''))
     const options = page.getByTestId('project-dirs').getByRole('option')
-    await until(async () => (await options.count()) >= 3, 10000, 'three directory candidates')
+    await waitBeforeDeadline(async () => (await options.count()) >= 3, 10000, 'three directory candidates')
     const seen = await options.evaluateAll((els) =>
       els.slice(0, 3).map((el) => {
         const r = el.getBoundingClientRect()
@@ -203,8 +194,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
 
   // A conversation, a plan (Todo) and a fork (threaded RECENTS row).
   await page.getByTestId('new-session').click()
-  await send(page, 'hi sidebar')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi sidebar')
   const layout = await page.getByTestId('active-entry').first().evaluate((row) => {
     // Measure an off-screen copy at a fixed sidebar width, without mutating Vue's DOM.
     const copy = row.cloneNode(true)
@@ -444,7 +434,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   // The New session keeps its text while another session is viewed.
   await page.getByTestId('composer-input').fill('NEW_SESSION_TEXT')
   await leftActive.getByTestId('active-entry').click()
-  await until(async () => (await page.getByTestId('composer-input').inputValue()) !== 'NEW_SESSION_TEXT', 5000, 'the session is viewed')
+  await waitBeforeDeadline(async () => (await page.getByTestId('composer-input').inputValue()) !== 'NEW_SESSION_TEXT', 5000, 'the session is viewed')
   const activeIds = async () => activeList.locator('[data-testid="active-entry"]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
   const orderBefore = await activeIds()
   assert.equal(new Set(orderBefore).size, orderBefore.length, 'listed once: ' + orderBefore)
@@ -494,7 +484,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await page.getByTestId('new-session').click()
   await page.reload()
   await page.getByTestId('new-session').waitFor({ timeout: 15000 })
-  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
+  await waitBeforeDeadline(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
   assert.equal(await page.locator(viewed).count(), 0, 'no background session takes focus')
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT', 'the New session text is kept')
   assert.equal(await leftActive.count(), 0, 'the idle session stays out of ACTIVE')
@@ -538,7 +528,7 @@ test('RECENTS can return to five entries before or after loading the last page',
   assert.equal(await list.evaluate(el => el.scrollTop), 0)
   await left.click()
   await left.click()
-  await until(async () => (await count()) === 21, 5000, 'last page')
+  await waitBeforeDeadline(async () => (await count()) === 21, 5000, 'last page')
   assert.equal(await right.count(), 0)
   assert.match(await left.innerText(), /Show less|收起/)
   assert.equal(await left.locator('svg').count(), 1)
@@ -578,14 +568,14 @@ test('resume opens the keyboard selection after an older parent arrives on page 
   assert.equal(initial.width, 3)
   assert.equal(await list.evaluate(el => el.offsetWidth - el.clientWidth), 0)
   for (let i = 0; i < 17; i++) await input.press('ArrowDown')
-  await until(async () => (await thumb.boundingBox()).y > initial.y, 3000, 'search thumb tracks keyboard navigation')
+  await waitBeforeDeadline(async () => (await thumb.boundingBox()).y > initial.y, 3000, 'search thumb tracks keyboard navigation')
   const selected = list.locator('[aria-selected="true"]')
   assert.match(await selected.innerText(), /Session 17/)
   release()
   await list.getByRole('option').nth(20).waitFor({ state: 'attached' })
   assert.match(await selected.innerText(), /Session 17/)
   await input.press('Enter')
-  await until(() => !!opened, 5000, 'session.open')
+  await waitBeforeDeadline(() => !!opened, 5000, 'session.open')
   assert.equal(opened, 's17')
 })
 
@@ -1132,7 +1122,7 @@ test('plugin footer rings and their details', async () => {
 async function activeFileOf(page) {
   const entry = page.locator(viewed)
   await entry.waitFor({ timeout: 15000 })
-  await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the viewed session file')
+  await waitBeforeDeadline(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the viewed session file')
   return entry.getAttribute('title')
 }
 const activeRowOf = (page, file) => page.getByTestId('active-row').filter({ has: page.locator(`[data-testid="active-entry"][title="${file}"]`) })
@@ -1173,8 +1163,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await ensureProjects(page)
   await chooseProject(page, 'alpha')
   await page.getByTestId('new-session').click()
-  await send(page, 'elsewhere probe')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'elsewhere probe')
   // A new session joins ACTIVE with its first send.
   const file = await activeFileOf(page)
   await chooseProject(page, 'proj')
@@ -1279,7 +1268,7 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await more.waitFor({ timeout: 15000 })
   assert.equal(await recentCount(), 5)
   await more.click()
-  await until(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
+  await waitBeforeDeadline(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
   await page.setViewportSize({ width: 1440, height: 560 })
   assert.ok((await recentCount()) >= files.length, 'short windows scroll rather than truncate history')
   const recent = page.getByTestId('recent-list')
@@ -1289,14 +1278,14 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   const positions = await fixed()
   await recent.hover()
   await page.mouse.wheel(0, 1600)
-  await until(() => recent.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1), 3000, 'recent sessions scroll to the end')
+  await waitBeforeDeadline(() => recent.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1), 3000, 'recent sessions scroll to the end')
   // Deliver the boundary wheel before reversing; otherwise Chromium can
   // coalesce both wheel deltas into one downward scroll.
   await page.mouse.wheel(0, 600)
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.deepEqual(await fixed(), positions, 'overscrolling Recent stays inside the list')
   await page.mouse.wheel(0, -60)
-  await until(() => recent.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop > 1), 3000, 'recent sessions scroll back')
+  await waitBeforeDeadline(() => recent.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop > 1), 3000, 'recent sessions scroll back')
   assert.deepEqual(await fixed(), positions, 'scrolling Recent does not move the rest of the sidebar')
   await shot(page, 'sidebar-short-window')
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -1346,7 +1335,7 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await spinner.waitFor({ timeout: 2000 })
   assert.equal(await activeRowOf(page, s11).getByTestId('active-spinner').count(), 0)
   assert.equal(await dotOf(s9), null, 'a running session has no dot')
-  await until(async () => (await dotOf(s10)) === 'done', 15000, 'a green check on the one that finished elsewhere')
+  await waitBeforeDeadline(async () => (await dotOf(s10)) === 'done', 15000, 'a green check on the one that finished elsewhere')
   {
     const title = await activeRowOf(page, s10).getByTestId('active-title').boundingBox()
     const check = await activeRowOf(page, s10).getByTestId('state-dot').boundingBox()
@@ -1458,8 +1447,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await page.reload()
     await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
     assert.equal(await todo.count(), 0)
-    await send(page, Array.from({ length: 100 }, (_, i) => 'Transcript line ' + i).join('\n'))
-    await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+    await sendSettled(page, Array.from({ length: 100 }, (_, i) => 'Transcript line ' + i).join('\n'))
     await send(page, '/mogu-plan')
     await heading.waitFor({ timeout: 15000 })
     await page.getByText('Plan ready').first().waitFor({ timeout: 15000 })
@@ -1472,7 +1460,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     assert.ok(before.working !== null && Math.abs(before.working - before.panel.bottom) <= 0.5, 'todos touch the working line: ' + JSON.stringify(before))
     await heading.press('Enter')
     await checkBottom()
-    await until(async () => (await metrics()).gap < 2, 3000, 'following after expansion')
+    await waitBeforeDeadline(async () => (await metrics()).gap < 2, 3000, 'following after expansion')
     const after = await metrics()
     assert.ok(after.height < before.height && after.input === before.input && after.edge === after.panel.top)
     assert.equal(await heading.textContent(), '2/3')
@@ -1493,11 +1481,11 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await transcript.hover()
     await page.mouse.wheel(0, -450)
     // The wheel intent shows Latest before Chromium applies the scroll.
-    await until(async () => (await metrics()).gap >= 449, 5000, 'the reader moved up')
+    await waitBeforeDeadline(async () => (await metrics()).gap >= 449, 5000, 'the reader moved up')
     await page.getByTestId('latest').waitFor({ timeout: 5000 })
     const reading = await metrics()
     await heading.press('Space')
-    await until(async () => (await metrics()).height === before.height, 3000, 'collapse')
+    await waitBeforeDeadline(async () => (await metrics()).height === before.height, 3000, 'collapse')
     assert.equal((await metrics()).top, reading.top)
     await heading.click()
     assert.equal((await metrics()).top, reading.top)
@@ -1542,14 +1530,8 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
     { name: 'phone-light', viewport: { width: 390, height: 844 }, colorScheme: 'light', phone: true },
   ]) {
     stage = 0
-    const context = await site.browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
-    await routeRPC(context, site.base, () => sidebarPlan(longPlan))
-    const page = await context.newPage()
-    const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
+    const { context, page, errors } = await site.open(look.viewport, { colorScheme: look.colorScheme, routeRPC: () => sidebarPlan(longPlan) })
     try {
-      await pairPage(page, site.base)
-      await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
       await send(page, '/mogu-plan')
       const heading = page.getByTestId('todo-heading')
       await heading.waitFor({ timeout: 15000 })
@@ -1580,7 +1562,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
             runningInSight: rr.top >= box.top - 0.5 && rr.bottom <= box.bottom + 0.5,
           }
         })
-      await until(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
+      await waitBeforeDeadline(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
       let g = await geometry()
       assert.equal(await heading.textContent(), '6/8')
       assert.equal(g.row, 28, 'one step is one row')
@@ -1624,7 +1606,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       // The transcript follows the bottom as the plan expands. Wait for
       // that layout change before measuring the effect of the wheel.
       await page.getByTestId('transcript').getByText('Plan ready', { exact: true }).last().waitFor()
-      await until(() => page.getByTestId('transcript').evaluate(el =>
+      await waitBeforeDeadline(() => page.getByTestId('transcript').evaluate(el =>
         el.scrollHeight - el.clientHeight - el.scrollTop <= 1), 5000, 'transcript at the bottom')
       const before = await outerScroll()
       await list.hover()
@@ -1643,7 +1625,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       stage = 1
       await page.getByTestId('new-session').hover()
       await send(page, 'next step')
-      await until(async () => {
+      await waitBeforeDeadline(async () => {
         const x = await geometry()
         return x.running === 6 && x.runningInSight
       }, 15000, 'the next step in sight')
@@ -1658,8 +1640,8 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       await replies.first().waitFor({ timeout: 15000 })
       await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
       await send(page, 'finish steps')
-      await until(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
-      await until(async () => (await heading.textContent()) === '8/8', 15000, 'completed plan folds')
+      await waitBeforeDeadline(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
+      await waitBeforeDeadline(async () => (await heading.textContent()) === '8/8', 15000, 'completed plan folds')
       const completedAt = Date.now()
       assert.equal(await heading.getAttribute('aria-expanded'), 'false')
       assert.equal(await page.getByTestId('todo-step').count(), 0)

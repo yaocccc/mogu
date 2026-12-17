@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type pipeChunks struct{ *bytes.Reader }
@@ -20,12 +22,8 @@ func TestFrameScannerBoundaries(t *testing.T) {
 			data := bytes.Repeat([]byte{'x'}, n+len(tail))
 			copy(data[n:], tail)
 			s := frameScanner(pipeChunks{bytes.NewReader(data)})
-			if !s.Scan() || !bytes.Equal(s.Bytes(), data[:n]) || !s.Scan() || s.Text() != "{}\r" {
-				t.Fatalf("lost frame at size %d: %v", n, s.Err())
-			}
-			if s.Scan() || !errors.Is(s.Err(), ErrProtocol) {
-				t.Fatalf("unterminated frame accepted: %v", s.Err())
-			}
+			require.Thatf(t, s.Scan() && bytes.Equal(s.Bytes(), data[:n]) && s.Scan() && s.Text() == "{}\r", "lost frame at size %d: %v", n, s.Err())
+			require.Thatf(t, !s.Scan() && errors.Is(s.Err(), ErrProtocol), "unterminated frame accepted: %v", s.Err())
 		})
 	}
 }

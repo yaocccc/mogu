@@ -3,6 +3,8 @@ package daemon
 import (
 	"os"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Go's TempDir follows the process umask; the index deliberately requires a
@@ -10,8 +12,6 @@ import (
 func privateStateDir(t *testing.T) string {
 	t.Helper()
 	p := t.TempDir()
-	if err := os.Chmod(p, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(p, 0700))
 	return p
 }

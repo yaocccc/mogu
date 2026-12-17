@@ -22,25 +22,19 @@ func TestImageLinksFollowRenderedUnicodeGeometry(t *testing.T) {
 		for _, link := range doc.ImageLinks {
 			require.Thatf(t, link.ItemID == item.ID && link.ImageIndex >= 0 && link.ImageIndex < 2 && link.Row >= 0 && link.Row < len(rows), "bad link %+v", link)
 			want := []string{"[image1]", "[image2]"}[link.ImageIndex]
-			if got := ansi.Strip(ansi.Cut(rows[link.Row], link.Start, link.End)); got != want {
-				t.Fatalf("width %d: link %+v hits %q", width, link, got)
-			}
+			got := ansi.Strip(ansi.Cut(rows[link.Row], link.Start, link.End))
+			require.Thatf(t, got == want, "width %d: link %+v hits %q", width, link, got)
 			span, _ := doc.Span(link.Row)
 			require.Thatf(t, span.Content && link.Start >= span.Start && link.End <= span.End, "link outside selectable body: %+v %+v", link, span)
-			if !strings.Contains(rows[link.Row], paint(want, imageReferenceColor)) || strings.Contains(rows[link.Row], "\x1b[4m") {
-				t.Fatal("reference must be blue without underline")
-			}
+			require.That(t, strings.Contains(rows[link.Row], paint(want, imageReferenceColor)) && !strings.Contains(rows[link.Row], "\x1b[4m"), "reference must be blue without underline")
 		}
-		if width >= 30 && len(doc.ImageLinks) != 2 {
-			t.Fatalf("width %d: missing links: %q %+v", width, ansi.Strip(doc.FullText()), doc.ImageLinks)
-		}
+		require.Thatf(t, width < 30 || len(doc.ImageLinks) == 2, "width %d: missing links: %q %+v", width, ansi.Strip(doc.FullText()), doc.ImageLinks)
 		require.That(t, !strings.Contains(doc.FullText(), "PRIVATE_") && !strings.Contains(doc.FullText(), "\x1b]8;"), "data or external OSC link leaked")
 		require.That(t, len(doc.Blocks) == 2, "images became separate bubbles")
 		var cache TranscriptCache
 		for i := 0; i < 2; i++ {
-			if got := cache.Transcript(items, testTheme(), opts); !equalDocuments(got, doc) {
-				t.Fatalf("cached link offsets differ at width %d", width)
-			}
+			got := cache.Transcript(items, testTheme(), opts)
+			require.Thatf(t, equalDocuments(got, doc), "cached link offsets differ at width %d", width)
 		}
 	}
 }
@@ -97,31 +91,22 @@ func TestImageReferencesKeepBubbleBackground(t *testing.T) {
 					for last >= 0 && !cells[last] {
 						last--
 					}
-					if first < 0 {
-						t.Fatalf("%s %d %q: unpainted row %q", style, width, text, rows[r])
-					}
+					require.Thatf(t, first >= 0, "%s %d %q: unpainted row %q", style, width, text, rows[r])
 					if start < 0 {
 						start, end = first, last
 					}
-					if first != start || last != end || slices.Contains(cells[first:last+1], false) {
-						t.Fatalf("%s %d %q: background broken on row %d (%d-%d, want %d-%d): %q", style, width, text, r, first, last, start, end, rows[r])
-					}
+					require.Thatf(t, first == start && last == end && !slices.Contains(cells[first:last+1], false), "%s %d %q: background broken on row %d (%d-%d, want %d-%d): %q", style, width, text, r, first, last, start, end, rows[r])
 				}
 				require.Thatf(t, len(doc.ImageLinks) != 0, "%s %d %q: no image links", style, width, text)
 				for _, link := range doc.ImageLinks {
 					want := []string{"[image1]", "[image2]"}[link.ImageIndex]
 					row := rows[link.Row]
-					if got := ansi.Strip(ansi.Cut(row, link.Start, link.End)); got != want {
-						t.Fatalf("%s %d: link %+v hits %q", style, width, link, got)
-					}
-					if link.Start < start || link.End > end+1 || !strings.Contains(row, paint(want, imageReferenceColor)) {
-						t.Fatalf("%s %d: link %+v outside bubble %d-%d or not blue: %q", style, width, link, start, end, row)
-					}
+					got := ansi.Strip(ansi.Cut(row, link.Start, link.End))
+					require.Thatf(t, got == want, "%s %d: link %+v hits %q", style, width, link, got)
+					require.Thatf(t, link.Start >= start && link.End <= end+1 && strings.Contains(row, paint(want, imageReferenceColor)), "%s %d: link %+v outside bubble %d-%d or not blue: %q", style, width, link, start, end, row)
 				}
 				var cache TranscriptCache
-				if !equalDocuments(cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}), doc) {
-					t.Fatalf("%s %d: cached document differs", style, width)
-				}
+				require.Thatf(t, equalDocuments(cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}), doc), "%s %d: cached document differs", style, width)
 			}
 		}
 	}
@@ -129,12 +114,11 @@ func TestImageReferencesKeepBubbleBackground(t *testing.T) {
 
 func TestImageReferenceColorPreservesTextAndRejectsInvalidIndices(t *testing.T) {
 	original := paint("中文 [image1] [image2] [image0] [image999999999999999999999999]", "#123456")
-	styled := StyleImageReferences(original, 1)
+	styled, _ := imageRow(original, 1)
 	require.That(t, ansi.Strip(styled) == ansi.Strip(original) && ansi.StringWidth(styled) == ansi.StringWidth(original), "link color changed geometry")
-	if strings.Contains(styled, "\x1b[4m") || !strings.Contains(styled, paint("[image1]", imageReferenceColor)) || !strings.Contains(styled, "38;2;18;52;86") {
-		t.Fatal("link color or surrounding foreground incorrect")
-	}
-	require.That(t, StyleImageReferences(original, 0) == original, "unstyled fake marker changed")
+	require.That(t, !strings.Contains(styled, "\x1b[4m") && strings.Contains(styled, paint("[image1]", imageReferenceColor)) && strings.Contains(styled, "38;2;18;52;86"), "link color or surrounding foreground incorrect")
+	unstyled, links := imageRows([]string{original}, "u", 0, 0)
+	require.That(t, unstyled[0] == original && links == nil, "unstyled fake marker changed")
 	item := view.Item{ID: "u", Role: "user", Text: "[image1] [image2] [image0] [image999999999999999999999999]"}
 	if doc := Transcript([]view.Item{item}, testTheme(), Options{Width: 100}); len(doc.ImageLinks) != 0 {
 		t.Fatal("plain text received image links")
@@ -147,7 +131,6 @@ func TestImageReferenceColorPreservesTextAndRejectsInvalidIndices(t *testing.T) 
 	doc = cache.Transcript([]view.Item{item}, testTheme(), Options{Width: 100})
 	require.That(t, len(doc.ImageLinks) == 2, "cache missed new image reference")
 	item.Images[0].Data = "replacement bytes"
-	if got := cache.Transcript([]view.Item{item}, testTheme(), Options{Width: 100}); !equalDocuments(got, doc) {
-		t.Fatal("image byte replacement unnecessarily changed display")
-	}
+	got := cache.Transcript([]view.Item{item}, testTheme(), Options{Width: 100})
+	require.That(t, equalDocuments(got, doc), "image byte replacement unnecessarily changed display")
 }

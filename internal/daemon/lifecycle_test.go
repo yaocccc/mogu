@@ -23,7 +23,7 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 			t.Setenv("MOGU_TEST_BRIDGE", mode)
 			// fake_rpc.py answers every bridge method as session.activity; the
 			// proxy answers codex-fast.* like a bridge with that capability.
-			f := setupPi(t, 40*time.Millisecond, codexPi(t))
+			f := setupPi(t, 40*time.Millisecond, fixtureScript(t, fakeCodexScript))
 			a := f.connect(t)
 			i := a.create()
 			time.Sleep(150 * time.Millisecond)
@@ -73,26 +73,19 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	i := a.create()
 	snap := a.snapshot(i.Session)
 	a.events = nil
-	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	require.NoError(t, err)
-	for _, line := range []string{`{"type":"extension_ui_request","method":"setStatus","statusKey":"fixture","statusText":"ready"}`, `{"type":"extension_ui_request","method":"setWidget","widgetKey":"panel","widgetLines":["one","two"]}`, `{"type":"extension_ui_request","method":"notify","message":"hello","notifyType":"warning"}`, `{"type":"extension_ui_request","method":"set_editor_text","text":"draft text"}`, `{"type":"extension_ui_request","id":"choice","method":"select","options":["A","B"]}`} {
-		if _, err = fmt.Fprintln(file, line); err != nil {
-			t.Fatal(err)
-		}
-	}
-	file.Close()
+	f.control(t, i,
+		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fixture","statusText":"ready"}`,
+		`{"type":"extension_ui_request","method":"setWidget","widgetKey":"panel","widgetLines":["one","two"]}`,
+		`{"type":"extension_ui_request","method":"notify","message":"hello","notifyType":"warning"}`,
+		`{"type":"extension_ui_request","method":"set_editor_text","text":"draft text"}`,
+		`{"type":"extension_ui_request","id":"choice","method":"select","options":["A","B"]}`,
+	)
 	for len(snap.Meta.Dialogs) == 0 {
-		a.read()
-		last := a.events[len(a.events)-1]
-		if last.Event == proto.EventSessionPatch {
-			var p proto.Patch
-			require.NoError(t, json.Unmarshal(last.Data, &p))
-			require.NoError(t, snap.Apply(p))
-		}
+		require.NoError(t, snap.Apply(readWireEvent[proto.Patch](a, proto.EventSessionPatch)))
 	}
-	if !hasEvent(a.events, proto.EventSessionEditor) || !hasEvent(a.events, proto.EventSessionNotify) || snap.Meta.Statuses["fixture"] != "ready" || len(snap.Meta.Widgets) != 1 || stringify(snap) != stringify(a.snapshot(i.Session)) {
-		t.Fatal("extension metadata did not survive resubscription")
-	}
+	require.That(t, hasEvent(a.events, proto.EventSessionEditor) && hasEvent(a.events, proto.EventSessionNotify) &&
+		snap.Meta.Statuses["fixture"] == "ready" && len(snap.Meta.Widgets) == 1 && stringify(snap) == stringify(a.snapshot(i.Session)),
+		"extension metadata did not survive resubscription")
 	wrong := "C"
 	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Value: &wrong})
 	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Cancelled: true}, nil)
@@ -121,9 +114,7 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &log))
 		if log.Kind == "command" && log.Command.Type == "set_thinking_level" {
-			if log.Command.Level != fmt.Sprint(index) {
-				t.Fatalf("command %d delivered at %s", index, log.Command.Level)
-			}
+			require.Thatf(t, log.Command.Level == fmt.Sprint(index), "command %d delivered at %s", index, log.Command.Level)
 			index++
 		}
 	}

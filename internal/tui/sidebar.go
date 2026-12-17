@@ -8,8 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/threads"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
 // The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
@@ -110,23 +110,16 @@ func (m *Model) sideEntries() []sideEntry {
 	for _, row := range threads.Order(nodes) {
 		e := list[row.Index]
 		e.depth = row.Depth
-		e.name = m.entryName(ws, e)
+		e.name = m.summaryTitle(e.sum)
+		live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
+		if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
+			e.name = t.meta().Name
+		} else if name := liveTitle(live); e.session != "" && name != "" && (live.Name != "" || e.sum.Name == "") {
+			e.name = name
+		}
 		out = append(out, e)
 	}
 	return out
-}
-
-func (m *Model) entryName(ws *daemonScope, e sideEntry) string {
-	if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
-		return t.meta().Name
-	}
-	if e.session != "" {
-		live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
-		if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
-			return name
-		}
-	}
-	return m.summaryTitle(e.sum)
 }
 
 func liveTitle(s proto.SessionInfo) string {

@@ -24,15 +24,9 @@ func TestMissingPiDeletion(t *testing.T) {
 	require.That(t, err != nil, "resolved a different instance")
 
 	op := Operation{ID: "op", LogicalID: id, Route: "pi", Intent: "next", LocalRoute: true}
-	_, _, err = s.RegisterOperation(ctx, op, []byte("request"))
-	require.NoError(t, err)
-	_, err = s.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
-	require.NoError(t, err)
-	_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "receipt", "")
-	require.NoError(t, err)
+	stageTestTurn(t, s, op, "request", "receipt")
 	require.That(t, s.RecordMissingPiDeletion(ctx, row, m, "root", true) != nil, "deleted a pending turn")
-	_, err = s.AdvanceOperation(ctx, op.ID, "accepted", "completed", "", "")
-	require.NoError(t, err)
+	advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
 	_, err = s.NoteMissing(ctx, scan, k, driver.ErrNotFound)
 	require.NoError(t, err)
 	require.That(t, s.CheckPiMutation(ctx, id, k) != nil, "missing member allowed ordinary mutation")

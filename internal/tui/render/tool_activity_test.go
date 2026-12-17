@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -37,21 +38,14 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	render := func() Document {
 		t.Helper()
 		got := cache.Transcript(items, testTheme(), opts)
-		if want := Transcript(items, testTheme(), opts); !equalDocuments(got, want) {
-			t.Fatal("cached activity rendering differs")
-		}
+		want := Transcript(items, testTheme(), opts)
+		require.That(t, equalDocuments(got, want), "cached activity rendering differs")
 		return got
 	}
 	doc := render()
 	plain := ansi.Strip(doc.FullText())
-	for _, want := range []string{"✓ second", "✗ third", "○ fourth"} {
-		if !strings.Contains(plain, want) {
-			t.Fatal("missing " + want)
-		}
-	}
-	if strings.Contains(plain, "✓ oldest") || strings.Contains(plain, "Running") || strings.Contains(plain, "……") {
-		t.Fatal("activity must be one card with only latest three calls")
-	}
+	mustHave(t, plain, "✓ second", "✗ third", "○ fourth")
+	require.That(t, !strings.Contains(plain, "✓ oldest") && !strings.Contains(plain, "Running") && !strings.Contains(plain, "……"), "activity must be one card with only latest three calls")
 	require.That(t, len(doc.Blocks) == 4 && !doc.Blocks[0].Expanded, "activity must keep the group collapsed and expose three tool fold targets")
 	items[3].Running = false
 	items[3].HasResult = true
@@ -182,5 +176,190 @@ func TestToolActivityNarrowGeometry(t *testing.T) {
 	for _, width := range []int{1, 2, 4, 8, 12, 20, 80, 160} {
 		doc := Transcript(items, testTheme(), Options{Width: width, ShowToolActivity: true})
 		checkWidth(t, doc.FullText(), width)
+	}
+}
+
+func TestToolHeadersUseFoldingPaletteAndTokenThresholds(t *testing.T) {
+	theme := testTheme()
+	theme.Dim = "#666666"
+	item := view.Item{ID: "t", Role: "tool", ToolName: "read", HasResult: true, Arguments: json.RawMessage(`{"path":"sample.ts","offset":7}`), Text: "export const answer = 42;", EstimatedTokens: 5000}
+	row := toolCallHeader(item, false, theme, 100)
+	require.That(t, ansi.StringWidth(row) < 100 && !strings.Contains(ansi.Strip(row), "  ≈"), "short tool header padded to full width")
+	mustHave(t, row, paint("✓", theme.Success), paint("read", theme.Text), paint(toolPreview(item), theme.Dim), paint("≈5.0k tok", "#ffa500"))
+	require.That(t, !strings.Contains(ansi.Strip(row), `"path":`), "protocol parameters leaked into header")
+	for _, tc := range []struct {
+		n            int
+		label, color string
+	}{{4999, "≈5.0k tok", theme.Dim}, {5000, "≈5.0k tok", "#ffa500"}, {9999, "≈10.0k tok", "#ffa500"}, {10000, "≈10.0k tok", theme.Error}, {1_000_000, "≈1.0M tok", theme.Error}} {
+		got := tokenBadge(tc.n, theme)
+		require.Thatf(t, got == paint(tc.label, tc.color), "token threshold %d: %q", tc.n, got)
+	}
+	failed := item
+	failed.Error = true
+	failed.EstimatedTokens = 7000
+	group := toolGroupHeader([]view.Item{item, failed}, true, theme, 100)
+	mustHave(t, group, "2 calls", "2read", "1❌", "≈12.0k", paint(" 1❌", theme.Error))
+	long := item
+	long.Arguments = json.RawMessage(`{"path":"` + strings.Repeat("long-path/", 30) + `"}`)
+	got := toolCallHeader(long, false, theme, 200)
+	require.That(t, ansi.StringWidth(got) <= 80, "tool summary exceeds 80 columns")
+	for width := 1; width <= 132; width++ {
+		checkWidth(t, toolCallHeader(item, true, theme, width), width)
+		checkWidth(t, toolGroupHeader([]view.Item{item, failed}, false, theme, width), width)
+	}
+}
+func TestCompactToolGroupSummary(t *testing.T) {
+	items := []view.Item{
+		{ToolName: "edit", HasResult: true, EstimatedTokens: 5000},
+		{ToolName: "edit", HasResult: true, EstimatedTokens: 5000},
+		{ToolName: "bash", HasResult: true, Error: true, EstimatedTokens: 1200},
+	}
+	got := ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
+	require.That(t, got == "› 3 calls · 2edit  1bash 1❌ ≈11.2k", got)
+	items[0].Running = true
+	items[1].HasResult = false
+	got = ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
+	require.That(t, !strings.Contains(got, "✓") && strings.Contains(got, "1❌"), "unexpected outcome counts: "+got)
+	items[2].Error = false
+	got = ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
+	require.That(t, got == "› 3 calls · 2edit  1bash ≈11.2k", got)
+}
+
+func TestToolGroupSpacingAroundProse(t *testing.T) {
+	items := []view.Item{{ID: "before", Role: "assistant", Text: "Before"}, {ID: "a", Role: "tool", ToolName: "read", Text: "source"}, {ID: "b", Role: "tool", ToolName: "bash", Text: "result"}, {ID: "reply", Role: "assistant", Text: "Done"}}
+	for _, expanded := range []bool{false, true} {
+		for _, results := range []bool{false, true} {
+			opts := Options{Width: 80, Expanded: map[string]bool{"tool-group:a": expanded, "a": results, "b": results}}
+			doc := Transcript(items, testTheme(), opts)
+			group := blockByID(t, doc, "tool-group:a")
+			before := blockByID(t, doc, "before")
+			reply := blockByID(t, doc, "reply")
+			rows := strings.Split(ansi.Strip(doc.FullText()), "\n")
+			require.That(t, group.End == group.Start+1 && group.Start == before.End+1 && strings.Trim(rows[before.End], " │") == "", "prose → group must have one blank row, with a one-row header hit range")
+			end := group.End
+			if expanded {
+				first := blockByID(t, doc, "a")
+				last := blockByID(t, doc, "b")
+				require.That(t, first.Start == group.End && strings.Trim(rows[group.End], " │") != "", "group header → first child must be adjacent")
+				end = last.End
+			}
+			require.That(t, reply.Start == end+1 && strings.Trim(rows[end], " │") == "", "whole group → prose must have exactly one blank row")
+			tail := Transcript(items[:3], testTheme(), opts)
+			tailRows := strings.Split(ansi.Strip(tail.FullText()), "\n")
+			require.That(t, strings.Trim(tailRows[len(tailRows)-2], " │") != "", "group without following prose must not leave a blank row")
+		}
+	}
+}
+
+func TestRunningHeadingGradientMovesWithoutLayoutChanges(t *testing.T) {
+	theme := testTheme()
+	row := paint("│", theme.Border) + " › 3 calls " + paint("│", theme.Border)
+	first := AnimateToolActivity(row, theme, 0)
+	next := AnimateToolActivity(row, theme, 3)
+	require.That(t, first != next, "heading gradient does not move")
+	for _, value := range []string{first, next} {
+		require.That(t, ansi.Strip(value) == ansi.Strip(row) && ansi.StringWidth(value) == ansi.StringWidth(row), "animation changed text or geometry")
+		require.That(t, !strings.Contains(value, "[48;") && !strings.Contains(value, "[0m"), "animation changed background or reset styles")
+	}
+	require.That(t, AnimateToolActivity("Run…", theme, 2) == "Run…", "clipped heading changed")
+}
+
+func activityTestColors(row string) [][3]int {
+	var result [][3]int
+	var color [3]int
+	var state byte
+	for len(row) > 0 {
+		seq, width, n, next := ansi.DecodeSequence(row, state, nil)
+		state, row = next, row[n:]
+		if width == 0 {
+			var r, g, b int
+			if count, _ := fmt.Sscanf(seq, "\x1b[38;2;%d;%d;%dm", &r, &g, &b); count == 3 {
+				color = [3]int{r, g, b}
+			}
+		} else {
+			for range width {
+				result = append(result, color)
+			}
+		}
+	}
+	return result
+}
+
+func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
+	theme := testTheme()
+	row := paint("› 3 calls", theme.Text) + paint(" · 2edit 1bash", theme.Muted) + paint(" 1❌", theme.Error) + paint(" ≈11.2k", theme.Warning)
+	base := activityTestColors(row)
+	changedTail := false
+	for frame := range sweepActive {
+		value := AnimateToolActivity(row, theme, frame)
+		require.That(t, ansi.Strip(value) == ansi.Strip(row), "animation changed text")
+		colors := activityTestColors(value)
+		require.That(t, len(colors) == len(base), "animation changed geometry")
+		for i, c := range colors {
+			for channel := range c {
+				require.That(t, c[channel] >= base[i][channel], "animation dimmed original foreground")
+			}
+			if i >= 9 && c != base[i] {
+				changedTail = true
+			}
+		}
+	}
+	require.That(t, changedTail, "tool counts, failures and token suffix never highlighted")
+	for frame := sweepActive; frame < sweepPeriod; frame++ {
+		require.That(t, AnimateToolActivity(row, theme, frame) == row, "pause must preserve original ANSI colors exactly")
+	}
+}
+
+func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
+	items := []view.Item{{ID: "t", Role: "tool", ToolName: "read", Running: true}}
+	for _, expanded := range []bool{false, true} {
+		row := toolGroupHeader(items, expanded, testTheme(), 80, true)
+		first := AnimateToolActivity(row, testTheme(), 1)
+		second := AnimateToolActivity(row, testTheme(), 2)
+		arrow := "›"
+		if expanded {
+			arrow = "⌄"
+		}
+		require.That(t, strings.HasPrefix(ansi.Strip(first), "○ 1 calls") && strings.HasPrefix(ansi.Strip(second), "○ 1 calls"), "running marker did not replace fold arrow")
+		require.That(t, ansi.StringWidth(first) == ansi.StringWidth(row) && ansi.StringWidth(second) == ansi.StringWidth(row), "spinner changed layout")
+		require.That(t, strings.Contains(first, paint("○", visualDim(testTheme()))) && strings.Contains(second, paint("○", visualDim(testTheme()))), "marker must retain running tool color")
+		idle := ansi.Strip(toolGroupHeader(items, expanded, testTheme(), 80))
+		require.That(t, strings.HasPrefix(idle, arrow+" 1 calls"), "idle group retained spinner")
+	}
+}
+
+func TestWorkingSweepReversesRecents(t *testing.T) {
+	const text = "运行中 👩‍💻 · ↑35k ↓1k · 28s"
+	for frame := range 27 {
+		row := AnimateWorkingLine(text, frame)
+		require.That(t, ansi.Strip(row) == text, "working sweep changed text")
+		want := strings.NewReplacer(workbenchMuted, workbenchText, workbenchText, workbenchMuted).Replace(workingTitle(text, frame))
+		require.Thatf(t, row == want, "working sweep did not reverse RECENTS colors at frame %d", frame)
+	}
+}
+
+func TestRunningToolCallMarkerUsesDim(t *testing.T) {
+	theme := testTheme()
+	theme.Dim = "#667788"
+	item := view.Item{ToolName: "read", Running: true}
+	for _, expanded := range []bool{false, true} {
+		row := toolCallHeader(item, expanded, theme, 80)
+		require.That(t, strings.Contains(row, paint("○", theme.Dim)), row)
+	}
+	item.Error = true
+	row := toolCallHeader(item, false, theme, 80)
+	require.That(t, strings.Contains(row, paint("✗", theme.Error)), row)
+}
+
+func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {
+	items := []view.Item{{ID: "u", Role: "user", Text: "start"}, {ID: "a", Role: "assistant", Text: "Checking"}, {ID: "t", Role: "tool", ToolName: "read", Running: true}}
+	for _, width := range []int{20, 80} {
+		opts := Options{Width: width, ShowToolActivity: true}
+		var cache TranscriptCache
+		for _, doc := range []Document{Transcript(items, testTheme(), opts), cache.Transcript(items, testTheme(), opts)} {
+			require.Thatf(t, len(doc.ActivityRows) == 1, "missing heading metadata: %+v", doc.ActivityRows)
+			rows := strings.Split(doc.FullText(), "\n")
+			require.That(t, strings.Contains(ansi.Strip(rows[doc.ActivityRows[0]]), "○ 1 calls"), "heading metadata points to wrong row")
+		}
 	}
 }

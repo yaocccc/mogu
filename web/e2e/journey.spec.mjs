@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, pickTheme, send, shot, pairForm, waitBeforeDeadline } from './helpers.mjs'
+import { browserFixture, closeSettings, env, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -62,8 +62,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const shots = []
   const context = await site.browser.newContext({ viewport: SIZES.desktop, deviceScaleFactor: 1, colorScheme: 'light', locale: 'en-US' })
   const page = await context.newPage()
-  const errors = []
-  page.on('pageerror', (e) => errors.push(String(e)))
+  const errors = pageErrors(page)
   const consoleText = []
   page.on('console', (m) => {
     consoleText.push(m.text())
@@ -85,14 +84,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await input(page).waitFor({ timeout: 15000 })
 
   // ---- project (set up when this sandbox has none for the directory) ----
-  await page.waitForFunction(() => document.querySelector('[data-testid="project-setup"],[data-testid="project-button"]'))
-  if (await page.getByTestId('project-setup').isVisible()) {
-    await page.getByTestId('project-setup').click()
-    await page.getByTestId('project-form').waitFor()
-    await page.getByTestId('project-save').click()
-    await page.getByTestId('project-form').waitFor({ state: 'detached' })
-  }
-  await page.getByTestId('project-button').waitFor()
+  await setupProject(page)
 
   // ---- dashboard on the empty draft ----
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
@@ -100,8 +92,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   shots.push(await shot(page, 'journey-desktop-dashboard'))
 
   // ---- a conversation with tool cards ----
-  await send(page, 'JOURNEY_HELLO')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'JOURNEY_HELLO')
   assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard leaves after the first message')
   await send(page, '/name Journey source')
   await page.getByTestId('history-row').filter({ hasText: 'Journey source' }).waitFor({ timeout: 10000 })

@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/rivo/uniseg"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // verticalTo starts at the end of the last line, puts the caret at the end of
@@ -93,20 +94,6 @@ func TestEditFromInteriorCaretKeepsWholeGrapheme(t *testing.T) {
 	}
 }
 
-// Snapping must not cost the sticky column on later vertical moves.
-func TestVerticalStickyColumnSurvivesGraphemeLine(t *testing.T) {
-	e := editor()
-	e.SetValue("abcdef\ne\u0301\nabcdef")
-	press(&e, "tui.editor.cursorUp")
-	press(&e, "tui.editor.cursorUp")
-	press(&e, "tui.editor.cursorLineEnd")
-	press(&e, "tui.editor.cursorDown")
-	press(&e, "tui.editor.cursorDown")
-	if e.Area.Line() != 2 || e.Area.Column() != 6 {
-		t.Fatalf("caret = %d:%d, want 2:6", e.Area.Line(), e.Area.Column())
-	}
-}
-
 func TestSnapCursorScanWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -139,11 +126,7 @@ func TestSnapCursorScanWindow(t *testing.T) {
 // own vertical motion, including soft wraps and wide characters.
 func TestVerticalMoveMatchesBubblesWithoutClusters(t *testing.T) {
 	alphabet := []string{"a", "b", " ", "你", "\n", "é"}
-	seed := uint32(1)
-	next := func(n int) int {
-		seed = seed*1664525 + 1013904223
-		return int(seed>>8) % n
-	}
+	next := lcgRand(1)
 	for round := 0; round < 200; round++ {
 		var text string
 		for n := next(40); n > 0; n-- {
@@ -180,6 +163,14 @@ func TestVerticalMoveMatchesBubblesWithoutClusters(t *testing.T) {
 	}
 }
 
+// lcgRand is a deterministic pseudo-random source for the move fuzz tests.
+func lcgRand(seed uint32) func(int) int {
+	return func(n int) int {
+		seed = seed*1664525 + 1013904223
+		return int(seed>>8) % n
+	}
+}
+
 func onGraphemeBoundary(e *Editor) bool {
 	line := piLineAt(e.Value(), e.Area.Line())
 	col, end := e.Area.Column(), 0
@@ -193,11 +184,7 @@ func onGraphemeBoundary(e *Editor) bool {
 // Vertical moves through soft wraps and clusters always end on a boundary.
 func TestVerticalMoveAlwaysLandsOnGraphemeBoundary(t *testing.T) {
 	alphabet := []string{"a", " ", "你", "\n", "e\u0301", "👍🏽", "👨\u200d👩\u200d👧", "🇺🇸"}
-	seed := uint32(7)
-	next := func(n int) int {
-		seed = seed*1664525 + 1013904223
-		return int(seed>>8) % n
-	}
+	next := lcgRand(7)
 	for round := 0; round < 200; round++ {
 		var text string
 		for n := next(30); n > 0; n-- {
@@ -222,8 +209,8 @@ func TestVerticalMoveAlwaysLandsOnGraphemeBoundary(t *testing.T) {
 	}
 }
 
-// The sticky column survives several snapped lines in a row and both
-// directions, including an emoji modifier sequence at line end.
+// Snapping must not cost the sticky column: it survives several snapped
+// lines in a row and both directions, including an emoji modifier sequence at line end.
 func TestVerticalStickyColumnAcrossSnappedLines(t *testing.T) {
 	e := editor()
 	e.SetValue("abcdefgh\n👍🏽\ne\u0301\nabcdefgh")
@@ -276,9 +263,7 @@ func TestHorizontalMoveAcrossWrappedLines(t *testing.T) {
 		if e.Area.Line() != step.row || e.Area.Column() != step.col || c.Y < 0 || c.Y >= e.Area.Height() {
 			t.Fatalf("%s: caret %d:%d (y=%d), want visible %d:%d", step.action, e.Area.Line(), e.Area.Column(), c.Y, step.row, step.col)
 		}
-		if e.Area.HasSelection() || e.Value() != text || e.Revision() != revision {
-			t.Fatalf("%s: motion selected or changed the draft", step.action)
-		}
+		require.Thatf(t, !(e.Area.HasSelection()) && e.Value() == text && e.Revision() == revision, "%s: motion selected or changed the draft", step.action)
 	}
 }
 
@@ -311,7 +296,5 @@ func TestSelectionAcrossWrappedUnicodeDraft(t *testing.T) {
 		t.Fatalf("completion: %+v", got)
 	}
 	press(&e, "tui.editor.undo")
-	if e.Value() != "文e\u0301😁\n👩‍💻尾" {
-		t.Fatal(e.Value())
-	}
+	wantValue(t, &e, "文e\u0301😁\n👩‍💻尾")
 }

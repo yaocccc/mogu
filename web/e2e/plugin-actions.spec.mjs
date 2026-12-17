@@ -1,29 +1,22 @@
 // Install plugins only in this suite's isolated state directory.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire } from './helpers.mjs'
+import { browserFixture, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
-const site = browserFixture(async () => {
-  const root = process.env.MOGU_E2E
-  assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
-  assert.equal(process.env.HOME, join(root, 'home'))
-  assert.equal(process.env.MOGU_STATE_DIR, join(root, 'state'))
-  const dir = join(root, 'state', 'plugins')
-  await mkdir(dir, { mode: 0o700 })
-  const wire = new Wire()
-  await wire.connect()
-  try {
-    for (const id of ['plan', 'quota', 'todo']) {
-      const code = await readFile(new URL(`../../examples/plugins/${id}.lua`, import.meta.url))
-      await writeFile(join(dir, id + '.lua'), code, { flag: 'wx', mode: 0o600 })
-      await wire.call('plugins.setEnabled', { id, enabled: true })
-    }
-  } finally {
-    wire.close()
-  }
-})
+const site = browserFixture(() => installPlugins(['plan', 'quota', 'todo']))
+
+/** phonePage pairs a page on a touch phone; its page errors join the test's. */
+async function phonePage(t, errors, viewport, timeout, locale) {
+  const phone = await site.browser.newContext({ viewport, isMobile: true, hasTouch: true, ...(locale && { locale }) })
+  t.after(() => phone.close())
+  const mobile = await phone.newPage()
+  mobile.on('pageerror', e => errors.push(String(e)))
+  mobile.setDefaultTimeout(timeout)
+  await pairPage(mobile, site.base)
+  return mobile
+}
 
 test('Plan, Quota and Todo keep distinct English names and roles in both locales', async t => {
   for (const locale of ['en-US', 'zh-CN']) {
@@ -124,12 +117,7 @@ test('compact Dashboard and minimal footer meters show independent styled detail
     await detail.waitFor({ state: 'hidden' })
   }
 
-  const phone = await site.browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true })
-  t.after(() => phone.close())
-  const mobile = await phone.newPage()
-  mobile.on('pageerror', e => errors.push(String(e)))
-  mobile.setDefaultTimeout(6000)
-  await pairPage(mobile, site.base)
+  const mobile = await phonePage(t, errors, { width: 320, height: 640 }, 6000)
   for (const [trigger, title, value] of surfaces) {
     if (trigger === footer) await mobile.getByTestId('show-sidebar').tap()
     const detail = mobile.getByRole('region', { name: title, exact: true })
@@ -237,12 +225,7 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   const input = page.getByTestId('composer-input')
   await input.fill('草稿留在桌面端')
 
-  const phone = await site.browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'zh-CN' })
-  t.after(() => phone.close())
-  const mobile = await phone.newPage()
-  mobile.on('pageerror', e => errors.push(String(e)))
-  mobile.setDefaultTimeout(8000)
-  await pairPage(mobile, site.base)
+  const mobile = await phonePage(t, errors, { width: 390, height: 844 }, 8000, 'zh-CN')
   const phoneHome = mobile.getByTestId('widget-card:todo.tasks')
   const drawer = mobile.getByTestId('sidebar-checklists')
   await task(phoneHome, b).scrollIntoViewIfNeeded()
@@ -541,12 +524,7 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
   assert.equal(await page.getByTestId('widget-meter:storage').count(), 0)
 
   // A second device may hide either surface or both without affecting this page.
-  const phone = await site.browser.newContext({ viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true, locale: 'zh-CN' })
-  t.after(() => phone.close())
-  const mobile = await phone.newPage()
-  mobile.on('pageerror', e => errors.push(String(e)))
-  mobile.setDefaultTimeout(6000)
-  await pairPage(mobile, site.base)
+  const mobile = await phonePage(t, errors, { width: 430, height: 932 }, 6000, 'zh-CN')
   await mobile.getByTestId('widget-meter:storage').waitFor()
   await mobile.getByTestId('composer-input').fill('/setting')
   await mobile.getByTestId('send').tap()

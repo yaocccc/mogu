@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -26,9 +27,7 @@ func TestEveryLabelHasChineseCopy(t *testing.T) {
 			continue
 		}
 		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var used []string
 		for _, m := range call.FindAllStringSubmatch(string(src), -1) {
 			used = append(used, m[1])
@@ -45,9 +44,7 @@ func TestEveryLabelHasChineseCopy(t *testing.T) {
 			}
 		}
 	}
-	if checked < 80 {
-		t.Fatalf("scanned only %d labels; the pattern no longer matches the sources", checked)
-	}
+	require.Thatf(t, checked >= 80, "scanned only %d labels; the pattern no longer matches the sources", checked)
 }
 
 func detailText(lang i18n.Language, name string, item view.Item, args, details map[string]any) string {
@@ -73,15 +70,9 @@ func TestDetailsFollowThemeLanguage(t *testing.T) {
 	args := map[string]any{"questions": []any{map[string]any{"question": "Pick", "multiSelect": true}}}
 	en := detailText(i18n.English, "ask_question", item, args, map[string]any{})
 	zh := detailText(i18n.Chinese, "ask_question", item, args, map[string]any{})
-	if !strings.Contains(en, "Waiting for answer") || !strings.Contains(en, "Multiple choices") || !strings.Contains(en, "Pick") {
-		t.Fatalf("English detail:\n%s", en)
-	}
-	if !strings.Contains(zh, "等待回答") || !strings.Contains(zh, "多选") || !strings.Contains(zh, "Pick") || strings.Contains(zh, "Waiting") {
-		t.Fatalf("Chinese detail:\n%s", zh)
-	}
+	require.Thatf(t, strings.Contains(en, "Waiting for answer") && strings.Contains(en, "Multiple choices") && strings.Contains(en, "Pick"), "English detail:\n%s", en)
+	require.Thatf(t, strings.Contains(zh, "等待回答") && strings.Contains(zh, "多选") && strings.Contains(zh, "Pick") && !(strings.Contains(zh, "Waiting")), "Chinese detail:\n%s", zh)
 	// Status values are translated for display only; unknown ones stay raw.
 	theme := config.Theme{Language: i18n.Chinese}
-	if StatusLabel(theme, "completed") != "已完成" || StatusLabel(theme, "custom_state") != "custom_state" || StatusLabel(config.Theme{}, "completed") != "completed" {
-		t.Fatal("status labels")
-	}
+	require.That(t, StatusLabel(theme, "completed") == "已完成" && StatusLabel(theme, "custom_state") == "custom_state" && StatusLabel(config.Theme{}, "completed") == "completed", "status labels")
 }

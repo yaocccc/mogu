@@ -42,9 +42,7 @@ func openPanel(t *testing.T, m *Model) {
 func TestModelPanelMouse(t *testing.T) { bothSides(t, testModelPanelMouse) }
 
 func testModelPanelMouse(t *testing.T, right bool) {
-	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
-	tb := focusLive(t, m, d, "a")
+	m, d, tb := wideSideFixture(t, right)
 	panelModels(d, view.ModelInfo{ID: "fixture", Provider: "test"}, view.ModelInfo{ID: "big", Provider: "other"})
 	openPanel(t, m)
 	expect(t, d, proto.MethodSessionModels, nil)
@@ -52,9 +50,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	// The panel sits on the footer target, inside the main pane.
 	box, start, count := m.footerGeom(tb)
 	r := m.lay.model
-	if box.w == 0 || box.y+box.h != r.y || box.x < 0 || box.x+box.w > m.lay.mainW || start != 0 || count != 4 {
-		t.Fatalf("panel %+v start %d count %d, target %+v, main %d", box, start, count, r, m.lay.mainW)
-	}
+	require.Thatf(t, box.w != 0 && box.y+box.h == r.y && box.x >= 0 && box.x+box.w <= m.lay.mainW && start == 0 && count == 4, "panel %+v start %d count %d, target %+v, main %d", box, start, count, r, m.lay.mainW)
 	rows := strings.Split(screen(m), "\n")
 	cell := func(y int) string { return ansi.Cut(rows[y], m.lay.mainX+box.x, m.lay.mainX+box.x+box.w) }
 	if !strings.Contains(cell(box.y+1), "other") || !strings.Contains(cell(box.y+2), "big") || !strings.Contains(cell(box.y+4), "▎ fixture") {
@@ -69,9 +65,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	clickAt(t, m, m.lay.mainX+box.x+3, box.y+2)
 	var sm proto.SetModelParams
 	expect(t, d, proto.MethodSessionSetModel, &sm)
-	if sm.ID != "big" || !tb.footer.pinned {
-		t.Fatal(sm, tb.footer.pinned)
-	}
+	require.That(t, sm.ID == "big" && tb.footer.pinned, sm, tb.footer.pinned)
 	// The Thinking row opens a dropdown upward, right-aligned with the row.
 	row := m.settingRect(tb, false)
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
@@ -82,9 +76,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	clickAt(t, m, m.lay.mainX+menu.x+2, menu.y+1+2) // high
 	var st proto.SetThinkingParams
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "high" || tb.footer.menu != 0 {
-		t.Fatal(st, tb.footer.menu)
-	}
+	require.That(t, st.Level == "high" && tb.footer.menu == 0, st, tb.footer.menu)
 	// Esc closes the dropdown first, then the panel.
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
 	press(t, m, key(tea.KeyEscape))
@@ -139,9 +131,7 @@ func TestFastmodeOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
 	var p proto.FastSetParams
 	expect(t, d, proto.MethodFastSet, &p)
-	if p.Level != "ultrafast" || m.fast.Level != "ultrafast" || m.fastSetting {
-		t.Fatal(p, m.fast, m.fastSetting)
-	}
+	require.That(t, p.Level == "ultrafast" && m.fast.Level == "ultrafast" && !(m.fastSetting), p, m.fast, m.fastSetting)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Fast = "ultrafast" })
 	mustContain(t, m, "gpt-x(medium x8)", "ultrafast x8 ▾")
 	// The Fastmode dropdown lists the labelled modes.
@@ -198,9 +188,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	require.That(t, m.cur.footer.focus == 1, "cursor did not reach Thinking")
 	press(t, m, key(tea.KeyLeft)) // thinking: staged only
 	noQueuedRequest(t, d)
-	if m.cur.staged.thinking != "low" {
-		t.Fatal(m.cur.staged)
-	}
+	require.That(t, m.cur.staged.thinking == "low", m.cur.staged)
 	press(t, m, key(tea.KeyUp)) // back to the list, where alt+← is Fastmode
 	press(t, m, key(tea.KeyLeft, tea.ModAlt))
 	f := req(t, d)
@@ -234,9 +222,8 @@ func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
 	noQueuedRequest(t, d)
 
 	m.chooseRoute(m.cur, native.RouteID, "")
-	if row, ok := m.fastRow(m.cur); !ok || !row.native || row.value != "auto" {
-		t.Fatal(row)
-	}
+	row, ok := m.fastRow(m.cur)
+	require.That(t, ok && row.native && row.value == "auto", row)
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
 	noQueuedRequest(t, d)
 	m.chooseRoute(m.cur, pi.RouteID, "")
@@ -263,9 +250,8 @@ func TestPiFastmodeFollowsSelectedBackend(t *testing.T) {
 	}}
 	check := func(want string) {
 		t.Helper()
-		if row, ok := m.fastRow(x); ok != (want != "") || row.value != want || row.native {
-			t.Fatalf("want Pi Fastmode %q, got %+v visible=%v", want, row, ok)
-		}
+		row, ok := m.fastRow(x)
+		require.Thatf(t, ok == (want != "") && row.value == want && !(row.native), "want Pi Fastmode %q, got %+v visible=%v", want, row, ok)
 	}
 	x.snapshot.Meta.Fast = "ultrafast"
 	check("ultrafast") // same writer, different model
@@ -289,9 +275,7 @@ func TestFastmodeQuietOnOlderDaemon(t *testing.T) {
 	})
 	m.fast = proto.FastState{Level: "fast", Levels: codexFastLevels}
 	drain(t, m, m.requestFast())
-	if m.fast.Level != "" || m.toast.text != "" {
-		t.Fatal(m.fast, m.toast.text)
-	}
+	require.That(t, m.fast.Level == "" && m.toast.text == "", m.fast, m.toast.text)
 }
 
 func TestModelPanelDropsStaleReplies(t *testing.T) {
@@ -300,24 +284,18 @@ func TestModelPanelDropsStaleReplies(t *testing.T) {
 	// Levels asked for another model are dropped and asked for again.
 	tb.footer.pinned, tb.footer.levelsVersion = true, 9
 	m.footerLevelsReady(request{version: 9, session: "a", model: "a\x00other/x"}, tb, []string{"x"})
-	if tb.footer.levelsVersion != 0 || tb.footer.levels != nil || tb.footer.levelsFor == levelsKey(tb) {
-		t.Fatal(tb.footer)
-	}
+	require.That(t, tb.footer.levelsVersion == 0 && tb.footer.levels == nil && tb.footer.levelsFor != levelsKey(tb), tb.footer)
 	// A reply for a tab rebound to another handle only clears its flags.
 	tb.footer.loading, tb.footer.version, tb.footer.setting = true, 11, true
 	for _, method := range []string{proto.MethodSessionModels, proto.MethodSessionSetModel} {
 		r := request{method: method, session: "old", tab: tb.id, action: actFooter, version: 11}
 		drain(t, m, m.receive(client.Message{Frame: proto.Frame{ID: 1, Result: raw(proto.ModelsResult{Models: []view.ModelInfo{{ID: "x", Provider: "y"}}})}, Tag: r}))
 	}
-	if tb.footer.loading || tb.footer.setting || tb.footer.modelsFor == "old" {
-		t.Fatal(tb.footer)
-	}
+	require.That(t, !(tb.footer.loading) && !(tb.footer.setting) && tb.footer.modelsFor != "old", tb.footer)
 	// A disconnect forgets the panel and any request in flight.
 	m.fastSetting = true
 	m.disconnected()
-	if tb.footer.pinned || tb.footer.loading || m.fastSetting {
-		t.Fatal(tb.footer, m.fastSetting)
-	}
+	require.That(t, !(tb.footer.pinned) && !(tb.footer.loading) && !(m.fastSetting), tb.footer, m.fastSetting)
 }
 
 func TestModelPanelReadOnly(t *testing.T) {
@@ -361,7 +339,5 @@ func TestModelPanelNeverOverflows(t *testing.T) {
 	box, _, _ := m.footerGeom(tb)
 	before, follow := tb.footer.offset, tb.follow
 	drain(t, m, m.update(tea.MouseWheelMsg{X: m.lay.mainX + box.x + 2, Y: box.y + 2, Button: tea.MouseWheelDown}))
-	if tb.footer.offset != before+1 || tb.follow != follow {
-		t.Fatal("wheel did not scroll the list", before, tb.footer.offset)
-	}
+	require.That(t, tb.footer.offset == before+1 && tb.follow == follow, "wheel did not scroll the list", before, tb.footer.offset)
 }

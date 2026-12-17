@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // No client is installed: a stale target must return without emitting RPC.
@@ -17,8 +18,7 @@ func TestStopOperationNeverRetargets(t *testing.T) {
 		{"old", "", &binding{operation: "new", sending: true, active: "two"}},
 		{"old", "", &binding{operation: "old", sending: true, ended: "one", endedBeforeSend: "zero"}},
 	} {
-		if err := tc.b.StopOperation(t.Context(), tc.id, tc.turn); !errors.Is(err, driver.ErrBusy) {
-			t.Fatal(err)
-		}
+		err := tc.b.StopOperation(t.Context(), tc.id, tc.turn)
+		require.That(t, errors.Is(err, driver.ErrBusy), err)
 	}
 }

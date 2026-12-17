@@ -42,7 +42,7 @@ func TestInlineDialogShortcutHints(t *testing.T) {
 	m, d := modelFixture(t)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"tui.input.submit":"alt+enter","tui.select.confirm":[],"tui.select.cancel":"ctrl+u"}}`), 0600))
-	_, keys, err := config.Load()
+	_, keys, err := config.ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 	tb := focusLive(t, m, d, "a")
@@ -83,9 +83,7 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 			t.Log("\n" + strings.Join(rows, "\n"))
 		}
 		flat := strings.NewReplacer(" ", "", "│", "").Replace(strings.Join(rows, ""))
-		if !strings.Contains(flat, strings.ReplaceAll(long, " ", "")) || questionnaire && (!strings.Contains(flat, question) || !strings.Contains(flat, strings.Repeat("超长标题", 10))) {
-			t.Fatal(rows)
-		}
+		require.That(t, strings.Contains(flat, strings.ReplaceAll(long, " ", "")) && !(questionnaire && (!strings.Contains(flat, question) || !strings.Contains(flat, strings.Repeat("超长标题", 10)))), rows)
 		m.popupKey(p, key(tea.KeyDown))
 		require.That(t, p.selected == 1, "down did not advance one option")
 		m.popupKey(p, key(tea.KeyUp))

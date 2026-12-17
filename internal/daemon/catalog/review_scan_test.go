@@ -31,9 +31,7 @@ func TestScanDefersHiddenHistoryProbeUntilRestore(t *testing.T) {
 			probes++
 			return context.DeadlineExceeded
 		}), func() { t.Fatal("unverified availability change") })
-		if hidden && (probes != 0 || err != nil) || !hidden && (probes != 1 || !errors.Is(err, context.DeadlineExceeded)) {
-			t.Fatalf("hidden=%v probes=%d err=%v", hidden, probes, err)
-		}
+		require.Thatf(t, !(hidden && (probes != 0 || err != nil)) && !(!hidden && (probes != 1 || !errors.Is(err, context.DeadlineExceeded))), "hidden=%v probes=%d err=%v", hidden, probes, err)
 	}
 }
 
@@ -50,9 +48,8 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 		next.Key.Discriminator = "new:x.jsonl"
 		tok, err := s.BeginScan(ctx, "i", "ns")
 		require.NoError(t, err)
-		if _, _, err = s.ObserveScan(ctx, tok, next); err != nil {
-			t.Fatal(err)
-		}
+		_, _, err = s.ObserveScan(ctx, tok, next)
+		require.NoError(t, err)
 		require.NoError(t, s.FinishScan(ctx, tok, true))
 		hit := false
 		err = s.checkAbsent(ctx, tok, reviewProbe(func(_ context.Context, k driver.NativeKey) error {

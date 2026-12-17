@@ -48,9 +48,7 @@ func TestMultiBackendFakeNativeEvidence(t *testing.T) {
 	other := f.Seed("other", "/other", "", nil)
 	spans := []driver.Span{{Through: r.MessageID}, {After: r.MessageID, Through: "assistant1"}}
 	h, e := driver.ReadSpans(ctx, f, key, spans)
-	if e != nil || len(h) != 2 || len(h[1].Records) != 1 || h[1].Records[0].Text != "done" || h[1].Records[0].Parent != r.MessageID || f.HistoryReads(key) != 1 || f.HistoryReads(other) != 0 || f.Counts().HistoryReads != 1 {
-		t.Fatal(h, e, f.Counts())
-	}
+	require.That(t, e == nil && len(h) == 2 && len(h[1].Records) == 1 && h[1].Records[0].Text == "done" && h[1].Records[0].Parent == r.MessageID && f.HistoryReads(key) == 1 && f.HistoryReads(other) == 0 && f.Counts().HistoryReads == 1, h, e, f.Counts())
 	spans[1].Fingerprint = h[1].Fingerprint
 	f.Seed(key.ID, "/project", "assistant1", []driver.Record{{ID: r.MessageID, Role: "user", Text: "changed"}, {ID: "assistant1", Parent: r.MessageID, Role: "assistant", Text: "done"}})
 	if h, e := driver.ReadSpans(ctx, f, key, spans); h != nil || !errors.Is(e, driver.ErrHistory) {

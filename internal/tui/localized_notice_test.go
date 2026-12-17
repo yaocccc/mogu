@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -38,11 +39,8 @@ func TestLocalizedNoticePerClient(t *testing.T) {
 	zh.setLanguage(i18n.Chinese)
 	data, _ := json.Marshal(known)
 	for _, m := range []*Model{en, zh} {
-		if _, err := m.event(proto.Frame{Event: proto.EventSessionNotify, Data: data}); err != nil {
-			t.Fatal(err)
-		}
+		_, err := m.event(proto.Frame{Event: proto.EventSessionNotify, Data: data})
+		require.NoError(t, err)
 	}
-	if en.toast.text != "Saving Worker settings failed: disk full" || zh.toast.text != known.Message {
-		t.Fatalf("toasts: %q / %q", en.toast.text, zh.toast.text)
-	}
+	require.Thatf(t, en.toast.text == "Saving Worker settings failed: disk full" && zh.toast.text == known.Message, "toasts: %q / %q", en.toast.text, zh.toast.text)
 }

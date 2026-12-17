@@ -55,27 +55,66 @@ func countTransferPrompt(t *testing.T, root, suffix string) int {
 	return n
 }
 
+func codexPiTransferConfig(t *testing.T, delayed *delayedPiRead) daemon.Config {
+	t.Helper()
+	root, agent, cx := mixedBackendDirs(t, "pi")
+	bin, cb := handoffPeerScripts(t)
+	writeTransferModels(t, agent, 65536)
+	cd, err := codex.New(codex.Config{Home: cx, Bin: cb})
+	require.NoError(t, err)
+	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
+	require.NoError(t, err)
+	var target driver.Driver = pd
+	if delayed != nil {
+		delayed.Driver = pd
+		target = delayed
+	}
+	caps := driver.Capabilities{SetModel: true, Steer: delayed != nil}
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: caps},
+		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: target, Capabilities: caps},
+	)
+	require.NoError(t, err)
+	return daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true}
+}
+
+func transferPrompts(t *testing.T, files []string) []string {
+	t.Helper()
+	var prompts []string
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for _, line := range bytes.Split(raw, []byte("\n")) {
+			var row struct {
+				Message struct {
+					Role    string
+					Content []struct{ Text string }
+				}
+			}
+			if json.Unmarshal(line, &row) == nil && row.Message.Role == "user" {
+				prompts = append(prompts, row.Message.Content[0].Text)
+			}
+		}
+	}
+	return prompts
+}
+
+func checkTransferLogs(t *testing.T, cfg daemon.Config, password string, extra ...string) {
+	t.Helper()
+	logs, err := filepath.Glob(filepath.Join(cfg.StateDir, "sessions", "index.sqlite*"))
+	require.NoError(t, err)
+	require.That(t, len(logs) != 0, "missing index")
+	logs = append(logs, extra...)
+	for _, path := range append(logs, filepath.Join(cfg.Cwd, "cx", "fixture-counts.jsonl")) {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Thatf(t, !bytes.Contains(raw, []byte(password)), "credential in %s", filepath.Base(path))
+	}
+}
+
 func TestCodexToPiTransferWire(t *testing.T) {
 	for _, mode := range []string{"reserved_queue", "readback", "handled", "unsafe_history"} {
 		t.Run(mode, func(t *testing.T) {
-			root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-			require.NoError(t, e)
-			t.Cleanup(func() { os.RemoveAll(root) })
-			home := filepath.Join(root, "home")
-			require.NoError(t, os.Mkdir(home, 0700))
-			t.Setenv("HOME", home)
-			agent := filepath.Join(root, "pi")
-			cx := filepath.Join(root, "cx")
-			state := filepath.Join(root, "state")
-			must := func(e error) {
-				t.Helper()
-				require.NoError(t, e)
-			}
-			must(os.MkdirAll(agent, 0700))
-			must(os.MkdirAll(cx, 0700))
-			t.Setenv("CODEX_HOME", cx)
-			t.Setenv("MOGU_TEST_DIR", root)
-			t.Setenv("PI_CODING_AGENT_DIR", agent)
 			if mode == "readback" {
 				t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
 			}
@@ -86,20 +125,10 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			if mode == "handled" {
 				t.Setenv("MOGU_TEST_HANDLED_TRANSFER", "1")
 			}
-			bin, e := filepath.Abs("testdata/handoff_pi.py")
-			must(e)
-			cb, e := filepath.Abs("../../tests/fake_codex_app_server.py")
-			must(e)
-			writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 65536}}}}})
-			cd, e := codex.New(codex.Config{Home: cx, Bin: cb})
-			must(e)
-			pd, e := pi.New(pi.Config{AgentDir: agent, Bin: bin})
-			must(e)
-			p := &delayedPiRead{Driver: pd}
+			p := new(delayedPiRead)
 			p.unavailable.Store(mode == "readback")
-			reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: driver.Capabilities{SetModel: true, Steer: true}}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: p, Capabilities: driver.Capabilities{SetModel: true, Steer: true}})
-			must(e)
-			cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: state, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true}
+			cfg := codexPiTransferConfig(t, p)
+			root, state, agent := cfg.Cwd, cfg.StateDir, cfg.AgentDir
 			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			other := recoveryPeer(t, f)
@@ -146,15 +175,15 @@ func TestCodexToPiTransferWire(t *testing.T) {
 					require.That(t, !strings.Contains(stringify(snap.Items), first), "unverified input visible before ACK")
 				}
 				require.That(t, reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 2, "subscriber divergence before switch")
-				must(os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
 			}
 			w.mustWait(id, &op)
 			idx, e := catalog.Open(state)
-			must(e)
+			require.NoError(t, e)
 			defer idx.Close()
 			if mode == "unsafe_history" {
 				ts, e := idx.Transfers(t.Context(), lid)
-				must(e)
+				require.NoError(t, e)
 				require.That(t, op.State == "failed" && op.Reason == "handoff_credential_material" && len(ts) == 0, "export rejection not preserved", op)
 				return
 			}
@@ -162,19 +191,18 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				require.That(t, op.State == "completed", op)
 				w.call("session.submit", request, &op)
 				gs, e := idx.Segments(t.Context(), lid)
-				must(e)
+				require.NoError(t, e)
 				ts, e := idx.Transfers(t.Context(), lid)
-				must(e)
+				require.NoError(t, e)
 				require.That(t, len(gs) == 1 && len(ts) == 1 && ts[0].State == "handled" && ts[0].MessageID == "" && ts[0].TargetSegment == "", "handled credited a turn")
 				w.call("session.submit", req("real-next", pr, "real input", "next", v), &op)
 				require.That(t, op.State == "accepted", op)
 				poll("real-next")
 				ts, e = idx.Transfers(t.Context(), lid)
-				must(e)
+				require.NoError(t, e)
 				require.That(t, len(ts) == 2 && ts[0].Target == ts[1].Target && ts[1].State == "verified", "next failed to switch on original binding")
-				if countTransferPrompt(t, root, first) != 1 || strings.Contains(stringify(w.snapshot(h).Items), first) {
-					t.Fatal("handled input repeated or invented a user record")
-				}
+				require.That(t, countTransferPrompt(t, root, first) == 1 && !strings.Contains(stringify(w.snapshot(h).Items), first),
+					"handled input repeated or invented a user record")
 				return
 			}
 			require.That(t, op.State == "accepted", op)
@@ -195,29 +223,26 @@ func TestCodexToPiTransferWire(t *testing.T) {
 					}
 					return false
 				})
-				must(os.WriteFile(filepath.Join(root, "pi-release-turn"), nil, 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(root, "pi-release-turn"), nil, 0600))
 			}
 			poll("switch")
 			if mode == "readback" {
 				ts, e := idx.Transfers(t.Context(), lid)
-				must(e)
-				if len(ts) != 1 || ts[0].State != "accepted" || ts[0].Receipt == "" || ts[0].MessageID == "" || p.failures.Load() == 0 {
-					t.Fatal("missing durable exact evidence")
-				}
+				require.NoError(t, e)
+				require.That(t, len(ts) == 1 && ts[0].State == "accepted" && ts[0].Receipt != "" && ts[0].MessageID != "" &&
+					p.failures.Load() != 0, "missing durable exact evidence")
 				snap := w.snapshot(h)
-				if strings.Contains(stringify(snap.Items), "Historical reference only;") || strings.Contains(stringify(snap.Items), first) {
-					t.Fatal("unverified user visible")
-				}
+				require.That(t, !strings.Contains(stringify(snap.Items), "Historical reference only;") &&
+					!strings.Contains(stringify(snap.Items), first), "unverified user visible")
 				stop()
 				p.unavailable.Store(false)
 				f, _ = legacyRecoveryDaemon(t, cfg)
 				w = recoveryPeer(t, f)
 				w.call("session.open", map[string]string{"logicalId": lid}, &open)
 				ts, e = idx.Transfers(t.Context(), lid)
-				must(e)
-				if ts[0].State != "verified" || !strings.Contains(stringify(w.snapshot(open.Session.Session).Items), first) {
-					t.Fatal("persisted Pi ACK and item not verified on restart")
-				}
+				require.NoError(t, e)
+				require.That(t, ts[0].State == "verified" && strings.Contains(stringify(w.snapshot(open.Session.Session).Items), first),
+					"persisted Pi ACK and item not verified on restart")
 				require.That(t, countTransferPrompt(t, root, first) == 1, "read-only recovery resent prompt")
 				return
 			}
@@ -233,41 +258,80 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				return reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 6 && b.Meta.MessageCount == 6
 			})
 			gs, e := idx.Segments(t.Context(), lid)
-			must(e)
+			require.NoError(t, e)
 			require.That(t, len(gs) == 2 && gs[0].SeqEnd == 2 && gs[1].Key.Kind == "pi" && gs[1].SeqEnd == 6, "segment progress", gs)
 			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
-			must(e)
+			require.NoError(t, e)
 			require.That(t, len(files) == 1, files)
-			raw, e := os.ReadFile(files[0])
-			must(e)
-			var prompts []string
-			for _, line := range bytes.Split(raw, []byte("\n")) {
-				var row struct {
-					Message struct {
-						Role    string
-						Content []struct{ Text string }
-					}
-				}
-				if json.Unmarshal(line, &row) == nil && row.Message.Role == "user" {
-					prompts = append(prompts, row.Message.Content[0].Text)
-				}
-			}
+			prompts := transferPrompts(t, files)
 			safeHistory, e := json.Marshal(strings.Replace(history, "demo123", "[redacted]", 1))
-			must(e)
-			if len(prompts) != 2 || strings.Contains(prompts[0], "demo123") || !strings.Contains(prompts[0], string(safeHistory)) || !strings.HasSuffix(prompts[0], first) || prompts[1] != "queued message" {
-				t.Fatal("actual target input did not match safe history and queue")
+			require.NoError(t, e)
+			require.That(t, len(prompts) == 2 && !(strings.Contains(prompts[0], "demo123")) && strings.Contains(prompts[0], string(safeHistory)) && strings.HasSuffix(prompts[0], first) && prompts[1] == "queued message", "actual target input did not match safe history and queue")
+			checkTransferLogs(t, cfg, "demo123")
+		})
+	}
+}
+
+func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
+	for _, mode := range []string{"rejected", "handled"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
+			cfg := codexPiTransferConfig(t, nil)
+			root, state, agent := cfg.Cwd, cfg.StateDir, cfg.AgentDir
+			f, _ := legacyRecoveryDaemon(t, cfg)
+			w := recoveryPeer(t, f)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
+			cr := routeIDFor(pv, "cx", "codex-fixture")
+			pr := routeIDFor(pv, "pi", "fixture-model")
+			opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
+			h := opened.Session.Session
+			v := w.snapshot(h).Meta.SelectionVersion
+			var op proto.OperationStatus
+			send := func(id, route, body string) {
+				w.call("session.submit", map[string]any{"session": h, "operationId": id, "routeId": route, "text": body, "intent": "next", "expectedSelectionVersion": v}, &op)
 			}
-			logs, e := filepath.Glob(filepath.Join(state, "sessions", "index.sqlite*"))
-			must(e)
-			require.That(t, len(logs) != 0, "missing index")
-			logs = append(logs, filepath.Join(cx, "fixture-counts.jsonl"))
-			for _, path := range logs {
-				raw, e := os.ReadFile(path)
-				must(e)
-				if bytes.Contains(raw, []byte("demo123")) {
-					t.Fatalf("credential in %s", filepath.Base(path))
-				}
+			poll := func(id string) {
+				w.waitCompleted(t, &op, id, 5*time.Second, id)
 			}
+			const pw = "fixturePW42"
+			const source = "curl -u alice:" + pw + " -ualice:" + pw + " --user alice:" + pw + " --user=alice:" + pw + " https://alice:" + pw + "@example.test/path\nshow -u plain someone@example.test"
+			send("source", cr, source)
+			poll("source")
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": v})
+			v = sel.SelectionVersion
+			negative := "/fixture-" + mode
+			send("negative", pr, negative)
+			send("negative", pr, negative)
+			want := "completed"
+			if mode == "rejected" {
+				want = "failed"
+			}
+			require.That(t, op.State == want, op)
+			send("real", pr, "fresh input")
+			require.That(t, op.State == "accepted", op)
+			poll("real")
+			send("real", pr, "fresh input")
+			idx, e := catalog.Open(state)
+			require.NoError(t, e)
+			defer idx.Close()
+			ts, e := idx.Transfers(t.Context(), opened.Session.LogicalID)
+			require.NoError(t, e)
+			require.That(t, len(ts) == 2 && ts[0].Target != ts[1].Target && ts[1].State == "verified", "candidate not retired")
+			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
+			require.NoError(t, e)
+			prompts := transferPrompts(t, files)
+			for _, body := range prompts {
+				require.That(t, !strings.Contains(body, pw) && strings.Contains(body, "show -u plain someone@example.test") &&
+					strings.Count(body, "[redacted]") == 4 && strings.Contains(body, "https://example.test/path") &&
+					strings.HasSuffix(body, "fresh input"), "unsafe or incomplete actual target prompt")
+			}
+			neg, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.negative"))
+			require.NoError(t, e)
+			require.That(t, len(prompts) == 1 && len(neg) == 1, "duplicate or missing prompt", len(prompts), len(neg))
+			b, e := os.ReadFile(neg[0])
+			require.NoError(t, e)
+			require.That(t, bytes.Count(b, []byte("\n")) == 1, "resent negative input")
+			checkTransferLogs(t, cfg, pw, neg[0])
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -36,7 +38,40 @@ func LegacyTransfers(cfg Config) Config {
 	return cfg
 }
 
-func NewLegacyFixture(cfg Config) (*Server, error) { return New(LegacyTransfers(cfg)) }
+// A cold file/metadata read is not a seal. Re-acquire exactly the open member
+// to authenticate its live leaf; never launch the target first.
+func (h *handle) restoreTransferSource(j *routeInput) {
+	m := j.member
+	if h.s.blockedRouteWriter(m.Instance, m.Key) {
+		h.transferFailed(j, "cleanup_pending")
+		return
+	}
+	h.routes.epoch++
+	req := driver.OpenRequest{CWD: h.state.Cwd, Resume: &m.Key, Epoch: h.routes.epoch}
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
+		if !h.post(func() {
+			if e != nil || h.routes.sending != j {
+				h.releaseTransfer(w, nil, m.Instance, func(ce error) {
+					if ce != nil {
+						h.transferFailed(j, "cleanup_pending")
+						return
+					}
+					h.transferFailed(j, "source_unavailable")
+				})
+				return
+			}
+			h.source = m.Instance
+			h.routes.writerInstance = m.Instance
+			h.routes.writer = w
+			h.phase = proto.PhaseLive
+			h.watchRoute(w)
+			h.startTransfer(j)
+		}) && w != nil {
+			h.releaseRouteInstance(w, m.Instance)
+		}
+	})
+}
 
 func (h *handle) legacyTransfer(j *routeInput) {
 	if !h.segmented() {
@@ -77,9 +112,7 @@ func (h *handle) legacyTransfer(j *routeInput) {
 	stamp, activity := h.settled, h.routes.activity
 	h.routes.transition.Store(true)
 	id, cwd, source, key, input := h.logicalID, h.state.Cwd, j.member.Instance, j.member.Key, nativeInput(j)
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		var t nativeTransfer
 		gs, e := h.s.index.Segments(ctx, id)
 		if e == nil && (len(gs) == 0 || gs[len(gs)-1].Key != key) {
@@ -130,8 +163,7 @@ func (h *handle) legacyTransfer(j *routeInput) {
 				return
 			}
 			if e != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
-				reason := transferReason(e)
-				h.transferFailed(j, reason)
+				h.transferFailed(j, transferReason(e))
 				return
 			}
 			// A crash after attaching a fresh target but before BeginTransfer
@@ -183,9 +215,7 @@ func targetStart(kind string, expected catalog.Boundary, live driver.History) ca
 
 func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, epoch uint64) {
 	route, thinking, hasImages := j.op.Route, j.op.Thinking, len(j.v.Images) > 0
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		var e error
 		var w *execution.Session
 		var create, path string
@@ -198,13 +228,7 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 			if h.s.blockedRouteWriter(inst.ID, driver.NativeKey{}) {
 				e = driver.ErrBusy
 			}
-			ns := ""
-			switch d := inst.Driver.(type) {
-			case interface{ DiscoveryNamespace() string }:
-				ns = d.DiscoveryNamespace()
-			case interface{ RouteScope() string }:
-				ns = d.RouteScope()
-			}
+			ns := routeScope(inst.Driver)
 			if e == nil {
 				path, e = reserveNativePath(inst, cwd)
 			}
@@ -264,10 +288,17 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 				}
 			}
 		}
-		var rs []proto.ModelRoute
+		// Only the owned, identity-checked binding authorizes a live model,
+		// never other instances or cold hints.
 		if e == nil {
-			rs, e = h.s.liveRouteCatalog(ctx, cwd, inst.ID, w)
-			r, err := findInRoutes(rs, route, thinking)
+			if _, ok := h.s.backends.Lookup(inst.ID); !ok {
+				e = driver.ErrUnknownInstance
+			}
+		}
+		var dir routeDirectory
+		if e == nil {
+			dir, e = h.s.catalogFor(ctx, cwd, inst.ID, w, inst.ID)
+			r, err := findInRoutes(dir.rows, route, thinking)
 			if e == nil && (err != nil || r.BackendID != inst.ID || hasImages && !r.Images) {
 				e = driver.ErrUnavailable
 			}
@@ -287,7 +318,14 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 			}
 			// Only this writer owns the original creation. Once it closes an
 			// unpersisted header cannot be authenticated by a later Resume.
-			release := func(done func(error)) {
+			release := func(next func()) {
+				done := func(err error) {
+					if err != nil {
+						h.transferFailed(j, "cleanup_pending")
+						return
+					}
+					next()
+				}
 				if committed && path != "" {
 					h.releaseTransferWith(w, nil, func() error { return h.closeClaimedPi(w, inst, create, t.ledger.Source.LogicalID, cwd, path) }, done)
 					return
@@ -295,18 +333,13 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 				h.releaseTransfer(w, nil, inst.ID, done)
 			}
 			if e != nil || h.routes.sending != j {
-				release(func(ce error) {
-					if ce != nil {
-						h.transferFailed(j, "cleanup_pending")
-						return
-					}
+				release(func() {
 					if rebuild && h.routes.sending == j && !h.routes.paused {
 						t.input = original
 						t.resume = nil
 						t.anchor = catalog.Boundary{}
-						t.prefix = *t.fresh
+						t.setPrefix(*t.fresh)
 						t.fresh = nil
-						t.setRanges(t.prefix)
 						h.routes.epoch++
 						h.acquireTransfer(j, t, cwd, h.routes.epoch)
 						return
@@ -320,19 +353,13 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 				return
 			}
 			if err := h.s.legacyLedger().BeginTransfer(h.s.ctx, t.ledger); err != nil {
-				release(func(ce error) {
-					if ce != nil {
-						h.transferFailed(j, "cleanup_pending")
-						return
-					}
-					h.transferFailed(j, "dispatch_fenced")
-				})
+				release(func() { h.transferFailed(j, "dispatch_fenced") })
 				return
 			}
 			h.routes.writer = w
 			// Already authenticated under this writer. Admission during the
 			// outstanding prompt must not queue a model RPC behind its ACK.
-			h.rememberModelDirectory(inst.ID, rs)
+			h.rememberModelDirectory(inst.ID, dir.rows)
 			h.rememberTransferMembers(j, members)
 			h.routes.writerInstance = inst.ID
 			h.routes.tail = ""
@@ -365,10 +392,7 @@ func (h *handle) deliverTransfer(j *routeInput, t nativeTransfer, w *execution.S
 		defer cancel()
 		var e error
 		verified := false
-		receipt := r.AckID
-		if receipt == "" {
-			receipt = r.TurnID
-		}
+		receipt := cmp.Or(r.AckID, r.TurnID)
 		handled := t.target.Kind == "pi" && pi.PromptHandled(r)
 		negative := r.State == driver.Rejected || r.State == driver.NotWritten
 		reason := "target_receipt_missing"
@@ -448,10 +472,7 @@ func (h *handle) deliverTransfer(j *routeInput, t nativeTransfer, w *execution.S
 					h.state.ID = w.Source().Key.ID
 					h.state.Thinking = op.Thinking
 					h.routes.active, h.routes.activeThinking = op.Route, op.Thinking
-					if h.routes.turns == nil {
-						h.routes.turns = map[string][]catalog.Operation{}
-					}
-					h.routes.turns[r.TurnID] = append(h.routes.turns[r.TurnID], op)
+					maputil.Put(&h.routes.turns, r.TurnID, append(h.routes.turns[r.TurnID], op))
 					h.beginRouteWork(r.TurnID)
 				}
 			}

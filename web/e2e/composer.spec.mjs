@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, env, multilineOffset, pairedInto, pairPage, pickWidth, send, shot } from './helpers.mjs'
+import { browserFixture, env, multilineOffset, pairedInto, pairPage, pickWidth, send, sendSettled, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -58,8 +58,7 @@ async function modelIs(page, model, thinking) {
 test('completion, model panel, steering and stopping', async () => {
   const { context, page, errors } = await site.open()
   const input = page.getByTestId('composer-input')
-  await send(page, 'hi')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi')
   await page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
 
@@ -182,8 +181,7 @@ test('phone layout and dark theme', async () => {
   await phone.context.close()
 
   const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await send(dark.page, 'hello dark')
-  await dark.page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(dark.page, 'hello dark')
   await footer(dark.page).click()
   await dark.page.getByTestId('model-panel').waitFor()
   await dark.page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
@@ -234,8 +232,7 @@ const composerRadius = (page) => page.getByTestId('composer-box').evaluate(el =>
 
 test('controls in the box, desktop metrics around it, no idle run metrics on phones', async () => {
   const { context, page, errors } = await site.open()
-  await send(page, 'hi status')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(page, 'hi status')
   const header = page.getByTestId('main-header')
   const ctx = header.getByTestId('header-ctx')
   await ctx.waitFor({ timeout: 10000 })
@@ -316,16 +313,14 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
 
   // Dark idle, and a phone: no standalone status rows or horizontal overflow.
   const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await send(dark.page, 'hi dark')
-  await dark.page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(dark.page, 'hi dark')
   await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   shots.push(await shot(dark.page, 'composer-idle-dark'))
   assert.deepEqual(dark.errors, [])
   await dark.context.close()
 
   const phone = await site.open({ width: 390, height: 844 })
-  await send(phone.page, 'hi phone')
-  await phone.page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await sendSettled(phone.page, 'hi phone')
   await phone.page.getByTestId('stop').waitFor({ state: 'hidden' })
   await phone.page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
   await assertRoundCorners(phone.page)
@@ -444,9 +439,8 @@ function snapshotOrPatchMeta(f) {
 }
 
 test('a read-only session: controls are off, the reason is shown', async () => {
-  const context = await site.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'en-US' })
   // The fake Pi never runs under another writer: mark every snapshot read-only.
-  await routeRPC(context, site.base, () => ({
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { routeRPC: () => ({
     response(f) {
       const meta = snapshotOrPatchMeta(f)
       if (meta?.file) {
@@ -456,12 +450,7 @@ test('a read-only session: controls are off, the reason is shown', async () => {
         return f
       }
     },
-  }))
-  const page = await context.newPage()
-  const errors = []
-  page.on('pageerror', (e) => errors.push(String(e)))
-  await pairPage(page, site.base)
-  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+  }) })
   await send(page, 'hi readonly')
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.disabled, null, { timeout: 15000 })
   assert.match(await page.getByTestId('composer-input').getAttribute('placeholder'), /Read-only/)
@@ -516,9 +505,7 @@ test('a read-only session: controls are off, the reason is shown', async () => {
  */
 const QUEUE = { steering: ['turn left at the next step'], followUp: ['then summarise what changed'] }
 async function queuePage(viewport, colorScheme) {
-  const context = await site.browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
-  const errors = []
-  await routeRPC(context, site.base, () => {
+  const opened = await site.open(viewport, { colorScheme, routeRPC: () => {
     const dequeues = new Set()
     return {
       request(f) {
@@ -533,19 +520,11 @@ async function queuePage(viewport, colorScheme) {
         }
       },
     }
-  })
-  const page = await context.newPage()
-  page.on('pageerror', (e) => errors.push(String(e)))
-  page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(m.text())
-    if (env.token && m.text().includes(env.token)) errors.push('token in the console')
-  })
-  await pairPage(page, site.base)
-  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
-  await send(page, 'hi queue')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  } })
+  const { page } = opened
+  await sendSettled(page, 'hi queue')
   await page.getByTestId('queued-message').first().waitFor({ timeout: 10000 })
-  return { context, page, errors }
+  return opened
 }
 
 test('queued messages: in the conversation only, one style, Take back and Alt+Up', async () => {

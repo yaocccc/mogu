@@ -122,9 +122,7 @@ func TestMissingPiDeleteSecondInstance(t *testing.T) {
 
 func refuseMissingPiDelete(t *testing.T, w *wire, del proto.SessionsDeleteParams) {
 	t.Helper()
-	if w.wait(w.send(proto.MethodSessionsDelete, del), nil) == nil {
-		t.Fatalf("unexpected delete success: %+v", del)
-	}
+	require.Thatf(t, w.wait(w.send(proto.MethodSessionsDelete, del), nil) != nil, "unexpected delete success: %+v", del)
 }
 
 func TestMissingPiDeleteRequiresProof(t *testing.T) {

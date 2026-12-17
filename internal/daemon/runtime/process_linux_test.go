@@ -106,9 +106,7 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 	select {
 	case event := <-c.Events():
 		var v struct{ PID int }
-		if err = json.Unmarshal(event.Data, &v); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(event.Data, &v))
 		pid = v.PID
 	case <-time.After(5 * time.Second):
 		t.Fatal("no descendant event")
@@ -139,9 +137,7 @@ func descendantFixture(t *testing.T) (*exec.Cmd, int) {
 	parent := exec.Command(exe, "-test.run=^TestDescendantHelper$", "--")
 	out, err := parent.StdoutPipe()
 	require.NoError(t, err)
-	if err = parent.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, parent.Start())
 	var v struct{ PID int }
 	t.Cleanup(func() {
 		_ = parent.Process.Kill()
@@ -150,9 +146,8 @@ func descendantFixture(t *testing.T) (*exec.Cmd, int) {
 			_ = syscall.Kill(v.PID, syscall.SIGKILL)
 		}
 	})
-	if err = json.NewDecoder(out).Decode(&v); err != nil || v.PID <= 0 {
-		t.Fatalf("descendant fixture: %+v %v", v, err)
-	}
+	err = json.NewDecoder(out).Decode(&v)
+	require.Thatf(t, err == nil && v.PID > 0, "descendant fixture: %+v %v", v, err)
 	return parent, v.PID
 }
 
@@ -172,19 +167,16 @@ func TestCaptureDescendantsRequiresLauncherIdentity(t *testing.T) {
 	parent, child := descendantFixture(t)
 	pid := parent.Process.Pid
 	birth := processBirth(pid)
-	if got, err := captureDescendants(pid, birth); err != nil || got[child] == "" {
-		t.Fatalf("verified launcher lost its descendant: %v %v", got, err)
-	}
+	got, err := captureDescendants(pid, birth)
+	require.Thatf(t, err == nil && got[child] != "", "verified launcher lost its descendant: %v %v", got, err)
 	for name, stale := range map[string]string{"unknown": "", "recycled": "proc:previous-boot:1"} {
-		if got, err := captureDescendants(pid, stale); err == nil || errors.Is(err, errLauncherExited) || len(got) != 0 {
-			t.Fatalf("%s launcher identity selected cleanup targets: %v %v", name, got, err)
-		}
+		got, err := captureDescendants(pid, stale)
+		require.Thatf(t, err != nil && !errors.Is(err, errLauncherExited) && len(got) == 0, "%s launcher identity selected cleanup targets: %v %v", name, got, err)
 	}
 	_ = parent.Process.Kill()
 	_ = parent.Wait()
-	if got, err := captureDescendants(pid, birth); !errors.Is(err, errLauncherExited) || len(got) != 0 {
-		t.Fatalf("exited launcher: %v %v", got, err)
-	}
+	got, err = captureDescendants(pid, birth)
+	require.Thatf(t, errors.Is(err, errLauncherExited) && len(got) == 0, "exited launcher: %v %v", got, err)
 	require.That(t, processLive(child), "inspection signalled a process")
 }
 
@@ -193,12 +185,9 @@ func TestCleanupRefusesUnverifiedDescendant(t *testing.T) {
 	// act as a wildcard for the process currently occupying the PID.
 	_, child := descendantFixture(t)
 	for _, birth := range []string{"", "proc:previous-boot:1"} {
-		if sameProcess(child, birth) {
-			t.Fatal("unverified identity matched a live process")
-		}
-		if err := finishDescendants(map[int]string{child: birth}); err == nil || !processLive(child) {
-			t.Fatalf("unverified target was signalled or cleanup was confirmed: %v", err)
-		}
+		require.That(t, !sameProcess(child, birth), "unverified identity matched a live process")
+		err := finishDescendants(map[int]string{child: birth})
+		require.Thatf(t, err != nil && processLive(child), "unverified target was signalled or cleanup was confirmed: %v", err)
 	}
 }
 

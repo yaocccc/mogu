@@ -256,12 +256,9 @@ func TestClickOpensLinksAndFiles(t *testing.T) {
 	pressAt(m, fx+3, fy)
 	clips, raws := settle(t, m, releaseAt(m, fx+3, fy))
 	want := []string{"--wait", filepath.Join(project, "notes", "plan.md")}
-	if got := readLog(t, editorLog); len(clips) != 0 || !reflect.DeepEqual(got, want) {
-		t.Fatalf("editor args %q, clips %q", got, clips)
-	}
-	if len(raws) != 1 || !strings.Contains(raws[0], "default") || m.pointerShape != "" {
-		t.Fatalf("pointer not reset around the editor: %q / %q", raws, m.pointerShape)
-	}
+	got := readLog(t, editorLog)
+	require.Thatf(t, len(clips) == 0 && reflect.DeepEqual(got, want), "editor args %q, clips %q", got, clips)
+	require.Thatf(t, len(raws) == 1 && strings.Contains(raws[0], "default") && m.pointerShape == "", "pointer not reset around the editor: %q / %q", raws, m.pointerShape)
 	require.That(t, tb.editor.Value() == "" && !m.sel.active(), "opening changed the draft or kept a selection")
 	// A path that does not exist here is copied, with a notice.
 	gx, gy := cellOf(t, m, "gone.md")
@@ -279,9 +276,8 @@ func TestClickOpensLinksAndFiles(t *testing.T) {
 	settle(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x + 2, Y: y, Mod: tea.ModShift}))
 	settle(t, m, releaseAt(m, x+2, y))
 	time.Sleep(50 * time.Millisecond)
-	if _, err := os.Stat(browserLog); err == nil {
-		t.Fatal("a drag or Shift click opened the link")
-	}
+	_, err := os.Stat(browserLog)
+	require.That(t, err != nil, "a drag or Shift click opened the link")
 }
 
 func TestLateTargetAnswerIsDropped(t *testing.T) {
@@ -291,13 +287,11 @@ func TestLateTargetAnswerIsDropped(t *testing.T) {
 	first := releaseAt(m, x+2, y)
 	pressAt(m, x+2, y)
 	second := releaseAt(m, x+2, y)
-	if cmd := m.update(first()); cmd != nil {
-		t.Fatal("an older click was acted on")
-	}
+	cmd := m.update(first())
+	require.That(t, cmd == nil, "an older click was acted on")
 	settle(t, m, second)
-	if got := readLog(t, browserLog); len(got) != 1 {
-		t.Fatalf("browser ran %q", got)
-	}
+	got := readLog(t, browserLog)
+	require.Thatf(t, len(got) == 1, "browser ran %q", got)
 }
 
 func TestCopyModeAndSetting(t *testing.T) {
@@ -309,23 +303,19 @@ func TestCopyModeAndSetting(t *testing.T) {
 	p.selectValue("links")
 	mustContain(t, m, "点击文件和链接", "打开（浏览器 / $EDITOR）")
 	drain(t, m, m.update(key(tea.KeyEnter)))
-	if m.opts.LinkClick != config.LinkClickCopy {
-		t.Fatalf("mode %q", m.opts.LinkClick)
-	}
+	require.Thatf(t, m.opts.LinkClick == config.LinkClickCopy, "mode %q", m.opts.LinkClick)
 	mustContain(t, m, "复制到剪贴板")
-	if mode, err := config.LinkClick(); err != nil || mode != config.LinkClickCopy {
+	if mode, err := config.ReadPreferences().LinkClick(); err != nil || mode != config.LinkClickCopy {
 		t.Fatalf("saved %q %v", mode, err)
 	}
-	if data, _ := os.ReadFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json")); !strings.Contains(string(data), `"theme": "x"`) {
-		t.Fatalf("other preferences lost: %s", data)
-	}
+	data, _ := os.ReadFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"))
+	require.Thatf(t, strings.Contains(string(data), `"theme": "x"`), "other preferences lost: %s", data)
 	m.update(key(tea.KeyEscape))
 	for _, c := range []struct{ text, want string }{{"the docs", "https://example.com/docs?a=1"}, {"notes/plan.md", "notes/plan.md"}} {
 		x, y := cellOf(t, m, c.text)
 		pressAt(m, x+1, y)
-		if clips, _ := settle(t, m, releaseAt(m, x+1, y)); !reflect.DeepEqual(clips, []string{c.want}) {
-			t.Fatalf("%s copied %q", c.text, clips)
-		}
+		clips, _ := settle(t, m, releaseAt(m, x+1, y))
+		require.Thatf(t, reflect.DeepEqual(clips, []string{c.want}), "%s copied %q", c.text, clips)
 	}
 	for _, log := range []string{browserLog, editorLog} {
 		if _, err := os.Stat(log); err == nil {
@@ -335,7 +325,7 @@ func TestCopyModeAndSetting(t *testing.T) {
 	// Switching back opens again.
 	drain(t, m, m.openSettings("links"))
 	drain(t, m, m.update(key(tea.KeyEnter)))
-	if mode, _ := config.LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
+	if mode, _ := config.ReadPreferences().LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
 		t.Fatalf("switch back: %q", mode)
 	}
 }
@@ -360,7 +350,6 @@ func TestWorkerConversationTargets(t *testing.T) {
 	}
 	require.That(t, m.inspectorPointer(cx, cy), "no hand over the child's path")
 	pressAt(m, cx, cy)
-	if clips, _ := settle(t, m, releaseAt(m, cx, cy)); !reflect.DeepEqual(clips, []string{"pkg/child.go"}) {
-		t.Fatalf("child path copied %q", clips)
-	}
+	clips, _ := settle(t, m, releaseAt(m, cx, cy))
+	require.Thatf(t, reflect.DeepEqual(clips, []string{"pkg/child.go"}), "child path copied %q", clips)
 }

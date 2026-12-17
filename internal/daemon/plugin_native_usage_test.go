@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,14 +55,12 @@ const nativeLimits = `{
 func TestNativeCodexPlanUsage(t *testing.T) {
 	root := t.TempDir()
 	home, cx, cwd, state := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work"), filepath.Join(root, "state")
-	for _, p := range []string{home, cx, cwd, state, filepath.Join(state, "plugins")} {
+	for _, p := range []string{home, cx, cwd, state} {
 		require.NoError(t, os.Mkdir(p, 0700))
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
-	src, err := os.ReadFile("../../examples/plugins/quota.lua")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "quota.lua"), src, 0600))
+	installQuotaPlugin(t, state)
 	require.NoError(t, os.WriteFile(filepath.Join(cx, "limits.json"), []byte(nativeLimits), 0600))
 	bin := filepath.Join(root, "fake-codex")
 	require.NoError(t, os.WriteFile(bin, []byte(nativeUsageServer), 0700))
@@ -71,12 +68,9 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	require.NoError(t, err)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	s, err := daemon.New(daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: filepath.Join(home, "agent"),
+	agent := filepath.Join(home, "agent")
+	f := fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent,
 		Backends: reg, Plugins: []string{"quota"}})
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.LocalHandler())
-	t.Cleanup(func() { s.Close(); srv.Close() })
-	f := fixture{root, filepath.Join(home, "agent"), "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
 	calls := func() int {
 		b, err := os.ReadFile(filepath.Join(cx, "calls.log"))
 		if os.IsNotExist(err) {
@@ -88,15 +82,12 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	}
 
 	w := f.connect(t)
-	info := func() *view.PluginFooter {
-		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
-	}
 	n := 0
 	// footer waits for the next plugins.sidebarChanged (unless daemon.info
 	// already has want) and checks daemon.info agrees.
 	footer := func(want *view.PluginFooter) {
 		t.Helper()
-		for !reflect.DeepEqual(info(), want) {
+		for !reflect.DeepEqual(w.quotaFooter(), want) {
 			for ; ; n++ {
 				if n == len(w.events) {
 					w.read()

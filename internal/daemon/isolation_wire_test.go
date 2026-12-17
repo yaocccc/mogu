@@ -50,8 +50,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	t.Setenv("CODEX_HOME", cx)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("MOGU_TEST_DIR", root)
-	bin, e := filepath.Abs("../../tests/fake_rpc.py")
-	require.NoError(t, e)
+	bin := fixtureScript(t, fakeRPCScript)
 	peer := filepath.Join(root, "slow-peer")
 	require.NoError(t, os.WriteFile(peer, []byte(blockedModelPeer), 0700))
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
@@ -102,17 +101,15 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	epoch := b.snapshot(h).Meta.BindingEpoch
 	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: "fixture-dialog", BindingEpoch: &epoch, Confirmed: &yes}, nil)
 	var op proto.OperationStatus
-	if e := a.wait(submit, &op); e != nil || op.State != "accepted" || op.RouteID != second {
-		t.Fatal(e, op)
-	}
-	if _, done := a.replies[picker]; done {
-		t.Fatal("input/approval stalled behind preview")
-	}
+	e := a.wait(submit, &op)
+	require.That(t, e == nil && op.State == "accepted" && op.RouteID == second, e, op)
+	_, done := a.replies[picker]
+	require.That(t, !done, "input/approval stalled behind preview")
 	require.That(t, count("model/list") == 2, "dispatch consulted unrelated model/list")
 	var partial proto.ModelsPreviewResult
-	if e := a.wait(picker, &partial); e != nil || len(partial.Routes) != 2 || slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }) {
-		t.Fatal(e, partial.Routes)
-	}
+	e = a.wait(picker, &partial)
+	require.That(t, e == nil && len(partial.Routes) == 2 && !slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }),
+		e, partial.Routes)
 	// A late success from the slow instance cannot overwrite another selection.
 	late := a.send(proto.MethodSessionSelectRoute, selectRoute(slow, version.SelectionVersion))
 	waitFor(t, time.Second, "native selection lookup entered", func() bool { return count("model/list") == 3 })
@@ -120,16 +117,13 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	waitFor(t, time.Second, "session picker entered", func() bool { return count("model/list") == 4 })
 	b.call(proto.MethodSessionSelectRoute, selectRoute(pi, version.SelectionVersion), &version)
 	require.NoError(t, os.Remove(hold))
-	if e := a.wait(late, nil); e == nil || !strings.Contains(fmt.Sprint(e), "selection_conflict") {
-		t.Fatalf("late selection: %v", e)
-	}
-	if e := b.wait(latePicker, nil); e == nil || !strings.Contains(fmt.Sprint(e), "selection_conflict") {
-		t.Fatalf("late picker: %v", e)
-	}
+	e = a.wait(late, nil)
+	require.Thatf(t, e != nil && strings.Contains(fmt.Sprint(e), "selection_conflict"), "late selection: %v", e)
+	e = b.wait(latePicker, nil)
+	require.Thatf(t, e != nil && strings.Contains(fmt.Sprint(e), "selection_conflict"), "late picker: %v", e)
 	meta := a.snapshot(h).Meta
-	if meta.SelectedRoute != pi || meta.SelectionVersion != version.SelectionVersion || count("turn/start") != 0 {
-		t.Fatal(meta.SelectedRoute, meta.SelectionVersion)
-	}
+	require.That(t, meta.SelectedRoute == pi && meta.SelectionVersion == version.SelectionVersion && count("turn/start") == 0,
+		meta.SelectedRoute, meta.SelectionVersion)
 	var unknown, located proto.SessionSummary
 	waitFor(t, time.Second, "unlocated and following native page", func() bool {
 		list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
@@ -149,7 +143,6 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	before := count("model/list")
 	a.fails(proto.CodeUnavailable, proto.MethodSessionModels, proto.SessionRef{Session: o.Session.Session})
 	a.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: o.Session.Session, RouteID: pi, ExpectedSelectionVersion: &o.Session.SelectionVersion})
-	if before != count("model/list") || count("thread/start") != 0 || count("thread/resume") != 0 || count("turn/start") != 0 {
-		t.Fatal("unlocated row acquired a writer")
-	}
+	require.That(t, before == count("model/list") && count("thread/start") == 0 && count("thread/resume") == 0 && count("turn/start") == 0,
+		"unlocated row acquired a writer")
 }
