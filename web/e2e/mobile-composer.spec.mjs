@@ -103,17 +103,15 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   assert.equal(await input.inputValue(), '')
-  // Sending while it runs steers it; no extra guidance or Next turn option.
+  // Sending while it runs steers it; no extra guidance.
   assert.equal(await input.getAttribute('placeholder'), 'Send a message')
   await input.fill('steer from phone')
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
-  assert.equal(await page.getByTestId('send-next').count(), 0)
   await page.getByTestId('send').tap()
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '', null, { timeout: 5000 })
   const steer = prompts.find(p => p.text === 'steer from phone')
   assert.equal(steer?.intent ?? steer?.behavior, 'steer', JSON.stringify(steer))
   assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
-  assert.equal(await page.getByTestId('send-next').count(), 0)
   // Send kept the editor focused; one tap on the model still opens its panel.
   assert.ok(await input.evaluate(el => el === document.activeElement))
   await model.tap()

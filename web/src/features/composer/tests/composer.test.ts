@@ -289,7 +289,6 @@ describe('running sessions', () => {
   it('taps Send with the same intents as Enter: next only never steers', async () => {
     const { env, w } = await routedBusy({ intents: ['next'] })
     await type(w, 'tap')
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
@@ -297,32 +296,27 @@ describe('running sessions', () => {
     expect(submitted(env)).toMatchObject({ text: 'tap', intent: 'next' })
   })
 
-  it('offers the next turn beside a steering Send once, without duplicate submissions', async () => {
+  it('steers on Send and queues only with Alt+Enter, without an extra button or duplicate submissions', async () => {
     const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false) // nothing typed
-    await type(w, '/review')
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false) // commands never queue
     await type(w, 'later')
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/Steer/)
-    await w.get('[data-testid="send-next"]').trigger('click')
+    expect(w.findAll('button').some(b => /Next turn/.test(b.text()))).toBe(false)
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
     await catalog(env)
     expect(submitted(env)).toMatchObject({ text: 'later', intent: 'next' })
-    // While it is on its way neither button submits again.
+    // While it is on its way neither Alt+Enter nor Send submits again.
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
+    await type(w, 'dup')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
     await accept(env)
     await type(w, 'now')
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     expect(submitted(env)).toMatchObject({ text: 'now', intent: 'steer' })
-    await accept(env)
-    // Alt+Enter still queues.
-    await type(w, 'again')
-    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
-    await flush()
-    await catalog(env)
-    expect(submitted(env)).toMatchObject({ text: 'again', intent: 'next' })
   })
 
   it.each([
@@ -331,7 +325,6 @@ describe('running sessions', () => {
   ])('sends nothing the daemon does not advertise: %s', async (_case, intents) => {
     const { env, w } = await routedBusy({ intents })
     await type(w, 'hold')
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
     if (!intents.length) {
@@ -343,10 +336,9 @@ describe('running sessions', () => {
     expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toMatch(/No input intent/)
   })
 
-  it('keeps the older-daemon fallback for a tap and offers no unadvertised option', async () => {
+  it('keeps the older-daemon fallback for a tap', async () => {
     const { env, w } = await routedBusy({ file: '/pi' })
     await type(w, 'legacy')
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     expect(submitted(env)).toMatchObject({ text: 'legacy', intent: 'steer' })
@@ -356,7 +348,6 @@ describe('running sessions', () => {
     const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
     tab.staged = { routeId: 'other' }
     await type(w, 'switch')
-    expect(w.find('[data-testid="send-next"]').exists()).toBe(false)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     await catalog(env)

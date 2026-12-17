@@ -10,7 +10,7 @@ import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
-import { busyIntent, nextTurnChoice, submit, warnImageLimit } from './actions'
+import { busyIntent, submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -29,8 +29,8 @@ import { narrow, useSize } from '@/lib/media'
  * Plain Enter follows this browser's setting. Shift+Enter and Ctrl+J
  * add a line. IME composition never sends; completion takes priority.
  * While the session runs, Enter and Send share the daemon's available
- * intents; when both steer and the next turn are available, Alt+Enter or
- * the Next turn option queues instead. Esc stops the run and Alt+↑
+ * intents; on routed sessions Alt+Enter asks for the next turn instead.
+ * Esc stops the run and Alt+↑
  * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
  * goes back (recall.ts). "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
@@ -449,9 +449,6 @@ const sendTitle = computed(() => {
   }
   return ui.enterNewline ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
 })
-// Only while a plain send would steer and the daemon also offers the next
-// turn; not for commands, which never queue.
-const offerNext = computed(() => !narrow.value && canSend.value && !/^\/\S/.test(text.value.trimStart()) && nextTurnChoice(props.tab))
 const accept_ = IMAGE_TYPES.join(',')
 const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
 </script>
@@ -597,18 +594,6 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             </button>
           </div>
         </div>
-      </div>
-      <div v-if="offerNext" class="flex justify-end pt-1">
-        <button
-          type="button"
-          class="flex min-h-7 items-center gap-1 rounded-full px-3 text-meta text-muted hover:bg-hover hover:text-fg max-md:min-h-9"
-          :title="t('Queue for the next turn (Alt+Enter)', '排到下一轮（Alt+Enter）')"
-          data-testid="send-next"
-          @click="send(true)"
-        >
-          <Icon name="send" :size="12" :stroke="2.2" />
-          {{ t('Next turn', '下一轮') }}
-        </button>
       </div>
       <RouteStatus v-if="tab && routed()" :tab="tab" />
       <StatusBar v-if="!narrow" :tab="tab" />

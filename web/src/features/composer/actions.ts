@@ -33,14 +33,9 @@ export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | nul
     !pendingOperations(tab).some(o => o.state === 'queued' && (!o.intent || o.intent === 'next')) ? 'steer' : 'next'
 }
 
-/** nextTurnChoice: the plain send steers but the next turn is also advertised. */
-export function nextTurnChoice(tab: Tab | null): boolean {
-  return busyIntent(tab) === 'steer' && routed() && !!tabMeta(tab)?.intents?.includes('next')
-}
-
 /**
- * Enter and the Send button share busyIntent; `next` (Alt+Enter or the Next
- * turn option) asks for the next turn and is refused on the same route when
+ * Enter and the Send button share busyIntent; `next` (Alt+Enter) asks for
+ * the next turn and is refused on the same route when
  * the daemon does not advertise it. `explicitSteer` is a strict steer that
  * the daemon may refuse; the composer no longer uses it. Routed input
  * belongs to its operation once submitted, not to the editable draft.
