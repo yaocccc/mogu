@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -430,6 +431,42 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 	}
 }
 
+// A running batch can exceed the window and the detail budget while its card
+// still fits. The deferred marker keeps the compact card and tool identity.
+func TestWorkerExampleDeferredRunningCard(t *testing.T) {
+	h := newHandle(&Server{}, "", "/fixture")
+	h.extensions.display.registry = workerUsageServer(t).plugins.toolViews()
+	objective := strings.Repeat("Long objective text. ", 1<<10)
+	var tasks []map[string]any
+	for i := range 4 {
+		tasks = append(tasks, map[string]any{"index": i, "mode": "executor", "title": fmt.Sprintf("Task %d", i),
+			"objective": objective, "status": "running", "startedAt": 1000, "usage": map[string]int{"turns": 1}})
+	}
+	item := view.Item{ID: "item-1", Role: "tool", ToolID: "call_worker_1", ToolName: "worker", Running: true,
+		Details: marshal(map[string]any{"kind": "worker-ui", "status": "running", "startedAt": 1000, "snapshotAt": 2000, "tasks": tasks})}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{item}}
+	compact := h.toolDisplay(item, true)
+	require.That(t, h.toolDisplay(item, false) == nil && compact != nil && h.itemSize(0) > defaultHistoryBytes, "fixture must overflow detail only")
+	w := &transcriptWindow{budget: defaultHistoryBytes, toolDisplay: true, lazyToolDetails: true}
+	marker, n := h.windowItem(0, w.budget, w)
+	require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == h.itemSize(0), marker.DeferredBytes)
+	require.That(t, marker.ID == item.ID && marker.Running && marker.ToolID == item.ToolID && marker.ToolName == item.ToolName, marker)
+	require.That(t, marker.Display != nil && string(marshal(marker.Display)) == string(marshal(compact)) && marker.Display.Detail == nil, "lost compact card")
+	require.That(t, len(marker.Display.Blocks[0].Rows) == 4 && marker.Display.Blocks[0].Rows[3].Open.Task == 3, marker.Display)
+	require.That(t, marker.Text == "" && marker.Details == nil && marker.Arguments == nil, "payload leaked into marker")
+	var encoded []byte
+	for {
+		chunk, err := h.readItemChunk(w, proto.SessionItemChunkParams{Revision: 1, Offset: len(encoded)})
+		require.NoError(t, err)
+		encoded = append(encoded, chunk.Data...)
+		if chunk.Done {
+			break
+		}
+	}
+	require.That(t, len(encoded) == marker.DeferredBytes && string(encoded) == string(marshal(item)), "chunks differ from original")
+	require.That(t, h.snapshot.Items[0].Display == nil, "native item modified")
+}
+
 func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
 	r := workerUsageServer(t).plugins.toolViews()
 	// The five /mogu-worker-broken rows must fit the card with their child
@@ -460,4 +497,70 @@ func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
 	}
 	_, children := r.Children("pi", item.ToolName, item.Details)
 	require.That(t, len(children) == 5 && children[2].Ref == nil && children[4].Ref != nil, children)
+}
+
+// A lean running snapshot drops each task's objective to an empty string,
+// omits results and the payload, and keeps at most the latest activity. Cards
+// and recording targets stay intact without inventing a task brief.
+func TestWorkerExampleLeanRunningSnapshot(t *testing.T) {
+	r := workerUsageServer(t).plugins.toolViews()
+	details := `{"kind":"worker-ui","batchId":"lean","limit":2,"startedAt":1000,"snapshotAt":9000,
+		"total":2,"completed":1,"tasks":[
+		{"index":0,"mode":"executor","title":"Fix parser","objective":"","status":"completed","requestedPreset":"normal",
+		 "resolvedPreset":"deep","modelId":"test/lean-worker","attempt":1,"startedAt":1000,"finishedAt":4000,
+		 "usage":{"input":40,"lastInput":1500,"output":700,"turns":3},
+		 "activities":[{"id":"a9","type":"tool","status":"completed","label":"bash","detail":"make test","at":3900}],
+		 "transcript":{"version":1,"id":"00000000-0000-4000-8000-00000000000a"}},
+		{"index":1,"mode":"review","title":"Review parser","objective":"","status":"running","requestedPreset":"normal",
+		 "modelId":"test/lean-worker","attempt":1,"startedAt":2000,"usage":{"input":10,"lastInput":2600,"output":300,"turns":1},
+		 "activities":[],"transcript":{"version":1,"id":"00000000-0000-4000-8000-00000000000b"}}]}`
+	item := view.Item{ToolName: "worker", Role: "tool", Running: true, Details: json.RawMessage(details)}
+	d := r.Display("pi", item)
+	require.That(t, d != nil && workerExampleText(d.Title) == "1 executor 1 review" && len(d.Badge) == 0, d)
+	require.That(t, d.Timer != nil && d.Timer.StartedAt == 1000 && d.Timer.FinishedAt == 9000, d.Timer)
+	require.That(t, len(d.Blocks) == 1 && len(d.Blocks[0].Rows) == 2, d.Blocks)
+	rows := d.Blocks[0].Rows
+	done, live := rows[0], rows[1]
+	require.That(t, done.Spans[0].Text == "Fix parser" && done.Timer != nil && done.Timer.FinishedAt == 4000, done)
+	workerExampleMarker(t, done, "✓", "success", "completed")
+	require.That(t, workerExampleText(done.Hint) == "bash make test", done.Hint)
+	require.That(t, workerExampleText(done.Meta) == "deep · 3 turns · ↑2K ↓1K", done.Meta)
+	require.That(t, live.Spans[0].Text == "Review parser" && live.Timer != nil && live.Timer.FinishedAt == 9000, live)
+	workerExampleMarker(t, live, "[loading]", "accent", "running")
+	require.That(t, len(live.Hint) == 0 && workerExampleText(live.Meta) == "normal · 1 turns · ↑3K ↓<1K", live)
+	workerExampleSingleLine(t, rows, "objective", "Report")
+	for i, row := range rows {
+		require.That(t, row.Open != nil && row.Open.Kind == "subsession" && row.Open.Task == i && row.Open.Intro == nil, row.Open)
+	}
+
+	list := workerExampleTasks(t, d)
+	require.That(t, len(list) == 2, list)
+	for i, task := range list {
+		require.That(t, task.Open.Task == i && workerExampleText(task.Spans) == rows[i].Spans[0].Text, task)
+		// An empty objective must not become a blank or substituted brief.
+		require.That(t, task.Open.Kind == "subsession" && task.Open.Intro == nil, task.Open)
+		encoded := string(marshal(task))
+		for _, hidden := range []string{"Report", "Error", "objective", "00000000-0000-4000"} {
+			require.Thatf(t, !strings.Contains(encoded, hidden), "task %d shows %q: %s", i, hidden, encoded)
+		}
+	}
+	workerExampleContains(t, list[0].Blocks, "bash", "make test")
+	require.That(t, len(list[1].Blocks) == 0, list[1].Blocks)
+	require.That(t, !strings.Contains(string(marshal(d)), "worker.transcript"), "display leaked transcript RPC")
+
+	rpc, children := r.Children("pi", item.ToolName, item.Details)
+	require.That(t, rpc == "worker.transcript" && len(children) == 2, children)
+	for i, child := range children {
+		var ref struct {
+			Version int    `json:"version"`
+			ID      string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(child.Ref, &ref))
+		require.That(t, child.Index == i && child.Model == "test/lean-worker" && child.Active == (i == 1), child)
+		require.That(t, ref.Version == 1 && ref.ID == fmt.Sprintf("00000000-0000-4000-8000-00000000000%c", 'a'+i), ref)
+	}
+	liveUsage, final := r.Usage("pi", item.ToolName, "call", item.Details)
+	require.That(t, len(liveUsage) == 2 && liveUsage[1] == toolview.Live{ID: "lean:1", Input: 2600, Output: 300, Turns: 1}, liveUsage)
+	require.That(t, len(final) == 1 && final[0].ID == "lean:0" && final[0].Turns == 3 && final[0].At == 4000, final)
+	require.That(t, string(item.Details) == details, "native item modified")
 }

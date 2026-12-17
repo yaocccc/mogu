@@ -49,6 +49,11 @@ type toolInspector struct {
 	child  *childPage
 }
 
+// A live child uses the projected row directly, not the batch payload.
+func (p *toolInspector) needsDetails(item *view.Item) bool {
+	return item.ToolSummary || p.child == nil && deferredCard(item)
+}
+
 type inspectorKey struct {
 	name, text, args, details, task, reason string
 	running, failed, result                 bool
@@ -114,7 +119,7 @@ func (m *Model) inspectorItem(p *toolInspector) (view.Item, string, bool) {
 		}
 		it = items[i]
 	}
-	if !render.IsTool(it.Role) {
+	if !render.IsTool(it.Role) || it.DeferredBytes > 0 && !deferredCard(&it) {
 		return view.Item{}, "", false
 	}
 	if p.task == "" || (p.child == nil && it.ToolSummary) {
@@ -192,7 +197,7 @@ func (m *Model) openInspector(t *tab, b render.Block) tea.Cmd {
 	m.dismissFooter(t)
 	m.side.tooltip = nil
 	t.dirty = true // the transcript reflows to the narrower pane
-	if cmd := m.loadToolDetails(t, m.inspector.itemID); cmd != nil {
+	if cmd := m.loadInspectorDetails(t); cmd != nil {
 		return cmd
 	}
 	return m.requestChild(m.inspector.child)
@@ -283,12 +288,17 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		p.offset = min(max(0, p.offset), bottom)
 		return p.rows
 	}
-	if item.ToolSummary {
+	if p.needsDetails(&item) {
 		p.cache, p.title, p.offset = inspectorKey{}, item.ToolName, 0
 		p.targets, p.liveSecond = nil, 0
+		target := historyTarget{m.cur.snapshot.ItemBase + p.sourceIndex, item.ID}
 		status := m.tr("Loading…", "加载中…")
-		if m.cur.historyFailed[historyTarget{m.cur.snapshot.ItemBase + p.sourceIndex, item.ID}] {
+		if m.cur.historyFailed[target] {
 			status = m.tr("Load failed · click to retry", "加载失败 · 点击重试")
+		} else if d := m.cur.deferred; !item.ToolSummary && (d == nil || !d.card || d.historyTarget != target) {
+			// A new projection replaced an already loaded detail. Don't
+			// download the entire batch again on every progress update.
+			status = m.tr("Click to load details", "点击加载详情")
 		}
 		p.rows = render.PlainRows([]string{clip(status, bodyWidth)})
 		return p.rows
@@ -562,8 +572,8 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 	if !m.inspectorContains(x, y) {
 		return nil
 	}
-	if item, _, ok := m.inspectedTool(); ok && item.ToolSummary {
-		return m.loadToolDetails(m.cur, m.inspector.itemID)
+	if item, _, ok := m.inspectedTool(); ok && m.inspector.needsDetails(&item) {
+		return m.loadInspectorDetails(m.cur)
 	}
 	if b, ok := m.displayTarget(x, y); ok {
 		return m.tapDisplay(b)

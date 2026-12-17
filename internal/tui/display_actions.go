@@ -18,7 +18,7 @@ func (m *Model) displayTarget(x, y int) (render.Block, bool) {
 	}
 	// A replacement may have retired the last frame's template targets
 	// between a mouse press and release, including while details load.
-	if item, _, ok := m.inspectedTool(); !ok || item.ToolSummary || item.Display == nil || item.Display.GenericDetail {
+	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || item.Display == nil || item.Display.GenericDetail {
 		return render.Block{}, false
 	}
 	left, width := m.inspectorContentBounds()

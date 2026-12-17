@@ -62,6 +62,12 @@ func hasDisplayCard(d *view.ToolDisplay) bool {
 	return d != nil && (len(d.Title)+len(d.Badge)+len(d.Blocks) != 0 || d.Timer != nil)
 }
 
+// HasToolCard reports whether the projection can supply the transcript card
+// without the native payload. A detail-only projection cannot.
+func HasToolCard(item *view.Item) bool {
+	return IsTool(item.Role) && hasDisplayCard(item.Display)
+}
+
 func displayLive(d *view.ToolDisplay) bool {
 	return d != nil && (liveTimer(d.Timer) || blocksLive(d.Blocks))
 }

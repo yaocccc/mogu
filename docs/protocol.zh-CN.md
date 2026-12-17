@@ -326,7 +326,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 **历史分页。** 不传 `maxBytes` 仍返回完整快照。若只需最近的条目，可发送 `{"session":"X","maxBytes":65536}`。预算针对编码后的对话条目，不包括元数据，也不是整条 WebSocket 消息的大小上限。快照的 `itemBase` 是首个返回条目的绝对索引，缺省为 0。旧 daemon 可能仍返回完整快照。
 
 - 滚动到已加载历史的顶部时，以当前起点作为右开边界 `before`，调用 `session.history`，参数为 `{session,before,revision,maxBytes}`。结果 `{revision,itemBase,items}` 覆盖紧邻的区间 `[itemBase,before)`。仅当会话、版本和边界仍匹配时才把这一页插到前面；版本过期会产生冲突，应丢弃旧页，不能混合版本。起点为 0 即已到头。
-- 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。
+- 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。`deferredBytes` 正是这些拼接字节的长度，包含其中完整的 `display`。启用 `toolDisplay` 时，工具的占位条目（包括完整视图超出详情上限的运行中工具）可带由原条目求出的紧凑 `display`，不含 `detail`。此时，条目的 `toolName` 和 `toolId` 能完整放入页预算时也会一并下发；放不下的标识直接省略，绝不截断，并优先保留卡片和条目 `id`。完整条目加载期间，有紧凑卡片时应以它替代已缓存的旧卡片。打开任务只能使用占位条目或完整条目自身的 `toolId`，不得从展示文本反推 ID 或工具名。没有紧凑卡片时，占位条目不带工具标识。
 - 分页订阅可再加 `"lazyToolDetails":true`（未传 `maxBytes` 时忽略），已结束的工具（包括有工具视图的工具）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具在分页预算内实时推送。单个工具条目过大时，替换补丁可同时包含其 `deferredBytes` 占位条目和后续条目。工具结束后，后续补丁会将其替换为摘要。仅在用户展开或查看详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。未传此字段的旧客户端仍收到完整条目。
 - 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
 

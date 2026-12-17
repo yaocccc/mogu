@@ -80,6 +80,9 @@ func (w *childPage) done() bool { return w.ended || w.fallback != "" || w.halted
 func (w *childPage) conversation() bool { return w != nil && w.fallback == "" }
 
 func (m *Model) newChildPage(t *tab, item view.Item, key string) *childPage {
+	if !render.IsTool(item.Role) || item.DeferredBytes > 0 && !deferredCard(&item) {
+		return nil
+	}
 	row, _ := render.DisplayChildRow(item.Display, key)
 	if row == nil {
 		return nil

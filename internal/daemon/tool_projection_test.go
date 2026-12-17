@@ -103,6 +103,59 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	require.That(t, card.ToolSummary && card.Display == nil && n+2 <= minHistoryBytes)
 }
 
+// Identity accompanies a deferred card only whole and within the budget; the
+// card and the original item ID take precedence over tool identifiers.
+func TestToolDisplayDeferredIdentity(t *testing.T) {
+	h := newHandle(&Server{}, "", "/fixture")
+	h.extensions.display.registry = displayRegistry(t)
+	big := strings.Repeat("i", 2*minHistoryBytes)
+	mid := strings.Repeat("m", 450)
+	for _, tc := range []struct {
+		id, toolID       string
+		wantID, wantTool bool
+		enabled, running bool
+		wantDisplay      bool
+	}{
+		{"item", "call", true, true, true, true, true},
+		{big, "call", false, true, true, true, true},
+		{"item", big, true, false, true, true, true},
+		{mid, mid, true, false, true, true, true},
+		{"item", "call", true, false, false, true, false},
+		{"item", "call", true, true, true, false, true},
+	} {
+		for _, text := range []string{strings.Repeat("x", 4000), strings.Repeat("<", 100<<10)} {
+			v := view.Item{ID: tc.id, ToolID: tc.toolID, ToolName: "inspect", Role: "tool", Running: tc.running, Details: json.RawMessage(`{"title":"T"}`), Text: text}
+			h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
+			h.itemSizes = nil
+			w := &transcriptWindow{budget: minHistoryBytes, toolDisplay: tc.enabled}
+			full := v
+			if tc.enabled {
+				full.Display = h.toolDisplay(v, false)
+			}
+			marker, n := h.windowItem(0, w.budget, w)
+			require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == len(marshal(full)), tc.wantID, len(text))
+			require.That(t, (marker.ID == v.ID) == tc.wantID && (marker.ID == "" || marker.ID == v.ID), "ID")
+			wantDisplay := tc.wantDisplay && (tc.running || full.Display != nil)
+			require.That(t, (marker.Display != nil) == wantDisplay && (marker.Display == nil || marker.Display.Detail == nil), "display", tc.running, len(text))
+			if wantDisplay {
+				require.That(t, marker.ToolName == v.ToolName && (marker.ToolID == v.ToolID) == tc.wantTool && (marker.ToolID == "" || marker.ToolID == v.ToolID), "tool identity")
+			} else {
+				require.That(t, marker.ToolName == "" && marker.ToolID == "", "unexpected identity")
+			}
+			var encoded []byte
+			for {
+				chunk, err := h.readItemChunk(w, proto.SessionItemChunkParams{Revision: 1, Offset: len(encoded)})
+				require.NoError(t, err)
+				encoded = append(encoded, chunk.Data...)
+				if chunk.Done {
+					break
+				}
+			}
+			require.That(t, bytes.Equal(encoded, marshal(full)) && h.snapshot.Items[0].Display == nil)
+		}
+	}
+}
+
 func TestToolDisplayTimelineDriverAndSize(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.extensions.display.registry = displayRegistry(t)

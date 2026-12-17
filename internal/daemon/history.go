@@ -131,6 +131,23 @@ func deferredItem(item view.Item, n, budget int) view.Item {
 	if v.Display != nil && len(marshal(v))+2 > budget {
 		v.Display = nil
 	}
+	if v.Display == nil {
+		return v
+	}
+	// Clients open tasks and title the card by tool identity. Add each whole
+	// identifier only if it fits; never truncate or derive one.
+	for _, f := range []struct {
+		dst *string
+		src string
+	}{{&v.ToolName, item.ToolName}, {&v.ToolID, item.ToolID}} {
+		if len(f.src) > budget {
+			continue
+		}
+		*f.dst = f.src
+		if len(marshal(v))+2 > budget {
+			*f.dst = ""
+		}
+	}
 	return v
 }
 
@@ -172,7 +189,8 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
 	if n+2 > budget {
-		if item.Display != nil {
+		// A running tool's card can fit even when its complete view did not.
+		if item.Display != nil || w.toolDisplay && item.Running && (item.Role == "tool" || item.Role == "toolResult") {
 			item.Display = h.toolDisplay(item, true)
 		}
 		item = deferredItem(item, n, budget)

@@ -42,11 +42,13 @@ func windowSubscription(session string) proto.SessionRef {
 // preserves the user's target, never a partial chunk from the old revision.
 type deferredIntent struct {
 	historyTarget
-	attempts              int
-	manual, tool, pending bool
-	revision              uint64
-	due                   time.Time
-	data                  []byte
+	attempts        int
+	manual, pending bool
+	summary         bool // completed tool; no advertised byte count
+	card            bool // projected running tool; exact DeferredBytes
+	revision        uint64
+	due             time.Time
+	data            []byte
 }
 
 func (d *deferredIntent) cancelRead() {
@@ -98,6 +100,10 @@ func (t *tab) toolExpanded(id string) bool {
 	return t.expanded
 }
 
+func deferredCard(it *view.Item) bool {
+	return it.DeferredBytes > 0 && it.Running && !it.ToolSummary && it.HistoryGap == "" && render.HasToolCard(it)
+}
+
 // Detail reads share the chunk cursor and revision retry policy with large
 // messages. Unlike a deferred marker, a tool requires an explicit open.
 func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
@@ -108,15 +114,29 @@ func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
 	return m.readHistoryItem(t, i)
 }
 
+// Expanding a live card only reveals its projection. Only the batch
+// inspector needs its full payload, never a child recording or a fold.
+func (m *Model) loadInspectorDetails(t *tab) tea.Cmd {
+	p := &m.inspector
+	if p.parent != nil || t != m.cur || !t.ready || m.conn == nil {
+		return nil
+	}
+	i, ok := t.toolIndex(p.itemID)
+	if !ok || !p.needsDetails(&t.snapshot.Items[i]) {
+		return nil
+	}
+	return m.readHistoryItem(t, i)
+}
+
 func (m *Model) readHistoryItem(t *tab, i int) tea.Cmd {
 	target := t.historyItem(i)
 	delete(t.historyFailed, target)
 	t.dirty = true
-	tool := t.snapshot.Items[i].ToolSummary
-	if tool && t.deferred != nil && t.deferred.manual {
-		return nil // already reading; pollDeferred services other open cards next
+	summary, card := t.snapshot.Items[i].ToolSummary, deferredCard(&t.snapshot.Items[i])
+	if d := t.deferred; d != nil && d.manual && (summary || card && d.card && d.historyTarget == target) {
+		return nil // already reading; pollDeferred services other open summaries next
 	}
-	t.deferred = &deferredIntent{historyTarget: target, manual: true, tool: tool, revision: t.snapshot.Revision}
+	t.deferred = &deferredIntent{historyTarget: target, manual: true, summary: summary, card: card, revision: t.snapshot.Revision}
 	return m.startDeferred(t)
 }
 
@@ -219,8 +239,22 @@ func (d *deferredIntent) matches(s *proto.Snapshot) bool {
 	if i < 0 || i >= len(s.Items) || d.id == "" && d.revision != s.Revision {
 		return false
 	}
-	it := s.Items[i]
-	return it.ID == d.id && it.ToolSummary == d.tool && (d.tool || it.DeferredBytes > 0)
+	it := &s.Items[i]
+	if it.ID != d.id || it.ToolSummary != d.summary {
+		return false
+	}
+	if d.summary {
+		return it.DeferredBytes == 0 && !it.Running
+	}
+	return it.DeferredBytes > 0 && deferredCard(it) == d.card
+}
+
+// IDs can be omitted for budget reasons. Only restore data matching the
+// identity and execution state that the current projection did supply.
+func matchesRunningCard(card, item *view.Item) bool {
+	return item.Role == card.Role && item.Running && item.Error == card.Error && item.HasResult == card.HasResult &&
+		item.Source == card.Source && item.SegmentID == card.SegmentID && item.HistoryGap == "" &&
+		(card.ToolID == "" || item.ToolID == card.ToolID) && (card.ToolName == "" || item.ToolName == card.ToolName)
 }
 
 // Keep the intent, never the partial bytes, across revision changes. This is
@@ -235,9 +269,16 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 		return nil
 	}
 	d := t.deferred
-	if d != nil && d.tool {
+	if d != nil && (d.summary || d.card) {
 		id := summaryID(d.id, d.index)
-		if !t.toolExpanded(id) && (m.inspector.tabID != t.id || m.inspector.itemID != id) {
+		p := &m.inspector
+		needed := p.tabID == t.id && p.itemID == id
+		if d.card {
+			needed = needed && p.child == nil && p.parent == nil
+		} else {
+			needed = needed || t.toolExpanded(id)
+		}
+		if !needed {
 			// Closing the last consumer stops the next chunk or quiet retry.
 			t.deferred, d, t.dirty = nil, nil, true
 		}
@@ -318,13 +359,13 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	} else {
 		p, err := decode[proto.SessionItemChunk](raw)
 		i := d.index - t.snapshot.ItemBase
-		if err != nil || p.Revision != d.revision || i < 0 || i >= len(t.snapshot.Items) || len(p.Data) == 0 || p.Next != len(d.data)+len(p.Data) {
+		if err != nil || p.Revision != d.revision || i < 0 || !d.matches(&t.snapshot) || len(p.Data) == 0 || p.Next != len(d.data)+len(p.Data) {
 			return t.failHistoryTarget()
 		}
 		placeholder := t.snapshot.Items[i]
 		if placeholder.ToolSummary {
 			// No advertised total. Bound accumulation to the full message limit.
-			if !d.tool || p.Next > 128<<20 {
+			if p.Next > 128<<20 {
 				return t.failHistoryTarget()
 			}
 		} else if p.Next > placeholder.DeferredBytes || p.Done != (p.Next == placeholder.DeferredBytes) {
@@ -342,8 +383,16 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		item, err := decode[view.Item](d.data)
 		// An unusually large ID can itself be omitted from the marker.
 		if err != nil || item.DeferredBytes != 0 || item.ToolSummary || placeholder.ID != "" && item.ID != placeholder.ID ||
-			placeholder.ToolSummary && (item.Role != placeholder.Role || item.Running || placeholder.ToolID != "" && item.ToolID != placeholder.ToolID) {
+			placeholder.ToolSummary && (item.Role != placeholder.Role || item.Running || placeholder.ToolID != "" && item.ToolID != placeholder.ToolID) ||
+			d.card && !matchesRunningCard(&placeholder, &item) {
 			return t.failHistoryTarget()
+		}
+		if d.card && item.Display == nil {
+			// The detail projection may itself exceed its budget. Keep this
+			// revision's card, but inspect the actual native payload.
+			card := *placeholder.Display
+			card.GenericDetail = true
+			item.Display = &card
 		}
 		item.Freeze()
 		t.captureHistoryAnchor()
@@ -351,7 +400,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		if t.historyAnchor != nil && t.historyAnchor.id == marker {
 			t.historyAnchor.id = item.ID
 		}
-		if placeholder.ToolSummary && placeholder.ID == "" {
+		if (placeholder.ToolSummary || d.card) && placeholder.ID == "" {
 			// Preserve the open inspector, card and group when restoring a clipped ID.
 			if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID == marker && placeholder.Display != nil {
 				p.itemID = item.ID
@@ -430,7 +479,7 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 			if t.toolExpanded(it.ID) {
 				if t.historyFailed[target] {
 					it.Text = m.tr("Load failed · reopen to retry", "加载失败 · 重新展开以重试")
-				} else if d := t.deferred; d != nil && d.tool && d.historyTarget == target {
+				} else if d := t.deferred; d != nil && d.summary && d.historyTarget == target {
 					it.Text = m.tr("Loading…", "加载中…")
 				}
 			}
@@ -438,7 +487,14 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 				continue
 			}
 		}
-		if it.DeferredBytes > 0 {
+		if deferredCard(src) {
+			// This revision already contains the complete card. Keep the wire
+			// placeholder intact and out of the viewport-driven chunk reader.
+			if it.ID != "" {
+				continue
+			}
+			it.ID = markerID(target.index)
+		} else if it.DeferredBytes > 0 {
 			t.hasHistoryMarkers = true
 			if last := t.historyTail; last != nil && last.historyTarget == target {
 				insert(i, last.item)
