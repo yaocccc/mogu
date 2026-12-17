@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	rw "github.com/mattn/go-runewidth"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -86,7 +87,12 @@ func TestScrollPastWideWordAndSpace(t *testing.T) {
 	e.SetValue("中𝟙x𝟙♥️x♥️ 🇨🇳🇨🇳\na\nb\nc")
 	e.Resize(10, 1)
 	e.Scroll(-100)
-	if got := e.Area.ScrollYOffset(); got != 0 || e.Area.Line() != 0 || e.Area.Column() != 7 {
+	// Narrow ♥ makes Bubbles add an unreachable blank row before the word+space.
+	want := 0
+	if rw.RuneWidth('♥') == 1 {
+		want = 1
+	}
+	if got := e.Area.ScrollYOffset(); got != want || e.Area.Line() != 0 || e.Area.Column() != 7 {
 		t.Fatalf("offset %d, caret %d:%d", got, e.Area.Line(), e.Area.Column())
 	}
 	_ = e.View()
