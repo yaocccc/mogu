@@ -21,6 +21,39 @@ func panelPlugin(t *testing.T, setup string) *Manager {
 	return m
 }
 
+func TestResultSettersExpireBeforeRender(t *testing.T) {
+	for _, setter := range []string{"notify", "set_editor"} {
+		t.Run(setter, func(t *testing.T) {
+			m := panelPlugin(t, `
+				local saved
+				local function start(c)
+					saved=c
+					c:notify("notice")
+					c:set_editor("draft")
+				end
+				m.command("start",start)
+				m.action("click",start)
+				m.command("next",function(c) local old=saved; saved=nil; old:`+setter+`("late") end)
+				m.command("ok",function(c) saved=nil; c:notify("fresh") end)
+				m.dashboard.register("card",{title="Card",render=function()
+					if saved then saved:`+setter+`("render") end
+					return {text="open",actions={{text="click",label="Run",action="click"}}}
+				end})`)
+			card := m.Cards()[0]
+			if got, err := m.Run(t.Context(), "demo.start", ""); err == nil || got != (Result{}) {
+				t.Errorf("retained command write: %+v, %v", got, err)
+			}
+			if got, err := m.Act(t.Context(), card.ID, card.Actions[0].ID); err == nil || got != (Result{}) {
+				t.Errorf("retained action write: %+v, %v", got, err)
+			}
+			if got, err := m.Run(t.Context(), "demo.next", ""); err == nil || got != (Result{}) {
+				t.Errorf("write from a later job: %+v, %v", got, err)
+			}
+			run(t, m, "demo.ok", "", Result{Notify: "fresh"})
+		})
+	}
+}
+
 func TestPanelSnapshotOptIn(t *testing.T) {
 	m := panelPlugin(t, `
 		local function plain(c)

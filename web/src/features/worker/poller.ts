@@ -174,6 +174,7 @@ export class TranscriptPoller {
 
   private apply(v: WorkerTranscript): void {
     const s = this.state
+    s.paused = false
     if (s.id && v.id !== s.id) return this.retire(STALE)
     if (!s.id && typeof v.id === 'string') s.id = v.id
     if (v.unchanged) {
@@ -188,6 +189,13 @@ export class TranscriptPoller {
 
   private failed(e: unknown): void {
     const code = errorCode(e)
+    // A local timeout can leave the socket open. This read is idempotent;
+    // a disconnect or changed binding cancels the timer via stop().
+    if (code === Codes.Unknown && isMoguError(e) && e.local) {
+      this.state.paused = true
+      this.next()
+      return
+    }
     // Offline or a lost reply: not a property of the recording. Pause; the
     // page resumes once connected again.
     if (code === LocalCodes.NotConnected || code === Codes.Unknown || !isMoguError(e)) {

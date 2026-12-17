@@ -74,7 +74,7 @@ func TestWordMultilineAndUnicodeSafety(t *testing.T) {
 	if e.Area.Line() != 0 || e.Area.Column() != 0 {
 		t.Fatal(e.snapshot())
 	}
-	for _, text := range []string{"中文路径/你好", "hello-e\u0301", "foo-👨‍👩‍👧‍👦", "你好 世界", "é\u0301—世界"} {
+	for _, text := range []string{"中文路径/你好", "hello-e\u0301", "foo-👨‍👩‍👧‍👦", "你好 世界", "é\u0301—世界", "\u06001א", "a\u0600中ई"} {
 		boundaries := map[int]bool{0: true}
 		g := uniseg.NewGraphemes(text)
 		n := 0
@@ -91,6 +91,20 @@ func TestWordMultilineAndUnicodeSafety(t *testing.T) {
 			next := piWordBoundary(text, pos, true)
 			require.Thatf(t, next < pos && boundaries[next], "%q backward %d -> %d splits grapheme/no progress", text, pos, next)
 			pos = next
+		}
+	}
+}
+
+func TestDeleteWordKeepsPrependWithBase(t *testing.T) {
+	for _, direction := range []string{"Backward", "Forward"} {
+		e := editor()
+		e.SetValue("\u06001")
+		if direction == "Forward" {
+			press(&e, "tui.editor.cursorLineStart")
+		}
+		press(&e, "tui.editor.deleteWord"+direction)
+		if got := e.Value(); got != "" {
+			t.Errorf("%s left part of a cluster: %q", direction, got)
 		}
 	}
 }

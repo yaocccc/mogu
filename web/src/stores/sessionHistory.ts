@@ -12,14 +12,17 @@ export const historyRead = shallowRef<{ tab: string; index?: number } | null>(nu
 // Reading back can use a larger page without enlarging the live subscription.
 const olderPageBytes = 256 * 1024
 const quietMs = 350
+const pageWaitMs = 700
 const maxAttempts = 4
 // Only the mounted transcript supplies candidates, in distance-to-center order.
 interface Candidate { index?: number; key: string }
 let nearby: Candidate[] = []
 let retry: Candidate | undefined
-const attempts = new Map<string, number>()
+let attempts = new Map<string, number>()
 const failures = reactive(new Set<string>())
-let timer: ReturnType<typeof setTimeout> | undefined
+let quietTimer: ReturnType<typeof setTimeout> | undefined
+let pageTimer: ReturnType<typeof setTimeout> | undefined
+let pageProbes = 0
 let epoch = 0
 
 function keyFor(tab: Tab, index?: number): string {
@@ -35,17 +38,29 @@ export function historyFailed(tab: Tab, index?: number) {
 function ready(tab?: Tab | null): tab is Tab {
   return !!tab && tab === activeTab.value && !!tab.session && !!tab.snapshot && tab.phase === 'ready' && connection.state === 'open'
 }
-function candidate(tab: Tab) {
-  return [retry, ...nearby].find(c => c && c.key === keyFor(tab, c.index) && !failures.has(c.key))
+function candidate(tab: Tab, pageOnly = false) {
+  return [retry, ...nearby].find(c => c && (!pageOnly || c.index === undefined) &&
+    c.key === keyFor(tab, c.index) && !failures.has(c.key))
 }
 function schedule() {
   const tab = activeTab.value
-  if (!ready(tab) || timer !== undefined || historyRead.value || !candidate(tab)) return
-  timer = setTimeout(() => {
-    timer = undefined
-    const c = candidate(tab)
-    if (ready(tab) && c && !historyRead.value) void run(tab, c)
-  }, quietMs)
+  if (!ready(tab) || historyRead.value) return
+  function start(pageOnly: boolean) {
+    if (!ready(tab) || historyRead.value) return
+    const c = candidate(tab, pageOnly)
+    if (c) void run(tab, c, pageOnly)
+  }
+  if (quietTimer === undefined && candidate(tab)) {
+    quietTimer = setTimeout(() => { quietTimer = undefined; start(false) }, quietMs)
+  }
+  // A single page can fit between patches. Don't let a stream keep moving
+  // its deadline, but still require quiet before starting multi-chunk reads.
+  // After repeated stream probes, wait for quiet without requiring a manual retry.
+  if (pageProbes >= maxAttempts || !candidate(tab, true)) {
+    clearTimeout(pageTimer); pageTimer = undefined
+  } else if (pageTimer === undefined) {
+    pageTimer = setTimeout(() => { pageTimer = undefined; start(true) }, pageWaitMs)
+  }
 }
 
 export function historyViewport(tab: Tab, indices: number[], top: boolean) {
@@ -55,24 +70,33 @@ export function historyViewport(tab: Tab, indices: number[], top: boolean) {
   if (top && page) nearby.push({ key: page })
   schedule()
 }
-function stopTimer() { clearTimeout(timer); timer = undefined }
+function stopTimers() {
+  clearTimeout(quietTimer); quietTimer = undefined
+  clearTimeout(pageTimer); pageTimer = undefined
+}
 watch([activeTab, () => activeTab.value?.phase, () => activeTab.value?.session, () => connection.generation, () => connection.state], () => {
   epoch++
-  stopTimer()
+  stopTimers()
   nearby = []; retry = undefined
-  attempts.clear(); failures.clear()
+  pageProbes = 0
+  attempts = new Map(); failures.clear()
 }, { flush: 'sync' })
-// Streamed revisions postpone reads until quiet. A stub without an id cannot
-// safely be identified across revisions (including an explicit retry).
+// A stub without an id cannot safely be identified across revisions.
 watch(() => activeTab.value?.snapshot, () => {
   epoch++
-  stopTimer()
+  clearTimeout(quietTimer); quietTimer = undefined
   schedule()
 }, { flush: 'sync' })
 
-async function run(tab: Tab, c: Candidate): Promise<boolean> {
-  attempts.set(c.key, (attempts.get(c.key) ?? 0) + 1)
+async function run(tab: Tab, c: Candidate, probe = false): Promise<boolean> {
   if (!ready(tab) || historyRead.value || !tab.snapshot) return false
+  stopTimers()
+  // A patch can overtake even a quiet read. Only stream probes have a
+  // separate allowance, and a late conflict belongs to the old subscription.
+  const budget = attempts
+  const countAttempt = () => budget.set(c.key, (budget.get(c.key) ?? 0) + 1)
+  if (probe) pageProbes++
+  else countAttempt()
   const snap = tab.snapshot
   const op = { tab: tab.id, index: c.index }
   historyRead.value = op
@@ -84,10 +108,13 @@ async function run(tab: Tab, c: Candidate): Promise<boolean> {
     // Layout may have changed completely. Wait for a fresh measurement.
     nearby = []; retry = undefined
     attempts.delete(c.key)
+    if (c.index === undefined) pageProbes = 0
     tab.snapshot = markRaw(result)
     return true
   } catch (err) {
-    if (current() && errorCode(err) !== Codes.Conflict) failures.add(c.key)
+    if (errorCode(err) === Codes.Conflict) {
+      if (probe) countAttempt()
+    } else if (current()) failures.add(c.key)
     return false
   } finally {
     historyRead.value = null
@@ -122,8 +149,8 @@ async function readWindow(session: string, snap: Snapshot, index: number | undef
 function manual(tab: Tab, index?: number): Promise<boolean> {
   const key = keyFor(tab, index)
   if (!ready(tab) || !key || historyRead.value) return Promise.resolve(false)
-  stopTimer()
   failures.delete(key); attempts.delete(key)
+  if (index === undefined) pageProbes = 0
   retry = { key, index }
   return run(tab, retry)
 }

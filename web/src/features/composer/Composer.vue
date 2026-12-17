@@ -3,14 +3,14 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, isBusy, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
-import { busyIntent, nextTurnChoice, submit } from './actions'
+import { busyIntent, nextTurnChoice, submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -18,7 +18,7 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalByte
 import { isOnline } from './models'
 import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
-import { attachmentsOf, composer, loadCommands, updateImages } from './state'
+import { attachmentKey, attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey, routed } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
@@ -372,20 +372,32 @@ function onKey(e: KeyboardEvent) {
 
 // ---- images ----
 
-async function addFiles(list: File[]) {
+// Keep paste order, but never let an old read recreate a closed or replaced draft.
+let adding = Promise.resolve()
+function addFiles(list: File[]) {
   const tab = props.tab
   if (!tab || readOnly.value || !list.length) return
+  const key = attachmentKey(tab)
+  const run = adding.then(() => addImages(tab, key, list))
+  adding = run.catch(() => {})
+  return run
+}
+async function addImages(tab: Tab, key: string, list: File[]) {
+  const current = () => getTab(tab.id) === tab && attachmentKey(tab) === key
+  if (!current()) return
   for (const f of list) {
-    const cur = attachmentsOf(tab.id)
-    const r = await readImage(f, totalBytes(cur))
+    const r = await readImage(f, 0)
+    if (!current()) return
     if (!r.ok) {
-      if (r.reason === 'size') toast('warning', t('Images are limited to 8 MiB in total', '图片总大小不能超过 8 MiB'))
-      else if (r.reason === 'type') toast('warning', t('Only PNG, JPEG, GIF and WebP images can be attached', '只能附加 PNG、JPEG、GIF 或 WebP 图片'))
+      if (r.reason === 'size') return warnImageLimit()
+      if (r.reason === 'type') toast('warning', t('Only PNG, JPEG, GIF and WebP images can be attached', '只能附加 PNG、JPEG、GIF 或 WebP 图片'))
       else toast('error', t('Cannot read the image', '无法读取图片'))
-      if (r.reason === 'size') break
       continue
     }
-    updateImages(tab, [...attachmentsOf(tab.id), r.attachment])
+    // Queue returns and removals can change the available space during the read.
+    const cur = attachmentsOf(tab.id)
+    if (totalBytes(cur) + r.attachment.size > MAX_IMAGE_BYTES) return warnImageLimit()
+    updateImages(tab, [...cur, r.attachment])
   }
 }
 

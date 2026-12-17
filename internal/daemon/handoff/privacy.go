@@ -14,6 +14,7 @@ var credentialField = regexp.MustCompile(`(?i)(?:` + credentialName + `["']?[ \t
 var credentialToken = regexp.MustCompile(`\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[a-zA-Z0-9_]{10,}|xox[baprs]-[a-zA-Z0-9-]{10,})`)
 var privateBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`)
 var urlWithUser = regexp.MustCompile(`://[^\s/]+@`)
+var joinLines = strings.NewReplacer("\\\r\n", "", "\\\n", "")
 
 // Short options are command-specific. For example, ssh -p takes a port.
 var passwordCommand = regexp.MustCompile(`(?i)\b(?:mysql|mysqldump|mariadb|sshpass|redis-cli|mongosh|mongodump)\b`)
@@ -47,6 +48,14 @@ func ExportText(role, value string) (string, bool, bool, error) {
 		return "", false, false, nil
 	}
 	text, ok, required, err := exportText(role, value, true)
+	// A continuation can split the field name, option or token itself.
+	// Check the joined spelling without changing the exported formatting.
+	if err == nil && (strings.Contains(value, "\\\n") || strings.Contains(value, "\\\r\n")) {
+		joined, _, _, check := exportText(role, joinLines.Replace(value), true)
+		if check != nil || joined != joinLines.Replace(text) {
+			err = UnsafeCredentials
+		}
+	}
 	if err == UnsafeCredentials {
 		// An ambiguous carrier must never expose a fragment or abort a send.
 		return "[redacted]", true, required, nil
@@ -58,28 +67,38 @@ func maskValues(s string, removed *[]string) (string, error) {
 	if strings.Contains(s, "-----BEGIN") {
 		s = privateBlock.ReplaceAllString(s, "[redacted]")
 	}
-	if urlWithUser.MatchString(s) {
+	if strings.Contains(s, "://") && urlWithUser.MatchString(s) {
 		return "", UnsafeCredentials
 	}
 	var out strings.Builder
-	for len(s) > 0 {
-		line, rest, more := strings.Cut(s, "\n")
+	start, copied := 0, 0
+	for line := range strings.SplitSeq(s, "\n") {
 		masked, err := maskLine(line, removed)
 		if err != nil {
 			return "", err
 		}
-		out.WriteString(masked)
-		if !more {
-			break
+		if masked != line {
+			if copied == 0 {
+				out.Grow(len(s) - len(line) + len(masked))
+			}
+			out.WriteString(s[copied:start])
+			out.WriteString(masked)
+			copied = start + len(line)
 		}
-		out.WriteByte('\n')
-		s = rest
+		start += len(line) + 1
 	}
-	return credentialToken.ReplaceAllString(out.String(), "[redacted]"), nil
+	if copied > 0 {
+		out.WriteString(s[copied:])
+		s = out.String()
+	}
+	if credentialToken.MatchString(s) {
+		s = credentialToken.ReplaceAllString(s, "[redacted]")
+	}
+	return s, nil
 }
 
 func maskLine(s string, removed *[]string) (string, error) {
-	command := passwordCommand.MatchString(s)
+	command := strings.Contains(s, "-") && passwordCommand.MatchString(s)
 	var out strings.Builder
 	for {
 		loc := credentialField.FindStringIndex(s)
@@ -127,6 +146,11 @@ func maskLine(s string, removed *[]string) (string, error) {
 			return "", UnsafeCredentials
 		}
 		secret := s[:end]
+		// An escaped delimiter (including a newline) can leave the rest
+		// of the credential outside the apparent value.
+		if (len(secret)-len(strings.TrimRight(secret, "\\")))%2 != 0 {
+			return "", UnsafeCredentials
+		}
 		if secret[0] == '"' || secret[0] == '\'' || secret[0] == '`' {
 			out.WriteByte(secret[0])
 			out.WriteString("[redacted]")

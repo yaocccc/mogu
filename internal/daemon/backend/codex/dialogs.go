@@ -122,7 +122,9 @@ func (b *binding) request(ev rpc.Event) bool {
 		ctx, cancel := ioctx()
 		defer cancel()
 		e = ev.Request.Reject(ctx, -32601)
-		return e == nil || errors.Is(e, rpc.ErrStale)
+		// A disconnected writer cannot answer a queued request. Keep
+		// draining its tail, but never mask a partial write (ErrUnknown).
+		return e == nil || errors.Is(e, rpc.ErrStale) || e == rpc.ErrClosed && b.c.Err() == rpc.ErrClosed
 	}
 	placeholder := ""
 	if len(q.form) > 0 {
@@ -240,6 +242,13 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 		return driver.ErrNotFound
 	}
+	// Keep the native deadline through the event fence, write gate and
+	// actual pipe write. The expiry handler still needs to send a denial.
+	if !cancelled {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, d.deadline)
+		defer cancel()
+	}
 	check := func() error {
 		if !current() {
 			return driver.ErrNotFound
@@ -258,14 +267,6 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if d.scope != nil && !cancelled && confirmed != nil && *confirmed {
 		for {
 			if e = b.drain(ctx); e != nil {
-				// No attempt has consumed this occurrence (even after a
-				// previous fence mismatch). Cancellation isn't ambiguous.
-				if ctx.Err() != nil {
-					if !current() || !d.req.Pending() {
-						return driver.ErrNotFound
-					}
-					return errors.Join(driver.ErrAnswerNotWritten, ctx.Err())
-				}
 				break
 			}
 			b.mu.Lock()
@@ -282,7 +283,12 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if errors.Is(e, rpc.ErrStale) || errors.Is(e, driver.ErrNotFound) {
 		return driver.ErrNotFound
 	}
-	if e != nil && ctx.Err() != nil && errors.Is(e, ctx.Err()) && current() && d.req.Pending() && time.Now().Before(d.deadline) {
+	// The drain and gate can return a context error before a write.
+	// Once a pipe write starts, the transport reports a transport error.
+	if e != nil && ctx.Err() != nil && errors.Is(e, ctx.Err()) {
+		if !current() || !d.req.Pending() || !time.Now().Before(d.deadline) {
+			return driver.ErrNotFound
+		}
 		return errors.Join(driver.ErrAnswerNotWritten, e)
 	}
 	if e != nil {

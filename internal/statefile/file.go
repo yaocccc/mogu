@@ -13,10 +13,26 @@ import (
 
 // WriteOptions describes a temporary file in the destination directory.
 // CreateTemp starts at 0600 before umask. ExactMode sets 0600 explicitly.
+// Sync flushes both the data and its publication under the final name.
 type WriteOptions struct {
 	Pattern   string
 	ExactMode bool
 	Sync      bool
+}
+
+var ErrTooLarge = errors.New("encoded JSON exceeds file size limit")
+
+// WriteJSON checks the same byte limit as the reader, including indentation,
+// escaped characters and the final newline, before creating a temporary file.
+func (o WriteOptions) WriteJSON(path string, limit int, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(data) >= limit {
+		return ErrTooLarge
+	}
+	return o.Write(path, append(data, '\n'))
 }
 
 func (o WriteOptions) Write(path string, data []byte) error {
@@ -37,7 +53,12 @@ func (o WriteOptions) replace(ctx context.Context, path string, write func(*os.F
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	name := f.Name()
+	defer func() {
+		if name != "" {
+			_ = os.Remove(name)
+		}
+	}()
 	if o.ExactMode {
 		err = f.Chmod(0600)
 	}
@@ -56,7 +77,15 @@ func (o WriteOptions) replace(ctx context.Context, path string, write func(*os.F
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if o.Sync {
+		err = renameSynced(name, path)
+	} else {
+		err = os.Rename(name, path)
+	}
+	if err == nil {
+		name = ""
+	}
+	return err
 }
 
 // ReadJSON reads a regular file with a bounded size. The opened file must

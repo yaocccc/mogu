@@ -3,7 +3,9 @@
 package rpc
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -15,6 +17,38 @@ import (
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestNaturalExitWithHeldStdout(t *testing.T) {
+	p := sandbox(t)
+	p.open(t)
+	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/1", p.c.cmd.Process.Pid), os.O_WRONLY, 0)
+	require.NoError(t, err)
+	defer held.Close()
+	checkExitTail(t, p.c)
+}
+
+func TestNaturalExitStopsNewWritesDuringDrain(t *testing.T) {
+	p := sandbox(t)
+	p.open(t)
+	pid := p.c.cmd.Process.Pid
+	// A helper can inherit both sides. A successful new write would then
+	// reach it after the actual server exited.
+	for fd, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
+		held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/%d", pid, fd), flag, 0)
+		require.NoError(t, err)
+		defer held.Close()
+	}
+	p.call(t, "fixture/final", nil)
+	observeExit(p.c)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for p.c.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	written, err := p.c.Call(ctx, "fixture/hold", nil, nil)
+	require.That(t, !written && errors.Is(err, ErrClosed), "wrote to inherited stdin", written, err)
+}
 
 // The fixture's child inherits stdout and a file lock. EOF would hang after
 // leader exit. Assert actual lock release, not just a signalled process ID.

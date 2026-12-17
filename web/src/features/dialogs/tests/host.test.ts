@@ -279,6 +279,28 @@ describe('questionnaire card', () => {
     expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', value: TUI_VECTOR })
   })
 
+  it('keeps a typed answer per question while visiting other questions', async () => {
+    const { host, open, sock } = await setup()
+    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    await host.find('[data-testid="quest-row-1"]').trigger('click') // blue
+    await host.find('[data-testid="quest-row-0"]').trigger('click') // check cat
+    await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own
+    await host.find('[data-testid="quest-input"]').setValue('hams')
+    await host.find('[data-testid="quest-tab-0"]').trigger('click')
+    expect(host.text()).toContain('Favourite colour?')
+    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
+    await host.find('[data-testid="quest-tab-1"]').trigger('click')
+    await nextTick()
+    const field = host.find('[data-testid="quest-input"]')
+    expect(document.activeElement).toBe(field.element)
+    expect((field.element as HTMLInputElement).value).toBe('hams')
+    await field.setValue('hamster')
+    await host.find('form').trigger('submit')
+    await host.find('[data-testid="quest-submit"]').trigger('click')
+    await host.find('[data-testid="quest-submit"]').trigger('click')
+    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', value: TUI_VECTOR })
+  })
+
   it('falls back to a plain input for a malformed payload', async () => {
     const { host, open, sock } = await setup()
     await open('h1', [{ id: 'bad', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: '{', created: 1 }])
@@ -290,6 +312,18 @@ describe('questionnaire card', () => {
 })
 
 describe('questionnaire keys', () => {
+  it('returns focus to the selected row without reopening a cancelled input', async () => {
+    const { host, open } = await setup()
+    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    await host.get('[data-testid="quest-row-1"]').trigger('click')
+    await host.get('[data-testid="quest-row-2"]').trigger('click')
+    await host.get('[data-testid="quest-input"]').setValue('discard')
+    await host.get('form button[type="button"]').trigger('click')
+    await nextTick()
+    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(host.get('[data-testid="quest-row-2"]').element)
+  })
+
   it('Enter in the answer field only saves the answer', async () => {
     const { host, open, sock } = await setup()
     const placeholder = JSON.stringify({ questions: [{ question: 'A?', options: ['x'] }, { question: 'B?', options: ['y', 'z'], multiSelect: true }] })
@@ -299,6 +333,8 @@ describe('questionnaire keys', () => {
     const field = host.find('[data-testid="quest-input"]')
     await field.setValue('w')
     await field.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+    expect(document.activeElement).toBe(host.get('[data-testid="quest-row-0"]').element)
     // Still on B with the custom answer checked, not submitted.
     expect(host.text()).toContain('B?')
     expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)

@@ -111,25 +111,55 @@ type page[T any] struct {
 }
 
 func pages[T any](ctx context.Context, c *rpc.Client, method string, p map[string]any, visit func(T) error) error {
-	seen := map[string]bool{}
-	for n := 0; n < 4096; n++ {
-		var r page[T]
-		if _, e := c.Call(ctx, method, p, &r); e != nil {
-			return e
+	return walkPages(p, visit, func(r *page[T]) error {
+		_, err := c.Call(ctx, method, p, r)
+		return err
+	})
+}
+
+// Unlike discovery, history and exclusion require an unambiguous page and
+// explicit end-of-list (nextCursor: null), including on empty pages.
+func verifiedPages[T any](ctx context.Context, c *rpc.Client, method string, p map[string]any, visit func(T) error) error {
+	return walkPages(p, visit, func(r *page[T]) error {
+		var raw json.RawMessage
+		if _, err := c.Call(ctx, method, p, &raw); err != nil {
+			return err
 		}
-		if r.Data == nil {
+		var result struct {
+			Data       []T
+			NextCursor json.RawMessage
+		}
+		if err := native.DecodeUnique(ctx, raw, &result); err != nil {
+			if errors.Is(err, driver.ErrHistory) {
+				return rpc.ErrProtocol
+			}
+			return err
+		}
+		r.Data = result.Data
+		if string(result.NextCursor) != "null" && (json.Unmarshal(result.NextCursor, &r.NextCursor) != nil || r.NextCursor == "") {
+			return rpc.ErrProtocol
+		}
+		return nil
+	})
+}
+
+func walkPages[T any](p map[string]any, visit func(T) error, read func(*page[T]) error) error {
+	seen := map[string]bool{}
+	for len(seen) < 4096 {
+		var r page[T]
+		if err := read(&r); err != nil {
+			return err
+		}
+		if r.Data == nil || r.NextCursor != "" && (!valid(r.NextCursor) || seen[r.NextCursor]) {
 			return rpc.ErrProtocol
 		}
 		for _, v := range r.Data {
-			if e := visit(v); e != nil {
-				return e
+			if err := visit(v); err != nil {
+				return err
 			}
 		}
 		if r.NextCursor == "" {
 			return nil
-		}
-		if !valid(r.NextCursor) || seen[r.NextCursor] {
-			return rpc.ErrProtocol
 		}
 		seen[r.NextCursor] = true
 		p["cursor"] = r.NextCursor

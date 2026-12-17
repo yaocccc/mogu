@@ -157,7 +157,12 @@ func (h *handle) windowItem(index, budget int, lazy bool) (view.Item, int) {
 	if lazy && summarizeTool(item) {
 		return toolSummary(item, budget)
 	}
-	return item, h.itemSize(index)
+	n := h.itemSize(index)
+	if n+2 > budget {
+		item = deferredItem(item, n, budget)
+		n = len(marshal(item))
+	}
+	return item, n
 }
 
 func (h *handle) historySlice(before, budget, limit int, lazy bool) proto.SessionHistoryPage {
@@ -166,10 +171,6 @@ func (h *handle) historySlice(before, budget, limit int, lazy bool) proto.Sessio
 	for page.ItemBase > 0 && len(page.Items) < limit {
 		i := page.ItemBase - 1
 		item, n := h.windowItem(i, budget, lazy)
-		if n+2 > budget {
-			item = deferredItem(item, n, budget)
-			n = len(marshal(item))
-		}
 		if len(page.Items) > 0 {
 			used++
 		} // comma
@@ -281,17 +282,33 @@ func (h *handle) subscriptionMeta(p *peer) proto.SessionMeta {
 // Legacy peers get the original event. Encode it lazily: a large replacement
 // should never need serializing in full just to send window subscribers a reset.
 func (h *handle) emitPatch(patch proto.Patch) {
+	// Only share within this revision. Deltas depend on which complete tail
+	// the peer received; the encoded event also depends on metadata visibility.
+	type windowKey struct {
+		budget, tailEnd int
+		tailID          string
+		lazy            bool
+		visibility      metaVisibility
+	}
+	type windowResult struct {
+		msg     outgoing
+		tailEnd int
+		tailID  string
+	}
+	var shared map[windowKey]windowResult
+	if len(h.subs) > 1 && (patch.Items != nil || len(patch.Deltas) != 0) {
+		shared = make(map[windowKey]windowResult)
+	}
 	var frames [metaVariants]outgoing
 	var reset outgoing
 	var checkedFull, tooLarge bool
 	for peer, w := range h.subs {
-		p, frame := patch, &frames[0]
+		p := patch
+		var v metaVisibility
 		if p.Meta != nil {
-			if v := h.metaVisibility(peer); v != 0 {
-				m := h.projectMeta(*p.Meta, v)
-				p.Meta, frame = &m, &frames[v]
-			}
+			v = h.metaVisibility(peer)
 		}
+		frame := &frames[v]
 		if w == nil && h.segmented() && (p.Items != nil || len(p.Deltas) != 0) {
 			if !checkedFull {
 				tooLarge = !h.fullTimelineFits()
@@ -303,87 +320,68 @@ func (h *handle) emitPatch(patch proto.Patch) {
 				continue
 			}
 		}
+		var key windowKey
 		if w != nil {
 			w.chunk = nil
+			key = windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, v}
+			if result, ok := shared[key]; ok {
+				w.fullTailEnd, w.fullTailID = result.tailEnd, result.tailID
+				peer.send(result.msg)
+				continue
+			}
 			if !h.prepareWindowPatch(&p, w) {
 				w.rememberTail(0, nil)
-				if q, ok := h.deferredTailPatch(patch, p, w); ok {
-					peer.send(event(proto.EventSessionPatch, q))
-					continue
-				}
-				if reset.data == nil {
-					reset = event(proto.EventSessionPatch, proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision})
-				}
-				peer.send(reset)
-				continue
-			}
-			if p.Items != nil {
+				p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
+				frame = &reset
+			} else if p.Items != nil {
 				w.rememberTail(p.Items.Start, p.Items.Items)
-			}
-			if p.Items != patch.Items {
-				// A projected suffix is specific to this window and metadata view.
-				peer.send(event(proto.EventSessionPatch, p))
-				continue
+				if p.Items != patch.Items {
+					frame = &outgoing{}
+				}
 			}
 		}
 		if frame.data == nil {
+			if p.Meta != nil && v != 0 {
+				m := h.projectMeta(*p.Meta, v)
+				p.Meta = &m
+			}
 			*frame = event(proto.EventSessionPatch, p)
+		}
+		if shared != nil && w != nil {
+			shared[key] = windowResult{*frame, w.fullTailEnd, w.fullTailID}
 		}
 		peer.send(*frame)
 	}
 }
 
-// Streaming a single oversized final item is common, whether by append deltas
-// or by whole-item replacements of a running tool. Replace just its marker,
-// rather than resubscribing for every update. The original patch must change
-// only that final item, so every earlier item in the client window stays exact.
-// Any other oversized change, including a summary or several items, resets.
-func (h *handle) deferredTailPatch(orig, p proto.Patch, w *transcriptWindow) (proto.Patch, bool) {
-	last := len(h.snapshot.Items) - 1
-	switch {
-	case orig.Items == nil && len(orig.Deltas) == 1 && orig.Deltas[0].Index == last:
-	case orig.Items != nil && len(orig.Deltas) == 0 && orig.Items.Start == last && len(orig.Items.Items) == 1:
-	default:
-		return p, false
-	}
-	item := h.snapshot.Items[last]
-	if w.lazyToolDetails && summarizeTool(item) {
-		return p, false
-	}
-	n := h.itemSize(last)
-	if n+2 <= w.budget {
-		return p, false
-	}
-	marker := deferredItem(item, n, w.budget)
-	if len(marshal(marker))+2 > w.budget {
-		return p, false
-	}
-	p.Deltas = nil
-	p.Items = &proto.ItemsPatch{Start: last, Items: []view.Item{marker}}
-	return p, true
-}
-
+// Deltas precede the replacement suffix in ascending order. If a client
+// needs a marker or summary, send the current suffix from that index. This
+// also covers a large running tool followed by other live items.
 func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
-	// publish emits ascending deltas followed by an optional suffix. A delta
-	// to a summary must invalidate even an already expanded client copy.
-	if w.lazyToolDetails {
-		for i, d := range p.Deltas {
-			if summarizeTool(h.snapshot.Items[d.Index]) {
-				p.Deltas = p.Deltas[:i]
-				p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
-				break
+	budget, used := w.budget, 2
+	for i, d := range p.Deltas {
+		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
+		if !(w.lazyToolDetails && summarizeTool(h.snapshot.Items[d.Index])) &&
+			(completeTail || h.itemSize(d.Index)+2 <= budget) && len(d.Text)+len(d.Thinking) <= budget {
+			if n := len(marshal(d)) + 1; used+n <= budget {
+				used += n
+				continue
 			}
 		}
+		p.Deltas = p.Deltas[:i]
+		p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
+		break
 	}
-	budget := w.budget
-	used := 2
 	if a := p.Items; a != nil {
-		if len(a.Items) > maxHistoryItems {
+		// Rolling a live stream replaces most of its rows at once. The
+		// initial page count would force a reset on every trim even when
+		// the entire replacement fits the subscriber's byte budget.
+		if len(a.Items) > max(maxHistoryItems, len(h.routes.stream.rows)) {
 			return false
 		}
 		for i := range a.Items {
 			item, n := h.windowItem(a.Start+i, budget, w.lazyToolDetails)
-			if item.ToolSummary {
+			if item.ToolSummary || item.DeferredBytes > 0 {
 				if p.Items == a {
 					p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}
 				}
@@ -396,16 +394,6 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 			if used > budget {
 				return false
 			}
-		}
-	}
-	for _, d := range p.Deltas {
-		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
-		if (!completeTail && h.itemSize(d.Index)+2 > budget) || len(d.Text)+len(d.Thinking) > budget {
-			return false
-		}
-		used += len(marshal(d)) + 1
-		if used > budget {
-			return false
 		}
 	}
 	return true

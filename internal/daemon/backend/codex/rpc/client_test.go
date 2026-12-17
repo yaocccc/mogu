@@ -145,6 +145,23 @@ func TestCorrelationAndLateResponse(t *testing.T) {
 	}
 }
 
+func TestBurstReplyBeforeEventDrain(t *testing.T) {
+	p := sandbox(t)
+	p.open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// The actor may be waiting for the reply behind these notifications.
+	const count = 2200
+	_, err := p.c.Call(ctx, "fixture/flood", map[string]int{"count": count}, nil)
+	require.NoError(t, err)
+	for i := range count {
+		ev := p.event(t, "fixture/event")
+		var params struct{ Index int }
+		require.NoError(t, json.Unmarshal(ev.Params, &params))
+		require.That(t, params.Index == i, "event out of order", i, params.Index)
+	}
+}
+
 func TestProtocolLimitsAndPrivacy(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -172,6 +189,45 @@ func TestProtocolLimitsAndPrivacy(t *testing.T) {
 	require.That(t, w && errors.As(e, &remote) && remote.Code == -32601 && !strings.Contains(e.Error(), "sensitive"), w, e)
 	if w, e = p.c.Call(t.Context(), "fixture/hold", strings.Repeat("a", maxFrame), nil); w || !errors.Is(e, ErrLimit) {
 		t.Fatal(w, e)
+	}
+}
+
+func TestNaturalExitDrainsReplyAndNotifications(t *testing.T) {
+	p := sandbox(t)
+	p.open(t)
+	checkExitTail(t, p.c)
+}
+
+func checkExitTail(t *testing.T, c *Client) {
+	t.Helper()
+	var reply struct{ Value string }
+	written, err := c.Call(t.Context(), "fixture/final", nil, &reply)
+	if !written || err != nil || reply.Value != "last" {
+		t.Errorf("lost final receipt: %v %v %q", written, err, reply.Value)
+	}
+	// A consumer can be busy waiting for the reply until after native exit.
+	select {
+	case <-c.reaped:
+	case <-time.After(4 * time.Second):
+		t.Fatal("pending events delayed process cleanup")
+	}
+	timer := time.After(2 * time.Second)
+	for n := 0; ; n++ {
+		select {
+		case e, ok := <-c.Events():
+			if !ok {
+				require.That(t, n == 33 && c.Received() == 33 && errors.Is(c.Err(), ErrClosed), "lost native tail", n, c.Received(), c.Err())
+				return
+			}
+			if n == 32 {
+				require.That(t, e.Method == "turn/completed" && strings.Contains(string(e.Params), "last"), "lost terminal event", e)
+				continue
+			}
+			var event struct{ Index int }
+			require.That(t, e.Method == "fixture/event" && json.Unmarshal(e.Params, &event) == nil && event.Index == n, "event out of order", n, e)
+		case <-timer:
+			t.Fatal("event stream did not close")
+		}
 	}
 }
 

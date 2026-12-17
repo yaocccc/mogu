@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -22,6 +23,64 @@ type fileProject struct {
 	Cwd      string `json:"cwd"`
 	Pinned   bool   `json:"pinned,omitempty"`
 	LastUsed uint64 `json:"lastUsed,omitempty"`
+}
+
+func TestProjectsRejectAmbiguousAndUnreadableEdits(t *testing.T) {
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
+	file := filepath.Join(f.root, "state", "projects.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+	target := filepath.Join(f.root, "target")
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "nested"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(target, "chosen"), 0700))
+	link := filepath.Join(f.root, "alias")
+	require.NoError(t, os.Symlink(filepath.Join(target, "nested"), link))
+	// The kernel resolves this to target/chosen. Clean resolves it to a
+	// nonexistent sibling of target, which must not enter the registry.
+	unclean := link + "/../chosen"
+	_, err := os.Stat(unclean)
+	require.NoError(t, err)
+	ref := proto.ProjectRef{Name: "one", Cwd: f.root}
+	seed := []fileProject{{Name: "one", Cwd: f.root}, {Name: "two", Cwd: f.root}, {Name: "one", Cwd: target}}
+	for _, tc := range []struct {
+		name, method, code string
+		params             any
+		ambiguous          bool
+	}{
+		{"duplicate", proto.MethodProjectsAdd, proto.CodeBadRequest, proto.ProjectAddParams{Name: " one ", Cwd: f.root + "/."}, false},
+		{"collision", proto.MethodProjectsRename, proto.CodeBadRequest, proto.ProjectRenameParams{ProjectRef: ref, NewName: " two "}, false},
+		{"ambiguous", proto.MethodProjectsDelete, proto.CodeBadRequest, ref, true},
+		{"symlink", proto.MethodProjectsAdd, proto.CodeNotFound, proto.ProjectAddParams{Name: "chosen", Cwd: unclean}, false},
+		{"escapedSize", proto.MethodProjectsRename, proto.CodeBadRequest, proto.ProjectRenameParams{ProjectRef: ref, NewName: strings.Repeat("<", (4<<20)/6)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projects := seed
+			if tc.ambiguous {
+				projects = append(slices.Clone(seed), fileProject{Name: ref.Name, Cwd: ref.Cwd, Pinned: true})
+			}
+			before, err := json.Marshal(projects)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(file, before, 0600))
+			w := f.connect(t)
+			e := w.wait(w.send(tc.method, tc.params), nil)
+			after, err := os.ReadFile(file)
+			require.NoError(t, err)
+			if e == nil || e.Code != tc.code || !bytes.Equal(before, after) {
+				t.Fatalf("error %v, expected %s and unchanged projects file, size %d -> %d", e, tc.code, len(before), len(after))
+			}
+			list := callResult[proto.ProjectsResult](w, proto.MethodProjectsList, nil)
+			require.That(t, len(list.Projects) == len(projects) && !hasEvent(w.events, proto.EventProjectsChanged), "rejected edit changed project list")
+		})
+	}
+	t.Run("distinct", func(t *testing.T) {
+		data, err := json.Marshal(seed)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, data, 0600))
+		w := f.connect(t)
+		w.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "three", Cwd: f.root}, nil)
+		w.call(proto.MethodProjectsRename, proto.ProjectRenameParams{ProjectRef: ref, NewName: ref.Name}, nil)
+		list := callResult[proto.ProjectsResult](w, proto.MethodProjectsUse, ref)
+		require.That(t, len(list.Projects) == 4 && list.Projects[0].Name == ref.Name && list.Projects[0].Cwd == ref.Cwd, "distinct pairs must stay addressable")
+	})
 }
 
 func TestProjectsInStateDir(t *testing.T) {

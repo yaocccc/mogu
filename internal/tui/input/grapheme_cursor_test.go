@@ -253,6 +253,51 @@ func TestVerticalStickyColumnAcrossSnappedLines(t *testing.T) {
 	}
 }
 
+func TestHorizontalMoveAcrossWrappedLines(t *testing.T) {
+	e := editor()
+	const text = "中文中文中文\n\ne\u0301\nend"
+	e.SetValue(text)
+	e.Resize(4, 2)
+	revision := e.Revision()
+	for _, step := range []struct {
+		action   string
+		row, col int
+	}{
+		{"cursorWordLeft", 3, 0},
+		{"cursorLeft", 2, 2},
+		{"cursorWordLeft", 2, 0},
+		{"cursorLeft", 1, 0},
+		{"cursorLeft", 0, 6},
+		{"cursorWordRight", 2, 2},
+		{"cursorRight", 3, 0},
+	} {
+		press(&e, "tui.editor."+step.action)
+		c := e.Area.Cursor()
+		if e.Area.Line() != step.row || e.Area.Column() != step.col || c.Y < 0 || c.Y >= e.Area.Height() {
+			t.Fatalf("%s: caret %d:%d (y=%d), want visible %d:%d", step.action, e.Area.Line(), e.Area.Column(), c.Y, step.row, step.col)
+		}
+		if e.Area.HasSelection() || e.Value() != text || e.Revision() != revision {
+			t.Fatalf("%s: motion selected or changed the draft", step.action)
+		}
+	}
+}
+
+func TestSelectionUsesClusterCellWidths(t *testing.T) {
+	e := editor()
+	e.SetValue("文👩🏽‍💻尾")
+	e.Resize(12, 4)
+	for x, want := range []string{"文", "文", "👩🏽‍💻", "👩🏽‍💻", "尾", "尾", ""} {
+		p := e.PointAt(x, 0)
+		if got := e.SelectedText(p, p); got != want {
+			t.Errorf("cell %d: selected %q, want %q", x, got, want)
+		}
+	}
+	p := e.PointAt(2, 0)
+	if lo, hi, ok := e.SelectedCells(0, p, p); !ok || lo != 2 || hi != 4 {
+		t.Errorf("emoji highlight = [%d,%d), want [2,4)", lo, hi)
+	}
+}
+
 func TestSelectionAcrossWrappedUnicodeDraft(t *testing.T) {
 	e := editor()
 	e.SetValue("文e\u0301😁\n👩‍💻尾")

@@ -72,6 +72,7 @@ type Server struct {
 	contexts      contextCache
 	routeCleanup  map[*execution.Session]string
 	cfg           Config
+	fileSlots     chan struct{} // concurrent directory walks and rankings
 	previewSlots  chan struct{} // bounded through the final socket write
 	backends      *driver.Registry
 	index         *catalog.Store // always open before serving, even without a persistent state directory
@@ -150,7 +151,7 @@ func New(cfg Config) (*Server, error) {
 			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
-		rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
+		fileSlots: make(chan struct{}, 4), rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir)
 	if err != nil {
@@ -394,15 +395,17 @@ type outgoing struct {
 	after func()
 }
 type peer struct {
-	s       *Server
-	c       *websocket.Conn
-	wire    messageConn
-	ctx     context.Context
-	cancel  context.CancelFunc
-	out     chan outgoing
-	logical atomic.Bool
-	routes  atomic.Bool
-	device  string // paired device ID; "" on the local socket
+	fileMu      sync.Mutex
+	fileQueries map[string][]fileQuery // fuzzy requests sharing this connection and cwd
+	s           *Server
+	c           *websocket.Conn
+	wire        messageConn
+	ctx         context.Context
+	cancel      context.CancelFunc
+	out         chan outgoing
+	logical     atomic.Bool
+	routes      atomic.Bool
+	device      string // paired device ID; "" on the local socket
 }
 
 func (p *peer) writeLoop() {
@@ -449,12 +452,16 @@ func marshal(v any) json.RawMessage {
 	b, _ := json.Marshal(v) // nil on invalid/unrepresentable backend data
 	return b
 }
+
+// eventFrame encodes the event fields of proto.Frame in one pass: wrapping a
+// pre-encoded RawMessage would make json.Marshal rescan a large patch.
+type eventFrame struct {
+	Event string `json:"event,omitempty"`
+	Data  any    `json:"data"` // never omitted, like a non-empty RawMessage
+}
+
 func event(name string, v any) outgoing {
-	data := marshal(v)
-	if data == nil {
-		return outgoing{}
-	}
-	return outgoing{data: marshal(proto.Frame{Event: name, Data: data})}
+	return outgoing{data: marshal(eventFrame{Event: name, Data: v})}
 }
 func problem(code, msg string) error { return &proto.Error{Code: code, Message: msg} }
 func wireErr(err error) *proto.Error {

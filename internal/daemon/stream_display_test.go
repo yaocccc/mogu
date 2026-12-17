@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -371,4 +372,116 @@ func TestRouteAsyncQuestion(t *testing.T) {
 	h.answer(p, 2, v)
 	h.replayDisplay()
 	require.That(t, len(h.meta().Dialogs) == 0 && h.routes.sending == nil, "dismissed question reappeared or sent a message")
+}
+
+func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	h.routes.sending = nil
+	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+	h.state.Items = []session.Item{{ID: "stable", Role: "assistant", Text: "history", MessageIndex: 1}}
+	h.routes.stableN = 1
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
+	h.subs = map[*peer]*transcriptWindow{p: nil}
+	var client proto.Snapshot
+	check := func() proto.Patch {
+		t.Helper()
+		require.That(t, len(p.out) == 1, "expected one patch")
+		patch := receiveWindowPatch(t, p)
+		require.NoError(t, client.Apply(patch))
+		require.That(t, string(marshal(client.Items)) == string(marshal(h.snapshot.Items)), "patch lost a stream edit")
+		return patch
+	}
+	send := func(id, text string) {
+		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.MessageUpdated, ItemID: id, Text: text, Display: &driver.DisplayUpdate{}})
+	}
+	send("a", "first")
+	check()
+	send("b", "second")
+	check()
+	held := h.captureSnapshot()
+	send("stable", "conflict")
+	require.That(t, len(p.out) == 0 && h.snapshot.Items[0].Text == "history")
+	send("a", "first!")
+	check()
+	base := &h.snapshot.Items[0]
+	send("a", "first!!")
+	patch := check()
+	require.That(t, &h.snapshot.Items[0] == base && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Text == "!")
+	send("a", "corrected")
+	patch = check()
+	require.That(t, patch.Items != nil && patch.Items.Start == 1)
+	beforeReplay := h.captureSnapshot()
+	h.routes.stream.rows[0].Text = "corrected!"
+	h.routes.stream.rows[1].Text = "new"
+	h.replayDisplay()
+	h.publish()
+	patch = check()
+	require.That(t, len(patch.Deltas) == 1 && patch.Items != nil && patch.Items.Start == 2)
+	require.That(t, held.Items[1].Text == "first" && held.Items[2].Text == "second", "live update mutated captured rows")
+	require.That(t, beforeReplay.Items[1].Text == "corrected" && beforeReplay.Items[2].Text == "second", "replay mutated captured rows")
+}
+
+func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
+	for _, delayed := range []bool{false, true} {
+		h := codexDisplayHandle(t)
+		w := h.routes.writer
+		h.routes.stableN = 1
+		h.state.Items = []session.Item{{Role: "assistant", ID: "verified", Text: "immutable", MessageIndex: 1}}
+		accept := func() {
+			h.routes.sending = nil
+			h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+			h.replayDisplay()
+		}
+		if !delayed {
+			accept()
+		}
+		send := func(id string, kind driver.EventKind, text string) {
+			h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: kind, ItemID: id, Text: text, Display: &driver.DisplayUpdate{ToolName: "bash"}})
+		}
+		send("active", driver.ToolUpdated, "running")
+		for i := range 255 {
+			send(strconv.Itoa(i), driver.MessageUpdated, "progress")
+		}
+		old := h.captureSnapshot()
+		send("steer", driver.UserUpdated, "latest")
+		send("response", driver.MessageUpdated, "reply")
+		if delayed {
+			require.That(t, len(h.state.Items) == 1, "premature output")
+			accept()
+		} else {
+			require.That(t, len(old.Items) == 257 && old.Items[2].ID == "0" && old.Items[256].ID == "254", "modified prior snapshot")
+		}
+		for range 2 {
+			items := h.state.Items
+			n := len(items)
+			require.That(t, n >= 4 && n <= 257 && len(h.routes.stream.rows) <= 256)
+			require.That(t, items[0].Text == "immutable" && items[1].ID == "active" && items[1].Running && items[n-2].Text == "latest" && items[n-1].Text == "reply", "stale stream", delayed, n, items[n-1].ID)
+			h.replayDisplay()
+		}
+	}
+}
+
+func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	h.routes.sending = nil
+	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+	h.timelineMembers = []catalog.Member{{Key: w.Source().Key}}
+	h.routes.displayKey, h.routes.displaySegment = w.Source().Key, "seg"
+	send := func(id, text string) {
+		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.MessageUpdated, ItemID: id, Text: text, Display: &driver.DisplayUpdate{}})
+	}
+	payload := strings.Repeat("x", 1<<20)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		send(id, payload)
+	}
+	send("d", payload+"!")
+	send("e", "latest")
+	for range 2 {
+		items := h.state.Items
+		require.That(t, len(items) == 4 && items[0].ID == timelineID("seg", "item", "b") && items[2].Text == payload+"!" && items[3].Text == "latest")
+		require.That(t, h.routes.stream.bytes == 3*len(payload)+1+len("latest"))
+		h.replayDisplay()
+	}
 }

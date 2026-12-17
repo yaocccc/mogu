@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +102,53 @@ func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
 		require.That(t, e == nil && s.Weekly.RemainingPercent == nil, s, e)
 	}
 }
+func TestQuotaTransportDeadlines(t *testing.T) {
+	c := clientFixture(t)
+	tr := c.http.Transport.(*http.Transport)
+	if tr.DialContext == nil || tr.TLSHandshakeTimeout <= 0 || tr.ResponseHeaderTimeout <= 0 || tr.TLSHandshakeTimeout > c.http.Timeout {
+		t.Fatal("dial, TLS or header phase has no bound")
+	}
+}
+
+func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
+	for _, newer := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusOK} {
+		t.Run(http.StatusText(newer), func(t *testing.T) {
+			c := clientFixture(t)
+			auth(t, c, `{"type":"oauth","access":"fixture"}`)
+			reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+			body := fmt.Sprintf(fixture, reset, reset)
+			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, body), nil })
+			_, err := c.Fetch()
+			require.NoError(t, err)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+				if calls.Add(1) == 1 {
+					close(entered)
+					<-release // a late response can race cancellation
+					if newer == http.StatusOK {
+						return response(http.StatusUnauthorized, ""), nil
+					}
+					return response(http.StatusOK, body), nil
+				}
+				return response(newer, body), nil
+			})
+			old := make(chan error, 1)
+			go func() { _, err := c.Fetch(); old <- err }()
+			<-entered
+			current, err := c.Fetch()
+			close(release)
+			previous := <-old
+			got, hit := c.LoadCached()
+			want := newer == http.StatusOK
+			if hit != want || (err == nil) != want || want && !got.FetchedAt.Equal(current.FetchedAt) {
+				t.Fatalf("late response changed newer cache: status %d, hit %v", newer, hit)
+			}
+			require.That(t, previous != nil, "superseded request published a result")
+		})
+	}
+}
+
 func TestAuthorizationFailureAndCancellation(t *testing.T) {
 	c := clientFixture(t)
 	auth(t, c, `{"type":"oauth","access":"fixture"}`)

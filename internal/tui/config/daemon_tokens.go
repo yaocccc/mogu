@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -57,17 +58,29 @@ func readDaemonTokens() (map[string]string, error) {
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
 		return nil, errDaemonTokensFile
 	}
-	var saved map[string]string
-	if json.NewDecoder(f).Decode(&saved) != nil {
+	d := json.NewDecoder(f)
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
 		return nil, errDaemonTokensFile
 	}
-	out := make(map[string]string, len(saved))
-	for k, v := range saved {
+	out := make(map[string]string)
+	for d.More() {
+		field, err := d.Token()
+		k, ok := field.(string)
+		if err != nil || !ok {
+			return nil, errDaemonTokensFile
+		}
 		key := DaemonAliasKey(k, false)
-		if key == "" || validDaemonToken(v) != nil {
+		var v string
+		if key == "" || out[key] != "" || d.Decode(&v) != nil || validDaemonToken(v) != nil {
 			return nil, errDaemonTokensFile
 		}
 		out[key] = v
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		return nil, errDaemonTokensFile
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, errDaemonTokensFile
 	}
 	return out, nil
 }
@@ -132,11 +145,8 @@ func SavedDaemonToken(rawURL string) (string, error) {
 	return tokens[key], nil
 }
 
-// commitPrefs is savePrefs; tests replace it to simulate a failed write.
-var commitPrefs = savePrefs
-
 // commitWithToken updates just one endpoint (an empty token means forget).
-// Roll back the token if committing the corresponding preferences fails.
+// Keep the preferences lock through rollback to preserve concurrent edits.
 func commitWithToken(key, token string, prefs map[string]any) error {
 	before, err := readDaemonTokens()
 	if err != nil {

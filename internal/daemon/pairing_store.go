@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Paired devices live in the daemon's private state directory, in
@@ -28,6 +29,24 @@ import (
 // that is unsafe or malformed stops the daemon instead of losing devices.
 
 var errUnsafePairingDir = errors.New("unsafe paired devices directory (require private directories owned by this user, not symlinks)")
+
+const devicesFileLimit = 1 << 20
+
+type pairedDevicesFile struct {
+	Devices []deviceRecord `json:"devices"`
+}
+
+// save writes the device list atomically with mode 0600. Called under mu.
+func (p *pairing) save(devices []deviceRecord) error {
+	if p.path == "" {
+		return nil
+	}
+	if devices == nil {
+		devices = []deviceRecord{}
+	}
+	w := statefile.WriteOptions{Pattern: ".devices-*.tmp", ExactMode: true, Sync: true}
+	return w.WriteJSON(p.path, devicesFileLimit, pairedDevicesFile{devices})
+}
 
 // pairingInstanceID is the legacy directory name for a state directory.
 func pairingInstanceID(stateDir string) (string, error) {
@@ -114,16 +133,14 @@ func readDevices(path string) (devices []deviceRecord, found bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if !st.Mode().IsRegular() || !ownedByUser(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > 1<<20 {
+	if !st.Mode().IsRegular() || !ownedByUser(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > devicesFileLimit {
 		return nil, false, errors.New("unsafe paired devices file (require a private regular file)")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false, err
 	}
-	var file struct {
-		Devices []deviceRecord `json:"devices"`
-	}
+	var file pairedDevicesFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, false, errors.New("malformed paired devices file")
 	}

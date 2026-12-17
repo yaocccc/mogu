@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +105,57 @@ func TestSecureRoundTrip(t *testing.T) {
 	got, err := c.read(context.Background())
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("echo mismatch: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestUntrustedTerminalOutput(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		srv := respond(t, "ok", func(c *secureConn) {
+			for _, frame := range []string{
+				`{"id":1,"result":{"protocol":1,"version":"1\u001b[2J","hostname":"host\rname"}}`,
+				`{"id":2,"result":{"sessions":[{"session":"session\u0007","title":"标题\u001b]0;bad\u0007","status":"ok\n","cwd":"/p\u202eath"}]}}`,
+			} {
+				if _, err := c.read(t.Context()); err != nil {
+					return
+				}
+				if failed {
+					frame = `{"id":1,"error":{"code":"bad\r","message":"error\u001b[2J\n"}}`
+				}
+				if err := c.write(t.Context(), []byte(frame)); err != nil {
+					return
+				}
+				if failed {
+					return
+				}
+			}
+			_, _ = c.read(t.Context()) // respond to the normal close frame
+		})
+		t.Setenv("MOGU_URL", "ws"+strings.TrimPrefix(srv.URL, "http"))
+		t.Setenv("MOGU_TOKEN", testCredential)
+		t.Setenv("MOGU_OPERATION_ID", "")
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stdout
+		os.Stdout = w
+		err = run()
+		os.Stdout = old
+		w.Close()
+		data, readErr := io.ReadAll(r)
+		r.Close()
+		srv.Close()
+		if readErr != nil || (err != nil) != failed {
+			t.Fatalf("read=%v run=%v", readErr, err)
+		}
+		out := string(data)
+		if failed {
+			out = err.Error()
+		}
+		if strings.ContainsAny(out, "\r\a\x1b\u202e") || failed && (strings.Contains(out, "\n") || !strings.Contains(out, "error")) ||
+			!failed && (strings.Count(out, "\n") != 3 || !strings.Contains(out, "标题")) {
+			t.Errorf("unsafe or incomplete terminal output %q", out)
+		}
 	}
 }
 

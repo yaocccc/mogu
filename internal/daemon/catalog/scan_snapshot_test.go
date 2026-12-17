@@ -143,7 +143,7 @@ func TestScanUpgradeV8KeepsRootAndOwner(t *testing.T) {
 		var changed bool
 		require.NoError(t, s.db.QueryRow(`SELECT root_id,storage_changed FROM discovery_roots WHERE instance='a' AND namespace='ns'`).Scan(&pin, &changed))
 		require.That(t, changed && pin == "pin", pin, changed)
-		_, err = s.beginRootScan(ctx, "a", "ns", "replacement")
+		_, err = s.beginRootScan(ctx, driver.Instance{ID: "a", Kind: "test"}, "ns", "replacement")
 		require.That(t, errors.Is(err, driver.ErrHistory), err)
 		require.NoError(t, s.Close())
 	}

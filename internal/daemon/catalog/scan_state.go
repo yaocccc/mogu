@@ -31,12 +31,13 @@ type scanEntry struct {
 }
 
 func (s *Store) BeginScan(ctx context.Context, instance, namespace string) (ScanToken, error) {
-	return s.beginScan(ctx, instance, namespace, nil)
+	return s.beginScan(ctx, driver.Instance{ID: instance}, namespace, nil)
 }
 
 // Snapshot membership before walking the backend. Sessions created later
 // aren't candidates for absence. Only the two counters outlive the pass.
-func (s *Store) beginScan(ctx context.Context, instance, ns string, rootID *string) (ScanToken, error) {
+func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns string, rootID *string) (ScanToken, error) {
+	instance := backend.ID
 	t := ScanToken{Instance: instance, Namespace: ns}
 	if instance == "" || !valid(instance, 256) || ns == "" || !valid(ns, 8192) {
 		return t, errors.New("invalid scan namespace")
@@ -60,18 +61,28 @@ func (s *Store) beginScan(ctx context.Context, instance, ns string, rootID *stri
 			return t, err
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT n.driver,n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,`+logicalFields+`
+	const membership = `n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
 		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
 		LEFT JOIN member_instances m ON m.native_key=n.native_key AND m.instance=?
-		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`, instance, ns, instance)
+		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`
+	query := "SELECT n.driver," + membership
+	args := []any{instance, ns, instance}
+	var v scanEntry
+	k := driver.NativeKey{Namespace: ns, Kind: backend.Kind}
+	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
+	if backend.Kind != "" {
+		// Both production drivers know the leading columns of the native
+		// identity index. A previous driver cannot be probed by this one.
+		query = "SELECT " + membership + " AND n.driver=?"
+		args = append(args, backend.Kind)
+		dest = dest[1:]
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return t, err
 	}
 	defer rows.Close()
 	snapshot := make(map[driver.NativeKey]*scanEntry)
-	var v scanEntry
-	k := driver.NativeKey{Namespace: ns}
-	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return t, err

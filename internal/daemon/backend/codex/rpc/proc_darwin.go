@@ -17,8 +17,7 @@ func observeExit(c *Client) {
 	for {
 		_, err = unix.Kevent(kq, []unix.Kevent_t{change}, events[:], nil)
 		if err != unix.EINTR {
-			break
+			return
 		}
 	}
-	c.stop(ErrClosed)
 }

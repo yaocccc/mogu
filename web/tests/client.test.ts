@@ -231,6 +231,48 @@ describe('MoguClient', () => {
     expect(sockets.length).toBe(1)
   })
 
+  it('checks a half-open socket on returning to the foreground and reconnects without a close event', async () => {
+    const page = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', page)
+    const visible = (show: boolean) => {
+      page.hidden = !show
+      page.dispatchEvent(new Event('visibilitychange'))
+    }
+    const c = client()
+    try {
+      void c.connect()
+      const s = sockets[0]
+      await opened(c, s)
+      visible(false)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(s.methods()).toEqual([Methods.DaemonInfo])
+      visible(true)
+      // A patch buffered while hidden does not prove a round trip still works.
+      s.event('session.patch', { session: 'h', revision: 8 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(c.state).toBe('reconnecting')
+      expect(s.closed).toBe(true)
+      await vi.advanceTimersByTimeAsync(250)
+      await opened(c, sockets[1])
+      expect(c.generation).toBe(2)
+
+      visible(false)
+      visible(true)
+      await vi.advanceTimersByTimeAsync(5000)
+      visible(false)
+      visible(true)
+      const live = sockets[1]
+      expect(live.methods()).toEqual(Array(3).fill(Methods.DaemonInfo))
+      live.reply(live.request(Methods.DaemonInfo)!.id!, info())
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(c.state).toBe('open')
+      expect(live.closed).toBe(false)
+    } finally {
+      c.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('retries a reconnect whose daemon.info gets no reply, keeping the credential', async () => {
     const c = client({ minDelay: 250, callTimeout: 1000 })
     void c.connect()
@@ -326,6 +368,25 @@ describe('MoguClient', () => {
     sockets[0].drop()
     const e = await ready.catch((x) => x)
     expect(String(e.message)).not.toContain('secret-token')
+  })
+
+  it('refreshes the retry time and error the page shows after each failed reconnect', async () => {
+    const { attachClient, connection, disconnect } = await import('@/stores/connection')
+    const c = client({ minDelay: 250 })
+    attachClient('ws://127.0.0.1:8765/ws', c)
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].drop()
+    expect(connection.state).toBe('reconnecting')
+    const first = connection.retryAt
+    expect(first).toBe(Date.now() + 250)
+    await vi.advanceTimersByTimeAsync(250)
+    sockets[1].drop(4401)
+    expect(connection.retryAt).toBe(c.retryAt)
+    expect(connection.retryAt).toBe(Date.now() + 500)
+    expect(connection.retryAt).toBeGreaterThan(first)
+    expect(connection.errorCode).toBe('unauthorized')
+    disconnect()
   })
 
   it('dispatches events to listeners', async () => {

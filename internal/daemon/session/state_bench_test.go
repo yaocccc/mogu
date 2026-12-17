@@ -43,3 +43,27 @@ func BenchmarkApplyTailDelta(b *testing.B) {
 		})
 	}
 }
+
+// Start with an existing reply and grow it across independent event batches.
+// Use a fixed iteration count so both versions append the same number of bytes.
+func BenchmarkStreamAppend(b *testing.B) {
+	for _, kind := range []string{"text_delta", "thinking_delta", "toolcall_delta"} {
+		b.Run(kind, func(b *testing.B) {
+			var s State
+			event := func(delta string) json.RawMessage {
+				return json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"` + kind + `","contentIndex":0,"delta":"` + delta + `"}}`)
+			}
+			const n = 256 << 10
+			s.Apply(event(strings.Repeat("x", n)))
+			batch := []json.RawMessage{event("ab"), event("cd")}
+			b.ReportAllocs()
+			for b.Loop() {
+				s.ApplyBatch(batch)
+			}
+			c := s.live[0].msg.stream[0]
+			if len(c.Text)+len(c.Thinking)+len(c.Data) != n+4*b.N {
+				b.Fatal("lost streamed data")
+			}
+		})
+	}
+}

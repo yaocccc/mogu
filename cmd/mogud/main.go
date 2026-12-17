@@ -24,9 +24,7 @@ import (
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		if !errors.Is(err, errDoctorIssues) {
 			fmt.Fprintln(os.Stderr, "mogud:", err)
 		}
@@ -42,16 +40,20 @@ func stateDir(override string) (string, error) {
 	return endpoint.StateDir()
 }
 
-func run(ctx context.Context, args []string, out, stderr io.Writer) error {
+func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr error) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "pair":
-			return runPair(ctx, args[1:], out, stderr)
 		case "init":
 			return runInit(args[1:], os.Stdin, out, stderr)
 		case "doctor":
 			return runDoctor(args[1:], out, stderr)
 		}
+	}
+	// Interactive init needs the OS signal action while waiting on stdin.
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if len(args) > 0 && args[0] == "pair" {
+		return runPair(ctx, args[1:], out, stderr)
 	}
 	own, pass := args, []string(nil)
 	for i, a := range args {
@@ -122,15 +124,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	if _, err := prepareStateDir(dir); err != nil {
 		return err
-	}
-	st, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return errors.New("state directory must be private (0700), not a symlink")
 	}
 	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
@@ -172,7 +167,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	defer func() { runErr = errors.Join(runErr, s.Close()) }()
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
@@ -235,7 +230,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
-	return errors.Join(err, s.Close())
+	return err
 }
 func loadToken(path string) (string, error) {
 	st, err := os.Lstat(path)

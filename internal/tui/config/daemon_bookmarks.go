@@ -59,14 +59,16 @@ func AddDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	list, err := DaemonBookmarks()
-	if err != nil {
-		return err
-	}
-	if slices.Contains(list, u) {
-		return nil
-	}
-	return savePref(daemonBookmarksKey, append(list, u))
+	return editPreferences(func() error {
+		list, err := DaemonBookmarks()
+		if err != nil {
+			return err
+		}
+		if slices.Contains(list, u) {
+			return nil
+		}
+		return commitPrefs(map[string]any{daemonBookmarksKey: append(list, u)})
+	})
 }
 
 // RemoveDaemonBookmark removes the saved address raw and, when no remaining
@@ -80,31 +82,33 @@ func RemoveDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	prefs := ReadPreferences()
-	list, err := prefs.DaemonBookmarks()
-	if err != nil {
-		return err
-	}
-	kept := slices.DeleteFunc(list, func(saved string) bool { return saved == u })
-	if len(kept) == len(list) {
-		return nil
-	}
-	aliases, err := prefs.DaemonAliases()
-	if err != nil {
-		return err
-	}
-	updates := map[string]any{daemonBookmarksKey: kept}
-	key := DaemonAliasKey(u, false)
-	shared := slices.ContainsFunc(kept, func(saved string) bool { return DaemonAliasKey(saved, false) == key })
-	if _, named := aliases[key]; named && !shared && key != LocalDaemonAliasKey {
-		delete(aliases, key)
-		updates[daemonAliasesKey] = aliases
-	}
-	if shared {
-		return savePrefs(updates)
-	}
-	if err := prefs.forgetFollow(key, updates); err != nil {
-		return err
-	}
-	return commitWithToken(key, "", updates)
+	return editPreferences(func() error {
+		prefs := ReadPreferences()
+		list, err := prefs.DaemonBookmarks()
+		if err != nil {
+			return err
+		}
+		kept := slices.DeleteFunc(list, func(saved string) bool { return saved == u })
+		if len(kept) == len(list) {
+			return nil
+		}
+		aliases, err := prefs.DaemonAliases()
+		if err != nil {
+			return err
+		}
+		updates := map[string]any{daemonBookmarksKey: kept}
+		key := DaemonAliasKey(u, false)
+		shared := slices.ContainsFunc(kept, func(saved string) bool { return DaemonAliasKey(saved, false) == key })
+		if _, named := aliases[key]; named && !shared && key != LocalDaemonAliasKey {
+			delete(aliases, key)
+			updates[daemonAliasesKey] = aliases
+		}
+		if shared {
+			return commitPrefs(updates)
+		}
+		if err := prefs.forgetFollow(key, updates); err != nil {
+			return err
+		}
+		return commitWithToken(key, "", updates)
+	})
 }

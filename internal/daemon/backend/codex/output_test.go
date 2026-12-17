@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -95,9 +96,17 @@ func TestStreamOutputLimits(t *testing.T) {
 	read(true, true)
 	send("item/started", `"item":{"type":"collabAgentToolCall","id":"worker","tool":"spawnAgent","status":"inProgress"}`)
 	require.That(t, len(read(false, false).Display.Details) > 0, "missing worker start")
-	// Each of the next two snapshots fits the item cap, not the turn cap.
+	// Completed previews release their share of the turn cap to a reply.
 	send("item/started", `"item":{"type":"agentMessage","id":"b","text":"`+full+`"}`)
-	read(false, true)
+	read(false, false)
+	// Tools still running keep theirs, so a later tool fits only a marker.
+	for n := range 3 {
+		id := strconv.Itoa(n)
+		send("item/started", `"item":{"type":"commandExecution","id":"`+id+`","status":"inProgress","command":"demo"}`)
+		read(false, false)
+		send("item/commandExecution/outputDelta", `"itemId":"`+id+`","delta":"`+full+`"`)
+		read(false, n == 2)
+	}
 	send("item/started", `"item":{"type":"commandExecution","id":"last","status":"inProgress","command":"demo"}`)
 	read(false, true)
 	send("item/completed", `"item":{"type":"commandExecution","id":"last","status":"completed","command":"demo","aggregatedOutput":"short"}`)
@@ -108,4 +117,78 @@ func TestStreamOutputLimits(t *testing.T) {
 	before := b.streamBytes
 	send("item/completed", `"item":{"type":"agentMessage","id":"b","text":"corrected"}`)
 	require.That(t, read(true, false).Text == "corrected" && before-b.streamBytes > 900<<10, "replacement did not release budget")
+}
+
+func TestStreamAfterLongTurn(t *testing.T) {
+	for _, mode := range []string{"rows", "finished", "tool", "running", "assistant", "parallel", "oversized"} {
+		t.Run(mode, func(t *testing.T) {
+			b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}}
+			send := func(method, fields string) bool {
+				return b.event(rpc.Event{Method: method, Params: json.RawMessage(`{"threadId":"thread","turnId":"turn",` + fields + `}`)})
+			}
+			display := func(method, fields string) driver.Event {
+				t.Helper()
+				require.That(t, send(method, fields), "disconnected", method)
+				require.That(t, len(b.events) == 1, "missing live event", method)
+				total := 0
+				for _, item := range b.items {
+					total += item.size
+				}
+				require.That(t, b.streamBytes == total && total <= 4<<20 && len(b.items) <= maxStreamItems, "preview grew past limit")
+				return <-b.events
+			}
+			switch mode {
+			case "rows":
+				for n := range maxStreamItems + 45 {
+					require.Thatf(t, send("item/completed", `"item":{"id":"`+strconv.Itoa(n)+`","type":"contextCompaction"}`), "disconnected at %d", n)
+				}
+				require.That(t, len(b.events) == 0)
+			case "finished", "tool", "running", "assistant", "parallel":
+				for n := range 4 {
+					id := strconv.Itoa(n)
+					// Only tools still running may crowd out another tool.
+					var e driver.Event
+					if mode == "parallel" {
+						e = display("item/started", `"item":{"id":"`+id+`","type":"agentMessage","text":"`+strings.Repeat("x", 1<<20)+`"}`)
+					} else {
+						display("item/started", `"item":{"id":"`+id+`","type":"commandExecution","status":"inProgress","command":"demo"}`)
+						e = display("item/commandExecution/outputDelta", `"itemId":"`+id+`","delta":"`+strings.Repeat("x", 1<<20)+`"`)
+					}
+					require.That(t, (len(e.Text) == 1<<20) != (mode == "running" && n == 3), "wrong preview clipped", n)
+					if mode != "running" && mode != "parallel" {
+						display("item/completed", `"item":{"id":"`+id+`","type":"commandExecution","status":"completed","command":"demo"}`)
+					}
+				}
+			}
+			if mode == "tool" {
+				display("item/started", `"item":{"id":"next","type":"commandExecution","status":"inProgress","command":"demo"}`)
+				next := display("item/commandExecution/outputDelta", `"itemId":"next","delta":"fresh"`)
+				require.That(t, next.Text == "fresh" && next.Display.Command == "demo", "finished previews hid a running tool")
+			}
+			if mode != "assistant" {
+				text := "continue"
+				if mode == "oversized" {
+					text += strings.Repeat("文", maxStreamText/3)
+				}
+				for _, method := range []string{"item/started", "item/completed"} {
+					u := display(method, `"item":{"type":"userMessage","id":"input","content":[{"type":"text","text":"`+text+`"}]}`)
+					if mode == "oversized" {
+						require.That(t, len(u.Text) <= maxStreamText && utf8.ValidString(u.Text) && strings.HasPrefix(u.Text, "continue") && strings.HasSuffix(u.Text, truncated))
+					} else {
+						require.That(t, u.Text == text && u.Kind == driver.UserUpdated, "missing user input")
+					}
+				}
+			}
+			display("item/started", `"item":{"id":"answer","type":"agentMessage"}`)
+			a := display("item/agentMessage/delta", `"itemId":"answer","delta":"latest"`)
+			require.That(t, a.Text == "latest" && a.Kind == driver.MessageUpdated)
+			if mode == "running" {
+				done := display("item/completed", `"item":{"id":"0","type":"commandExecution","status":"completed","command":"demo","aggregatedOutput":"ok"}`)
+				require.That(t, done.Display.Finished && done.Text == "ok")
+			}
+			if mode != "oversized" {
+				require.That(t, !send("item/started", `"item":{"id":"0","type":"agentMessage"}`), "lost duplicate protection")
+			}
+		})
+	}
 }

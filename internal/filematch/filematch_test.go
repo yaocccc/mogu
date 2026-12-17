@@ -98,6 +98,19 @@ func rankBenchmarkFiles() []string {
 	return files
 }
 
+func TestTopMatchesFullRanking(t *testing.T) {
+	files := append(rankBenchmarkFiles(), "items", "items/", "ITEMS.go", "项目/items.go", "src/指南.md")
+	for _, query := range []string{"", "items", "itm", "zitems", "指南", "zzz"} {
+		full := Rank(files, query)
+		for _, limit := range []int{0, 1, 16, 32, 33, 80, 2000, len(files) + 1} {
+			got := Top(files, query, limit)
+			if !slices.Equal(got, full[:min(limit, len(full))]) {
+				t.Errorf("top %d for %q differs from complete ranking", limit, query)
+			}
+		}
+	}
+}
+
 func BenchmarkRank(b *testing.B) {
 	files := rankBenchmarkFiles()
 	for b.Loop() {

@@ -219,6 +219,12 @@ func (s *State) decodeMessage(e entry, presentation, measure bool) (cachedMessag
 			}
 		}
 		msg.key = msg.message.key(parts)
+		// When the parse cache was invalidated but the owning branch is
+		// still present, reconciliation can reuse the old projection after
+		// checking both its display ID and the freshly decoded message key.
+		if s.entriesCache == nil && s.pathIDs[e.ID] {
+			return msg, nil
+		}
 		if alias := s.aliases[msg.key]; alias == "" || alias == e.ID {
 			r := record{id: e.ID, msg: msg.message}
 			msg.projection = r.projectBlocks(parts)

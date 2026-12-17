@@ -134,18 +134,30 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 	}
 	return m, nil
 }
-func (c *Client) read() {
-	s := bufio.NewScanner(c.out)
+
+func frameScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 4096), maxFrame)
+	// A zero advance keeps the same frame prefix across reads and buffer
+	// growth. Search each byte just once, resetting at the next frame.
+	scanned := 0
 	s.Split(func(data []byte, eof bool) (int, []byte, error) {
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		if i := bytes.IndexByte(data[scanned:], '\n'); i >= 0 {
+			i += scanned
+			scanned = 0
 			return i + 1, data[:i], nil
 		}
 		if eof && len(data) > 0 {
 			return 0, nil, ErrProtocol
 		}
+		scanned = len(data)
 		return 0, nil, nil
 	})
+	return s
+}
+
+func (c *Client) read() {
+	s := frameScanner(c.out)
 	for s.Scan() {
 		if err := c.frame(s.Bytes()); err != nil {
 			c.stop(err)
@@ -247,6 +259,7 @@ func (c *Client) frame(line []byte) error {
 		if res.err != nil && call.threadReadID != "" {
 			res.err.ThreadNotLoaded = invalidRequest == "thread not loaded: "+call.threadReadID
 		}
+		res.received = c.received
 		call.reply <- res
 		delete(c.pending, n)
 	}
@@ -303,7 +316,8 @@ func (c *Client) pump() {
 	defer close(c.events)
 	var q []Event
 	size := 0
-	for {
+	input, stop := c.incoming, c.done
+	for input != nil || len(q) > 0 {
 		var out chan Event
 		var first Event
 		if len(q) > 0 {
@@ -311,9 +325,14 @@ func (c *Client) pump() {
 			first = q[0]
 		}
 		select {
-		case <-c.done:
-			return
-		case ev := <-c.incoming:
+		case <-stop:
+			// The adapter may still be waiting for the last RPC. A natural
+			// disconnect leaves validated events available until explicit Close.
+			if input == nil || c.Err() != ErrClosed {
+				return
+			}
+			input, stop = nil, c.discard
+		case ev := <-input:
 			if n := len(q); n > 0 {
 				last := q[n-1]
 				if mergeDelta(&last, ev) {

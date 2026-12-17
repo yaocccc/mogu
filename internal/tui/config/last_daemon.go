@@ -23,8 +23,10 @@ func SaveLastDaemon(address string, local bool) error {
 	if key == "" {
 		return errDaemonURL
 	}
-	if previous, err := LastDaemon(); err == nil && previous == key {
-		return nil
-	}
-	return savePref("lastDaemon", key)
+	return editPreferences(func() error {
+		if previous, err := LastDaemon(); err == nil && previous == key {
+			return nil
+		}
+		return commitPrefs(map[string]any{"lastDaemon": key})
+	})
 }

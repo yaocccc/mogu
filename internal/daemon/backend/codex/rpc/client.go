@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	maxFrame      = 16 << 20
-	maxPending    = 64
-	maxEvents     = 256
+	maxFrame   = 16 << 20
+	maxPending = 64
+	// Absorb bursts of small notifications without increasing the byte budget.
+	maxEvents     = 4096
 	maxEventBytes = 32 << 20
 )
 
@@ -51,6 +52,7 @@ type Client struct {
 	cmd                *exec.Cmd
 	in, out            *os.File
 	done, reaped       chan struct{}
+	discard            chan struct{}
 	events             chan Event
 	incoming           chan Event
 	gate               chan struct{}
@@ -62,6 +64,7 @@ type Client struct {
 	seen               map[string]struct{}
 	err, cleanupErr    error
 	stopOnce, killOnce sync.Once
+	discardOnce        sync.Once
 }
 type pendingCall struct {
 	reply        chan response
@@ -69,8 +72,9 @@ type pendingCall struct {
 	writing      bool // guarded by Client.mu; reject replies to an ID still queued for the pipe
 }
 type response struct {
-	result json.RawMessage
-	err    *RemoteError
+	result   json.RawMessage
+	err      *RemoteError
+	received uint64
 }
 
 // Start checks initialize.codexHome against the configured home. The
@@ -121,7 +125,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	c := &Client{
 		cmd: cmd, in: w, out: out,
 		done: make(chan struct{}), reaped: make(chan struct{}), gate: make(chan struct{}, 1),
-		events: make(chan Event), incoming: make(chan Event), pending: make(map[int64]*pendingCall),
+		events: make(chan Event), incoming: make(chan Event), discard: make(chan struct{}), pending: make(map[int64]*pendingCall),
 		requests: make(map[string]*Request), seen: make(map[string]struct{}),
 	}
 	c.gate <- struct{}{}
@@ -165,12 +169,26 @@ func (c *Client) stop(err error) {
 }
 func (c *Client) reap() {
 	observeExit(c)
-	<-c.done
+	// The unreaped leader still pins the group ID. Stop inherited writers
+	// promptly but let read deliver the final responses before closing done.
+	c.mu.Lock()
+	if c.err == nil {
+		c.err = ErrClosed
+	}
+	c.mu.Unlock()
+	_ = c.in.Close()
 	c.kill()
+	select {
+	case <-c.done:
+	case <-time.After(time.Second):
+		// A detached helper can keep the other end open indefinitely.
+		c.stop(ErrClosed)
+	}
 	_ = c.cmd.Wait()
 	close(c.reaped)
 }
 func (c *Client) Close() error {
+	c.discardOnce.Do(func() { close(c.discard) })
 	c.stop(ErrClosed)
 	select {
 	case <-c.reaped:
@@ -206,22 +224,25 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) (w
 func (c *Client) CallWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (written bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.callWritten(ctx, method, params, result, barrier)
+	return c.callWritten(ctx, method, params, result, barrier, nil)
 }
 
-// CallTurnWritten uses the adapter's bounded, approval-aware receipt deadline.
-// The transport's write bound still applies; metadata never takes this path.
-func (c *Client) CallTurnWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (bool, error) {
-	if _, bounded := ctx.Deadline(); !bounded || method != "turn/start" && method != "turn/steer" {
+// CallTurnWritten uses the adapter's bounded receipt deadline.
+// The returned event count stops at the correlated reply. Later notifications
+// must not delay a receipt while the adapter reconciles earlier turns.
+func (c *Client) CallTurnWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (bool, uint64, error) {
+	if _, bounded := ctx.Deadline(); !bounded || method != "turn/start" && method != "turn/steer" && method != "thread/compact/start" {
 		if barrier != nil {
 			close(barrier)
 		}
-		return false, ErrProtocol
+		return false, 0, ErrProtocol
 	}
-	return c.callWritten(ctx, method, params, result, barrier)
+	var before uint64
+	w, err := c.callWritten(ctx, method, params, result, barrier, &before)
+	return w, before, err
 }
 
-func (c *Client) callWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (written bool, err error) {
+func (c *Client) callWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}, before *uint64) (written bool, err error) {
 	signal := func() {
 		if barrier != nil {
 			close(barrier)
@@ -270,20 +291,28 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	select {
 	case res = <-ch:
 	case <-ctx.Done():
-		select {
-		case res = <-ch:
-		default:
-			return true, errors.Join(ErrUnknown, ctx.Err())
-		}
+		err = ctx.Err()
 	case <-c.done:
+		err = c.Err()
+	}
+	if err != nil {
 		select {
 		case res = <-ch:
 		default:
-			return true, errors.Join(ErrUnknown, c.Err())
+			return true, errors.Join(ErrUnknown, err)
 		}
+	}
+	if before != nil {
+		*before = res.received
 	}
 	if res.err != nil {
 		return true, res.err
+	}
+	// object decoded the result into an owned RawMessage. Only its
+	// correlated caller receives it, so no second copy is needed.
+	if raw, ok := result.(*json.RawMessage); ok && raw != nil {
+		*raw = res.result
+		return true, nil
 	}
 	if result != nil && json.Unmarshal(res.result, result) != nil {
 		return true, errors.Join(ErrUnknown, ErrProtocol)

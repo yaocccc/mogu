@@ -248,3 +248,72 @@ func TestCompletionArrowKeysMoveSelection(t *testing.T) {
 	press(t, m, key(tea.KeyDown), key(tea.KeyTab))
 	require.That(t, tb.editor.Value() == first, tb.editor.Value())
 }
+
+func TestCompletionAfterDraftRestore(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	typeText(t, m, "/mo")
+	require.That(t, tb.comp.visible())
+	tb.restoreDraft("unsent", nil)
+	m.acceptCompletion(tb)
+	require.That(t, !tb.comp.visible() && tb.editor.Value() == "unsent\n\n/mo", tb.editor.Value())
+}
+
+func TestFileCompletionClearedOnReconnect(t *testing.T) {
+	for _, state := range []string{"waiting", "ready"} {
+		t.Run(state, func(t *testing.T) {
+			m, d := modelFixture(t)
+			tb := focusLive(t, m, d, "a")
+			d.on(proto.MethodFSFiles, func(proto.Frame) (any, *proto.Error) {
+				return proto.FSFilesResult{Files: []string{"old.go"}}, nil
+			})
+			cmd := m.update(key('@'))
+			if state == "ready" {
+				drain(t, m, cmd)
+				mustContain(t, m, "old.go")
+			}
+			require.That(t, tb.comp.visible() && tb.comp.waiting == (state == "waiting"), tb.comp)
+
+			m.retry = 0
+			retry := m.disconnected()
+			drain(t, m, m.update(retry()))
+			if tb.comp.visible() {
+				t.Errorf("stale completion after reconnect: %+v", tb.comp)
+			}
+			press(t, m, key(tea.KeyTab))
+			require.That(t, tb.editor.Value() == "@", "old path inserted", tb.editor.Value())
+		})
+	}
+}
+
+func TestCompletionReconnectDuringCommandLoad(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.commandsLoaded = false
+	require.That(t, m.loadCommands(tb) != nil && tb.commandsLoading)
+	// The old command's reply is lost when the connection drops.
+	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
+		return proto.CommandsResult{Commands: []proto.Command{{Name: "reconnected"}}}, nil
+	})
+	m.retry = 0
+	retry := m.disconnected()
+	drain(t, m, m.update(retry()))
+	typeText(t, m, "/recon")
+	require.That(t, tb.commandsLoaded && !tb.commandsLoading, "same-epoch reconnect suppressed commands")
+	mustContain(t, m, "/reconnected")
+}
+
+func TestCompletionAtSlashStart(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	for _, text := range []string{"/", "/help", "/帮助 arg"} {
+		tb.editor.SetValue(text)
+		m.updateCompletion(tb)
+		press(t, m, key(tea.KeyHome))
+		require.That(t, tb.editor.CursorOffset() == 0 && !tb.comp.visible() && tb.editor.Value() == text)
+		press(t, m, key(tea.KeyRight))
+		require.That(t, tb.comp.visible() && tb.comp.query == "")
+		press(t, m, key(tea.KeyLeft))
+		require.That(t, !tb.comp.visible())
+	}
+}

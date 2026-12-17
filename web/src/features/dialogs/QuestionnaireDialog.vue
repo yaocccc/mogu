@@ -24,7 +24,9 @@ const { card, reply, cancel } = useDialog(props, emit, takeFocus)
 defineExpose({ takeFocus })
 
 const q = reactive(props.questionnaire) as Questionnaire
-const text = dialogDraft(props.draftKey, 'typed', () => ref(''))
+// The answer being typed, per question: visiting another question keeps it.
+const typed = dialogDraft(props.draftKey, 'typed', () => reactive<Record<number, string>>({}))
+const text = computed({ get: () => typed[q.active] ?? '', set: (v: string) => { typed[q.active] = v } })
 const field = ref<HTMLInputElement | null>(null)
 function finish(value: string | null) {
   if (value !== null) reply({ value })
@@ -59,7 +61,6 @@ const rows = computed<Row[]>(() => {
 
 function openInput() {
   q.openInput()
-  text.value = ''
   void nextTick(() => field.value?.focus({ preventScroll: true }))
 }
 
@@ -71,8 +72,9 @@ function clickRow(i: number) {
 }
 
 function saveInput() {
+  const i = q.active
   const out = q.submit(text.value)
-  if (!q.input) text.value = ''
+  if (!q.input) typed[i] = ''
   finish(out)
 }
 
@@ -110,9 +112,11 @@ function takeFocus() {
   else if (q.onReview && q.selected >= q.questions.length) el?.querySelector<HTMLElement>('[data-testid="quest-submit"]')?.focus(opts)
   else el?.querySelector<HTMLElement>(`[data-testid="quest-row-${q.selected}"], [data-testid="review-row-${q.selected}"]`)?.focus(opts)
 }
+// Back on a question with an unsaved answer, its field opens again.
 watch(
-  () => [q.active, q.input] as const,
-  () => {
+  [() => q.active, () => q.input],
+  ([active, input], [previous]) => {
+    if (active !== previous && !input && text.value) return q.openInput()
     if (focused() || document.activeElement === document.body) void nextTick(takeFocus)
   },
 )

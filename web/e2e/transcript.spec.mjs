@@ -400,6 +400,75 @@ test('transcript rendering, details, following and performance', async (t) => {
   await context.close()
 })
 
+test('appending live rows preserves each scroll step before and after scroll events', async () => {
+  let armed = false, stream
+  const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {
+    routeRPC: () => ({
+      response(f) {
+        if (!armed || !f.result?.meta || !Array.isArray(f.result.items)) return
+        stream = { session: f.result.meta.session, revision: f.result.revision, start: 44 }
+        f.result.itemBase = 0
+        f.result.items = Array.from({ length: stream.start }, (_, i) => ({ id: 'line-' + i, role: 'user', text: 'Line ' + i }))
+        return f
+      },
+    }),
+  })
+  try {
+    await send(page, 'Live scrolling fixture')
+    await page.getByText('Fixture prompt completed').first().waitFor()
+    await page.addInitScript(() => {
+      window.__onRPCSocket = push => { window.pushRPC = push }
+    })
+    armed = true
+    await page.reload()
+    const transcript = page.getByTestId('transcript')
+    await transcript.getByText('Line 43').waitFor()
+    const line = transcript.locator('[data-id="line-10"]')
+    await line.evaluate(async (row, { session, revision, start }) => {
+      await document.fonts.ready
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const el = row.closest('[data-testid="transcript"]')
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - 200
+      window.appendLine = () => {
+        const item = { id: 'line-' + start, role: 'user', text: 'Line ' + start }
+        window.pushRPC({ event: 'session.patch', data: { session, revision: ++revision, items: { start: start++, items: [item] } } })
+      }
+      el.addEventListener('wheel', window.appendLine, { passive: true })
+    }, stream)
+    await page.getByTestId('latest').waitFor()
+    await transcript.hover()
+    const settledY = () => line.evaluate(async row => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return row.getBoundingClientRect().top
+    })
+    // Measure the reading line, not scrollTop: lazy rows above it can change height.
+    let y = await settledY()
+    let count = stream.start
+    const steps = [-12, -12, -12, 12, 12, 12]
+    const moved = []
+    for (const step of steps) {
+      await page.mouse.wheel(0, step)
+      await transcript.locator('[data-id="line-' + count++ + '"]').waitFor({ state: 'attached' })
+      const next = await settledY()
+      moved.push(y - next)
+      y = next
+    }
+    // Force a patch between the scroll position changing and Chromium dispatching scroll.
+    const expected = await line.evaluate(row => {
+      row.closest('[data-testid="transcript"]').scrollTop -= 12
+      const y = row.getBoundingClientRect().top
+      window.appendLine()
+      return y
+    })
+    assert.equal(expected, y + 12)
+    await transcript.locator('[data-id="line-' + count + '"]').waitFor({ state: 'attached' })
+    assert.equal(await settledY(), expected, 'append restored the pre-scroll reading position')
+    assert.deepEqual(moved, steps, 'wheel step lost during append')
+    assert.deepEqual(errors, [])
+  } finally { await context.close() }
+})
+
 // Keep wire timing deterministic while exercising the actual scroll container,
 // lazy wrappers, byte decoder and Vue DOM replacement.
 test('nearby history reads are serial, anchored and retry only on request', async () => {
@@ -424,6 +493,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
           f.result.items = Array.from({ length: 100 }, (_, i) => [20, 21].includes(i)
             ? { id: inputs[i - 20].id, role: 'user', deferredBytes: bytes[i - 20].length }
             : { id: 'anchor-' + i, role: 'user', text: 'Reading line ' + i })
+          f.result.items.push({ id: 'notice', role: 'custom', text: 'Notice' }, { id: 'summary', role: 'system', text: 'Summary' })
           return f
         }
       },
@@ -439,6 +509,9 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     await transcript.getByText('Reading line 99').waitFor()
     await page.waitForTimeout(750)
     assert.deepEqual(reads, [], 'offscreen stubs were fetched')
+    const gap = await transcript.evaluate(el => el.querySelector('[data-id="summary"]').getBoundingClientRect().top -
+      el.querySelector('[data-id="notice"]').getBoundingClientRect().bottom)
+    assert.equal(gap, 24, 'adjacent live row margins should collapse')
     const anchor = transcript.locator('[data-id="anchor-22"]')
     const align = async (el, offset) => {
       const root = el.closest('[data-testid="transcript"]')

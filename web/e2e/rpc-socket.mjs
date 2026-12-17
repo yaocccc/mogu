@@ -20,6 +20,8 @@ export function secureSocket(url, secret, pairing) {
       })
     },
   }
+  // Deliver fixture events in the same browser task as a simulated input.
+  globalThis.__onRPCSocket?.(frame => app.onmessage?.({ data: JSON.stringify(frame) }))
   socket.onopen = ev => app.onopen?.(ev)
   socket.onclose = ev => app.onclose?.(ev)
   socket.onerror = ev => app.onerror?.(ev)

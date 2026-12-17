@@ -143,34 +143,74 @@ func markdownDestination(raw string) string {
 // the terminal open arbitrary schemes). For ordinary paths, require an exact
 // source token to avoid manufacturing destinations by joining unrelated lines.
 func messageRows(source string, rows []string, labels []codeLabel) ([]string, []messageTarget) {
-	candidates := map[string]bool{}
+	candidates := map[string][]int{}
 	lengths := map[int]bool{}
+	count := 0
 	for token := range strings.FieldsFuncSeq(Clean(source), tokenSeparator) {
 		if s := plainTarget(token); s != "" {
-			candidates[s] = true
+			candidates[s] = append(candidates[s], count)
 			lengths[len(s)] = true
+			count++
 		}
 	}
 	var targets, parts []messageTarget
 	var word strings.Builder
-	flush := func() {
-		target := strings.TrimRight(word.String(), ".:!?")
-		if candidates[target] {
-			// Only ASCII punctuation was trimmed. It may occupy a separate row.
-			trim := word.Len() - len(target)
-			for i := len(parts) - 1; i >= 0 && trim > 0; i-- {
-				n := min(trim, parts[i].end-parts[i].start)
-				parts[i].end -= n
-				trim -= n
+	var ends []int // byte offsets at visual row boundaries, not cell counts
+	// Identical rows can be two source tokens or one wrapped path. Match
+	// occurrences in source order, skipping tokens hidden by Markdown.
+	next := 0
+	match := func(raw string, first, start int) int {
+		last, best := first, count
+		consider := func(i int) {
+			positions := candidates[raw[start:ends[i]]]
+			if j := sort.SearchInts(positions, next); j < len(positions) && positions[j] < best {
+				last, best = i+1, positions[j]
 			}
-			for _, p := range parts {
-				if p.start < p.end {
-					p.target = target
-					targets = append(targets, p)
+		}
+		if first+1 == len(ends) {
+			consider(first)
+		} else {
+			// Probe source lengths rather than rehashing every wrapped prefix.
+			for n := range lengths {
+				end := start + n
+				if end < ends[first] || end > len(raw) {
+					continue
+				}
+				if i := sort.SearchInts(ends, end); ends[i] == end {
+					consider(i)
 				}
 			}
 		}
-		parts = parts[:0]
+		if last != first {
+			next = best + 1
+		}
+		return last
+	}
+	flush := func() {
+		raw := strings.TrimRight(word.String(), ".:!?")
+		// Only ASCII punctuation was trimmed. It may occupy a separate row.
+		for i := len(parts) - 1; i >= 0 && ends[i] > len(raw); i-- {
+			parts[i].end -= ends[i] - len(raw)
+			if parts[i].end > parts[i].start {
+				ends[i] = len(raw)
+				break
+			}
+			parts, ends = parts[:i], ends[:i]
+		}
+		for first, start := 0, 0; first < len(parts); {
+			last := match(raw, first, start)
+			if last == first {
+				// A non-target line can precede a target without a blank row.
+				first, start = first+1, ends[first]
+				continue
+			}
+			for _, p := range parts[first:last] {
+				p.target = raw[start:ends[last-1]]
+				targets = append(targets, p)
+			}
+			first, start = last, ends[last-1]
+		}
+		parts, ends = parts[:0], ends[:0]
 		word.Reset()
 	}
 	var cleaned []string
@@ -221,8 +261,10 @@ func messageRows(source string, rows []string, labels []codeLabel) ([]string, []
 					i := len(parts) - 1
 					if i >= 0 && parts[i].row == y {
 						parts[i].end += cells
+						ends[i] = word.Len()
 					} else {
 						parts = append(parts, messageTarget{row: y, start: x, end: x + cells})
+						ends = append(ends, word.Len())
 					}
 				}
 			}
@@ -234,8 +276,7 @@ func messageRows(source string, rows []string, labels []codeLabel) ([]string, []
 			}
 			cleaned[y] = out.String()
 		}
-		// Avoid rehashing every prefix of a long wrapped path.
-		if x == 0 || (lengths[word.Len()] && candidates[word.String()]) {
+		if x == 0 {
 			flush()
 		}
 	}

@@ -29,6 +29,7 @@ type binding struct {
 	compact                      *compactTurn
 	prefixedTurn                 bool // only verified history may show a transfer input
 	active, ended, model, effort string
+	candidate                    string // observed start, retained through completion until the ACK
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	processed                    uint64
@@ -38,6 +39,7 @@ type binding struct {
 	ackCtx                       context.Context // non-nil only while waiting for a receipt
 	ackBase                      time.Time
 	items                        map[string]streamItem // confined to notification pump
+	retired                      map[string]bool       // completed cursors without their preview payloads
 	usage                        runUsage              // confined to notification pump
 	streamBytes                  int
 	dialogs                      map[string]*pendingDialog
@@ -187,20 +189,26 @@ func (b *binding) owned(ctx context.Context) (hdr thread, err error) {
 	return h, nil
 }
 func (b *binding) drain(ctx context.Context) error {
-	target := b.c.Received()
+	return b.drainThrough(ctx, b.c.Received())
+}
+func (b *binding) drainThrough(ctx context.Context, target uint64) error {
 	for {
 		b.mu.Lock()
 		done := b.processed >= target
+		stopped := b.closed || b.unknown
 		w := b.wake
 		b.mu.Unlock()
 		if done {
 			return nil
 		}
+		// Natural process exit can precede delivery of queued notifications.
+		// The binding pump signals when it has finished or rejected them.
+		if stopped {
+			return driver.ErrClosed
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-b.c.Done():
-			return driver.ErrClosed
 		case <-w:
 		}
 	}
@@ -316,7 +324,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.prefixedTurn = in.PrefixStart != nil
 	}
 	b.operation, b.endedBeforeSend = in.OperationID, b.ended
-	b.sending = true
+	b.sending, b.candidate = true, active
 	ackCtx, stopAck := context.WithCancel(ctx)
 	b.ackCtx = ackCtx
 	b.ackBase = time.Now().Add(b.ackWait)
@@ -327,7 +335,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	}
 	var raw json.RawMessage
 	go b.watchACK(ackCtx, stopAck)
-	w, e := b.c.CallTurnWritten(ackCtx, method, p, &raw, written)
+	w, before, e := b.c.CallTurnWritten(ackCtx, method, p, &raw, written)
 	if e == nil {
 		e = native.DecodeUnique(ctx, raw, &res)
 	}
@@ -358,19 +366,21 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			r.State = driver.Accepted
 		}
 	}
+	if method == "turn/start" && (r.State == driver.Accepted || r.State == driver.Rejected) {
+		if err := b.drainThrough(ackCtx, before); err != nil {
+			r.State, e = driver.Unknown, errors.Join(driver.ErrDeliveryUnknown, err, e)
+		}
+	}
 	b.mu.Lock()
+	if b.candidate != "" && (r.State == driver.Accepted && r.TurnID != b.candidate ||
+		method == "turn/start" && r.State == driver.Rejected) {
+		r.State, e = driver.Unknown, errors.Join(driver.ErrDeliveryUnknown, e)
+	}
 	if r.State == driver.Unknown {
 		r = driver.Receipt{State: driver.Unknown}
 		b.unknown = true
-	}
-	if r.State == driver.Accepted && b.ended != r.TurnID {
-		if b.active != "" && b.active != r.TurnID {
-			b.unknown = true
-			r = driver.Receipt{State: driver.Unknown}
-			e = driver.ErrDeliveryUnknown
-		} else {
-			b.active = r.TurnID
-		}
+	} else if r.State == driver.Accepted && b.ended != r.TurnID {
+		b.active = r.TurnID
 	}
 	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
 		provider := b.titleProvider

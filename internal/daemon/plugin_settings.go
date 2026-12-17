@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Do not let an omitted, null or duplicate enabled field turn into a disable.
@@ -154,7 +155,7 @@ func (s *Server) pluginSettings(change proto.PluginSetEnabledParams) (proto.Plug
 
 func (s *Server) setPluginEnabled(change proto.PluginSetEnabledParams) ([]string, error) {
 	path := filepath.Join(s.cfg.StateDir, proto.DaemonConfigFile)
-	unlock, err := lockProjects(path + ".lock")
+	unlock, err := statefile.LockPreferences(path + ".lock")
 	if err != nil {
 		return nil, errors.New("could not lock mogud.json")
 	}

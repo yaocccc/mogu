@@ -39,27 +39,29 @@ func visualDim(theme config.Theme) string {
 	return cmp.Or(theme.Dim, theme.Muted)
 }
 func cleanCode(source string) string {
-	source = strings.ReplaceAll(source, "\r\n", "\n")
-	if !strings.Contains(source, "\t") {
+	tabs := strings.Count(source, "\t")
+	if tabs == 0 {
 		return Clean(source)
 	}
-	var out strings.Builder
-	column := 0
-	g := uniseg.NewGraphemes(source)
-	for g.Next() {
-		s := g.Str()
-		switch s {
-		case "\t":
-			s = "    "[column%4:]
-			column = 0 // at a tab stop, only the offset matters
-		case "\n":
-			column = 0
-		default:
-			column += g.Width()
+	source = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return r
 		}
-		out.WriteString(s)
+		return cleanRune(r)
+	}, stripCommands(source))
+	var out strings.Builder
+	out.Grow(len(source) + 3*tabs)
+	for {
+		part, rest, tab := strings.Cut(source, "\t")
+		out.WriteString(part)
+		if !tab {
+			return out.String()
+		}
+		// Only visible cells since the last tab or newline affect the stop.
+		column := uniseg.StringWidth(part[strings.LastIndexByte(part, '\n')+1:])
+		out.WriteString("    "[column%4:])
+		source = rest
 	}
-	return Clean(out.String())
 }
 func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
 	switch {

@@ -50,6 +50,46 @@ func TestScrollGeometryMatchesTextarea(t *testing.T) {
 	}
 }
 
+func TestScrollClampsWrappedViewport(t *testing.T) {
+	for _, tc := range []struct {
+		width int
+		text  string
+	}{
+		{1, strings.Repeat("中文a\n", 19)},
+		{3, strings.Repeat("abc ", 45)},
+		{4, strings.Repeat("👩🏽‍💻ab", 15)},
+		{9, strings.Repeat("中e\u0301文", 26)},
+		{32, strings.Repeat("中e\u0301文", 26)},
+	} {
+		e := editor()
+		e.SetValue(tc.text)
+		e.Resize(tc.width, 4)
+		offset, total, _ := e.ScrollPosition()
+		for _, delta := range []int{-3, -4, -1, -12, 10, 1, 500, -500, 1} {
+			offset = min(max(0, offset+delta), max(0, total-e.Area.Height()))
+			e.Scroll(delta)
+			if got := e.Area.ScrollYOffset(); got != offset {
+				t.Errorf("width %d delta %d: offset %d, want %d", tc.width, delta, got, offset)
+				break
+			}
+			if !onGraphemeBoundary(&e) || e.Area.HasSelection() || e.Value() != tc.text {
+				t.Fatalf("width %d delta %d: invalid caret or draft: %+v", tc.width, delta, e.snapshot())
+			}
+		}
+	}
+}
+
+func TestScrollPastWideWordAndSpace(t *testing.T) {
+	e := editor()
+	e.SetValue("中𝟙x𝟙♥️x♥️ 🇨🇳🇨🇳\na\nb\nc")
+	e.Resize(10, 1)
+	e.Scroll(-100)
+	if got := e.Area.ScrollYOffset(); got != 0 || e.Area.Line() != 0 || e.Area.Column() != 7 {
+		t.Fatalf("offset %d, caret %d:%d", got, e.Area.Line(), e.Area.Column())
+	}
+	_ = e.View()
+}
+
 func TestScrollGeometryDoesNotMutateEditor(t *testing.T) {
 	e := New()
 	e.Area.Focus()

@@ -19,6 +19,30 @@ func (d *rootedTestDriver) DiscoveryNamespace() string { return "ns" }
 func (d *rootedTestDriver) DiscoveryFingerprint(context.Context) (string, error) {
 	return d.fingerprint, nil
 }
+func TestRootScanOnlyProbesItsDriver(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	owned := native("ns", "first", "/work")
+	previous := native("ns", "old", "/work")
+	previous.Key.Kind = "other"
+	alias := native("ns", "shared", "/work")
+	observe(t, s, "a", owned)
+	observe(t, s, "a", previous)
+	observe(t, s, "b", alias)
+	observe(t, s, "a", alias)
+	var probes []driver.NativeKey
+	d := &rootedTestDriver{scanDriver: &scanDriver{
+		page:  func(context.Context, string) (driver.Page, error) { return driver.Page{}, nil },
+		probe: func(_ context.Context, k driver.NativeKey) error { probes = append(probes, k); return nil },
+	}, fingerprint: "root"}
+	i := driver.Instance{ID: "a", Kind: "test", Driver: d}
+	reg, err := driver.NewRegistry(i)
+	require.NoError(t, err)
+	sc := NewScanner(reg, s, nil)
+	require.NoError(t, sc.scan(ctx, i, nil, func() { t.Fatal("unexpected change") }))
+	require.That(t, len(probes) == 1 && probes[0] == owned.Key, "unexpected probes", probes)
+}
+
 func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "private-state")

@@ -177,15 +177,18 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
 
 /** Preserve other pages' edits only on disk. Never hydrate their private
  * choices and receipts into this page or use them as its edit baseline. */
-export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, raw: unknown): SavedViews {
+export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, raw: unknown, removed?: ReadonlySet<string>): SavedViews {
   const stored = readViews(raw, true)
   if (!stored) return local
+  // A confirmed permanent deletion also removes drafts this page never saw.
+  if (removed) for (const key of removed) delete stored.drafts[key]
   const drafts = mergeDrafts(previous?.drafts ?? {}, local.drafts, stored.drafts)
   const fresh = mergeDrafts(previous?.fresh ?? {}, local.fresh, stored.fresh)
   const creations = new Map(stored.creations?.map(c => [c.id, c]))
   const before = new Map(previous?.creations?.map(c => [c.id, c]))
   for (const row of local.creations ?? []) {
-    if (!same(before.get(row.id), row)) creations.set(row.id, row)
+    const prior = before.get(row.id)
+    if (prior?.cwd !== row.cwd || prior.released !== row.released || !same(prior.data, row.data)) creations.set(row.id, row)
     before.delete(row.id)
   }
   for (const id of before.keys()) creations.delete(id)

@@ -261,8 +261,24 @@ export class MoguClient {
 
   // ---- internals ----
 
+  // After sleep a dead socket can still look open, even delivering buffered
+  // patches. Require a fresh round trip before trusting that connection.
+  private visibilityEpoch = 0
+  private onVisibility = () => {
+    const epoch = ++this.visibilityEpoch
+    if (document.hidden) return
+    if (this.state === 'reconnecting') return this.retryNow()
+    const socket = this.socket
+    if (!socket || this.state !== 'open') return
+    void this.call(Methods.DaemonInfo, {}, { timeout: 10_000 }).catch(() => {
+      if (epoch === this.visibilityEpoch) this.abandon(socket, 'no reply after returning to the foreground')
+    })
+  }
+
   private setState(s: ClientState) {
     if (this.state === s) return
+    if (s === 'open') globalThis.document?.addEventListener?.('visibilitychange', this.onVisibility)
+    if (s === 'failed' || s === 'closed') globalThis.document?.removeEventListener?.('visibilitychange', this.onVisibility)
     this.state = s
     this.stateListeners.forEach(fn => fn(s))
   }
@@ -344,7 +360,7 @@ export class MoguClient {
     this.readyListeners.forEach(fn => fn(info, generation))
   }
 
-  /** abandon drops the current socket before it opened, once, through lost. */
+  /** abandon drops the current socket once, through lost. */
   private abandon(socket: SocketLike, why: string) {
     if (this.socket !== socket) return
     this.lost(socket, localError(LocalCodes.ConnectFailed, why))
@@ -366,7 +382,9 @@ export class MoguClient {
     const delay = this.delay
     this.delay = Math.min(this.maxDelay, this.delay * 2)
     this.retryAt = Date.now() + delay
-    this.setState('reconnecting')
+    // Another failed retry keeps the state but moves retryAt and the error.
+    if (this.state === 'reconnecting') this.stateListeners.forEach(fn => fn('reconnecting'))
+    else this.setState('reconnecting')
     clearTimeout(this.retryTimer)
     this.retryTimer = setTimeout(() => {
       this.retryAt = 0

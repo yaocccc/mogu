@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -12,6 +13,49 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+type titleProbeCounter struct {
+	driver.Driver
+	root  string
+	calls int
+}
+
+func (d *titleProbeCounter) DiscoveryNamespace() string {
+	d.calls++
+	return d.root
+}
+func (d *titleProbeCounter) ProbeMetadata(context.Context, driver.NativeKey) error {
+	return driver.ErrNotFound
+}
+
+func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &titleProbeCounter{}
+		reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: d, Health: driver.Ready})
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		current := &peer{ctx: ctx, out: make(chan outgoing, 2)}
+		current.logical.Store(true)
+		legacy := &peer{ctx: ctx, out: make(chan outgoing, 2)}
+		s := &Server{ctx: ctx, backends: reg, peers: map[*peer]bool{current: true, legacy: true},
+			handles: map[string]*handle{"active": {file: "test.jsonl"}}, live: []proto.SessionInfo{{Session: "active"}}}
+		s.titles.changed = make(chan struct{}, 1)
+		go s.notifyIndexedTitles()
+		s.titles.changed <- struct{}{}
+		select {
+		case msg := <-current.out:
+			var f proto.Frame
+			require.NoError(t, json.Unmarshal(msg.data, &f))
+			require.That(t, f.Event == proto.EventSessionsChanged && len(legacy.out) == 0, "incorrect subscriber scope")
+		case <-time.After(time.Second):
+			t.Fatal("missing completion notification")
+		}
+		require.That(t, d.calls == 0, "title-only refresh inspected live handles", d.calls)
+		s.discoveryChanged()
+		require.That(t, d.calls == 1 && len(current.out) == 1 && len(legacy.out) == 0, "native discovery must still reconcile")
+	})
+}
 
 type delayedTitleReader struct {
 	driver.Driver

@@ -252,9 +252,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.requestClose(t)
 	case match("app.clear"):
 		if t.editor.Value() != "" || t.pasting > 0 {
-			t.editor.SetValue("")
+			t.setDraft("")
 			t.clearImages()
-			m.updateCompletion(t)
 			return nil
 		}
 		if time.Since(m.lastClear) < 2*time.Second {
@@ -369,9 +368,9 @@ func (m *Model) atEditorEdge(t *tab, up bool) bool {
 }
 
 func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
-	before := t.editor.Value()
+	before := t.editor.Revision()
 	cmd := t.editor.Update(m.opts.Keys.EditorAction(ch, true), k)
-	if t.editor.Value() != before {
+	if t.editor.Revision() != before {
 		t.recall = -1
 	}
 	return tea.Batch(cmd, m.updateCompletion(t))
@@ -504,9 +503,8 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	t.sending = true
 	t.echo = &echo{text: text, draft: draft, from: t.snapshot.ItemBase + len(t.snapshot.Items), images: images}
-	t.editor.SetValue("")
+	t.setDraft("")
 	t.images = nil
-	t.comp = completion{}
 	t.recall = -1
 	t.follow = true
 	t.dirty = true

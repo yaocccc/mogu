@@ -161,8 +161,15 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 	})
 }
 
-func (h *handle) forgetPending(id string) {
-	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool { return o.OperationID == id })
+func (h *handle) forgetPending(ops ...catalog.Operation) {
+	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool {
+		for i := range ops {
+			if ops[i].ID == o.OperationID {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // Move only this sender's consecutive submissions to the same instance.
@@ -173,7 +180,7 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 		return
 	}
 	h.routes.sending = nil
-	h.forgetPending(j.op.ID)
+	h.forgetPending(j.op)
 	status, _ := a.(proto.OperationStatus)
 	if status.OperationID == j.op.ID {
 		h.notifyReconnected(j.sender, status)
@@ -181,6 +188,7 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 	accepted := err == nil && status.OperationID == j.op.ID && (status.State == "accepted" || status.State == "completed")
 	var batch []*routeInput
 	var ops []catalog.Operation
+	var size int64
 	for _, q := range h.routes.queue {
 		// An abort during the first ACK cannot undo that send. Leave the
 		// rest on the paused source for cancellation or explicit resume.
@@ -195,8 +203,46 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 		}
 		batch = append(batch, q)
 		ops = append(ops, q.op)
+		size += q.bytes
 	}
-	if !accepted || len(batch) > 0 && h.s.index.Redirect(h.s.ctx, h.logicalID, target, ops) != nil {
+	if accepted && len(batch) > 0 {
+		from := h.logicalID
+		// The destination was just created by this source. It cannot hand
+		// back to an existing session. Serialize admission and Redirect in
+		// that actor, and wait for ownership to be decided even on shutdown.
+		transferErr, ok := askActor(context.Background(), dst, func() error {
+			if dst.logicalID != target || !dst.routes.fitsQueue(len(batch), size) {
+				return driver.ErrBusy
+			}
+			if err := dst.s.index.Redirect(dst.s.ctx, from, target, ops); err != nil {
+				return err
+			}
+			// Server-wide memory was already charged on the source.
+			dst.routes.queue = append(dst.routes.queue, batch...)
+			dst.routes.queueBytes += size
+			for _, q := range batch {
+				q.op.OriginID, q.op.LogicalID = from, target
+				q.member = catalog.Member{Instance: q.route.BackendID}
+				q.v.LocalRoute = true
+				dst.notifyOperation(q.op)
+			}
+			dst.publish()
+			dst.pumpRoute()
+			return nil
+		})
+		switch {
+		case !ok || transferErr == driver.ErrBusy:
+			h.routes.paused = true // Leave the entire batch cancellable at the source.
+		case transferErr != nil:
+			accepted = false
+		default:
+			// The destination now owns the inputs. Compare pointers only.
+			h.routes.queue = slices.DeleteFunc(h.routes.queue, func(q *routeInput) bool { return slices.Contains(batch, q) })
+			h.routes.queueBytes -= size
+			h.forgetPending(ops...)
+		}
+	}
+	if !accepted {
 		// The destination's pause does not protect the remaining source queue.
 		if len(h.routes.queue) > len(batch) {
 			h.routes.paused = true
@@ -205,30 +251,6 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 			if _, e := h.cancelRoute(q.op.ID); e != nil {
 				// The input is still queued. Only an explicit resume may send it.
 				h.routes.paused = true
-			}
-		}
-	} else if len(batch) > 0 {
-		for _, q := range batch {
-			n := slices.Index(h.routes.queue, q)
-			h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
-			h.routes.queueBytes -= q.bytes
-			h.forgetPending(q.op.ID)
-			q.op.OriginID, q.op.LogicalID = h.logicalID, target
-			q.member = catalog.Member{Instance: q.route.BackendID}
-			q.v.LocalRoute = true
-		}
-		if !dst.post(func() {
-			for _, q := range batch {
-				dst.routes.queue = append(dst.routes.queue, q)
-				dst.routes.queueBytes += q.bytes
-				dst.notifyOperation(q.op)
-			}
-			dst.publish()
-			dst.pumpRoute()
-		}) {
-			for _, q := range batch {
-				h.s.queueMemory.Add(-q.bytes)
-				h.writeTerminal(q, "failed", "", "writer_closed")
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -312,4 +313,51 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPiStagedTurnRevokesDialogAndProbesHistory(t *testing.T) {
+	// Stage two settled runs with the same native dialog ID before the
+	// identity reply. Only the final selected leaf can still be verified.
+	var events runEvents
+	var staged []stagedEvent
+	for range 2 {
+		for _, raw := range []string{`{"type":"agent_start"}`, `{"type":"extension_ui_request","id":"same","method":"confirm","title":"Continue?"}`, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hold"}}`, `{"type":"agent_settled"}`} {
+			e, ok := events.translate([]byte(raw))
+			require.That(t, ok, raw)
+			staged = append(staged, stagedEvent{event: e, received: time.Now()})
+		}
+	}
+	b := newBinding(&rpc.Client{}, driver.Source{Epoch: 3}, func(context.Context) error { return nil })
+	b.events = make(chan driver.Event) // Hold replay between the request and its settlement.
+	reads := 0
+	b.history = func(context.Context, string) (driver.History, error) {
+		reads++
+		return driver.History{Through: "leaf"}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	go b.pump(staged, &events)
+	defer func() {
+		close(b.done)
+		<-b.joined
+		require.That(t, reads == 1, reads)
+	}()
+	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
+	var previous string
+	for range 2 {
+		require.That(t, nextEvent(t, ctx, b).Kind == driver.TurnStarted)
+		request := nextEvent(t, ctx, b)
+		require.That(t, request.Kind == driver.ApprovalRequested && request.Dialog.ID != previous, request.Kind)
+		answer := driver.Answer{ID: request.Dialog.ID, ItemID: request.ItemID, TurnID: request.TurnID, Source: b.Source()}
+		require.That(t, errors.Is(b.Answer(ctx, answer), driver.ErrClosed), "replayed an already settled grant")
+		require.That(t, nextEvent(t, ctx, b).Kind == driver.MessageUpdated)
+		end := nextEvent(t, ctx, b)
+		require.That(t, end.Kind == driver.ApprovalEnded && end.Dialog.ID == request.Dialog.ID, end.Kind)
+		require.That(t, nextEvent(t, ctx, b).Kind == driver.TurnEnded)
+		previous = request.Dialog.ID
+		answer.Cancelled = true
+		require.That(t, errors.Is(b.Answer(ctx, answer), driver.ErrClosed), "settled dialog still answerable")
+	}
+	stable := nextEvent(t, ctx, b)
+	require.That(t, stable.Kind == driver.HistoryStable && stable.TurnID == events.displayTurn() && stable.ItemID == "leaf", stable.Kind)
 }

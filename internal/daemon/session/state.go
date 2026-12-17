@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 type content = native.Block
@@ -153,10 +154,43 @@ func (s *State) init() {
 // WriterStopped clears activity owned by the departed process. A replacement
 // may only supply metadata, leaving this State's visible history in place.
 func (s *State) WriterStopped() {
-	s.runActive, s.Busy, s.Compacting = false, false, false
+	s.endRun(false)
 	s.Steering, s.FollowUp = nil, nil
+}
+
+func (s *State) endRun(dirty bool) {
+	// Settle the pending batch before another run can start in the same batch.
+	// Only a freshly projected slice is private to this call.
+	if dirty {
+		s.project()
+	}
+	private := dirty
+	for i := range s.Items {
+		it := &s.Items[i]
+		if it.Role == "tool" && (it.Running || !it.HasResult) {
+			// Calls and partial messages may have no execution overlay. Remember
+			// their run boundary without making the result final or forkable.
+			maputil.Put(&s.stoppedTools, it.ToolID, true)
+		}
+		if it.Running {
+			if !private {
+				s.Items = slices.Clone(s.Items)
+				private = true
+			}
+			s.Items[i].Running = false
+		}
+	}
+	for id, t := range s.tools {
+		if t.Running {
+			t.Running = false
+			s.tools[id] = t
+		}
+	}
+	s.runActive, s.Busy, s.Compacting = false, false, false
 	s.active = ""
-	s.tailBase, s.tailBusy = nil, false
+	s.tailBase, s.tailBusy, s.tailFiltered = nil, false, false
+	s.tailTool = toolFields{}
+	s.streamText = nil
 }
 
 func (s *State) LoadState(raw json.RawMessage) error {
@@ -247,14 +281,22 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 // owner. Extension capabilities are available only on the owner.
 func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
-	// A preparation may be reused concurrently. Rebuild the history and
-	// copy only the two containers updated during reconciliation.
-	s.live = slices.Clone(s.live)
-	s.aliases = maps.Clone(s.aliases)
-	s.init()
 	branchChanged := s.leaf != "" && leaf != s.leaf && !seen[s.leaf]
+	// Only pending messages need content aliases. Persisted messages
+	// keep their display IDs through their native entries, even on forks.
+	s.aliases = make(map[string]string)
+	s.init()
 	priorDetails := map[string]json.RawMessage{}
-	if !branchChanged {
+	if branchChanged {
+		s.streamText = nil
+		s.live = nil
+		s.tools = map[string]toolState{}
+		s.toolIDs = nil
+		s.stoppedTools = nil
+		s.active = ""
+	} else {
+		s.live = slices.Clone(s.live)
+		s.stoppedTools = maps.Clone(s.stoppedTools)
 		// Deltas mutate the live message after its initial key was recorded.
 		// Compare the current snapshot when a refresh races message_end.
 		for i := range s.live {
@@ -272,21 +314,31 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 			}
 		}
 		for id, t := range s.tools {
-			if len(priorDetails[id]) == 0 {
+			if len(t.Details) != 0 && len(priorDetails[id]) == 0 {
 				priorDetails[id] = t.Details
 			}
 		}
 	}
 	next := slices.Grow([]record(nil), len(parsed.messages))
-	keys := map[string]bool{}
-	persistedTools := map[string]bool{}
-	usedIDs := make(map[string]bool, len(parsed.messages))
-	previousRecords := make(map[string]*record, len(s.records))
-	for i := range s.records {
-		r := &s.records[i]
-		if r.entryID != "" {
-			previousRecords[r.entryID] = r
+	var persistedTools map[string]bool
+	usedAliases := map[string]bool{}
+	// An unchanged prefix already has the right order. Only an actual
+	// move (or a projected subrange) needs a second index of the records.
+	var previousRecords map[string]*record
+	previousAt := func(i int, id string) *record {
+		if i < len(s.records) && s.records[i].entryID == id {
+			return &s.records[i]
 		}
+		if len(s.records) == 0 || s.pathIDs != nil && !s.pathIDs[id] {
+			return nil
+		}
+		if previousRecords == nil {
+			previousRecords = make(map[string]*record, len(s.records))
+			for i := range s.records {
+				previousRecords[s.records[i].entryID] = &s.records[i]
+			}
+		}
+		return previousRecords[id]
 	}
 	for _, e := range slices.Backward(path) {
 		switch e.Type {
@@ -294,24 +346,25 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 			cached := parsed.messages[e.ID]
 			m, k := cached.message, cached.key
 			if m.Role == "toolResult" {
-				persistedTools[m.ToolCallID] = true
+				delete(s.stoppedTools, m.ToolCallID)
+				maputil.Put(&persistedTools, m.ToolCallID, true)
 				if len(m.Details) == 0 && len(priorDetails[m.ToolCallID]) > 0 {
 					m.Details = priorDetails[m.ToolCallID]
 					k = keyOf(m) // Fallback details belong to this reconciliation only.
 				}
 			}
-			previous := previousRecords[e.ID]
+			previous := previousAt(len(next), e.ID)
 			id := s.aliases[k]
+			delete(s.aliases, k)
 			if previous != nil && previous.id != "" {
 				id = previous.id
 			}
-			if id == "" || usedIDs[id] {
+			// Reserve all native IDs before assigning a single alias. An
+			// earlier message must not take a later entry's fallback ID.
+			if id == "" || seen[id] || usedAliases[id] {
 				id = e.ID
-				s.aliases[k] = id
-			}
-			usedIDs[id] = true
-			if len(s.live) > 0 && !branchChanged {
-				keys[k] = true
+			} else {
+				usedAliases[id] = true
 			}
 			r := record{id: id, entryID: e.ID, key: k, msg: m}
 			if id == e.ID && k == cached.key {
@@ -329,24 +382,27 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 			s.Name = e.Name
 		}
 	}
-	// An intentional tree navigation can move to an ancestor or sibling. Never
-	// leak transient messages/tools from the branch being left.
-	if branchChanged {
-		s.live = nil
-		s.tools = map[string]toolState{}
-		s.toolIDs = nil
-		s.active = ""
-	}
+	s.pathIDs = maps.Clone(seen)
 	var remaining []record
 	for _, r := range s.live {
-		if !keys[r.key] && !(r.msg.Role == "toolResult" && persistedTools[r.msg.ToolCallID]) {
-			remaining = append(remaining, r)
+		if r.msg.Role == "toolResult" && persistedTools[r.msg.ToolCallID] {
+			delete(s.aliases, r.key)
 		}
+		if s.aliases[r.key] == "" {
+			continue
+		}
+		if seen[r.id] || usedAliases[r.id] {
+			id := s.nextLiveID("live")
+			if s.active == r.id {
+				s.active = id
+			}
+			r.id, r.projection, s.aliases[r.key] = id, nil, id
+		}
+		remaining = append(remaining, r)
 	}
 	s.live = remaining
-	s.records = next
+	s.records, s.persistedTools = next, persistedTools
 	s.leaf = leaf
-	s.pathIDs = maps.Clone(seen)
 	s.entriesCache = parsed
 	s.replayExtensions(path)
 	s.project()
@@ -376,9 +432,18 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 	s.project()
 	return nil
 }
+func (s *State) nextLiveID(prefix string) string {
+	for {
+		s.serial++
+		id := prefix + "-" + strconv.FormatUint(s.serial, 10)
+		if !s.pathIDs[id] {
+			return id
+		}
+	}
+}
+
 func (s *State) appendLive(prefix, key string, m message) *record {
-	s.serial++
-	id := prefix + "-" + strconv.FormatUint(s.serial, 10)
+	id := s.nextLiveID(prefix)
 	if key != "" {
 		s.aliases[key] = id
 	}
@@ -395,6 +460,9 @@ type assistantUpdate struct {
 }
 
 func (u assistantUpdate) validIndex() bool { return u.ContentIndex >= 0 && u.ContentIndex <= 100000 }
+func (u assistantUpdate) delta() bool {
+	return u.Type == "text_delta" || u.Type == "thinking_delta" || u.Type == "toolcall_delta"
+}
 
 type event struct {
 	Type, ToolName, ToolCallID string
@@ -406,6 +474,42 @@ type event struct {
 	Args, PartialResult        json.RawMessage
 	Steering, FollowUp         []string
 	Name, Level                string
+	decoded                    *liveResult
+	raw                        json.RawMessage
+}
+
+// LiveEvent lets the actor classify an event and feed both projections with
+// one decode. The typed results shadow the raw fields used by replay.
+type LiveEvent struct {
+	event
+	Aborted               bool
+	PartialResult, Result *liveResult
+}
+
+type liveResult struct {
+	toolResult
+	ToolCallID string
+}
+
+func (e *LiveEvent) result() *liveResult {
+	if e.Type == "tool_execution_end" {
+		return e.Result
+	}
+	return e.PartialResult
+}
+
+func (e *LiveEvent) ToolDetails() json.RawMessage {
+	if r := e.result(); r != nil {
+		return r.Details
+	}
+	return nil
+}
+
+// A record that fails joint decoding may still be valid for an individual
+// consumer. In that case Decoded is nil and each uses its original schema.
+type ActorRecord struct {
+	Raw     json.RawMessage
+	Decoded *LiveEvent
 }
 
 func (u assistantUpdate) final() (json.RawMessage, bool) {
@@ -438,20 +542,42 @@ func (s *State) ApplyBatch(events []json.RawMessage) bool {
 // The returned prefix belongs to the pre-batch Items and is unchanged in
 // the new projection. A full projection makes no such guarantee.
 func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) (refresh bool, unchanged []Item) {
+	refresh, change := s.ApplyActorBatch(events, working, now, nil)
+	return refresh, change.Unchanged
+}
+
+// ItemChange describes a proven unchanged prefix or an append-only delta.
+// An in-place replacement also saves the previous item for the actor's diff.
+type ItemChange struct {
+	Unchanged      []Item
+	Previous       *Item
+	Text, Thinking string
+}
+
+// ApplyActorBatch may update the last item in owned, the actor's private
+// current projection with a fixed visibility policy. Pass nil if any reader
+// retains this slice or if the visibility policy can change between events.
+func (s *State) ApplyActorBatch(events []json.RawMessage, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
+	return s.applyBatch(len(events), func(i int) ActorRecord { return ActorRecord{Raw: events[i]} }, working, now, owned)
+}
+
+// ApplyActorRecords shares the ownership contract of ApplyActorBatch.
+func (s *State) ApplyActorRecords(records []ActorRecord, working *WorkingState, now time.Time, owned []Item) (bool, ItemChange) {
+	return s.applyBatch(len(records), func(i int) ActorRecord { return records[i] }, working, now, owned)
+}
+
+func (s *State) applyBatch(count int, recordAt func(int) ActorRecord, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
 	batch := eventBatch{State: s}
 	var pending assistantUpdate
 	var deltas strings.Builder
 	pendingCount := 0
 	flush := func() {
 		if pending.Type != "" {
-			if len(events) > 1 {
+			if count > 1 {
 				pending.Delta = deltas.String()
 			}
 			// Only a single run covering the entire batch can reuse its prefix.
-			before := s.Items
-			if pendingCount == len(events) && s.appendTailDelta(pending) {
-				unchanged = before[:len(before)-1]
-			} else {
+			if pendingCount != count || !s.appendTailDelta(pending, owned, &change) {
 				batch.updateBlock(pending)
 			}
 			pendingCount = 0
@@ -459,29 +585,39 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 			pending = assistantUpdate{}
 		}
 	}
+	tail := s.runningToolTail(owned)
 	var e event
-	for _, raw := range events {
-		// Reuse only the envelope, never slices held by an earlier event.
-		e = event{}
-		if json.Unmarshal(raw, &e) != nil {
-			if working != nil {
-				working.Apply(raw, now)
+	for i := range count {
+		record := recordAt(i)
+		if live := record.Decoded; live != nil {
+			e = live.event
+			e.decoded, e.raw = live.result(), record.Raw
+		} else {
+			// Reuse only the envelope, never slices held by an earlier event.
+			e = event{}
+			if json.Unmarshal(record.Raw, &e) != nil {
+				tail = nil
+				if working != nil {
+					working.Apply(record.Raw, now)
+				}
+				continue
 			}
-			continue
 		}
 		if working != nil {
 			working.apply(e, now)
 		}
+		if tail != nil && (e.Type != "tool_execution_update" || e.ParentToolCallID != "" || e.ToolCallID != tail.ToolID) {
+			tail = nil
+		}
 		s.init()
 		u := e.AssistantMessageEvent
-		if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") &&
-			(u.Type == "text_delta" || u.Type == "thinking_delta" || u.Type == "toolcall_delta") {
+		if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") && u.delta() {
 			if pending.Type != u.Type || pending.ContentIndex != u.ContentIndex {
 				flush()
 				pending = u
 			}
 			pendingCount++
-			if len(events) > 1 {
+			if count > 1 {
 				deltas.WriteString(u.Delta)
 			}
 			continue
@@ -491,9 +627,13 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 	}
 	flush()
 	if batch.dirty {
-		s.project()
+		if tail != nil {
+			change = s.updateToolTail(tail)
+		} else {
+			s.project()
+		}
 	}
-	return batch.refresh, unchanged
+	return batch.refresh, change
 }
 
 func (s *eventBatch) applyEvent(e event) {
@@ -505,11 +645,8 @@ func (s *eventBatch) applyEvent(e event) {
 	case "agent_end": // May be followed by retries or queue processing.
 	case "agent_settled":
 		s.markMetadata("isStreaming", "isCompacting")
-		s.Busy = false
-		s.runActive = false
-		s.Compacting = false
-		s.active = ""
-		s.tailBase, s.tailBusy = nil, false
+		s.endRun(s.dirty)
+		s.dirty = false
 		s.refresh = true
 	case "compaction_start", "compaction_end":
 		s.markMetadata("isCompacting")
@@ -556,7 +693,8 @@ func (s *eventBatch) applyEvent(e event) {
 			break
 		}
 		t, exists := s.tools[e.ToolCallID]
-		if t.final && e.Type != "tool_execution_end" {
+		// A persisted result stays final after its live overlay is released.
+		if e.Type != "tool_execution_end" && (exists && !t.Running || s.stoppedTools[e.ToolCallID] || s.persistedTools[e.ToolCallID]) {
 			break
 		}
 		if !exists {
@@ -577,13 +715,12 @@ func (s *eventBatch) applyEvent(e event) {
 			result = e.Result
 			t.HasResult = true
 		}
-		if len(result) > 0 && string(result) != "null" {
-			var res struct {
-				Content, Details json.RawMessage
-				IsError          *bool
-			}
+		if res := e.decoded; res != nil {
+			t.setResult(res.toolResult)
+		} else if len(result) > 0 && string(result) != "null" {
+			var res toolResult
 			if json.Unmarshal(result, &res) == nil {
-				t.setResult(res.Content, res.Details, res.IsError)
+				t.setResult(res)
 			}
 		}
 		if e.IsError != nil {
@@ -597,7 +734,11 @@ func (s *eventBatch) applyEvent(e event) {
 }
 
 func (s *eventBatch) upsert(m message, finished bool) {
+	s.streamText = nil
 	if m.Role == "toolResult" {
+		if !finished && s.stoppedTools[m.ToolCallID] {
+			return
+		}
 		m.partial = !finished
 	}
 	k := keyOf(m)
@@ -630,7 +771,8 @@ func (s *eventBatch) upsert(m message, finished bool) {
 		}
 	}
 	for i := range s.records {
-		if s.records[i].key == k {
+		r := &s.records[i]
+		if r.key == k || (m.partial && m.ToolCallID != "" && r.msg.Role == "toolResult" && r.msg.ToolCallID == m.ToolCallID) {
 			return
 		}
 	}
@@ -639,6 +781,19 @@ func (s *eventBatch) upsert(m message, finished bool) {
 		s.active = r.id
 	}
 	s.dirty = true
+}
+
+// A new snapshot or a different block can replace the prefix between batches.
+// Builder.String shares the previous append's bytes, so the common equality
+// check is constant time and no mutable buffer enters a record or checkpoint.
+func (s *State) appendDelta(prefix, delta string) string {
+	if s.streamText == nil || s.streamText.String() != prefix {
+		s.streamText = new(strings.Builder)
+		s.streamText.Grow(len(prefix) + len(delta))
+		s.streamText.WriteString(prefix)
+	}
+	s.streamText.WriteString(delta)
+	return s.streamText.String()
 }
 
 func (s *eventBatch) updateBlock(u assistantUpdate) {
@@ -664,17 +819,20 @@ func (s *eventBatch) updateBlock(u assistantUpdate) {
 		b = next
 	}
 	c := &b[u.ContentIndex]
+	if !u.delta() {
+		s.streamText = nil
+	}
 	switch u.Type {
 	case "text_start":
 		c.Type = "text"
 	case "text_delta":
-		c.Type, c.Text = "text", c.Text+u.Delta
+		c.Type, c.Text = "text", s.appendDelta(c.Text, u.Delta)
 	case "text_end":
 		c.Type, c.Text = "text", u.Content
 	case "thinking_start":
 		c.Type = "thinking"
 	case "thinking_delta":
-		c.Type, c.Thinking = "thinking", c.Thinking+u.Delta
+		c.Type, c.Thinking = "thinking", s.appendDelta(c.Thinking, u.Delta)
 	case "thinking_end":
 		c.Type, c.Thinking = "thinking", u.Content
 	case "toolcall_start":
@@ -683,7 +841,7 @@ func (s *eventBatch) updateBlock(u assistantUpdate) {
 		c.Name = u.ToolName
 	case "toolcall_delta":
 		c.Type = "toolCall"
-		c.Data += u.Delta
+		c.Data = s.appendDelta(c.Data, u.Delta)
 	case "toolcall_end":
 		var final content
 		if json.Unmarshal(u.ToolCall, &final) == nil {
@@ -700,6 +858,26 @@ func (s *eventBatch) updateBlock(u assistantUpdate) {
 	r.msg.Content, r.msg.stream = nil, b
 	r.projection = nil
 	s.dirty = true
+}
+
+// A preparation may be reused concurrently. Build new containers only when
+// something is released, keeping the arrival order of unbound executions.
+func (s *State) releaseTools(covered func(string) bool) {
+	first := slices.IndexFunc(s.toolIDs, covered)
+	if first < 0 {
+		return
+	}
+	kept := slices.Clone(s.toolIDs[:first])
+	for _, id := range s.toolIDs[first+1:] {
+		if !covered(id) {
+			kept = append(kept, id)
+		}
+	}
+	tools := make(map[string]toolState, len(kept))
+	for _, id := range kept {
+		tools[id] = s.tools[id]
+	}
+	s.tools, s.toolIDs = tools, kept
 }
 
 func (s *State) project() {
@@ -725,7 +903,7 @@ func (s *State) project() {
 		}
 		toolIndex[t.ToolID] = slot{at.index, t.toolFields}
 	}
-	for _, records := range [][]record{s.records, s.live} {
+	appendRecords := func(records []record) {
 		for i := range records {
 			r := &records[i]
 			p := r.project()
@@ -754,6 +932,17 @@ func (s *State) project() {
 			}
 		}
 	}
+	appendRecords(s.records)
+	// Only the native prefix proves coverage. A live message_end can
+	// still be replaced by a less complete persisted result.
+	if len(toolIndex) > 0 && len(s.toolIDs) > 0 {
+		s.releaseTools(func(id string) bool {
+			at, ok := toolIndex[id]
+			return ok && (toolState{items[at.index], at.fields}).covers(s.tools[id])
+		})
+	}
+	appendRecords(s.live)
+	s.tailTool = toolFields{}
 	// Overlay authoritative live tool output without losing persisted arguments.
 	for id, at := range toolIndex {
 		t := toolState{items[at.index], at.fields}
@@ -768,8 +957,14 @@ func (s *State) project() {
 			}
 			t.MessageIndex = ordinal
 		}
+		if t.Running && s.stoppedTools[id] {
+			t.Running = false
+		}
 		t.estimate()
 		items[at.index] = t.Item
+		if at.index == len(items)-1 && t.Running {
+			s.tailTool = t.toolFields
+		}
 	}
 	// A start may precede the assistant snapshot. Preserve arrival order.
 	for _, id := range s.toolIDs {
@@ -782,8 +977,8 @@ func (s *State) project() {
 	}
 	s.Items = items
 	s.MessageCount = messageIndex
-	s.tailBase, s.tailBusy = nil, false
-	if !filtered && s.active != "" && len(items) != 0 {
+	s.tailBase, s.tailBusy, s.tailFiltered = nil, false, filtered
+	if len(items) != 0 && (s.active != "" || items[len(items)-1].Running) {
 		s.tailBase, s.tailBusy = &items[0], s.Busy
 	}
 }

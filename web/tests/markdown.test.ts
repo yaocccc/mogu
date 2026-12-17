@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 // jsdom: happy-dom mis-parses DOMPurify's input and drops the first element.
-import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import Markdown from '@/ui/Markdown.vue'
+import { addCopyButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { _languagesSettled } from '@/lib/highlight'
 import { renderMarkdown } from '@/lib/markdown'
 
 function dom(html: string) {
@@ -8,6 +13,107 @@ function dom(html: string) {
   d.innerHTML = html
   return d
 }
+
+describe('streaming Markdown', () => {
+  it.each([false, true])('matches full rendering after random appends (previewFiles=%s)', async (previewFiles) => {
+    const samples = [
+      '# 标题\r\n\r\nfirst **bold**\n#not a heading\n---\n\n~~deleted~~\0🐈',
+      '- [x] done\n- [ ] tight\n\n- loose\n\n  more\n  1. nested\n  2. second\n\n> a\n>\n> - b\ncontinued',
+      'head\n\n| a | b |\n|---|:---:|\n| a\\|b | `x` |\n\n    indented\n\n    more',
+      '```js\nconst x = 1\n```\n\n> ~~~\n> a\n> ~~~\n\n~~~html\n<img onerror=x>\n\n# inside',
+      'see [ref][n] and [^foot]\n\nbody\n\n[n]: https://example.org\n  "title"\n\n[^foot]: note',
+      '![a](https://img.test/x.png)\n\n`./f.png` [view](./file.html) https://example.org\n\n[local][p]\n\n[p]: ./a.png',
+      '<script>alert(1)</script>\n\n<img src=x onerror=x> [bad](javascript:alert(1))\n\n![x](data:text/html,x) <svg onload=x>',
+    ]
+    vi.useFakeTimers()
+    const w = mount(Markdown, { props: { text: '', streaming: true, previewFiles } })
+    const root = w.get('.md').element
+    let seed = 42
+    try {
+      for (const sample of samples) {
+        const source = 'start\n\n' + sample + '\n\ntail'
+        for (let end = 0; end < source.length;) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+          end += 1 + seed % 12
+          const text = source.slice(0, end)
+          await w.setProps({ text })
+          await vi.advanceTimersByTimeAsync(300)
+          const full = dom(renderMarkdown(text, previewFiles))
+          addCopyButtons(full)
+          expect(root.innerHTML, text).toBe(full.innerHTML)
+          expect(root.querySelector('script, img, svg, [onerror], [onload], [href^="javascript:"]')).toBeNull()
+        }
+      }
+    } finally {
+      w.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('invalidates the prefix for lazy highlighting, preview mode and non-append edits', async () => {
+    vi.useFakeTimers()
+    const text = '~~~elixir\ndefmodule App do\nend\n~~~\n\nfoo.png\n\ntail'
+    const w = mount(Markdown, { props: { text, streaming: true } })
+    try {
+      await nextTick()
+      await _languagesSettled()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('pre .hljs-keyword').text()).toBe('defmodule')
+      expect(w.find('[data-testid="file-preview-link"]').exists()).toBe(false)
+      await w.setProps({ previewFiles: true })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('[data-testid="file-preview-link"]').text()).toBe('foo.png')
+      await w.setProps({ text: text.replace('foo.png', 'bar.jpg') })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('[data-testid="file-preview-link"]').text()).toBe('bar.jpg')
+      await w.setProps({ text: 'pending' })
+      await w.setProps({ text: '', streaming: false })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('.md').element.childNodes).toHaveLength(0)
+    } finally {
+      w.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('retains finished blocks and their controls until the stream settles', async () => {
+    vi.useFakeTimers()
+    const text = 'See ./foo.png\n\n```js\nconst a = 1\n```\n\ntail'
+    const w = mount(Markdown, { props: { text, id: 'stream', previewFiles: true, streaming: true } })
+    try {
+      await nextTick()
+      const link = w.get('[data-testid="file-preview-link"]').element
+      const copy = w.get('[data-code-copy]').element
+      await w.setProps({ text: text + ' more' })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('p:last-child').text()).toBe('tail more')
+      expect(w.get('[data-testid="file-preview-link"]').element).toBe(link)
+      expect(w.get('[data-code-copy]').element).toBe(copy)
+      await w.get('[data-testid="file-preview-link"]').trigger('click')
+      expect(w.emitted('preview-file')).toEqual([['foo.png']])
+      await w.setProps({ text: text + ' final', streaming: false })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(w.get('p:last-child').text()).toBe('tail final')
+      expect(w.findAll('[data-code-copy]')).toHaveLength(1)
+    } finally {
+      w.unmount()
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('evicts least recently used Markdown by size before hitting the entry limit', () => {
+  // Eight 2 MiB sources with no rendered output fill the 16 MiB budget.
+  const source = ' '.repeat(1024 * 1024)
+  for (let i = 0; i < 8; i++) cachedMarkdown('budget-' + i, source)
+  const before = markdownStats.renders
+  cachedMarkdown('budget-0', source)
+  cachedMarkdown('budget-8', source)
+  cachedMarkdown('budget-0', source)
+  expect(markdownStats.renders - before).toBe(1)
+  cachedMarkdown('budget-1', source)
+  expect(markdownStats.renders - before).toBe(2)
+})
 
 describe('renderMarkdown', () => {
   it('escapes raw HTML', () => {

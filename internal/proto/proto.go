@@ -701,7 +701,7 @@ type Project struct {
 	LastUsed uint64 `json:"lastUsed,omitempty"` // larger = used more recently
 }
 
-// ProjectsResult is the whole list in stored order.
+// ProjectsResult is the whole list, pinned first, then by recent use.
 type ProjectsResult struct {
 	Projects []Project `json:"projects"`
 }
@@ -713,7 +713,8 @@ type ProjectAddParams struct {
 }
 
 // ProjectRef addresses a project by the values the client last saw. A ref
-// that no longer matches any project returns CodeNotFound.
+// that no longer matches any project returns CodeNotFound. Ambiguous
+// references and edits creating a duplicate pair return CodeBadRequest.
 type ProjectRef struct {
 	Name string `json:"name"`
 	Cwd  string `json:"cwd"`

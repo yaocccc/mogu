@@ -1,6 +1,7 @@
 package render
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -115,25 +116,27 @@ func assistantInset(area int, theme config.Theme) int {
 }
 
 // Only user bubbles have a style3 background. Assistant rows share a
-// marker column but keep the terminal's background.
+// marker column but keep the terminal's background. Input can be shared
+// with a cached Markdown body, including spare capacity after the last row.
 func withMargins(rows []string, owner string, width int, theme config.Theme) []string {
 	margin := messageMargin(width, theme)
 	area := messageArea(width, theme)
 	marked := owner == "assistant" && assistantMarker(area, theme)
 	if margin == 0 && !marked {
-		return rows
+		return slices.Clip(rows)
 	}
 	left := strings.Repeat(" ", margin)
 	if marked {
 		left += paint(roleGutter, theme.Accent)
 	}
+	out := make([]string, len(rows), len(rows)+1) // room for the section gap
 	for i, row := range rows {
 		if row == "" && i == len(rows)-1 {
 			continue // The inter-message gap is not part of the role marker.
 		}
-		rows[i] = left + row
+		out[i] = left + row
 	}
-	return rows
+	return out
 }
 
 // assistantInner is the Markdown width inside an assistant message. Minimal

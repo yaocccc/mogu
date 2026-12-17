@@ -47,8 +47,15 @@ type writeRequest struct {
 	mu      sync.Mutex // Serializes completion with the sender's cancellation.
 	writing bool
 }
+
+type writerGuard struct {
+	control *os.File
+	pid     int
+}
+
 type Client struct {
 	cmd                  *exec.Cmd
+	guard                *writerGuard
 	birth                string // Launcher start identity; its PID alone can be recycled.
 	stdin                io.WriteCloser
 	stdout               io.ReadCloser
@@ -78,6 +85,7 @@ type Client struct {
 	next                 atomic.Uint64
 	closeOnce            sync.Once
 	killOnce             sync.Once
+	readOnce             sync.Once
 	closeDone            chan struct{}
 }
 
@@ -161,7 +169,8 @@ func startDirect(cfg Config) (*Client, error) {
 		}()
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.r, out.w, diagnostics.w
-	if err = cmd.Start(); err != nil {
+	guard, err := startPiCommand(cmd, cfg.SessionFile != "")
+	if err != nil {
 		return nil, err
 	}
 	started = true
@@ -169,7 +178,10 @@ func startDirect(cfg Config) (*Client, error) {
 	out.w.Close()
 	diagnostics.w.Close()
 	c := &Client{cmd: cmd, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
-	c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
+	c.guard = guard
+	if guard == nil {
+		c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
+	}
 	go c.readLoop()
 	go c.writeLoop()
 	go c.eventLoop()
@@ -186,6 +198,20 @@ func startDirect(cfg Config) (*Client, error) {
 		close(c.done)
 		c.stdin.Close()
 		c.kill()
+		// A detached descendant can keep stdout open after Wait. Give
+		// already written replies time to arrive, even on a slow event stream.
+		select {
+		case <-c.readDone:
+		case <-c.stop:
+		case <-time.After(writerExitGrace):
+			c.readOnce.Do(func() {
+				c.setFailure(errors.New("pi stdout did not drain after process exit"))
+				close(c.readDone)
+				// A caller may resume consuming a full event queue only
+				// after its RPC returns. Let the reader drain the pipe tail.
+				time.AfterFunc(time.Second, func() { _ = out.r.Close() })
+			})
+		}
 	}()
 	return c, nil
 }
@@ -217,6 +243,9 @@ func childEnvironment(agentDir string) []string {
 	return append(env, fmt.Sprintf("MOGU_PLUGIN_SNAPSHOT_PARENT=%d", os.Getpid()))
 }
 func (c *Client) PID() int {
+	if c.guard != nil {
+		return c.guard.pid
+	}
 	if c.cmd == nil || c.cmd.Process == nil {
 		return 0
 	}
@@ -525,7 +554,7 @@ func (c *Client) handleFrame(raw []byte) {
 func (c *Client) readLoop() {
 	// Publish the terminal state before eventLoop can close Events.
 	defer close(c.incoming)
-	defer close(c.readDone)
+	defer c.readOnce.Do(func() { close(c.readDone) })
 	defer c.stdout.Close()
 	if err := c.readFrames(nativeFrameLimit); err != nil && !c.closing.Load() {
 		c.setFailure(fmt.Errorf("read pi stdout: %w", err))
@@ -541,6 +570,8 @@ func (c *Client) readLoop() {
 	}
 }
 
+const writerExitGrace = 2 * time.Second
+
 // The reader yields to an explicit Close via stop. The closer passes nil
 // and owns the final exit verdict. A forced kill never certifies a clean flush.
 func (c *Client) waitProcess(stop <-chan struct{}) bool {
@@ -550,7 +581,7 @@ func (c *Client) waitProcess(stop <-chan struct{}) bool {
 		return true
 	case <-stop:
 		return false
-	case <-time.After(2 * time.Second):
+	case <-time.After(writerExitGrace):
 		if stop != nil {
 			c.setFailure(errors.New("pi stdout closed before process exit"))
 		}
@@ -670,7 +701,14 @@ func (c *Client) stderrLoop() {
 
 func (c *Client) kill() {
 	c.killOnce.Do(func() {
-		if c.cmd != nil {
+		if c.guard != nil {
+			select {
+			case <-c.done:
+			default:
+				_, _ = c.guard.control.Write([]byte{1}) // explicit force, not a lost parent
+			}
+			_ = c.guard.control.Close()
+		} else if c.cmd != nil {
 			killProcessGroup(c.cmd)
 		}
 	})
@@ -703,8 +741,10 @@ func (c *Client) shutdown() {
 	case <-c.done:
 		exitedEarly = true // Reaped: nothing is enumerable under its old PID.
 	default:
-		if children, cleanupErr = captureDescendants(c.PID(), c.birth); errors.Is(cleanupErr, errLauncherExited) {
-			exitedEarly, cleanupErr = true, nil
+		if c.guard == nil {
+			if children, cleanupErr = captureDescendants(c.PID(), c.birth); errors.Is(cleanupErr, errLauncherExited) {
+				exitedEarly, cleanupErr = true, nil
+			}
 		}
 	}
 	exited := c.waitProcess(nil)

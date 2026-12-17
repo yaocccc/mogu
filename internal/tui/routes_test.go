@@ -641,7 +641,7 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	expect(t, d, proto.MethodSessionCancelPending, &ref)
 	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
 	x.snapshot.Items = []view.Item{{ID: "one", Role: "user", SegmentID: "s1", Source: "cx", Text: "first"}, {ID: "two", Role: "user", SegmentID: "s1", Source: "cx", Text: "second"}, {ID: "gap", Role: "history_gap", SegmentID: "s2", Source: "pi", HistoryGap: "missing"}}
-	got := m.historyDisplayItems(x)
+	got, _ := m.historyDisplayItems(x)
 	if len(got) != 5 || !slices.ContainsFunc(got, func(i view.Item) bool {
 		return i.ID == "gap" && i.Role == "history" && strings.Contains(i.Text, "missing")
 	}) || x.snapshot.Items[2].Role != "history_gap" {

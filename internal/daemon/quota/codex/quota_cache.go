@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -111,22 +110,4 @@ func (c *Client) LoadCached(identity Identity) (Snapshot, bool) {
 		return empty, false
 	}
 	return s, true
-}
-
-// Only the latest live request can publish or invalidate its own account's
-// cache. Disk errors do not change the result of the live request.
-func (c *Client) updateQuotaCache(ctx context.Context, generation uint64, path string, s Snapshot) {
-	if path == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || generation != c.generation || ctx.Err() != nil {
-		return
-	}
-	if !cacheFresh(s, c.now()) {
-		quota.Remove(path)
-		return
-	}
-	quota.Save(ctx, path, s)
 }

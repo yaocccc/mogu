@@ -10,8 +10,7 @@ func observeExit(c *Client) {
 	for {
 		err := unix.Waitid(unix.P_PID, c.cmd.Process.Pid, &unix.Siginfo{}, unix.WEXITED|unix.WNOWAIT, nil)
 		if err != unix.EINTR {
-			break
+			return
 		}
 	}
-	c.stop(ErrClosed)
 }

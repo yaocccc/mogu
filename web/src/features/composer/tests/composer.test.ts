@@ -414,6 +414,120 @@ describe('running sessions', () => {
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
   })
 
+  function delayedPick(w: VueWrapper) {
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff])
+    const file = new File([bytes], 'picked.jpg', { type: 'image/jpeg' })
+    let finish!: () => void
+    const loaded = new Promise<ArrayBuffer>(resolve => { finish = () => resolve(bytes.buffer) })
+    const read = vi.spyOn(file, 'arrayBuffer').mockReturnValue(loaded)
+    const input = w.get('[data-testid="file-input"]').element as HTMLInputElement
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] })
+    input.dispatchEvent(new Event('change'))
+    return { read, finish }
+  }
+
+  it.each(['close', 'daemon', 'draft'])('drops pending and queued image reads after a %s change', async change => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4', { logicalId: 'original' })
+    const w = mountComposer(env, tab)
+    const first = delayedPick(w)
+    const second = delayedPick(w)
+    await flush()
+    expect(first.read).toHaveBeenCalledOnce()
+    expect(second.read).not.toHaveBeenCalled()
+    if (change === 'close') env.store.closeSession(tab.id)
+    else if (change === 'daemon') await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:9876/ws')
+    else tab.logicalId = 'replacement'
+    await flush()
+    first.finish()
+    second.finish()
+    await flush(16)
+    const { memoryImages } = await import('@/stores/attachments')
+    expect(memoryImages.has(env.state.attachmentKey(tab))).toBe(false)
+    expect(env.state.attachmentsOf(tab.id)).toEqual([])
+    expect(second.read).not.toHaveBeenCalled()
+  })
+
+  it('finishes a pending image only on its original open tab', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4')
+    const w = mountComposer(env, tab)
+    const pick = delayedPick(w)
+    const other = env.store.newDraft('/other')
+    await w.setProps({ tab: other })
+    pick.finish()
+    await flush()
+    expect(env.state.attachmentsOf(other.id)).toEqual([])
+    expect(env.state.attachmentsOf(tab.id).map(a => a.name)).toEqual(['picked.jpg'])
+  })
+
+  it('counts returned queue images when a pending image finishes', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4')
+    const { returned } = await import('@/stores/queuedInput')
+    const { ui } = await import('@/stores/ui')
+    const image = { mimeType: 'image/png', data: 'AAAA' }
+    env.state.updateImages(tab, [{ ...image, id: 'a', name: 'a.png', size: 8 * 1024 * 1024 - 3 }])
+    const pick = delayedPick(mountComposer(env, tab))
+    await flush()
+    expect(pick.read).toHaveBeenCalledOnce()
+    returned[tab.id] = [image]
+    await flush()
+    pick.finish()
+    await flush()
+    expect(env.state.attachmentsOf(tab.id).map(a => a.name)).toEqual(['a.png', 'image'])
+    expect(ui.toasts.at(-1)?.text).toBe('Images are limited to 8 MiB in total')
+  })
+
+  it('keeps over-limit returned images but blocks submission until space is freed', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4')
+    const { returned } = await import('@/stores/queuedInput')
+    const { ui } = await import('@/stores/ui')
+    const image = { mimeType: 'image/png', data: 'AAAA' }
+    env.state.updateImages(tab, [{ ...image, id: 'a', name: 'a.png', size: 8 * 1024 * 1024 }])
+    returned[tab.id] = [image]
+    await flush()
+    const sent = env.actions.submit(tab, 'look')
+    await flush()
+    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(await sent).toBe(false)
+    expect(ui.toasts.at(-1)?.text).toBe('Images are limited to 8 MiB in total')
+    expect(env.state.attachmentsOf(tab.id)).toHaveLength(2)
+  })
+
+  it('uses space freed while a pending image is being read', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4')
+    env.state.updateImages(tab, [{ id: 'a', name: 'a.png', size: 8 * 1024 * 1024, mimeType: 'image/png', data: 'AAAA' }])
+    const w = mountComposer(env, tab)
+    const pick = delayedPick(w)
+    await flush()
+    await w.get('[data-testid="remove-image"]').trigger('click')
+    pick.finish()
+    await flush()
+    expect(env.state.attachmentsOf(tab.id).map(a => a.name)).toEqual(['picked.jpg'])
+  })
+
+  it('keeps images added at the same time within the total limit', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h4')
+    const w = mountComposer(env, tab)
+    await flush()
+    const bytes = new Uint8Array(5 * 1024 * 1024)
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const input = w.get('[data-testid="file-input"]').element as HTMLInputElement
+    const pick = (name: string) => {
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File([bytes], name, { type: 'image/png' })] })
+      input.dispatchEvent(new Event('change'))
+    }
+    pick('a.png')
+    pick('b.png')
+    await vi.waitFor(async () => expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toBe('Images are limited to 8 MiB in total'))
+    await flush()
+    expect(env.state.attachmentsOf(tab.id).map(a => a.name)).toEqual(['a.png'])
+  })
+
   it.each([
     ['disables input on a read-only session and names the owner', 'h5', 'pi (pid 42)', 'Read-only (pi (pid 42))'],
     ['does not blame another process when a read-only session has no owner', 'h8', '', 'Read-only'],

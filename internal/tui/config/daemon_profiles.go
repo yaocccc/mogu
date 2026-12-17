@@ -59,28 +59,30 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	}
 	name, _ = normalizeDaemonAlias(name)
 	key := DaemonAliasKey(u, false)
-	prefs := ReadPreferences()
-	list, err := prefs.DaemonBookmarks()
-	if err != nil {
-		return err
-	}
-	aliases, err := prefs.DaemonAliases()
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(list, u) {
-		list = append(list, u)
-	}
-	updates := map[string]any{daemonBookmarksKey: list}
-	if name != "" && aliases[key] != name {
-		aliases[key] = name
-		updates[daemonAliasesKey] = aliases
-	}
-	if !remember {
-		token = ""
-		if err := prefs.forgetFollow(key, updates); err != nil {
+	return editPreferences(func() error {
+		prefs := ReadPreferences()
+		list, err := prefs.DaemonBookmarks()
+		if err != nil {
 			return err
 		}
-	}
-	return commitWithToken(key, token, updates)
+		aliases, err := prefs.DaemonAliases()
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(list, u) {
+			list = append(list, u)
+		}
+		updates := map[string]any{daemonBookmarksKey: list}
+		if name != "" && aliases[key] != name {
+			aliases[key] = name
+			updates[daemonAliasesKey] = aliases
+		}
+		if !remember {
+			token = ""
+			if err := prefs.forgetFollow(key, updates); err != nil {
+				return err
+			}
+		}
+		return commitWithToken(key, token, updates)
+	})
 }

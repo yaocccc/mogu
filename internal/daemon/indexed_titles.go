@@ -161,6 +161,6 @@ func (s *Server) notifyIndexedTitles() {
 		case <-s.titles.changed:
 		default:
 		}
-		s.discoveryChanged()
+		s.notifyIndexedSessions()
 	}
 }

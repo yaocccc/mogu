@@ -1,0 +1,86 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
+	f := setup(t, 0)
+	fast := f.connect(t)
+	i := fast.create()
+	snap := fast.snapshot(i.Session)
+
+	// Limit the slow connection's kernel buffer so the first tool output
+	// stalls its writer even on hosts with generous TCP autotuning.
+	detached := make(chan struct{})
+	h := f.s.LocalHandler()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(detached)
+		h.ServeHTTP(w, r)
+	}))
+	srv.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			if err := c.(*net.TCPConn).SetWriteBuffer(4096); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	stalled := f
+	stalled.url = "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
+	slow := stalled.connect(t)
+	slow.snapshot(i.Session) // no further reads or requests
+
+	waitForTail := func(want string) {
+		t.Helper()
+		for len(snap.Items) == 0 || snap.Items[len(snap.Items)-1].Text != want {
+			fast.read()
+			follow(t, fast, &snap)
+		}
+	}
+	output := strings.Repeat("x", 1<<20)
+	f.control(t, i, `{"type":"agent_start"}`,
+		`{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
+	waitForTail(output)
+	final := strings.Repeat("y", 1<<20)
+	f.control(t, i, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"t","toolName":"bash","content":[{"type":"text","text":"`+final+`"}]}}`)
+	waitForTail(final)
+	select {
+	case <-detached:
+		t.Fatal("slow reader disconnected before the burst")
+	default:
+	}
+
+	// Pi can batch many deltas into a single patch. Synchronize only with
+	// the healthy peer to force more than 64 distinct revisions.
+	var burst []string
+	for range 16 {
+		burst = append(burst, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ok"}}`)
+	}
+	var tail string
+	for range 80 {
+		f.control(t, i, burst...)
+		tail += strings.Repeat("ok", len(burst))
+		waitForTail(tail)
+	}
+	select {
+	case <-detached:
+	case <-time.After(time.Second):
+		t.Fatal("stalled subscriber still attached after queue saturation")
+	}
+
+	fresh := recoveryPeer(t, f)
+	window := callResult[proto.Snapshot](fresh, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session, MaxBytes: 64 << 10})
+	require.That(t, window.Revision == snap.Revision && len(window.Items) > 0 && window.Items[len(window.Items)-1].Text == tail)
+}

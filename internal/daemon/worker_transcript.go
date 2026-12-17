@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -29,7 +32,7 @@ const (
 	workerTranscriptEntries = 16                     // cached recordings per session
 	workerTranscriptIdle    = 5 * time.Minute        // unused entries are dropped
 	workerTranscriptFresh   = 250 * time.Millisecond // polls within this window share a read
-	workerTranscriptRetry   = 2 * time.Second        // a failed first read is retried after this
+	workerTranscriptRetry   = 2 * time.Second        // back off after a failed bridge read
 	workerTranscriptGrace   = 3 * time.Second        // a finished task's terminal record may lag
 	workerTranscriptBytes   = 8 << 20                // approximate bound of one reply's items
 )
@@ -39,9 +42,9 @@ const (
 var transcriptRevisions atomic.Uint64
 
 type transcriptEntry struct {
+	parent  workerParent
 	d       worker.Transcript
 	model   string
-	status  string // the task's status in the parent transcript
 	replay  worker.Replay
 	cursor  worker.Cursor
 	client  *rpc.Client // the Pi whose reader owns cursor
@@ -106,15 +109,41 @@ func (h *handle) workerAccess(p *peer, v proto.WorkerTranscriptParams) error {
 	return nil
 }
 
+// Session payloads are immutable. Index the parsed tasks by byte identity
+// without keeping superseded (potentially very large) reports alive.
+type workerParent struct {
+	data  weak.Pointer[byte]
+	size  int
+	tasks []worker.Task
+}
+
+func (h *handle) workerParent(details json.RawMessage) workerParent {
+	if len(details) == 0 {
+		return workerParent{}
+	}
+	// The per-session recording cache is bounded by workerTranscriptEntries.
+	for _, e := range h.transcripts {
+		if e.parent.size == len(details) && e.parent.data.Value() == &details[0] {
+			return e.parent
+		}
+	}
+	return workerParent{weak.Make(&details[0]), len(details), worker.Tasks("worker", details)}
+}
+
+type workerMatch struct {
+	worker.Task
+	parent workerParent
+}
+
 // workerTask finds the addressed task among the Worker items of the current
 // transcript. Only declared recordings are accepted.
-func (h *handle) workerTask(v proto.WorkerTranscriptParams, liveOnly bool) (worker.Task, *proto.Error) {
+func (h *handle) workerTask(v proto.WorkerTranscriptParams, liveOnly bool) (workerMatch, *proto.Error) {
 	byID := v.ID != ""
 	if byID == (v.ToolID != "" || v.Task != nil) || !byID && (v.ToolID == "" || v.Task == nil) {
-		return worker.Task{}, &proto.Error{Code: proto.CodeBadRequest, Message: "give either id or toolId and task"}
+		return workerMatch{}, &proto.Error{Code: proto.CodeBadRequest, Message: "give either id or toolId and task"}
 	}
 	if byID && !worker.ValidID(v.ID) {
-		return worker.Task{}, &proto.Error{Code: proto.CodeBadRequest, Message: "invalid Worker transcript id"}
+		return workerMatch{}, &proto.Error{Code: proto.CodeBadRequest, Message: "invalid Worker transcript id"}
 	}
 	needle := []byte(v.ID)
 	items := h.state.Items
@@ -123,25 +152,26 @@ func (h *handle) workerTask(v proto.WorkerTranscriptParams, liveOnly bool) (work
 		if it.ToolName != "worker" || (byID && !bytes.Contains(it.Details, needle)) || (!byID && it.ToolID != v.ToolID) {
 			continue
 		}
-		for _, t := range worker.Tasks(it.ToolName, it.Details) {
+		parent := h.workerParent(it.Details)
+		for _, t := range parent.tasks {
 			if liveOnly && t.Transcript != nil && (it.SegmentID != "" || h.workerReports[it.ToolID][t.Index] != t.Transcript.ID) {
 				continue
 			}
 			switch {
 			case byID && t.Transcript != nil && t.Transcript.ID == v.ID:
-				return t, nil
+				return workerMatch{t, parent}, nil
 			case !byID && t.Index == *v.Task:
 				if t.Malformed {
-					return t, transcriptProblem(proto.WorkerTranscriptInvalid, "the task's recording descriptor is invalid")
+					return workerMatch{}, transcriptProblem(proto.WorkerTranscriptInvalid, "the task's recording descriptor is invalid")
 				}
 				if t.Transcript == nil {
-					return t, transcriptProblem(proto.WorkerTranscriptNotRecorded, "the task saved no recording")
+					return workerMatch{}, transcriptProblem(proto.WorkerTranscriptNotRecorded, "the task saved no recording")
 				}
-				return t, nil
+				return workerMatch{t, parent}, nil
 			}
 		}
 	}
-	return worker.Task{}, &proto.Error{Code: proto.CodeNotFound, Message: "unknown Worker transcript"}
+	return workerMatch{}, &proto.Error{Code: proto.CodeNotFound, Message: "unknown Worker transcript"}
 }
 
 func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
@@ -175,7 +205,8 @@ func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
 		e = &transcriptEntry{}
 		maputil.Put(&h.transcripts, task.Transcript.ID, e)
 	}
-	e.d, e.model, e.status, e.used = *task.Transcript, task.ModelID, task.Status, now
+	e.parent = task.parent
+	e.d, e.model, e.used = *task.Transcript, task.ModelID, now
 	if worker.Active(task.Status) {
 		e.settled = time.Time{}
 	} else if e.settled.IsZero() {
@@ -200,6 +231,7 @@ func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
 			p.reply(id, nil, logicalUnavailable("binding_changed"))
 			return
 		}
+		e.parent = current.parent
 		e.reply(p, id, v.Revision)
 	}
 	e.waiters = append(e.waiters, reply)
@@ -213,7 +245,7 @@ func (e *transcriptEntry) stale(now time.Time) bool {
 	switch {
 	case e.more:
 		return true
-	case e.failure != nil:
+	case e.failure != nil || e.replay.Err != nil && !e.replay.Stopped:
 		return now.Sub(e.readAt) >= workerTranscriptRetry
 	case e.replay.Stopped:
 		return false
@@ -270,7 +302,9 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 	}
 	cursor, d := e.cursor, e.d
 	file, nativeID := h.file, h.state.ID
-	prepared := e.replay.Detached()
+	// Only one read can own this recording. Apply detaches new records;
+	// an empty poll can keep the entire last published view.
+	prepared := e.replay
 	taskEnded := !e.settled.IsZero() && now.Sub(e.settled) > workerTranscriptGrace
 	model, shown := e.model, e.shown
 	e.reading = true
@@ -285,7 +319,10 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 				identityErr = pirpc.VerifyIdentity(ctx, c, file, nativeID)
 			}
 		}
-		if identityErr != nil {
+		if errors.Is(identityErr, context.DeadlineExceeded) {
+			// Discard any unverified result and keep the last verified cursor.
+			next, batch, err = cursor, worker.Batch{}, identityErr
+		} else if identityErr != nil {
 			h.post(func() {
 				if c == h.client {
 					var drift *pirpc.IdentityError
@@ -303,21 +340,22 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 			})
 			return
 		}
-		var items []view.Item
 		if err == nil || shown {
 			prepared.Apply(worker.ReplayRead{Batch: batch, Descriptor: d, Err: err, Partial: next.Partial(), TaskEnded: taskEnded})
-			for _, a := range prepared.View().Items {
-				items = append(items, a.LayoutSnapshot())
-			}
 		}
-		if model == "" {
-			model = prepared.Model()
+		out := proto.WorkerTranscript{Model: model}
+		if out.Model == "" {
+			out.Model = prepared.Model()
 		}
-		h.post(func() { h.transcriptRead(e, c, next, batch, err, prepared, items, model) })
+		if len(batch.Records) > 0 && prepared.Err == nil && err == nil {
+			items, tail := prepared.ItemParts()
+			out.Items, out.Omitted = boundItems(items, tail, workerTranscriptBytes)
+		}
+		h.post(func() { h.transcriptRead(e, c, next, batch, err, prepared, out) })
 	})
 }
 
-func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next worker.Cursor, batch worker.Batch, err error, replay worker.Replay, items []view.Item, model string) {
+func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next worker.Cursor, batch worker.Batch, err error, replay worker.Replay, out proto.WorkerTranscript) {
 	e.reading, e.readAt = false, time.Now()
 	waiters := e.waiters
 	e.waiters = nil
@@ -337,60 +375,74 @@ func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next worker.C
 		return
 	}
 	e.failure = nil
-	if err == nil {
+	if err == nil && replay.Err == nil {
 		e.cursor, e.more = next, batch.More
 	} else {
-		e.more = false // the replay stopped on the failure
+		e.more = false // Never advance past a failed batch.
 	}
 	e.replay = replay
-	out := proto.WorkerTranscript{
-		ID: e.d.ID, Model: model, Busy: replay.Busy(), Ended: replay.Stopped,
-		Status: replay.Status, Incomplete: replay.Incomplete, Error: replay.Detail,
-	}
+	out.ID, out.Busy, out.Ended = e.d.ID, replay.Busy(), replay.Stopped
+	out.Status, out.Incomplete, out.Error = replay.Status, replay.Incomplete, replay.Detail
 	if replay.Err != nil {
 		out.Reason = worker.Reason(replay.Err)
 	}
-	out.Items, out.Omitted = boundItems(items, workerTranscriptBytes)
-	prev := e.out
-	prev.Revision = 0
-	if !e.shown || !reflect.DeepEqual(prev, out) {
+	if len(batch.Records) == 0 || replay.Err != nil {
+		out.Items, out.Omitted = e.out.Items, e.out.Omitted
+	}
+	if !e.shown || !sameTranscript(e.out, out, replay.TailOnly()) {
 		out.Revision = transcriptRevisions.Add(1)
 		e.out = out
 	}
 	e.shown = true
 }
 
+func sameTranscript(prev, next proto.WorkerTranscript, tailOnly bool) bool {
+	prev.Revision = 0
+	// Bounding may drop more items or clip away the entire change. Compare
+	// the actual published tail, and always include omission and status fields.
+	if n := len(next.Items); tailOnly && n > 0 && n == len(prev.Items) {
+		prev.Items, next.Items = prev.Items[n-1:], next.Items[n-1:]
+	}
+	return reflect.DeepEqual(prev, next)
+}
+
 // boundItems keeps the newest items whose approximate encoded size fits in
 // limit; at least the last item is kept, with its text clipped if needed.
-func boundItems(items []view.Item, limit int) ([]view.Item, int) {
-	size := 0
-	start := len(items)
-	for start > 0 {
-		n := itemSize(items[start-1])
-		if size+n > limit && start < len(items) {
-			break
-		}
-		size += n
-		start--
+func boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]view.Item, int) {
+	if len(items) == 0 {
+		return nil, 0
 	}
-	kept := items[start:]
-	if len(kept) == 1 && size > limit {
-		last := kept[0]
+	start := len(items) - 1
+	last := items[start]
+	if tail != nil {
+		last = tail.Item()
+	}
+	size := itemSize(&last)
+	if size > limit {
 		last.Text = clipTail(last.Text, limit/2)
 		last.Thinking = clipTail(last.Thinking, limit/8)
 		if len(last.Arguments)+len(last.Details) > limit/4 {
 			last.Arguments, last.Details = nil, nil
 		}
 		last.Images = nil
-		kept = []view.Item{last}
+		return []view.Item{last}, start
 	}
-	if len(kept) == 0 {
-		kept = nil
+	for start > 0 {
+		size += itemSize(&items[start-1])
+		if size > limit {
+			break
+		}
+		start--
+	}
+	kept := items[start:]
+	if tail != nil {
+		kept = slices.Clone(kept)
+		kept[len(kept)-1] = last
 	}
 	return kept, start
 }
 
-func itemSize(v view.Item) int {
+func itemSize(v *view.Item) int {
 	n := 256 + len(v.Text) + len(v.Thinking) + len(v.Arguments) + len(v.Details)
 	for _, i := range v.Images {
 		n += len(i.Data) + len(i.MimeType)

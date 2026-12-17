@@ -26,6 +26,7 @@ type routeLedger interface {
 type terminalWrite struct {
 	op                     catalog.Operation
 	state, receipt, reason string
+	readback               string // failed pre-send transition, still owned by routes.sending
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
@@ -40,15 +41,26 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 			return nil
 		}
 	}
-	maputil.Put(&h.routes.terminalDebt, j.op.ID, terminalWrite{j.op, state, receipt, reason})
+	h.deferReceipt(terminalWrite{op: j.op, state: state, receipt: receipt, reason: reason})
+	return err
+}
+
+func (h *handle) deferReceipt(d terminalWrite) {
+	maputil.Put(&h.routes.terminalDebt, d.op.ID, d)
 	if h.routes.terminalRetry == nil {
 		h.routes.terminalRetry = time.After(time.Second)
 	}
-	return err
 }
 func (h *handle) retryTerminal() {
 	h.routes.terminalRetry = nil
 	for id, d := range h.routes.terminalDebt {
+		if d.readback != "" {
+			delete(h.routes.terminalDebt, id)
+			if j := h.routes.sending; j != nil && j.op.ID == id {
+				h.readFailedTransition(j, d.readback, d.reason)
+			}
+			continue
+		}
 		if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
 			delete(h.routes.terminalDebt, id)
 		}
@@ -111,6 +123,18 @@ type acceptedDebt struct {
 	delay   time.Duration
 }
 
+// Evidence arriving between the native ACK and the receipt commit belongs
+// only to the writer and turn that supplied that ACK.
+func (r *routeState) acceptedFor(w *execution.Session, turn string) bool {
+	d := r.acceptedDebt
+	if d == nil || d.waiting || d.lost || w == nil || d.writer != w || r.writer != w || d.epoch != r.epoch {
+		return false
+	}
+	src := w.Source()
+	return d.epoch == src.Epoch && d.key == src.Key && d.receipt.State == driver.Accepted &&
+		d.receipt.TurnID == turn && !pi.PromptHandled(d.receipt)
+}
+
 func (h *handle) retryAccepted() {
 	h.routes.acceptedRetry = nil
 	d := h.routes.acceptedDebt
@@ -144,6 +168,8 @@ func (h *handle) retryAccepted() {
 		}
 		d.op = j.op
 	}
+	// A saved early end can now check idle immediately.
+	h.routes.acceptedDebt = nil
 	if d.writer != nil && pi.PromptHandled(d.receipt) {
 		_ = h.writeTerminal(&j, "completed", "", "")
 	} else if d.lost || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
@@ -153,7 +179,6 @@ func (h *handle) retryAccepted() {
 	} else {
 		h.trackAccepted(j.op, d.receipt.TurnID)
 	}
-	h.routes.acceptedDebt = nil
 	h.reconcilePiTail()
 	h.publish()
 }
@@ -230,8 +255,8 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unk
 	}
 	// An unkeyed terminal edge also covers inputs already ACKed by this
 	// writer but not yet recorded. The probe waits for the ledger retry.
-	if d := h.routes.acceptedDebt; unkeyed && d != nil && d.writer == w && d.epoch == p.epoch && d.receipt.TurnID == turn && !d.lost && !pi.PromptHandled(d.receipt) {
-		p.ids[d.op.ID] = true
+	if unkeyed && h.routes.acceptedFor(w, turn) {
+		p.ids[h.routes.acceptedDebt.op.ID] = true
 	}
 	// Discard IDs covered by earlier terminal events, including any
 	// waiting behind the current idle probe. Keep their original outcome.

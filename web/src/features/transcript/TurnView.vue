@@ -1,9 +1,23 @@
-<script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { TurnBlock } from './blocks'
+<script lang="ts">
+import { shallowRef, watchSyncEffect } from 'vue'
 import { activeTab, type Tab } from '@/stores/sessions'
 import { connection, isOpen } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
+
+// Publish only eligibility changes, not every streaming revision. A same-tick
+// switch away and back must still retire an open preview.
+const previewableTab = shallowRef<Tab | null>(null)
+watchSyncEffect(() => {
+  const tab = activeTab.value
+  const meta = tab?.snapshot?.meta
+  previewableTab.value = tab?.phase === 'ready' && tab.session && meta?.session === tab.session && !meta.readOnly &&
+    isOpen() && daemon.info?.features?.includes('filePreviewV1') ? tab : null
+})
+</script>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { TurnBlock } from './blocks'
 import { closeLayer, openLayer, ui } from '@/stores/ui'
 import FilePreview from './FilePreview.vue'
 import { t } from '@/lib/i18n'
@@ -30,10 +44,7 @@ const stats = computed(() => {
 
 const previewTab = computed(() => {
   const tab = props.tab
-  const meta = tab?.snapshot?.meta
-  return !props.readonly && tab && tab === activeTab.value && tab.phase === 'ready' && tab.session &&
-    tab.session === props.session && meta?.session === tab.session && !meta.readOnly && isOpen() &&
-    daemon.info?.features?.includes('filePreviewV1') ? tab : null
+  return !props.readonly && tab && tab.session === props.session && tab === previewableTab.value ? tab : null
 })
 
 let layer = ''

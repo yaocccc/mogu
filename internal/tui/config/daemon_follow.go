@@ -41,28 +41,32 @@ func SetDaemonFollowAtStartup(key string, enabled bool) error {
 	if key == "" {
 		return errDaemonURL
 	}
-	p := ReadPreferences()
-	keys, err := p.DaemonFollowAtStartup()
-	if err != nil || slices.Contains(keys, key) == enabled {
-		return err
-	}
-	if !enabled {
-		return savePref(daemonFollowKey, slices.DeleteFunc(keys, func(k string) bool { return k == key }))
-	}
-	if key != LocalDaemonAliasKey {
-		saved, err := p.DaemonBookmarks()
-		if err != nil {
+	return editPreferences(func() error {
+		p := ReadPreferences()
+		keys, err := p.DaemonFollowAtStartup()
+		if err != nil || slices.Contains(keys, key) == enabled {
 			return err
 		}
-		if !slices.ContainsFunc(saved, func(u string) bool { return DaemonAliasKey(u, false) == key }) {
-			return errDaemonURL
+		if enabled && key != LocalDaemonAliasKey {
+			saved, err := p.DaemonBookmarks()
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(saved, func(u string) bool { return DaemonAliasKey(u, false) == key }) {
+				return errDaemonURL
+			}
+			token, err := SavedDaemonToken(key)
+			if err != nil || token == "" {
+				return errors.New("a remembered device pairing is required")
+			}
 		}
-		token, err := SavedDaemonToken(key)
-		if err != nil || token == "" {
-			return errors.New("a remembered device pairing is required")
+		if enabled {
+			keys = append(keys, key)
+		} else {
+			keys = slices.DeleteFunc(keys, func(k string) bool { return k == key })
 		}
-	}
-	return savePref(daemonFollowKey, append(keys, key))
+		return commitPrefs(map[string]any{daemonFollowKey: keys})
+	})
 }
 
 // Removing the last bookmark or forgetting its token also removes the

@@ -99,7 +99,7 @@ describe('HTML sinks', () => {
   it('keeps every Markdown renderer behind the sanitizer', () => {
     const md = sources.find((f) => f.path === 'lib/markdown.ts')!.text
     expect(md).toMatch(/html:\s*false/)
-    for (const fn of ['renderMarkdown', 'renderCode']) {
+    for (const fn of ['renderMarkdown', 'renderMarkdownStream', 'renderCode']) {
       const body = md.slice(md.indexOf('export function ' + fn))
       expect(body.slice(0, body.indexOf('\n}\n')), fn).toContain('sanitizeHTML(')
     }

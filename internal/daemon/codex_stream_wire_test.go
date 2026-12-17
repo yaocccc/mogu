@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -205,4 +206,47 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A fresh Web subscription used to stop at row 256 until turn/completed,
+// even though token usage kept advancing and the steer was accepted.
+func TestCodexLiveSteerAfterLongOutput(t *testing.T) {
+	e := queueEdgeFixture(t)
+	const count = 1100
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": count})
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
+	h, v := o.Session.Session, o.Session.SelectionVersion
+	snap := e.w.snapshot(h)
+	e.submit(h, e.cx, "start", "begin", v, "accepted")
+	// The usage event follows all the output for the corresponding input.
+	progress := func(tokens int) {
+		waitFor(t, 8*time.Second, "Codex usage after live output", func() bool {
+			e.op("start")
+			follow(t, e.w, &snap)
+			n := snap.Meta.Stats.ContextTokens
+			return n != nil && *n == tokens && snap.Meta.Working.Active
+		})
+	}
+	progress(count)
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "continue"})
+	require.That(t, op.State == "accepted", op)
+	progress(1)
+	other := recoveryPeer(t, e.fixture)
+	fresh := callResult[proto.Snapshot](other, proto.MethodSessionSubscribe, proto.SessionRef{Session: h, MaxBytes: 64 << 10, LazyToolDetails: true})
+	for name, s := range map[string]proto.Snapshot{"live": snap, "refreshed": fresh} {
+		n := len(s.Items)
+		require.That(t, n >= 3 && s.Meta.Working.Active)
+		if tail := s.Items[n-3:]; tail[0].Text != "progress 1099" || tail[1].Role != "user" || tail[1].Text != "continue" || tail[2].Text != "steer received" {
+			t.Errorf("%s missing live output, tail %q / %q / %q", name, tail[0].Text, tail[1].Text, tail[2].Text)
+		}
+	}
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
+	final := e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Working.Active && len(s.Items) == count+4 && s.Items[count+3].Text == "interrupted"
+	})
+	require.That(t, final.Items[0].Text == "begin" && final.Items[count+1].Text == "continue" && final.Items[count+2].Text == "steer received")
+	for i := range count {
+		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)
+	}
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1)
 }

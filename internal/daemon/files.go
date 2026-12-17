@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/filematch"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -144,43 +145,106 @@ func (s *Server) directories(v proto.FSDirsParams) (any, error) {
 	return r, nil
 }
 
-// Fuzzy searches can walk the entire budget. Run them off both the read
-// loop and session actor. A draft needs a checked directory, never a writer.
-func (s *Server) searchFiles(p *peer, f proto.Frame, cwd string) {
-	v, ok := requestParams[proto.FSFilesParams](p, f)
-	if !ok {
-		return
-	}
-	go func() {
-		if v.Session == "" {
-			dir, err := s.gitDirectory(v.Cwd)
-			if err != nil {
-				p.reply(f.ID, nil, err)
-				return
-			}
-			cwd = dir
-		}
-		out, err := filesIn(cwd, v)
-		p.reply(f.ID, out, err)
-	}()
+type fileQuery struct {
+	id     uint64
+	params proto.FSFilesParams
 }
 
-// filesIn searches cwd for fs.files. A fuzzy non-empty query collects every
-// path within the scan budget and ranks it before applying the limit, so the
-// best matches are not cut off by walk order.
-func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
-	out := proto.FSFilesResult{Files: []string{}, Fuzzy: v.Fuzzy}
-	count := 0
-	q := strings.ToLower(v.Query)
-	rank := v.Fuzzy && v.Query != ""
-	err := filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path == cwd {
-				return err
+func needsFileRanking(v proto.FSFilesParams) bool { return v.Fuzzy && v.Query != "" }
+
+// Every nonempty fuzzy query walks the same tree. Share an in-flight walk
+// on this connection, but rank each tab's request independently.
+func (s *Server) searchFiles(p *peer, f proto.Frame, cwd string) {
+	v, ok := requestParams[proto.FSFilesParams](p, f)
+	if !ok || p.ctx.Err() != nil {
+		return
+	}
+	if v.Session == "" {
+		cwd = s.expandCwd(v.Cwd)
+	}
+	if !filepath.IsAbs(cwd) {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "expected absolute directory path"))
+		return
+	}
+	if work := s.fileSearchJob(p, filepath.Clean(cwd), fileQuery{f.ID, v}); work != nil {
+		go work()
+	}
+}
+
+// Admission must not block a session actor or spawn a goroutine for each
+// keystroke. A nil job means we joined a walk or already sent an error.
+func (s *Server) fileSearchJob(p *peer, cwd string, query fileQuery) func() {
+	v := query.params
+	shared := needsFileRanking(v)
+	if shared {
+		p.fileMu.Lock()
+		defer p.fileMu.Unlock()
+		if waiting := p.fileQueries[cwd]; len(waiting) > 0 {
+			if len(waiting) >= 16 {
+				// Keep the newest keystrokes. Never silently drop an RPC.
+				p.reply(waiting[0].id, nil, problem(proto.CodeBusy, "file search busy"))
+				waiting = slices.Delete(waiting, 0, 1)
 			}
+			p.fileQueries[cwd] = append(waiting, query)
 			return nil
 		}
-		if path == cwd {
+	}
+	select {
+	case s.fileSlots <- struct{}{}:
+	default:
+		p.reply(query.id, nil, problem(proto.CodeBusy, "file search busy"))
+		return nil
+	}
+	queries := []fileQuery{query}
+	if shared {
+		maputil.Put(&p.fileQueries, cwd, queries)
+	}
+	return func() {
+		defer func() { <-s.fileSlots }()
+		paths, err := walkFiles(p.ctx, cwd, v)
+		if shared {
+			p.fileMu.Lock()
+			queries = p.fileQueries[cwd]
+			delete(p.fileQueries, cwd)
+			p.fileMu.Unlock()
+		}
+		for _, q := range queries {
+			if p.ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				p.reply(q.id, nil, err)
+				continue
+			}
+			p.reply(q.id, fileResults(paths, q.params), nil)
+		}
+	}
+}
+
+// Walk relative to the selected root. DirFS follows a symlink naming that
+// root, while WalkDir skips links encountered below it.
+func walkFiles(ctx context.Context, cwd string, v proto.FSFilesParams) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	paths := []string{}
+	count := 0
+	all := needsFileRanking(v)
+	var query string
+	if !all {
+		query = strings.ToLower(v.Query)
+	}
+	err := fs.WalkDir(os.DirFS(cwd), ".", func(path string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == "." {
+			if err == nil && !d.IsDir() {
+				return problem(proto.CodeBadRequest, "not a directory")
+			}
+			return err
+		}
+		if err != nil {
 			return nil
 		}
 		count++
@@ -190,26 +254,26 @@ func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
 		if d.IsDir() && slices.Contains([]string{".git", "node_modules", ".cache", ".venv"}, d.Name()) {
 			return fs.SkipDir
 		}
-		rel, err := filepath.Rel(cwd, path)
-		if err != nil {
-			return err
-		}
-		if rank || strings.Contains(strings.ToLower(rel), q) {
+		if query == "" || strings.Contains(strings.ToLower(path), query) {
 			if d.IsDir() {
-				rel += "/"
+				path += "/"
 			}
-			out.Files = append(out.Files, rel)
-			if !rank && len(out.Files) >= limit(v.Limit, 80) {
+			paths = append(paths, path)
+			if !all && len(paths) >= limit(v.Limit, 80) {
 				return fs.SkipAll
 			}
 		}
 		return nil
 	})
-	if rank && err == nil {
-		out.Files = filematch.Rank(out.Files, v.Query)
-		out.Files = out.Files[:min(len(out.Files), limit(v.Limit, 80))]
+	return paths, err
+}
+
+// Rank before limiting so a strong match late in walk order survives.
+func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
+	if needsFileRanking(v) {
+		paths = filematch.Top(paths, v.Query, limit(v.Limit, 80))
 	}
-	return out, err
+	return proto.FSFilesResult{Files: paths, Fuzzy: v.Fuzzy}
 }
 
 // A logical request names an owner, not whoever next occupies the path.

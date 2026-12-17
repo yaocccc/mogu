@@ -23,25 +23,40 @@ func nonnegative(n float64) float64 {
 	return n
 }
 
-// Worker usage snapshots are cumulative except lastInput. Key by batch and
-// task, not the invocation ID: continuation calls and toolResult messages
-// repeat snapshots. Turns orders snapshots so stale ones cannot regress it.
+type usageDetails struct {
+	Kind, BatchID, OriginToolCallID string
+	Tasks                           []struct {
+		Index int
+		Usage struct{ Output, Turns, LastInput float64 }
+	}
+}
+
 func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 	var result struct {
 		ToolCallID string
-		Details    struct {
-			Kind, BatchID, OriginToolCallID string
-			Tasks                           []struct {
-				Index int
-				Usage struct{ Output, Turns, LastInput float64 }
-			}
-		}
+		Details    usageDetails
 	}
-	if json.Unmarshal(raw, &result) != nil || result.Details.Kind != "worker-ui" {
+	if json.Unmarshal(raw, &result) == nil {
+		w.observe(result.Details, cmp.Or(result.ToolCallID, toolCallID))
+	}
+}
+
+// ApplyDetails avoids walking the result's content again on live tool events.
+func (w *UsageTracker) ApplyDetails(details json.RawMessage, toolCallID string) {
+	var d usageDetails
+	if len(details) != 0 && json.Unmarshal(details, &d) == nil {
+		w.observe(d, toolCallID)
+	}
+}
+
+// Worker usage snapshots are cumulative except lastInput. Key by batch and
+// task, not the invocation ID: continuation calls and toolResult messages
+// repeat snapshots. Turns orders snapshots so stale ones cannot regress it.
+func (w *UsageTracker) observe(d usageDetails, toolCallID string) {
+	if d.Kind != "worker-ui" {
 		return
 	}
-	d := result.Details
-	id := cmp.Or(d.BatchID, d.OriginToolCallID, result.ToolCallID, toolCallID)
+	id := cmp.Or(d.BatchID, d.OriginToolCallID, toolCallID)
 	if id == "" {
 		return
 	}

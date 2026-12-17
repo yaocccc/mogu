@@ -61,17 +61,21 @@ func (m *Editor) defaultKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
 	m.Area.SetValue(s.text)
-	// SetValue already leaves the caret on the last line. Only walk the
-	// draft for earlier targets, skipping soft wraps at each line end.
-	if m.Area.Line() > s.row {
-		m.Area.MoveToBegin()
-		for m.Area.Line() < s.row {
-			m.Area.CursorEnd()
-			m.Area.CursorDown()
+	m.positionCursor(s)
+	m.syncViewport()
+}
+
+func (m *Editor) positionCursor(s piEditorSnapshot) {
+	if m.Area.Line() != s.row {
+		visual, rest := 0, s.text
+		for range s.row {
+			line, tail, _ := strings.Cut(rest, "\n")
+			visual += wrappedLineCount(line, m.Area.Width())
+			rest = tail
 		}
+		m.seekVisualRow(visual)
 	}
 	m.Area.SetCursorColumn(s.col)
-	m.Area, _ = m.Area.Update(nil)
 }
 
 func (s *piEditorState) pushUndo(snapshot piEditorSnapshot) {
@@ -173,24 +177,8 @@ func (m *Editor) piSnapCursorIn(text string) {
 	if col <= 0 {
 		return
 	}
-	line := piLineAt(text, m.Area.Line())
-	caret := byteIndex(line, col)
-	if caret >= len(line) {
-		return // line end is always a boundary; keeps typing at the end cheap
-	}
-	// Two adjacent ASCII bytes always have a cluster break between them and no
-	// carried segmentation state, so the scan can restart there.
-	start := caret
-	for start > 0 && !(line[start-1] < utf8.RuneSelf && line[start] < utf8.RuneSelf) {
-		start--
-	}
-	g := uniseg.NewGraphemes(line[start:])
-	end := start
-	for end < caret && g.Next() {
-		end += len(g.Str())
-	}
-	if end > caret {
-		m.Area.SetCursorColumn(col + utf8.RuneCountInString(line[caret:end]))
+	if start, end := graphemeAt(piLineAt(text, m.Area.Line()), col); start < col {
+		m.Area.SetCursorColumn(end)
 	}
 }
 
@@ -242,8 +230,19 @@ func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
 // The keyboard and mouse both select whole clusters, including combining
 // accents and joined emoji. A position past the last rune is an empty range.
 func graphemeAt(text string, i int) (int, int) {
-	g := uniseg.NewGraphemes(text)
-	end := 0
+	i = max(0, i)
+	caret := byteIndex(text, i)
+	if caret == len(text) {
+		return i, i
+	}
+	// A newline or two adjacent ASCII bytes give a safe restart point;
+	// avoid segmenting the entire draft on every horizontal key.
+	start := caret
+	for start > 0 && text[start-1] != '\n' && !(text[start-1] < utf8.RuneSelf && text[start] < utf8.RuneSelf) {
+		start--
+	}
+	g := uniseg.NewGraphemes(text[start:])
+	end := i - utf8.RuneCountInString(text[start:caret])
 	for g.Next() {
 		start := end
 		end += utf8.RuneCountInString(g.Str())
@@ -272,7 +271,16 @@ func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) (remove
 		removed = text[lo:hi]
 		text = text[:lo] + text[hi:]
 	}
-	m.piRestoreEditor(piSnapshotAt(text, target))
+	next := piSnapshotAt(text, target)
+	if remove {
+		m.piRestoreEditor(next)
+	} else {
+		m.positionCursor(next)
+		// Update renders the entire draft. A visible caret needs no scroll.
+		if c := m.Area.Cursor(); c == nil || c.Y < 0 || c.Y >= m.Area.Height() {
+			m.syncViewport()
+		}
+	}
 	return removed
 }
 
@@ -288,10 +296,28 @@ type piWordPart struct {
 func piWordParts(text string) []piWordPart {
 	const punctuation = "(){}[]<>.,;:'\"!?+-=*/\\|&%^$#@~`"
 	var parts []piWordPart
+	// FirstWordInString can break inside a cluster (e.g. after a
+	// Unicode Prepend character). For non-ASCII input take only word
+	// stops reported at the end of a whole grapheme.
+	var clusters *uniseg.Graphemes
+	if strings.IndexFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		clusters = uniseg.NewGraphemes(text)
+	}
 	state := -1
 	for text != "" {
 		var word string
-		word, text, state = uniseg.FirstWordInString(text, state)
+		if clusters == nil {
+			word, text, state = uniseg.FirstWordInString(text, state)
+		} else {
+			n := 0
+			for clusters.Next() {
+				n += len(clusters.Str())
+				if clusters.IsWordBoundary() {
+					break
+				}
+			}
+			word, text = text[:n], text[n:]
+		}
 		wordLike := strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
 		kind := func(r rune) int {
 			if unicode.IsSpace(r) || r == '\ufeff' {
@@ -326,10 +352,17 @@ func piWordBoundary(text string, pos int, backward bool) int {
 	pos = max(0, min(pos, utf8.RuneCountInString(text)))
 	cut := byteIndex(text, pos)
 	fragment, step := text[cut:], 1
+	line, _, _ := strings.Cut(fragment, "\n")
 	if backward {
 		fragment, step = text[:cut], -1
+		line = fragment[strings.LastIndexByte(fragment, '\n')+1:]
 	}
-	parts := piWordParts(fragment)
+	// A word cannot span a newline. Only whitespace skipping can take
+	// the cursor beyond the current logical line.
+	parts := piWordParts(line)
+	if len(line) != len(fragment) && !slices.ContainsFunc(parts, func(p piWordPart) bool { return p.kind != 2 }) {
+		parts = piWordParts(fragment)
+	}
 	if backward {
 		slices.Reverse(parts)
 	}
@@ -541,6 +574,11 @@ func (m *Editor) Resize(width, heightLimit int) {
 	m.Area.DynamicHeight = true
 	m.Area.MaxHeight = max(1, heightLimit)
 	m.Area.SetWidth(max(1, width)) // recalculates visual height and clamps stale offsets
+	m.syncViewport()
+	m.Area.DynamicHeight, m.Area.MaxHeight = dynamic, maximum
+}
+
+func (m *Editor) syncViewport() {
 	// InsertString/SetValue can leave the viewport's content stale until Update.
 	// A non-key update synchronizes it without invoking any editor binding.
 	focused := m.Area.Focused()
@@ -551,7 +589,6 @@ func (m *Editor) Resize(width, heightLimit int) {
 	if !focused {
 		m.Area.Blur()
 	}
-	m.Area.DynamicHeight, m.Area.MaxHeight = dynamic, maximum
 }
 
 func (m *Editor) Value() string { return m.Area.Value() }

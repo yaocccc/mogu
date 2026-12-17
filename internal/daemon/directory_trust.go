@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Rules name exact paths, not subtrees. Never use the command's cwd or
@@ -64,7 +65,7 @@ func (d trustDirectory) save(stateDir string) error {
 		return errors.New("invalid trust directory")
 	}
 	path := filepath.Join(stateDir, proto.DaemonConfigFile)
-	unlock, err := lockProjects(path + ".lock")
+	unlock, err := statefile.LockPreferences(path + ".lock")
 	if err != nil {
 		return err
 	}

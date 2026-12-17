@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -20,6 +21,8 @@ type Replay struct {
 	projection        *sessionview.State
 	state             session.State
 	inheritedMessages int
+	visible           []session.Item
+	tail              *session.PreparedTail
 	// awaitingHeader records a reset whose replacement header has not arrived
 	// (an empty or half-written first line). The readable recording is kept
 	// until the replacement starts with a validated header.
@@ -32,7 +35,8 @@ type Replay struct {
 	// record, or whose reading failed; Detail is the backend's explanation.
 	Incomplete bool
 	Detail     string
-	// Err is sticky until a validated reset. A later end record cannot hide it.
+	// A malformed recording needs a validated reset. A transport error
+	// leaves the last valid cursor and recording available for another read.
 	Err error
 }
 
@@ -46,35 +50,33 @@ type ReplayRead struct {
 	TaskEnded  bool
 }
 
-// Detached is captured on the owning goroutine. Both the native state and its
-// optional projection get independent mutable containers; replaying this copy
-// never changes the currently displayed recording.
-func (r *Replay) Detached() Replay {
-	next := *r
-	next.state = r.state.Detached()
-	next.projection = r.projection.Clone()
-	next.initialized = false
-	return next
-}
-
 // Apply validates a read transactionally. A malformed replacement keeps the
 // previous readable recording and cannot be hidden by a subsequent end record.
-// Hosts run nonempty reads on a detached background owner.
+// A single streaming update can replace just the final record and item.
+// Other batches detach the mutable containers before replay.
 func (r *Replay) Apply(read ReplayRead) bool {
 	replacing := read.Batch.Reset || r.awaitingHeader
-	if r.Err != nil && !replacing {
+	if r.Err != nil && r.Stopped && !replacing {
 		return false
 	}
 	if read.Err != nil {
 		r.fail(read.Err)
 		return true
 	}
+	recovered := r.Err != nil && !r.Stopped
+	if recovered {
+		r.Err, r.Incomplete, r.Detail = nil, false, ""
+	}
 	wasBusy := r.state.Busy
 	if len(read.Batch.Records) == 0 {
 		r.awaitingHeader = replacing
 		r.bindProjection()
 		r.finish(read)
-		return wasBusy != r.state.Busy
+		return recovered || wasBusy != r.state.Busy
+	}
+	records := read.Batch.Records
+	if len(records) > 1 {
+		records = eventBatch(records)
 	}
 	var next Replay
 	if replacing {
@@ -83,9 +85,18 @@ func (r *Replay) Apply(read ReplayRead) bool {
 			return true
 		}
 	} else {
-		next = r.Detached()
+		if len(records) == 1 && r.applyTail(records[0]) {
+			r.finish(read)
+			return true
+		}
+		// Only a successful replay needs to filter the task's visible items.
+		next = *r
+		next.state = r.state.DetachedWithTail(r.tail)
+		next.tail = nil
+		next.projection = r.projection.Clone()
+		next.initialized = false
 	}
-	if err := next.replay(read.Batch); err != nil {
+	if err := next.replay(records); err != nil {
 		r.fail(err)
 		return true
 	}
@@ -97,7 +108,9 @@ func (r *Replay) Apply(read ReplayRead) bool {
 func (r *Replay) fail(err error) {
 	r.Err = err
 	r.Incomplete, r.Detail = true, err.Error()
-	r.Stopped, r.state.Busy = true, false
+	if Reason(err) != ReasonFailed {
+		r.Stopped, r.state.Busy = true, false
+	}
 }
 
 func startsWithHeader(records []json.RawMessage) bool {
@@ -115,7 +128,25 @@ func (r *Replay) bindProjection() {
 	}
 }
 
-func (r *Replay) replay(batch Batch) error {
+type replayEvent struct {
+	Type, Status, Error, Cwd string
+	Complete                 bool
+}
+
+func (r *Replay) applyTail(raw json.RawMessage) bool {
+	var event replayEvent
+	if r.state.MessageCount <= r.inheritedMessages || json.Unmarshal(raw, &event) != nil || event.Type != "message_update" {
+		return false
+	}
+	tail := r.state.PrepareTailDelta(raw, r.tail)
+	if tail == nil {
+		return false
+	}
+	r.tail = tail
+	return true
+}
+
+func (r *Replay) replay(records []json.RawMessage) error {
 	r.bindProjection()
 	var events []json.RawMessage
 	flush := func() {
@@ -124,11 +155,8 @@ func (r *Replay) replay(batch Batch) error {
 			events = nil
 		}
 	}
-	for _, raw := range eventBatch(batch.Records) {
-		var event struct {
-			Type, Status, Error, Cwd string
-			Complete                 bool
-		}
+	for _, raw := range records {
+		var event replayEvent
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return invalid(fmt.Sprintf("invalid Worker record: %v", err))
 		}
@@ -154,6 +182,7 @@ func (r *Replay) replay(batch Batch) error {
 		}
 	}
 	flush()
+	r.visible = taskItems(r.state.Items, r.inheritedMessages)
 	return nil
 }
 
@@ -175,22 +204,46 @@ func (r *Replay) finish(read ReplayRead) {
 	}
 }
 
+// ItemParts lets a bounded reader trim the immutable base before copying
+// the retained suffix. A non-nil tail replaces the last item of the base.
+func (r *Replay) ItemParts() ([]session.Item, *session.PreparedTail) {
+	return r.visible, r.tail
+}
+
 // View is a read-only projection of the task's own conversation. The inherited
 // branch remains in the replay state for message/tool attribution, but is never
 // exposed as task output. As with session.State, callers must not mutate its items.
 func (r *Replay) View() session.State {
 	view := r.state
-	view.Items = nil
-	for _, item := range r.state.Items {
-		// Live tools acquire their ordinal when the assistant snapshot arrives;
-		// persisted tools in the inherited branch already have an ordinal.
-		unattributed := item.MessageIndex == 0 && item.Role == "tool"
-		if item.MessageIndex > r.inheritedMessages || unattributed {
-			view.Items = append(view.Items, item)
-		}
+	view.Items = r.visible
+	if r.tail != nil {
+		view.Items = slices.Clone(view.Items)
+		view.Items[len(view.Items)-1] = r.tail.Item()
 	}
 	return view
 }
+
+// Live tools can lack an ordinal, or acquire a child ordinal in an inherited
+// tool slot. Only the latter needs a filtered copy instead of a shared suffix.
+func taskItems(items []session.Item, inherited int) []session.Item {
+	hidden := func(it session.Item) bool {
+		return it.MessageIndex <= inherited && (it.MessageIndex != 0 || it.Role != "tool")
+	}
+	for len(items) != 0 && hidden(items[0]) {
+		items = items[1:]
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	if slices.ContainsFunc(items, hidden) {
+		return slices.DeleteFunc(slices.Clone(items), hidden)
+	}
+	return items[:len(items):len(items)]
+}
+
+// TailOnly reports whether the last successful nonempty read could only
+// have changed text or thinking on the final item.
+func (r *Replay) TailOnly() bool { return r.tail != nil }
 
 // Busy reports a task still producing records.
 func (r *Replay) Busy() bool { return r.state.Busy && !r.Stopped }

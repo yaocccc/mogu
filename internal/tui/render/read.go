@@ -46,8 +46,9 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 			truncated = true
 		}
 		for i, line := range lines {
-			head := ansi.Truncate(cleanCode(line), width*readPreviewRows+1, "")
-			if head != cleanCode(line) {
+			line = cleanCode(line)
+			head := ansi.Truncate(line, width*readPreviewRows+1, "")
+			if head != line {
 				truncated = true
 			}
 			lines[i] = head

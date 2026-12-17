@@ -52,8 +52,9 @@ type handle struct {
 	encodedItems                              int
 	sizeRevision                              uint64
 	sizeTracked                               bool
-	itemSizes                                 map[int]int // encoded sizes of items measured for window subscribers
-	snapshot                                  proto.Snapshot
+	itemSizes                                 map[int]int    // encoded sizes of items measured for window subscribers
+	snapshot                                  proto.Snapshot // actor-owned, use captureSnapshot for background readers
+	snapshotShared                            bool
 	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
 	statuses                                  map[string]string

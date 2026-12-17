@@ -139,16 +139,28 @@ func initialConfig(selection, primary string) ([]byte, error) {
 	return nil, errors.New("--default must name an enabled backend")
 }
 
-func writeInitialConfig(dir string, data []byte) error {
+func privateStateDir(st os.FileInfo) bool {
+	return st.IsDir() && st.Mode().Perm() == 0700 && ownedByUs(st)
+}
+
+func prepareStateDir(dir string) (os.FileInfo, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	st, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 || !ownedByUs(st) {
-		return errors.New("state directory must be private (0700), owned by this user, and not a symlink")
+	if !privateStateDir(st) {
+		return nil, errors.New("state directory must be private (0700), owned by this user, and not a symlink")
+	}
+	return st, nil
+}
+
+func writeInitialConfig(dir string, data []byte) error {
+	st, err := prepareStateDir(dir)
+	if err != nil {
+		return err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -159,7 +171,7 @@ func writeInitialConfig(dir string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(st, opened) || opened.Mode().Perm()&0077 != 0 || !ownedByUs(opened) {
+	if !os.SameFile(st, opened) || !privateStateDir(opened) {
 		return errors.New("state directory changed while opening it")
 	}
 

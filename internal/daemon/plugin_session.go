@@ -108,7 +108,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	if w := r.writer; w != nil && w.Source() != (driver.Source{Key: b.key, Epoch: epoch}) {
 		return sessionRead{}
 	}
-	return sessionRead{b, s}
+	return sessionRead{b, h.captureSnapshot()}
 }
 
 func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) (json.RawMessage, string) {

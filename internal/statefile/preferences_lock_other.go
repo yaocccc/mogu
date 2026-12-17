@@ -1,6 +1,6 @@
 //go:build (!unix && !windows) || aix
 
-package daemon
+package statefile
 
 import (
 	"errors"
@@ -11,9 +11,9 @@ import (
 
 // Same protocol as pi-goui lockFrontend on other systems: mkdir <lock>.d,
 // never removing another writer's lock even if it appears stale.
-func lockProjects(path string) (func() error, error) {
+func LockPreferences(path string) (func() error, error) {
 	dir := path + ".d"
-	deadline := time.Now().Add(projectLockWait)
+	deadline := time.Now().Add(preferenceLockWait)
 	for {
 		err := os.Mkdir(dir, 0700)
 		if err == nil {

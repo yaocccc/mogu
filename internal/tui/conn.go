@@ -210,7 +210,7 @@ func (m *Model) dropConnection() {
 		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {
 			plugin = true
 			if t.pluginDraftUnchanged(*r) {
-				t.editor.SetValue(r.draft)
+				t.setDraft(r.draft)
 			}
 		}
 		forking = forking || t.forking
@@ -221,7 +221,10 @@ func (m *Model) dropConnection() {
 		uncertain = uncertain || t.sending
 		t.ready = false
 		t.oldSession = ""
-		t.subscribing, t.opening = false, false
+		t.subscribing, t.opening, t.commandsLoading = false, false, false
+		if t.comp.kind == '@' {
+			t.comp = completion{}
+		}
 		m.detachInput(t)
 		t.dirty = true
 	}

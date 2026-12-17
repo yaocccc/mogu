@@ -7,6 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io"
 	"net/http"
 	"os"
@@ -30,6 +34,42 @@ func TestVersionWithoutHomeOrBackend(t *testing.T) {
 	want := "mogud " + version.Build() + "\n"
 	if err != nil || out.String() != want || stderr.Len() != 0 {
 		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
+	}
+}
+
+// Idempotent resources can hide a second Close from the shutdown tests.
+// Keep a single deferred owner for both startup errors and normal exit.
+func TestRunClosesDaemonOnce(t *testing.T) {
+	fs := token.NewFileSet()
+	file, err := parser.ParseFile(fs, "main.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	var server string
+	var calls []int
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "run" {
+			continue
+		}
+		ast.PreorderStack(fn.Body, nil, func(n ast.Node, stack []ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch types.ExprString(call.Fun) {
+			case "daemon.New":
+				assign := stack[len(stack)-1].(*ast.AssignStmt)
+				server = types.ExprString(assign.Lhs[0])
+			case server + ".Close":
+				calls = append(calls, fs.Position(call.Pos()).Line)
+				if _, deferred := stack[1].(*ast.DeferStmt); !deferred {
+					t.Errorf("daemon Close outside top-level defer at %s", fs.Position(call.Pos()))
+				}
+			}
+			return true
+		})
+	}
+	if len(calls) != 1 {
+		t.Fatalf("want one daemon Close in run, got calls on lines %v", calls)
 	}
 }
 

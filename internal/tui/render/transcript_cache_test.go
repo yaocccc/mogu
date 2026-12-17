@@ -185,6 +185,71 @@ func TestTranscriptCachePrepend(t *testing.T) {
 	require.That(t, stable == &c.sections[5].doc.Blocks[0], "prepend re-rendered an unchanged turn")
 }
 
+func TestLiveTranscriptMatchesFullLayout(t *testing.T) {
+	items := []view.Item{
+		{ID: "u", Role: "user", Text: "see main.go [image1]", Images: []view.Image{{Data: "one"}}},
+		{ID: "old", Role: "tool", ToolName: "read", Text: "history"},
+		{ID: "hidden", Role: "thinking", Text: "hidden", MessageIndex: 12},
+		{ID: "next", Role: "user", Text: "continue", MessageIndex: 4},
+		{ID: "t", Role: "tool", ToolName: "write", Running: true},
+		{ID: "a", Role: "assistant", Text: "see src/live.go", MessageIndex: 16},
+	}
+	theme := testTheme()
+	opts := Options{Width: 80, ShowToolActivity: true, Expanded: map[string]bool{}}
+	var cache LiveTranscript
+	var doc Document
+	check := func(unchanged int) {
+		t.Helper()
+		cache.Update(&doc, items, theme, opts, unchanged)
+		want := Transcript(items, theme, opts)
+		require.That(t, equalDocuments(doc, want), "live layout or navigation differs")
+		require.That(t, doc.ByteLen() == want.ByteLen() && doc.FullText() == want.FullText(), "live bytes differ")
+		require.That(t, strings.Join(doc.Range(0, doc.LineCount()), "\n") == want.FullText(), "range across turns differs")
+	}
+	check(0)
+	held, before := doc.DocumentRows, doc.FullText()
+	for _, body := range []string{"", "new **answer**", "```go\nvar a int\n```", "src/new.go"} {
+		items[5].Text = body
+		check(5)
+	}
+	require.That(t, held.FullText() == before, "streaming mutated selection rows")
+	require.That(t, held.WithLine(0, "changed").Line(0) == "changed" && held.FullText() == before, "prefix edit leaked")
+	items = items[:4]
+	check(4)
+	items = append(items, view.Item{ID: "reply", Role: "assistant", Text: "again"})
+	check(4)
+	opts.Expanded["tool-group:old"] = true
+	check(0)
+	opts.Width = 32
+	check(len(items))
+	items[0].Text = "replacement"
+	check(0)
+	items = nil
+	check(0)
+}
+
+func BenchmarkTranscriptTail(b *testing.B) {
+	for _, n := range []int{5000, 10000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			items := make([]view.Item, n)
+			for i := range items {
+				items[i] = view.Item{ID: fmt.Sprint(i), Role: []string{"user", "assistant"}[i%2], Text: "A short **message**", MessageIndex: i + 1}
+			}
+			theme, opts := testTheme(), Options{Width: 96}
+			var cache LiveTranscript
+			var doc Document
+			cache.Update(&doc, items, theme, opts, 0)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				items[n-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
+				i++
+				cache.Update(&doc, items, theme, opts, n-1)
+			}
+		})
+	}
+}
+
 func BenchmarkTranscriptCachePrepend(b *testing.B) {
 	items := foldHistory(128)
 	theme, opts := testTheme(), Options{Width: 96}
@@ -252,5 +317,33 @@ func BenchmarkTranscriptStreaming(b *testing.B) {
 				})
 			}
 		}
+	}
+}
+
+func TestMarkdownMarginPreservesCachedRows(t *testing.T) {
+	theme := testTheme()
+	theme.MessageStyle = config.MessageStyle3
+	for _, tc := range []struct {
+		role  string
+		width int
+	}{{MarkdownRole, 52}, {"user", 7}, {MarkdownRole, 1}} {
+		t.Run(fmt.Sprintf("%s/%d", tc.role, tc.width), func(t *testing.T) {
+			opts := Options{Width: tc.width}
+			item := view.Item{ID: "doc", Role: tc.role, Text: "src/main.go"}
+			var base TranscriptCache
+			held := base.Transcript([]view.Item{item}, theme, opts)
+			before := held.FullText()
+			item.MessageIndex++ // New section metadata with the same cached body.
+			want := Transcript([]view.Item{item}, theme, opts)
+			for range 3 {
+				t.Run("layout", func(t *testing.T) {
+					t.Parallel()
+					cache := base
+					got := cache.Transcript([]view.Item{item}, theme, opts)
+					require.That(t, equalDocuments(got, want), "cached indentation or targets changed")
+					require.That(t, held.FullText() == before, "new layout changed an old document")
+				})
+			}
+		})
 	}
 }

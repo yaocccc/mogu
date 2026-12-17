@@ -85,18 +85,34 @@ const ellipsis = "…"
 func Clip(s string) string { return clip(s, MaxField) }
 
 func clip(s string, n int) string {
-	if len(s) <= n && utf8.ValidString(s) {
-		return s
+	if s == "" {
+		return ""
 	}
-	s = strings.ToValidUTF8(s, "\uFFFD")
+	prefix, cut := clipPrefix(s, n)
+	if cut {
+		return prefix + ellipsis
+	}
+	return prefix
+}
+
+// Inspect only complete runes through the limit. A valid prefix that
+// already fills the field cannot be shortened by repairing the suffix.
+func clipPrefix(s string, n int) (string, bool) {
+	end := min(n, len(s))
+	for end < min(len(s), n+utf8.UTFMax-1) && !utf8.RuneStart(s[end]) {
+		end++
+	}
+	if !utf8.ValidString(s[:end]) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
 	if len(s) <= n {
-		return s
+		return s, false
 	}
 	cut := max(n-len(ellipsis), 0)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + ellipsis
+	return s[:cut], true
 }
 
 // Payload creates the standard event delivered to Lua callbacks. It does not
@@ -118,24 +134,59 @@ func newID() string {
 // encode returns e as JSON no larger than MaxBody, shrinking the largest free
 // text fields first and dropping trailing questions only as a last resort.
 func encode(e Event) ([]byte, error) {
-	for _, n := range []int{MaxField, 8 << 10, 2 << 10, 512, 128} {
-		shrink(&e, n)
-		b, err := json.Marshal(e)
-		if err != nil || len(b) <= MaxBody {
-			return b, err
+	for n := MaxField; ; {
+		if questionsFit(e.Questions, n) {
+			candidate := e
+			shrink(&candidate, n)
+			b, err := json.Marshal(candidate)
+			if err != nil || len(b) <= MaxBody {
+				return b, err
+			}
+		}
+		switch {
+		case n > 128:
+			n /= 4
+		case len(e.Questions) > 1:
+			e.Questions = e.Questions[:len(e.Questions)/2]
+		default:
+			// One question alone can have an oversized option list.
+			if len(e.Questions) == 1 {
+				q := e.Questions[0]
+				q.Options = nil
+				e.Questions = []Question{q}
+			}
+			shrink(&e, n)
+			return json.Marshal(e)
 		}
 	}
-	for len(e.Questions) > 1 {
-		e.Questions = e.Questions[:len(e.Questions)/2]
-		if b, err := json.Marshal(e); err != nil || len(b) <= MaxBody {
-			return b, err
+}
+
+// Count a lower bound before copying slices or encoding. JSON escaping,
+// punctuation and ellipses can increase it, so the final check is exact.
+func questionsFit(qs []Question, n int) bool {
+	const minimum = len(`{"question":""}`)
+	if len(qs) > MaxBody/minimum {
+		return false
+	}
+	left := MaxBody - len(qs)*minimum
+	for _, q := range qs {
+		text, _ := clipPrefix(q.Question, n)
+		left -= len(text)
+		// Two quotes and a comma per option, with room to spare for
+		// the surrounding "options" field even after the last option.
+		if left < 0 || len(q.Options) > left/3 {
+			return false
+		}
+		left -= len(q.Options) * 3
+		for _, s := range q.Options {
+			opt, _ := clipPrefix(s, min(n, 1<<10))
+			left -= len(opt)
+			if left < 0 {
+				return false
+			}
 		}
 	}
-	// A single question can still contain a very large option list.
-	if len(e.Questions) == 1 {
-		e.Questions[0].Options = nil
-	}
-	return json.Marshal(e)
+	return true
 }
 
 func shrink(e *Event, n int) {

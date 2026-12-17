@@ -18,7 +18,7 @@ import (
 )
 
 func (h *handle) apply(batch []rpc.Event) {
-	var records []json.RawMessage
+	records := make([]session.ActorRecord, 0, len(batch))
 	var failure error
 	changed, settled := false, false
 	now := time.Now()
@@ -34,7 +34,7 @@ func (h *handle) apply(batch []rpc.Event) {
 			continue
 		}
 		raw := ev.Data
-		e, ok := pirpc.DecodeEvent(raw)
+		e, record, ok := pirpc.DecodeActorEvent(raw)
 		if !ok {
 			continue
 		}
@@ -85,9 +85,13 @@ func (h *handle) apply(batch []rpc.Event) {
 		if e.ErrorMessage != "" {
 			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: e.ErrorMessage})
 		}
-		records = append(records, raw)
+		records = append(records, record)
 	}
-	refresh, unchanged := h.state.ApplyLiveBatch(records, &h.working, now)
+	var owned []view.Item
+	if !h.snapshotShared {
+		owned = h.snapshot.Items
+	}
+	refresh, change := h.state.ApplyActorRecords(records, &h.working, now, owned)
 	if settled && failure == nil {
 		h.checkPiSettlement()
 	}
@@ -96,7 +100,7 @@ func (h *handle) apply(batch []rpc.Event) {
 		if changed {
 			h.modified = now.UnixMilli()
 		}
-		h.publishAfter(unchanged)
+		h.publishAfter(change)
 	}
 	if failure != nil {
 		h.failed(failure)
@@ -240,11 +244,18 @@ func sameNonText(a, b *view.Item) bool {
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&
 		(a.Compaction == b.Compaction || a.Compaction != nil && b.Compaction != nil && *a.Compaction == *b.Compaction)
 }
-func (h *handle) publish() { h.publishAfter(nil) }
+
+// A retained snapshot pins this version until the next copy-on-write.
+func (h *handle) captureSnapshot() proto.Snapshot {
+	h.snapshotShared = true
+	return h.snapshot
+}
+
+func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
 
 // A stream update can identify an unchanged prefix of the previous state.
 // Check its identity against the last publication before skipping those items.
-func (h *handle) publishAfter(unchanged []view.Item) {
+func (h *handle) publishAfter(change session.ItemChange) {
 	// Either queue_update or the refresh after clear_queue can project the
 	// empty queue first. Remember the stopped run across that transition.
 	if p := h.routes.piSettlement; p.stopped() {
@@ -268,24 +279,35 @@ func (h *handle) publishAfter(unchanged []view.Item) {
 		}
 	}
 	h.syncExtensions()
-	old := h.snapshot
+	old := &h.snapshot
 	m := h.meta()
 	p := proto.Patch{Session: h.id, Revision: old.Revision + 1}
-	if !reflect.DeepEqual(old.Meta, m) {
+	if !reflect.DeepEqual(&old.Meta, &m) {
 		p.Meta = &m
 	}
 	next := h.state.Items
 	if next == nil {
 		next = []view.Item{}
 	}
-	diffItems(&p, old.Items, next, unchanged)
+	if len(next) == 0 || len(old.Items) == 0 || &old.Items[0] != &next[0] {
+		h.snapshotShared = false
+	}
+	if change.Previous != nil {
+		diffItem(&p, len(change.Unchanged), change.Previous, next)
+	} else if change.Text != "" || change.Thinking != "" {
+		last := len(next) - 1
+		p.Deltas = []proto.ItemDelta{{Index: last, ID: next[last].ID, Text: change.Text, Thinking: change.Thinking}}
+	} else {
+		diffItems(&p, old.Items, next, change.Unchanged)
+	}
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil {
 		h.snapshot.Items = next
 		return
 	}
 	h.advanceItemSizes(p, len(old.Items), next)
+	infoChanged := old.Meta.SessionInfo != m.SessionInfo
 	h.snapshot = proto.Snapshot{Revision: p.Revision, Meta: m, Items: next}
-	if old.Meta.SessionInfo != m.SessionInfo {
+	if infoChanged {
 		h.s.update(h, m.SessionInfo)
 	}
 	h.emitPatch(p)
@@ -302,16 +324,21 @@ func diffItems(p *proto.Patch, old, next, unchanged []view.Item) {
 		start = len(unchanged)
 	}
 	for i := start; i < common; i++ {
-		a, b := &old[i], &next[i]
-		if !sameNonText(a, b) || !strings.HasPrefix(b.Text, a.Text) || !strings.HasPrefix(b.Thinking, a.Thinking) {
-			common = i
-			break
-		}
-		if len(a.Text) != len(b.Text) || len(a.Thinking) != len(b.Thinking) {
-			p.Deltas = append(p.Deltas, proto.ItemDelta{Index: i, ID: b.ID, Text: b.Text[len(a.Text):], Thinking: b.Thinking[len(a.Thinking):]})
+		diffItem(p, i, &old[i], next)
+		if p.Items != nil {
+			return
 		}
 	}
 	if common < len(old) || common < len(next) {
 		p.Items = &proto.ItemsPatch{Start: common, Items: next[common:]}
+	}
+}
+
+func diffItem(p *proto.Patch, i int, a *view.Item, next []view.Item) {
+	b := &next[i]
+	if !sameNonText(a, b) || !strings.HasPrefix(b.Text, a.Text) || !strings.HasPrefix(b.Thinking, a.Thinking) {
+		p.Items = &proto.ItemsPatch{Start: i, Items: next[i:]}
+	} else if len(a.Text) != len(b.Text) || len(a.Thinking) != len(b.Thinking) {
+		p.Deltas = append(p.Deltas, proto.ItemDelta{Index: i, ID: b.ID, Text: b.Text[len(a.Text):], Thinking: b.Thinking[len(a.Thinking):]})
 	}
 }

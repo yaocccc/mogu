@@ -45,6 +45,22 @@ describe('built-in tool cards', () => {
     expect(body).toContain('294 more lines')
   })
 
+  it('bash: a huge single line is cut in the preview, whole on the details page', async () => {
+    // 1 MiB with no newline, ending in a character outside the BMP.
+    const line = 'x'.repeat(1 << 20) + 'END😀'
+    const item: Item = { id: 'tool:wide', role: 'tool', toolName: 'bash', arguments: { command: 'cat min.json' }, text: 'first\n' + line, hasResult: true }
+    const w = card(item)
+    await w.find('[data-testid="tool-toggle"]').trigger('click')
+    const pre = w.find('[data-testid="tool-output"] pre').text()
+    expect(pre.length).toBeLessThan(9000)
+    expect(pre.startsWith('first\n…')).toBe(true)
+    expect(pre.endsWith('END😀')).toBe(true)
+    expect(pre).not.toMatch(/[\uD800-\uDFFF]/u)
+    await w.find('[data-testid="tool-view"]').trigger('click')
+    const page = mount(ui.inspector[0].component, { props: ui.inspector[0].props })
+    expect(page.find('[data-testid="tool-detail-output"]').text()).toBe('first\n' + line)
+  })
+
   it('bash: running and failed calls', () => {
     expect(card({ id: 'tool:r', role: 'tool', toolName: 'bash', arguments: { command: 'sleep 9' }, running: true }).attributes('data-status')).toBe('running')
     const failed = card({ id: 'tool:f', role: 'tool', toolName: 'bash', arguments: { command: 'false' }, text: 'boom', hasResult: true, error: true, details: { exitCode: 2 } })

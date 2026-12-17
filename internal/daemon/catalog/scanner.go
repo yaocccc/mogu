@@ -261,7 +261,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 			if ns != root.DiscoveryNamespace() {
 				return driver.ErrHistory
 			}
-			t, e = st.beginRootScan(ctx, i.ID, ns, rootID)
+			t, e = st.beginRootScan(ctx, i, ns, rootID)
 		} else {
 			t, e = j.BeginScan(ctx, i.ID, ns)
 		}

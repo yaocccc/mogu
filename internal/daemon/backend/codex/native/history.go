@@ -37,7 +37,8 @@ type entry struct {
 	compacted   bool
 }
 
-type turn struct {
+// Turn is one native turn from a verified response.
+type Turn struct {
 	ID, Status string
 	ItemsView  json.RawMessage
 	Items      []json.RawMessage
@@ -46,23 +47,23 @@ type turn struct {
 type readResult struct {
 	Thread struct {
 		ID, CWD, SessionID, ForkedFromID, ParentThreadID, HistoryMode string
-		Turns                                                         []turn
+		Turns                                                         []Turn
 	}
 }
 
 // DecodeRead requires the result (NOT envelope) of thread/read(includeTurns:
 // true). A metadata-only read with turns:[] cannot be distinguished here.
 func DecodeRead(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage) (*Thread, error) {
-	return decode(ctx, s, k, cwd, result, false)
+	return decode(ctx, s, k, cwd, result, false, nil)
 }
 
 // DecodeHydrated is for a caller that has authenticated ALL turns and items
-// of a paginated thread at one version and assembled the same result shape.
-// An unversioned concatenation of separate pages is not such evidence.
-func DecodeHydrated(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage) (*Thread, error) {
-	return decode(ctx, s, k, cwd, result, true)
+// of a paginated thread at one version. Already checked turns can be
+// supplied separately to avoid serializing and decoding the whole history.
+func DecodeHydrated(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage, turns ...Turn) (*Thread, error) {
+	return decode(ctx, s, k, cwd, result, true, turns)
 }
-func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage, hydrated bool) (*Thread, error) {
+func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage, hydrated bool, turns []Turn) (*Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -77,6 +78,12 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		return nil, err
 	}
 	t := r.Thread
+	if turns != nil {
+		if t.HistoryMode != "paginated" {
+			return nil, driver.ErrHistory
+		}
+		t.Turns = turns
+	}
 	if t.ID != k.ID || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || t.CWD != cwd || !token(t.SessionID) || t.Turns == nil || t.HistoryMode != "" && t.HistoryMode != "legacy" && !(hydrated && t.HistoryMode == "paginated") {
 		return nil, driver.ErrHistory
 	}

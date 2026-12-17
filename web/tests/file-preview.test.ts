@@ -58,7 +58,7 @@ describe('file preview boundary', () => {
 })
 
 let wrapper: VueWrapper | undefined
-async function setup() {
+async function setup(turns = 1) {
   language.value = 'en'
   installDaemonStore()
   const { sock } = scriptedSockets(client.setSocketFactory)
@@ -71,7 +71,7 @@ async function setup() {
   tab.snapshot = snapshot(tab.session, 1, items)
   const readonly = ref(false)
   const w = wrapper = mount({ render: () => h('div', [
-    h(TurnView, { block, tab, session: tab.session, readonly: readonly.value }),
+    ...Array.from({ length: turns }, (_, key) => h(TurnView, { key, block, tab, session: tab.session, readonly: readonly.value })),
     ...ui.layers.map(l => h(l.component, { ...l.props, key: l.id, onClose: () => closeLayer(l.id) })),
   ]) })
   const click = (path = 'demo.html') => w.get(`button[title="${path}"]`).trigger('click')
@@ -168,6 +168,32 @@ describe('assistant file preview', () => {
     await w.get('img').trigger('load')
     expect(loading()).toBe(false)
     expect(w.get('img').element.closest('[inert]')).toBeNull()
+  })
+
+  it('shares preview eligibility across turns and keeps an open preview only for the same writable session', async () => {
+    const { w, tab, click } = await setup(3)
+    const buttons = () => w.findAll('button[title="demo.html"]')
+    expect(buttons()).toHaveLength(3)
+    let reads = 0
+    const next = snapshot('s1', 2, [])
+    next.meta = { ...next.meta, get session() { reads++; return 's1' } }
+    tab.snapshot = next
+    await nextTick()
+    expect(reads).toBe(1)
+    await click()
+    tab.snapshot = snapshot('s1', 3, [])
+    await nextTick()
+    expect(w.find('[role="dialog"]').exists()).toBe(true)
+    tab.snapshot = snapshot('s1', 4, [], { readOnly: true })
+    await nextTick()
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(buttons()).toHaveLength(0)
+    tab.snapshot = snapshot('other', 5, [])
+    await nextTick()
+    expect(buttons()).toHaveLength(0)
+    tab.snapshot = snapshot('s1', 6, [])
+    await nextTick()
+    expect(buttons()).toHaveLength(3)
   })
 
   it('retires pending requests even across a same-tick switch away and back', async () => {

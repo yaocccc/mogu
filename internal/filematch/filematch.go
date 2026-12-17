@@ -26,8 +26,18 @@ type match struct {
 // position, greedy from the first occurrence of the first rune) wins, then a
 // shorter path in runes, then the original path in byte (code point) order.
 func Rank(files []string, query string) []string {
+	return Top(files, query, len(files))
+}
+
+// Top returns the same prefix as Rank without retaining every match for a
+// short completion menu. Prune only after collecting at least two menus.
+func Top(files []string, query string, limit int) []string {
+	limit = min(max(limit, 0), len(files))
 	if query == "" {
-		return slices.Clone(files)
+		return slices.Clone(files[:limit])
+	}
+	if limit == 0 {
+		return []string{}
 	}
 	q := strings.ToLower(query)
 	width := utf8.RuneCountInString(q)
@@ -46,26 +56,33 @@ func Rank(files []string, query string) []string {
 			continue
 		}
 		if len(found) == cap(found) {
-			room := len(files) - i
-			// Grow sparse results geometrically, even after the first spill.
-			if i >= 2*len(found) {
-				room = min(room, max(1024, len(found)))
+			if len(found) >= 2*limit {
+				slices.SortFunc(found, compare)
+				found = found[:limit]
+			} else {
+				room := min(len(files)-i, 2*limit-len(found))
+				if i >= 2*len(found) {
+					room = min(room, max(1024, len(found)))
+				}
+				found = slices.Grow(found, room)
 			}
-			found = slices.Grow(found, room)
 		}
 		found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
 	}
-	slices.SortFunc(found, func(a, b match) int {
-		if d := cmp.Or(a.tier-b.tier, a.span-b.span, a.size-b.size); d != 0 {
-			return d
-		}
-		return strings.Compare(a.path, b.path)
-	})
+	slices.SortFunc(found, compare)
+	found = found[:min(limit, len(found))]
 	out := make([]string, len(found))
 	for i, m := range found {
 		out[i] = m.path
 	}
 	return out
+}
+
+func compare(a, b match) int {
+	if d := cmp.Or(a.tier-b.tier, a.span-b.span, a.size-b.size); d != 0 {
+		return d
+	}
+	return strings.Compare(a.path, b.path)
 }
 
 // score is shared by the base name (tiers 0–3) and path (tiers 4–6).

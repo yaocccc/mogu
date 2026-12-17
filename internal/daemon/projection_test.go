@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -61,11 +62,7 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 	} {
 		h.state.Items = items
 		h.publish()
-		msg := <-p.out
-		var f proto.Frame
-		var patch proto.Patch
-		require.NoError(t, json.Unmarshal(msg.data, &f))
-		require.NoError(t, json.Unmarshal(f.Data, &patch))
+		patch := receiveWindowPatch(t, p)
 		if step == 1 && (patch.Items == nil || patch.Items.Start != 1 || len(patch.Deltas) != 1 || patch.Deltas[0].Text != "A") {
 			t.Fatalf("mixed text/tail not incremental: %+v", patch)
 		}
@@ -86,4 +83,57 @@ func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
 		s.broadcastLocked(event(name, struct{}{}))
 	}
 	require.That(t, slow.ctx.Err() != nil && live.ctx.Err() == nil && len(live.out) == 2, "backpressure was dropped or applied globally")
+}
+
+func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
+	h := newHandle(&Server{}, "", "/fixture")
+	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"custom","customType":"web-search-content-ready","content":"hidden"}]}`)))
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
+	h.subs[p] = nil
+	var client proto.Snapshot
+	update := func(events ...rpc.Event) {
+		t.Helper()
+		h.apply(events)
+		require.That(t, len(p.out) == 1, "expected one patch for a changed transcript")
+		require.NoError(t, client.Apply(receiveWindowPatch(t, p)))
+		want, _ := json.Marshal(h.snapshot)
+		got, _ := json.Marshal(client)
+		require.That(t, bytes.Equal(got, want), "patch no longer reconstructs the published snapshot")
+	}
+	think := rpc.Event{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"想"}}`)}
+	text := rpc.Event{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"答"}}`)}
+	update(think)
+	base := &h.snapshot.Items[0]
+	update(think, think)
+	require.That(t, &h.snapshot.Items[0] == base, "copied private history for a tail append")
+	held := h.captureSnapshot()
+	page := h.historyPage(len(held.Items), defaultHistoryBytes, false)
+	h.publish() // An unchanged publication must not release the captured slice.
+	update(think)
+	update(text)
+	update(text, text)
+	saved := h.captureSnapshot()
+	before, _ := json.Marshal(saved)
+	read := make(chan bool, 1)
+	go func() {
+		for range 50 {
+			got, err := json.Marshal(saved)
+			if err != nil || !bytes.Equal(got, before) {
+				read <- false
+				return
+			}
+		}
+		read <- true
+	}()
+	for range 20 {
+		update(text)
+	}
+	require.That(t, <-read && saved.Items[2].Text == "答答答", "retained text snapshot changed")
+	require.That(t, held.Items[1].Thinking == "想想想" && page.Items[1].Thinking == "想想想", "retained thinking changed")
+	require.That(t, client.Items[1].Thinking == "想想想想" && client.Items[2].Text == strings.Repeat("答", 23))
+	require.That(t, h.itemSize(1) == len(marshal(client.Items[1])), "incorrect cached item size")
+	// A native correction wins, including when a delta follows it in the same batch.
+	update(rpc.Event{Data: []byte(`{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","thinking":"new"},{"type":"text","text":"corrected"}]}}`)}, text)
+	update(text)
+	require.That(t, client.Items[2].Text == "corrected答答" && saved.Items[2].Text == "答答答")
 }

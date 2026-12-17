@@ -48,3 +48,30 @@ func TestSnapshotMetadataKeepsEventsAfterQueryCheckpoint(t *testing.T) {
 	state.ApplySnapshot(prepared)
 	require.That(t, !state.Compacting && state.Thinking == "medium", "a later authoritative state could not update metadata")
 }
+
+func TestSnapshotNameRevisionSurvivesHistoricalInfo(t *testing.T) {
+	const history = `{"entries":[{"type":"session_info","id":"old","name":"history"}],"leafId":"old"}`
+	for _, name := range []string{"renamed", ""} {
+		var s State
+		require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"one","sessionName":"before"}`)))
+		checkpoint := s.MetadataRevision()
+		s.Apply(json.RawMessage(`{"type":"session_info_changed","name":"` + name + `"}`))
+		prep := s.SnapshotPreparation()
+		for _, tc := range []struct {
+			id, want string
+			rev      uint64
+		}{
+			{"one", name, checkpoint},
+			{"one", "history", s.MetadataRevision()},
+			{"other", "history", checkpoint},
+		} {
+			p, err := prep.PrepareAfter(json.RawMessage(`{"sessionId":"`+tc.id+`","sessionName":"stale"}`), json.RawMessage(history), nil, tc.rev)
+			require.NoError(t, err)
+			var applied State
+			applied.ApplySnapshot(p)
+			if applied.Name != tc.want || applied.ID != tc.id {
+				t.Errorf("id=%q revision=%d: got %q, want %q", tc.id, tc.rev, applied.Name, tc.want)
+			}
+		}
+	}
+}

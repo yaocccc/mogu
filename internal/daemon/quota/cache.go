@@ -3,7 +3,6 @@
 package quota
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -41,18 +40,24 @@ func Load(path string, limit int64, dst any) bool {
 	return path != "" && privateDir(filepath.Dir(path)) && statefile.ReadJSON(path, limit, PrivateMode, dst) == nil
 }
 
-func Save(ctx context.Context, path string, v any) {
-	if path == "" {
-		return
+// UpdateCache serializes publication with supersession. A nil snapshot
+// invalidates the cache after a definitive refusal. Storage is best effort.
+func (r *Request) UpdateCache(path string, snapshot any) bool {
+	q := r.owner
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.active != r || q.closed || r.Err() != nil {
+		return false
 	}
-	dir := filepath.Dir(path)
-	if os.MkdirAll(dir, 0700) == nil && privateDir(dir) {
-		_ = statefile.Encode(ctx, path, ".quota-*.tmp", v)
+	if path != "" {
+		dir := filepath.Dir(path)
+		if snapshot == nil {
+			if privateDir(dir) {
+				_ = os.Remove(path)
+			}
+		} else if os.MkdirAll(dir, 0700) == nil && privateDir(dir) {
+			_ = statefile.Encode(r.Context, path, ".quota-*.tmp", snapshot)
+		}
 	}
-}
-
-func Remove(path string) {
-	if path != "" && privateDir(filepath.Dir(path)) {
-		_ = os.Remove(path)
-	}
+	return true
 }

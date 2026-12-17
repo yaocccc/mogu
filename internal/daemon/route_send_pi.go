@@ -56,8 +56,10 @@ func (h *handle) requeuePiRoute(j *routeInput, reason string) {
 		return
 	}
 	if j.op.State == "registered" && h.advance(j, "queued", "", "") != nil {
-		h.s.queueMemory.Add(-j.bytes)
-		h.routeNotWritten(j, reason)
+		// Hold the reservation through a delayed readback. endRoutes also
+		// releases it if the daemon stops before the read can complete.
+		r.queueBytes += j.bytes
+		h.readFailedTransition(j, "queued", reason)
 		return
 	}
 	h.restoreQueueHead(j)

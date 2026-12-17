@@ -102,7 +102,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionDequeue:
 		return updateJSON(res, func(v proto.DequeueResult) {
 			if t != nil {
-				t.editor.SetValue(mergeDraft(v, t.editor.Value()))
+				t.setDraft(mergeDraft(v, t.editor.Value()))
 			}
 		})
 	case proto.MethodSessionModels:

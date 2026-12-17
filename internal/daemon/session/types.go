@@ -2,6 +2,8 @@
 package session
 
 import (
+	"strings"
+
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -49,6 +51,7 @@ type historyState struct {
 	live         []record
 	tools        map[string]toolState
 	toolIDs      []string
+	stoppedTools map[string]bool
 	aliases      map[string]string
 	leaf         string
 	pathIDs      map[string]bool
@@ -56,9 +59,14 @@ type historyState struct {
 	active       string
 	entriesCache *snapshotCache
 
-	// Only a complete, unfiltered projection can seed a tail-only update.
-	tailBase *Item
-	tailBusy bool
+	persistedTools map[string]bool // immutable for the lifetime of records
+
+	// Only the same projection can seed a tail-only update.
+	tailBase               *Item
+	tailTool               toolFields
+	tailBusy, tailFiltered bool
+	// Only the owner appends. Snapshots retain immutable string prefixes.
+	streamText *strings.Builder
 }
 
 type Summary struct {

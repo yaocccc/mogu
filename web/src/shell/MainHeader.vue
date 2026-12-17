@@ -22,15 +22,8 @@ const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tabMeta(tab.value))
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || '')
 const where = computed(() => displayPath(cwd.value, daemon.info?.home))
-const state = computed(() => {
-  const tb = tab.value
-  if (!tb) return ''
-  if (tb.phase === 'opening') return t('Opening…', '正在打开…')
-  if (tb.phase === 'subscribing') return t('Syncing…', '正在同步…')
-  if (meta.value?.readOnly) return t('Read-only', '只读')
-  return ''
-})
-const spinning = computed(() => tab.value?.phase === 'opening' || tab.value?.phase === 'subscribing')
+const opening = computed(() => tab.value?.phase === 'opening')
+const state = computed(() => opening.value ? t('Opening…', '正在打开…') : meta.value?.readOnly ? t('Read-only', '只读') : '')
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
 const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
@@ -114,7 +107,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
     </h1>
     <button v-if="!narrow && retry && tab" class="text-meta underline" @click="resubscribe(tab)">{{ t('Retry sync', '重新同步') }}</button>
     <span v-else-if="!narrow && state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted" :title="state" data-testid="tab-state">
-      <Spinner v-if="spinning" />
+      <Spinner v-if="opening" />
       {{ state }}
     </span>
     <Region v-if="showSession" id="header.context" single :tab="tab" header />

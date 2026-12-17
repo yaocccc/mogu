@@ -18,15 +18,15 @@ func TestHandoffDisclosureDividers(t *testing.T) {
 		tab := newTab()
 		tab.snapshot.Items = []view.Item{{ID: "opaque", SegmentID: "seg", Source: "test", Role: c.role, Details: json.RawMessage(c.details)}}
 		m.opts.Theme.Language = "en"
-		if got := m.historyDisplayItems(tab); len(got) != 2 || !strings.Contains(got[0].Text, c.en) {
+		if got, _ := m.historyDisplayItems(tab); len(got) != 2 || !strings.Contains(got[0].Text, c.en) {
 			t.Fatalf("missing divider: %+v", got)
 		}
 		m.opts.Theme.Language = "zh"
-		if got := m.historyDisplayItems(tab); !strings.Contains(got[0].Text, c.zh) {
+		if got, _ := m.historyDisplayItems(tab); !strings.Contains(got[0].Text, c.zh) {
 			t.Fatal(got[0].Text)
 		}
 		tab.snapshot.Items[0].Role = "tool"
-		if got := m.historyDisplayItems(tab); got[0].Text != "来源 · test" {
+		if got, _ := m.historyDisplayItems(tab); got[0].Text != "来源 · test" {
 			t.Fatalf("trusted tool details: %s", got[0].Text)
 		}
 	}

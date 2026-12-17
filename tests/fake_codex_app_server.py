@@ -30,7 +30,9 @@ stale_reads = set()
 local_runs = set()  # Optional volatile activity distinct from durable turn history.
 pending = {}
 turn_acks = {}  # Optional proof that a native approval can precede the start ACK.
+ended_acks = {}  # Release after the binding has observed turn/completed.
 held = []
+history_pages = {}
 initialized = 0
 experimental = False
 title_thread = None
@@ -156,6 +158,28 @@ def user_item(p):
             raise ValueError()
     # The app server is not an idempotency service. Assign native IDs.
     return dict(id=uid(), type='userMessage', content=parts)
+
+
+def wait_for_release(name, timeout=5, interval=0.005):
+    until = time.monotonic() + timeout
+    while not (HOME / name).exists() and time.monotonic() < until:
+        time.sleep(interval)
+
+
+def live_progress(t, turn, count, burst=False):
+    if burst == 'gated':
+        wait_for_release('release-burst')
+    for n in range(count):
+        if not burst and n % 8 == 0:
+            time.sleep(0.01)  # exercise the display window, not RPC saturation
+        msg = dict(id=uid(), type='agentMessage', text='', phase='commentary')
+        item_event(t, turn, msg, True)
+        msg['text'] = f'progress {n}' if count > 1 else 'steer received'
+        turn['items'].append(msg)
+        item_event(t, turn, msg)
+    save(t)
+    note('thread/tokenUsage/updated', threadId=t['id'], turnId=turn['id'],
+         tokenUsage=dict(last=dict(totalTokens=count)))
 
 
 def finish(t, turn, status='completed', compact=False):
@@ -305,7 +329,18 @@ def ask(t, turn, kinds):
     if kind == 'file' and cfg().get('patchBeforeRequest'):
         patch_update(t, turn, item, 'updated.txt')
     pending[rid] = (t['id'], turn['id'], kind, params['itemId'], rest)
+    blocked = cfg().get('blockApprovalRead')
+    if blocked:
+        # Linux test only. Leave no space for even a short approval frame.
+        import fcntl
+        fd = os.open('/proc/self/fd/0', os.O_WRONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, 'wb', buffering=0) as pipe:
+            size = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
+            if pipe.write(b' ' * size) != size:
+                raise RuntimeError('fixture did not fill approval pipe')
     emit(dict(id=rid, method=REQUESTS[kind], params=params))
+    if blocked:
+        wait_for_release('resume-approval-read')
 
 
 def answer(frame):
@@ -479,9 +514,15 @@ def handle(frame):
             ack(h, value=value)
         return ack(i)
     elif m == 'fixture/flood':
-        for _ in range(300):
-            note('fixture/event')
+        for index in range(p.get('count', 4200)):
+            note('fixture/event', index=index)
         return ack(i)
+    elif m == 'fixture/final':
+        for index in range(32):
+            note('fixture/event', index=index)
+        note('turn/completed', turn={'id': 'last', 'status': 'completed'})
+        ack(i, value='last')
+        os._exit(0)
     elif m == 'fixture/oversize':
         print('x' * (17 << 20), flush=True)
         return
@@ -544,6 +585,17 @@ def handle(frame):
         ack(i)
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
+        if delayed := ended_acks.pop(tid, None):
+            req, mode = delayed
+            turn = t['turns'][-1]
+            if mode == 'reject':
+                reject(req)
+            else:
+                if mode == 'second':
+                    note('turn/started', threadId=tid, turn=dict(id=uid(), status='inProgress'))
+                ack(req, turn=dict(id=uid() if mode == 'wrong' else turn['id'], status=turn['status']))
+                if mode == 'exit':
+                    os._exit(0)
         if conf.get('staleTerminalOnce') and tid in loaded and p.get('includeTurns') and t['turns']:
             last = t['turns'][-1]
             if last['status'] == 'completed' and last['id'] not in stale_reads:
@@ -553,8 +605,18 @@ def handle(frame):
             # Readback does not match the acknowledged bytes. The correlated
             # assistant and tool notifications still arrive, but cannot unlock display.
             t['turns'][0]['items'][0]['content'] = [{'type': 'text', 'text': 'UNVERIFIED_INPUT_SENTINEL'}]
+        if sessions := conf.get('headerSessions'):
+            t.pop('sessionId')
+            t['SessionID'] = sessions[history_pages.get(m, 0)]
+            history_pages[m] = 1
         return ack(i, thread=public(t, p.get('includeTurns')))
     if m in ('thread/turns/list', 'thread/items/list'):
+        if frames := conf.get('historyReplies', {}).get(m):
+            # Raw result bytes let tests represent duplicate JSON keys.
+            n = history_pages.get(m, 0)
+            history_pages[m] = n + 1
+            print('{"id":%d,"result":%s}' % (i, frames[min(n, len(frames) - 1)]), flush=True)
+            return
         turns = t['turns']
         if m == 'thread/items/list':
             rows = [dict(turnId=u['id'], item=v) for u in turns if not p.get('turnId') or u['id'] == p['turnId'] for v in u['items']]
@@ -608,10 +670,19 @@ def handle(frame):
         count(m, tid, turn['id'])
         if conf.get('lostTurnAck'):
             os._exit(43)
-        if not conf.get('completeBeforeCompactAck'):
+        if mode := conf.get('compactExit'):
+            # Back up the adapter before the candidate turn reaches its pump.
+            for n in range(70):
+                note('thread/name/updated', threadId=tid, threadName=f'name {n}')
+        elif not conf.get('completeBeforeCompactAck'):
             ack(i)
         note('thread/status/changed', threadId=tid, status=t['status'])
         note('turn/started', threadId=tid, turn=turn)
+        if mode == 'reject':
+            reject(i)
+            os._exit(0)
+        if n := conf.get('preAckProgress'):
+            live_progress(t, turn, n, True)
         item = dict(id=uid(), type='contextCompaction')
         item_event(t, turn, item, True)
         if not conf.get('holdTurn'):
@@ -619,8 +690,10 @@ def handle(frame):
                 turn['items'].append(item)
                 item_event(t, turn, item)
             finish(t, turn, 'failed' if conf.get('failTurn') else 'completed', compact=True)
-        if conf.get('completeBeforeCompactAck'):
+        if mode or conf.get('completeBeforeCompactAck'):
             ack(i)
+            if mode:
+                os._exit(0)
         return
     turn = (t['turns'] or [{}])[-1]
     if m == 'turn/start' and t['status']['type'] == 'idle':
@@ -637,7 +710,9 @@ def handle(frame):
               effort=p.get('effort') if p.get('effort') in ('low', 'medium', 'high') else None)
         if conf.get('lostTurnAck'):
             os._exit(43)
-        if conf.get('approvalBeforeAck') and conf.get('requests'):
+        if mode := conf.get('startAckAfterEnd'):
+            ended_acks[tid] = (i, mode)
+        elif conf.get('approvalBeforeAck') and conf.get('requests'):
             turn_acks[turn['id']] = i
         else:
             ack(i, turn=dict(turn, items=[], itemsView='notLoaded'))  # Not a user item receipt.
@@ -645,30 +720,51 @@ def handle(frame):
         note('turn/started', threadId=tid, turn=turn)
         item_event(t, turn, u, True)
         item_event(t, turn, u)
-        return ask(t, turn, conf.get('requests', []))
+        for n in range(conf.get('liveTools', 0)):
+            item = dict(id=uid(), type='commandExecution', command=f'fixture tool {n}',
+                        cwd=t['cwd'], commandActions=[], status='inProgress')
+            item_event(t, turn, item, True)
+            item.update(status='completed', exitCode=0, aggregatedOutput='x' * (1 << 20))
+            turn['items'].append(item)
+            item_event(t, turn, item)
+        if conf.get('liveProgress'):
+            live_progress(t, turn, conf['liveProgress'], conf.get('liveBurst'))
+            if conf.get('liveBurst'):
+                count('burst/finished', tid, turn['id'])
+        ask(t, turn, conf.get('requests', []))
+        if conf.get('exitAfterRequest'):
+            note('serverRequest/resolved', requestId=next(iter(pending)), threadId=tid)
+            finish(t, turn)
+            os._exit(0)
+        return
     if m == 'turn/steer' and turn.get('status') == 'inProgress' and p['expectedTurnId'] == turn['id']:
         u = user_item(p)
         turn['items'].append(u)
         save(t)
         count('turn/steer', tid, turn['id'])
+        if n := conf.get('preAckProgress'):
+            live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):
             finish(t, turn)
             if conf.get('holdSteerAck'):
                 # The event reader confirms the terminal turn via thread/read
                 # before publishing it. Keep serving reads while withholding ACK.
                 def release_ack():
-                    until = time.monotonic() + 8
-                    while not (HOME / 'release-steer-ack').exists() and time.monotonic() < until:
-                        time.sleep(0.01)
+                    wait_for_release('release-steer-ack', 8, 0.01)
                     ack(i, turnId=turn['id'])
                 threading.Thread(target=release_ack, daemon=True).start()
                 return
             return ack(i, turnId=turn['id'])
         ack(i, turnId=turn['id'])
         item_event(t, turn, u, True)
-        return item_event(t, turn, u)
+        item_event(t, turn, u)
+        if conf.get('liveProgress'):
+            live_progress(t, turn, 1)
+        return
     if m == 'turn/interrupt' and turn.get('status') == 'inProgress' and p['turnId'] == turn['id']:
         count('turn/interrupt', tid, turn['id'])
+        if n := conf.get('preAckProgress'):
+            live_progress(t, turn, n, True)
         ack(i)
         for rid, q in list(pending.items()):
             if q[:2] == (tid, turn['id']):

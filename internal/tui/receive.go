@@ -139,7 +139,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, func(v proto.EditorText) {
 			if t := m.byHandle(v.Session); t != nil && (!m.routes || t.epoch <= 1 && t.meta().File != "" && !slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" })) {
 				// A legacy editor notification has no binding epoch. Never let it overwrite a draft after handoff.
-				t.editor.SetValue(render.Clean(v.Text))
+				t.setDraft(render.Clean(v.Text))
 			}
 		})
 	case proto.EventSessionPatch:
@@ -154,10 +154,21 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
 			}
+			// Only a validated, continuous patch can vouch for an unchanged
+			// prefix. Several may arrive before the next visible frame.
+			base := t.snapshot.ItemBase
+			if p.Items != nil {
+				t.patchPrefix = min(t.patchPrefix, max(0, p.Items.Start-base))
+			}
+			for _, d := range p.Deltas {
+				if d.Index >= base {
+					t.patchPrefix = min(t.patchPrefix, d.Index-base)
+				}
+			}
+			t.patched = true
 			if modelChanged {
 				t.footer.invalidateModels()
 			}
-			t.dirty = true
 			cmd := m.snapshotChanged(t, p.Meta != nil)
 			if routeChanged || modelChanged {
 				cmd = tea.Batch(cmd, m.sessionPreview(t))
@@ -182,6 +193,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		t.epoch = meta.BindingEpoch
 		t.footer = footerPanel{}
 		m.resetBinding(t)
+		t.dirty = true // A metadata-only patch can clear historical assistant stats.
 		t.comp = completion{}
 		for w := range m.workerPages {
 			if w.session == t.session {

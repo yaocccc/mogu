@@ -28,6 +28,7 @@ package tui
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -352,11 +353,15 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	// Neither layout nor an automatic viewport read can progress while the
+	// pane covers a dirty transcript. Closing it triggers View immediately.
+	pending := t.needsLayout()
+	covered := pending && m.terminalPaneVisible()
+	if !covered && t.ready && pending && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
-	if t.deferred != nil && !t.deferred.due.IsZero() {
-		return true, max(time.Millisecond, t.deferred.due.Sub(now))
+	if d := t.deferred; d != nil && !d.due.IsZero() && (!covered || d.manual) {
+		return true, max(time.Millisecond, d.due.Sub(now))
 	}
 	return false, 0
 }
@@ -452,6 +457,12 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.queryFiles(v)
 	case localFailure:
 		if v.gen == m.generation {
+			if v.req.method == proto.MethodSessionWorkerTranscript && errors.Is(v.err, context.DeadlineExceeded) {
+				if m.settleWorker(v.req) != nil {
+					return m.warn(m.tr("Worker read timed out · retrying", "Worker 读取超时 · 将重试"))
+				}
+				return nil
+			}
 			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			return m.disconnected()
 		}

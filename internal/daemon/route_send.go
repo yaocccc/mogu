@@ -117,11 +117,25 @@ func (j *routeInput) respond(result any, err error) {
 // Publish only a small display excerpt to session subscribers. Keep original
 // inputs and attachments out of operation receipts and the durable catalog.
 func (h *handle) queuedPreviews() map[string]proto.QueuedPreview {
-	if len(h.routes.queue) == 0 {
+	queue := h.routes.queue
+	if len(queue) == 0 {
 		return nil
 	}
-	out := make(map[string]proto.QueuedPreview, len(h.routes.queue))
-	for _, j := range h.routes.queue {
+	// Queued bodies are immutable per operation ID. A streaming update
+	// usually has the same members and can share the published map.
+	prev := h.snapshot.Meta.QueuedPreviews
+	if len(prev) == len(queue) && !slices.ContainsFunc(queue, func(j *routeInput) bool {
+		_, ok := prev[j.op.ID]
+		return !ok
+	}) {
+		return prev
+	}
+	out := make(map[string]proto.QueuedPreview, len(queue))
+	for _, j := range queue {
+		if v, ok := prev[j.op.ID]; ok {
+			out[j.op.ID] = v
+			continue
+		}
 		text := j.v.Text
 		n := 0
 		for i := range text {
@@ -158,13 +172,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		j.op.LocalRoute = true
 		j.op.Thinking = v.Thinking
 	}
-	if prev, e := h.s.index.Operation(p.ctx, v.OperationID); e == nil {
-		j.op.Thinking = prev.Thinking
-		o, _, e := h.s.index.RegisterOperation(p.ctx, j.op, raw)
-		if e != nil {
-			return e
-		}
-		j.respond(statusOf(o), nil)
+	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
+		j.respond(statusOf(prev), nil)
 		return nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -222,7 +231,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	if e != nil && !transition {
 		return e
 	}
-	busy := h.routeAdmissionBusy()
 	if v.Intent != "next" {
 		if !h.activeIntentAvailable(v.RouteID, j.op.Thinking) {
 			return logicalUnavailable("active_route_mismatch")
@@ -232,20 +240,39 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 			return logicalUnavailable("unsupported_intent")
 		}
 	}
-	queued := v.Intent == "next" && (busy || len(h.routes.queue) > 0)
+	return h.registerInput(p.ctx, j, raw)
+}
+
+func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) error {
+	queued := j.op.Intent == "next" && (h.routeAdmissionBusy() || len(h.routes.queue) > 0)
+	j.op.State = "registered"
 	if queued {
 		if !h.reserveRouteQueue(j) {
 			return logicalUnavailable("queue_limit")
 		}
 		j.op.State = "queued"
 	}
-	o, fresh, e := h.s.ledger.RegisterOperation(p.ctx, j.op, raw)
-	if e != nil || !fresh {
+	o, fresh, err := h.s.ledger.RegisterOperation(ctx, j.op, raw)
+	if err != nil {
+		// This actor found no such ID before admission. If the commit
+		// succeeded despite the error, preserve the exact queued input for
+		// explicit recovery. A readback never authorizes a native send.
+		row, readErr := h.s.index.LookupSubmission(h.s.ctx, j.op, raw)
+		if readErr != nil || row.LogicalID != j.op.LogicalID || row.State != j.op.State {
+			if queued {
+				h.s.queueMemory.Add(-j.bytes)
+			}
+			return err
+		}
+		if !queued {
+			j.op, h.routes.sending = row, j
+			h.routeNotWritten(j, "dispatch_fenced")
+			return nil
+		}
+		o, h.routes.paused = row, true
+	} else if !fresh {
 		if queued {
 			h.s.queueMemory.Add(-j.bytes)
-		}
-		if e != nil {
-			return e
 		}
 		j.respond(statusOf(o), nil)
 		return nil
@@ -259,15 +286,19 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		j.respond(statusOf(o), nil)
 		return nil
 	}
-	if v.Intent == "next" {
+	if j.op.Intent == "next" {
 		h.routes.paused = false
 	}
 	h.sendRoute(j)
 	return nil
 }
 
+func (r *routeState) fitsQueue(count int, bytes int64) bool {
+	return len(r.queue)+count <= maxQueuedInputs && r.queueBytes+bytes <= sessionQueueBytes
+}
+
 func (h *handle) reserveRouteQueue(j *routeInput) bool {
-	if len(h.routes.queue) >= maxQueuedInputs || h.routes.queueBytes+j.bytes > sessionQueueBytes {
+	if !h.routes.fitsQueue(1, j.bytes) {
 		return false
 	}
 	if h.s.queueMemory.Add(j.bytes) > serverQueueBytes {
@@ -453,20 +484,50 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 // No native send has started. Read back the permit before deciding whether
 // this input can return to the queue. Never treat a read as a send permit.
 func (h *handle) dispatchWriteFailed(j *routeInput, cause error) {
+	transition := "send_attempting"
+	if errors.Is(cause, catalog.ErrConflict) {
+		transition = "" // A rejected CAS cannot claim someone else's permit.
+	}
+	h.readFailedTransition(j, transition, "dispatch_fenced")
+}
+
+// Neither a failed preflight requeue nor a failed permit has touched the
+// backend. Only retry the read while SQLite is unavailable. Keep the input
+// on the actor and block later sends until its durable state is known.
+func (h *handle) readFailedTransition(j *routeInput, transition, reason string) {
 	row, err := h.s.index.Operation(h.s.ctx, j.op.ID)
+	if err != nil && transition != "" {
+		h.routes.paused = true
+		h.deferReceipt(terminalWrite{op: j.op, reason: reason, readback: transition})
+		h.publish()
+		return
+	}
+	reserved := transition == "queued"
+	if reserved {
+		h.routes.queueBytes -= j.bytes
+	}
 	if err == nil && row.LogicalID == j.op.LogicalID {
 		// A handoff's first send still owes a reply to the source actor.
-		if row.State == "queued" && j.op.State == "queued" && j.reply == nil && h.reserveRouteQueue(j) {
+		restore := reserved || j.op.State == "queued" && j.reply == nil
+		if row.State == "queued" && restore && (reserved || h.reserveRouteQueue(j)) {
+			j.op = row
 			h.restoreQueueHead(j)
 			h.routes.paused = true
+			if reserved {
+				h.notifyOperation(row)
+			}
 			h.publish()
+			j.respond(statusOf(row), nil)
 			return
 		}
 		// The commit may have succeeded despite an I/O error. Use the
 		// committed state for the failure receipt, never for a retry.
-		if row.State == "send_attempting" && !errors.Is(cause, catalog.ErrConflict) {
+		if row.State == transition {
 			j.op = row
 		}
 	}
-	h.routeNotWritten(j, "dispatch_fenced")
+	if reserved {
+		h.s.queueMemory.Add(-j.bytes)
+	}
+	h.routeNotWritten(j, reason)
 }

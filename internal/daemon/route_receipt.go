@@ -26,7 +26,7 @@ func (h *handle) cacheOperation(o catalog.Operation) {
 		}
 		h.routes.pending = out
 	default:
-		h.forgetPending(o.ID)
+		h.forgetPending(o)
 	}
 }
 func (h *handle) notifyOperation(o catalog.Operation) {
@@ -38,6 +38,13 @@ func (h *handle) notifyOperation(o catalog.Operation) {
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
+	// A lost commit result must not leave a cancelled input in the queue.
+	// Readback can confirm a cancellation, never grant a send permit.
+	if e != nil && to == "cancelled" {
+		if row, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil && row.LogicalID == j.op.LogicalID && row.State == to {
+			o, e = row, nil
+		}
+	}
 	if e == nil {
 		j.op = o
 		h.notifyOperation(o)

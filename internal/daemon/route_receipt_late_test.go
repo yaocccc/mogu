@@ -26,6 +26,35 @@ func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
 	require.That(t, h.routes.paused && !h.routes.hasWork() && !h.routes.hasDebt(), "permit was reused or left pending")
 }
 
+func TestCancelledQueueCommitReadback(t *testing.T) {
+	h, active := codexDisplayAttempt(t, "active")
+	h.routes.sending = nil
+	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+		ID: "waiting", LogicalID: active.LogicalID, Route: active.Route,
+		Version: active.Version, Intent: "next", State: "queued",
+	}, []byte("waiting"))
+	require.NoError(t, err)
+	j := &routeInput{op: op, bytes: 100, v: proto.SubmitParams{Text: "waiting"}}
+	require.That(t, h.reserveRouteQueue(j))
+	h.restoreQueueHead(j)
+	h.notifyOperation(op)
+	h.publish()
+
+	// A rolled-back cancellation must leave the original body and budget intact.
+	InstallReviewFault(h.s, op.ID, "cancelled")
+	_, err = h.cancelRoute(op.ID)
+	require.That(t, err != nil && h.routes.queueBytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
+	before := h.snapshot.Meta
+	// The commit succeeded, but the actor never received its result.
+	saved, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "cancelled", "", "")
+	require.NoError(t, err)
+	got, err := h.cancelRoute(op.ID)
+	require.NoError(t, err)
+	require.That(t, got == statusOf(saved) && len(h.routes.queue) == 0 && h.routes.queueBytes == 0 && h.s.queueMemory.Load() == 0)
+	require.That(t, len(h.snapshot.Meta.PendingOperations) == 0 && h.snapshot.Meta.QueuedPreviews == nil)
+	require.That(t, before.QueuedPreviews[op.ID].Text == "waiting" && before.PendingOperations[0].State == "queued")
+}
+
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
 	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
@@ -160,6 +189,82 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				row = read()
 				require.That(t, row.State == "completed" && row.Receipt == "turn-1" && f.Counts().NativeSends == 1, row, f.Counts())
 			}
+		})
+	}
+}
+
+func interruptReceiptRead(t *testing.T, h *handle) func() {
+	t.Helper()
+	index := h.s.index
+	// Keep the real write ledger but make receipt reads unavailable.
+	unavailable, err := catalog.Open("")
+	require.NoError(t, err)
+	require.NoError(t, unavailable.Close())
+	h.s.index = unavailable
+	return func() { h.s.index = index }
+}
+
+func TestPiPreflightQueueCommitLost(t *testing.T) {
+	for _, delayed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "immediate", true: "delayed"}[delayed], func(t *testing.T) {
+			h, active := codexDisplayAttempt(t, "other")
+			op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+				ID: "preflight", LogicalID: active.LogicalID, Route: active.Route, Version: active.Version, Intent: "next",
+			}, []byte("preflight"))
+			require.NoError(t, err)
+			// The ledger committed the preflight requeue. Return a write error
+			// to the actor so it has to establish whether that write succeeded.
+			_, err = h.s.index.AdvanceOperation(t.Context(), op.ID, "registered", "queued", "", "")
+			require.NoError(t, err)
+			InstallReviewFault(h.s, op.ID, "queued")
+			j := &routeInput{op: op, member: h.coldMember, bytes: 91, v: proto.SubmitParams{Text: "preserved"}}
+			h.routes.sending = j
+			var restore func()
+			if delayed {
+				restore = interruptReceiptRead(t, h)
+			}
+			h.requeuePiRoute(j, "writer_busy")
+			if delayed {
+				require.That(t, h.routes.hasDebt() && h.routes.paused)
+				require.That(t, h.s.queueMemory.Load() == j.bytes, "released the reservation before readback")
+				restore()
+				h.retryTerminal()
+			}
+			require.That(t, h.routes.paused && !h.routes.hasDebt() && len(h.routes.queue) == 1 && h.routes.queue[0] == j, "lost the committed queue head")
+			require.That(t, j.op.State == "queued" && h.s.queueMemory.Load() == j.bytes && h.routes.queueBytes == j.bytes)
+			require.That(t, h.snapshot.Meta.QueuedPreviews[op.ID].Text == "preserved")
+			_, err = h.cancelRoute(op.ID)
+			require.NoError(t, err)
+			require.That(t, h.s.queueMemory.Load() == 0 && h.routes.queueBytes == 0)
+		})
+	}
+}
+
+func TestPermitCommitReadbackUnavailable(t *testing.T) {
+	for _, state := range []string{"registered", "queued"} {
+		t.Run(state, func(t *testing.T) {
+			h, op := codexDisplayAttempt(t, "permit")
+			restore := interruptReceiptRead(t, h)
+			writes := &reviewFaultLedger{routeLedger: h.s.ledger, id: op.ID, state: "failed"}
+			h.s.ledger = writes
+			op.State = state
+			j := &routeInput{op: op, bytes: 100}
+			h.routes.sending = j
+			h.dispatchWriteFailed(j, errors.New("fixture lost commit result"))
+			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalRetry != nil)
+			h.retryTerminal()
+			require.That(t, h.routes.hasDebt() && h.routes.terminalRetry != nil)
+			require.That(t, !writes.failed.Load(), "retried a stale write while the permit was unreadable")
+			h.s.ledger = writes.routeLedger
+			restore()
+			h.retryTerminal()
+			row, err := h.s.index.Operation(t.Context(), op.ID)
+			require.NoError(t, err)
+			require.That(t, row.State == "failed" && row.Reason == "dispatch_fenced", row)
+			require.That(t, !h.routes.hasDebt() && !h.routes.hasWork() && h.routes.paused && h.routes.terminalRetry == nil, "stale CAS still blocking")
+			require.That(t, len(h.routes.pending) == 0 && h.s.queueMemory.Load() == 0)
+			backend, _ := h.s.backends.Lookup("cx")
+			require.That(t, backend.Driver.(*drivertest.Fake).Counts().NativeSends == 0, "readback authorized a send")
 		})
 	}
 }

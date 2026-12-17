@@ -117,8 +117,9 @@ func TestAddVerifiedDaemonRollsBackToken(t *testing.T) {
 	require.NoError(t, AddVerifiedDaemon("ws://old:1", "", "old-token", true))
 	before, _ := os.ReadFile(filepath.Join(dir, daemonTokensFile))
 	tuiBefore, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
+	previous := commitPrefs
 	commitPrefs = func(map[string]any) error { return errors.New("disk full") }
-	t.Cleanup(func() { commitPrefs = savePrefs })
+	t.Cleanup(func() { commitPrefs = previous })
 	if err := AddVerifiedDaemon("ws://new:2", "", testToken, true); err == nil {
 		t.Fatal("saved without tui.json")
 	} else if strings.Contains(err.Error(), "SECRET") {

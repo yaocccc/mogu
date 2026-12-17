@@ -54,6 +54,68 @@ func TestBurstOutputBeforeApproval(t *testing.T) {
 	require.That(t, idle && err == nil, "ingress fence did not drain", err)
 }
 
+func TestStartReceiptAfterTurnEnded(t *testing.T) {
+	for _, mode := range []string{"matching", "wrong", "reject", "second"} {
+		t.Run(mode, func(t *testing.T) {
+			r, b := openConfigured(t, `{"startAckAfterEnd":"`+mode+`"}`)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rec, err := b.Send(ctx, input("completed before ACK"))
+			end := waitKind(t, b, driver.TurnEnded)
+			require.That(t, end.TurnID != "" && end.Outcome == driver.TurnCompleted, "missing native completion", end)
+			if mode == "matching" {
+				require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID == end.TurnID, rec, err)
+				idle, err := b.ConfirmIdle(ctx)
+				require.That(t, idle && err == nil, "reactivated an ended turn", err)
+			} else {
+				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown && rec.TurnID == "", "trusted contradictory receipt", rec, err)
+				next, err := b.Send(ctx, input("must not dispatch"))
+				require.That(t, err != nil && next.State == driver.NotWritten, next, err)
+			}
+			require.That(t, r.count(t, "turn/start") == 1, "replayed an uncertain turn")
+		})
+	}
+}
+
+func TestStartReceiptAfterTurnEndedAtExit(t *testing.T) {
+	r, b := openConfigured(t, `{"startAckAfterEnd":"exit"}`)
+	rec, err := b.Send(t.Context(), input("last turn"))
+	end := waitKind(t, b, driver.TurnEnded)
+	require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID == end.TurnID, rec, err)
+	require.That(t, r.count(t, "turn/start") == 1, "unexpected retry")
+}
+
+func TestExitDrainsTurnAfterStaleRequest(t *testing.T) {
+	_, b := openConfigured(t, `{"liveProgress":40,"requests":["command"],"exitAfterRequest":true}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	rec, err := b.Send(ctx, input("last turn"))
+	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
+	// Leave the request behind the soft watermark until the writer exits.
+	select {
+	case <-b.c.Done():
+	case <-ctx.Done():
+		t.Fatal("server did not exit")
+	}
+	var answer, ended bool
+	for {
+		select {
+		case ev, ok := <-b.Events():
+			if !ok {
+				require.That(t, answer && ended, "lost native tail", answer, ended)
+				return
+			}
+			require.That(t, ev.Kind != driver.ApprovalRequested, "published a dead request")
+			if ev.TurnID == rec.TurnID {
+				answer = answer || ev.Kind == driver.MessageUpdated && ev.Text == "fixture answer"
+				ended = ended || ev.Kind == driver.TurnEnded && ev.Outcome == driver.TurnCompleted
+			}
+		case <-ctx.Done():
+			t.Fatal("stream did not drain")
+		}
+	}
+}
+
 func TestCompletedBeforeHistoryVisible(t *testing.T) {
 	r, b := openConfigured(t, `{"staleTerminalOnce":true}`)
 	rec, err := b.Send(t.Context(), input("one turn"))

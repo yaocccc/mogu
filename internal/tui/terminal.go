@@ -24,6 +24,10 @@ func (m *Model) terminalVisible() bool {
 	return m.terminal.open && m.opts.DaemonLocal && m.conn != nil
 }
 
+func (m *Model) terminalPaneVisible() bool {
+	return m.terminalVisible() && m.opts.TerminalMode == config.TerminalPane
+}
+
 func (m *Model) toggleTerminal() tea.Cmd {
 	// Only local discovery uses the private socket. A loopback URL may be
 	// the local end of an SSH tunnel and is not sufficient.

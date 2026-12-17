@@ -96,7 +96,6 @@ export async function loadCommands(tab: Tab | null): Promise<void> {
 export const installComposerState = once(() => {
   const drop = () => {
     composer.commands = {}
-    composer.previews = {}
     composer.panelTab = ''
   }
   watch(() => sessions.tabs.map(t => [t.session, t.snapshot?.meta.bindingEpoch] as const), (list, old) => {
@@ -112,7 +111,7 @@ export const installComposerState = once(() => {
       if (!route?.speeds?.includes(tab.speed.level)) tab.speed = undefined
     }
   }, { flush: 'sync' })
-  // Another daemon: previews by directory or file would describe the old one.
+  // Another daemon: its session handles and commands are not the old one's.
   onReset(drop)
   watch(returned, () => {
     for (const [id, images] of Object.entries(returned)) {

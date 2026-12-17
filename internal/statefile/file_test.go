@@ -10,6 +10,40 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestWriteJSONLimitIncludesLineEnding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data")
+	w := WriteOptions{Pattern: ".tmp-*"}
+	require.NoError(t, w.WriteJSON(path, 3, 42))
+	require.That(t, errors.Is(w.WriteJSON(path, 3, 123), ErrTooLarge), "accepted one extra byte")
+	data, err := os.ReadFile(path)
+	require.That(t, err == nil && string(data) == "42\n", "lost prior data", err)
+}
+
+func TestSyncOpensParentBeforeReplace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state")
+	require.NoError(t, os.WriteFile(path, []byte("previous"), 0600))
+	require.NoError(t, os.Chmod(dir, 0300))
+	defer os.Chmod(dir, 0700)
+	// Directory search and write permissions alone permit rename. If we
+	// cannot open the parent for syncing, fail before publishing anything.
+	f, openErr := os.Open(dir)
+	if openErr == nil {
+		require.NoError(t, f.Close())
+	}
+	err := (WriteOptions{Pattern: ".tmp-*", Sync: true}).Write(path, []byte("updated"))
+	want := "updated"
+	if errors.Is(openErr, os.ErrPermission) {
+		require.That(t, errors.Is(err, os.ErrPermission), "unreadable parent was not checked", err)
+		want = "previous"
+	} else {
+		require.NoError(t, openErr)
+		require.NoError(t, err)
+	}
+	data, err := os.ReadFile(path)
+	require.That(t, err == nil && string(data) == want, "unexpected contents after replace", err)
+}
+
 func TestReplace(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "file")

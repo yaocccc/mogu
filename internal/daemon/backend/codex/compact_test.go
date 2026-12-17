@@ -49,6 +49,38 @@ func TestCompactFailureAndRejection(t *testing.T) {
 	require.That(t, err == nil && idle, idle, err)
 }
 
+func TestCompactReceiptAtExit(t *testing.T) {
+	for _, mode := range []string{"reject", "complete"} {
+		t.Run(mode, func(t *testing.T) {
+			r, b := openConfigured(t, `{"compactExit":"`+mode+`"}`)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- b.Compact(ctx) }()
+			select {
+			case <-b.c.Done():
+			case <-ctx.Done():
+				t.Fatal("server did not exit")
+			}
+			// The reply is in, but turn/started is still behind the backlog.
+			select {
+			case err := <-result:
+				t.Fatal("settled before prior frames", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			waitKind(t, b, driver.TurnStarted)
+			err := <-result
+			if mode == "reject" {
+				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+			} else {
+				require.NoError(t, err)
+				require.That(t, waitKind(t, b, driver.TurnEnded).Outcome == driver.TurnCompleted)
+			}
+			require.That(t, r.count(t, "thread/compact/start") == 1)
+		})
+	}
+}
+
 func TestCompactUnknownNoReplay(t *testing.T) {
 	for _, cfg := range []string{`{"lostTurnAck":true}`, `{"withholdTerminal":true}`} {
 		t.Run(cfg, func(t *testing.T) {

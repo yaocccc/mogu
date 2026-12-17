@@ -14,7 +14,7 @@
 
 ## 完整示例
 
-[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库、一个 WebSocket 库和用于加密 TCP 传输的 `github.com/flynn/noise`。它检查协议版本、协商可用能力并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。
+[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库、一个 WebSocket 库和用于加密 TCP 传输的 `github.com/flynn/noise`。它检查协议版本、协商可用能力并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。输出到终端前，示例会转义服务端返回的标题、路径和错误信息中的控制字符。
 
 另开终端启动 `bin/mogud`。示例本身不实现 `/pair`，需先按[配对流程](#连接)取得批准后返回给该客户端的设备凭据。PIN 和 `daemon.json` 中的私有 token 均不能用于这里的连接。示例仅接受 `wss://` 或回环地址上的 `ws://`。在仓库根目录用 Bash 执行以下命令。
 
@@ -215,15 +215,22 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 交接期间，路由选择与 `next` 输入可以排队。`steer` 和 `followUp` 需要匹配当前活动配置，交接时会被拒绝。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。
 
 - 登记时固定路由、思考档位、速度及附件。跨实例输入等到队首才读取源原生分支。同一连接连续排给同目标实例的消息在首条接受后排入该目标，只有第一条含交接。其他连接保留原队列。
-- 原生交接仅在复制的历史中静默遮住常见凭据值，保留普通词语。识别到凭据时不产生失败回执或通知。历史无法核实、模型容量未知、空间不足仍可分别导致 `handoff_unverified`、`handoff_model_window_unconfirmed`、`handoff_budget`。本次输入及附件按目标的普通规则发送。
+- 如果后续整批输入会使目标队列超过单会话上限（8 条或编码后共 16 MiB），这批输入全部留在源会话，源队列暂停。用户可在那里撤销或显式继续。已接受的第一条消息仍属于目标会话。
+- 原生交接仅在复制的历史中静默遮住常见凭据值，保留普通词语。遇到续行或转义导致凭据边界不明确时，将该条历史消息整体替换为 `[redacted]`。识别到凭据时不产生失败回执或通知。历史无法核实、模型容量未知、空间不足仍可分别导致 `handoff_unverified`、`handoff_model_window_unconfirmed`、`handoff_budget`。本次输入及附件按目标的普通规则发送。
 - 目标已创建但明确拒绝首次输入时，保留其会话身份和失败回执。可单独打开已持久化的目标。原提交 ID 不会再触发创建或发送。
 
 **处理队列**
 
-队列正文只在 daemon 内存中。**确认原生后端接受前，保留草稿。** 用 `session.cancelPending {session,operationId}` 撤销未派发输入，用 `session.resumePending {session}` 继续暂停的队列。
+daemon 只在内存中保存队列正文。**确认原生后端接受前，保留本地副本。** 如果无法确认预检重新入队或发送许可是否写入 SQLite，daemon 会暂停并重试读取。确认仍为排队状态的输入回到队首。回读到发送许可也不会触发发送。失败、中止或结果未知后，先核对原操作回执和最新订阅状态。
 
-- 失败、中止或结果未知后，不自动派发当时已排队的输入；须显式继续或撤销。暂停且队列非空时，新 `next` 追加在队尾。空闲、可写且队列为空时，新 `next` 无需点继续。
-- 订阅会话时，可选的 `meta.queuedPreviews` 按操作 ID 提供仍在内存队列中的 `next` 输入预览，含最多 256 个字符的正文节选（超出时追加省略号）及图片数量。只为 `pendingOperations` 中仍处于 `queued` 的条目显示预览。预览不含图片数据，不进操作回执，不可用于恢复草稿或重发。预览缺失不能证明已送达。
+| 当前状态 | 客户端处理 |
+| --- | --- |
+| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条输入，或用 `session.resumePending {session}` 继续整个队列。新 `next` 追加到队尾。 |
+| 未收到撤销应答 | 查询原操作 ID。回执为 `cancelled` 才能确认撤销，不能凭预览消失判断是否送达。 |
+| `failed`，原因为 `dispatch_fenced` | 尚未向原生后端发送。可将保存的输入归还草稿，不自动重发。 |
+| 空闲、可写且队列为空 | 新 `next` 可直接派发，无需先继续队列。 |
+
+订阅者可能收到 `meta.queuedPreviews`，提供仍在内存中的 `next` 输入预览。只显示 `pendingOperations` 中对应操作 ID 仍为 `queued` 的预览。每条预览含最多 256 个字符的正文节选（超出时追加省略号）及图片数量，不含图片数据，不进操作回执。不要用预览恢复草稿或重发。
 
 **断线后查回执**
 
@@ -263,6 +270,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 - `sessions.live`：daemon 上当前正在运行的会话（有 agent 进程）。
 - `sessions.list` `{"cwd":"...","limit":N}`：磁盘上的会话历史，最新的在前；两个字段都可省略。协商后可由 daemon 分页和搜索（见上文索引列表）。
 - `projects.list`：命名的项目目录。置顶项目在前，其余按最近使用排在前（`lastUsed` 降序；相同值保持存储顺序）。所有 `projects.*` 回复和 `projects.changed` 都用这个顺序；它只是发送列表的顺序，不改变存储文件中的顺序。`sessions.dirs`：最近使用的目录。
+- 项目引用使用名称和目录的组合。同一目录可用不同名称。新增或改名造成重复、修改时引用有歧义，或写入后列表会超过 4 MiB 时，返回 `bad_request`，保留原列表。
 
 全局事件会让这些列表保持最新，无需轮询：`sessions.live`（整体替换）、`sessions.changed`（历史有变化，重新调用 `sessions.list`）和 `projects.changed`（整体替换）。
 
@@ -319,7 +327,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 - 滚动到已加载历史的顶部时，以当前起点作为右开边界 `before`，调用 `session.history`，参数为 `{session,before,revision,maxBytes}`。结果 `{revision,itemBase,items}` 覆盖紧邻的区间 `[itemBase,before)`。仅当会话、版本和边界仍匹配时才把这一页插到前面；版本过期会产生冲突，应丢弃旧页，不能混合版本。起点为 0 即已到头。
 - 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。
-- 分页订阅可再加 `"lazyToolDetails":true`（未传 `maxBytes` 时忽略），已结束的工具（含 `worker`）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具仍完整实时推送，结束后由后续补丁替换为摘要。仅在用户展开或查看详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。未传此字段的旧客户端仍收到完整条目。
+- 分页订阅可再加 `"lazyToolDetails":true`（未传 `maxBytes` 时忽略），已结束的工具（含 `worker`）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具在分页预算内实时推送。单个工具条目过大时，替换补丁可同时包含其 `deferredBytes` 占位条目和后续条目。工具结束后，后续补丁会将其替换为摘要。仅在用户展开或查看详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。未传此字段的旧客户端仍收到完整条目。
 - 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
 
 #### 原生 Codex 文件变更与未知条目
@@ -378,7 +386,9 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 `select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）若对应已知的扩展事实，还可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值（例如 `{"code":"filter.redacted","params":{"path":"…"}}`），客户端可据此用自己的语言显示。`message` 始终存在（目前为中文），在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
-原生后端请求须先协商 `logicalSessionsV1` 与 `modelRoutesV1` 并订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。仅订阅历史的客户端不会收到原生动作、权限范围或答复令牌。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
+原生后端请求须先协商 `logicalSessionsV1` 与 `modelRoutesV1` 并订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。仅订阅历史的客户端不会收到原生动作、权限范围或答复令牌。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。如果 Pi 在写者启动期间就已结束该轮，对应请求在启动事件回放时也不能答复，即使后续轮次复用了原生 ID。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
+
+Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超时仍可发送拒绝。若送达结果不明，不得重复批准。
 
 受支持的原生 Codex 审批（`confirm` 或 `select`）可能带 `"trustDirectory":"/home/me/work/mogu"`。客户端显示完整路径，并提供非默认的「信任(mogu)」。发送 `"trustDirectory":true` 及会话、对话框和 `bindingEpoch`，不带 `value`、`confirmed` 或 `cancelled`。客户端不能指定路径。daemon 拒绝未提供该操作的授权和旧版 `trustSession:true`。Codex 原生的会话内指定命令或主机授权独立保留。
 
@@ -408,6 +418,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（Worker 报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
 
 - **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
+- **临时读取失败。** 收到 `incomplete:true`、`reason:"failed"` 且 `ended:false` 时，保留已有内容并继续轮询。daemon 约两秒后从上次验证成功的位置重试。若客户端本地等待超时，可在相同绑定下重试这次只读请求。
 - **只限本会话的记录**。daemon 只接受本会话当前记录中某个 Worker 工具项声明过的记录 id，其他 id 返回 `not_found`。客户端不会发送也不会收到任何文件路径：daemon 通过运行中 agent 的扩展桥（可选 Worker 与 pi-ui 扩展提供的 `worker.transcript`）读取记录，从不直接读磁盘。
 - **不会启动 agent**。没有运行中的 agent 时请求失败；agent 停止后，之前读取的记录也会被丢弃。
 - **不完整的记录**。`incomplete:true` 表示记录结束时没有完整的终止记录、任务结束却没有终止记录，或已有内容后读取失败。只有最后一种情况会设置 `reason`（下表之一）；`error` 是后端未翻译的详情（如有）。
@@ -577,6 +588,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
 - **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
 - **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（`@文件` 补全：按 `session`，或 `session` 为空时按草稿的 `cwd`，不会启动 Pi；可选 `fuzzy:true` 请求大小写不敏感的有序子序列匹配，文件名优先，支持的 daemon 在结果中回显 `fuzzy:true`，否则按大小写不敏感的路径子串匹配）、`fs.git`（工作区摘要）。
+  文件补全支持工作目录本身是符号链接，不递归进入其内部的链接。同一连接的并发模糊查询可共用一次遍历。搜索过载时可能返回 `busy`，客户端只应显示对应标签最新输入的结果。
 - **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
 
 客户端用不到的可以全部忽略。只想发送消息的脚本完全可以跳过这些。

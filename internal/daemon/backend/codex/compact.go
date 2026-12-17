@@ -12,8 +12,7 @@ import (
 // thread/compact/start returns {}, not a turn ID. Reserve the next turn on
 // the owned, drained idle thread before writing. Its events can precede the ACK.
 type compactTurn struct {
-	id       string // guarded by binding.mu
-	itemDone bool   // event pump only
+	itemDone bool // event pump only
 	result   chan error
 }
 
@@ -35,11 +34,11 @@ func (b *binding) CompactWritten(ctx context.Context, written chan<- struct{}) (
 		return driver.ErrBusy
 	}
 	c := &compactTurn{result: make(chan error, 1)}
-	b.sending, b.compact, b.operation = true, c, ""
+	b.sending, b.compact, b.operation, b.candidate = true, c, "", ""
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
-		if c.id != "" && errors.Is(err, driver.ErrUnavailable) {
+		if b.candidate != "" && errors.Is(err, driver.ErrUnavailable) {
 			// A rejection contradicting observed execution is not safe to retry.
 			err = driver.ErrDeliveryUnknown
 		}
@@ -52,10 +51,15 @@ func (b *binding) CompactWritten(ctx context.Context, written chan<- struct{}) (
 	}()
 
 	var ack *struct{}
-	w, err := b.c.CallWritten(ctx, "thread/compact/start", map[string]string{"threadId": b.src.Key.ID}, &ack, written)
+	ackCtx, stopAck := context.WithTimeout(ctx, 30*time.Second)
+	w, before, err := b.c.CallTurnWritten(ackCtx, "thread/compact/start", map[string]string{"threadId": b.src.Key.ID}, &ack, written)
+	stopAck()
 	if err != nil {
 		var remote *rpc.RemoteError
 		if errors.As(err, &remote) && (remote.Code == -32601 || remote.Code == -32602) {
+			if e := b.drainThrough(ctx, before); e != nil {
+				return errors.Join(driver.ErrDeliveryUnknown, e)
+			}
 			return driver.ErrUnavailable
 		}
 		if !w && !errors.Is(err, rpc.ErrUnknown) {
@@ -67,11 +71,12 @@ func (b *binding) CompactWritten(ctx context.Context, written chan<- struct{}) (
 		return driver.ErrDeliveryUnknown
 	}
 	select {
-	case err := <-c.result:
+	case err, ok := <-c.result:
+		if !ok {
+			return errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)
+		}
 		return err
 	case <-ctx.Done():
 		return errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
-	case <-b.c.Done():
-		return errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)
 	}
 }

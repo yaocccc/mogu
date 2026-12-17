@@ -3,11 +3,14 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +18,68 @@ import (
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestLauncherExitBoundsPendingRPC(t *testing.T) {
+	for _, n := range []int{1, eventQueueLimit + 2} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			c := testClient(t, "normal")
+			// Hold the same write end a detached descendant would inherit.
+			// This leaves no process to find or signal after the launcher exits.
+			held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/1", c.PID()), os.O_WRONLY, 0)
+			require.NoError(t, err)
+			defer held.Close()
+			failed := make(chan error, 1)
+			go func() {
+				_, err := c.Call(context.Background(), map[string]any{"type": "exit_without_reply", "value": n})
+				failed <- err
+			}()
+			select {
+			case <-c.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("launcher did not exit")
+			}
+			select {
+			case err = <-failed:
+				require.That(t, err != nil && strings.Contains(err.Error(), "stdout"), err)
+			case <-time.After(4 * time.Second):
+				t.Fatal("pending RPC remained blocked after process exit")
+			}
+			timer := time.After(3 * time.Second)
+			for i := 0; ; i++ {
+				select {
+				case e, ok := <-c.Events():
+					if !ok {
+						require.That(t, i == n+1 && c.Err() != nil && c.Err().Error() == err.Error(), "terminal state lost", i, c.Err())
+						return
+					}
+					if i == n {
+						require.That(t, e.Err != nil && e.Err.Error() == err.Error(), "missing final error", e)
+						continue
+					}
+					var event struct{ Index int }
+					require.That(t, e.Err == nil && json.Unmarshal(e.Data, &event) == nil && event.Index == i, "lost final event", i)
+				case <-timer:
+					t.Fatal("event stream remained open")
+				}
+			}
+		})
+	}
+}
+
+func TestFinalReplyWithHeldStderr(t *testing.T) {
+	c := testClient(t, "once")
+	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/2", c.PID()), os.O_WRONLY, 0)
+	require.NoError(t, err)
+	defer held.Close()
+	raw, err := c.Call(t.Context(), map[string]any{"type": "echo", "value": "last"})
+	require.That(t, err == nil && strings.Contains(string(raw), "last"), "lost final reply", err)
+	select {
+	case e := <-c.Events():
+		require.That(t, e.Err != nil && e.Err.Error() == "pi stdout closed", "misdiagnosed held stderr", e.Err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("held stderr blocked the terminal event")
+	}
+}
 
 func TestDescendantHelper(t *testing.T) {
 	if os.Getenv("MOGU_DESCENDANT_TEST") == "" {
@@ -121,4 +186,86 @@ func TestCaptureDescendantsRequiresLauncherIdentity(t *testing.T) {
 		t.Fatalf("exited launcher: %v %v", got, err)
 	}
 	require.That(t, processLive(child), "inspection signalled a process")
+}
+
+func TestCleanupRefusesUnverifiedDescendant(t *testing.T) {
+	// The fixture owns this process. An empty recorded identity must not
+	// act as a wildcard for the process currently occupying the PID.
+	_, child := descendantFixture(t)
+	for _, birth := range []string{"", "proc:previous-boot:1"} {
+		if sameProcess(child, birth) {
+			t.Fatal("unverified identity matched a live process")
+		}
+		if err := finishDescendants(map[int]string{child: birth}); err == nil || !processLive(child) {
+			t.Fatalf("unverified target was signalled or cleanup was confirmed: %v", err)
+		}
+	}
+}
+
+func TestLateChildLauncher(t *testing.T) {
+	path := os.Getenv("MOGU_TEST_LATE_CHILD")
+	if path == "" {
+		return
+	}
+	if os.Getenv("MOGU_PLUGIN_SNAPSHOT_PARENT") != fmt.Sprint(os.Getppid()) {
+		os.Exit(6)
+	}
+	_, _ = fmt.Fprintln(os.Stdout, `{"type":"ready"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin) // spawn only after shutdown starts
+	exe, _ := os.Executable()
+	child := exec.Command(exe, "-test.run=^TestRPCChild$", "--")
+	child.Env = append(os.Environ(), "MOGU_RPC_TEST_CHILD=blocked")
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if child.Start() != nil {
+		os.Exit(4)
+	}
+	pid := child.Process.Pid
+	if os.WriteFile(path, []byte(fmt.Sprintf("%d %s", pid, processBirth(pid))), 0600) != nil {
+		_ = child.Process.Kill()
+		os.Exit(5)
+	}
+	os.Exit(0)
+}
+
+func TestLateDetachedChildPreventsFalseClose(t *testing.T) {
+	agent, file := sessionFixture(t)
+	other := sessionClient(t, agent, file+".other", "plain")
+	late := filepath.Join(agent, "late")
+	t.Setenv("MOGU_TEST_LATE_CHILD", late)
+	exe, _ := os.Executable()
+	c, err := Start(Config{Bin: exe, AgentDir: agent, SessionFile: file, Args: []string{"-test.run=^TestLateChildLauncher$", "--"}})
+	require.NoError(t, err)
+	defer c.Close()
+	select {
+	case e := <-c.Events():
+		require.That(t, strings.Contains(string(e.Data), "ready"))
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ready event")
+	}
+	err = c.Close()
+	data, readErr := os.ReadFile(late)
+	require.NoError(t, readErr)
+	var pid int
+	var birth string
+	_, readErr = fmt.Sscanf(string(data), "%d %s", &pid, &birth)
+	require.NoError(t, readErr)
+	if sameProcess(pid, birth) {
+		defer stopDescendant(pid, birth)
+		t.Fatalf("late child still running after close, result %v", err)
+	}
+	require.NoError(t, err)
+	require.That(t, processLive(other.PID()), "cleaning one writer stopped another")
+	require.NoError(t, other.Close())
+}
+
+func TestWriterExecFailureReleasesReservation(t *testing.T) {
+	agent, file := sessionFixture(t)
+	bin := filepath.Join(agent, "unstartable")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/nonexistent/mogu-test-interpreter\n"), 0700))
+	if c, err := Start(Config{Bin: bin, AgentDir: agent, SessionFile: file}); err == nil {
+		c.Close()
+		t.Fatal("an unstartable writer was reported ready")
+	}
+	_, err := os.Stat(file)
+	require.That(t, errors.Is(err, os.ErrNotExist), "failed exec kept its reservation")
 }

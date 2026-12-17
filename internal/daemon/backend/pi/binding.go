@@ -189,14 +189,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	defer close(b.joined)
 	defer close(b.events)
 	defer b.dialogs.clear()
-	// Keep draining the RPC stream while a selected-leaf readback is pending.
-	// There is at most one reader and one coalesced request per binding.
-	ctx, cancel := context.WithCancel(context.Background())
 	probes := make(chan string, 1)
-	proven := make(chan driver.Event, 1)
-	joined := make(chan struct{})
-	go func() { defer close(joined); b.proveLeaves(ctx, probes, proven) }()
-	defer func() { cancel(); <-joined }()
 	var seq uint64
 	emit := func(e driver.Event) bool {
 		seq++
@@ -212,9 +205,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	if !emit(driver.Event{Kind: driver.IdentityReady}) {
 		return
 	}
-	publish := func(e driver.Event, received time.Time) bool {
+	publish := func(e driver.Event, received time.Time, settled bool) bool {
 		if e.Kind == driver.ApprovalRequested {
-			if d := e.Dialog; d.TimeoutMS > 0 && int64(d.TimeoutMS) <= int64(30*24*time.Hour/time.Millisecond) {
+			if d := e.Dialog; d.TimeoutMS > 0 && int64(d.TimeoutMS) <= maxDialogTimeoutMS {
 				// Account for time spent in the bounded unauthenticated startup buffer.
 				remaining := time.Until(received.Add(time.Duration(d.TimeoutMS) * time.Millisecond)).Milliseconds()
 				if remaining <= 0 {
@@ -222,18 +215,51 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				}
 				d.TimeoutMS = int(remaining)
 			}
-			if !b.track(e) {
+			if !b.track(e, settled) {
 				b.dialogs.clear()
 				return emit(driver.Event{Kind: driver.BindingError, Text: "Pi dialog identity unavailable"})
 			}
 		}
-		return emit(e)
+		if e.Kind != driver.TurnEnded {
+			return emit(e)
+		}
+		for _, end := range b.dialogs.clear() {
+			if !emit(end) {
+				return false
+			}
+		}
+		if !emit(e) {
+			return false
+		}
+		// Startup translation may already have entered a later run. Only
+		// the latest settled branch can supply a current selected leaf.
+		if !events.active {
+			select {
+			case <-probes:
+			default:
+			}
+			probes <- events.displayTurn()
+		}
+		return true
 	}
-	for _, e := range initial {
-		if !publish(e.event, e.received) {
+	// A slow consumer can stall replay between a request and its already
+	// buffered withdrawal. Preserve the event order without granting a reply.
+	settledThrough := len(initial)
+	for settledThrough > 0 && initial[settledThrough-1].event.Kind != driver.TurnEnded {
+		settledThrough--
+	}
+	for i, e := range initial {
+		if !publish(e.event, e.received, i < settledThrough) {
 			return
 		}
 	}
+	// Coalesce staged settlements before starting the single reader. Keep
+	// draining live RPC frames while the selected-leaf readback is pending.
+	ctx, cancel := context.WithCancel(context.Background())
+	proven := make(chan driver.Event, 1)
+	joined := make(chan struct{})
+	go func() { defer close(joined); b.proveLeaves(ctx, probes, proven) }()
+	defer func() { cancel(); <-joined }()
 	for {
 		select {
 		case <-b.done:
@@ -262,24 +288,8 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				}
 				continue
 			}
-			if ok {
-				if e.Kind == driver.TurnEnded {
-					for _, end := range b.dialogs.clear() {
-						if !emit(end) {
-							return
-						}
-					}
-				}
-				if !publish(e, time.Now()) {
-					return
-				}
-				if e.Kind == driver.TurnEnded {
-					select {
-					case <-probes:
-					default:
-					}
-					probes <- events.displayTurn()
-				}
+			if ok && !publish(e, time.Now(), false) {
+				return
 			}
 		}
 	}

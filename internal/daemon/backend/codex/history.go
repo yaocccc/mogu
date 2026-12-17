@@ -3,8 +3,10 @@ package codex
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"reflect"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
@@ -37,52 +39,97 @@ func readThread(ctx context.Context, c *rpc.Client, id, cwd string, turns bool) 
 	return r, h.Thread, h.Thread.check(id, cwd)
 }
 
-// Native pagination has no snapshot token. Compare two complete passes as
-// well as the owning thread's identity; never splice together a moving tail.
-func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey) ([]json.RawMessage, error) {
-	out := []json.RawMessage{}
-	total := 0
-	e := pages(ctx, c, "thread/turns/list", map[string]any{"threadId": k.ID, "itemsView": "full", "limit": 100, "sortDirection": "asc"}, func(j json.RawMessage) error {
-		var t struct{ ID, ItemsView string }
-		if json.Unmarshal(j, &t) != nil || !valid(t.ID) {
+const maxHistory = 64 << 20
+
+type paginatedHistory struct {
+	turns []native.Turn
+	sizes []turnBytes
+	bytes int
+}
+
+// Native pagination has no snapshot token. Compare the ordered turn and
+// item records, including unknown fields, independently of page breaks.
+// Only the first pass materializes the history.
+func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *paginatedHistory) ([sha256.Size]byte, error) {
+	h := sha256.New()
+	var compact bytes.Buffer
+	record := func(kind byte, raw json.RawMessage, transferred *int) error {
+		*transferred += len(raw)
+		if *transferred > maxHistory {
+			return rpc.ErrLimit
+		}
+		compact.Reset()
+		compact.WriteByte(kind)
+		if json.Compact(&compact, raw) != nil {
 			return driver.ErrHistory
 		}
-		if t.ItemsView != "full" && t.ItemsView != "" {
-			items := []json.RawMessage{}
-			e := pages(ctx, c, "thread/items/list", map[string]any{"threadId": k.ID, "turnId": t.ID, "sortDirection": "asc", "limit": 100}, func(item json.RawMessage) error {
-				total += len(item)
-				if total > 64<<20 {
-					return rpc.ErrLimit
+		h.Write(compact.Bytes())
+		return nil
+	}
+	var wireTurns, wireItems int
+	err := verifiedPages(ctx, c, "thread/turns/list", map[string]any{"threadId": k.ID, "itemsView": "full", "limit": 100, "sortDirection": "asc"}, func(raw json.RawMessage) error {
+		if err := record('T', raw, &wireTurns); err != nil {
+			return err
+		}
+		var head struct {
+			ID, ItemsView string
+			Items         turnBytes
+		}
+		if json.Unmarshal(raw, &head) != nil || !valid(head.ID) {
+			return driver.ErrHistory
+		}
+		var turn native.Turn
+		if out != nil && json.Unmarshal(raw, &turn) != nil {
+			return driver.ErrHistory
+		}
+		size := len(raw)
+		if head.ItemsView != "" && head.ItemsView != "full" {
+			// Replace the summary array in the byte budget as well as in
+			// the projection. The two transfers have separate upper bounds.
+			size += len("full") - len(head.ItemsView) + len("[]") - int(head.Items)
+			if head.Items == 0 {
+				size += len(`,"items":`)
+			}
+			turn.Items = []json.RawMessage{}
+			turn.ItemsView = json.RawMessage(`"full"`)
+			err := verifiedPages(ctx, c, "thread/items/list", map[string]any{"threadId": k.ID, "turnId": head.ID, "sortDirection": "asc", "limit": 100}, func(item json.RawMessage) error {
+				if err := record('I', item, &wireItems); err != nil {
+					return err
+				}
+				if out == nil {
+					return nil
 				}
 				var entry struct {
 					TurnID string
 					Item   json.RawMessage
 				}
-				if json.Unmarshal(item, &entry) != nil || entry.TurnID != t.ID || len(entry.Item) == 0 {
+				if json.Unmarshal(item, &entry) != nil || entry.TurnID != head.ID || len(entry.Item) == 0 {
 					return driver.ErrHistory
 				}
-				items = append(items, entry.Item)
+				if len(turn.Items) > 0 {
+					size++
+				}
+				size += len(entry.Item)
+				turn.Items = append(turn.Items, entry.Item)
 				return nil
 			})
-			if e != nil {
-				return e
+			if err != nil {
+				return err
 			}
-			var obj map[string]json.RawMessage
-			if json.Unmarshal(j, &obj) != nil {
-				return driver.ErrHistory
+		}
+		if out != nil {
+			out.bytes += size
+			if out.bytes > maxHistory {
+				return rpc.ErrLimit
 			}
-			obj["items"], _ = json.Marshal(items)
-			obj["itemsView"] = json.RawMessage(`"full"`)
-			j, _ = json.Marshal(obj)
+			out.turns = append(out.turns, turn)
+			out.sizes = append(out.sizes, turnBytes(size))
 		}
-		total += len(j)
-		if total > 64<<20 {
-			return rpc.ErrLimit
-		}
-		out = append(out, j)
 		return nil
 	})
-	return out, e
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum, err
 }
 
 func (d *Driver) load(ctx context.Context, c *rpc.Client, k driver.NativeKey, cwd string) (snapshot, error) {
@@ -107,40 +154,38 @@ func (d *Driver) load(ctx context.Context, c *rpc.Client, k driver.NativeKey, cw
 		s.projection, e = native.DecodeRead(ctx, d.scope, k, h.Cwd, full)
 		return s, e
 	}
-	a, e := hydrate(ctx, c, k)
+	history := paginatedHistory{turns: []native.Turn{}}
+	first, e := hydrate(ctx, c, k, &history)
 	if e != nil {
 		return s, e
 	}
-	z, e := hydrate(ctx, c, k)
+	second, e := hydrate(ctx, c, k, nil)
 	if e != nil {
 		return s, e
 	}
-	ab, _ := json.Marshal(a)
-	zb, _ := json.Marshal(z)
-	if !bytes.Equal(ab, zb) {
+	if first != second {
 		return s, driver.ErrHistory
 	}
 	end, hh, e := readThread(ctx, c, k.ID, h.Cwd, false)
 	if e != nil {
 		return s, e
 	}
-	var base, last struct{ Thread map[string]json.RawMessage }
-	if json.Unmarshal(raw, &base) != nil || json.Unmarshal(end, &last) != nil {
-		return s, driver.ErrHistory
-	}
-	for _, key := range []string{"id", "cwd", "sessionId", "parentThreadId", "forkedFromId", "historyMode", "updatedAt", "status", "turns"} {
-		if !bytes.Equal(base.Thread[key], last.Thread[key]) {
-			return s, driver.ErrHistory
+	// Match readThread's field folding, but compare the original value bytes.
+	var base, last struct {
+		Thread struct {
+			ID, Cwd, SessionID, ParentThreadID, ForkedFromID json.RawMessage
+			HistoryMode, UpdatedAt, Status, Turns            json.RawMessage
 		}
 	}
-	last.Thread["turns"] = ab
-	end, _ = json.Marshal(last)
-	hh.Turns = make([]turnBytes, len(a))
-	for i, raw := range a {
-		hh.Turns[i] = turnBytes(len(raw))
+	if json.Unmarshal(raw, &base) != nil || json.Unmarshal(end, &last) != nil || !reflect.DeepEqual(base, last) {
+		return s, driver.ErrHistory
 	}
+	if len(end)+history.bytes+max(0, len(history.turns)-1) > maxHistory {
+		return s, rpc.ErrLimit
+	}
+	hh.Turns = history.sizes
 	s.header = hh
-	s.projection, e = native.DecodeHydrated(ctx, d.scope, k, hh.Cwd, end)
+	s.projection, e = native.DecodeHydrated(ctx, d.scope, k, hh.Cwd, end, history.turns...)
 	return s, e
 }
 func (d *Driver) read(ctx context.Context, k driver.NativeKey) (snapshot, error) {

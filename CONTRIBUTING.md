@@ -47,6 +47,8 @@ tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screensh
 
 The native backend stores conversations; the catalog tracks identities, aliases and operation receipts. A cross-instance send creates a separate session. Read [handoff disclosure](docs/protocol.md#handoff-disclosure) before changing dispatch.
 
+On Linux each Pi session writer has its own child subreaper, started from the same executable through `/proc/self/exe`. Pi still exchanges RPC directly with the daemon. The helper waits for all its descendants, including tools that detach during shutdown. An unconfirmed cleanup must block writer handoff. Sessionless probes run directly.
+
 Keep additions to the public protocol backward compatible. Clients ignore unknown fields and events. Bump `proto.Version` only for incompatible changes. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change.
 
 ## Build
@@ -104,6 +106,17 @@ GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Isolate `HOME` as well as `MOGU_STATE_DIR`.
 
 After the Go dependencies are cached, run `bash tests/first-run.sh` from the repository root in a separate shell that has not sourced the sandbox. It runs offline and checks a first simulated reply for Pi-only, Codex-only and dual-backend setups. CI runs it in a separate step.
+
+### Pi streaming benchmarks
+
+In the isolated shell above, keep the iteration counts fixed so each run grows the reply by the same amount. Compare `ns/op` and `B/op` across runs on the same machine.
+
+```bash
+bash tests/local-cpu.sh go test ./internal/daemon/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
+```
+
+The first benchmark appends batches to 256 KiB of text, thinking or tool arguments. The second publishes one character at a time against 100 and 10,000 history items, without network or rendering costs. Keep the race tests for retained snapshots and patch reconstruction alongside these measurements.
 
 ### Manual check against a sandbox daemon
 

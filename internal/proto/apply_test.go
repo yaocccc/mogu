@@ -2,7 +2,9 @@ package proto
 
 import (
 	"errors"
+	"runtime"
 	"testing"
+	"weak"
 
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -38,6 +40,32 @@ func TestApplyTruncates(t *testing.T) {
 	s := Snapshot{Items: items("a", "b")}
 	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}))
 	require.Thatf(t, len(s.Items) == 0, "items not truncated: %+v", s.Items)
+}
+
+func TestApplyTruncationReleasesRemovedItems(t *testing.T) {
+	for start := range 2 {
+		payload := new([1 << 16]byte)
+		released := weak.Make(payload)
+		s := Snapshot{Items: items("a", "b")}
+		s.Items[1].Details = payload[:]
+		payload = nil
+		require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: start}}))
+		for range 3 {
+			runtime.GC()
+		}
+		require.Thatf(t, released.Value() == nil, "start %d: truncated item is still reachable through the snapshot's backing array", start)
+		require.Thatf(t, len(s.Items) == start && (start == 0 || s.Items[0].ID == "a"), "start %d: unexpected items: %+v", start, s.Items)
+		runtime.KeepAlive(s.Items)
+	}
+}
+
+func TestApplyTruncationKeepsEarlierCopy(t *testing.T) {
+	s := Snapshot{Items: items("a", "b", "c")}
+	earlier := s.Items
+	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 1}}))
+	require.NoError(t, s.Apply(Patch{Revision: 2, Items: &ItemsPatch{Start: 1, Items: items("x")}, Deltas: []ItemDelta{{Index: 1, ID: "x", Text: "+"}}}))
+	require.Thatf(t, len(s.Items) == 2 && s.Items[1].Text == "x+", "unexpected items: %+v", s.Items)
+	require.Thatf(t, earlier[1].ID == "b" && earlier[2].ID == "c" && earlier[1].Details == nil, "truncation rewrote a previous copy: %+v", earlier)
 }
 
 func TestApplyRejectsWithoutMutation(t *testing.T) {

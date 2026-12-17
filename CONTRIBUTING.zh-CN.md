@@ -47,6 +47,8 @@ tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截�
 
 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前，先读[交接摘要](docs/protocol.zh-CN.md#交接摘要)。
 
+Linux 上，每个 Pi 会话写者都有一个独立的托管进程（child subreaper），通过 `/proc/self/exe` 启动同一可执行文件。Pi 仍与 daemon 直接通信。托管进程等待整条进程树退出，包括关闭期间脱离进程组的工具。无法确认清理完成时必须阻止写者交接。无会话探测仍直接启动。
+
 公开协议只增不改。新增方法、事件和字段必须向后兼容，客户端忽略未知字段与事件。只有不兼容变更才提升 `proto.Version`。修改协议时，同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。
 
 ## 构建
@@ -104,6 +106,17 @@ GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。除 `MOGU_STATE_DIR` 外必须同时隔离 `HOME`。
 
 Go 依赖已缓存后，在未加载沙箱的独立 shell 中进入仓库根目录，运行 `bash tests/first-run.sh`。该脚本离线验证仅 Pi、仅 Codex 和双后端三种配置的首条模拟回复。CI 在单独的步骤中运行它。
+
+### Pi 流式输出基准测试
+
+在上面的隔离 shell 中固定迭代次数，保证每次运行追加相同数量的内容。在同一台机器上比较多次运行的 `ns/op` 和 `B/op`。
+
+```bash
+bash tests/local-cpu.sh go test ./internal/daemon/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
+```
+
+第一组在 256 KiB 的正文、思考或工具参数上分批追加。第二组在 100 条和 1 万条历史上逐字符发布，不计网络和渲染开销。比较性能时也要运行竞态测试，确认旧快照保持不变，客户端应用补丁后能还原每一版内容。
 
 ### 用沙箱 daemon 手动检查
 

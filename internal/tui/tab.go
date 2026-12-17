@@ -61,7 +61,8 @@ type tab struct {
 	ready, subscribing, sending bool
 	editor                      input.Editor
 	pendingPlugin               *request // local command to restore if disconnected
-	cache                       render.TranscriptCache
+	cache                       render.LiveTranscript
+	patchPrefix                 int // reusable plain items, shortened by each pending patch
 	doc                         render.Document
 	docWidth, offset            int
 	queueHeight                 int // transient rows after the document, before the inline dialog
@@ -71,7 +72,7 @@ type tab struct {
 	scrollbarUntil             time.Time
 	follow, thinking, expanded bool
 	folds                      map[string]bool
-	dirty                      bool
+	dirty, patched             bool // non-patch edits override any pending patch prefix
 	// inspectIDs caches tool positions by ID; inspectFrame/inspectBottom
 	// cache the result frame under the inspector button (inspector.go).
 	inspectIDs    map[string]int
@@ -252,6 +253,8 @@ type staged struct {
 
 func (s staged) empty() bool { return s.model.ID == "" && s.thinking == "" }
 
+func (t *tab) needsLayout() bool { return t.dirty || t.patched }
+
 func (t *tab) hasItems() bool { return t.echo != nil || len(t.snapshot.Items) > 0 }
 
 // items returns the transcript plus the pending local echo.
@@ -286,6 +289,12 @@ func (t *tab) echoDelivered() bool {
 	return false
 }
 
+// A completion range belongs to the exact draft that produced it.
+func (t *tab) setDraft(text string) {
+	t.comp = completion{}
+	t.editor.SetValue(text)
+}
+
 // restoreDraft puts a failed prompt and its images back without discarding
 // newer typing; the newer text's markers are renumbered after them.
 func (t *tab) restoreDraft(draft string, images []view.Image) {
@@ -297,12 +306,12 @@ func (t *tab) restoreDraft(draft string, images []view.Image) {
 	case cur == draft && sameImages(cur, t.images, images):
 		// Already restored (or never cleared): nothing to add.
 	case strings.TrimSpace(cur) == "":
-		t.editor.SetValue(draft)
+		t.setDraft(draft)
 		t.images = images
 	default:
 		cur = shiftImages(cur, len(t.images), len(images))
 		t.images = append(append([]view.Image(nil), images...), t.images...)
-		t.editor.SetValue(draft + "\n\n" + cur)
+		t.setDraft(draft + "\n\n" + cur)
 	}
 }
 
@@ -342,7 +351,7 @@ func (t *tab) recallStep(delta int) bool {
 		}
 		t.recallDraft = t.editor.Value()
 		t.recall = 0
-		t.editor.SetValue(h[0])
+		t.setDraft(h[0])
 		return true
 	}
 	next := t.recall - delta // up (delta -1) goes older
@@ -351,10 +360,10 @@ func (t *tab) recallStep(delta int) bool {
 		return true
 	case next < 0:
 		t.recall = -1
-		t.editor.SetValue(t.recallDraft)
+		t.setDraft(t.recallDraft)
 	default:
 		t.recall = next
-		t.editor.SetValue(h[next])
+		t.setDraft(h[next])
 	}
 	return true
 }

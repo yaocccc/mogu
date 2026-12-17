@@ -281,6 +281,8 @@ def transcript_reply(params):
     if records is None:
         return {'error': {'code': 'transcript-not-found', 'message': 'Worker transcript is unavailable or expired'}}
     previous = CURSORS.get(params.get('cursor') or '')
+    if previous and tid == T_LIVE and (ROOT / 'fail-worker-read').exists():
+        return {'error': {'code': 'transcript-read-failed', 'message': 'temporary read failure'}}
     offset = previous[1] if previous and previous[0] == tid else 0
     token = str(uuid.uuid4())
     CURSORS[token] = (tid, len(records))
@@ -629,6 +631,9 @@ try:
         elif typ == 'prompt' and c['message'] == '/reject-steer':
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
+        elif typ == 'prompt' and c['message'] == '/controller-late-start':
+            # The test releases agent_start and agent_settled after observing the ACK.
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold'):
             BUSY = held_turn = True
             queue_approved.clear()

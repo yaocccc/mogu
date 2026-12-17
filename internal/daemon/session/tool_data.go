@@ -111,6 +111,17 @@ func (t *toolState) estimate() {
 	t.EstimatedTokens = (t.argumentChars+3)/4 + (t.resultChars+3)/4
 }
 
+// A native result can supersede different values, but not fields mergeTool
+// would still take from the execution overlay.
+func (t toolState) covers(live toolState) bool {
+	return t.final &&
+		(t.ToolName != "" || live.ToolName == "") &&
+		(len(t.Arguments) != 0 || len(live.Arguments) == 0) &&
+		(len(t.Details) != 0 || len(live.Details) == 0) &&
+		(t.contentKnown || !live.contentKnown) &&
+		(t.errorKnown || !live.errorKnown)
+}
+
 // Missing fields in a streaming snapshot do not erase known fields. Explicit
 // empty content and details:null are authoritative replacements.
 func mergeTool(t, old toolState) toolState {
@@ -135,17 +146,38 @@ func mergeTool(t, old toolState) toolState {
 	}
 	return t
 }
-func (t *toolState) setResult(content, details json.RawMessage, isError *bool) {
+
+type toolResult struct {
+	Content toolContent
+	Details json.RawMessage
+	IsError *bool
+}
+
+type toolContent struct {
+	text  string
+	chars int
+	known bool
+}
+
+// Decode before the input buffer expires instead of retaining a raw copy.
+// Even null or unreadable content replaces a previous partial result.
+func (c *toolContent) UnmarshalJSON(raw []byte) error {
+	c.known = true
+	c.text, c.chars = toolResultContent(blocks(raw))
+	return nil
+}
+
+func (t *toolState) setResult(r toolResult) {
 	t.HasResult = true
-	if len(content) > 0 {
+	if r.Content.known {
 		t.contentKnown = true
-		t.Text, t.resultChars = toolResultContent(blocks(content))
+		t.Text, t.resultChars = r.Content.text, r.Content.chars
 	}
-	if len(details) > 0 {
-		t.Details = details
+	if len(r.Details) > 0 {
+		t.Details = r.Details
 	}
-	if isError != nil {
-		t.Error = *isError
+	if r.IsError != nil {
+		t.Error = *r.IsError
 		t.errorKnown = true
 	}
 }

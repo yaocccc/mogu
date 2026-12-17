@@ -15,6 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func terminalFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -167,6 +168,37 @@ func TestTerminalPaneSettingsAndResize(t *testing.T) {
 	m.update(toggle)
 	checkGrid(11, 66) // back to 85% minus the border
 	noRequest(t, d)
+}
+
+func TestTerminalPaneIdleDirtyTranscript(t *testing.T) {
+	m, _ := terminalFixture(t)
+	m.opts.TerminalMode = config.TerminalPane
+	tab := m.cur
+	tab.ready, tab.session = true, "test"
+	tab.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Text: "before-pane"}}
+	mustContain(t, m, "before-pane")
+	toggle := key('t', tea.ModCtrl)
+	waitForTerminal(t, m, m.update(toggle), "shell> ")
+	tab.snapshot.Items[0].Text, tab.dirty = "latest-behind-pane", true
+	scheduled := 0
+	for range 8 {
+		m.View()
+		if m.ensureTick() == nil {
+			break
+		}
+		scheduled++
+		m.update(tickMsg{})
+	}
+	require.Thatf(t, scheduled == 0, "idle pane scheduled %d/8 frames", scheduled)
+	require.That(t, tab.dirty)
+	// A viewport read also needs the new layout before it can proceed.
+	tab.snapshot.ItemBase = 10
+	tab.deferred = &deferredIntent{historyTarget: historyTarget{index: -10}, due: time.Now()}
+	m.update(tickMsg{})
+	require.That(t, m.ensureTick() == nil, "covered viewport rescheduled a deferred read")
+	m.update(toggle)
+	mustContain(t, m, "latest-behind-pane")
+	require.That(t, !tab.dirty)
 }
 
 func TestTerminalPaneReplacesEditor(t *testing.T) {

@@ -132,6 +132,7 @@ func TestHandoffPrivacyPreservesDiscussion(t *testing.T) {
 		"Review the password field, API key picker and credential validation. Basic setup.",
 		"internal/daemon/backend/codex/native/history.go",
 		"go test -p 1 ./... && ssh -p 2222 example.org && git add -p",
+		"go test \\\n  -p 1 ./... && \\\r\n  ssh -p 2222 example.org",
 	} {
 		got, err := Markdown([]Record{public("user", value), public("assistant", value)}, "continue", 4096)
 		if err != nil || strings.Count(got, value) != 2 || strings.Contains(got, "[redacted]") {
@@ -161,6 +162,19 @@ func TestHandoffMasksValuesSilently(t *testing.T) {
 		{"curl -u 'one:two HIDDEN words' example.test", "[redacted]"},
 		{"password: [redacted]HIDDEN", "password: [redacted]"},
 		{"password=HIDDEN echo HIDDEN", "[redacted]"},
+		{"password=\\\nHIDDEN", "[redacted]"},
+		{"API_KEY=prefix\\\r\nHIDDEN", "[redacted]"},
+		{"--password=prefix\\ HIDDEN", "[redacted]"},
+		{"mysql -pfoo\\\tHIDDEN", "[redacted]"},
+		{"Authorization: Bearer foo\\\nHIDDEN", "[redacted]"},
+		{"token=HIDDEN\\", "[redacted]"},
+		{"token=HIDDEN\\\\ next", "token=[redacted] next"},
+		{"DB_PASS\\\nWORD=HIDDEN", "[redacted]"},
+		{"mysql \\\r\n  -pHIDDEN", "[redacted]"},
+		{"sk-123456\\\n7890HIDDEN", "[redacted]"},
+		{"sk-123456789012\\\nHIDDEN", "[redacted]"},
+		{"curl --us\\\ner x:HIDDEN example.test", "[redacted]"},
+		{"password=HIDDEN\nls \\\n  -l", "password=[redacted]\nls \\\n  -l"},
 	} {
 		for _, role := range []string{"user", "assistant"} {
 			got, err := Markdown([]Record{public("user", "keep task"), public(role, tc.input), public("assistant", "keep answer")}, "next", 4096)

@@ -35,6 +35,11 @@ func TestRPCChild(t *testing.T) {
 		}
 		wg.Go(func() {
 			switch c["type"] {
+			case "exit_without_reply":
+				for i := 0; i < int(c["value"].(float64)); i++ {
+					emit(map[string]any{"type": "message_end", "index": i})
+				}
+				os.Exit(0)
 			case "flood":
 				for i := 0; i < 700; i++ {
 					emit(map[string]any{"type": "future_event", "index": i, "text": "你好"})

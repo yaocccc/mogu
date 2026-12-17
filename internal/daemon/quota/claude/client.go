@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/quota"
@@ -26,23 +26,16 @@ type Client struct {
 	agentDir string
 	cacheDir string // private quota cache root; empty disables the disk cache
 	http     *http.Client
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	pending  sync.WaitGroup
+	requests quota.Requests
 }
 
 // New reads logins from agentDir and keeps its 24h fallback cache under
 // cacheDir/claude-quota-v1. An empty cacheDir disables the disk cache.
 func New(agentDir, cacheDir string) *Client {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Client{agentDir: agentDir, cacheDir: cacheDir, ctx: ctx, cancel: cancel, http: &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second}, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Client{agentDir: agentDir, cacheDir: cacheDir, http: quota.NewHTTPClient()}
 }
 func (c *Client) Close() {
-	c.mu.Lock()
-	c.cancel()
-	c.mu.Unlock()
-	c.pending.Wait()
+	c.requests.Close()
 	c.http.CloseIdleConnections()
 }
 
@@ -92,15 +85,13 @@ func fresh(s Snapshot, now time.Time) bool {
 	if !s.LoggedIn || s.FetchedAt.After(now) || now.Sub(s.FetchedAt) >= 24*time.Hour || len(s.Models) > 4 {
 		return false
 	}
-	for _, w := range append([]Window{s.Weekly}, s.Models...) {
-		if w.RemainingPercent != nil && (*w.RemainingPercent < 0 || *w.RemainingPercent > 100 || !w.ResetAt.After(now)) {
-			return false
+	invalid := func(w Window) bool {
+		if value := w.RemainingPercent; value != nil {
+			return *value < 0 || *value > 100 || !w.ResetAt.After(now)
 		}
-		if !w.ResetAt.IsZero() && !w.ResetAt.After(now) {
-			return false
-		}
+		return !w.ResetAt.IsZero() && !w.ResetAt.After(now)
 	}
-	return true
+	return !invalid(s.Weekly) && !slices.ContainsFunc(s.Models, invalid)
 }
 
 // LoadCached returns the current login's fresh cached snapshot and true, or
@@ -129,19 +120,12 @@ func (c *Client) FetchContext(parent context.Context) (Snapshot, error) {
 	if err := parent.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	c.mu.Lock()
-	if c.ctx.Err() != nil {
-		c.mu.Unlock()
+	fetch := c.requests.Begin(parent, quota.QueryTimeout)
+	if fetch == nil {
 		return Snapshot{}, errUnavailable
 	}
-	c.pending.Add(1)
-	c.mu.Unlock()
-	defer c.pending.Done()
-	// Either the caller dropping demand or Client.Close must stop the request.
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	stop := context.AfterFunc(c.ctx, cancel)
-	defer stop()
+	defer fetch.Finish()
+	ctx := fetch.Context
 	r, in, err := c.credentials()
 	empty := Snapshot{LoggedIn: in}
 	if !in || err != nil {
@@ -162,7 +146,7 @@ func (c *Client) FetchContext(parent context.Context) (Snapshot, error) {
 	path := c.cachePath(r)
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == 401 || res.StatusCode == 403 {
-			quota.Remove(path)
+			fetch.UpdateCache(path, nil)
 		}
 		return empty, errUnavailable
 	}
@@ -174,9 +158,8 @@ func (c *Client) FetchContext(parent context.Context) (Snapshot, error) {
 	if err != nil {
 		return empty, err
 	}
-	if ctx.Err() != nil || c.ctx.Err() != nil {
+	if !fetch.UpdateCache(path, s) {
 		return empty, errUnavailable
 	}
-	quota.Save(ctx, path, s)
 	return s, nil
 }

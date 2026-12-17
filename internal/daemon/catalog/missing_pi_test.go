@@ -14,7 +14,7 @@ func TestMissingPiDeletion(t *testing.T) {
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:project/a.jsonl"}
 	row := observe(t, s, "pi", driver.Metadata{Key: k, CWD: "/project"})
 	m := Member{Instance: "pi", Key: k, Availability: "available"}
-	scan, err := s.beginRootScan(ctx, m.Instance, k.Namespace, "root")
+	scan, err := s.beginRootScan(ctx, driver.Instance{ID: m.Instance, Kind: k.Kind}, k.Namespace, "root")
 	require.NoError(t, err)
 	require.NoError(t, s.FinishScan(ctx, scan, true))
 	id, err := s.MissingPiFileOwner(ctx, "pi", k.Namespace, "project/a.jsonl")
@@ -50,7 +50,8 @@ func TestMissingPiDeleteRechecksOwner(t *testing.T) {
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:a.jsonl"}
 	row := observe(t, s, "pi", driver.Metadata{Key: k})
 	m := Member{Instance: "pi", Key: k, Availability: "available"}
-	_, err := s.beginRootScan(ctx, "pi", k.Namespace, "root")
+	pi := driver.Instance{ID: "pi", Kind: k.Kind}
+	_, err := s.beginRootScan(ctx, pi, k.Namespace, "root")
 	require.NoError(t, err)
 	require.NoError(t, s.Hide(ctx, row.ID, true))
 	require.That(t, s.RecordMissingPiDeletion(ctx, row, m, "root", true) != nil, "deleted an archived file alias")
@@ -65,6 +66,6 @@ func TestMissingPiDeleteRechecksOwner(t *testing.T) {
 	left := listing(t, s, "", false)
 	require.That(t, len(left) == 1 && left[0].ID == other.ID, "logical delete affected another owner")
 	m.Key = k
-	_, err = s.beginRootScan(ctx, "pi", k.Namespace, "replaced")
+	_, err = s.beginRootScan(ctx, pi, k.Namespace, "replaced")
 	require.That(t, errors.Is(err, driver.ErrHistory) && s.RecordMissingPiDeletion(ctx, other, m, "root", false) != nil, "ignored storage_changed")
 }

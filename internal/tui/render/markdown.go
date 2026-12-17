@@ -11,7 +11,6 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -80,14 +79,14 @@ func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) gold
 	style.HorizontalRule.Color = &theme.Muted
 	style.HorizontalRule.Format = "\n" + strings.Repeat("·", min(8, max(1, width))) + "\n"
 
-	// Match Glamour's parser and renderer, with access to the parsed blocks
-	// before the ANSI renderer applies prose wrapping to the entire document.
+	// Access parsed blocks before Glamour wraps the entire document. Skip
+	// automatic HTML IDs: ANSI never reads them, and each duplicate heading
+	// would probe all earlier IDs on every streamed revision.
 	ar := gansi.NewRenderer(gansi.Options{
 		Styles: style, WordWrap: max(1, width), TableWrap: new(true), PreserveNewLines: preserveLines,
 	})
 	return goldmark.New(
 		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ar, 100)))),
 	)
 }
@@ -96,6 +95,7 @@ type markdownRenderer struct {
 	width         int
 	theme         config.Theme
 	term          goldmark.Markdown
+	prefix        *markdownPrefix
 	preserveLines bool
 }
 
@@ -146,16 +146,11 @@ func (r *markdownRenderer) render(input string) markdownBody {
 				break
 			}
 		}
-		var buf strings.Builder
-		if err := r.term.Renderer().Render(&buf, source, section); err != nil {
+		rows, err := r.renderProse(source, section, len(body.rows) == 0)
+		if err != nil {
 			r.term = nil
 			return markdownBody{rows: visualWrap(Clean(input), r.width)}
 		}
-		rendered := cleanRendered(strings.Trim(buf.String(), "\n"))
-		if rendered == "" {
-			continue
-		}
-		rows := visualWrap(rendered, r.width)
 		if r.preserveLines {
 			// Lists and quotes can include padded, ANSI-styled margins.
 			for len(rows) > 0 && strings.TrimSpace(ansi.Strip(rows[0])) == "" {
@@ -168,6 +163,18 @@ func (r *markdownRenderer) render(input string) markdownBody {
 		body.rows = append(body.rows, rows...)
 	}
 	return body
+}
+
+func (r *markdownRenderer) proseRows(source []byte, section ast.Node) ([]string, error) {
+	var buf strings.Builder
+	if err := r.term.Renderer().Render(&buf, source, section); err != nil {
+		return nil, err
+	}
+	rendered := cleanRendered(strings.Trim(buf.String(), "\n"))
+	if rendered == "" {
+		return nil, nil
+	}
+	return visualWrap(rendered, r.width), nil
 }
 
 func isCodeBlock(n ast.Node) bool {

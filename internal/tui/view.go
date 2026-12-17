@@ -13,7 +13,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
@@ -110,7 +109,7 @@ func (m *Model) View() tea.View {
 	}
 	v.WindowTitle = title
 	// In pane mode don't render or update the covered editor and transcript.
-	if m.terminalVisible() && m.opts.TerminalMode == config.TerminalPane {
+	if m.terminalPaneVisible() {
 		rows, cursor := m.terminalPane()
 		v.Cursor = cursor
 		v.SetContent(strings.Join(rows, "\n"))
@@ -461,18 +460,20 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	// divider is dragged the built document is clipped or padded and
 	// reflows on release (panel_resize.go).
 	frozen := (m.freezing(selTranscript, t.id) && t.docWidth == w) || (m.resizing() && t.docWidth > 0)
-	if (t.dirty || t.docWidth != w) && !frozen {
+	if (t.needsLayout() || t.docWidth != w) && !frozen {
 		// The current model does not identify the author of a historical item.
 		// historyDisplayItems already shows authenticated segment sources.
-		t.doc = t.cache.Transcript(m.historyDisplayItems(t), m.opts.Theme, render.Options{
+		items, unchanged := m.historyDisplayItems(t)
+		t.cache.Update(&t.doc, items, m.opts.Theme, render.Options{
 			Width: w, MessageCount: meta.MessageCount,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 			Tools: m.tools,
-		})
+		}, unchanged)
 		t.indexHistoryMarkers()
 		t.restoreHistoryAnchor(h)
-		t.docWidth, t.dirty = w, false
+		t.docWidth = w
+		t.dirty, t.patched = false, false
 	}
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
 	last := max(0, t.transcriptLines()-h)

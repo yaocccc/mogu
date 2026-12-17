@@ -5,7 +5,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	tea "charm.land/bubbletea/v2"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
@@ -20,18 +19,37 @@ func (m *Editor) Scroll(delta int) {
 	m.scrollBrowsing = true
 	offset := min(max(0, m.Area.ScrollYOffset()+delta), max(0, total-m.Area.Height()))
 	target := min(total-1, offset+m.Area.Height()-1)
-	m.defaultKey(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
-	for range target {
-		m.Area.CursorDown()
-	}
+	// Start at the top so revealing the target puts it at the bottom,
+	// even when scrolling up by less than a page.
+	m.Area.MoveToBegin()
+	m.seekVisualRow(target)
+	// Anchor the viewport before snapping: Bubbles can wrap inside a cluster.
+	m.syncViewport()
 	line := m.Area.LineInfo()
-	end := line.StartColumn + line.Width
-	if line.RowOffset < line.Height-1 {
-		// A soft-wrap boundary belongs to the next row. Stay on this row.
-		end = max(line.StartColumn, end-1)
+	if line.RowOffset == line.Height-1 {
+		m.Area.CursorEnd()
+		return
 	}
+	// The wrap boundary belongs to the next row. Bubbles also trims the
+	// trailing space of an overfull row before indexing it with the caret.
+	text := piLineAt(m.Value(), m.Area.Line())
+	end := line.StartColumn + line.Width - 1
 	m.Area.SetCursorColumn(end)
-	m.Area, _ = m.Area.Update(nil)
+	if end > line.StartColumn && m.Area.LineInfo().CharOffset >= m.Area.Width() {
+		r, _ := utf8.DecodeRuneInString(text[byteIndex(text, end):])
+		if unicode.IsSpace(r) {
+			end--
+		}
+	}
+	start, _ := graphemeAt(text, end)
+	m.Area.SetCursorColumn(start)
+}
+
+// BeginSelection is the textarea's direct visual-row seek. Clear it before
+// updating so the next key can never replace text at the temporary anchor.
+func (m *Editor) seekVisualRow(row int) {
+	m.Area.BeginSelection(0, row-m.Area.ScrollYOffset())
+	m.Area.ClearSelection()
 }
 
 func (m *Editor) View() string {

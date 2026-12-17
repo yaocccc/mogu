@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -112,6 +113,24 @@ func pollPage(t *testing.T, m *Model) {
 	require.That(t, w != nil, "no Worker page")
 	require.That(t, m.ensureWorkerPoll() != nil, "no poll scheduled")
 	drain(t, m, m.update(workerPollMsg{w.gen}))
+}
+
+func TestWorkerReadDeadlineKeepsConnection(t *testing.T) {
+	m, d, tb, script := workerSession(t, 160, 40)
+	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true})).
+		then(reply(proto.WorkerTranscript{ID: "rec", Revision: 2, Items: childItems(2), Ended: true}))
+	x, y := taskRowCell(t, m)
+	clickDrain(t, m, x, y)
+	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	w, conn := m.inspector.worker, m.conn
+	req := request{method: proto.MethodSessionWorkerTranscript, session: tb.session, tab: tb.id, action: actWorker, version: w.gen}
+	w.pending = true
+	m.update(localFailure{m.generation, req, context.DeadlineExceeded})
+	require.That(t, m.conn == conn && !w.pending && !w.done() && w.revision == 1, "timed-out read detached the session")
+	pollPage(t, m)
+	var p proto.WorkerTranscriptParams
+	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
+	require.That(t, p.Revision == 1 && w.ended && w.revision == 2 && len(w.items) == 3)
 }
 
 func TestHistoryAssistantUsesOnlySource(t *testing.T) {

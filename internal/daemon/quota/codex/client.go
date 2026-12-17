@@ -5,19 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/quota"
 )
 
 const usageURL = "https://chatgpt.com/backend-api/wham/usage"
 const responseLimit = 1 << 20
-const queryTimeout = 15 * time.Second
 
 var (
 	errClosed       = errors.New("Codex quota client closed")
@@ -34,47 +33,22 @@ var (
 // Close cancels outstanding requests and waits until their resources are closed.
 // The agent directory is read only, and credentials never leave the fixed origin.
 type Client struct {
-	agentDir   string
-	cacheDir   string // private quota cache root; empty disables the disk cache
-	http       *http.Client
-	now        func() time.Time
-	timeout    time.Duration
-	mu         sync.Mutex
-	closed     bool
-	generation uint64
-	cancel     context.CancelFunc
-	pending    sync.WaitGroup
+	agentDir string
+	cacheDir string // private quota cache root; empty disables the disk cache
+	http     *http.Client
+	now      func() time.Time
+	timeout  time.Duration
+	requests quota.Requests
 }
 
 // New reads logins from agentDir and keeps its 24h fallback cache under
 // cacheDir/quota-v1. An empty cacheDir disables the disk cache.
 func New(agentDir, cacheDir string) *Client {
-	transport := &http.Transport{
-		Proxy:               nil,
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: queryTimeout,
-		IdleConnTimeout: 90 * time.Second, MaxIdleConns: 2, MaxIdleConnsPerHost: 1, ForceAttemptHTTP2: true,
-	}
-	return &Client{agentDir: agentDir, cacheDir: cacheDir, now: time.Now, timeout: queryTimeout, http: &http.Client{
-		Transport: transport, Timeout: queryTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return &Client{agentDir: agentDir, cacheDir: cacheDir, now: time.Now, timeout: quota.QueryTimeout, http: quota.NewHTTPClient()}
 }
-func (c *Client) Cancel() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cancel != nil {
-		c.cancel()
-	}
-}
+func (c *Client) Cancel() { c.requests.Cancel() }
 func (c *Client) Close() {
-	c.mu.Lock()
-	c.closed = true
-	if c.cancel != nil {
-		c.cancel()
-	}
-	c.mu.Unlock()
-	c.pending.Wait()
+	c.requests.Close()
 	c.http.CloseIdleConnections()
 }
 
@@ -193,29 +167,12 @@ func (c *Client) FetchContext(parent context.Context, identity Identity) (snapsh
 	if err := parent.Err(); err != nil {
 		return snapshot, err
 	}
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
+	fetch := c.requests.Begin(parent, c.timeout)
+	if fetch == nil {
 		return snapshot, errClosed
 	}
-	if c.cancel != nil {
-		c.cancel()
-	}
-	ctx, cancel := context.WithTimeout(parent, c.timeout)
-	c.generation++
-	generation := c.generation
-	c.cancel = cancel
-	c.pending.Add(1)
-	c.mu.Unlock()
-	defer func() {
-		cancel()
-		c.mu.Lock()
-		if c.generation == generation {
-			c.cancel = nil
-		}
-		c.mu.Unlock()
-		c.pending.Done()
-	}()
+	defer fetch.Finish()
+	ctx := fetch.Context
 	eligible, e := c.configured(identity)
 	if e != nil || !eligible {
 		return snapshot, e
@@ -228,7 +185,7 @@ func (c *Client) FetchContext(parent context.Context, identity Identity) (snapsh
 	}
 	path := c.quotaCachePath(record)
 	if e != nil {
-		c.updateQuotaCache(ctx, generation, path, Snapshot{})
+		fetch.UpdateCache(path, nil)
 		return snapshot, e
 	}
 	if ctx.Err() != nil {
@@ -252,7 +209,7 @@ func (c *Client) FetchContext(parent context.Context, identity Identity) (snapsh
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		c.updateQuotaCache(ctx, generation, path, Snapshot{})
+		fetch.UpdateCache(path, nil)
 		return snapshot, errUnauthorized
 	}
 	if response.StatusCode != http.StatusOK {
@@ -273,6 +230,10 @@ func (c *Client) FetchContext(parent context.Context, identity Identity) (snapsh
 		return snapshot, e
 	}
 	decoded.LoggedIn = true
-	c.updateQuotaCache(ctx, generation, path, decoded)
+	if cacheFresh(decoded, c.now()) {
+		fetch.UpdateCache(path, decoded)
+	} else {
+		fetch.UpdateCache(path, nil)
+	}
 	return decoded, nil
 }

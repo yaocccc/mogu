@@ -28,6 +28,16 @@ func TestEndpointURLs(t *testing.T) {
 	}
 }
 
+func TestRemovePreservesSuccessor(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, Write(dir, proto.Endpoint{PID: 2, URL: "ws://localhost:8888/ws"}))
+	require.NoError(t, Remove(dir, 1))
+	remaining, err := Read(dir)
+	require.That(t, err == nil && remaining.PID == 2, "stale process removed successor", err)
+	require.NoError(t, Remove(dir, 2))
+	require.NoError(t, Remove(dir, 2))
+}
+
 func TestStateDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

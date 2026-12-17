@@ -127,9 +127,10 @@ export const activeTabs = computed<Tab[]>(() => sessions.active.map(getTab).filt
 // Per-tab bookkeeping that the UI never renders.
 interface Runtime {
   provisional?: string
-  subToken: number
+  subToken?: { buffer?: Patch[], cancelWait?: () => void }
+  inFlight?: Promise<Snapshot>
+  recoverAfter?: number
   openToken: number
-  buffer: Patch[]
   /**
    * Absolute transcript end when the pending text was sent; -1 while
    * unknown. Only a new user item (not prepended history) confirms delivery, so
@@ -137,6 +138,7 @@ interface Runtime {
    * `delivered` then records that the text is in the session already.
    */
   submittingId?: string
+  receiptReads?: Map<string, number>
   pendingFrom: number
   delivered: boolean
   /** When the user last left this view (ms); 0 while viewed. */
@@ -148,7 +150,7 @@ const runtime = new Map<string, Runtime>()
 function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
-    r = { subToken: 0, openToken: 0, buffer: [], pendingFrom: -1, delivered: false, leftAt: 0, calmSince: 0 }
+    r = { openToken: 0, pendingFrom: -1, delivered: false, leftAt: 0, calmSince: 0 }
     if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
       r.provisional = tab.receipt.operationId
     }
@@ -330,7 +332,7 @@ const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? t.cwd : und
 // A second draft may have taken the project's slot while creation was pending.
 // In that case keep the old ID as a storage key only, never as a new request ID.
 function releaseCreation(tab: Tab) {
-  if (projectDraft(tab.cwd) || stash.fresh[tab.cwd]) tab.creationReleased = true
+  if (projectDraft(tab.cwd) || recoverySlotTaken('fresh', tab.cwd)) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -407,6 +409,7 @@ function removeTab(id: string): void {
   const i = sessions.tabs.findIndex((t) => t.id === id)
   if (i < 0) return
   const [tab] = sessions.tabs.splice(i, 1)
+  cancelSubscription(rt(tab))
   runtime.delete(tab.id)
   const k = sessions.active.indexOf(id)
   if (k >= 0) sessions.active.splice(k, 1)
@@ -443,11 +446,25 @@ function keepUnsent(cwd: string, text: string) {
  * Viewing it at the time shows the project's New session instead.
  */
 export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
-  if (identity(target)) delete stash.drafts[identity(target)]
-  if (target.logicalId) for (const id of queuedIds(target.logicalId)) forgetQueued(id)
-  for (const tab of [...sessions.tabs]) {
-    if ((target.logicalId && tab.logicalId === target.logicalId) || (target.file && (tab.file === target.file || tab.snapshot?.meta.file === target.file)) || (target.session && tab.session === target.session)) removeTab(tab.id)
+  const removed = new Set<string>()
+  const forget = (ref: OpenTarget) => {
+    if (ref.file) removed.add(ref.file)
+    if (ref.logicalId && !removed.has(identity(ref))) {
+      removed.add(identity(ref))
+      for (const id of queuedIds(ref.logicalId)) forgetQueued(id)
+    }
   }
+  forget(target)
+  for (const tab of [...sessions.tabs]) {
+    if ((target.logicalId && tab.logicalId === target.logicalId) ||
+        (target.file && (tab.file === target.file || tab.snapshot?.meta.file === target.file)) ||
+        (target.session && tab.session === target.session)) {
+      forget(tab)
+      removeTab(tab.id)
+    }
+  }
+  for (const key of removed) delete stash.drafts[key]
+  if (removed.size) persist(removed)
 }
 
 // ---- background subscriptions ----
@@ -495,9 +512,8 @@ function idleSince(tab: Tab): number {
 function release(tab: Tab, quiet = false): void {
   const r = rt(tab)
   const handle = tab.session
-  r.subToken++
+  cancelSubscription(r)
   r.openToken++
-  r.buffer = []
   r.calmSince = 0
   tab.session = ''
   tab.snapshot = null
@@ -593,45 +609,81 @@ export function setStaged(id: string, staged: Staged): void {
 
 // ---- subscribe / open ----
 
+const RETRY_MS = 250
+
+function cancelSubscription(r: Runtime) {
+  r.subToken?.cancelWait?.()
+  r.subToken = undefined
+  r.recoverAfter = undefined
+}
+
 /** subscribeTab loads the snapshot of the tab's handle; it throws on failure. */
 async function subscribeTab(tab: Tab): Promise<void> {
   const handle = tab.session
   const gen = connection.generation
   const r = rt(tab)
-  const token = ++r.subToken
-  r.buffer = []
+  const task: NonNullable<Runtime['subToken']> = {}
+  r.subToken = task
+  const current = () => gen === connection.generation && r.subToken === task && getTab(tab.id) === tab && tab.session === handle
+  const recovering = tab.phase === 'ready'
+  let delay = recovering && r.recoverAfter ? Math.min(RETRY_MS, r.recoverAfter - Date.now()) : 0
   tab.phase = 'subscribing'
   try {
-    await loadSubscription(tab, handle, gen, token)
+    // A handle can be replaced before its uncancellable RPC has settled.
+    if (r.inFlight) {
+      await r.inFlight.catch(() => {})
+      if (!current()) return
+    }
+    for (;;) {
+      if (delay > 0) {
+        // The next snapshot covers everything before the next request.
+        task.buffer = undefined
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, delay)
+          task.cancelWait = () => { clearTimeout(timer); resolve() }
+        })
+        task.cancelWait = undefined
+        if (!current()) return
+      }
+      task.buffer = []
+      r.inFlight = call(Methods.SessionSubscribe, { session: handle, maxBytes: HISTORY_BYTES, lazyToolDetails: true })
+      const raw = await r.inFlight.finally(() => { r.inFlight = undefined })
+      if (!current()) {
+        if (gen === connection.generation && !tabBySession(handle)) unsubscribe(handle)
+        return
+      }
+      if (raw?.meta?.session && raw.meta.session !== handle) throw localError(LocalCodes.BadReply, 'snapshot handle mismatch')
+      if (tab.logicalId && raw?.meta?.logicalId !== tab.logicalId) throw localError(LocalCodes.BadReply, 'snapshot logical identity mismatch')
+      const snap = replay(normalizeSnapshot(raw), task.buffer)
+      if (snap) {
+        if (recovering || delay > 0) r.recoverAfter = Date.now() + RETRY_MS
+        installSubscription(tab, snap)
+        return
+      }
+      delay = Math.min(4_000, Math.max(RETRY_MS, delay * 2))
+    }
   } catch (e) {
-    if (gen !== connection.generation || token !== r.subToken || tab.session !== handle) return
-    r.buffer = []
+    if (!current()) return
     tab.phase = 'sync-failed'
     throw e
+  } finally {
+    if (r.subToken === task) r.subToken = undefined
   }
 }
 
-async function loadSubscription(tab: Tab, handle: string, gen: number, token: number) {
-  const r = rt(tab)
-  const raw = await call(Methods.SessionSubscribe, { session: handle, maxBytes: HISTORY_BYTES, lazyToolDetails: true })
-  const cur = getTab(tab.id)
-  if (gen !== connection.generation) return
-  if (!cur || r.subToken !== token || cur.session !== handle) {
-    // Released, removed or rebound meanwhile: nobody shows this handle now.
-    if (!tabBySession(handle)) unsubscribe(handle)
-    return
-  }
-  if (raw?.meta?.session && raw.meta.session !== handle) throw localError(LocalCodes.BadReply, 'snapshot handle mismatch')
-  if (cur.logicalId && raw?.meta?.logicalId !== cur.logicalId) throw localError(LocalCodes.BadReply, 'snapshot logical identity mismatch')
-  let snap = normalizeSnapshot(raw)
-  const buffered = r.buffer.sort((a, b) => a.revision - b.revision)
-  r.buffer = []
-  for (const p of buffered) {
+// Only a lost or invalid suffix warrants a fresh snapshot, not RPC errors.
+function replay(snap: Snapshot, buffered?: Patch[]) {
+  if (!buffered) return
+  for (const p of buffered.sort((a, b) => a.revision - b.revision)) {
     if (p.revision <= snap.revision) continue
     const res = applyPatch(snap, p)
-    if (!res.ok) throw new Error(t('Snapshot revision gap', '快照版本不连续'))
+    if (!res.ok) return
     snap = res.snapshot
   }
+  return snap
+}
+
+function installSubscription(cur: Tab, snap: Snapshot) {
   setSnapshot(cur, snap)
   cur.phase = 'ready'
   if (routed() && cur.logicalId) {
@@ -648,6 +700,7 @@ async function loadSubscription(tab: Tab, handle: string, gen: number, token: nu
 export async function resubscribe(tab: Tab): Promise<void> {
   // A failed open has no handle yet: Retry sync opens it again.
   if (!tab.session) return tab.phase === 'sync-failed' ? reopen(tab) : undefined
+  if (getTab(tab.id) !== tab || rt(tab).subToken) return
   const handle = tab.session
   try {
     await subscribeTab(tab)
@@ -727,7 +780,7 @@ function lost(tab: Tab, quiet = false): void {
   if (identity(tab)) {
     if (sessions.activeId === tab.id) {
       tab.session = ''
-      rt(tab).subToken++
+      cancelSubscription(rt(tab))
       void reopen(tab)
     } else release(tab, true)
     return
@@ -764,6 +817,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       // A settled operation no longer waits for its native user item.
       const op = tab.firstEcho?.operationId
       if (op && !tab.pendingIds.has(op) && rt(tab).submittingId !== op) tab.firstEcho = undefined
+      pruneOperations(tab)
     }
     // Migrate a legacy draft only after a negotiated snapshot authenticates
     // this exact Pi file as the logical view, never via an empty-file alias.
@@ -805,16 +859,14 @@ function onPatch(p: Patch): void {
   const tab = tabBySession(p?.session)
   if (!tab) return
   if (tab.phase === 'subscribing') {
-    const r = rt(tab)
-    if (r.buffer.length < 128) r.buffer.push(p)
-    else {
-      r.buffer = []
-      r.subToken++
-      tab.phase = 'sync-failed'
-    }
+    const task = rt(tab).subToken
+    if (!task?.buffer) return
+    if (task.buffer.length < 128) task.buffer.push(p)
+    else task.buffer = undefined
     return
   }
   if (tab.phase !== 'ready' || !tab.snapshot) return
+  if (p.windowReset && p.revision <= tab.snapshot.revision) return
   const res = applyPatch(tab.snapshot, p)
   if (!res.ok) void resubscribe(tab)
   else setSnapshot(tab, res.snapshot, p)
@@ -915,6 +967,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
       follow(tab)
       await subscribeTab(tab)
       if (getTab(id)?.session !== session) return false
+      if (tab.phase !== 'ready' || !isOpen()) throw localError(LocalCodes.NotConnected, 'subscription cancelled')
       rt(tab).pendingFrom = transcriptEnd(tab.snapshot)
     } else {
       if (tab.staged.modelId) {
@@ -991,8 +1044,36 @@ function followSubmission(tab: Tab, op: OperationStatus) {
   })
 }
 
-// Keep a per-ID high-water mark even after a terminal receipt leaves the UI:
-// a slower RPC response may arrive after the subscription event.
+// Keep recent high-water marks, but never evict a live or uncertain operation.
+// In particular, accepted is still live until it leaves the daemon's pending list.
+function pruneOperations(tab: Tab, latest?: string) {
+  const known = tab.operations
+  const pending = tab.pendingIds
+  const live = pending?.size ?? 0
+  if (!known || known.size <= live + 128) return
+  const r = rt(tab)
+  for (const [id, op] of known) {
+    if (id === latest || pending?.has(id) || tab.receipt?.operationId === id || r.submittingId === id || r.receiptReads?.has(id)) continue
+    if (uncertain(op) || (!terminal(op) && op.state !== 'accepted')) continue
+    known.delete(id)
+    if (known.size <= live + 64) break
+  }
+}
+
+// A slower RPC reply must not regress a terminal event, even under pressure.
+function pinReceipt(tab: Tab, id: string) {
+  const reads = rt(tab).receiptReads ??= new Map()
+  reads.set(id, (reads.get(id) ?? 0) + 1)
+  return () => {
+    const remaining = reads.get(id)! - 1
+    if (remaining) reads.set(id, remaining)
+    else {
+      reads.delete(id)
+      if (getTab(tab.id) === tab) pruneOperations(tab, id)
+    }
+  }
+}
+
 function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
   // A target may have been auto-subscribed before the handoff receipt arrives.
   // Let the initiating view follow it before the target can consume its input.
@@ -1028,6 +1109,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (own) tab.receipt = terminal(op) ? undefined : op
   followSubmission(tab, op)
   resolveQueued(tab, op)
+  pruneOperations(tab, op.operationId)
   if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
   return op
 }
@@ -1083,6 +1165,7 @@ export async function acknowledgeReceipt(tab: Tab, id: string, generation: numbe
   if (!match() || (tab.receipt?.operationId === id && tab.receipt.state === 'acknowledged')) return
   const op = pendingOperations(tab).find(o => o?.operationId === id && canAcknowledge(o))
   if (!op || (tab.logicalId && !matchesSession(op, tab.logicalId))) return
+  const unpin = pinReceipt(tab, id)
   try {
     const result = await call(Methods.OperationsAcknowledge, { operationId:id })
     if (!match() || result.operationId !== id || result.logicalId !== op.logicalId || result.state !== 'acknowledged') return
@@ -1090,6 +1173,7 @@ export async function acknowledgeReceipt(tab: Tab, id: string, generation: numbe
     persist()
     toast('info', t('Waiting ended; you can send once native history is verified', '已结束等待；原生历史通过核验后即可继续发送'))
   } catch (e) { if (match()) toast('warning', routeLabel(errorMessage(e))) }
+  finally { unpin() }
 }
 
 function keepRecoveredDraft(tab: Tab) {
@@ -1103,11 +1187,7 @@ async function recoverCreation(tab: Tab, logicalId: string) {
   const target = { logicalId, cwd: tab.cwd }
   const key = identity(target)
   const existing = tabByLogicalId(logicalId)
-  if (!existing && !stash.drafts[key]) {
-    const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))?.drafts[key]
-    if (saved) stash.drafts[key] = saved
-  }
-  if (existing || stash.drafts[key] || hasSessionImages(logicalId)) {
+  if (existing || recoverySlotTaken('drafts', key) || hasSessionImages(logicalId)) {
     keepRecoveredDraft(tab)
     openSession(target, true)
     return
@@ -1123,6 +1203,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   const gen = connection.generation
   if (!id || !routed()) return
   const before = tab.operations?.get(id)
+  const unpin = pinReceipt(tab, id)
   const match = () => gen === connection.generation && getTab(tab.id) === tab
   try {
     const op = await call(Methods.OperationsGet, { operationId: id })
@@ -1147,7 +1228,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
       }
       persist()
     } else toast('warning', t('Receipt unavailable: ', '回执不可用：') + routeLabel(errorMessage(e)))
-  }
+  } finally { unpin() }
 }
 
 // Only a definite admission error on this RPC proves the new body was not written.
@@ -1357,6 +1438,16 @@ export const forceCloseSession = (id: string) => stopRun(id, true)
 /** Saved drafts of sessions not loaded (by file) and of New sessions (by directory). */
 const stash = { drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> }
 
+// Another page may have claimed this slot while session.new was pending.
+function recoverySlotTaken(kind: 'drafts' | 'fresh', key: string) {
+  if (stash[kind][key]) return true
+  const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
+  if (!saved) return true // Keep a separate draft until storage can be read again.
+  const data = saved[kind][key]
+  if (data) stash[kind][key] = data
+  return !!data
+}
+
 function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | undefined {
   const v = map[key]
   delete map[key]
@@ -1366,13 +1457,13 @@ function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | u
 let restoring = false
 let previousViews: SavedViews | null = null
 // On quota or private-mode failures keep the latest views for up to eight daemons.
-const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews }>()
+const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews; removed?: Set<string> }>()
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   return projectSavedDraft(tab, nativeHandoff() && tab.logicalId ? routeOwner : undefined, previous)
 }
 
-function persist(): void {
+function persist(removed?: Set<string>): void {
   if (restoring || !connection.url || !daemon.info) return
   const creations: NonNullable<SavedViews['creations']> = []
   const drafts = { ...stash.drafts }
@@ -1407,10 +1498,13 @@ function persist(): void {
   // Retry all local edits since the last successful write on quota recovery.
   const pending = unsavedViews.get(connection.url)
   const base = pending ? pending.base : previousViews
-  const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'))
+  if (pending?.removed) {
+    for (const key of pending.removed) (removed ??= new Set()).add(key)
+  }
+  const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'), removed)
   previousViews = views
   if (tryWriteJSON(prefKey('views', 'daemon'), merged)) unsavedViews.delete(connection.url)
-  else remember(unsavedViews, connection.url, { base, local: views }, 8)
+  else remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
 }
 
 /** Restore this page's tabs on a switch; after reload restore only the viewed session. */
@@ -1506,7 +1600,12 @@ export const installSessionStore = once(() => {
   onEvent(Events.SessionPatch, onPatch)
   onEvent(Events.SessionClosed, (v) => {
     const tab = tabBySession(v?.session)
-    if (tab) lost(tab)
+    if (!tab) return
+    if (v.reason !== 'history_too_large') return lost(tab)
+    // The daemon ended this subscription, not the underlying session.
+    cancelSubscription(rt(tab))
+    tab.phase = 'sync-failed'
+    toast('error', t('Session history is too large', '会话历史过大') + ' (history_too_large)')
   })
   onEvent(Events.SessionEditor, (v) => {
     const tab = tabBySession(v?.session)
@@ -1559,8 +1658,11 @@ export const installSessionStore = once(() => {
   watch(
     () => connection.state,
     (state) => {
-      if (state !== 'open') stopSweep()
+      if (state === 'open') return
+      stopSweep()
+      runtime.forEach(cancelSubscription)
     },
+    { flush: 'sync' },
   )
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -1622,7 +1724,7 @@ export const installSessionStore = once(() => {
 /** For tests: the patches buffered while a view subscribes. */
 export function _bufferedPatches(id: string): Patch[] {
   const tab = getTab(id)
-  return tab ? [...rt(tab).buffer] : []
+  return tab ? rt(tab).subToken?.buffer?.slice() ?? [] : []
 }
 
 /** Session identity check used by features: is this snapshot's session the tab's? */

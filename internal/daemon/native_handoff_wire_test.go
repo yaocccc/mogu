@@ -145,31 +145,91 @@ func (d heldHandoffOpen) Open(ctx context.Context, req driver.OpenRequest) (driv
 	return b, err
 }
 
+func gatedHandoff(t *testing.T, stage string) (edgeFixture, proto.SessionMeta, *drivertest.Fake, context.CancelFunc) {
+	t.Helper()
+	fake := func(id string) *drivertest.Fake {
+		return drivertest.New(drivertest.Config{Namespace: id, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: id}}})
+	}
+	dst := fake("dst")
+	target := driver.Instance{ID: "dst", Kind: "fake", Health: driver.Ready, Driver: dst}
+	gate, release := context.WithCancel(t.Context())
+	t.Cleanup(release)
+	if stage == "create" {
+		target.Driver = heldHandoffOpen{dst, gate.Done()}
+	} else {
+		dst.Plan("first", drivertest.Script{AfterAccept: drivertest.Gate{Release: gate.Done()}})
+	}
+	reg, err := driver.NewRegistry(driver.Instance{ID: "src", Kind: "fake", Health: driver.Ready, Driver: fake("src")}, target)
+	require.NoError(t, err)
+	root := t.TempDir()
+	f, _ := recoveryDaemon(t, daemon.Config{Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, Token: "secret", NoPlanUsage: true})
+	w := recoveryPeer(t, f)
+	e := edgeFixture{fixture: f, w: w}
+	routes := w.routesByBackend(root)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: root, RouteID: routes["src"], CreationID: "source"})
+	m := w.snapshot(opened.Session.Session).Meta
+	e.cx = routes["dst"]
+	return e, m, dst, release
+}
+
+func TestNativeHandoffDestinationCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing int
+		body     string
+		fits     bool
+	}{
+		{"exact count", 6, "small", true},
+		{"over count", 7, "small", false},
+		{"over bytes", 1, strings.Repeat("x", 8<<20), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, m, dst, release := gatedHandoff(t, "ack")
+			w := e.w
+			first := w.send(proto.MethodSessionSubmit, localInput(m, e.cx, "first", "first"))
+			waitFor(t, 3*time.Second, "native acceptance", func() bool { return dst.Counts().AcceptedTurns == 1 })
+			target := coldEdge(t, e, e.op("first").TargetLogicalID)
+			for i := range tc.existing {
+				require.That(t, e.local(localInput(target, e.cx, "target-"+strconv.Itoa(i), tc.body)).State == "queued")
+			}
+			for _, id := range []string{"second", "third"} {
+				body := id
+				if id == "second" {
+					body = tc.body
+				}
+				require.That(t, e.local(localInput(m, e.cx, id, body)).State == "queued")
+			}
+			release()
+			var receipt proto.OperationStatus
+			w.mustWait(first, &receipt)
+			require.That(t, receipt.State == "accepted" && receipt.TargetLogicalID == target.LogicalID, receipt)
+			source, dest := w.snapshot(m.Session).Meta, w.snapshot(target.Session).Meta
+			wantTarget := ""
+			if tc.fits {
+				wantTarget = target.LogicalID
+				require.That(t, len(source.QueuedPreviews) == 0 && len(dest.QueuedPreviews) == 8 && !source.QueuePaused)
+			} else {
+				require.Thatf(t, source.QueuePaused && len(source.QueuedPreviews) == 2 && len(dest.QueuedPreviews) == tc.existing, "source paused=%v queues=%d/%d", source.QueuePaused, len(source.QueuedPreviews), len(dest.QueuedPreviews))
+			}
+			for _, id := range []string{"second", "third"} {
+				op := e.op(id)
+				require.That(t, op.State == "queued" && op.TargetLogicalID == wantTarget, op)
+				if !tc.fits {
+					w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: m.Session, OperationID: id}, nil)
+					require.That(t, e.op(id).State == "cancelled")
+				}
+			}
+			require.That(t, dst.Counts().NativeSends == 1)
+		})
+	}
+}
+
 func TestNativeHandoffAbortDuringDispatch(t *testing.T) {
 	for _, stage := range []string{"create", "ack"} {
 		t.Run(stage, func(t *testing.T) {
-			fake := func(id string) *drivertest.Fake {
-				return drivertest.New(drivertest.Config{Namespace: id, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: id}}})
-			}
-			dst := fake("dst")
-			target := driver.Instance{ID: "dst", Kind: "fake", Health: driver.Ready, Driver: dst}
-			gate, release := context.WithCancel(t.Context())
-			defer release()
-			if stage == "create" {
-				target.Driver = heldHandoffOpen{dst, gate.Done()}
-			} else {
-				dst.Plan("first", drivertest.Script{AfterAccept: drivertest.Gate{Release: gate.Done()}})
-			}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "src", Kind: "fake", Health: driver.Ready, Driver: fake("src")}, target)
-			require.NoError(t, err)
-			root := t.TempDir()
-			f, _ := recoveryDaemon(t, daemon.Config{Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, Token: "secret", NoPlanUsage: true})
-			w := recoveryPeer(t, f)
-			e := edgeFixture{fixture: f, w: w}
-			routes := w.routesByBackend(root)
-			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: root, RouteID: routes["src"], CreationID: "source"})
-			m := w.snapshot(opened.Session.Session).Meta
-			input := func(id string) proto.SubmitParams { return localInput(m, routes["dst"], id, id) }
+			e, m, dst, release := gatedHandoff(t, stage)
+			w := e.w
+			input := func(id string) proto.SubmitParams { return localInput(m, e.cx, id, id) }
 			first := w.send(proto.MethodSessionSubmit, input("first"))
 			waitFor(t, 3*time.Second, stage, func() bool {
 				return stage == "create" && dst.Counts().Created == 1 || stage == "ack" && dst.Counts().AcceptedTurns == 1
@@ -467,6 +527,9 @@ func TestNativeHandoffSilentPrivacy(t *testing.T) {
 	const original = discussion + "\nAPI_KEY=fixturePrivateValue\n保留接口。"
 	e.submit(a.Session, e.pi, "privacy-source", original, a.SelectionVersion, "accepted")
 	e.await(t, "privacy-source", "completed")
+	const continued = "password=\\\r\nfixtureContinuedValue"
+	e.submit(a.Session, e.pi, "privacy-continued", continued, a.SelectionVersion, "accepted")
+	e.await(t, "privacy-continued", "completed")
 	before := e.w.snapshot(a.Session)
 	require.That(t, len(before.Items) >= 1 && before.Items[0].Text == original, "missing native input")
 
@@ -479,6 +542,7 @@ func TestNativeHandoffSilentPrivacy(t *testing.T) {
 		snap := e.w.until(next.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 2 })
 		body := snap.Items[0].Text
 		require.That(t, strings.Contains(body, discussion+"\nAPI_KEY=[redacted]\n保留接口。") &&
+			!strings.Contains(body, "fixtureContinuedValue") &&
 			!strings.Contains(body, "fixturePrivateValue") && strings.HasSuffix(body, "## Current Request\n\n"+text) &&
 			strings.Count(body, "# Conversation Handoff") == 1, "incorrect copied message")
 		return next
@@ -488,9 +552,12 @@ func TestNativeHandoffSilentPrivacy(t *testing.T) {
 	require.That(t, e.w.snapshot(a.Session).Items[0].Text == original, "source was rewritten")
 	for _, event := range e.w.events {
 		if event.Event == proto.EventSessionNotify || event.Event == proto.EventSessionOperationChanged {
-			require.That(t, !strings.Contains(string(event.Data), "handoff_credential_material") && !strings.Contains(string(event.Data), "fixturePrivateValue"), "unexpected disclosure or notification")
+			data := string(event.Data)
+			require.That(t, !strings.Contains(data, "handoff_credential_material") &&
+				!strings.Contains(data, "fixturePrivateValue") && !strings.Contains(data, "fixtureContinuedValue"), "unexpected disclosure or notification")
 		}
 	}
 	_, calls := e.piCalls(t)
-	require.That(t, len(calls) == 2 && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1, "extra dispatch")
+	require.That(t, len(calls) == 3 && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1, "extra dispatch")
+	require.That(t, calls[0] == original && calls[1] == continued, "current request was rewritten")
 }

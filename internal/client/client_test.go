@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -73,6 +74,53 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 	<-c.Done()
 	require.That(t, c.Err() != nil && c.Call(ctx, "again", nil, nil) != nil, "call after close")
 }
+func TestOrderedReplyOwnsCancellationAfterPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := &Client{ctx: t.Context(), writes: make(chan outbound), events: make(chan Message, 1), pending: make(map[uint64]pending)}
+		type result struct {
+			failed bool
+			err    error
+		}
+		done := make(chan result, 1)
+		go func() {
+			ok, err := c.OrderedFailed(ctx, "request", nil, "original")
+			done <- result{ok, err}
+		}()
+		id := (<-c.writes).frame.ID
+		synctest.Wait()
+		// Force the deadline between visible event delivery and the
+		// matching waiter notification, without depending on scheduling.
+		c.mu.Lock()
+		p := c.pending[id]
+		delete(c.pending, id)
+		f := proto.Frame{ID: id, Error: &proto.Error{Code: proto.CodeBusy}}
+		c.events <- Message{Frame: f, Tag: p.tag}
+		cancel()
+		p.reply <- f
+		c.mu.Unlock()
+		r := <-done
+		require.That(t, r.err == nil && r.failed && (<-c.Events()).Tag == "original", "one reply produced a local failure too", r.err)
+	})
+}
+
+func TestOrderedCancellationDiscardsLateResponse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := &Client{ctx: t.Context(), writes: make(chan outbound), events: make(chan Message, 1), pending: make(map[uint64]pending)}
+	done := make(chan error, 1)
+	go func() { done <- c.Ordered(ctx, "wait", nil, "cancelled") }()
+	id := (<-c.writes).frame.ID
+	cancel()
+	require.That(t, errors.Is(<-done, context.Canceled), "request did not cancel")
+	require.That(t, c.deliver(proto.Frame{ID: id}) && len(c.events) == 0, "late reply published")
+	require.That(t, c.deliver(proto.Frame{Event: "queued"}), "push was dropped")
+	p := pending{tag: "full", reply: make(chan proto.Frame, 1)}
+	c.pending[id+1] = p
+	require.That(t, !c.deliver(proto.Frame{ID: id + 1}) && len(p.reply) == 0, "queue overflow acknowledged")
+}
+
 func TestAuthAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()

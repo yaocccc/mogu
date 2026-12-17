@@ -113,6 +113,23 @@ type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// SQLite integrity_check validates existing rows but cannot require these
+// singletons. Check the original version before publishing a restore point.
+func indexIdentity(ctx context.Context, q reader, version int) ([]byte, error) {
+	query := `SELECT digest_key FROM installation
+		WHERE singleton=1 AND typeof(digest_key)='blob' AND length(digest_key)=32`
+	if version >= 6 {
+		query += ` AND EXISTS (SELECT 1 FROM list_clock
+			WHERE singleton=1 AND typeof(generation)='integer' AND generation>0)`
+	}
+	var key []byte
+	err := q.QueryRowContext(ctx, query).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.New("invalid index installation or list generation; restore a backup")
+	}
+	return key, err
+}
+
 func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr error) {
 	var app, version int
 	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
@@ -166,6 +183,9 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 			return errors.New("index upgraded concurrently; reopen")
 		}
 		if err := checkSchema(ctx, s.db, version); err != nil {
+			return err
+		}
+		if _, err := indexIdentity(ctx, s.db, version); err != nil {
 			return err
 		}
 		if err := backup(ctx, s.db, path, version); err != nil {
@@ -224,17 +244,8 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 			return err
 		}
 	}
-	if err := s.db.QueryRowContext(ctx, "SELECT digest_key FROM installation WHERE singleton=1").Scan(&s.digestKey); err != nil {
-		return err
-	}
-	var generation int64
-	if err := s.db.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil || generation < 1 {
-		return errors.New("invalid index list generation; restore a backup")
-	}
-	if len(s.digestKey) != 32 {
-		return errors.New("invalid index digest key")
-	}
-	return nil
+	s.digestKey, retErr = indexIdentity(ctx, s.db, schemaVersion)
+	return retErr
 }
 
 // A matching filename is not proof of origin. Both names must also belong
@@ -251,7 +262,6 @@ func verifyBackupPair(index, backup, version string) error {
 		db := sql.OpenDB(indexConnector(u.String()))
 		defer db.Close()
 		var app, ver int
-		var key []byte
 		if err = db.QueryRow(`PRAGMA application_id`).Scan(&app); err != nil || app != appID {
 			return errUnsafe
 		}
@@ -261,8 +271,9 @@ func verifyBackupPair(index, backup, version string) error {
 		if err = checkSchema(context.Background(), db, ver); err != nil {
 			return err
 		}
-		if err = db.QueryRow(`SELECT digest_key FROM installation WHERE singleton=1`).Scan(&key); err != nil || len(key) != 32 {
-			return errUnsafe
+		key, err := indexIdentity(context.Background(), db, ver)
+		if err != nil {
+			return errors.Join(errUnsafe, err)
 		}
 		if installation != nil && !bytes.Equal(installation, key) {
 			return errUnsafe

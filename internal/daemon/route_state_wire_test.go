@@ -30,10 +30,8 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	e.submit(h, e.pi, "run1", "/controller-hold", v, "accepted")
 	pid, _ := e.piCalls(t)
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
-	m = e.w.snapshot(h).Meta
-	if m.BindingEpoch == epoch || !slices.Equal(m.Intents, []string{"next", "steer"}) {
-		t.Fatal(m)
-	}
+	m = e.activePiMeta(h)
+	require.That(t, m.BindingEpoch != epoch, m)
 	check := func(method string, v any, reason string) {
 		t.Helper()
 		er := e.w.wait(e.w.send(method, v), nil)

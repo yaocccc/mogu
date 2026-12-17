@@ -119,6 +119,27 @@ func TestClip(t *testing.T) {
 	}
 }
 
+func TestEncodeOversizedOptionsPreservesInput(t *testing.T) {
+	text := strings.Repeat("界", MaxField)
+	q := Question{Question: text, Options: make([]string, 2200), MultiSelect: true}
+	for i := range q.Options {
+		q.Options[i] = text[:600]
+	}
+	e := Event{Questions: []Question{q}}
+	data, err := encode(e)
+	var got Event
+	if err != nil || len(data) > MaxBody || json.Unmarshal(data, &got) != nil || len(got.Questions) != 1 {
+		t.Fatal("missing question", err)
+	}
+	out := got.Questions[0]
+	if !out.MultiSelect || out.Question != clip(text, 128) || len(out.Options) != 0 {
+		t.Fatal("wrong fallback question")
+	}
+	if e.Questions[0].Question != text || len(e.Questions[0].Options) != 2200 || e.Questions[0].Options[0] != text[:600] {
+		t.Fatal("caller options mutated")
+	}
+}
+
 func TestEncodeBounds(t *testing.T) {
 	big := strings.Repeat("x", 200<<10)
 	e := Event{Event: "input.required", Turn: &Turn{Input: big, Output: big}, Approval: &Approval{Description: big}, Error: &Error{Message: big}}
@@ -398,5 +419,36 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	}
 	if d.Post("https://example.com/", []byte(`{}`)) {
 		t.Fatal("request accepted after shutdown")
+	}
+}
+
+func BenchmarkEncodeNotification(b *testing.B) {
+	long := strings.Repeat("字", 12<<10)
+	q := Question{Question: long, Options: []string{long, "short"}}
+	many := make([]Question, 400)
+	for i := range many {
+		many[i] = q
+	}
+	options := make([]string, 8000)
+	for i := range options {
+		options[i] = long[:600]
+	}
+	for _, tc := range []struct {
+		name  string
+		event Event
+	}{
+		{"small", Event{Event: "turn.completed", Turn: &Turn{Input: "test", Output: "ok"}}},
+		{"questions", Event{Event: "input.required", Questions: many}},
+		{"options", Event{Event: "input.required", Questions: []Question{{Question: "choose", Options: options}}}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := encode(tc.event)
+				if err != nil || len(out) > MaxBody {
+					b.Fatal("invalid event", err)
+				}
+			}
+		})
 	}
 }

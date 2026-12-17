@@ -42,44 +42,18 @@ func (d *Driver) confirmMissing(ctx context.Context, c *rpc.Client, k driver.Nat
 	return d.scope.Check(k)
 }
 
-// Unlike ordinary discovery, deletion requires an unambiguous page and
-// explicit end-of-list (nextCursor: null). Reject missing or repeated pages.
 func excludeThread(ctx context.Context, c *rpc.Client, id string, archived bool) error {
-	p := listFilter(archived)
-	cursors := map[string]bool{}
 	seen := map[string]bool{}
-	for len(cursors) < 4096 {
-		var raw json.RawMessage
-		if _, err := c.Call(ctx, "thread/list", p, &raw); err != nil {
-			return err
+	return verifiedPages(ctx, c, "thread/list", listFilter(archived), func(t struct{ ID string }) error {
+		if t.ID == id {
+			return native.ErrOwnership
 		}
-		var r struct {
-			Data       []struct{ ID string }
-			NextCursor json.RawMessage
-		}
-		if native.DecodeUnique(ctx, raw, &r) != nil || r.Data == nil {
+		if !valid(t.ID) || seen[t.ID] || len(seen) >= 100000 {
 			return rpc.ErrProtocol
 		}
-		for _, t := range r.Data {
-			if t.ID == id {
-				return native.ErrOwnership
-			}
-			if !valid(t.ID) || seen[t.ID] || len(seen) >= 100000 {
-				return rpc.ErrProtocol
-			}
-			seen[t.ID] = true
-		}
-		if string(r.NextCursor) == "null" {
-			return nil
-		}
-		var cursor string
-		if json.Unmarshal(r.NextCursor, &cursor) != nil || !valid(cursor) || cursors[cursor] {
-			return rpc.ErrProtocol
-		}
-		cursors[cursor] = true
-		p["cursor"] = cursor
-	}
-	return rpc.ErrLimit
+		seen[t.ID] = true
+		return nil
+	})
 }
 
 // WithDeletion validates the thread without loading or resuming it. The

@@ -18,11 +18,37 @@ type recordProjection struct {
 	blocks  []projectedBlock
 }
 
+func (s *State) runningToolTail(owned []Item) *Item {
+	if len(owned) == 0 || len(owned) != len(s.Items) || &owned[0] != s.tailBase ||
+		s.tailBase != &s.Items[0] || s.tailBusy != s.Busy {
+		return nil
+	}
+	tail := &owned[len(owned)-1]
+	if tail.Role != "tool" || !tail.Running || !s.tools[tail.ToolID].Running || s.stoppedTools[tail.ToolID] {
+		return nil
+	}
+	return tail
+}
+
+func (s *State) updateToolTail(tail *Item) ItemChange {
+	previous := *tail
+	t := s.tools[tail.ToolID]
+	if tail.MessageIndex != 0 {
+		// Updates never forget live fields. Any still missing must come
+		// from the unchanged record, just as in project's overlay pass.
+		t = mergeTool(t, toolState{previous, s.tailTool})
+		t.MessageIndex = previous.MessageIndex
+		t.estimate()
+		s.tailTool = t.toolFields
+	}
+	*tail = t.Item
+	last := len(s.Items) - 1
+	return ItemChange{Unchanged: s.Items[:last:last], Previous: &previous}
+}
+
 // appendTailDelta updates an already-visible final block, including a reply
 // following a thinking block in the same assistant message.
-// The published flat Items slice still needs one immutable copy, but there
-// is no need to replay the prefix, rebuild tool indexes or grow that copy.
-func (s *State) appendTailDelta(u assistantUpdate) bool {
+func (s *State) appendTailDelta(u assistantUpdate, owned []Item, change *ItemChange) bool {
 	if !u.validIndex() || len(s.live) == 0 || len(s.Items) == 0 ||
 		s.tailBase != &s.Items[0] || s.tailBusy != s.Busy {
 		return false
@@ -39,19 +65,13 @@ func (s *State) appendTailDelta(u assistantUpdate) bool {
 		s.Items[last].MessageIndex != s.MessageCount {
 		return false
 	}
-	// Empty text has no projected item yet. Its first delta needs a full projection.
-	switch {
-	case u.Type == "text_delta" && block.Type == "text" && block.Text != "":
-		block.Text += u.Delta
-		next.item.Text = block.Text
-	case u.Type == "thinking_delta" && block.Type == "thinking":
-		block.Thinking += u.Delta
-		next.item.Thinking = block.Thinking
-	default:
-		return false
-	}
-	// An injected visibility policy can change independently of the records.
-	if s.projection != nil {
+	private := len(owned) == len(s.Items) && &owned[0] == s.tailBase
+	// A caller without the actor's fixed policy can change visibility
+	// independently of the records.
+	if !private && s.projection != nil {
+		if s.tailFiltered {
+			return false
+		}
 		for _, records := range [][]record{s.records, s.live} {
 			for i := range records {
 				rec := &records[i]
@@ -62,13 +82,29 @@ func (s *State) appendTailDelta(u assistantUpdate) bool {
 		}
 	}
 
+	// Empty text has no projected item yet. Its first delta needs a full projection.
+	switch {
+	case u.Type == "text_delta" && block.Type == "text" && block.Text != "":
+		block.Text = s.appendDelta(block.Text, u.Delta)
+		next.item.Text = block.Text
+		change.Text = u.Delta
+	case u.Type == "thinking_delta" && block.Type == "thinking":
+		block.Thinking = s.appendDelta(block.Thinking, u.Delta)
+		next.item.Thinking = block.Thinking
+		change.Thinking = u.Delta
+	default:
+		return false
+	}
 	r.msg.stream = slices.Clone(r.msg.stream)
 	r.msg.stream[u.ContentIndex] = block
 	r.projection = &recordProjection{visible: true, blocks: slices.Clone(p.blocks)}
 	r.projection.blocks[len(p.blocks)-1] = next
-	s.Items = slices.Clone(s.Items)
+	if !private {
+		*change = ItemChange{Unchanged: s.Items[:last:last]}
+		s.Items = slices.Clone(s.Items)
+		s.tailBase = &s.Items[0]
+	}
 	s.Items[last].Text, s.Items[last].Thinking = next.item.Text, next.item.Thinking
-	s.tailBase = &s.Items[0]
 	return true
 }
 

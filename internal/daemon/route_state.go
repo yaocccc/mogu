@@ -125,7 +125,7 @@ func (h *handle) routePresentation() (string, []string) {
 			return "blocked", nil
 		}
 	}
-	if !h.routeAdmissionBusy() && len(r.queue) == 0 || len(r.queue) < maxQueuedInputs && r.queueBytes < sessionQueueBytes && h.s.queueMemory.Load() < serverQueueBytes {
+	if !h.routeAdmissionBusy() && len(r.queue) == 0 || r.fitsQueue(1, 1) && h.s.queueMemory.Load() < serverQueueBytes {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {

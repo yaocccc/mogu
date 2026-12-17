@@ -25,6 +25,8 @@ func Lock(ctx context.Context, f *os.File) error {
 	return ctx.Err()
 }
 
+const preferenceLockWait = 2 * time.Second
+
 // LockFor waits for a preferences lock. Take a final nonblocking attempt
 // at the deadline so callers see the original OS error on contention.
 func LockFor(f *os.File, wait time.Duration) error {

@@ -53,6 +53,46 @@ func TestTranscriptMessageTargets(t *testing.T) {
 	}
 }
 
+func TestMessageTargetsRespectHardBreaks(t *testing.T) {
+	const first, second = "src/main", "/file.go"
+	const joined = first + second
+	const split = first + "\n" + second
+	for _, tc := range []struct {
+		source     string
+		rows, want []string
+	}{
+		{split + "\n\n" + joined, []string{first, second, "", joined}, []string{first, second, "", joined}},
+		{split + "\n\n" + joined, []string{first, second, "", first, second}, []string{first, second, "", joined, joined}},
+		{joined + "\n\n" + split, []string{first, second, "", first, second}, []string{joined, joined, "", first, second}},
+		{"see\n" + joined + "\n\n" + split, []string{"see", joined, "", first, second}, []string{"", joined, "", first, second}},
+	} {
+		_, targets := messageRows(tc.source, tc.rows, nil)
+		d := Document{messageTargets: targets}
+		for y, want := range tc.want {
+			for x := range tc.rows[y] {
+				if hit, ok := d.MessageTargetAt(y, x); ok != (want != "") || hit.Text != want {
+					t.Fatalf("%q row %d cell %d: got %q, want %q", tc.source, y, x, hit.Text, want)
+				}
+			}
+		}
+	}
+}
+
+func TestWrappedMessageTargetPrefersCompletePath(t *testing.T) {
+	const short = "src/main"
+	const long = short + "/文件.go"
+	rows := []string{short, "other.go", "", short, "/文件", ".go", "!", "", short, "/文件.go", "other.go"}
+	_, targets := messageRows(short+"\nother.go\n\n"+long+"!\n\n"+long+"\nother.go", rows, nil)
+	d := Document{messageTargets: targets}
+	for y, want := range []string{short, "other.go", "", long, long, long, "", "", long, long, "other.go"} {
+		for x := range ansi.StringWidth(rows[y]) {
+			if hit, ok := d.MessageTargetAt(y, x); ok != (want != "") || hit.Text != want {
+				t.Errorf("row %d cell %d: got %q, want %q", y, x, hit.Text, want)
+			}
+		}
+	}
+}
+
 func TestMessageTargetDisallowsTerminalCommands(t *testing.T) {
 	d := Transcript([]view.Item{{ID: "u", Role: "user", Text: "[no](javascript:alert) or \x1b]8;;https://example.org\aordinary label\x1b]8;;\a"}}, testTheme(), Options{Width: 80})
 	require.That(t, len(d.messageTargets) == 0 && !strings.Contains(d.FullText(), "\x1b]8;"), "unsafe or source-provided OSC link survived")

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // Point is the grapheme under one cell of the visible text area, as a
@@ -36,14 +36,21 @@ func (m *Editor) rowBounds(y int) (row, start, end int, line string) {
 // PointAt maps cell (x, y) of the visible text area, relative to its top-left
 // cell, to the grapheme there. Coordinates are clamped to the area.
 func (m *Editor) PointAt(x, y int) Point {
+	x = max(0, x)
 	y = min(max(0, y), max(0, m.Area.Height()-1))
 	row, start, end, line := m.rowBounds(y)
-	col := m.Area.PositionAt(max(0, x), y).Col
-	if col < start || col >= end {
-		return Point{row, end, end}
+	// PositionAt sums individual rune widths, overcounting joined emoji.
+	g := uniseg.NewGraphemes(line[byteIndex(line, start):byteIndex(line, end)])
+	col := start
+	for g.Next() {
+		x -= g.Width()
+		if x < 0 {
+			lo, hi := graphemeAt(line, col)
+			return Point{row, lo, hi}
+		}
+		col += utf8.RuneCountInString(g.Str())
 	}
-	lo, hi := graphemeAt(line, col)
-	return Point{row, lo, hi}
+	return Point{row, end, end}
 }
 
 // order returns the selection's start and end covering both points.
@@ -90,13 +97,8 @@ func (m *Editor) SelectedCells(y int, a, b Point) (lo, hi int, ok bool) {
 	if from >= to {
 		return 0, 0, false
 	}
-	for _, r := range line[byteIndex(line, start):byteIndex(line, to)] {
-		w := ansi.StringWidth(string(r))
-		if start < from {
-			lo += w
-		}
-		hi += w
-		start++
-	}
+	visible := line[byteIndex(line, start):byteIndex(line, to)]
+	lo = uniseg.StringWidth(visible[:byteIndex(visible, from-start)])
+	hi = uniseg.StringWidth(visible)
 	return lo, hi, hi > lo
 }

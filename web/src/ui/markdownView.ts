@@ -1,5 +1,4 @@
 import { renderMarkdown } from '@/lib/markdown'
-import { remember } from '@/lib/recent'
 import { t } from '@/lib/i18n'
 import { copy } from '@/stores/ui'
 
@@ -18,18 +17,39 @@ interface Entry {
 
 const cache = new Map<string, Entry>()
 const LIMIT = 3000
+// Budget the source and highlighted HTML as UTF-16, not just the entry count.
+const MAX_BYTES = 16 * 1024 * 1024
+let bytes = 0
+
+function size(entry: Entry) {
+  return 2 * (entry.src.length + entry.html.length)
+}
 
 /** Renders count, for tests and the e2e timing report. */
 export const markdownStats = { renders: 0 }
 
 export function cachedMarkdown(id: string, src: string, version = 0, previewFiles = false): string {
   const key = (previewFiles ? 'files:' : 'text:') + id
-  let entry = cache.get(key)
-  if (!entry || entry.src !== src || entry.version !== version) {
-    markdownStats.renders++
-    entry = { src, version, html: renderMarkdown(src, previewFiles) }
+  const old = cache.get(key)
+  if (old) {
+    cache.delete(key)
+    if (old.src === src && old.version === version) {
+      cache.set(key, old)
+      return old.html
+    }
+    bytes -= size(old)
   }
-  return remember(cache, key, entry, LIMIT).html
+  markdownStats.renders++
+  const entry = { src, version, html: renderMarkdown(src, previewFiles) }
+  if (size(entry) > MAX_BYTES) return entry.html
+  cache.set(key, entry)
+  bytes += size(entry)
+  while (cache.size > LIMIT || bytes > MAX_BYTES) {
+    const [first, evicted] = cache.entries().next().value!
+    cache.delete(first)
+    bytes -= size(evicted)
+  }
+  return entry.html
 }
 
 /** Milliseconds between renders of a streaming text of this length (0: next frame). */
@@ -57,7 +77,7 @@ const COPY_ATTR = 'data-code-copy'
  * The buttons are created with DOM calls (no HTML strings) and handled by
  * onCodeCopyClick on the container.
  */
-export function addCopyButtons(root: HTMLElement | null): void {
+export function addCopyButtons(root: HTMLElement | DocumentFragment | null): void {
   if (!root) return
   for (const pre of Array.from(root.querySelectorAll('pre'))) {
     if (pre.querySelector('[data-code-bar]')) continue

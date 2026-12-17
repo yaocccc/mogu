@@ -156,6 +156,24 @@ describe('polling', () => {
     p.start()
     expect(calls).toHaveLength(0)
   })
+
+  test('retries a local read timeout on the same connection and revision', async () => {
+    const { p, calls, timers, tick, flush } = harness('A')
+    p.start()
+    calls[0].resolve({ id: 'A', revision: 3, items: [item('a','partial')], busy: true, ended: false })
+    await flush()
+    tick()
+    calls[1].reject(new MoguError('unknown', 'deadline exceeded', {local:true}))
+    await flush()
+    expect(p.state.items[0].text).toBe('partial')
+    expect(timers).toHaveLength(1)
+    tick()
+    expect(calls[2].params).toEqual({session:'S1',id:'A',revision:3})
+    calls[2].resolve({id:'A',revision:4,items:[item('a','final')],busy:false,ended:true})
+    await flush()
+    expect(p.state.items[0].text).toBe('final')
+    expect(timers).toHaveLength(0)
+  })
 })
 
 describe('texts', () => {

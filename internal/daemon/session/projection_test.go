@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
+	"math/rand/v2"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +30,57 @@ func assertFreshProjection(t *testing.T, s *State) {
 	fresh.project()
 	if fresh.MessageCount != s.MessageCount || !reflect.DeepEqual(fresh.Items, s.Items) {
 		t.Fatalf("cached projection differs from fresh projection\ncached=%+v\nfresh=%+v", s.Items, fresh.Items)
+	}
+}
+
+func TestRunningToolTailMatchesFullProjection(t *testing.T) {
+	rng := rand.New(rand.NewPCG(19, 83))
+	const update = `{"type":"tool_execution_update","toolCallId":"x",`
+	fields := []string{
+		`"partialResult":{"content":[{"type":"text","text":"😀 hi"},{"type":"image"}]}`,
+		`"partialResult":{"details":{"n":1}}`, `"partialResult":{"details":null}`,
+		`"partialResult":{"content":null}`, `"partialResult":{}`, `"partialResult":null`,
+		`"args":{"path":"live"}`, `"args":null`, `"isError":false`, `"partialResult":{"isError":true}`,
+	}
+	for _, history := range []string{
+		`{"messages":[{"role":"user","content":"q"}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"original"}}]}]}`,
+	} {
+		var s State
+		require.NoError(t, s.LoadMessages([]byte(history)))
+		apply(&s, `{"type":"tool_execution_start","toolCallId":"x"}`)
+		checkpoint := s.SnapshotPreparation()
+		for i := range 100 {
+			events := make([]json.RawMessage, 1+rng.IntN(4))
+			for j := range events {
+				events[j] = json.RawMessage(update + fields[rng.IntN(len(fields))] + `}`)
+			}
+			old := s.Items
+			last := len(old) - 1
+			prev := old[last]
+			owned := old
+			if i%10 == 9 {
+				owned = nil
+			}
+			_, change := s.ApplyActorBatch(events, nil, time.Time{}, owned)
+			if owned != nil {
+				require.That(t, &old[0] == &s.Items[0] && len(change.Unchanged) == last && reflect.DeepEqual(change.Previous, &prev))
+			} else {
+				require.That(t, change.Previous == nil && &old[0] != &s.Items[0] && reflect.DeepEqual(old[last], prev))
+			}
+			assertFreshProjection(t, &s)
+		}
+		require.That(t, !checkpoint.base.tools["x"].HasResult && !checkpoint.base.Items[len(s.Items)-1].HasResult)
+		_, change := s.ApplyActorBatch([]json.RawMessage{
+			json.RawMessage(update + `"partialResult":{"content":"tail"}}`),
+			json.RawMessage(`{"type":"tool_execution_update","toolCallId":"other"}`),
+		}, nil, time.Time{}, s.Items)
+		require.That(t, change.Previous == nil && s.Items[len(s.Items)-1].ToolID == "other")
+		assertFreshProjection(t, &s)
+		s.WriterStopped()
+		s.ApplyActorBatch([]json.RawMessage{json.RawMessage(update + `"partialResult":{"content":"late"}}`)}, nil, time.Time{}, s.Items)
+		require.That(t, toolItem(t, &s, "x").Text == "tail" && !s.tools["x"].Running)
+		assertFreshProjection(t, &s)
 	}
 }
 

@@ -138,14 +138,23 @@ func sectionFoldsChanged(blocks []Block, before, after map[string]bool) bool {
 // theme and global presentation changes invalidate the cache. Per-ID fold
 // changes invalidate only their section. MessageCount is metadata.
 func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts Options) Document {
+	return c.transcript(items, theme, opts, false, nil)
+}
+
+func (c *TranscriptCache) sameLayout(theme config.Theme, opts Options) bool {
+	return c.opts.Tools == opts.Tools && c.theme == theme && c.opts.Width == opts.Width &&
+		c.opts.AssistantTitle == opts.AssistantTitle && c.opts.ShowThinking == opts.ShowThinking && c.opts.ExpandTools == opts.ExpandTools
+}
+
+func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts Options, sameFolds bool, prose *markdownPrefix) Document {
 	if opts.Width <= 0 {
 		*c = TranscriptCache{}
 		return Document{}
 	}
 	items = visibleItems(items, &opts)
 	previousFolds := c.opts.Expanded
-	foldsChanged := !maps.Equal(previousFolds, opts.Expanded)
-	if c.opts.Tools != opts.Tools || c.theme != theme || c.opts.Width != opts.Width || c.opts.AssistantTitle != opts.AssistantTitle || c.opts.ShowThinking != opts.ShowThinking || c.opts.ExpandTools != opts.ExpandTools {
+	foldsChanged := !sameFolds && !maps.Equal(previousFolds, opts.Expanded)
+	if !c.sameLayout(theme, opts) {
 		c.sections = nil
 	}
 	c.theme, c.opts = theme, opts
@@ -170,18 +179,24 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 				if rows, ok := used[key]; ok {
 					return rows
 				}
+				measure := compactRows
 				m, ok := section.markdown[key]
 				if !ok || (!compact && m.compactWidth != 0) {
 					if prepared := cold[key]; prepared != nil {
 						m = prepared.rows
 					} else {
-						m = markdown(body, width, theme, preserveLines).withTargets(body)
+						r := markdownRenderer{width: width, theme: theme, preserveLines: preserveLines}
+						if prose != nil && !preserveLines && body == chunk[len(chunk)-1].Text {
+							r.prefix = prose
+							measure = prose.compact
+						}
+						m = r.render(body).withTargets(body)
 					}
 				}
 				if compact && m.compactWidth == 0 && len(m.rows) > 1 {
 					// Cold results and previous cache snapshots are immutable.
 					m.rows = slices.Clone(m.rows)
-					m.compactWidth = compactRows(m.rows[:len(m.rows)-1]) + 4
+					m.compactWidth = measure(m.rows[:len(m.rows)-1]) + 4
 				}
 				used[key] = m
 				return m
@@ -234,21 +249,25 @@ func assemble(items []view.Item, count int, previous []cachedSection, render fun
 			continue
 		}
 		idx.append(doc.DocumentRows, lines)
-		out.messageTargets = appendMessageTargets(out.messageTargets, doc.messageTargets, lines, 0)
-		for _, row := range doc.ActivityRows {
-			out.ActivityRows = append(out.ActivityRows, row+lines)
-		}
-		for _, link := range doc.ImageLinks {
-			link.Row += lines
-			out.ImageLinks = append(out.ImageLinks, link)
-		}
-		out.Blocks = appendBlocks(out.Blocks, doc.Blocks, lines)
+		out.appendMetadata(doc, lines)
 		lines += doc.LineCount()
 	}
 	if lines > 0 {
 		out.DocumentRows = DocumentRows{idx}
 	}
 	return out, next
+}
+
+func (out *Document) appendMetadata(doc Document, lines int) {
+	out.messageTargets = appendMessageTargets(out.messageTargets, doc.messageTargets, lines, 0)
+	for _, row := range doc.ActivityRows {
+		out.ActivityRows = append(out.ActivityRows, row+lines)
+	}
+	for _, link := range doc.ImageLinks {
+		link.Row += lines
+		out.ImageLinks = append(out.ImageLinks, link)
+	}
+	out.Blocks = appendBlocks(out.Blocks, doc.Blocks, lines)
 }
 
 func appendBlocks(dst, src []Block, offset int) []Block {

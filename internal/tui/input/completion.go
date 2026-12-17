@@ -2,6 +2,12 @@ package input
 
 import "unicode/utf8"
 
+// ValueAndCursor takes one editor snapshot for both the draft and rune offset.
+func (m *Editor) ValueAndCursor() (string, int) {
+	s := m.snapshot()
+	return s.text, piEditorOffset(s)
+}
+
 // CursorOffset is a rune offset, independent of terminal cells and soft wraps.
 func (m *Editor) CursorOffset() int { return piEditorOffset(m.snapshot()) }
 

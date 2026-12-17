@@ -34,7 +34,7 @@ type rig struct {
 	root, home, cwd string
 }
 
-func setup(t *testing.T) *rig {
+func setup(t testing.TB) *rig {
 	t.Helper()
 	r, e := os.MkdirTemp("/tmp", "mogu-e2e.")
 	require.NoError(t, e)
@@ -57,13 +57,13 @@ func openConfigured(t *testing.T, config string) (*rig, *binding) {
 	return r, r.open(t, nil)
 }
 
-func (r *rig) config(t *testing.T, s string) {
+func (r *rig) config(t testing.TB, s string) {
 	t.Helper()
 	path := filepath.Join(r.home, "fixture.json")
 	require.NoError(t, os.WriteFile(path+".new", []byte(s), 0600))
 	require.NoError(t, os.Rename(path+".new", path))
 }
-func (r *rig) open(t *testing.T, k *driver.NativeKey) *binding {
+func (r *rig) open(t testing.TB, k *driver.NativeKey) *binding {
 	t.Helper()
 	b, e := r.d.Open(t.Context(), driver.OpenRequest{Epoch: 3, CWD: r.cwd, Resume: k})
 	require.NoError(t, e)

@@ -6,17 +6,16 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Host-initiated pairing (Sunshine/Moonlight style, started on the host):
@@ -97,23 +96,6 @@ func newPairing(stateDir string) (*pairing, error) {
 		return nil, err
 	}
 	return p, nil
-}
-
-// save writes the device list atomically with mode 0600. Called under mu.
-func (p *pairing) save(devices []deviceRecord) error {
-	if p.path == "" {
-		return nil
-	}
-	if devices == nil {
-		devices = []deviceRecord{}
-	}
-	data, err := json.MarshalIndent(struct {
-		Devices []deviceRecord `json:"devices"`
-	}{devices}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return statefile.WriteOptions{Pattern: ".devices-*.tmp", ExactMode: true, Sync: true}.Write(p.path, append(data, '\n'))
 }
 
 func credentialHash(credential string) [32]byte { return sha256.Sum256([]byte(credential)) }
@@ -345,7 +327,7 @@ func (p *pairing) approve(check, window string) (proto.PairedDevice, error) {
 	credential := proto.DeviceCredentialPrefix + base64.RawURLEncoding.EncodeToString(secret)
 	sum := credentialHash(credential)
 	rec := deviceRecord{ID: hex.EncodeToString(idBytes), Label: w.pending.label, Hash: hex.EncodeToString(sum[:]), Created: p.now().UnixMilli()}
-	devices := append(append([]deviceRecord(nil), p.devices...), rec)
+	devices := slices.Concat(p.devices, []deviceRecord{rec})
 	if err := p.save(devices); err != nil {
 		p.closeWindowLocked()
 		return proto.PairedDevice{}, errors.New("cannot save paired devices")
@@ -381,7 +363,7 @@ func (p *pairing) revoke(id string) error {
 	if i < 0 {
 		return errPairUnknown
 	}
-	devices := append(append([]deviceRecord(nil), p.devices[:i]...), p.devices[i+1:]...)
+	devices := slices.Concat(p.devices[:i], p.devices[i+1:])
 	if err := p.save(devices); err != nil {
 		return errors.New("cannot save paired devices")
 	}

@@ -195,34 +195,40 @@ func (c *Client) readLoop() {
 			c.cancel(err)
 			return
 		}
-		msg := Message{Frame: f}
-		var waiter pending
-		if f.Event == "" {
-			c.mu.Lock()
-			p, ok := c.pending[f.ID]
-			delete(c.pending, f.ID)
-			c.mu.Unlock()
-			if !ok {
-				continue
-			}
-			waiter = p
-			msg.Tag = p.tag
-			if p.tag == nil {
-				p.reply <- f
-				continue
-			}
-		}
-		select {
-		case c.events <- msg:
-			if waiter.reply != nil {
-				waiter.reply <- f
-			}
-		default:
+		if !c.deliver(f) {
 			c.cancel(errors.New("client event queue full; reconnect to resynchronize"))
 			return
 		}
 	}
 }
+
+// Publish an ordered response and notify its waiter under the same lock
+// used by cancellation. Neither send can block: each reply has one slot.
+func (c *Client) deliver(f proto.Frame) bool {
+	var p pending
+	if f.Event == "" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		var ok bool
+		p, ok = c.pending[f.ID]
+		if !ok {
+			return true
+		}
+		delete(c.pending, f.ID)
+	}
+	if f.Event != "" || p.tag != nil {
+		select {
+		case c.events <- Message{Frame: f, Tag: p.tag}:
+		default:
+			return false
+		}
+	}
+	if p.reply != nil {
+		p.reply <- f
+	}
+	return true
+}
+
 func (c *Client) request(ctx context.Context, method string, params, tag any) (proto.Frame, error) {
 	var zero proto.Frame
 	if err := c.Err(); err != nil {
@@ -241,27 +247,31 @@ func (c *Client) request(ctx context.Context, method string, params, tag any) (p
 	id := c.next
 	c.pending[id] = p
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	select {
 	case <-ctx.Done():
-		return zero, ctx.Err()
+		err = ctx.Err()
 	case <-c.Done():
-		return zero, c.Err()
+		err = c.Err()
 	case c.writes <- outbound{ctx: ctx, frame: proto.Frame{ID: id, Method: method, Params: raw}}:
-	}
-	select {
-	case r := <-p.reply:
-		return r, nil
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case <-c.Done():
-		// A peer may close immediately after a final complete response.
 		select {
 		case r := <-p.reply:
 			return r, nil
-		default:
-			return zero, c.Err()
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-c.Done():
+			err = c.Err()
 		}
+	}
+	// Cancellation wins only if the reader has not claimed this ID. Once
+	// removed, no late response can appear in Events.
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
+	select {
+	case r := <-p.reply:
+		return r, nil
+	default:
+		return zero, err
 	}
 }
 

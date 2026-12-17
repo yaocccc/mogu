@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -100,7 +99,8 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
-					if ev.TurnID == "" && w.Source().Key.Kind == "pi" && (h.routes.sending != nil || len(h.routes.turns[""]) > 0) {
+					if ev.TurnID == "" && ev.Source.Key.Kind == "pi" &&
+						(h.routes.sending != nil || len(h.routes.turns[""]) > 0 || h.routes.acceptedFor(w, "")) {
 						h.routes.unkeyedStarted = true
 					}
 				case driver.TurnEnded:
@@ -129,17 +129,16 @@ func (h *handle) watchRoute(w *execution.Session) {
 						return
 					} // never publish a raw transfer echo
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {
-						n := slices.IndexFunc(h.state.Items, func(i session.Item) bool { return i.ID == ev.ItemID })
-						if n < 0 {
-							h.state.Items = append(h.state.Items, session.Item{ID: ev.ItemID, Role: "assistant", Text: ev.Text})
-						} else {
-							if n < h.routes.stableN || h.state.Items[n].Role != "assistant" {
+						i := streamIndex(h.state.Items, ev.ItemID)
+						v := session.Item{ID: ev.ItemID, Role: "assistant"}
+						if i < len(h.state.Items) {
+							v = h.state.Items[i]
+							if i < h.routes.stableN || v.Role != "assistant" {
 								return
 							}
-							h.state.Items = slices.Clone(h.state.Items)
-							h.state.Items[n].Text = ev.Text
 						}
-						h.publish()
+						v.Text = ev.Text
+						h.publishStreamItem(i, v)
 					}
 				case driver.BindingExited, driver.BindingError:
 					h.dropRouteDialogs(w)

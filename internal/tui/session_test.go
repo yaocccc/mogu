@@ -40,6 +40,35 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	require.That(t, m.sid() == "b" && m.current().editor.Value() == "beta" && m.byHandle("a") == nil, "close broke other tab")
 }
 
+func TestTranscriptCoalescedPatchPrefix(t *testing.T) {
+	m, d := modelFixture(t)
+	tab := focusLive(t, m, d, "a")
+	tab.snapshot.ItemBase = 10
+	tab.snapshot.Items = []view.Item{
+		{ID: "q", Role: "user", Text: "question"},
+		{ID: "a", Role: "assistant", Text: "first"},
+		{ID: "u", Role: "user", Text: "next"},
+		{ID: "b", Role: "assistant", Text: "reply"},
+	}
+	tab.dirty = true
+	mustContain(t, m, "question", "reply")
+	patch := func(p proto.Patch) {
+		p.Session, p.Revision = tab.session, tab.snapshot.Revision+1
+		event(m, proto.EventSessionPatch, p)
+	}
+	patch(proto.Patch{Deltas: []proto.ItemDelta{{Index: 13, ID: "b", Text: "-one"}}})
+	require.That(t, tab.patchPrefix == 3)
+	mustContain(t, m, "reply-one")
+	patch(proto.Patch{Deltas: []proto.ItemDelta{{Index: 11, ID: "a", Text: "-updated"}}})
+	patch(proto.Patch{Items: &proto.ItemsPatch{Start: 13, Items: []view.Item{{ID: "b", Role: "assistant", Text: "replacement"}}}})
+	require.That(t, tab.patchPrefix == 1)
+	mustContain(t, m, "first-updated", "replacement")
+	patch(proto.Patch{Items: &proto.ItemsPatch{Start: 13, Items: []view.Item{{ID: "b", Role: "assistant", SegmentID: "seg", Source: "source-label", Text: "new"}}}})
+	mustContain(t, m, "source-label")
+	patch(proto.Patch{Deltas: []proto.ItemDelta{{Index: 13, ID: "b", Text: "-delta"}}})
+	mustContain(t, m, "source-label", "new-delta")
+}
+
 func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")

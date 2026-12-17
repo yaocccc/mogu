@@ -47,7 +47,11 @@ func TestDaemonTokensRefuseUnsafeFiles(t *testing.T) {
 	check("directory")
 	// Malformed content.
 	require.NoError(t, os.Remove(path))
-	for _, bad := range []string{`{"ws://h/ws":`, `{"http://x":"t"}`, `{"ws://h/ws":"bad token"}`, `["t"]`} {
+	for _, bad := range []string{
+		`{"ws://h/ws":`, `{"http://x":"t"}`, `{"ws://h/ws":"bad token"}`, `["t"]`,
+		`null`, `{} {}`, `{"ws://h/ws":"fixture"} garbage`, `{"ws://h":"first","ws://h/ws":"second"}`,
+		`{"ws://h":"first","ws://h":"second"}`,
+	} {
 		require.NoError(t, os.WriteFile(path, []byte(bad), 0o600))
 		check(bad)
 		if data, _ := os.ReadFile(path); string(data) != bad {

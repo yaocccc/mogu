@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,12 +21,61 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+type foreignDirectory struct{ os.FileInfo }
+
+func (s foreignDirectory) Sys() any {
+	stat := *s.FileInfo.Sys().(*syscall.Stat_t)
+	stat.Uid++
+	return &stat
+}
+
+func TestPrivateStateDirectoryOwner(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	st, err := os.Lstat(dir)
+	require.NoError(t, err)
+	require.That(t, privateStateDir(st) && !privateStateDir(foreignDirectory{st}), "directory ownership was ignored")
+}
+
 func TestSignalHelper(t *testing.T) {
-	if os.Getenv("MOGU_DAEMON_TEST_PROCESS") != "yes" {
+	switch os.Getenv("MOGU_DAEMON_TEST_PROCESS") {
+	case "yes":
+		os.Args = []string{"mogud", "--listen", "127.0.0.1:0"}
+	case "init":
+		os.Args = []string{"mogud", "init"}
+	default:
 		return
 	}
-	os.Args = []string{"mogud", "--listen", "127.0.0.1:0"}
 	main()
+}
+
+func TestInitInterruptAtPrompt(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			home := t.TempDir()
+			state := filepath.Join(home, "state")
+			t.Setenv("HOME", home)
+			t.Setenv(proto.EnvStateDir, state)
+			t.Setenv("MOGU_DAEMON_TEST_PROCESS", "init")
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSignalHelper$")
+			in, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			defer in.Close()
+			out, err := cmd.StderrPipe()
+			require.NoError(t, err)
+			require.NoError(t, cmd.Start())
+			_, err = bufio.NewReader(out).ReadString(':')
+			require.NoError(t, err)
+			require.NoError(t, cmd.Process.Signal(sig))
+			err = cmd.Wait()
+			require.That(t, ctx.Err() == nil && err != nil && cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() == sig, "init did not exit on signal", sig, err)
+			initAssertMissing(t, state)
+		})
+	}
 }
 func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	home := t.TempDir()

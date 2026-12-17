@@ -116,6 +116,27 @@ func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 	return operation(s.db.QueryRowContext(ctx, operationByID, id))
 }
 
+func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
+	return prev.Kind == "submit" && prev.SubmittedID() == op.LogicalID && prev.Route == op.Route &&
+		prev.Thinking == op.Thinking && prev.Intent == op.Intent && prev.Version == op.Version && hmac.Equal(sum, digest)
+}
+
+// LookupSubmission authenticates a replay without opening a write transaction.
+// A later shared selection must not change the original thinking level.
+func (s *Store) LookupSubmission(ctx context.Context, op Operation, fingerprint []byte) (Operation, error) {
+	prev, sum, err := scanOperation(s.db.QueryRowContext(ctx, operationByID, op.ID))
+	if err != nil {
+		return Operation{}, err
+	}
+	if !op.LocalRoute {
+		op.Thinking = prev.Thinking
+	}
+	if !prev.matchesSubmit(op, sum, s.Digest(fingerprint)) {
+		return Operation{}, ErrConflict
+	}
+	return prev, nil
+}
+
 // RegisterOperation checks idempotency *before* mutable preconditions. The
 // actor supplies the same canonical payload on retries. Neither the payload
 // nor an unkeyed digest of it may cross the SQL boundary.
@@ -135,8 +156,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 	err := s.write(ctx, func(tx *writeTx) error {
 		prev, sum, err := scanOperation(tx.raw.QueryRowContext(ctx, operationByID, op.ID))
 		if err == nil {
-			if prev.Kind != op.Kind || prev.SubmittedID() != op.LogicalID || prev.Route != op.Route ||
-				prev.Thinking != op.Thinking || prev.Intent != op.Intent || prev.Version != op.Version || !hmac.Equal(sum, digest) {
+			if !prev.matchesSubmit(op, sum, digest) {
 				return ErrConflict
 			}
 			saved = prev

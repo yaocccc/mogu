@@ -93,8 +93,12 @@ func (c *contextCache) load(dir string) {
 }
 
 func (c *contextCache) save(dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if dir == "" || !c.dirty {
 		return
 	}
-	_ = statefile.Encode(context.Background(), filepath.Join(dir, contextCacheFile), ".context-*.tmp", c.rows)
+	if statefile.Encode(context.Background(), filepath.Join(dir, contextCacheFile), ".context-*.tmp", c.rows) == nil {
+		c.dirty = false
+	}
 }

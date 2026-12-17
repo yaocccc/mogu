@@ -80,6 +80,19 @@ func TestReplayIncompleteAndInvalid(t *testing.T) {
 	}
 }
 
+func TestReplayRetriesTransientReadFromLastGoodBatch(t *testing.T) {
+	for _, err := range []error{context.DeadlineExceeded, &rpc.ExtensionError{Code: "transcript-read-failed", Message: "temporary"}} {
+		var r Replay
+		r.Apply(ReplayRead{Batch: Batch{Reset: true, Records: records(header, start, user)}})
+		before := text(&r)
+		r.Apply(ReplayRead{Err: err})
+		require.That(t, !r.Stopped && r.Incomplete && errors.Is(r.Err, err) && text(&r) == before, "temporary read error ended the recording")
+		r.Apply(ReplayRead{Batch: Batch{Records: records(reply, end)}})
+		require.That(t, r.Stopped && !r.Incomplete && r.Err == nil && r.Status == "completed")
+		require.That(t, strings.Contains(text(&r), "CHILD_DONE") && strings.Count(text(&r), "CHILD_PROMPT") == 1)
+	}
+}
+
 func TestEventBatchCoalescesDeltas(t *testing.T) {
 	out := eventBatch(records(start, delta("a"), delta("b"), delta("c"), user, delta("d")))
 	require.Thatf(t, len(out) == 4 && strings.Contains(string(out[1]), `"delta":"abc"`) && string(out[3]) == delta("d"), "%s", out)

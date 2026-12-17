@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,11 +56,15 @@ var shareInvite = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // pairArg reports whether a top-level argument selects the waiting pairing
 // mode ("mogud --pair").
 func pairArg(a string) bool {
-	switch a {
-	case "--pair", "-pair", "--pair=true", "-pair=true":
+	name, value, explicit := strings.Cut(a, "=")
+	if name != "-pair" && name != "--pair" {
+		return false
+	}
+	if !explicit {
 		return true
 	}
-	return false
+	enabled, err := strconv.ParseBool(value)
+	return err == nil && enabled
 }
 
 // keySource delivers terminal input without a background reader: wait
@@ -78,7 +83,9 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	public := flags.String("public-url", "", "address devices reach mogud at (wss://, or ws:// on loopback or private IPv4)")
 	web := flags.String("web-url", "", "WebUI address (https://, or http:// on loopback or private IPv4)")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairWaitUsage) }
-	if err := flags.Parse(args); err != nil {
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {

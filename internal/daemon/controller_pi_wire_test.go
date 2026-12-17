@@ -106,11 +106,21 @@ func TestControllerPiSettlement(t *testing.T) {
 	e.await(t, "run", "completed")
 	e.await(t, "dependent", "completed")
 }
+
+// A new writer can acknowledge the prompt before the binding's asynchronous
+// directory and delivery checks have published its available intents.
+func (e edgeFixture) activePiMeta(h string) proto.SessionMeta {
+	e.w.t.Helper()
+	m := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Intents) > 0 }).Meta
+	require.That(e.w.t, slices.Equal(m.Intents, []string{"next", "steer"}), m.Intents)
+	return m
+}
+
 func TestControllerPiSteerPendingIdle(t *testing.T) {
 	e, m := controllerPi(t)
 	h, v := m.Session, m.SelectionVersion
 	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
-	require.That(t, slices.Equal(e.w.snapshot(h).Meta.Intents, []string{"next", "steer"}), "missing active steer")
+	e.activePiMeta(h)
 	pid, _ := e.piCalls(t)
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
@@ -138,8 +148,7 @@ func TestControllerPiAbortQueue(t *testing.T) {
 	t.Setenv("MOGU_TEST_BRIDGE", "") // idle falls back to pendingMessageCount
 	h, v := m.Session, m.SelectionVersion
 	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
-	meta := e.w.snapshot(h).Meta
-	require.That(t, slices.Equal(meta.Intents, []string{"next", "steer"}), meta.Intents)
+	meta := e.activePiMeta(h)
 	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "later", Intent: "followUp", Text: "unrecoverable"}
 	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
 	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "unsupported_intent", er)

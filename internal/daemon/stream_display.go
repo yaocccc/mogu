@@ -32,6 +32,65 @@ type routeStream struct {
 	outputChars    int
 }
 
+const (
+	streamRows  = 256
+	streamBytes = 4 << 20
+)
+
+// Make space in the provisional tail. Trim several rows at a time to avoid
+// resetting a paged subscriber on every new item. Prefer keeping user input
+// and tools still running. Native history replaces this window at settlement.
+func (h *handle) trimStream(id string, cost int, adding bool) {
+	s := &h.routes.stream
+	remove := 0
+	if adding && len(s.rows) >= streamRows {
+		remove = streamRows / 4
+	}
+	dropped := make(map[string]bool)
+	for _, force := range []bool{false, true} {
+		s.rows = slices.DeleteFunc(s.rows, func(row driver.Event) bool {
+			if row.ItemID == id || remove <= 0 && s.bytes+cost <= streamBytes {
+				return false
+			}
+			if !force && (row.Kind == driver.UserUpdated || row.Kind == driver.ToolUpdated && !row.Display.Finished) {
+				return false
+			}
+			key := row.ItemID
+			if h.segmented() {
+				key = timelineID(h.routes.displaySegment, "item", key)
+			}
+			dropped[key] = true
+			s.bytes -= displayBytes(row)
+			remove--
+			return true
+		})
+		if (!adding || len(s.rows) < streamRows) && s.bytes+cost <= streamBytes {
+			break
+		}
+		remove = 1 // only displace protected items as needed
+	}
+	if !h.canDisplay() {
+		return
+	}
+	// Never remove a verified item, even if its ID is also in a replay.
+	items := h.state.Items
+	base := h.routes.stableN
+	if h.segmented() {
+		base = h.streamBase()
+	}
+	for i := base; i < len(items); i++ {
+		if items[i].MessageIndex != 0 || !dropped[items[i].ID] {
+			continue
+		}
+		h.detachStreamItems(i, 0)
+		tail := slices.DeleteFunc(h.state.Items[i:], func(it session.Item) bool {
+			return it.MessageIndex == 0 && dropped[it.ID]
+		})
+		h.state.Items = h.state.Items[:i+len(tail)]
+		break
+	}
+}
+
 // Start only after a correlated acceptance. Steers share the original
 // turn's clock. The actor owns the same working line as the Pi projection.
 func (h *handle) beginRouteWork(turn string) {
@@ -70,10 +129,7 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 	if !h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil {
 		// A native ACK can precede a successful receipt write. Buffer only
 		// that turn; trackAccepted still grants display after the retry.
-		d := h.routes.acceptedDebt
-		if e.Source.Key.Kind != "codex" || d == nil || d.waiting || d.lost || d.writer != w ||
-			d.epoch != h.routes.epoch || d.epoch != e.Source.Epoch || d.key != e.Source.Key ||
-			d.receipt.State != driver.Accepted || d.receipt.TurnID != e.TurnID {
+		if e.Source.Key.Kind != "codex" || !h.routes.acceptedFor(w, e.TurnID) {
 			return
 		}
 	}
@@ -101,8 +157,10 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		if e.ItemID == "" || e.Kind == driver.ToolUpdated && d.ToolName == "" {
 			return
 		}
-		i := slices.IndexFunc(s.rows, func(prior driver.Event) bool { return e.ItemID == prior.ItemID })
-		cost := displayBytes(e)
+		matches := func(prior driver.Event) bool { return e.ItemID == prior.ItemID }
+		i := slices.IndexFunc(s.rows, matches)
+		size := displayBytes(e)
+		cost := size
 		if i >= 0 {
 			if e.Kind != s.rows[i].Kind {
 				return
@@ -114,12 +172,18 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		if e.Kind == driver.MessageUpdated && len(d.Questions) > 0 && len(s.questions) < 16 {
 			s.questions = append(s.questions, d.Questions)
 		}
-		if s.bytes+cost > 4<<20 || i < 0 && len(s.rows) >= 256 {
-			if len(s.questions) > 0 && h.canDisplay() {
-				h.flushQuestions()
-				h.publish()
+		if s.bytes+cost > streamBytes || i < 0 && len(s.rows) >= streamRows {
+			if size > streamBytes || len(d.Questions) > 0 {
+				if len(s.questions) > 0 && h.canDisplay() {
+					h.flushQuestions()
+					h.publish()
+				}
+				return
 			}
-			return
+			h.trimStream(e.ItemID, cost, i < 0)
+			if i >= 0 {
+				i = slices.IndexFunc(s.rows, matches)
+			}
 		}
 		// Before native usage arrives, estimate only visible assistant text.
 		// Count the added suffix on deltas and replace the old contribution
@@ -149,11 +213,13 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		if e.Kind == driver.StatsUpdated || e.Kind == driver.MessageUpdated {
 			h.streamStats()
 		}
-		var unchanged []session.Item
 		if e.Kind != driver.StatsUpdated {
-			unchanged = h.streamItem(e)
+			if i, v := h.streamItem(e); i >= 0 {
+				h.publishStreamItem(i, v)
+				return
+			}
 		}
-		h.publishAfter(unchanged)
+		h.publish()
 	}
 }
 
@@ -213,8 +279,24 @@ func (h *handle) replayDisplay() {
 	if h.hasDisplayTurn(s.source, s.turn) {
 		h.flushQuestions()
 		h.streamStats()
-		for _, e := range s.rows {
-			h.streamItem(e)
+		for n, e := range s.rows {
+			i, v := h.streamItem(e)
+			if i < 0 {
+				continue
+			}
+			if i == len(h.state.Items) {
+				if i == cap(h.state.Items) {
+					h.state.Items = slices.Grow(h.state.Items, len(s.rows)-n)
+				}
+				h.state.Items = append(h.state.Items, v)
+				continue
+			}
+			prev := &h.state.Items[i]
+			if prev.Text == v.Text && prev.Thinking == v.Thinking && sameNonText(prev, &v) {
+				continue
+			}
+			h.detachStreamItems(i, len(s.rows)-n-1)
+			h.state.Items[i] = v
 		}
 		s.endReplayed = s.ended
 	}
@@ -268,11 +350,27 @@ func (h *handle) streamStats() {
 	}
 }
 
-// Return the unchanged prefix for an immediate publish. Buffered replay
-// can touch several rows and always diffs the full projection.
-func (h *handle) streamItem(e driver.Event) []session.Item {
+func (h *handle) streamBase() int {
+	if h.segmented() && h.routes.prefix != nil {
+		return len(h.routes.prefix.items)
+	}
+	return 0
+}
+
+// New IDs must still be checked against verified history before appending.
+func streamIndex(items []session.Item, id string) int {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].ID == id {
+			return i
+		}
+	}
+	return len(items)
+}
+
+// A negative index rejects the row; len(Items) appends a new one.
+func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 	if len(e.Display.Questions) > 0 && e.Text == "" {
-		return nil
+		return -1, session.Item{}
 	}
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
@@ -302,34 +400,53 @@ func (h *handle) streamItem(e driver.Event) []session.Item {
 			v.ToolID = timelineID(v.SegmentID, "tool", v.ToolID)
 		}
 	}
-	base := 0
-	if h.segmented() && h.routes.prefix != nil {
-		base = len(h.routes.prefix.items)
-	}
+	base := h.streamBase()
 	items := h.state.Items
 	if base > len(items) {
-		return nil
+		return -1, v
 	}
-	i := base
-	for i < len(items) && items[i].ID != v.ID {
-		i++
-	}
+	i := base + streamIndex(items[base:], v.ID)
 	if i == len(items) {
-		h.state.Items = append(items, v)
-		return items
+		return i, v
 	}
 	if !h.segmented() && i < h.routes.stableN {
-		return nil
+		return -1, v
 	}
 	prev := &items[i]
 	if prev.Role != v.Role || prev.SegmentID != v.SegmentID || prev.ToolID != v.ToolID {
-		return nil
+		return -1, v
 	}
 	v.MessageIndex = prev.MessageIndex
 	if v.Arguments == nil {
 		v.Arguments = prev.Arguments
 	}
-	h.state.Items = slices.Clone(items)
-	h.state.Items[i] = v
-	return items[:i]
+	return i, v
+}
+
+// Deferred edits need the original projection for diffItems. Once detached,
+// the rest of a replay can write directly, including any new rows.
+func (h *handle) detachStreamItems(i, extra int) {
+	items, old := h.state.Items, h.snapshot.Items
+	if i < len(old) && &items[0] == &old[0] {
+		h.state.Items = make([]session.Item, len(items), len(items)+extra)
+		copy(h.state.Items, items)
+	}
+}
+
+func (h *handle) publishStreamItem(i int, v session.Item) {
+	items, old := h.state.Items, h.snapshot.Items
+	change := session.ItemChange{Unchanged: items[:i]}
+	if i == len(items) {
+		h.state.Items = append(items, v)
+	} else if !h.snapshotShared && len(items) == len(old) && &items[0] == &old[0] {
+		// Only the actor sees this projection. Preserve the changed slot
+		// for the patch rather than copying the entire transcript.
+		prev := items[i]
+		items[i] = v
+		change.Previous = &prev
+	} else {
+		h.detachStreamItems(i, 0)
+		h.state.Items[i] = v
+	}
+	h.publishAfter(change)
 }

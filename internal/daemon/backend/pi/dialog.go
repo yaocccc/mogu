@@ -20,11 +20,14 @@ func dialogRequest(d *proto.Dialog, turn string) driver.Event {
 	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message, Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options, TimeoutMS: d.TimeoutMS}}
 }
 
+const maxDialogTimeoutMS = int64(30 * 24 * time.Hour / time.Millisecond)
+
 type pendingDialog struct {
 	native     proto.Dialog
 	end        driver.Event
 	deadline   time.Time
 	cancelOnly bool
+	settled    bool
 	timer      *time.Timer
 }
 type dialogSet struct {
@@ -56,7 +59,7 @@ func (b *binding) endedDialog(end driver.Event) {
 	case <-b.joined:
 	}
 }
-func (b *binding) track(e driver.Event) bool {
+func (b *binding) track(e driver.Event, settled bool) bool {
 	s := &b.dialogs
 	s.Lock()
 	defer s.Unlock()
@@ -71,9 +74,10 @@ func (b *binding) track(e driver.Event) bool {
 		return false
 	}
 	p := &pendingDialog{native: proto.Dialog{ID: e.ItemID, Method: d.Method, Options: slices.Clone(d.Options)}, end: driver.Event{Kind: driver.ApprovalEnded, TurnID: e.TurnID, ItemID: e.ItemID, Dialog: &driver.Dialog{ID: d.ID}}}
-	p.cancelOnly = d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond)
+	p.settled = settled
+	p.cancelOnly = d.TimeoutMS < 0 || int64(d.TimeoutMS) > maxDialogTimeoutMS
 	maputil.Put(&s.pending, d.ID, p)
-	if d.TimeoutMS > 0 && int64(d.TimeoutMS) <= int64(30*24*time.Hour/time.Millisecond) {
+	if !settled && d.TimeoutMS > 0 && !p.cancelOnly {
 		dur := time.Duration(d.TimeoutMS) * time.Millisecond
 		p.deadline = time.Now().Add(dur)
 		p.timer = time.AfterFunc(dur, func() {
@@ -100,7 +104,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	s := &b.dialogs
 	s.Lock()
 	p := s.pending[a.ID]
-	if p == nil || p.cancelOnly && !a.Cancelled || p.end.TurnID != a.TurnID || p.native.ID != a.ItemID || !p.deadline.IsZero() && !time.Now().Before(p.deadline) {
+	if p == nil || p.settled || p.cancelOnly && !a.Cancelled || p.end.TurnID != a.TurnID || p.native.ID != a.ItemID || !p.deadline.IsZero() && !time.Now().Before(p.deadline) {
 		s.Unlock()
 		return driver.ErrClosed
 	}

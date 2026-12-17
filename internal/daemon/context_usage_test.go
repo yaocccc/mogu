@@ -11,6 +11,21 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestContextCacheOnlyRewritesChanges(t *testing.T) {
+	dir := t.TempDir()
+	var c contextCache
+	c.remember(driver.NativeKey{Kind: "codex", ID: "one"}, "version", 2, 10)
+	c.save(filepath.Join(dir, "absent"))
+	require.That(t, c.dirty, "failed save lost pending data")
+	c.save(dir)
+	path := filepath.Join(dir, contextCacheFile)
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	c.save(dir)
+	after, err := os.Stat(path)
+	require.That(t, err == nil && os.SameFile(before, after) && !c.dirty, "unchanged cache was replaced", err)
+}
+
 func TestCodexContextCache(t *testing.T) {
 	dir := t.TempDir()
 	k := driver.NativeKey{Kind: "codex", Namespace: "private-store", ID: "private-thread"}

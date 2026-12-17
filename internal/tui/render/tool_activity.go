@@ -1,7 +1,6 @@
 package render
 
 import (
-	"maps"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -63,10 +62,9 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 		child := opts
 		if !expanded {
 			child.ExpandTools = toolActivityDefaultExpanded(it, opts.Tools)
-		} else if _, explicit := opts.Expanded[it.ID]; active && toolActivityDefaultExpanded(it, opts.Tools) && !explicit {
-			child.Expanded = make(map[string]bool, len(opts.Expanded)+1)
-			maps.Copy(child.Expanded, opts.Expanded)
-			child.Expanded[it.ID] = i >= len(items)-3
+		} else if active && toolActivityDefaultExpanded(it, opts.Tools) {
+			// The child's default is local; explicit folds still win in isExpanded.
+			child.ExpandTools = i >= len(items)-3
 		}
 		// Thaw only the visible tools. Folded groups never need their JSON.
 		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, max(1, width-indent))

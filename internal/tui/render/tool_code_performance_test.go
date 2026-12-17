@@ -71,3 +71,15 @@ func BenchmarkHighlightSingleLine(b *testing.B) {
 		})
 	}
 }
+
+func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"\x1b[31mA\x1b[0m\tB", "A   B"},
+		{"中\t界\tX\r\n\te\u0301\t", "中  界  X\n    e\u0301   "},
+		{"\x1b]8;;https://example.test\aabc\x1b]8;;\a\tX", "abc X"},
+	} {
+		if got := cleanCode(tc.source); got != tc.want {
+			t.Errorf("cleanCode(%q) = %q, want %q", tc.source, got, tc.want)
+		}
+	}
+}

@@ -95,6 +95,41 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 		})
 	}
 }
+func TestInvalidStateRefusedBeforeMigration(t *testing.T) {
+	const v8 = restoreV8 + `PRAGMA user_version=8;`
+	for name, sqlText := range map[string]string{
+		"missingInstallationV5": dropListClock + `PRAGMA user_version=5; DELETE FROM installation`,
+		"missingInstallationV8": v8 + `DELETE FROM installation`,
+		"textKey":               v8 + `UPDATE installation SET digest_key=printf('%032d',1)`,
+		"missingClock":          v8 + `DELETE FROM list_clock`,
+		"zeroClock":             v8 + `UPDATE list_clock SET generation=0`,
+		"fractionalClock":       v8 + `UPDATE list_clock SET generation=1.5`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := filepath.Join(t.TempDir(), "state")
+			s := testStore(t, state)
+			observe(t, s, "a", native("n", "keep", "/project"))
+			_, err := s.db.Exec(sqlText)
+			require.NoError(t, err)
+			require.NoError(t, s.Close())
+			path := filepath.Join(state, "sessions", "index.sqlite")
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if opened, err := Open(state); err == nil {
+				opened.Close()
+				t.Error("accepted invalid index")
+			}
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if !bytes.Equal(before, after) {
+				t.Error("invalid index changed before rejection")
+			}
+			backups, err := filepath.Glob(filepath.Join(filepath.Dir(path), "backup-v*.sqlite"))
+			require.That(t, err == nil && len(backups) == 0, "invalid source published as a backup", err)
+		})
+	}
+}
+
 func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	ctx := t.Context()
 	p := filepath.Join(t.TempDir(), "state")

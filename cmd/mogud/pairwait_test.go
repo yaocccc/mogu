@@ -22,6 +22,19 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestPairBooleanDispatch(t *testing.T) {
+	for _, arg := range []string{"--pair", "-pair=true", "--pair=1", "--pair=t", "-pair=T", "--pair=True", "--pair=TRUE"} {
+		var stderr bytes.Buffer
+		err := run(t.Context(), []string{arg, "--help"}, io.Discard, &stderr)
+		if err != nil || !strings.HasPrefix(stderr.String(), pairWaitUsage) {
+			t.Errorf("%s did not select pairing help: %v", arg, err)
+		}
+	}
+	for _, arg := range []string{"--pair=false", "--pair=0", "--pair=FALSE", "--pair=bad", "---pair=true"} {
+		require.That(t, !pairArg(arg), "unexpected pairing request", arg)
+	}
+}
+
 // fakeControl is a stand-in for the daemon's private control socket.
 type fakeControl struct {
 	mu       sync.Mutex

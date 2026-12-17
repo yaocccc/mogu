@@ -271,3 +271,48 @@ func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
 		t.Fatal("stale answer crossed binding")
 	}
 }
+
+// A second outbound call can hold the native write gate even before writing.
+type heldEncoding struct {
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (v heldEncoding) MarshalJSON() ([]byte, error) {
+	close(v.entered)
+	<-v.release
+	return []byte("{}"), nil
+}
+
+func TestApprovalExpiresWaitingForWriter(t *testing.T) {
+	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":300}`)
+	ev, ack := pending(t, b)
+	gate, release := context.WithCancel(t.Context())
+	defer release()
+	entered := make(chan struct{})
+	written := make(chan error, 1)
+	go func() {
+		_, err := b.c.Call(t.Context(), "fixture/release", heldEncoding{entered, gate.Done()}, nil)
+		written <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("write gate was not held")
+	}
+	a := keyFor(ev)
+	a.Value = new("two")
+	result := make(chan error, 1)
+	go func() { result <- b.Answer(t.Context(), a) }()
+	select {
+	case err := <-result:
+		require.That(t, errors.Is(err, driver.ErrNotFound), err)
+	case <-time.After(time.Second):
+		t.Fatal("expired answer still waiting for the native write gate")
+	}
+	release()
+	require.NoError(t, <-written)
+	checkEnded(t, b, ev)
+	checkACK(t, ack)
+	require.That(t, r.count(t, "input-accepted") == 0 && r.count(t, "input-denied") == 1, "automatic denial did not survive expiry")
+}

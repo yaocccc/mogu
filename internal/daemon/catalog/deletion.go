@@ -50,6 +50,10 @@ func (tx *writeTx) recordMemberDeletion(id string, k driver.NativeKey, count int
 	tx.update(`UPDATE native_sessions SET availability='deleted'
 		WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')
 		AND (SELECT count(*) FROM native_sessions WHERE logical_id=?)=?`, id, keyID(k), k.Kind, id, count)
+	// Removing the last member also removes an archive from pagination.
+	// The normal list_move trigger only fires when hidden actually changes.
+	tx.exec(`UPDATE list_clock SET generation=generation+1 WHERE EXISTS (
+		SELECT 1 FROM logical_sessions WHERE logical_id=? AND state='visible' AND hidden=1 AND NOT `+restorable+`)`, id)
 	tx.exec(`UPDATE logical_sessions SET hidden=1 WHERE logical_id=? AND NOT `+restorable, id)
 	return tx.err
 }

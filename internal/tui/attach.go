@@ -81,7 +81,8 @@ type terminalPaste struct {
 // reader's own timeout).
 func (m *Model) pasteClipboard(t *tab) tea.Cmd {
 	m.sel = mouseSelection{}
-	anchor := pasteAnchor{t.editor.Value(), t.editor.CursorOffset()}
+	text, cursor := t.editor.ValueAndCursor()
+	anchor := pasteAnchor{text, cursor}
 	t.pasting++
 	id, gen, read, life := t.id, t.pasteGen, m.readClipboard, m.ctx
 	if read == nil {
@@ -167,8 +168,8 @@ func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []vi
 	if ins == "" {
 		return nil
 	}
-	pos := anchor.position(t.editor.Value())
-	cursor := t.editor.CursorOffset()
+	value, cursor := t.editor.ValueAndCursor()
+	pos := anchor.position(value)
 	n := len([]rune(ins))
 	t.editor.CompleteRange(pos, pos, ins, n)
 	// Do not pull the caret back if typing continued during the read.

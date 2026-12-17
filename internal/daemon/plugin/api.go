@@ -159,18 +159,28 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	L := v.L
 	ctx := L.NewTable()
 	ctx.RawSetString("args", lua.LString(j.args))
-	setter := func(dst *string, limit int) *lua.LFunction {
-		return L.NewFunction(func(L *lua.LState) int {
+	// A plugin can retain the context or a bound method. Invalidate all
+	// result setters before rendering, including on the action path.
+	defer func() {
+		result = nil
+		ctx.RawSetString("data", lua.LNil)
+	}()
+	setter := func(name string, limit int) {
+		ctx.RawSetString(name, L.NewFunction(func(L *lua.LState) int {
 			s := L.CheckString(2)
-			if L.Get(1) != ctx || !validText(s, limit) {
+			if result == nil || L.Get(1) != ctx || !validText(s, limit) {
 				L.RaiseError("invalid command result")
 			}
-			*dst = s
+			if name == "notify" {
+				result.Notify = s
+			} else {
+				result.Editor = s
+			}
 			return 0
-		})
+		}))
 	}
-	ctx.RawSetString("notify", setter(&result.Notify, 1024))
-	ctx.RawSetString("set_editor", setter(&result.Editor, 8192))
+	setter("notify", 1024)
+	setter("set_editor", 8192)
 	if j.actionID != "" {
 		return v.call(fn, 0, ctx)
 	}
@@ -184,11 +194,6 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	} else if j.unavailable != "" {
 		ctx.RawSetString("unavailable", lua.LString(j.unavailable))
 	}
-	// A retained callback must not set a panel during render or a later job.
-	defer func() {
-		result = nil
-		ctx.RawSetString("data", lua.LNil)
-	}()
 	ctx.RawSetString("panel", L.NewFunction(func(L *lua.LState) int {
 		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx {
 			L.RaiseError("invalid panel call")

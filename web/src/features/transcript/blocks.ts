@@ -106,7 +106,7 @@ export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
   return parts
 }
 
-function sameItems(a: Item[], b: readonly Item[], start = 0, end = b.length): boolean {
+export function sameItems(a: Item[], b: readonly Item[], start = 0, end = b.length): boolean {
   if (a.length !== end - start) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[start + i]) return false
   return true

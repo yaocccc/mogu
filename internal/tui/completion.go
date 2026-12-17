@@ -81,6 +81,9 @@ func fuzzyScore(value, query string) (int, bool) {
 
 // mention finds an @token ending at the caret (rune offsets).
 func mention(text string, cursor int) (start int, query string, ok bool) {
+	if !strings.Contains(text, "@") {
+		return 0, "", false
+	}
 	r := []rune(text)
 	cursor = max(0, min(cursor, len(r)))
 	i := cursor
@@ -96,24 +99,24 @@ func mention(text string, cursor int) (start int, query string, ok bool) {
 
 // updateCompletion recomputes the popup after the editor changed.
 func (m *Model) updateCompletion(t *tab) tea.Cmd {
-	value := t.editor.Value()
+	value, cursor := t.editor.ValueAndCursor()
 	if value == t.comp.dismissed && value != "" {
 		return nil
 	}
 	t.comp.dismissed = ""
-	cursor := t.editor.CursorOffset()
-	r := []rune(value)
-	if len(r) > 0 && r[0] == '/' && !strings.ContainsAny(string(r[:min(cursor, len(r))]), " \n\t") {
-		end := len(r)
+	if cursor > 0 && strings.HasPrefix(value, "/") {
+		command := value
 		if i := strings.IndexAny(value, " \n\t"); i >= 0 {
-			end = len([]rune(value[:i]))
+			command = value[:i]
 		}
-		query := string(r[1:min(cursor, end)])
-		t.comp = completion{kind: '/', start: 0, end: end, query: query, items: m.slashItems(t, query)}
-		if strings.HasPrefix(query, pluginPrefix) {
-			return nil
+		if r := []rune(command); cursor <= len(r) {
+			query := string(r[1:cursor])
+			t.comp = completion{kind: '/', end: len(r), query: query, items: m.slashItems(t, query)}
+			if strings.HasPrefix(query, pluginPrefix) {
+				return nil
+			}
+			return m.loadCommands(t)
 		}
-		return m.loadCommands(t)
 	}
 	if start, query, ok := mention(value, cursor); ok {
 		// Only the same mention in the same place may keep its answer.
@@ -308,18 +311,12 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
 				return nil, false
 			}
-		}
-		insert := item.insert
-		if c.kind == '/' {
-			if _, builtin := findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && match("tui.input.submit") {
-				if cmd := findCommandArgs(item.label); cmd == "" {
-					t.editor.SetValue(strings.TrimSpace(insert))
-					return m.send(false), true
-				}
+			if cmd, builtin := findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
+				t.setDraft(strings.TrimSpace(item.insert))
+				return m.send(false), true
 			}
 		}
-		t.editor.CompleteRange(c.start, c.end, insert, len([]rune(insert)))
-		return m.updateCompletion(t), true
+		return m.acceptCompletion(t), true
 	}
 	return nil, false
 }
@@ -333,9 +330,4 @@ func (m *Model) acceptCompletion(t *tab) tea.Cmd {
 	item := c.items[min(max(0, c.index), len(c.items)-1)]
 	t.editor.CompleteRange(c.start, c.end, item.insert, len([]rune(item.insert)))
 	return m.updateCompletion(t)
-}
-
-func findCommandArgs(label string) string {
-	c, _ := findBuiltin(strings.TrimPrefix(label, "/"))
-	return c.args.en
 }

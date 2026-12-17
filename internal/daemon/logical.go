@@ -19,6 +19,10 @@ import (
 
 func (s *Server) discoveryChanged() {
 	s.reconcileLive()
+	s.notifyIndexedSessions()
+}
+
+func (s *Server) notifyIndexedSessions() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msg := event(proto.EventSessionsChanged, struct{}{})

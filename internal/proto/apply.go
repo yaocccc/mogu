@@ -55,8 +55,14 @@ func (s *Snapshot) Apply(p Patch) error {
 		s.Meta = *p.Meta
 	}
 	if p.Items != nil {
-		// Do not overwrite the tail of an earlier snapshot copy.
-		s.Items = append(s.Items[:keep:keep], tail...)
+		if len(tail) == 0 && keep < len(s.Items) {
+			// Copy rather than clear: an earlier snapshot copy may still read the
+			// shared array, but keeping it would pin the removed payloads.
+			s.Items = append(make([]view.Item, 0, keep), s.Items[:keep]...)
+		} else {
+			// Do not overwrite the tail of an earlier snapshot copy.
+			s.Items = append(s.Items[:keep:keep], tail...)
+		}
 		for i := keep; i < len(s.Items); i++ {
 			s.Items[i].Freeze()
 		}

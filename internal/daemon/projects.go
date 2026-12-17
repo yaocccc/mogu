@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/statefile"
@@ -91,14 +90,12 @@ func readProjects(path string) ([]proto.Project, error) {
 
 // writeProjects replaces the file atomically, like pi-goui writeFrontendJSON.
 func writeProjects(path string, projects []proto.Project) error {
-	data, err := json.MarshalIndent(projects, "", "  ")
-	if err != nil {
-		return err
+	err := statefile.WriteOptions{Pattern: ".projects-*.json"}.WriteJSON(path, projectFileLimit, projects)
+	if errors.Is(err, statefile.ErrTooLarge) {
+		return problem(proto.CodeBadRequest, "project list exceeds 4 MiB")
 	}
-	return statefile.WriteOptions{Pattern: ".projects-*.json"}.Write(path, append(data, '\n'))
+	return err
 }
-
-const projectLockWait = 2 * time.Second
 
 // editProjects runs edit on the current list under the shared lock and
 // writes the result. edit returns false to leave the file untouched.
@@ -112,7 +109,7 @@ func (s *Server) editProjects(edit func([]proto.Project) ([]proto.Project, bool,
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	release, err := lockProjects(path + ".lock")
+	release, err := statefile.LockPreferences(path + ".lock")
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +178,8 @@ func (s *Server) projectDir(value string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", problem(proto.CodeBadRequest, "expected absolute directory path")
 	}
+	// Check exactly the path that will be stored, even across symlink/..
+	path = filepath.Clean(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -188,7 +187,7 @@ func (s *Server) projectDir(value string) (string, error) {
 	if !info.IsDir() {
 		return "", problem(proto.CodeBadRequest, "not a directory: "+path)
 	}
-	return filepath.Clean(path), nil
+	return path, nil
 }
 
 func (s *Server) listProjects() ([]proto.Project, error) {
@@ -239,11 +238,29 @@ func (s *Server) projects(f proto.Frame) (proto.ProjectsResult, error) {
 	}
 
 	projects, err := s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
+		// Name and directory together are the public reference. Legacy
+		// duplicates remain visible, but an edit must identify a single row.
+		i, collision := -1, false
+		for j, p := range list {
+			if p.Cwd != ref.Cwd {
+				continue
+			}
+			if p.Name == ref.Name {
+				if i >= 0 {
+					return nil, false, problem(proto.CodeBadRequest, "ambiguous project reference")
+				}
+				i = j
+			} else if f.Method == proto.MethodProjectsRename && p.Name == rename.NewName {
+				collision = true
+			}
+		}
+		if i >= 0 && (f.Method == proto.MethodProjectsAdd || collision) {
+			return nil, false, problem(proto.CodeBadRequest, "project already exists in this directory")
+		}
 		if f.Method == proto.MethodProjectsAdd {
 			list = append(list, proto.Project{Name: ref.Name, Cwd: ref.Cwd})
 			return list, true, touchProject(list, len(list)-1)
 		}
-		i := slices.IndexFunc(list, func(p proto.Project) bool { return p.Name == ref.Name && p.Cwd == ref.Cwd })
 		if i < 0 {
 			return nil, false, problem(proto.CodeNotFound, "project not found; the list has changed")
 		}

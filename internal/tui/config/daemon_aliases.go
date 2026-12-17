@@ -94,14 +94,16 @@ func SetDaemonAlias(key, name string) error {
 	if err != nil {
 		return err
 	}
-	aliases, err := DaemonAliases()
-	if err != nil {
-		return err
-	}
-	if name == "" {
-		delete(aliases, key)
-	} else {
-		aliases[key] = name
-	}
-	return savePref(daemonAliasesKey, aliases)
+	return editPreferences(func() error {
+		aliases, err := DaemonAliases()
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			delete(aliases, key)
+		} else {
+			aliases[key] = name
+		}
+		return commitPrefs(map[string]any{daemonAliasesKey: aliases})
+	})
 }

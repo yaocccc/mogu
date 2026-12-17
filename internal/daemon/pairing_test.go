@@ -623,6 +623,55 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 	}
 }
 
+func TestPairingDeviceFileSizeLimit(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "approve", true: "migrate"}[legacy], func(t *testing.T) {
+			home := pairHome(t)
+			state := privateStateDir(t)
+			path := devicesPath(state)
+			if legacy {
+				path = legacyDevicesFile(home, state)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			}
+			// A compact registry can fit at the read limit while indentation
+			// alone would make the replacement impossible to load.
+			const limit = 1 << 20
+			header := `{"devices":[{"id":"existing","hash":"` + strings.Repeat("a", 64) + `","label":"`
+			const suffix = `"}]}`
+			original := header + strings.Repeat("x", limit-len(header)-len(suffix)) + suffix
+			require.NoError(t, os.WriteFile(path, []byte(original), 0600))
+			p, err := newPairing(state)
+			if legacy {
+				require.That(t, err != nil && p == nil, "oversized migration accepted")
+				_, err = os.Lstat(devicesPath(state))
+				require.That(t, os.IsNotExist(err), "published an unreadable registry")
+			} else {
+				require.NoError(t, err)
+				o, err := p.open()
+				require.NoError(t, err)
+				w := p.reserve()
+				claim, _, ok := p.claim(w, o.Invite, "new")
+				p.finish(w)
+				require.That(t, ok, "claim failed")
+				dev, err := p.approve(claim.check, o.WindowID)
+				require.That(t, err != nil && dev.ID == "" && len(p.devices) == 1, "oversized approval took effect")
+				select {
+				case _, sent := <-claim.result:
+					require.That(t, !sent, "handed out a credential after a failed save")
+				default:
+					t.Fatal("claim remained open")
+				}
+				restarted, err := newPairing(state)
+				require.NoError(t, err)
+				require.That(t, restarted.valid("existing"), "lost the existing device")
+			}
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.That(t, string(after) == original, "replaced the original registry")
+		})
+	}
+}
+
 // A devices file at the legacy location moves into the state directory
 // once: credentials keep working, the legacy file and its now empty
 // directories are removed, and a file already in the state directory wins.

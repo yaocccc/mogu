@@ -77,6 +77,38 @@ func workerToolID(t *testing.T, w *wire, session string) string {
 	return it.ToolID
 }
 
+func TestWorkerTranscriptResumesAfterReadFailure(t *testing.T) {
+	t.Setenv("MOGU_TEST_BRIDGE", "worker")
+	f := setup(t, 0)
+	w := f.connect(t)
+	i := w.create()
+	w.snapshot(i.Session)
+	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
+	workerToolID(t, w, i.Session)
+	ref := proto.WorkerTranscriptParams{Session: i.Session, ID: tLive}
+	read := func() proto.WorkerTranscript {
+		t.Helper()
+		v, err := w.transcript(ref)
+		require.That(t, err == nil, err)
+		return v
+	}
+	first := read()
+	require.That(t, !first.Ended && len(first.Items) > 0)
+	ref.Revision = first.Revision
+	gate := filepath.Join(f.root, "fail-worker-read")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	var failed proto.WorkerTranscript
+	waitFor(t, 3*time.Second, "failed read", func() bool { failed = read(); return !failed.Unchanged })
+	require.That(t, failed.Incomplete && !failed.Ended && failed.Reason == proto.WorkerTranscriptFailed && stringify(failed.Items) == stringify(first.Items))
+	require.NoError(t, os.Remove(gate))
+	ref.Revision = failed.Revision
+	require.That(t, read().Unchanged && transcriptReads(t, f.root, tLive) == 2, "retry ignored backoff")
+	var final proto.WorkerTranscript
+	waitFor(t, 6*time.Second, "recording recovery", func() bool { final = read(); return final.Ended })
+	body := stringify(final.Items)
+	require.That(t, !final.Incomplete && final.Reason == "" && final.Revision > failed.Revision && strings.Count(body, "WORKER_CHILD_PROMPT") == 1 && strings.Contains(body, "WORKER_CHILD_DONE"))
+}
+
 // A running task's recording grows while it runs, is shared between clients,
 // and stays addressable only through the session's own Worker items.
 func TestWorkerTranscriptLive(t *testing.T) {

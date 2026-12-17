@@ -93,8 +93,8 @@ func (m *Model) runPlugin(name, args string) tea.Cmd {
 		return m.warn(m.tr("Plugin commands require text only · draft kept", "插件命令只接受文本 · 草稿已保留"))
 	}
 	draft := t.editor.Value()
-	t.editor.SetValue("")
-	t.comp, t.recall = completion{}, -1
+	t.setDraft("")
+	t.recall = -1
 	r := request{method: proto.MethodPluginsRun, tab: t.id, session: t.session, cwd: t.cwd,
 		logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision(), draft: draft}
 	params := proto.PluginRunParams{Name: name, Args: args}
@@ -130,7 +130,7 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 	unchanged := t.pluginDraftUnchanged(r)
 	if msg.Error != nil {
 		if unchanged {
-			t.editor.SetValue(r.draft)
+			t.setDraft(r.draft)
 		}
 		if t == m.cur {
 			m.warn(m.tr("Plugin command failed · not retried", "插件命令失败 · 未重试"))

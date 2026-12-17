@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -28,58 +28,77 @@ func DecodeUnique(ctx context.Context, raw json.RawMessage, dst any) error {
 // Never authenticate an ambiguous response. Reject case-only duplicates too:
 // encoding/json matches struct fields case-insensitively.
 func uniqueObjects(ctx context.Context, raw []byte) error {
-	if !utf8.Valid(raw) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return driver.ErrHistory
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var visit func(int) error
-	visit = func(depth int) error {
-		if depth > 256 {
+	// json.Valid handles grammar and escapes. Only keys (quoted strings
+	// followed by a colon) need decoding. Skip large values in place.
+	var stack []map[string]bool
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n', ':', ',':
+			continue
+		case '}', ']':
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		if len(stack) > 256 {
 			return driver.ErrHistory
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		v, err := d.Token()
-		if err != nil {
-			return driver.ErrHistory
-		}
-		delim, ok := v.(json.Delim)
-		if !ok {
-			return nil
-		}
-		if delim != '{' && delim != '[' {
-			return driver.ErrHistory
-		}
-		seen := map[string]bool{}
-		for d.More() {
-			if delim == '{' {
-				key, err := d.Token()
-				name, ok := key.(string)
-				if err != nil || !ok {
+		switch raw[i] {
+		case '{', '[':
+			stack = append(stack, nil)
+		case '"':
+			start := i
+			escaped := false
+			for i++; raw[i] != '"'; i++ {
+				if raw[i] == '\\' {
+					i++
+					escaped = true
+				}
+			}
+			rest := bytes.TrimLeft(raw[i+1:], " \t\r\n")
+			if len(rest) == 0 || rest[0] != ':' {
+				continue
+			}
+			var name string
+			if escaped {
+				if json.Unmarshal(raw[start:i+1], &name) != nil {
 					return driver.ErrHistory
 				}
-				name = strings.ToLower(name)
-				if seen[name] {
-					return driver.ErrHistory
-				}
-				seen[name] = true
+			} else {
+				name = string(raw[start+1 : i])
 			}
-			if err := visit(depth + 1); err != nil {
-				return err
+			name = strings.Map(foldKey, name)
+			j := len(stack) - 1
+			if stack[j] == nil {
+				stack[j] = make(map[string]bool)
 			}
+			if stack[j][name] {
+				return driver.ErrHistory
+			}
+			stack[j][name] = true
 		}
-		if _, err = d.Token(); err != nil {
-			return driver.ErrHistory
+	}
+	return ctx.Err()
+}
+
+// Match encoding/json's case folding even for aliases such as ſ and s.
+func foldKey(r rune) rune {
+	if r < utf8.RuneSelf {
+		return unicode.ToLower(r)
+	}
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return unicode.ToLower(next)
 		}
-		return nil
+		r = next
 	}
-	if err := visit(0); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return driver.ErrHistory
-	}
-	return nil
 }

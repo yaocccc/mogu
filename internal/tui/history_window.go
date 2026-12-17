@@ -130,7 +130,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
 	}
-	if t.dirty || !t.expanded && len(t.folds) == 0 {
+	if t.needsLayout() || !t.expanded && len(t.folds) == 0 {
 		return "", false
 	}
 	top, height := m.historyViewport(t)
@@ -250,7 +250,7 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 		if id, ok := m.openToolSummary(t); ok {
 			return m.loadToolDetails(t, id)
 		}
-		if t.dirty {
+		if t.needsLayout() {
 			return nil
 		} // next UI tick uses the freshly rendered layout
 		target, ok := m.nearHistory(t)
@@ -361,7 +361,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 
 // Keep protocol placeholders unmodified in the snapshot (patches address
 // those items by ID), and show a small, actionable notice in the transcript.
-func (m *Model) historyDisplayItems(t *tab) []view.Item {
+func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 	m.rememberHistoryTail(t)
 	items := t.items()
 	// Copy unchanged runs only if we encounter an insertion or replacement.
@@ -376,11 +376,15 @@ func (m *Model) historyDisplayItems(t *tab) []view.Item {
 		start = i
 	}
 	t.hasHistoryMarkers = false
+	unchanged := 0
 	if base > 0 && t.historyFailed[historyTarget{index: -base}] {
 		insert(0, view.Item{Role: "historyMarker", Text: m.tr("Scroll up to retry earlier messages", "向上滚动以重试加载更早的消息")})
+	} else if t.patched && !t.dirty {
+		unchanged = t.patchPrefix
 	}
+	// A plain prefix has no segment context, markers or substitutions.
 	segment := ""
-	for i := range items {
+	for i := unchanged; i < len(items); i++ {
 		src := &items[i]
 		if src.SegmentID != "" && src.SegmentID != segment {
 			segment = src.SegmentID
@@ -428,10 +432,14 @@ func (m *Model) historyDisplayItems(t *tab) []view.Item {
 		insert(i, it)
 		start++
 	}
-	if out == nil {
-		return items
+	t.patchPrefix = 0
+	if out != nil {
+		return append(out, items[start:]...), unchanged
 	}
-	return append(out, items[start:]...)
+	if t.echo == nil {
+		t.patchPrefix = len(items)
+	}
+	return items, unchanged
 }
 
 func markerID(index int) string { return "mogu:deferred:" + strconv.Itoa(index) }

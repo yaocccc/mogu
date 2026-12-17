@@ -112,7 +112,7 @@ func (r *doctorReport) check(override string) string {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		r.StateDir = "not created yet"
-	case err != nil || !info.IsDir() || !ownedByUs(info) || info.Mode().Perm() != 0700:
+	case err != nil || !privateStateDir(info):
 		r.StateDir = "unsafe or inaccessible"
 		return "Use a directory owned by the daemon user, mode 0700, not a symlink."
 	default:

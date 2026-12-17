@@ -27,9 +27,11 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
@@ -188,6 +190,18 @@ type conn struct {
 	next uint64
 }
 
+// Authentication does not make a title, path or diagnostic safe to print.
+// Keep ordinary text intact and escape control bytes and formatting runes.
+func terminal(s string) string {
+	for _, r := range s {
+		if r == utf8.RuneError || !strconv.IsPrint(r) {
+			quoted := strconv.Quote(s)
+			return quoted[1 : len(quoted)-1]
+		}
+	}
+	return s
+}
+
 // call sends one request and waits for its response, skipping events
 // (a real client would dispatch them; unknown events must be ignored).
 func (c *conn) call(ctx context.Context, method string, params, result any) error {
@@ -216,7 +230,7 @@ func (c *conn) call(ctx context.Context, method string, params, result any) erro
 			continue
 		}
 		if f.Error != nil {
-			return fmt.Errorf("%s: %s (%s)", method, f.Error.Message, f.Error.Code)
+			return fmt.Errorf("%s: %s (%s)", method, terminal(f.Error.Message), terminal(f.Error.Code))
 		}
 		return json.Unmarshal(f.Result, result)
 	}
@@ -307,7 +321,7 @@ func run() error {
 	if info.Protocol != 1 {
 		return fmt.Errorf("unsupported protocol %d", info.Protocol)
 	}
-	fmt.Printf("mogud %s on %s (protocol %d)\n", info.Version, info.Hostname, info.Protocol)
+	fmt.Printf("mogud %s on %s (protocol %d)\n", terminal(info.Version), terminal(info.Hostname), info.Protocol)
 
 	if err := inspectOperation(ctx, c, info.Features, os.Getenv("MOGU_OPERATION_ID")); err != nil {
 		return err
@@ -326,7 +340,7 @@ func run() error {
 	}
 	fmt.Printf("%d running session(s)\n", len(live.Sessions))
 	for _, s := range live.Sessions {
-		fmt.Printf("  %s  %-8s %s  (%s)\n", s.Session, s.Status, s.Title, s.Cwd)
+		fmt.Printf("  %s  %-8s %s  (%s)\n", terminal(s.Session), terminal(s.Status), terminal(s.Title), terminal(s.Cwd))
 	}
 	return ws.Close(websocket.StatusNormalClosure, "")
 }
@@ -372,7 +386,7 @@ func inspectOperation(ctx context.Context, c *conn, offered []string, id string)
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "minimal-client:", err)
+		fmt.Fprintln(os.Stderr, "minimal-client:", terminal(err.Error()))
 		os.Exit(1)
 	}
 }

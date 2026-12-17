@@ -23,6 +23,8 @@ const emit = defineEmits<{ close: []; back: [] }>()
 const box = ref<HTMLElement | null>(null)
 
 function onKey(e: KeyboardEvent) {
+  // Esc while composing only cancels the input method's candidate.
+  if (e.isComposing || e.keyCode === 229) return
   if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
   if (e.key === 'Escape' && props.dismissable && dialogs.at(-1) === box.value) {
     e.stopPropagation()

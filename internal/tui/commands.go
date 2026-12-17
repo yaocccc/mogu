@@ -96,8 +96,7 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	}
 	// The command text is not a draft: clear it first, so a command that
 	// looks at the input (/close asks before discarding one) sees it empty.
-	m.cur.editor.SetValue("")
-	m.cur.comp = completion{}
+	m.cur.setDraft("")
 	return c.run(m, strings.TrimSpace(arg)), true
 }
 

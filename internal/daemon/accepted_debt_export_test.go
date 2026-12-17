@@ -8,18 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 )
 
-type onceLedger struct {
-	routeLedger
-	failed atomic.Bool
-}
-
-func (l *onceLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
-	if id == "write-failure" && to == "accepted" && l.failed.CompareAndSwap(false, true) {
-		return catalog.Operation{}, errors.New("fixture accepted write unavailable")
-	}
-	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)
-}
-func InstallAcceptedWriteFailure(s *Server) { s.ledger = &onceLedger{routeLedger: s.ledger} }
+func InstallAcceptedWriteFailure(s *Server) { InstallReviewFault(s, "write-failure", "accepted") }
 
 type checkpointFault struct {
 	routeLedger

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,6 +9,21 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func BenchmarkToolActivityFolds(b *testing.B) {
+	items := make([]view.Item, 64)
+	for i := range items {
+		items[i] = view.Item{ID: fmt.Sprint(i), Role: "tool", ToolName: "write", Text: "done"}
+	}
+	theme, opts := testTheme(), Options{Expanded: map[string]bool{}}
+	for i := range 512 {
+		opts.Expanded[fmt.Sprintf("history-%d", i)] = i%2 == 0
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		toolRun(items, theme, opts, 96, true, true)
+	}
+}
 
 func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	items := []view.Item{
@@ -109,6 +125,21 @@ func TestToolActivityDefaultsFileChangesOpen(t *testing.T) {
 			items[3].Running = false
 			require.Thatf(t, !blockByID(t, Transcript(items, testTheme(), opts), "recent").Expanded, "%s remained auto-expanded after activity ended", name)
 		}
+	}
+}
+
+func TestExpandedActivityMatchesExplicitChildFolds(t *testing.T) {
+	items := make([]view.Item, 6)
+	for i := range items {
+		items[i] = view.Item{ID: fmt.Sprint(i), Role: "tool", ToolName: "edit", Text: "result"}
+	}
+	for _, all := range []bool{false, true} {
+		opts := Options{Width: 96, ExpandTools: all, ShowToolActivity: true,
+			Expanded: map[string]bool{"tool-group:0": true, "1": true, "5": false}}
+		got := Transcript(items, testTheme(), opts)
+		require.That(t, len(opts.Expanded) == 3, "activity changed shared overrides")
+		opts.Expanded = map[string]bool{"tool-group:0": true, "0": false, "1": true, "2": false, "3": true, "4": true, "5": false}
+		require.That(t, equalDocuments(got, Transcript(items, testTheme(), opts)), "activity changed child folds")
 	}
 }
 

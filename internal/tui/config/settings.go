@@ -301,13 +301,16 @@ func (pref RoutePreference) Save(local *map[string]string, key, level string) er
 			levels[key] = level
 		}
 	}
+	// The choice applies to this session even when it cannot be saved.
 	set(pref.Values(local))
-	levels, err := pref.read()
-	if err != nil {
-		return err
-	}
-	set(levels)
-	return savePref(string(pref), levels)
+	return editPreferences(func() error {
+		levels, err := pref.read()
+		if err != nil {
+			return err
+		}
+		set(levels)
+		return commitPrefs(map[string]any{string(pref): levels})
+	})
 }
 
 // ModelGroup is the model panel's last active backend group: nil when
@@ -325,9 +328,33 @@ func savePref(key string, value any) error {
 	return savePrefs(map[string]any{key: value})
 }
 
-// savePrefs replaces several top-level keys in one atomic file replacement.
-// An untyped nil removes an obsolete key. A typed nil still encodes as null.
 func savePrefs(values map[string]any) error {
+	return editPreferences(func() error { return commitPrefs(values) })
+}
+
+// All tui.json and daemon-tokens.json writers share this sidecar. Acquire
+// it before reading a list or map that will be changed and written back.
+func editPreferences(edit func() error) (err error) {
+	path, err := clientPath("tui.json.lock")
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	release, err := statefile.LockPreferences(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	return edit()
+}
+
+// Tests replace commitPrefs to simulate a failed preference write.
+var commitPrefs = writePrefsLocked
+
+// An untyped nil removes an obsolete key. A typed nil still encodes as null.
+func writePrefsLocked(values map[string]any) error {
 	path, err := clientPath("tui.json")
 	if err != nil {
 		return err
@@ -354,9 +381,6 @@ func savePrefs(values map[string]any) error {
 	}
 	out, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	return statefile.WriteOptions{Pattern: "tui.json.*", ExactMode: true}.Write(path, append(out, '\n'))

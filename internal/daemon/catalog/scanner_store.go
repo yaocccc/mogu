@@ -11,8 +11,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-func (s *Store) beginRootScan(ctx context.Context, instance, ns, rootID string) (ScanToken, error) {
-	return s.beginScan(ctx, instance, ns, &rootID)
+func (s *Store) beginRootScan(ctx context.Context, i driver.Instance, ns, rootID string) (ScanToken, error) {
+	return s.beginScan(ctx, i, ns, &rootID)
 }
 
 // The root pin survives restarts. A missing mount or replaced directory

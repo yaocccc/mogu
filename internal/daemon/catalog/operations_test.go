@@ -98,16 +98,34 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	if got, fresh, e := a.RegisterOperation(ctx, op, body); fresh || e != nil || got.State != "registered" {
 		t.Fatal(got, fresh, e)
 	}
+	replay := op
+	replay.Thinking = "low" // The shared choice changed after registration.
+	if got, err := a.LookupSubmission(ctx, replay, body); err != nil || got.Thinking != op.Thinking {
+		t.Fatal(got, err)
+	}
+	replay.LocalRoute = true
+	if _, err := a.LookupSubmission(ctx, replay, body); !errors.Is(err, ErrConflict) {
+		t.Fatal("accepted a different local choice", err)
+	}
+	if _, err := a.LookupSubmission(ctx, op, []byte("different")); !errors.Is(err, ErrConflict) {
+		t.Fatal("accepted a different body", err)
+	}
 	if _, _, e := a.RegisterOperation(ctx, op, []byte("different")); !errors.Is(e, ErrConflict) {
 		t.Fatal(e)
 	}
 	wrong := op
 	wrong.LogicalID = "other"
+	if _, err := a.LookupSubmission(ctx, wrong, body); !errors.Is(err, ErrConflict) {
+		t.Fatal("accepted a different session", err)
+	}
 	if _, _, e := a.RegisterOperation(ctx, wrong, body); !errors.Is(e, ErrConflict) {
 		t.Fatal(e)
 	}
 	wrong = op
 	wrong.ID = "third"
+	if _, err := a.LookupSubmission(ctx, wrong, body); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("lookup should not register a new operation", err)
+	}
 	if _, _, e := a.RegisterOperation(ctx, wrong, body); !errors.Is(e, ErrSelectionConflict) {
 		t.Fatal(e)
 	}

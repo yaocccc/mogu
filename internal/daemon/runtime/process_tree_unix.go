@@ -46,11 +46,7 @@ func processBirth(pid int) string {
 	return strings.TrimSpace(string(raw))
 }
 func sameProcess(pid int, birth string) bool {
-	if !processLive(pid) {
-		return false
-	}
-	current := processBirth(pid)
-	return birth == "" || current == "" || current == birth
+	return birth != "" && processLive(pid) && processBirth(pid) == birth
 }
 
 // Capture before closing stdin: a wrapper may otherwise exit and reparent its
@@ -70,46 +66,69 @@ func captureDescendants(pid int, birth string) (map[int]string, error) {
 	if birth == "" || current != birth {
 		return nil, errors.New("Pi launcher identity could not be verified; its descendants were not signalled")
 	}
-	parents := map[int]int{}
+	children := map[int][]int{}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		var p, pp int
-		if _, e := fmt.Sscan(line, &p, &pp); e == nil {
-			parents[p] = pp
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		child, e1 := strconv.Atoi(fields[0])
+		parent, e2 := strconv.Atoi(fields[1])
+		if e1 == nil && e2 == nil && child > 1 && child != pid {
+			children[parent] = append(children[parent], child)
 		}
 	}
 	out := map[int]string{}
-	for child := range parents {
-		seen := map[int]bool{}
-		for p := child; p > 1 && !seen[p]; p = parents[p] {
-			seen[p] = true
-			if parents[p] == pid {
-				out[child] = processBirth(child)
-				break
-			}
+	for queue := children[pid]; len(queue) > 0; {
+		child := queue[0]
+		queue = queue[1:]
+		if _, seen := out[child]; !seen {
+			out[child] = processBirth(child)
+			queue = append(queue, children[child]...)
 		}
 	}
 	return out, nil
 }
+
+// Open the handle before verifying identity so systems with pidfd support
+// keep the signal bound to that process even if the PID is reused.
+func stopDescendant(pid int, birth string) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer p.Release()
+	if !sameProcess(pid, birth) {
+		if processLive(pid) {
+			return errors.New("identity could not be verified")
+		}
+		return nil
+	}
+	return p.Kill()
+}
+
 func finishDescendants(children map[int]string) error {
+	var cleanupErr error
 	for pid, birth := range children {
-		if sameProcess(pid, birth) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if err := stopDescendant(pid, birth); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("Pi descendant %d cleanup unconfirmed: %w", pid, err))
+			delete(children, pid)
 		}
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
 		alive := 0
-		for pid, birth := range children {
-			if sameProcess(pid, birth) {
+		for pid := range children {
+			if processLive(pid) {
 				alive = pid
 				break
 			}
 		}
 		if alive == 0 {
-			return nil
+			return cleanupErr
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("Pi descendant %d did not exit", alive)
+			return errors.Join(cleanupErr, fmt.Errorf("Pi descendant %d did not exit", alive))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

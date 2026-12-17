@@ -10,6 +10,11 @@ import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { attachmentsOf, loadPreview, selectedModelRoute, updateImages } from './state'
 import { isOnline } from './models'
+import { MAX_IMAGE_BYTES, totalBytes } from './images'
+
+export function warnImageLimit() {
+  toast('warning', t('Images are limited to 8 MiB in total', '图片总大小不能超过 8 MiB'))
+}
 
 /**
  * busyIntent is what a plain send (Enter or the Send button) submits while
@@ -44,6 +49,11 @@ export function nextTurnChoice(tab: Tab | null): boolean {
 export async function submit(tab: Tab, text: string, next = false, explicitSteer = false): Promise<boolean> {
   const id = tab.id
   const attachments = attachmentsOf(id)
+  // Returned inputs must stay recoverable even when the combined draft is too large.
+  if (totalBytes(attachments) > MAX_IMAGE_BYTES) {
+    warnImageLimit()
+    return false
+  }
   const images = attachments.map(({ data, mimeType }) => ({ data, mimeType }))
   if (!text.trim() && !images.length) return false
   if (tab.sending) {

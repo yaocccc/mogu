@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"math"
@@ -38,6 +39,10 @@ type workingMessage struct {
 type WorkingUsageObserver interface {
 	Apply(json.RawMessage, string)
 	Totals() (float64, float64)
+}
+
+type detailsObserver interface {
+	ApplyDetails(json.RawMessage, string)
 }
 
 // WorkingState is an event-derived running-usage accumulator with a bounded
@@ -280,10 +285,19 @@ func (w *WorkingState) apply(event event, now time.Time) {
 	}
 	if w.Extensions != nil {
 		switch event.Type {
-		case "tool_execution_update":
-			w.Extensions.Apply(event.PartialResult, event.ToolCallID)
-		case "tool_execution_end":
-			w.Extensions.Apply(event.Result, event.ToolCallID)
+		case "tool_execution_update", "tool_execution_end":
+			if event.raw != nil {
+				if observer, ok := w.Extensions.(detailsObserver); !ok {
+					// A raw-only observer still receives the exact original result.
+					w.Apply(event.raw, now)
+				} else if r := event.decoded; r != nil {
+					observer.ApplyDetails(r.Details, cmp.Or(r.ToolCallID, event.ToolCallID))
+				}
+			} else if event.Type == "tool_execution_update" {
+				w.Extensions.Apply(event.PartialResult, event.ToolCallID)
+			} else {
+				w.Extensions.Apply(event.Result, event.ToolCallID)
+			}
 		case "message_end":
 			w.Extensions.Apply(event.Message, "")
 		}

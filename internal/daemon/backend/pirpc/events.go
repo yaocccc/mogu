@@ -7,13 +7,14 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Event describes the effect on actor state of a single native record. The
-// transcript and working projections still consume the original records in
-// batches; an unrecognized event must not get dropped by this classifier.
+// transcript and working projections consume records in batches; an
+// unrecognized event must not get dropped by this classifier.
 type Event struct {
 	UI, RunStarted, RunFailed, Settled, MetadataChanged bool
 	InvalidateStats, RequestStats, InvalidateHistory    bool
@@ -42,14 +43,33 @@ func AssistantOutcome(stop string) driver.TurnOutcome {
 	return driver.NoTurnEvidence
 }
 
+type eventHeader struct {
+	Type, ToolName, ParentToolCallID string
+	Aborted                          bool
+}
+
 func DecodeEvent(raw json.RawMessage) (Event, bool) {
-	var header struct {
-		Type, ToolName, ParentToolCallID string
-		Aborted                          bool
-	}
+	var header eventHeader
 	if json.Unmarshal(raw, &header) != nil {
 		return Event{}, false
 	}
+	return classifyEvent(header, raw, nil), true
+}
+
+func DecodeActorEvent(raw json.RawMessage) (Event, session.ActorRecord, bool) {
+	record := session.ActorRecord{Raw: raw}
+	var live session.LiveEvent
+	if json.Unmarshal(raw, &live) != nil {
+		// Malformed transcript fields need not invalidate actor metadata.
+		e, ok := DecodeEvent(raw)
+		return e, record, ok
+	}
+	record.Decoded = &live
+	header := eventHeader{live.Type, live.ToolName, live.ParentToolCallID, live.Aborted}
+	return classifyEvent(header, raw, &live), record, true
+}
+
+func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEvent) Event {
 	var e Event
 	// A stats refresh doesn't confirm the recorded branch. Only invalidate
 	// it for changes that may affect the history, not metadata or UI events.
@@ -77,6 +97,10 @@ func DecodeEvent(raw json.RawMessage) (Event, bool) {
 		e.InvalidateStats = true
 	case "tool_execution_update", "tool_execution_end":
 		if header.ToolName != "worker" {
+			break
+		}
+		if live != nil {
+			e.WorkerReport = &WorkerReport{live.ToolCallID, live.ToolDetails()}
 			break
 		}
 		var t struct {
@@ -115,7 +139,7 @@ func DecodeEvent(raw json.RawMessage) (Event, bool) {
 			}
 		}
 	}
-	return e, true
+	return e
 }
 
 type Status struct{ Key, Text string }

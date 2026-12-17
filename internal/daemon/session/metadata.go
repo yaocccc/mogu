@@ -58,5 +58,11 @@ func (p SnapshotPreparation) PrepareAfter(state, entries, stats json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	return p.Prepare(state, entries, stats)
+	prepared, err := p.Prepare(state, entries, stats)
+	// Loading entries can apply an older session_info over get_state.
+	// The name observed at the history fence wins, including a clear.
+	if prepared != nil && p.base.metadataChanges["sessionName"] > revision {
+		prepared.state.Name = p.base.Name
+	}
+	return prepared, err
 }

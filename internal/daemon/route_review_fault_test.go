@@ -3,14 +3,23 @@ package daemon
 import (
 	"context"
 	"errors"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"sync/atomic"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 )
 
 type reviewFaultLedger struct {
 	routeLedger
 	state, id string
 	failed    atomic.Bool
+}
+
+func (l *reviewFaultLedger) RegisterOperation(ctx context.Context, op catalog.Operation, body []byte) (catalog.Operation, bool, error) {
+	saved, fresh, err := l.routeLedger.RegisterOperation(ctx, op, body)
+	if fresh && op.ID == l.id && l.state == "registration_commit" && l.failed.CompareAndSwap(false, true) {
+		return catalog.Operation{}, false, errors.New("fixture lost commit result")
+	}
+	return saved, fresh, err
 }
 
 func (l *reviewFaultLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {

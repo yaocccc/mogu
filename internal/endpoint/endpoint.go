@@ -93,8 +93,8 @@ func Write(stateDir string, e proto.Endpoint) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// Remove withdraws the record only if it still belongs to pid, so a daemon
-// that lost a restart race never deletes its successor's record.
+// Remove withdraws the record only if it still belongs to pid. The daemon
+// holds daemon.lock across publication, this check and removal.
 func Remove(stateDir string, pid int) error {
 	e, err := Read(stateDir)
 	if err != nil {

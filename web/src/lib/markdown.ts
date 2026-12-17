@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import type { MarkdownIt as MarkdownItInstance, RendererRule, StateCore } from 'markdown-it'
+import type { Env, MarkdownIt as MarkdownItInstance, RendererRule, StateCore } from 'markdown-it'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
 import { installFileLinks } from './fileLinks'
@@ -64,9 +64,27 @@ function taskLists(state: StateCore) {
   }
 }
 
+// Run the cheap block pass on the whole document: a new line can change
+// earlier boundaries (e.g. a list continues, or a heading becomes prose).
+// Drop the unchanged prefix *before* inline parsing, linkification and highlighting.
+function streamBlocks({ tokens, env }: StateCore) {
+  if (!('previousLine' in env) || env.references || env.footnotes) return
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const block = tokens[i]
+    if (block.level !== 0 || !block.map || block.nesting < 0) continue
+    env.lastLine ??= block.map[0]
+    if (block.map[0] === env.previousLine && i > 0) {
+      tokens.splice(0, i)
+      env.reuse = true
+      return
+    }
+  }
+}
+
 for (const parser of [md, preview]) {
   parser.validateLink = (url) => SAFE_LINK.test(url.trim())
   parser.renderer.rules.image = imageRule
+  parser.core.ruler.after('block', 'mogu_stream', streamBlocks)
   parser.core.ruler.after('inline', 'mogu_tasks', taskLists)
 }
 installFileLinks(preview)
@@ -103,15 +121,36 @@ const PREVIEW_PURIFY = {
   ADD_URI_SAFE_ATTR: ['type'],
 }
 
-export function sanitizeHTML(html: string, previewFiles = false): string {
+export function sanitizeHTML(html: string, previewFiles?: boolean): string
+export function sanitizeHTML(html: string, previewFiles: boolean, fragment: true): DocumentFragment
+export function sanitizeHTML(html: string, previewFiles = false, fragment = false) {
   hook()
-  return DOMPurify.sanitize(html, previewFiles ? PREVIEW_PURIFY : PURIFY) as unknown as string
+  const config = previewFiles ? PREVIEW_PURIFY : PURIFY
+  if (fragment) return DOMPurify.sanitize(html, { ...config, RETURN_DOM_FRAGMENT: true }) ?? document.createDocumentFragment()
+  return DOMPurify.sanitize(html, config) as unknown as string
 }
 
 /** Markdown to sanitized HTML. */
 export function renderMarkdown(src: string | undefined | null, previewFiles = false): string {
   if (!src) return ''
   return sanitizeHTML((previewFiles ? preview : md).render(src), previewFiles)
+}
+
+export interface MarkdownCursor {
+  src: string
+  previewFiles: boolean
+  version: number
+  lastLine?: number
+}
+
+/** A sanitized replacement for the last top-level block, or the whole document. */
+export function renderMarkdownStream(src: string, previewFiles: boolean, version: number, previous?: MarkdownCursor) {
+  const append = previous && previous.previewFiles === previewFiles &&
+    previous.version === version && src.startsWith(previous.src)
+  const env: Env & { lastLine?: number; reuse?: boolean } = { previousLine: append ? previous.lastLine : undefined }
+  const fragment = sanitizeHTML((previewFiles ? preview : md).render(src, env), previewFiles, true)
+  const lastLine = fragment.lastElementChild ? env.lastLine : undefined
+  return { fragment, reuse: env.reuse, cursor: { src, previewFiles, version, lastLine } }
 }
 
 /** Highlighted, sanitized HTML of a code block in a known language (or plain). */

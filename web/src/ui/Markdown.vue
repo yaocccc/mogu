@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { language } from '@/lib/i18n'
-import { renderMarkdown } from '@/lib/markdown'
+import { renderMarkdown, renderMarkdownStream, type MarkdownCursor } from '@/lib/markdown'
 import { previewPath } from '@/lib/fileLinks'
 import { ensureFenceLanguages, languageVersion } from '@/lib/highlight'
-import { addCopyButtons, cachedMarkdown, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
+import { addCopyButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
 
 /**
  * Untrusted text as sanitized Markdown (only through src/lib/markdown.ts).
@@ -17,28 +17,52 @@ import { addCopyButtons, cachedMarkdown, nextFrame, onCodeCopyClick, streamDelay
 const props = defineProps<{ text: string; id?: string; streaming?: boolean; compact?: boolean; previewFiles?: boolean }>()
 const emit = defineEmits<{ 'preview-file': [path: string] }>()
 
-const html = ref('')
 const root = ref<HTMLElement | null>(null)
 let cancel: (() => void) | null = null
-let fenced = false
+let cursor: MarkdownCursor | undefined
+
+function fenceVersion(text: string) {
+  if (!text.includes('```') && !text.includes('~~~')) return 0
+  ensureFenceLanguages(text)
+  return languageVersion.value
+}
+
+// While streaming, keep Vue's binding empty and patch sanitized DOM nodes
+// directly. Wrappers around blocks would change .md's child selectors.
+const html = computed(() => {
+  const { id, previewFiles } = props
+  const text = props.streaming ? '' : props.text
+  const version = fenceVersion(text)
+  return id && text ? cachedMarkdown(id, text, version, previewFiles) : renderMarkdown(text, previewFiles)
+})
 
 function render() {
   cancel = null
-  const { id, text, previewFiles } = props
-  // A newly loaded syntax highlighter cannot change ordinary prose.
-  // Check for fences only at render time, after streaming updates coalesce.
-  fenced = text.includes('```') || text.includes('~~~')
-  if (fenced) ensureFenceLanguages(text)
-  const version = fenced ? languageVersion.value : 0
-  html.value = id ? cachedMarkdown(id, text, version, previewFiles) : renderMarkdown(text, previewFiles)
+  const el = root.value
+  if (!el) return
+  const { text, previewFiles } = props
+  markdownStats.renders++
+  const update = renderMarkdownStream(text, previewFiles, fenceVersion(text), cursor)
+  cursor = update.cursor
+  addCopyButtons(update.fragment)
+  if (update.reuse) {
+    // Each top-level block emits one element followed by a newline.
+    const last = el.lastElementChild!
+    while (last.nextSibling) last.nextSibling.remove()
+    last.replaceWith(update.fragment)
+  } else el.replaceChildren(update.fragment)
 }
 
 function schedule() {
-  if (!props.streaming || !html.value) {
+  if (!props.streaming) {
     cancel?.()
-    render()
+    cancel = null
+    cursor = undefined
+    if (!html.value) root.value?.replaceChildren()
+    addCopyButtons(root.value)
     return
   }
+  if (!cursor) return render()
   if (cancel) return
   const delay = streamDelay(props.text.length)
   if (delay === 0) cancel = nextFrame(render)
@@ -56,9 +80,10 @@ function onClick(e: MouseEvent) {
   if (path) emit('preview-file', path)
 }
 
-watch(() => [props.text, props.streaming, props.previewFiles], schedule, { immediate: true })
-watch(languageVersion, () => { if (fenced) schedule() })
-watch(html, () => nextTick(() => addCopyButtons(root.value)), { flush: 'post', immediate: true })
+watch([root, html, () => props.text, () => props.streaming, () => props.previewFiles], schedule, { flush: 'post' })
+watch(languageVersion, () => {
+  if (cursor && (cursor.src.includes('```') || cursor.src.includes('~~~'))) schedule()
+})
 watch(language, () => {
   // Relabel the code Copy buttons.
   root.value?.querySelectorAll('[data-code-bar]').forEach((b) => b.remove())

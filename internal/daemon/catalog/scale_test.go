@@ -154,3 +154,44 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 		}
 	}
 }
+
+// A root-scoped refresh must only materialize its own namespace. The rows
+// are archived to exclude backend I/O from this membership benchmark.
+func BenchmarkRootMembership(b *testing.B) {
+	const rows = 12000
+	for _, roots := range []int{1, 12, 120} {
+		b.Run(fmt.Sprintf("roots=%d", roots), func(b *testing.B) {
+			ctx := b.Context()
+			s, err := Open("")
+			require.NoError(b, err)
+			defer s.Close()
+			_, err = s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
+				INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden)
+				SELECT printf('%08d',i),'/project','/project',i,0,'visible',1 FROM n`, rows)
+			require.NoError(b, err)
+			_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance,source)
+				SELECT logical_id,logical_id,'test',CASE WHEN created%?=0 THEN 'ns' ELSE 'root'||(created%?) END,
+				logical_id,'','instance'||(created%?),'discovery' FROM logical_sessions`, roots, roots, roots)
+			require.NoError(b, err)
+			_, err = s.db.Exec(`INSERT INTO member_instances SELECT native_key,instance FROM native_sessions`)
+			require.NoError(b, err)
+			d := &rootedTestDriver{scanDriver: &scanDriver{}, fingerprint: "root"}
+			inst := driver.Instance{ID: "instance0", Kind: "test", Driver: d}
+			reg, err := driver.NewRegistry(inst)
+			require.NoError(b, err)
+			sc := NewScanner(reg, s, nil)
+			walk := func(_ context.Context, _ func(driver.Metadata, int64, *driver.NativeKey) error) error {
+				if n := len(s.scans[scanScope{inst.ID, "ns"}].rows); n != rows/roots {
+					b.Fatalf("%d records", n)
+				}
+				return nil
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := sc.scan(ctx, inst, walk, func() { b.Fatal("unexpected write") }); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
