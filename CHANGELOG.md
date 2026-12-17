@@ -5,12 +5,12 @@
 ### English
 
 - **`/context` for Pi and Codex.** Restart this mogud, then enable the matching [context.lua](examples/plugins/context.lua) 0.4.0 to inspect live or cold sessions in the TUI and Web. No Pi extension or running Pi is required; `/reload` alone does not update mogud. When newer Pi sessions record it, the panel estimates the last recorded context by category and lists recorded tool definitions with filtered descriptions. Otherwise, as with Codex or older Pi, it falls back to history and tool block estimates. It flags incomplete estimates and distinguishes missing usage from zero.
-- **Plugins.** Commands can opt in with `{ snapshot = "session" }` to receive [session statistics](docs/guide.md#command-panels-and-snapshots) as `ctx.data`: counts, estimated tokens and sanitized labels, never message text. `{ snapshot = "context" }` adds optional recorded estimates and filtered, untrusted tool descriptions. `{ snapshot = true }` and the optional [Pi extension](examples/pi/context.ts) work as before. Protocol v1 is unchanged.
+- **Plugins.** Commands can opt in with `{ snapshot = "session" }` to receive [session statistics](docs/guide.md#command-panels-and-snapshots) as `ctx.data`: counts, estimated tokens and sanitized labels, never message text. `{ snapshot = "context" }` adds optional recorded estimates and filtered, untrusted tool descriptions. `{ snapshot = true }` works as before; the example Pi extension (`examples/pi/context.ts`) has been removed. Protocol v1 is unchanged.
 
 ### 简体中文
 
 - **`/context` 支持 Pi 与 Codex。** 重启本版 mogud 后启用配套的 [context.lua](examples/plugins/context.lua) 0.4.0，即可在 TUI 和 Web 查看运行中或未运行的会话，无需 Pi 扩展，也无需 Pi 在运行；仅 `/reload` 不会更新 mogud。较新的 Pi 会话有记录时，面板按类别估算最后记录的上下文，并列出已记录的工具定义及过滤后的说明；否则（如 Codex 或旧版 Pi）回退为历史与工具块估算。估算不完整时会有提示，缺失的读数不会显示为零。
-- **插件。** 命令可用 `{ snapshot = "session" }` 显式请求[会话统计](docs/guide.zh-CN.md#命令面板与快照)，经 `ctx.data` 获得计数、估算 token 和清洗后的标签，不含消息正文。`{ snapshot = "context" }` 另附可选的已记录估算和经过过滤、仍不可信的工具说明。`{ snapshot = true }` 和可选的 [Pi 扩展](examples/pi/context.ts)保持原样。协议 v1 不变。
+- **插件。** 命令可用 `{ snapshot = "session" }` 显式请求[会话统计](docs/guide.zh-CN.md#命令面板与快照)，经 `ctx.data` 获得计数、估算 token 和清洗后的标签，不含消息正文。`{ snapshot = "context" }` 另附可选的已记录估算和经过过滤、仍不可信的工具说明。`{ snapshot = true }` 保持原样；示例 Pi 扩展（`examples/pi/context.ts`）已移除。协议 v1 不变。
 
 ## v0.1.3 (2026-12-16)
 
@@ -18,7 +18,7 @@
 
 - **Web sidebar.** Reorder sections and choose top or bottom placement in Settings → Sidebar. The browser remembers the layout and folded groups. Recent sessions scroll independently and can return to five rows before the last page. Long-press a row on phones for additional actions.
 - **Conversations.** The session title opens the menu. The header shows context usage and, on desktop, Git changes. The composer expands upward, shows the full model and thinking level, and offers an Enter key preference in Settings → Appearance. Run statistics sit below the plan. Web and TUI use a compact, expandable plan heading.
-- **Context and plugin panels.** Click context usage to inspect the session. With the optional [Context plugin](examples/plugins/context.lua) and [Pi extension](examples/pi/context.ts), inspect usage, tools, skills and messages in a searchable, read-only panel. Without a snapshot, Web still shows token counts.
+- **Context and plugin panels.** Click context usage to inspect the session. With the optional [Context plugin](examples/plugins/context.lua) and Pi extension, inspect usage, tools, skills and messages in a searchable, read-only panel. Without a snapshot, Web still shows token counts.
 - **Web previews.** Click an image or HTML file in an assistant reply to preview it in place. Files must be inside the session’s working directory. The dialog holds its size while loading, and HTML cannot run scripts or fetch external resources.
 - **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
 - **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
@@ -27,7 +27,7 @@
 
 - **Web 侧栏。** 在「设置 → 侧栏」中拖动模块和分隔线，调整顺序与上下分组。浏览器会记住布局和折叠状态。最近会话可独立滚动，不必全部加载就能收起到五条。手机端长按条目可打开更多操作。
 - **会话界面。** 点击会话标题打开菜单，右上角显示上下文用量，电脑端另显示 Git 变更。输入框向上展开，显示完整模型名和思考档位，可在「设置 → 外观」选择回车发送或换行。运行统计在计划下方独立显示。Web 和 TUI 统一使用可展开的简洁计划标题。
-- **上下文与插件面板。** 点击上下文用量即可查看当前会话。安装并启用可选的 [Context 插件](examples/plugins/context.lua)和 [Pi 扩展](examples/pi/context.ts)后，可在只读面板中查看用量、工具、技能和消息，支持本地搜索。没有快照时，Web 仍显示 token 用量。
+- **上下文与插件面板。** 点击上下文用量即可查看当前会话。安装并启用可选的 [Context 插件](examples/plugins/context.lua)和 Pi 扩展后，可在只读面板中查看用量、工具、技能和消息，支持本地搜索。没有快照时，Web 仍显示 token 用量。
 - **Web 预览。** 点击助手回复中指向会话工作目录内图片或 HTML 文件的链接，即可原地预览。加载时骨架屏保持弹窗大小稳定，HTML 不能运行脚本或加载外部资源。
 - **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
 - **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。

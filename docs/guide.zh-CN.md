@@ -711,9 +711,9 @@ mogud 加载插件时调用 `setup`，注册卡片和操作。`render` 返回[�
 
 两种选项没有数据时，`ctx.unavailable` 均为 `no_session`（未提供会话）或 `unavailable`（不可读、已变化或超时），且不会回退到扩展快照。不认识该选项的 mogud 会拒绝它，不加载该插件。
 
-**扩展快照：`{ snapshot = true }`** 保持原样，用于运行中的 Pi 会话。仅在需要 Mogu 无法投影的数据时使用，例如为 context.lua 0.2.0 或自写插件提供数据的可选 [context.ts](../examples/pi/context.ts)。Mogu 不会自动安装它或修改 Pi 配置：将它复制到 daemon 所用 Pi 实例的扩展目录（通常为 `~/.pi/agent/extensions/`），启用后在 Pi 中重载扩展；Mogu 的 `/reload` 不会重载 Pi 扩展。请先检查源码：它在 Pi 中运行，不受 Lua 沙箱限制，Lua 插件能读取它返回的数据。
+**扩展快照：`{ snapshot = true }`** 允许 Lua 插件在运行中的 Pi 会话里向自定义 Pi 扩展请求数据。仅在 Mogu 无法直接提供所需数据时使用。Mogu 不会自动安装扩展或修改 Pi 配置：将扩展复制到 daemon 所用 Pi 实例的扩展目录（通常为 `~/.pi/agent/extensions/`），启用后在 Pi 中重载扩展；Mogu 的 `/reload` 不会重载 Pi 扩展。请先检查源码：它在 Pi 中运行，不受 Lua 沙箱限制，Lua 插件能读取它返回的数据。
 
-只在 Mogu 启动的 Pi RPC 进程中，示例扩展才用 `ctx.ui.input` 注册与插件 ID 对应的一次性接收端（`mogu:plugin-snapshot:v1:<插件ID>`）。daemon 在传输层接收，不显示对话框。显式请求快照的命令只可应答此接收端，请求固定为 `snapshot`，参数为 null。缺少接收端或扩展重载时不回退到提示词，不启动 Pi，不转发用户输入。若使用启动脚本，请用 `exec` 启动 Pi，保留扩展需要核对的直接父进程。Linux 上该父进程是 Mogu 为写者单独启动的托管进程。
+扩展应仅在 Mogu 启动的 Pi RPC 进程中用 `ctx.ui.input` 注册与插件 ID 对应的一次性接收端（`mogu:plugin-snapshot:v1:<插件ID>`）。daemon 在传输层接收，不显示对话框。显式请求快照的命令只可应答此接收端，请求固定为 `snapshot`，参数为 null。缺少接收端或扩展重载时不回退到提示词，不启动 Pi，不转发用户输入。若使用启动脚本，请用 `exec` 启动 Pi，保留扩展需要核对的直接父进程。Linux 上该父进程是 Mogu 为写者单独启动的托管进程。
 
 扩展应只返回必要的非敏感字段：`ctx.data` 接收 JSON 对象（最多 128 KiB，深度不超过 16，不含 JSON null）。没有数据时检查 `ctx.unavailable`：`no_session`（未传会话）、`not_live`（会话未运行）、`unsupported`（后端不支持）或 `unavailable`（提供方未就绪、读取失败或数据无效）。这些是回调输入，不是客户端错误码。
 
