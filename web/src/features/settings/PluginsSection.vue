@@ -4,7 +4,7 @@ import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { PluginInfo, PluginUsageSource, PluginWidget } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
+import { daemon, supportsUsageSettings } from '@/stores/daemon'
 import { LEGACY_QUOTA_PLUGIN, pluginWidgets, QUOTA_PLUGIN, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
 import { dashPrefs, enabled, toggleWidget } from '../dashboard/layout'
 import {
@@ -23,6 +23,7 @@ onBeforeUnmount(() => setPluginSettingsVisible(false))
 
 const open = computed(() => connection.state === 'open')
 const supported = computed(supportsPluginSettings)
+const legacyUsage = computed(() => !supportsUsageSettings())
 const canReload = computed(() => daemon.info?.features?.includes('pluginReloadV1') === true)
 const host = computed(() => oneLine(daemon.info?.hostname))
 // No catalog to show: offline, an older daemon or a failed first read.
@@ -73,11 +74,10 @@ const widgetControls = computed(() => {
     if (!groups.has(id)) groups.set(id, [])
     groups.get(id)!.push(w)
   }
-  // Quota can be configured while inactive. Preserve the local
-  // switches for previously hidden meters on a legacy daemon as well.
+  // Older daemons managed quota as a plugin and omitted inactive meters.
   for (const { id } of pluginSettings.plugins) {
     const rows = groups.get(id) ?? []
-    const quota = id === QUOTA_PLUGIN || id === LEGACY_QUOTA_PLUGIN
+    const quota = legacyUsage.value && (id === QUOTA_PLUGIN || id === LEGACY_QUOTA_PLUGIN)
     if (!rows.some(w => w.kind === 'meter') && (quota ||
         (!daemon.info?.pluginWidgets && dashPrefs.layout.some(w => w.id === `meter:${id}` && w.hidden)))) {
       rows.push({ id, kind: 'meter', title: quota ? 'QUOTA' : id })
@@ -115,8 +115,8 @@ function toggleSource(e: Event, s: PluginUsageSource) {
     <div v-else class="flex items-start gap-3">
       <div class="min-w-0 flex-1 space-y-1 text-[12px] text-warning [overflow-wrap:anywhere]">
         <p v-if="!fallback" data-testid="plugins-scope">
-          {{ t('Plugin and usage source switches affect all clients of ' + (host || 'this daemon') + '. Dashboard and sidebar visibility settings only affect this browser.',
-               '插件和用量来源开关会影响连接到 ' + (host || '此 daemon') + ' 的所有客户端。首页和侧栏的显示设置只影响本浏览器。') }}
+          {{ t('Plugin switches affect all clients of ' + (host || 'this daemon') + '. Dashboard and sidebar visibility settings only affect this browser.',
+               '插件开关会影响连接到 ' + (host || '此 daemon') + ' 的所有客户端。首页和侧栏的显示设置只影响本浏览器。') }}
         </p>
         <p v-if="pluginSettings.error" data-testid="plugins-error">{{ oneLine(pluginSettings.error) }}</p>
       </div>
@@ -167,7 +167,7 @@ function toggleSource(e: Event, s: PluginUsageSource) {
               @change="w.kind === 'sidebar' ? toggleSidebarWidget(w.id) : toggleWidget(`${w.kind}:${w.id}`)" />
             <span class="[overflow-wrap:anywhere]">{{ widgetLabel(p.id, w) }}</span>
           </label>
-          <ul v-if="p.usage" class="mt-1 ml-6 space-y-1" data-usage-sources>
+          <ul v-if="legacyUsage && p.usage" class="mt-1 ml-6 space-y-1" data-usage-sources>
             <li v-if="!sourcesOf(p.id).length" class="text-[12px] text-dim">{{ t('No usage sources reported', '暂无用量来源') }}</li>
             <li v-for="s in sourcesOf(p.id)" :key="sourceKey(s)" :data-source="sourceKey(s)">
               <label class="flex items-center gap-2 text-[13px]" :title="sourceId(s)">
@@ -183,7 +183,7 @@ function toggleSource(e: Event, s: PluginUsageSource) {
         </li>
       </ul>
     </template>
-    <div v-else class="space-y-0.5" data-plugin-fallback>
+    <div v-else-if="legacyUsage" class="space-y-0.5" data-plugin-fallback>
       <label class="flex items-center gap-2 text-[13px]">
         <input type="checkbox" class="size-4 accent-accent" data-meter-toggle
           :checked="enabled(`meter:${fallbackMeter}`)" @change="toggleWidget(`meter:${fallbackMeter}`)" />

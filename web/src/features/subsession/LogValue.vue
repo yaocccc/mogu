@@ -3,13 +3,13 @@ import { computed, ref } from 'vue'
 import { logText } from '@/lib/format'
 import { t } from '@/lib/i18n'
 
-const props = defineProps<{ label: string; value: unknown }>()
+const props = defineProps<{ label: string; value: unknown; unclipped?: boolean }>()
 const expanded = ref(false)
 const full = computed(() => logText(props.value))
 // Bound the preview for both a single huge line and many short lines.
 // Only mount the rest on demand; expansion survives a streaming update.
 const preview = computed(() => full.value.slice(0, 360).split('\n', 5).join('\n'))
-const clipped = computed(() => preview.value.length < full.value.length)
+const clipped = computed(() => !props.unclipped && preview.value.length < full.value.length)
 </script>
 
 <template>

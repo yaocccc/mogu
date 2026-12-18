@@ -62,48 +62,30 @@ func (s *Server) initPlugins() {
 	b := &s.plugins
 	b.slots = make(chan struct{}, 16)
 	b.cardsChanged = make(chan struct{}, 1)
-	b.manager = plugin.New(s.cfg.StateDir, func() {
-		select {
-		case b.cardsChanged <- struct{}{}:
-		default:
-		}
-	})
+	b.manager = plugin.New(s.cfg.StateDir, b.wakeCards)
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
 	bindToolViews(b.manager, &b.views)
 	b.manager.SetPanelValidator(func(raw string) error {
 		_, err := decodePanel(raw)
 		return err
 	})
-	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
+	ids, _ := splitQuotaIDs(s.cfg.Plugins)
+	if err := b.manager.Reload(ids); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
 	s.refreshBackendSubscriptions()
 	s.info.PluginCommands = b.manager.Commands()
-	s.info.PluginWidgets = b.widgets()
-	s.info.PluginSidebar, s.info.PluginFooter = b.sidebar()
+	s.info.PluginWidgets = s.widgets()
+	s.info.PluginSidebar = pluginCards(b.manager.Sidebar())
 	s.info.PlanPlacement = b.manager.PlanPlacement()
 }
 
-// Cache the presentation data even when no plugins are currently enabled:
-// a later reload must not wait for a change in the provider's quota.
-func (b *pluginBridge) setPlans(src []view.PlanQuota) {
-	plans := make([]plugin.Plan, len(src))
-	for i, p := range src {
-		plans[i] = plugin.Plan{
-			InstanceID: p.InstanceID, Provider: p.Provider, Item: p.Item, Label: p.Label, Short: p.Short,
-			WindowMinutes: p.WindowMinutes, ResetAt: p.ResetAt, UnlimitedCredits: p.UnlimitedCredits,
-		}
-		if p.Credits != nil {
-			plans[i].CreditsKnown = true
-			plans[i].Credits = *p.Credits
-		}
-		if p.RemainingPercent != nil {
-			plans[i].Known = true
-			plans[i].RemainingPercent = *p.RemainingPercent
-		}
+func (b *pluginBridge) wakeCards() {
+	select {
+	case b.cardsChanged <- struct{}{}:
+	default:
 	}
-	b.manager.SetPlans(plans)
 }
 
 func (b *pluginBridge) setAccounts(src []view.Account) {
@@ -122,7 +104,7 @@ func pluginSpans(src []plugin.Span) []view.PluginSpan {
 	return spans
 }
 
-func pluginDetails(src []plugin.FooterDetail) []view.PluginFooterDetail {
+func pluginDetails(src []plugin.MeterDetail) []view.PluginFooterDetail {
 	var details []view.PluginFooterDetail
 	for _, d := range src {
 		details = append(details, view.PluginFooterDetail{
@@ -140,9 +122,12 @@ func pluginMeters(src []plugin.Meter) []view.PluginMeter {
 	return meters
 }
 
-func (b *pluginBridge) dashboard() ([]view.PluginCard, []view.PluginMeterCard) {
-	cards, groups := b.manager.DashboardSnapshot()
+func (s *Server) dashboardCards() ([]view.PluginCard, []view.PluginMeterCard) {
+	cards, groups := s.plugins.manager.DashboardSnapshot()
 	var meters []view.PluginMeterCard
+	if _, quota := s.quotaSnapshot(); quota != nil {
+		meters = append(meters, *quota)
+	}
 	for _, group := range groups {
 		meters = append(meters, view.PluginMeterCard{
 			ID: group.ID, Title: group.Title, TitleZh: group.TitleZh, Variant: group.Variant, Popover: group.Popover,
@@ -152,30 +137,21 @@ func (b *pluginBridge) dashboard() ([]view.PluginCard, []view.PluginMeterCard) {
 	return pluginCards(cards), meters
 }
 
-func (b *pluginBridge) sidebar() ([]view.PluginCard, *view.PluginFooter) {
-	items, f := b.manager.SidebarSnapshot()
-	var footer *view.PluginFooter
-	if len(f.Meters) != 0 || len(f.Details) != 0 {
-		footer = &view.PluginFooter{
-			Title: f.Title, TitleZh: f.TitleZh, Variant: f.Variant, Popover: f.Popover,
-			Meters: pluginMeters(f.Meters), Details: pluginDetails(f.Details),
-		}
-	}
-	return pluginCards(items), footer
-}
-
-func (b *pluginBridge) widgets() []proto.PluginWidget {
-	src := b.manager.Widgets()
+func (s *Server) widgets() []proto.PluginWidget {
+	src := s.plugins.manager.Widgets()
 	out := make([]proto.PluginWidget, len(src)) // [] explicitly clears older registrations
 	for i, w := range src {
 		out[i] = proto.PluginWidget(w)
+	}
+	if s.quotaEnabled && s.quotaAvailable {
+		out = append(out, proto.PluginWidget{Kind: "meter", ID: "quota", Title: "QUOTA"})
 	}
 	return out
 }
 
 func (s *Server) publishPluginRegistry() {
 	names := s.plugins.manager.Commands()
-	widgets := s.plugins.widgets()
+	widgets := s.widgets()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !slices.Equal(s.info.PluginCommands, names) {
@@ -245,7 +221,8 @@ func (s *Server) watchPluginCards() {
 			cooldown = nil
 		}
 
-		items, footer := s.plugins.sidebar()
+		items := pluginCards(s.plugins.manager.Sidebar())
+		footer, _ := s.quotaSnapshot()
 		placement := s.plugins.manager.PlanPlacement()
 		s.mu.Lock()
 		// daemon.info always returns the last published state. A peer that

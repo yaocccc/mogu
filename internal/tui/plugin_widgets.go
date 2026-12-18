@@ -155,9 +155,8 @@ func (m *Model) pluginWidgetOptions(v proto.PluginInfo) []option {
 			counts[w.Kind]++
 		}
 	}
-	// Keep the quota preference available before activation,
-	// and saved meter preferences discoverable on older daemons.
-	quota := v.ID == config.QuotaPluginID || v.ID == config.LegacyQuotaPluginID
+	// Legacy daemons expose quota as a plugin even before activation.
+	quota := !m.hasUsageSettings() && (v.ID == config.QuotaPluginID || v.ID == config.LegacyQuotaPluginID)
 	if counts["meter"] == 0 && (quota ||
 		m.info.PluginWidgets == nil && slices.Contains(m.opts.Dashboard, config.DashboardWidget{ID: config.MeterPrefix + v.ID, Hidden: true})) {
 		widgets = append(widgets, proto.PluginWidget{Kind: "meter", ID: v.ID, Title: render.Variant(quota, "QUOTA", v.ID)})

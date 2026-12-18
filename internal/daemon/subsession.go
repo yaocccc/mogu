@@ -345,7 +345,7 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		}
 		if len(batch.Records) > 0 && prepared.Err == nil && err == nil {
 			items, tail := prepared.ItemParts()
-			out.Items, out.Omitted = boundItems(items, tail, subsessionTranscriptBytes)
+			out.Items, out.Omitted = reader.boundItems(items, tail, subsessionTranscriptBytes)
 		}
 		h.post(func() { h.transcriptRead(e, c, next, batch, err, prepared, out) })
 	})
@@ -404,7 +404,7 @@ func sameTranscript(prev, next proto.WorkerTranscript, tailOnly bool) bool {
 
 // boundItems keeps the newest items whose approximate encoded size fits in
 // limit; at least the last item is kept, with its text clipped if needed.
-func boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]view.Item, int) {
+func (reader childReader) boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]view.Item, int) {
 	if len(items) == 0 {
 		return nil, 0
 	}
@@ -424,10 +424,11 @@ func boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]vie
 		return []view.Item{last}, start
 	}
 	for start > 0 {
-		size += itemSize(&items[start-1])
-		if size > limit {
+		n := itemSize(&items[start-1])
+		if size+n > limit {
 			break
 		}
+		size += n
 		start--
 	}
 	kept := items[start:]
@@ -435,7 +436,7 @@ func boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]vie
 		kept = slices.Clone(kept)
 		kept[len(kept)-1] = last
 	}
-	return kept, start
+	return reader.registry.Value().ProjectMessages(reader.name, kept, limit-size), start
 }
 
 func itemSize(v *view.Item) int {

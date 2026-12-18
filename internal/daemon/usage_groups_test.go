@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -82,10 +80,10 @@ func TestUsageGroupCatalog(t *testing.T) {
 		watch := &peer{ctx: s.ctx, out: make(chan outgoing, 16)}
 		s.peers = map[*peer]bool{watch: true}
 		want := []usageItem{
-			{plugin.UsageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}, "Codex"},
-			{plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}, "Claude"},
-			{plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "fable"}, "Fable"},
-			{plugin.UsageSource{InstanceID: "native", Provider: "openai-codex", Item: "codex"}, "Codex"},
+			{usageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}, "Codex"},
+			{usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}, "Claude"},
+			{usageSource{InstanceID: "pi", Provider: "anthropic", Item: "fable"}, "Fable"},
+			{usageSource{InstanceID: "native", Provider: "openai-codex", Item: "codex"}, "Codex"},
 		}
 		check := func(items []usageItem, live, changes int) {
 			t.Helper()
@@ -100,7 +98,7 @@ func TestUsageGroupCatalog(t *testing.T) {
 			for range changes {
 				var frame proto.Frame
 				require.NoError(t, json.Unmarshal((<-watch.out).data, &frame))
-				require.That(t, frame.Event == proto.EventPluginsChanged, frame)
+				require.That(t, frame.Event == proto.EventUsageSettingsChanged, frame)
 			}
 		}
 		check(nil, 0, 0)
@@ -129,23 +127,11 @@ func TestUsageGroupCatalog(t *testing.T) {
 
 func TestUsageGroupDemand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dir := t.TempDir()
-		require.NoError(t, os.Chmod(dir, 0700))
-		require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-		for _, id := range []string{"alpha", "beta"} {
-			src := `return {id="` + id + `",setup=function(m) m.usage.subscribe() end}`
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(src), 0600))
-		}
-		m := plugin.New(dir, nil)
-		require.NoError(t, m.Reload([]string{"alpha", "beta"}))
-		cx := plugin.UsageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}
-		cl := plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
-		fb := plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "fable"}
-		all := []plugin.UsageSource{cx, cl, fb}
-		disable := func(beta []plugin.UsageSource) {
-			m.SetDisabledUsage(map[string][]plugin.UsageSource{"alpha": all, "beta": beta})
-		}
-		disable(all)
+		m := plugin.New("", nil)
+		cx := usageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}
+		cl := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
+		fb := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "fable"}
+		all := []usageSource{cx, cl, fb}
 		var callsCX, callsCL, cancelled atomic.Int32
 		pi := usageTestDriver{providers: []string{cx.Provider, cl.Provider}, read: func(ctx context.Context, provider string) ([]driver.PlanQuota, error) {
 			if provider == cx.Provider {
@@ -166,10 +152,19 @@ func TestUsageGroupDemand(t *testing.T) {
 		// order. Unknown groups and invalid keys cannot add settings rows.
 		saved := []usageItem{
 			{cl, "Claude"}, {fb, "Fable"}, {cx, " Codex\n"},
-			{plugin.UsageSource{InstanceID: "removed", Provider: cx.Provider, Item: cx.Item}, "Old"},
-			{plugin.UsageSource{InstanceID: "pi", Provider: cl.Provider, Item: "bad/key"}, "Bad"},
+			{usageSource{InstanceID: "removed", Provider: cx.Provider, Item: cx.Item}, "Old"},
+			{usageSource{InstanceID: "pi", Provider: cl.Provider, Item: "bad/key"}, "Bad"},
 		}
 		s := startUsageGroups(t, m, saved, driver.Instance{ID: "pi", Kind: "pi", Driver: pi})
+		s.quotaEnabled, s.quotaAvailable = true, true
+		disable := func(keys []usageSource) {
+			s.pluginUsage.Disabled = nil
+			for _, key := range keys {
+				s.pluginUsage.Disabled = append(s.pluginUsage.Disabled, disabledUsage{"quota", key})
+			}
+			s.refreshQuota()
+		}
+		disable(all)
 		want := []usageItem{{cx, "Codex"}, {cl, "Claude"}, {fb, "Fable"}}
 		check := func(a, b, c int32) {
 			t.Helper()
@@ -180,16 +175,13 @@ func TestUsageGroupDemand(t *testing.T) {
 		}
 		time.Sleep(2 * time.Minute)
 		check(0, 0, 0) // even the initial poll is suppressed after restart
-		disable([]plugin.UsageSource{cx, cl})
-		s.refreshPluginSubscriptions()
-		check(0, 1, 0) // only beta wants Fable; Claude shares the request
+		disable([]usageSource{cx, cl})
+		check(0, 1, 0) // only Fable is enabled; Claude shares the request
 		time.Sleep(time.Minute)
 		check(0, 2, 0)
-		disable([]plugin.UsageSource{cl, fb})
-		s.refreshPluginSubscriptions()
+		disable([]usageSource{cl, fb})
 		check(1, 2, 1) // switching groups immediately cancels only Anthropic
 		disable(all)
-		s.refreshPluginSubscriptions()
 		p := &peer{ctx: s.ctx, out: make(chan outgoing, 16)}
 		s.usage.subscribe(p, 1)
 		check(1, 2, 1) // a new consumer cannot bypass the rate limit
@@ -201,8 +193,7 @@ func TestUsageGroupDemand(t *testing.T) {
 
 		// Only Fable is enabled. When it disappears from a successful
 		// report, demand must be recomputed without a settings change.
-		disable([]plugin.UsageSource{cx, cl})
-		s.refreshPluginSubscriptions()
+		disable([]usageSource{cx, cl})
 		time.Sleep(2 * time.Minute)
 		want = want[:2]
 		check(2, 4, 1)

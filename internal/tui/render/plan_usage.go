@@ -14,7 +14,7 @@ import (
 
 // Ported from pi-goui internal/core/render/dashboard_quota.go: the sidebar's
 // compact row (PlanUsageLine), hover detail (PlanUsageFrame) and dashboard
-// body (meterRows). Plugins supply titles, labels, values and alert colors.
+// body (meterRows). The daemon supplies titles, labels, values and alert colors.
 
 // PlanQuota contains presentation data only. The caller supplies Now (the
 // daemon's clock); rendering never reads the clock, credentials or network.
@@ -28,7 +28,7 @@ type PlanQuota struct {
 	More             int    // additional meters in a minimal footer summary
 }
 
-// toneColor is the alert color a plugin chose for a meter, or "".
+// toneColor is the alert color for a meter's tone, or "".
 func toneColor(tone string, t config.Theme) string {
 	switch tone {
 	case "danger":
@@ -140,7 +140,7 @@ func planUsageMinWidth(quotas []PlanQuota) int {
 }
 
 // PlanUsageFrame is the framed detail shown for the sidebar summary: the
-// plugin's title, one row per meter, then one text row per detail, at
+// footer title, one row per meter, then one text row per detail, at
 // exactly the given outer width.
 func PlanUsageFrame(title string, quotas []PlanQuota, width int, t config.Theme, details ...PlanDetail) []string {
 	rows, _ := PlanUsageFrameIn(title, quotas, width, math.MaxInt, 0, t, details...)
@@ -179,7 +179,7 @@ func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []Plan
 			content = append(content, valueRow(d.Label, value, inner, t, color)...)
 			continue
 		}
-		// Lay out plain text first. The countdown is not part of the plugin's spans.
+		// Lay out plain text first. The countdown is not part of the value spans.
 		th := t
 		th.Text = color
 		rows := PluginInlineRows(d.Value, d.Spans, widgetLines(d.Value, inner, ""), th, false)

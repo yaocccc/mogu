@@ -22,16 +22,15 @@ func TestPluginPresentationOverWire(t *testing.T) {
 				{spans={{text="Task",underline=true}},label="Done",checked=false,action="open",args="task",deleteAction="open"}
 			}}
 		end})
-		local meters = {{label="Weekly",percent=80}}
-		m.command("hide",function() meters = {} end)
-		m.sidebar.footer({title="Footer",variant="minimal",popover="none",render=function() return meters end,
-			details=function() return {{label="Day",markdown="**5**",tone="warning",resetAt=42}} end})
 		m.dashboard.register("item",{title="Item",render=function()
 			return {text="Launch",tone="accent",actions={{markdown="**Run**",label="Go",action="open",args="button"}}}
 		end})
 		m.dashboard.meters({title="Meters",variant="compact",popover="click",
 			render=function() return {{label="Quota",percent=20}} end,
-			details=function() return {{label="Week",spans={{text="2",tone="success"}},tone="danger"}} end})
+			details=function() return {
+				{label="Week",spans={{text="2",tone="success"}},tone="danger"},
+				{label="Day",markdown="**5**",tone="warning",resetAt=42}
+			} end})
 		m.command("panel",function(c) c:panel({title="Panel",tabs={{title="Tab",
 			blocks={{kind="heading",markdown="**Status**"},{kind="meter",text="Load",value=0.5,tone="muted"}},
 			items={{title="Item",detail={{kind="text",spans={{text="X",code=true},{text="Y",strike=true}}}}}}
@@ -39,18 +38,11 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	end}`))
 	w := f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, len(info.PluginSidebar) == 1 && info.PluginFooter != nil)
+	require.That(t, len(info.PluginSidebar) == 1 && info.PluginFooter == nil)
 	card := info.PluginSidebar[0]
 	require.That(t, card.Checklist && card.Text == "Task" && card.Spans[0].Bold && len(card.Actions) == 1)
 	row := card.Actions[0]
 	require.That(t, row.Checked != nil && !*row.Checked && row.Text == "Task" && row.Spans[0].Underline && row.DeleteActionID != "")
-	footer := info.PluginFooter
-	require.That(t, footer.Variant == "minimal" && footer.Popover == "none" && len(footer.Meters) == 1 && len(footer.Details) == 1)
-	detail := footer.Details[0]
-	require.That(t, detail.Label == "Day" && detail.Value == "5" && detail.Spans[0].Bold && detail.Tone == "warning" && detail.ResetAt == 42)
-	// A details-only footer has no trigger when its popover is disabled.
-	callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.hide"})
-	require.That(t, callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter == nil)
 	dash := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
 	require.That(t, len(dash.PluginCards) == 1 && len(dash.PluginMeters) == 1)
 	card = dash.PluginCards[0]
@@ -60,7 +52,9 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	result := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, proto.PluginActParams{CardID: card.ID, ActionID: row.ID})
 	require.That(t, result.Notify == "button")
 	group := dash.PluginMeters[0]
-	require.That(t, group.Variant == "compact" && group.Popover == "click" && len(group.Details) == 1)
+	require.That(t, group.Variant == "compact" && group.Popover == "click" && len(group.Details) == 2)
+	detail := group.Details[1]
+	require.That(t, detail.Label == "Day" && detail.Value == "5" && detail.Spans[0].Bold && detail.Tone == "warning" && detail.ResetAt == 42)
 	detail = group.Details[0]
 	require.That(t, detail.Label == "Week" && detail.Value == "2" && detail.Spans[0].Tone == "success" && detail.Tone == "danger")
 	panel := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.panel"}).Panel

@@ -9,35 +9,24 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-type Footer struct {
-	Title, TitleZh   string
-	Variant, Popover string
-	Meters           []Meter
-	Details          []FooterDetail
-}
-
-type FooterDetail struct {
+type MeterDetail struct {
 	Label, Value string
 	Spans        []Span
 	Tone         string
 	ResetAt      int64
 }
 
-func (f Footer) visible() bool {
-	return len(f.Meters) != 0 || (len(f.Details) != 0 && f.Popover != "none")
-}
-
 type MeterCard struct {
 	ID, Title, TitleZh string
 	Variant, Popover   string
 	Meters             []Meter
-	Details            []FooterDetail
+	Details            []MeterDetail
 }
 
 func (c MeterCard) equal(other MeterCard) bool {
 	return c.ID == other.ID && c.Title == other.Title && c.TitleZh == other.TitleZh &&
 		c.Variant == other.Variant && c.Popover == other.Popover && slices.Equal(c.Meters, other.Meters) &&
-		slices.EqualFunc(c.Details, other.Details, FooterDetail.equal)
+		slices.EqualFunc(c.Details, other.Details, MeterDetail.equal)
 }
 
 type Meter struct {
@@ -47,13 +36,7 @@ type Meter struct {
 	ResetAt      int64
 }
 
-func (f Footer) equal(other Footer) bool {
-	return f.Title == other.Title && f.TitleZh == other.TitleZh &&
-		f.Variant == other.Variant && f.Popover == other.Popover && slices.Equal(f.Meters, other.Meters) &&
-		slices.EqualFunc(f.Details, other.Details, FooterDetail.equal)
-}
-
-func (d FooterDetail) equal(other FooterDetail) bool {
+func (d MeterDetail) equal(other MeterDetail) bool {
 	return d.Label == other.Label && d.Value == other.Value && d.Tone == other.Tone &&
 		d.ResetAt == other.ResetAt && slices.Equal(d.Spans, other.Spans)
 }
@@ -83,31 +66,25 @@ func meterOption(spec *lua.LTable, key string, allowed ...string) (string, bool)
 	return string(value), ok && slices.Contains(allowed, string(value))
 }
 
-func (v *vm) registerMeters(area int) lua.LGFunction {
-	variants := []string{"bars", "compact"}
-	if area == sidebar {
-		variants = []string{"compact", "minimal"}
+func (v *vm) registerMeters(L *lua.LState) int {
+	spec := L.CheckTable(1)
+	title, ok := meterText(spec, "title", 64, true)
+	titleZh, zhOK := meterText(spec, "titleZh", 64, false)
+	variant, variantOK := meterOption(spec, "variant", "bars", "compact")
+	popover, popoverOK := meterOption(spec, "popover", "hover", "click", "none")
+	fn, _ := spec.RawGetString("render").(*lua.LFunction)
+	if !v.registering || v.meters != nil || L.GetTop() != 1 || !ok || !zhOK || !variantOK || !popoverOK || fn == nil {
+		L.RaiseError("invalid meter registration")
 	}
-	return func(L *lua.LState) int {
-		spec := L.CheckTable(1)
-		title, ok := meterText(spec, "title", 64, true)
-		titleZh, zhOK := meterText(spec, "titleZh", 64, false)
-		variant, variantOK := meterOption(spec, "variant", variants...)
-		popover, popoverOK := meterOption(spec, "popover", "hover", "click", "none")
-		fn, _ := spec.RawGetString("render").(*lua.LFunction)
-		if !v.registering || v.meters[area] != nil || L.GetTop() != 1 || !ok || !zhOK || !variantOK || !popoverOK || fn == nil {
-			L.RaiseError("invalid meter registration")
+	r := &meterRenderer{title: title, titleZh: titleZh, variant: variant, popover: popover, fn: fn}
+	if raw := spec.RawGetString("details"); raw != lua.LNil {
+		r.details, _ = raw.(*lua.LFunction)
+		if r.details == nil {
+			L.RaiseError("invalid meter details")
 		}
-		r := &meterRenderer{title: title, titleZh: titleZh, variant: variant, popover: popover, fn: fn}
-		if raw := spec.RawGetString("details"); raw != lua.LNil {
-			r.details, _ = raw.(*lua.LFunction)
-			if r.details == nil {
-				L.RaiseError("invalid meter details")
-			}
-		}
-		v.meters[area] = r
-		return 0
 	}
+	v.meters = r
+	return 0
 }
 
 func renderRows[T any](v *vm, fn *lua.LFunction, limit int, read func(*lua.LTable) (T, bool)) ([]T, error) {
@@ -146,11 +123,11 @@ func readMeter(item *lua.LTable) (Meter, bool) {
 	return Meter{label, short, float64(percent), tone, reset}, true
 }
 
-func readFooterDetail(item *lua.LTable) (FooterDetail, bool) {
+func readMeterDetail(item *lua.LTable) (MeterDetail, bool) {
 	label, labelOK := meterText(item, "label", 128, true)
 	value, spans, valueOK := readInline(item, "value", 64, false)
 	tone, reset, ok := rowStyle(item)
-	return FooterDetail{Label: label, Value: value, Spans: spans, Tone: tone, ResetAt: reset}, labelOK && valueOK && value != "" && ok
+	return MeterDetail{Label: label, Value: value, Spans: spans, Tone: tone, ResetAt: reset}, labelOK && valueOK && value != "" && ok
 }
 
 func rowStyle(item *lua.LTable) (string, int64, bool) {

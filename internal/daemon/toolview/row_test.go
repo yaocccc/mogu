@@ -19,6 +19,32 @@ func rowDisplay(t *testing.T, row, details string) *view.ToolDisplay {
 	return r.Display("pi", view.Item{ToolName: "inspect", Details: json.RawMessage(details)})
 }
 
+func TestToolViewCollapsedRow(t *testing.T) {
+	d := rowDisplay(t, `"collapsed":true,"spans":{"path":".name"},"hint":"note",
+		"blocks":[{"kind":"section","title":"More","blocks":[{"kind":"code","value":{"path":".body"}}]}]`,
+		`{"items":[{"name":"A","body":"full"},{"name":"B"}]}`)
+	rows := d.Blocks[0].Rows
+	wire, _ := json.Marshal(rows)
+	if strings.Count(string(wire), `"collapsed":true`) != 2 || fixtureText(rows[0].Spans) != "A" ||
+		fixtureText(rows[0].Hint) != "note" || rows[0].Blocks[0].Blocks[0].Text != "full" || len(rows[1].Blocks) != 0 {
+		t.Fatalf("collapsed rows %s", wire)
+	}
+}
+
+func TestToolViewLines(t *testing.T) {
+	d := rowDisplay(t, `"spans":{"path":".","format":"lines"}`, `{"items":[
+		["a\u001b[31mb",null," ",{"ok":true},[1,2],0,false], "plain\ntext", 42, true, {"a":[1]}, [], null, " \t"]}`)
+	want := []string{"• ab\n• {\"ok\":true}\n• [1,2]\n• 0\n• false", "plain\ntext", "42", "true", `{"a":[1]}`, "", "", ""}
+	if d == nil || len(d.Blocks) != 1 || len(d.Blocks[0].Rows) != len(want) {
+		t.Fatalf("missing lines rows: %+v", d)
+	}
+	for i, row := range d.Blocks[0].Rows {
+		if got := fixtureText(row.Spans); got != want[i] {
+			t.Errorf("row %d: %q want %q", i, got, want[i])
+		}
+	}
+}
+
 func TestToolViewRowMarkerHint(t *testing.T) {
 	row := `"spans":{"path":".name"},
 	  "marker":[{"path":".status","map":{"ok":{"text":"✓","tone":"success","bold":true}}},{"elapsed":{"from":".start"}}],
@@ -59,7 +85,7 @@ func TestToolViewRowMarkerHint(t *testing.T) {
 }
 
 func TestToolViewRowMarkerHintRejected(t *testing.T) {
-	for _, row := range []string{`"marker_label":"x"`, `"hints":"x"`, `"marker":{"bad":1}`, `"hint":{"path":"text"}`, `"markerLabel":{"text":"x","tone":"red"}`} {
+	for _, row := range []string{`"collapsed":true`, `"spans":"x","collapsed":1`, `"marker_label":"x"`, `"hints":"x"`, `"marker":{"bad":1}`, `"hint":{"path":"text"}`, `"markerLabel":{"text":"x","tone":"red"}`} {
 		if _, err := toolview.Compile("tools", []byte(fmt.Sprintf(rowView, row))); err == nil {
 			t.Errorf("accepted %s", row)
 		}

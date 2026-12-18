@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -41,7 +42,12 @@ type FileConfig struct {
 	Handoff        struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
-	Plugins []string `json:"plugins,omitempty"`
+	Plugins   []string `json:"plugins,omitempty"`
+	PlanUsage *bool    `json:"planUsage,omitempty"`
+
+	legacyPlugins  []string // original list when it contains quota IDs
+	legacyPlanOnly bool     // planUsage was the sole quota plugin, without an explicit switch
+
 	// PluginHTTPProxy sends plugin HTTP through this proxy (notify.ParseProxy).
 	PluginHTTPProxy string `json:"pluginHttpProxy,omitempty"`
 }
@@ -114,6 +120,17 @@ func configShape(d *json.Decoder, depth int) error {
 	return err
 }
 
+func legacyQuotaID(id string) bool { return id == "quota" || id == "planUsage" }
+
+// These two IDs used to select the quota example. Never pass them to
+// plugin discovery, doctor or Lua, even when explicitly disabled.
+func splitQuotaIDs(ids []string) ([]string, bool) {
+	plugins := slices.DeleteFunc(slices.Clone(ids), legacyQuotaID)
+	return plugins, len(plugins) != len(ids)
+}
+
+func (c FileConfig) quotaEnabled() bool { return c.PlanUsage != nil && *c.PlanUsage }
+
 // LoadConfig reads the same bounded, private configuration at startup and
 // when deciding an approval or reloading plugins. Only trust is read per approval.
 func LoadConfig(dir string) (FileConfig, error) {
@@ -128,20 +145,27 @@ func LoadConfig(dir string) (FileConfig, error) {
 // The caller holds the mogud.json lock. Change just one list, retaining the
 // original key spelling and all other fields (including explicit empty lists).
 func writeConfigList(path string, data []byte, key string, values []string, valid func(FileConfig) bool) error {
+	return writeConfigFields(path, data, map[string]any{key: values}, valid)
+}
+
+// Commit a legacy list upgrade and its explicit switch in one rename.
+func writeConfigFields(path string, data []byte, changes map[string]any, valid func(FileConfig) bool) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for k := range fields {
-		if strings.EqualFold(k, key) {
-			key = k
-			break
+	for key, value := range changes {
+		for k := range fields {
+			if strings.EqualFold(k, key) {
+				key = k
+				break
+			}
 		}
-	}
-	var err error
-	fields[key], err = json.Marshal(values)
-	if err != nil {
-		return err
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		fields[key] = raw
 	}
 	out, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
@@ -214,6 +238,13 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	}
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	c.legacyPlanOnly = c.PlanUsage == nil && slices.Contains(c.Plugins, "planUsage") && !slices.Contains(c.Plugins, "quota")
+	if ids, legacy := splitQuotaIDs(c.Plugins); legacy {
+		c.legacyPlugins, c.Plugins = c.Plugins, ids
+		if c.PlanUsage == nil {
+			c.PlanUsage = new(true)
+		}
 	}
 	if _, err := notify.ParseProxy(c.PluginHTTPProxy); err != nil {
 		return c, fmt.Errorf("%s: pluginHttpProxy: %w", path, err)

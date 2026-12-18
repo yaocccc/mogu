@@ -26,10 +26,10 @@
 
 [worker.lua](../examples/plugins/worker.lua) 是唯一的 Pi Worker 视图。Mogu 没有内置的 Worker 视图，也不会自动安装或启用该示例。按[安装步骤](guide.zh-CN.md#安装并启用插件)放到 `<state-dir>/plugins/worker.lua`，启用 ID `worker`（显示为 **Worker**）；指南中给出了[具体命令](guide.zh-CN.md#pi-worker-示例)。之后插件设置会列出 `pi:worker` 和子会话方法 `worker.transcript`。
 
-它只注册一份声明：驱动 `pi`、工具 `worker`，条件为 `details.kind == "worker-ui"`。它只读取 Pi Worker 扩展保存在 `details` 中的快照，不读参数、输出文本或对话。`details.tasks`、`transcript`、`usage` 等字段由该扩展定义，而非 Mogu；具体路径以示例源码为准。
+它只注册一份声明：驱动 `pi`、工具 `worker`，条件为 `details.kind == "worker-ui"`。卡片、任务索引和用量只读取 Pi Worker 扩展保存在 `details` 中的快照，不读参数、输出文本或对话。`details.tasks`、`transcript`、`usage` 等字段由该扩展定义，而非 Mogu；具体路径以示例源码为准。
 
-- **卡片和详情。** 卡片头部按模式统计任务数，例如 `worker 3 executor 1 review · 41s`，卡片还显示控制错误和最多 12 个任务。每个任务只占一行，例如 `✓ 任务标题 bash command=ls…      normal · 14 turns · ↑420K ↓68K · 12m55s`。Worker 1.0.3 用 `marker` 图标取代可见的状态文字（`markerLabel` 供读屏和悬停）：完成为绿色 `✓`，运行中为主题色加载指示，失败或 blocked 为红色 `!`。标题后不加分隔点，`hint` 是最后一条活动的 label 与 detail 首行摘要，不区分类型，因此不一定是参数，也可能是工具返回摘要或非工具活动，没有则省略。右侧依次为预设 · 轮次 · `↑` 最新已完成模型调用的输入（`.usage.lastInput`，不是累计）和 `↓` 累计输出（缺失为 `—`）· 耗时。有结束时间或快照时间时按记录计时；无采样的运行中任务才使用实时计时。Worker 1.0.4 设置 `genericDetail = true`：批次打开宿主的通用工具详情。其 `detail` 仍作为任务索引，供记录、`intro` 和降级使用，包含各任务的活动和选定的报告字段。
-- **记录。** `subsession.rpc = "worker.transcript"`。任务行用 `open.subsession` 打开（`ref = ".transcript"`、`index = ".index"`、`model = ".modelId"`，排队、运行、取消中或重试中视为活跃）。记录缺少任务正文时，用 `intro` 补充目标、路径、验收条件等。记录不可用或不完整时，还会显示详情行中已有的活动和报告。
+- **卡片和详情。** 卡片头部按模式统计任务数，例如 `worker 3 executor 1 review · 41s`，卡片还显示控制错误和最多 12 个任务。每个任务只占一行，例如 `✓ 任务标题 bash command=ls…      normal · 14 turns · ↑420K ↓68K · 12m55s`。Worker 1.0.3 用 `marker` 图标取代可见的状态文字（`markerLabel` 供读屏和悬停）：完成为绿色 `✓`，运行中为主题色加载指示，失败或 blocked 为红色 `!`。标题后不加分隔点，`hint` 是最后一条活动的 label 与 detail 首行摘要，不区分类型，因此不一定是参数，也可能是工具返回摘要或非工具活动，没有则省略。右侧依次为预设 · 轮次 · `↑` 最新已完成模型调用的输入（`.usage.lastInput`，不是累计）和 `↓` 累计输出（缺失为 `—`）· 耗时。有结束时间或快照时间时按记录计时；无采样的运行中任务才使用实时计时。Worker 1.0.4 设置 `genericDetail = true`：批次打开宿主的通用工具详情。其 `detail` 仍作为任务索引，供记录、`header`、`intro` 和降级使用，包含各任务的活动和选定的报告字段。
+- **记录。** `subsession.rpc = "worker.transcript"`。任务行用 `open.subsession` 打开（`ref = ".transcript"`、`index = ".index"`、`model = ".modelId"`，排队、运行、取消中或重试中视为活跃）。任务详情开头的 `subsession.header` 用两个 `field` 块显示 **Model**（`.modelId`）和 **Thinking**（`.thinking`）。两者均读取快照中任务的顶层字段，缺项省略，不从预设推断。运行中显示分配的模型，结束后优先显示子进程返回的模型。思考级别为 Worker 设置值。卡片和单条请求、报告消息均不添加这两个字段。记录缺少任务正文时，用 `intro` 补充目标、路径、验收条件等。记录不可用或不完整时，还会显示详情行中已有的活动和报告。
 - **用量。** `usage.live` 在运行中计入工作统计；`usage.final` 把已结束（`completed`、`failed`、`blocked`、`cancelled`）的任务计入首页统计。
 
 未启用该插件或关闭其工具视图时，Pi 的 `worker` 调用使用通用卡片，没有记录入口，也不计任务用量。codemode 中的 `tools.worker(...)` 等调用像其他嵌套调用一样列出原始参数，没有 Worker 专用格式。Codex 协作调用使用独立的[内置模板](#内置模板与优先级)。
@@ -57,7 +57,7 @@ return {
 
 - `mogu.tools.view(table)` 仅在 `setup` 期间接收一个数据表，无返回值。用字符串键表示对象，从 1 开始的连续下标表示数组。不要使用函数、循环引用、空表或混合键。可以复用局部表；注册后再修改表不影响声明。
 - `driver` 是非空数组，可含 `"pi"`、`"codex"`，不可重复。`tool` 是最后一个点之后的名称，区分大小写，须匹配 `[A-Za-z0-9_-]{1,128}`。例如 `acme.review` 匹配 `review`。Codex MCP 使用完整的 `server/tool` 精确匹配，两段分别遵守上述标识符规则，不按后缀匹配。按工具项自身的驱动选择，不看下一轮的模型选择。
-- 至少提供 `card`（可含 `title`、`badge`、`blocks`）或 `detail`（块数组）之一。`expanded=true` 建议初始展开卡片。可选的顶层布尔值 `genericDetail=true` 表示详情改用宿主的通用工具详情而非 `detail`；`detail` 仍会投影，供子会话行、介绍和降级使用。可选的 `when` 控制整份声明是否适用。可选的 `subsession` 和 `usage` 见下文。
+- 至少提供 `card`（可含 `title`、`badge`、`blocks`）或 `detail`（块数组）之一。`expanded=true` 建议初始展开卡片。可选的顶层布尔值 `genericDetail=true` 表示详情改用宿主的通用工具详情而非 `detail`；`detail` 仍会投影，供子会话行、页首、介绍和降级使用。可选的 `when` 控制整份声明是否适用。可选的 `subsession` 和 `usage` 见下文。
 - 每个插件最多 16 份声明。同一插件重复声明 `driver:tool` 键会报错。跨插件冲突时，每个键**先**按插件 ID 字典序取最小者，**再**判断 `when`，条件不满足也不尝试下一个插件或内置模板。设置中列出运行中插件的声明和子会话方法名，包括被其他插件遮蔽的键。
 - 如只想关闭某插件的工具视图，在 `plugins/config.json` 中设置该插件的分组，例如 `{"review":{"toolViews":false}}`，再执行 `/reload`。该插件的视图、子会话和用量声明一并移除，其他功能不受影响。它不再声明的键回退到其他插件或内置模板（如有）。
 
@@ -85,6 +85,7 @@ mogud 内嵌了用相同语法编写的模板。即使没有启用任何插件�
 | --- | --- |
 | `{text="Failed", tone="danger", bold=true}` | 字面文本片段。生成片段的表达式支持布尔样式 `bold`、`italic`、`underline`、`strike`、`code`；`tone` 可取 `default`、`muted`、`dim`、`accent`、`success`、`warning`、`danger`。 |
 | `{path=".size", format="tokens", default="—"}` | 默认格式 `text` 展示标量。`preview` 取字符串或数组首项中的字符串，去除首尾空白后展示首行，最多 96 个 Unicode 码点，截断时加 `…`。`tokens` 缩写非负数；`tokens_k`（仅 DSL）按千四舍五入为整数并加大写 `K`（`0` → `0K`，小于 500 → `<1K`，`650` → `1K`，`2400` → `2K`，百万以上仍用 `K`）；`duration` 接收非负整数毫秒，`time` 将 Unix 毫秒转为 UTC RFC 3339 时间，`json` 压缩 JSON 空白，保留原有的 Unicode 转义。要直接显示可读文字，请对字符串字段或列表元素使用 `text`。结果为空时使用可选默认值。 |
+| `{path=".checks", format="lines"}` | 字符串显示为文本，数组逐项以 `•` 开头分行显示。跳过空白字符串、null 和空数组；其它值（含非空嵌套数组）保留 JSON 表示。 |
 | `{path=".status", map={done={text="Done",tone="success"}}, default="Other"}` | 用 `map` 代替 `format`，将文本映射到字面字符串或字面片段。未匹配时用 `default`，未设默认值则保留原文。 |
 | `{first={{path=".title"}, "Untitled"}}` | 取首个产生片段或计时器的候选。 |
 | `{count="details.jobs", where={path=".done",eq=true}}` | 统计满足可选条件的数组元素数。 |
@@ -94,7 +95,7 @@ mogud 内嵌了用相同语法编写的模板。即使没有启用任何插件�
 
 ## 块
 
-`card.blocks`、`detail`、分区和行的正文、子会话介绍都使用块数组。每个块必须有 `kind`，可带 `when`。
+`card.blocks`、`detail`、分区和行的正文、子会话页首和介绍都使用块数组。每个块必须有 `kind`，可带 `when`。
 
 | `kind` | 字段 |
 | --- | --- |
@@ -102,7 +103,9 @@ mogud 内嵌了用相同语法编写的模板。即使没有启用任何插件�
 | `text`、`markdown`、`code` | 用 `value`，仅 `text` 保留片段样式。Markdown 仅支持行内斜体、粗体、删除线和代码，不支持 HTML 或可点击链接。 |
 | `output` | 直接使用工具项的文本输出，无须路径或值。与上面三种一样，可用 `max_lines`（1–65,536）。 |
 | `section` | `title`（求值后为纯文本标签）、`blocks`、可选布尔值 `collapsed`。 |
-| `list` | `each`（数组路径）、`row` 表、可选的 `max_rows`（1–64，默认 64）。列表最多两层。行可含 `when`、`spans`、`meta`、`marker`、`markerLabel`、`hint`、`blocks`、`open`。`marker`（前置标记或图标）和 `hint`（标题后可截短的附加信息，不影响子会话标题）是值表达式；`markerLabel` 也是值表达式，求值后取纯文本，仅作标记的读屏和悬停标签。`marker` 片段拼接后的文本精确为 `[loading]`（不含多余空白）时，客户端改画主题色的加载动效（Web 旋转，TUI 盲文动效；不能动画的客户端可静态回退），与工具名或 `markerLabel` 无关；标题、正文等其它位置的同样文本按原样显示。先过滤，再限制行数。 |
+| `list` | `each`（数组路径）、`row` 表、可选的 `max_rows`（1–64，默认 64）。列表最多两层。行可含 `when`、`spans`、`meta`、`marker`、`markerLabel`、`hint`、`blocks`、`collapsed`、`open`。`marker`（前置标记或图标）和 `hint`（标题后可截短的附加信息，不影响子会话标题）是值表达式；`markerLabel` 也是值表达式，求值后取纯文本，仅作标记的读屏和悬停标签。`marker` 片段拼接后的文本精确为 `[loading]`（不含多余空白）时，客户端改画主题色的加载动效（Web 旋转，TUI 盲文动效；不能动画的客户端可静态回退），与工具名或 `markerLabel` 无关；标题、正文等其它位置的同样文本按原样显示。先过滤，再限制行数。 |
+
+任意插件都可设置 `list.row.collapsed = true`，初始显示标题（必填 `spans`）和可选摘要（`hint`），展开后查看 `blocks`（可用任意支持的块类型）。折叠行不能同时声明 `open`。
 
 ## 只读子会话
 
@@ -114,6 +117,13 @@ mogu.tools.view({
   when = { path = "details.kind", eq = "audit" },
   subsession = {
     rpc = "audit.transcript",
+    collapseTools = true,
+    messages = {
+      assistant = {
+        source = "json_line", when = { path = ".kind", eq = "audit" },
+        blocks = { { kind = "text", value = { path = ".checks", format = "lines" } } },
+      },
+    },
     intro = { { kind = "text", value = { path = ".summary" } } },
   },
   card = {
@@ -132,7 +142,9 @@ mogu.tools.view({
 })
 ```
 
-- `subsession.rpc` 由插件固定声明，不来自工具参数或客户端输入。可选的 `intro` 使用所选行的数据，能包含列表，但不能再使用 `open`。没有记录时也可用它说明任务。
+- `subsession.rpc` 由插件固定声明，不来自工具参数或客户端输入。daemon 在详细模式下以所选任务行为作用域，一起投影可选的 `subsession.header` 和 `intro`。两者都可含列表，不能再带 `open`。两端在子会话页顶部、`intro` 之前只显示一次 `DisplayOpen.header`（`[]DisplayBlock`），随正文滚动。即使记录中已有用户消息而省略 `intro`，仍显示 `header`。没有记录时，`intro` 也可说明任务。
+- 任意 Pi 子会话均可独立启用以下两项展示设置。不声明则保持原有显示。设 `collapseTools = true` 可默认折叠记录中的工具调用及结果。
+- `subsession.messages` 可配置 `user`、`assistant` 或两者，每项必填 `source`、`when` 和 `blocks`。`json` 要求整条消息是一个满足条件的 JSON 对象；`json_line` 取首个内容为 JSON 对象且满足 `when` 的行。路径只能相对该对象或嵌套行，不能读取父工具参数或快照详情。`output` 指匹配到的 JSON，禁止 `open`。原文仍可展开；未匹配或布局为空时照常显示原文。
 - `row.open.subsession.ref` 必填，指向形如 `{"version":1,"id":"457fa3eb-c96e-4a15-897b-23f68c0951cc"}` 的描述符。按任务请求时，未保存记录返回 `not_recorded`，描述符格式错误返回 `invalid`。不接受路径或任意 RPC。
 - 可选的 `index` 指向唯一的非负整数，缺失时用原数组中从零开始的位置。无效下标不生成入口。同一下标以首次匹配为准（先卡片后详情）。可选的 `model` 指向字符串。仍可能产生记录的任务应提供 `active` 条件，省略代表不活跃。
 - daemon **只用 details** 重新查找可读取的行，遵守条件和行数限制。查找所需路径和条件（包括顶层条件）都必须基于详情而非参数，否则注册失败。用量投影也有同样的限制。打开和轮询复用[已有的只读方法](protocol.zh-CN.md#7-子会话记录)；展示卡片不会启动 Pi 或读取记录。
@@ -160,8 +172,9 @@ local usage = {
 
 ## 限制与排错
 
-- 每份声明编码后最多 64 KiB、2,048 个 JSON 值、256 个声明节点（包括数组项和映射中的字面片段），JSON 编码深度上限 32。未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被条件隐藏也一样。未捕获的注册错误显示为 `setup` 失败。检查[插件状态并重载](guide.zh-CN.md#重载插件与设置)。重载失败保留原来可用的插件；首次加载失败则没有视图。
+- 每份声明编码后最多 64 KiB、2,048 个 JSON 值、256 个声明节点（包括数组项和映射中的字面片段），JSON 编码深度上限 32。仅 256 节点上限对 `subsession.messages` 单独计数（两个角色合计）。未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被条件隐藏也一样。未捕获的注册错误显示为 `setup` 失败。检查[插件状态并重载](guide.zh-CN.md#重载插件与设置)。重载失败保留原来可用的插件；首次加载失败则没有视图。
 - 每份输入 JSON（`arguments`、`details`）最多 2 MiB、65,536 个值、深度 64。求值预算为 65,536 步和 4 MiB 处理量。卡片与详情编码后分别限 8 KiB、64 KiB；设置 `genericDetail` 时，超限卡片会先合并重复的行样式，不丢弃文字或行。用行数限制控制输出。详情超限时用省略号替换过大的内容，优先保留任务入口；即使索引本身超限也会保留卡片。原始工具结果不变。无匹配、条件不满足或展示内容为空时也沿用原有显示方式。
+- 记录布局：daemon 从新到旧处理已保留的消息（单条文本最多 2 MiB），整批共享 65,536 步和 4 MiB 处理量。每条 `display` 编码后不得超过 64 KiB，且不能超出记录回复的剩余预算。不会为了布局挤掉原文。
 - 停用插件会移除其声明。子会话读取器和用量只存在于已启用插件的声明中；Mogu 没有为任何工具（包括 Pi `worker`）内置读取器或用量规则。没有声明时，任务行不提供记录入口，也不计用量。
 
 实现：[注册](../internal/daemon/plugin/tool_views.go)、[声明语法](../internal/daemon/toolview/compile.go)、[用量](../internal/daemon/toolview/usage.go)、[协议类型](../internal/view/tool_display.go)。

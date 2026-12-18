@@ -1,6 +1,6 @@
 import { parseJSON } from '@/lib/values'
 import { MoguError, LocalCodes, localError } from './errors'
-import { Codes, Events, Methods, PROTOCOL_VERSION } from './types'
+import { Codes, Events, FeatureUsageSettings, Methods, PROTOCOL_VERSION } from './types'
 import { isAllowedDaemonURL, isDeviceCredential } from './auth'
 import { secureSocket } from './secure.mjs'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginPlan, PluginSidebar } from './types'
@@ -304,7 +304,7 @@ export class MoguClient {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
             // These capabilities are advertised without additional negotiation.
-            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1', 'toolDisplayV1']) if (info.features?.includes(f)) features.push(f)
+            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1', 'toolDisplayV1', FeatureUsageSettings]) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
             this.abandon(socket, 'feature negotiation failed')

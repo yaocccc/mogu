@@ -217,7 +217,7 @@ func TestUsageSubscriptionsPlugins(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	for id, src := range map[string]string{
 		"acct":  `return {id="acct", setup=function(m) m.accounts.subscribe(); m.command("count", function(c) c:notify("n" .. #m.accounts.list()) end) end}`,
-		"quota": `return {id="quota", setup=function(m) m.usage.subscribe(); m.command("count", function(c) c:notify("n" .. #m.usage.plans()) end) end}`,
+		"quota": `error("legacy quota must not run")`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(src), 0600))
 	}
@@ -239,15 +239,17 @@ func TestUsageSubscriptionsPlugins(t *testing.T) {
 	quiet(t, p.q, "account-only plugin")
 	require.That(t, p.q.total() == 0, "account-only plugin queried plan usage")
 
-	// A usage subscription polls without any client subscription.
+	// The legacy ID starts native polling without executing its Lua source.
 	reload(`{"plugins":["acct","quota"]}`)
-	eventually(t, func() bool { return count("quota.count") != "n0" })
+	eventually(t, func() bool {
+		return len(callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil).Sources) != 0
+	})
 	polling(t, p.q)
 
-	// Unloading the last usage subscriber stops polling; reloading restarts it.
-	reload(`{"plugins":["acct"]}`)
-	quiet(t, p.q, "after unloading the usage plugin")
-	reload(`{"plugins":["acct","quota"]}`)
+	// An explicit preference wins over both legacy IDs on reload.
+	reload(`{"plugins":["acct","quota","planUsage"],"planUsage":false}`)
+	quiet(t, p.q, "after disabling usage")
+	reload(`{"plugins":["acct"],"planUsage":true}`)
 	polling(t, p.q)
 	reload(`{}`)
 	quiet(t, p.q, "after unloading every plugin")

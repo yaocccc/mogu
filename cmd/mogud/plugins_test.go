@@ -28,7 +28,7 @@ func TestPluginSIGHUP(t *testing.T) {
 	code := `return {id="demo",setup=function(m) m.command("hello",function(ctx) end) end}`
 	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "demo.lua"), []byte(code), 0600))
 	file := filepath.Join(state, proto.DaemonConfigFile)
-	require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["demo"]}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["demo","planUsage"]}`), 0600))
 	t.Setenv("MOGU_DAEMON_TEST_PROCESS", "yes")
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
@@ -62,6 +62,7 @@ func TestPluginSIGHUP(t *testing.T) {
 	require.NoError(t, err)
 	defer c.CloseNow()
 	require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"daemon.info"}`)))
+	var usageChanged bool
 	for {
 		_, b, err := c.Read(ctx)
 		require.NoError(t, err)
@@ -71,13 +72,23 @@ func TestPluginSIGHUP(t *testing.T) {
 			var info proto.DaemonInfo
 			require.NoError(t, json.Unmarshal(f.Result, &info))
 			require.That(t, slices.Equal(info.PluginCommands, []string{"demo.hello"}), info.PluginCommands)
-			require.NoError(t, os.WriteFile(file, []byte(`{}`), 0600))
+			require.That(t, slices.Contains(info.PluginWidgets, proto.PluginWidget{Kind: "meter", ID: "quota", Title: "QUOTA"}), info.PluginWidgets)
+			require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["quota"],"planUsage":false}`), 0600))
 			require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
+		}
+		if f.Event == proto.EventUsageSettingsChanged {
+			usageChanged = true
 		}
 		if f.Event == proto.EventPluginCommandsChanged {
 			var list proto.PluginCommands
 			require.NoError(t, json.Unmarshal(f.Data, &list))
 			require.That(t, list.Commands != nil && len(list.Commands) == 0, list)
+			require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":2,"method":"usage.settings"}`)))
+		}
+		if f.ID == 2 {
+			var settings proto.UsageSettings
+			require.NoError(t, json.Unmarshal(f.Result, &settings))
+			require.That(t, usageChanged && settings.Available && !settings.Enabled && settings.Sources != nil, settings)
 			return
 		}
 	}

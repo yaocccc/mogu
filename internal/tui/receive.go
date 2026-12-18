@@ -94,6 +94,8 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, m.projectsReady)
 	case proto.EventFastChanged:
 		return updateJSON(f.Data, m.fastReady)
+	case proto.EventUsageSettingsChanged:
+		return m.usageSettingsChanged(), nil
 	case proto.EventPluginsChanged:
 		return receiveJSON(f.Data, func(v proto.PluginsChanged) tea.Cmd {
 			if v.Widgets != nil {
@@ -300,6 +302,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	// unsubscribe before retiring the connection, unless the user moved on.
 	if r.method == proto.MethodSessionUnsubscribe && r.tab != 0 && m.workspace != nil && m.cur.unlisted() {
 		return m.followChat(m.workspace.item()), nil
+	}
+	if r.method == proto.MethodUsageSettings || r.method == proto.MethodUsageSetEnabled || r.method == proto.MethodUsageSetSource {
+		return m.usageSettingsReply(r, msg), nil
 	}
 	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled || r.method == proto.MethodPluginsSetUsageSource {
 		return m.pluginSettingsReply(r, msg)

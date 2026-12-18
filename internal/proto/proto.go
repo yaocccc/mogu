@@ -148,6 +148,10 @@ const (
 	// usage.changed until usage.unsubscribe or disconnect.
 	MethodUsagePlans       = "usage.plans"       // - -> UsagePlans
 	MethodUsageUnsubscribe = "usage.unsubscribe" // - -> -
+	// FeatureUsageSettings methods do not change the connection's subscription.
+	MethodUsageSettings   = "usage.settings"   // - -> UsageSettings
+	MethodUsageSetEnabled = "usage.setEnabled" // UsageSetEnabledParams -> UsageSettings
+	MethodUsageSetSource  = "usage.setSource"  // UsageSetSourceParams -> UsageSettings
 	// MethodAccountsList returns the latest cached public account metadata of
 	// every backend instance (empty at first) and idempotently subscribes this
 	// connection to accounts.changed until accounts.unsubscribe or disconnect.
@@ -213,11 +217,14 @@ const (
 	// every connection, without sending any session data.
 	EventPluginPlanChanged = "plugins.planChanged" // PluginPlan
 	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
-	// after plugin, usage directory or source preference changes.
+	// after plugin or built-in quota switch changes.
 	EventPluginsChanged = "plugins.changed"
 
 	// EventUsageChanged replaces the whole UsagePlans list, subscribed peers only.
 	EventUsageChanged = "usage.changed" // UsagePlans
+	// EventUsageSettingsChanged invalidates usage.settings for every authenticated
+	// connection. An open settings page can fetch the latest settings again.
+	EventUsageSettingsChanged = "usage.settingsChanged" // {}
 	// EventAccountsChanged replaces the whole Accounts list, subscribed peers only.
 	EventAccountsChanged  = "accounts.changed"  // Accounts
 	EventFastChanged      = "fast.changed"      // FastState
@@ -252,6 +259,9 @@ const FeaturePluginActions = "pluginActionsV1"
 // plugins.setUsageSource and plugins.changed.
 const FeaturePluginSettings = "pluginSettingsV1"
 
+// FeatureUsageSettings advertises native quota settings and source selection.
+const FeatureUsageSettings = "usageSettingsV1"
+
 // FeaturePluginReload advertises per-plugin reload and runtime diagnostics.
 const FeaturePluginReload = "pluginReloadV1"
 
@@ -281,7 +291,7 @@ type PluginCommands struct {
 // Only titles are advertised here. Content still uses the original feeds.
 type PluginWidget struct {
 	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), or sidebar
-	ID      string `json:"id"`   // pluginId.name for cards and sidebar, pluginId for meters
+	ID      string `json:"id"`   // pluginId.name for cards and sidebar; pluginId or quota for meters
 	Title   string `json:"title"`
 	TitleZh string `json:"titleZh,omitempty"`
 }
@@ -323,7 +333,7 @@ type PluginInfo struct {
 	Enabled       bool     `json:"enabled"`
 	Active        bool     `json:"active"`
 	Available     bool     `json:"available"`
-	Usage         bool     `json:"usage,omitempty"`         // consumes usage or declares @usage
+	Usage         bool     `json:"usage,omitempty"`         // legacy plugin flag; omitted by current daemons
 	Version       string   `json:"version,omitempty"`       // source @version, when known
 	ActiveVersion string   `json:"activeVersion,omitempty"` // version loaded by the running VM
 	SourceChanged bool     `json:"sourceChanged,omitempty"` // readable source differs, even at the same version
@@ -342,8 +352,8 @@ type PluginList struct {
 	UsageSources []PluginUsageSource `json:"usageSources,omitempty"`
 }
 
-// PluginUsageSource is one reported quota item for a usage plugin. Label is
-// display-only; send the exact identity fields back to change its preference.
+// PluginUsageSource is a legacy source row returned by plugins.setUsageSource.
+// ID is "quota" on current daemons; Label is display-only.
 type PluginUsageSource struct {
 	ID         string `json:"id"`
 	InstanceID string `json:"instanceId"`
@@ -353,7 +363,7 @@ type PluginUsageSource struct {
 	Enabled    bool   `json:"enabled"`
 }
 
-// PluginSetUsageSourceParams sets a target state. All fields are required.
+// PluginSetUsageSourceParams is UsageSetSourceParams plus the required ID "quota".
 type PluginSetUsageSourceParams struct {
 	ID         string `json:"id"`
 	InstanceID string `json:"instanceId"`
@@ -462,7 +472,7 @@ type DaemonInfo struct {
 	// PluginSidebar (pluginsV1) lists plain-text sidebar items sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
-	// PluginFooter (pluginsV1) is the visible sidebar footer, also replaced
+	// PluginFooter (pluginsV1) is the built-in quota footer, also replaced
 	// by plugins.sidebarChanged. Absent = no meters or hover detail.
 	PluginFooter *view.PluginFooter `json:"pluginFooter,omitempty"`
 	// PlanPlacement (pluginsV1) enables legacy SessionMeta.Plan for "floating"
@@ -693,6 +703,35 @@ type SessionsListParams struct {
 // identifiers are transmitted. Plans is empty when none are available.
 type UsagePlans struct {
 	Plans []view.PlanQuota `json:"plans"`
+}
+
+// UsageSettings reports the saved preference even when quota tracking is
+// unavailable (for example, --no-plan-usage). Sources is the discovered
+// directory, always an array, never null.
+type UsageSettings struct {
+	Available bool          `json:"available"`
+	Enabled   bool          `json:"enabled"`
+	Sources   []UsageSource `json:"sources"`
+}
+
+// UsageSource is identified by instanceId, provider and item. Label is display-only.
+type UsageSource struct {
+	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider"`
+	Item       string `json:"item"`
+	Label      string `json:"label"`
+	Enabled    bool   `json:"enabled"`
+}
+
+type UsageSetEnabledParams struct {
+	Enabled bool `json:"enabled"`
+}
+
+type UsageSetSourceParams struct {
+	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider"`
+	Item       string `json:"item"`
+	Enabled    bool   `json:"enabled"`
 }
 
 // Accounts lists public login metadata per backend instance and provider.

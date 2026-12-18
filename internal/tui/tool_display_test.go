@@ -35,6 +35,31 @@ func tapDisplayRole(t *testing.T, m *Model, role string) {
 	t.Fatalf("no pane target %q in %s", role, screen(m))
 }
 
+func TestToolDisplayDeclaredRows(t *testing.T) {
+	item := resolvedItem()
+	item.Display.Detail = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
+		{Collapsed: true, Spans: []view.PluginSpan{{Text: "First"}}, Hint: []view.PluginSpan{{Text: "preview"}},
+			Blocks: []view.DisplayBlock{{Kind: "text", Text: "BODY_ONE"}, {Kind: "field", Label: "Field", Text: "BODY_TWO"}}},
+		{Collapsed: true, Spans: []view.PluginSpan{{Text: "Second"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "BODY_THREE"}}},
+		{Spans: []view.PluginSpan{{Text: "Plain"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "ALWAYS_VISIBLE"}}},
+	}}}
+	m, _ := inspectorFixture(t, 160, 40, false, item)
+	clickInspectTarget(t, m, false)
+	mustContain(t, m, "› First  preview", "› Second", "Plain", "ALWAYS_VISIBLE")
+	mustNotContain(t, m, "BODY_ONE", "BODY_TWO", "BODY_THREE")
+	x, y := cellOf(t, m, "› First")
+	clickDrain(t, m, x, y)
+	mustContain(t, m, "⌄ First", "BODY_ONE", "Field: BODY_TWO")
+	mustNotContain(t, m, "BODY_THREE")
+	x, y = cellOf(t, m, "› Second")
+	clickDrain(t, m, x, y)
+	mustContain(t, m, "BODY_ONE", "BODY_TWO", "BODY_THREE")
+	x, y = cellOf(t, m, "⌄ First")
+	clickDrain(t, m, x, y)
+	mustNotContain(t, m, "BODY_ONE", "BODY_TWO")
+	mustContain(t, m, "BODY_THREE", "ALWAYS_VISIBLE")
+}
+
 func TestToolDisplayInspectorAndRaw(t *testing.T) {
 	m, tb := inspectorFixture(t, 160, 40, false, resolvedItem())
 	mustContain(t, m, "example", "CARD", "CardFold")

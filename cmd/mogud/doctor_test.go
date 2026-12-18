@@ -104,7 +104,7 @@ func TestDoctorProblems(t *testing.T) {
 
 func TestDoctorPluginsWithoutExecution(t *testing.T) {
 	dir := doctorHome(t)
-	writeConfigFile(t, dir, `{"plugins":["demo"]}`)
+	writeConfigFile(t, dir, `{"plugins":["quota","demo","planUsage"]}`)
 	check := func(problem string) {
 		t.Helper()
 		r := doctorJSON(t, problem == "")

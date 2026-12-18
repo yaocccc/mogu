@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
+	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -45,6 +48,43 @@ func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 	require.That(t, err == nil && replaced.Transcript.ID == other)
 }
 
+func TestSubsessionMessageLayouts(t *testing.T) {
+	tpl, err := toolview.Compile("reviews", []byte(`{"driver":["pi"],"tool":"audit",
+		"subsession":{"rpc":"audit.transcript","messages":{
+			"user":{"source":"json_line","when":{"path":".request","exists":true},
+				"blocks":[{"kind":"heading","text":{"path":".request"}}]},
+			"assistant":{"source":"json","when":{"path":".ok","eq":true},
+				"blocks":[{"kind":"code","value":{"path":".files","format":"lines"}}]}}},
+		"detail":[{"kind":"list","each":"details.jobs","row":{"open":{"subsession":{"ref":".ref"}}}}]}`))
+	require.NoError(t, err)
+	plainView, err := toolview.Compile("reviews", []byte(`{"driver":["pi"],"tool":"other",
+		"subsession":{"rpc":"audit.transcript"},"detail":[{"kind":"heading","text":"Job"}]}`))
+	require.NoError(t, err)
+	registry := toolview.New(tpl, plainView)
+	defer runtime.KeepAlive(registry)
+	reader := childReader{name: "ext.audit", registry: weak.Make(registry)}
+	const prompt = "Format:\n{\"example\":1}\nprefix {\"request\":\"wrong\"}\n {\"request\":\"first\"} \r\n{\"request\":\"last\"}"
+	const answer = "{\n\"ok\":true,\"files\":[\"a\",\"b\"]\n}"
+	var replay subsession.Replay
+	replay.Apply(subsession.ReplayRead{Batch: subsession.Batch{Reset: true, Records: []json.RawMessage{
+		[]byte(`{"type":"worker_transcript_header","entries":[]}`),
+		[]byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"user","content":%q}}`, prompt)),
+		[]byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`, answer)),
+	}}})
+	require.NoError(t, replay.Err)
+	items, tail := replay.ItemParts()
+	got, omitted := reader.boundItems(items, tail, subsessionTranscriptBytes)
+	require.That(t, omitted == 0 && len(got) == 2 && got[0].Text == prompt && got[1].Text == answer, got)
+	require.That(t, got[0].Display != nil && got[1].Display != nil, "missing replay displays")
+	require.That(t, got[0].Display.Plugin == "reviews" && got[0].Display.Detail[0].Spans[0].Text == "first" && got[1].Display.Detail[0].Text == "• a\n• b", got)
+	require.That(t, items[0].Display == nil && items[1].Display == nil, "mutated replay")
+	limited, _ := reader.boundItems(items, tail, itemSize(&items[0])+itemSize(&items[1]))
+	require.That(t, reflect.DeepEqual(limited, items), "display exceeded reply budget")
+	reader.name = "other"
+	plain, _ := reader.boundItems(items, tail, subsessionTranscriptBytes)
+	require.That(t, reflect.DeepEqual(plain, items), "layout crossed tool binding")
+}
+
 func TestSubsessionTranscriptTailRevision(t *testing.T) {
 	var h handle
 	var e transcriptEntry
@@ -56,7 +96,7 @@ func TestSubsessionTranscriptTailRevision(t *testing.T) {
 		require.NoError(t, r.Err)
 		items, tail := r.ItemParts()
 		var out proto.WorkerTranscript
-		out.Items, out.Omitted = boundItems(items, tail, subsessionTranscriptBytes)
+		out.Items, out.Omitted = childReader{}.boundItems(items, tail, subsessionTranscriptBytes)
 		h.transcriptRead(&e, nil, subsession.Cursor{}, batch, nil, r, out)
 		return e.out
 	}
@@ -75,8 +115,8 @@ func TestSubsessionTranscriptTailRevision(t *testing.T) {
 	full := e.replay.View().Items
 	exact := itemSize(&full[0]) + itemSize(&full[1])
 	for _, limit := range []int{exact, exact - 1, 2} {
-		got, omitted := boundItems(items, tail, limit)
-		want, skipped := boundItems(full, nil, limit)
+		got, omitted := childReader{}.boundItems(items, tail, limit)
+		want, skipped := childReader{}.boundItems(full, nil, limit)
 		require.Thatf(t, omitted == skipped && reflect.DeepEqual(got, want), "tail changed bounded output at limit %d", limit)
 	}
 	require.That(t, apply(false, delta("")).Revision == changed.Revision, "no-op advanced revision")
@@ -100,7 +140,7 @@ func BenchmarkSubsessionTranscriptTail(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				items, tail := r.ItemParts()
-				boundItems(items, tail, subsessionTranscriptBytes)
+				childReader{}.boundItems(items, tail, subsessionTranscriptBytes)
 			}
 		})
 	}
@@ -113,15 +153,15 @@ func TestBoundTranscriptItems(t *testing.T) {
 	for i := range 20 {
 		items = append(items, view.Item{ID: string(rune('a' + i)), Text: strings.Repeat("x", 1<<20)})
 	}
-	kept, omitted := boundItems(items, nil, subsessionTranscriptBytes)
+	kept, omitted := childReader{}.boundItems(items, nil, subsessionTranscriptBytes)
 	b, _ := json.Marshal(kept)
 	require.Thatf(t, omitted != 0 && omitted+len(kept) == 20 && kept[len(kept)-1].ID == "t" &&
 		len(b) <= subsessionTranscriptBytes, "kept %d omitted %d size %d", len(kept), omitted, len(b))
 	huge := []view.Item{{ID: "h", Text: strings.Repeat("中", 4<<20), Details: json.RawMessage(`"` + strings.Repeat("d", 4<<20) + `"`)}}
-	kept, omitted = boundItems(huge, nil, subsessionTranscriptBytes)
+	kept, omitted = childReader{}.boundItems(huge, nil, subsessionTranscriptBytes)
 	b, _ = json.Marshal(kept)
 	require.Thatf(t, omitted == 0 && len(kept) == 1 && len(b) <= subsessionTranscriptBytes && utf8.ValidString(kept[0].Text) &&
 		kept[0].Details == nil, "huge: omitted %d size %d", omitted, len(b))
-	kept, omitted = boundItems(nil, nil, 10)
+	kept, omitted = childReader{}.boundItems(nil, nil, 10)
 	require.That(t, kept == nil && omitted == 0, kept, omitted)
 }

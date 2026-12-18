@@ -59,14 +59,16 @@ type childPage struct {
 	folds              map[string]bool
 	follow             bool
 
-	log      []cachedLogEntry
-	cache    render.TranscriptCache
-	doc      render.Document
-	rows     render.DocumentRows
-	head     int // rows before the recording (intro and omission notice)
-	dirty    bool
-	docWidth int
-	docTheme config.Theme
+	log        []cachedLogEntry
+	logTargets []render.Block // local folds only
+	logSecond  int64
+	cache      render.TranscriptCache
+	doc        render.Document
+	rows       render.DocumentRows
+	head       int // rows before the recording (intro and omission notice)
+	dirty      bool
+	docWidth   int
+	docTheme   config.Theme
 
 	// The result frame under the inspect button (inspector.go).
 	frame  *render.Block
@@ -89,7 +91,7 @@ func (m *Model) newChildPage(t *tab, item view.Item, key string) *childPage {
 	}
 	m.childGen++
 	w := &childPage{row: row, gen: m.childGen, tab: t.id, session: t.session, toolID: item.ToolID, connGen: m.generation, epoch: t.epoch,
-		flat: item.Display.GenericDetail, thinking: item.Display.GenericDetail || t.thinking,
+		flat: item.Display.GenericDetail || row.Open.CollapseTools, thinking: item.Display.GenericDetail || t.thinking,
 		folds: map[string]bool{}, follow: true, dirty: true}
 	switch {
 	case item.ToolID == "":
@@ -210,6 +212,13 @@ func (m *Model) childReady(r request, v proto.WorkerTranscript) {
 	if w.flat && !w.loaded && v.Ended {
 		w.follow = false
 	}
+	// Older recordings may lack IDs. Keep local message folds distinct
+	// even when a later poll drops the beginning of the recording.
+	for i := range v.Items {
+		if item := &v.Items[i]; item.ID == "" && render.HasMessageDetail(*item) {
+			item.ID = fmt.Sprintf("message:#%d", v.Omitted+i)
+		}
+	}
 	w.loaded, w.dirty = true, true
 	w.revision, w.items, w.omitted, w.model = v.Revision, v.Items, v.Omitted, v.Model
 	w.busy, w.ended, w.status = v.Busy, v.Ended, v.Status
@@ -283,10 +292,14 @@ func childModelTitle(model string) string {
 // A missing or partial recording needs the full task brief. DisplayIntro
 // keeps its sections interactive without enabling further child requests.
 func (w *childPage) introBlocks() []view.DisplayBlock {
+	open := w.row.Open
 	if w.incomplete || w.fallback != "" {
-		return slices.Concat(w.row.Open.Intro, w.row.Blocks)
+		return slices.Concat(open.Header, open.Intro, w.row.Blocks)
 	}
-	return w.row.Open.Intro
+	if len(open.Header) == 0 {
+		return open.Intro
+	}
+	return slices.Concat(open.Header, open.Intro)
 }
 
 // childRows lays out the conversation for the pane's body width; the
@@ -308,7 +321,7 @@ func (m *Model) childRows(w *childPage, width int, introFolds map[string]bool) r
 	title := cmp.Or(childModelTitle(w.model), m.tr("Assistant", "助手"))
 	w.intro = render.DisplayIntro(w.introBlocks(), th, width, introFolds)
 	w.doc = w.cache.Transcript(w.items, th, render.Options{
-		Width: width, AssistantTitle: line(title), ShowToolActivity: w.busy,
+		Width: width, AssistantTitle: line(title), ShowToolActivity: w.busy, ProjectMessages: true,
 		ShowThinking: w.thinking, ExpandTools: w.expanded, Expanded: w.folds,
 	})
 	w.frame = nil

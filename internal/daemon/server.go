@@ -116,6 +116,11 @@ type Server struct {
 	pairing       *pairing   // paired devices and the host-opened pairing window
 	reloadMu      sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
 	settings      atomic.Pointer[hotSettings]
+
+	quotaEnabled, quotaAvailable bool                 // under reloadMu
+	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
+	quotaFooter                  *view.PluginFooter   // immutable snapshots, guarded by usage.mu
+	quotaCard                    *view.PluginMeterCard
 }
 
 func New(cfg Config) (*Server, error) {
@@ -181,7 +186,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay, proto.FeatureUsageSettings}
 	if previewSupported {
 		s.info.Features = append(s.info.Features, proto.FeatureFilePreview)
 		s.previewSlots = make(chan struct{}, 4)
@@ -199,12 +204,12 @@ func New(cfg Config) (*Server, error) {
 	s.scanner.Start(ctx)
 	s.startIndexedTitles()
 	s.fast = newFastMode(s)
-	s.initPlugins()
 	s.restorePluginUsage()
+	s.initPlugins()
 	s.applySettings(cfg.HandoffBytes, cfg.autoHandoff)
+	s.initUsage() // A warm dashboard cache can publish quota cards immediately.
 	s.dashboard = newDashboard(s)
 	s.wg.Go(s.watchPluginCards)
-	s.initUsage()
 	return s, nil
 }
 func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
@@ -404,6 +409,8 @@ type outgoing struct {
 	after func()
 }
 type peer struct {
+	usagePending int // native settings reads and writes, under s.mu
+
 	fileMu      sync.Mutex
 	fileQueries map[string][]fileQuery // fuzzy requests sharing this connection and cwd
 	s           *Server
@@ -726,6 +733,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		result, err = s.projects(f)
 	case proto.MethodModelsPreview:
 		s.previewModels(p, f)
+		return
+	case proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:
+		s.requestUsageSettings(p, f)
 		return
 	case proto.MethodUsagePlans:
 		s.usage.subscribe(p, f.ID)

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { markRaw, nextTick } from 'vue'
 import SubsessionPage from '@/features/subsession/SubsessionPage.vue'
+import { install as plugins } from '@/features/plugins'
 import { install } from '@/features/subsession'
 import { openSubsession } from '@/features/plugins/display'
 import { Methods, type Item } from '@/protocol/types'
@@ -20,6 +21,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+plugins()
 install()
 const row = (task: number) => ({ spans: [{ text: 'Part ' + task }], open: { kind: 'subsession' as const, task } })
 const review = (over: Partial<Item> = {}, tasks = [0]): Item => ({
@@ -89,6 +91,47 @@ describe('Sub-session page across a reconnect', () => {
     page.unmount()
   })
 
+  it('keeps each opened tool row of the same recording across polls and a reconnect, without reads', async () => {
+    const item = review()
+    item.display!.blocks![0].rows![0].open!.collapseTools = true
+    const { page, call, pending, tab } = setup(item)
+    const tools = (revision: number) => ({ id: 'rec-0', revision, items: [
+      { id: 'a', role: 'tool', toolName: 'read', hasResult: true, arguments: { path: 'a.go' }, text: 'A_OUT' },
+      { id: 'b', role: 'tool', toolName: 'bash', hasResult: true, arguments: { command: 'make' }, text: 'B_OUT' },
+      { role: 'tool', toolName: 'grep', hasResult: true, arguments: { pattern: 'x' }, text: 'C_OUT' },
+    ] })
+    const state = () => page.findAll('[data-testid="subsession-tool"] button').map(b => b.attributes('aria-expanded'))
+    pending[0].resolve(tools(1))
+    await flush(10)
+    expect(state()).toEqual(['false', 'false', 'false'])
+    await page.findAll('[data-testid="subsession-tool"] button')[1].trigger('click')
+    await page.findAll('[data-testid="subsession-tool"] button')[2].trigger('click')
+    expect(state()).toEqual(['false', 'true', 'true'])
+    expect(page.text()).toMatch(/B_OUT.*C_OUT/s)
+    expect(page.text()).not.toContain('A_OUT')
+    expect(call).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(call).toHaveBeenCalledTimes(2)
+    pending[1].resolve(tools(2))
+    await flush(10)
+    expect(state()).toEqual(['false', 'true', 'true'])
+
+    await reconnect(tab)
+    await resubscribed(tab, snap(1, [structuredClone(item)]))
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(page.find('[data-testid="subsession-tool"]').exists()).toBe(false)
+    pending[2].resolve(tools(1))
+    await flush(10)
+    expect(state()).toEqual(['false', 'true', 'true'])
+    expect(page.text()).toMatch(/B_OUT.*C_OUT/s)
+    // Same recording and revision, changed declaration on the live parent.
+    await resubscribed(tab, snap(1, [review()]))
+    expect(state()).toEqual([])
+    expect(page.text()).toMatch(/A_OUT.*B_OUT.*C_OUT/s)
+    page.unmount()
+  })
+
   it('drops a reply of the old connection that arrives after the reconnect', async () => {
     const { page, call, pending, tab } = setup()
     await reconnect(tab)
@@ -122,6 +165,22 @@ describe('Sub-session page across a reconnect', () => {
     expect(call).toHaveBeenCalledTimes(2)
     expect(call.mock.calls[1][1]).toMatchObject({ revision: 0, bindingEpoch: 2 })
     page.unmount(); again.unmount()
+  })
+
+  it('hides the header while awaiting resubscription and after a stale binding', async () => {
+    const item = review()
+    item.display!.blocks![0].rows![0].open!.header = [{ kind: 'text', text: 'Original header' }]
+    const { page, pending, tab } = setup(item)
+    pending[0].resolve(recording(1, 'content'))
+    await flush(10)
+    expect(page.text()).toContain('Original header')
+    await reconnect(tab)
+    expect(page.text()).not.toContain('Original header')
+    await resubscribed(tab, snap(2, [item]))
+    expect(shown(page)).toBe('content')
+    expect(page.get('[data-testid="subsession-incomplete"]').text()).toContain('open the sub-session again')
+    expect(page.text()).not.toContain('Original header')
+    page.unmount()
   })
 
   it('rejects a changed logical identity even with the original handle and epoch', async () => {

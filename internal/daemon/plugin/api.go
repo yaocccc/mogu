@@ -21,7 +21,6 @@ type snapshot struct {
 	meters    []MeterCard
 	placement string
 	backend   []BackendSubscription
-	footer    Footer
 }
 
 type renderer struct {
@@ -46,8 +45,7 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	api := L.NewTable()
 	api.RawSetString("dashboard", v.cardAPI(dashboard))
 	api.RawSetString("sidebar", v.cardAPI(sidebar))
-	api.RawSetString("usage", v.sourceAPI(usageSource, "plans", v.planList))
-	api.RawSetString("accounts", v.sourceAPI(accountsSource, "list", v.accountList))
+	api.RawSetString("accounts", v.accountsAPI())
 	backend := L.NewTable()
 	backend.RawSetString("subscribe", L.NewFunction(v.subscribeBackend))
 	api.RawSetString("backend", backend)
@@ -131,11 +129,12 @@ func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[s
 func (v *vm) cardAPI(area int) *lua.LTable {
 	L := v.L
 	api := L.NewTable()
-	maxCards, maxTitle, meterName := 8, 128, "meters"
+	maxCards, maxTitle := 8, 128
 	if area == sidebar {
-		maxCards, maxTitle, meterName = 2, 64, "footer"
+		maxCards, maxTitle = 2, 64
+	} else {
+		api.RawSetString("meters", L.NewFunction(v.registerMeters))
 	}
-	api.RawSetString(meterName, L.NewFunction(v.registerMeters(area)))
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		spec := L.CheckTable(2)
@@ -239,32 +238,19 @@ func (v *vm) render() (snapshot, error) {
 		}
 		out.placement = string(p)
 	}
-	for _, area := range []int{sidebar, dashboard} {
-		r := v.meters[area]
-		if r == nil {
-			continue
-		}
-		limit := 64
-		if area == sidebar {
-			limit = 8
-		}
-		meters, err := renderRows(v, r.fn, limit, readMeter)
+	if r := v.meters; r != nil {
+		meters, err := renderRows(v, r.fn, 64, readMeter)
 		if err != nil {
 			return snapshot{}, err
 		}
-		var details []FooterDetail
+		var details []MeterDetail
 		if r.details != nil {
-			details, err = renderRows(v, r.details, 64, readFooterDetail)
+			details, err = renderRows(v, r.details, 64, readMeterDetail)
 			if err != nil {
 				return snapshot{}, err
 			}
 		}
-		if area == sidebar {
-			f := Footer{Title: r.title, TitleZh: r.titleZh, Variant: r.variant, Popover: r.popover, Meters: meters, Details: details}
-			if f.visible() {
-				out.footer = f
-			}
-		} else if len(meters) != 0 {
+		if len(meters) != 0 {
 			out.meters = []MeterCard{{
 				ID: v.id, Title: r.title, TitleZh: r.titleZh, Variant: r.variant, Popover: r.popover,
 				Meters: meters, Details: details,

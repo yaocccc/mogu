@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { browserFixture, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
-const site = browserFixture(() => installPlugins(['quota', 'todo']))
+const site = browserFixture(() => installPlugins(['todo']))
 
 /** phonePage pairs a page on a touch phone; its page errors join the test's. */
 async function phonePage(t, errors, viewport, timeout, locale) {
@@ -18,7 +18,7 @@ async function phonePage(t, errors, viewport, timeout, locale) {
   return mobile
 }
 
-test('Quota and Todo keep their English names in both locales; update_plan opens generic tool details', async t => {
+test('disabled built-in quota is read-only in both locales; Todo stays a plugin and update_plan opens generic tool details', async t => {
   for (const locale of ['en-US', 'zh-CN']) {
     const { page, context, errors } = await site.open(undefined, { locale })
     t.after(() => context.close())
@@ -27,19 +27,26 @@ test('Quota and Todo keep their English names in both locales; update_plan opens
     await home.getByRole('heading', { name: 'TODO', exact: true }).waitFor()
     await send(page, '/setting')
     await page.getByTestId('settings-tab-plugins').click()
-    for (const name of ['Quota', 'Todo']) {
-      const plugin = page.locator(`[data-plugin="${name.toLowerCase()}"]`)
-      assert.equal(await plugin.locator('[data-plugin-name]').textContent(), name)
-      const description = await plugin.locator('[data-plugin-description]').innerText()
-      assert.equal(/[\u4e00-\u9fff]/.test(description), locale === 'zh-CN', description)
-    }
+    const plugin = page.locator('[data-plugin="todo"]')
+    assert.equal(await plugin.locator('[data-plugin-name]').textContent(), 'Todo')
+    const description = await plugin.locator('[data-plugin-description]').innerText()
+    assert.equal(/[\u4e00-\u9fff]/.test(description), locale === 'zh-CN', description)
+    assert.equal(await page.locator('[data-plugin="quota"], [data-plugin="planUsage"]').count(), 0)
     assert.equal(await page.locator('[data-plugin="plan"]').count(), 0)
-    assert.equal(await page.locator('[data-plugin="todo"] [data-widget-toggle]').count(), 2)
+    assert.equal(await plugin.locator('[data-widget-toggle]').count(), 2)
+
+    // This is the unmodified --no-plan-usage sandbox, not a fixture response.
+    const tab = page.getByTestId('settings-tab-usage')
+    assert.equal(await tab.innerText(), locale === 'zh-CN' ? '套餐额度' : 'Plan quota')
+    await tab.click()
+    await page.locator('[data-usage-unavailable]').filter({ hasText: '--no-plan-usage' }).waitFor()
+    assert.ok(await page.locator('[data-usage-toggle]').isDisabled())
+    assert.ok(await page.locator('[data-meter-toggle]').isEnabled())
     await page.getByTestId('settings-tab-dashboard').click()
-    assert.match(await page.locator('[data-widget="meter:quota"]').innerText(), /QUOTA/)
+    assert.equal(await page.locator('[data-widget="meter:quota"]').count(), 0)
     assert.match(await page.locator('[data-widget="card:todo.tasks"]').innerText(), /TODO/)
     await closeSettings(page)
-    // The empty meter is configurable but occupies no grid cell.
+    assert.equal(await page.getByTestId('plugin-footer').count(), 0)
     assert.equal(await page.getByTestId('widget-meter:quota').count(), 0)
     await send(page, '/mogu-plan')
     const transcript = page.getByTestId('transcript')
@@ -80,16 +87,165 @@ test('Quota and Todo keep their English names in both locales; update_plan opens
   }
 })
 
-test('compact Dashboard and minimal footer meters show independent styled details on hover and tap', { timeout: 30000 }, async t => {
+test('built-in plan quota syncs across desktop and phone while Dashboard visibility stays local', { timeout: 45000 }, async t => {
+  // Only public RPC frames are replaced. No account, provider or usage
+  // subscription is needed in the --no-plan-usage sandbox.
+  const settings = { available: true, enabled: false, sources: [] }
+  const writes = []
+  const unexpected = []
+  const quota = { id: 'quota', kind: 'meter', title: 'QUOTA' }
+  const week = { instanceId: 'pi', provider: 'codex', item: 'week', label: 'Codex weekly', enabled: true }
+  const hours = { ...week, item: '5h', label: 'Codex 5h' }
+  function display() {
+    if (!settings.enabled || !settings.sources.length) return
+    return {
+      title: 'QUOTA', popover: 'hover',
+      meters: [{ label: week.label, short: 'Cx', percent: 62 }],
+      details: hours.enabled ? [{ label: hours.label, value: '38%' }] : [],
+    }
+  }
+
+  async function client(mobile) {
+    let widgets, items, dashboard
+    const registrations = () => settings.enabled ? [...widgets, quota] : widgets
+    function snapshot() {
+      const pluginMeters = [...(dashboard.pluginMeters ?? [])]
+      const card = display()
+      if (card) pluginMeters.push({ ...card, id: 'quota' })
+      return { ...dashboard, pluginMeters }
+    }
+    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
+      hasTouch: mobile, isMobile: mobile, locale: mobile ? 'zh-CN' : 'en-US',
+      routeRPC() {
+        let info, subscribe
+        return {
+          request(f) {
+            if (f.method === 'daemon.info') info = f.id
+            if (f.method === 'dashboard.subscribe') subscribe = f.id
+            if (!f.method.startsWith('usage.')) return
+            if (f.method === 'usage.setEnabled') {
+              writes.push([f.method, f.params])
+              settings.enabled = f.params.enabled
+            } else if (f.method === 'usage.setSource') {
+              writes.push([f.method, f.params])
+              hours.enabled = f.params.enabled
+            } else if (f.method !== 'usage.settings') unexpected.push(f.method)
+            return { id: f.id, result: settings }
+          },
+          response(f) {
+            if (f.id === info && f.result) {
+              widgets = f.result.pluginWidgets ?? []
+              items = f.result.pluginSidebar ?? []
+              f.result.pluginWidgets = registrations()
+              f.result.pluginFooter = display()
+              return f
+            }
+            const data = f.event === 'dashboard.changed' ? f.data : f.id === subscribe ? f.result : null
+            if (data) {
+              dashboard = data
+              if (f.event) f.data = snapshot()
+              else f.result = snapshot()
+              return f
+            }
+          },
+        }
+      },
+    })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    await page.addInitScript(() => { window.__onRPCSocket = push => { window.pushRPC = push } })
+    await page.reload()
+    await page.getByTestId('widget-card:todo.tasks').waitFor()
+    async function publish() {
+      await page.evaluate(frames => frames.forEach(window.pushRPC), [
+        { event: 'usage.settingsChanged', data: {} },
+        { event: 'plugins.changed', data: { widgets: registrations() } },
+        { event: 'plugins.sidebarChanged', data: { items, footer: display() } },
+        { event: 'dashboard.changed', data: snapshot() },
+      ])
+    }
+    await page.getByTestId('composer-input').fill('/setting')
+    if (mobile) await page.getByTestId('send').tap()
+    else await page.getByTestId('send').click()
+    await page.getByTestId('settings-tab-usage').click()
+    await page.locator('[data-usage-toggle]:not(:checked)').waitFor()
+    return { page, publish, errors }
+  }
+
+  const desktop = await client(false)
+  const phone = await client(true)
+  const { page } = desktop
+  const mobile = phone.page
+  const publish = () => Promise.all([desktop.publish(), phone.publish()])
+  await page.locator('[data-usage-toggle]').click()
+  await page.locator('[data-usage-toggle]:checked').waitFor()
+  await publish()
+  await mobile.locator('[data-usage-toggle]:checked').waitFor()
+  assert.match(await mobile.getByTestId('settings-usage').innerText(), /自动/)
+  await page.getByTestId('settings-tab-plugins').click()
+  await page.locator('[data-plugin="todo"]').waitFor()
+  assert.equal(await page.locator('[data-plugin="quota"], [data-widget-toggle="meter:quota"]').count(), 0)
+  await page.getByTestId('settings-tab-dashboard').click()
+  assert.match(await page.locator('[data-widget="meter:quota"]').innerText(), /QUOTA/)
+  await closeSettings(page)
+  const card = page.getByTestId('widget-meter:quota')
+  const footer = page.getByTestId('plugin-footer')
+  assert.equal(await card.count(), 0, 'an empty registration has no grid cell')
+
+  settings.sources = [week, hours]
+  await publish()
+  await card.getByText('62%').waitFor()
+  await mobile.locator('[data-usage-source]').nth(1).waitFor()
+  assert.ok(await mobile.getByTestId('settings-usage').evaluate(el =>
+    el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  for (const [trigger, detail] of [[card, 'plugin-meter-detail'], [footer, 'plugin-footer-detail']]) {
+    await trigger.getByRole('button', { name: /^QUOTA:/ }).click()
+    await page.getByTestId(detail).getByText('38%').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByTestId(detail).waitFor({ state: 'hidden' })
+  }
+
+  await send(page, '/setting')
+  await page.getByTestId('settings-tab-usage').click()
+  await page.locator('[data-usage-source]:checked').nth(1).waitFor()
+  await mobile.locator('[data-usage-source]').nth(1).tap()
+  await mobile.locator('[data-usage-source]:not(:checked)').waitFor()
+  await publish()
+  await page.locator('[data-usage-source]:not(:checked)').waitFor()
+  assert.ok(await page.locator('[data-usage-source]').first().isChecked())
+  await page.locator('[data-meter-toggle]').uncheck()
+  await page.getByTestId('settings-tab-dashboard').click()
+  assert.equal(await page.locator('[data-widget="meter:quota"] input').isChecked(), false)
+  assert.ok(await mobile.locator('[data-meter-toggle]').isChecked())
+  await closeSettings(page)
+  await card.waitFor({ state: 'detached' })
+  await page.reload()
+  await page.getByTestId('widget-card:todo.tasks').waitFor()
+  assert.equal(await card.count(), 0)
+  await footer.getByRole('button', { name: /Codex weekly 62%/ }).click()
+  const detail = page.getByTestId('plugin-footer-detail')
+  await detail.getByText('62%').waitFor()
+  assert.doesNotMatch(await detail.innerText(), /Codex 5h/)
+  await mobile.locator('[data-usage-toggle]').tap()
+  await mobile.locator('[data-usage-toggle]:not(:checked)').waitFor()
+  await publish()
+  await footer.waitFor({ state: 'detached' })
+  await detail.waitFor({ state: 'hidden' })
+  assert.deepEqual(writes, [
+    ['usage.setEnabled', { enabled: true }],
+    ['usage.setSource', { instanceId: 'pi', provider: 'codex', item: '5h', enabled: false }],
+    ['usage.setEnabled', { enabled: false }],
+  ])
+  assert.deepEqual([...unexpected, ...desktop.errors, ...phone.errors], [])
+})
+
+test('custom Dashboard meters and a legacy minimal footer show independent styled details on hover and tap', { timeout: 30000 }, async t => {
   const id = 'meterDemo'
   const literal = '<svg onload="window.meterRan=1"></svg>**raw**'
   await writeFile(join(process.env.MOGU_STATE_DIR, 'plugins', id + '.lua'), `return {id="${id}", setup=function(m)
     m.dashboard.meters({title="Build capacity", variant="compact", popover="hover",
       render=function() return {{label="Workers", percent=42}} end,
       details=function() return {{label="Source", spans={{text='${literal}', italic=true}}}} end})
-    m.sidebar.footer({title="Cache status", variant="minimal", popover="hover",
-      render=function() return {{label="Disk", percent=73}, {label="Memory", percent=25}} end,
-      details=function() return {{label="Index", markdown="**Warm** \`<v2>\`"}} end})
   end}`, { flag: 'wx', mode: 0o600 })
   const wire = new Wire()
   await wire.connect()
@@ -97,9 +253,37 @@ test('compact Dashboard and minimal footer meters show independent styled detail
     try { await wire.call('plugins.setEnabled', { id, enabled: false }) } finally { wire.close() }
   })
   await wire.call('plugins.setEnabled', { id, enabled: true })
-  const { page, context, errors } = await site.open()
+  // Keep the real Lua Dashboard meter. Only an older daemon could also
+  // provide this styled footer; simulate its public daemon.info response.
+  const usage = []
+  function routeRPC() {
+    let info
+    return {
+      request(f) {
+        if (f.method === 'daemon.info') info = f.id
+        if (f.method.startsWith('usage.')) usage.push(f.method)
+      },
+      response(f) {
+        if (f.id !== info || !f.result) return
+        f.result.features = f.result.features.filter(feature => feature !== 'usageSettingsV1')
+        f.result.pluginFooter = {
+          title: 'Cache status', variant: 'minimal', popover: 'hover',
+          meters: [{ label: 'Disk', percent: 73 }, { label: 'Memory', percent: 25 }],
+          details: [{ label: 'Index', value: 'Warm <v2>', spans: [
+            { text: 'Warm', bold: true }, { text: ' ' }, { text: '<v2>', code: true },
+          ] }],
+        }
+        return f
+      },
+    }
+  }
+  const { page, context, errors } = await site.open(undefined, { routeRPC })
   t.after(() => context.close())
   page.setDefaultTimeout(6000)
+  await send(page, '/setting')
+  await page.getByTestId('settings-tab-usage').click()
+  assert.match(await page.getByTestId('settings-usage').innerText(), /Plugins/)
+  await closeSettings(page)
   const dashboard = p => p.getByRole('button', { name: /^Build capacity:/ })
   const footer = p => p.getByRole('button', { name: /^Cache status:/ })
   const surfaces = [[dashboard, 'Build capacity', literal], [footer, 'Cache status', 'Warm']]
@@ -145,7 +329,10 @@ test('compact Dashboard and minimal footer meters show independent styled detail
     await detail.waitFor({ state: 'hidden' })
   }
 
-  const mobile = await phonePage(t, errors, { width: 320, height: 640 }, 6000)
+  const phone = await site.open({ width: 320, height: 640 }, { isMobile: true, hasTouch: true, routeRPC })
+  t.after(() => phone.context.close())
+  const mobile = phone.page
+  mobile.setDefaultTimeout(6000)
   for (const [trigger, title, value] of surfaces) {
     if (trigger === footer) await mobile.getByTestId('show-sidebar').tap()
     const detail = mobile.getByRole('region', { name: title, exact: true })
@@ -158,7 +345,8 @@ test('compact Dashboard and minimal footer meters show independent styled detail
     await trigger(mobile).tap()
     await detail.waitFor({ state: 'hidden' })
   }
-  assert.deepEqual(errors, [])
+  assert.deepEqual(usage, [])
+  assert.deepEqual([...errors, ...phone.errors], [])
 })
 
 test('a single plugin reload keeps the previous version on a bad edit and refreshes other clients', { timeout: 30000 }, async t => {

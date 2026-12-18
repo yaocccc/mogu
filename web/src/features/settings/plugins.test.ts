@@ -48,7 +48,15 @@ async function setup(infoFields: Record<string, unknown> = FEATURES) {
     await flush(10)
     return w
   }
-  return { connection, plugins, sock, reply, fail, pending: all, open, count, show }
+  const showUsage = async () => {
+    const settings = await import('./index')
+    settings.install()
+    const w = mount((await import('./SettingsModal.vue')).default)
+    await w.get('[data-testid="settings-tab-usage"]').trigger('click')
+    await flush(10)
+    return w
+  }
+  return { connection, plugins, sock, reply, fail, pending: all, open, count, show, showUsage }
 }
 
 const src = (instanceId: string, provider: string, item: string, enabled = true) =>
@@ -66,6 +74,134 @@ function list(over: Partial<PluginList> = {}): PluginList {
 }
 
 beforeEach(() => vi.useRealTimers())
+
+describe('built-in plan quota settings', () => {
+  const features = ['usageSettingsV1']
+  const off = { available: true, enabled: false, sources: [] }
+  const source = { instanceId: 'pi', provider: 'codex', item: '5h', enabled: true, label: 'Codex' }
+  const on = { available: true, enabled: true, sources: [source, { ...source, instanceId: 'other' }] }
+
+  it('enables discovery and selects by the whole source identity, not a plugin id or label', async () => {
+    const { showUsage, reply, sock, pending } = await setup({ features })
+    expect(sock().methods()).not.toContain('usage.settings')
+    const w = await showUsage()
+    await reply('usage.settings', off)
+    expect(w.text()).toMatch(/enable.*automatically/i)
+    const toggle = w.get<HTMLInputElement>('[data-usage-toggle]')
+    await toggle.trigger('change')
+    expect(toggle.element.disabled).toBe(true)
+    expect(toggle.element.checked).toBe(false)
+    expect(pending('usage.setEnabled').map(f => f.params)).toEqual([{ enabled: true }])
+    await reply('usage.setEnabled', { ...on, sources: [] })
+    expect(toggle.element.checked).toBe(true)
+    expect(w.text()).toMatch(/automatically/)
+    sock().event('usage.settingsChanged', {})
+    await reply('usage.settings', on)
+    const sources = () => w.findAll<HTMLInputElement>('[data-usage-source]')
+    expect(sources()).toHaveLength(2)
+    await sources()[1].trigger('change')
+    expect(pending('usage.setSource').map(f => f.params)).toEqual([
+      { instanceId: 'other', provider: 'codex', item: '5h', enabled: false },
+    ])
+    // An invalidation may arrive before the write's own (older) snapshot.
+    sock().event('usage.settingsChanged', {})
+    await reply('usage.setSource', on)
+    await reply('usage.settings', { ...on, sources: [source, { ...on.sources[1], enabled: false }] })
+    expect(sources().map(b => b.element.checked)).toEqual([true, false])
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    sock().event('usage.settingsChanged', {})
+    await flush()
+    expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual([
+      'usage.settings', 'usage.setEnabled', 'usage.settings', 'usage.setSource', 'usage.settings',
+    ])
+    w.unmount()
+  })
+
+  it('keeps the saved preference read-only when unavailable and the Dashboard switch local even without a widget', async () => {
+    const { showUsage, reply, sock, show } = await setup({ features })
+    const { savePref, loadPref } = await import('@/stores/prefs')
+    savePref('dashboard', [{ id: 'meter:planUsage', hidden: true }])
+    const layout = await import('../dashboard/layout')
+    layout.loadDashboardPrefs()
+    const w = await showUsage()
+    await reply('usage.settings', { ...on, available: false })
+    expect(w.text()).toContain('--no-plan-usage')
+    const toggle = w.get<HTMLInputElement>('[data-usage-toggle]')
+    expect(toggle.element.checked).toBe(true)
+    expect(toggle.element.disabled).toBe(true)
+    expect(w.get<HTMLInputElement>('[data-usage-source]').element.disabled).toBe(true)
+    const local = w.get<HTMLInputElement>('[data-meter-toggle]')
+    expect(local.element.checked).toBe(false)
+    await local.trigger('change')
+    expect(loadPref('dashboard', [])).toContainEqual({ id: 'meter:quota' })
+    expect(layout.enabled('meter:planUsage')).toBe(false)
+    w.unmount()
+    const plugins = await show()
+    expect(plugins.find('[data-plugin-fallback]').exists()).toBe(false)
+    expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual(['usage.settings'])
+    plugins.unmount()
+  })
+
+  it('identifies the foreground daemon by hostname and port without exposing URL details', async () => {
+    const { showUsage, reply, connection } = await setup({ features, hostname: 'chat-box' })
+    const w = await showUsage()
+    await reply('usage.settings', off)
+    const notice = () => w.get('[data-testid="settings-usage"] p').text()
+    expect(notice()).toContain('chat-box')
+    expect(notice()).toContain('127.0.0.1:8765')
+    connection.connection.url = 'ws://127.0.0.1:8766/private?token=secret'
+    await flush()
+    expect(notice()).toContain('chat-box')
+    expect(notice()).toContain('127.0.0.1:8766')
+    expect(notice()).not.toMatch(/8765|private|token|secret/)
+    w.unmount()
+  })
+
+  it('coalesces invalidations, drops stale snapshots, re-reads failed writes and reconnects without replay', async () => {
+    const { showUsage, reply, fail, sock, connection, open, count } = await setup({ features })
+    const w = await showUsage()
+    for (let i = 0; i < 12; i++) sock().event('usage.settingsChanged', {})
+    await flush()
+    expect(count('usage.settings')).toBe(1)
+    await reply('usage.settings', off)
+    expect(w.find('[data-usage-toggle]').exists()).toBe(false)
+    await reply('usage.settings', on)
+    expect(count('usage.settings')).toBe(2)
+    const toggle = () => w.get<HTMLInputElement>('[data-usage-toggle]')
+    expect(toggle().element.checked).toBe(true)
+    await toggle().trigger('change')
+    await fail('usage.setEnabled', 'bad_request')
+    await reply('usage.settings', on)
+    expect(toggle().element.checked).toBe(true)
+    await toggle().trigger('change')
+    const old = sock()
+    const write = old.sent.at(-1)!
+    expect(write.params).toEqual({ enabled: false })
+    old.drop()
+    await flush()
+    expect(w.find('[data-usage-toggle]').exists()).toBe(false)
+    connection.retryNow()
+    await open()
+    await reply('usage.settings', on)
+    old.reply(write.id!, off)
+    await flush()
+    expect(toggle().element.checked).toBe(true)
+    expect(toggle().element.disabled).toBe(false)
+    expect(sock().methods().filter(m => m.startsWith('usage.'))).toEqual(['usage.settings'])
+    w.unmount()
+  })
+
+  it('does not send new methods to an old daemon, even on invalidation', async () => {
+    const { showUsage, sock } = await setup(FEATURES)
+    const w = await showUsage()
+    sock().event('usage.settingsChanged', {})
+    await flush()
+    expect(w.get('[data-testid="settings-usage"]').text()).toContain('Plugins')
+    expect(w.find('[data-usage-toggle]').exists()).toBe(false)
+    expect(sock().methods().filter(m => m.startsWith('usage.'))).toEqual([])
+    w.unmount()
+  })
+})
 
 describe('plugin settings', () => {
   it('lists the declared backend and tool names for active plugin views', async () => {

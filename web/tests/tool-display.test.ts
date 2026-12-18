@@ -10,7 +10,7 @@ import { install as tools } from '@/features/tools'
 import { install as subsession } from '@/features/subsession'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
 import ToolRow from '@/features/transcript/ToolRow.vue'
-import { Methods, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
+import { Methods, WorkerTranscriptReasons, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { MoguError } from '@/protocol/errors'
@@ -58,17 +58,17 @@ function chunk(item: Item, revision: number) {
   return { revision, data: btoa(String.fromCharCode(...bytes)), done: true, next: bytes.length }
 }
 
-function taskDisplay(intro?: string): ToolDisplay {
-  const open = { kind: 'subsession' as const, task: 42 }
+function taskDisplay(intro?: string, collapseTools?: boolean, header?: DisplayBlock[]): ToolDisplay {
+  const open = { kind: 'subsession' as const, task: 42, collapseTools }
   return {
     plugin, expanded: true,
     blocks: [{ kind: 'list', rows: [{
       spans: [{ text: 'Review' }], open, blocks: [{ kind: 'text', text: 'Card summary' }],
     }] }],
     detail: intro ? [{ kind: 'section', label: 'All tasks', blocks: [{ kind: 'list', rows: [
-      { open: { ...open, task: 1 }, blocks: [{ kind: 'text', text: 'Wrong task' }] },
+      { open: { ...open, task: 1, header: [{ kind: 'text', text: 'Wrong task header' }] }, blocks: [{ kind: 'text', text: 'Wrong task' }] },
       {
-        open: { ...open, intro: [{ kind: 'text', text: intro }] },
+        open: { ...open, header, intro: [{ kind: 'text', text: intro }] },
         blocks: [{ kind: 'section', label: 'Report', blocks: [{ kind: 'output', text: 'Outcome: ' + intro }] }],
       },
     ] }] }] : undefined,
@@ -556,15 +556,37 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('streams a flat execution log, preserves expanded entries and follows only at the bottom', async () => {
+  it('keeps header and intro folds separate without a recording', async () => {
+    const list = (text: string): DisplayBlock => ({ kind: 'list', rows: [
+      { collapsed: true, spans: [{ text: 'More' }], blocks: [{ kind: 'text', text }] },
+    ] })
+    const display = taskDisplay('Missing', undefined, [list('Header details')])
+    display.detail![0].blocks![0].rows![1].open!.intro = [list('Intro details')]
+    const { card, call } = show('missing-header', display)
+    call.mockRejectedValueOnce(new MoguError('unavailable', '', { reason: WorkerTranscriptReasons.NotRecorded }))
+    await card.get('[data-subsession-task]').trigger('click')
+    const pane = inspector()
+    await flush()
+    const header = pane.get('[data-testid="subsession-header"]')
+    const intro = pane.get('[data-testid="subsession-intro"]')
+    expect(pane.text().match(/More/g)).toHaveLength(2)
+    await header.get('button').trigger('click')
+    expect(header.text()).toContain('Header details')
+    expect(intro.get('button').attributes('aria-expanded')).toBe('false')
+    expect(pane.text()).not.toContain('Intro details')
+    pane.unmount()
+    card.unmount()
+  })
+
+  it.each([undefined, true])('streams a flat log, preserves expansion and follows only at the bottom (collapseTools: %s)', async collapseTools => {
     vi.useFakeTimers()
-    const { card, call } = show('stream', { ...taskDisplay('Task text'), genericDetail: true })
+    const { card, call } = show('stream', { ...taskDisplay('Task text', collapseTools), genericDetail: true })
     const args = { path: 'src/a', body: 'a'.repeat(600) + 'TAIL' }
     const entries: Item[] = [
       { id: 'task', role: 'user', text: 'Task text' },
       { id: 'think', role: 'thinking', text: 'first thought' },
       { id: 'step', role: 'assistant', thinking: 'next thought', text: 'Starting' },
-      { id: 'run', role: 'tool', toolName: '\x1b[31mcheck\u202e', arguments: args, running: true, text: '{"partial":' },
+      { id: 'run', role: 'tool', toolName: '\x1b[31mcheck\u202e', toolHint: 'src/a', arguments: args, running: true, text: '{"partial":' },
     ]
     const done = { ...entries[3], running: false, hasResult: true, error: true,
       arguments: { ...args }, text: '{"error":"<img>"}', details: { lines: [1, 2, 3, 4, 5, 6] } }
@@ -586,9 +608,19 @@ describe('resolved tool displays', () => {
     expect(pane.find('summary,[data-testid="subsession-status"],[data-testid="transcript"]').exists()).toBe(false)
     const tool = pane.get('[data-testid="subsession-tool"]')
     expect(tool.attributes('data-status')).toBe('running')
-    expect(tool.get('[data-log-value="output"] pre').text()).toBe('{"partial":')
-    const toggle = tool.get('[data-log-value="arguments"] button')
+    const selector = collapseTools ? 'button[aria-expanded]' : '[data-log-value="arguments"] button'
+    const toggle = tool.get(selector)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    if (collapseTools) {
+      expect(toggle.text()).toMatch(/^○\s*check.*src\/a$/)
+      expect(tool.find('[data-log-value]').exists()).toBe(false)
+    } else {
+      expect(toggle.text()).toBe('Show all')
+      expect(tool.get('[data-log-value="output"] pre').text()).toBe('{"partial":')
+    }
     await toggle.trigger('click')
+    expect(tool.get('[data-log-value="output"] pre').text()).toBe('{"partial":')
+    expect(tool.get('[data-log-value="arguments"] pre').text()).toBe(JSON.stringify(args, null, 2))
     expect(tool.text()).toContain('TAIL')
     ui.showThinking = false
     await flush()
@@ -598,12 +630,15 @@ describe('resolved tool displays', () => {
     await pane.trigger('scroll')
     await vi.advanceTimersByTimeAsync(500)
     expect(scroll.scrollTop).toBe(30)
-    expect(pane.get('[data-log-value="arguments"] button').element).toBe(toggle.element)
+    expect(pane.get('[data-testid="subsession-tool"]').get(selector).element).toBe(toggle.element)
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(tool.attributes('data-status')).toBe('error')
     expect(tool.get('[data-log-value="output"] pre').text()).toBe('{\n  "error": "<img>"\n}')
     expect(tool.find('img').exists()).toBe(false)
-    await tool.get('[data-log-value="details"] button').trigger('click')
+    if (collapseTools) {
+      expect(toggle.text()).toMatch(/^✗\s*check/)
+      expect(tool.find('[data-log-value] button').exists()).toBe(false)
+    } else await tool.get('[data-log-value="details"] button').trigger('click')
     expect(tool.get('[data-log-value="details"] pre').text()).toBe(JSON.stringify(done.details, null, 2))
     scroll.scrollTop = 500
     await pane.trigger('scroll')
@@ -618,9 +653,9 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('stops a pending tool on a terminal recording even if the item itself did not change', async () => {
+  it.each([false, true])('stops a pending tool even if the item did not change (collapseTools: %s)', async collapseTools => {
     vi.useFakeTimers()
-    const { card, call } = show('stopped', taskDisplay('Goal'))
+    const { card, call } = show('stopped', taskDisplay('Goal', collapseTools))
     call.mockResolvedValueOnce({ id: 'log', revision: 1, items: [
       { id: 'unfinished', role: 'tool', toolName: 'scan', running: true, arguments: '["a","b"]' },
     ], ended: false }).mockResolvedValueOnce({ id: 'log', revision: 1, unchanged: true, ended: true })
@@ -629,10 +664,280 @@ describe('resolved tool displays', () => {
     await flush()
     const tool = pane.get('[data-testid="subsession-tool"][data-tool="scan"]')
     expect(tool.attributes('data-status')).toBe('running')
+    if (collapseTools) {
+      expect(tool.get('button').text()).toContain('Waiting for output…')
+      await tool.get('button').trigger('click')
+    } else expect(tool.find('button').exists()).toBe(false)
     expect(tool.get('pre').text()).toBe('[\n  "a",\n  "b"\n]')
     await vi.advanceTimersByTimeAsync(1500)
     expect(tool.attributes('data-status')).toBe('interrupted')
+    if (collapseTools) {
+      expect(tool.get('button').attributes('aria-expanded')).toBe('true')
+      expect(tool.get('button').text()).not.toContain('Waiting for output…')
+    }
+    expect(tool.get('pre').text()).toBe('[\n  "a",\n  "b"\n]')
     expect(call).toHaveBeenCalledTimes(2)
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('folds every tool to one line that opens on its own, across polls and without reads', async () => {
+    vi.useFakeTimers()
+    const { card, call } = show('folds', taskDisplay('Goal', true))
+    const long = 'L'.repeat(5000) + 'END'
+    const details = { nested: { list: [1, 2, 3], text: 'D'.repeat(800) + 'DETAIL_END' } }
+    const items = (): Item[] => [
+      { id: '', role: 'tool', toolName: 'ask_question', running: true, arguments: { questions: [{ question: 'Which?' }] } },
+      { id: '', role: 'tool', toolName: 'read', hasResult: true, toolHint: 'file.go', arguments: { path: 'file.go' }, text: long },
+      { id: 'bash', role: 'tool', toolName: 'bash', hasResult: true, error: true, toolHint: 'go test ./...', arguments: { command: 'go test ./...' }, text: 'FAIL', details },
+      { id: 'quiet', role: 'tool', toolName: 'noop', hasResult: true },
+    ]
+    call.mockResolvedValueOnce({ id: 'log', revision: 1, omitted: 3, items: items(), busy: true, ended: false })
+      .mockResolvedValueOnce({ id: 'log', revision: 2, omitted: 3, items: items(), busy: true, ended: false })
+      .mockResolvedValueOnce({ id: 'log', revision: 3, omitted: 4, items: items().slice(1), ended: true })
+    await card.get('[data-subsession-task]').trigger('click')
+    const pane = inspector()
+    await flush()
+    const tools = () => pane.findAll('[data-testid="subsession-tool"]')
+    const state = () => tools().map(t => t.find('button').exists() ? t.get('button').attributes('aria-expanded') : 'none')
+    expect(tools().map(t => t.attributes('data-tool'))).toEqual(['ask_question', 'read', 'bash', 'noop'])
+    expect(tools().map(t => t.text())).toEqual([
+      expect.stringMatching(/^○\s*ask_question.*Waiting for output…$/),
+      expect.stringMatching(/^✓\s*read.*file\.go$/),
+      expect.stringMatching(/^✗\s*bash.*go test \.\/\.\.\.$/),
+      expect.stringMatching(/^✓\s*noop/),
+    ])
+    expect(state()).toEqual(['false', 'false', 'false', 'none'])
+    // Nothing to open: no button and no arrow.
+    expect(tools()[3].find('svg').exists()).toBe(false)
+    expect(pane.find('[data-log-value]').exists()).toBe(false)
+    expect(pane.text()).not.toMatch(/END|FAIL|Which/)
+
+    const reads = call.mock.calls.length
+    await tools()[1].get('button').trigger('click')
+    expect(state()).toEqual(['false', 'true', 'false', 'none'])
+    // The whole output at once, no inner clipping or second toggle.
+    expect(tools()[1].get('[data-log-value="output"] pre').text()).toBe(long)
+    expect(tools()[1].find('[data-log-value] button').exists()).toBe(false)
+    await tools()[2].get('button').trigger('click')
+    expect(state()).toEqual(['false', 'true', 'true', 'none'])
+    expect(tools()[2].get('[data-log-value="details"] pre').text()).toBe(JSON.stringify(details, null, 2))
+    expect(tools()[2].get('[data-log-value="arguments"] pre').text()).toBe('{\n  "command": "go test ./..."\n}')
+    await tools()[1].get('button').trigger('click')
+    expect(state()).toEqual(['false', 'false', 'true', 'none'])
+    await tools()[1].get('button').trigger('click')
+    expect(call.mock.calls.length).toBe(reads)
+
+    // A poll brings fresh objects; the choices stay with their entries.
+    await vi.advanceTimersByTimeAsync(500)
+    await flush()
+    expect(call.mock.calls.length).toBe(reads + 1)
+    expect(state()).toEqual(['false', 'true', 'true', 'none'])
+    expect(pane.text()).toContain('DETAIL_END')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(state()).toEqual(['true', 'true', 'none'])
+    expect(tools()[0].get('[data-log-value="output"] pre').text()).toBe(long)
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('folds only declared rows in ordinary plugin cards and details, independently and without a recording', async () => {
+    const same = {
+      spans: [{ text: 'Build', bold: true }], hint: [{ text: 'short', italic: true }],
+      marker: [{ text: '+' }], meta: [{ text: '12ms' }],
+      blocks: [{ kind: 'field' as const, label: 'Target', text: 'hidden field' }, { kind: 'code' as const, text: 'code body' }],
+    }
+    const blocks: DisplayBlock[] = [{ kind: 'list', rows: [
+      { ...same, collapsed: true }, same, { ...same, collapsed: true, blocks: [] },
+    ] }]
+    const { card, call } = show('plain', { plugin, expanded: true, blocks, detail: blocks })
+    const [fold, plain, empty] = card.findAll('li')
+    expect(plain.get('pre').text()).toBe('code body')
+    expect(plain.find('button').exists()).toBe(false)
+    expect(empty.find('button,svg').exists()).toBe(false)
+    expect(empty.text()).toContain('short')
+    expect(fold.text()).not.toMatch(/hidden field|code body/)
+    const button = fold.get('button[aria-expanded="false"]')
+    expect(button.get('[data-display-marker]').text()).toBe('+')
+    expect(button.get('.font-bold').text()).toBe('Build')
+    expect(button.get('.italic').text()).toBe('short')
+    expect(button.get('[data-display-meta]').text()).toBe('12ms')
+    await button.trigger('click')
+    expect(fold.text()).toContain('hidden field')
+    expect(fold.get('pre').text()).toBe('code body')
+    await card.get('[data-testid="tool-view"]').trigger('click')
+    const pane = inspector()
+    const detail = pane.get('li')
+    expect(detail.find('pre').exists()).toBe(false)
+    await detail.get('button[aria-expanded="false"]').trigger('click')
+    await button.trigger('click')
+    expect(detail.get('pre').text()).toBe('code body')
+    expect(fold.find('pre').exists()).toBe(false)
+    expect(call).not.toHaveBeenCalled()
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('keeps an interactive row disclosure separate from its opener when the card reorders', async () => {
+    const display = (order: number[]): ToolDisplay => ({
+      plugin, expanded: true, blocks: [{ kind: 'list', rows: order.map(task => ({
+        spans: [{ text: 'Title ' + task }], open: { kind: 'subsession', task }, collapsed: true,
+        blocks: [{ kind: 'text', text: 'Body ' + task }],
+      })) }],
+    })
+    const { card, item, call } = show('actions', display([1, 2]))
+    expect(card.text()).not.toContain('Body')
+    const toggle = card.get('li button[aria-expanded]')
+    expect(toggle.attributes('type')).toBe('button')
+    await toggle.trigger('click')
+    expect(card.text()).toContain('Body 1')
+    expect(ui.inspector).toHaveLength(0)
+    await card.setProps({ item: { ...item, display: display([2, 1]) } })
+    expect(card.text()).toContain('Body 1')
+    expect(card.text()).not.toContain('Body 2')
+    await card.get('[data-subsession-task="2"]').trigger('click')
+    expect(ui.inspector.at(-1)?.props).toMatchObject({ task: 2 })
+    expect(card.text()).not.toContain('Body 2')
+    expect(call).not.toHaveBeenCalled()
+    card.unmount()
+  })
+
+  it.each(['section', 'short', 'long', 'collapse', 'scroll back'])('tracks auto-follow across a disclosure and the next revision: %s', async action => {
+    vi.useFakeTimers()
+    const display = taskDisplay('Intro', action === 'section' ? undefined : true)
+    display.detail![0].blocks![0].rows![1].open!.intro = [
+      { kind: 'section', label: 'More', collapsed: true, blocks: [{ kind: 'text', text: 'Context' }] },
+    ]
+    const { card, call } = show('follow', display)
+    const tool = { id: 'read', role: 'tool', toolName: 'read', hasResult: true, text: 'Output' }
+    call.mockResolvedValueOnce({ id: 'log', revision: 1, items: [tool] })
+      .mockResolvedValueOnce({ id: 'log', revision: 2, items: [tool, { id: 'next', role: 'assistant', text: 'Next' }], ended: true })
+    await card.get('[data-subsession-task]').trigger('click')
+    const pane = inspector()
+    await flush()
+    const scroll = pane.element as HTMLElement
+    // Opening a legacy section must not change following, even if it adds height.
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 100 },
+      scrollHeight: { get() {
+        const expanded = scroll.querySelector('details[open], [data-activity-body]')
+        const next = scroll.querySelector('[data-role="assistant"]')
+        return 100 + (expanded && action !== 'short' ? 500 : 0) + (next ? 200 : 0)
+      } },
+    })
+    scroll.scrollTop = 0
+    const toggle = pane.get(action === 'section' ? 'summary' : 'button[data-activity-head]')
+    await toggle.trigger('click')
+    expect(scroll.scrollHeight).toBe(action === 'short' ? 100 : 600)
+    if (action === 'collapse') await toggle.trigger('click')
+    if (action === 'scroll back') {
+      scroll.scrollTop = 500
+      await pane.trigger('scroll')
+    }
+    await vi.advanceTimersByTimeAsync(500)
+    expect(pane.text()).toContain('Next')
+    if (action === 'long') expect(scroll.scrollTop).toBe(0)
+    else expect(scroll.scrollTop).toBeGreaterThanOrEqual(scroll.scrollHeight - scroll.clientHeight)
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('renders message views and independent originals, refreshing only the projection without following after expand', async () => {
+    vi.useFakeTimers()
+    const { card, call } = show('projected', taskDisplay('Intro'))
+    const raw = '{"line":"' + 'a'.repeat(3000) + 'RAW_END"}'
+    const entries = (label: string): Item[] => [
+      ...['user', 'assistant'].map(role => ({
+        id: role, role, text: raw, thinking: role === 'assistant' ? 'kept thought' : undefined, error: role === 'assistant',
+        display: { plugin, detail: [
+          { kind: 'heading' as const, text: role + ' ' + label },
+          { kind: 'list' as const, rows: [{ collapsed: true, spans: [{ text: 'Extra' }], blocks: [{ kind: 'text' as const, text: 'body ' + label }] }] },
+        ] },
+      })),
+      { id: 'plain', role: 'assistant', text: '{"untouched":1}', display: { plugin, detail: [] } },
+    ]
+    call.mockResolvedValueOnce({ id: 'log', revision: 1, items: entries('one'), ended: false })
+      .mockResolvedValueOnce({ id: 'log', revision: 2, items: entries('two'), ended: false })
+      .mockResolvedValueOnce({ id: 'log', revision: 3, items: entries('three'), ended: true })
+    await card.get('[data-subsession-task]').trigger('click')
+    const pane = inspector()
+    const scroll = pane.element as HTMLElement
+    Object.defineProperties(scroll, {
+      scrollHeight: { get: () => scroll.querySelector('[data-activity-body]') ? 1600 : 600 }, clientHeight: { value: 100 },
+    })
+    await flush()
+    const [request, response, plain] = pane.findAll('[data-role]')
+    expect(request.get('h3').text()).toBe('user one')
+    expect(response.get('h3').text()).toBe('assistant one')
+    expect(response.get('[data-testid="thinking-text"]').text()).toBe('kept thought')
+    expect(response.find('.text-danger').exists()).toBe(true)
+    expect(pane.text()).not.toMatch(/RAW_END|body one/)
+    expect(plain.text()).toBe('{\n  "untouched": 1\n}')
+    const original = request.findAll('button').find(b => b.text() === 'Original')!
+    const before = scroll.scrollTop
+    await original.trigger('click')
+    expect(scroll.scrollHeight).toBe(1600)
+    expect(request.get('pre').element.textContent).toBe(raw)
+    expect(response.text()).not.toContain('RAW_END')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(scroll.scrollTop).toBe(before)
+    expect(request.get('h3').text()).toBe('user two')
+    expect(request.get('pre').element.textContent).toBe(raw)
+    await response.get('li button').trigger('click')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(response.text()).toContain('body three')
+    expect(request.text()).not.toContain('body three')
+    expect(response.text()).not.toContain('RAW_END')
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('folds only declared report activities, leaving plain report lists visible', async () => {
+    const display = taskDisplay('Declared objective')
+    const blocks = display.detail![0].blocks![0].rows![1].blocks!
+    const long = 'go test ./... ' + 'x'.repeat(3000) + '\nSECOND_LINE_END'
+    const activities = (): DisplayBlock => ({ kind: 'list', rows: [
+      { collapsed: true, hint: [{ text: 'file.go' }], spans: [{ text: '✓ ', tone: 'success' }, { text: 'read', bold: true }], blocks: [{ kind: 'text', text: '  file.go' }] },
+      { collapsed: true, hint: [{ text: 'go test ./... xxx' }], spans: [{ text: '✗ ', tone: 'danger' }, { text: 'bash', bold: true }], blocks: [{ kind: 'text', spans: [{ text: '  ' }, { text: long }] }] },
+      { collapsed: true, spans: [{ text: '• ' }, { text: 'notice', bold: true }] },
+    ] })
+    blocks.push({ kind: 'field', label: 'Activity', spans: [{ text: 'completed 1' }] }, activities(),
+      { kind: 'list', rows: [{ spans: [{ text: 'plain' }], blocks: [{ kind: 'text', text: 'no declaration' }] }] })
+    const { card, call, tab, item } = show('activities', display)
+    call.mockResolvedValueOnce({ id: 'empty', revision: 1, ended: true, items: [] })
+    await card.get('[data-subsession-task]').trigger('click')
+    const pane = inspector()
+    await flush()
+    const report = () => pane.get('[data-testid="subsession-intro"]')
+    // The rest of the report is unchanged.
+    expect(report().text()).toContain('Outcome: Declared objective')
+    expect(report().text()).toContain('Activitycompleted 1')
+    expect(report().findAll('ul')[1].get('p').text()).toBe('no declaration')
+    const rows = () => report().get('ul').findAll('li')
+    const state = () => rows().map(r => r.find('button').exists() ? r.get('button').attributes('aria-expanded') : 'none')
+    expect(rows().map(r => r.text())).toEqual([
+      expect.stringMatching(/^✓ read\s*file\.go$/),
+      expect.stringMatching(/^✗ bash\s*go test \.\/\.\.\. x+/),
+      '• notice',
+    ])
+    expect(state()).toEqual(['false', 'false', 'none'])
+    expect(rows()[2].find('svg').exists()).toBe(false)
+    expect(report().text()).not.toContain('SECOND_LINE_END')
+    await rows()[1].get('button').trigger('click')
+    expect(state()).toEqual(['false', 'true', 'none'])
+    expect(rows()[1].text()).toContain('x'.repeat(3000) + '\nSECOND_LINE_END')
+    await rows()[0].get('button').trigger('click')
+    expect(state()).toEqual(['true', 'true', 'none'])
+    await rows()[0].get('button').trigger('click')
+    expect(state()).toEqual(['false', 'true', 'none'])
+    expect(call).toHaveBeenCalledTimes(1)
+
+    // A refreshed display keeps the open row.
+    const next = structuredClone(display)
+    tab.snapshot = markRaw(snapshot('s', 4, [{ ...item, display: next }], { bindingEpoch: 5 }))
+    await flush()
+    expect(state()).toEqual(['false', 'true', 'none'])
+    expect(report().text()).toContain('SECOND_LINE_END')
     pane.unmount()
     card.unmount()
   })
@@ -657,7 +962,10 @@ describe('resolved tool displays', () => {
 
   it.each([false, true])('renders the original first message read-only and stops polling at the end (incomplete: %s)', async incomplete => {
     vi.useFakeTimers()
-    const { card, call, item, tab } = show('terminal-' + incomplete, taskDisplay('Declared intro'))
+    const display = (phase: string) => taskDisplay(phase + ' intro', undefined, [
+      { kind: 'field', label: 'Phase:', text: phase + ' metadata' },
+    ])
+    const { card, call, item, tab } = show('terminal-' + incomplete, display('Declared'))
     const first = '{"mode":"executor","objective":"Original message"}'
     call.mockResolvedValueOnce({
       id: 'child', revision: 2, items: [{ id: 'prompt', role: 'user', text: first }],
@@ -668,6 +976,10 @@ describe('resolved tool displays', () => {
     const pane = inspector()
     await vi.advanceTimersByTimeAsync(2000)
     expect(call).toHaveBeenCalledTimes(1)
+    const header = () => pane.get('[data-testid="subsession-header"]')
+    expect(header().text()).toContain('Phase:')
+    expect(pane.text().match(/Declared metadata/g)).toHaveLength(1)
+    expect(pane.text()).not.toContain('Wrong task header')
     const formatted = JSON.stringify(JSON.parse(first), null, 2)
     expect(pane.get('[data-recording]').text()).toBe(formatted)
     expect(pane.get('[data-testid="subsession-omitted"]').text()).toContain('2 earlier items')
@@ -681,13 +993,16 @@ describe('resolved tool displays', () => {
     else expect(pane.text()).not.toContain('Declared intro')
 
     // The final tool result may arrive after the recording has stopped.
-    call.mockResolvedValueOnce(chunk({ ...item, display: taskDisplay('Final intro') }, 4))
+    call.mockResolvedValueOnce(chunk({ ...item, display: display('Final') }, 4))
     tab.snapshot = markRaw(snapshot('s', 4, [{ ...item, toolSummary: true, display: taskDisplay() }], { bindingEpoch: 5 }))
     await flush(15)
     expect(call).toHaveBeenLastCalledWith(Methods.SessionItemChunk, { session: 's', revision: 4, index: 0, offset: 0 })
     expect(call).toHaveBeenCalledTimes(2)
     expect(pane.get('[data-recording]').text()).toBe(formatted)
     expect(pane.text()).not.toMatch(/Declared intro|Wrong task|Card summary/)
+    expect(header().text()).toContain('Final metadata')
+    expect(pane.text().match(/Final metadata/g)).toHaveLength(1)
+    expect(pane.text()).not.toContain('Declared metadata')
     expect(pane.find('[data-testid="subsession-intro"]').exists()).toBe(incomplete)
     if (incomplete) expect(pane.get('[data-testid="subsession-intro"] pre').text()).toBe('Outcome: Final intro')
     else expect(pane.text()).not.toContain('Final intro')

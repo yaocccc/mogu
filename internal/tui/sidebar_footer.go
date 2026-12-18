@@ -11,8 +11,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The sidebar footer row: the daemon selector on the left and a plugin's
-// meters (for example plan usage) after it. Its cells come from
+// The sidebar footer row: the daemon selector on the left and built-in
+// quota meters after it. Its cells come from
 // render.SidebarFooterGeometry so hit tests match the drawing.
 
 const (
@@ -106,7 +106,7 @@ func (m *Model) footerDetails() []render.PlanDetail {
 	return render.PluginDetails(f.Details, time.Now().Add(m.sidebarScope().skew))
 }
 
-// footerMeters maps the plugin footer to render data: the title in the UI
+// footerMeters maps the quota footer to render data: the title in the UI
 // language, and countdowns on the browsed daemon's clock.
 func (m *Model) footerMeters() (string, []render.PlanQuota) {
 	f := m.pluginFooter()

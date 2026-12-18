@@ -10,6 +10,26 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestProjectPluginSetupAPI(t *testing.T) {
+	m, dir := newTestManager(t)
+	write(t, dir, "project.lua", `return {id="project", setup=function(mogu)
+		local usage, footer = type(mogu.usage), type(mogu.sidebar.footer)
+		mogu.command("api",function(c) c:notify("mogu.usage="..usage..", mogu.sidebar.footer="..footer) end)
+		mogu.accounts.subscribe()
+		mogu.dashboard.meters({title="Progress",render=function() return {{label="Tasks",percent=60}} end})
+		mogu.sidebar.register("tasks",{title="Tasks",render=function() return "3 of 5 done" end})
+	end}`)
+	require.NoError(t, m.Reload([]string{"project"}))
+	require.That(t, m.WantsAccounts(), "missing account subscription")
+	_, groups := m.DashboardSnapshot()
+	require.That(t, len(groups) == 1 && groups[0].equal(MeterCard{ID: "project", Title: "Progress", Meters: []Meter{{Label: "Tasks", Percent: 60}}}), groups)
+	side := m.Sidebar()
+	require.That(t, len(side) == 1 && side[0].Text == "3 of 5 done", side)
+	result, err := m.Run(t.Context(), "project.api", "")
+	require.NoError(t, err)
+	require.That(t, result.Notify == "mogu.usage=nil, mogu.sidebar.footer=nil", result.Notify)
+}
+
 func TestPresentationCardsAndBindings(t *testing.T) {
 	m, dir := newTestManager(t)
 	write(t, dir, "ui.lua", `return {id="ui", setup=function(m)
@@ -74,8 +94,6 @@ func TestPresentationMeterDetails(t *testing.T) {
 		end})
 	end}`)
 	require.NoError(t, m.Reload([]string{"ui"}))
-	_, footer := m.SidebarSnapshot()
-	require.That(t, !footer.visible())
 	check := func(tone string) {
 		t.Helper()
 		_, groups := m.DashboardSnapshot()
@@ -99,26 +117,35 @@ func TestPresentationMeterDetails(t *testing.T) {
 	require.That(t, len(groups) == 0, "details must not unhide an empty meter card")
 }
 
-func TestPresentationFooterStyleChange(t *testing.T) {
+func TestPresentationMeterStyleChange(t *testing.T) {
 	m, dir := newTestManager(t)
+	changes := 0
+	m.changed = func() { changes++ }
 	write(t, dir, "ui.lua", `return {id="ui",setup=function(m)
 		local bold = false
 		m.command("toggle",function() bold = not bold end)
-		m.sidebar.footer({title="F",render=function() return {} end,details=function()
+		m.dashboard.meters({title="Build",render=function() return {{label="Steps",percent=50}} end,details=function()
 			return {{label="A",spans={{text="1",bold=bold}}},{label="B",value="**2**",tone="danger"}}
 		end})
 	end}`)
 	require.NoError(t, m.Reload([]string{"ui"}))
-	_, f := m.SidebarSnapshot()
-	require.That(t, f.Variant == "" && f.Popover == "" && f.Meters == nil && len(f.Details) == 2)
-	require.That(t, f.Details[1].Spans == nil && f.Details[1].Value == "**2**" && f.Details[1].Tone == "danger")
-	f.Details[0].Spans[0].Bold = true
-	_, original := m.SidebarSnapshot()
+	read := func() MeterCard {
+		t.Helper()
+		_, groups := m.DashboardSnapshot()
+		require.That(t, len(groups) == 1 && len(groups[0].Details) == 2, groups)
+		return groups[0]
+	}
+	card := read()
+	require.That(t, card.Variant == "" && card.Popover == "")
+	require.That(t, card.Details[1].Spans == nil && card.Details[1].Value == "**2**" && card.Details[1].Tone == "danger")
+	card.Details[0].Spans[0].Bold = true
+	original := read()
 	require.That(t, !original.Details[0].Spans[0].Bold)
+	before := changes
 	_, err := m.Run(t.Context(), "ui.toggle", "")
 	require.NoError(t, err)
-	_, next := m.SidebarSnapshot()
-	require.That(t, next.Details[0].Spans[0].Bold && !original.equal(next))
+	next := read()
+	require.That(t, next.Details[0].Spans[0].Bold && !original.equal(next) && changes == before+1)
 }
 
 func TestPresentationValidation(t *testing.T) {
@@ -139,16 +166,10 @@ func TestPresentationValidation(t *testing.T) {
 	} {
 		invalid(fmt.Sprintf(`m.%s.register("bad",{title="Bad",render=function() return {%s} end})`, spec.area, spec.body))
 	}
-	for _, api := range []string{"sidebar.footer", "dashboard.meters"} {
-		badVariant := "bars"
-		if api == "dashboard.meters" {
-			badVariant = "minimal"
-		}
-		for _, opt := range []string{`variant="` + badVariant + `"`, `variant=false`, `popover=""`, `popover="auto"`, `details=true`,
-			`details=function() return {{label="A",markdown="OK",tone="success"}} end`,
-			`details=function() return {{label="A",spans={{text="` + strings.Repeat("x", 65) + `"}}}} end`,
-		} {
-			invalid(fmt.Sprintf(`m.%s({title="Bad",render=function() return {{label="A",percent=1}} end,%s})`, api, opt))
-		}
+	for _, opt := range []string{`variant="minimal"`, `variant=false`, `popover=""`, `popover="auto"`, `details=true`,
+		`details=function() return {{label="A",markdown="OK",tone="success"}} end`,
+		`details=function() return {{label="A",spans={{text="` + strings.Repeat("x", 65) + `"}}}} end`,
+	} {
+		invalid(fmt.Sprintf(`m.dashboard.meters({title="Bad",render=function() return {{label="A",percent=1}} end,%s})`, opt))
 	}
 }

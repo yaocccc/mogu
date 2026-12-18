@@ -70,14 +70,7 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 	}
 	switch v := o.data.(type) {
 	case proto.PluginWidget:
-		if err := m.togglePluginWidget(v, p.settings.dashboard); err != nil {
-			return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
-		}
-		detail := m.widgetSettingName(v)
-		if p.options[p.selected].value == o.value {
-			p.options[p.selected].detail = detail
-		}
-		return m.notice(o.label + " · " + detail)
+		return m.toggleSettingWidget(p, o, v)
 	case proto.PluginUsageSource:
 		return m.pluginSettingsCall(p, d, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
 			ID: v.ID, InstanceID: v.InstanceID, Provider: v.Provider, Item: v.Item, Enabled: !v.Enabled,
@@ -98,6 +91,17 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 	return nil
 }
 
+func (m *Model) toggleSettingWidget(p *popup, o option, w proto.PluginWidget) tea.Cmd {
+	if err := m.togglePluginWidget(w, p.settings.dashboard); err != nil {
+		return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
+	}
+	detail := m.widgetSettingName(w)
+	if p.options[p.selected].value == o.value {
+		p.options[p.selected].detail = detail
+	}
+	return m.notice(o.label + " · " + detail)
+}
+
 func (m *Model) widgetSettingName(w proto.PluginWidget) string {
 	return render.Variant(m.widgetVisible(w), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
 }
@@ -112,7 +116,7 @@ func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected st
 		p.options = append(p.options, option{value: "reload", label: m.tr("Reload plugin", "重新加载插件"), detail: "↻", data: v,
 			hint: m.tr("Reload only this plugin for all clients. Saved data is retained.", "仅重载此插件，影响所有客户端。已保存的数据会保留。")})
 	}
-	if v.Usage {
+	if v.Usage && !m.hasUsageSettings() {
 		first := len(p.options)
 		for _, s := range d.sources {
 			if s.ID != v.ID {
@@ -214,7 +218,7 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 			hint = m.tr("Place trusted scripts in <state-dir>/plugins/ on the daemon host, then press r", "在 daemon 主机的 <状态目录>/plugins/ 放入可信脚本后按 r 刷新")
 		}
 		list.options = []option{{value: "refresh", label: cmp.Or(status, m.tr("No plugins found", "未发现插件")), hint: hint}}
-		if status != "" {
+		if status != "" && !m.hasUsageSettings() {
 			// The local control remains available on legacy and offline daemons.
 			w := proto.PluginWidget{Kind: "meter", ID: config.QuotaPluginID}
 			for _, widget := range m.pluginWidgets() {
@@ -350,15 +354,15 @@ func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
 }
 
 // Leave the scope and at least one hint line visible while switches scroll.
-func pluginSwitchRoom(height int) int {
+func settingSwitchRoom(height int) int {
 	if height >= 7 {
 		height-- // divider
 	}
 	return max(1, height-2)
 }
 
-// Plugin settings target the chat daemon, which can differ from the sidebar's host.
-func (m *Model) pluginSettingsHost() string {
+// Settings target the chat daemon, which can differ from the sidebar's host.
+func (m *Model) settingsHost() string {
 	key := m.daemonKey()
 	if m.workspace != nil {
 		if label := m.hostNames([]*daemonScope{m.workspace}, true)[key]; label != "" {
@@ -409,7 +413,7 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 			hint += "\n" + entry.hint
 		}
 		if _, local := o.data.(proto.PluginWidget); !local {
-			if host := m.pluginSettingsHost(); host != "" {
+			if host := m.settingsHost(); host != "" {
 				title += " · " + host
 			}
 		}
@@ -417,6 +421,11 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 	} else if o.value == "refresh" {
 		title = m.tr("Daemon plugins", "daemon 插件")
 	}
+	return m.settingSwitchDetails(rows, title, hint, width, height)
+}
+
+func (m *Model) settingSwitchDetails(rows []string, title, hint string, width, height int) []string {
+	t := m.opts.Theme
 	titles := paintWrapped(nil, title, width, t.Accent)
 	if len(rows)+len(titles) >= height {
 		// Leave one line for the source or hint even in a short window.

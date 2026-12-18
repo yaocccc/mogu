@@ -37,6 +37,26 @@ func card(t *testing.T, m *Manager) string {
 	return c[0].Text
 }
 
+func TestMigratedExamples(t *testing.T) {
+	m := loadExamples(t, "devFlow", "todo")
+	if !slices.Equal(m.IDs(), []string{"devFlow", "todo"}) {
+		t.Fatalf("ids %v", m.IDs())
+	}
+	list, err := m.List(m.IDs())
+	require.NoError(t, err)
+	names := map[string]string{"todo": "Todo", "devFlow": "Dev Flow"}
+	for _, info := range list {
+		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
+	}
+	got := m.BackendSubscriptions()
+	require.Thatf(t, len(got) == 0, "subscriptions %+v", got)
+	for _, old := range []string{"quota", "plan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
+		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
+			t.Fatalf("%s.lua still present: %v", old, err)
+		}
+	}
+}
+
 // Every shipped example loads together and registers its documented commands.
 func TestExamplesLoadTogether(t *testing.T) {
 	m := loadExamples(t, "todo", "devFlow")

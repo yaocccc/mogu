@@ -283,9 +283,36 @@ func DisplayDetail(item view.Item, th config.Theme, width int, folds map[string]
 }
 
 func DisplayIntro(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool) DisplayPage {
+	return DisplayBlocks(blocks, th, width, folds, "intro")
+}
+
+// HasMessageDetail distinguishes a message projection from a tool's inspector.
+func HasMessageDetail(item view.Item) bool {
+	return (item.Role == "user" || item.Role == "assistant") && item.Display != nil && len(item.Display.Detail) > 0
+}
+
+// DisplayMessage keeps the original text behind an independent local fold.
+func DisplayMessage(item view.Item, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
 	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
-	l.blocks(blocks, 0, "intro")
+	l.blocks(item.Display.Detail, 0, path+"/view")
+	if item.Text != "" {
+		raw := view.DisplayBlock{Kind: "section", Label: tr(th, "Original", "原文"), Collapsed: true,
+			Blocks: []view.DisplayBlock{{Kind: "text", Text: item.Text}}}
+		l.blocks([]view.DisplayBlock{raw}, 0, path+"/raw")
+	}
 	return l.DisplayPage
+}
+
+// DisplayBlocks renders a read-only projection. The path scopes local folds;
+// without a parent tool there are no recording actions.
+func DisplayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
+	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
+	l.blocks(blocks, 0, path)
+	return l.DisplayPage
+}
+
+func (l *displayLayout) foldTarget(id string, start int, expanded bool) {
+	l.Targets = append(l.Targets, Block{ID: id, Role: "displaySection", InspectorParent: l.parent, Start: start, End: len(l.Lines), Foldable: true, Expanded: expanded})
 }
 
 func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path string) {
@@ -299,7 +326,7 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 			}
 			start := len(l.Lines)
 			l.addLines(depth, true, accent(Variant(expanded, "⌄ ", "› ")+b.Label))
-			l.Targets = append(l.Targets, Block{ID: id, Role: "displaySection", InspectorParent: l.parent, Start: start, End: len(l.Lines), Foldable: true, Expanded: expanded})
+			l.foldTarget(id, start, expanded)
 			if expanded {
 				l.blocks(b.Blocks, depth+1, id)
 			}
@@ -362,7 +389,57 @@ func rowMarker(marker []view.PluginSpan, open bool) []view.PluginSpan {
 	return out
 }
 
+// DisplayFoldHeader lets a flat log use the same local target and header as
+// a plugin row while retaining its native body layout. No ID means no body.
+func DisplayFoldHeader(row view.DisplayRow, th config.Theme, width int, folds map[string]bool, id string) DisplayPage {
+	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
+	l.foldHeader(row, 0, id)
+	return l.DisplayPage
+}
+
+// Only a declaration creates a fold. Never synthesize a preview from the
+// body: a hint is optional, and must yield to the title on narrow screens.
+func (l *displayLayout) foldHeader(row view.DisplayRow, depth int, id string) {
+	start := len(l.Lines)
+	expanded := id != "" && l.folds[id]
+	prefix := "  "
+	if id != "" {
+		prefix = Variant(expanded, "⌄ ", "› ")
+	}
+	spans := []view.PluginSpan{muted(prefix)}
+	if len(row.Marker) > 0 {
+		spans = append(spans, rowMarker(row.Marker, false)...)
+		spans = append(spans, muted(" "))
+	}
+	spans = append(spans, row.Spans...)
+	if meta := appendTimer(slices.Clip(row.Meta), l.timer(row.Timer), true); len(meta) > 0 {
+		spans = append(spans, muted("  "))
+		spans = append(spans, meta...)
+	}
+	if expanded {
+		l.addLines(depth, false, spans...)
+	} else {
+		indent := strings.Repeat(" ", min(depth*2, max(0, l.width-4)))
+		width := l.width - len(indent)
+		title := paint(prefix, l.theme.Muted) + l.inlineLine(spans[1:])
+		if hint := l.inlineLine(row.Hint); hint != "" && ansi.StringWidth(title)+2 < width {
+			title += "  " + hint
+		}
+		l.Lines = append(l.Lines, indent+fit(title, width))
+	}
+	if id != "" {
+		l.foldTarget(id, start, expanded)
+	}
+}
+
 func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
+	if row.Collapsed {
+		l.foldHeader(row, depth, Variant(len(row.Blocks) != 0, id, ""))
+		if len(row.Blocks) != 0 && l.folds[id] {
+			l.blocks(row.Blocks, depth+1, id)
+		}
+		return
+	}
 	parent := l.task
 	open := row.Open != nil && row.Open.Kind == "subsession" && row.Open.Task >= 0 && l.parent != ""
 	if open {

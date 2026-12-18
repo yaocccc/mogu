@@ -47,7 +47,8 @@ type PluginAction struct {
 	DeleteActionID string       `json:"deleteActionId,omitempty"` // optional separate plugins.act target for deleting this checkbox row
 }
 
-// PluginMeterCard is a Dashboard meter group. ID is the owning plugin ID.
+// PluginMeterCard is a Dashboard meter group. ID is "quota" for the built-in
+// group or the contributing plugin ID.
 type PluginMeterCard struct {
 	ID      string               `json:"id"`
 	Title   string               `json:"title"`

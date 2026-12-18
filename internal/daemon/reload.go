@@ -72,6 +72,7 @@ func (s *Server) reload() (proto.ReloadResult, error) {
 		maxBytes = *cfg.Handoff.MaxBytes
 	}
 	s.applySettings(maxBytes, cfg.Handoff.MaxBytes == nil)
+	s.reloadQuota(cfg)
 	// A partial reload can replace some plugins and retain others.
 	result.Plugins = s.pluginsUpdated()
 	return result, nil
@@ -82,7 +83,6 @@ func (s *Server) reload() (proto.ReloadResult, error) {
 func (s *Server) pluginsUpdated() []string {
 	active := s.plugins.manager.IDs()
 	s.plugins.enabled.Store(len(active) != 0)
-	s.applyPluginUsage(active)
 	s.refreshBackendSubscriptions()
 	s.refreshPluginSubscriptions()
 	s.publishPluginRegistry()

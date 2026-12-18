@@ -38,28 +38,28 @@ type vm struct {
 	id       string
 	L        *lua.LState
 	teardown *lua.LFunction
-	inputs   inputs // fixed for each setup, command or event and its render
+	accounts []Account // fixed for each setup, command or event and its render
 	config   *lua.LTable
 	state    pluginState
 	post     func(string, lua.LValue) bool // scoped to one authorized event callback
 
 	// Frozen at the end of setup, before publication to the manager.
-	registering bool
-	commands    map[string]*lua.LFunction
-	snapshots   map[string]SnapshotSource // opt-in by command name
-	actions     map[string]*lua.LFunction // private callbacks, never slash commands
-	events      map[string]*lua.LFunction
-	payloads    map[string]bool
-	meta        Info // public metadata from the exact source this VM loaded
-	scriptHash  [sha256.Size]byte
-	groupHash   [sha256.Size]byte
-	renderers   [cardAreas][]renderer
-	place       *lua.LFunction
-	meters      [cardAreas]*meterRenderer
-	sources     sources
-	backend     []BackendSubscription
-	toolViews   []ToolView
-	noToolViews bool // plugins/config.json group sets "toolViews": false
+	registering   bool
+	commands      map[string]*lua.LFunction
+	snapshots     map[string]SnapshotSource // opt-in by command name
+	actions       map[string]*lua.LFunction // private callbacks, never slash commands
+	events        map[string]*lua.LFunction
+	payloads      map[string]bool
+	meta          Info // public metadata from the exact source this VM loaded
+	scriptHash    [sha256.Size]byte
+	groupHash     [sha256.Size]byte
+	renderers     [cardAreas][]renderer
+	place         *lua.LFunction
+	meters        *meterRenderer
+	wantsAccounts bool
+	backend       []BackendSubscription
+	toolViews     []ToolView
+	noToolViews   bool // plugins/config.json group sets "toolViews": false
 }
 
 func validEvent(name string) bool {
@@ -70,14 +70,14 @@ func validEvent(name string) bool {
 	return false
 }
 
-func load(dir, id string, in inputs, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
+func load(dir, id string, accounts []Account, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
 	b, err := source(dir, id)
 	if err != nil {
 		return nil, snapshot{}, err
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	v := &vm{
-		id: id, L: L, inputs: in, state: pluginState{dir: dir, id: id},
+		id: id, L: L, accounts: accounts, state: pluginState{dir: dir, id: id},
 		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
 		snapshots: make(map[string]SnapshotSource), payloads: make(map[string]bool),
 		scriptHash: sha256.Sum256(b), groupHash: configHash(config),
@@ -164,7 +164,7 @@ func (v *vm) execute(parent context.Context, fn func() error) (err error) {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer func() {
-		v.inputs = inputs{}
+		v.accounts = nil
 		v.state.writable = false
 		if recover() != nil {
 			err = errLua
@@ -186,8 +186,8 @@ func (v *vm) call(fn *lua.LFunction, n int, args ...lua.LValue) error {
 	return nil
 }
 
-func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
-	v.inputs = in
+func (v *vm) handle(j job, accounts []Account) (Result, snapshot, error) {
+	v.accounts = accounts
 	ctx := cmp.Or(j.ctx, context.Background())
 	var result Result
 	var out snapshot

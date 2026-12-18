@@ -18,8 +18,7 @@ type Info struct {
 	ToolViewRPCs                         []string // unique subsession RPC methods of those declarations
 	ID, Name, Description, DescriptionZh string
 	Enabled, Active, Available           bool
-	// Usage marks a plugin that consumes usage data: a standalone "@usage"
-	// tag in its source header, or a live VM subscribed to usage.
+	// Always false; retained for struct conversion to proto.PluginInfo.
 	Usage                        bool
 	Version, ActiveVersion       string
 	SourceChanged, ConfigChanged bool
@@ -57,7 +56,7 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 	for _, id := range configured {
 		ids[id] = Info{Enabled: true}
 	}
-	// The metadata, subscriptions and digests are immutable after setup.
+	// The metadata and digests are immutable after setup.
 	// Never hold the registry lock across filesystem reads or inspect Lua here.
 	m.mu.RLock()
 	active, failures := m.active, m.failures
@@ -68,7 +67,6 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 		info.ActiveVersion = p.meta.Version
 		info.ToolViews = slices.Clone(p.meta.ToolViews)
 		info.ToolViewRPCs = slices.Clone(p.meta.ToolViewRPCs)
-		info.Usage = p.sources&usageSource != 0
 		ids[id] = info
 	}
 	var cfg pluginConfig
@@ -126,7 +124,6 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 					info.Name = p.meta.Name
 				}
 				info.Description, info.DescriptionZh = p.meta.Description, p.meta.DescriptionZh
-				info.Usage = p.meta.Usage || p.sources&usageSource != 0
 			}
 		}
 		if info.Available || info.Enabled || info.Active {
@@ -149,10 +146,6 @@ func (info *Info) metadata(src []byte) {
 			break
 		}
 		comment = strings.TrimSpace(comment)
-		if comment == "@usage" {
-			info.Usage = true
-			continue
-		}
 		i := strings.IndexAny(comment, " \t")
 		if i < 0 {
 			continue

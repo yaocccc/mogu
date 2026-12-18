@@ -18,6 +18,7 @@ import (
 )
 
 type Options struct {
+	ProjectMessages  bool // Render child recording message details in their own bubbles.
 	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
 	earlierTool      bool // Only the last call can use a card's default expansion.
@@ -501,6 +502,20 @@ func contentSpan(row string, left int) ContentSpan {
 	return ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true}
 }
 
+func (opts Options) messageBody(it view.Item, width int, theme config.Theme, md markdownFunc) (markdownBody, DisplayPage) {
+	if opts.ProjectMessages && HasMessageDetail(it) {
+		page := DisplayMessage(it, theme, width, opts.Expanded, "message:"+it.ID)
+		return markdownBody{rows: page.Lines}, page
+	}
+	return md(it.Text, width, theme, it.Role == "user"), DisplayPage{}
+}
+
+func (doc *Document) messageBlock(it view.Item, start, end int, page DisplayPage, offset int) {
+	doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: start, End: end})
+	doc.Blocks = appendBlocks(doc.Blocks, page.Targets, offset)
+	doc.LiveSecond = max(doc.LiveSecond, page.LiveSecond)
+}
+
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
 func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc) Document {
@@ -529,7 +544,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
-		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
+		rendered, page := opts.messageBody(it, userBodyWidth(bubbleWidth, theme), theme, md)
 		body, targets := rendered.rows, rendered.targets
 		if len(body) == 0 {
 			return Document{}
@@ -543,6 +558,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			rows, spans = frameContent(rows, title, bubbleWidth, "user", true, width, theme)
 			row, cell = 1, cell+spans[1].Start
 		}
+		doc.messageBlock(it, 0, len(rows), page, row)
 		labels = rendered.appendLabels(labels, row)
 		doc.messageTargets = appendMessageTargets(nil, targets, row, cell)
 		for i := range doc.ImageLinks {
@@ -581,9 +597,9 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	if len(rows) == 0 {
 		return Document{}
 	}
-	if owner != "assistant" {
+	if owner == "" {
 		doc.Blocks = []Block{{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, End: len(rows)}}
-		if owner == "" && (it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary") && systemFoldable(it) {
+		if (it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary") && systemFoldable(it) {
 			doc.Blocks[0].Foldable, doc.Blocks[0].Expanded = true, opts.Expanded[it.ID]
 		}
 	}
@@ -687,13 +703,16 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			rows = appendWrapped(rows, "thinking", theme.Thinking, inner)
 			rows = appendWrapped(rows, Clean(thinking), theme.Thinking, inner)
 		}
+		var page DisplayPage
+		var offset int
 		if it.Role != "thinking" {
 			if len(rows) > 0 && it.Text != "" {
 				rows = append(rows, "")
 			}
-			rendered := md(it.Text, inner, theme, false)
+			var rendered markdownBody
+			rendered, page = opts.messageBody(it, inner, theme, md)
 			lines, links := rendered.rows, rendered.targets
-			offset := top + len(body) + len(rows) + Variant(afterTools, 1, 0)
+			offset = top + len(body) + len(rows) + Variant(afterTools, 1, 0)
 			*labels = rendered.appendLabels(*labels, offset)
 			doc.messageTargets = appendMessageTargets(doc.messageTargets, links, offset, cell)
 			if rendered.compactWidth != 0 {
@@ -717,7 +736,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		afterTools = false
 		start := len(body) + top
 		body = append(body, rows...)
-		doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: start, End: len(body) + top})
+		doc.messageBlock(it, start, len(body)+top, page, offset)
 	}
 	if activityRow >= 0 {
 		doc.ActivityRows = []int{activityRow}

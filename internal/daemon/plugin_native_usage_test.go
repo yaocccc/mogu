@@ -60,7 +60,6 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
-	installQuotaPlugin(t, state)
 	require.NoError(t, os.WriteFile(filepath.Join(cx, "limits.json"), []byte(nativeLimits), 0600))
 	bin := filepath.Join(root, "fake-codex")
 	require.NoError(t, os.WriteFile(bin, []byte(nativeUsageServer), 0700))
@@ -103,22 +102,22 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	weekly := view.PluginMeter{Label: "Codex 7d", Short: "7d", Percent: 75, ResetAt: 4000000600000}
 	fiveHours := view.PluginFooterDetail{Label: "Codex 5h", Value: "60%", ResetAt: 4000000000000}
 	credits := view.PluginFooterDetail{Label: "Codex credits", Value: "0"}
-	// The enabled plugin alone starts the first read: no usage.plans yet.
+	// The native switch alone starts the first read: no usage.plans yet.
 	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
 		Details: []view.PluginFooterDetail{fiveHours, credits}})
 	require.That(t, calls() == 1, "expected one shared request", calls())
 
-	list := callResult[proto.PluginList](w, proto.MethodPluginsList, nil)
-	got := map[string]proto.PluginUsageSource{}
-	for _, s := range list.UsageSources {
+	list := callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil)
+	got := map[string]proto.UsageSource{}
+	for _, s := range list.Sources {
 		got[s.Item] = s
 	}
-	want := map[string]proto.PluginUsageSource{
-		"codex.primary":   {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.primary", Label: "cx-codex-5h", Enabled: true},
-		"codex.secondary": {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.secondary", Label: "cx-codex-7d", Enabled: true},
-		"codex.credits":   {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.credits", Label: "cx-codex-credits", Enabled: true},
+	want := map[string]proto.UsageSource{
+		"codex.primary":   {InstanceID: "cx", Provider: "openai-codex", Item: "codex.primary", Label: "cx-codex-5h", Enabled: true},
+		"codex.secondary": {InstanceID: "cx", Provider: "openai-codex", Item: "codex.secondary", Label: "cx-codex-7d", Enabled: true},
+		"codex.credits":   {InstanceID: "cx", Provider: "openai-codex", Item: "codex.credits", Label: "cx-codex-credits", Enabled: true},
 	}
-	require.That(t, len(list.UsageSources) == 3 && reflect.DeepEqual(got, want), list.UsageSources)
+	require.That(t, len(list.Sources) == 3 && reflect.DeepEqual(got, want), list.Sources)
 
 	rows := plans(w)
 	byItem := map[string]view.PlanQuota{}
@@ -137,8 +136,8 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 
 	set := func(item string, enabled bool) {
 		t.Helper()
-		callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
-			ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: item, Enabled: enabled})
+		callResult[proto.UsageSettings](w, proto.MethodUsageSetSource, proto.UsageSetSourceParams{
+			InstanceID: "cx", Provider: "openai-codex", Item: item, Enabled: enabled})
 	}
 	// Turning off the weekly meter keeps the hover-only rows.
 	set("codex.secondary", false)
@@ -149,7 +148,7 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	set("codex.credits", false)
 	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
 		Details: []view.PluginFooterDetail{fiveHours}})
-	require.That(t, len(plans(w)) == 3, "plugin preferences filtered usage.plans")
+	require.That(t, len(plans(w)) == 3, "display preferences filtered usage.plans")
 	require.That(t, calls() == 1, "preference changes refetched", calls())
 	noSecrets(t, w)
 

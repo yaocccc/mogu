@@ -318,7 +318,6 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 // the row back. No usage.plans subscriber keeps the poll alive.
 func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	state := pluginWireDir(t)
-	installQuotaPlugin(t, state)
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"quota"} })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
@@ -331,7 +330,7 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	}
 	codexSources := func() map[string]bool {
 		out := map[string]bool{}
-		for _, s := range callResult[proto.PluginList](w, proto.MethodPluginsList, nil).UsageSources {
+		for _, s := range callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil).Sources {
 			if s.Provider == "openai-codex" {
 				out[s.Item] = s.Enabled
 			}
@@ -345,8 +344,9 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	// under reloadMu. Each provider finishes that write before its next poll.
 	eventually(t, func() bool { return q.count("chatgpt.com") > 1 && q.count("api.anthropic.com") > 1 })
 	require.That(t, len(codexSources()) == 2, "missing Codex sources after initial polls")
-	callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
+	legacy := callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
 		ID: "quota", InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
+	require.That(t, len(legacy.Plugins) == 0 && len(legacy.UsageSources) > 0 && legacy.UsageSources[0].ID == "quota", legacy)
 	eventually(t, func() bool { return shows(credits) })
 
 	// A new Codex login has no cache; its reads fail while Claude succeeds.

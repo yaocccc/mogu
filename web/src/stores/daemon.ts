@@ -1,7 +1,7 @@
 import { computed, reactive, shallowRef } from 'vue'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
-import { Events, Methods } from '@/protocol/types'
+import { Events, FeatureUsageSettings, Methods } from '@/protocol/types'
 import type { DaemonInfo, FastState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, onEvent, onReady, onReset } from './connection'
@@ -36,6 +36,7 @@ export const liveSession = lookup(live, s => s.session)
 export const liveByFile = lookup(live, s => s.file || undefined)
 export const liveByLogicalId = lookup(live, s => s.logicalId)
 
+export const supportsUsageSettings = () => daemon.info?.features?.includes(FeatureUsageSettings) === true
 export const supportsPlugins = () => daemon.info?.features?.includes('pluginsV1') === true
 export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
 

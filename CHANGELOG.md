@@ -4,12 +4,14 @@
 
 ### English
 
+- **[Plan quota](docs/guide.md#plan-usage-and-accounts-outbound-requests) is built in.** New installations start with quota off. Upgrades preserve the enabled state and private source filters. `quota` and `planUsage` are migration IDs only: mogud neither lists nor runs those plugins. No `quota.lua` is needed. Enable quota and choose sources for the daemon in the TUI (`/setting quota`, `Ctrl+S` → **Quota**) or Web (**Settings → Plan quota**). The sidebar footer and Dashboard keep their quota details; hiding the card remains local. Direct `usage.plans` subscriptions bypass these settings, but not `--no-plan-usage`. Lua no longer exposes `mogu.usage` or `mogu.sidebar.footer`; Dashboard meters, cards and `mogu.accounts` remain available.
 - **Plugin HTTP through a proxy.** Plugin requests (`mogu.http.post`, including Telegram notifications) still connect directly and ignore environment proxy variables by default. To send them through a proxy you trust, set [`pluginHttpProxy`](docs/guide.md#mogudjson) in `mogud.json` and restart. The proxy then resolves and connects to each destination, so mogud no longer checks that the connected address is public, and host names must be ASCII; the other request rules are unchanged. With or without a proxy, a host that ends in a number without being a dotted IPv4 address, such as `127.1`, is now refused when the request is queued. See [notification troubleshooting](docs/notifications.md#troubleshooting). Remove the key before rolling back to an older mogud, which refuses to start on unknown keys.
 - **One slow session no longer holds a client's other sessions.** While a session's Pi is slow to exit, or the session index is slow to read or busy with a write, requests for other sessions on the same connection are answered without waiting. Requests for the slow session itself keep their order and are answered afterwards; beyond 32 waiting requests the daemon answers `unavailable/binding_closing` or `busy` (see [`session.close`](docs/protocol.md#6-leave)). A write to the index that a request needs can still delay that session.
 - **Session index uses a write-ahead log.** While mogud runs, and after a crash, `sessions/index.sqlite` has `index.sqlite-wal` and `index.sqlite-shm` beside it; they belong to the index. Every change is still synced to disk before it is confirmed. The first start switches an existing index without changing its schema, and older versions open it as it is. [Back up and restore](docs/guide.md#stop-back-up-and-restore) the whole state directory with mogud stopped, as before.
 
 ### 简体中文
 
+- **[套餐额度](docs/guide.zh-CN.md#套餐额度与账号对外请求)已内置。** 新安装默认关闭，升级沿用原启用状态和私有来源过滤设置。`quota` 和 `planUsage` 仅用于迁移，mogud 不再列出或运行这两个插件，无需安装 `quota.lua`。在 TUI 的 `/setting quota`（`Ctrl+S` → 额度）或 Web 的「设置 → 套餐额度」为整个 daemon 启用额度并选择来源。侧栏底栏和首页保留原有额度详情，首页卡片显隐仍由各客户端决定。第三方通过 `usage.plans` 直接订阅不受上述设置影响，但仍受 `--no-plan-usage` 限制。Lua 移除 `mogu.usage` 和 `mogu.sidebar.footer`，保留首页仪表、卡片和 `mogu.accounts`。
 - **插件 HTTP 可经代理发出。** 插件请求（`mogu.http.post`，包括 Telegram 通知）默认仍直接连接并忽略环境代理变量。需要经你信任的代理发出时，在 `mogud.json` 中设置 [`pluginHttpProxy`](docs/guide.zh-CN.md#mogudjson) 并重启。此时由代理解析并连接目的地，mogud 不再核对实际连接的是否为公网地址，主机名须为 ASCII，其他请求规则不变。无论是否使用代理，以数字结尾却不是点分 IPv4 地址的主机（如 `127.1`）现在在请求入队时即被拒绝。见[通知排障](docs/notifications.zh-CN.md#排障)。回退到旧版 mogud 前请先移除此键，旧版遇到未知键会拒绝启动。
 - **单个会话变慢不再拖住同一客户端的其他会话。** 某个会话的 Pi 退出缓慢，或会话索引读取缓慢、正忙于写入时，同一连接上发给其他会话的请求不必等待即可应答。发给该会话本身的请求保持顺序，随后应答；等待的请求超过 32 个时，daemon 返回 `unavailable/binding_closing` 或 `busy`（见 [`session.close`](docs/protocol.zh-CN.md#6-离开)）。请求所需的索引写入仍可能让该会话自身等待。
 - **会话索引改用预写日志。** mogud 运行期间和崩溃之后，`sessions/index.sqlite` 旁会有 `index.sqlite-wal` 与 `index.sqlite-shm`，它们是索引的一部分。每次改动仍在落盘后才确认。首次启动时切换已有索引，不改 schema；旧版本可以直接打开。[备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)仍是在 mogud 停止后复制整个状态目录。
@@ -46,7 +48,7 @@
 - **Conversations.** The session title opens the menu. The header shows context usage and, on desktop, Git changes. The composer expands upward, shows the full model and thinking level, and offers an Enter key preference in Settings → Appearance. Run statistics sit below the plan. Web and TUI use a compact, expandable plan heading.
 - **Context and plugin panels.** Click context usage to inspect the session. With the optional [Context plugin](examples/plugins/context.lua) and Pi extension, inspect usage, tools, skills and messages in a searchable, read-only panel. Without a snapshot, Web still shows token counts.
 - **Web previews.** Click an image or HTML file in an assistant reply to preview it in place. Files must be inside the session’s working directory. The dialog holds its size while loading, and HTML cannot run scripts or fetch external resources.
-- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and [Quota](examples/plugins/quota.lua) shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
+- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and the `quota.lua` example shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
 - **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
 
 ### 简体中文
@@ -55,7 +57,7 @@
 - **会话界面。** 点击会话标题打开菜单，右上角显示上下文用量，电脑端另显示 Git 变更。输入框向上展开，显示完整模型名和思考档位，可在「设置 → 外观」选择回车发送或换行。运行统计在计划下方独立显示。Web 和 TUI 统一使用可展开的简洁计划标题。
 - **上下文与插件面板。** 点击上下文用量即可查看当前会话。安装并启用可选的 [Context 插件](examples/plugins/context.lua)和 Pi 扩展后，可在只读面板中查看用量、工具、技能和消息，支持本地搜索。没有快照时，Web 仍显示 token 用量。
 - **Web 预览。** 点击助手回复中指向会话工作目录内图片或 HTML 文件的链接，即可原地预览。加载时骨架屏保持弹窗大小稳定，HTML 不能运行脚本或加载外部资源。
-- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，[Quota 示例](examples/plugins/quota.lua)在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
+- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，`quota.lua` 示例在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
 - **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。
 
 ## v0.1.2 (2026-12-16)

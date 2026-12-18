@@ -36,7 +36,7 @@ type SessionRow struct {
 
 type SidebarContext struct {
 	OnLeft bool
-	Usage  []PlanQuota // plugin footer meters; empty leaves the footer's middle blank
+	Usage  []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
 	// UsageMore marks hover-only detail rows: without meters the footer shows
 	// a neutral "…" entry instead of a blank middle.
 	UsageMore bool

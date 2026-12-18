@@ -21,7 +21,7 @@ const (
 
 type disabledUsage struct {
 	ID string `json:"id"`
-	plugin.UsageSource
+	usageSource
 }
 
 // Never persist PlanQuota values, accounts or plugin source. Disabled keys
@@ -29,52 +29,50 @@ type disabledUsage struct {
 type pluginUsageState struct {
 	Disabled []disabledUsage `json:"disabled"`
 	Items    []usageItem     `json:"items"`
+
+	legacyPlanOnly bool // from mogud.json, never persisted here
 }
 
-// The quota example replaced planUsage. Seed its filters before staging a
-// replacement, including a hot enable with cached rows. A running planUsage
-// or explicit quota filters keep the two plugins independent.
-func (state pluginUsageState) inheritsQuota(active []string) bool {
-	return !slices.Contains(active, "planUsage") &&
-		slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "planUsage" }) &&
-		!slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "quota" })
+func (state pluginUsageState) hasLegacyFilters() bool {
+	return slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "planUsage" })
 }
 
-func (state pluginUsageState) filters(active []string) map[string][]plugin.UsageSource {
-	filters := make(map[string][]plugin.UsageSource)
+// A manual config edit can change which exclusions win before reload.
+// Once migrated, the old precedence no longer matters.
+func (state pluginUsageState) filtersCurrent(cfg FileConfig) bool {
+	return state.legacyPlanOnly == cfg.legacyPlanOnly || !state.hasLegacyFilters()
+}
+
+// Explicit quota filters win, except when only planUsage was running:
+// then retain its exclusions as well, even if stale quota keys exist.
+func (state pluginUsageState) forEdit() []disabledUsage {
+	explicit := make(map[usageSource]bool)
 	for _, key := range state.Disabled {
-		filters[key.ID] = append(filters[key.ID], key.UsageSource)
-	}
-	if state.inheritsQuota(active) {
-		filters["quota"] = filters["planUsage"]
-	}
-	return filters
-}
-
-func (s *Server) applyPluginUsage(active []string) {
-	filters := s.pluginUsage.filters(active)
-	// A single reload can retire planUsage and stage quota from cached
-	// values. Keep that first render filtered even before the swap. If both
-	// remain live, the post-swap refresh restores their separate choices.
-	if !slices.Contains(active, "quota") && len(filters["quota"]) == 0 {
-		filters["quota"] = filters["planUsage"]
-	}
-	s.plugins.manager.SetDisabledUsage(filters)
-}
-
-// Only a user edit to the replacement commits the renamed keys. Migrating
-// them together allows enabling the last disabled source to survive restart.
-func (state pluginUsageState) forEdit(id string, active []string) []disabledUsage {
-	out := slices.Clone(state.Disabled)
-	if id != "quota" || !state.inheritsQuota(active) {
-		return out
-	}
-	for i := range out {
-		if out[i].ID == "planUsage" {
-			out[i].ID = "quota"
+		if key.ID == "quota" {
+			explicit[key.usageSource] = true
 		}
 	}
+	out := make([]disabledUsage, 0, len(state.Disabled))
+	for _, key := range state.Disabled {
+		if key.ID == "planUsage" {
+			if explicit[key.usageSource] || (!state.legacyPlanOnly && len(explicit) != 0) {
+				continue
+			}
+			key.ID = "quota"
+		}
+		out = append(out, key)
+	}
 	return out
+}
+
+func (state pluginUsageState) filters() map[usageSource]bool {
+	off := make(map[usageSource]bool)
+	for _, key := range state.forEdit() {
+		if key.ID == "quota" {
+			off[key.usageSource] = true
+		}
+	}
+	return off
 }
 
 func (state pluginUsageState) valid() bool {
@@ -86,7 +84,7 @@ func (state pluginUsageState) valid() bool {
 		seen[key] = true
 	}
 	for _, item := range state.Items {
-		key := disabledUsage{UsageSource: item.UsageSource}
+		key := disabledUsage{usageSource: item.usageSource}
 		if !validUsageSource(item.InstanceID, item.Provider, item.Item) || usageLabel(item.Label, item.Item) != item.Label || seen[key] {
 			return false
 		}
@@ -110,16 +108,35 @@ func readPluginUsage(path string) (pluginUsageState, bool) {
 // Startup only. Bind the directory and filters before initUsage evaluates
 // demand, so a fully disabled group does not make even one request.
 func (s *Server) restorePluginUsage() {
+	s.quotaEnabled = slices.ContainsFunc(s.cfg.Plugins, legacyQuotaID)
 	if s.cfg.StateDir == "" {
 		return
+	}
+	cfg, err := LoadConfig(s.cfg.StateDir)
+	if cfg.PlanUsage != nil && err == nil {
+		s.quotaEnabled = cfg.quotaEnabled()
 	}
 	state, ok := readPluginUsage(filepath.Join(s.cfg.StateDir, pluginUsageFile))
 	if !ok {
 		return
 	}
+	state.legacyPlanOnly = cfg.legacyPlanOnly
 	s.pluginUsage = state
 	s.restoreUsageItems(state.Items)
-	s.applyPluginUsage(s.plugins.manager.IDs())
+	s.quotaAvailable = err == nil && s.canSaveQuota()
+}
+
+func (s *Server) canSaveQuota() bool {
+	if s.cfg.NoPlanUsage || s.cfg.StateDir == "" {
+		return false
+	}
+	dir, err := os.Lstat(s.cfg.StateDir)
+	return err == nil && dir.IsDir() && ownedByUser(dir) && quota.PrivateMode(dir.Mode()) && dir.Mode().Perm()&0700 == 0700
+}
+
+func (s *Server) usageStateCurrent() bool {
+	prev, ok := readPluginUsage(filepath.Join(s.cfg.StateDir, pluginUsageFile))
+	return ok && slices.Equal(prev.Disabled, s.pluginUsage.Disabled) && slices.Equal(prev.Items, s.pluginUsage.Items)
 }
 
 // items is the whole catalog of the registered groups and replaces them,
@@ -144,7 +161,8 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	if slices.Equal(items, s.pluginUsage.Items) && slices.Equal(disabled, s.pluginUsage.Disabled) {
 		return true
 	}
-	next := pluginUsageState{Disabled: nonNilJSONSlice(disabled), Items: items}
+	next := s.pluginUsage
+	next.Disabled, next.Items = nonNilJSONSlice(disabled), items
 	if !next.valid() {
 		return false
 	}
@@ -154,8 +172,7 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	}
 	// Do not replace malformed, unsafe or externally changed state.
 	path := filepath.Join(s.cfg.StateDir, pluginUsageFile)
-	prev, ok := readPluginUsage(path)
-	if !ok || !slices.Equal(prev.Disabled, s.pluginUsage.Disabled) || !slices.Equal(prev.Items, s.pluginUsage.Items) {
+	if !s.canSaveQuota() || !s.usageStateCurrent() {
 		return false
 	}
 	write := statefile.WriteOptions{Pattern: ".plugin-usage-*.tmp", ExactMode: true, Sync: true}
@@ -164,6 +181,20 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	}
 	s.pluginUsage = next
 	return true
+}
+
+// Normalize before replacing the plugin list with an explicit switch.
+// If the config write fails, both the old and new configs still see the
+// same filters. Never migrate on a read, a catalog refresh or a no-op.
+func (s *Server) migrateUsageFilters(cfg FileConfig) bool {
+	if !s.quotaAvailable || !s.canSaveQuota() || (cfg.legacyPlugins != nil && !s.usageStateCurrent()) {
+		return false
+	}
+	if !s.pluginUsage.hasLegacyFilters() {
+		return true
+	}
+	return cfg.legacyPlanOnly == s.pluginUsage.legacyPlanOnly &&
+		s.savePluginUsage(s.pluginUsage.forEdit(), s.pluginUsage.Items)
 }
 
 // Called after releasing usage.mu. A catalog refresh is best effort; the

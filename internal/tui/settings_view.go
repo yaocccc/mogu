@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
@@ -22,6 +23,23 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		groups = append(groups, pickerFilter{o.value, o.label})
 	}
 	bw := min(100, w-2)
+	usage, _ := p.stash.(*usagePage)
+	var title string
+	if usage != nil {
+		// Keep the target visible even when a click acts on an unselected row.
+		title = m.settingsHost()
+		need := ansi.StringWidth(title) + 5 // frame.Outline adds "╭─ " and " ╮"
+		usage.target = ""
+		switch {
+		case title == "":
+			title = m.tr("Unknown daemon", "未知 daemon")
+		case need > w-2:
+			title = m.tr("Enlarge for daemon name", "放大窗口以显示主机名")
+		default:
+			bw = max(bw, need)
+			usage.target = title
+		}
+	}
 	inner := bw - 6 // frame and two cells of padding on either side
 	height := min(settingDetailRows, avail-6)
 	wide := w >= 60 && avail >= 12
@@ -60,7 +78,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 			i := catalog.selected - g.first
 			middle[i] = bold(ansi.Strip(middle[i]), t.Accent)
 		}
-		detail := editor.settingsWindow(bw, 3, pluginSwitchRoom(height))
+		detail := editor.settingsWindow(bw, 3, settingSwitchRoom(height))
 		detail.active = catalog != p
 		detail.optionLeft = g.optionRight + 3
 		right = m.pluginSettingRows(editor, entry, &detail, width, height)
@@ -72,8 +90,8 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 	} else {
 		room := height
-		if plugins != nil && (plugins.list != nil || p.options[0].value == "refresh") {
-			room = pluginSwitchRoom(height)
+		if usage != nil || plugins != nil && (plugins.list != nil || p.options[0].value == "refresh") {
+			room = settingSwitchRoom(height)
 		}
 		g = p.settingsWindow(bw, 3, room)
 		g.optionLeft = 3
@@ -91,7 +109,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	rows = append(rows, rule, body(paint(help, t.Muted)), "")
 	g.h = len(rows)
-	return frame.Outline("popup", rows, bw, true, "", t), g
+	return frame.Outline("popup", rows, bw, true, title, t), g
 }
 
 // settingRows draws exactly the selectable rows described by the hit box.
@@ -127,6 +145,15 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 	listW := width
 	var preview []string
 	switch page := p.stash.(type) {
+	case *usagePage:
+		g.optionRight = g.optionLeft + width
+		g.pluginRows = p.options[g.first : g.first+g.rows]
+		rows := m.settingRows(p, *g, width, true)
+		if height >= 7 {
+			rows = append(rows, paint(strings.Repeat("─", width), t.Border))
+		}
+		o := p.options[p.selected]
+		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
 	case *pluginsPage:
 		var entry option
 		if page.list != nil {
@@ -177,6 +204,17 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 	switch page := p.stash.(type) {
 	case *pluginsPage:
 		help = m.pluginSettingsHelp(p, page)
+	case *usagePage:
+		help = m.tr("r refresh", "r 刷新")
+		if page.busy {
+			help = m.tr("Syncing…", "同步中…")
+		} else if o := p.options[p.selected]; !o.disabled && value != "refresh" {
+			_, local := o.data.(proto.PluginWidget)
+			if page.target != "" || local {
+				help = m.keyLabel("tui.select.confirm") + m.tr(" switch · ", " 切换 · ") + help
+			}
+		}
+		help += " · " + cancel + m.tr(" close", " 关闭")
 	case *dashboardPage:
 		if ansi.StringWidth(tabPrefix+help) > width {
 			help = m.tr("^S save · ", "^S 保存 · ") + cancel + m.tr(" close", " 关闭")

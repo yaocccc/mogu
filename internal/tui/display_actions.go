@@ -13,12 +13,17 @@ func (p *toolInspector) liveTimer() bool {
 // Targets are in pane rows, including any intro before a recording starts.
 func (m *Model) displayTarget(x, y int) (render.Block, bool) {
 	p := &m.inspector
-	if len(p.targets) == 0 || !m.inspectorContains(x, y) {
+	targets := p.targets
+	flat := p.child != nil && p.child.flat
+	if flat {
+		targets = p.child.logTargets
+	}
+	if len(targets) == 0 || !m.inspectorContains(x, y) {
 		return render.Block{}, false
 	}
 	// A replacement may have retired the last frame's template targets
 	// between a mouse press and release, including while details load.
-	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || item.Display == nil || item.Display.GenericDetail {
+	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || item.Display == nil || item.Display.GenericDetail && !flat {
 		return render.Block{}, false
 	}
 	left, width := m.inspectorContentBounds()
@@ -27,8 +32,8 @@ func (m *Model) displayTarget(x, y int) (render.Block, bool) {
 		return render.Block{}, false
 	}
 	row := p.offset + y - top
-	if i := blockAtOrBefore(p.targets, row); i >= 0 && row < p.targets[i].End {
-		return p.targets[i], true
+	if i := blockAtOrBefore(targets, row); i >= 0 && row < targets[i].End {
+		return targets[i], true
 	}
 	return render.Block{}, false
 }
@@ -40,7 +45,7 @@ func (m *Model) tapDisplay(b render.Block) tea.Cmd {
 		p.raw, p.offset = !p.raw, 0
 	case "displaySection":
 		maputil.Put(&p.folds, b.ID, !b.Expanded)
-		if w := p.child; w.conversation() {
+		if w := p.child; w != nil && (w.flat || w.conversation()) {
 			w.dirty, w.follow = true, false
 		}
 	case "subsession":

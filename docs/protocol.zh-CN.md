@@ -139,7 +139,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`filePreviewV1`、`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1`、[toolDisplayV1](#声明式工具视图) 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`filePreviewV1`、`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1`、[usageSettingsV1](#套餐额度设置)、[toolDisplayV1](#声明式工具视图) 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -340,12 +340,12 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 {"plugin":"review","title":[{"text":"Review · "},{"text":"src/parser.go","code":true}],"badge":[{"text":"Approved","tone":"success"}],"blocks":[{"kind":"output","text":"No issues."}]}
 ```
 
-- `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#内置模板与优先级)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文；`detail` 是详情块数组（没有时回退到 `blocks`）；`genericDetail:true` 表示改用宿主的通用工具详情，此时 `detail` 仍可携带子会话记录、介绍和降级所需的行。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
+- `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#内置模板与优先级)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文；`detail` 是详情块数组（没有时回退到 `blocks`）；`genericDetail:true` 表示改用宿主的通用工具详情，此时 `detail` 仍可携带子会话记录、页首、介绍和降级所需的行。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
 - 每个片段含 `text`，可选 `tone`（`default`、`muted`、`dim`、`accent`、`success`、`warning`、`danger`）和布尔值 `bold`、`italic`、`underline`、`strike`、`code`，按顺序拼接。块的 `kind` 为 `line`、`heading`、`text` 或 `field` 时用 `spans`（字段另有纯文本 `label`）；`code`、`output`、`markdown` 用字符串 `text`；`section` 用 `label`、嵌套 `blocks` 和初始折叠状态 `collapsed`；`list` 用 `rows`。`omitted` 是裁掉的文本行数或省略的匹配行数。
-- 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响子会话标题）、`timer`、`blocks` 和 `open:{"kind":"subsession","task":0}`。可选的 `open.intro` 是子页面的只读块数组。卡片和详情都有同一任务入口时，介绍只随详情行发送；按任务号优先查找完整详情行。录制不可用时，仍可展示该行的介绍和正文。仅当用户主动打开时，用**父工具**的 `toolId` 和 `open.task` 请求 [`session.workerTranscript`](#7-子会话记录)。有入口不代表有权限或一定保存了记录。旧客户端可忽略 `marker`、`markerLabel` 和 `hint`，协议版本不变。
+- 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响子会话标题）、`timer`、`blocks` 和 `open:{"kind":"subsession","task":0}`。可选的 `collapsed:true` 让行内 `blocks` 初始折叠在标题和摘要下，与 `open` 互斥。可选的 `open.collapseTools:true` 让记录中的工具调用和结果初始折叠。daemon 在详细模式下一起投影可选的 `subsession.header` 和 `subsession.intro`，得到只读块数组 `open.header` 和 `open.intro`（`[]DisplayBlock`）。两端在子会话页顶部、`intro` 之前只显示一次页首，随正文滚动。即使记录中已有用户消息而省略 `intro`，仍显示页首。卡片和详情都有同一任务入口时，两组块只随详情行发送；按任务号优先查找完整详情行。录制不可用时，仍可展示该行的页首、介绍和正文。仅当用户主动打开时，用**父工具**的 `toolId` 和 `open.task` 请求 [`session.workerTranscript`](#7-子会话记录)。有入口不代表有权限或一定保存了记录。旧客户端可忽略 `marker`、`markerLabel` 和 `hint`，协议版本不变。
 - 一律按不可信文本处理。仅 `markdown` 支持行内斜体、粗体、删除线和代码；不执行 HTML、链接、终端控制序列或命令。跳过未知类型，保留真实工具名、错误状态和查看原始结果的入口。客户端不需要模板、回调或桥调用指令。缺失或不可用时按原有方式展示。
 
-**分页与替换。** daemon 根据工具项所在分段的驱动，对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片与详情编码后分别限 8 KiB、64 KiB；无效、空或超预算的卡片会被舍弃。详情超限时可用省略号替换过大的内容或省略详情，保留卡片，原始项不变。展示数据也计入分页预算和完整分段历史的大小限制（`history_too_large` 时改用分页）。延迟加载的摘要省略 `detail` 和子会话介绍，预算不足还可去掉卡片；照常按需读取完整项。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
+**分页与替换。** daemon 根据工具项所在分段的驱动，对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片与详情编码后分别限 8 KiB、64 KiB；无效、空或超预算的卡片会被舍弃。详情超限时可用省略号替换过大的内容或省略详情，保留卡片，原始项不变。展示数据也计入分页预算和完整分段历史的大小限制（`history_too_large` 时改用分页）。延迟加载的摘要省略 `detail`、子会话页首和介绍，预算不足还可去掉卡片；照常按需读取完整项。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
 
 **用量不属于展示数据。** 即使客户端省略 `toolDisplay`，Pi [用量声明](tool-views.zh-CN.md#用量投影)也可把实时计数纳入 `meta.working`，把已结算的活动纳入首页统计。请使用 daemon 的统计结果，不要再加上卡片或子会话中的数字。内置 `@host` 模板从不计入用量；没有已启用的声明（例如 Pi Worker 示例）时，工具详情中上报的用量不会计入。
 
@@ -440,6 +440,7 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 
 结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（提供方报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
 
+- **消息布局。** 记录中的 `user` 和 `assistant` 项可带有已启用插件生成的 `item.display.detail` 块。展示时保留可展开的原始 `item.text`；没有布局或不支持时直接显示原文。布局不替换原文。
 - **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
 - **临时读取失败。** 收到 `incomplete:true`、`reason:"failed"` 且 `ended:false` 时，保留已有内容并继续轮询。daemon 约两秒后从上次验证成功的位置重试。若客户端本地等待超时，可在相同绑定下重试这次只读请求。
 - **只限本会话的记录**。daemon 从当前顶层 Pi 工具项及其生效的声明解析任务与记录，不接受客户端指定方法或路径。每次读取都要求运行中的 Pi 曾在实时更新中为该工具和该声明上报这条记录，仅凭历史不能授权。授权与声明的方法和工具名绑定，换成其他读取器或复用工具 ID 都不能沿用；重载声明会使游标从头开始。未知或未声明的记录返回 `not_found`。daemon 通过运行中 Pi 的[扩展桥](#子会话桥-v1)以声明的方法读取，不直接读磁盘。
@@ -522,12 +523,12 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 - 多个插件注册同一短名时，保留草稿，不发送，并提示改用 `/id.name`。
 - 重载移除的命令名只在当前连接内继续保留。重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 必须始终拦截，即使命令未知或 daemon 较旧，也不能将其参数作为提示词发送。
 
-**发现插件组件。** `daemon.info.pluginWidgets` 列出运行中插件注册的组件，即使侧栏清单为空或仪表暂无数据也会列出。类型见 `proto.PluginWidget`。用 `(kind, id)` 标识每一项。首页卡片 `card` 和侧栏项 `sidebar` 都使用 `插件ID.名称`，首页仪表 `meter` 使用插件 ID。忽略未知类型，标题按普通文本净化。此列表仅含注册信息，不含卡片内容、指标或操作。旧 daemon 省略此字段时，可从当前快照发现有内容的组件。
+**发现组件。** `daemon.info.pluginWidgets` 列出运行中插件注册的组件，以及采集可用且开启时的内置 `quota` 仪表，即使暂无可见数据也会列出。类型见 `proto.PluginWidget`。用 `(kind, id)` 标识每一项。首页卡片 `card` 和侧栏项 `sidebar` 都使用 `插件ID.名称`，首页仪表 `meter` 使用插件 ID 或 `quota`。忽略未知类型，标题按普通文本净化。此列表仅含注册信息，不含卡片内容、指标或操作。旧 daemon 省略此字段时，可从当前快照发现有内容的组件。
 
 **渲染 Dashboard 卡片。** 两类卡片的内容都只经 Dashboard 订阅下发。客户端可分别保存每张卡片的顺序和显隐偏好。
 
 - `view.Dashboard.pluginCards` 是正文卡片（`id`、`title`、`text`），可带操作行。
-- `view.Dashboard.pluginMeters` 是独立于历史的仪表卡，按插件 `id` 排序，省略即不显示。每张卡最多 64 项指标；`variant` 默认 `bars`，也可用不画进度条的 `compact`；`popover` 默认 `none`。指标与可选的 `details` 格式见下文侧栏底栏，数据不共用。空指标列表隐藏整张卡，即使有详情。
+- `view.Dashboard.pluginMeters` 是独立于历史的仪表卡，省略即不显示。内置 `quota` 卡若存在则排在最前，插件仪表按 `id` 排序。每张卡最多 64 项指标；`variant` 默认 `bars`，也可用不画进度条的 `compact`；`popover` 默认 `none`。指标与可选的 `details` 格式见下文侧栏底栏，数据不共用。空指标列表隐藏整张卡，即使有详情。
 
 **可选的行内样式。** 卡片（含侧栏正文）、操作行和面板的 `heading`、`text`、`meter` 块可用 `spans` 修饰 `text`；两处仪表的详情行只能修饰 `value`。原纯文本始终保留，旧客户端可忽略样式。标题、按钮标签、表格单元格和数值不变；样式不能创建操作或改变 `checked` 的语义。
 
@@ -575,7 +576,7 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 - 底栏和每张 Dashboard 仪表卡各自随快照携带最多 64 行 `details`（`view.PluginFooterDetail`），只在自己的弹层中列于指标之后，不在主视图显示，也不从另一处补齐。每行有单行 `label`（≤128 字节）和 `value`（≤64 字节），可选的行级 `tone`、`resetAt` 与指标相同。只有详情时，若 `popover` 不是 `none`，底栏显示不带百分比的中性入口。
 - 两处均支持 `popover`：`hover` 悬停预览，也可点击或点按固定；`click` 只在点击或点按时打开；`none` 无弹层。打开、固定、滚动和关闭均在本地完成，不调用插件或请求数据。
 - 中文界面优先使用 `titleZh`。指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。
-- 如果未提供底栏，此处不显示内容。示例插件 `quota` 同时产出底栏和 Dashboard `pluginMeters` 卡片。官方客户端两处都不调用或回退到 `usage.plans`。
+- 如果未提供底栏，此处不显示内容。daemon 内置的额度底栏与插件侧栏条目相互独立，不从插件中选择底栏。只有详情的底栏可以没有对应的 Dashboard `quota` 卡。两处各按收到的快照渲染，不回退到 `usage.plans`。
 
 **整体替换条目和底栏。** `plugins.sidebarChanged` 向所有已认证连接发送完整状态，包括 `{"items":[...]}` 和可选的 `footer`。`{"items":[]}` 清空列表（不是裸数组），省略 `footer` 清空底栏。daemon 可合并快速发生的中间变化，但总会发送最终状态。在 `daemon.info` 应答之后收到事件，以事件为准，即使事件是在 `client.enableFeatures` 协商期间到达的。
 
@@ -585,29 +586,43 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `client.enableFeatures`，也不改变 `pluginsV1`。
 
-**列出插件。** `plugins.list`（无参数）返回按 `id` 排序的 `proto.PluginList`。列表包含 daemon 的 `plugins/` 目录中有安全源码的插件（每次最多读取 256 个目录项），以及所有已配置或正在运行的插件，即使源码缺失或超出扫描上限。列出插件时不会执行 Lua、订阅额度或触发采集。
+**列出插件。** `plugins.list`（无参数）返回按 `id` 排序的 `proto.PluginList`。列表包含 daemon 的 `plugins/` 目录中有安全源码的插件（每次最多读取 256 个目录项），以及所有已配置或正在运行的插件，即使源码缺失或超出扫描上限。旧插件 ID `quota`、`planUsage` 仅供迁移，不列出、不加载 Lua，`plugins.setEnabled` 也不接受（返回 `bad_request`）。列出插件时不会执行 Lua、订阅额度或触发采集。
 
 每项 `proto.PluginInfo` 包含 `id` 和以下设置及状态：
 
 - `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。简体中文界面优先使用非空的 `descriptionZh`，取自 `-- @descriptionZh <中文简介>`。名称和简介均按不可信文本净化。操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
 - 可选的 `PluginInfo.toolViews` 列出运行中插件声明的 `driver:tool` 键，不含模板，也不保证选中。每个键按插件 ID 字典序取第一个。可选的 `PluginInfo.toolViewRPCs` 列出这些声明中去重后的子会话方法名，仅用于设置页展示，客户端不能指定调用方法。
-- 可选的 `PluginInfo.usage` 标记已订阅套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，便于在停用时也能设置来源。该标记本身不订阅额度，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。
 
 **版本与重载能力。** 声明 `pluginReloadV1` 时，`proto.PluginInfo` 的可选字段 `version` 和 `activeVersion` 分别表示文件版本和运行版本，缺失表示未知。即使版本号一致，也应通过 `sourceChanged` 和 `configChanged` 判断变化。配置不可读时后者也为真。最近一次加载失败可设置 `loadError` 为 `source`、`config`、`compile`、`setup` 或 `load`。运行中的插件保留加载时的展示信息，直到成功替换。协议不返回指纹、私有配置或原始 Lua 报错。
 
 **重载单个插件。** 仅当声明 `pluginReloadV1` 时，才可用 `plugins.reload` 发送 `{"id":"todo"}`（`proto.PluginReloadParams`）。ID 必须已在 daemon 配置中启用。操作只替换该插件的 VM，对所有客户端生效，不改写启用列表，其他插件继续运行。成功返回 `proto.PluginList`。替换失败时保留已有 VM。失败或收到 `plugins.changed` 后重新读取 `plugins.list`。操作结果未知时禁止自动重试。连接旧版 daemon 时隐藏单独重载入口。
 
-**启用或停用插件。** `plugins.setEnabled`（如 `{"id":"quota","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 只改写自己 `mogud.json` 的 `plugins` 列表，保留其他键；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
+**启用或停用插件。** `plugins.setEnabled`（如 `{"id":"todo","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 更新自己 `mogud.json` 的 `plugins` 列表（也可能将旧额度偏好迁移到 `planUsage`）；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
+
+**刷新列表与恢复。** 插件变更、重载或内置额度总开关改变后，所有已认证连接都可能收到 `plugins.changed`。若客户端正在显示插件列表，应重新获取 `plugins.list`。事件带有 `widgets` 数组时，用它整份替换 `daemon.info.pluginWidgets`，`[]` 清空注册信息。没有该字段（包括旧版 `{}`）时保持原值。修改结果不明时，重新获取列表，不要自动重发。
+
+### 套餐额度设置
+
+每次连接都从 `daemon.info.features` 检查 `usageSettingsV1`，不要把它发给 `client.enableFeatures`。这些 RPC 管理整个 daemon 各后端实例的套餐额度，使用 daemon 主机的登录账号，不是会话或插件命令。偏好对所有客户端生效。三个方法都不会订阅或退订本连接的 `usage.changed`。
+
+- `usage.settings`（无参数）读取当前设置，不请求刷新额度。
+- `usage.setEnabled` 传 `{"enabled":true}` 开启内置额度采集与展示，传 `{"enabled":false}` 关闭。各来源的偏好保留。
+- `usage.setSource` 例如传 `{"instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`，只改这一项，总开关关闭时也能设置。两个写方法都持久化目标状态，而非翻转。
+
+三者均返回完整的 `proto.UsageSettings`：`available` 表示能否修改设置，`enabled` 是已保存的总开关，`sources` 是数组（可为空）。声明能力不保证可用或已有最新数据。`available:false` 时只读展示已保存的偏好。尤其是 `--no-plan-usage` 会停止所有额度读取（包括直接订阅的轮询），`sources` 和 `usage.plans` 返回的 `plans` 均为空数组，但不重置偏好。状态不安全或不一致也可能导致无法写入。
 
 #### 配置额度来源
 
-- 可选的 `PluginList.usageSources` 按「额度插件 × 已上报额度项」列出 `proto.PluginUsageSource`：`id`（插件 ID）、`instanceId`、`provider`、`item`、仅供显示的 `label` 和 `enabled`。
-- 只列实例实际上报的额度项，不按供应商预填。例如 Claude 与 Fable 即使属于同一供应商，也各占一项。已启用的订阅者收到数据前，列表为空。停止采集的条目保留最后已知的 `label`，以便重新启用。
-- `plugins.setUsageSource` 为该精确标识设置目标状态，返回更新后的 `PluginList`。`proto.PluginSetUsageSourceParams` 的字段均为必填，例如 `{"id":"quota","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`。
-- daemon 将偏好持久化在状态目录。设置立即对所有客户端生效，但只影响该插件。停用一项后，该项从该插件的 `mogu.usage.plans()` 移除，也就不再出现在其侧栏底栏和 Dashboard 仪表。其他插件和 `usage.plans` 订阅者不受影响。只要仍有订阅者需要同一上游请求返回的其他额度项，请求就会继续；没有订阅者需要时才停止。
+每个 `proto.UsageSource` 含 `instanceId`、`provider`、`item`、仅供显示的 `label` 和独立的 `enabled`（默认开启）。原样回传当前列表中的三元组，不按标签匹配或自行构造条目。目录只列实际上报过的项，不按提供方预填。停止轮询时仍可列出此前发现的项。读取失败会清空实时值但保留目录；成功上报会替换该组全部条目，包括用空列表清空。
 
-**刷新列表与恢复。** 启用或停用插件、修改额度来源、更新目录（包括上报额度项变化）或重载后，所有连接都可能收到 `plugins.changed`。若客户端正在显示插件列表，应重新获取 `plugins.list`。事件带有 `widgets` 数组时，用它整份替换 `daemon.info.pluginWidgets`，`[]` 清空注册信息。没有该字段（包括旧版 `{}`）时保持原值。修改结果不明时，重新获取列表，不要自动重发。
+daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex 的 `openai-codex` 分属不同组，同一 Pi 实例的 Claude 和 Fable 则共用 `anthropic` 组。内置采集开启且可用时，若组内尚无已知项就请求该组以发现来源，有已知项时只要任一项开启就继续请求。关闭单项只从内置底栏和 Dashboard 过滤该项，不改变上游响应。关闭组内全部已知项后，内置采集不再请求该组。直接订阅 `usage.plans` 会独立请求**所有组**，不受这些过滤条件影响。渲染 Dashboard 和侧栏均不需要直接订阅。
+
+**校验与恢复。** 严格按示例传字段，`enabled` 必须是布尔值。字段缺失、重复、多余、大小写或类型错误，以及未知来源三元组都返回 `bad_request`。`instanceId` 和 `provider` 匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，`item` 匹配 `[A-Za-z0-9._-]{1,96}`。daemon 禁用采集时写入可返回 `unavailable`，保存失败返回 `backend`。来源校验在前，未列出的三元组仍返回 `bad_request`。每个连接最多有八个待处理的额度设置请求，超出返回 `busy`。结果不明时重新读取，不重放写请求。
+
+**刷新。** 偏好或来源目录变化时，daemon 向所有已认证连接（含调用方）发送 `{"event":"usage.settingsChanged","data":{}}`，无需订阅。写入相同状态不会触发此事件。若正在展示设置，重新读取 `usage.settings`；事件不含设置或额度读数。不要依赖 `plugins.changed` 感知来源变化。
+
+**兼容。** 旧 daemon 可能通过 `pluginSettingsV1` 提供 `PluginInfo.usage` 和 `PluginList.usageSources`，当前 `plugins.list` 均省略。旧方法 `plugins.setUsageSource` 在 `usage.setSource` 的参数上**必须额外传入** `"id":"quota"`（其他 ID 返回 `bad_request`）。它修改同一偏好，但返回 `PluginList` 而非 `UsageSettings`，其中可选的 `usageSources` 在每个来源上增加 `id:"quota"`。若已声明新能力，优先使用新方法。
 
 ### 助手回复中的文件预览（`filePreviewV1`）
 
@@ -620,8 +635,8 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 ### 其他功能与兼容性
 
 - **旧版计划位置（`pluginsV1`）**。`daemon.info.planPlacement` 与面向所有连接的 `plugins.planChanged`（`{"placement":"..."}`，整体替换）只适用于旧版 `SessionMeta.plan`。仍显示该字段的客户端把 `"floating"` 和 `"sidebar"` 都视为启用，其他值或缺失视为隐藏；官方客户端已不再显示。新 daemon 不从历史生成 `plan`，旧客户端会忽略[会话扩展视图](#会话扩展视图)。
-- **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`；旧 daemon 返回 `unknown_method`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
-- **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。只有连接显式订阅或已启用插件订阅时 daemon 才轮询；官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键（与插件看到的 `plan.item` 及 `plugins.setUsageSource` 使用的值相同）；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
+- **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）、`planUsage` 与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`；旧 daemon 返回 `unknown_method`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
+- **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。直接订阅独立于[套餐额度设置](#套餐额度设置)，不按已保存的开关过滤。没有直接订阅者时，只有内置采集会维持组的轮询。官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
 - **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
 - **daemon 主机辅助功能**还包括 `models.preview` 和 `fs.dirs`（目录补全）。

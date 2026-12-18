@@ -5,6 +5,7 @@ import SettingsModal from './SettingsModal.vue'
 import AppearanceSection from './AppearanceSection.vue'
 import SidebarSection from './SidebarSection.vue'
 import ConnectionSection from './ConnectionSection.vue'
+import UsageSection from './UsageSection.vue'
 import PluginsSection from './PluginsSection.vue'
 import { installPluginSettings } from './plugins'
 
@@ -19,10 +20,11 @@ function openSettings(): void {
  * Command: /setting.
  */
 export function install(): void {
-  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, plugins, connection', '设置：语言、主题、侧栏、首页、插件、连接'],
+  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, plan quota, plugins, connection', '设置：语言、主题、侧栏、首页、套餐额度、插件、连接'],
     openSettings)
   registerSettingsSection({ id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection, order: 0 })
   registerSettingsSection({ id: 'sidebar', title: () => t('Sidebar', '侧栏'), component: SidebarSection, order: 10 })
+  registerSettingsSection({ id: 'usage', title: () => t('Plan quota', '套餐额度'), component: UsageSection, order: 60 })
   installPluginSettings()
   registerSettingsSection({ id: 'plugins', title: () => t('Plugins', '插件'), component: PluginsSection, order: 90 })
   registerSettingsSection({ id: 'connection', title: () => t('Connection', '连接'), component: ConnectionSection, order: 100 })

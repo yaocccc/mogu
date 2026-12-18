@@ -26,6 +26,19 @@ func displayFixture() view.Item {
 	}}
 }
 
+func TestDisplayDeclaredRowIntro(t *testing.T) {
+	blocks := []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
+		{Collapsed: true, Spans: []view.PluginSpan{{Text: "标题Title"}}, Hint: []view.PluginSpan{{Text: "HINT"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "BODY"}}},
+		{Collapsed: true, Spans: []view.PluginSpan{{Text: "Idle"}}},
+	}}}
+	p := DisplayIntro(blocks, testTheme(), 11, nil)
+	require.That(t, len(p.Lines) == 2 && len(p.Targets) == 1, p)
+	head := ansi.Strip(p.Lines[0])
+	require.That(t, head == "› 标题Title" && !strings.Contains(ansi.Strip(p.Lines[1]), "›"), head, p.Lines)
+	p = DisplayIntro(blocks, testTheme(), 11, map[string]bool{p.Targets[0].ID: true})
+	require.That(t, strings.Contains(ansi.Strip(strings.Join(p.Lines, "\n")), "BODY"), p)
+}
+
 func TestGenericDetailIgnoresTemplateAndRawMode(t *testing.T) {
 	item := displayFixture()
 	item.Display.GenericDetail = true

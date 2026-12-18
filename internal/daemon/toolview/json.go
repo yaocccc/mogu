@@ -65,12 +65,19 @@ type reader struct {
 }
 
 func parse(raw []byte, limit, nodes int) (*node, error) {
-	if len(raw) > limit || !utf8.Valid(raw) {
+	return parseBudget(raw, limit, &nodes)
+}
+
+// A replay can contain many candidate JSON lines. Charge even unsuccessful
+// parses to the same budget rather than starting a fresh one per line.
+func parseBudget(raw []byte, limit int, nodes *int) (*node, error) {
+	if len(raw) > limit || *nodes <= 0 || !utf8.Valid(raw) {
 		return nil, errJSON
 	}
-	r := reader{json.NewDecoder(bytes.NewReader(raw)), raw, nodes}
+	r := reader{json.NewDecoder(bytes.NewReader(raw)), raw, *nodes}
 	r.UseNumber()
 	n, err := r.read(0)
+	*nodes = r.remaining
 	if err != nil {
 		return nil, err
 	}

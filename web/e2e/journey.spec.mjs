@@ -126,6 +126,9 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // Child tools are inline log entries, not nested cards or pages.
   const child = pane(page).locator('[data-testid="subsession-tool"][data-tool="read"]')
   await child.waitFor()
+  // Folded to one line; a click on the line shows the output.
+  assert.equal(await child.locator('[data-log-value]').count(), 0)
+  await child.locator('button[aria-expanded="false"]').click()
   assert.match(await child.locator('[data-log-value="output"]').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
   assert.equal(await pane(page).locator('[data-testid="tool-card"]').count(), 0)
   assert.equal(await pane(page).getByTestId('subsession-status').count(), 0)

@@ -89,6 +89,82 @@ func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
 	return d
 }
 
+// ProjectMessages decorates only the retained replay, newest first. Share a
+// work budget across the batch and never evict native text for a layout.
+func (r *Registry) ProjectMessages(name string, items []view.Item, budget int) []view.Item {
+	t := r.lookup("pi", name)
+	if t == nil {
+		return items
+	}
+	messages := t.root.get("subsession").get("messages")
+	if messages == nil {
+		return items
+	}
+	e := displayEval{evaluation: newEvaluation()}
+	var out []view.Item
+	for i := len(items) - 1; i >= 0 && budget > 0; i-- {
+		m := messages.get(items[i].Role)
+		text := items[i].Text
+		if m == nil || len(text) > maxInput {
+			continue
+		}
+		e.remaining = detailLimit
+		if !e.spend(len(text)) {
+			break
+		}
+		row := e.messageObject(m, text)
+		if row == nil {
+			continue
+		}
+		e.output = string(row.raw)
+		detail := e.blocks(m.get("blocks"), scope{row: row})
+		if len(detail) == 0 || !e.ok() {
+			continue
+		}
+		d := &view.ToolDisplay{Plugin: t.plugin, Detail: detail}
+		raw, err := json.Marshal(d)
+		size := len(raw) + len(`,"display":`)
+		if err != nil || len(raw) > detailLimit || size > budget {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(items)
+		}
+		out[i].Display = d
+		budget -= size
+	}
+	if out == nil {
+		return items
+	}
+	return out
+}
+
+func (e *evaluation) messageObject(m *node, text string) *node {
+	match := func(s string) *node {
+		s = strings.Trim(s, " \t\r\n")
+		if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
+			return nil
+		}
+		row, err := parseBudget([]byte(s), maxInput, &e.steps)
+		if err != nil || row.obj == nil || !e.matches(m.get("when"), row) {
+			return nil
+		}
+		return row
+	}
+	if m.get("source").str() == "json" {
+		return match(text)
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if !e.spend(0) {
+			break
+		}
+		if row := match(line); row != nil {
+			return row
+		}
+	}
+	return nil
+}
+
 // Stop before marshalling a huge escaped string. Only charge text left after
 // max_lines; fits still checks the exact encoded size including metadata.
 func (e *displayEval) emit(spans []view.PluginSpan) []view.PluginSpan {
@@ -134,6 +210,7 @@ func fitDetail(blocks []view.DisplayBlock) []view.DisplayBlock {
 			for _, row := range b.Rows {
 				if row.Open != nil {
 					keep = true
+					visit(row.Open.Header)
 					visit(row.Open.Intro)
 				}
 				keep = visit(row.Blocks) || keep
@@ -324,6 +401,7 @@ func (e *displayEval) rows(b, parent *node) ([]view.DisplayRow, int) {
 		var r view.DisplayRow
 		s := scope{item, &r.Timer}
 		if !e.collect {
+			r.Collapsed = row.flag("collapsed")
 			r.Spans = e.emit(e.spans(row.get("spans"), s))
 			r.Meta = e.emit(e.spans(row.get("meta"), s))
 			// Presentation-only fields never claim the row timer.
@@ -377,7 +455,7 @@ func (r *Registry) Children(driver, name string, details json.RawMessage) (rpc s
 }
 
 // Index both surfaces before rendering either. Even a lazy card must suppress
-// ambiguous actions, and the full item should only carry a shared intro once.
+// ambiguous actions, and the full item should only carry a shared header and intro once.
 func (e *displayEval) indexChildren(t *Template) {
 	e.sub = t.root.get("subsession")
 	e.seen = make(map[int]childSlot)
@@ -430,9 +508,11 @@ func (e *displayEval) open(sub, item *node, index int) *view.DisplayOpen {
 	if !seen || e.children[slot.pos].Index < 0 {
 		return nil
 	}
-	o := &view.DisplayOpen{Kind: "subsession", Task: index}
+	o := &view.DisplayOpen{Kind: "subsession", Task: index, CollapseTools: e.sub.flag("collapseTools")}
 	if !e.summary && (e.detail || !slot.detail) {
-		o.Intro = e.blocks(e.sub.get("intro"), scope{row: item})
+		s := scope{row: item}
+		o.Header = e.blocks(e.sub.get("header"), s)
+		o.Intro = e.blocks(e.sub.get("intro"), s)
 	}
 	return o
 }

@@ -63,8 +63,12 @@ func (e *evaluation) spend(size int) bool {
 }
 func (e *evaluation) ok() bool { return e.steps >= 0 && e.bytes >= 0 && e.remaining >= 0 }
 
+func newEvaluation() *evaluation {
+	return &evaluation{steps: 65536, bytes: 4 << 20}
+}
+
 func (t *Template) start(arguments, details json.RawMessage) *evaluation {
-	e := &evaluation{steps: 65536, bytes: 4 << 20}
+	e := newEvaluation()
 	var err error
 	if len(arguments) != 0 {
 		e.arguments, err = parse(arguments, maxInput, 65536)
@@ -179,6 +183,24 @@ func (e *evaluation) format(n *node, format string) string {
 		return ""
 	}
 	switch format {
+	case "lines":
+		if n.list == nil {
+			return lineValue(n)
+		}
+		var b strings.Builder
+		for _, item := range n.list {
+			if !e.spend(0) {
+				return ""
+			}
+			if text := lineValue(item); text != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString("• ")
+				b.WriteString(text)
+			}
+		}
+		return b.String()
 	case "preview":
 		// A title-sized excerpt, without formatting an entire report as JSON.
 		if len(n.list) > 0 {
@@ -244,6 +266,21 @@ func (e *evaluation) format(n *node, format string) string {
 		return string(n.raw)
 	}
 	return ""
+}
+
+// Keep structured values intact without recursively expanding nested arrays.
+func lineValue(n *node) string {
+	if s, ok := n.scalar.(string); ok {
+		s = clean(s)
+		if strings.TrimSpace(s) == "" {
+			return ""
+		}
+		return s
+	}
+	if n.scalar == nil && n.obj == nil && len(n.list) == 0 {
+		return ""
+	}
+	return string(n.raw)
 }
 
 func number(n *node) (float64, bool) {

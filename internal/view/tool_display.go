@@ -37,6 +37,7 @@ type DisplayRow struct {
 	MarkerLabel string         `json:"markerLabel,omitempty"`
 	Hint        []PluginSpan   `json:"hint,omitempty"`
 	Timer       *DisplayTimer  `json:"timer,omitempty"`
+	Collapsed   bool           `json:"collapsed,omitempty"`
 	Open        *DisplayOpen   `json:"open,omitempty"`
 	Blocks      []DisplayBlock `json:"blocks,omitempty"`
 }
@@ -50,7 +51,9 @@ type DisplayTimer struct {
 // DisplayOpen names a read-only child by task number within the parent tool.
 // The daemon resolves the reference; no backend method or path is supplied by clients.
 type DisplayOpen struct {
-	Kind  string         `json:"kind"` // subsession
-	Task  int            `json:"task"`
-	Intro []DisplayBlock `json:"intro,omitempty"`
+	Kind          string         `json:"kind"` // subsession
+	Task          int            `json:"task"`
+	Header        []DisplayBlock `json:"header,omitempty"`
+	Intro         []DisplayBlock `json:"intro,omitempty"`
+	CollapseTools bool           `json:"collapseTools,omitempty"`
 }

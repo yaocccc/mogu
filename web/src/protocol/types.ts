@@ -17,6 +17,8 @@ export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
 
+export const FeatureUsageSettings = 'usageSettingsV1'
+
 export const Methods = {
   ClientEnableFeatures: 'client.enableFeatures',
   SessionsHide: 'sessions.hide',
@@ -45,6 +47,9 @@ export const Methods = {
   ProjectsDelete: 'projects.delete',
 
   ModelsPreview: 'models.preview',
+  UsageSettings: 'usage.settings',
+  UsageSetEnabled: 'usage.setEnabled',
+  UsageSetSource: 'usage.setSource',
   UsagePlans: 'usage.plans',
   UsageUnsubscribe: 'usage.unsubscribe',
   AccountsList: 'accounts.list',
@@ -92,6 +97,7 @@ export const Events = {
   SessionsLive: 'sessions.live',
   ProjectsChanged: 'projects.changed',
   UsageChanged: 'usage.changed',
+  UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
   FastChanged: 'fast.changed',
   DashboardChanged: 'dashboard.changed',
@@ -251,7 +257,7 @@ export interface PluginSpan {
   code?: boolean
 }
 
-/** pluginsV1: the sidebar footer's meters and hover detail, made by a plugin. */
+/** pluginsV1: the built-in quota footer's meters and hover detail. */
 export interface PluginFooter {
   variant?: 'compact' | 'minimal'
   popover?: 'hover' | 'click' | 'none'
@@ -344,6 +350,7 @@ export interface PluginInfo {
   enabled: boolean
   active: boolean
   available: boolean
+  /** Legacy plugin flag; omitted by current daemons. */
   usage?: boolean
   version?: string
   activeVersion?: string
@@ -358,7 +365,7 @@ export interface PluginReloadParams {
   id: string
 }
 
-/** pluginSettingsV1: one reported quota item of a usage plugin; label is display-only. */
+/** Legacy plugins.setUsageSource row; id is "quota" on current daemons, label is display-only. */
 export interface PluginUsageSource {
   id: string
   instanceId: string
@@ -399,7 +406,7 @@ export interface DaemonInfo {
   pluginWidgets?: PluginWidget[]
   /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
   pluginSidebar?: PluginCard[]
-  /** pluginsV1: the plugin sidebar footer; absent = none. */
+  /** pluginsV1: the built-in quota footer; absent = none. */
   pluginFooter?: PluginFooter
   /** pluginsV1: "floating" or "sidebar" enables legacy meta.plan only. */
   planPlacement?: string
@@ -558,6 +565,32 @@ export interface SessionsListParams {
 
 export interface UsagePlans {
   plans: PlanQuota[]
+}
+
+export interface UsageSettings {
+  available: boolean
+  /** Saved preference, independent of availability. */
+  enabled: boolean
+  sources: UsageSource[]
+}
+
+export interface UsageSource {
+  instanceId: string
+  provider: string
+  item: string
+  label: string
+  enabled: boolean
+}
+
+export interface UsageSetEnabledParams {
+  enabled: boolean
+}
+
+export interface UsageSetSourceParams {
+  instanceId: string
+  provider: string
+  item: string
+  enabled: boolean
 }
 
 /** Public login metadata per backend instance; never credentials or account IDs. */
@@ -1047,6 +1080,8 @@ export interface DisplayBlock {
 }
 
 export interface DisplayRow {
+  /** Show the title and hint on one line; expand the row's blocks on demand. */
+  collapsed?: boolean
   spans?: PluginSpan[]
   meta?: PluginSpan[]
   /** Short leading status glyph. */
@@ -1068,7 +1103,11 @@ export interface DisplayTimer {
 export interface DisplayOpen {
   kind: 'subsession'
   task: number
+  /** Shown before the introduction even when the recording includes a user message. */
+  header?: DisplayBlock[]
   intro?: DisplayBlock[]
+  /** Initially fold native tool entries in this recording. */
+  collapseTools?: boolean
 }
 
 /**
@@ -1144,7 +1183,7 @@ export interface PluginAction {
   deleteActionId?: string
 }
 
-/** One Dashboard meter group per contributing plugin, sorted by plugin ID. */
+/** Dashboard meter group: built-in "quota" first if present, then plugins by ID. */
 export interface PluginMeterCard {
   variant?: 'bars' | 'compact'
   popover?: 'hover' | 'click' | 'none'
@@ -1238,6 +1277,9 @@ interface Calls {
   [Methods.ProjectsPin]: [ProjectPinParams, ProjectsResult]
   [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
+  [Methods.UsageSettings]: [undefined, UsageSettings]
+  [Methods.UsageSetEnabled]: [UsageSetEnabledParams, UsageSettings]
+  [Methods.UsageSetSource]: [UsageSetSourceParams, UsageSettings]
   [Methods.UsagePlans]: [undefined, UsagePlans]
   [Methods.UsageUnsubscribe]: [undefined]
   [Methods.AccountsList]: [undefined, Accounts]
@@ -1287,6 +1329,8 @@ export interface EventPayloads {
   'sessions.live': SessionsLive
   'projects.changed': ProjectsResult
   'usage.changed': UsagePlans
+  /** Invalidate usage.settings on all authenticated connections. */
+  'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts
   'fast.changed': FastState
   'dashboard.changed': Dashboard

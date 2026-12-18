@@ -28,7 +28,7 @@ func TestPluginCatalog(t *testing.T) {
 	require.NoError(t, os.Remove(path))
 	// A broken chunk is still discoverable. Neither it nor the valid plugin
 	// below should be compiled, executed or registered during discovery.
-	write(t, dir, "abc/init.lua", "-- license\r\n\r\n  -- @name 名称  \r\n-- @description\tHello world!\n-- @descriptionZh 你好！\ninvalid lua!\n-- @name late")
+	write(t, dir, "abc/init.lua", "-- license\r\n\r\n  -- @usage\n-- @name 名称  \r\n-- @description\tHello world!\n-- @descriptionZh 你好！\ninvalid lua!\n-- @name late")
 	write(t, dir, "z.lua", strings.Replace(sample, `"demo"`, `"z"`, 1))
 	write(t, dir, "ignored.txt", "-- @name nope")
 	write(t, dir, "NotValid.lua", sample)
@@ -42,6 +42,30 @@ func TestPluginCatalog(t *testing.T) {
 	require.That(t, slices.Equal(m.IDs(), []string{"demo"}), "discovery changed live plugins")
 	_, err := m.List([]string{"../bad"})
 	require.That(t, err != nil, "accepted invalid plugin ID")
+}
+
+func TestCamelCaseIDs(t *testing.T) {
+	for _, id := range []string{"taskList", "task", "devFlow", "a", "x_Y-9"} {
+		err := ValidateIDs([]string{id})
+		require.Thatf(t, err == nil, "%s: %v", id, err)
+	}
+	for _, id := range []string{"TaskList", "9a", "task.list", "task list", strings.Repeat("a", 33)} {
+		require.Thatf(t, ValidateIDs([]string{id}) != nil, "accepted %q", id)
+	}
+	m, dir := newTestManager(t)
+	write(t, dir, "camelCase.lua", `return {id="camelCase",setup=function(m)
+		m.command("Go",function(c) c:notify("ok") end)
+		m.dashboard.register("Card",{title="T",render=function() return "x" end})
+	end}`)
+	require.That(t, m.Reload([]string{"camelCase"}) != nil, "accepted uppercase card name")
+	write(t, dir, "camelCase.lua", `return {id="camelCase",setup=function(m)
+		m.command("Go",function(c) c:notify("ok") end)
+		m.dashboard.register("card",{title="T",render=function() return "x" end})
+	end}`)
+	require.NoError(t, m.Reload([]string{"camelCase"}))
+	run(t, m, "camelCase.Go", "", Result{Notify: "ok"})
+	c := m.Cards()
+	require.Thatf(t, len(c) == 1 && c[0].ID == "camelCase.card", "cards %+v", c)
 }
 
 func TestCatalogDiscoveryBound(t *testing.T) {

@@ -14,6 +14,7 @@ import { callArgs } from '@/lib/values'
 import { Region, Spinner } from '@/ui'
 import { NESTED, STALE, TranscriptPoller, incompleteNote, reasonText } from './poller'
 import LogEntry from './LogEntry.vue'
+import { provideActivityFolds } from '@/features/plugins/ActivityRow.vue'
 
 /**
  * Read-only recording, originally based on pi-goui hostui WorkerSession
@@ -147,6 +148,7 @@ watch(binding, (b) => {
 const current = computed(() => binding.value === 'keep' && s.value.fallback !== STALE && s.value.reason !== STALE)
 const loadIntro = computed(() => current.value && item.value && (item.value.toolSummary || (!s.value.id && deferredCard(item.value))) &&
   original && original === activeTab.value)
+const header = computed(() => current.value && !item.value?.toolSummary ? row.value?.open?.header : undefined)
 // Use the recorded task text instead of repeating its contract from the display.
 const intro = computed(() => {
   if (!current.value || item.value?.toolSummary || (!s.value.loaded && !s.value.fallback)) return
@@ -175,17 +177,24 @@ const warning = computed(() => s.value.ended && s.value.status !== 'completed' ?
 // Full revisions contain fresh objects even for old entries. Compare the actual
 // rendered fields, not just IDs: an earlier running tool can gain a result.
 const stopped = computed(() => s.value.ended || s.value.failed)
-function entryMemo(i: Item) {
-  return [i.role, i.text, i.thinking, i.toolName, i.toolHint, i.error, i.running, i.running && stopped.value, i.hasResult,
-    callArgs(toRaw(i.arguments)), callArgs(toRaw(i.details))]
+// Opened rows belong to this page, not to the entries a read replaces.
+const folds = provideActivityFolds()
+const collapseTools = computed(() => row.value?.open?.collapseTools === true)
+const foldKey = (i: Item, index: number) => s.value.id + '|' + (i.id ? 'item:' + i.id : 'at:' + (s.value.omitted + index))
+function entryMemo(i: Item, key: string) {
+  return [key, i.role, i.text, i.thinking, i.toolName, i.toolHint, i.error, i.running, i.running && stopped.value, i.hasResult,
+    collapseTools.value, callArgs(toRaw(i.display?.detail)), callArgs(toRaw(i.arguments)), callArgs(toRaw(i.details))]
 }
 
+// Position the scrollport so absolute sr-only labels don't extend the outer inspector.
 const page = ref<HTMLElement>()
 let following = true
 function onScroll() {
   const el = page.value
   if (el) following = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
 }
+// Activity toggles can move the bottom without emitting a scroll event.
+watch(() => folds.size, onScroll, { flush: 'post' })
 watch(() => [s.value.items, s.value.ended, s.value.incomplete, s.value.paused], () => {
   const el = page.value
   if (el && following && s.value.items.length) el.scrollTop = el.scrollHeight
@@ -193,20 +202,26 @@ watch(() => [s.value.items, s.value.ended, s.value.incomplete, s.value.paused], 
 </script>
 
 <template>
-  <div ref="page" class="h-full min-w-0 space-y-3 overflow-y-auto p-4 text-control select-text [overflow-wrap:anywhere]"
+  <div ref="page" class="relative h-full min-w-0 space-y-3 overflow-y-auto p-4 text-control select-text [overflow-wrap:anywhere]"
     data-testid="subsession-page" :data-ended="s.ended" :data-incomplete="s.incomplete" :data-live="live" @scroll="onScroll">
     <ToolDetailLoad v-if="loadIntro && item" :item="item" :tab="sourceTab" />
     <p v-if="s.fallback" class="text-muted" data-testid="subsession-reason">{{ reasonText(s.fallback) }}</p>
+    <div v-if="header?.length" data-testid="subsession-header">
+      <Region id="tool.display.blocks" single :blocks="header" log path="header:" />
+    </div>
     <div v-if="intro?.length || report?.length" class="space-y-3" data-testid="subsession-intro">
-      <Region v-if="intro?.length" id="tool.display.blocks" single :blocks="intro" log />
-      <Region v-if="report?.length" id="tool.display.blocks" single :blocks="report" log />
+      <Region v-if="intro?.length" id="tool.display.blocks" single :blocks="intro" log path="intro:" />
+      <Region v-if="report?.length" id="tool.display.blocks" single :blocks="report" log path="report:" />
     </div>
     <template v-if="!s.fallback">
       <p v-if="s.omitted > 0" class="text-meta text-dim" data-testid="subsession-omitted">
         {{ t(s.omitted + ' earlier items omitted', '已省略较早的 ' + s.omitted + ' 项内容') }}
       </p>
       <div v-if="s.items.length" data-recording class="space-y-4">
-        <LogEntry v-for="entry in s.items" :key="entry.id" v-memo="entryMemo(entry)" :item="entry" :stopped="stopped" />
+        <LogEntry
+          v-for="(entry, index) in s.items" :key="foldKey(entry, index)" v-memo="entryMemo(entry, foldKey(entry, index))"
+          :item="entry" :stopped="stopped" :collapse-tools="collapseTools" :fold-key="foldKey(entry, index)"
+        />
       </div>
       <p v-else-if="s.ended && !report?.length" class="text-dim">{{ t('No messages yet', '还没有消息') }}</p>
       <div v-if="s.incomplete || warning || s.error" class="border-l-2 border-warning pl-3 text-meta text-warning"

@@ -12,7 +12,6 @@ import (
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -30,8 +29,14 @@ type usageGroup struct {
 	items                []usageItem
 }
 
+type usageSource struct {
+	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider"`
+	Item       string `json:"item"`
+}
+
 type usageItem struct {
-	plugin.UsageSource
+	usageSource
 	Label string `json:"label"`
 }
 
@@ -96,7 +101,7 @@ func (s *Server) initUsage() {
 	}
 	s.savedUsage = nil
 	s.usage = newUsageFeed(s.ctx, len(s.usageGroups), proto.EventUsageChanged,
-		func(rows []view.PlanQuota) any { return proto.UsagePlans{Plans: rows} }, s.plugins.setPlans)
+		func(rows []view.PlanQuota) any { return proto.UsagePlans{Plans: rows} }, s.projectQuotaLocked)
 	s.usage.onRows = s.usageRowsLocked
 	s.accounts = newUsageFeed(s.ctx, len(instances), proto.EventAccountsChanged,
 		func(rows []view.Account) any { return proto.Accounts{Accounts: rows} }, s.plugins.setAccounts)
@@ -112,6 +117,7 @@ func (s *Server) initUsage() {
 			})
 		}
 	}
+	s.refreshQuota()
 	s.refreshPluginSubscriptions()
 }
 
@@ -162,7 +168,7 @@ func (s *Server) usageRowsLocked(index int, rows []view.PlanQuota) func() {
 	items := make([]usageItem, len(rows))
 	for i, row := range rows {
 		items[i] = usageItem{
-			UsageSource: plugin.UsageSource{InstanceID: row.InstanceID, Provider: row.Provider, Item: row.Item},
+			usageSource: usageSource{InstanceID: row.InstanceID, Provider: row.Provider, Item: row.Item},
 			Label:       usageLabel(row.Label, row.Item),
 		}
 	}
@@ -171,32 +177,67 @@ func (s *Server) usageRowsLocked(index int, rows []view.PlanQuota) func() {
 		return nil
 	}
 	group.items = items
-	s.usage.parts[index].plugin = s.wantsUsageLocked(index)
+	s.usage.parts[index].local = s.wantsUsageLocked(index)
 	s.usage.updateLocked()
 	return func() {
 		s.rememberUsageItems()
-		s.broadcast(proto.EventPluginsChanged, struct{}{})
+		s.broadcast(proto.EventUsageSettingsChanged, struct{}{})
 	}
 }
 
 func (s *Server) wantsUsageLocked(index int) bool {
-	group := &s.usageGroups[index]
-	keys := make([]string, len(group.items))
-	for i, item := range group.items {
-		keys[i] = item.Item
+	items := s.usageGroups[index].items
+	return s.quotaOff != nil && (len(items) == 0 || slices.ContainsFunc(items, func(item usageItem) bool {
+		return !s.quotaOff[item.usageSource]
+	}))
+}
+
+// reloadMu precedes usage.mu. Publish an immutable filter to the pollers;
+// they never take reloadMu or enter the dashboard while holding usage.mu.
+func (s *Server) refreshQuota() {
+	var off map[usageSource]bool
+	if s.quotaAvailable && s.quotaEnabled {
+		off = s.pluginUsage.filters()
 	}
-	return s.plugins.manager.WantsUsage(group.instanceID, group.provider, keys)
+	s.usage.mu.Lock()
+	defer s.usage.mu.Unlock()
+	s.quotaOff = off
+	for i := range s.usageGroups {
+		s.usage.parts[i].local = s.wantsUsageLocked(i)
+	}
+	s.usage.updateLocked()
+	s.projectQuotaLocked(s.usage.snapshot)
+}
+
+// Direct subscribers always receive the full snapshot. Reproject on a
+// preference change even when there is no demand for another poll.
+func (s *Server) projectQuotaLocked(rows []view.PlanQuota) {
+	if s.quotaOff == nil && s.quotaFooter == nil {
+		return
+	}
+	var visible []view.PlanQuota
+	if s.quotaOff != nil {
+		for _, row := range rows {
+			if !s.quotaOff[usageSource{row.InstanceID, row.Provider, row.Item}] {
+				visible = append(visible, row)
+			}
+		}
+	}
+	s.quotaFooter, s.quotaCard = quotaDisplay(visible)
+	s.plugins.wakeCards()
+}
+
+func (s *Server) quotaSnapshot() (*view.PluginFooter, *view.PluginMeterCard) {
+	if s.usage == nil {
+		return nil, nil
+	}
+	s.usage.mu.Lock()
+	defer s.usage.mu.Unlock()
+	return s.quotaFooter, s.quotaCard
 }
 
 func (s *Server) refreshPluginSubscriptions() {
-	s.usage.mu.Lock()
-	for i := range s.usageGroups {
-		s.usage.parts[i].plugin = s.wantsUsageLocked(i)
-	}
-	s.usage.updateLocked()
-	s.usage.mu.Unlock()
-	_, accounts := s.plugins.manager.Subscriptions()
-	s.accounts.setPlugin(accounts)
+	s.accounts.setPlugin(s.plugins.manager.WantsAccounts())
 }
 
 type usageFeed[T any] struct {
@@ -204,7 +245,7 @@ type usageFeed[T any] struct {
 	interval time.Duration
 	name     string
 	wrap     func([]T) any
-	notify   func([]T)             // updates the plugin manager's cache; never calls Lua
+	notify   func([]T)             // updates the presentation cache under mu; never calls Lua
 	onRows   func(int, []T) func() // runs under mu, returns work to do after unlock
 
 	mu       sync.Mutex
@@ -214,7 +255,7 @@ type usageFeed[T any] struct {
 }
 
 type usagePart[T any] struct {
-	plugin bool
+	local  bool          // native plan usage or a plugin account subscription
 	ready  chan struct{} // closed while at least one consumer is interested
 	active context.Context
 	cancel context.CancelFunc
@@ -252,7 +293,7 @@ func (f *usageFeed[T]) setPlugin(enabled bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i := range f.parts {
-		f.parts[i].plugin = enabled
+		f.parts[i].local = enabled
 	}
 	f.updateLocked()
 }
@@ -260,7 +301,7 @@ func (f *usageFeed[T]) setPlugin(enabled bool) {
 func (f *usageFeed[T]) updateLocked() {
 	for i := range f.parts {
 		part := &f.parts[i]
-		want := part.plugin || len(f.peers) > 0
+		want := part.local || len(f.peers) > 0
 		if want && part.active == nil {
 			part.active, part.cancel = context.WithCancel(f.ctx)
 			close(part.ready)

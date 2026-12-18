@@ -129,8 +129,16 @@ func (m *Model) inspectorItem(p *toolInspector) (view.Item, string, bool) {
 	if row == nil || p.child == nil || it.ToolID != p.child.toolID {
 		return view.Item{}, "", false
 	}
-	if p.child.row != row {
-		p.child.row, p.child.dirty = row, true
+	w := p.child
+	if w.row != row {
+		w.row, w.dirty = row, true
+	}
+	// Either declaration can opt a recording into the log, including on a
+	// later poll. Never reuse conversation targets or wrapped log entries
+	// after switching layouts.
+	if flat := it.Display.GenericDetail || row.Open.CollapseTools; flat != w.flat {
+		w.flat, w.dirty = flat, true
+		w.doc, w.log, w.logTargets = render.Document{}, nil, nil
 	}
 	if title == "" {
 		title = fmt.Sprintf("%s #%d", line(it.ToolName), row.Open.Task)
@@ -276,7 +284,7 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		p.cache, p.title = inspectorKey{}, title
 		if w.flat {
 			p.rows = m.childLogRows(w, bodyWidth)
-			p.targets, p.liveSecond = nil, 0
+			p.targets, p.liveSecond = nil, w.logSecond
 		} else {
 			p.rows = m.childRows(w, bodyWidth, p.folds)
 			p.targets, p.liveSecond = w.intro.Targets, w.intro.LiveSecond

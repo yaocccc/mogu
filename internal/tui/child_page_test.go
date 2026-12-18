@@ -292,6 +292,21 @@ func TestChildPageIncompleteAndOmitted(t *testing.T) {
 	require.That(t, m2.ensureChildPoll() == nil, "failed page still polls")
 }
 
+func paneToolButton(t *testing.T, m *Model) hitRect {
+	t.Helper()
+	screen(m)
+	left, _ := m.inspectorBounds()
+	for yy := 2; yy < m.height-2; yy++ {
+		for xx := left; xx < m.width; xx++ {
+			if _, rect, ok := m.paneInspectBlock(xx, yy); ok {
+				return rect
+			}
+		}
+	}
+	t.Fatalf("no button in the recording\n%s", screen(m))
+	return hitRect{}
+}
+
 // Ctrl+O and Alt+H act on the recording under the pointer; a tool card in
 // it opens a nested page that returns with Esc.
 func TestChildPageTogglesAndNested(t *testing.T) {
@@ -309,20 +324,7 @@ func TestChildPageTogglesAndNested(t *testing.T) {
 	press(t, m, key('o', tea.ModCtrl), key('h', tea.ModAlt))
 	require.Thatf(t, w.expanded && w.thinking != pageThinking && tb.expanded == mainExpanded && tb.thinking == mainThinking, "toggles: page %v/%v main %v/%v", w.expanded, w.thinking, tb.expanded, tb.thinking)
 	// The expanded write card shows its button in the pane.
-	screen(m)
-	var target hitRect
-	found := false
-	for yy := 2; yy < m.height-2 && !found; yy++ {
-		for xx := left; xx < m.width; xx++ {
-			if _, rect, ok := m.paneInspectBlock(xx, yy); ok {
-				target, found = rect, true
-				break
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("no button in the recording\n%s", screen(m))
-	}
+	target := paneToolButton(t, m)
 	move(m, target.x, target.y)
 	require.That(t, m.pointerShapeAt(target.x, target.y) == pointerHand && strings.Contains(screen(m), m.toolInspectButton()), "pane button not shown")
 	clickCell(m, target.x, target.y)

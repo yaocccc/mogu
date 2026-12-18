@@ -201,7 +201,7 @@ def worker_task(index, title, status, preset, usage, activities, result=None, fi
     # Field names follow pi-goui toolrender/cards/worker.go WorkerCardFrom and
     # cards/worker_test.go workerFixture (kind=worker-ui details).
     task = {'index': index, 'mode': 'implement', 'title': title, 'objective': title + ' objective',
-            'status': status, 'requestedPreset': preset, 'modelId': 'test/fixture-worker', 'sessionMode': 'fork',
+            'status': status, 'requestedPreset': preset, 'modelId': 'test/fixture-worker', 'thinking': 'high', 'sessionMode': 'fork',
             'startedAt': 1000 + index, 'usage': usage, 'activities': activities}
     if finished is not None:
         task['finishedAt'] = finished

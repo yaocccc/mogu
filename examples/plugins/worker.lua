@@ -5,8 +5,8 @@
 --
 -- Adapted from Mogu's Worker views, originally ported from pi-goui
 -- internal/extensions/toolrender and hostui (MIT, Copyright (c) 2026 cavaldos).
--- Only the saved worker-ui snapshot describes tasks. Do not join arguments,
--- parse output, or infer a task contract from the conversation.
+-- Only the saved worker-ui snapshot describes tasks. Replay layouts decorate
+-- individual recorded messages; they never supply data to the task view.
 
 return {
   id = "worker",
@@ -17,8 +17,8 @@ return {
     local function value(path, fallback)
       return { path = path, default = fallback }
     end
-    local function data(path)
-      return { path = path, format = "json" }
+    local function lines(path, fallback)
+      return { path = path, format = "lines", default = fallback }
     end
 
     -- The first eligible elapsed value supplies the timer, without a visible line.
@@ -76,16 +76,55 @@ return {
       spans = { path = ".message", tone = "danger" },
     } }
 
-    -- The client already has the row title. Only send the objective and
-    -- contract here, once, on the full item's matching detail row.
-    local intro = {
-      { kind = "text", value = value(".objective") },
-      field("Working directory", value(".cwd")), field("Context", value(".context", data(".context"))),
-      field("Constraints", data(".constraints")), field("Allowed paths", data(".allowedPaths")),
-      field("Forbidden paths", data(".forbiddenPaths")), field("Relevant files", data(".relevantFiles")),
-      field("Acceptance criteria", data(".acceptanceCriteria")), field("Verification commands", data(".verificationCommands")),
-      field("Output requirements", data(".outputRequirements")), field("Existing changes", data(".preExistingUserChanges")),
-    }
+    -- Plain-text logs keep spans but not row markers or colors.
+    local activities = { kind = "list", each = ".activities", row = {
+      collapsed = true, hint = { path = ".detail", format = "preview", tone = "dim" },
+      spans = {
+        { path = ".status", tone = "muted", default = "• ", map = {
+          completed = { text = "✓ ", tone = "success" },
+          failed = { text = "✗ ", tone = "danger" },
+          running = { text = "▶ ", tone = "accent" },
+        } },
+        { path = ".label", bold = true, default = value(".type", "Activity") },
+      },
+      blocks = { { kind = "text", when = { path = ".detail", ne = "" },
+        value = value(".detail", { path = ".detail", format = "json" }) } },
+    } }
+
+    -- Replay messages stand alone. The snapshot already has a task header;
+    -- don't create a brief from just the mode of a lean running task.
+    local objective = { kind = "text", value = lines(".objective") }
+    local context = field("Context", lines(".context"))
+    local function constraints()
+      return field("Working directory", value(".cwd")), field("Constraints", lines(".constraints")),
+        field("Allowed paths", lines(".allowedPaths")), field("Forbidden paths", lines(".forbiddenPaths")),
+        field("Relevant files", lines(".relevantFiles")), field("Acceptance criteria", lines(".acceptanceCriteria")),
+        field("Verification commands", lines(".verificationCommands")), field("Output requirements", lines(".outputRequirements")),
+        field("Existing changes", lines(".preExistingUserChanges")), field("Allow delegation", value(".allowDelegation"))
+    end
+
+    -- Whitelist report fields. Never serialize the whole result: execution
+    -- contains private routing data. Older snapshots can have a text result.
+    local function report(prefix)
+      local function entry(label, key)
+        return field(label, lines(prefix .. key))
+      end
+      local function problem(path)
+        return value(path .. ".message", lines(path))
+      end
+      -- The host often copies the first summary line into failure.reason.
+      local summary = lines(prefix .. ".summary", value(prefix .. ".failure.reason"))
+      local err = problem(prefix .. ".error")
+      if prefix ~= "" then
+        summary = value(prefix, summary)
+        err = { first = { err, problem(".error"), value(prefix .. ".failure.category") } }
+      end
+      return field("Error", err), field("Report", summary), entry("Changed files", ".changed_files"),
+        entry("Verification", ".validation"), entry("Acceptance", ".acceptance"),
+        entry("Evidence", ".evidence"), entry("Changes", ".changes"), entry("Failures", ".failures"),
+        entry("Findings", ".findings"), entry("Risks", ".risks"), entry("Out of scope", ".out_of_scope"),
+        field("Next steps", lines(prefix .. ".recommended_next_action", lines(prefix .. ".failure.next_action")))
+    end
 
     mogu.tools.view({
       driver = { "pi" }, tool = "worker", when = { path = "details.kind", eq = "worker-ui" },
@@ -116,28 +155,37 @@ return {
       detail = {
         -- Only a task index for the client, not a second batch inspector.
         -- Missing or partial recordings can use the saved activity and report.
-        -- Select report fields explicitly: execution contains private routing data.
         { kind = "list", each = "details.tasks", row = {
           when = hasTask, spans = title, open = open,
           blocks = {
-            { kind = "list", each = ".activities", row = {
-              spans = value(".label"), meta = value(".detail", data(".detail")),
-            } },
-            field("Error", { first = {
-              value(".result.error.message", value(".result.error", data(".result.error"))),
-              value(".error.message", value(".error", data(".error"))),
-            } }),
-            field("Report", value(".result", value(".result.summary", data(".result.summary")))),
-            field("Changed files", data(".result.changed_files")),
-            field("Verification", data(".result.validation")), field("Acceptance", data(".result.acceptance")),
-            field("Evidence", data(".result.evidence")), field("Changes", data(".result.changes")),
-            field("Failures", data(".result.failures")),
-            field("Findings", data(".result.findings")), field("Risks", data(".result.risks")),
-            field("Out of scope", data(".result.out_of_scope")), field("Next steps", data(".result.recommended_next_action")),
+            field("Activity", { countBy = ".activities", key = ".status", missing = "unknown" }),
+            activities, report(".result"),
           },
         } },
       },
-      subsession = { rpc = "worker.transcript", intro = intro },
+      subsession = {
+        rpc = "worker.transcript", collapseTools = true,
+        header = { field("Model", value(".modelId")), field("Thinking", value(".thinking")) },
+        intro = { objective, context, constraints() },
+        messages = {
+          user = {
+            source = "json_line",
+            when = { all = {
+              { path = ".objective", exists = true }, { path = ".objective", ne = "" },
+              { path = ".mode", ["in"] = { "scout", "executor", "review", "advisor" } },
+            } },
+            blocks = {
+              objective, context, field("Mode", value(".mode")), field("Session mode", value(".sessionMode")),
+              constraints(),
+            },
+          },
+          assistant = {
+            source = "json",
+            when = { path = ".status", ["in"] = { "completed", "blocked", "failed" } },
+            blocks = { field("Status", value(".status")), report("") },
+          },
+        },
+      },
       usage = {
         each = "details.tasks", index = ".index", batch = { "details.batchId", "details.originToolCallId" },
         live = { input = ".usage.lastInput", output = ".usage.output", turns = ".usage.turns" },

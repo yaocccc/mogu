@@ -39,7 +39,8 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 		return nil, err
 	}
 	c := compiler{}
-	c.checkTree(n)
+	messages := n.get("subsession").get("messages")
+	c.checkTree(n, messages)
 	if !c.fields(n, "driver tool", "when expanded genericDetail card detail subsession usage") {
 		return nil, c.err
 	}
@@ -63,11 +64,17 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 	if len(t.keys) == 0 {
 		return nil, errors.New("tool view needs a driver array")
 	}
-	if sub := n.get("subsession"); sub != nil && c.fields(sub, "rpc", "intro") {
+	if sub := n.get("subsession"); sub != nil && c.fields(sub, "rpc", "header intro collapseTools messages") {
 		rpc := sub.get("rpc").str()
 		if !slices.Contains(t.keys, "pi:"+name) || len(rpc) > 128 || !method.MatchString(rpc) {
 			return nil, errors.New("invalid tool view subsession RPC or driver")
 		}
+		if messages != nil {
+			if err := compileMessages(messages); err != nil {
+				return nil, err
+			}
+		}
+		c.blocks(sub.get("header"), 1)
 		c.blocks(sub.get("intro"), 1)
 		c.allowOpen = true
 	}
@@ -95,7 +102,29 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 	return t, nil
 }
 
+// Replay layouts have a separate 256-node budget (including literal map
+// spans). Their only data source is the matched message object.
+func compileMessages(messages *node) error {
+	c := compiler{message: true}
+	c.checkTree(messages, nil)
+	if !c.fields(messages, "", "user assistant") {
+		return c.err
+	}
+	for _, m := range messages.obj {
+		if !c.fields(m, "source when blocks", "") {
+			return c.err
+		}
+		if !oneOf(m.get("source").str(), "json json_line") {
+			c.fail("invalid message source")
+		}
+		c.condition(m.get("when"), 0)
+		c.blocks(m.get("blocks"), 0)
+	}
+	return c.err
+}
+
 type compiler struct {
+	message   bool
 	err       error
 	nodes     int
 	allowOpen bool
@@ -114,7 +143,10 @@ func unsafeRune(r rune) bool {
 
 // Count declaration objects and array entries (including literal spans), not
 // individual attributes such as a span's bold or tone flags.
-func (c *compiler) checkTree(n *node) {
+func (c *compiler) checkTree(n, skip *node) {
+	if n == skip {
+		return
+	}
 	if n.obj != nil {
 		c.nodes++
 	}
@@ -128,13 +160,13 @@ func (c *compiler) checkTree(n *node) {
 		if strings.IndexFunc(k, unsafeRune) >= 0 {
 			c.fail("invalid key")
 		}
-		c.checkTree(v)
+		c.checkTree(v, skip)
 	}
 	for _, v := range n.list {
 		if v.obj == nil {
 			c.nodes++
 		}
-		c.checkTree(v)
+		c.checkTree(v, skip)
 	}
 	if c.nodes > 256 {
 		c.fail("more than 256 nodes")
@@ -165,7 +197,7 @@ func (c *compiler) fields(n *node, required, optional string) bool {
 			return false
 		}
 		switch k {
-		case "bold", "italic", "strike", "underline", "code", "expanded", "genericDetail", "collapsed", "exists":
+		case "bold", "italic", "strike", "underline", "code", "expanded", "genericDetail", "collapsed", "collapseTools", "exists":
 			if _, ok := v.scalar.(bool); !ok {
 				c.fail(k + " must be boolean")
 			}
@@ -188,7 +220,9 @@ func (c *compiler) path(n *node, depth int) {
 		return
 	}
 	p := splitPath(n.str())
-	if len(p) > 8 || !(p[0] == "arguments" || p[0] == "details" || p[0] == "" && depth > 0 && n.str() != "") {
+	relative := p[0] == "" && n.str() != "" && (depth > 0 || c.message)
+	absolute := !c.message && (p[0] == "arguments" || p[0] == "details")
+	if len(p) > 8 || !(relative || absolute) {
 		c.fail("invalid path root or depth")
 		return
 	}
@@ -348,7 +382,7 @@ func (c *compiler) value(v *node, depth int) {
 }
 
 func (c *compiler) format(f *node) {
-	if f != nil && !oneOf(f.str(), "text preview tokens tokens_k duration time json") {
+	if f != nil && !oneOf(f.str(), "text preview tokens tokens_k duration time json lines") {
 		c.fail("invalid format")
 	}
 }
@@ -402,7 +436,11 @@ func (c *compiler) blocks(blocks *node, depth int) {
 			}
 			c.path(b.get("each"), depth)
 			row := b.get("row")
-			if !c.fields(row, "", "spans meta marker markerLabel hint blocks when open") {
+			if !c.fields(row, "", "spans meta marker markerLabel hint blocks when open collapsed") {
+				return
+			}
+			if row.flag("collapsed") && (row.get("spans") == nil || row.get("open") != nil) {
+				c.fail("collapsed row requires spans and cannot open a subsession")
 				return
 			}
 			c.condition(row.get("when"), depth+1)
@@ -412,7 +450,7 @@ func (c *compiler) blocks(blocks *node, depth int) {
 			c.blocks(row.get("blocks"), depth+1)
 			if open := row.get("open"); open != nil && c.fields(open, "subsession", "") {
 				if !c.allowOpen {
-					c.fail("open requires subsession and cannot appear in intro")
+					c.fail("open requires subsession and cannot appear in header, intro or messages")
 					return
 				}
 				sub := open.get("subsession")

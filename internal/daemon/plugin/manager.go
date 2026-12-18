@@ -68,14 +68,14 @@ type Manager struct {
 	active       map[string]*instance  // nil after Close
 	failures     map[string]string     // sanitized load categories, replaced with active
 	backend      []BackendSubscription // effective declarations, replaced along with active
-	inputs       inputs                // immutable, shared by all VM callbacks
+	accounts     []Account             // immutable, shared by subscribed VMs
 }
 
 type instance struct {
 	*vm
 	view    snapshot // immutable snapshots, published under Manager.mu
 	jobs    chan job
-	refresh chan struct{} // coalesced input changes, nil if not subscribed
+	refresh chan struct{} // coalesced account changes, nil if not subscribed
 	stop    chan struct{}
 	done    chan struct{}
 }
@@ -113,14 +113,14 @@ func (m *Manager) SetPanelValidator(validate func(string) error) {
 }
 
 // stage sets up a private VM. The worker starts only after publication.
-func (m *Manager) stage(id string, in inputs, config map[string]any) (*instance, error) {
-	v, view, err := load(m.dir, id, in, config, m.validateView)
+func (m *Manager) stage(id string, accounts []Account, config map[string]any) (*instance, error) {
+	v, view, err := load(m.dir, id, accounts, config, m.validateView)
 	if err != nil {
 		return nil, err
 	}
 	view.bindActions(snapshot{})
 	p := &instance{vm: v, view: view, jobs: make(chan job, 32), stop: make(chan struct{}), done: make(chan struct{})}
-	if v.sources != 0 {
+	if v.wantsAccounts {
 		p.refresh = make(chan struct{}, 1)
 	}
 	return p, nil
@@ -155,7 +155,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		return errClosed
 	}
 	prev := m.active[id]
-	in := m.currentInputs()
+	accounts := m.currentAccounts()
 	failures := maps.Clone(m.failures)
 	if failures == nil {
 		failures = make(map[string]string)
@@ -170,7 +170,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 			m.notices.current.Swap(nil).stopExcept(nil)
 			if reload {
 				failures[id] = loadProblem(err)
-				m.replace(m.active, in, nil, failures)
+				m.replace(m.active, accounts, nil, failures)
 			}
 			return err
 		}
@@ -178,12 +178,12 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		// original configuration has since been restored.
 		if reload || prev == nil || prev.groupHash != configHash(cfg[id]) ||
 			(len(prev.payloads) != 0 && m.notices.ctx != nil && m.notices.current.Load().get(id) == nil) {
-			staged, err = m.stage(id, in, cfg[id])
+			staged, err = m.stage(id, accounts, cfg[id])
 			if err != nil {
 				if prev != nil || reload {
 					failures[id] = loadProblem(err)
 					revoke := prev != nil && prev.groupHash != configHash(cfg[id])
-					m.replace(m.active, in, map[string]bool{id: revoke}, failures)
+					m.replace(m.active, accounts, map[string]bool{id: revoke}, failures)
 				}
 				return err
 			}
@@ -203,7 +203,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		} else {
 			delete(next, id)
 		}
-		changed = m.replace(next, in, nil, failures)
+		changed = m.replace(next, accounts, nil, failures)
 	}
 	return nil
 }
@@ -219,7 +219,7 @@ func (m *Manager) Reload(ids []string) error {
 		<-m.lifecycle
 		return errClosed
 	}
-	in := m.currentInputs()
+	accounts := m.currentAccounts()
 	next := make(map[string]*instance, len(ids))
 	failures := make(map[string]string)
 	var errs []error
@@ -236,7 +236,7 @@ func (m *Manager) Reload(ids []string) error {
 		// A bad snapshot retains only the requested VMs and no delivery.
 		p := m.active[id]
 		if configErr == nil {
-			staged, err := m.stage(id, in, cfg[id])
+			staged, err := m.stage(id, accounts, cfg[id])
 			if err != nil {
 				errs = append(errs, fmt.Errorf("plugin %s: %w", id, err))
 				failures[id] = loadProblem(err)
@@ -254,7 +254,7 @@ func (m *Manager) Reload(ids []string) error {
 			}
 		}
 	}
-	changed := m.replace(next, in, revoke, failures)
+	changed := m.replace(next, accounts, revoke, failures)
 	<-m.lifecycle
 	if changed && m.changed != nil {
 		m.changed()
@@ -265,12 +265,12 @@ func (m *Manager) Reload(ids []string) error {
 func (m *Manager) Close() {
 	m.lifecycle <- struct{}{}
 	defer func() { <-m.lifecycle }()
-	m.replace(nil, inputs{}, nil, nil)
+	m.replace(nil, nil, nil, nil)
 }
 
 // Publish the registry and its HTTP capability together, never waiting for
 // Lua or the network under mu. Emitters must not bind a new target to an old VM.
-func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[string]bool, failures map[string]string) bool {
+func (m *Manager) replace(next map[string]*instance, staged []Account, revoke map[string]bool, failures map[string]string) bool {
 	delivery := m.prepareNotifications(next, revoke)
 	m.mu.Lock()
 	before := m.snapshot()
@@ -282,14 +282,8 @@ func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[s
 	previous := m.notices.current.Swap(delivery)
 	// An update during setup only woke the old VMs. Catch up the new
 	// registry without waiting for the next provider poll.
-	if !slices.Equal(m.inputs.plans, staged.plans) {
-		m.signal(usageSource)
-	}
-	if !slices.Equal(m.inputs.accounts, staged.accounts) {
-		m.signal(accountsSource)
-	}
-	if m.inputs.disabledGen != staged.disabledGen {
-		m.signal(usageSource)
+	if !slices.Equal(m.accounts, staged) {
+		m.signalAccounts()
 	}
 	changed := viewsChanged || !before.equal(m.snapshot())
 	m.mu.Unlock()
@@ -317,13 +311,12 @@ func (m *Manager) snapshot() snapshot {
 		cards:     [cardAreas][]Card{dashboard: m.cards(dashboard), sidebar: m.cards(sidebar)},
 		placement: m.planPlacement(),
 		backend:   m.backend,
-		footer:    m.footer(),
 		meters:    m.meterCards(),
 	}
 }
 
 func (s snapshot) equal(other snapshot) bool {
-	return s.placement == other.placement && s.footer.equal(other.footer) &&
+	return s.placement == other.placement &&
 		slices.EqualFunc(s.backend, other.backend, BackendSubscription.Equal) &&
 		slices.EqualFunc(s.meters, other.meters, MeterCard.equal) &&
 		slices.EqualFunc(s.cards[dashboard], other.cards[dashboard], Card.equal) &&
@@ -384,18 +377,7 @@ func (m *Manager) Sidebar() []Card {
 	return m.cards(sidebar)
 }
 
-// SidebarSnapshot returns cards and the first visible footer from the
-// same publication, so a full replacement cannot mix plugin generations.
-func (m *Manager) SidebarSnapshot() ([]Card, Footer) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	f := m.footer()
-	f.Meters = slices.Clone(f.Meters)
-	f.Details = cloneDetails(f.Details)
-	return m.cards(sidebar), f
-}
-
-func cloneDetails(details []FooterDetail) []FooterDetail {
+func cloneDetails(details []MeterDetail) []MeterDetail {
 	out := slices.Clone(details)
 	for i := range out {
 		out[i].Spans = slices.Clone(out[i].Spans)
@@ -403,119 +385,41 @@ func cloneDetails(details []FooterDetail) []FooterDetail {
 	return out
 }
 
-func (m *Manager) footer() Footer {
-	var first string
-	var footer Footer
-	for id, p := range m.active {
-		if p.view.footer.visible() && (first == "" || id < first) {
-			first, footer = id, p.view.footer
-		}
-	}
-	return footer
-}
-
-// Subscriptions reports the combined demand of the currently loaded VMs.
-// Only a successful replacement changes an existing plugin's subscriptions.
-func (m *Manager) Subscriptions() (usage, accounts bool) {
+// WantsAccounts reports demand from successfully loaded plugins only.
+func (m *Manager) WantsAccounts() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var wanted sources
 	for _, p := range m.active {
-		wanted |= p.sources
-	}
-	return wanted&usageSource != 0, wanted&accountsSource != 0
-}
-
-// SetPlans never runs Lua or waits for a plugin's command/event queue.
-// Each subscriber reads the latest snapshot when it handles the wakeup.
-func (m *Manager) SetPlans(plans []Plan) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !slices.Equal(m.inputs.plans, plans) {
-		m.inputs.plans = slices.Clone(plans)
-		m.signal(usageSource)
-	}
-}
-
-// SetDisabledUsage replaces the per-plugin usage filters, keyed by plugin ID.
-// It keeps a private copy and wakes the affected usage subscribers, even when
-// the plan snapshot itself is unchanged.
-func (m *Manager) SetDisabledUsage(disabled map[string][]UsageSource) {
-	next := make(map[string]map[UsageSource]struct{}, len(disabled))
-	for id, list := range disabled {
-		if len(list) == 0 {
-			continue
-		}
-		set := make(map[UsageSource]struct{}, len(list))
-		for _, s := range list {
-			set[s] = struct{}{}
-		}
-		next[id] = set
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	prev := m.inputs.disabled
-	m.inputs.disabled = next
-	m.inputs.disabledGen++
-	for id, p := range m.active {
-		if p.sources&usageSource == 0 || maps.Equal(prev[id], next[id]) {
-			continue
-		}
-		select {
-		case p.refresh <- struct{}{}:
-		default:
-		}
-	}
-}
-
-// WantsUsage reports whether any usage-subscribed plugin still shows at least
-// one of items for the provider group. With no items, any subscriber counts.
-func (m *Manager) WantsUsage(instanceID, provider string, items []string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for id, p := range m.active {
-		if p.sources&usageSource == 0 {
-			continue
-		}
-		if len(items) == 0 {
+		if p.wantsAccounts {
 			return true
-		}
-		set := m.inputs.disabled[id]
-		for _, item := range items {
-			if _, off := set[UsageSource{instanceID, provider, item}]; !off {
-				return true
-			}
 		}
 	}
 	return false
 }
 
-// SetAccounts replaces only the account metadata, independent of usage.
+// SetAccounts replaces the immutable snapshot without waiting for Lua.
 func (m *Manager) SetAccounts(accounts []Account) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !slices.Equal(m.inputs.accounts, accounts) {
-		m.inputs.accounts = slices.Clone(accounts)
-		m.signal(accountsSource)
+	if !slices.Equal(m.accounts, accounts) {
+		m.accounts = slices.Clone(accounts)
+		m.signalAccounts()
 	}
 }
 
-func (m *Manager) signal(source sources) {
+func (m *Manager) signalAccounts() {
 	for _, p := range m.active {
-		if p.sources&source == 0 {
-			continue
-		}
 		select {
-		case p.refresh <- struct{}{}:
+		case p.refresh <- struct{}{}: // nil for unsubscribed plugins
 		default:
 		}
 	}
 }
 
-func (m *Manager) currentInputs() inputs {
+func (m *Manager) currentAccounts() []Account {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.inputs
+	return m.accounts
 }
 
 func (m *Manager) cards(area int) []Card {
@@ -556,7 +460,7 @@ func (m *Manager) Widgets() []Widget {
 		for _, r := range p.renderers[dashboard] {
 			widgets = append(widgets, Widget{Kind: "card", ID: r.id, Title: r.title})
 		}
-		if r := p.meters[dashboard]; r != nil {
+		if r := p.meters; r != nil {
 			widgets = append(widgets, Widget{Kind: "meter", ID: id, Title: r.title, TitleZh: r.titleZh})
 		}
 		for _, r := range p.renderers[sidebar] {
@@ -709,11 +613,11 @@ func (p *instance) loop(m *Manager) {
 		if j.ctx != nil && j.ctx.Err() != nil {
 			continue
 		}
-		var in inputs
-		if p.sources != 0 {
-			in = m.currentInputs()
+		var accounts []Account
+		if p.wantsAccounts {
+			accounts = m.currentAccounts()
 		}
-		result, view, err := p.runJob(m, j, in)
+		result, view, err := p.runJob(m, j, accounts)
 		view.bindActions(p.view)
 		if err == nil && !view.equal(p.view) {
 			m.mu.Lock()
@@ -732,7 +636,7 @@ func (p *instance) loop(m *Manager) {
 	}
 }
 
-func (p *instance) runJob(m *Manager, j job, in inputs) (Result, snapshot, error) {
+func (p *instance) runJob(m *Manager, j job, accounts []Account) (Result, snapshot, error) {
 	if j.actionID != "" {
 		a, ok := p.view.action(j.cardID, j.actionID)
 		if !ok {
@@ -740,7 +644,7 @@ func (p *instance) runJob(m *Manager, j job, in inputs) (Result, snapshot, error
 		}
 		j.name, j.args, j.private = a.handler, a.args, a.private
 	}
-	result, view, err := p.handle(j, in)
+	result, view, err := p.handle(j, accounts)
 	if err == nil && result.Panel != "" && m.panel != nil {
 		err = m.panel(result.Panel)
 	}

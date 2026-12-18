@@ -78,7 +78,13 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   assert.equal(await sub.getAttribute('data-live'), 'false')
   assert.equal(await sub.getAttribute('data-incomplete'), 'false')
   assert.equal(await pane.getByTestId('subsession-progress').count(), 0)
-  // Only the title above one continuous recording: no status line, no
+  const header = sub.getByTestId('subsession-header')
+  await header.waitFor()
+  const fields = await header.locator('p').allInnerTexts()
+  assert.equal(fields.length, 2)
+  assert.match(fields[0], /^Model:?\s*test\/fixture-worker$/)
+  assert.match(fields[1], /^Thinking:?\s*high$/)
+  // The header stays above one continuous recording: no status line, no
   // introduction (the recording has its own prompt), no chat bubbles.
   assert.equal(await pane.getByTestId('subsession-status').count(), 0)
   assert.equal(await pane.getByTestId('subsession-intro').count(), 0)
@@ -93,6 +99,13 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   assert.match(await pane.getByTestId('thinking-text').first().innerText(), /WORKER_CHILD_THINKING/)
   const tool = pane.locator('[data-testid="subsession-tool"][data-tool="read"]')
   assert.equal(await tool.getAttribute('data-status'), 'done')
+  // One collapsed line: status, name and the path. A click opens the body.
+  const head = tool.locator('button[aria-expanded]')
+  assert.equal(await head.getAttribute('aria-expanded'), 'false')
+  assert.match(await head.innerText(), /✓\s*read[\s\S]*cards\.go/)
+  assert.equal(await tool.locator('[data-log-value]').count(), 0)
+  await head.click()
+  assert.equal(await head.getAttribute('aria-expanded'), 'true')
   // Arguments are indented JSON; the output follows.
   assert.equal(await tool.locator('[data-log-value="arguments"] pre').innerText(), '{\n  "path": "cards.go"\n}')
   assert.match(await tool.locator('[data-log-value="output"] pre').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
@@ -159,7 +172,16 @@ test('unreadable recordings show the task introduction or keep what was read', a
   assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
   assert.match(await note.innerText(), /(Incomplete recording|记录不完整)/)
   // A recording stopped mid-call marks the call, not a running spinner.
-  assert.notEqual(await inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"]').getAttribute('data-status'), 'running')
+  const interrupted = sub.locator('[data-testid="subsession-tool"][data-tool="read"]')
+  assert.notEqual(await interrupted.getAttribute('data-status'), 'running')
+  const head = interrupted.locator('button[aria-expanded]')
+  assert.equal(await head.getAttribute('aria-expanded'), 'false')
+  await head.click()
+  assert.equal(await head.getAttribute('aria-expanded'), 'true')
+  assert.match(await interrupted.locator('[data-log-value="arguments"] pre').innerText(), /cards\.go/)
+  assert.equal(await interrupted.locator('[data-log-value="output"]').count(), 0)
+  await head.click()
+  assert.equal(await head.getAttribute('aria-expanded'), 'false')
   // The degraded page adds the task report beside what was read.
   await intro.waitFor()
   const incomplete = await shot(page, 'worker-desktop-incomplete')
@@ -246,6 +268,46 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   await context.close()
 })
 
+test('phone: a long live Worker task stops at the progress row', async (t) => {
+  const items = Array.from({ length: 60 }, (_, i) => ({
+    id: `read-${i}`, role: 'tool', toolName: 'read', arguments: { path: `file-${i}` },
+    hasResult: i < 59, running: i === 59,
+  }))
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, {
+    isMobile: true, hasTouch: true,
+    routeRPC: () => ({ request({ method, id, params }) {
+      if (method !== 'session.workerTranscript') return
+      const result = { id: 'long-task', revision: 1, busy: true, ended: false }
+      return { id, result: params.revision ? { ...result, unchanged: true } : { ...result, items } }
+    } }),
+  })
+  t.after(() => context.close())
+  await page.getByTestId('home').waitFor()
+  await page.getByTestId('composer-input').fill('/mogu-worker')
+  await page.getByTestId('send').tap()
+  await task(page, 0).tap({ timeout: 15000 })
+  const progress = inspector(page).getByTestId('subsession-progress').filter({ hasText: 'Running…' })
+  await progress.waitFor()
+  const scroll = await progress.evaluate(row => {
+    const log = row.closest('[data-testid="subsession-page"]')
+    const pane = log.closest('[data-page]')
+    log.scrollTop = 0
+    const start = log.scrollTop
+    log.scrollTop = log.scrollHeight
+    // Try to scroll the outer pane as far as Chromium allows after the log ends.
+    pane.scrollTop = pane.scrollHeight
+    return {
+      travel: log.scrollTop - start, height: log.clientHeight, extra: pane.scrollTop,
+      gap: pane.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom,
+    }
+  })
+  t.diagnostic(`Worker scroll (px): ${JSON.stringify(scroll)}`)
+  assert.ok(scroll.travel > scroll.height, 'the recording must scroll by more than a screen')
+  assert.ok(scroll.extra <= 1, 'the inspector must not scroll past the recording')
+  assert.ok(scroll.gap >= 0 && scroll.gap <= 24, 'Running… must stay just above the bottom edge')
+  assert.deepEqual(errors, [])
+})
+
 test('phone: the pane covers the screen', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('home').waitFor()
@@ -267,6 +329,14 @@ test('phone: the pane covers the screen', async () => {
   assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
   const over = await sub.evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(over <= 1, 'the recording scrolls sideways: ' + over)
+  // Each tool is one line on the narrow screen until opened.
+  const head = inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"] button[aria-expanded]')
+  const lines = () => head.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))
+  assert.equal(await head.getAttribute('aria-expanded'), 'false')
+  assert.ok(await lines() < 2, 'the tool row wraps: ' + await lines())
+  await head.click()
+  assert.match(await inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"] [data-log-value="output"]').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
+  assert.ok(await sub.evaluate((el) => el.scrollWidth - el.clientWidth) <= 1, 'the opened tool scrolls sideways')
   await inspector(page).getByTestId('tool-load').waitFor({ state: 'detached', timeout: 5000 })
   const pane = await shot(page, 'worker-mobile-task')
   await page.getByTestId('inspector-close').click()

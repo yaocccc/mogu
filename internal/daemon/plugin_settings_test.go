@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -22,6 +23,70 @@ func TestEmptyPluginToolViews(t *testing.T) {
 		name = "functions." + name
 		require.That(t, !r.Has("pi", name) && !r.Has("codex", name), name)
 	}
+}
+
+func TestUsageSettingsAdmission(t *testing.T) {
+	dir := privateStateDir(t)
+	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}})
+	require.NoError(t, err)
+	newPeer := func() *peer {
+		ctx, cancel := context.WithCancel(t.Context())
+		return &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 128)}
+	}
+	read := proto.Frame{ID: 1, Method: proto.MethodUsageSettings}
+	write := proto.Frame{ID: 81, Method: proto.MethodUsageSetEnabled, Params: marshal(proto.UsageSetEnabledParams{})}
+	source := proto.Frame{Method: proto.MethodUsageSetSource, Params: marshal(proto.UsageSetSourceParams{InstanceID: "pi", Provider: "test", Item: "plan"})}
+	p, other, gone := newPeer(), newPeer(), newPeer()
+	defer func() {
+		require.NoError(t, s.Close())
+		require.That(t, p.usagePending == 0 && other.usagePending == 0 && gone.usagePending == 0)
+		cfg, err := LoadConfig(dir)
+		require.NoError(t, err)
+		require.That(t, cfg.PlanUsage == nil, "disconnected mutation ran")
+	}()
+	// A catalog save holds the same lock as settings. One connection can
+	// wait for it, but cannot exhaust admission for any other connection.
+	func() {
+		s.reloadMu.Lock()
+		defer s.reloadMu.Unlock()
+		const total = 80
+		for i := range total {
+			f := []proto.Frame{read, write}[i%2]
+			if i >= maxPendingUsageSettings && i%3 == 0 {
+				f = source
+			}
+			f.ID = uint64(i + 1)
+			s.dispatch(p, f)
+		}
+		s.dispatch(other, read)
+		read.ID++
+		s.dispatch(other, read)
+		s.dispatch(gone, proto.Frame{ID: 1, Method: write.Method, Params: marshal(proto.UsageSetEnabledParams{Enabled: true})})
+		gone.cancel()
+		require.Thatf(t, len(p.out) == total-maxPendingUsageSettings && len(other.out) == 0 && len(gone.out) == 0, "busy replies: %d/%d/%d", len(p.out), len(other.out), len(gone.out))
+		for id := uint64(maxPendingUsageSettings + 1); id <= total; id++ {
+			var f proto.Frame
+			require.NoError(t, json.Unmarshal((<-p.out).data, &f))
+			require.That(t, f.ID == id && f.Error != nil && f.Error.Code == proto.CodeBusy, f)
+		}
+	}()
+	check := func(p *peer, n int) {
+		t.Helper()
+		for range n {
+			select {
+			case msg := <-p.out:
+				var f proto.Frame
+				require.NoError(t, json.Unmarshal(msg.data, &f))
+				require.That(t, f.Error == nil, f)
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing usage reply")
+			}
+		}
+	}
+	check(other, 2)
+	check(p, maxPendingUsageSettings)
+	s.dispatch(p, write)
+	check(p, 1)
 }
 
 func TestPluginSettingsWaitAndShutdown(t *testing.T) {

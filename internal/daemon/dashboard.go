@@ -151,7 +151,7 @@ func (d *dashboardFeed) refreshPluginCards() {
 		d.kick()
 	}
 	if len(d.subs) != 0 {
-		cards, meters := d.s.plugins.dashboard()
+		cards, meters := d.s.dashboardCards()
 		if !samePluginCards(d.shown, cards, meters) {
 			d.publishWithCardsLocked(dashboardClock(), cards, meters)
 		}
@@ -249,7 +249,7 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 // bumps the revision and sends it to every subscriber. A rescan that only
 // moves the scan time publishes nothing.
 func (d *dashboardFeed) publishLocked(now time.Time) {
-	cards, meters := d.s.plugins.dashboard()
+	cards, meters := d.s.dashboardCards()
 	d.publishWithCardsLocked(now, cards, meters)
 }
 

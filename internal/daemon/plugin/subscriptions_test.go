@@ -22,18 +22,19 @@ func waitForPluginCards(t *testing.T, m *Manager, want []Card) {
 func TestSubscriptionSnapshots(t *testing.T) {
 	m, dir := newTestManager(t)
 	write(t, dir, "plain.lua", `return {id="plain",setup=function(m)
-		assert(#m.usage.plans()==0 and #m.accounts.list()==0)
+		assert(#m.accounts.list()==0)
 		m.command("late",function() m.accounts.subscribe() end)
-		m.sidebar.footer({title="Static",render=function(...)
-			assert(select("#",...)==0)
-			return {{label="Fixed",percent=50}}
+		local renders = 0
+		m.dashboard.register("card",{title="Static",render=function(...)
+			assert(select("#",...)==0 and #m.accounts.list()==0)
+			renders = renders + 1
+			return tostring(renders)
 		end})
 	end}`)
 	write(t, dir, "acct.lua", `return {id="acct",setup=function(m)
 		m.accounts.subscribe()
 		local renders = 0
 		m.dashboard.register("card",{title="Account",render=function()
-			assert(#m.usage.plans()==0)
 			renders = renders + 1
 			local a = m.accounts.list()[1]
 			if not a then return "empty" end
@@ -45,45 +46,25 @@ func TestSubscriptionSnapshots(t *testing.T) {
 		end})
 		m.command("name",function(c) c:notify(m.accounts.list()[1].username) end)
 	end}`)
-	write(t, dir, "plans.lua", `return {id="plans",setup=function(m)
-		m.usage.subscribe()
-		local renders = 0
-		m.dashboard.register("card",{title="Plan",render=function()
-			assert(#m.accounts.list()==0)
-			renders = renders + 1
-			local p = m.usage.plans()[1]
-			assert(p.instanceId=="work" and p.provider=="custom")
-			p.label="overwritten"
-			return renders .. ":" .. m.usage.plans()[1].label
-		end})
-	end}`)
 	accounts := []Account{{InstanceID: "work", Driver: "pi", Provider: "custom", Type: "oauth"}}
-	plans := []Plan{{InstanceID: "work", Provider: "custom", Label: "Weekly"}}
 	m.SetAccounts(accounts)
-	m.SetPlans(plans)
-	plans[0].Label = "Daily"
 	accounts[0].Username = "alice"
-	check := func(usage, accounts bool) {
-		t.Helper()
-		u, a := m.Subscriptions()
-		require.Thatf(t, u == usage && a == accounts, "subscriptions %v,%v; want %v,%v", u, a, usage, accounts)
-	}
 	require.NoError(t, m.Reload([]string{"plain"}))
 	_, err := m.Run(t.Context(), "plain.late", "")
 	require.That(t, err != nil, "allowed subscription outside setup")
-	check(false, false)
-	require.NoError(t, m.Reload([]string{"plain", "acct", "plans"}))
-	check(true, true)
-	wait := func(account, usage string) {
+	require.That(t, !m.WantsAccounts(), "late subscription persisted")
+	require.NoError(t, m.Reload([]string{"plain", "acct"}))
+	require.That(t, m.WantsAccounts(), "missing account subscription")
+	wait := func(account string) {
 		t.Helper()
-		want := []Card{{ID: "acct.card", Title: "Account", Text: account}, {ID: "plans.card", Title: "Plan", Text: usage}}
-		waitForPluginCards(t, m, want)
+		waitForPluginCards(t, m, []Card{
+			{ID: "acct.card", Title: "Account", Text: account},
+			{ID: "plain.card", Title: "Static", Text: "1"},
+		})
 	}
-	wait("1:unknown", "1:Weekly")
+	wait("1:unknown")
 	m.SetAccounts(accounts)
-	wait("2:alice", "1:Weekly")
-	m.SetPlans(plans)
-	wait("2:alice", "2:Daily")
+	wait("2:alice")
 	for i := range 200 {
 		accounts[0].Username = string(rune('A' + i%26))
 		m.SetAccounts(accounts)
@@ -92,11 +73,31 @@ func TestSubscriptionSnapshots(t *testing.T) {
 	m.SetAccounts(accounts)
 	run(t, m, "acct.name", "", Result{Notify: "last"})
 	m.SetAccounts(nil)
-	wait("empty", "2:Daily")
+	wait("empty")
 
-	write(t, dir, "acct.lua", `return {id="acct",setup=function(m) m.usage.subscribe(); error("fail") end}`)
+	write(t, dir, "acct.lua", `return {id="acct",setup=function(m) error("fail") end}`)
 	require.That(t, m.Reload([]string{"acct"}) != nil, "accepted failed replacement")
-	check(false, true)
+	require.That(t, m.WantsAccounts(), "failed reload dropped the live subscription")
+	m.SetAccounts(accounts)
+	run(t, m, "acct.name", "", Result{Notify: "last"})
 	require.NoError(t, m.Reload(nil))
-	check(false, false)
+	require.That(t, !m.WantsAccounts(), "subscription survived unload")
+}
+
+func TestAccountUpdateDuringEnable(t *testing.T) {
+	m, dir := newTestManager(t)
+	write(t, dir, "acct.lua", `return {id="acct",setup=function(m)
+		m.accounts.subscribe()
+		assert(m.accounts.list()[1].username=="before")
+		m.dashboard.register("card",{title="Account",render=function()
+			return m.accounts.list()[1].username
+		end})
+	end}`)
+	m.SetAccounts([]Account{{Username: "before"}})
+	require.NoError(t, m.SetEnabled("acct", true, func() error {
+		// Staging has finished but the new VM is not yet published.
+		m.SetAccounts([]Account{{Username: "after"}})
+		return nil
+	}))
+	waitForPluginCards(t, m, []Card{{ID: "acct.card", Title: "Account", Text: "after"}})
 }
