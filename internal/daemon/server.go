@@ -876,24 +876,27 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		return nil
 	}
 	h := s.lookupHandle(call.ref.Session)
+	gone := problem(proto.CodeNotFound, "unknown session")
+	if routed {
+		gone = problem(proto.CodeNotFound, "session closed")
+	}
 	if h != nil && h.post(func() {
-		switch {
-		case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
-			h.routeRequest(p, call)
-		case call.Method == proto.MethodSessionWorkerTranscript:
-			// Recording polls must not touch the idle clock or start Pi.
-			h.subsessionTranscript(p, call.ID, call.Params)
-		default:
-			h.compatRequest(p, call)
-		}
+		h.admit(p, call.ID, len(call.Params), gone, func() {
+			switch {
+			case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
+				h.routeRequest(p, call)
+			case call.Method == proto.MethodSessionWorkerTranscript:
+				// Recording polls must not touch the idle clock or start Pi.
+				h.subsessionTranscript(p, call.ID, call.Params)
+			default:
+				h.compatRequest(p, call)
+			}
+		})
 	}) {
 		return nil
 	}
-	if routed {
-		if h == nil {
-			return problem(proto.CodeNotFound, "no such session")
-		}
-		return problem(proto.CodeNotFound, "session closed")
+	if routed && h == nil {
+		return problem(proto.CodeNotFound, "no such session")
 	}
-	return problem(proto.CodeNotFound, "unknown session")
+	return gone
 }

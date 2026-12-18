@@ -103,7 +103,7 @@ func (h *handle) startTransfer(j *routeInput) {
 			if h.routes.sending != j {
 				return
 			}
-			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
+			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.piClosing != nil || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
 				h.transferFailed(j, transferReason(err))
 				return
 			}

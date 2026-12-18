@@ -55,15 +55,18 @@ func (h *handle) startDraft(v proto.SessionNewParams, cmds []pirpc.Command, done
 				err = problem(proto.CodeUnknown, "could not verify Pi settings")
 			}
 		}
-		var cleanup error
-		if err != nil {
-			if h.client != nil {
-				cleanup = h.stop()
+		end := func(cleanup error) {
+			if err != nil {
+				h.retire("failed")
 			}
-			h.retire("failed")
+			h.s.changed()
+			done(err, cleanup)
 		}
-		h.s.changed()
-		done(err, cleanup)
+		if err != nil && h.client != nil {
+			h.stop(end)
+			return
+		}
+		end(nil)
 	}
 	h.ensureLive(func(err error) {
 		if err != nil {

@@ -132,13 +132,16 @@ func (h *handle) request(p *peer, f sessionCall) {
 			return
 		}
 		h.mayClose(v.Force, func(err error) {
-			if err == nil {
-				err = h.stop()
+			if err != nil {
+				ref(err)
+				return
 			}
-			if err == nil {
-				h.released("closed")
-			}
-			ref(err)
+			h.stop(func(err error) {
+				if err == nil {
+					h.released("closed")
+				}
+				ref(err)
+			})
 		})
 		return
 	case proto.MethodFSFiles:

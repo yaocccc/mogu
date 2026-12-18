@@ -215,6 +215,7 @@ func (h *handle) loop() {
 	defer h.endRoutes()
 	defer close(h.done)
 	defer h.finishStart(problem(proto.CodeShuttingDown, "session closed while Pi was starting"))
+	defer h.dropParked()
 	defer func() {
 		h.fastRelease(problem(proto.CodeShuttingDown, "session closed before the command was sent"), true)
 		h.s.fast.register(h, false)
@@ -373,9 +374,11 @@ func (h *handle) lastLeft() {
 			if err != nil || c != h.client || h.phase != proto.PhaseLive || len(h.subs) > 0 {
 				return // busy or watched again: keep running
 			}
-			if h.stop() == nil {
-				h.released("")
-			}
+			h.stop(func(err error) {
+				if err == nil {
+					h.released("")
+				}
+			})
 		})
 	}
 }
@@ -485,14 +488,16 @@ func (h *handle) expire() {
 	h.ops.Go(func() {
 		ok, err := h.confirmIdle(c)
 		h.post(func() {
-			if c != h.client {
+			if c != h.client || h.routes.piClosing != nil {
 				return
 			}
 			h.checking = false
 			if ok && h.idleCandidate() && h.last == stamp && h.drainBeforeStop() && h.last == stamp {
-				if h.stop() == nil {
-					h.released("idle")
-				}
+				h.stop(func(err error) {
+					if err == nil {
+						h.released("idle")
+					}
+				})
 			} else {
 				h.touch()
 				if err != nil {
@@ -529,7 +534,8 @@ func (h *handle) drainBeforeStop() bool {
 	return false
 }
 func (h *handle) retire(why string) {
-	if h.retired || len(h.routes.terminalDebt) != 0 || h.routes.checkpoint != nil && h.routes.writer != nil {
+	// A pending Pi exit still owes its continuations and waiting requests.
+	if h.retired || h.routes.piClosing != nil || len(h.routes.terminalDebt) != 0 || h.routes.checkpoint != nil && h.routes.writer != nil {
 		return
 	}
 	if d := h.routes.acceptedDebt; d != nil {
@@ -582,33 +588,137 @@ func (h *handle) resetLive() {
 	} // retain settled statistics across idle reclamation
 	h.state.WriterStopped()
 }
-func (h *handle) stop() error {
+
+// piExit is a handle's one pending Pi exit. Close waits for the process and
+// its descendants, up to seconds for a Pi that ignores EOF, so it runs off
+// the actor. Meanwhile piClosing fences starts, commands and closes, and the
+// handle is published as stopping. The actor applies the outcome afterwards.
+type piExit struct {
+	force   bool          // explicit forced close: later requests are refused, not kept
+	failure error         // end in PhaseFailed for this reason
+	settle  func(error)   // otherwise finish the stop or forced close that began the exit
+	lost    func(error)   // tell that initiator a failure replaced its outcome
+	stops   []func(error) // later stop calls, sharing the result
+	parked  []parkedCall
+	bytes   int
+}
+
+// parkedCall is a request that arrived during a graceful exit. lost is the
+// reply of a request whose handle is gone, as for a job the actor never took.
+type parkedCall struct {
+	p    *peer
+	id   uint64
+	run  func()
+	lost error
+}
+
+const maxParkedCalls = 32
+
+// stop releases Pi and then calls then on the actor with the cleanup result.
+// A stop during an exit already under way shares its result.
+func (h *handle) stop(then func(error)) {
+	if x := h.routes.piExit; x != nil {
+		x.stops = append(x.stops, then)
+		return
+	}
 	if h.client == nil {
 		h.reconcilePiTail()
-		return nil
+		then(nil)
+		return
 	}
-	h.phase = proto.PhaseStopping
-	h.publish()
-	err := h.closeWriter()
-	h.resetLive()
-	h.finishStart(problem(proto.CodeUnknown, "Pi stopped while starting; command not sent"))
-	if err != nil {
-		h.phase = proto.PhaseFailed
-		h.failure = err.Error()
-		h.notify(err)
-	} else {
-		h.phase = proto.PhaseCold
-		h.failure = ""
-	}
-	h.publish()
-	h.reconcilePiTail()
-	return err
+	h.closePi(&piExit{lost: then, settle: func(err error) {
+		h.finishStart(problem(proto.CodeUnknown, "Pi stopped while starting; command not sent"))
+		if err != nil {
+			h.phase = proto.PhaseFailed
+			h.failure = err.Error()
+			h.notify(err)
+		} else {
+			h.phase = proto.PhaseCold
+			h.failure = ""
+		}
+		h.publish()
+		h.reconcilePiTail()
+		then(err)
+	}})
 }
-func (h *handle) closeWriter() error {
-	err := h.client.Close()
+
+// From here on no event of this Pi is applied. Late results of its commands
+// are dropped by phase or by piClosing; the client stays set until the exit.
+func (h *handle) closePi(x *piExit) {
+	c := h.client
+	h.routes.piClosing, h.routes.piExit = c, x
+	h.phase = proto.PhaseStopping
+	h.batches = nil
+	h.dialogs = nil
+	h.resetLive()
+	h.publish()
+	h.ops.Go(func() {
+		err := c.Close()
+		h.post(func() { h.piExited(x, err) })
+	})
+}
+
+func (h *handle) piExited(x *piExit, closeErr error) {
+	h.routes.piClosing, h.routes.piExit = nil, nil
 	h.client = nil
 	h.refreshClosedFile()
-	return err
+	h.resetLive()
+	err := closeErr
+	if x.failure != nil {
+		err = errors.Join(x.failure, closeErr)
+		h.endFailed(err)
+		if x.lost != nil {
+			x.lost(err)
+		}
+	} else {
+		x.settle(closeErr)
+	}
+	for _, then := range x.stops {
+		then(err)
+	}
+	h.replay(x.parked)
+}
+
+// admit runs a request now, or after a pending graceful exit. The actor no
+// longer waits for the process, but requests keep their order behind it and
+// see its outcome, as they did while it waited.
+func (h *handle) admit(p *peer, id uint64, size int, lost error, run func()) {
+	x := h.routes.piExit
+	if x == nil || x.force {
+		run()
+		return
+	}
+	if len(x.parked) >= maxParkedCalls || x.bytes+size > rpcReadLimit {
+		p.reply(id, nil, logicalUnavailable("binding_closing"))
+		return
+	}
+	x.bytes += size
+	x.parked = append(x.parked, parkedCall{p, id, run, lost})
+}
+
+// One of the requests may stop Pi again; the rest then wait for that exit.
+func (h *handle) replay(calls []parkedCall) {
+	for i, c := range calls {
+		switch x := h.routes.piExit; {
+		case h.retired:
+			c.p.reply(c.id, nil, c.lost)
+		case x != nil && !x.force:
+			x.parked = append(x.parked, calls[i:]...)
+			return
+		default:
+			c.run()
+		}
+	}
+}
+
+// The actor is going away with an exit still pending.
+func (h *handle) dropParked() {
+	if x := h.routes.piExit; x != nil {
+		for _, c := range x.parked {
+			c.p.reply(c.id, nil, c.lost)
+		}
+		x.parked = nil
+	}
 }
 func (h *handle) refreshClosedFile() {
 	// Bind subsequent starts to the same append-only history after Pi flushes.
@@ -616,11 +726,21 @@ func (h *handle) refreshClosedFile() {
 		h.selected = st
 	}
 }
+
+// failed ends the handle in PhaseFailed. A running Pi is released first, off
+// the actor; a failure during an exit under way only changes its outcome.
 func (h *handle) failed(err error) {
-	if h.client != nil {
-		err = errors.Join(err, h.closeWriter())
+	switch x := h.routes.piExit; {
+	case x != nil:
+		x.failure = errors.Join(x.failure, err)
+	case h.client != nil:
+		h.closePi(&piExit{failure: err})
+	default:
+		h.resetLive()
+		h.endFailed(err)
 	}
-	h.resetLive()
+}
+func (h *handle) endFailed(err error) {
 	h.phase = proto.PhaseFailed
 	h.failure = err.Error()
 	h.publish()

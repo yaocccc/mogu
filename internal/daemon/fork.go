@@ -60,8 +60,9 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 			return
 		}
 	}
-	if h == nil || !h.post(func() { h.fork(p, f.ID, v) }) {
-		p.reply(f.ID, nil, problem(proto.CodeNotFound, "unknown session"))
+	gone := problem(proto.CodeNotFound, "unknown session")
+	if h == nil || !h.post(func() { h.admit(p, f.ID, len(f.Params), gone, func() { h.fork(p, f.ID, v) }) }) {
+		p.reply(f.ID, nil, gone)
 	}
 }
 
@@ -179,7 +180,7 @@ func (h *handle) forkPrepared(r *forkRequest) {
 		r.p.reply(r.id, nil, r.err)
 		return
 	}
-	if h.retired || h.file != r.file || h.state.ID != r.source || (r.client != nil && h.client != r.client) {
+	if h.retired || h.file != r.file || h.state.ID != r.source || (r.client != nil && (h.client != r.client || h.routes.piClosing != nil)) {
 		r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the session changed; choose the turn again"))
 		return
 	}
