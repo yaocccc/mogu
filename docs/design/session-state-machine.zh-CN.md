@@ -16,7 +16,7 @@
 4. **有两个状态在生产中是死的，还有一个谓词在正常入口上恒假**：`transferCleaning` 没有写入点，`unverifiedTurn` 只会被清空；`logicalTransition()` 只在一个没有排除的竞态窗口里可能为真（I15）。它们都来自旧的转移实现，现在只被测试夹具置位，却出现在 `pumpRoute`、`routePresentation` 等核心谓词里。
 5. **“绑定正在关闭”有六种不同的写法。** `bindingClosing()` 是一种，`pumpRoute`、`ensureLive`、`withLogicalMutation`、`stopFrameTarget`、`tailIdle` 各自手写了不同的子集。
 6. **变异测试显示空闲回收和关闭路径的条件大多没有测试守护。** 136 个变异体里，根包测试稳定检出 44 个，84 个没有检出。`idleCandidate`、`neutralIdleCandidate`、`coldCandidate`、`tailIdle` 四个谓词共 37 个条件项，稳定检出的只有 7 个。小谓词（`inFlight`、`hasDebt` 等）则逐项都有守护。见 [4.3](#43-测试守护变异结果)。
-7. **建议的起点是“绑定关闭阶段”**：4 个字段、3 个主要写入函数，谓词最不一致，改动面最小。理由见[第 6 节](#6-拆分方案)。
+7. **建议的起点是“绑定关闭阶段”**：4 个字段，14 个写入点集中在 4 个函数里，谓词最不一致，改动面最小。在它之前有两步不引入新结构的清理（删除死状态、定时器归位）。理由见[第 6 节](#6-拆分方案)。
 
 ## 1. 范围与方法
 
@@ -488,7 +488,7 @@
 |---|---|---|---|---|
 | A 删除死状态 | `transferCleaning`、`unverifiedTurn`、`logicalTransition()` 及其分支 | 直接删除，随兼容盘点 P1 | 约 10 个函数各少一个条件 | 低。测试夹具要同步处理 |
 | B 债务与定时器配对 | G7、G8 的四个定时器 | 定时器移入 `acceptedDebt`、`terminalDebt`、`routeSettlement`、`piSettlement`；`loop` 的 `select` 改读对象里的通道 | `route_settle.go`、`route_receipt.go`、`handle.go` 的 `loop`，约 10 个函数 | 低。`routeState` 少 4 个字段；“定时器非空则对象存在”（I18–I20 的单向蕴含）变成结构保证。对象内仍是可空定时器加探测标志 |
-| C 绑定关闭阶段 | `closing`、`releasing`、`piClosing`、`cleanupFenced` | 一个枚举（无、探测中、释放中、直连关闭中）加一个独立的“清理未完成”栅栏；六处手写判断统一成两个谓词：“正在关闭”和“不可写” | `route_close.go` 的三个函数、`logical_native.go` 一处，读取点约 30 处 | 中低 |
+| C 绑定关闭阶段 | `closing`、`releasing`、`piClosing`、`cleanupFenced` | 一个枚举（无、探测中、释放中、直连关闭中）加一个独立的“清理未完成”栅栏；六处手写判断统一成两个谓词：“正在关闭”和“不可写” | `route_close.go` 的三个函数和 `withLogicalMutation`，共 14 个写入点；读取点约 30 处 | 中低 |
 | D 单飞助手 | 上节七处 | 一个小类型（空闲、在途、在途且需重查），带身份或序号比较 | 7 处，各 2–3 个函数 | 低，但收益主要是可读性 |
 | E 写入方绑定接口 | G3、G5 | 一个接口两个实现（直连 Pi、controller），各自持有自己的字段；`phase` 由实现报告 | `client` 的 118 个读取点、`writer` 的 94 个读取点 | 高 |
 | F 投递槽枚举 | G6 的 `sending` 与 `paused` | `sending` 的子阶段显式化（准备、已许可、等回执、已转交）；`paused` 带原因 | `sending` 46 个读取点，`paused` 24 个写入点 | 中高 |
@@ -502,7 +502,7 @@
 
 ### 为什么从 C 开始
 
-- **最小。** 4 个字段，写入集中在 `forceClosePi`、`confirmRouteClose`、`releaseClosingRoute` 三个函数和 `withLogicalMutation` 的一处。对比之下 `paused` 有 24 个写入点，`writer` 有 94 个读取点。
+- **最小。** 4 个字段，14 个写入点全部在 `forceClosePi`、`confirmRouteClose`、`releaseClosingRoute` 和 `withLogicalMutation` 四个函数里。对比之下 `paused` 有 24 个写入点，`writer` 有 94 个读取点。
 - **最不一致。** 同一个概念有六种写法（4.1），每新增一个关闭相关的标志，就要逐个判断这六处要不要加。这正是审查指出的风险的具体形态。
 - **状态确实是枚举。** `closing` 与 `releasing` 是同一过程的先后两个阶段（I12）；`piClosing` 与它们不会同时出现在一个 handle 上（I3）。只有 `cleanupFenced` 是独立的，要单独保留。
 - **是 E 的前置。** 写入方接口里最难统一的就是关闭。先把关闭阶段理成枚举，两套实现的差异才看得清。

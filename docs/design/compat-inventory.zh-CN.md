@@ -236,7 +236,7 @@
 |---|---|---|
 | `SessionMeta.Owner` | `internal/proto/proto.go:533` | 注释写明只有更早的 daemon 设置。非测试代码没有赋值。可以在提升协议版本时删除 |
 | `SessionMeta.ReadOnly`、错误码 `read_only` | `internal/proto/proto.go:83`、`:532`；`projection.go:220` | **不是残留。** AGENTS.md 第 54 行把它和 `Owner` 并列为“为兼容保留”，但它们有现行语义：没有可用写入方时为真。建议更正 AGENTS.md |
-| `SessionMeta.Plan`、`PlanPlacement` | `internal/proto/proto.go:468-470`、`:583` | 官方客户端在 `v0.1.4` 后不再显示，字段保留给第三方 |
+| `SessionMeta.Plan`、`PlanPlacement` | `internal/proto/proto.go:468-470`、`:583` | 官方客户端从 `v0.1.4` 起不再显示，字段保留给第三方 |
 | `DialogResponse.TrustSession` | `internal/proto/proto.go:1115-1116` | 只为拒绝旧请求而解码 |
 | `WSAuthSubprotocolPrefix` | `internal/proto/pairing.go:71` | 标了 Deprecated，只用于识别并拒绝旧的带凭据子协议 |
 
