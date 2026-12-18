@@ -62,8 +62,8 @@ func compactionStats(m *view.CompactionMetrics) string {
 	return text
 }
 
-// systemRows shows a checkpoint synopsis; the full summary unfolds on click.
-func systemRows(item view.Item, width int, theme config.Theme, expanded bool, md markdownFunc) []string {
+// systemHeading includes the checkpoint synopsis and any token counts.
+func systemHeading(item view.Item, width int, theme config.Theme, expanded bool) []string {
 	arrow := ""
 	if systemFoldable(item) {
 		arrow = Variant(expanded, "⌄", "›") + " "
@@ -74,10 +74,6 @@ func systemRows(item view.Item, width int, theme config.Theme, expanded bool, md
 		for line := range strings.SplitSeq(ansi.Wrap(stats, width, ""), "\n") {
 			rows = append(rows, paint(line, theme.Text))
 		}
-	}
-	if expanded && systemFoldable(item) {
-		rows = append(rows, "")
-		rows = append(rows, md(systemSummary(item.Text), width, theme, false).rows...)
 	}
 	return rows
 }

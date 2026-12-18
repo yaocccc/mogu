@@ -172,6 +172,32 @@ test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tabl
     assert.ok(Math.abs(m.line - 1.7) < 0.02, name + ' line height ' + m.line)
     assert.equal(m.preFont, '13px', name)
     assert.ok(m.preScrolls, name + ': the code block does not scroll inside itself')
+    await page.mouse.move(0, 0)
+    const copy = md.getByTestId('code-copy').first()
+    await copy.scrollIntoViewIfNeeded()
+    const toolbar = await copy.evaluate(button => {
+      const pre = button.closest('pre')
+      const bounds = pre.getBoundingClientRect()
+      const code = pre.querySelector('code').getBoundingClientRect()
+      const label = pre.querySelector('[data-code-bar] > span')
+      const lang = label.getBoundingClientRect()
+      const first = button.getBoundingClientRect()
+      pre.scrollLeft = pre.scrollWidth
+      const last = button.getBoundingClientRect()
+      const shifted = label.getBoundingClientRect()
+      pre.scrollLeft = 0
+      const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      return {
+        fits: visible(button) && first.left >= bounds.left + bounds.width / 2 && first.right <= bounds.right &&
+          first.bottom <= code.top && lang.right <= first.left && lang.bottom <= code.top,
+        aligned: visible(label) && Math.abs(lang.left - code.left) < 1 &&
+          Math.abs(lang.y + lang.height / 2 - first.y - first.height / 2) < 1,
+        pinned: Math.abs(first.x - last.x) < 1 && Math.abs(lang.x - shifted.x) < 1,
+      }
+    })
+    assert.ok(toolbar.fits, name + ': Copy stays visible above long code without hover or focus')
+    assert.ok(toolbar.aligned, name + ': language lines up with the code and the center of Copy')
+    assert.ok(toolbar.pinned, name + ': scrolling code keeps the language and Copy in place')
     // No column is squeezed to a word per line: a table that does not fit
     // (on a phone) scrolls inside itself instead.
     assert.ok(m.narrowestCell >= 5.9, name + ': a squeezed table column ' + m.narrowestCell)

@@ -9,7 +9,7 @@ import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { useHoldMenu } from './holdMenu'
-import { ActionMenu, type MenuEntry, Icon } from '@/ui'
+import { ActionMenu, type MenuEntry, Icon, Logo } from '@/ui'
 import { askDeleteProject, chooseProject, openProjectForm, pinProject, sidebar } from './actions'
 import { keepHighlight, projectIndex } from './history'
 
@@ -140,8 +140,8 @@ function pickDir(d: string) {
         :data-testid="needsSetup ? 'project-setup' : 'project-button'"
         @click="supported ? toggle() : inWorkspace(toggle)"
       >
-        <span class="grid size-9 shrink-0 place-items-center rounded-card bg-(--mg-sidebar-blue)/10 text-(--mg-sidebar-blue)">
-          <Icon name="folder" :size="20" :stroke="2" />
+        <span class="grid size-9 shrink-0 place-items-center rounded-card bg-accent/10">
+          <Logo :size="20" class="opacity-85" />
         </span>
         <span class="min-w-0 flex-1">
           <span class="flex items-center gap-1">

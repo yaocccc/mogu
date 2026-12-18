@@ -556,11 +556,17 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
 		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.
-		if width < 8 {
-			rows = systemRows(it, width, theme, expanded, md)
-		} else {
+		inner := Variant(width < 8, width, width-4)
+		rows = systemHeading(it, inner, theme, expanded)
+		if expanded && systemFoldable(it) {
+			summary := md(systemSummary(it.Text), inner, theme, false)
+			rows = append(rows, "")
+			labels = summary.appendLabels(labels, len(rows)+Variant(width >= 8, 1, 0))
+			rows = append(rows, summary.rows...)
+		}
+		if width >= 8 {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "system", "系统")
-			body, bubbleWidth := compactBubble(systemRows(it, width-4, theme, expanded, md), title, width)
+			body, bubbleWidth := compactBubble(rows, title, width)
 			rows, spans = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 		}
 	default:
@@ -587,6 +593,10 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	}
 	for _, label := range labels {
 		spans[label.row] = ContentSpan{}
+		// Keep the visual inset out of selections, preserving source indentation.
+		for y := label.row + 1; y < label.end; y++ {
+			spans[y].Start = min(spans[y].Start+1, spans[y].End)
+		}
 	}
 	rows = withMargins(rows, owner, opts.Width, theme)
 	if margin > 0 {

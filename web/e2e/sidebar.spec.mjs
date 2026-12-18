@@ -737,13 +737,13 @@ async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true, bef
 }
 
 async function checkProjectAlignment(page) {
-  const folder = page.getByTestId('project-button').locator('svg').first()
+  const logo = page.getByTestId('project-button').locator('svg').first()
   const left = await page.getByTestId('recent-label').boundingBox()
   const right = await page.getByTestId('recent-fold').locator('svg').boundingBox()
   const plus = await page.getByTestId('new-session').locator('svg').boundingBox()
-  // The folder sits on a soft blue tile; the glyph keeps the shared inset.
-  assert.match(await folder.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), /\/ 0\.1\)$|, 0\.1\)$/)
-  assert.equal((await folder.boundingBox()).x, left.x)
+  // The logo sits on a lightly tinted tile and keeps the shared inset.
+  assert.match(await logo.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), /\/ 0\.1\)$|, 0\.1\)$/)
+  assert.equal((await logo.boundingBox()).x, left.x)
   const sidebar = await page.getByTestId('sidebar').boundingBox()
   // Phones: an 8px outer margin and a 20px text inset; desktop keeps 4px and 16px.
   const phone = page.viewportSize().width < 768

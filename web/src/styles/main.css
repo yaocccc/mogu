@@ -85,7 +85,6 @@
     --mg-panel: var(--mg-surface);
     --mg-line: color-mix(in srgb, var(--mg-fg) 10%, var(--mg-panel));
     --mg-selected: color-mix(in srgb, var(--mg-fg) 9%, var(--mg-panel));
-    --mg-sidebar-blue: light-dark(#1677ed, #79b8ff);
     @apply bg-panel text-fg;
   }
 
@@ -297,6 +296,12 @@
     font-size: inherit;
     white-space: pre;
     overflow-wrap: normal;
+  }
+  /* Two overlapping sheets, with no extra markup in the Markdown tree. */
+  .md [data-code-copy]::before {
+    content: '';
+    @apply mt-[3px] mr-px ml-1 size-[9px] rounded-[2px] border border-current;
+    box-shadow: -3px -3px 0 -1px var(--mg-code), -3px -3px currentColor;
   }
   .md blockquote {
     border-left: 2px solid var(--mg-line-strong);

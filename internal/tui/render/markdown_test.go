@@ -20,8 +20,50 @@ func TestMarkdownCodeLayout(t *testing.T) {
 		plain := ansi.Strip(strings.Join(body.rows, "\n"))
 		t.Logf("width %d:\n%s", width, plain)
 		checkWidth(t, plain, width)
+		// Strip only the visual inset before comparing the source indentation.
+		require.That(t, strings.Contains(plain, "\n··· go\n func main()"), plain)
+		plain = strings.ReplaceAll(plain, "\n ", "\n")
 		require.Thatf(t, len(body.labels) == 2 && !strings.ContainsAny(plain, "#\u00a0") && strings.Contains(plain, "行内 fmt.Println。") && strings.Contains(plain, "\n\n}\n") && strings.HasSuffix(plain, "    尾部"), "unexpected layout: %q", plain)
 		require.Thatf(t, strings.Contains(strings.ReplaceAll(plain, "\n", ""), "    fmt.Println(\"Hello, Markdown!  你好\")"), "lost whitespace: %q", plain)
+	}
+}
+
+func TestMarkdownCodeInsetKeepsTargetsAndSelection(t *testing.T) {
+	const path = "internal/tui/render/message_targets.go"
+	const source = "```text\n" + path + "\n  keep\n```\n\n    indented"
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
+			items := []view.Item{{ID: "a", Role: role, Text: source}}
+			var cache TranscriptCache
+			for _, width := range []int{24, 80} {
+				opts := Options{Width: width, Expanded: map[string]bool{"a": true}}
+				doc := cache.Transcript(items, styledTheme(style), opts)
+				require.That(t, equalDocuments(doc, Transcript(items, styledTheme(style), opts)), "cached inset differs")
+				checkWidth(t, doc.FullText(), width)
+				var selected, linked string
+				var headers, left int
+				for y := range doc.LineCount() {
+					row := ansi.Strip(doc.Line(y))
+					span, _ := doc.Span(y)
+					if i := strings.Index(row, "···"); i >= 0 {
+						left = ansi.StringWidth(row[:i])
+						headers++
+					} else if headers > 0 && span.Content && span.End > span.Start {
+						require.Thatf(t, span.Start == left+1 && ansi.Cut(row, left, left+1) == " ", "%s/%s: inset at %d, span %+v in %q", style, role, left, span, row)
+						selected += ansi.Cut(row, span.Start, span.End)
+					}
+				}
+				require.Thatf(t, headers == 2 && selected == path+"  keepindented", "%s/%s: %q\n%s", style, role, selected, ansi.Strip(doc.FullText()))
+				for _, hit := range doc.messageTargets {
+					if hit.target == path && !hit.copyOnly {
+						linked += ansi.Cut(ansi.Strip(doc.Line(hit.row)), hit.start, hit.end)
+					}
+				}
+				if role != "compaction" {
+					require.Thatf(t, linked == path, "%s/%s: path hit covers %q", style, role, linked)
+				}
+			}
+		}
 	}
 }
 

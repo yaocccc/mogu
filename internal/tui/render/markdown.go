@@ -186,23 +186,29 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 	code := strings.ReplaceAll(string(block.Lines().Value(source)), string(entityMark), "&")
 	code = strings.TrimSuffix(code, "\n")
 	start := len(body.rows)
-	if r.width >= 6 {
+	wrapWidth := r.width
+	decorated := r.width >= 6
+	if decorated {
 		label := "···"
 		if lang != "" {
 			label += " " + fit(lang, min(20, r.width-4))
 		}
 		body.rows = append(body.rows, paint(label, r.theme.Muted))
+		// Inset the code, leaving the language label at its original column.
+		// Assistant blocks also have a right padding cell.
+		wrapWidth -= Variant(r.preserveLines, 1, 2)
 	}
 	rows := highlightedLines(code, "", lang, r.theme)
-	wrapWidth := r.width
-	if !r.preserveLines && r.width >= 6 {
-		wrapWidth-- // right padding inside the assistant code background
-	}
 	// Some lexers append a newline. Retain only the original source lines.
 	for _, line := range rows[:min(len(rows), strings.Count(code, "\n")+1)] {
-		body.rows = append(body.rows, visualWrap(line, wrapWidth)...)
+		for _, part := range visualWrap(line, wrapWidth) {
+			if decorated && part != "" {
+				part = " " + part
+			}
+			body.rows = append(body.rows, part)
+		}
 	}
-	if r.width >= 6 {
+	if decorated {
 		body.labels = append(body.labels, codeLabel{start, len(body.rows), code})
 	}
 }

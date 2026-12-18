@@ -216,10 +216,12 @@ func messageRows(source string, rows []string, labels []codeLabel) ([]string, []
 	var cleaned []string
 	var link string
 	var inLink bool
+	codeEnd := 0
 	for y, row := range rows {
 		if len(labels) > 0 && labels[0].row == y {
 			// A language tag may itself resemble a path. Headers are UI only.
 			flush()
+			codeEnd = labels[0].end
 			labels = labels[1:]
 			continue
 		}
@@ -229,6 +231,10 @@ func messageRows(source string, rows []string, labels []codeLabel) ([]string, []
 		}
 		var out strings.Builder
 		x := 0
+		if y < codeEnd && strings.HasPrefix(row, " ") {
+			// Count the inset without splitting a path across wrapped rows.
+			x, row = 1, row[1:]
+		}
 		for s, cells := range sequences(row) {
 			if params, ok := strings.CutPrefix(s, "\x1b]8;"); ok {
 				flush()
