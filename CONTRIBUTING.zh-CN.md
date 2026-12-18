@@ -172,7 +172,7 @@ MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 ```
 
-修改协议时，必须在同一次改动中更新 `web/src/protocol/types.ts`；Go 侧的方法、事件、错误码或 JSON 字段在其中缺失时，`npm test` 会失败。
+修改协议时，必须在同一次改动中更新 `web/src/protocol/types.ts`；Go 侧的方法、事件、错误码或 JSON 字段在其中缺失，其中的接口带有对应 Go 结构体没有的字段，或字段的类型、可选性与 Go 定义不一致时，`npm test` 会失败。有意保留的差异连同原因列在 `web/tests/contract.test.ts` 中。
 
 ## 文档
 

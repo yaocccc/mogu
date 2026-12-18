@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 
@@ -14,7 +15,8 @@ type notificationHost struct {
 	ctx       context.Context
 	hostname  string
 	transport http.RoundTripper
-	seq       uint64 // under lifecycle; zero means no subscriptions
+	proxy     *url.URL // the host's explicit proxy for plugin HTTP, or nil
+	seq       uint64   // under lifecycle; zero means no subscriptions
 	current   atomic.Pointer[deliverySet]
 }
 
@@ -43,10 +45,11 @@ func (d *notificationDelivery) accepts(generation uint64, event string) bool {
 	return d != nil && generation >= d.since && (event == "" || d.events[event])
 }
 
-// SetNotificationHost binds delivery before the first plugin load. Tests may
-// inject a transport instead of making network requests.
-func (m *Manager) SetNotificationHost(ctx context.Context, hostname string, transport http.RoundTripper) {
-	m.notices.ctx, m.notices.hostname, m.notices.transport = ctx, hostname, transport
+// SetNotificationHost binds delivery before the first plugin load. A non-nil
+// proxy carries every plugin request (see notify.New). Tests may inject a
+// transport instead of making network requests.
+func (m *Manager) SetNotificationHost(ctx context.Context, hostname string, transport http.RoundTripper, proxy *url.URL) {
+	m.notices.ctx, m.notices.hostname, m.notices.transport, m.notices.proxy = ctx, hostname, transport, proxy
 }
 
 // NotificationGeneration pins a turn and its dialogs without retaining the queue.
@@ -122,7 +125,7 @@ func (m *Manager) prepareNotifications(next map[string]*instance, revoke map[str
 			ctx, cancel := context.WithCancel(h.ctx)
 			d = &notificationDelivery{
 				since: generation, events: p.payloads,
-				dispatcher: notify.New(ctx, h.transport), cancel: cancel,
+				dispatcher: notify.New(ctx, h.transport, h.proxy), cancel: cancel,
 			}
 		}
 		if d != nil {

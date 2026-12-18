@@ -105,11 +105,11 @@ type Model struct {
 	// carries a copy to the renderers.
 	language i18n.Language
 
-	// sessions.live feeds RECENTS, incoming questions and the initial
-	// sessions that didn't get an automatic transcript subscription.
-	running      []proto.SessionInfo
-	openedLive   bool
-	liveOverflow map[string]bool
+	// Summaries are sidebar cards only, never part of transcript reattachment.
+	running    []proto.SessionInfo
+	openedLive bool
+	summaries  []*tab
+	activeSeq  int
 	// daemonURL is the credential-free address dialed last (kept while
 	// reconnecting); daemonAliases are the names from tui.json, read at
 	// startup, when the daemon menu opens and after a rename.

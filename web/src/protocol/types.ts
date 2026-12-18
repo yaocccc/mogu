@@ -1,7 +1,9 @@
 // Wire types of the Mogu protocol, written by hand from
 // internal/proto/proto.go and internal/view/*.go (the source of truth).
 // tests/contract.test.ts reads those Go files and fails when a method,
-// event, error code or JSON field exists there but not here.
+// event, error code or JSON field exists there but not here, when an
+// interface here has a field that its Go struct lacks, or when a field's
+// type or optionality here differs from its Go definition.
 //
 // Field names are the JSON wire names. Optional (`?`) marks fields the
 // daemon omits when empty (`omitempty`); clients must also ignore fields and
@@ -640,7 +642,7 @@ export interface OperationStatus {
   thinking?: string
   reason?: string
 }
-export interface SelectRouteParams extends SessionRef {
+export interface SelectRouteParams extends SessionHandle {
   routeId: string
   expectedSelectionVersion: number
   thinking?: string

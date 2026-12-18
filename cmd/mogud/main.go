@@ -33,6 +33,10 @@ func main() {
 }
 
 // Resolve lazily so --help and --version never require a home directory.
+// pluginProxyNote is printed when mogud.json sets pluginHttpProxy.
+const pluginProxyNote = "Note: plugin HTTP requests use the proxy at %s (pluginHttpProxy). The proxy, not mogud, resolves and connects " +
+	"to each destination, so mogud does not check that the connected address is public.\n"
+
 func stateDir(override string) (string, error) {
 	if override != "" {
 		return override, nil
@@ -163,7 +167,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Plugins: conf.Plugins})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy})
 	if err != nil {
 		return err
 	}
@@ -198,6 +202,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	fmt.Fprintln(out, "Private socket", socket)
 	if private {
 		fmt.Fprintln(out, plainPrivateNote)
+	}
+	if proxy := s.PluginHTTPProxy(); proxy != "" {
+		fmt.Fprintf(out, pluginProxyNote, proxy)
 	}
 	fmt.Fprintln(out, "Devices pair with: mogud --pair")
 	if generated {

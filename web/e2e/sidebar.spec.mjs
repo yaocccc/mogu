@@ -1,6 +1,6 @@
 // Sidebar: projects (set up, add with path completion, pin, switch), RECENTS
-// (history threads with rename/delete and paging), ACTIVE (sessions viewed
-// in this page, any project, with state dots and an instant close),
+// (history threads with rename/delete and paging), ACTIVE (local membership
+// and live work, any project, with state dots and an instant close),
 // the working sweep, plan usage rings,
 // two pages choosing projects independently, and the phone drawer.
 // Run: scripts/e2e.sh e2e/sidebar.spec.mjs
@@ -413,7 +413,7 @@ test('projects, RECENTS threads and the working sweep', async () => {
   await leftActive.waitFor({ state: 'detached', timeout: 5000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'no confirmation')
   await leftRow.waitFor() // still in RECENTS: nothing was deleted
-  // Reloading from New session keeps its draft without restoring idle rows.
+  // Reloading on New session restores idle summaries without taking focus.
   await leftRow.getByTestId('session-entry').click()
   await leftActive.waitFor({ timeout: 5000 })
   await page.getByTestId('new-session').click()
@@ -422,7 +422,8 @@ test('projects, RECENTS threads and the working sweep', async () => {
   await waitBeforeDeadline(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
   assert.equal(await page.locator(viewed).count(), 0, 'no background session takes focus')
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT', 'the New session text is kept')
-  assert.equal(await leftActive.count(), 0, 'the idle session stays out of ACTIVE')
+  await leftActive.waitFor()
+  assert.equal(await leftActive.getByTestId('active-entry').getAttribute('data-active'), 'false')
   await leftRow.getByTestId('session-entry').click()
   await leftActive.waitFor({ timeout: 5000 })
   await page.getByTestId('new-session').click()
@@ -1184,6 +1185,37 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await context.close()
 })
 
+test('ACTIVE restores recent activity first and remembers closing an idle session', async () => {
+  const { context, page, errors } = await site.open()
+  await ensureProjects(page)
+  await chooseProject(page, 'proj')
+  const files = []
+  for (const name of ['oldest', 'middle', 'latest']) {
+    await page.getByTestId('new-session').click()
+    await sendSettled(page, 'active cache ' + name)
+    files.push(await activeFileOf(page))
+  }
+  assert.equal(new Set(files).size, 3)
+  const [oldest, middle, latest] = files
+  // Selecting an older session must not change activity order.
+  await activeRowOf(page, oldest).getByTestId('active-entry').click()
+  assert.equal(await activeFileOf(page), oldest)
+  const restored = async expected => {
+    await page.reload()
+    for (const file of expected) await activeRowOf(page, file).waitFor()
+    const order = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
+    assert.deepEqual(order.filter(file => files.includes(file)), expected)
+  }
+  await restored([latest, middle, oldest])
+  await activeRowOf(page, middle).hover()
+  await activeRowOf(page, middle).getByTestId('active-close').click()
+  await activeRowOf(page, middle).waitFor({ state: 'detached' })
+  await restored([latest, oldest])
+  assert.equal(await activeRowOf(page, middle).count(), 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
 test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE restores the selection and tracks work', async () => {
   const { context, page, errors } = await site.open()
   await ensureProjects(page)
@@ -1225,11 +1257,12 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await shot(page, 'sidebar-short-window')
   await page.setViewportSize({ width: 1440, height: 900 })
 
-  // Of these idle sessions, only the current one reopens.
+  // Only the current chat reopens; the other idle rows return as summaries.
   await page.reload()
   assert.equal(await activeFileOf(page), files.at(-1))
+  for (const file of files) await activeRowOf(page, file).waitFor()
   const restored = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
-  assert.deepEqual(restored.filter(file => files.includes(file)), [files.at(-1)])
+  assert.deepEqual(restored.filter(file => files.includes(file)).sort(), [...files].sort())
   const view = async (file) => {
     await recentRowOf(page, file).getByTestId('session-entry').click()
     await activeRowOf(page, file).waitFor({ timeout: 10000 })

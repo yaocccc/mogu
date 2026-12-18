@@ -184,6 +184,9 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 	if m.toast.creationTab == t.id {
 		m.toast = toast{}
 	}
+	if t.unlisted() {
+		t.order = m.newOrder()
+	}
 	t.creating, t.explicit = true, true
 	if m.routes {
 		r, level := m.selectedRoute(t)
@@ -204,6 +207,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		return m.stopSession(info.Session, false)
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.staged = info.Session, info.LogicalID, "", "", staged{}
+	m.saveTab(t, info.Modified)
 	t.draftRoute = ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {

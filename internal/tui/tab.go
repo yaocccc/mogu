@@ -19,6 +19,11 @@ import (
 // unused draft never creates a session file. The snapshot is the daemon's;
 // everything else is local and survives reconnects.
 type tab struct {
+	activeHidden bool // retain the local tab and any unsent input, but omit its card
+	order        activeOrder
+	summary      *proto.SessionInfo // unopened card; nil for transcript tabs
+	cachedID     string
+	reminder     bool // transient question from a closed run
 	inlineDialog
 	logicalID, draftRoute, creationID, creationState string
 	pendingCreation                                  *toast // latest unseen creation notice, shown once on activation

@@ -307,8 +307,8 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	mustContain(t, m, "Old talk", "+ New session", "  Alpha", "? Beta")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, m.sideFocus, "tab did not focus sidebar")
-	// Focus starts on the current card; walk up past New session to RECENTS.
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyUp))
+	// The newest card is first, immediately below New session.
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &p)

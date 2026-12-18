@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -52,7 +53,6 @@ type daemonScope struct {
 	recent                    []proto.SessionSummary
 	recentPages               recentPager
 	running                   []proto.SessionInfo
-	liveOverflow              map[string]bool
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration
@@ -90,7 +90,7 @@ func (m *Model) currentScope() *daemonScope {
 		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
 		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
 		recent: m.recent, recentPages: m.recentPages, projects: m.projects, selected: m.selected,
-		running: m.running, liveOverflow: m.liveOverflow, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
+		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
 		historyOffset: m.side.historyOffset,
@@ -102,6 +102,10 @@ func (m *Model) parkScope() *daemonScope {
 	s := m.currentScope()
 	s.recentPages.cancel()
 	s.cards = make(map[*tab]parkedCard)
+	s.tabs = slices.Concat(s.tabs, m.summaries)
+	for _, t := range m.summaries {
+		s.cards[t] = m.summaryCard(*t.summary)
+	}
 	for _, t := range m.listedTabs() {
 		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: m.cardBackend(t), started: t.runStarted()}
 	}
@@ -110,12 +114,20 @@ func (m *Model) parkScope() *daemonScope {
 
 func (m *Model) loadScope(s *daemonScope) {
 	m.daemonURL, m.opts.DaemonLocal, m.info = s.url, s.local, s.info
-	m.tabs, m.cur = s.tabs, s.cur
+	m.tabs, m.summaries, m.cur = nil, nil, s.cur
+	for _, t := range s.tabs {
+		if t.summary != nil {
+			m.summaries = append(m.summaries, t)
+		} else {
+			m.tabs = append(m.tabs, t)
+		}
+	}
 	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = s.cwd, s.launchCwd, s.localCwd, s.needCwd
 	m.recent, m.recentPages = s.recent, s.recentPages
 	m.recentPages.cancel()
 	m.projects, m.selected = s.projects, s.selected
-	m.running, m.liveOverflow, m.dirs, m.skew = s.running, s.liveOverflow, s.dirs, s.skew
+	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
+	m.hidden = s.hidden
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
 	m.startup, m.startupHistory = s.startup, s.startupHistory
 	m.side.historyOffset = s.historyOffset

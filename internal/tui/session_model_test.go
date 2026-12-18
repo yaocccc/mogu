@@ -21,7 +21,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 	}
 	m.opts.Theme.Language = i18n.Chinese
 	m.cur = m.addTab(m.opts.Cwd)
-	info := proto.SessionInfo{Session: "h", LogicalID: "l", Cwd: "/mogu", Phase: proto.PhaseLive, BindingEpoch: 1,
+	info := proto.SessionInfo{Session: "h", LogicalID: "l", Cwd: "/mogu", Phase: proto.PhaseLive, Status: proto.StatusWorking, BindingEpoch: 1,
 		SelectedRoute: "cx", ActiveRoute: "cx", SelectedThinking: "high"}
 	m.acceptLive([]proto.SessionInfo{info})
 	require.That(t, m.cur.session == "", "startup selected a live session")
@@ -96,7 +96,7 @@ func TestStartupSessionModelSelectionChanged(t *testing.T) {
 func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	m, d := modelFixture(t)
 	m.logical, m.routes = true, true
-	info := proto.SessionInfo{Session: "first", LogicalID: "one", Cwd: "/mogu", Phase: proto.PhaseLive, SelectedRoute: "cx", SelectedThinking: "high"}
+	info := proto.SessionInfo{Session: "first", LogicalID: "one", Cwd: "/mogu", Phase: proto.PhaseLive, Status: proto.StatusWorking, SelectedRoute: "cx", SelectedThinking: "high"}
 	other := info
 	other.Session, other.LogicalID = "second", "two"
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {

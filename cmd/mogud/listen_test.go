@@ -94,6 +94,26 @@ func TestListenSeveralAddresses(t *testing.T) {
 	}
 	require.Thatf(t, (private != "") == strings.Contains(out.String(), "ws:// on a private network address"), "private note (private=%q):\n%s", private, out)
 	require.Thatf(t, private == "" || strings.HasPrefix(e.URLs[0], "ws://"+private+":"), "private listener %v", e.URLs)
+	require.Thatf(t, !strings.Contains(out.String(), "pluginHttpProxy"), "proxy note without the setting:\n%s", out)
+}
+
+// mogud.json's pluginHttpProxy is validated, reaches the daemon and is
+// announced at startup, because it moves the destination check to the proxy.
+func TestPluginHTTPProxySetting(t *testing.T) {
+	state := daemonHome(t)
+	write := func(value string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), []byte(`{"pluginHttpProxy":"`+value+`"}`), 0o600))
+	}
+	for _, bad := range []string{"127.0.0.1:7890", "ftp://127.0.0.1:7890", "http://127.0.0.1", "http://user:secret-pw@127.0.0.1:7890", "http://127.0.0.1:7890/?k=secret-pw"} {
+		write(bad)
+		_, err := daemon.LoadConfig(state)
+		require.Thatf(t, err != nil && strings.Contains(err.Error(), "must be an http") && !strings.Contains(err.Error(), "secret-pw"), "%q: %v", bad, err)
+	}
+	write("socks5://127.0.0.1:1080")
+	e, out := startDaemon(t, state, "--listen", "127.0.0.1:0")
+	health(t, e.URL)
+	require.Thatf(t, strings.Contains(out.String(), "plugin HTTP requests use the proxy at 127.0.0.1:1080 (pluginHttpProxy)"), "output lacks the proxy note:\n%s", out)
 }
 
 // privateHostIPv4 returns a private IPv4 address of this host, or "" (the

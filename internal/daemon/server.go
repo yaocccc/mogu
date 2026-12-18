@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/version"
@@ -61,6 +63,10 @@ type Config struct {
 	// temporary directory removed on Close.
 	StateDir string
 	Plugins  []string // explicitly enabled IDs in StateDir/plugins
+	// PluginHTTPProxy is mogud.json's pluginHttpProxy (notify.ParseProxy):
+	// the host's explicit proxy for plugin HTTP. Empty connects directly.
+	PluginHTTPProxy string
+	pluginProxy     *url.URL // PluginHTTPProxy, parsed by New
 }
 
 // DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
@@ -124,6 +130,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	cfg.ColdGrace = cmp.Or(cfg.ColdGrace, DefaultColdGrace)
 	var err error
+	if cfg.pluginProxy, err = notify.ParseProxy(cfg.PluginHTTPProxy); err != nil {
+		return nil, fmt.Errorf("pluginHttpProxy: %w", err)
+	}
 	if cfg.Cwd == "" {
 		cfg.Cwd, err = os.Getwd()
 		if err != nil {

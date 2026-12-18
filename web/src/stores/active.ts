@@ -1,10 +1,13 @@
 import { shallowReactive } from 'vue'
-import { Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
+import { activity, type ActiveCache, type ActiveLookup } from './activeCache'
+import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
 
 /** Background updates change sidebar summaries only, never foreground tabs. */
 export interface ParkedRow {
+  at?: number
+  live?: SessionInfo
   logicalId?: string
   session: string
   file: string
@@ -15,6 +18,7 @@ export interface ParkedRow {
 }
 
 export interface ParkedList {
+  cache: ActiveCache
   info: DaemonInfo
   projects: ProjectRef[]
   rows: ParkedRow[]
@@ -34,7 +38,11 @@ interface ActiveHost {
 // Page-only, in first successful connection order, regardless of focus.
 export const activeHosts = shallowReactive(new Map<string, ActiveHost>())
 export const workKey = (s: { logicalId?: string; file?: string; session: string }) => identity(s) || 'handle:' + s.session
-export const isLiveWork = (s?: { status?: SessionInfo['status'] } | null) => s?.status === Statuses.Working || s?.status === Statuses.Waiting
+export function workStatus(s?: { status?: SessionInfo['status']; phase?: string } | null) {
+  return s?.phase === Phases.Starting && s.status !== Statuses.Waiting ? Statuses.Working : s?.status
+}
+export const isLiveWork = (s?: { status?: SessionInfo['status']; phase?: string } | null) =>
+  workStatus(s) === Statuses.Working || s?.status === Statuses.Waiting
 
 export function liveTitle(s?: SessionInfo | null): string {
   return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
@@ -46,13 +54,14 @@ export function closeParked(list: ParkedList, row: ParkedRow) {
   if (list.viewed === key) list.viewed = ''
   if (isLiveWork(row)) list.dismissed.set(key, row.status!)
   list.rows = list.rows.filter(item => item !== row)
+  list.cache.sync(list.rows.filter(r => !list.dismissed.has(workKey(r))))
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
   if (info.startedAt && info.startedAt === list.info.startedAt && info.pid === list.info.pid) return
   // Never resolve an old handle against a restarted daemon.
   list.info = info
-  list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined }))
+  list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
   list.dismissed.clear()
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }
@@ -65,7 +74,7 @@ export function pruneDismissed(dismissed: ParkedList['dismissed'], live: Session
   for (const s of live) {
     const key = workKey(s)
     const last = dismissed.get(key) ?? dismissed.get('handle:' + s.session)
-    if (last && isLiveWork(s)) next.set(key, s.status === Statuses.Waiting ? last : s.status)
+    if (last && isLiveWork(s)) next.set(key, s.status === Statuses.Waiting ? last : Statuses.Working)
   }
   dismissed.clear()
   for (const [key, status] of next) dismissed.set(key, status)
@@ -80,11 +89,13 @@ export function showWork(s: SessionInfo, dismissed: ParkedList['dismissed']) {
 
 /** Follow new work just as in the foreground. Keep saved sessions in place
  * after completion, even if the daemon has released their temporary handle. */
-export function updateParked(list: ParkedList, live: SessionInfo[]) {
+export function updateParked(list: ParkedList, live: SessionInfo[], query: ActiveLookup, currentHost: () => boolean) {
   const current = new Map(live.map(s => [workKey(s), s]))
   // A brand-new handle may gain a file or logical ID during its first turn.
   // Only match by handle if the old row had no durable identity yet.
   const saved = new Map(live.filter(identity).map(s => ['handle:' + s.session, workKey(s)]))
+  const existing = new Set(list.rows.map(workKey))
+  const reminders = new Set(list.dismissed.keys())
   pruneDismissed(list.dismissed, live)
   const rows: ParkedRow[] = []
   function append(s?: SessionInfo, row?: ParkedRow) {
@@ -92,7 +103,9 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     rows.push({
       logicalId: s?.logicalId || row?.logicalId, file: s?.file || row?.file || '',
       session: s?.session || '', cwd: s?.cwd || row?.cwd || '',
-      title: liveTitle(s) || row?.title || '', status: s?.status,
+      title: liveTitle(s) || row?.title || '', status: workStatus(s),
+      at: activity(s) || row?.at || list.cache.time(s?.logicalId),
+      live: s && !identity(s) ? s : undefined,
       unread: !!row?.unread || (isLiveWork(row) && !isLiveWork(s)),
     })
   }
@@ -100,9 +113,25 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     const old = workKey(row)
     const key = saved.get(old) ?? old
     if (old === list.viewed) list.viewed = key
-    append(current.get(key), row)
+    if (old !== key && existing.has(key)) continue
+    const s = current.get(key)
+    if (!reminders.has(old) || (s && showWork(s, list.dismissed))) append(s, row)
     current.delete(key)
   }
+  const kept = rows.length
   for (const s of current.values()) if (showWork(s, list.dismissed)) append(s)
-  list.rows = rows
+  list.rows = [...rows.slice(kept), ...rows.slice(0, kept)]
+  const cache = list.cache
+  cache.sync(list.rows.filter(r => !list.dismissed.has(workKey(r))), live.flatMap(s => s.hidden && s.logicalId ? [s.logicalId] : []))
+  if (cache.started) return
+  cache.started = true
+  list.rows.sort((a, b) => (b.at || 0) - (a.at || 0))
+  if (!list.info.features?.includes('logicalSessionsV1')) return
+  const initial = new Map(list.rows.map(r => [workKey(r), r.at || 0]))
+  void cache.restore(query, currentHost).then(saved => {
+    if (!currentHost() || !saved.length) return
+    for (const r of saved) initial.set(workKey(r), r.at || 0)
+    list.rows = [...list.rows, ...saved].sort((a, b) =>
+      (initial.get(workKey(b)) ?? Infinity) - (initial.get(workKey(a)) ?? Infinity))
+  })
 }

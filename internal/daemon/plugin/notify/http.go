@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -30,12 +31,13 @@ const (
 // names its own URL. It never retries, persists or follows redirects, and
 // never returns a response body. A nil Dispatcher rejects posts.
 type Dispatcher struct {
-	ctx    context.Context
-	client *http.Client
-	owned  bool // the transport was created here and may be closed here
-	queue  chan request
-	wg     sync.WaitGroup
-	logf   func(string, ...any)
+	ctx     context.Context
+	client  *http.Client
+	owned   bool // the transport was created here and may be closed here
+	proxied bool // the host's proxy resolves and dials: only the URL is checked here
+	queue   chan request
+	wg      sync.WaitGroup
+	logf    func(string, ...any)
 }
 
 type request struct {
@@ -44,17 +46,20 @@ type request struct {
 }
 
 // New starts delivery workers bound to ctx. A nil transport uses a private
-// one that ignores proxy settings and refuses to connect to any address that
-// is not public, checked on the dialed IP so DNS cannot redirect a request
-// to the host's network. A non-nil transport (tests) is only borrowed and
-// skips that dial check; URLs are still validated.
-func New(ctx context.Context, transport http.RoundTripper) *Dispatcher {
+// one that ignores environment proxy settings. Without proxy it refuses to
+// connect to any address that is not public, checked on the dialed IP so DNS
+// cannot redirect a request to the host's network. With proxy (the host's
+// explicit choice, see ParseProxy) every request goes through it: the proxy
+// resolves and dials the destination, so that check is the proxy's to make.
+// A non-nil transport (tests) is only borrowed, ignores proxy and skips the
+// dial check. URLs are validated in every case.
+func New(ctx context.Context, transport http.RoundTripper, proxy *url.URL) *Dispatcher {
 	owned := transport == nil
 	if owned {
-		transport = newTransport()
+		transport = newTransport(proxy)
 	}
 	d := &Dispatcher{
-		ctx: ctx, owned: owned,
+		ctx: ctx, owned: owned, proxied: owned && proxy != nil,
 		client: &http.Client{Transport: transport, Timeout: timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		queue: make(chan request, queueSize), logf: log.Printf,
@@ -68,17 +73,61 @@ func New(ctx context.Context, transport http.RoundTripper) *Dispatcher {
 
 var errBlocked = errors.New("destination not allowed")
 
-func newTransport() *http.Transport {
+var errProxy = errors.New("proxy must be an http, https, socks5 or socks5h URL with a host and a port, without credentials, path or query")
+
+// ParseProxy checks the host's proxy for plugin HTTP: scheme, host and port
+// only. Credentials are not supported, and errors never quote the value. An
+// empty value means no proxy.
+func ParseProxy(raw string) (*url.URL, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > MaxURL || u.Opaque != "" || u.User != nil || u.Hostname() == "" ||
+		u.Path != "" && u.Path != "/" || strings.ContainsAny(raw, "?#") {
+		return nil, errProxy
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, errProxy
+	}
+	if n, err := strconv.Atoi(u.Port()); err != nil || n < 1 || n > 65535 {
+		return nil, errProxy
+	}
+	if _, _, err := net.SplitHostPort(u.Host); err != nil { // as the dialer will split it
+		return nil, errProxy
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+func newTransport(proxy *url.URL) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil // a proxy would dial on our behalf, bypassing the IP check
 	tr.MaxConnsPerHost = workers
-	dialer := &net.Dialer{Timeout: timeout, Control: func(_, address string, _ syscall.RawConn) error {
-		ap, err := netip.ParseAddrPort(address)
-		if err != nil || !publicAddr(ap.Addr()) {
-			return errBlocked
+	dialer := &net.Dialer{Timeout: timeout}
+	if proxy != nil {
+		// Only the proxy is dialed from here, and it may be on loopback or a
+		// private network. Never the environment's: NO_PROXY would dial
+		// destinations directly, without the check below.
+		tr.Proxy = http.ProxyURL(proxy)
+		if proxy.Scheme == "https" {
+			// CONNECT is written as HTTP/1.1 whatever the proxy's TLS
+			// negotiated, so offer nothing else: not HTTP/2, and not the ALPN
+			// list the clone inherited.
+			tr.Protocols = new(http.Protocols)
+			tr.Protocols.SetHTTP1(true)
+			tr.TLSClientConfig = nil
 		}
-		return nil
-	}}
+	} else {
+		tr.Proxy = nil // an environment proxy would dial on our behalf, bypassing the IP check
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil || !publicAddr(ap.Addr()) {
+				return errBlocked
+			}
+			return nil
+		}
+	}
 	tr.DialContext = dialer.DialContext
 	return tr
 }
@@ -86,7 +135,7 @@ func newTransport() *http.Transport {
 // Post reports whether the JSON body was queued for rawURL, not whether it
 // was delivered. Invalid URLs and bodies are rejected without logging.
 func (d *Dispatcher) Post(rawURL string, body []byte) bool {
-	if d == nil || d.ctx.Err() != nil || len(body) > MaxBody || !json.Valid(body) || CheckURL(rawURL) != nil {
+	if d == nil || d.ctx.Err() != nil || len(body) > MaxBody || !json.Valid(body) || checkURL(rawURL, d.proxied) != nil {
 		return false
 	}
 	select {
@@ -99,9 +148,15 @@ func (d *Dispatcher) Post(rawURL string, body []byte) bool {
 }
 
 // CheckURL accepts an absolute https URL of at most MaxURL bytes without
-// credentials or a fragment, whose host is a name other than localhost or a
-// public IP literal. Names are checked again on the dialed IP.
-func CheckURL(raw string) error {
+// credentials or a fragment, whose host is a public IP literal or a name
+// that is not localhost and does not end in a number. Names are checked
+// again on the dialed IP.
+func CheckURL(raw string) error { return checkURL(raw, false) }
+
+// checkURL is CheckURL. With proxied nothing checks the dialed IP, so the
+// host must also be ASCII: the HTTP client maps other characters to ASCII
+// (IDNA) after this check, which can spell localhost or an IP literal.
+func checkURL(raw string, proxied bool) error {
 	if len(raw) > MaxURL {
 		return errBlocked
 	}
@@ -110,8 +165,11 @@ func CheckURL(raw string) error {
 		strings.Contains(raw, "#") || u.Hostname() == "" {
 		return errBlocked
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errBlocked
+	}
+	if proxied && strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
 		return errBlocked
 	}
 	if port := u.Port(); port != "" {
@@ -119,10 +177,25 @@ func CheckURL(raw string) error {
 			return errBlocked
 		}
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && !publicAddr(ip) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !publicAddr(ip) {
+			return errBlocked
+		}
+	} else if numeric(host[strings.LastIndexByte(host, '.')+1:]) {
+		// 127.1, 2130706433 or 0x7f.0.0.1: no public name ends in a number,
+		// and some resolvers read these as IPv4 addresses.
 		return errBlocked
 	}
 	return nil
+}
+
+// numeric reports whether a lower-case host label is a decimal, octal or
+// hexadecimal number as inet_aton reads one.
+func numeric(label string) bool {
+	if hex, ok := strings.CutPrefix(label, "0x"); ok {
+		return strings.Trim(hex, "0123456789abcdef") == ""
+	}
+	return label != "" && strings.Trim(label, "0123456789") == ""
 }
 
 var nonPublic = func() []netip.Prefix {
@@ -196,6 +269,13 @@ func (d *Dispatcher) post(r request) error {
 		case errors.Is(err, errBlocked):
 			return errBlocked
 		case errors.As(err, &ue) && ue.Timeout():
+			if d.owned {
+				// The transport dials apart from the request and gives a SOCKS
+				// handshake no deadline. This also ends a dial nobody waits
+				// for, which would otherwise hold one of the destination's
+				// connections for as long as the proxy stays silent.
+				d.client.CloseIdleConnections()
+			}
 			return errors.New("request timed out")
 		default:
 			return errors.New("request failed")

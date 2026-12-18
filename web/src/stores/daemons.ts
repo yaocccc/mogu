@@ -12,6 +12,7 @@ import { attachClient, connect, connection, disconnect, newClient, normalizeURL,
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, newDraft, parkActive } from './sessions'
+import { ActiveCache } from './activeCache'
 import { activeHosts, checkInstance, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
@@ -454,7 +455,10 @@ function observe(id: string, startup = false) {
         sidebar.live = sessions
         sidebar.loaded = true
       }
-      if (feed.list) updateParked(feed.list, sessions)
+      const list = feed.list
+      if (list) updateParked(list, sessions,
+        logicalIds => c.call(Methods.SessionsList, { indexed: true, logicalIds }),
+        () => current() && c.state === 'open' && feed.list === list)
       Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
     }
     c.on(Events.SessionsLive, data => {
@@ -492,7 +496,7 @@ function observe(id: string, startup = false) {
       if (!current() || c.state !== 'open') return
       clearTimeout(timer)
       if (feed.list) checkInstance(feed.list, info)
-      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '', dismissed: new Map() })
+      else feed.list = shallowReactive<ParkedList>({ info, cache: new ActiveCache(url), projects: [], rows: [], viewed: '', dismissed: new Map() })
       known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
