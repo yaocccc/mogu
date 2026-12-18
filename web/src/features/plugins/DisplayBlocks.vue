@@ -61,9 +61,9 @@ function openTask(event: MouseEvent, row: DisplayRow) {
             <!-- On one line title and hint share the free space; the hint gives way first. -->
             <!-- The outer flex already contributes gap-x-2 before the stats. -->
             <span v-if="oneRow(row)" class="flex min-w-[40%] flex-1 items-baseline gap-x-[1ch] overflow-hidden whitespace-nowrap"
-              :class="hint(row) && !!row.meta?.length && '@sm:mr-[calc(3ch-0.5rem)]'">
+              :class="hint(row) && !!row.meta?.length && '@md:mr-[calc(3ch-0.5rem)]'">
               <span data-display-title class="min-w-0 truncate" :title="displayText(row.spans)"><PluginSpans :text="displayText(row.spans)" :spans="row.spans" /></span>
-              <span v-if="hint(row)" data-display-hint class="min-w-0 shrink-[1000] truncate text-muted @max-sm:hidden" :title="hint(row)"><PluginSpans :text="hint(row)" :spans="row.hint" /></span>
+              <span v-if="hint(row)" data-display-hint class="min-w-0 shrink-[1000] truncate text-muted @max-md:hidden" :title="hint(row)"><PluginSpans :text="hint(row)" :spans="row.hint" /></span>
             </span>
             <span v-else class="min-w-0 flex-1 whitespace-pre-wrap"><PluginSpans :text="content(displayText(row.spans))" :spans="row.spans" /><span v-if="hint(row)" data-display-hint class="ml-2 text-muted"><PluginSpans :text="hint(row)" :spans="row.hint" /></span></span>
             <span
@@ -72,7 +72,7 @@ function openTask(event: MouseEvent, row: DisplayRow) {
             ><PluginSpans :text="content(displayText(row.meta))" :spans="row.meta" /></span>
             <span v-if="splitTimer(row)" aria-hidden="true" class="-mx-1 shrink-0 text-caption text-dim">·</span>
             <DisplayTimer v-if="row.timer" :timer="row.timer" />
-            <Icon v-if="opens(row)" name="external" :size="12" class="shrink-0 text-accent" :title="t('Open sub-session', '打开子会话')" />
+            <Icon v-if="opens(row)" name="external" :size="12" class="shrink-0 text-accent" :class="oneRow(row) && 'mr-0.5'" :title="t('Open sub-session', '打开子会话')" />
             <span v-if="oneRow(row)" class="sr-only">{{ t('Open sub-session', '打开子会话') }}</span>
           </component>
           <DisplayBlocks v-if="row.blocks?.length" class="mt-1 pl-3" :blocks="row.blocks" :open-row="openRow" :compact="compact" :log="log" />

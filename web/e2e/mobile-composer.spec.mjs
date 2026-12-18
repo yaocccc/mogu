@@ -6,7 +6,7 @@
 // keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, closeSettings, multilineOffset, pairPage, send, shot } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, closeSettings, pairPage, send, shot } from './helpers.mjs'
 import { observeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -31,6 +31,13 @@ async function phone(width, locale = 'en-US', height = 844, onSocket) {
 }
 
 const box = (page, id) => page.getByTestId(id).boundingBox()
+async function assertTwoRows(page) {
+  const [input, attach, model, send] = await Promise.all(
+    ['composer-input', 'attach', 'model-button', 'send'].map(id => box(page, id)))
+  assert.ok(input.y + input.height <= Math.min(attach.y, model.y, send.y), 'editor above the toolbar')
+  assert.ok(input.x <= attach.x && input.x + input.width >= send.x + send.width, 'editor spans the toolbar')
+  assert.ok(attach.x + attach.width <= model.x && model.x + model.width <= send.x, 'separate touch targets')
+}
 const userTurns = (page, text) => page.getByText(text, { exact: true }).count()
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
@@ -47,24 +54,21 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
 
   const model = page.getByTestId('model-button')
-  const compactHeight = (await box(page, 'composer-box')).height
-  assert.ok(compactHeight === 46 && await model.isVisible(), 'unfocused composer takes one row')
+  const idleHeight = (await box(page, 'composer-box')).height
+  assert.equal(idleHeight, 90, 'phone editor and toolbar')
+  await assertTwoRows(page)
   assert.equal(await page.getByTestId('composer-status').count(), 0)
   assert.deepEqual(await model.evaluate(el => [el.offsetHeight, el.clientHeight, getComputedStyle(el).backgroundClip]),
-    [40, 34, 'padding-box'], 'compact model matches the visible send circle with a full touch target')
+    [40, 34, 'padding-box'], 'model matches the visible send circle with a full touch target')
   // The drawn corner radius (a radius larger than half the height is clipped).
   const corner = () => page.getByTestId('composer-box').evaluate(el => Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius), el.offsetHeight / 2))
   assert.equal(await corner(), 23)
-  // Focus puts the editor above the controls, even while it is empty.
   await input.tap()
-  const focusedHeight = (await box(page, 'composer-box')).height
-  assert.ok(focusedHeight > compactHeight, 'a focused phone composer takes two rows')
-  assert.equal(await corner(), 23, 'two rows keep the one-row corners')
-  assert.ok((await box(page, 'composer-input')).y + 24 <= (await box(page, 'attach')).y, 'the editor is above the controls')
-  assert.ok(await model.isVisible())
+  await assertTwoRows(page)
+  assert.equal((await box(page, 'composer-box')).height, idleHeight, 'focus keeps the same layout')
   // Return types a new line, nothing is sent.
   await input.fill('line one')
-  assert.equal((await box(page, 'composer-box')).height, focusedHeight)
+  assert.equal((await box(page, 'composer-box')).height, idleHeight)
   const sendY = (await box(page, 'send')).y
   await input.press('Enter')
   await input.pressSequentially('line two')
@@ -78,16 +82,16 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   }
 
   const expanded = (await box(page, 'composer-box')).height
-  assert.ok(expanded > compactHeight)
-  assert.ok(Math.abs(await multilineOffset(page)) <= 1, 'multiline caret aligns with the image icon')
+  assert.ok(expanded > idleHeight)
+  assert.equal(await corner(), 23, 'multiline drafts keep the same corners')
+  await assertExpandedInsets(page, 22, 7)
   assert.equal((await box(page, 'send')).y, sendY)
   assert.ok(await input.evaluate(el => el.scrollHeight === el.clientHeight && el.clientHeight >= 2 * parseFloat(getComputedStyle(el).lineHeight)))
   await input.blur()
-  assert.equal((await box(page, 'composer-box')).height, compactHeight, 'blur folds a multiline draft into one row')
+  assert.equal((await box(page, 'composer-box')).height, expanded, 'blur keeps a multiline draft expanded')
   assert.equal(await input.inputValue(), 'line one\nline two', 'blur keeps the draft')
-  assert.equal(await input.evaluate(el => el.scrollTop), 0, 'the folded draft shows its start')
-  assert.equal(await input.evaluate(el => el.clientHeight), 24, 'the folded editor shows exactly one line, none of the next')
-  assert.ok((await box(page, 'composer-input')).width >= 96 && await model.isVisible())
+  assert.ok(await input.evaluate(el => el.clientHeight >= 48 && el.scrollHeight === el.clientHeight))
+  await assertTwoRows(page)
 
   // Send without refocusing the input.
   assert.equal((await box(page, 'send')).width, 40)
@@ -97,8 +101,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.equal(await input.inputValue(), '')
 
-  // A running task: Stop is thumb sized and stops it. Send is tapped while
-  // the editor is focused: the fold on blur must not swallow the tap.
+  // Send with the editor focused. Stop stays thumb sized while the task runs.
   await input.fill('/mogu-slow')
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
@@ -150,9 +153,8 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await page.getByTestId('task-metrics').getAttribute('role'), 'status')
   assert.equal(await model.getByTestId('model-name').innerText(), 'fixture-model')
   assert.ok(await model.getByTestId('model-thinking').isVisible())
-  // Running and unfocused: still one row; the editor gives way to the model.
-  assert.equal((await box(page, 'composer-box')).height, compactHeight, 'a running phone composer stays one row')
-  assert.ok((await box(page, 'composer-input')).width >= 56)
+  await assertTwoRows(page)
+  assert.equal((await box(page, 'composer-box')).height, idleHeight, 'Stop fits the second row')
   const stop = await box(page, 'stop')
   const queuedSend = await box(page, 'send')
   assert.equal(stop.width, 40)
@@ -225,7 +227,7 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
   const input = page.getByTestId('composer-input')
   assert.equal(await input.getAttribute('placeholder'), '发送消息')
   await input.tap()
-  await input.fill('这个长句子无需手动换行也会自动折行并将输入区移到按钮上方。')
+  await input.fill('这个长句子无需手动换行也会自动折行，输入区始终位于按钮上方。')
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientHeight >= 48)
   await input.fill('你好\n第二行')
   const layout = await page.evaluate(() => {
@@ -244,8 +246,7 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
   assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
   await shot(page, 'mobile-composer-320-model')
 
-  // Running and unfocused at 320px: one row, the thinking level folds and the
-  // model name ellipsizes rather than wrapping; focus shows everything again.
+  // Even at 320px, the second row keeps the model and thinking level visible alongside Stop.
   await input.tap()
   await input.fill('/mogu-slow')
   await page.getByTestId('send').tap()
@@ -256,14 +257,14 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
     return { overflow: document.documentElement.scrollWidth - innerWidth, box: r('composer-box'), model: r('model-button'), input: r('composer-input'), stop: r('stop'), send: r('send') }
   })
   assert.ok(running.overflow <= 0, 'sideways scroll: ' + JSON.stringify(running))
-  assert.equal(running.box.height, 46, 'running at 320px stays one row: ' + JSON.stringify(running))
-  assert.ok(running.input.width >= 56 && running.model.width >= 60, JSON.stringify(running))
+  await assertTwoRows(page)
+  assert.equal(running.input.width, layout.input.width, 'Stop does not narrow the editor')
   assert.ok(running.model.right <= running.stop.left && running.send.right <= 320)
-  assert.equal(await page.getByTestId('model-thinking').isVisible(), false)
-  assert.equal(await page.getByTestId('model-name').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap')
+  assert.ok(await page.getByTestId('model-thinking').isVisible())
+  assert.ok(await page.getByTestId('model-name').evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth))
   await shot(page, 'mobile-composer-320-running')
   await input.tap()
-  assert.equal(await page.getByTestId('model-name').evaluate(el => el.scrollWidth <= el.clientWidth), true, 'focus shows the full name')
+  assert.equal((await box(page, 'composer-box')).height, running.box.height, 'focus keeps the running toolbar in place')
   assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
   await page.getByTestId('stop').tap()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
@@ -314,7 +315,13 @@ test('the same widths select the same layout with mouse and touch, including aft
       await page.getByTestId('composer-status').waitFor({ state: narrow ? 'detached' : 'attached', timeout: 5000 })
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       assert.ok(await page.getByTestId('model-button').isVisible(), label)
-      assert.equal((await box(page, 'composer-box')).height, 46, label)
+      if (narrow) await assertTwoRows(page)
+      else assert.equal((await box(page, 'composer-box')).height, 50, label)
+      const padding = await page.getByTestId('model-button').evaluate(el => {
+        const style = getComputedStyle(el)
+        return [style.paddingLeft, style.paddingRight]
+      })
+      assert.deepEqual(padding, narrow ? ['12px', '12px'] : ['10px', '10px'], label)
       assert.equal(await page.getByTestId('composer-status').count(), narrow ? 0 : 1, label)
       assert.equal(await page.getByTestId('footer-hint').count(), 0, label)
       assert.equal(await drawer.isVisible(), narrow, label)

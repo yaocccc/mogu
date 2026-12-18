@@ -9,6 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { browserFixture, installPlugins, send, sendSettled, shot, poll, Wire, newLiveSession } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture(() => installPlugins(['worker']))
 const workerCard = '[data-testid="tool-card"][data-tool="worker"]'
@@ -243,6 +244,43 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))
   await context.close()
+})
+
+test('a narrow grouped Worker aligns its header and task with adjacent tools', async t => {
+  const { context, page } = await site.open({ width: 474, height: 760 }, { locale: 'zh-CN' })
+  t.after(() => context.close())
+  await sendSettled(page, 'grouped tools')
+  const timer = { startedAt: 1000, finishedAt: 25000 }
+  await routeRPC(context, site.base, () => ({ response(f) {
+    if (!f.result?.meta || !Array.isArray(f.result.items)) return
+    f.result.itemBase = 0
+    f.result.items = [
+      { id: 'code', role: 'tool', toolName: 'codemode', hasResult: true },
+      { id: 'batch', role: 'tool', toolName: 'worker', running: true, estimatedTokens: 194, display: {
+        plugin: 'worker', expanded: true, title: [{ text: '1 review' }], timer,
+        blocks: [{ kind: 'list', rows: [{
+          spans: [{ text: '复审最终槽位顺序与旧草稿兼容性' }], marker: [{ text: '[loading]' }],
+          hint: [{ text: 'read prefs.ts' }], meta: [{ text: 'deep · 9 turns · ↑7K ↓1K' }],
+          timer, open: { kind: 'subsession', task: 0 },
+        }] }],
+      } },
+    ]
+    return f
+  } }))
+  await page.reload()
+  const card = page.locator(workerCard)
+  const row = card.locator('[data-display-row="line"]')
+  await row.waitFor({ timeout: 10000 })
+  const head = card.getByTestId('tool-head')
+  const tool = page.locator('[data-tool="codemode"]').getByTestId('tool-head')
+  const midY = async el => el.evaluate(e => { const r = e.getBoundingClientRect(); return r.y + r.height / 2 })
+  const left = async el => (await el.boundingBox()).x
+  assert.equal((await head.boundingBox()).height, (await tool.boundingBox()).height)
+  assert.equal(await midY(head.getByTestId('tool-summary')), await midY(head.getByText('24s', { exact: true })))
+  assert.equal(await left(head.getByTestId('tool-status')), await left(row.locator('[data-display-marker]')))
+  assert.equal(await left(head.getByTestId('tool-toggle')), await left(row.locator('[data-display-title]')))
+  assert.equal(await left(head.getByTestId('tool-view').locator('svg')), await left(row.locator(':scope > svg')))
+  assert.equal((await rowLayout(row)).hint, 0)
 })
 
 test('a card folded by hand while it runs stays folded', async () => {

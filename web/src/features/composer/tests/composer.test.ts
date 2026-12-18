@@ -1198,11 +1198,11 @@ describe('session.editor and the model panel', () => {
 })
 
 describe('route panel', () => {
-  it('shows the sanitized backend first, even on a compact single-backend draft', async () => {
+  it('shows the sanitized backend first, even on a single-backend draft', async () => {
     const env = await setup()
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
-    const w = mount(env.ModelControls, { props: { tab, compact: true, tight: true } })
+    const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
     const button = w.get('[data-testid=model-button]')
     expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
@@ -1212,8 +1212,6 @@ describe('route panel', () => {
     expect(label.text()).toBe('Team Codex')
     expect(button.element.firstElementChild).toBe(label.element)
     expect(button.attributes('aria-label')).toContain('Team Codex · m')
-    expect(label.classes()).toContain('truncate')
-    await w.setProps({ compact: false })
     expect(label.classes()).toContain('wrap-anywhere')
   })
 

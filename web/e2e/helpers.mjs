@@ -286,14 +286,25 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   return { context, page, errors }
 }
 
-/** Distance from the multiline text origin to the visible image glyph, not the touch target. */
-export async function multilineOffset(page) {
-  return page.getByTestId('composer-box').evaluate(box => {
+/** Measure text from the visible image glyph and controls from their hit targets. */
+export async function assertExpandedInsets(page, textInset, controlInset) {
+  const layout = await page.getByTestId('composer-box').evaluate(box => {
+    const outer = box.getBoundingClientRect()
     const input = box.querySelector('textarea')
+    const area = input.getBoundingClientRect()
+    const style = getComputedStyle(input)
     const image = box.querySelector('[data-testid="attach"] path')
-    const caret = input.getBoundingClientRect().left + parseFloat(getComputedStyle(input).paddingLeft)
-    return caret - image.getBoundingClientRect().left
+    const send = box.querySelector('[data-testid="send"]').getBoundingClientRect()
+    const caret = area.left + parseFloat(style.paddingLeft)
+    return {
+      offset: caret - image.getBoundingClientRect().left,
+      text: [caret - outer.left, outer.right - area.right + parseFloat(style.paddingRight)],
+      send: [outer.right - send.right, outer.bottom - send.bottom],
+    }
   })
+  assert.ok(Math.abs(layout.offset) <= 1, 'multiline text aligns with the image icon')
+  assert.deepEqual(layout.text, [textInset, textInset], 'matching left and right text insets')
+  assert.deepEqual(layout.send, [controlInset, controlInset], 'matching right and bottom Send insets')
 }
 
 /** send types a message into the composer and presses Enter. */
