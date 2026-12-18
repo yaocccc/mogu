@@ -798,6 +798,7 @@ type sessionCall struct {
 	proto.Frame
 	ref    proto.SessionRef
 	submit *proto.SubmitParams
+	gone   error // the reply if the session ends before the request is handled
 }
 
 func parseSessionCall(f proto.Frame) (sessionCall, error) {
@@ -880,6 +881,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	if routed {
 		gone = problem(proto.CodeNotFound, "session closed")
 	}
+	call.gone = gone
 	if h != nil && h.post(func() {
 		h.admit(p, call.ID, len(call.Params), gone, func() {
 			switch {

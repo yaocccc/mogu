@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,6 +114,39 @@ func InstallCheckpointFailure(s *Server) func() {
 	l := &checkpointFault{routeLedger: s.ledger}
 	s.ledger = l
 	return func() { l.armed.Store(true) }
+}
+
+type tailGate struct {
+	routeLedger
+	mu      sync.Mutex
+	held    chan struct{}
+	waiting chan struct{}
+}
+
+func (l *tailGate) CheckTail(ctx context.Context, id string) error {
+	l.mu.Lock()
+	held, waiting := l.held, l.waiting
+	l.mu.Unlock()
+	if held != nil {
+		waiting <- struct{}{}
+		<-held
+	}
+	return l.routeLedger.CheckTail(ctx, id)
+}
+
+// InstallTailGate returns a function that makes the tail checks from then on
+// wait, as a read of a slow index would. That function returns a channel that
+// reports each waiting check, and the release for all of them.
+func InstallTailGate(s *Server) func() (waiting <-chan struct{}, release func()) {
+	l := &tailGate{routeLedger: s.ledger}
+	s.ledger = l
+	return func() (<-chan struct{}, func()) {
+		held, waiting := make(chan struct{}), make(chan struct{}, 16)
+		l.mu.Lock()
+		l.held, l.waiting = held, waiting
+		l.mu.Unlock()
+		return waiting, sync.OnceFunc(func() { close(held) })
+	}
 }
 
 // DashboardScanner replaces the Dashboard's history scan.

@@ -13,13 +13,15 @@ import (
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
-// Durable write boundaries for routed submissions. Production always uses the
-// same catalog as discovery and reads. The subprocess test decorates these
-// calls, not the SQLite transactions or their outcomes.
+// Durable write boundaries for routed submissions, and the tail check before
+// a close, a resume or a handoff. Production always uses the same catalog as
+// discovery and reads. Tests decorate these calls, not the SQLite
+// transactions or their outcomes.
 type routeLedger interface {
 	AdvanceOperation(context.Context, string, string, string, string, string) (catalog.Operation, error)
 	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
 	Checkpoint(context.Context, catalog.Segment, catalog.Boundary, uint64) error
+	CheckTail(context.Context, string) error
 }
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,

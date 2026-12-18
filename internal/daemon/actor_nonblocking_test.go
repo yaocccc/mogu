@@ -54,6 +54,38 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 	require.That(t, w.snapshot(a.Session).Meta.Phase == proto.PhaseLive, "session did not restart for the waiting request")
 }
 
+// A request may need the index before it is admitted. While that read waits,
+// for a free connection or for the disk, the session actor used to wait with
+// it, and the next frame for that session then held the dispatcher.
+func TestSlowIndexReadKeepsOtherSessionsResponsive(t *testing.T) {
+	e := queueEdgeFixture(t)
+	hold := daemon.InstallTailGate(e.s)
+	a := e.warmPi(t, "warm", "warm")
+	b := e.newEdgeSession(e.pi, "other")
+	waiting, release := hold()
+	defer release()
+	closing := e.w.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session})
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the close never read the index")
+	}
+	behind := e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session})
+	late := time.AfterFunc(2*time.Second, release)
+	var other proto.Snapshot
+	e.w.mustWait(e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), &other)
+	require.That(t, late.Stop() && other.Meta.Phase == proto.PhaseLive, "another session waited for an index read")
+
+	// The frame that arrived during the read stays behind the close: neither
+	// is handled until the read returns. TestIndexReadOffTheActor has the order.
+	_, closed := e.w.replies[closing]
+	_, early := e.w.replies[behind]
+	require.That(t, !closed && !early, "a request did not wait for the index read", closed, early)
+	release()
+	e.w.mustWait(closing, nil)
+	e.w.mustWait(behind, nil)
+}
+
 // The index has one writer. While a write waits (here on a lock held by
 // another connection, in production on fsync), reads for other sessions used
 // to queue behind it on the same database connection.

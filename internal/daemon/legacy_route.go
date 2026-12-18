@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -32,9 +34,19 @@ func (h *handle) compatRequest(p *peer, f sessionCall) {
 		// A subscriber may still inspect the failure of its original pure Pi
 		// writer. Never start another writer from this recovery path.
 		if _, sub := h.subs[p]; (sub || h.routes.failedSetter == p) && h.phase == proto.PhaseFailed && h.routes.selected == "" && h.failure != "" {
-			ms, err := h.s.index.Members(p.ctx, h.logicalID)
-			v, ve := h.s.index.Get(p.ctx, h.logicalID)
-			if err == nil && ve == nil && !v.Hidden && v.SelectionVersion == 0 && len(ms) == 1 && h.s.legacyPath(ms[0]) == h.file {
+			id := h.logicalID
+			pure, ok := offActor(h, p, f, func() { h.compatRequest(p, f) }, func(ctx context.Context) []catalog.Member {
+				ms, err := h.s.index.Members(ctx, id)
+				v, ve := h.s.index.Get(ctx, id)
+				if err != nil || ve != nil || v.Hidden || v.SelectionVersion != 0 {
+					return nil
+				}
+				return ms
+			})
+			if !ok {
+				return
+			}
+			if len(pure) == 1 && h.s.legacyPath(pure[0]) == h.file {
 				if f.Method == proto.MethodSessionSubscribe {
 					h.request(p, f)
 					return

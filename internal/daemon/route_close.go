@@ -167,7 +167,7 @@ func (h *handle) forceClosePi(reply func(error)) {
 
 // Only a forced close can cancel queued submissions or interrupt a turn.
 // Even force must wait for a pending dispatch to reach its delivery boundary.
-func (h *handle) prepareRouteClose(ctx context.Context, force bool) error {
+func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 	r := &h.routes
 	if !force {
 		switch {
@@ -176,7 +176,7 @@ func (h *handle) prepareRouteClose(ctx context.Context, force bool) error {
 		case r.hasDebt():
 			return catalog.ErrUnresolved
 		case h.client != nil || r.writer != nil:
-			if err := h.s.index.CheckTail(ctx, h.logicalID); err != nil {
+			if err := tail(); err != nil {
 				return err
 			}
 		}
