@@ -172,7 +172,7 @@ MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 ```
 
-A protocol change must update `web/src/protocol/types.ts` in the same change; `npm test` fails when a Go method, event, error code or JSON field is missing there.
+A protocol change must update `web/src/protocol/types.ts` in the same change; `npm test` fails when a Go method, event, error code or JSON field is missing there, when an interface there has a field that its Go struct lacks, or when a field's type or optionality there differs from its Go definition. Deliberate differences are listed with their reasons in `web/tests/contract.test.ts`.
 
 ## Documentation
 
