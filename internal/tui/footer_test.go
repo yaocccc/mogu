@@ -123,7 +123,10 @@ func TestFastmodeOnRunningSession(t *testing.T) {
 	drain(t, m, event(m, proto.EventFastChanged, proto.FastState{Level: "normal", Levels: levels}))
 	tb := focusLive(t, m, d, "a")
 	// The session's own mode (not the daemon default) drives the footer.
-	mustContain(t, m, "gpt-x(medium x2.5)")
+	mustContain(t, m, "gpt-x medium x2.5")
+	// The multiplier means higher spend, so it carries the warning colour.
+	footer := m.inputFooter(tb, 100, 0)
+	require.That(t, strings.Contains(footer, paint("gpt-x", m.opts.Theme.Text)+paint(" medium", m.opts.Theme.Dim)+paint(" x2.5", m.opts.Theme.Warning)), footer)
 	press(t, m, key('l', tea.ModCtrl))
 	expect(t, d, proto.MethodSessionModels, nil)
 	mustContain(t, m, "Fastmode", "fast x2.5 ▾", "Thinking")
@@ -133,7 +136,7 @@ func TestFastmodeOnRunningSession(t *testing.T) {
 	expect(t, d, proto.MethodFastSet, &p)
 	require.That(t, p.Level == "ultrafast" && m.fast.Level == "ultrafast" && !(m.fastSetting), p, m.fast, m.fastSetting)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Fast = "ultrafast" })
-	mustContain(t, m, "gpt-x(medium x8)", "ultrafast x8 ▾")
+	mustContain(t, m, "gpt-x medium x8", "ultrafast x8 ▾")
 	// The Fastmode dropdown lists the labelled modes.
 	row := m.settingRect(tb, true)
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
@@ -141,7 +144,7 @@ func TestFastmodeOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
 	// normal has no footer suffix.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Fast = "normal" })
-	mustContain(t, m, "gpt-x(medium)")
+	mustContain(t, m, "gpt-x medium")
 	// Not an openai-codex model, or the extension is missing: no row.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Model = view.ModelInfo{ID: "fixture", Provider: "test"} })
 	press(t, m, key('l', tea.ModCtrl))
@@ -169,7 +172,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	drain(t, m, m.requestPreview("/project"))
 	expect(t, d, proto.MethodFastGet, nil)
 	expect(t, d, proto.MethodModelsPreview, nil)
-	mustContain(t, m, "gpt-x(high x2.5)")
+	mustContain(t, m, "gpt-x high x2.5")
 	press(t, m, key('l', tea.ModCtrl))
 	noQueuedRequest(t, d)
 	mustContain(t, m, "Fastmode", "fast x2.5 ▾", "▎ gpt-x")
@@ -197,7 +200,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	require.That(t, f.Method == proto.MethodFastSet && p.Level == "normal", f.Method, p)
 	noQueuedRequest(t, d) // nothing else: no session, no Pi
 	drain(t, m, event(m, proto.EventFastChanged, proto.FastState{Level: "ultrafast", Levels: levels}))
-	mustContain(t, m, "gpt-x(low x8)")
+	mustContain(t, m, "gpt-x low x8")
 }
 
 func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
@@ -213,7 +216,7 @@ func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
 	})
 	openPanel(t, m)
 	expect(t, d, proto.MethodModelsPreview, nil)
-	mustContain(t, m, "Fastmode", "fast x2.5", "gpt-x(high x2.5)")
+	mustContain(t, m, "Fastmode", "fast x2.5", "gpt-x high x2.5")
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
 	var p proto.FastSetParams
 	expect(t, d, proto.MethodFastSet, &p)

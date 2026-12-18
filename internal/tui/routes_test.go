@@ -297,17 +297,22 @@ func TestInputFooterBackend(t *testing.T) {
 		got := ansi.Strip(m.inputFooter(x, 80, 10))
 		require.Thatf(t, strings.HasSuffix(got, want) && m.lay.model.w == ansi.StringWidth(want), "footer: %q, model hit width %d, want %q", got, m.lay.model.w, want)
 	}
-	check("Codex · shared(high)")
+	check("Codex · shared high")
+	// Three levels of emphasis: the backend recedes, the model stands out and
+	// the thinking level is dimmer still.
+	th := m.opts.Theme
+	raw := m.inputFooter(x, 80, 10)
+	require.That(t, strings.Contains(raw, paint("Codex · ", th.Muted)+paint("shared", th.Text)+paint(" high", th.Dim)), raw)
 	m.chooseRoute(x, "B", "")
-	check("Pi · shared(high)")
+	check("Pi · shared high")
 	x.session, x.ready = "h", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", ActiveRoute: "A", SelectedRoute: "B", SelectedThinking: "high"}
-	check("Pi · shared(high)")
+	check("Pi · shared high")
 	rows[1].BackendName = ""
-	check("pi · shared(high)")
+	check("pi · shared high")
 	// A single backend needs no name: every model belongs to it.
 	m.previews[x.cwd].Routes = rows[1:]
-	check("shared(high)")
+	check("shared high")
 	m.previews[x.cwd].Routes = rows
 	rows[1].BackendName = "很长的后端名称"
 	for width := 12; width <= 60; width++ {
@@ -323,14 +328,14 @@ func TestRouteThinkingDraft(t *testing.T) {
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, DefaultRoute: "A", Thinking: "low"}
 	row := m.settingRow(x, false)
 	require.That(t, row.values[row.index] == "high" && row.labels[row.index] == "high", row)
-	mustContain(t, m, "main (cx) · shared(high)")
+	mustContain(t, m, "main (cx) · shared high")
 	m.routeLevel(x, "low")
 	m.chooseRoute(x, "B", "")
 	require.That(t, x.staged.thinking == "medium", x.staged)
 	m.routeThinking = nil // reload from tui.json
 	m.chooseRoute(x, "A", "")
 	require.That(t, x.staged.thinking == "low", x.staged)
-	mustContain(t, m, "main (cx) · shared(low)")
+	mustContain(t, m, "main (cx) · shared low")
 	rows[0].Thinking = []string{"xhigh"}
 	m.chooseRoute(x, "A", "")
 	require.That(t, x.staged.thinking == "xhigh", x.staged)
@@ -376,7 +381,7 @@ func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 	pv.Routes = rows
 	label := m.settingRow(x, false)
 	require.Thatf(t, label.index == -1 && label.enabled(), "borrowed ambiguous preview or disabled manual selection: %v", label)
-	require.That(t, !strings.Contains(screen(m), "shared(—)"), "empty thinking placeholder in footer")
+	require.That(t, !strings.Contains(screen(m), "shared —"), "empty thinking placeholder in footer")
 }
 
 func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {

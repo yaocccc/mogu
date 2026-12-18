@@ -44,7 +44,7 @@ type layout struct {
 	activityTip         popupGeom
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW int
-	model            hitRect // model(thinking) in the editor footer
+	model            hitRect // backend, model, thinking and Fastmode in the editor footer
 }
 
 const (
@@ -777,7 +777,9 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	if branch != "" {
 		budget -= ansi.StringWidth(branch) + 3
 	}
-	var right string
+	// The model stands out; its backend, thinking level and Fastmode
+	// multiplier each recede or warn in their own colour.
+	fast := ""
 	if budget >= 7 {
 		thinking = render.Truncate(thinking, min(8, max(1, budget/3)), "…")
 		// The Fastmode multiplier follows the level when it fits (pi-goui).
@@ -787,29 +789,31 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 				suffix = r.value
 			}
 			if suffix != "" && ansi.StringWidth(thinking)+ansi.StringWidth(suffix)+4 <= budget {
-				thinking = strings.TrimSpace(thinking + " " + suffix)
+				fast = " " + suffix
 			}
 		}
 		if thinking != "" {
-			thinking = "(" + thinking + ")"
+			thinking = " " + thinking
 		}
-		available := max(1, budget-ansi.StringWidth(thinking))
-		if backend != "" && ansi.StringWidth(backend)+min(8, ansi.StringWidth(model)) <= available {
-			model = backend + model
+		available := max(1, budget-ansi.StringWidth(thinking+fast))
+		if backend != "" && ansi.StringWidth(backend)+min(8, ansi.StringWidth(model)) > available {
+			backend = ""
 		}
-		right = render.Truncate(model, available, "…") + thinking
+		model = render.Truncate(model, available-ansi.StringWidth(backend), "…")
 	} else {
-		right = render.Truncate(model, budget, "…")
+		backend, thinking = "", ""
+		model = render.Truncate(model, budget, "…")
 	}
+	right := ansi.StringWidth(backend + model + thinking + fast)
 	left := paint(usage, th.Muted)
 	if usage != "" && branch != "" {
 		left += paint(" · ", th.Muted)
 	}
 	left += branch
-	x := max(0, width-ansi.StringWidth(right))
+	x := max(0, width-right)
 	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(left)))
-	m.lay.model = hitRect{x: 2 + x, y: y, w: ansi.StringWidth(right)}
-	return left + padding + paint(right, th.Text)
+	m.lay.model = hitRect{x: 2 + x, y: y, w: right}
+	return left + padding + paint(backend, th.Muted) + paint(model, th.Text) + paint(thinking, cmp.Or(th.Dim, th.Muted)) + paint(fast, th.Warning)
 }
 
 // workingText formats run metrics like pi-goui's workingState.formatLine.

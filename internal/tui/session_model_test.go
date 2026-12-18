@@ -48,7 +48,7 @@ func TestStartupSessionModel(t *testing.T) {
 	rows := append(routeRowsFixture(), proto.ModelRoute{RouteID: "cx", Model: "gpt-6.3-astra", Provider: "codex", Available: true})
 	m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: rows})}})
 	got := ansi.Strip(m.inputFooter(x, 100, 20))
-	require.That(t, strings.Contains(got, "gpt-6.3-astra(high)") && !(x.footer.pinned), got)
+	require.That(t, strings.Contains(got, "gpt-6.3-astra high") && !(x.footer.pinned), got)
 	require.That(t, m.activate(x) == nil && event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &x.snapshot.Meta}) == nil, "repeated lookup for known route")
 }
 
@@ -121,7 +121,7 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	drain(t, m, m.activate(m.byHandle(info.Session)))
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionModels, &ref)
-	require.That(t, ref.Session == info.Session && !m.cur.footer.pinned && strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra(high)"), "wrong startup model", ref)
+	require.That(t, ref.Session == info.Session && !m.cur.footer.pinned && strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra high"), "wrong startup model", ref)
 	noRequest(t, d)
 	drain(t, m, m.activate(m.byHandle(other.Session)))
 	expect(t, d, proto.MethodSessionModels, &ref)

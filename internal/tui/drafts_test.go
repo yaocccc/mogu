@@ -62,7 +62,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	press(t, m, key('n', tea.ModCtrl))
 	noRequest(t, d)
 	require.That(t, m.sid() == "" && m.cur.explicit && len(m.listedTabs()) == 1, "New session did not open a listed draft")
-	mustContain(t, m, "New session", "m1(medium)")
+	mustContain(t, m, "New session", "m1 medium")
 	// Ctrl+N again reuses the empty draft.
 	press(t, m, key('n', tea.ModCtrl))
 	require.That(t, len(m.tabs) == 1, "second New session added a tab")
@@ -72,15 +72,15 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	mustContain(t, m, "▎ m1", "m2", "Thinking")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	mustNotContain(t, m, "m2(medium)")
+	mustNotContain(t, m, "m2 medium")
 	require.That(t, slices.Equal(m.thinkingLevels(m.cur), []string{"off", "high"}), "carried m1's level into m2")
 	press(t, m, key(tea.KeyEscape))
 	mustNotContain(t, m, "▎ m1", "▎ m2")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
-	mustContain(t, m, "m2(off)")
+	mustContain(t, m, "m2 off")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
-	mustContain(t, m, "m2(high)")
+	mustContain(t, m, "m2 high")
 	// The first send creates the session with the staged settings, then
 	// subscribes and prompts, in that order. A second Enter meanwhile does
 	// not create another session.
@@ -139,17 +139,17 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 		return s, nil
 	})
 	tb := focusLive(t, m, d, "a")
-	mustContain(t, m, "hist(low)")
+	mustContain(t, m, "hist low")
 	press(t, m, key('l', tea.ModCtrl))
 	var pp proto.ModelsPreviewParams
 	f := nextOf(t, d, proto.MethodModelsPreview, proto.MethodSessionModels)
 	_ = json.Unmarshal(f.Params, &pp)
 	require.That(t, f.Method == proto.MethodModelsPreview && pp.File == "/sessions/a.jsonl", f.Method, pp)
 	press(t, m, key(tea.KeyEnter)) // m1 (the first) is staged
-	mustNotContain(t, m, "m1(low)")
+	mustNotContain(t, m, "m1 low")
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
-	mustContain(t, m, "m1(medium)")
+	mustContain(t, m, "m1 medium")
 	// Slash completion offers built-ins only while Pi is not running.
 	tb.commands = []proto.Command{{Name: "ext-only"}}
 	typeText(t, m, "/ext")

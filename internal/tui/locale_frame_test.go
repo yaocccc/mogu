@@ -33,7 +33,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	}{{i18n.Chinese, "给 pi 发消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Message pi…  /command  @file  ⏎ send  ^J newline"}} {
 		m.setLanguage(c.language)
 		f := footer()
-		require.Thatf(t, strings.HasPrefix(f, "main   ") && strings.HasSuffix(f, "   gpt-6-astra(high)") && !strings.Contains(f, "⏎"), "footer %q", f)
+		require.Thatf(t, strings.HasPrefix(f, "main   ") && strings.HasSuffix(f, "   gpt-6-astra high") && !strings.Contains(f, "⏎"), "footer %q", f)
 		tb.editor.SetValue("")
 		require.Thatf(t, strings.Contains(screen(m), c.hint) && tb.editor.Area.Placeholder == c.hint, "empty input lacks %q:\n%s", c.hint, screen(m))
 		tb.editor.SetValue("draft")

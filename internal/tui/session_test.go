@@ -20,7 +20,7 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	t1 := focusLive(t, m, d, "a")
 	t1.editor.SetValue("draft alpha")
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Deltas: []proto.ItemDelta{{Index: 0, ID: "block", Text: " continued"}}}))
-	mustContain(t, m, "Title a", "stream continued", "draft alpha", "fixture(medium)")
+	mustContain(t, m, "Title a", "stream continued", "draft alpha", "fixture medium")
 	focusLive(t, m, d, "b")
 	mustContain(t, m, "Title a", "Title b")
 	mustNotContain(t, m, "draft alpha")

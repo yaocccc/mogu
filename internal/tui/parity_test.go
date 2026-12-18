@@ -187,7 +187,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
-	require.Thatf(t, strings.HasPrefix(wide, "12.4% 124.2K/1M · main   ") && strings.HasSuffix(wide, "   gpt-6-astra(high)"), "wide footer: %q", wide)
+	require.Thatf(t, strings.HasPrefix(wide, "12.4% 124.2K/1M · main   ") && strings.HasSuffix(wide, "   gpt-6-astra high"), "wide footer: %q", wide)
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "发送", "换行"} {
 		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)
 	}
@@ -203,7 +203,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 		width         int
 		usage, branch bool
 		model         string
-	}{{86, true, true, "gpt-6-astra(high)"}, {40, true, false, "gpt-6-astra(high)"}, {30, false, true, "gpt-6-astra(high)"}, {20, false, false, "gpt-6-astra(high)"}, {10, false, false, "gpt-…(hi…)"}} {
+	}{{86, true, true, "gpt-6-astra high"}, {40, true, false, "gpt-6-astra high"}, {30, false, true, "gpt-6-astra high"}, {20, false, false, "gpt-6-astra high"}, {10, false, false, "gpt-6… hi…"}} {
 		f := footer(c.width)
 		require.Thatf(t, strings.Contains(f, "12.4%") == c.usage && strings.Contains(f, "main") == c.branch && strings.Contains(f, c.model), "width %d: %q", c.width, f)
 	}
@@ -492,7 +492,7 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		full := m.inputFooter(tab, 86, 9)
 		// Session state sits on the left, apart from the model on the right.
 		plain := ansi.Strip(full)
-		require.That(t, strings.Contains(plain, tc.want+"   ") && strings.HasSuffix(plain, "   fixture(medium)"), full)
+		require.That(t, strings.Contains(plain, tc.want+"   ") && strings.HasSuffix(plain, "   fixture medium"), full)
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("−3", m.opts.Theme.Error)), full)
 		}
