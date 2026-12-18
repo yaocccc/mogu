@@ -160,16 +160,19 @@ test('every theme: the main screen', async () => {
     await useTheme(page, id)
     const look = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement)
-      const cap = document.querySelector('[data-testid="project-button"] svg path, [data-testid="project-setup"] svg path')
+      const logo = document.querySelector('[data-testid="project-button"] svg use, [data-testid="project-setup"] svg use')
       const accent = document.createElement('span').style
       accent.color = s.getPropertyValue('--mg-accent').trim()
+      const icon = document.querySelector('link[rel="icon"]').href
       return {
         bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(),
-        scroll: s.getPropertyValue('--mg-scroll').trim(), cap: getComputedStyle(cap).fill, accent: accent.color,
+        scroll: s.getPropertyValue('--mg-scroll').trim(), logo: getComputedStyle(logo).fill, accent: accent.color,
+        drawn: logo.getBBox().width > 0, favicon: decodeURIComponent(icon).includes(s.getPropertyValue('--mg-accent').trim()),
       }
     })
     assert.ok(look.hl && look.scroll, id + ' tokens')
-    assert.equal(look.cap, look.accent, id + ' project logo follows the palette')
+    assert.ok(look.drawn && look.favicon, id + ' project mark and tinted favicon')
+    assert.equal(look.logo, look.accent, id + ' project logo follows the palette')
     backgrounds.add(look.bg)
     await shot(page, 'theme-' + id)
   }

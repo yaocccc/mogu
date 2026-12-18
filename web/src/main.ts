@@ -1,17 +1,27 @@
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
+import favicon from '../public/favicon.svg?raw'
 import './styles/main.css'
 import App from './shell/App.vue'
 import { installDaemonStore } from './stores/daemon'
 import { installDaemonsStore } from './stores/daemons'
 import { installSessionStore } from './stores/sessions'
 import { installWorkspaceStore } from './stores/workspace'
-import { loadUIPrefs } from './stores/ui'
+import { loadUIPrefs, ui } from './stores/ui'
 import { installFeatures } from './features'
 import { syncSweeps } from './lib/sweep'
 import { discardLegacyImageDatabase } from './features/composer/images'
 
 discardLegacyImageDatabase()
 loadUIPrefs()
+// The tab icon uses the same SVG as Logo.vue, but cannot inherit page colors.
+const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+if (icon) watch(() => ui.palette, () => {
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--mg-accent').trim()
+  if (/^#[\da-f]{6}$/i.test(accent)) {
+    icon.href = 'data:image/svg+xml,' + encodeURIComponent(favicon.replace(/fill="[^"]*"/, `fill="${accent}"`))
+  }
+}, { immediate: true })
+
 installDaemonStore()
 installDaemonsStore()
 installWorkspaceStore()
