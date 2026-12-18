@@ -8,7 +8,7 @@ import { Codes, Events, Methods } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Item, Patch, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { checkModelHost, chooseModel, noUsableModels } from '@/lib/i18nModels'
@@ -131,15 +131,11 @@ interface Runtime {
   inFlight?: Promise<Snapshot>
   recoverAfter?: number
   openToken: number
-  /**
-   * Absolute transcript end when the pending text was sent; -1 while
-   * unknown. Only a new user item (not prepended history) confirms delivery, so
-   * the message is never shown twice while the prompt reply is on its way;
-   * `delivered` then records that the text is in the session already.
-   */
   submittingId?: string
   receiptReads?: Map<string, number>
-  pendingFrom: number
+  // Only the legacy prompt RPC can claim a matching new user item. Model
+  // preparation and history prepends must never count as delivery.
+  prompt?: { session: string; from: number; text: string; images?: Image[] }
   delivered: boolean
   /** When the user last left this view (ms); 0 while viewed. */
   leftAt: number
@@ -150,7 +146,7 @@ const runtime = new Map<string, Runtime>()
 function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
-    r = { openToken: 0, pendingFrom: -1, delivered: false, leftAt: 0, calmSince: 0 }
+    r = { openToken: 0, delivered: false, leftAt: 0, calmSince: 0 }
     if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
       r.provisional = tab.receipt.operationId
     }
@@ -795,9 +791,26 @@ function lost(tab: Tab, quiet = false): void {
   }
 }
 
-function hasUserSince(snap: Snapshot, index: number): boolean {
+// Legacy Pi has no operation ID. Compare the visible body and attachments,
+// allowing Pi to trim input and append missing [imageN] references.
+function matchesPrompt(item: Item, { text, images }: NonNullable<Runtime['prompt']>) {
+  const attached = item.images ?? []
+  if (item.deferredBytes || attached.length !== (images?.length ?? 0)) return false
+  const actual = (item.text ?? '').trim()
+  if (actual !== text.trim()) {
+    if (!images) return false
+    const suffix = images.map((_, i) => `[image${i + 1}]`).filter(marker => !text.includes(marker)).join(' ')
+    if (!suffix || !actual.endsWith(suffix)) return false
+    const caption = actual.slice(0, -suffix.length)
+    if ((caption && !/\s$/.test(caption)) || caption.trimEnd() !== text.trim()) return false
+  }
+  return !images || images.every((img, i) => img.mimeType === attached[i]?.mimeType && img.data === attached[i]?.data)
+}
+
+function hasUserSince(snap: Snapshot, index: number, prompt?: Runtime['prompt']): boolean {
   for (let i = Math.max(0, index - (snap.itemBase ?? 0)); i < snap.items.length; i++) {
-    if (snap.items[i].role === 'user') return true
+    const item = snap.items[i]
+    if (item.role === 'user' && (!prompt || matchesPrompt(item, prompt))) return true
   }
   return false
 }
@@ -849,9 +862,8 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     r.calmSince = Date.now()
     queueSweep()
   }
-  if (!routed() && tab.pending && r.pendingFrom >= 0 && hasUserSince(snap, r.pendingFrom)) {
+  if (r.prompt && !r.delivered && r.prompt.session === tab.session && hasUserSince(snap, r.prompt.from, r.prompt)) {
     tab.pending = ''
-    r.pendingFrom = -1
     r.delivered = true
   }
 }
@@ -881,7 +893,7 @@ function restoreDraft(tab: Tab, text: string): void {
   tab.pending = ''
   tab.sending = false
   // Already in the transcript: restoring it would invite sending it twice.
-  if (rt(tab).delivered) return
+  if (rt(tab).delivered || !text) return
   tab.draft = tab.draft ? text + '\n' + tab.draft : text
 }
 
@@ -938,8 +950,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   tab.sending = true
   tab.pending = text
   tab.draft = ''
-  rt(tab).pendingFrom = tab.session ? transcriptEnd(tab.snapshot) : -1
-  rt(tab).delivered = false
+  const r = rt(tab)
+  r.delivered = false
   if (routed()) {
     // An idle next send shows its input until the native user item arrives.
     if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
@@ -971,7 +983,6 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
       await subscribeTab(tab)
       if (getTab(id)?.session !== session) return false
       if (tab.phase !== 'ready' || !isOpen()) throw localError(LocalCodes.NotConnected, 'subscription cancelled')
-      rt(tab).pendingFrom = transcriptEnd(tab.snapshot)
     } else {
       if (tab.staged.modelId) {
         await call(Methods.SessionSetModel, { session, provider: tab.staged.provider ?? '', id: tab.staged.modelId })
@@ -982,6 +993,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
         tab.staged = { ...tab.staged, thinking: undefined }
       }
     }
+    r.prompt = { session, from: transcriptEnd(tab.snapshot), text, images }
     await call(Methods.SessionPrompt, { session, text, images, behavior })
     const cur = getTab(id)
     if (cur) {
@@ -992,10 +1004,13 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   } catch (e) {
     const cur = getTab(id)
     if (!cur) return false
+    // An image-only prompt has no pending text. Remove its attachments
+    // only when the transcript has confirmed that exact body.
+    if (r.delivered) opts.onSubmit?.()
     sendFailed(cur, text, e, session ? 'send' : 'create')
     if (session && errorCode(e) === Codes.NotFound && cur.session === session) lost(cur, true)
     return false
-  }
+  } finally { r.prompt = undefined }
 }
 
 // Keep the same local tab (including edits and attachments). Reopen by ID

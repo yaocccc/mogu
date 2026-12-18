@@ -81,20 +81,27 @@ func fuzzyScore(value, query string) (int, bool) {
 
 // mention finds an @token ending at the caret (rune offsets).
 func mention(text string, cursor int) (start int, query string, ok bool) {
-	if !strings.Contains(text, "@") {
+	if cursor <= 0 || !strings.Contains(text, "@") {
 		return 0, "", false
 	}
-	r := []rune(text)
-	cursor = max(0, min(cursor, len(r)))
-	i := cursor
-	for i > 0 && !unicode.IsSpace(r[i-1]) {
-		i--
+	// Track the token in both bytes and runes without copying the draft.
+	begin, pos := -1, 0
+	for i, r := range text {
+		if pos == cursor {
+			text = text[:i]
+			break
+		}
+		if unicode.IsSpace(r) {
+			begin = -1
+		} else if begin < 0 {
+			begin, start = i, pos
+		}
+		pos++
 	}
-	// i == cursor: the caret sits before the token ("a |@b"), not in it.
-	if i >= cursor || r[i] != '@' {
+	if begin < 0 || text[begin] != '@' {
 		return 0, "", false
 	}
-	return i, string(r[i+1 : cursor]), true
+	return start, strings.Clone(text[begin+1:]), true
 }
 
 // updateCompletion recomputes the popup after the editor changed.
@@ -118,7 +125,7 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 			return m.loadCommands(t)
 		}
 	}
-	if start, query, ok := mention(value, cursor); ok {
+	if start, query, ok := mention(value, cursor); ok && m.conn != nil && (t.session != "" || t.draftOnly()) {
 		// Only the same mention in the same place may keep its answer.
 		same := t.comp.kind == '@' && t.comp.start == start && t.comp.scope == m.fileScope(t)
 		if same && t.comp.query == query {
@@ -128,7 +135,8 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 		m.popupVersion++ // model-wide, so a reset tab can never reuse a version
 		c := completion{kind: '@', start: start, end: cursor, query: query, version: m.popupVersion, scope: m.fileScope(t)}
 		if same {
-			c.items, c.files = t.comp.items, t.comp.files
+			// Only a complete answer can supply candidates for new input.
+			c.files = t.comp.files
 		}
 		if c.files.ok && strings.HasPrefix(query, c.files.query) {
 			c.items = m.fileItems(c.files.match(query))
@@ -300,7 +308,10 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 	case step != 0 && n > 0:
 		c.index = (c.index + step + n) % n
 		return nil, true
-	case (match("tui.input.tab") || match("tui.input.submit")) && n > 0:
+	case match("tui.input.tab") || match("tui.input.submit"):
+		if c.waiting {
+			return nil, true // Do not submit the draft or move focus while finding files.
+		}
 		item := c.items[min(c.index, n-1)]
 		// Enter on an already complete command submits it. Let slash handle
 		// an ambiguous or unloaded name instead of picking a fuzzy match.
@@ -324,7 +335,7 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 // acceptCompletion inserts the highlighted item (mouse or Tab).
 func (m *Model) acceptCompletion(t *tab) tea.Cmd {
 	c := &t.comp
-	if len(c.items) == 0 {
+	if len(c.items) == 0 || c.kind == '@' && c.scope != m.fileScope(t) {
 		return nil
 	}
 	item := c.items[min(max(0, c.index), len(c.items)-1)]

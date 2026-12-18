@@ -201,6 +201,9 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		t.file = meta.File
 	}
 	t.cwd = cmp.Or(meta.Cwd, t.cwd)
+	if t.comp.kind == '@' && t.comp.scope != m.fileScope(t) {
+		t.comp = completion{}
+	}
 	var receipts tea.Cmd
 	if metaReplaced {
 		receipts = m.reconcileOperations(t)

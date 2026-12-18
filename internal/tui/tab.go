@@ -130,7 +130,7 @@ type echo struct {
 	source      string // submitted session, retained for delayed queue cancellations
 	acceptedOp  string // accepted next input waiting for its native user item
 	text, draft string
-	from        int          // absolute transcript end when sent; later items are new
+	from        int          // absolute transcript end when sent, -1 during setup
 	images      []view.Image // attachments, numbered as in draft
 }
 
@@ -206,14 +206,19 @@ func (t *tab) settleEcho() {
 
 func (t *tab) echoDelivered() bool {
 	e, base := t.echo, t.snapshot.ItemBase
-	// The window moved past the send point: the message is no longer at its end.
-	if base > e.from {
+	if e.from < 0 {
+		return false
+	}
+	// A window reset alone cannot confirm an unacknowledged prompt.
+	if base > e.from && e.acceptedOp != "" {
 		return true
 	}
 	// Older pages and resubscriptions keep absolute indices below from. An
 	// accepted first message settles on any user item, as Codex may reformat it.
-	return slices.ContainsFunc(t.snapshot.Items[min(e.from-base, len(t.snapshot.Items)):], func(it view.Item) bool {
-		return it.Role == "user" && (strings.TrimSpace(it.Text) == e.text || e.from == 0 && e.acceptedOp != "")
+	start := min(max(0, e.from-base), len(t.snapshot.Items))
+	return slices.ContainsFunc(t.snapshot.Items[start:], func(it view.Item) bool {
+		return it.Role == "user" && (e.from == 0 && e.acceptedOp != "" ||
+			it.DeferredBytes == 0 && strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.images))
 	})
 }
 

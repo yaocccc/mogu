@@ -93,6 +93,19 @@ func childAccessCheck(t *testing.T, h *handle, q proto.WorkerTranscriptParams) f
 	}
 }
 
+func TestChildTranscriptEscapedRecordingID(t *testing.T) {
+	h, q := childFixture(t)
+	item := &h.state.Items[0]
+	escaped := strings.Replace(childID, "-", `\u002d`, 1)
+	item.Details = json.RawMessage(strings.Replace(string(item.Details), childID, escaped, 1))
+	check := childAccessCheck(t, h, q)
+	check(false)
+	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
+	check(true)
+	h.observeToolReports(item.ToolName, item.ToolID, nil)
+	check(false)
+}
+
 func TestChildTranscriptLiveCallIdentity(t *testing.T) {
 	fixture, q := childFixture(t)
 	h := newHandle(fixture.s, "", "/fixture")

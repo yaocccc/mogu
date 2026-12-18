@@ -104,9 +104,6 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	// Control characters in a name never reach the terminal.
 	line := SidebarFooterLine(SidebarContext{Connected: true, DaemonName: "a\x1b[2Jb"}, 27, theme)
 	require.Thatf(t, !strings.Contains(line, "\x1b[2J"), "unsanitized name: %q", line)
-	// A trailing Unicode Prepend character joins the space before the arrow.
-	line = SidebarFooterLine(SidebarContext{DaemonName: "a\u0600"}, 27, theme)
-	require.Thatf(t, ansi.StringWidth(ansi.Strip(line)) == 27, "grapheme changed footer width: %q", line)
 	// Both sidebar sides place the label at the content start.
 	for _, left := range []bool{true, false} {
 		ctx := SidebarContext{OnLeft: left, Connected: true, DaemonName: "cc", Usage: footerQuotas()}
@@ -114,6 +111,19 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 		start, _ := SidebarContentBounds(30, left)
 		got := ansi.Cut(rows[11], start, start+6)
 		require.Thatf(t, got == "● cc ›", "left=%v footer %q", left, rows[11])
+	}
+}
+
+func TestSidebarFooterSeparatorClusters(t *testing.T) {
+	for _, name := range []string{"a\u0600", "x\u0d4e", "\ufe0fa"} {
+		ctx := SidebarContext{DaemonName: name, Usage: []PlanQuota{{RemainingPercent: 50}}}
+		line := SidebarFooterLine(ctx, 27, testTheme())
+		label := "● " + name + " ›"
+		c := SidebarFooterCellsFor(27, ctx)
+		require.Thatf(t, ansi.StringWidth(line) == 27 && ansi.StringWidth(ansi.Strip(line)) == 27, "wrong footer width: %q", line)
+		require.Thatf(t, c.Daemon.End == ansi.StringWidth(label) && c.Usage.Start == c.Daemon.End+1, "misaligned targets: %+v", c)
+		rows := SidebarRows(nil, testTheme(), 30, 20, ctx)
+		require.Thatf(t, strings.Contains(ansi.Strip(rows[19]), "50%"), "clipped quota: %q", rows[19])
 	}
 }
 

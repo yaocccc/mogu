@@ -353,6 +353,10 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     assert.equal(await bolts.count(), 1)
     const bolt = await bolts.first().boundingBox()
     assert.equal(bolt.width, 12)
+    const backend = footer(page).getByTestId('model-backend')
+    assert.equal(await backend.innerText(), 'Codex')
+    const label = await backend.boundingBox()
+    assert.ok(label.width > 0 && label.x + label.width <= bolt.x)
     assert.doesNotMatch(await footer(page).innerText(), /·/)
     const color = id => page.getByTestId(id).evaluate(el => getComputedStyle(el).color)
     assert.notEqual(await color('model-name'), await color('model-thinking'))
@@ -413,7 +417,12 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
         await page.evaluate(() => document.activeElement?.blur())
         await page.waitForFunction(() => document.querySelector('[data-testid="composer-box"]').offsetHeight === 46)
         const name = page.getByTestId('model-name')
-        assert.ok(await name.evaluate(el => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth > el.clientWidth), 'ellipsized at ' + width)
+        assert.ok(await name.evaluate(el => getComputedStyle(el).whiteSpace === 'nowrap' && el.clientWidth >= 12 && el.scrollWidth > el.clientWidth), 'ellipsized at ' + width)
+        const backend = await footer(page).getByTestId('model-backend').evaluate(el => ({
+          text: el.textContent, width: el.clientWidth, full: el.scrollWidth,
+        }))
+        assert.equal(backend.text, 'Codex')
+        assert.ok(backend.width >= backend.full, 'backend hidden at ' + width + ': ' + JSON.stringify(backend))
         assert.ok(await footer(page).isVisible())
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scroll at ' + width)
         await page.getByTestId('composer-input').focus()
@@ -422,7 +431,7 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
       assert.equal(await page.getByTestId('model-name').innerText(), model)
       assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
       assert.equal(await footer(page).locator('svg').count(), 2)
-      const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-name', 'model-thinking', 'send'].every(id => {
+      const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-backend', 'model-name', 'model-thinking', 'send'].every(id => {
         const el = document.querySelector('[data-testid="' + id + '"]')
         const r = el.getBoundingClientRect()
         return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight

@@ -19,21 +19,40 @@ import (
 // glyph there, retaining the original source in the session projection.
 func visualWrap(s string, width int) []string {
 	width = max(1, width)
+	if len(s) <= width {
+		return strings.Split(s, "\n")
+	}
 	rows := strings.Split(ansi.Hardwrap(s, width, true), "\n")
-	for i, row := range rows {
-		if ansi.StringWidth(row) <= width {
-			continue
+	for _, row := range rows {
+		if ansi.StringWidth(row) > width {
+			return wrapClusters(s, width)
 		}
-		var out strings.Builder
-		g := uniseg.NewGraphemes(ansi.Strip(row))
-		for g.Next() {
-			part := Variant(g.Width() > width, "�", g.Str())
-			out.WriteString(part)
-		}
-		rows[i] = out.String()
 	}
 	return rows
 }
+
+// Retry from the original text. Hardwrap can insert a blank line before
+// an oversized glyph or undercount a cluster starting with ASCII (keycaps).
+func wrapClusters(s string, width int) []string {
+	var out strings.Builder
+	column := 0
+	for part, cells := range sequences(s) {
+		if cells > width {
+			part, cells = "�", 1
+		}
+		if column+cells > width {
+			out.WriteByte('\n')
+			column = 0
+		}
+		out.WriteString(part)
+		column += cells
+		if part == "\n" {
+			column = 0
+		}
+	}
+	return strings.Split(out.String(), "\n")
+}
+
 func visualDim(theme config.Theme) string {
 	return cmp.Or(theme.Dim, theme.Muted)
 }

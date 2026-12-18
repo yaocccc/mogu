@@ -153,7 +153,21 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			poll := func(id string) {
 				w.waitCompleted(t, &op, id, 5*time.Second, id+" settled")
 			}
+			syncBoth := func(id string, count int) bool {
+				for i, peer := range []*wire{w, other} {
+					peer.call("operations.get", map[string]string{"operationId": id}, &op)
+					require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "unverified prefix in patch")
+					follow(t, peer, []*proto.Snapshot{&a, &b}[i])
+				}
+				return a.Meta.MessageCount == count && b.Meta.MessageCount == count && reflect.DeepEqual(a.Items, b.Items)
+			}
 			poll("source")
+			if mode == "reserved_queue" {
+				// The operation can settle before the verified Codex history reaches either subscriber.
+				waitFor(t, 5*time.Second, "both subscribers receive verified source history", func() bool {
+					return syncBoth("source", 2)
+				})
+			}
 			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": a.Meta.SelectionVersion})
 			first := "first transfer"
 			if mode == "handled" {
@@ -167,14 +181,8 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				other.call("session.submit", req("next", pr, "queued message", "next", v), &op)
 				require.That(t, op.State == "queued", op)
 				other.fails(proto.CodeUnavailable, "session.submit", req("steer", pr, "not sent", "steer", v))
-				for i, peer := range []*wire{w, other} {
-					peer.call("operations.get", map[string]string{"operationId": "source"}, &op)
-					snap := []*proto.Snapshot{&a, &b}[i]
-					require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "unverified prefix in patch")
-					follow(t, peer, snap)
-					require.That(t, !strings.Contains(stringify(snap.Items), first), "unverified input visible before ACK")
-				}
-				require.That(t, reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 2, "subscriber divergence before switch")
+				require.That(t, syncBoth("source", 2), "subscriber divergence before switch")
+				require.That(t, !strings.Contains(stringify(a.Items), first), "unverified input visible before ACK")
 				require.NoError(t, os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
 			}
 			w.mustWait(id, &op)
@@ -247,15 +255,8 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				return
 			}
 			poll("next")
-			syncPeer := func(peer *wire, snap *proto.Snapshot) {
-				peer.call("operations.get", map[string]string{"operationId": "next"}, &op)
-				require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "prefix in patch")
-				follow(t, peer, snap)
-			}
 			waitFor(t, 5*time.Second, "two consistent subscribers", func() bool {
-				syncPeer(w, &a)
-				syncPeer(other, &b)
-				return reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 6 && b.Meta.MessageCount == 6
+				return syncBoth("next", 6)
 			})
 			gs, e := idx.Segments(t.Context(), lid)
 			require.NoError(t, e)

@@ -10,6 +10,17 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestVisualWrapWideClustersKeepStyles(t *testing.T) {
+	color := testTheme().Text
+	for _, text := range []string{"中", "👩🏽‍💻", "1️⃣"} {
+		rows := StyledLines(text, color, 1)
+		require.Thatf(t, len(rows) == 1 && rows[0] == paint("�", color), "extra row or lost SGR for %q: %q", text, rows)
+	}
+	rows := StyledLines("a1️⃣b", color, 2)
+	checkRowsWidth(t, rows, 2)
+	require.Thatf(t, ansi.Strip(strings.Join(rows, "\n")) == "a\n1️⃣\nb" && strings.Join(rows, "") == paint("a1️⃣b", color), "split a keycap: %q", rows)
+}
+
 func TestConversationDrilldownCompleteToolBodies(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"path": "large.go", "content": "FIRST_SOURCE\n" + strings.Repeat("var word = \"完整 👩‍💻\"\n", 100) + "LAST_SOURCE"})
 	items := []view.Item{

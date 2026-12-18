@@ -145,6 +145,18 @@ func TestGitLinesUnknownOnConflict(t *testing.T) {
 	require.Thatf(t, g != nil && g.Conflicts == 1 && !g.LinesKnown && g.AddedLines == 0 && g.DeletedLines == 0, "conflict %+v", g)
 	n := gitCommandCount(calls(), "diff")
 	require.Thatf(t, n == 0, "conflicted index ran %d diffs", n)
+
+	// The status cap may fall before the unmerged record. Query from a
+	// subdirectory to cover conflicts outside the selected project.
+	sub := filepath.Join(repo, "sub")
+	require.NoError(t, os.Mkdir(sub, 0700))
+	partial := &view.GitStatus{Truncated: true}
+	readGitLines(t.Context(), sub, partial)
+	require.Thatf(t, !partial.LinesKnown, "counted conflict markers: %+v", partial)
+
+	gitIn(t, repo, "add", "a.txt")
+	readGitLines(t.Context(), sub, partial)
+	require.Thatf(t, partial.LinesKnown && partial.AddedLines > 0, "missed complete diffs after resolution: %+v", partial)
 }
 
 func TestGitNumstatParsing(t *testing.T) {

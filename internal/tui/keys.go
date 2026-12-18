@@ -490,7 +490,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 		}
 	}
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, from: t.snapshot.ItemBase + len(t.snapshot.Items), images: images}
+	t.echo = &echo{text: text, draft: draft, from: -1, images: images}
 	t.setDraft("")
 	t.images = nil
 	t.recall = -1
@@ -515,6 +515,9 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	prompt := step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: draft}, params}
 	steps := m.stagedSteps(t)
+	if len(steps) == 0 {
+		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+	}
 	for i := range steps {
 		steps[i].r.draft = draft
 	}

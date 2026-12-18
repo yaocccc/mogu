@@ -154,7 +154,7 @@ watch(
       showFiles(key, cache.fuzzy ? rankFiles(cache.files, m.query) : filterFiles(cache.files, m.query))
       return
     }
-    files.value = { ...files.value, waiting: true }
+    files.value = { key, items: [], waiting: true }
     const timer = setTimeout(async () => {
       try {
         // An older daemon rejects a draft (no session): no completion then.
@@ -339,6 +339,11 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault()
       dismissed.value = text.value
       return
+    }
+    // Completion keys must not submit a partial path or move focus while
+    // the new query is in flight. Escape still dismisses the popup.
+    if (kind.value === 'file' && files.value.waiting && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
+      return e.preventDefault()
     }
     const item = items.value[selected.value] ?? items.value[0]
     if (item && (e.key === 'Tab' || enter)) {

@@ -773,19 +773,12 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		usage = label + " · "
 		budget -= ansi.StringWidth(usage)
 	}
-	branch := ""
-	if git := m.branch(t); git != nil && budget >= 20 {
-		name := line(git.Branch)
-		label := ansi.Truncate(name, min(24, budget/3), "…") + " · "
-		need := min(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
-		if name != "" && budget-ansi.StringWidth(label) >= need {
-			branch = label
-			budget -= ansi.StringWidth(branch)
-		}
-	}
+	need := min(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
+	branch := m.branchLabel(t, budget, need)
+	budget -= ansi.StringWidth(branch)
 	var right string
 	if budget >= 7 {
-		thinking = ansi.Truncate(thinking, min(8, max(1, budget/3)), "…")
+		thinking = render.Truncate(thinking, min(8, max(1, budget/3)), "…")
 		// The Fastmode multiplier follows the level when it fits (pi-goui).
 		if r, ok := m.fastRow(t); ok {
 			suffix := fastSuffix(r.value)
@@ -803,15 +796,15 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		if backend != "" && ansi.StringWidth(backend)+min(8, ansi.StringWidth(model)) <= available {
 			model = backend + model
 		}
-		right = ansi.Truncate(model, available, "…") + thinking
+		right = render.Truncate(model, available, "…") + thinking
 	} else {
-		right = ansi.Truncate(model, budget, "…")
+		right = render.Truncate(model, budget, "…")
 	}
 	x := width - ansi.StringWidth(usage+branch+right)
-	help = ansi.Truncate(help, max(0, x-1), "…")
+	help = render.Truncate(help, max(0, x-1), "…")
 	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(help)))
 	m.lay.model = hitRect{x: 2 + x + ansi.StringWidth(usage+branch), y: y, w: ansi.StringWidth(right)}
-	return paint(help+padding+usage+branch, th.Muted) + paint(right, th.Text)
+	return paint(help+padding+usage, th.Muted) + branch + paint(right, th.Text)
 }
 
 // workingText formats run metrics like pi-goui's workingState.formatLine.

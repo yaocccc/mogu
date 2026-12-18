@@ -217,7 +217,7 @@ func compactMeterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 			value += " " + paint(reset, t.Muted)
 		}
 		if room := w - ansi.StringWidth(value); room >= 2 {
-			label := ansi.Truncate(q.Label, room-1, "…")
+			label := fit(q.Label, room-1)
 			value = paint(label, t.Text) + strings.Repeat(" ", room-ansi.StringWidth(label)) + value
 		}
 		rows[i] = value
@@ -256,7 +256,7 @@ func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 			rows = append(rows, valueRow(item.label, strings.TrimSpace(item.share+" "+item.reset), w, t, shareColor)...)
 			continue
 		}
-		label := ansi.Truncate(item.label, labelWidth, "…")
+		label := fit(item.label, labelWidth)
 		filled := 0
 		if value > 0 {
 			filled = min(cells, max(1, int(math.Round(float64(cells)*min(100.0, value)/100))))

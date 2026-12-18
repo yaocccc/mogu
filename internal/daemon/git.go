@@ -27,7 +27,7 @@ const (
 	gitOutputLimit  = 256 << 10
 )
 
-// Line counts (Dashboard worktree card) are a separate, heavier query: they
+// Line counts (worktree card and branch labels) are a separate, heavier query: they
 // run only on request, never for SessionMeta.Git, and a finished result is
 // shared for gitLinesTTL across clients (at most gitLinesCacheMax entries).
 var (
@@ -70,8 +70,8 @@ func (s *Server) gitDirectory(cwd string) (string, error) {
 	return directory(filepath.Clean(cwd))
 }
 
-// gitStatusFor serves fs.git and session footers. Only the Dashboard
-// requests line counts, which share a short-lived cache.
+// gitStatusFor serves fs.git and session metadata. Clients can request
+// line counts through fs.git, sharing a short-lived cache.
 func (s *Server) gitStatusFor(cwd string, withLines bool, fn func(*view.GitStatus)) {
 	key := cwd
 	if withLines {
@@ -198,6 +198,14 @@ func readGitStatus(parent context.Context, cwd string, withLines bool) *view.Git
 func readGitLines(ctx context.Context, cwd string, info *view.GitStatus) {
 	if info.Conflicts > 0 {
 		return // an unmerged index has no single staged baseline
+	}
+	if info.Truncated {
+		// A conflict beyond the status cap can appear as ordinary added
+		// lines in numstat. Check the whole repo even from a subdirectory.
+		unmerged, cut, err := gitQuery(ctx, cwd, "ls-files", "--unmerged", "-z", "--", ":/")
+		if err != nil || cut || len(unmerged) != 0 {
+			return
+		}
 	}
 	var added, deleted int
 	for i, count := range [2]int{info.Staged, info.Modified} {

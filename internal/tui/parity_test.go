@@ -215,6 +215,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 
 func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	m, d := wideFixture(t)
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	d.on(proto.MethodFSGit, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.FSGitParams
 		_ = json.Unmarshal(f.Params, &p)
@@ -437,4 +438,124 @@ func TestPointerRecomputedAfterDisconnect(t *testing.T) {
 	// before any further mouse motion.
 	m.Update(wireMsg{gen: m.generation, closed: true})
 	require.Thatf(t, m.top() == nil && m.pointerShape == pointerText, "pointer %q after disconnect, popup %v", m.pointerShape, m.top() != nil)
+}
+
+func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
+	m, d := wideFixture(t)
+	onGit(d)
+	tab := focusLive(t, m, d, "a")
+	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
+	footer := func() string { return ansi.Strip(m.inputFooter(tab, 86, 0)) }
+	syncDashboard(t, m)
+	var query proto.FSGitParams
+	expect(t, d, proto.MethodFSGit, &query)
+	require.That(t, query.Cwd == tab.cwd && query.WithLines, query)
+	require.That(t, strings.Contains(footer(), "main +12 −3 · fixture(medium)"), footer())
+	require.That(t, !tab.snapshot.Meta.Git.LinesKnown, "modified session metadata")
+	syncDashboard(t, m)
+	noRequest(t, d)
+
+	// A new branch must not borrow totals for the previous checkout.
+	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "topic", Staged: 1}
+	require.That(t, !strings.Contains(footer(), "+12"), footer())
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, &query)
+	require.That(t, !strings.Contains(footer(), "+12"), "mismatched branch", footer())
+
+	// The session may be outside the selected project.
+	tab.cwd, tab.snapshot.Meta.Cwd = "/other", "/other"
+	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch", Modified: 1}
+	require.That(t, !strings.Contains(footer(), "+12"), "wrong cwd", footer())
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, &query)
+	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(footer(), "other-branch +12 −3"), query, footer())
+
+	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch"}
+	require.That(t, !strings.Contains(footer(), "+12"), "clean worktree kept old counts", footer())
+	syncDashboard(t, m)
+	noRequest(t, d)
+}
+
+func TestBranchLineCountsLayout(t *testing.T) {
+	m, d := wideFixture(t)
+	tab := focusLive(t, m, d, "a")
+	for _, tc := range []struct {
+		added, removed int
+		known          bool
+		want           string
+	}{
+		{12, 3, true, "main +12 −3 · "}, {1, 0, true, "main +1 · "},
+		{0, 1000, true, "main −1000 · "}, {0, 0, true, "main · "}, {12, 3, false, "main · "},
+	} {
+		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
+		full := m.inputFooter(tab, 86, 9)
+		require.That(t, strings.Contains(ansi.Strip(full), tc.want+"fixture(medium)"), full)
+		if tc.added == 12 && tc.known {
+			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("−3", m.opts.Theme.Error)), full)
+		}
+		for width := 10; width < 110; width++ {
+			footer := m.inputFooter(tab, width, 9)
+			require.Thatf(t, ansi.StringWidth(footer) == width, "width %d: %q", width, footer)
+			r := m.lay.model
+			require.That(t, r.x-2+r.w == width && !strings.Contains(ansi.Cut(footer, r.x-2, width), "−"), "Git overlaps model", width)
+		}
+	}
+}
+
+func TestBranchLineCountsShareDashboardRead(t *testing.T) {
+	m, d := wideFixture(t)
+	onGit(d)
+	drain(t, m, tea.Batch(m.requestGit(), m.ensureDashboard()))
+	var query proto.FSGitParams
+	expect(t, d, proto.MethodFSGit, &query)
+	require.That(t, query.WithLines, "plain and detailed queries were not merged")
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	footer := ansi.Strip(m.inputFooter(m.cur, 86, 0))
+	require.That(t, strings.Contains(footer, "main +12 −3"), footer)
+	syncDashboard(t, m)
+	noRequest(t, d)
+
+	// The same daemon can change branches while we are disconnected.
+	m.generation++
+	cmd := m.ensureDashboard()
+	require.That(t, m.footerGit(m.cur) == nil, "old worktree after reconnect")
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodFSGit, nil)
+	require.That(t, m.footerGit(m.cur).AddedLines == 12)
+}
+
+func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
+	m, d := wideFixture(t)
+	onGit(d)
+	syncDashboard(t, m)
+	require.That(t, m.footerGit(m.cur).AddedLines == 12)
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
+	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
+		return proto.FSGitResult{Git: &view.GitStatus{Branch: "topic"}}, nil
+	})
+	drain(t, m, m.setProject("/other"))
+	drain(t, m, m.setProject("/project"))
+	g := m.footerGit(m.cur)
+	require.That(t, g != nil && g.Branch == "topic" && g.AddedLines == 0, g)
+}
+
+func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
+	m, d := wideFixture(t)
+	onGit(d)
+	tab := focusLive(t, m, d, "a")
+	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
+	tab.snapshot.Meta.Busy = true
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, nil)
+	tab.snapshot.Meta.Busy = false
+	// The run ended before the query throttle expired. Only one wake is
+	// needed, even when more changes arrive before the follow-up read.
+	require.That(t, m.ensureDashboard() != nil && m.dash.gitWake)
+	tab.snapshot.Meta.Git.Modified++
+	require.That(t, m.ensureDashboard() == nil)
+	noRequest(t, d)
+	m.dash.gitChecked = time.Now().Add(-worktreeEvery)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, nil)
+	require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
 }

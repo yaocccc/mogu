@@ -206,6 +206,16 @@ func sequences(row string) iter.Seq2[string, int] {
 	return func(yield func(string, int) bool) {
 		var state byte
 		for len(row) > 0 {
+			// DecodeSequence treats printable ASCII as a complete cell,
+			// even if a variation selector or combining mark follows.
+			if state == 0 && len(row) > 1 && row[0] >= ' ' && row[0] < 0x7f && row[1] >= utf8.RuneSelf {
+				part, cells := ansi.FirstGraphemeCluster(row, ansi.GraphemeWidth)
+				if !yield(part, cells) {
+					return
+				}
+				row = row[len(part):]
+				continue
+			}
 			s, cells, n, next := ansi.DecodeSequence(row, state, nil)
 			if !yield(s, cells) {
 				return
@@ -257,12 +267,46 @@ func oneLine(s string) string {
 	}
 	return strings.Join(strings.Fields(s), " ")
 }
-func fit(s string, width int) string {
+func fit(s string, width int) string { return Truncate(s, width, "…") }
+
+// Truncate clips a sanitized row without splitting grapheme clusters, including
+// keycaps starting with ASCII. Preserve style resets after the clipped text.
+func Truncate(s string, width int, tail string) string {
 	if width <= 0 {
 		return ""
 	}
-	return ansi.Truncate(s, width, "…")
+	if len(s) <= width {
+		return s
+	}
+	tailWidth := ansi.StringWidth(tail)
+	end, used, cut := 0, 0, 0
+	for part, cells := range sequences(s) {
+		end += len(part)
+		used += cells
+		if used <= width-tailWidth {
+			cut = end
+		}
+		if used > width {
+			if tailWidth > width {
+				return ""
+			}
+			if !strings.Contains(s[cut:], "\x1b") {
+				return s[:cut] + tail
+			}
+			var out strings.Builder
+			out.WriteString(s[:cut])
+			out.WriteString(tail)
+			for seq := range sequences(s[cut:]) {
+				if seq[0] == '\x1b' {
+					out.WriteString(seq)
+				}
+			}
+			return out.String()
+		}
+	}
+	return s
 }
+
 func lines(s string) []string {
 	if s == "" {
 		return nil

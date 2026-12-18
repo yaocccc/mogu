@@ -237,7 +237,8 @@ func (v *sidebarView) project() {
 	label := title(fit(name, remaining-1))
 	v.rows = append(v.rows, v.cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, v.theme.Dim)))
 	if v.ctx.ProjectCwd != "" {
-		v.rows = append(v.rows, v.cell(paint(oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home)), v.theme.Dim)))
+		path := oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home))
+		v.rows = append(v.rows, v.cell(paint(fit(path, v.inner), v.theme.Dim)))
 	}
 }
 
@@ -452,13 +453,13 @@ func footerLayout(inner int, quotas []PlanQuota, more bool, names ...string) (Si
 			room -= 1 + min(ansi.StringWidth(footerMore), max(0, room-1))
 		}
 		if name != "" && room >= 2 { // " " plus at least one cell of name
-			name = ansi.Truncate(name, room-1, "…")
+			name = strings.TrimPrefix(fit(" "+name, room), " ")
 		} else {
 			name = ""
 		}
 		w := 3
 		if name != "" {
-			w += 1 + ansi.StringWidth(name)
+			w = 2 + ansi.StringWidth(" "+name+" ")
 		}
 		c.Daemon = FooterRange{0, w}
 		if usage && inner-(w+1) > 0 {
@@ -481,11 +482,17 @@ func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 	}
 	dot := Variant(ctx.Connected, t.Success, t.Error)
 	daemon := paint(footerDaemonDot, dot)
-	if c.Daemon.End-c.Daemon.Start >= 3 {
-		if name != "" {
-			daemon += " " + paint(name, t.Text)
+	if c.Daemon.End >= 3 {
+		switch {
+		case name == "":
+			daemon += " "
+		case c.Daemon.End == 4+ansi.StringWidth(name):
+			daemon += " " + paint(name, t.Text) + " "
+		default:
+			// An SGR inside a cluster spanning a separator changes its width.
+			daemon += paint(" "+name+" ", t.Text)
 		}
-		daemon += " " + paint(footerDaemonArrow, t.Muted)
+		daemon += paint(footerDaemonArrow, t.Muted)
 	}
 	var usage string
 	if !c.Usage.Empty() {
@@ -495,6 +502,6 @@ func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 			usage = PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		}
 	}
-	padding := inner - ansi.StringWidth(ansi.Strip(daemon)) - ansi.StringWidth(usage)
+	padding := inner - c.Daemon.End - ansi.StringWidth(usage)
 	return daemon + strings.Repeat(" ", max(0, padding)) + usage
 }

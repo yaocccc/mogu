@@ -314,3 +314,53 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	expect(t, d, proto.MethodSessionOpen, &p)
 	require.That(t, p.File == "/sessions/old.jsonl", p)
 }
+
+func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
+	for _, scenario := range []string{"window", "staged", "images"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, d := modelFixture(t)
+			tb := focusLive(t, m, d, "a")
+			draft := "hello [image1]"
+			tb.editor.SetValue(draft)
+			tb.images = []view.Image{imgA}
+			if scenario == "staged" {
+				tb.staged.thinking = "low"
+			}
+			_ = m.send(false) // no prompt can have reached the daemon yet
+			other := view.Item{ID: "other", Role: "user", Text: draft, Images: []view.Image{imgA}}
+			switch scenario {
+			case "window":
+				tb.snapshot.ItemBase = 9
+				other.Text = "another client"
+			case "images":
+				other.Images = []view.Image{imgB}
+			}
+			tb.snapshot.Items = append(tb.snapshot.Items, other)
+			tb.settleEcho()
+			m.dropConnection()
+			require.That(t, len(tb.uncertain) == 1, "lost the unconfirmed prompt")
+			for id := range tb.uncertain {
+				m.recoverInput(tb, id)
+			}
+			require.That(t, tb.editor.Value() == draft && slices.Equal(tb.images, []view.Image{imgA}))
+		})
+	}
+}
+
+func TestEchoStartsAfterStagedReplies(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.staged = staged{model: view.ModelInfo{ID: "m"}, thinking: "low"}
+	tb.setDraft("hello")
+	_ = m.send(false)
+	for _, method := range []string{proto.MethodSessionSetModel, proto.MethodSessionSetThinking} {
+		tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
+		_, err := m.succeeded(request{method: method, action: actApplyStaged}, tb, nil, false)
+		require.NoError(t, err)
+		tb.settleEcho()
+		require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
+	}
+	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
+	tb.settleEcho()
+	require.That(t, tb.echo == nil, "the prompt did not settle after setup")
+}

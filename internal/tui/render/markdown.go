@@ -189,7 +189,7 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 	if r.width >= 6 {
 		label := "···"
 		if lang != "" {
-			label += " " + ansi.Truncate(lang, min(20, r.width-4), "…")
+			label += " " + fit(lang, min(20, r.width-4))
 		}
 		body.rows = append(body.rows, paint(label, r.theme.Muted))
 	}

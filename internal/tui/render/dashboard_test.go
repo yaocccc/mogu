@@ -327,3 +327,32 @@ func TestDashboardTokenRailAndCoverage(t *testing.T) {
 		checkRowsWidth(t, d.tokenWidget(w, testTheme()).rows, w)
 	}
 }
+
+func TestDashboardKeycapLabels(t *testing.T) {
+	label := strings.Repeat("1️⃣", 24)
+	quotas := []PlanQuota{{Label: label, RemainingPercent: 45}}
+	theme := testTheme()
+	for _, tc := range []struct {
+		name string
+		rows func(int) []string
+	}{
+		{"project", func(w int) []string {
+			return projectDistribution([]view.ActivityCount{{Name: label, Count: 1}}, w, theme).rows
+		}},
+		{"meter", func(w int) []string { return meterRows(quotas, w, theme) }},
+		{"compact", func(w int) []string { return compactMeterRows(quotas, w, theme) }},
+		{"action", func(w int) []string {
+			rows, _ := pluginActionRows("card", view.PluginAction{ID: "open", Label: "Open", Text: label}, w, theme, true)
+			return rows
+		}},
+		{"welcome", func(w int) []string { return (Dashboard{Welcome: &label}).Document(w, 24, theme).Rows }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for w := 16; w <= 48; w++ {
+				for _, row := range tc.rows(w) {
+					require.Thatf(t, ansi.StringWidth(row) <= w, "overflow at %d: %q", w, row)
+				}
+			}
+		})
+	}
+}
