@@ -174,7 +174,7 @@ type Model struct {
 	width, height int
 	lay           layout
 	imageLayer    *imageLayer
-	imageHover    *imageHover
+	preview       *imagePreview
 	kittyQueryID  int
 	kitty         *kittyPreview
 	// pointerShape is the last OSC 22 shape sent; empty before any.
@@ -380,6 +380,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
+	if m.imageVisible() && m.imageInput(msg) {
+		return nil
+	}
 	if m.terminalVisible() {
 		if cmd, handled := m.terminalInput(msg); handled {
 			return cmd
@@ -400,7 +403,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()), m.trackImageHover(msg))
+	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {

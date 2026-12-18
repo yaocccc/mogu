@@ -3,19 +3,24 @@ package tui
 import (
 	"io"
 	"math/rand/v2"
+	"path"
+	"slices"
 	"sort"
-	"time"
+	"strconv"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// EnableImageHover arranges a single graphics query at startup. Until a
+// EnableImagePreview arranges a single graphics query at startup. Until a
 // matching OK arrives, the optional X11 helper remains the fallback.
-func (m *Model) EnableImageHover(out io.Writer) func() {
+func (m *Model) EnableImagePreview(out io.Writer) func() {
 	m.kittyQueryID = 1 + rand.IntN(1<<30)
 	m.imageLayer = newImageLayer()
 	return func() {
@@ -23,7 +28,7 @@ func (m *Model) EnableImageHover(out io.Writer) func() {
 		if k := m.kitty; k != nil && k.done != nil {
 			_, _ = io.WriteString(out, kittyDelete(k.id))
 		}
-		m.hideImageHover()
+		m.closeImage()
 		m.imageLayer.close()
 	}
 }
@@ -34,20 +39,90 @@ type kittyPreview struct {
 	cell uv.CellSizeEvent
 }
 
-type kittyReady struct {
-	hover *imageHover
-	data  string
+// A fresh identity per click ties both the daemon reply and async encoding
+// to this one window, even if the same path is opened again.
+type imagePreview struct {
+	tab      int
+	title    string
+	fetching bool
+	box      imagePlacement
+	failed   bool
 }
 
-// Each entry has a new identity so a late timer cannot reopen a preview,
-// even when the mouse leaves and then returns to the very same marker.
-type imageHover struct {
-	tab  int
-	link render.ImageLink
-	box  imagePlacement
+type imageReady struct {
+	preview *imagePreview
+	data    string // Kitty command, empty for the helper
+	image   view.Image
+	valid   bool
 }
 
-func (m *Model) trackImageHover(msg tea.Msg) tea.Cmd {
+func (m *Model) canPreviewImage(x, y int, file bool) bool {
+	if m.width < 10 || m.height < 8 || (m.kitty == nil && !m.imageLayer.available()) {
+		return false
+	}
+	if _, _, ok := m.transcriptCell(x, y, true); !ok {
+		return false
+	}
+	return !file || m.conn != nil && m.cur.ready && m.cur.session != "" && slices.Contains(m.info.Features, proto.FeatureFilePreview)
+}
+
+func (m *Model) attachmentAt(x, y int) (render.ImageLink, bool) {
+	col, row, ok := m.transcriptCell(x, y, false)
+	if !ok {
+		return render.ImageLink{}, false
+	}
+	links := m.cur.doc.ImageLinks
+	i := sort.Search(len(links), func(i int) bool {
+		return links[i].Row > row || links[i].Row == row && links[i].End > col
+	})
+	if i == len(links) || links[i].Row != row || links[i].Start > col {
+		return render.ImageLink{}, false
+	}
+	return links[i], true
+}
+
+func (m *Model) openImage(x, y int, link render.ImageLink, file string) tea.Cmd {
+	if !m.canPreviewImage(x, y, file != "") {
+		return nil
+	}
+	// Reserve a border on every side and one row for the close hint.
+	w, h := m.width*4/5, m.height*4/5
+	t := m.cur
+	p := &imagePreview{tab: t.id, box: imagePlacement{
+		X: (m.width-w)/2 + 1, Y: (m.height-h)/2 + 1, Width: w - 2, Height: h - 3,
+	}}
+	m.preview = p
+	if file != "" {
+		p.title = path.Base(file)
+		p.fetching = true
+		epoch := t.epoch
+		return m.call(request{method: proto.MethodFSPreview, tab: t.id, session: t.session, preview: p},
+			proto.FSPreviewParams{Session: t.session, BindingEpoch: &epoch, Path: file})
+	}
+	p.title = "image" + strconv.Itoa(link.ImageIndex+1)
+	return m.prepareImage(t.attachment(link))
+}
+
+// Keep validation and encoding off the event loop. Neither backend sees a
+// daemon path: only the bytes returned by fs.preview or a saved attachment.
+func (m *Model) prepareImage(img view.Image) tea.Cmd {
+	p := m.preview
+	box := p.box
+	box.Image = img
+	if k := m.kitty; k != nil {
+		k.id++
+		id, cell := k.id, k.cell
+		return func() tea.Msg {
+			data := kittyDraw(id, box, cell)
+			return imageReady{p, data, img, data != ""}
+		}
+	}
+	return func() tea.Msg {
+		return imageReady{preview: p, image: img, valid: previewImageBytes(img) != nil}
+	}
+}
+
+func (m *Model) imageGraphics(msg tea.Msg) tea.Cmd {
 	if reply, ok := msg.(uv.KittyGraphicsEvent); ok {
 		id := reply.Options.ID
 		if id != 0 && id == m.kittyQueryID {
@@ -63,132 +138,117 @@ func (m *Model) trackImageHover(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	}
-	if m.imageLayer == nil && m.kitty == nil {
-		return nil
-	}
 	switch v := msg.(type) {
 	case uv.CellSizeEvent:
 		if m.kitty != nil && v.Width > 0 && v.Height > 0 {
 			m.kitty.cell = v
 		}
-		return nil
-	case tea.MouseMotionMsg:
-		if v.Button != tea.MouseNone {
-			break
-		}
-		target := m.imageUnderPointer()
-		if m.imageHover != nil && *m.imageHover == target {
+	case imageReady:
+		if v.preview != m.preview || !m.imageVisible() {
 			return nil
 		}
-		m.hideImageHover()
-		if target.box.Width > 0 {
-			h := target
-			m.imageHover = &h
-			return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return &h })
-		}
-		return nil
-	case *imageHover:
-		if v != m.imageHover || !m.validateImageHover() {
+		p := m.preview
+		if p.failed || !v.valid {
+			p.failed = true
 			return nil
 		}
-		p := v.box
-		p.Image = m.cur.hoverImage(v.link)
-		if m.kitty == nil {
-			m.imageLayer.show(p)
-			return nil
-		}
-		m.kitty.id++
-		id, cell := m.kitty.id, m.kitty.cell
-		return func() tea.Msg { return kittyReady{v, kittyDraw(id, p, cell)} }
-	case kittyReady:
-		if v.hover != m.imageHover || !m.validateImageHover() {
-			return nil
-		}
+		p.box.Image = v.image
 		if v.data == "" {
 			m.showFallback()
 			return nil
 		}
-		// View can invalidate a hover without returning a command. Signal
-		// the second half of the sequence so delete always follows draw.
+		// A layout change can dismiss the window from View. Signal the
+		// sequence so deletion always follows drawing, even on a fast Esc.
 		id, done := m.kitty.id, make(chan struct{})
 		m.kitty.done = done
 		return tea.Sequence(tea.Raw(v.data), func() tea.Msg {
 			<-done
 			return tea.RawMsg{Msg: kittyDelete(id)}
 		})
-	case tea.MouseClickMsg, tea.MouseReleaseMsg, tea.MouseWheelMsg, tea.KeyPressMsg,
-		tea.WindowSizeMsg, tea.BlurMsg, tea.PasteMsg:
-	default:
-		return nil
 	}
-	m.hideImageHover()
 	return nil
 }
 
 func (m *Model) showFallback() {
-	if m.validateImageHover() {
-		p := m.imageHover.box
-		p.Image = m.cur.hoverImage(m.imageHover.link)
-		m.imageLayer.show(p)
-	}
-}
-
-func (m *Model) hideImageHover() {
-	if m.imageHover != nil {
-		m.imageHover = nil
-		if k := m.kitty; k != nil && k.done != nil {
-			close(k.done)
-			k.done = nil
+	if m.imageVisible() {
+		if !m.imageLayer.available() {
+			m.preview.failed = true
+			return
 		}
-		m.imageLayer.show(imagePlacement{})
+		m.imageLayer.show(m.preview.box)
 	}
 }
 
-func (m *Model) validateImageHover() bool {
-	if m.imageHover != nil && *m.imageHover == m.imageUnderPointer() {
-		return true
+func (m *Model) closeImage() {
+	if m.preview == nil {
+		return
 	}
-	m.hideImageHover()
-	return false
+	m.preview = nil
+	if k := m.kitty; k != nil && k.done != nil {
+		close(k.done)
+		k.done = nil
+	}
+	m.imageLayer.show(imagePlacement{})
 }
 
-func (m *Model) imageUnderPointer() imageHover {
-	t, l, s := m.cur, m.lay, &m.side
-	if !s.pointerKnown || t == nil || len(t.doc.ImageLinks) == 0 || (m.kitty == nil && !m.imageLayer.available()) ||
-		m.sel.dragging || s.tooltip != nil || m.usageHover.shown || m.footerVisible(t) {
-		return imageHover{}
+func (m *Model) imageVisible() bool {
+	if m.preview == nil {
+		return false
 	}
-	col, row, ok := m.transcriptCell(s.pointerX, s.pointerY, true)
-	if !ok {
-		return imageHover{}
+	if m.cur == nil || m.cur.id != m.preview.tab || m.top() != nil || m.terminalVisible() || m.form != nil || m.picker != nil {
+		m.closeImage()
+		return false
 	}
-	links := t.doc.ImageLinks
-	i := sort.Search(len(links), func(i int) bool {
-		return links[i].Row > row || links[i].Row == row && links[i].End > col
-	})
-	if i == len(links) || links[i].Row != row || links[i].Start > col {
-		return imageHover{}
-	}
-
-	// Keep one row clear of the marker on the roomier side. Neither
-	// overlay can be clipped by Tea, so stay inside the transcript.
-	top, bottom := l.bodyTop, l.bodyTop+l.bodyHeight
-	if l.toast.active {
-		top = max(top, l.toast.y+l.toast.h)
-	}
-	above, below := s.pointerY-top-1, bottom-s.pointerY-2
-	w, h := min(32, l.mainW-2), min(10, max(above, below))
-	if w < 8 || h < 2 {
-		return imageHover{}
-	}
-	x := l.mainX + min(links[i].Start, l.mainW-w-1)
-	y := render.Variant(above > below, s.pointerY-h-1, s.pointerY+2)
-	return imageHover{tab: t.id, link: links[i], box: imagePlacement{X: x, Y: y, Width: w, Height: h}}
+	return true
 }
 
-// Resolve bytes only once the hover delay has elapsed, without constructing
-// a copy of the transcript plus its pending echo.
-func (t *tab) hoverImage(link render.ImageLink) view.Image {
+// Consume input while the full-screen overlay is up, but keep processing
+// daemon events, terminal capability replies and resize notifications.
+func (m *Model) imageInput(msg tea.Msg) bool {
+	switch v := msg.(type) {
+	case tea.KeyPressMsg:
+		if v.Code == tea.KeyEsc {
+			m.closeImage()
+		}
+	case tea.MouseClickMsg:
+		m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
+		if v.Button == tea.MouseLeft {
+			m.closeImage()
+		}
+	case tea.MouseMotionMsg:
+		m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
+	case tea.MouseReleaseMsg, tea.MouseWheelMsg, tea.PasteMsg, tea.KeyReleaseMsg:
+	case tea.WindowSizeMsg, tea.BlurMsg:
+		m.closeImage()
+		return false
+	default:
+		return false
+	}
+	return true
+}
+
+func (m *Model) overlayImage(rows []string) {
+	p := m.preview
+	b := p.box
+	box := make([]string, b.Height+3)
+	blank := strings.Repeat(" ", b.Width)
+	for i := 1; i <= b.Height; i++ {
+		box[i] = blank
+	}
+	if p.failed || b.Image.Data == "" {
+		status := m.tr("Loading…", "加载中…")
+		if p.failed {
+			status = m.tr("Cannot preview image", "无法预览图片")
+		}
+		box[1+b.Height/2] = clip(status, b.Width)
+	}
+	box[len(box)-2] = paint(fit(m.tr("Esc or click to close", "Esc 或点击关闭"), b.Width), m.opts.Theme.Muted)
+	frames.Outline("popup", box, b.Width+2, true, ansi.Truncate(p.title, b.Width-3, "…"), m.opts.Theme)
+	overlay(rows, box, b.X-1, b.Y-1, m.width)
+}
+
+// Resolve bytes on click without copying the transcript plus its pending echo.
+func (t *tab) attachment(link render.ImageLink) view.Image {
 	var images []view.Image
 	if link.ItemID == echoID && t.echo != nil {
 		images = t.echo.images

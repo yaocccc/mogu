@@ -90,11 +90,7 @@ func (m *Model) View() tea.View {
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
-	if m.imageHover != nil {
-		// Recheck after layout: streaming, overlays or a tab change may
-		// have moved the marker even if the mouse has not moved.
-		defer m.validateImageHover()
-	}
+	showImage := m.imageVisible()
 	w, h := m.width, m.height
 	v := tea.NewView("")
 	v.AltScreen = true
@@ -173,6 +169,8 @@ func (m *Model) View() tea.View {
 	}
 	formCursor := m.overlayProjects(rows)
 	switch {
+	case showImage:
+		m.overlayImage(rows)
 	case m.terminalVisible():
 		v.Cursor = m.overlayTerminal(rows)
 	case m.form != nil && m.top() == nil:

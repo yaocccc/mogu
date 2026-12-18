@@ -32,6 +32,7 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
+	preview                  *imagePreview       // one fs.preview click, not just a tab or path
 	titleTabs                map[string]int      // logical ID -> requesting tab
 	cursor                   string              // history page requested by the sidebar or resume picker
 	input                    *proto.PromptParams // frozen input while binding an imported Pi selection
@@ -191,6 +192,10 @@ func (m *Model) disconnected() tea.Cmd {
 // have answered: from here on every message of it is stale (generation).
 // An unacknowledged send is kept apart from subsequent typing.
 func (m *Model) dropConnection() {
+	if p := m.preview; p != nil && p.fetching {
+		p.fetching = false
+		p.failed = true
+	}
 	if m.conn != nil {
 		m.conn.Close()
 	}

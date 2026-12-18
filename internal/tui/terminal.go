@@ -50,7 +50,7 @@ func (m *Model) toggleTerminal() tea.Cmd {
 		cmd = waitTerminal(shell)
 	}
 	m.finishResize()
-	m.hideImageHover()
+	m.closeImage()
 	m.terminal.open = true
 	return cmd
 }

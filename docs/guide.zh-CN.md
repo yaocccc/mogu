@@ -170,7 +170,11 @@ Worker 卡片头部按模式统计任务数，例如 `worker 3 executor 1 review
 
 **粘贴图片和文件**：`Ctrl+V`（`app.clipboard.pasteImage`）通过 `wl-paste`（Wayland）或 `xclip`（X11）读取系统剪贴板，因此在任意终端里都能粘贴图片和文件管理器复制的文件。图片以 `[imageN]` 标记插入到光标处；只发送文本中仍有标记的图片（按顺序重新编号），删除标记即移除该图片，`Ctrl+C` 清空全部。复制的图片文件同样附加为图片；其他文件转为本机路径的 `@路径` 引用，daemon 在其他主机时可能无法访问。没有可用的 helper 时改为向终端剪贴板（OSC 52）读取文本。剪贴板读取未完成时发送会等待；消息连同图片须小于 daemon 的 16 MiB 帧上限，超出时不附加图片或保留草稿不发送。发送失败时图片随文本一并恢复。移植自 pi-goui（MIT）。
 
-**悬停看图**：鼠标在已发送消息的 `[imageN]` 上停留约 100 毫秒即可预览对应附件，移开或滚动即收起。TUI 启动时查询终端的 Kitty 图形协议支持，收到确认后优先使用原生预览，无需额外程序。未收到确认或原生显示失败时，尝试使用本机的 `ueberzugpp`（需要 Linux、X11、`DISPLAY`，且命令在 `PATH` 中），仅在需要时启动。两者都不可用、消息不含图片数据或图片超出大小限制时，只显示文字标记。预览不读取 daemon 主机上的文件。
+**点击看图**：鼠标移到可预览的图片上时会变成手型。单击已发送消息的 `[imageN]` 或助手回复正文中的图片路径（PNG、JPEG、GIF、WebP，不含 HTTP(S) 网址），在终端中央打开预览窗口。拖选仍然复制文本。按 `Esc`、再次点击任意位置或调整终端大小即可关闭。
+
+`[imageN]` 使用消息自带的附件。助手图片路径需要 daemon 声明 `filePreviewV1`，且当前连接已订阅该会话。只有点击时，TUI 才通过 `fs.preview` 请 daemon 读取会话工作目录内的文件，预览时不会在本机查找同名文件。文件不可读、格式不支持或图片过大时，窗口会提示无法预览。
+
+TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先使用原生显示。未收到确认或原生显示失败时，按需尝试本机的 `ueberzugpp`（需要 Linux、X11、`DISPLAY`，且命令在 `PATH` 中）。两者都不可用时，`[imageN]` 标记仅显示为文本。此时，或者缺少 daemon 支持或会话订阅时，助手图片路径和其他文件路径一样处理，见下文**文件和链接**。
 
 **终端**：`/terminal` 或 `Ctrl+T`（`mogu.terminal.toggle`）打开终端（默认悬浮，见下文），再按一次隐藏，shell 继续运行。仅在连接经私有 Unix socket 自动发现的本机 daemon 时可用；经 TCP 连接的 daemon 一律拒绝，即使地址是回环地址或经隧道转发；前台是远端 daemon 时终端不可用。shell（`$SHELL`，缺省 `/bin/sh`）以当前用户在运行 `mogu` 的机器上启动，初始目录为当前项目目录。每个 TUI 只有一个终端；退出 shell 即关闭，退出 `mogu` 时随之结束。显示期间除切换键外，按键都交给 shell。光标跟随终端内程序请求的样式（例如 Neovim 默认在插入模式下使用竖线），需外层终端支持光标样式。`/setting` 中的「终端」决定显示方式：「悬浮」（默认）为带边框的浮窗，大小由其宽度、高度设置；「替换消息区」占据整个消息区（连输入框一起），可见的侧栏保留，窄屏时占满屏幕。两种方式下终端都独占输入；切换回来时草稿恢复，shell 继续运行。
 
@@ -178,7 +182,7 @@ Worker 卡片头部按模式统计任务数，例如 `worker 3 executor 1 review
 
 **Markdown 和代码**：发送后的消息保留段落和列表项之间的空行。行内代码有底色。工具的代码预览会先去掉终端控制序列，再按每 4 个显示列一个制表位对齐。点击助手回复中围栏式或缩进式代码块右上角的「复制」，可保留代码原有的缩进，不含围栏、显示用的左侧留白和自动折行。复制使用 OSC 52，不受文件和链接点击设置影响。
 
-**文件和链接**：消息中的链接和文件路径（对话区以及只读的任务记录中；工具详情中没有）在悬停时显示手型指针。点击（按下后不移动就松开；拖动或按住 `Shift` 点击都不算）后的行为由 `/setting` 中的**点击文件和链接**决定（`tui.json` 的 `linkClick`）。**打开**（默认）：`http`/`https` 链接用浏览器打开（Linux 与 BSD 用 `xdg-open`，macOS 用 `open`，其他系统会提示不支持）；普通文件用 `$EDITOR` 打开，未设置时用 `$VISUAL`，再没有则用 `vi`，编辑器退出前占用整个终端。相对路径按会话目录解析，`:行[:列]` 后缀会被忽略。变量可以是程序名，也可以是 `code --wait` 这样的简单命令行：引号用于分组，不做任何展开，也不经过 shell。其他协议、网络路径（`//host/…`）和目录一律拒绝。**复制**：通过 OSC 52 复制链接或路径。打开操作只在运行 `mogu` 的这台机器上进行。使用远端 daemon 时，同路径打开的是**本机**文件，不是远端文件。本机找不到时，Mogu 会复制路径并提示，不会让 daemon 打开文件。移植自 pi-goui（MIT）。
+**文件和链接**：除上述对话区图片预览外，消息中的链接和文件路径（对话区以及只读的任务记录中；工具详情中没有）在悬停时显示手型指针。点击（按下后不移动就松开；拖动或按住 `Shift` 点击都不算）后的行为由 `/setting` 中的**点击文件和链接**决定（`tui.json` 的 `linkClick`）。**打开**（默认）：`http`/`https` 链接用浏览器打开（Linux 与 BSD 用 `xdg-open`，macOS 用 `open`，其他系统会提示不支持）；普通文件用 `$EDITOR` 打开，未设置时用 `$VISUAL`，再没有则用 `vi`，编辑器退出前占用整个终端。相对路径按会话目录解析，`:行[:列]` 后缀会被忽略。变量可以是程序名，也可以是 `code --wait` 这样的简单命令行：引号用于分组，不做任何展开，也不经过 shell。其他协议、网络路径（`//host/…`）和目录一律拒绝。**复制**：通过 OSC 52 复制链接或路径。打开操作只在运行 `mogu` 的这台机器上进行。使用远端 daemon 时，同路径打开的是**本机**文件，不是远端文件。本机找不到时，Mogu 会复制路径并提示，不会让 daemon 打开文件。移植自 pi-goui（MIT）。
 
 ### 斜杠命令
 
@@ -965,7 +969,7 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 | daemon | `daemon.info`（可选 `buildRevision`）、`daemon.shutdown` |
 | 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
-| Web 助手回复中的文件预览 | 点击才调用 `fs.preview`；须由 daemon 声明 `filePreviewV1`（无需 `client.enableFeatures`），当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
+| 助手回复中的文件预览（Web 和 TUI，TUI 仅限图片） | 点击才调用 `fs.preview`；须由 daemon 声明 `filePreviewV1`（无需 `client.enableFeatures`），当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 请求已跟踪文件的增删行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
@@ -1015,7 +1019,7 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 ## 已知限制
 
 - [兼容性](#兼容性)列出了模拟进程和原生 CLI 的验证范围，不保证模型服务可用。
-- 尚未实现：TUI 点击查看大图、状态栏插槽。Lua 插件仍在试用，API 可能变化。
+- 尚未实现：状态栏插槽。Lua 插件仍在试用，API 可能变化。
 - 没有内置 TLS。WebSocket 已加密，但用明文 `http://` 提供 WebUI 依赖[可信网络](#私网直连)；否则请使用 SSH 隧道或 HTTPS/WSS 反向代理。传输加密未经独立审计。
 - Pi 实例的套餐额度依赖非公开接口，可能失效。
 

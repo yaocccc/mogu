@@ -62,7 +62,7 @@ func TestMessageTargetsRespectHardBreaks(t *testing.T) {
 		{joined + "\n\n" + split, []string{first, second, "", first, second}, []string{joined, joined, "", first, second}},
 		{"see\n" + joined + "\n\n" + split, []string{"see", joined, "", first, second}, []string{"", joined, "", first, second}},
 	} {
-		_, targets := messageRows(tc.source, tc.rows, nil)
+		_, targets := messageRows(tc.source, tc.rows, nil, false)
 		d := Document{messageTargets: targets}
 		for y, want := range tc.want {
 			for x := range tc.rows[y] {
@@ -77,7 +77,7 @@ func TestWrappedMessageTargetPrefersCompletePath(t *testing.T) {
 	const short = "src/main"
 	const long = short + "/文件.go"
 	rows := []string{short, "other.go", "", short, "/文件", ".go", "!", "", short, "/文件.go", "other.go"}
-	_, targets := messageRows(short+"\nother.go\n\n"+long+"!\n\n"+long+"\nother.go", rows, nil)
+	_, targets := messageRows(short+"\nother.go\n\n"+long+"!\n\n"+long+"\nother.go", rows, nil, false)
 	d := Document{messageTargets: targets}
 	for y, want := range []string{short, "other.go", "", long, long, long, "", "", long, long, "other.go"} {
 		for x := range ansi.StringWidth(rows[y]) {

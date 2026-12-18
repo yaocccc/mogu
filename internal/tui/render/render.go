@@ -491,7 +491,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, md markdown
 	items = visibleItems(items, &opts)
 	doc, _ := assemble(items, opts.MessageCount, nil, func(chunk []view.Item, _ cachedSection) cachedSection {
 		return cachedSection{doc: renderSection(chunk, theme, opts, func(source string, width int, theme config.Theme, keep bool) markdownBody {
-			return md(source, width, theme, keep).withTargets(source)
+			return md(source, width, theme, keep).withTargets(source, !keep)
 		})}
 	})
 	return doc

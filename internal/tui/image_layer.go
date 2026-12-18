@@ -26,7 +26,7 @@ type imagePlacement struct {
 }
 
 // The UI is the sole producer. Only the worker touches the filesystem or the
-// helper pipe. A newer hover (including hide) replaces any queued request.
+// helper pipe. A newer preview (including hide) replaces any queued request.
 type imageLayer struct {
 	path   string
 	last   imagePlacement
@@ -121,7 +121,7 @@ func (l *imageLayer) run(ctx context.Context) {
 	}()
 
 	enc := json.NewEncoder(in)
-	const id = "mogu-hover"
+	const id = "mogu-preview"
 	var active imagePlacement
 	var path string
 	for {
@@ -154,7 +154,7 @@ func (l *imageLayer) run(ctx context.Context) {
 			if path == "" {
 				continue // Invalid attachment.
 			}
-			// The pointer may have left while we were decoding.
+			// The window may have closed while we were decoding.
 			if ctx.Err() != nil || len(l.frames) != 0 {
 				_ = os.Remove(path)
 				path = ""

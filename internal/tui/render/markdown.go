@@ -31,8 +31,8 @@ type markdownBody struct {
 
 // Target coordinates are relative to the Markdown body, so a changing
 // assistant bubble can reuse them together with the rendered rows.
-func (m markdownBody) withTargets(source string) markdownBody {
-	m.rows, m.targets = messageRows(source, m.rows, m.labels)
+func (m markdownBody) withTargets(source string, assistant bool) markdownBody {
+	m.rows, m.targets = messageRows(source, m.rows, m.labels, assistant)
 	return m
 }
 

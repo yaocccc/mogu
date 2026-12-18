@@ -109,8 +109,17 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
 	}
-	if raw, ok := m.transcriptTargetAt(x, y); ok && released {
-		return m.clickTarget(raw, t.cwd)
+	if released {
+		if link, ok := m.attachmentAt(x, y); ok {
+			return m.openImage(x, y, link, "")
+		}
+		if raw, ok := m.transcriptTargetAt(x, y); ok {
+			// Without a preview an image path stays an ordinary file target.
+			if raw.ImagePath != "" && m.canPreviewImage(x, y, true) {
+				return m.openImage(x, y, render.ImageLink{}, raw.ImagePath)
+			}
+			return m.clickTarget(raw, t.cwd)
+		}
 	}
 	if b, ok := m.transcriptFold(y); ok {
 		t.folds[b.ID], t.dirty = !b.Expanded, true

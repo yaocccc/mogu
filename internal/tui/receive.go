@@ -266,6 +266,22 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if !ok {
 		return nil, errors.New("missing response tag")
 	}
+	if r.method == proto.MethodFSPreview {
+		if r.preview == nil || r.preview != m.preview || !r.preview.fetching || !m.imageVisible() {
+			return nil, nil
+		}
+		m.preview.fetching = false
+		if msg.Error != nil || m.requestTab(r) != m.cur || m.cur.epoch != r.epoch || !m.cur.ready {
+			m.preview.failed = true
+			return nil, nil
+		}
+		result, err := decode[proto.FSPreviewResult](msg.Result)
+		if err != nil {
+			m.preview.failed = true
+			return nil, nil
+		}
+		return m.prepareImage(view.Image{MimeType: result.MIMEType, Data: result.Data}), nil
+	}
 	// Closing the last card from another host must not leave its implicit
 	// New session draft under this workspace's project header. Wait for
 	// unsubscribe before retiring the connection, unless the user moved on.

@@ -86,6 +86,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
+		m.closeImage()
 		m.dismissPluginPanel(m.cur)
 		m.cur.deferred = nil
 		if m.cur.historyTail != nil {

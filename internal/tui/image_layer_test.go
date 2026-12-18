@@ -92,7 +92,7 @@ func TestImageLayer(t *testing.T) {
 	frame.Image.Data += "\n" // distinct attachment with the same valid bytes
 	layer.show(frame)
 	removed, next := layerCommand(t, log, 5), layerCommand(t, log, 6)
-	require.That(t, removed["action"] == "remove" && next["action"] == "add" && next["identifier"] == add["identifier"], "switch did not replace the single hover image")
+	require.That(t, removed["action"] == "remove" && next["action"] == "add" && next["identifier"] == add["identifier"], "switch did not replace the single preview image")
 	if _, err := os.Stat(reopened["path"].(string)); !os.IsNotExist(err) {
 		t.Fatal("switched image still on disk")
 	}

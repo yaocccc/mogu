@@ -49,7 +49,7 @@ func targetPointer(active bool) string { return render.Variant(active, pointerHa
 // click(): project form, project dropdown, sidebar tooltip, sidebar, popup,
 // then the main pane's toast, footer, status, completion and folds.
 func (m *Model) pointerShapeAt(x, y int) string {
-	if x < 0 || x >= m.width || y < 0 || y >= m.height {
+	if m.preview != nil || x < 0 || x >= m.width || y < 0 || y >= m.height {
 		return pointerText
 	}
 	if m.top() == nil && m.form != nil {
@@ -111,8 +111,12 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.taskRowAt(x, y); ok {
 		return pointerHand
 	}
+	if _, ok := m.attachmentAt(x, y); ok {
+		return targetPointer(m.canPreviewImage(x, y, false))
+	}
 	// Files and links: no disk access while hovering, so every target shows
-	// the hand; a click on a missing file copies it.
+	// the hand; a click previews an image or opens the file, and copies a
+	// missing one.
 	if _, ok := m.transcriptTargetAt(x, y); ok {
 		return pointerHand
 	}

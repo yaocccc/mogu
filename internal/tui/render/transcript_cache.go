@@ -219,7 +219,7 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 							r.prefix = prose
 							measure = prose.compact
 						}
-						m = r.render(body).withTargets(body)
+						m = r.render(body).withTargets(body, !preserveLines)
 					}
 				}
 				if compact && m.compactWidth == 0 && len(m.rows) > 1 {
@@ -352,7 +352,7 @@ func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[m
 			for j := i; j < len(work); j += workers {
 				d := work[j]
 				r := Variant(d.key.preserveLines, &prompt, &reply)
-				d.rows = r.render(d.key.text).withTargets(d.key.text)
+				d.rows = r.render(d.key.text).withTargets(d.key.text, !r.preserveLines)
 			}
 		})
 	}

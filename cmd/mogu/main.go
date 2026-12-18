@@ -170,7 +170,7 @@ func run(args []string, out, stderr io.Writer) error {
 	opts.Notice = strings.Join(notices, " · ")
 	m := tui.New(ctx, c, info, start.dial, opts)
 	defer m.CloseTerminal()
-	closeImages := m.EnableImageHover(out)
+	closeImages := m.EnableImagePreview(out)
 	defer closeImages()
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))
