@@ -24,16 +24,22 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 		meta.Thinking = "high"
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
+	// The key hints belong to the empty-message placeholder; the footer keeps
+	// session state on the left and the model on the right.
 	footer := func() string { return ansi.Strip(m.inputFooter(tb, 86, 0)) }
-	if f := footer(); !strings.HasPrefix(f, "⏎ 发送  ^J 换行") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
-		t.Fatalf("zh footer %q", f)
+	for _, c := range []struct {
+		language i18n.Language
+		hint     string
+	}{{i18n.Chinese, "给 pi 发消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Message pi…  /command  @file  ⏎ send  ^J newline"}} {
+		m.setLanguage(c.language)
+		f := footer()
+		require.Thatf(t, strings.HasPrefix(f, "main   ") && strings.HasSuffix(f, "   gpt-6-astra(high)") && !strings.Contains(f, "⏎"), "footer %q", f)
+		tb.editor.SetValue("")
+		require.Thatf(t, strings.Contains(screen(m), c.hint) && tb.editor.Area.Placeholder == c.hint, "empty input lacks %q:\n%s", c.hint, screen(m))
+		tb.editor.SetValue("draft")
+		require.Thatf(t, !strings.Contains(screen(m), "⏎"), "key hints remain beside a draft:\n%s", screen(m))
+		tb.editor.SetValue("")
 	}
-	m.setLanguage(i18n.English)
-	if f := footer(); !strings.HasPrefix(f, "⏎ send  ^J newline") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
-		t.Fatalf("en footer %q", f)
-	}
-	screen(m)
-	require.Thatf(t, tb.editor.Area.Placeholder == "Message pi…  /command  @file", "placeholder %q", tb.editor.Area.Placeholder)
 
 	// Ownership and failure states keep the owner and the error verbatim.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })

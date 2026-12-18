@@ -92,7 +92,7 @@ func (m *Model) branchLabel(t *tab, budget, reserve int) string {
 		return ""
 	}
 	name := render.Truncate(line(g.Branch), min(24, budget/3), "…")
-	room := budget - reserve - ansi.StringWidth(name) - 3 // trailing " · "
+	room := budget - reserve - ansi.StringWidth(name) - 3 // gap before the model
 	if name == "" || room < 0 {
 		return ""
 	}
@@ -109,5 +109,5 @@ func (m *Model) branchLabel(t *tab, budget, reserve int) string {
 			label += counts
 		}
 	}
-	return label + paint(" · ", m.opts.Theme.Muted)
+	return label
 }

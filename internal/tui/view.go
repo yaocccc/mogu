@@ -201,8 +201,8 @@ func (m *Model) editorStyles() textarea.Styles {
 	return s
 }
 
-// editorPlaceholder is the initial input hint; mainView localizes it on
-// every render.
+// editorPlaceholder is the initial input hint; mainView localizes it and
+// appends the send and newline keys on every render.
 const editorPlaceholder = "Message pi…  /command  @file"
 
 // mainView renders the conversation pane of width w and height h.
@@ -213,6 +213,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	if m.routes {
 		t.editor.Area.Placeholder = m.tr("Message…  /command  @file", "输入消息…  /命令  @文件")
 	}
+	t.editor.Area.Placeholder += "  " + m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	var hint []string
 	if text := m.handoffHint(t); text != "" {
 		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
@@ -739,7 +740,6 @@ func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 func (m *Model) inputFooter(t *tab, width, y int) string {
 	th := m.opts.Theme
 	meta := t.meta()
-	help := m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	shown, level := m.shownSettings(t)
 	model := cmp.Or(shown.ID, shown.Name)
 	if model == "" {
@@ -757,23 +757,26 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	if thinking == "" && !m.routes {
 		thinking = "—"
 	}
-	budget := max(1, width-min(24, width/2)-1)
+	// Session state sits on the left and the model on the right. Each left
+	// item also reserves three cells: its separator or the gap to the model.
+	budget := max(1, width)
 	backend := m.footerBackend(t)
 	reserve := 20
 	if backend != "" {
 		backend += " · "
 		// Drop secondary metadata before squeezing the backend and model.
 		reserve = max(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
-		budget = max(budget, width-ansi.StringWidth(help)-1)
 	}
 	usage := ""
 	if label := render.ContextLabel(meta); label != "" && budget-ansi.StringWidth(label)-3 >= reserve {
-		usage = label + " · "
-		budget -= ansi.StringWidth(usage)
+		usage = label
+		budget -= ansi.StringWidth(usage) + 3
 	}
 	need := min(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
 	branch := m.branchLabel(t, budget, need)
-	budget -= ansi.StringWidth(branch)
+	if branch != "" {
+		budget -= ansi.StringWidth(branch) + 3
+	}
 	var right string
 	if budget >= 7 {
 		thinking = render.Truncate(thinking, min(8, max(1, budget/3)), "…")
@@ -798,11 +801,15 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	} else {
 		right = render.Truncate(model, budget, "…")
 	}
-	x := width - ansi.StringWidth(usage+branch+right)
-	help = render.Truncate(help, max(0, x-1), "…")
-	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(help)))
-	m.lay.model = hitRect{x: 2 + x + ansi.StringWidth(usage+branch), y: y, w: ansi.StringWidth(right)}
-	return paint(help+padding+usage, th.Muted) + branch + paint(right, th.Text)
+	left := paint(usage, th.Muted)
+	if usage != "" && branch != "" {
+		left += paint(" · ", th.Muted)
+	}
+	left += branch
+	x := max(0, width-ansi.StringWidth(right))
+	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(left)))
+	m.lay.model = hitRect{x: 2 + x, y: y, w: ansi.StringWidth(right)}
+	return left + padding + paint(right, th.Text)
 }
 
 // workingText formats run metrics like pi-goui's workingState.formatLine.

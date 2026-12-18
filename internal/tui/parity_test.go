@@ -187,13 +187,13 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
-	require.Thatf(t, strings.HasPrefix(wide, "⏎ 发送  ^J 换行") && strings.HasSuffix(wide, "12.4% 124.2K/1M · main · gpt-6-astra(high)"), "wide footer: %q", wide)
-	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●"} {
+	require.Thatf(t, strings.HasPrefix(wide, "12.4% 124.2K/1M · main   ") && strings.HasSuffix(wide, "   gpt-6-astra(high)"), "wide footer: %q", wide)
+	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "发送", "换行"} {
 		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)
 	}
-	// Narrowing follows pi-goui's budget rules exactly (same code): usage
-	// needs room for itself plus 20 cells, the branch for the model, and the
-	// model is truncated last.
+	// Narrowing keeps pi-goui's budget rules over the whole row: usage needs
+	// room for itself plus 20 cells, the branch for the model, and the model
+	// is truncated last.
 	for w := 86; w >= 10; w-- {
 		if f := footer(w); ansi.StringWidth(f) > w {
 			t.Fatalf("width %d overflow: %q", w, f)
@@ -203,7 +203,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 		width         int
 		usage, branch bool
 		model         string
-	}{{86, true, true, "gpt-6-astra(high)"}, {62, false, true, "gpt-6-astra(high)"}, {40, false, false, "gpt-6-astra(high)"}, {20, false, false, "gpt…(hi…)"}} {
+	}{{86, true, true, "gpt-6-astra(high)"}, {40, true, false, "gpt-6-astra(high)"}, {30, false, true, "gpt-6-astra(high)"}, {20, false, false, "gpt-6-astra(high)"}, {10, false, false, "gpt-…(hi…)"}} {
 		f := footer(c.width)
 		require.Thatf(t, strings.Contains(f, "12.4%") == c.usage && strings.Contains(f, "main") == c.branch && strings.Contains(f, c.model), "width %d: %q", c.width, f)
 	}
@@ -451,7 +451,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	var query proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &query)
 	require.That(t, query.Cwd == tab.cwd && query.WithLines, query)
-	require.That(t, strings.Contains(footer(), "main +12 −3 · fixture(medium)"), footer())
+	require.That(t, strings.Contains(footer(), "main +12 −3 "), footer())
 	require.That(t, !tab.snapshot.Meta.Git.LinesKnown, "modified session metadata")
 	syncDashboard(t, m)
 	noRequest(t, d)
@@ -485,12 +485,14 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		known          bool
 		want           string
 	}{
-		{12, 3, true, "main +12 −3 · "}, {1, 0, true, "main +1 · "},
-		{0, 1000, true, "main −1000 · "}, {0, 0, true, "main · "}, {12, 3, false, "main · "},
+		{12, 3, true, "main +12 −3"}, {1, 0, true, "main +1"},
+		{0, 1000, true, "main −1000"}, {0, 0, true, "main"}, {12, 3, false, "main"},
 	} {
 		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
 		full := m.inputFooter(tab, 86, 9)
-		require.That(t, strings.Contains(ansi.Strip(full), tc.want+"fixture(medium)"), full)
+		// Session state sits on the left, apart from the model on the right.
+		plain := ansi.Strip(full)
+		require.That(t, strings.Contains(plain, tc.want+"   ") && strings.HasSuffix(plain, "   fixture(medium)"), full)
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("−3", m.opts.Theme.Error)), full)
 		}
