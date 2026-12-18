@@ -1,7 +1,9 @@
 package notify
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +25,7 @@ import (
 func TestCheckURL(t *testing.T) {
 	for _, u := range []string{
 		"https://api.example.com/hooks/1:a/post", "https://example.com:8443/x?q=1", "https://8.8.8.8/x", "https://[2606:4700::1111]/",
-		"https://hook.example./p",
+		"https://hook.example./p", "https://1e100.net/", "https://0x7f.example.com/", "https://例え.jp/hook",
 	} {
 		require.Thatf(t, CheckURL(u) == nil, "rejected %q", u)
 	}
@@ -33,6 +37,9 @@ func TestCheckURL(t *testing.T) {
 		"https://100.64.0.1/", "https://0.0.0.0/", "https://224.0.0.1/", "https://255.255.255.255/", "https://192.0.2.1/",
 		"https://[::1]/", "https://[fe80::1%25eth0]/", "https://[fc00::1]/", "https://[::ffff:127.0.0.1]/", "https://[::]/", "https://[2001:db8::1]/",
 		"https://example.com/" + strings.Repeat("a", MaxURL),
+		// Spellings that some resolvers, and so some proxies, read as an IPv4 address.
+		"https://127.1/", "https://2130706433/", "https://0x7f000001/", "https://0X7F.0.0.1/", "https://017700000001/", "https://0x/",
+		"https://127.0.0.1../", "https://localhost../", "https://example.123/",
 	} {
 		require.Thatf(t, CheckURL(u) != nil, "accepted %q", u)
 	}
@@ -58,7 +65,7 @@ func TestDefaultTransportBlocksNonPublicDials(t *testing.T) {
 		}
 	}()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	tr := newTransport()
+	tr := newTransport(nil)
 	require.That(t, tr.Proxy == nil, "environment proxy honored")
 	for _, addr := range []string{"127.0.0.1:" + port, "localhost:" + port} {
 		c, err := tr.DialContext(t.Context(), "tcp", addr)
@@ -72,7 +79,7 @@ func TestDefaultTransportBlocksNonPublicDials(t *testing.T) {
 	// Through a dispatcher the refusal is logged without the URL.
 	c := &capture{}
 	ctx, cancel := context.WithCancel(t.Context())
-	d := New(ctx, nil)
+	d := New(ctx, nil, nil)
 	d.logf = c.logf
 	defer func() { cancel(); d.Wait() }()
 	d.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -81,6 +88,161 @@ func TestDefaultTransportBlocksNonPublicDials(t *testing.T) {
 	require.That(t, d.Post("https://rebind.example.com/hook?k=hidden-value", []byte(`{}`)), "POST not queued")
 	log := waitLog(c)
 	require.That(t, strings.Contains(log, "destination not allowed") && !strings.Contains(log, "hidden") && !strings.Contains(log, "rebind"), log)
+}
+
+// refusingProxy is a loopback forward proxy that reports the first line of
+// each request and refuses to open the tunnel.
+func refusingProxy(t *testing.T) (*url.URL, <-chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+	lines := make(chan string, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			lines <- strings.TrimSpace(line)
+			io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+			c.Close()
+		}
+	}()
+	return &url.URL{Scheme: "http", Host: ln.Addr().String()}, lines
+}
+
+// With the host's explicit proxy, mogud dials only the proxy, which may be on
+// loopback, and leaves resolving and reaching the destination to it. The URL
+// rules and the log hygiene of a direct request still hold.
+func TestExplicitProxyCarriesRequests(t *testing.T) {
+	// Environment settings must neither replace the proxy nor bypass it.
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "*")
+	proxy, lines := refusingProxy(t)
+	tr := newTransport(proxy)
+	require.That(t, tr.Proxy != nil, "the configured proxy is not installed")
+	via, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}})
+	require.That(t, err == nil && via != nil && via.String() == proxy.String(), "requests do not use the configured proxy", via, err)
+
+	c := &capture{}
+	ctx, cancel := context.WithCancel(t.Context())
+	d := New(ctx, nil, proxy)
+	d.logf = c.logf
+	defer func() { cancel(); d.Wait() }()
+	// Nothing here checks the dialed IP, so a host that only becomes localhost
+	// or an IP literal once the HTTP client maps it to ASCII is refused too.
+	for _, u := range []string{"http://example.com/", "https://localhost/", "https://127.0.0.1/", "https://10.1.2.3/", "https://[::1]/",
+		"https://127.1/", "https://127。0。0。1/", "https://１２７.0.0.1/", "https://ｌｏｃａｌｈｏｓｔ/", "https://%EF%BC%91%EF%BC%92%EF%BC%97.0.0.1/"} {
+		require.Thatf(t, !d.Post(u, []byte(`{}`)), "queued %q", u)
+	}
+	// The reserved .invalid name never resolves here: it has to reach the
+	// proxy as a name.
+	require.That(t, d.Post("https://hook.invalid:8443/p?k=hidden-value", []byte(`{}`)), "POST not queued")
+	select {
+	case line := <-lines:
+		require.That(t, line == "CONNECT hook.invalid:8443 HTTP/1.1", line)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the proxy received no request; log: %q", c.text())
+	}
+	log := waitLog(c)
+	require.That(t, strings.Contains(log, "request failed") && !strings.Contains(log, "hidden") && !strings.Contains(log, "hook") &&
+		!strings.Contains(log, proxy.Port()), log)
+}
+
+// An HTTPS proxy that also offers HTTP/2 must still get a CONNECT it can
+// read: Go writes CONNECT as HTTP/1.1 whatever the proxy's TLS negotiated.
+func TestHTTPSProxyGetsHTTP1Connect(t *testing.T) {
+	seen := make(chan string, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.Method + " " + r.Host + " " + r.Proto:
+		default:
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	proxy, err := ParseProxy("https://" + srv.Listener.Addr().String())
+	require.NoError(t, err)
+	c := &capture{}
+	ctx, cancel := context.WithCancel(t.Context())
+	d := New(ctx, nil, proxy)
+	d.logf = c.logf
+	defer func() { cancel(); d.Wait() }()
+	// Trust the test proxy's certificate, keeping what New configured.
+	tr := d.client.Transport.(*http.Transport)
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	require.That(t, d.Post("https://hook.invalid:8443/p", []byte(`{}`)), "POST not queued")
+	log := waitLog(c) // the proxy refuses the tunnel, so the request fails either way
+	select {
+	case got := <-seen:
+		require.That(t, got == "CONNECT hook.invalid:8443 HTTP/1.1", got)
+	default:
+		t.Fatalf("the proxy read no CONNECT; log: %q", log)
+	}
+}
+
+// A proxy that accepts the connection and then says nothing must not keep it
+// after the request timed out: the HTTP client dials apart from the request
+// and gives a SOCKS handshake no deadline, and each destination has only
+// two connections.
+func TestTimedOutRequestReleasesProxyConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	released := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			released <- err
+			return
+		}
+		defer conn.Close()
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, err = io.Copy(io.Discard, conn) // ends when mogud closes its side
+		released <- err
+	}()
+	c := &capture{}
+	ctx, cancel := context.WithCancel(t.Context())
+	d := New(ctx, nil, &url.URL{Scheme: "socks5", Host: ln.Addr().String()})
+	d.logf = c.logf
+	d.client.Timeout = 100 * time.Millisecond
+	defer func() { cancel(); d.Wait() }()
+	require.That(t, d.Post("https://hook.invalid/p", []byte(`{}`)), "POST not queued")
+	log := waitLog(c)
+	require.That(t, strings.Contains(log, "request timed out"), log)
+	err = <-released
+	require.That(t, !errors.Is(err, os.ErrDeadlineExceeded), "the connection to the silent proxy stayed open", err)
+}
+
+func TestParseProxy(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://127.0.0.1:7890": "http://127.0.0.1:7890", "HTTP://proxy.lan:3128/": "http://proxy.lan:3128",
+		"https://proxy.example.com:8443": "https://proxy.example.com:8443",
+		"socks5://10.0.0.2:1080":         "socks5://10.0.0.2:1080", "socks5h://[::1]:1080": "socks5h://[::1]:1080",
+	} {
+		u, err := ParseProxy(raw)
+		require.Thatf(t, err == nil && u != nil && u.String() == want, "%q: %v, %v", raw, u, err)
+	}
+	u, err := ParseProxy("")
+	require.That(t, u == nil && err == nil, "empty value is not 'no proxy'", u, err)
+	for _, raw := range []string{
+		"127.0.0.1:7890", "//127.0.0.1:7890", "ftp://127.0.0.1:7890", "socks4://127.0.0.1:1080", "http:127.0.0.1:7890",
+		"http://127.0.0.1", "http://:7890", "http://127.0.0.1:0", "http://127.0.0.1:99999", "http://127.0.0.1:port",
+		"http://user:secret-pw@127.0.0.1:7890", "http://user@127.0.0.1:7890", "http://127.0.0.1:7890/secret-pw",
+		"http://127.0.0.1:7890?k=secret-pw", "http://127.0.0.1:7890?", "http://127.0.0.1:7890#secret-pw", "http://127.0.0.1:7890#",
+		" http://127.0.0.1:7890", "http://127.0.0.1:7890\n", "http://proxy]:7890", "http://[::1:7890", "http://::1:7890",
+	} {
+		u, err := ParseProxy(raw)
+		require.Thatf(t, err != nil && u == nil, "accepted %q as %v", raw, u)
+		require.Thatf(t, !strings.Contains(err.Error(), "secret-pw") && !strings.Contains(err.Error(), "127.0.0.1"), "error quotes the value: %v", err)
+	}
 }
 
 func waitLog(c *capture) string {
@@ -155,7 +317,7 @@ func dispatcher(t *testing.T, srv *httptest.Server, c *capture) (*Dispatcher, co
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := New(ctx, tr)
+	d := New(ctx, tr, nil)
 	d.logf = c.logf
 	t.Cleanup(func() { cancel(); d.Wait(); tr.CloseIdleConnections() })
 	return d, cancel
@@ -259,7 +421,7 @@ func (f *fakeTransport) CloseIdleConnections() { close(f.closed) }
 func TestBorrowedTransport(t *testing.T) {
 	ft := &fakeTransport{reqs: make(chan *http.Request, 2), closed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
-	d := New(ctx, ft)
+	d := New(ctx, ft, nil)
 	urls := []string{"https://a.example.com/hook", "https://b.example.net:8443/x?y=1"}
 	for _, u := range urls {
 		require.That(t, d.Post(u, []byte(`{"text":"hi"}`)), "POST not queued", u)

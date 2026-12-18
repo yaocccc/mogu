@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // Only parked hosts keep a live-list connection. Each attempt has
@@ -27,6 +28,8 @@ type daemonWatch struct {
 }
 
 type watchMsg struct {
+	cache    map[string]int64
+	listed   proto.SessionsListResult
 	watch    *daemonWatch
 	conn     *client.Client // nil on failure
 	info     proto.DaemonInfo
@@ -71,6 +74,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	}
 	life, cancel := context.WithCancel(m.ctx)
 	w.cancel = cancel
+	restore := !s.openedLive
 	return func() tea.Msg {
 		if delay > 0 {
 			select {
@@ -97,9 +101,10 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		skew := daemonSkew(info)
 		context.AfterFunc(life, c.Close)
 		// Without negotiation, the daemon only advertises legacy Pi files.
+		var enabled proto.ClientFeatures
 		if slices.Contains(info.Features, proto.FeatureLogicalSessions) {
 			features := proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions}}
-			if c.Call(ctx, proto.MethodClientEnableFeatures, features, nil) != nil {
+			if c.Call(ctx, proto.MethodClientEnableFeatures, features, &enabled) != nil {
 				return watchMsg{watch: w}
 			}
 		}
@@ -110,6 +115,15 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		}
 		v := watchNext(w, c, info, true, "")
 		v.skew = skew
+		if restore && v.conn != nil && slices.Contains(enabled.Features, proto.FeatureLogicalSessions) {
+			v.cache = config.ActiveSessions(it.key)
+			if len(v.cache) > 0 {
+				v.listed.Total = -1
+				if c.Call(ctx, proto.MethodSessionsList, activeQuery(v.cache), &v.listed) != nil {
+					v.listed.Total = -1
+				}
+			}
+		}
 		return v
 	}
 }
@@ -205,7 +219,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	default:
 		m.updateSideChoices(func() {
 			s.running = v.live
-			m.updateParked(s, v.info, v.live)
+			m.updateParked(s, v.info, v.live, v.cache)
+			if len(v.cache) > 0 {
+				m.restoreActive(s, v.cache, v.listed)
+			}
 		})
 	}
 	return tea.Batch(page, func() tea.Msg { return watchNext(w, v.conn, v.info, false, cwd) })
@@ -278,6 +295,16 @@ func (m *Model) activateCard(list sideChoices, t *tab) tea.Cmd {
 	cmd := m.followChat(s.item())
 	// Loading the scope is synchronous, but an unavailable credential
 	// can leave us on the original daemon with a pairing form instead.
+	if m.daemonKey() == s.key && t.summary != nil {
+		delete(m.closedLive, liveKey(*t.summary))
+		m.summaries = slices.DeleteFunc(m.summaries, func(card *tab) bool { return card == t })
+		loaded := newTab()
+		loaded.id, loaded.order, loaded.cachedID = t.id, t.order, t.cachedID
+		loaded.session, loaded.logicalID, loaded.file, loaded.cwd, loaded.explicit = t.session, t.logicalID, t.file, t.cwd, true
+		*t = *loaded
+		m.tabs = append(m.tabs, t)
+		m.saveTab(t, 0)
+	}
 	if m.daemonKey() == s.key && m.byID(t.id) == t {
 		m.cur, m.sideFocus, t.unread = t, false, false
 		m.askedSetup, m.startup = true, false
@@ -291,14 +318,16 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 	if i < 0 || m.parked[s.key] != s {
 		return nil
 	}
+	m.forgetActive(s.key, t)
 	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), s.cards[t].status)
 	delete(s.cards, t)
 	s.tabs = slices.Delete(s.tabs, i, i+1)
-	if len(s.tabs) == 0 && !s.watchOnly {
-		s.tabs = []*tab{m.allocTab(s.cwd)}
-	}
-	if s.cur == t && len(s.tabs) > 0 {
-		s.cur = s.tabs[min(i, len(s.tabs)-1)]
+	if s.cur == t {
+		s.cur = firstMatch(s.tabs, func(tab *tab) bool { return tab.summary == nil })
+		if s.cur == nil && !s.watchOnly {
+			s.cur = m.allocTab(s.cwd)
+			s.tabs = append(s.tabs, s.cur)
+		}
 	}
 	return nil
 }
@@ -337,15 +366,19 @@ func pruneClosed(closed map[string]string, live []proto.SessionInfo, same bool) 
 			continue
 		}
 		status := runningStatus(live[i])
-		if status == "" || status == "input" && last != "input" {
+		switch {
+		case status == "":
 			delete(closed, key)
-		} else {
+		case status == "input" && last != "input":
+			// Show a question without reopening the closed task or caching it.
+			closed[key] = "reminder"
+		default:
 			closed[key] = status
 		}
 	}
 }
 
-func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto.SessionInfo) {
+func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto.SessionInfo, cache map[string]int64) {
 	same := info.StartedAt != 0 && info.StartedAt == s.info.StartedAt && info.PID == s.info.PID
 	// Only a never-visited host can adopt the watch's process identity.
 	// Old handles cannot match in a new process and are pruned below.
@@ -357,93 +390,6 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
 	pruneClosed(s.closedLive, live, same)
-	// A restarted daemon may have reused a handle for unrelated work.
-	// Keep the last foreground identity so retried can reattach safely.
-	active := make(map[*tab]string)
-	byKey := make(map[string]*tab)
-	for _, t := range s.tabs {
-		if key := historyKey(t.logicalID, t.file); key != "" {
-			byKey[key] = t
-		}
-		if same && t.session != "" {
-			byKey["handle:"+t.session] = t
-		}
-	}
-	for _, r := range live {
-		if r.Session == "" {
-			continue
-		}
-		stable := historyKey(r.LogicalID, r.File)
-		t := byKey[stable]
-		if t == nil {
-			t = byKey["handle:"+r.Session]
-		}
-		if r.Hidden {
-			if s.watchOnly {
-				delete(s.cards, t)
-			}
-			continue
-		}
-		status := runningStatus(r)
-		if t == nil {
-			if status == "" || s.closedLive[cmp.Or(stable, r.Session)] != "" || stable == "" && !canUseHandles {
-				continue
-			}
-			t = m.allocTab(r.Cwd)
-			t.explicit, t.logicalID, t.file = true, r.LogicalID, r.File
-			// Only an unsaved session needs an ephemeral handle. All
-			// other cards reopen by stable identity on the next visit.
-			if stable == "" {
-				t.session = r.Session
-				byKey["handle:"+r.Session] = t
-			}
-			s.tabs = append(s.tabs, t)
-		} else if t.logicalID == "" && t.file == "" && stable != "" {
-			// A fileless session may have acquired a durable identity while
-			// this daemon was parked. Retain it even after a subsequent restart.
-			t.logicalID, t.file = r.LogicalID, r.File
-			if s.watchOnly {
-				delete(byKey, "handle:"+t.session)
-				t.session = ""
-			}
-		}
-		if stable != "" {
-			byKey[stable] = t
-		}
-		card := s.cards[t]
-		card.title = cmp.Or(line(liveTitle(r)), card.title, m.tr("Untitled session", "未命名会话"))
-		card.backend = cmp.Or(r.Source, card.backend)
-		card.started = time.Time{}
-		if r.WorkingStartedAt > 0 {
-			card.started = time.UnixMilli(r.WorkingStartedAt)
-		}
-		s.cards[t] = card
-		active[t] = status
-	}
-	if s.watchOnly {
-		// Only unopened summaries can be discarded. Visited hosts may
-		// have local drafts or unresolved operations in these tabs.
-		s.tabs = slices.DeleteFunc(s.tabs, func(t *tab) bool {
-			if _, ok := s.cards[t]; !ok {
-				return true
-			}
-			if _, present := active[t]; !present && historyKey(t.logicalID, t.file) == "" {
-				delete(s.cards, t)
-				return true
-			}
-			return false
-		})
-	}
-	for t, card := range s.cards {
-		status := active[t]
-		if status == "" && (card.status == "working" || card.status == "input") {
-			t.unread = true
-		}
-		if status == "" {
-			card.started = time.Time{}
-			status = m.cardStatus(t)
-		}
-		card.status = status
-		s.cards[t] = card
-	}
+	m.mergeLive(s, live, same, canUseHandles, cache)
+	s.openedLive = true
 }

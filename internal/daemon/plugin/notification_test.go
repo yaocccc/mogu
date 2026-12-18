@@ -77,7 +77,7 @@ func tgManager(t *testing.T, dir string) (*Manager, fakeTelegram) {
 	t.Helper()
 	tg := make(fakeTelegram, 16)
 	m := New(dir, nil)
-	m.SetNotificationHost(t.Context(), "fixture", tg)
+	m.SetNotificationHost(t.Context(), "fixture", tg, nil)
 	t.Cleanup(m.Close)
 	return m, tg
 }

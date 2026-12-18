@@ -68,6 +68,26 @@ Change `message(e)` to adjust the wording or fields, or filter in the `send` cal
 - **No retries or redirects.** Each request has a 10-second timeout and a 256 KiB body limit. The daemon treats HTTP `2xx` as success without checking the Telegram response body. Other statuses, timeouts and network failures produce a short log entry without the URL or request body. Pending requests are not persisted or replayed on restart or recovery.
 - **Changes apply to future turns.** Changing a plugin's source, configuration group or enabled state retires its previous delivery queue and cancels in-flight requests. It cannot recall a request the recipient already received. Notifications from turns that started before the change do not go to the new subscription. Other plugins' queues are unaffected by a change to one plugin.
 
+## Troubleshooting
+
+When no notification arrives, check the mogud log first: standard error when it runs in the foreground, or `journalctl --user -u mogud.service` for the [systemd user service](guide.md#systemd). A delivered request is not logged. Each failure logs one line, `mogud: notify: POST not delivered: <reason>`, without the URL or request body.
+
+| Reason | Meaning and next step |
+|---|---|
+| `destination not allowed` | The host name resolved to a loopback, private or reserved address, so mogud refused to connect. The fake-IP DNS of a transparent proxy or TUN, which answers with addresses such as those in `198.18.0.0/15`, triggers this. Switch to a DNS mode that returns real addresses, or set a proxy as described below. |
+| `request timed out`, `request failed` | The request did not finish within 10 seconds, or hit another network error such as a failed DNS lookup, a reset connection or a failed TLS handshake. A common cause is a host that reaches Telegram only through a proxy; see below. |
+| `HTTP status <code>` | The request reached Telegram and was refused. Check `tg_token` and `tg_chat`, and that the bot has received `/start` or joined the target group. |
+
+No `mogud: notify:` line means that no request failed, not that one was sent: a `2xx` answer is not logged, and neither is an event the plugin did not send. Check that the plugin is enabled, that `tg_token` and `tg_chat` are set and name the chat you are watching, and that you reloaded after changing them. Turns that started before the change took effect are not notified.
+
+### Reaching Telegram through a proxy
+
+mogud connects to Telegram directly and **does not read `HTTPS_PROXY`, `ALL_PROXY` or other environment variables**. A proxy resolves the host name and connects on mogud's behalf, so mogud cannot check that the connected address is public, and it never uses one on its own. If this host reaches Telegram only through a proxy, you have three options:
+
+- **Name the proxy explicitly.** Add `"pluginHttpProxy": "http://127.0.0.1:7890"` to [`mogud.json`](guide.md#mogudjson) (use your proxy's address; `http`, `https`, `socks5` and `socks5h` are supported, credentials are not), then restart mogud. Every plugin's HTTP requests then go through that proxy. The cost is a weaker address check: the proxy resolves the host name and connects, so mogud no longer checks the connected address and no longer refuses a name that resolves to a loopback or private address. The URL must still be `https://` and Telegram's TLS certificate is still verified: a proxy that only tunnels the connection sees neither the token nor the message text, but one that inspects TLS with a certificate authority this host trusts sees both. Name only a proxy you trust; `pluginHttpProxy` under [`mogud.json`](guide.md#mogudjson) has the full description.
+- **Use a transparent proxy or TUN.** This needs no configuration change, but DNS must return real public addresses; fake-IP mode is refused and logged as `destination not allowed`.
+- **Use another host.** Run mogud on a host that reaches Telegram directly.
+
 ## Event format
 
 `e.payload` is one v1 event object. See [event.go](../internal/daemon/plugin/notify/event.go) for the types and size limits.

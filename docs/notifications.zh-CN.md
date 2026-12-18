@@ -68,6 +68,26 @@ local EVENTS = { "turn.completed" }
 - **不重试，不跟随重定向。** 每个请求的超时为 10 秒、请求体上限为 256 KiB。daemon 将 HTTP `2xx` 视为成功，不检查 Telegram 响应正文；其他状态码、超时或网络失败会记录简短错误，不含 URL 或请求体。待发请求不持久化，重启或恢复连接后也不补发。
 - **变更只对后续轮次生效。** 修改插件源码、配置分组或启用状态时，旧发送队列会停用，正在进行的请求会被取消；接收方已经收到的请求无法撤回。变更前开始的轮次不会投递到新订阅。修改单个插件不影响其他插件的队列。
 
+## 排障
+
+没有收到通知时，先看 mogud 的日志：前台运行时在标准错误输出，[systemd 用户服务](guide.zh-CN.md#systemd)用 `journalctl --user -u mogud.service` 查看。投递成功不写日志；每次失败记录一行 `mogud: notify: POST not delivered: <原因>`，不含 URL 和请求体。
+
+| 原因 | 含义与处理 |
+|---|---|
+| `destination not allowed` | 主机名解析到了回环、私网或保留地址，mogud 拒绝连接。透明代理或 TUN 的 fake-IP DNS（例如返回 `198.18.0.0/15` 内的地址）会触发这一条。改用返回真实地址的 DNS 模式，或按下文设置代理。 |
+| `request timed out`、`request failed` | 请求没有在 10 秒内完成，或遇到其他网络错误，如 DNS 解析失败、连接被重置或 TLS 握手失败。常见原因是这台主机必须经代理才能访问 Telegram，见下文。 |
+| `HTTP status <状态码>` | 请求已到达 Telegram 但被拒绝。核对 `tg_token` 与 `tg_chat`，并确认机器人已收到 `/start` 或已加入目标群组。 |
+
+没有 `mogud: notify:` 日志只说明没有请求失败，不代表请求已发出：收到 `2xx` 应答不记日志，插件没有发送的事件也不记日志。请确认插件已启用、`tg_token` 和 `tg_chat` 已填写且指向你正在查看的聊天，并在修改后重新加载。修改生效前已开始的轮次不会通知。
+
+### 经代理访问 Telegram
+
+mogud 默认直接连接 Telegram，**不读取 `HTTPS_PROXY`、`ALL_PROXY` 等环境变量**。代理会代替 mogud 解析主机名并发起连接，mogud 就无法核对实际连接的是不是公网地址，所以不会自动使用。这台主机只能经代理访问 Telegram 时，有三种办法：
+
+- **显式指定代理。** 在 [`mogud.json`](guide.zh-CN.md#mogudjson) 中加入 `"pluginHttpProxy": "http://127.0.0.1:7890"`（换成你的代理地址；支持 `http`、`https`、`socks5`、`socks5h`，不支持用户名密码），然后重启 mogud。此后所有插件的 HTTP 请求都经该代理发出。代价是地址检查的保证会变化：主机名由代理解析并连接，mogud 不再核对实际连接的地址，解析到回环或私网地址的主机名也不再被它拒绝。URL 仍须是 `https://`，仍校验 Telegram 的 TLS 证书：只转发连接的代理看不到 Token 和消息正文，但若代理用本机信任的证书颁发机构解密 TLS，则两者都能看到。只填写你信任的代理，完整说明见 [`mogud.json`](guide.zh-CN.md#mogudjson) 的 `pluginHttpProxy`。
+- **使用透明代理或 TUN。** 不需要改配置，但 DNS 必须返回真实的公网地址；fake-IP 模式会被拒绝并记录 `destination not allowed`。
+- **换一台主机。** 在能直接访问 Telegram 的主机上运行 mogud。
+
 ## 事件格式
 
 `e.payload` 是一个 v1 事件对象，结构与大小限制见 [event.go](../internal/daemon/plugin/notify/event.go)。

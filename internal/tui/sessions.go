@@ -64,9 +64,9 @@ func (m *Model) allocTab(cwd string) *tab {
 	return t
 }
 
-// listedTabs are the open cards: every tab except the unlisted startup draft.
+// listedTabs excludes the unlisted startup draft and hidden sessions.
 func (m *Model) listedTabs() []*tab {
-	return slices.DeleteFunc(slices.Clone(m.tabs), (*tab).unlisted)
+	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden })
 }
 
 func (m *Model) subscribe(t *tab) tea.Cmd {
@@ -160,6 +160,9 @@ func (m *Model) newDraft() tea.Cmd {
 	if t == nil {
 		t = m.addTab(m.opts.Cwd)
 	}
+	if t.unlisted() {
+		t.order = m.newOrder()
+	}
 	t.cwd, t.explicit = m.opts.Cwd, true
 	return m.activate(t)
 }
@@ -198,6 +201,12 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 		t = m.addTab(r.cwd)
 	}
 	t.cwd, t.file, t.explicit, t.logicalID = cmp.Or(r.cwd, m.opts.Cwd), r.file, true, r.logicalID
+	t.order = m.newOrder()
+	if card := m.takeSummary(r); card != nil {
+		t.order, t.cachedID = card.order, card.cachedID
+	}
+	delete(m.closedLive, cmp.Or(historyKey(r.logicalID, r.file), r.session))
+	m.saveTab(t, 0)
 	m.resetView(t)
 	if !focus {
 		t.session = r.session
@@ -244,12 +253,13 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 		m.sel = mouseSelection{}
 	}
 	*t = tab{
-		id: t.id, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
+		id: t.id, order: t.order, cachedID: t.cachedID, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
 		editor: t.editor, images: t.images, pasting: t.pasting, pasteGen: t.pasteGen,
 		localRoute: t.localRoute, localThinking: t.localThinking,
 		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
 		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
 	}
+	m.saveTab(t, 0)
 	m.syncInspector()
 	return tea.Batch(m.reopen(t), m.refreshLater())
 }
@@ -322,7 +332,16 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
-	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), m.cardStatus(t))
+	m.forgetActive(m.daemonKey(), t)
+	status := m.cardStatus(t)
+	if !t.ready {
+		if row := firstMatch(m.running, func(r proto.SessionInfo) bool {
+			return t.session != "" && t.session == r.Session || t.logicalID != "" && t.logicalID == r.LogicalID
+		}); row.Session != "" {
+			status = runningStatus(row)
+		}
+	}
+	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), status)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {
@@ -494,6 +513,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an
 // unsaved session stopped). Unsent typing is kept in a draft.
 func (m *Model) closedByDaemon(t *tab) tea.Cmd {
+	m.forgetActive(m.daemonKey(), t)
 	m.detachInput(t)
 	for id := range t.unsent {
 		m.holdOperation(t, id)

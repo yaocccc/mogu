@@ -115,7 +115,7 @@ func TestParkedCardElapsed(t *testing.T) {
 	elapsed := func() string { return m.sessionRows(m.sideChoices(), render.SidebarLayout{})[0].Elapsed }
 	require.That(t, elapsed() == "3m0s", "lost the active timer before the first background list")
 	row := proto.SessionInfo{Session: "s", LogicalID: "id", Status: proto.StatusWaiting}
-	update := func() { m.updateParked(s, s.info, []proto.SessionInfo{row}) }
+	update := func() { m.updateParked(s, s.info, []proto.SessionInfo{row}, nil) }
 	update()
 	require.That(t, elapsed() == "", "an old daemon's list cannot confirm the previous start")
 	ok, _ := m.needsTick(time.Now())
@@ -145,13 +145,13 @@ func TestLiveWorkUsesSummariesBeyondBackgroundLimit(t *testing.T) {
 	}
 	m.acceptLive(list)
 	s := m.sideChoices()
-	require.That(t, len(m.tabs) == 1+maxBackground && len(s.live) == 100-maxBackground && s.activeCount() == 100)
+	require.That(t, len(m.tabs) == 1+maxBackground && len(m.summaries) == 100-maxBackground && s.activeCount() == 100)
 	list[99].Status = proto.StatusWaiting
 	m.acceptLive(append(list, proto.SessionInfo{Session: "later", Cwd: "/another", Status: proto.StatusWorking}))
 	s = m.sideChoices()
-	require.That(t, m.cur == draft && s.live[len(s.live)-1].Status == proto.StatusWaiting)
-	m.selectActive(s, 99)
-	require.That(t, m.cur.session == "99" && m.cur.subscribing && m.sideChoices().activeCount() == 100)
+	require.That(t, m.cur == draft && s.open[0].session == "later" && s.open[100].summary.Status == proto.StatusWaiting)
+	m.selectActive(s, 100)
+	require.That(t, m.cur.session == "99" && m.cur.subscribing && m.sideChoices().activeCount() == 101)
 }
 
 func TestInitialLiveTabs(t *testing.T) {
@@ -168,23 +168,23 @@ func TestInitialLiveTabs(t *testing.T) {
 		{Session: "one", Cwd: "/work/other"},
 	}}
 	event(m, proto.EventSessionsLive, list)
-	require.That(t, len(m.tabs) == 4 && m.tabs[2].session == "one" && m.tabs[3].session == "two" && m.tabs[2].cwd == "/work/other" && m.tabs[2].subscribing && m.tabs[3].subscribing, "live handles not subscribed in order or already-open file duplicated")
+	require.That(t, len(m.tabs) == 3 && m.tabs[2].session == "two" && m.tabs[2].cwd == "/work/second" && m.tabs[2].subscribing && m.byHandle("one") == nil, "live handles not subscribed in order or already-open file duplicated")
 	require.That(t, m.cur == cur && m.opts.Cwd == cwd && m.sideFocus && cur.draftOnly(), "background open changed the current project, tab, draft or focus")
 	m.closeTab(m.tabs[2])
-	list.Sessions = append(list.Sessions, proto.SessionInfo{Session: "later"})
+	list.Sessions = append(list.Sessions, proto.SessionInfo{Session: "later", Status: proto.StatusWorking})
 	event(m, proto.EventSessionsLive, list)
 	m.disconnected()
 	m.liveReady(list)
-	require.That(t, len(m.tabs) == 3 && m.byHandle("one") == nil && m.byHandle("later") == nil, "later event or reconnect opened tabs again")
+	require.That(t, len(m.tabs) == 2 && m.byHandle("one") == nil && m.byHandle("later") == nil && m.sideChoices().open[0].session == "later", "later event or reconnect opened tabs again")
 	// An untouched draft stays selected; live sessions open in the background.
 	m.switchDaemon("other", false, "ws://other", m.dial)
 	m.liveReady(list)
-	require.Thatf(t, m.byHandle("later") != nil && m.byHandle("one") != nil && m.cur.session == "", "new daemon did not open its live tabs in the background: %q", m.cur.session)
+	require.Thatf(t, m.byHandle("later") != nil && m.byHandle("one") == nil && m.cur.session == "", "new daemon did not open its live tabs in the background: %q", m.cur.session)
 	// Unless startup names its own session.
 	m.switchDaemon("third", false, "ws://third", m.dial)
 	m.startup, m.opts.Continue = true, true
 	m.liveReady(list)
-	require.That(t, m.byHandle("one") != nil && m.cur.session == "", "--continue lost to the first live session")
+	require.That(t, m.byHandle("two") != nil && m.byHandle("one") == nil && m.cur.session == "", "--continue lost to the first live session")
 }
 
 func TestActiveHostNames(t *testing.T) {
@@ -240,7 +240,7 @@ func TestActiveIncomingQuestions(t *testing.T) {
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionSubscribe, &ref)
 	require.That(t, ref.Session == b.Session && m.cur.session == b.Session && draft.editor.Value() == "my draft")
-	require.That(t, m.sideChoices().activeCount() == 1 && len(m.sideChoices().live) == 0, "opened session listed twice")
+	require.That(t, m.sideChoices().activeCount() == 1 && len(m.summaries) == 0, "opened session listed twice")
 }
 
 func TestClosedWorkNeedsAttention(t *testing.T) {
@@ -254,7 +254,7 @@ func TestClosedWorkNeedsAttention(t *testing.T) {
 	require.That(t, m.closedLive[liveKey(r)] == "working")
 	r.Status = proto.StatusWaiting
 	m.acceptLive([]proto.SessionInfo{r})
-	require.That(t, len(m.sideChoices().live) == 1 && len(m.tabs) == 1, "question hidden or focused")
+	require.That(t, len(m.summaries) == 1 && len(m.tabs) == 1, "question hidden or focused")
 	noQueuedRequest(t, d)
 }
 
@@ -283,5 +283,5 @@ func TestActiveDismissIncomingQuestion(t *testing.T) {
 	m.sideFocus, m.choice = true, m.sideChoices().last()
 	r.Status = proto.StatusWorking
 	update()
-	require.That(t, m.choice == m.sideChoices().newRow() && m.sideChoices().activeCount() == 0)
+	require.That(t, m.choice == m.sideChoices().last() && m.sideChoices().activeCount() == 1 && m.sideChoices().open[0].session == r.Session)
 }

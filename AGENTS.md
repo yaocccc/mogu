@@ -74,25 +74,6 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 7. **验证补强的测试能检出故障。** 对已有正确行为，用 `go test -overlay` 或临时 `git worktree` 一次注入一个故障，确认旧测试漏检、新测试因预期原因失败、恢复后通过。故障代码不入库。
 8. **核对完整请求序列。** harness 的 `expect` 会跳过不匹配的帧。验证“没有发生”或“只发生一次”时，检查完整请求序列（如 `internal/tui/harness_test.go` 的 `queued`）。
 
-### 测试流程改进交接
-
-以下是基于 `b59df76` 的抽查结果，仅在接手测试流程改进任务时执行。先核对当前分支，已解决的项无需重复实施。这些发现反映测试能否识别故障，不能据此认定生产代码存在相同故障。优先改进现有用例、夹具和 CI，保持产品行为、UI 和公开协议不变。
-
-**第一步，优先防止重复操作和内容丢失。**
-
-- **创建未确认时不能自动重发。** 检查 `internal/tui/routes_test.go` 的 `TestUnconfirmedCreationChecksReceiptOnce`。现有 `expect` 会跳过不匹配的帧。检查从首次发送到用户再次操作前的完整请求序列，确认只有一次 `session.new`，随后一次 `operations.get` 的 `operationId` 等于 `creationId`，期间没有自动提交。插入重复创建记录应当失败。
-- **复制必须得到完整代码。** 检查 `web/e2e/transcript.spec.mjs`。先写入不同的剪贴板初值，点击复制后逐字比较已知的 40 行夹具，包含末尾换行，排除语言、按钮和显示留白。只复制前两行、遗漏末行或没有写入都应失败。
-
-**第二步，补强时序、资源和缓存验证。**
-
-- `internal/tui/parity_test.go` 的短任务刷新测试应执行定时命令，把消息交回 `Update`，核对实际 Git 查询次数及新行数。把唤醒延迟改成一小时应能快速检出，无需真实等待。
-- `internal/daemon/session/directories_test.go` 应验证目录发现只读取至多 64 KiB 的会话头。用计数或限读机制证明即使目录结果正确，扫描完整的 128 MiB 正文也会失败。
-- `internal/daemon/transfer_size_test.go` 应在全量重算前检查增量字节数和版本。`internal/tui/render/transcript_cache_test.go` 应先展开工具，再原地修改参数并检查旧值消失、新值可见。先核对 `TestToolDisplayTimelineDriverAndSize` 和 `TestWriteStreamingPreview` 已覆盖的情形，避免重复。
-
-**第三步，让关键回归进入常规验证。** 核对 `.github/workflows/ci.yml` 的实际执行范围。优先让完整复制、移动输入、Worker 布局和主题切换在相关变更时自动运行。评估耗时与隔离成本，保留现有检查，按需拆出快速浏览器用例。同步更新中英文贡献指南。
-
-**验收与交付。** 对已有正确行为，先确认原版通过，再在隔离副本或 Go overlay 中一次引入一个故障。用同一故障对比新旧测试，确认新测试因预期原因失败，恢复正确实现后通过。不要提交故障代码或覆盖他人的工作。交付时列出每项需求、故障示例、改进前后结果、实际验证命令、CI 覆盖及剩余风险。
-
 ## 验证
 
 日常小改动先用 `make test-fast`（同名 Go 测试文件、相关 Web 单测，无法定位时扩大范围）。并发相关改动直接用 `make test-fast RACE=1`，不必先跑同范围普通测试。若工作区有其他任务或改动了共享夹具，优先精确指定本任务的包和用例，例如 `make test PKG=./internal/daemon RUN=Compact`，竞态检查用 `make test-race` 加相同筛选。不要把筛选结果当成全量通过。

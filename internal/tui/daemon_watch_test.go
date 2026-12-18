@@ -130,12 +130,12 @@ func TestMultiDaemonActive(t *testing.T) {
 	_, layout := sideLayout(m)
 	choices := m.sideChoices()
 	rows := m.sessionRows(choices, layout)
-	require.That(t, len(rows) == 3 && choices.open[0] == original && choices.open[2] == bee)
-	require.That(t, rows[0].Name == "Title a" && rows[2].Name == "Build B" && rows[2].Host == "Bee" && rows[0].Host != "" && rows[0].Host != rows[2].Host)
+	require.That(t, len(rows) == 3 && choices.open[2] == original && choices.open[0] == bee, rows)
+	require.That(t, rows[2].Name == "Title a" && rows[0].Name == "Build B" && rows[0].Host == "Bee" && rows[2].Host != "" && rows[2].Host != rows[0].Host)
 	flush(b)
 	// An item from A must not target B's identically named handle for
 	// rename, delete, or a close with unsent typing.
-	m.sideFocus, m.choice = true, choices.newRow()+1
+	m.sideFocus, m.choice = true, choices.newRow()+3
 	for _, ch := range []string{"f2", "delete"} {
 		drain(t, m, m.sidebarKey(ch))
 		require.That(t, m.top() == nil && m.cur == bee)
@@ -156,7 +156,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
-	m.sideFocus, m.choice = true, choices.newRow()+1
+	m.sideFocus, m.choice = true, choices.newRow()+3
 	m.manualPump = false
 	batch := m.sidebarKey("enter")().(tea.BatchMsg)
 	m.manualPump = true
@@ -180,7 +180,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	original.snapshot.Meta.Working.Active = true
 	original.snapshot.Meta.Working.Started = time.Now().Add(m.skew - 44*time.Second)
 	rows = m.sessionRows(m.sideChoices(), layout)
-	require.That(t, rows[0].Elapsed == "44s" && rows[2].Elapsed == "2m12s", rows)
+	require.That(t, rows[2].Elapsed == "44s" && rows[0].Elapsed == "2m12s", rows)
 	skewB := m.parked[url].skew
 	update := watchStep(t, next)
 	// The selected workspace keeps receiving its own changes over the
@@ -203,8 +203,8 @@ func TestMultiDaemonActive(t *testing.T) {
 	noRequest(t, a)
 	choices = m.sideChoices()
 	rows = m.sessionRows(choices, layout)
-	require.That(t, len(rows) == 4 && rows[2].Status == "input" && rows[2].Name == "Approval B" && rows[3].Name == "New work", rows)
-	require.That(t, m.parked[url].skew == skewB && rows[2].Elapsed == "2m12s" && rows[3].Elapsed == "9s", rows)
+	require.That(t, len(rows) == 4 && rows[1].Status == "input" && rows[1].Name == "Approval B" && rows[0].Name == "New work", rows)
+	require.That(t, m.parked[url].skew == skewB && rows[1].Elapsed == "2m12s" && rows[0].Elapsed == "9s", rows)
 	require.That(t, m.byHandle("a") == original && original.meta().Title != "Approval B" && m.daemonKey() == keyA)
 	drain(t, m, m.history())
 	expect(t, a, proto.MethodSessionsList, nil)
@@ -212,7 +212,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	// Close only B's new row; no foreground RPC, no remote stop. The
 	// still-running row stays closed even on the next live refresh.
 	x, width := m.sideContent()
-	y := layout.OpenStart + 3*render.SidebarSessionRows
+	y := layout.OpenStart
 	move(m, x+width-2, y+1)
 	drain(t, m, m.sidebarClick(x+width-2, y))
 	m.handle(update)
@@ -223,7 +223,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	// the old handle has been reclaimed since the background update.
 	m.handle(watchMsg{watch: first.watch, conn: first.conn, info: first.info})
 	require.That(t, len(m.sideChoices().open) == 3 && m.parked[url].cards[bee].status == "done")
-	require.That(t, m.sessionRows(m.sideChoices(), layout)[2].Elapsed == "")
+	require.That(t, m.sessionRows(m.sideChoices(), layout)[0].Elapsed == "")
 	// The replacement daemon has the same endpoint and a new process
 	// identity. Returning to the workspace still resolves by logical ID.
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project", Features: features}}, nil, &targets)
@@ -234,13 +234,13 @@ func TestMultiDaemonActive(t *testing.T) {
 		return proto.SessionOpened{Session: s}, nil
 	})
 	_, layout = sideLayout(m)
-	drain(t, m, m.sidebarClick(x, layout.OpenStart+2*render.SidebarSessionRows+1))
+	drain(t, m, m.sidebarClick(x, layout.OpenStart+1))
 	var opened proto.SessionOpenParams
 	expect(t, b, proto.MethodSessionOpen, &opened)
 	var ref proto.SessionRef
 	expect(t, b, proto.MethodSessionSubscribe, &ref)
 	require.That(t, opened.LogicalID == "shared" && ref.Session == "fresh" && m.cur == bee && bee.ready && m.daemonKey() == url && m.form == nil)
-	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && m.sideChoices().open[0] == original)
+	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && m.sideChoices().open[2] == original)
 	watchClosed(t, first, "watch still connected after foreground attach")
 	require.That(t, m.handle(update) == nil && m.cur.session == "fresh")
 	// On the next visit, deleting a bookmark releases the parked feed.
