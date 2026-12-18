@@ -3,7 +3,7 @@
 状态：**调查文档，只供决策，未改动任何代码。** 文中“可删”指“放弃对应能力后可以删”，是否放弃由维护者决定。本文不受 [AGENTS.md](../../AGENTS.md) 中“保留兼容行为”规则的约束，只如实列出代价与收益；真正实施时需要先改写那些规则。
 
 - 日期：2026-12-18。
-- 基线：提交 `e1538df`。触发本文的只读审查基于 `c34336e`；两个提交之间 `internal/daemon` 没有改动，审查引用的根包行号仍然准确，差异只在结论。写作期间 `main` 前进到 `5196d3e`，新增的提交改动了 `internal/tui` 和 `web/`，没有改动 `internal/daemon`。
+- 基线：调查基于提交 `e1538df`。触发本文的只读审查基于 `c34336e`；两个提交之间 `internal/daemon` 没有改动，审查引用的根包行号在那个基线上是准确的，差异只在结论。写作期间 `main` 前进到 `2a60b59`：根包只有 `server.go`、`plugins.go`、`file_config.go` 因插件 HTTP 代理增加了约 20 行，不涉及本文分析的代码；`internal/tui/daemon_watch.go` 有改写。文中 `server.go` 和 `daemon_watch.go` 的行号已按 `2a60b59` 更新，其余文件的行号在两个提交上相同；关键词计数在 `2a60b59` 上复核过，没有变化。
 - 方法：静态阅读代码和 Git 历史，没有构造删除补丁，没有读取任何真实状态目录。详见[第 1 节](#1-口径与基线)，没有核实的部分列在[第 6 节](#6-不确定项)。
 - 配套文档：[会话状态机梳理](session-state-machine.zh-CN.md)。两份文档互相引用的编号（P1–P10、G1–G12）在各自文档内定义。
 
@@ -82,7 +82,7 @@
 
 这不是一条可删的路径，但它是审查提出的第一个问题，先说清楚。
 
-分流发生在 `server.go:826-890` 的 `dispatchSession`，依据是**方法**，其次才是连接是否协商了 `modelRoutesV1`（`peer.routes`）：
+分流发生在 `server.go:835-899` 的 `dispatchSession`，依据是**方法**，其次才是连接是否协商了 `modelRoutesV1`（`peer.routes`）：
 
 | 方法 | 去向 |
 |---|---|
@@ -91,7 +91,7 @@
 | `session.compact` | 协商了 routes 且会话由 controller 管理时走 `routeRequest`，否则走 `compatRequest` |
 | `session.prompt`、`session.dequeue`、`session.setModel`、`session.setThinking`、`session.thinkingLevels`、`session.commands` | 走 `compatRequest` |
 | `session.subscribe`、`session.history`、`session.itemChunk`、`session.unsubscribe`、`session.dialog`、`fs.files` | 走 `compatRequest` |
-| `session.fork` | 单独处理：`forkSession`（`server.go:867-869`），不经过上述两条 |
+| `session.fork` | 单独处理：`forkSession`（`server.go:876-879`），不经过上述两条 |
 | `session.workerTranscript`、`fs.preview`、不带会话的 `fs.files` | 单独处理 |
 
 `routeRequestReady`（`route_wire.go:316`）处理 8 个方法，`request`（`requests.go:18`）处理 16 个，重叠的只有 `models`、`abort`、`close`、`compact` 四个。
@@ -104,8 +104,8 @@
 
 有两种情况官方客户端会落到未协商 routes 的分支：
 
-- daemon 启动时没有任何就绪的后端。`server.go:175-185` 只在至少一个实例 `Health == driver.Ready` 时才声明 `modelRoutesV1`。
-- TUI 的 `daemon_watch` 连接只协商 `logicalSessionsV1`（`internal/tui/daemon_watch.go:100-101`），它不发送输入。
+- daemon 启动时没有任何就绪的后端。`server.go:184-194` 只在至少一个实例 `Health == driver.Ready` 时才声明 `modelRoutesV1`。
+- TUI 的 `daemon_watch` 连接只协商 `logicalSessionsV1`（`internal/tui/daemon_watch.go:105-107`），它不发送输入。
 
 ### P1 旧式转移写入方（仅测试可达）
 
@@ -115,7 +115,7 @@
 
 | 位置 | 内容 | 行数 |
 |---|---|---|
-| `server.go:36` | `Config.legacyDispatch`，注释写明“populated only by pre-v8 test fixtures” | 1 |
+| `server.go:38` | `Config.legacyDispatch`，注释写明“populated only by pre-v8 test fixtures” | 1 |
 | `native_handoff.go:85-88` | `startTransfer` 开头调用钩子 | 4 |
 | `route_send.go:26` 及 4 处读取 | `routeState.transferCleaning`。**非测试代码里没有任何写入点**，读取在 `route_compact.go:23`、`route_fork.go:24`、`route_send.go:341`、`route_wire.go:325` | 约 6 |
 | `route_send.go:83`、`route_close.go:135`、`route_wire.go:413`、`route_settle.go:336` | `routeState.unverifiedTurn`。非测试代码里只有清空，没有非空赋值 | 约 5 |
@@ -179,7 +179,7 @@
 
 | 位置 | 内容 | 行数 |
 |---|---|---|
-| `server.go:84`、`:188`、`:574`；`handle.go:114-131`；`legacy_route.go:62-79`；`route_wire.go:487-490`、`:519-528` | `Server.legacyBlocked` 及其维护：`legacyRestricted`、`updateLegacyView`、`detachLegacyRouteReaders` | 约 60 |
+| `server.go:90`、`:197`、`:583`；`handle.go:114-131`；`legacy_route.go:62-79`；`route_wire.go:487-490`、`:519-528` | `Server.legacyBlocked` 及其维护：`legacyRestricted`、`updateLegacyView`、`detachLegacyRouteReaders` | 约 60 |
 | `logical_live.go` | `liveForLocked` 里给未协商连接过滤和抹去字段的分支、`broadcastLiveLocked` 的双版本广播、`reconcileLive`（给未协商的 `session.new` 创建的 handle 补挂身份）。`reconcileLive` 是否还服务协商连接的文件型 handle 没有核实 | 约 60–80 / 95 |
 | `logical_alias.go:135-167`、`:198-285` 中的 `!p.logical` 分支 | `legacyVisible`、`pureMember`、`checkFileAccess`、`handleAccessContext` 的相关分支 | 约 50 |
 | `files.go:58-85` | 未协商连接的 `sessions.dirs` 与 `sessions.list` 范围限制 | 约 28 |
