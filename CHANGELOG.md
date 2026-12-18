@@ -5,10 +5,14 @@
 ### English
 
 - **Plugin HTTP through a proxy.** Plugin requests (`mogu.http.post`, including Telegram notifications) still connect directly and ignore environment proxy variables by default. To send them through a proxy you trust, set [`pluginHttpProxy`](docs/guide.md#mogudjson) in `mogud.json` and restart. The proxy then resolves and connects to each destination, so mogud no longer checks that the connected address is public, and host names must be ASCII; the other request rules are unchanged. With or without a proxy, a host that ends in a number without being a dotted IPv4 address, such as `127.1`, is now refused when the request is queued. See [notification troubleshooting](docs/notifications.md#troubleshooting). Remove the key before rolling back to an older mogud, which refuses to start on unknown keys.
+- **One slow session no longer holds a client's other sessions.** While a session's Pi is slow to exit, or the session index is slow to read or busy with a write, requests for other sessions on the same connection are answered without waiting. Requests for the slow session itself keep their order and are answered afterwards; beyond 32 waiting requests the daemon answers `unavailable/binding_closing` or `busy` (see [`session.close`](docs/protocol.md#6-leave)). A write to the index that a request needs can still delay that session.
+- **Session index uses a write-ahead log.** While mogud runs, and after a crash, `sessions/index.sqlite` has `index.sqlite-wal` and `index.sqlite-shm` beside it; they belong to the index. Every change is still synced to disk before it is confirmed. The first start switches an existing index without changing its schema, and older versions open it as it is. [Back up and restore](docs/guide.md#stop-back-up-and-restore) the whole state directory with mogud stopped, as before.
 
 ### 简体中文
 
 - **插件 HTTP 可经代理发出。** 插件请求（`mogu.http.post`，包括 Telegram 通知）默认仍直接连接并忽略环境代理变量。需要经你信任的代理发出时，在 `mogud.json` 中设置 [`pluginHttpProxy`](docs/guide.zh-CN.md#mogudjson) 并重启。此时由代理解析并连接目的地，mogud 不再核对实际连接的是否为公网地址，主机名须为 ASCII，其他请求规则不变。无论是否使用代理，以数字结尾却不是点分 IPv4 地址的主机（如 `127.1`）现在在请求入队时即被拒绝。见[通知排障](docs/notifications.zh-CN.md#排障)。回退到旧版 mogud 前请先移除此键，旧版遇到未知键会拒绝启动。
+- **单个会话变慢不再拖住同一客户端的其他会话。** 某个会话的 Pi 退出缓慢，或会话索引读取缓慢、正忙于写入时，同一连接上发给其他会话的请求不必等待即可应答。发给该会话本身的请求保持顺序，随后应答；等待的请求超过 32 个时，daemon 返回 `unavailable/binding_closing` 或 `busy`（见 [`session.close`](docs/protocol.zh-CN.md#6-离开)）。请求所需的索引写入仍可能让该会话自身等待。
+- **会话索引改用预写日志。** mogud 运行期间和崩溃之后，`sessions/index.sqlite` 旁会有 `index.sqlite-wal` 与 `index.sqlite-shm`，它们是索引的一部分。每次改动仍在落盘后才确认。首次启动时切换已有索引，不改 schema；旧版本可以直接打开。[备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)仍是在 mogud 停止后复制整个状态目录。
 
 ## v0.1.4 (2026-12-18)
 
