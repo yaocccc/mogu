@@ -459,7 +459,7 @@ func (m *Model) handoffHint(t *tab) string {
 	if !m.nativeHandoff() {
 		return m.tr("Next send may share a history excerpt with ", "下次发送可能会把历史节选交给 ") + target
 	}
-	return m.tr("Next send → ", "下次发送 → ") + target + m.tr(" · New session with a history excerpt", " · 新建会话并带上历史节选")
+	return m.tr("Next send → ", "下次发送 → ") + target + m.tr(" · New session with history excerpt · Reconnecting won't follow the queued handoff", " · 新建会话并带上历史节选 · 重连后不跟随原排队交接")
 }
 
 func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {

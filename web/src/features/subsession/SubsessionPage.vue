@@ -5,6 +5,7 @@ import { Methods, WorkerTranscriptReasons } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { activeTab, getTab, tabBySession, type Tab } from '@/stores/sessions'
+import { deferredCard } from '@/lib/toolStatus'
 import { toolContent } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { logText, oneLine } from '@/lib/format'
@@ -39,18 +40,27 @@ const epoch = original?.snapshot?.meta.bindingEpoch
 const url = connection.url
 const { pid, startedAt } = daemon.info ?? {}
 const generation = ref(connection.generation)
+// A compact running card can lack the call ID. Resolve it only from the
+// same immutable stub, never from a later item with a similar task.
+const parent = computed(() => toolContent(props.item))
 const newPoller = (id = '') => new TranscriptPoller({
   session: props.session,
   id,
-  toolId: props.item.toolId ?? '',
+  toolId: parent.value.toolId ?? '',
   task: props.task,
   call: (p: WorkerTranscriptParams) => call(Methods.SessionWorkerTranscript, { ...p, bindingEpoch: epoch }),
 })
 const poller = shallowRef(newPoller())
+watch(() => parent.value.toolId, (id, old) => {
+  if (id && !old && !poller.value.done && !poller.value.state.id) {
+    poller.value.stop()
+    poller.value = newPoller()
+  }
+}, { flush: 'sync' })
 const s = computed(() => poller.value.state)
 
 if (props.nested) poller.value.fallBack(NESTED)
-else if (!props.item.toolId) poller.value.fallBack(WorkerTranscriptReasons.NotRecorded)
+else if (!props.item.toolId && !deferredCard(props.item)) poller.value.fallBack(WorkerTranscriptReasons.NotRecorded)
 else if (!original || props.item.segmentId) poller.value.fallBack(WorkerTranscriptReasons.NotLive)
 
 const item = computed(() => {
@@ -104,14 +114,17 @@ const binding = computed((): 'keep' | 'wait' | 'renew' | 'retire' => {
 
   const live = item.value
   if (live && (live.segmentId !== props.item.segmentId || (live.role !== 'tool' && live.role !== 'toolResult'))) return 'retire'
-  if ((live?.toolId && live.toolId !== props.item.toolId) || (live?.toolName && live.toolName !== props.item.toolName)) return 'retire'
+  if ((live?.toolId && live.toolId !== parent.value.toolId) || (live?.toolName && live.toolName !== parent.value.toolName)) return 'retire'
   // Summaries may lack detail-only rows. For partial data we can resume
   // by pinned recording id, but must not guess a task by position.
   if (!live && (!snap.itemBase || props.item.segmentId)) return 'retire'
   if (live?.toolSummary && live.display?.plugin !== props.item.display?.plugin) return 'retire'
   if (!live || live.deferredBytes) {
-    if (!s.value.id) return 'wait'
-  } else if (live.toolId !== props.item.toolId || live.toolName !== props.item.toolName ||
+    // A pinned recording can survive a reset. Otherwise confirm the address
+    // from a full read, even if a newer card interrupted the previous read.
+    const sameCall = live && (live === toRaw(props.item) || (live.toolId && live.toolId === parent.value.toolId))
+    if (!s.value.id && (!live || !deferredCard(live) || !sameCall || !row.value)) return 'wait'
+  } else if (live.toolId !== parent.value.toolId || live.toolName !== parent.value.toolName ||
     (!live.toolSummary && !row.value)) return 'retire'
   return renew ? 'renew' : 'keep'
 })
@@ -132,7 +145,8 @@ watch(binding, (b) => {
 // already ended. Refresh only this explicitly opened page, independently
 // of polling: sealed history can read the item but never the recording.
 const current = computed(() => binding.value === 'keep' && s.value.fallback !== STALE && s.value.reason !== STALE)
-const loadIntro = computed(() => current.value && item.value?.toolSummary && original && original === activeTab.value)
+const loadIntro = computed(() => current.value && item.value && (item.value.toolSummary || (!s.value.id && deferredCard(item.value))) &&
+  original && original === activeTab.value)
 // Use the recorded task text instead of repeating its contract from the display.
 const intro = computed(() => {
   if (!current.value || item.value?.toolSummary || (!s.value.loaded && !s.value.fallback)) return
@@ -147,7 +161,8 @@ const report = computed(() => current.value && !item.value?.toolSummary &&
 watch(
   () => [binding.value, activeTab.value, poller.value, loadIntro.value] as const,
   ([state, active, p, loading]) => {
-    if ((!loading || p.state.id) && state === 'keep' && active === original) p.start()
+    if (!loading && state === 'keep' && !parent.value.toolId && !p.done) p.fallBack(WorkerTranscriptReasons.NotRecorded)
+    else if ((!loading || p.state.id) && state === 'keep' && active === original) p.start()
     else p.stop()
   },
   { immediate: true },

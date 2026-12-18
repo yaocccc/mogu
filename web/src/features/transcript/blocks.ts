@@ -1,3 +1,4 @@
+import { deferredCard } from '@/lib/toolStatus'
 import type { Item } from '@/protocol/types'
 
 /**
@@ -73,7 +74,7 @@ export function isToolItem(item: Item): boolean {
 }
 
 function isTurnItem(item: Item): boolean {
-  return !item.deferredBytes && (item.role === 'assistant' || item.role === 'thinking' || isToolItem(item))
+  return deferredCard(item) || !item.deferredBytes && (item.role === 'assistant' || item.role === 'thinking' || isToolItem(item))
 }
 
 /** hasVisibleText: the item shows text or an error of its own (thinking aside). */

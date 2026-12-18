@@ -29,11 +29,17 @@ func TestToolGroupEarlierClicks(t *testing.T) {
 	clickToolHeader(t, m, group)
 	mustContain(t, m, "file-08", "file-11", "更早的 7 次调用")
 	mustNotContain(t, m, "file-07", "file-01")
-	last := tb.doc.Blocks[len(tb.doc.Blocks)-1]
-	require.That(t, last.Role == "toolEarlier" && last.ID == earlier && !last.Expanded, last)
+	checkPosition := func(open bool) {
+		t.Helper()
+		blocks := tb.doc.Blocks
+		require.That(t, blocks[0].ID == group && blocks[1].ID == earlier && blocks[1].Expanded == open &&
+			blocks[0].End == blocks[1].Start && blocks[1].End == blocks[2].Start, blocks)
+	}
+	checkPosition(false)
 
 	clickToolHeader(t, m, earlier)
 	mustContain(t, m, "file-01", "file-07", "file-11", "收起")
+	checkPosition(true)
 	drain(t, m, m.pollDeferred(time.Now()))
 	noQueuedRequest(t, d)
 	clickToolHeader(t, m, group)

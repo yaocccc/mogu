@@ -128,10 +128,10 @@ func liveTitle(s proto.SessionInfo) string {
 
 // The sidebar keyboard order is project, RECENTS, New session, Active.
 type sideChoices struct {
-	recent  []sideEntry
-	open    []*tab
-	remote  map[*tab]*daemonScope
-	waiting []proto.SessionInfo // foreground questions without an open tab
+	recent []sideEntry
+	open   []*tab
+	remote map[*tab]*daemonScope
+	live   []proto.SessionInfo // foreground work without an open tab
 }
 
 func (m *Model) sideChoices() sideChoices {
@@ -148,20 +148,23 @@ func (m *Model) sideChoices() sideChoices {
 		// shouldn't move the row under the pointer.
 		slices.SortFunc(s.open, func(a, b *tab) int { return cmp.Compare(a.id, b.id) })
 	}
-	s.waiting = m.unopenedQuestions()
+	s.live = m.unopenedWork()
 	return s
 }
 
-// Questions from other clients appear immediately without creating a tab or
-// subscription. Only this daemon's tabs can claim one of its live handles.
-func (m *Model) unopenedQuestions() []proto.SessionInfo {
+// Show initial overflow and new questions from any project, not every
+// later run in another client. Only this daemon's tabs claim handles.
+func (m *Model) unopenedWork() []proto.SessionInfo {
 	if m.conn == nil || m.negotiating {
 		return nil
 	}
 	var rows []proto.SessionInfo
 	var seen map[string]bool
 	for _, r := range m.running {
-		if r.Status != proto.StatusWaiting || r.Session == "" || r.Hidden || m.hidden[r.LogicalID] {
+		if r.Status != proto.StatusWaiting && !(r.Status == proto.StatusWorking && m.liveOverflow[r.Session]) {
+			continue
+		}
+		if r.Session == "" || r.Hidden || m.hidden[r.LogicalID] {
 			continue
 		}
 		if seen == nil {
@@ -172,7 +175,7 @@ func (m *Model) unopenedQuestions() []proto.SessionInfo {
 			}
 		}
 		key := liveKey(r)
-		if seen[r.Session] || seen[key] || m.closedLive[key] {
+		if seen[r.Session] || seen[key] || m.closedLive[key] != "" {
 			continue
 		}
 		seen[r.Session], seen[key] = true, true
@@ -182,7 +185,7 @@ func (m *Model) unopenedQuestions() []proto.SessionInfo {
 }
 
 func (s sideChoices) newRow() int      { return len(s.recent) + 1 }
-func (s sideChoices) activeCount() int { return len(s.open) + len(s.waiting) }
+func (s sideChoices) activeCount() int { return len(s.open) + len(s.live) }
 func (s sideChoices) last() int        { return s.newRow() + s.activeCount() }
 
 // Active keeps open tabs in their original order, followed by live summaries.
@@ -190,7 +193,7 @@ func (s sideChoices) activeAt(i int) (*tab, *proto.SessionInfo) {
 	if i < len(s.open) {
 		return s.open[i], nil
 	}
-	return nil, &s.waiting[i-len(s.open)]
+	return nil, &s.live[i-len(s.open)]
 }
 
 func (m *Model) selectActive(s sideChoices, i int) tea.Cmd {
@@ -233,7 +236,7 @@ func (m *Model) updateSideChoices(update func()) {
 			return
 		}
 		m.choice = after.newRow()
-		if j := slices.IndexFunc(after.waiting, func(r proto.SessionInfo) bool { return r.Session == live.Session }); j >= 0 {
+		if j := slices.IndexFunc(after.live, func(r proto.SessionInfo) bool { return r.Session == live.Session }); j >= 0 {
 			m.choice += len(after.open) + 1 + j
 		}
 	default:
@@ -506,7 +509,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		t, r := s.activeAt(i)
 		if r != nil {
 			title = cmp.Or(line(liveTitle(*r)), m.tr("Untitled session", "未命名会话"))
-			backend, status, cwd, host = r.Source, "input", r.Cwd, names[m.daemonKey()]
+			backend, status, cwd, host = r.Source, runningStatus(*r), r.Cwd, names[m.daemonKey()]
 			if r.WorkingStartedAt > 0 {
 				started = time.UnixMilli(r.WorkingStartedAt)
 			}
@@ -665,7 +668,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw-render.ActiveSessionRightPadding && hovered == i {
 			t, r := choices.activeAt(i)
 			if r != nil {
-				rememberClosed(&m.closedLive, liveKey(*r))
+				rememberClosed(&m.closedLive, liveKey(*r), runningStatus(*r))
 				return nil
 			}
 			return m.closeCard(choices.remote[t], t)

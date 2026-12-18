@@ -69,13 +69,29 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 		earlierID = "tool-earlier:" + items[0].ID
 	}
 	showAll := earlierID != "" && isExpanded(earlierID, opts)
+	isEarlier := func(i int) bool {
+		it := &items[i]
+		return i < len(items)-recentToolCalls && !it.Running && !it.Error && !opts.Expanded[it.ID]
+	}
 	earlier := 0
-	for i, it := range items {
-		if i < len(items)-recentToolCalls && !it.Running && !it.Error && !opts.Expanded[it.ID] {
+	for i := 0; i < len(items)-recentToolCalls; i++ {
+		if isEarlier(i) {
 			earlier++
-			if !showAll {
-				continue
-			}
+		}
+	}
+	if earlier > 0 {
+		blocks = append(blocks, Block{ID: earlierID, Role: "toolEarlier", End: 1, Foldable: true, Expanded: showAll})
+		label := fmt.Sprintf(tr(theme, Variant(earlier == 1, "%d earlier call", "%d earlier calls"), "更早的 %d 次调用"), earlier)
+		action := tr(theme, "Show", "展示")
+		if showAll {
+			action = tr(theme, "Hide", "收起")
+		}
+		left := paint(Variant(showAll, "⌄ ", "› ")+label, theme.Muted)
+		rows = append(rows, prefix+withToolBadge(left, paint(action, theme.Accent), width, 1, false))
+	}
+	for i, it := range items {
+		if !showAll && isEarlier(i) {
+			continue
 		}
 		child := opts
 		child.loading.offset += len(rows)
@@ -92,16 +108,6 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 		for _, line := range lines {
 			rows = append(rows, prefix+line)
 		}
-	}
-	if earlier > 0 {
-		blocks = append(blocks, Block{ID: earlierID, Role: "toolEarlier", Start: len(rows), End: len(rows) + 1, Foldable: true, Expanded: showAll})
-		label := fmt.Sprintf(tr(theme, Variant(earlier == 1, "%d earlier call", "%d earlier calls"), "更早的 %d 次调用"), earlier)
-		action := tr(theme, "Show", "展示")
-		if showAll {
-			action = tr(theme, "Hide", "收起")
-		}
-		left := paint(Variant(showAll, "⌄ ", "› ")+label, theme.Muted)
-		rows = append(rows, prefix+withToolBadge(left, paint(action, theme.Accent), width, 1, false))
 	}
 	return rows, blocks
 }

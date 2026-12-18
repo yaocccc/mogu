@@ -546,13 +546,11 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
 	}
 	var out []string
-	if meta.SwitchState != "" && !(meta.SwitchState == "blocked" && meta.QueuePaused && t.hasQueuedNext()) {
+	if meta.SwitchState != "" && meta.SwitchState != "preparing" && !(meta.SwitchState == "blocked" && meta.QueuePaused && t.hasQueuedNext()) {
 		var state string
 		switch meta.SwitchState {
 		case "waiting":
 			state = m.tr("waiting", "等待")
-		case "preparing":
-			state = m.tr("preparing", "准备中")
 		case "transferring":
 			state = m.tr("transferring", "移交中")
 		case "dispatching":

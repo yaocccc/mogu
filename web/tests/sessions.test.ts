@@ -77,6 +77,7 @@ describe('native handoff', () => {
       await chooseRoute(tab,target)
       await flush()
       expect(w.get(hint).text()).toContain('cx')
+      expect(w.get(hint).text()).toMatch(/Reconnecting won't follow|重连后不跟随/)
       expect(w.get(hint).element.parentElement?.nextElementSibling).toBe(w.get('[data-testid="working"]').element.parentElement)
       tab.snapshot = snapshot('a', 2, [], { ...tab.snapshot!.meta, busy:false })
       await flush()
@@ -1945,7 +1946,7 @@ describe('session store', () => {
     expect(sock().request(Methods.SessionSubscribe)?.params).toMatchObject({session:'fresh'})
   })
 
-  it('subscribes on later live updates without taking focus or reopening a manually closed run', async () => {
+  it('reminds on a new question after closing a running view, without stealing focus', async () => {
     const {store, sock, reply} = await setup({features})
     const draft = store.activeTab.value!
     const live = async (status: string, hidden = false) => {
@@ -1963,7 +1964,15 @@ describe('session store', () => {
     await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', status: 'working', busy: true }))
     await live('working')
     store.closeSession(tab.id)
+    await live('working')
+    expect(count()).toBe(1)
     await live('waiting')
+    expect(count()).toBe(1)
+    expect(store.activeTab.value).toBe(draft)
+    expect(store.summaryWork.value).toMatchObject([{ logicalId: 'L', status: 'waiting' }])
+    store.dismissSummary(store.summaryWork.value[0])
+    await live('waiting')
+    expect(store.summaryWork.value).toEqual([])
     await live('working')
     expect(store.activeTabs.value).toEqual([])
     expect(count()).toBe(1)
@@ -2496,6 +2505,31 @@ describe('session store', () => {
     sock().drop()
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('my text\nnew edits')
+    expect(sock().methods().filter(m => m === Methods.SessionPrompt)).toHaveLength(1)
+  })
+
+  it.each([true, false])('settles only an exact legacy attachment after a chunk read (match: %s)', async match => {
+    const { store, sock, reply } = await setup()
+    const { loadDeferred } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, []))
+    const image = { mimeType: 'image/png', data: 'AAAA'.repeat(18000) }
+    const onSubmit = vi.fn()
+    const sent = store.send(tab.id, 'look', { images: [image], onSubmit })
+    store.setDraft(tab.id, 'new edits')
+    const json = JSON.stringify({ id: 'u', role: 'user', text: 'look [image1]', images: [match ? image : { ...image, data: 'BBBB' + image.data }] })
+    sock().event('session.patch', { session: 'h', revision: 2, items: { start: 0, items: [
+      { id: 'u', role: 'user', deferredBytes: json.length },
+    ] } })
+    const read = loadDeferred(tab, 0)
+    await reply(Methods.SessionItemChunk, { revision: 2, data: btoa(json.slice(0, 32768)), next: 32768, done: false })
+    expect(tab.pending).toBe('look')
+    await reply(Methods.SessionItemChunk, { revision: 2, data: btoa(json.slice(32768)), next: json.length, done: true })
+    expect(await read).toBe(true)
+    sock().drop()
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe(match ? 'new edits' : 'look\nnew edits')
+    expect(onSubmit).toHaveBeenCalledTimes(match ? 1 : 0)
     expect(sock().methods().filter(m => m === Methods.SessionPrompt)).toHaveLength(1)
   })
 

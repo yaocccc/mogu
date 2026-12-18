@@ -1,5 +1,5 @@
 import { computed, markRaw, reactive, shallowReactive, watch } from 'vue'
-import { activeHosts, checkInstance, isLiveWork, liveTitle, workKey, type ParkedList, type ParkedRow } from './active'
+import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
@@ -8,7 +8,7 @@ import { Codes, Events, Methods } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Item, Patch, SessionMeta, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Item, Patch, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { checkModelHost, chooseModel, noUsableModels } from '@/lib/i18nModels'
@@ -298,7 +298,8 @@ export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
   const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
-  if (isLiveWork(live) || isLiveWork(tabMeta(tab))) dismissedWork.add(workKey(tab))
+  const status = isLiveWork(live) ? live?.status : tabMeta(tab)?.status
+  if (status && isLiveWork({ status })) dismissedWork.set(workKey(tab), status)
   const i = sessions.active.indexOf(id)
   if (sessions.activeId === id) {
     const next = i >= 0 ? (sessions.active[i + 1] ?? sessions.active[i - 1]) : undefined
@@ -465,8 +466,19 @@ export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
 
 // ---- background subscriptions ----
 
-// Closing a running view opts out until this run disappears or becomes idle.
-const dismissedWork = new Set<string>()
+// A transition to waiting can re-add a background row, never take focus.
+const dismissedWork: ParkedList['dismissed'] = reactive(new Map())
+
+// Only automatically discovered sessions compete for a warm view. Leave
+// pending operations, viewed tabs and their subscriptions alone.
+function liveTab(s: SessionInfo) {
+  return tabBySession(s.session) ?? (s.logicalId ? tabByLogicalId(s.logicalId) : tabByFile(s.file ?? ''))
+}
+export const summaryWork = computed(() => !daemon.info || !initialLive.value || !isOpen() ? [] :
+  daemon.live.filter(s => !s.hidden && showWork(s, dismissedWork) && !liveTab(s)))
+export function dismissSummary(s: SessionInfo) {
+  dismissedWork.set(workKey(s), s.status)
+}
 
 /** Capture the page's Active list independently of durable draft storage. */
 export function parkActive(info: DaemonInfo): ParkedList {
@@ -487,7 +499,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   // Resolve names for both existing and newly discovered background rows
   // against this daemon's projects, not the next foreground workspace.
   const projects = daemon.projects.map(({ name, cwd }) => ({ name, cwd }))
-  return shallowReactive({ info, projects, rows, viewed, dismissed: new Set(dismissedWork) })
+  return shallowReactive({ info, projects, rows, viewed, dismissed: new Map(dismissedWork) })
 }
 
 /** held: a view that must stay subscribed while it is in the background. */
@@ -862,6 +874,13 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     r.calmSince = Date.now()
     queueSweep()
   }
+  settlePrompt(tab, snap)
+}
+
+// A chunk read can supply the first complete copy of a legacy prompt without
+// changing the revision or metadata. Do not replay snapshot side effects.
+export function settlePrompt(tab: Tab, snap: Snapshot) {
+  const r = rt(tab)
   if (r.prompt && !r.delivered && r.prompt.session === tab.session && hasUserSince(snap, r.prompt.from, r.prompt)) {
     tab.pending = ''
     r.delivered = true
@@ -1544,7 +1563,7 @@ function restore(info: DaemonInfo): void {
     if (host && list) {
       host.list = undefined
       checkInstance(list, info)
-      for (const key of list.dismissed) dismissedWork.add(key)
+      for (const [key, status] of list.dismissed) dismissedWork.set(key, status)
       for (const row of list.rows) {
         if (row.logicalId && !logicalSessions()) continue
         // Reopen saved identities, never a stale background handle. A
@@ -1595,10 +1614,16 @@ export const installSessionStore = once(() => {
   watch(() => daemon.info && initialLive.value && daemon.live, (list) => {
     if (!list || !isOpen()) return
     const work = list.filter(isLiveWork)
-    for (const key of dismissedWork) {
-      if (!work.some(s => workKey(s) === key)) dismissedWork.delete(key)
+    pruneDismissed(dismissedWork, work)
+    let slots = MAX_BACKGROUND - sessions.tabs.filter(tab => tab.id !== sessions.activeId && tab.session).length
+    for (const s of work) {
+      if (s.hidden || dismissedWork.has(workKey(s))) continue
+      const tab = liveTab(s)
+      if (!tab && slots <= 0) continue
+      const needsWindow = !tab?.session
+      const opened = openSession(s, true)
+      if (needsWindow && opened?.session) slots--
     }
-    for (const s of work) if (!s.hidden && !dismissedWork.has(workKey(s))) openSession(s, true)
     queueSweep() // the final idle live update may arrive after the last patch
   })
   onEvent(Events.SessionOperationChanged, op => {

@@ -52,6 +52,7 @@ type daemonScope struct {
 	recent                    []proto.SessionSummary
 	recentPages               recentPager
 	running                   []proto.SessionInfo
+	liveOverflow              map[string]bool
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration
@@ -62,7 +63,7 @@ type daemonScope struct {
 	historyOffset             int
 	visited, openedLive       bool
 	watchOnly                 bool // restored in the background, never selected in this run
-	closedLive                map[string]bool
+	closedLive                map[string]string
 	cards                     map[*tab]parkedCard
 }
 
@@ -89,7 +90,7 @@ func (m *Model) currentScope() *daemonScope {
 		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
 		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
 		recent: m.recent, recentPages: m.recentPages, projects: m.projects, selected: m.selected,
-		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
+		running: m.running, liveOverflow: m.liveOverflow, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
 		historyOffset: m.side.historyOffset,
@@ -114,7 +115,7 @@ func (m *Model) loadScope(s *daemonScope) {
 	m.recent, m.recentPages = s.recent, s.recentPages
 	m.recentPages.cancel()
 	m.projects, m.selected = s.projects, s.selected
-	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
+	m.running, m.liveOverflow, m.dirs, m.skew = s.running, s.liveOverflow, s.dirs, s.skew
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
 	m.startup, m.startupHistory = s.startup, s.startupHistory
 	m.side.historyOffset = s.historyOffset

@@ -40,7 +40,10 @@ func (r *Registry) lookup(driver, name string) *Template {
 	if r == nil || len(r.templates) == 0 || len(name) > 4096 || len(driver) > 5 {
 		return nil
 	}
-	name = name[strings.LastIndexByte(name, '.')+1:]
+	// An MCP server/tool is one exact address, never a dot namespace.
+	if driver != "codex" || !strings.Contains(name, "/") {
+		name = name[strings.LastIndexByte(name, '.')+1:]
+	}
 	return r.templates[driver+":"+name]
 }
 func (r *Registry) Has(driver, name string) bool { return r.lookup(driver, name) != nil }

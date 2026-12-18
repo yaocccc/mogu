@@ -2,8 +2,10 @@ import { markRaw, reactive, shallowReactive, shallowRef, toRaw, watch } from 'vu
 import { Codes, Methods, type Item, type Snapshot } from '@/protocol/types'
 import { errorCode } from '@/protocol/errors'
 import { call, connection } from './connection'
-import { activeTab, type Tab } from './sessions'
+import { activeTab, settlePrompt, type Tab } from './sessions'
 import { t } from '@/lib/i18n'
+import { deferredCard } from '@/lib/toolStatus'
+import { parseJSON } from '@/lib/values'
 
 /** One outstanding read for the visible window. A tab switch (even away and
  * back), disconnect, resubscribe or intervening patch invalidates the read. */
@@ -30,7 +32,7 @@ function keyFor(tab: Tab, index?: number): string {
   const base = snap?.itemBase ?? 0
   if (index === undefined) return base > 0 ? 'page:' + base : ''
   const stub = snap?.items[index - base]
-  return stub?.deferredBytes ? JSON.stringify([index, stub.id || snap?.revision]) : ''
+  return stub?.deferredBytes && !deferredCard(stub) ? JSON.stringify([index, stub.id || snap?.revision]) : ''
 }
 export function historyFailed(tab: Tab, index?: number) {
   return tab === activeTab.value && failures.has(keyFor(tab, index))
@@ -110,6 +112,7 @@ async function run(tab: Tab, c: Candidate, probe = false): Promise<boolean> {
     attempts.delete(c.key)
     if (c.index === undefined) pageProbes = 0
     tab.snapshot = markRaw(result)
+    settlePrompt(tab, result)
     return true
   } catch (err) {
     if (errorCode(err) === Codes.Conflict) {
@@ -176,10 +179,13 @@ async function readItem(session: string, revision: number, index: number, stub: 
     if (c.done) break
     offset = c.next
   }
-  const item = JSON.parse(parts.join('')) as Item
+  const item = parseJSON(parts.join('')) as Item
   // A daemon may omit an exceptionally long id/role from the placeholder.
   if (!item || typeof item.id !== 'string' || typeof item.role !== 'string' || (stub.id && item.id !== stub.id) || (stub.role && item.role !== stub.role) || item.deferredBytes || item.toolSummary) throw invalidReply()
   if (stub.toolSummary && (item.running || item.segmentId !== stub.segmentId || (stub.toolId && item.toolId !== stub.toolId))) throw invalidReply()
+  if (deferredCard(stub) && (!item.running || item.historyGap || item.source !== stub.source || item.segmentId !== stub.segmentId ||
+      !!item.error !== !!stub.error || !!item.hasResult !== !!stub.hasResult || (stub.toolId && item.toolId !== stub.toolId) ||
+      (stub.toolName && item.toolName !== stub.toolName) || item.display?.plugin !== stub.display?.plugin)) throw invalidReply()
   return item
 }
 
@@ -191,7 +197,7 @@ type ToolRead = 'loaded' | 'conflict' | 'failed'
 const reads = new WeakMap<Item, Promise<ToolRead>>()
 
 export function toolContent(item: Item): Item {
-  return item.toolSummary ? details.get(toRaw(item)) ?? item : item
+  return item.toolSummary || deferredCard(item) ? details.get(toRaw(item)) ?? item : item
 }
 
 export function currentTool(tab: Tab | null | undefined, item: Item): Item {
@@ -202,7 +208,7 @@ export function currentTool(tab: Tab | null | undefined, item: Item): Item {
 /** Only invoked by an explicitly opened card or inspector, never the viewport. */
 export function loadToolDetails(tab: Tab | null | undefined, item: Item): Promise<ToolRead> {
   const stub = toRaw(item)
-  if (!stub.toolSummary || details.has(stub)) return Promise.resolve('loaded')
+  if ((!stub.toolSummary && !deferredCard(stub)) || details.has(stub)) return Promise.resolve('loaded')
   if (!ready(tab) || !tab.snapshot) return Promise.resolve('failed')
   const pending = reads.get(stub)
   if (pending) return pending
@@ -215,7 +221,7 @@ export function loadToolDetails(tab: Tab | null | undefined, item: Item): Promis
   const sameItem = () => ready(tab) && tab.session === session && connection.generation === generation &&
     tab.snapshot?.items[index - (tab.snapshot.itemBase ?? 0)] === stub
   const current = () => sameItem() && tab.snapshot?.revision === revision
-  const loading = readItem(session, revision, index, stub, current).then((full): ToolRead => {
+  const loading = readItem(session, revision, index, stub, current, stub.deferredBytes).then((full): ToolRead => {
     if (!full || !current()) return sameItem() ? 'conflict' : 'failed'
     details.set(stub, full)
     return 'loaded'

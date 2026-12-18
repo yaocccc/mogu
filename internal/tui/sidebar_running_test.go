@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -135,6 +136,24 @@ func TestParkedCardElapsed(t *testing.T) {
 	require.That(t, ok && delay == frameEvery, "background work should animate with an idle foreground")
 }
 
+func TestLiveWorkUsesSummariesBeyondBackgroundLimit(t *testing.T) {
+	m, _ := wideFixture(t)
+	draft := m.cur
+	list := make([]proto.SessionInfo, 100)
+	for i := range list {
+		list[i] = proto.SessionInfo{Session: fmt.Sprint(i), Status: proto.StatusWorking, Cwd: "/work"}
+	}
+	m.acceptLive(list)
+	s := m.sideChoices()
+	require.That(t, len(m.tabs) == 1+maxBackground && len(s.live) == 100-maxBackground && s.activeCount() == 100)
+	list[99].Status = proto.StatusWaiting
+	m.acceptLive(append(list, proto.SessionInfo{Session: "later", Cwd: "/another", Status: proto.StatusWorking}))
+	s = m.sideChoices()
+	require.That(t, m.cur == draft && s.live[len(s.live)-1].Status == proto.StatusWaiting)
+	m.selectActive(s, 99)
+	require.That(t, m.cur.session == "99" && m.cur.subscribing && m.sideChoices().activeCount() == 100)
+}
+
 func TestInitialLiveTabs(t *testing.T) {
 	m, _ := wideFixture(t)
 	cur, cwd := m.cur, m.opts.Cwd
@@ -221,7 +240,22 @@ func TestActiveIncomingQuestions(t *testing.T) {
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionSubscribe, &ref)
 	require.That(t, ref.Session == b.Session && m.cur.session == b.Session && draft.editor.Value() == "my draft")
-	require.That(t, m.sideChoices().activeCount() == 1 && len(m.sideChoices().waiting) == 0, "opened session listed twice")
+	require.That(t, m.sideChoices().activeCount() == 1 && len(m.sideChoices().live) == 0, "opened session listed twice")
+}
+
+func TestClosedWorkNeedsAttention(t *testing.T) {
+	m, d := wideFixture(t)
+	m.acceptLive(nil)
+	r := proto.SessionInfo{Session: "q", Cwd: "/other", Status: proto.StatusWorking, Phase: proto.PhaseLive}
+	rememberClosed(&m.closedLive, r.Session, "working")
+	m.acceptLive([]proto.SessionInfo{r})
+	r.LogicalID = "durable"
+	m.acceptLive([]proto.SessionInfo{r})
+	require.That(t, m.closedLive[liveKey(r)] == "working")
+	r.Status = proto.StatusWaiting
+	m.acceptLive([]proto.SessionInfo{r})
+	require.That(t, len(m.sideChoices().live) == 1 && len(m.tabs) == 1, "question hidden or focused")
+	noQueuedRequest(t, d)
 }
 
 func TestActiveDismissIncomingQuestion(t *testing.T) {

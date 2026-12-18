@@ -105,11 +105,11 @@ type Model struct {
 	// carries a copy to the renderers.
 	language i18n.Language
 
-	// running lists the daemon's running sessions (sessions.live). It only
-	// marks RECENTS rows and lists fileless running sessions; the open tabs
-	// are the client's own.
-	running    []proto.SessionInfo
-	openedLive bool
+	// sessions.live feeds RECENTS, incoming questions and the initial
+	// sessions that didn't get an automatic transcript subscription.
+	running      []proto.SessionInfo
+	openedLive   bool
+	liveOverflow map[string]bool
 	// daemonURL is the credential-free address dialed last (kept while
 	// reconnecting); daemonAliases are the names from tui.json, read at
 	// startup, when the daemon menu opens and after a rename.
@@ -139,7 +139,7 @@ type Model struct {
 	parked                       map[string]*daemonScope
 	watches                      map[string]*daemonWatch // live lists of visited or explicitly followed daemons
 	visited                      bool
-	closedLive                   map[string]bool // closed cards in this workspace, while still running
+	closedLive                   map[string]string // closed cards in this workspace, while still running
 	startDial                    Dialer
 	startKey                     string
 	startURL                     string

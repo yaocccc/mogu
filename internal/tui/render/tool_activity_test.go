@@ -175,12 +175,12 @@ func TestEarlierCallsToggleAndPins(t *testing.T) {
 		require.That(t, equalDocuments(doc, Transcript(items, testTheme(), opts)), "cache disagrees with full layout")
 		b := blockByID(t, doc, "tool-earlier:t0")
 		want := fmt.Sprintf("%d earlier calls %s", count, Variant(all, "Hide", "Show"))
-		require.That(t, b.Foldable && b.Expanded == all && b.End == b.Start+1 && b.Start == blockByID(t, doc, "t10").End, b)
+		require.That(t, b.Foldable && b.Expanded == all && b.End == b.Start+1 && b.Start == blockByID(t, doc, "tool-group:t0").End && b.End == blockByID(t, doc, "t0").Start, b)
 		require.That(t, strings.Contains(ansi.Strip(doc.Line(b.Start)), want), doc.FullText())
 		return doc
 	}
 	doc := check(5, false)
-	require.That(t, len(doc.Blocks) == 8 && doc.Blocks[1].ID == "t0" && doc.Blocks[2].ID == "t1" && doc.Blocks[3].ID == "t7", doc.Blocks)
+	require.That(t, len(doc.Blocks) == 8 && doc.Blocks[1].ID == "tool-earlier:t0" && doc.Blocks[2].ID == "t0" && doc.Blocks[3].ID == "t1" && doc.Blocks[4].ID == "t7", doc.Blocks)
 	folds["t2"] = true
 	require.That(t, blockByID(t, check(4, false), "t2").Expanded, "pinned tool hidden")
 	folds["tool-earlier:t0"] = true

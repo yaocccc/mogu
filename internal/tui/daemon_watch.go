@@ -291,7 +291,7 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 	if i < 0 || m.parked[s.key] != s {
 		return nil
 	}
-	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session))
+	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), s.cards[t].status)
 	delete(s.cards, t)
 	s.tabs = slices.Delete(s.tabs, i, i+1)
 	if len(s.tabs) == 0 && !s.watchOnly {
@@ -304,13 +304,13 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 }
 
 // Closing an Active row must not immediately add it back on the next
-// sessions.live. A later run is eligible after the current one ends.
-func rememberClosed(closed *map[string]bool, key string) {
+// sessions.live. A new question needs attention even within the same run.
+func rememberClosed(closed *map[string]string, key, status string) {
 	if key != "" {
 		if *closed == nil {
-			*closed = make(map[string]bool)
+			*closed = make(map[string]string)
 		}
-		(*closed)[key] = true
+		(*closed)[key] = cmp.Or(status, "working")
 	}
 }
 
@@ -318,23 +318,29 @@ func liveKey(r proto.SessionInfo) string {
 	return cmp.Or(historyKey(r.LogicalID, r.File), r.Session)
 }
 
-func pruneClosed(closed map[string]bool, live []proto.SessionInfo, same bool) {
+func pruneClosed(closed map[string]string, live []proto.SessionInfo, same bool) {
 	if len(closed) == 0 {
 		return
 	}
 	if same {
 		// A closed fileless row can gain a stable ID during the same run.
 		for _, r := range live {
-			if closed[r.Session] {
-				closed[liveKey(r)] = true
+			if status := closed[r.Session]; status != "" {
+				closed[liveKey(r)] = status
 			}
 		}
 	}
-	for key := range closed {
-		if !slices.ContainsFunc(live, func(r proto.SessionInfo) bool {
-			return runningStatus(r) != "" && key == liveKey(r)
-		}) {
+	for key, last := range closed {
+		i := slices.IndexFunc(live, func(r proto.SessionInfo) bool { return key == liveKey(r) })
+		if i < 0 {
 			delete(closed, key)
+			continue
+		}
+		status := runningStatus(live[i])
+		if status == "" || status == "input" && last != "input" {
+			delete(closed, key)
+		} else {
+			closed[key] = status
 		}
 	}
 }
@@ -380,7 +386,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		}
 		status := runningStatus(r)
 		if t == nil {
-			if status == "" || s.closedLive[cmp.Or(stable, r.Session)] || stable == "" && !canUseHandles {
+			if status == "" || s.closedLive[cmp.Or(stable, r.Session)] != "" || stable == "" && !canUseHandles {
 				continue
 			}
 			t = m.allocTab(r.Cwd)

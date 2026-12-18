@@ -1155,6 +1155,28 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('follows many live sessions with bounded subscriptions and opens an overflow question on demand', async () => {
+    const env = await boot()
+    vi.useFakeTimers()
+    const w = await mountSidebar()
+    const sessions = Array.from({ length: 100 }, (_, i) => live('work' + i, '/work/' + i, 'working'))
+    const publish = async () => { env.sock().event('sessions.live', { sessions }); await flush() }
+    const count = () => env.sock().methods().filter(m => m === Methods.SessionSubscribe).length
+    const rows = () => w.findAll('[data-testid="active-row"]')
+    await publish()
+    expect(count()).toBe(env.sessions.MAX_BACKGROUND)
+    expect(rows()).toHaveLength(100)
+    sessions[99].status = 'waiting'
+    await publish()
+    expect(env.sessions.summaryWork.value.at(-1)?.status).toBe('waiting')
+    expect(count()).toBe(env.sessions.MAX_BACKGROUND)
+    await rows().at(-1)!.get('[data-testid="active-entry"]').trigger('click')
+    expect(env.sessions.activeTab.value?.session).toBe('work99')
+    expect(count()).toBe(env.sessions.MAX_BACKGROUND + 1)
+    expect(rows()).toHaveLength(100)
+    w.unmount()
+  })
+
   it('previews five recent sessions and expands a single page without another request', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])

@@ -15,6 +15,8 @@ import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { MoguError } from '@/protocol/errors'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
+import { logText } from '@/lib/format'
+import * as uiStore from '@/stores/ui'
 import { closeInspector, ui } from '@/stores/ui'
 import { flush, snapshot } from './helpers'
 
@@ -147,6 +149,40 @@ describe('resolved tool displays', () => {
     await card.get('[data-testid="tool-toggle"]').trigger('click')
     expect(card.find('details').exists()).toBe(false)
     expect(call).not.toHaveBeenCalled()
+    card.unmount()
+  })
+
+  it('keeps unsafe integers as unquoted numbers in formatted logs, chunked details and copies', async () => {
+    const number = '1000000000000000001'
+    expect(logText(`{"n":${number},"text":"${number}"}`)).toBe(`{\n  "n": ${number},\n  "text": "${number}"\n}`)
+    const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue()
+    const { card, item, call } = show('exact', { plugin, title: [{ text: 'Raw' }] }, true)
+    const raw = JSON.stringify({ ...item, toolSummary: false, details: { n: 42 } }).replace('"n":42', '"n":-' + number)
+    call.mockResolvedValueOnce({ revision: 3, data: btoa(raw), done: true, next: raw.length })
+    await card.get('[data-testid="tool-view"]').trigger('click')
+    const pane = inspector()
+    await flush(10)
+    await pane.get('[data-display-raw]').trigger('click')
+    const text = pane.get('pre').text()
+    expect(text).toContain('"n": -' + number)
+    await pane.findAll('button').at(-1)!.trigger('click')
+    expect(copy).toHaveBeenCalledWith(text)
+    pane.unmount()
+    card.unmount()
+  })
+
+  it('confirms a compact running task in chunks before opening its recording', async () => {
+    const { card, item, call } = show('compact-task', taskDisplay())
+    const full = { ...item, running: true, hasResult: false, display: taskDisplay('Live intro') }
+    const reply = chunk(full, 3)
+    Object.assign(item, { running: true, hasResult: false, toolId: undefined, deferredBytes: reply.next })
+    call.mockResolvedValueOnce(reply).mockResolvedValueOnce({ id: 'child', revision: 1, items: [], ended: true })
+    await card.get('[data-subsession-task="42"]').trigger('click')
+    const pane = inspector()
+    await flush(15)
+    expect(call).toHaveBeenNthCalledWith(1, Methods.SessionItemChunk, { session: 's', revision: 3, index: 0, offset: 0 })
+    expect(call).toHaveBeenNthCalledWith(2, Methods.SessionWorkerTranscript, expect.objectContaining({ toolId: 'call', task: 42 }))
+    pane.unmount()
     card.unmount()
   })
 

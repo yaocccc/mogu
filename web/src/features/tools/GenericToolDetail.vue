@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ToolCardProps } from '@/ext'
+import { deferredCard } from '@/lib/toolStatus'
 import { currentTool } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { t } from '@/lib/i18n'
@@ -45,7 +46,7 @@ const showDetails = ref(false)
 </script>
 
 <template>
-  <ToolDetailLoad v-if="cur.toolSummary" :item="cur" :tab="tab" />
+  <ToolDetailLoad v-if="cur.toolSummary || deferredCard(cur)" :item="cur" :tab="tab" />
   <div v-else class="space-y-4 p-4 text-control" data-testid="tool-detail">
     <div class="flex flex-wrap items-center gap-2 text-meta">
       <span class="rounded-control bg-hover px-1.5 py-0.5 font-mono font-medium">{{ cur.toolName }}</span>

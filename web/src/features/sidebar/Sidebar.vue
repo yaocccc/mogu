@@ -6,7 +6,7 @@ import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, activeTabs, closeSession, dismissSummary, summaryWork, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, workspace } from '@/stores/workspace'
 import { closeDrawer } from '@/stores/ui'
@@ -189,7 +189,7 @@ const shownActive = computed(() => {
   const tabs = activeTabs.value.filter(visible)
   const labels = new Map<string, string>()
   for (const [id, feed] of activeHosts) {
-    if (!(id === front ? tabs.length : feed.list?.rows.length)) continue
+    if (!(id === front ? tabs.length + summaryWork.value.length : feed.list?.rows.length)) continue
     const profile = profileById(id)
     const info = id === front ? daemon.info : feed.list?.info
     const label = oneLine(profile?.name) || oneLine(info?.hostname) || oneLine(profile?.hostname)
@@ -212,6 +212,16 @@ const shownActive = computed(() => {
       close: () => closeSession(tab.id),
     }
   })
+  for (const s of summaryWork.value) {
+    const cwd = s.cwd || ''
+    local.push({
+      key: 'summary:' + workKey(s), current: false, state: stateOf(s.status), unread: false, opening: false,
+      file: s.file || '', cwd, project: projectName(cwd), host: hostName(front),
+      title: oneLine(liveTitle(s)) || oneLine(dirName(s.file || '')) || t('Untitled session', '未命名会话'),
+      open: () => { cancelChatSwitch(); openSession(s) },
+      close: () => dismissSummary(s),
+    })
+  }
   if (!activeHosts.has(front)) return withSources(local)
   const rows: typeof local = []
   for (const [id, feed] of activeHosts) {

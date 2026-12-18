@@ -378,6 +378,10 @@ func (m *Model) listedVisible(rows []proto.SessionSummary) {
 	}
 }
 
+// Bound automatic window subscriptions, not explicitly opened sessions.
+// Other live work stays visible using sessions.live until selected.
+const maxBackground = 8
+
 // Only the first list per daemon restores live tabs. Reconnects and
 // later updates must not reopen tabs the user has closed.
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
@@ -392,8 +396,18 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	// Live sessions open as background tabs; the current tab stays selected.
 	var cmds []tea.Cmd
 	for _, s := range live {
-		if s.Session != "" && !s.Hidden && !m.closedLive[liveKey(s)] {
-			cmds = append(cmds, m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false))
+		if s.Session == "" || s.Hidden || m.closedLive[liveKey(s)] != "" {
+			continue
+		}
+		if len(cmds) >= maxBackground {
+			if m.liveOverflow == nil {
+				m.liveOverflow = make(map[string]bool)
+			}
+			m.liveOverflow[s.Session] = true
+			continue
+		}
+		if cmd := m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 	}
 	return tea.Batch(cmds...)

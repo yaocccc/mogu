@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { Item } from '@/protocol/types'
+import { deferredCard } from '@/lib/toolStatus'
 import { buildBlocks, isToolItem, sameItems, type Block, type BlockLayout, type LayoutOptions } from './blocks'
 
 interface TranscriptLayout extends BlockLayout {
@@ -41,6 +42,8 @@ import { historyFailed, historyRead, historyViewport, loadDeferred, loadOlder } 
 import { t } from '@/lib/i18n'
 import { Icon, Region } from '@/ui'
 import { ui } from '@/stores/ui'
+import { moveGroupFolds } from './folds'
+import { foldScope } from '@/ui/folds'
 import { recordRun, runStatsFor } from './stats'
 import UserMessage from './UserMessage.vue'
 import ImageStrip from './ImageStrip.vue'
@@ -111,7 +114,7 @@ watch(transcript, ({ items, itemBase }) => {
   }
   const index = itemBase + items.length - 1
   const last = liveTail.value
-  if (!item.deferredBytes) liveTail.value = { item, index }
+  if (!item.deferredBytes || deferredCard(item)) liveTail.value = { item, index }
   else if (!last || last.index !== index || last.item.id !== item.id || last.item.role !== item.role ||
            last.item.segmentId !== item.segmentId || last.item.source !== item.source ||
            (item.toolId && item.toolId !== last.item.toolId) || (item.toolName && item.toolName !== last.item.toolName)) {
@@ -120,7 +123,8 @@ watch(transcript, ({ items, itemBase }) => {
 }, { immediate: true })
 const refreshing = computed(() => {
   const last = liveTail.value
-  return last && transcript.value.items.at(-1)?.deferredBytes && tab.value && !historyFailed(tab.value, last.index) ? last : undefined
+  const item = transcript.value.items.at(-1)
+  return last && item?.deferredBytes && !deferredCard(item) && tab.value && !historyFailed(tab.value, last.index) ? last : undefined
 })
 // An uninterrupted stream can postpone the history reader's quiet period.
 // Don't keep displaying an old progress report indefinitely in that case.
@@ -136,6 +140,21 @@ const layout = computed<TranscriptLayout>((previous) => {
   return layoutTranscript(visible, previous, { thinking: ui.showThinking, itemBase })
 })
 const blocks = computed(() => layout.value.blocks)
+
+// Only the first existing run can acquire a different first call on prepend.
+// Match the retained item itself, not a possibly reused ID after reconnect.
+watch([blocks, tab], ([next, owner], [prev, oldOwner]) => {
+  const head = prev[0]
+  if (!owner || owner !== oldOwner || head?.kind !== 'turn' || !next.length || next[0].index >= head.index) return
+  const group = head.parts[0]
+  if (group?.kind !== 'tools') return
+  for (const block of next) {
+    if (block.index > head.index) break
+    if (block.kind !== 'turn' || block.index + block.items.length <= head.index) continue
+    const merged = block.parts.find(p => p.kind === 'tools' && p.items.includes(group.items[0]))
+    if (merged && merged.key !== group.key) moveGroupFolds(foldScope({ ...props, tab: owner }), group.key, merged.key)
+  }
+})
 
 // User bubbles and summaries both leave 1.5rem below them. The preceding
 // turn reserves that same space for its action row, without another margin.

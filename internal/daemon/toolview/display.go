@@ -31,8 +31,8 @@ type childSlot struct {
 	detail bool // the detail includes an action for this index
 }
 
-// Display never mutates the native item. Over-budget evaluations are discarded
-// as a whole rather than presenting a partial or misleading view.
+// Display never mutates the native item. The detail budget is independent
+// of the card: a large report must not remove access to its recording.
 func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
 	t := r.lookup(driver, item.ToolName)
 	if t == nil || item.Role != "" && item.Role != "tool" && item.Role != "toolResult" {
@@ -77,8 +77,10 @@ func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
 		e.remaining = detailLimit
 		e.detail = true
 		d.Detail = e.blocks(t.root.get("detail"), scope{})
-		if !e.fits(d.Detail, detailLimit) {
-			return nil
+		if !e.ok() {
+			d.Detail = nil // never expose a partially evaluated list
+		} else {
+			d.Detail = fitDetail(d.Detail)
 		}
 	}
 	if len(d.Title)+len(d.Badge)+len(d.Blocks)+len(d.Detail) == 0 && d.Timer == nil {
@@ -90,13 +92,76 @@ func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
 // Stop before marshalling a huge escaped string. Only charge text left after
 // max_lines; fits still checks the exact encoded size including metadata.
 func (e *displayEval) emit(spans []view.PluginSpan) []view.PluginSpan {
+	left := e.remaining
 	for _, span := range spans {
-		e.remaining -= len(span.Text)
-		if e.remaining < 0 {
-			return nil
+		left -= len(span.Text)
+		if left < 0 && e.detail {
+			// Leave room for later rows instead of stopping the traversal.
+			return []view.PluginSpan{{Text: "…"}}
 		}
 	}
+	e.remaining = left
 	return spans
+}
+
+// Escaping and framing can put otherwise small reports over the wire limit.
+// Keep the action index (including guards and task numbers) intact and replace
+// the largest optional blocks first. Only the overflow path walks it twice.
+func fitDetail(blocks []view.DisplayBlock) []view.DisplayBlock {
+	if len(blocks) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(blocks)
+	if err != nil {
+		return nil
+	}
+	excess := len(data) - detailLimit
+	if excess <= 0 {
+		return blocks
+	}
+	type part struct {
+		block *view.DisplayBlock
+		size  int
+	}
+	var parts []part
+	var visit func([]view.DisplayBlock) bool
+	visit = func(list []view.DisplayBlock) bool {
+		index := false
+		for i := range list {
+			b := &list[i]
+			start := len(parts)
+			keep := visit(b.Blocks)
+			for _, row := range b.Rows {
+				if row.Open != nil {
+					keep = true
+					visit(row.Open.Intro)
+				}
+				keep = visit(row.Blocks) || keep
+			}
+			if keep {
+				index = true
+				continue
+			}
+			raw, _ := json.Marshal(b)
+			parts = append(parts[:start], part{b, len(raw)})
+		}
+		return index
+	}
+	visit(blocks)
+	slices.SortStableFunc(parts, func(a, b part) int { return b.size - a.size })
+	omitted := view.DisplayBlock{Kind: "text", Spans: []view.PluginSpan{{Text: "…"}}}
+	raw, _ := json.Marshal(omitted)
+	for _, p := range parts {
+		if p.size <= len(raw) {
+			break
+		}
+		*p.block = omitted
+		excess -= p.size - len(raw)
+		if excess <= 0 {
+			return blocks
+		}
+	}
+	return nil // the index itself cannot fit; the card remains usable
 }
 
 func (e *displayEval) fits(v any, limit int) bool {

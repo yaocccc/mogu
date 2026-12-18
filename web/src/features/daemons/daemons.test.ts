@@ -432,6 +432,16 @@ describe('the daemon switcher', () => {
     const list = activeHosts.get(a.id)!.list!
     expect(list.rows.map(r => r.file)).toEqual(['/one.jsonl', '/two.jsonl', '/three.jsonl', '/done.jsonl'])
     expect(list.rows[3].unread).toBe(true)
+    const work = { session: '14', status: 'working' }
+    observer.event(Events.SessionsLive, { sessions: [work] })
+    closeParked(list, list.rows.at(-1)!)
+    observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q' }] })
+    expect(list.rows).toHaveLength(4)
+    observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
+    expect(list.rows.at(-1)?.status).toBe('waiting')
+    closeParked(list, list.rows.at(-1)!)
+    observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
+    expect(list.rows).toHaveLength(4)
     // Remove the previously viewed session, then jump to another idle one.
     closeParked(list, list.rows[2])
     expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])

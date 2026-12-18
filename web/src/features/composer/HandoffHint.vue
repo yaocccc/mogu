@@ -17,7 +17,7 @@ const hint = computed(() => {
   const next = selectedModelRoute(tab)
   if (!source || !next?.available || !next.backendId || next.backendId === source) return ''
   const target = routeLabel(next.backendId)
-  return t(`Next send → ${target} · New session with a history excerpt`, `下次发送 → ${target} · 新建会话并带上历史节选`)
+  return t(`Next send → ${target} · New session with history excerpt · Reconnecting won't follow the queued handoff`, `下次发送 → ${target} · 新建会话并带上历史节选 · 重连后不跟随原排队交接`)
 })
 </script>
 

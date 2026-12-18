@@ -19,7 +19,7 @@ export interface ParkedList {
   projects: ProjectRef[]
   rows: ParkedRow[]
   viewed: string
-  dismissed: Set<string>
+  dismissed: Map<string, SessionInfo['status']>
 }
 
 interface ActiveHost {
@@ -44,7 +44,7 @@ export function closeParked(list: ParkedList, row: ParkedRow) {
   if (!list.rows.includes(row)) return
   const key = workKey(row)
   if (list.viewed === key) list.viewed = ''
-  if (isLiveWork(row)) list.dismissed.add(key)
+  if (isLiveWork(row)) list.dismissed.set(key, row.status!)
   list.rows = list.rows.filter(item => item !== row)
 }
 
@@ -57,6 +57,27 @@ export function checkInstance(list: ParkedList, info: DaemonInfo) {
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }
 
+// Suppress repeated updates, not a new request for input. A live handle
+// can acquire a durable identity between closing and the next update.
+export function pruneDismissed(dismissed: ParkedList['dismissed'], live: SessionInfo[]) {
+  if (!dismissed.size) return
+  const next = new Map<string, SessionInfo['status']>()
+  for (const s of live) {
+    const key = workKey(s)
+    const last = dismissed.get(key) ?? dismissed.get('handle:' + s.session)
+    if (last && isLiveWork(s)) next.set(key, s.status === Statuses.Waiting ? last : s.status)
+  }
+  dismissed.clear()
+  for (const [key, status] of next) dismissed.set(key, status)
+}
+
+// Show a new question as a summary, without resubscribing a closed tab.
+// Closing the question itself suppresses it until the next working phase.
+export function showWork(s: SessionInfo, dismissed: ParkedList['dismissed']) {
+  const last = dismissed.get(workKey(s))
+  return isLiveWork(s) && (!last || (s.status === Statuses.Waiting && last === Statuses.Working))
+}
+
 /** Follow new work just as in the foreground. Keep saved sessions in place
  * after completion, even if the daemon has released their temporary handle. */
 export function updateParked(list: ParkedList, live: SessionInfo[]) {
@@ -64,12 +85,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
   // A brand-new handle may gain a file or logical ID during its first turn.
   // Only match by handle if the old row had no durable identity yet.
   const saved = new Map(live.filter(identity).map(s => ['handle:' + s.session, workKey(s)]))
-  for (const key of list.dismissed) {
-    const next = saved.get(key) ?? key
-    if (key !== next) list.dismissed.delete(key)
-    if (isLiveWork(current.get(next))) list.dismissed.add(next)
-    else list.dismissed.delete(next)
-  }
+  pruneDismissed(list.dismissed, live)
   const rows: ParkedRow[] = []
   function append(s?: SessionInfo, row?: ParkedRow) {
     if (s?.hidden || (!s && (!row || !identity(row)))) return
@@ -87,6 +103,6 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     append(current.get(key), row)
     current.delete(key)
   }
-  for (const [key, s] of current) if (isLiveWork(s) && !list.dismissed.has(key)) append(s)
+  for (const s of current.values()) if (showWork(s, list.dismissed)) append(s)
   list.rows = rows
 }

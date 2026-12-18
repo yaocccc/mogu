@@ -339,6 +339,51 @@ func (m *Model) historyOwner(r request, t *tab) bool {
 		t.deferred != nil && t.deferred.pending && t.deferred.revision == t.snapshot.Revision
 }
 
+// A group is keyed by its first visible call. A prepend can change that
+// key only for the run crossing the page boundary.
+func (t *tab) prependFolds(page proto.SessionHistoryPage) {
+	if len(t.folds) == 0 && t.historyAnchor == nil {
+		return
+	}
+	tool := func(it *view.Item) bool {
+		return render.IsTool(it.Role) && it.HistoryGap == "" && (it.DeferredBytes == 0 || deferredCard(it))
+	}
+	items := t.snapshot.Items
+	i := 0
+	for i < len(items) && items[i].DeferredBytes == 0 && items[i].HistoryGap == "" && render.HiddenItem(&items[i], t.thinking) {
+		i++
+	}
+	if i == len(items) || !tool(&items[i]) {
+		return
+	}
+	first := -1
+	for j := len(page.Items) - 1; j >= 0; j-- {
+		it := &page.Items[j]
+		if it.SegmentID != items[i].SegmentID {
+			break
+		}
+		if tool(it) {
+			first = j
+		} else if it.DeferredBytes != 0 || it.HistoryGap != "" || !render.HiddenItem(it, t.thinking) {
+			break
+		}
+	}
+	if first < 0 {
+		return
+	}
+	from := summaryID(items[i].ID, t.snapshot.ItemBase+i)
+	to := summaryID(page.Items[first].ID, page.ItemBase+first)
+	for _, prefix := range []string{"tool-group:", "tool-earlier:"} {
+		if open, ok := t.folds[prefix+from]; ok {
+			delete(t.folds, prefix+from)
+			t.folds[prefix+to] = open
+		}
+		if a := t.historyAnchor; a != nil && a.id == prefix+from {
+			a.id = prefix + to
+		}
+	}
+}
+
 func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	if !m.historyOwner(r, t) {
 		return nil
@@ -354,6 +399,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		for i := range p.Items {
 			p.Items[i].Freeze()
 		}
+		t.prependFolds(p)
 		t.snapshot.ItemBase = p.ItemBase
 		t.snapshot.Items = append(p.Items, t.snapshot.Items...)
 	} else {

@@ -446,10 +446,13 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 		Details: marshal(map[string]any{"kind": "worker-ui", "status": "running", "startedAt": 1000, "snapshotAt": 2000, "tasks": tasks})}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{item}}
 	compact := h.toolDisplay(item, true)
-	require.That(t, h.toolDisplay(item, false) == nil && compact != nil && h.itemSize(0) > defaultHistoryBytes, "fixture must overflow detail only")
+	full := h.toolDisplay(item, false)
+	rows := workerExampleTasks(t, full)
+	require.That(t, compact != nil && len(objective)*len(tasks) > 64<<10 && len(marshal(full.Detail)) <= 64<<10)
+	require.That(t, len(rows) == len(tasks) && rows[3].Open.Task == 3 && len(rows[0].Open.Intro) > 0, "lost task index or child entry")
 	w := &transcriptWindow{budget: defaultHistoryBytes, toolDisplay: true, lazyToolDetails: true}
 	marker, n := h.windowItem(0, w.budget, w)
-	require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == h.itemSize(0), marker.DeferredBytes)
+	require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == h.itemSize(0)+toolDisplayBytes(full), marker.DeferredBytes)
 	require.That(t, marker.ID == item.ID && marker.Running && marker.ToolID == item.ToolID && marker.ToolName == item.ToolName, marker)
 	require.That(t, marker.Display != nil && string(marshal(marker.Display)) == string(marshal(compact)) && marker.Display.Detail == nil, "lost compact card")
 	require.That(t, len(marker.Display.Blocks[0].Rows) == 4 && marker.Display.Blocks[0].Rows[3].Open.Task == 3, marker.Display)
@@ -463,7 +466,8 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 			break
 		}
 	}
-	require.That(t, len(encoded) == marker.DeferredBytes && string(encoded) == string(marshal(item)), "chunks differ from original")
+	item.Display = full
+	require.That(t, len(encoded) == marker.DeferredBytes && string(encoded) == string(marshal(item)), "chunks differ from full item with task index")
 	require.That(t, h.snapshot.Items[0].Display == nil, "native item modified")
 }
 

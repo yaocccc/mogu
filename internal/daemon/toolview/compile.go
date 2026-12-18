@@ -44,12 +44,16 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 		return nil, c.err
 	}
 	name := n.get("tool").str()
-	if !identifier.MatchString(name) {
+	server, tool, qualified := strings.Cut(name, "/")
+	if !identifier.MatchString(server) || qualified && !identifier.MatchString(tool) {
 		return nil, errors.New("invalid tool view tool name")
 	}
 	t := &Template{plugin: plugin, root: n}
 	for _, d := range n.get("driver").items() {
 		driver := d.str()
+		if qualified && driver != "codex" {
+			return nil, errors.New("qualified tool names require codex")
+		}
 		key := driver + ":" + name
 		if (driver != "pi" && driver != "codex") || slices.Contains(t.keys, key) {
 			return nil, errors.New("invalid or duplicate tool view driver")

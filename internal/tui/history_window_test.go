@@ -14,6 +14,41 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestLegacyAttachmentConfirmedByChunk(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	images := []view.Image{imgA}
+	images[0].Data = strings.Repeat("AAAA", 18000)
+	item := view.Item{ID: "posted", Role: "user", Text: "look", Images: images}
+	data := raw(item)
+	tb.sending, tb.echo = true, &echo{text: "look", draft: "look", images: images}
+	tb.snapshot.Items = []view.Item{{ID: item.ID, Role: item.Role, DeferredBytes: len(data)}}
+	tb.deferred = &deferredIntent{historyTarget: tb.historyItem(0), revision: tb.snapshot.Revision, pending: true, manual: true, data: data[:32768]}
+	r := request{method: proto.MethodSessionItemChunk, session: tb.session, version: tb.historyVersion}
+	m.historyReply(r, tb, raw(proto.SessionItemChunk{Revision: tb.snapshot.Revision, Data: data[32768:], Next: len(data), Done: true}))
+	require.That(t, tb.echo == nil)
+	tb.setDraft("new edits")
+	m.sendFailed(request{method: proto.MethodSessionPrompt, draft: "look", input: &proto.PromptParams{Images: images}}, tb,
+		&proto.Error{Code: proto.CodeBadRequest, Message: "late reply"}, false)
+	require.That(t, tb.editor.Value() == "new edits" && len(tb.images) == 0 && len(tb.uncertain) == 0)
+}
+
+func TestPrependToolFolds(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		tb := newTab()
+		tb.session, tb.ready = "h", true
+		tb.snapshot = proto.Snapshot{Revision: 7, ItemBase: 2, Items: readSummaries("old", 6)}
+		tb.folds = map[string]bool{"tool-group:old-01": open, "tool-earlier:old-01": !open, "old-01": true}
+		tb.deferred = &deferredIntent{historyTarget: historyTarget{index: -2}, revision: 7, pending: true}
+		m := &Model{cur: tb}
+		page := proto.SessionHistoryPage{Revision: 7, Items: append(readSummaries("new", 1), view.Item{ID: "hidden", Role: "thinking"})}
+		m.historyReply(request{method: proto.MethodSessionHistory, session: tb.session}, tb, raw(page))
+		group, ok := tb.folds["tool-group:new-01"]
+		earlier, found := tb.folds["tool-earlier:new-01"]
+		require.That(t, ok && found && group == open && earlier != open && tb.folds["old-01"] && len(tb.folds) == 3, tb.folds)
+	}
+}
+
 func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 	tb := newTab()
 	tb.session, tb.ready, tb.follow = "h", true, false

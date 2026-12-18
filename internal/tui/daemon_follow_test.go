@@ -320,6 +320,12 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	next.live = []proto.SessionInfo{row}
 	m.handle(next)
 	require.That(t, len(s.cards) == 0, "closed run came back when it gained an ID")
+	next.live[0].Status = proto.StatusWaiting
+	m.handle(next)
+	require.That(t, len(s.cards) == 1 && s.cards[s.tabs[0]].status == "input")
+	m.closeParked(s, s.tabs[0])
+	m.handle(next)
+	require.That(t, len(s.cards) == 0, "dismissed question came back")
 	next.live = nil
 	m.handle(next)
 	next.live = []proto.SessionInfo{row}

@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import type { ToolCardProps } from '@/ext'
 import { oneLine, prettyJSON } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { statusTitle, toolStatus } from '@/lib/toolStatus'
+import { deferredCard, statusTitle, toolStatus } from '@/lib/toolStatus'
 import { currentTool } from '@/stores/sessionHistory'
 import { copy } from '@/stores/ui'
 import { Button } from '@/ui'
@@ -25,7 +25,7 @@ const payload = computed(() => {
 </script>
 
 <template>
-  <ToolDetailLoad v-if="item.toolSummary" :item="item" :tab="tab" />
+  <ToolDetailLoad v-if="item.toolSummary || deferredCard(item)" :item="item" :tab="tab" />
   <div v-else class="space-y-3 p-4 text-control [overflow-wrap:anywhere]" data-testid="tool-detail">
     <div class="flex flex-wrap items-center gap-2 text-meta">
       <span class="font-mono">{{ item.toolName }}</span>

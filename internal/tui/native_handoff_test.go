@@ -30,6 +30,14 @@ func nativeRouteFixture() (*Model, *tab) {
 	return m, x
 }
 
+func TestRoutePreparationDoesNotFlash(t *testing.T) {
+	m, x := nativeRouteFixture()
+	x.snapshot.Meta.SwitchState = "preparing"
+	require.That(t, len(m.extraLines(x, 80)) == 0)
+	x.snapshot.Meta.SwitchState = "transferring"
+	require.That(t, len(m.extraLines(x, 80)) == 1)
+}
+
 func TestNativeHandoffHintAboveWorkingLine(t *testing.T) {
 	m, x := nativeRouteFixture()
 	m.opts.Keys = config.DefaultBindings()
@@ -38,6 +46,7 @@ func TestNativeHandoffHintAboveWorkingLine(t *testing.T) {
 	x.comp = completion{kind: '/', items: []compItem{{label: "/model"}}}
 	m.chooseRoute(x, "A", "")
 	require.That(t, m.toast.text == "", "model selection opened a toast", m.toast.text)
+	require.That(t, strings.Contains(m.handoffHint(x), "重连后不跟随"), m.handoffHint(x))
 	for _, w := range []int{80, 26} {
 		rows, cursor := m.mainView(w, m.height)
 		top := m.lay.editorTop

@@ -46,6 +46,8 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
     open.delete(id)
   }
 
+  // A remount after a history prepend is not a newly started call.
+  let initialized = false
   function sync() {
     const list = enabled() ? items().filter(followsRun) : []
     const seen = new Set<string>()
@@ -64,7 +66,8 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
       }
     }
     for (const id of [...open]) if (!seen.has(id)) close(id)
-    if (started) onStart?.()
+    if (started && initialized) onStart?.()
+    initialized = true
   }
 
   watch(

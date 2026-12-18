@@ -321,7 +321,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
-	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session))
+	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), m.cardStatus(t))
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {

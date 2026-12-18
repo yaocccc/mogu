@@ -509,7 +509,7 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		} else if t.echo != nil {
 			draft, images = t.echo.draft, t.echo.images
 		} else if r.method == proto.MethodSessionPrompt {
-			draft = "" // the echo already appeared in native history
+			draft, images = "", nil // the echo already appeared in native history
 		}
 		t.echo, t.dirty, t.sending = nil, true, false
 		t.restoreDraft(draft, images)

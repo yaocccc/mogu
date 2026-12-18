@@ -104,8 +104,12 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 	return next, true
 }
 
-// Hidden records still contribute to the message count but cannot split
-// tool runs. The common all-visible case can reuse the source slice.
+// HiddenItem reports records that count as messages but cannot split tool runs.
+func HiddenItem(it *view.Item, thinking bool) bool {
+	return !it.Error && (it.Role == "thinking" && (!thinking || strings.TrimSpace(it.Text) == "") ||
+		it.Role == "assistant" && strings.TrimSpace(it.Text) == "" && (!thinking || strings.TrimSpace(it.Thinking) == ""))
+}
+
 func visibleItems(items []view.Item, opts *Options) []view.Item {
 	if opts.displaySecond == 0 {
 		opts.displaySecond = time.Now().Unix()
@@ -114,9 +118,7 @@ func visibleItems(items []view.Item, opts *Options) []view.Item {
 	for i := range items {
 		it := &items[i]
 		opts.MessageCount = max(opts.MessageCount, it.MessageIndex)
-		hide := !it.Error && (it.Role == "thinking" && (!opts.ShowThinking || strings.TrimSpace(it.Text) == "") ||
-			it.Role == "assistant" && strings.TrimSpace(it.Text) == "" && (!opts.ShowThinking || strings.TrimSpace(it.Thinking) == ""))
-		if hide {
+		if HiddenItem(it, opts.ShowThinking) {
 			if visible == nil {
 				visible = append(make([]view.Item, 0, len(items)), items[:i]...)
 			}

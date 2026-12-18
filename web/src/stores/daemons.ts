@@ -492,7 +492,7 @@ function observe(id: string, startup = false) {
       if (!current() || c.state !== 'open') return
       clearTimeout(timer)
       if (feed.list) checkInstance(feed.list, info)
-      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '', dismissed: new Set() })
+      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '', dismissed: new Map() })
       known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
