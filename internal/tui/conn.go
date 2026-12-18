@@ -32,7 +32,8 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
-	preview                  *imagePreview       // one fs.preview click, not just a tab or path
+	preview                  *imagePreview // one fs.preview click, not just a tab or path
+	activeCache              map[string]int64
 	titleTabs                map[string]int      // logical ID -> requesting tab
 	cursor                   string              // history page requested by the sidebar or resume picker
 	input                    *proto.PromptParams // frozen input while binding an imported Pi selection
@@ -267,7 +268,11 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	if restarted {
 		// Revisions start over and old handles can be reused.
 		m.dashboardForget()
-		m.closedLive, m.liveOverflow = nil, nil
+		m.closedLive = nil
+		for _, t := range m.summaries {
+			t.session = ""
+			t.summary.Session = ""
+		}
 	}
 	if !chatOnly || restarted {
 		m.running = nil

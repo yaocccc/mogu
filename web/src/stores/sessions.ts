@@ -1,10 +1,11 @@
 import { computed, markRaw, reactive, shallowReactive, watch } from 'vue'
-import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, type ParkedList, type ParkedRow } from './active'
+import { ActiveCache, activity } from './activeCache'
+import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
-import { Codes, Events, Methods } from '@/protocol/types'
+import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
@@ -55,8 +56,8 @@ import { chatCwd, pinned, workspace } from './workspace'
  * listed session with its first send.
  *
  * Active includes sessions viewed or created here and visible sessions working
- * or waiting anywhere on the daemon. A reload restores the viewed logical
- * session, not old background rows. `closeSession` drops a view
+ * or waiting anywhere on the daemon. Only the viewed session reopens on
+ * reload; validated local history joins as parked summaries. `closeSession` drops a view
  * (session.unsubscribe only, never session.close); a running task goes on,
  * and the draft stays saved by file.
  */
@@ -84,6 +85,9 @@ export interface Tab {
   receipt?: OperationStatus
   /** In-memory summary for a parked tab in another project. */
   listTitle?: string
+  /** Unsubscribed live row (overflow or a new question after dismissal). */
+  summary?: SessionInfo
+  at?: number
   /** Client-local id. */
   id: string
   /** Daemon handle; empty for drafts and while (re)opening. */
@@ -115,7 +119,7 @@ export interface SendOptions {
 export const sessions = reactive({
   tabs: [] as Tab[],
   activeId: '',
-  /** IDs of viewed, created and automatically followed sessions, in joining order. */
+  /** IDs of viewed, created and automatically followed sessions, in sidebar order. */
   active: [] as string[],
 })
 
@@ -126,6 +130,7 @@ export const activeTabs = computed<Tab[]>(() => sessions.active.map(getTab).filt
 
 // Per-tab bookkeeping that the UI never renders.
 interface Runtime {
+  titleVersion?: number
   provisional?: string
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
@@ -170,7 +175,7 @@ export function isBusy(tab: Tab | null | undefined): boolean {
 }
 
 export function isDraft(tab: Tab | null | undefined): boolean {
-  return !!tab && !tab.session && !identity(tab)
+  return !!tab && !tab.session && !identity(tab) && !tab.summary
 }
 
 /** A tab without any message: drafts and empty sessions (shows the Dashboard). */
@@ -186,7 +191,7 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
 
 function directTabTitle(tab: Tab): string {
   const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : tab.session ? liveSession(tab.session) : undefined
-  const name = liveTitle(tabMeta(tab)) || liveTitle(live)
+  const name = liveTitle(tabMeta(tab)) || liveTitle(live || tab.summary)
   if (name) return name
   const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
   return (first || tab.firstEcho?.text || tab.pending || '').slice(0, 80)
@@ -205,8 +210,10 @@ function hasUnresolvedInput(tab: Tab): boolean {
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
   for (const tab of activeTabs.value) {
-    if (!tab.logicalId || tabMeta(tab)?.hidden || directTabTitle(tab)) continue
-    if (!daemon.live.some(s => s.logicalId === tab.logicalId && s.hidden)) missing.set(tab.logicalId, tab)
+    if (!tab.logicalId || tab.summary || tabMeta(tab)?.hidden || directTabTitle(tab)) continue
+    const live = liveByLogicalId(tab.logicalId)
+    if (live?.hidden || isLiveWork(live) || rt(tab).titleVersion === daemon.historyVersion) continue
+    missing.set(tab.logicalId, tab)
   }
   const ids = [...missing.keys()]
   for (let i = 0; i < ids.length && current(); i += 200) {
@@ -225,6 +232,7 @@ async function refreshTabTitles(current: () => boolean) {
         if (row) {
           const title = knownSummaryTitle(row)
           if (title) tab.listTitle = title
+          rt(tab).titleVersion = daemon.historyVersion
         } else if (complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
           // A live session may not have published its first history entry yet.
           if (!liveByLogicalId(id)) closeSession(tab.id)
@@ -284,7 +292,9 @@ export function activate(id: string): void {
 
 /** follow puts a session (never a New session draft) on the Active list once. */
 function follow(tab: Tab): void {
-  if (!isDraft(tab) && !sessions.active.includes(tab.id)) sessions.active.push(tab.id)
+  if (isDraft(tab) || sessions.active.includes(tab.id)) return
+  if (restoring || !cache?.started) sessions.active.push(tab.id)
+  else sessions.active.unshift(tab.id)
 }
 
 /**
@@ -297,9 +307,9 @@ function follow(tab: Tab): void {
 export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
-  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
-  const status = isLiveWork(live) ? live?.status : tabMeta(tab)?.status
-  if (status && isLiveWork({ status })) dismissedWork.set(workKey(tab), status)
+  const live = tab.summary ?? (tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session))
+  const status = isLiveWork(live) ? workStatus(live) : tabMeta(tab)?.status
+  if (status && isLiveWork({ status })) dismissedWork.set(workKey(tab.summary ?? tab), status)
   const i = sessions.active.indexOf(id)
   if (sessions.activeId === id) {
     const next = i >= 0 ? (sessions.active[i + 1] ?? sessions.active[i - 1]) : undefined
@@ -314,6 +324,8 @@ export function closeSession(id: string): void {
   }
   if (!key && pinned.value && tab.draft.trim()) keepUnsent(tab.cwd || chatCwd(), tab.draft)
   removeTab(id)
+  if (!cache?.started && tab.logicalId) cache?.forget(tab.logicalId)
+  syncActive()
 }
 
 // A guest connection may only send to existing sessions. Leave the composer
@@ -361,15 +373,19 @@ export function newDraft(cwd = chatCwd()): Tab {
   return getTab(tab.id)!
 }
 
-export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {}
+export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {
+  modified?: number
+  workingStartedAt?: number
+}
 
 /** openSession views a session, loading it when needed. */
 export function openSession(target: OpenTarget, background = false): Tab | null {
-  const existing = tabBySession(target.session ?? '') ?? (target.logicalId ? tabByLogicalId(target.logicalId) : tabByFile(target.file ?? ''))
+  const existing = liveTab(target)
   if (existing) {
     if (background) {
       follow(existing)
       if (existing.phase === 'parked' && target.session) {
+        existing.summary = undefined
         existing.session = target.session
         void resubscribe(existing)
       }
@@ -381,7 +397,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   }
   if (!target.session && !identity(target)) return null
   const tab = addTab({
-    logicalId: target.logicalId, session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
+    logicalId: target.logicalId, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
   }, takeSaved(stash.drafts, identity(target)))
   if (background) follow(tab)
   else activate(tab.id)
@@ -390,8 +406,50 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   return tab
 }
 
+// A live handle can acquire a durable identity after cache validation.
+// Keep the subscribed view, but retain the parked position and draft.
+function identify(tab: Tab, logicalId: string) {
+  if (tab.logicalId === logicalId) return
+  const parked = !tab.logicalId && tabByLogicalId(logicalId)
+  if (parked && parked.phase === 'parked' && !hasUnresolvedInput(parked)) {
+    tab.draft ||= parked.draft
+    tab.staged = { ...parked.staged, ...tab.staged }
+    tab.speed ??= parked.speed
+    tab.file ||= parked.file
+    tab.listTitle ||= parked.listTitle
+    const from = sessions.active.indexOf(tab.id)
+    if (from >= 0 && sessions.active.includes(parked.id)) sessions.active.splice(from, 1)
+    replaceRow(parked, tab)
+  }
+  tab.logicalId = logicalId
+}
+
+// sessions.live can announce a starting handle before session.new replies.
+// The draft owns the submission and replaces the provisional row in place.
+function claimCreation(tab: Tab, info: SessionInfo) {
+  const other = liveTab(info)
+  if (!other || other === tab) return
+  if (other.session === info.session) other.session = '' // the handle stays in use
+  replaceRow(other, tab)
+}
+
+function replaceRow(other: Tab, tab: Tab) {
+  const index = sessions.active.indexOf(other.id)
+  if (index >= 0) sessions.active[index] = tab.id
+  if (sessions.activeId === other.id) sessions.activeId = tab.id
+  removeTab(other.id)
+}
+
 /** wake reloads a parked view by its file. */
 function wake(tab: Tab): void {
+  if (tab.summary) {
+    dismissedWork.delete(workKey(tab.summary))
+    tab.session = tab.summary.session
+    tab.summary = undefined
+    syncActive()
+    void resubscribe(tab)
+    return
+  }
   if (!identity(tab)) return
   tab.phase = 'opening'
   if (isOpen()) void reopen(tab)
@@ -443,6 +501,7 @@ function keepUnsent(cwd: string, text: string) {
  * Viewing it at the time shows the project's New session instead.
  */
 export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
+  if (target.logicalId) cache?.forget(target.logicalId)
   const removed = new Set<string>()
   const forget = (ref: OpenTarget) => {
     if (ref.file) removed.add(ref.file)
@@ -471,13 +530,61 @@ const dismissedWork: ParkedList['dismissed'] = reactive(new Map())
 
 // Only automatically discovered sessions compete for a warm view. Leave
 // pending operations, viewed tabs and their subscriptions alone.
-function liveTab(s: SessionInfo) {
-  return tabBySession(s.session) ?? (s.logicalId ? tabByLogicalId(s.logicalId) : tabByFile(s.file ?? ''))
+function liveTab(s: OpenTarget) {
+  return tabBySession(s.session ?? '') ?? summaryBySession(s.session ?? '') ??
+    (s.logicalId ? tabByLogicalId(s.logicalId) : tabByFile(s.file ?? ''))
 }
-export const summaryWork = computed(() => !daemon.info || !initialLive.value || !isOpen() ? [] :
-  daemon.live.filter(s => !s.hidden && showWork(s, dismissedWork) && !liveTab(s)))
+const summaryBySession = lookup(tabs, tab => tab.summary?.session)
+export const summaryWork = computed(() => activeTabs.value.flatMap(tab => tab.summary ?? []))
 export function dismissSummary(s: SessionInfo) {
-  dismissedWork.set(workKey(s), s.status)
+  const tab = summaryBySession(s.session)
+  if (tab) closeSession(tab.id)
+}
+
+let cache: ActiveCache | undefined
+
+function tabTime(tab: Tab) {
+  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
+  return activity(live) || activity(tabMeta(tab)) || tab.at || cache?.time(tab.logicalId) || 0
+}
+
+function syncActive(hidden: string[] = []) {
+  if (!cache || !logicalSessions()) return
+  const rows = activeTabs.value.filter(tab => !tabMeta(tab)?.hidden && !(tab.summary && dismissedWork.has(workKey(tab.summary))))
+  cache.sync(rows.map(tab => ({ logicalId: tab.logicalId, at: tabTime(tab) })), hidden)
+}
+
+function addParked(row: ParkedRow) {
+  const tab = (row.logicalId && tabByLogicalId(row.logicalId)) || addTab({
+    logicalId: row.logicalId, file: row.file, cwd: row.cwd, phase: 'parked',
+    unread: row.unread,
+  }, takeSaved(stash.drafts, identity(row)))
+  follow(tab)
+  return tab
+}
+
+function firstActive(bucket: ActiveCache) {
+  bucket.started = true
+  const initial = new Map(activeTabs.value.map(tab => [tab.id, tabTime(tab)]))
+  const sort = () => sessions.active.sort((a, b) => (initial.get(b) ?? Infinity) - (initial.get(a) ?? Infinity))
+  sort()
+  if (!logicalSessions()) return
+  const generation = connection.generation
+  const current = () => cache === bucket && generation === connection.generation && isOpen()
+  const id = activeTab.value?.logicalId
+  const viewed = id && !liveByLogicalId(id) ? id : undefined
+  const query = (logicalIds: string[]) => call(Methods.SessionsList, { indexed: true, logicalIds })
+  void bucket.restore(query, current, viewed).then(saved => {
+    if (!current() || !saved.length) return
+    for (const row of saved) {
+      const tab = addParked(row)
+      tab.at = row.at
+      tab.listTitle = row.title
+      rt(tab).titleVersion = daemon.historyVersion
+      initial.set(tab.id, row.at || 0)
+    }
+    sort()
+  })
 }
 
 /** Capture the page's Active list independently of durable draft storage. */
@@ -489,9 +596,10 @@ export function parkActive(info: DaemonInfo): ParkedList {
     const meta = tabMeta(tab)
     if (isDraft(tab) || meta?.hidden || live?.hidden) continue
     const row = {
-      logicalId: tab.logicalId, session: tab.session, file: meta?.file || tab.file,
+      logicalId: tab.logicalId, session: tab.summary?.session || tab.session, file: meta?.file || tab.file,
+      at: tabTime(tab), live: !identity(tab) ? live ?? tab.summary : undefined,
       cwd: meta?.cwd || tab.cwd, title: knownTabTitle(tab), unread: tab.unread,
-      status: live?.status ?? meta?.status,
+      status: live?.status ?? tab.summary?.status ?? meta?.status,
     }
     rows.push(row)
     if (sessions.activeId === tab.id) viewed = workKey(row)
@@ -499,7 +607,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   // Resolve names for both existing and newly discovered background rows
   // against this daemon's projects, not the next foreground workspace.
   const projects = daemon.projects.map(({ name, cwd }) => ({ name, cwd }))
-  return shallowReactive({ info, projects, rows, viewed, dismissed: new Map(dismissedWork) })
+  return shallowReactive({ info, cache: cache!, projects, rows, viewed, dismissed: new Map(dismissedWork) })
 }
 
 /** held: a view that must stay subscribed while it is in the background. */
@@ -760,6 +868,7 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
     }
     cur.session = handle
     cur.logicalId = v.session.logicalId || cur.logicalId
+    cur.at = activity(v.session) || cur.at
     cur.file = v.session.file || ''
     if (v.session.cwd) cur.cwd = v.session.cwd
     await resubscribe(cur)
@@ -836,7 +945,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   if (echo && (base > echo.from || hasUserSince(snap, echo.from))) tab.firstEcho = undefined
   const m = snap.meta
   if (m?.logicalId) {
-    tab.logicalId = m.logicalId
+    identify(tab, m.logicalId)
     if (!patch || patch.meta) {
       const rows = (m.pendingOperations ?? []).filter(op => matchesSession(op, m.logicalId!))
       tab.pendingIds = new Set(rows.map(op => op.operationId))
@@ -992,6 +1101,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
       })
       // An abandoned creation is reclaimed by the daemon after its idle timeout.
       if (getTab(id) !== tab || tab.session) return false
+      claimCreation(tab, info)
       session = info.session
       // The handle releases the project slot before the first file is known.
       separateDraft(tab)
@@ -1318,7 +1428,9 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
       check()
       if (!info.logicalId || !info.session) throw new Error('missing creation identity')
+      claimCreation(tab, info)
       tab.logicalId = info.logicalId
+      tab.at = activity(info)
       tab.file = info.file || ''
       tab.session = info.session
       tab.staged = {}
@@ -1560,21 +1672,24 @@ function restore(info: DaemonInfo): void {
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
+    cache = list?.cache ?? new ActiveCache(connection.url)
     if (host && list) {
       host.list = undefined
       checkInstance(list, info)
       for (const [key, status] of list.dismissed) dismissedWork.set(key, status)
       for (const row of list.rows) {
         if (row.logicalId && !logicalSessions()) continue
+        const viewed = workKey(row) === list.viewed
         // Reopen saved identities, never a stale background handle. A
         // handle-only session is usable only in this same daemon process.
         const tab = addTab({
           logicalId: row.logicalId, file: row.file, cwd: row.cwd,
-          session: identity(row) ? '' : row.session, phase: 'parked',
-          listTitle: row.title, unread: row.unread,
+          session: viewed && !identity(row) ? row.session : '', phase: 'parked',
+          summary: viewed ? undefined : row.live,
+          listTitle: row.title || undefined, unread: row.unread, at: row.at,
         }, takeSaved(stash.drafts, identity(row)))
         follow(tab)
-        if (workKey(row) === list.viewed) {
+        if (viewed) {
           sessions.activeId = tab.id
           tab.unread = false
         }
@@ -1609,21 +1724,58 @@ export const installSessionStore = once(() => {
     cleanup(() => { current = false; clearTimeout(timer) })
   })
 
+  // A handle may acquire its stable ID in a snapshot or a creation reply.
+  watch(() => activeTabs.value.map(tab => tab.snapshot?.meta.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
+
   // Wait for negotiated handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
   watch(() => daemon.info && initialLive.value && daemon.live, (list) => {
-    if (!list || !isOpen()) return
+    if (!list || !isOpen() || !cache) return
     const work = list.filter(isLiveWork)
+    const reminders = new Set(dismissedWork.keys())
     pruneDismissed(dismissedWork, work)
+    for (const tab of activeTabs.value) {
+      const s = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.summary?.session || tab.session)
+      if (s?.hidden) {
+        const index = sessions.active.indexOf(tab.id)
+        if (index >= 0) sessions.active.splice(index, 1)
+        continue
+      }
+      if (s?.logicalId && !tab.logicalId) identify(tab, s.logicalId)
+      if (!tab.summary) continue
+      if (s && showWork(s, dismissedWork)) {
+        tab.summary = s
+        tab.file = s.file || tab.file
+        tab.at = activity(s) || tab.at
+      } else if (identity(tab) && !reminders.has(workKey(tab.summary))) {
+        tab.listTitle = liveTitle(tab.summary)
+        tab.summary = undefined
+        tab.unread = true
+      } else removeTab(tab.id)
+    }
+    const before = sessions.active.length
     let slots = MAX_BACKGROUND - sessions.tabs.filter(tab => tab.id !== sessions.activeId && tab.session).length
     for (const s of work) {
-      if (s.hidden || dismissedWork.has(workKey(s))) continue
+      if (s.hidden || !showWork(s, dismissedWork)) continue
       const tab = liveTab(s)
-      if (!tab && slots <= 0) continue
+      if (!tab?.session && (slots <= 0 || s.phase === Phases.Starting || dismissedWork.has(workKey(s)))) {
+        const row = tab ?? addTab({
+          logicalId: s.logicalId, cwd: s.cwd || '', file: s.file || '', phase: 'parked', at: activity(s),
+        }, takeSaved(stash.drafts, identity(s)))
+        if (row.phase === 'parked') row.summary = s
+        follow(row)
+        continue
+      }
       const needsWindow = !tab?.session
       const opened = openSession(s, true)
       if (needsWindow && opened?.session) slots--
     }
+    // A single push can announce a whole group. Prepend that group in
+    // daemon order, not in reverse order of the individual unshifts.
+    const added = sessions.active.length - before
+    if (!cache.started) firstActive(cache)
+    else if (added > 1) sessions.active.splice(0, added, ...sessions.active.slice(0, added).reverse())
+    syncActive(list.flatMap(s => s.hidden && s.logicalId ? [s.logicalId] : []))
     queueSweep() // the final idle live update may arrive after the last patch
   })
   onEvent(Events.SessionOperationChanged, op => {
@@ -1683,6 +1835,7 @@ export const installSessionStore = once(() => {
     sessions.activeId = ''
     sessions.active.splice(0)
     previousViews = null
+    cache = undefined
     dismissedWork.clear()
     runtime.clear()
     stash.drafts = {}

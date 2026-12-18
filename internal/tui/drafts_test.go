@@ -196,7 +196,10 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	require.Thatf(t, icon("One busy") == icon("Two idle") && strings.HasSuffix(icon("Fresh run"), "?"), "unexpected working or waiting marker: %q %q", icon("One busy"), icon("Fresh run"))
 	s := icon("Two idle")
 	require.Thatf(t, !strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "idle row has an icon: %q", s)
-	mustNotContain(t, m, "Other project")
+	mustContain(t, m, "Other project")
+	for _, e := range m.sideEntries() {
+		require.That(t, e.name != "Other project", "other project leaked into RECENTS")
+	}
 	// A fileless running session is attached by its handle.
 	entries := m.sideEntries()
 	for _, e := range entries {

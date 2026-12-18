@@ -351,7 +351,8 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	require.That(t, len(s.tabs) == 2 && s.cards[third].title == "Third" && s.cards[third].status == "done")
 	latest := s.tabs[1]
 	require.That(t, latest.session == "h" && s.cards[latest].title == "Fourth")
-	m.choice = m.sideChoices().last()
+	require.That(t, m.sideChoices().open[0] == latest)
+	m.choice = m.sideChoices().newRow() + 1
 	fourth.live = append(fourth.live, proto.SessionInfo{Session: "t", LogicalID: "third", Hidden: true})
 	m.handle(fourth)
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] == latest && m.choice == m.sideChoices().last(), "selection moved off the surviving card")

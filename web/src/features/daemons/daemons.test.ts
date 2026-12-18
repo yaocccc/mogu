@@ -153,6 +153,42 @@ describe('the daemon switcher', () => {
     expect(activeHosts.has(b.id)).toBe(false)
   })
 
+  it('merges startup Active per daemon, preserves group order and never subscribes on observers', async () => {
+    const { store, a, b, open, sock, activeHosts, sessions, closeParked } = await setup()
+    store.updateProfile(b.id, { url: B, followAtStartup: true })
+    store.disconnectDaemon()
+    store.loadDaemons()
+    const key = (url: string) => 'mogu.web.v1:daemon:' + url + ':active'
+    for (const url of [A, B]) localStorage.setItem(key(url), JSON.stringify([{ logicalId: 'same', at: 10 }]))
+    const ready = store.switchTo(a.id)
+    const front = sock()
+    const features = ['logicalSessionsV1']
+    const task = { session: 'h', logicalId: 'run', status: 'working', modified: 20 }
+    await open([task], front, { features })
+    await ready
+    const other = sock()
+    await open([task], other, { features })
+    for (const [s, name, modified] of [[other, 'B', 30], [front, 'A', 10]] as const) {
+      const query = s.request(Methods.SessionsList)!
+      expect(query.params).toEqual({ logicalIds: ['same'], indexed: true })
+      s.reply(query.id!, { sessions: [{ logicalId: 'same', name, modified }] })
+      await flush()
+    }
+    expect([...activeHosts.keys()]).toEqual([a.id, b.id])
+    expect(sessions.activeTabs.value.map(t => t.logicalId)).toEqual(['run', 'same'])
+    expect(sessions.activeTabs.value[1].listTitle).toBe('A')
+    const list = activeHosts.get(b.id)!.list!
+    expect(list.rows.map(r => r.logicalId)).toEqual(['same', 'run'])
+    expect(list.rows[0].title).toBe('B')
+    other.event(Events.SessionsLive, { sessions: [{ ...task, modified: 40 }, { session: 'new', logicalId: 'new', status: 'waiting' }] })
+    expect(list.rows.map(r => r.logicalId)).toEqual(['new', 'same', 'run'])
+    closeParked(list, list.rows[1])
+    expect(localStorage.getItem(key(A))).toContain('same')
+    expect(localStorage.getItem(key(B))).not.toContain('same')
+    expect(other.methods()).not.toContain(Methods.SessionOpen)
+    expect(other.methods()).not.toContain(Methods.SessionSubscribe)
+  })
+
   it('restores only opted-in pairings, isolates background failures and respects disconnect and opt-out', async () => {
     const { store, a, b, activeHosts, sockets, sock, open, connection } = await setup()
     const pair = { url: B, credential: CB, deviceId: 'b' }
@@ -416,6 +452,22 @@ describe('the daemon switcher', () => {
     expect(meters()).toBeUndefined()
   })
 
+  it('bounds background subscriptions when an observed daemon with handle-only work becomes foreground', async () => {
+    const { store, b, visit, open, sock, activeHosts, sessions } = await setup()
+    const observer = await visit()
+    const work = Array.from({ length: 20 }, (_, i) => ({ session: 'h' + i, status: 'working', modified: i + 1 }))
+    await open(work, observer)
+    const list = activeHosts.get(b.id)!.list!
+    expect(list.rows).toHaveLength(20)
+    const jump = store.switchTo(b.id, list.rows[0])
+    const chat = sock()
+    await open(work, chat)
+    await jump
+    expect(sessions.activeTab.value?.session).toBe(list.rows[0].session)
+    expect(sessions.activeTabs.value).toHaveLength(20)
+    expect(chat.methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(9) // selected + eight
+  })
+
   it('retains idle and completed sessions, reopens by file after restart and respects remote close', async () => {
     const { store, a, b, sessions, sock, sockets, open, activeHosts, closeParked } = await setup()
     const one = sessions.openSession({ session: '10', file: '/one.jsonl' })!
@@ -430,26 +482,26 @@ describe('the daemon switcher', () => {
     observer.event(Events.SessionsLive, { sessions: [{ session: '13', file: '/done.jsonl', status: 'idle' }] })
     observer.event(Events.SessionsLive, { sessions: [] })
     const list = activeHosts.get(a.id)!.list!
-    expect(list.rows.map(r => r.file)).toEqual(['/one.jsonl', '/two.jsonl', '/three.jsonl', '/done.jsonl'])
-    expect(list.rows[3].unread).toBe(true)
+    expect(list.rows.map(r => r.file)).toEqual(['/done.jsonl', '/three.jsonl', '/two.jsonl', '/one.jsonl'])
+    expect(list.rows[0].unread).toBe(true)
     const work = { session: '14', status: 'working' }
     observer.event(Events.SessionsLive, { sessions: [work] })
-    closeParked(list, list.rows.at(-1)!)
+    closeParked(list, list.rows[0]!)
     observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q' }] })
     expect(list.rows).toHaveLength(4)
     observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
-    expect(list.rows.at(-1)?.status).toBe('waiting')
-    closeParked(list, list.rows.at(-1)!)
+    expect(list.rows[0]?.status).toBe('waiting')
+    closeParked(list, list.rows[0]!)
     observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
     expect(list.rows).toHaveLength(4)
     // Remove the previously viewed session, then jump to another idle one.
-    closeParked(list, list.rows[2])
+    closeParked(list, list.rows[1])
     expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
-    const jump = store.switchTo(a.id, list.rows[0])
+    const jump = store.switchTo(a.id, list.rows[2])
     const chat = sock()
     await open([], chat, { pid: 123, startedAt: 2000 })
     await jump
-    expect(sessions.activeTabs.value.map(t => t.file)).toEqual(['/one.jsonl', '/two.jsonl', '/done.jsonl'])
+    expect(sessions.activeTabs.value.map(t => t.file)).toEqual(['/done.jsonl', '/two.jsonl', '/one.jsonl'])
     expect(sessions.activeTab.value?.draft).toBe('from A')
     expect(chat.request(Methods.SessionOpen)?.params).toEqual({ file: '/one.jsonl' })
     expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
