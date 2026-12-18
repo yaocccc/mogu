@@ -44,6 +44,7 @@ func Top(files []string, query string, limit int) []string {
 	// A small scratch buffer avoids a heap allocation for narrow searches.
 	var small [32]match
 	found := small[:0]
+	pruned := false
 	for i, f := range files {
 		path := strings.TrimSuffix(f, "/")
 		base := strings.LastIndexByte(path, '/') + 1
@@ -59,6 +60,7 @@ func Top(files []string, query string, limit int) []string {
 			if len(found) >= 2*limit {
 				slices.SortFunc(found, compare)
 				found = found[:limit]
+				pruned = true
 			} else {
 				room := min(len(files)-i, 2*limit-len(found))
 				if i >= 2*len(found) {
@@ -67,7 +69,12 @@ func Top(files []string, query string, limit int) []string {
 				found = slices.Grow(found, room)
 			}
 		}
-		found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
+		// After pruning, the sorted prefix already contains limit matches.
+		// Appending better candidates can only lower the cutoff.
+		m := match{f, tier, span, utf8.RuneCountInString(path)}
+		if !pruned || compare(m, found[limit-1]) < 0 {
+			found = append(found, m)
+		}
 	}
 	slices.SortFunc(found, compare)
 	found = found[:min(limit, len(found))]

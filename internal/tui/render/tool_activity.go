@@ -47,12 +47,11 @@ func toolActivityDefaultExpanded(item view.Item) bool {
 	if hasDisplayCard(item.Display) {
 		return item.Display.Expanded
 	}
-	switch visualName(item.ToolName) {
-	case "write", "edit", "filechange":
-		return true
-	default:
-		return false
-	}
+	return changeTool(visualName(item.ToolName))
+}
+
+func changeTool(name string) bool {
+	return name == "write" || name == "edit" || name == "filechange"
 }
 
 // Full groups and the three-call activity preview share child layout.

@@ -306,17 +306,12 @@ func isGitHash(s string) bool {
 }
 
 func parseGitStatus(data []byte, truncated bool) *view.GitStatus {
-	records := bytes.Split(data, []byte{0})
-	// The final item is either empty or a capped, incomplete record.
-	if len(records) < 2 {
+	// Only consume NUL-terminated records. A capped tail can be incomplete.
+	header, data, ok := bytes.Cut(data, []byte{0})
+	if !ok || !bytes.HasPrefix(header, []byte("## ")) {
 		return nil
 	}
-	records = records[:len(records)-1]
-	branch, ok := strings.CutPrefix(string(records[0]), "## ")
-	if !ok {
-		return nil
-	}
-
+	branch := string(header[3:])
 	for _, prefix := range []string{"No commits yet on ", "Initial commit on "} {
 		branch = strings.TrimPrefix(branch, prefix)
 	}
@@ -327,8 +322,12 @@ func parseGitStatus(data []byte, truncated bool) *view.GitStatus {
 	}
 	// Counts of a capped listing are lower bounds.
 	info := &view.GitStatus{Branch: branch, Truncated: truncated}
-	for i := 1; i < len(records); i++ {
-		record := records[i]
+	for {
+		record, rest, ok := bytes.Cut(data, []byte{0})
+		if !ok {
+			return info
+		}
+		data = rest
 		if len(record) < 3 || record[2] != ' ' {
 			continue
 		}
@@ -353,8 +352,7 @@ func parseGitStatus(data []byte, truncated bool) *view.GitStatus {
 		info.ChangedFiles++
 		// In porcelain v1 -z, rename/copy destination precedes its source path.
 		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-			i++
+			_, data, _ = bytes.Cut(data, []byte{0})
 		}
 	}
-	return info
 }

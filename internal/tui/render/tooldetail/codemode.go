@@ -47,7 +47,6 @@ func (v *renderer) calls(details map[string]any) {
 			v.value(value, "")
 			continue
 		}
-		call = copyMap(call)
 		title := fmt.Sprintf("#%d · %s", i+1, stringField(call, "name"))
 		if _, ok := call["name"].(string); ok {
 			delete(call, "name")

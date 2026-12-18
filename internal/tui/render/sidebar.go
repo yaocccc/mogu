@@ -472,21 +472,12 @@ func footerLayout(inner int, quotas []PlanQuota, more bool, names ...string) (Si
 }
 
 // SidebarFooterLine renders the footer at exactly the cells reported by
-// SidebarFooterGeometry(inner, ctx.Usage, ctx.DaemonName). The daemon dot is
+// SidebarFooterCellsFor(inner, ctx). The daemon dot is
 // green while connected and uses the error color otherwise.
 func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 	c, name := footerLayout(inner, ctx.Usage, ctx.UsageMore, ctx.DaemonName)
 	if inner <= 0 {
 		return ""
-	}
-	cells := make([]string, 0, 4)
-	at := 0
-	place := func(r FooterRange, s string) {
-		if r.Empty() {
-			return
-		}
-		cells = append(cells, strings.Repeat(" ", r.Start-at), s)
-		at = r.Start + ansi.StringWidth(ansi.Strip(s))
 	}
 	dot := Variant(ctx.Connected, t.Success, t.Error)
 	daemon := paint(footerDaemonDot, dot)
@@ -496,17 +487,14 @@ func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 		}
 		daemon += " " + paint(footerDaemonArrow, t.Muted)
 	}
-	place(c.Daemon, daemon)
+	var usage string
 	if !c.Usage.Empty() {
-		s := PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		if len(ctx.Usage) == 0 {
-			s = paint(footerMore, t.Muted)
-		}
-		if s != "" {
-			w := ansi.StringWidth(s)
-			place(FooterRange{c.Usage.End - w, c.Usage.End}, s)
+			usage = paint(footerMore, t.Muted)
+		} else {
+			usage = PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		}
 	}
-	cells = append(cells, strings.Repeat(" ", max(0, inner-at)))
-	return strings.Join(cells, "")
+	padding := inner - ansi.StringWidth(ansi.Strip(daemon)) - ansi.StringWidth(usage)
+	return daemon + strings.Repeat(" ", max(0, padding)) + usage
 }

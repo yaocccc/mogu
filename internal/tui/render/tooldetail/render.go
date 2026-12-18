@@ -31,48 +31,42 @@ func Render(item view.Item, theme config.Theme, width int, hooks Hooks) []string
 func (v *renderer) tool(item view.Item) {
 	name := toolName(item.ToolName)
 	generic := item.Display != nil && item.Display.GenericDetail
-	var args map[string]any
 	if generic {
 		// The projection explicitly requests native fields, even for a
 		// name that would otherwise consume them in a specialized view.
 		name = ""
-	} else if name != "filechange" {
-		args = decodeMap(item.Arguments)
 	}
 	// Decode once into call-local storage. Keep the original shape even
 	// after tool-specific views consume their recognized fields.
 	value, valid := decodeJSON(item.Details)
 	details, object := value.(map[string]any)
 	empty := valid && (value == nil || object && len(details) == 0)
-	if !object {
-		details = map[string]any{}
-	}
-	if name == "filechange" {
+	command := name == "bash" || name == "shell" || name == "powershell"
+	switch {
+	case name == "filechange":
 		v.fileChange(item, details)
-	} else if item.Error {
+	case item.Error:
 		if generic {
 			v.genericParameters(item.Arguments)
 		}
 		v.line(v.tr("Tool failed", "工具失败"), v.theme.Error)
 		v.line(item.Text, v.theme.Error)
-		if name == "bash" || name == "shell" || name == "powershell" {
-			v.failedCommand(item, args, details)
+		if command {
+			v.commandInvocation(item, decodeMap(item.Arguments))
+			v.commandExit(details)
 		}
-	} else {
-		switch name {
-		case "read":
-			v.read(item, args, details)
-		case "write":
-			v.write(item, args)
-		case "edit":
-			v.edit(item, args, details)
-		case "bash", "shell", "powershell":
-			v.bash(item, args, details)
-		case "codemode":
-			v.codemode(item, args, details)
-		default:
-			v.generic(item, details, empty)
-		}
+	case command:
+		v.bash(item, decodeMap(item.Arguments), details)
+	case name == "read":
+		v.read(item, decodeMap(item.Arguments), details)
+	case name == "write":
+		v.write(item, decodeMap(item.Arguments))
+	case name == "edit":
+		v.edit(item, decodeMap(item.Arguments), details)
+	case name == "codemode":
+		v.codemode(item, decodeMap(item.Arguments), details)
+	default:
+		v.generic(item, details, empty)
 	}
 	if len(details) > 0 {
 		v.heading(v.tr("Details", "详情"))

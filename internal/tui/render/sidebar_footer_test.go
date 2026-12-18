@@ -104,6 +104,9 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	// Control characters in a name never reach the terminal.
 	line := SidebarFooterLine(SidebarContext{Connected: true, DaemonName: "a\x1b[2Jb"}, 27, theme)
 	require.Thatf(t, !strings.Contains(line, "\x1b[2J"), "unsanitized name: %q", line)
+	// A trailing Unicode Prepend character joins the space before the arrow.
+	line = SidebarFooterLine(SidebarContext{DaemonName: "a\u0600"}, 27, theme)
+	require.Thatf(t, ansi.StringWidth(ansi.Strip(line)) == 27, "grapheme changed footer width: %q", line)
 	// Both sidebar sides place the label at the content start.
 	for _, left := range []bool{true, false} {
 		ctx := SidebarContext{OnLeft: left, Connected: true, DaemonName: "cc", Usage: footerQuotas()}

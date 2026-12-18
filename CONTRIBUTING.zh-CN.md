@@ -76,9 +76,9 @@ make test                                   # 全量 Go 测试
 make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
 ```
 
-**增量检查。** `test-changed` 比较工作区与 `HEAD`，包括已暂存、未暂存和未忽略的新文件。它只测直接修改的 Go 包，不测反向依赖。修改 `go.mod`、`go.sum` 或 `tests/` 下的文件，或删除整个包时，运行全量 Go 测试。Web 改动会运行单测（先在 `web/` 运行 `npm ci`）。`RACE=1` 将 Go 测试切换到竞态模式，不重复跑普通测试。
+**增量检查。** `test-changed` 比较工作区与 `HEAD`，包括暂存、未暂存和未忽略的新文件。两个增量入口都跳过 `*.md`、`docs/` 和根目录的 `LICENSE*`，文档请另跑 `python3 tests/check-docs.py`。默认只测直接改动的 Go 包，不追踪反向依赖。修改 `go.mod`、`go.sum`、`tests/` 下未被跳过的文件，或删除整个 Go 包时，扩大到全部 Go 包。`RACE=1` 将 Go 测试切换到竞态模式。Web 单测需要事先在 `web/` 运行 `npm ci`。
 
-`test-fast` 只选取改动的 `*_test.go` 和与改动的 `x.go` 对应的 `x_test.go` 中的顶层用例。没有同名测试文件、改动资源或删除文件时回退到整包。改动 Web 源文件时，先尝试用 Vitest 选择关联用例，无法缩小范围时运行全部单测。显式 `RUN` 优先。共享辅助函数可能影响筛选范围外的用例；两个增量入口都不跑浏览器，也不代替合并前的全量回归。
+`test-fast` 从修改过的 `*_test.go` 和与 `x.go` 对应的 `x_test.go` 中选择顶层用例。缺少同名测试文件、文件中没有可识别的 Test 或 Fuzz、改动资源或删除文件时，回退到整包。仅改动 `web/src/` 下仍存在的 `.ts`、`.vue`、`.js` 文件时，Web 部分优先用 Vitest 选择关联用例，找不到时运行全部单测。显式传入非空 `RUN` 会关闭自动筛选，Go 使用该正则，涉及 Web 时运行全部单测。两个入口都不跑浏览器。共享辅助函数可能影响筛选范围外的用例，合并前仍需全量回归。
 
 **测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
 

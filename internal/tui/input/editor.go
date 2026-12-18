@@ -126,6 +126,9 @@ func (s *piEditorState) kill(text string, backward bool) {
 
 // byteIndex converts a rune column to a clamped UTF-8 string offset.
 func byteIndex(text string, column int) int {
+	if column >= len(text) {
+		return len(text)
+	}
 	for i := range text {
 		if column <= 0 {
 			return i
@@ -296,12 +299,20 @@ type piWordPart struct {
 func piWordParts(text string) []piWordPart {
 	const punctuation = "(){}[]<>.,;:'\"!?+-=*/\\|&%^$#@~`"
 	var parts []piWordPart
-	// FirstWordInString can break inside a cluster (e.g. after a
-	// Unicode Prepend character). For non-ASCII input take only word
-	// stops reported at the end of a whole grapheme.
+	// A nonempty ASCII alphanumeric run is always one UAX #29 word.
+	single := text != ""
 	var clusters *uniseg.Graphemes
-	if strings.IndexFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-		clusters = uniseg.NewGraphemes(text)
+	for _, r := range text {
+		if r >= utf8.RuneSelf {
+			// FirstWordInString can break inside a Unicode cluster,
+			// e.g. after a Prepend character.
+			clusters = uniseg.NewGraphemes(text)
+			break
+		}
+		single = single && (unicode.IsLetter(r) || unicode.IsDigit(r))
+	}
+	if clusters == nil && single {
+		return []piWordPart{{text, 1}}
 	}
 	state := -1
 	for text != "" {

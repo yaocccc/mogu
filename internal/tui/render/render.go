@@ -78,11 +78,16 @@ func stripCommands(s string) string {
 
 // cleanRune is Clean's per-rune policy; a negative result drops the rune.
 func cleanRune(r rune) rune {
-	if r == '\n' {
-		return r
-	}
 	if r == '\t' {
 		return ' '
+	}
+	return sourceRune(r)
+}
+
+// Markdown and code expand tabs after determining indentation.
+func sourceRune(r rune) rune {
+	if r == '\n' || r == '\t' {
+		return r
 	}
 	if unicode.IsControl(r) || r == '\u202e' || r == '\u202d' || (r >= '\u2066' && r <= '\u2069') {
 		return -1
@@ -116,7 +121,7 @@ func guardEntities(s string) string {
 			end++
 		}
 		out.WriteString(s[:i])
-		if strings.IndexFunc(html.UnescapeString(s[i:end]), func(r rune) bool { return r != '\t' && cleanRune(r) != r }) >= 0 {
+		if strings.IndexFunc(html.UnescapeString(s[i:end]), func(r rune) bool { return sourceRune(r) != r }) >= 0 {
 			out.WriteRune(entityMark)
 		} else {
 			out.WriteByte('&')
@@ -228,13 +233,30 @@ func Variant[T any](active bool, on, off T) T {
 	return off
 }
 
+func foreground(color string) ansi.Style {
+	if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
+		return ansi.Style{}.ForegroundColor(fg)
+	}
+	return nil
+}
+
 func paint(s, color string) string {
 	if color == "" {
 		return s
 	}
+	// Only tabs and multiline text need Lip Gloss expansion and alignment.
+	if !strings.ContainsAny(s, "\t\n") {
+		return foreground(color).Styled(s)
+	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
-func oneLine(s string) string { return strings.Join(strings.Fields(Clean(s)), " ") }
+func oneLine(s string) string {
+	s = Clean(s)
+	if !strings.ContainsFunc(s, unicode.IsSpace) {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
 func fit(s string, width int) string {
 	if width <= 0 {
 		return ""
@@ -347,7 +369,7 @@ func isExpanded(id string, opts Options) bool {
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
 	tool := visualName(item.ToolName)
-	if !item.ToolSummary && (tool == "write" || tool == "edit" || tool == "filechange") {
+	if !item.ToolSummary && changeTool(tool) {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
 	expanded := isExpanded(item.ID, opts)
@@ -371,7 +393,7 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
 			cardWidth := width
-			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || tool == "filechange" || genericTool(tool) {
+			if tool != "shell" && tool != "powershell" {
 				detail, cardWidth = compactBubble(detail, name, width)
 			}
 			detail = frame(detail, name, cardWidth, "tool", false, width, theme)
@@ -446,7 +468,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	var spans []ContentSpan
 	var labels []codeLabel
 	switch {
-	case assistantItem(it):
+	case assistantRole(it.Role):
 		owner = "assistant"
 		margin += assistantInset(width, theme)
 		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels)

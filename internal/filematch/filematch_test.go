@@ -108,3 +108,10 @@ func BenchmarkRankSelectivity(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkTop(b *testing.B) {
+	files := rankBenchmarkFiles()
+	for b.Loop() {
+		Top(files, "items", 80)
+	}
+}

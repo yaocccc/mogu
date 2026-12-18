@@ -222,7 +222,7 @@ func validPluginSpans(text string, spans []view.PluginSpan) bool {
 			return false
 		}
 		for _, r := range s.Text {
-			if r != '\t' && cleanRune(r) != r {
+			if sourceRune(r) != r {
 				return false
 			}
 		}

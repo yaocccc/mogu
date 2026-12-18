@@ -41,6 +41,8 @@ bin/mogu
 
 历史统计覆盖 **daemon 可用的所有 Pi 和原生 Codex 实例中的项目**，按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话或断开连接即退订。隐藏全部历史组件时，支持插件的客户端保留被动订阅以接收[插件卡片](#lua-插件试用)，不会触发扫描；没有订阅者需要历史统计后不再发起新扫描。Codex 只扫描各 `CODEX_HOME/sessions/` 下的 `rollout-*.jsonl` 和 `.jsonl.zst`，不扫描归档目录。已统计的活动不会因文件被归档或删除而消失。压缩文件损坏、解压窗口超过 8 MiB 或解压后超过 512 MiB 时跳过。不同后端中的同一工作目录计为一个项目，会话按存储区分；没有记录用量的回复不计 token。只看 Dashboard 不会启动 Pi 或 Codex、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
 
+**Git 工作区**按状态条目统计改动。同一文件既有已暂存改动也有未暂存改动，只算一次。未跟踪目录可能合并为一项。增删行数将已暂存和未暂存的文本差异相加，例如暂存新增一行后又在工作区删掉它，会计为 `+1` 和 `−1`。未跟踪文件、二进制文件和子模块不计行数。遇到冲突或无法取得完整差异时，行数不可用。
+
 在 TUI 中用 `/setting dashboard` 打开「首页」组，预览本地布局。按 `Enter` 或 `Space` 切换组件显隐，按 `[` 上移或 `]` 下移。每张插件卡片都按标题单独列出，可与内置组件一起排序。同一插件提供的多张卡片也能分别隐藏。Web 端可拖动排序，修改即时保存。
 
 在 TUI 的「欢迎语」编辑框中按 `Ctrl+S` 将文字写入草稿，留空则隐藏标题。「恢复默认布局」只重置草稿中的组件顺序与显隐，不改欢迎语。回到「首页」组后，选择「应用并保存」或按 `Ctrl+S` 一次保存所有调整。切换分组会保留草稿，按 `Esc` 关闭设置会放弃未保存的修改。这些偏好不影响其他客户端收到的数据。
@@ -158,7 +160,9 @@ Worker 卡片头部按模式统计任务数，例如 `worker 3 executor 1 review
 
 鼠标：点击侧栏各项、工具卡片、浮层选项和页脚模型；悬停自己的消息可从该轮分叉；悬停历史查看详情；滚轮滚动。对话内容超出一屏时，滚动（滚轮、`PgUp`/`PgDn`、跳到开头或回到最新、拖动选区越过边缘）会在对话区最右一列短暂显示滚动条，不到一秒后自动隐藏；滚动条不可点击，也不会被复制。滚动条与分隔线拖动移植自 pi-goui（MIT）。
 
-在草稿开头输入 `/` 可查看命令补全。将光标移到斜杠前会收起候选项。输入 `@` 可补全 daemon 主机上当前会话目录或新草稿项目目录中的文件。文件补全支持模糊匹配：`@gitn` 可找到 `.gitignore`，文件名匹配排在完整路径匹配之前；旧版 daemon 回退为子串匹配。
+在草稿开头输入 `/` 查看命令。把光标移到斜杠前会收起候选项。
+
+输入 `@` 可补全 daemon 主机上的文件和目录。已打开的会话使用会话工作目录，草稿使用项目目录。`@gitn` 可以匹配 `.gitignore`，文件名匹配优先于完整路径匹配。旧版 daemon 只支持子串匹配。TUI 和 Web 每次最多请求 50 项，可继续输入缩小范围。大型项目中，daemon 最多检查 20,000 个条目，并跳过 `.git`、`node_modules`、`.cache` 和 `.venv` 目录，因此部分路径可能不会出现在候选列表中。
 
 **粘贴图片和文件**：`Ctrl+V`（`app.clipboard.pasteImage`）通过 `wl-paste`（Wayland）或 `xclip`（X11）读取系统剪贴板，因此在任意终端里都能粘贴图片和文件管理器复制的文件。图片以 `[imageN]` 标记插入到光标处；只发送文本中仍有标记的图片（按顺序重新编号），删除标记即移除该图片，`Ctrl+C` 清空全部。复制的图片文件同样附加为图片；其他文件转为本机路径的 `@路径` 引用，daemon 在其他主机时可能无法访问。没有可用的 helper 时改为向终端剪贴板（OSC 52）读取文本。剪贴板读取未完成时发送会等待；消息连同图片须小于 daemon 的 16 MiB 帧上限，超出时不附加图片或保留草稿不发送。发送失败时图片随文本一并恢复。移植自 pi-goui（MIT）。
 
@@ -958,7 +962,7 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 | 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | Web 助手回复中的文件预览 | 点击才调用 `fs.preview`；须由 daemon 声明 `filePreviewV1`（无需 `client.enableFeatures`），当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
-| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
+| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 请求已跟踪文件的增删行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
 | Pi Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |

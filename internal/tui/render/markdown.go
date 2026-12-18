@@ -107,13 +107,7 @@ func markdown(source string, width int, theme config.Theme, preserveLines bool) 
 }
 
 func (r *markdownRenderer) render(input string) markdownBody {
-	// Keep tabs until code indentation can be expanded at the right column.
-	input = strings.Map(func(c rune) rune {
-		if c == '\t' {
-			return c
-		}
-		return cleanRune(c)
-	}, stripCommands(input))
+	input = strings.Map(sourceRune, stripCommands(input))
 	if strings.TrimSpace(input) == "" {
 		return markdownBody{}
 	}

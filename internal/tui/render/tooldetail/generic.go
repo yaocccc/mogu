@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -17,15 +20,15 @@ func (v *renderer) generic(item view.Item, details map[string]any, empty bool) {
 	}
 	// Empty and whitespace-only output is text, not JSON null. Preserve its
 	// original blank lines instead of manufacturing a structured value.
-	if len(bytes.TrimSpace([]byte(item.Text))) != 0 {
-		if value, ok := decodeJSON([]byte(item.Text)); ok {
+	if strings.TrimSpace(item.Text) != "" {
+		if value, ok := tooldata.DecodeText(item.Text); ok {
 			v.genericShape(value)
 			v.heading(v.tr("Result", "结果"))
 			v.fields(value, "", true, "")
 			// Suppress only a complete object duplicate. Other details (including
 			// arrays and scalar values) remain owned by the shared fallback.
 			var resultJSON, detailsJSON bytes.Buffer
-			if object, ok := value.(map[string]any); ok && len(object) > 0 &&
+			if object, ok := value.(map[string]any); ok && len(object) > 0 && len(details) > 0 &&
 				json.Compact(&resultJSON, []byte(item.Text)) == nil && json.Compact(&detailsJSON, item.Details) == nil &&
 				bytes.Equal(resultJSON.Bytes(), detailsJSON.Bytes()) {
 				clear(details)

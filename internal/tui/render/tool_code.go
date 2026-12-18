@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/charmbracelet/x/ansi"
@@ -39,16 +38,11 @@ func visualDim(theme config.Theme) string {
 	return cmp.Or(theme.Dim, theme.Muted)
 }
 func cleanCode(source string) string {
+	source = strings.Map(sourceRune, stripCommands(source))
 	tabs := strings.Count(source, "\t")
 	if tabs == 0 {
-		return Clean(source)
+		return source
 	}
-	source = strings.Map(func(r rune) rune {
-		if r == '\t' {
-			return r
-		}
-		return cleanRune(r)
-	}, stripCommands(source))
 	var out strings.Builder
 	out.Grow(len(source) + 3*tabs)
 	for {
@@ -78,7 +72,10 @@ func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
 	}
 }
 func highlightedLines(source, path, language string, theme config.Theme) []string {
-	source = cleanCode(source)
+	return highlightClean(cleanCode(source), path, language, theme)
+}
+
+func highlightClean(source, path, language string, theme config.Theme) []string {
 	var lexer chroma.Lexer
 	switch {
 	case len(source) > 256<<10:
@@ -97,21 +94,25 @@ func highlightedLines(source, path, language string, theme config.Theme) []strin
 	}
 	// Tokens are already clean. Reuse the theme's foreground styles rather
 	// than running the full Lip Gloss layout pipeline for every fragment.
-	styles := make(map[string]ansi.Style)
+	styles := make(map[string]string)
 	var rows []string
 	var line strings.Builder
 	for token := iterator(); token != chroma.EOF; token = iterator() {
 		color := visualTokenColor(token.Type, theme)
 		style, ok := styles[color]
 		if !ok {
-			if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
-				style = style.ForegroundColor(fg)
+			if fg := foreground(color); len(fg) != 0 {
+				style = fg.String()
 			}
 			styles[color] = style
 		}
 		for rest := token.Value; ; {
 			part, tail, more := strings.Cut(rest, "\n")
-			line.WriteString(style.Styled(part))
+			line.WriteString(style)
+			line.WriteString(part)
+			if style != "" {
+				line.WriteString(ansi.ResetStyle)
+			}
 			if !more {
 				break
 			}
@@ -131,21 +132,14 @@ func codeRows(source, path, language string, start, width int, theme config.Them
 		return visualWrap(paint("(empty)", visualDim(theme)), width)
 	}
 	source = strings.TrimSuffix(source, "\n")
-	rows := highlightedLines(source, path, language, theme)
+	rows := highlightClean(source, path, language, theme)
 	// Lexer-added trailing newlines are not part of the saved source.
 	expected := strings.Count(source, "\n") + 1
-	if len(rows) > expected {
-		rows = rows[:expected]
-	}
-	if len(rows) == 0 {
-		rows = []string{""}
-	}
-	if start < 1 {
-		start = 1
-	}
+	rows = rows[:min(len(rows), expected)]
+	start = max(1, start)
 	digits := len(strconv.Itoa(start + len(rows) - 1))
 	gutter := digits + 3
-	var out []string
+	out := make([]string, 0, len(rows))
 	for i, row := range rows {
 		if width < gutter+3 {
 			out = append(out, visualWrap(row, width)...)
@@ -161,17 +155,6 @@ func codeRows(source, path, language string, start, width int, theme config.Them
 		}
 	}
 	return out
-}
-func diffCounts(diff string) (added, removed int) {
-	for kind := range tooldata.DiffLines(diff) {
-		switch kind {
-		case '+':
-			added++
-		case '-':
-			removed++
-		}
-	}
-	return
 }
 func diffRows(diff string, width int, theme config.Theme) []string {
 	var out []string
