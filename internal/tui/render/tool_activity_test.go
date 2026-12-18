@@ -22,7 +22,7 @@ func BenchmarkToolActivityFolds(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		toolRun(items, theme, opts, 96, true, true)
+		toolRun(items, theme, opts, 96, true)
 	}
 }
 
@@ -44,14 +44,15 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	}
 	doc := render()
 	plain := ansi.Strip(doc.FullText())
-	mustHave(t, plain, "✓ second", "✗ third", "○ fourth")
-	require.That(t, !strings.Contains(plain, "✓ oldest") && !strings.Contains(plain, "Running") && !strings.Contains(plain, "……"), "activity must be one card with only latest three calls")
-	require.That(t, len(doc.Blocks) == 4 && !doc.Blocks[0].Expanded, "activity must keep the group collapsed and expose three tool fold targets")
+	mustHave(t, plain, "✓ oldest", "✓ second", "✗ third", "○ fourth")
+	require.That(t, !strings.Contains(plain, "Running") && !strings.Contains(plain, "earlier"), "four calls should fit without an earlier row")
+	require.That(t, len(doc.Blocks) == 5 && doc.Blocks[0].Expanded, "the live group must report its actual open state")
 	items[3].Running = false
 	items[3].HasResult = true
 	require.That(t, strings.Contains(ansi.Strip(render().FullText()), "✓ fourth"), "status update missing")
 	opts.Expanded = map[string]bool{"tool-group:a": false}
-	require.That(t, len(render().ActivityRows) != 0, "manual collapse hid independent activity")
+	doc = render()
+	require.That(t, len(doc.ActivityRows) == 1 && len(doc.Blocks) == 1 && !doc.Blocks[0].Expanded, "folded group should keep only the active header")
 	opts.Expanded["tool-group:a"] = true
 	require.That(t, len(render().ActivityRows) != 0, "explicit expansion hid independent activity")
 	opts.Expanded = nil
@@ -75,7 +76,7 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	require.That(t, len(render().ActivityRows) <= 0, "new user message left stale activity")
 }
 
-func TestLiveCallsPreviewAndExpansionAreExclusive(t *testing.T) {
+func TestLiveGroupHonorsExplicitFold(t *testing.T) {
 	items := []view.Item{
 		{ID: "a", Role: "tool", ToolName: "oldest", HasResult: true},
 		{ID: "b", Role: "tool", ToolName: "second", HasResult: true},
@@ -88,12 +89,15 @@ func TestLiveCallsPreviewAndExpansionAreExclusive(t *testing.T) {
 		plain := ansi.Strip(doc.FullText())
 		rows := strings.Split(plain, "\n")
 		group := blockByID(t, doc, "tool-group:a")
+		require.That(t, group.Expanded == expanded)
+		if !expanded {
+			require.That(t, len(doc.Blocks) == 1 && !strings.Contains(plain, "✓") && !strings.Contains(plain, "○ fourth"), plain)
+			continue
+		}
 		require.That(t, strings.Trim(rows[group.End], " │") != "", "blank line between header and calls")
-		require.That(t, strings.Contains(plain, "✓ oldest") == expanded, "expanded state did not control complete call list")
-		for _, label := range []string{"✓ second", "✓ third", "○ fourth"} {
+		for _, label := range []string{"✓ oldest", "✓ second", "✓ third", "○ fourth"} {
 			require.Thatf(t, strings.Count(plain, label) == 1, "duplicated or missing call %q: %s", label, plain)
 		}
-		require.That(t, !expanded || strings.Trim(rows[group.End], " │") != "…", "expanded group retained omission row")
 	}
 }
 
@@ -106,10 +110,13 @@ func TestToolActivityDefaultsFileChangesOpen(t *testing.T) {
 				{ID: "bash", Role: "tool", ToolName: "bash"},
 				{ID: "recent", Role: "tool", ToolName: name, Running: true},
 			}
-			opts := Options{Width: 100, ShowToolActivity: true, Expanded: map[string]bool{"tool-group:old": groupOpen}}
+			opts := Options{Width: 100, ShowToolActivity: true, Expanded: map[string]bool{}}
+			if groupOpen {
+				opts.Expanded["tool-group:old"] = true
+			}
 			doc := Transcript(items, testTheme(), opts)
 			require.Thatf(t, blockByID(t, doc, "recent").Expanded, "%s should default open (group open=%v)", name, groupOpen)
-			require.Thatf(t, !groupOpen || !blockByID(t, doc, "old").Expanded, "older %s should not default open", name)
+			require.Thatf(t, !blockByID(t, doc, "old").Expanded, "older %s should not default open", name)
 			require.That(t, !blockByID(t, doc, "read").Expanded && !blockByID(t, doc, "bash").Expanded, "unrelated tools should remain collapsed")
 			opts.Expanded["recent"] = false
 			require.Thatf(t, !blockByID(t, Transcript(items, testTheme(), opts), "recent").Expanded, "%s ignored manual collapse", name)
@@ -132,7 +139,7 @@ func TestExpandedActivityMatchesExplicitChildFolds(t *testing.T) {
 			Expanded: map[string]bool{"tool-group:0": true, "1": true, "5": false}}
 		got := Transcript(items, testTheme(), opts)
 		require.That(t, len(opts.Expanded) == 3, "activity changed shared overrides")
-		opts.Expanded = map[string]bool{"tool-group:0": true, "0": false, "1": true, "2": false, "3": true, "4": true, "5": false}
+		opts.Expanded = map[string]bool{"tool-group:0": true, "1": true, "2": all, "3": all, "4": all, "5": false}
 		require.That(t, equalDocuments(got, Transcript(items, testTheme(), opts)), "activity changed child folds")
 	}
 }
@@ -142,7 +149,7 @@ func TestToolActivityUsesAvailableWidth(t *testing.T) {
 		item := view.Item{ID: "tool", Role: "tool", ToolName: name, Running: true}
 		for _, width := range []int{1, 20, 80, 120, 180} {
 			opts := Options{ExpandTools: true, Expanded: map[string]bool{item.ID: true}}
-			rows, _ := toolRun([]view.Item{item}, testTheme(), opts, width, true, false)
+			rows, _ := toolRun([]view.Item{item}, testTheme(), opts, width, true)
 			indent := min(2, width-1)
 			want, _ := toolLayout(item, testTheme(), opts, width-indent)
 			require.Thatf(t, len(rows) == len(want), "%s at width %d: different layout height", name, width)
@@ -153,22 +160,70 @@ func TestToolActivityUsesAvailableWidth(t *testing.T) {
 	}
 }
 
-func TestToolActivityOmissionRow(t *testing.T) {
-	for _, count := range []int{1, 3, 4, 10} {
-		items := make([]view.Item, count)
-		for i := range items {
-			items[i] = view.Item{Role: "tool", ToolName: "read"}
-		}
-		rows, _ := toolRun(items, testTheme(), Options{}, 80, true, false)
-		require.That(t, !strings.ContainsAny(ansi.Strip(strings.Join(rows, "\n")), "╭╮╰╯│─"), "activity must not have a card border")
-		first := strings.Trim(ansi.Strip(rows[0]), " │")
-		require.Thatf(t, (first == "…") == (count > 3), "count %d: first row %q", count, first)
-		want := min(count, 3)
-		if count > 3 {
-			want++
-		}
-		require.Thatf(t, len(rows) == want, "count %d: got %d rows, want %d", count, len(rows), want)
+func TestEarlierCallsToggleAndPins(t *testing.T) {
+	items := make([]view.Item, 11)
+	for i := range items {
+		items[i] = view.Item{ID: fmt.Sprintf("t%d", i), Role: "tool", ToolName: fmt.Sprintf("read%d", i), HasResult: true}
 	}
+	items[0].Error, items[1].Running = true, true
+	folds := map[string]bool{}
+	opts := Options{Width: 80, Expanded: folds, ShowToolActivity: true}
+	var cache TranscriptCache
+	check := func(count int, all bool) Document {
+		t.Helper()
+		doc := cache.Transcript(items, testTheme(), opts)
+		require.That(t, equalDocuments(doc, Transcript(items, testTheme(), opts)), "cache disagrees with full layout")
+		b := blockByID(t, doc, "tool-earlier:t0")
+		want := fmt.Sprintf("%d earlier calls %s", count, Variant(all, "Hide", "Show"))
+		require.That(t, b.Foldable && b.Expanded == all && b.End == b.Start+1 && b.Start == blockByID(t, doc, "t10").End, b)
+		require.That(t, strings.Contains(ansi.Strip(doc.Line(b.Start)), want), doc.FullText())
+		return doc
+	}
+	doc := check(5, false)
+	require.That(t, len(doc.Blocks) == 8 && doc.Blocks[1].ID == "t0" && doc.Blocks[2].ID == "t1" && doc.Blocks[3].ID == "t7", doc.Blocks)
+	folds["t2"] = true
+	require.That(t, blockByID(t, check(4, false), "t2").Expanded, "pinned tool hidden")
+	folds["tool-earlier:t0"] = true
+	require.That(t, len(check(4, true).Blocks) == 13, "earlier tools missing")
+	folds["tool-earlier:t0"] = false
+	require.That(t, len(check(4, false).Blocks) == 9)
+	delete(folds, "t2")
+	check(5, false)
+	opts.ExpandTools = true
+	delete(folds, "tool-earlier:t0")
+	require.That(t, blockByID(t, check(5, true), "t3").Expanded, "global expand did not reveal earlier results")
+	opts.ExpandTools = false
+	items = items[:7]
+	doc = cache.Transcript(items, testTheme(), opts)
+	require.That(t, strings.Contains(ansi.Strip(doc.FullText()), "1 earlier call Show"), doc.FullText())
+	for _, width := range []int{1, 2, 7, 16, 20, 40} {
+		opts.Width = width
+		checkWidth(t, cache.Transcript(items, zhTheme(), opts).FullText(), width)
+	}
+}
+
+func TestOnlyLastToolUsesAutomaticExpansion(t *testing.T) {
+	items := []view.Item{
+		{ID: "write", Role: "tool", ToolName: "write"},
+		{ID: "edit", Role: "tool", ToolName: "edit"},
+		displayFixture(),
+		{ID: "read", Role: "tool", ToolName: "read"},
+	}
+	opts := Options{Width: 90, ShowToolActivity: true, displaySecond: 11}
+	var cache TranscriptCache
+	for n := 1; n <= len(items); n++ {
+		doc := cache.Transcript(items[:n], testTheme(), opts)
+		for i, it := range items[:n] {
+			want := i == n-1 && it.ID != "read"
+			require.Thatf(t, blockByID(t, doc, it.ID).Expanded == want, "after %d calls: %s", n, doc.FullText())
+		}
+	}
+	// A card's own default cannot expand an older call when browsing history.
+	opts.ShowToolActivity = false
+	opts.Expanded = map[string]bool{"tool-group:write": true}
+	require.That(t, !blockByID(t, cache.Transcript(items, testTheme(), opts), "abc").Expanded)
+	opts.Expanded["abc"] = true
+	require.That(t, blockByID(t, cache.Transcript(items, testTheme(), opts), "abc").Expanded)
 }
 
 func TestToolActivityNarrowGeometry(t *testing.T) {
@@ -320,7 +375,7 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 		if expanded {
 			arrow = "⌄"
 		}
-		require.That(t, strings.HasPrefix(ansi.Strip(first), "○ 1 calls") && strings.HasPrefix(ansi.Strip(second), "○ 1 calls"), "running marker did not replace fold arrow")
+		require.That(t, strings.HasPrefix(ansi.Strip(first), arrow+" ○ 1 calls") && strings.HasPrefix(ansi.Strip(second), arrow+" ○ 1 calls"), "active header lost its fold direction")
 		require.That(t, ansi.StringWidth(first) == ansi.StringWidth(row) && ansi.StringWidth(second) == ansi.StringWidth(row), "spinner changed layout")
 		require.That(t, strings.Contains(first, paint("○", visualDim(testTheme()))) && strings.Contains(second, paint("○", visualDim(testTheme()))), "marker must retain running tool color")
 		idle := ansi.Strip(toolGroupHeader(items, expanded, testTheme(), 80))

@@ -409,7 +409,7 @@ func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
 	// A hidden child's override must still take effect on the next group open.
 	change("b3", 7, false, true)
 	change("tool-group:r3", 7, true, false)
-	// A recent child is visible before its group opens (activity preview).
+	// The active group opens without an explicit fold.
 	change("b5", 11, true, false)
 	change("b5", 11, false, true)
 }

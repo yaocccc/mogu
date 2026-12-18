@@ -18,8 +18,9 @@ import (
 )
 
 type Options struct {
-	ShowToolActivity bool // Live-only recent-call card; never enabled for saved history alone.
+	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
+	earlierTool      bool // Only the last call can use a card's default expansion.
 	displaySecond    int64
 	loading          loadingLayout
 	Width            int
@@ -633,7 +634,11 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			}
 			run := items[start:i]
 			id := "tool-group:" + it.ID
-			expanded, activity := isExpanded(id, opts), id == opts.activityGroup
+			activity := id == opts.activityGroup
+			expanded, set := opts.Expanded[id]
+			if !set {
+				expanded = activity || opts.ExpandTools
+			}
 			if len(body) > 0 && strings.TrimSpace(ansi.Strip(body[len(body)-1])) != "" {
 				body = append(body, "")
 			}
@@ -649,16 +654,12 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if activity {
 				activityRow = row
 			}
-			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
-			rows, blocks := toolRun(run, theme, opts, inner, activity, expanded)
-			if expanded || activity {
-				for _, child := range run {
-					if displayLive(child.Display) {
-						doc.LiveSecond = opts.displaySecond
-						break
-					}
-				}
+			afterTools = true
+			if !expanded {
+				continue
 			}
+			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
+			rows, blocks := toolRun(run, theme, opts, inner, activity)
 			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
 			for _, r := range rows {
 				if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(r, p) }) {
@@ -666,7 +667,6 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 				}
 				body = append(body, r)
 			}
-			afterTools = true
 			continue
 		}
 

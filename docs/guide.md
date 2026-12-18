@@ -90,6 +90,8 @@ For native Codex `fileChange` calls, expand a card to preview files added, delet
 
 Each unknown Codex history item stays visible. For example, `[unsupported Codex item] · futureType · 2/5` identifies the second of five native items in that turn. If the type cannot be safely displayed, the marker and position remain.
 
+In the TUI, click a tool group header to open or close the whole group. The latest group opens during a run. If you close it, new calls in that group leave it closed. An open group shows the last four calls plus any earlier calls that are running, failed or manually expanded. Click **N earlier calls** at the bottom to show or hide the rest. Only the last call can open its details automatically. You can still open other calls individually.
+
 Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. The inspector sits beside the conversation; drag its left border to resize it (at least 20 columns, leaving the conversation 40; kept until the client exits, not saved). While a divider is held, the panes are clipped rather than reflowed, and they reflow on release; dragging a divider never selects or copies text. On narrow terminals (below 60 columns) the inspector uses the whole screen and has no border to drag.
 
 In Mogu Web, collapsed tool cards shorten lines longer than 8,192 UTF-16 code units in text previews only. Open the details to read the full text.

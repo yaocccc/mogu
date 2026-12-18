@@ -139,12 +139,23 @@ func assistantRole(role string) bool {
 // nested extension blocks. Hidden children pick up their current overrides when
 // a parent opens. Compare presence too: an explicit false can suppress a live
 // preview's per-child default. Both maps are immutable during this layout.
-func sectionFoldsChanged(blocks []Block, before, after map[string]bool) bool {
-	for _, b := range blocks {
+func sectionFoldsChanged(section cachedSection, before, after map[string]bool) bool {
+	hiddenCalls := false
+	for _, b := range section.doc.Blocks {
 		old, had := before[b.ID]
 		next, has := after[b.ID]
 		if old != next || had != has {
 			return true
+		}
+		hiddenCalls = hiddenCalls || b.Role == "toolEarlier" && !b.Expanded
+	}
+	// A newly pinned call can reappear outside the recent window without
+	// having had a hit target in the previous document.
+	if hiddenCalls {
+		for _, it := range section.items {
+			if IsTool(it.role) && before[it.id] != after[it.id] {
+				return true
+			}
 		}
 	}
 	return false
@@ -187,7 +198,7 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 	var doc Document
 	doc, c.sections = assemble(items, opts.MessageCount, c.sections, func(chunk []view.Item, section cachedSection) cachedSection {
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
-		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
+		if itemsChanged || (foldsChanged && sectionFoldsChanged(section, previousFolds, opts.Expanded)) {
 			var used map[markdownKey]markdownBody
 			compact := assistantRole(chunk[0].Role) && !minimalStyle(theme) && opts.Width >= 8
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
