@@ -10,7 +10,7 @@ import (
 // Aliases lists configured instances which have authenticated the same native
 // identity. An alias is a locator, never a second owner.
 func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, error) {
-	return collect(ctx, s.db, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
+	return collect(ctx, s.rd, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
 }
 
 // piMutationSettled requires an outer logical_sessions l with at most
@@ -21,10 +21,10 @@ const piMutationSettled = `(SELECT count(*) FROM segments WHERE logical_id=l.log
 // sole native reference, without pending delivery or transfer work. The daemon
 // serializes the check with local opens and the member's actor.
 func (s *Store) CheckPiMutation(ctx context.Context, id string, k driver.NativeKey) error {
-	if err := checkPredicate(ctx, s.db, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND `+piMutationSettled+`)`, id, keyID(k)); err != nil {
+	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND `+piMutationSettled+`)`, id, keyID(k)); err != nil {
 		return err
 	}
-	return noUnresolved(ctx, s.db, id)
+	return noUnresolved(ctx, s.rd, id)
 }
 
 func (s *Store) RecordScopedPiName(ctx context.Context, id string, k driver.NativeKey, name string) error {

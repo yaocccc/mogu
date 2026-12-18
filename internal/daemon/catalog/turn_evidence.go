@@ -28,15 +28,15 @@ const idleTurnCandidate = `kind IN ` + submitKinds + ` AND ((stage='accepted' AN
 const turnCandidateSelect = opSelect + ` WHERE logical_id=? AND ` + idleTurnCandidate
 
 func (s *Store) TurnCandidates(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.db, nil, operation, turnCandidateSelect, id)
+	return collect(ctx, s.rd, nil, operation, turnCandidateSelect, id)
 }
 
 // SegmentArrival returns the verified native receipt which opened this segment.
 func (s *Store) SegmentArrival(ctx context.Context, seg Segment) (Transfer, error) {
-	return scanTransfer(s.db.QueryRowContext(ctx, transferSelect+` WHERE t.logical_id=? AND t.target_native=? AND t.result='verified' AND json_extract(t.dedup_map,'$.TargetSegment')=?`, seg.LogicalID, keyID(seg.Key), seg.ID))
+	return scanTransfer(s.rd.QueryRowContext(ctx, transferSelect+` WHERE t.logical_id=? AND t.target_native=? AND t.result='verified' AND json_extract(t.dedup_map,'$.TargetSegment')=?`, seg.LogicalID, keyID(seg.Key), seg.ID))
 }
 func (s *Store) SegmentTurnCandidates(ctx context.Context, seg Segment) ([]Operation, error) {
-	return collect(ctx, s.db, nil, operation, turnCandidateSelect+` AND `+eligibleSegmentTurn, seg.LogicalID, seg.ID)
+	return collect(ctx, s.rd, nil, operation, turnCandidateSelect+` AND `+eligibleSegmentTurn, seg.LogicalID, seg.ID)
 }
 
 // ResolveTurn accepts evidence for exactly the persisted receipt and member.
@@ -46,7 +46,7 @@ func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 }
 
 func (s *Store) OpenSegment(ctx context.Context, id string) (Segment, error) {
-	return currentSegment(ctx, s.db, id)
+	return currentSegment(ctx, s.rd, id)
 }
 func (s *Store) ResolveSegmentTurn(ctx context.Context, owner string, seg, progress Segment, op Operation, out driver.TurnOutcome) (Operation, error) {
 	return s.resolveTurn(ctx, seg.Key, op, out, owner, &seg, &progress)

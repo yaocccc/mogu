@@ -47,7 +47,7 @@ func (s *Store) pinRoot(ctx context.Context, instance, ns, rootID string) error 
 }
 
 func (s *Store) scanNamespaces(ctx context.Context, instance string) ([]string, error) {
-	return collect(ctx, s.db, nil, scalar[string], `SELECT namespace FROM native_sessions WHERE instance=?
+	return collect(ctx, s.rd, nil, scalar[string], `SELECT namespace FROM native_sessions WHERE instance=?
 		UNION SELECT n.namespace FROM native_sessions n JOIN member_instances m USING(native_key) WHERE m.instance=?`, instance, instance)
 }
 

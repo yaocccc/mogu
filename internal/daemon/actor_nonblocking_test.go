@@ -1,12 +1,14 @@
 package daemon_test
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -50,4 +52,32 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 	w.mustWait(behind, &models)
 	require.That(t, len(models.Models) > 0, "request behind the close was not served", models)
 	require.That(t, w.snapshot(a.Session).Meta.Phase == proto.PhaseLive, "session did not restart for the waiting request")
+}
+
+// The index has one writer. While a write waits (here on a lock held by
+// another connection, in production on fsync), reads for other sessions used
+// to queue behind it on the same database connection.
+func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
+	w := f.connect(t)
+	a, b := w.create(), w.create()
+	db, err := sql.Open("sqlite", filepath.Join(state, "sessions", "index.sqlite")+"?_txlock=immediate")
+	require.NoError(t, err)
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	// The setter fences its selection in the index before it reaches Pi, so
+	// it waits for the lock and then fails. Read the other session throughout.
+	writing := w.send(proto.MethodSessionSetModel, proto.SetModelParams{Session: a.Session, Provider: "test", ID: "fixture-second"})
+	var slowest time.Duration
+	for done := false; !done; _, done = w.replies[writing] {
+		start := time.Now()
+		w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), nil)
+		slowest = max(slowest, time.Since(start))
+	}
+	require.That(t, w.wait(writing, nil) != nil, "the setter did not wait for the locked index")
+	require.Thatf(t, slowest < time.Second, "another session waited %v for an index write", slowest)
 }

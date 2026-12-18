@@ -110,7 +110,7 @@ func (tx *writeTx) operation(id string) Operation {
 // Operation also finds creationIds. Never interpret an existing record as
 // permission to dispatch, even when it was interrupted before native delivery.
 func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
-	return operation(s.db.QueryRowContext(ctx, operationByID, id))
+	return operation(s.rd.QueryRowContext(ctx, operationByID, id))
 }
 
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
@@ -121,7 +121,7 @@ func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
 // LookupSubmission authenticates a replay without opening a write transaction.
 // A later shared selection must not change the original thinking level.
 func (s *Store) LookupSubmission(ctx context.Context, op Operation, fingerprint []byte) (Operation, error) {
-	prev, sum, err := scanOperation(s.db.QueryRowContext(ctx, operationByID, op.ID))
+	prev, sum, err := scanOperation(s.rd.QueryRowContext(ctx, operationByID, op.ID))
 	if err != nil {
 		return Operation{}, err
 	}
@@ -202,7 +202,7 @@ func noUnresolved(ctx context.Context, q reader, id string) error {
 }
 
 func (s *Store) CheckDelivery(ctx context.Context, id string) error {
-	return noUncertainDelivery(ctx, s.db, id)
+	return noUncertainDelivery(ctx, s.rd, id)
 }
 func noUncertainDelivery(ctx context.Context, q reader, id string) error {
 	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND ((kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`)))) OR EXISTS(SELECT 1 FROM tail_fences WHERE logical_id=?)`, id, id)
@@ -303,7 +303,7 @@ func (s *Store) RecoverOperations(ctx context.Context) error {
 }
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.db, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','unknown','accepted'))) ORDER BY rowid`, id)
+	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','unknown','accepted'))) ORDER BY rowid`, id)
 }
 
 func (o Operation) SubmittedID() string {

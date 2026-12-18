@@ -194,8 +194,11 @@ func TestMultiBackendStorePermissions(t *testing.T) {
 	if _, e = tx.Exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('temp','','','visible',0,0)`); e != nil {
 		t.Fatal(e)
 	}
-	if e = privateFile(filepath.Join(s.temp, "sessions", "index.sqlite-journal")); e != nil {
-		t.Fatal(e)
+	// The next start refuses an index whose sidecars are not private.
+	for _, sidecar := range []string{"-wal", "-shm"} {
+		if e = privateFile(filepath.Join(s.temp, "sessions", "index.sqlite"+sidecar)); e != nil {
+			t.Fatal(e)
+		}
 	}
 	if e = tx.Rollback(); e != nil {
 		t.Fatal(e)

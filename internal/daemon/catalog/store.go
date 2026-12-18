@@ -28,7 +28,8 @@ var (
 )
 
 type Store struct {
-	db        *sql.DB
+	db        *sql.DB // the single writer
+	rd        *sql.DB // readers; db itself where the index cannot keep a write-ahead log
 	temp      string
 	digestKey []byte
 	closeOnce sync.Once
@@ -74,16 +75,41 @@ func Open(stateDir string) (*Store, error) {
 	db := sql.OpenDB(indexConnector(u.String()))
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &Store{db: db, temp: temp}
+	s := &Store{db: db, rd: db, temp: temp}
 	if err = s.initialize(context.Background(), path, fresh); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("open logical index (do not rebuild; check backup): %w", err)
 	}
+	s.openReaders(u)
 	return s, nil
+}
+
+const readers = 4
+
+// With one connection every read queued behind the write in progress, for as
+// long as that write waited for a lock or for fsync. A write-ahead log lets
+// readers use their own connections and see the last commit meanwhile. There
+// is still one writer, and synchronous=FULL still syncs every commit before
+// it returns. The journal mode persists in the file, so it is changed only
+// after initialize recognized and upgraded the index. A filesystem that
+// cannot share the log's memory map keeps the previous single connection.
+func (s *Store) openReaders(u url.URL) {
+	var mode string
+	if err := s.db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
+		return
+	}
+	u.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(2000)", "trusted_schema(0)", "query_only(1)"}}.Encode()
+	s.rd = sql.OpenDB(indexConnector(u.String()))
+	s.rd.SetMaxOpenConns(readers)
+	s.rd.SetMaxIdleConns(readers)
 }
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
-		s.closeErr = s.db.Close()
+		// The last connection to close folds the log into the index.
+		if s.rd != s.db {
+			s.closeErr = s.rd.Close()
+		}
+		s.closeErr = errors.Join(s.closeErr, s.db.Close())
 		if s.temp != "" {
 			s.closeErr = errors.Join(s.closeErr, os.RemoveAll(s.temp))
 		}
@@ -255,14 +281,14 @@ func (tx *writeTx) logical(id string) Logical {
 func get(ctx context.Context, q reader, id string) (Logical, error) {
 	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
-func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.db, id) }
+func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
 func (s *Store) List(ctx context.Context, cwd string, hidden bool, offset, limit int) ([]Logical, error) {
 	if offset < 0 || limit < 0 {
 		return nil, errors.New("invalid list bounds")
 	}
 	limit = min(2000, cmp.Or(limit, 200))
 	where, args := listWhere(cwd, hidden)
-	return selectLogicalRows(ctx, s.db, where, append(args, limit, offset)...)
+	return selectLogicalRows(ctx, s.rd, where, append(args, limit, offset)...)
 }
 
 func listWhere(cwd string, hidden bool) (string, []any) {
@@ -282,7 +308,7 @@ func selectLogicalRows(ctx context.Context, q querier, where string, args ...any
 	return collect(ctx, q, []Logical{}, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	return collect(ctx, s.db, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
 }
 func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {
@@ -333,7 +359,7 @@ func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
 }
 func (s *Store) Members(ctx context.Context, id string) ([]Member, error) {
-	return collect(ctx, s.db, []Member{}, scanMember, memberSelect+` WHERE logical_id=? ORDER BY native_key`, id)
+	return collect(ctx, s.rd, []Member{}, scanMember, memberSelect+` WHERE logical_id=? ORDER BY native_key`, id)
 }
 func (tx *writeTx) create(cwd, state string) string {
 	if tx.err != nil {
@@ -370,7 +396,7 @@ func (tx *writeTx) findOwner(key string) (id string, found bool) {
 // Resolve is read-only. File aliases must be authenticated by the native
 // adapter to obtain a NativeKey; a display name or bare native ID is not proof.
 func (s *Store) Resolve(ctx context.Context, k driver.NativeKey) (Logical, error) {
-	return logical(s.db.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE logical_id=(SELECT logical_id FROM native_sessions WHERE native_key=?)`, keyID(k)))
+	return logical(s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE logical_id=(SELECT logical_id FROM native_sessions WHERE native_key=?)`, keyID(k)))
 }
 func (tx *writeTx) rememberAlias(key, instance string) {
 	tx.exec(`INSERT INTO member_instances VALUES(?,?) ON CONFLICT DO NOTHING`, key, instance)

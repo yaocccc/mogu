@@ -5,7 +5,7 @@ import "context"
 // MissingPiFileOwner is a deletion candidate only. A path cannot authenticate
 // an open or write. Count even archived and replaced owners before filtering.
 func (s *Store) MissingPiFileOwner(ctx context.Context, instance, ns, rel string) (string, error) {
-	return missingPiFileOwner(ctx, s.db, instance, ns, rel)
+	return missingPiFileOwner(ctx, s.rd, instance, ns, rel)
 }
 
 func missingPiFileOwner(ctx context.Context, q reader, instance, ns, rel string) (string, error) {

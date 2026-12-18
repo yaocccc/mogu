@@ -14,13 +14,13 @@ func compatiblePi(ctx context.Context, q reader, id string, k driver.NativeKey) 
 	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN pi_applied a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
 }
 func (s *Store) CompatiblePi(ctx context.Context, id string, k driver.NativeKey) bool {
-	ok, err := compatiblePi(ctx, s.db, id, k)
+	ok, err := compatiblePi(ctx, s.rd, id, k)
 	return err == nil && ok
 }
 
 // AppliedPi returns a live certificate for this exact selection generation.
 func (s *Store) AppliedPi(ctx context.Context, id string, version uint64, k driver.NativeKey) (route, thinking string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT route,thinking FROM pi_applied WHERE logical_id=? AND native_key=? AND version=?`, id, keyID(k), version).Scan(&route, &thinking)
+	err = s.rd.QueryRowContext(ctx, `SELECT route,thinking FROM pi_applied WHERE logical_id=? AND native_key=? AND version=?`, id, keyID(k), version).Scan(&route, &thinking)
 	return
 }
 

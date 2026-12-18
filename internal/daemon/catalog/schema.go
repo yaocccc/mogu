@@ -188,6 +188,16 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 		if _, err := indexIdentity(ctx, s.db, version); err != nil {
 			return err
 		}
+		// After a crash the publication pair is verified by immutable
+		// readers, which ignore a write-ahead log. Fold the log into the
+		// index first; nothing else can write before the schema commit.
+		var busy, logged, moved int
+		if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &moved); err != nil {
+			return err
+		}
+		if busy != 0 {
+			return errors.New("index in use by another program; close it and reopen")
+		}
 		if err := backup(ctx, s.db, path, version); err != nil {
 			return err
 		}
