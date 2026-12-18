@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -41,6 +42,8 @@ type FileConfig struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
 	Plugins []string `json:"plugins,omitempty"`
+	// PluginHTTPProxy sends plugin HTTP through this proxy (notify.ParseProxy).
+	PluginHTTPProxy string `json:"pluginHttpProxy,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -211,6 +214,9 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	}
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := notify.ParseProxy(c.PluginHTTPProxy); err != nil {
+		return c, fmt.Errorf("%s: pluginHttpProxy: %w", path, err)
 	}
 	return c, nil
 }

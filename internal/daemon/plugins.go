@@ -49,6 +49,15 @@ func CheckPlugin(dir, id string) (version, problem string) {
 	return plugin.Check(dir, id)
 }
 
+// PluginHTTPProxy is the host:port of the proxy that carries plugin HTTP
+// requests, or "" when they connect directly.
+func (s *Server) PluginHTTPProxy() string {
+	if p := s.cfg.pluginProxy; p != nil {
+		return p.Host
+	}
+	return ""
+}
+
 func (s *Server) initPlugins() {
 	b := &s.plugins
 	b.slots = make(chan struct{}, 16)
@@ -59,7 +68,7 @@ func (s *Server) initPlugins() {
 		default:
 		}
 	})
-	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport)
+	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
 	bindToolViews(b.manager, &b.views)
 	b.manager.SetPanelValidator(func(raw string) error {
 		_, err := decodePanel(raw)
