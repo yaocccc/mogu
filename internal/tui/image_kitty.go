@@ -48,19 +48,33 @@ func kittyDraw(id int, p imagePlacement, cell uv.CellSizeEvent) string {
 		cw, ch = 12, 24
 	}
 	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
-	scale := min(float64(p.Width)*cw/w, float64(p.Height)*ch/h)
-	cols, rows := max(1, int(math.Round(w*scale/cw))), max(1, int(math.Round(h*scale/ch)))
-	// A terminal report may change placement, but never raise the pixel budget.
-	if s := min(scale, 384/w, 240/h); s < 1 {
-		r := image.Rect(0, 0, max(1, int(math.Round(w*s))), max(1, int(math.Round(h*s))))
+	// Allow a full desktop-sized preview in either orientation, but bound
+	// the PNG to 2.3 MP even if the terminal reports absurd cell sizes.
+	const maxLong, maxShort = 1920, 1200
+	scale := min(1, float64(p.Width)*cw/w, float64(p.Height)*ch/h,
+		maxLong/max(w, h), maxShort/min(w, h))
+	if scale < 1 {
+		r := image.Rect(0, 0, max(1, int(math.Round(w*scale))), max(1, int(math.Round(h*scale))))
 		thumb := image.NewNRGBA(r)
 		draw.ApproxBiLinear.Scale(thumb, r, img, img.Bounds(), draw.Src, nil)
 		img = thumb
 	}
 
+	w, h = float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
+	cols, rows := max(1, int(math.Round(w/cw))), max(1, int(math.Round(h/ch)))
+	// Explicit c/r stretches an unaligned original (even a single pixel)
+	// to whole cells. Center its footprint but let Kitty use native pixels.
+	native := scale == 1 && (w != float64(cols)*cw || h != float64(rows)*ch)
+	if native {
+		cols, rows = int(math.Ceil(w/cw)), int(math.Ceil(h/ch))
+	}
+	x, y := p.X+(p.Width-cols)/2, p.Y+(p.Height-rows)/2
+	if native {
+		cols, rows = 0, 0
+	}
 	var out strings.Builder
 	out.WriteString(ansi.SaveCursor)
-	out.WriteString(ansi.CursorPosition(p.X+1, p.Y+1))
+	out.WriteString(ansi.CursorPosition(x+1, y+1))
 	err = kitty.EncodeGraphics(&out, img, &kitty.Options{
 		Action: kitty.TransmitAndPut, ID: id, Quiet: 1, Format: kitty.PNG,
 		Transmission: kitty.Direct, Chunk: true, DoNotMoveCursor: true,

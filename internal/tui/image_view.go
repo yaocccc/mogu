@@ -34,7 +34,7 @@ func (m *Model) EnableImagePreview(out io.Writer) func() {
 }
 
 type kittyPreview struct {
-	id   int // increment per preview; a late delete cannot erase the next one
+	id   int // each preview reserves a fresh pair: sync query, then image
 	done chan struct{}
 	cell uv.CellSizeEvent
 }
@@ -47,6 +47,8 @@ type imagePreview struct {
 	fetching bool
 	box      imagePlacement
 	failed   bool
+	syncID   int
+	pending  string // encoded graphics waiting for this popup's query reply
 }
 
 type imageReady struct {
@@ -110,7 +112,8 @@ func (m *Model) prepareImage(img view.Image) tea.Cmd {
 	box := p.box
 	box.Image = img
 	if k := m.kitty; k != nil {
-		k.id++
+		k.id += 2
+		p.syncID = k.id - 1
 		id, cell := k.id, k.cell
 		return func() tea.Msg {
 			data := kittyDraw(id, box, cell)
@@ -122,23 +125,49 @@ func (m *Model) prepareImage(img view.Image) tea.Cmd {
 	}
 }
 
-func (m *Model) imageGraphics(msg tea.Msg) tea.Cmd {
-	if reply, ok := msg.(uv.KittyGraphicsEvent); ok {
-		id := reply.Options.ID
-		if id != 0 && id == m.kittyQueryID {
-			m.kittyQueryID = 0
-			if string(reply.Payload) == "OK" {
-				m.kitty = &kittyPreview{id: id}
-				return tea.Raw(ansi.WindowOp(16)) // Request terminal cell size in pixels.
-			}
-		} else if k := m.kitty; k != nil && k.done != nil && id == k.id && string(reply.Payload) != "OK" {
-			close(k.done)
-			m.kitty = nil
-			m.showFallback()
+func (m *Model) kittyReply(reply uv.KittyGraphicsEvent) tea.Cmd {
+	id, ok := reply.Options.ID, string(reply.Payload) == "OK"
+	if id != 0 && id == m.kittyQueryID {
+		m.kittyQueryID = 0
+		if ok {
+			m.kitty = &kittyPreview{id: id}
+			return tea.Raw(ansi.WindowOp(16)) // Request terminal cell size in pixels.
 		}
 		return nil
 	}
+	k := m.kitty
+	if k == nil || !m.imageVisible() {
+		return nil
+	}
+	p := m.preview
+	switch {
+	case p.pending != "" && id == p.syncID:
+		data := p.pending
+		p.pending = ""
+		if ok {
+			// View may dismiss the popup too. Keep deletion in the same
+			// sequence so even an immediate Esc cannot overtake the draw.
+			imageID, done := k.id, make(chan struct{})
+			k.done = done
+			return tea.Sequence(tea.Raw(data), func() tea.Msg {
+				<-done
+				return tea.RawMsg{Msg: kittyDelete(imageID)}
+			})
+		}
+	case k.done != nil && id == k.id && !ok:
+		close(k.done)
+	default:
+		return nil
+	}
+	m.kitty = nil
+	m.showFallback()
+	return nil
+}
+
+func (m *Model) imageGraphics(msg tea.Msg) tea.Cmd {
 	switch v := msg.(type) {
+	case uv.KittyGraphicsEvent:
+		return m.kittyReply(v)
 	case uv.CellSizeEvent:
 		if m.kitty != nil && v.Width > 0 && v.Height > 0 {
 			m.kitty.cell = v
@@ -148,6 +177,9 @@ func (m *Model) imageGraphics(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		p := m.preview
+		if p.box.Image.Data != "" {
+			return nil // Already prepared; never repaint a displayed image.
+		}
 		if p.failed || !v.valid {
 			p.failed = true
 			return nil
@@ -157,14 +189,11 @@ func (m *Model) imageGraphics(msg tea.Msg) tea.Cmd {
 			m.showFallback()
 			return nil
 		}
-		// A layout change can dismiss the window from View. Signal the
-		// sequence so deletion always follows drawing, even on a fast Esc.
-		id, done := m.kitty.id, make(chan struct{})
-		m.kitty.done = done
-		return tea.Sequence(tea.Raw(v.data), func() tea.Msg {
-			<-done
-			return tea.RawMsg{Msg: kittyDelete(id)}
-		})
+		// Tea renders this final (no loading text) view before processing
+		// the RawMsg. Each tick flushes raw output then the frame, so a
+		// draw sent in response to this query must land on a later tick.
+		p.pending = v.data
+		return tea.Raw(kittyQuery(p.syncID))
 	}
 	return nil
 }
@@ -235,14 +264,19 @@ func (m *Model) overlayImage(rows []string) {
 	for i := 1; i <= b.Height; i++ {
 		box[i] = blank
 	}
-	if p.failed || b.Image.Data == "" {
-		status := m.tr("Loading…", "加载中…")
-		if p.failed {
-			status = m.tr("Cannot preview image", "无法预览图片")
-		}
-		box[1+b.Height/2] = clip(status, b.Width)
+	hint := m.tr("Esc or click to close", "Esc 或点击关闭")
+	status := m.tr("Loading…", "加载中…")
+	if p.failed {
+		status = m.tr("Cannot preview image", "无法预览图片")
 	}
-	box[len(box)-2] = paint(fit(m.tr("Esc or click to close", "Esc 或点击关闭"), b.Width), m.opts.Theme.Muted)
+	if b.Image.Data == "" {
+		box[1+b.Height/2] = clip(status, b.Width)
+	} else if p.failed {
+		// A display error can race the pending delete. Keep the failure
+		// outside the cells reserved for the image.
+		hint = status + " · " + hint
+	}
+	box[len(box)-2] = paint(fit(hint, b.Width), m.opts.Theme.Muted)
 	frames.Outline("popup", box, b.Width+2, true, ansi.Truncate(p.title, b.Width-3, "…"), m.opts.Theme)
 	overlay(rows, box, b.X-1, b.Y-1, m.width)
 }
