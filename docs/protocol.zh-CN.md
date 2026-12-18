@@ -418,7 +418,7 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 ### 6. 离开
 
 - `session.unsubscribe` `{"session"}`：本客户端不再关注该会话（关闭了标签）。最后一个订阅者离开时，空闲会话会停止；忙碌会话在后台继续运行，空闲达到 daemon 的空闲时限后再回收。
-- `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。因其他原因（普通关闭、空闲回收、改名或删除、故障）等待进程退出时，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
+- `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。因其他原因（普通关闭、空闲回收、删除、故障）等待进程退出时，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
 - 断线**不等于退订**。运行中的会话会等待空闲时限。重连后[重新协商能力](#能力协商)。
 - `session.closed` 表示句柄已失效（例如会话被删除）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
