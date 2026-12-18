@@ -135,6 +135,37 @@ func TestIndexReadOffTheActor(t *testing.T) {
 		f.returned()
 		require.That(t, fmt.Sprint(f.handled) == "[request 1 used read 2]", "a result read before another event was used", f.handled)
 	})
+	// A client chooses its request IDs and may repeat one. A result is still
+	// only for the request that read it, even if that request ends on its
+	// repeat without using it.
+	t.Run("result of another request", func(t *testing.T) {
+		f := newReadFixture(t)
+		call := sessionCall{Frame: proto.Frame{ID: 1}, gone: f.gone}
+		repeated := false
+		var first func()
+		first = func() {
+			if repeated {
+				return
+			}
+			repeated = true
+			offActor(f.h, f.p, call, first, func(context.Context) int32 {
+				f.entered <- struct{}{}
+				select {
+				case <-f.held:
+				case <-time.After(5 * time.Second):
+				}
+				return -1
+			})
+		}
+		f.event(func() { f.h.admit(f.p, 1, 1, f.gone, first) })
+		f.reading()
+		f.request(1)
+		f.release()
+		f.returned()
+		require.That(t, len(f.handled) == 0, "a request used what another request read", f.handled)
+		f.returned()
+		require.That(t, fmt.Sprint(f.handled) == "[request 1 used read 1]", "the second request did not read for itself", f.handled)
+	})
 	// The cases above count events by hand. The loop must count the same way,
 	// or every result would be read again on the actor.
 	t.Run("running actor", func(t *testing.T) {

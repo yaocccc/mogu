@@ -781,8 +781,9 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 		if !h.post(func() {
 			h.indexReading = false
 			h.indexResult = &indexRead{p, f.ID, &v, h.turn == turn+1}
-			h.replay(append([]parkedCall{{p: p, id: f.ID, run: again, lost: f.gone}}, h.takeParked()...))
-			h.indexResult = nil
+			h.replay([]parkedCall{{p: p, id: f.ID, run: again, lost: f.gone}})
+			h.indexResult = nil // only for that repeat, whether or not it got this far
+			h.replay(h.takeParked())
 		}) {
 			p.reply(f.ID, nil, f.gone)
 		}
