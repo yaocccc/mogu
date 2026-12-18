@@ -14,7 +14,8 @@ import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
 
 /**
- * One trigger summarizes the backend, model, thinking level and speed. Drafts and
+ * One trigger summarizes the backend (when there are several), model, thinking
+ * level and speed. Drafts and
  * sessions without a running Pi show the model they will
  * use (models.preview); staged choices win until the first send.
  */
@@ -40,7 +41,10 @@ const selected = computed(() => selectedModelRoute(props.tab))
 const next = computed(() => nextRoute(props.tab))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
+// A single backend is not named: every model belongs to it.
+const several = computed(() => new Set(routes.value.map(r => r.backendId)).size > 1)
 const backend = computed(() => {
+  if (!several.value) return ''
   const route = selected.value
   if (route) return oneLine(route.backendName) || oneLine(route.backendId)
   // An imported model can be visible before its route catalog arrives.
@@ -55,7 +59,8 @@ const currentLabel = computed(() => {
   const level = oneLine(m.thinking)
   if (!switched.value) return next.value.thinking && level !== next.value.thinking ? level : ''
   const r = routes.value.find(r => r.routeId === m.activeRoute)
-  return [oneLine(r?.backendName) || oneLine(r?.backendId) || oneLine(m.source), oneLine(r?.model), level].filter(Boolean).join(' · ')
+  const name = several.value ? oneLine(r?.backendName) || oneLine(r?.backendId) || oneLine(m.source) : ''
+  return [name, oneLine(r?.model), level].filter(Boolean).join(' · ')
 })
 const modelId = computed(() => {
   if (!routed()) return oneLine(shown.value.model?.id)

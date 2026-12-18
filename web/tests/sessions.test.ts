@@ -1754,7 +1754,8 @@ describe('routed operation recovery', () => {
     const w = mount(Controls, { props:{tab} })
     try {
       expect(w.get('[data-testid="model-name"]').text()).toBe('native')
-      expect(w.get('[data-testid="model-backend"]').text()).toBe('cx')
+      // The backend is named only once the catalog lists several.
+      expect(w.find('[data-testid="model-backend"]').exists()).toBe(false)
       const model = { backendId:'cx', backendName:'Original', provider:'codex', model:'native', thinking:['high'], available:true, routeId:'match' }
       const routes = [{ ...model, backendId:'other', backendName:'Other', routeId:'wrong' }, model]
       await reply(Methods.SessionModels, { routes })

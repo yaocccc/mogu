@@ -285,15 +285,17 @@ func backendName(r proto.ModelRoute) string {
 }
 
 // The footer follows the next selection, not the writer of the current turn.
+// A single backend is not named: every model belongs to it.
 func (m *Model) footerBackend(t *tab) string {
 	if !m.routes {
 		return ""
 	}
 	r, _ := m.selectedRoute(t)
-	if r.RouteID == "" || r.BackendID == "" {
+	filters := m.backendFilters(t)
+	if r.RouteID == "" || r.BackendID == "" || len(filters) == 0 {
 		return ""
 	}
-	for _, b := range m.backendFilters(t) {
+	for _, b := range filters {
 		if b.id == r.BackendID {
 			return b.label
 		}

@@ -303,9 +303,12 @@ func TestInputFooterBackend(t *testing.T) {
 	x.session, x.ready = "h", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", ActiveRoute: "A", SelectedRoute: "B", SelectedThinking: "high"}
 	check("Pi · shared(high)")
-	m.previews[x.cwd].Routes = rows[1:]
 	rows[1].BackendName = ""
 	check("pi · shared(high)")
+	// A single backend needs no name: every model belongs to it.
+	m.previews[x.cwd].Routes = rows[1:]
+	check("shared(high)")
+	m.previews[x.cwd].Routes = rows
 	rows[1].BackendName = "很长的后端名称"
 	for width := 12; width <= 60; width++ {
 		got := m.inputFooter(x, width, 10)

@@ -1198,7 +1198,7 @@ describe('session.editor and the model panel', () => {
 })
 
 describe('route panel', () => {
-  it('shows the sanitized backend first, even on a single-backend draft', async () => {
+  it('names the backend only when the catalog has several, sanitized and first', async () => {
     const env = await setup()
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
@@ -1208,6 +1208,12 @@ describe('route panel', () => {
     expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
     const model = { routeId: 'r', backendId: 'cx', backendName: '\x1b[31mTeam\nCodex\x1b[m', model: 'm', provider: 'other', available: true }
     await env.reply(Methods.ModelsPreview, { routes: [model], defaultRoute: 'r' })
+    // Every model belongs to the only backend, so its name adds nothing.
+    expect(button.get('[data-testid=model-name]').text()).toBe('m')
+    expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
+    expect(button.attributes('aria-label')).not.toContain('Team Codex')
+    env.state.composer.previews[env.state.previewKey(tab)]!.routes!.push({ ...model, name: 'm', images: false, routeId: 'p', backendId: 'pi', backendName: 'Pi' })
+    await flush()
     const label = button.get('[data-testid=model-backend]')
     expect(label.text()).toBe('Team Codex')
     expect(button.element.firstElementChild).toBe(label.element)
@@ -1338,7 +1344,7 @@ describe('route panel', () => {
     const model = { routeId: 'r', provider: 'codex', model: 'test', backendId: 'cx', available: true, speeds: ['normal','fast','ultrafast'] }
     const catalog = { routes: [model], models: [], current: {} }
     await env.reply(Methods.SessionModels, catalog)
-    expect(w.get('[data-testid=model-backend]').text()).toBe('cx')
+    expect(w.find('[data-testid=model-backend]').exists()).toBe(false)
     await w.get('[data-testid="model-button"]').trigger('click')
     await env.reply(Methods.SessionModels, catalog)
     click('[data-speed="fast"]')

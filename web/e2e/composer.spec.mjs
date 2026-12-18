@@ -337,6 +337,9 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   console.log('screenshots', ...shots)
 })
 
+// The button names the backend only when the catalog lists several.
+const second = { routeId: 'other:m', backendId: 'other', backendName: 'Other', model: 'other-model', provider: 'test', available: true }
+
 test('a routed draft shows thinking and zero, one or two Fastmode bolts', async () => {
   const context = await site.browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
   try {
@@ -355,10 +358,8 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     assert.equal(await bolts.count(), 1)
     const bolt = await bolts.first().boundingBox()
     assert.equal(bolt.width, 12)
-    const backend = footer(page).getByTestId('model-backend')
-    assert.equal(await backend.innerText(), 'Codex')
-    const label = await backend.boundingBox()
-    assert.ok(label.width > 0 && label.x + label.width <= bolt.x)
+    // The only backend is not named.
+    assert.equal(await footer(page).getByTestId('model-backend').count(), 0)
     assert.doesNotMatch(await footer(page).innerText(), /·/)
     const color = id => page.getByTestId(id).evaluate(el => getComputedStyle(el).color)
     assert.notEqual(await color('model-name'), await color('model-thinking'))
@@ -404,6 +405,7 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
         if (f.method === 'fast.get') return { id: f.id, result: { level: 'ultrafast', levels: ['normal', 'fast', 'ultrafast'] } }
         if (f.method === 'models.preview') return { id: f.id, result: { defaultRoute: 'cx:m', routes: [
           { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
+          second,
         ] } }
       },
     }))
@@ -421,7 +423,13 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scroll at ' + width)
       }
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientWidth >= 96)
-      assert.equal(await page.getByTestId('model-backend').innerText(), 'Codex')
+      // With several backends the selected one is named, left of the speed bolts.
+      const backend = page.getByTestId('model-backend')
+      assert.equal(await backend.innerText(), 'Codex')
+      if (width === 1280) {
+        const label = await backend.boundingBox(), bolt = await footer(page).getByTestId('model-fast').boundingBox()
+        assert.ok(label.width > 0 && label.x + label.width <= bolt.x, JSON.stringify({ label, bolt }))
+      }
       assert.equal(await page.getByTestId('model-name').innerText(), model)
       assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
       assert.equal(await footer(page).locator('svg').count(), 2)
@@ -444,6 +452,7 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
     response(f) {
       if (!f.result?.routes) return
       for (const route of f.result.routes) Object.assign(route, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
+      f.result.routes.push(second)
       return f
     },
   }) })
