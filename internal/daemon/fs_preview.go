@@ -20,7 +20,7 @@ func (s *Server) previewFile(p *peer, f proto.Frame) error {
 		return problem(proto.CodeBadRequest, "invalid preview parameters")
 	}
 	h := s.lookupHandle(v.Session)
-	if h == nil || !h.post(func() { h.startPreview(p, f.ID, v) }) {
+	if h == nil || !h.deliver(p, f.ID, len(f.Params), previewNotFound(), func() { h.startPreview(p, f.ID, v) }) {
 		return previewNotFound()
 	}
 	return nil

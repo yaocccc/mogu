@@ -64,6 +64,13 @@ func (f exitFixture) exited() {
 	}
 }
 
+// request delivers a request and gives the actor its turn, as its loop does.
+func (f exitFixture) request(id uint64, size int, lost error, run func()) {
+	f.t.Helper()
+	require.That(f.t, f.h.deliver(f.p, id, size, lost, run), "request not taken", id)
+	f.h.takeDelivered()
+}
+
 // replies returns the queued replies, by request ID, without waiting.
 func (f exitFixture) replies() map[uint64]*proto.Error {
 	f.t.Helper()
@@ -139,9 +146,9 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		var order []int
 		h.stop(func(error) { order = append(order, -1) })
 		for i := range maxParkedCalls {
-			h.admit(f.p, uint64(i+1), 1, gone, func() { order = append(order, i) })
+			f.request(uint64(i+1), 1, gone, func() { order = append(order, i) })
 		}
-		h.admit(f.p, 99, 1, gone, func() { t.Error("request ran past the bound") })
+		f.request(99, 1, gone, func() { t.Error("request ran past the bound") })
 		got := f.replies()
 		require.That(t, len(order) == 0 && len(got) == 1 && got[99] != nil && got[99].Reason == "binding_closing", "bound not enforced", order, got)
 		f.exited()
@@ -150,7 +157,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 			want = append(want, i)
 		}
 		require.That(t, slices.Equal(order, want), "requests did not follow the exit in arrival order", order)
-		h.admit(f.p, 100, 1, gone, func() { order = nil })
+		f.request(100, 1, gone, func() { order = nil })
 		require.That(t, order == nil, "a request waited without a pending exit")
 	})
 	t.Run("oversized", func(t *testing.T) {
@@ -158,8 +165,8 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		h := f.h
 		h.stop(func(error) {})
 		ran := 0
-		h.admit(f.p, 1, rpcReadLimit, gone, func() { ran++ })
-		h.admit(f.p, 2, 1, gone, func() { ran++ })
+		f.request(1, rpcReadLimit, gone, func() { ran++ })
+		f.request(2, 1, gone, func() { ran++ })
 		got := f.replies()
 		require.That(t, ran == 0 && len(got) == 1 && got[2] != nil && got[2].Reason == "binding_closing", "retained more than one frame limit", got)
 		f.exited()
@@ -170,7 +177,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		h := f.h
 		delete(h.subs, f.p)
 		h.stop(func(error) { h.released("closed") }) // unwatched: the handle retires
-		h.admit(f.p, 1, 1, gone, func() { t.Error("request ran on a retired handle") })
+		f.request(1, 1, gone, func() { t.Error("request ran on a retired handle") })
 		f.exited()
 		got := f.replies()
 		require.That(t, h.retired && got[1] != nil && got[1].Code == proto.CodeNotFound, "request behind a retired session got no reply", h.retired, got)
@@ -180,7 +187,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		h := f.h
 		h.forceClosePi(func(error) {})
 		ran := false
-		h.admit(f.p, 1, 1, gone, func() { ran = true })
+		f.request(1, 1, gone, func() { ran = true })
 		require.That(t, ran, "a forced close kept a request instead of letting it be refused")
 		f.exited()
 	})
@@ -188,10 +195,63 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
 		h.stop(func(error) {})
-		h.admit(f.p, 1, 1, gone, func() { t.Error("request ran after the actor ended") })
+		f.request(1, 1, gone, func() { t.Error("request ran after the actor ended") })
 		h.dropParked()
 		got := f.replies()
 		require.That(t, got[1] != nil && got[1].Code == proto.CodeNotFound, "request lost with its actor", got)
+		require.That(t, !h.deliver(f.p, 2, 1, gone, func() { t.Error("request ran after the actor ended") }), "request kept for an actor that ended")
 		f.exited()
 	})
+}
+
+// The caller of deliver serves a whole connection. It must go on to the next
+// frame whatever the actor is doing, here a job that does not return.
+func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
+	f := newExitFixture(t)
+	h := f.h
+	gone := problem(proto.CodeNotFound, "session closed")
+	h.s.wg.Add(1)
+	go h.loop()
+	blocked, release := make(chan struct{}), make(chan struct{})
+	require.That(t, h.post(func() { close(blocked); <-release }))
+	<-blocked
+	var order []int // the actor's
+	taken, handled := make(chan bool, 1), make(chan []int, 1)
+	go func() {
+		ok := true
+		for i := range maxParkedCalls {
+			ok = h.deliver(f.p, uint64(i+1), 1, gone, func() {
+				if order = append(order, i); i == maxParkedCalls-1 {
+					handled <- slices.Clone(order)
+				}
+			}) && ok
+		}
+		taken <- h.deliver(f.p, 99, 1, gone, func() { order = append(order, 99) }) && ok
+	}()
+	select {
+	case ok := <-taken:
+		require.That(t, ok, "a live actor refused delivery")
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("delivery waited for the actor")
+	}
+	got := f.replies()
+	require.That(t, len(got) == 1 && got[99] != nil && got[99].Code == proto.CodeBusy, "bound not enforced while the actor was blocked", got)
+
+	// The actor handles them, in order, when it is free again.
+	close(release)
+	want := make([]int, maxParkedCalls)
+	for i := range want {
+		want[i] = i
+	}
+	select {
+	case ran := <-handled:
+		require.That(t, slices.Equal(ran, want), "delivered requests lost their order", ran)
+	case <-time.After(5 * time.Second):
+		t.Fatal("delivered requests were not handled")
+	}
+
+	require.That(t, h.post(func() { h.retired = true }))
+	<-h.done
+	require.That(t, !h.deliver(f.p, 100, 1, gone, func() {}), "request kept for an actor that ended")
 }

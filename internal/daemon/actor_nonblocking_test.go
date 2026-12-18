@@ -86,6 +86,18 @@ func TestSlowIndexReadKeepsOtherSessionsResponsive(t *testing.T) {
 	e.w.mustWait(behind, nil)
 }
 
+// lockIndex holds the index's write lock until the test returns. It waits
+// for a write of the daemon's own that is under way, as after a create.
+func lockIndex(t *testing.T, state string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(state, "sessions", "index.sqlite")+"?_txlock=immediate&_pragma=busy_timeout(2000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { tx.Rollback() })
+}
+
 // The index has one writer. While a write waits (here on a lock held by
 // another connection, in production on fsync), reads for other sessions used
 // to queue behind it on the same database connection.
@@ -94,12 +106,7 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)
 	a, b := w.create(), w.create()
-	db, err := sql.Open("sqlite", filepath.Join(state, "sessions", "index.sqlite")+"?_txlock=immediate")
-	require.NoError(t, err)
-	defer db.Close()
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer tx.Rollback()
+	lockIndex(t, state)
 
 	// The setter fences its selection in the index before it reaches Pi, so
 	// it waits for the lock and then fails. Read the other session throughout.
@@ -112,4 +119,34 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 	}
 	require.That(t, w.wait(writing, nil) != nil, "the setter did not wait for the locked index")
 	require.Thatf(t, slowest < time.Second, "another session waited %v for an index write", slowest)
+}
+
+// The setter's own write to the index is made on its session's actor. While
+// it waits the actor takes nothing, so the next frame for that session used
+// to hold the dispatcher, and with it every later frame of the connection.
+func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
+	w := f.connect(t)
+	a, b := w.create(), w.create()
+	lockIndex(t, state)
+
+	behind := []uint64{
+		w.send(proto.MethodSessionSetModel, proto.SetModelParams{Session: a.Session, Provider: "test", ID: "fixture-second"}),
+		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
+		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
+	}
+	start := time.Now()
+	w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), nil)
+	took := time.Since(start)
+	for _, id := range behind {
+		_, answered := w.replies[id]
+		require.That(t, !answered, "a request did not wait for the index write, or another session waited with it", id)
+	}
+	require.Thatf(t, took < time.Second, "another session waited %v behind a blocked actor", took)
+
+	// The requests behind the write are answered once it gives up the lock.
+	require.That(t, w.wait(behind[0], nil) != nil, "the setter did not wait for the locked index")
+	w.mustWait(behind[1], nil)
+	w.mustWait(behind[2], nil)
 }

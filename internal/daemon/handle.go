@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
@@ -68,11 +69,15 @@ type handle struct {
 	modified                                  int64
 	ops                                       sync.WaitGroup
 	lastWrite                                 <-chan struct{}
-	turn                                      uint64       // events the actor has handled, see offActor
-	parked                                    []parkedCall // requests behind a Pi exit or an index read, see admit
-	parkedBytes                               int
-	indexReading                              bool       // a request's index read is under way off the actor
-	indexResult                               *indexRead // its result, while that request repeats
+	turn                                      uint64        // events the actor has handled, see offActor
+	parkMu                                    sync.Mutex    // guards the three below: any goroutine delivers
+	parked                                    []parkedCall  // requests the actor has yet to handle, see deliver
+	parkedBytes                               int           // their sizes
+	parkClosed                                bool          // the actor ended and answered them
+	arrived                                   chan struct{} // coalesced: requests were delivered
+	piExiting                                 atomic.Bool   // routes.piExit is set, for deliver
+	indexReading                              bool          // a request's index read is under way off the actor
+	indexResult                               *indexRead    // its result, while that request repeats
 
 	rev           uint64        // counts applied non-UI events; snapshot queries must not be overtaken
 	startWaiters  []func(error) // requests waiting for PhaseStarting to end
@@ -100,7 +105,7 @@ type refreshWaiter struct {
 
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
-	h.extensionWake = make(chan struct{}, 1)
+	h.extensionWake, h.arrived = make(chan struct{}, 1), make(chan struct{}, 1)
 	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
@@ -259,6 +264,10 @@ func (h *handle) loop() {
 			return
 		case fn := <-h.jobs:
 			fn()
+		case <-h.arrived:
+			if !h.takeDelivered() {
+				h.turn-- // a request that waits changes nothing that a pending read was based on
+			}
 		case <-h.extensionWake:
 			if len(h.subs) > 0 {
 				h.publish()
@@ -607,8 +616,9 @@ type piExit struct {
 	stops   []func(error) // later stop calls, sharing the result
 }
 
-// parkedCall is a request that arrived during a graceful exit or behind a
-// request's index read. lost is the reply of a request whose handle is gone,
+// parkedCall is a request the actor has yet to handle: it has not looked,
+// or the request waits for a graceful exit or behind another request's index
+// read. lost is the reply of a request whose handle is gone,
 // as for a job the actor never took.
 type parkedCall struct {
 	p    *peer
@@ -653,6 +663,7 @@ func (h *handle) stop(then func(error)) {
 func (h *handle) closePi(x *piExit) {
 	c := h.client
 	h.routes.piClosing, h.routes.piExit = c, x
+	h.piExiting.Store(true)
 	h.phase = proto.PhaseStopping
 	h.batches = nil
 	h.dialogs = nil
@@ -666,6 +677,7 @@ func (h *handle) closePi(x *piExit) {
 
 func (h *handle) piExited(x *piExit, closeErr error) {
 	h.routes.piClosing, h.routes.piExit = nil, nil
+	h.piExiting.Store(false)
 	h.client = nil
 	h.refreshClosedFile()
 	h.resetLive()
@@ -682,7 +694,7 @@ func (h *handle) piExited(x *piExit, closeErr error) {
 	for _, then := range x.stops {
 		then(err)
 	}
-	h.replay(h.takeParked())
+	h.runParked()
 }
 
 // holding reports whether requests must wait: for a graceful exit, or for the
@@ -692,54 +704,90 @@ func (h *handle) holding() bool {
 	return h.indexReading || x != nil && !x.force
 }
 
-// admit runs a request now, or once the actor is no longer holding. The
-// actor does not wait for the process or the index, but requests keep their
-// order behind either and see its outcome, as they did while it waited.
-func (h *handle) admit(p *peer, id uint64, size int, lost error, run func()) {
-	if !h.holding() {
-		run()
-		return
+// deliver hands a request to the actor without waiting for it. The caller
+// serves a whole connection, and an actor that is busy, or blocked on the
+// index, must not hold the frames for other sessions. The actor runs the
+// requests in order of arrival once it is not holding: it does not wait for
+// the process or the index either, but requests keep their order behind both
+// and see the outcome. A request past the bound is refused here. False
+// means the actor is gone, as for a job it never took.
+func (h *handle) deliver(p *peer, id uint64, size int, lost error, run func()) bool {
+	h.parkMu.Lock()
+	gone := h.parkClosed
+	full := len(h.parked) >= maxParkedCalls || h.parkedBytes+size > rpcReadLimit
+	if !gone && !full {
+		h.parkedBytes += size
+		h.parked = append(h.parked, parkedCall{p, id, size, run, lost})
 	}
-	h.turn-- // keeping a request changes nothing that a pending read was based on
-	if len(h.parked) >= maxParkedCalls || h.parkedBytes+size > rpcReadLimit {
+	h.parkMu.Unlock()
+	switch {
+	case gone:
+		return false
+	case full:
 		err := problem(proto.CodeBusy, "too many pending requests")
-		if h.routes.piExit != nil {
+		if h.piExiting.Load() {
 			err = logicalUnavailable("binding_closing")
 		}
 		p.reply(id, nil, err)
-		return
+	default:
+		select {
+		case h.arrived <- struct{}{}:
+		default:
+		}
 	}
-	h.parkedBytes += size
-	h.parked = append(h.parked, parkedCall{p, id, size, run, lost})
+	return true
 }
 
-func (h *handle) takeParked() []parkedCall {
-	calls := h.parked
-	h.parked, h.parkedBytes = nil, 0
-	return calls
+// takeDelivered runs the delivered requests, and reports false if they must
+// wait instead: the end of the exit or of the read runs them.
+func (h *handle) takeDelivered() bool {
+	if h.holding() {
+		return false
+	}
+	h.runParked()
+	return true
 }
 
 // One of the requests may stop Pi or read the index; the rest then wait again.
-func (h *handle) replay(calls []parkedCall) {
-	for i, c := range calls {
-		switch {
-		case h.retired:
-			c.p.reply(c.id, nil, c.lost)
-		case h.holding():
-			for _, c := range calls[i:] {
-				h.parkedBytes += c.size
-			}
-			h.parked = append(slices.Clip(calls[i:]), h.parked...)
+func (h *handle) runParked() {
+	for !h.holding() {
+		h.parkMu.Lock()
+		if len(h.parked) == 0 {
+			h.parked = nil
+			h.parkMu.Unlock()
 			return
-		default:
+		}
+		c := h.parked[0]
+		h.parked[0] = parkedCall{}
+		h.parked, h.parkedBytes = h.parked[1:], h.parkedBytes-c.size
+		h.parkMu.Unlock()
+		if h.retired {
+			c.p.reply(c.id, nil, c.lost)
+		} else {
 			c.run()
 		}
 	}
 }
 
-// The actor is going away with requests still waiting.
+// keep makes a request that the actor had begun wait with the delivered
+// ones, ahead of them if they arrived after it. It is not counted again.
+func (h *handle) keep(c parkedCall, first bool) {
+	h.parkMu.Lock()
+	defer h.parkMu.Unlock()
+	if first {
+		h.parked = append([]parkedCall{c}, h.parked...)
+	} else {
+		h.parked = append(h.parked, c)
+	}
+}
+
+// The actor is going away with requests still waiting. Later ones are not taken.
 func (h *handle) dropParked() {
-	for _, c := range h.takeParked() {
+	h.parkMu.Lock()
+	calls := h.parked
+	h.parked, h.parkedBytes, h.parkClosed = nil, 0, true
+	h.parkMu.Unlock()
+	for _, c := range calls {
 		c.p.reply(c.id, nil, c.lost)
 	}
 }
@@ -756,7 +804,7 @@ type indexRead struct {
 // the actor waiting for it. The first call starts read on h.ops and reports
 // false: the caller returns without replying, and again repeats the request
 // from its start when the result is in. Requests that arrive meanwhile wait
-// behind it (see admit), so the repeat finds the state the first attempt saw
+// behind it (see deliver), so the repeat finds the state the first attempt saw
 // and reaches this call again, which now returns the result. If the actor
 // handled any other event in between, the result is discarded and read runs
 // here, on the actor, as it did before. ctx is the peer's.
@@ -770,8 +818,8 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 		return read(p.ctx), true
 	}
 	if h.indexReading {
-		// Reached without passing admit, as from a callback. One read at a time.
-		h.parked = append(h.parked, parkedCall{p: p, id: f.ID, run: again, lost: f.gone})
+		// Reached without being delivered, as from a callback. One read at a time.
+		h.keep(parkedCall{p: p, id: f.ID, run: again, lost: f.gone}, false)
 		return none, false
 	}
 	turn := h.turn
@@ -781,9 +829,16 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 		if !h.post(func() {
 			h.indexReading = false
 			h.indexResult = &indexRead{p, f.ID, &v, h.turn == turn+1}
-			h.replay([]parkedCall{{p: p, id: f.ID, run: again, lost: f.gone}})
+			switch {
+			case h.retired:
+				p.reply(f.ID, nil, f.gone)
+			case h.holding(): // a Pi exit began meanwhile
+				h.keep(parkedCall{p: p, id: f.ID, run: again, lost: f.gone}, true)
+			default:
+				again()
+			}
 			h.indexResult = nil // only for that repeat, whether or not it got this far
-			h.replay(h.takeParked())
+			h.runParked()
 		}) {
 			p.reply(f.ID, nil, f.gone)
 		}

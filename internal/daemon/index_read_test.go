@@ -43,10 +43,23 @@ func (f *readFixture) event(run func()) {
 	f.h.turn++
 }
 
-// request admits a request that records which of the fixture's reads it used.
-func (f *readFixture) request(id uint64) { f.event(f.admit(id)) }
+// request delivers a request that records which of the fixture's reads it
+// used, and gives the actor its turn.
+func (f *readFixture) request(id uint64) {
+	f.deliver(id)
+	f.arrived()
+}
 
-func (f *readFixture) admit(id uint64) func() {
+// arrived is the loop's event for delivered requests.
+func (f *readFixture) arrived() {
+	f.event(func() {
+		if !f.h.takeDelivered() {
+			f.h.turn--
+		}
+	})
+}
+
+func (f *readFixture) deliver(id uint64) bool {
 	call := sessionCall{Frame: proto.Frame{ID: id}, gone: f.gone}
 	var run func()
 	run = func() {
@@ -65,7 +78,7 @@ func (f *readFixture) admit(id uint64) func() {
 			f.answer <- struct{}{}
 		}
 	}
-	return func() { f.h.admit(f.p, id, 1, f.gone, run) }
+	return f.h.deliver(f.p, id, 1, f.gone, run)
 }
 
 func (f *readFixture) reading() { f.await("no read of the index began", f.entered) }
@@ -157,7 +170,8 @@ func TestIndexReadOffTheActor(t *testing.T) {
 				return -1
 			})
 		}
-		f.event(func() { f.h.admit(f.p, 1, 1, f.gone, first) })
+		f.h.deliver(f.p, 1, 1, f.gone, first)
+		f.arrived()
 		f.reading()
 		f.request(1)
 		f.release()
@@ -180,9 +194,9 @@ func TestIndexReadOffTheActor(t *testing.T) {
 				break
 			}
 		}
-		require.That(t, h.post(f.admit(1)))
+		require.That(t, f.deliver(1))
 		f.reading()
-		require.That(t, h.post(f.admit(2)))
+		require.That(t, f.deliver(2))
 		f.release()
 		f.await("the first request was not handled", f.answer)
 		f.await("the request behind it was not handled", f.answer)

@@ -61,7 +61,7 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 		}
 	}
 	gone := problem(proto.CodeNotFound, "unknown session")
-	if h == nil || !h.post(func() { h.admit(p, f.ID, len(f.Params), gone, func() { h.fork(p, f.ID, v) }) }) {
+	if h == nil || !h.deliver(p, f.ID, len(f.Params), gone, func() { h.fork(p, f.ID, v) }) {
 		p.reply(f.ID, nil, gone)
 	}
 }

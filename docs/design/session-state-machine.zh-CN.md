@@ -4,7 +4,7 @@
 
 - 日期：2026-12-18。
 - 基线：调查和变异测试基于提交 `e1538df`。触发本文的只读审查基于 `c34336e`；两个提交之间 `internal/daemon` 没有改动。写作期间 `main` 前进到 `2a60b59`：根包只有 `server.go`、`plugins.go`、`file_config.go` 因插件 HTTP 代理增加了约 20 行，另加了一个测试文件；`handle`、`routeState` 和本文引用的文件都没有改动，文中的行号在 `2a60b59` 上仍然准确。变异测试没有在 `2a60b59` 上重跑。
-- 后续变更：本文写成之后，提交 `0d8d8fd`、`509e1aa`、`980f903` 改了本文描述的关闭路径，本文没有随之重新调查。主要差异：`stop` 和 `failed` 不再在 actor 上同步关闭 Pi，而是和 `forceClosePi` 一样经 `closePi` 在 actor 外等待进程退出；期间 `phase == Stopping`、`piClosing != nil`，`client` 保留到回投。退出期间发生的失败只记入 `piExit.failure`，回投时才进入 Failed，因此 I11 的后半句不再成立，I8 的例外扩大到所有尚未回投的退出。等待进程退出或等待索引读取的请求在 `handle.parked` 中排队（`admit`、`offActor`）。`handle` 新增 `turn`、`parked`、`parkedBytes`、`indexReading`、`indexResult`，`routeState` 新增 `piExit`。`handle.go`、`route_wire.go`、`route_close.go`、`legacy_route.go`、`native_handoff.go` 的行号已经偏移。
+- 后续变更：本文写成之后，提交 `0d8d8fd`、`509e1aa`、`980f903` 改了本文描述的关闭路径，本文没有随之重新调查。主要差异：`stop` 和 `failed` 不再在 actor 上同步关闭 Pi，而是和 `forceClosePi` 一样经 `closePi` 在 actor 外等待进程退出；期间 `phase == Stopping`、`piClosing != nil`，`client` 保留到回投。退出期间发生的失败只记入 `piExit.failure`，回投时才进入 Failed，因此 I11 的后半句不再成立，I8 的例外扩大到所有尚未回投的退出。等待进程退出或等待索引读取的请求在 `handle.parked` 中排队（`offActor`）。此后分发层也改为不等 actor：发给会话的请求一律由 `deliver` 放进 `handle.parked`，actor 在不等待退出或索引读取时按到达顺序取出（`takeDelivered`、`runParked`），因此 actor 同步阻塞时同一连接上其他会话的请求不受影响。`handle` 新增 `turn`、`parkMu`、`parked`、`parkedBytes`、`parkClosed`、`arrived`、`piExiting`、`indexReading`、`indexResult`，`routeState` 新增 `piExit`。`handle.go`、`route_wire.go`、`route_close.go`、`legacy_route.go`、`native_handoff.go` 的行号已经偏移。
 - 方法：静态阅读、类型检查过的字段交叉引用、在临时副本上做的变异测试。详见[第 1 节](#1-范围与方法)，没有核实的部分列在[第 9 节](#9-不确定项)。
 
 配套文档：[兼容负担盘点](compat-inventory.zh-CN.md)。本文的分组编号是 G1–G12，不变量编号是 I1–I24；P1–P10 是兼容盘点里的路径编号。

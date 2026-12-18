@@ -891,18 +891,16 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		gone = problem(proto.CodeNotFound, "session closed")
 	}
 	call.gone = gone
-	if h != nil && h.post(func() {
-		h.admit(p, call.ID, len(call.Params), gone, func() {
-			switch {
-			case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
-				h.routeRequest(p, call)
-			case call.Method == proto.MethodSessionWorkerTranscript:
-				// Recording polls must not touch the idle clock or start Pi.
-				h.subsessionTranscript(p, call.ID, call.Params)
-			default:
-				h.compatRequest(p, call)
-			}
-		})
+	if h != nil && h.deliver(p, call.ID, len(call.Params), gone, func() {
+		switch {
+		case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
+			h.routeRequest(p, call)
+		case call.Method == proto.MethodSessionWorkerTranscript:
+			// Recording polls must not touch the idle clock or start Pi.
+			h.subsessionTranscript(p, call.ID, call.Params)
+		default:
+			h.compatRequest(p, call)
+		}
 	}) {
 		return nil
 	}

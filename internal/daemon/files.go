@@ -417,9 +417,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 			s.changed()
 		}
 		p.reply(id, nil, err)
-	} else if gone := problem(proto.CodeNotFound, "session closed"); !h.post(func() {
-		h.admit(p, id, len(v.Name), gone, func() { h.mutateSelected(p, id, v, identity, target) })
-	}) {
+	} else if gone := problem(proto.CodeNotFound, "session closed"); !h.deliver(p, id, len(v.Name), gone, func() { h.mutateSelected(p, id, v, identity, target) }) {
 		p.reply(id, nil, gone)
 	}
 }
