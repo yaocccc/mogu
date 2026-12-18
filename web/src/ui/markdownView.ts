@@ -81,15 +81,15 @@ export function addCopyButtons(root: HTMLElement | DocumentFragment | null): voi
   if (!root) return
   for (const pre of Array.from(root.querySelectorAll('pre'))) {
     if (pre.querySelector('[data-code-bar]')) continue
-    // A quiet corner: the fence language and Copy, shown on hover or focus.
+    // Keep the toolbar above the first line and pinned as the code scrolls.
+    // The pre already supplies the horizontal padding.
     const bar = document.createElement('div')
     bar.setAttribute('data-code-bar', '')
-    bar.className =
-      'pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100'
+    bar.className = 'sticky left-0 -mt-2.5 mb-2 flex select-none items-center gap-2 border-b border-line pb-0.5 text-meta text-muted'
     const lang = /(?:^|\s)language-([a-z0-9+#-]+)/.exec(pre.querySelector('code')?.className ?? '')?.[1]
     if (lang) {
       const label = document.createElement('span')
-      label.className = 'font-sans text-caption text-dim'
+      label.className = 'truncate font-mono'
       label.setAttribute('aria-hidden', 'true')
       label.textContent = lang
       bar.appendChild(label)
@@ -99,11 +99,10 @@ export function addCopyButtons(root: HTMLElement | DocumentFragment | null): voi
     button.setAttribute(COPY_ATTR, '')
     button.setAttribute('data-testid', 'code-copy')
     button.className =
-      'pointer-events-auto rounded-control border border-line bg-elevated px-1.5 py-0.5 font-sans text-caption text-muted hover:text-fg'
+      'ml-auto -mr-1.5 flex h-8 shrink-0 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
     button.textContent = t('Copy', '复制')
     bar.appendChild(button)
-    pre.classList.add('relative', 'group/code')
-    pre.appendChild(bar)
+    pre.prepend(bar)
   }
 }
 

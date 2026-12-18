@@ -1753,10 +1753,12 @@ describe('routed operation recovery', () => {
     const w = mount(Controls, { props:{tab} })
     try {
       expect(w.get('[data-testid="model-name"]').text()).toBe('native')
+      expect(w.get('[data-testid="model-backend"]').text()).toBe('cx')
       const model = { backendId:'cx', backendName:'Original', provider:'codex', model:'native', thinking:['high'], available:true, routeId:'match' }
       const routes = [{ ...model, backendId:'other', backendName:'Other', routeId:'wrong' }, model]
       await reply(Methods.SessionModels, { routes })
       expect(w.get('[data-testid="model-name"]').text()).toBe('native')
+      expect(w.get('[data-testid="model-backend"]').text()).toBe('Original')
       expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('Original · native')
       expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
       const sending = store.send(tab.id,'continue')
@@ -2460,6 +2462,61 @@ describe('session store', () => {
     expect(store.getTab(tab.id)!.staged.modelId).toBeUndefined()
     const order = sock().methods().filter((m) => m.startsWith('session.') && m !== Methods.SessionSubscribe)
     expect(order).toEqual([Methods.SessionSetModel, Methods.SessionSetThinking, Methods.SessionPrompt])
+  })
+
+  it('keeps the draft when another client posts during legacy model preparation', async () => {
+    const { store, sock, reply, fail, pending } = await setup()
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { phase: 'cold' }))
+    store.setStaged(tab.id, { provider: 'test', modelId: 'm2' })
+    const sent = store.send(tab.id, 'same text')
+    expect(pending(Methods.SessionSetModel)).toBeDefined()
+    sock().event('session.patch', { session: 'h', revision: 2, items: { start: 0, items: [{ id: 'u', role: 'user', text: 'same text' }] } })
+    await fail(Methods.SessionSetModel, 'busy')
+    expect(await sent).toBe(false)
+    expect(pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(tab.draft).toBe('same text')
+  })
+
+  it('restores a legacy prompt on disconnect despite other users, deferred items and prepended history', async () => {
+    const { store, sock, reply } = await setup()
+    const { loadOlder } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('previous')), itemBase: 1 })
+    const sent = store.send(tab.id, 'my text')
+    store.setDraft(tab.id, 'new edits')
+    const page = loadOlder(tab)
+    await reply(Methods.SessionHistory, { revision: 1, itemBase: 0, items: [{ id: 'old', role: 'user', text: 'my text' }] })
+    expect(await page).toBe(true)
+    sock().event('session.patch', { session: 'h', revision: 2, items: { start: 2, items: [
+      { id: 'u', role: 'user', text: 'someone else' },
+      { id: 'stub', role: 'user', deferredBytes: 100, text: 'my text' },
+    ] } })
+    expect(tab.pending).toBe('my text')
+    sock().drop()
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('my text\nnew edits')
+    expect(sock().methods().filter(m => m === Methods.SessionPrompt)).toHaveLength(1)
+  })
+
+  it('matches legacy Pi image markers and ignores a different attachment with the same caption', async () => {
+    const { store, sock, reply } = await setup()
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, []))
+    const img = { mimeType: 'image/png', data: 'AAAA' }
+    const sent = store.send(tab.id, '  look  ', { images: [img] })
+    const post = (start: number, data: string) => sock().event('session.patch', {
+      session: 'h', revision: start + 2, items: { start, items: [
+        { id: 'u' + start, role: 'user', text: 'look [image1]', images: [{ ...img, data }] },
+      ] },
+    })
+    post(0, 'BBBB')
+    expect(tab.pending).toBe('  look  ')
+    post(1, img.data)
+    expect(tab.pending).toBe('')
+    sock().drop()
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('')
   })
 
   it('drops the pending bubble once the transcript has the message, before the reply', async () => {

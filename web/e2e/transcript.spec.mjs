@@ -155,7 +155,6 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
   // Code blocks get a working Copy button.
   const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
-  await pre.hover()
   await pre.getByTestId('code-copy').click()
   const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))
   assert.match(clip, /^SCROLL_LINE_0\nSCROLL_LINE_1\n/)

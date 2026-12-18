@@ -36,7 +36,7 @@ func padded(s string, w int, marker string) string {
 	}
 	n := ansi.StringWidth(s)
 	if n > w {
-		s = ansi.Truncate(s, w, marker)
+		s = render.Truncate(s, w, marker)
 		n = ansi.StringWidth(s)
 	}
 	return s + strings.Repeat(" ", max(0, w-n))

@@ -51,6 +51,36 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 	require.Thatf(t, err == nil && window.Counts == want && window.Start.Equal(time.Date(2025, 8, 11, 0, 0, 0, 0, time.UTC)), "unexpected window: %+v, %v", window, err)
 }
 
+func TestActivityStopsAtSecondSessionHeader(t *testing.T) {
+	root, ledger := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	other := activityEntry("b", stamp, "user", "second")
+	reply := dashboardAssistant("b-reply", now, "other", `{"input":9}`)
+	path := activityFixture(t, root, "a", "first", "",
+		activityEntry("a", stamp, "user", "first"), "{broken",
+		dashboardAssistant("a-reply", now, "owner", `{"input":3}`),
+		`{"type":"sess\u0069on","id":"B","cwd":"/b"}`, other, reply)
+	var cache ActivityCache
+	scan := func() *DashboardStats {
+		t.Helper()
+		w, next, err := cache.RefreshDashboard(t.Context(), root, ledger, now, nil, nil)
+		require.NoError(t, err)
+		cache = next
+		return w.Stats
+	}
+	for range 2 { // Cold scan and receipt replay.
+		s := scan()
+		require.Thatf(t, s.TodayTurns == 1 && s.TodayTools == 2 && s.Input == 3 && len(s.Models) == 1 && s.Models[0].Name == "owner", "crossed session boundary: %+v", s)
+	}
+	// Keep the first project's recorded work, and credit the second only
+	// when it appears in its own file.
+	require.NoError(t, os.Remove(path))
+	activityFixture(t, root, "b", "second", "", other, reply)
+	s := scan()
+	require.Thatf(t, s.TodayTurns == 2 && s.TodayProjects == 2 && s.Input == 12, "wrong activity attribution: %+v", s)
+}
+
 func TestActivityRefreshAndRollingWindow(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 4, 19, 13, 0, 0, 0, time.UTC)

@@ -488,6 +488,9 @@ func (m *Model) routeLevel(t *tab, level string) tea.Cmd {
 	return m.chooseRoute(t, r.RouteID, level)
 }
 func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+	if t.echo != nil {
+		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+	}
 	op := operationID()
 	t.sendingOp = op
 	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})

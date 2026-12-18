@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/require"
@@ -37,4 +39,14 @@ func TestHoldingRightAcrossMention(t *testing.T) {
 	}
 	got := m.cur.editor.Value()
 	require.That(t, got == "see @file now", got)
+}
+
+func BenchmarkMentionLongDraft(b *testing.B) {
+	text := strings.Repeat("背景 🌱\n", 10000) + "see @src/main.go"
+	cursor := utf8.RuneCountInString(text)
+	for b.Loop() {
+		if _, q, ok := mention(text, cursor); !ok || q != "src/main.go" {
+			b.Fatal(q)
+		}
+	}
 }

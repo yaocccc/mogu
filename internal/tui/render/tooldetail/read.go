@@ -34,13 +34,10 @@ func (v *renderer) read(item view.Item, args, details map[string]any) {
 		}
 		// The read API repeats the visible source inside truncation.
 		if trunc, ok := details["truncation"].(map[string]any); ok {
-			trunc = copyMap(trunc)
 			if saved, ok := trunc["content"].(string); ok && saved == source {
 				delete(trunc, "content")
 			}
-			if len(trunc) > 0 {
-				details["truncation"] = trunc
-			} else {
+			if len(trunc) == 0 {
 				delete(details, "truncation")
 			}
 		}

@@ -303,7 +303,7 @@ func TestFileChangeResults(t *testing.T) {
 		{"path":"old.go","kind":{"type":"update","move_path":"new.go"},"diff":"@@ -5 +5 @@\n-old\n+new\n\nMoved to: new.go"},
 		{"path":"gone","kind":{"type":"delete"},"diff":"- real content\n\u001b]52;c;payload\u0007safe"}
 	]`)}
-	require.That(t, toolActivityDefaultExpanded(item) && !genericTool("fileChange") && strings.Contains(toolPreview(item), "new.md"), "fileChange folding")
+	require.That(t, toolActivityDefaultExpanded(item) && changeTool(visualName(item.ToolName)) && strings.Contains(toolPreview(item), "new.md"), "fileChange folding")
 	rows := func(full bool, width int) string {
 		t.Helper()
 		var got []string

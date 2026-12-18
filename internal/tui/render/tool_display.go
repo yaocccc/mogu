@@ -182,7 +182,7 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	d := item.Display
 	expanded, set := opts.Expanded[item.ID]
 	if !set {
-		expanded = opts.ExpandTools || d.Expanded
+		expanded = opts.ExpandTools || !opts.earlierTool && d.Expanded
 	}
 	l := displayLayout{theme: th, width: width, second: opts.displaySecond, folds: opts.Expanded, parent: item.ID, compact: true}
 	heading, name := l.heading(item)

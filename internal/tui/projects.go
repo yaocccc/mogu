@@ -284,6 +284,9 @@ func (m *Model) setDraftCwd(cwd string) {
 	m.opts.Cwd = cwd
 	for _, t := range m.tabs {
 		if t.draftOnly() {
+			if t.cwd != cwd && t.comp.kind == '@' {
+				t.comp = completion{}
+			}
 			t.cwd = cwd
 		}
 	}

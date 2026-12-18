@@ -5,18 +5,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-func CopyMap(m map[string]any) map[string]any {
-	copy := make(map[string]any, len(m))
-	maps.Copy(copy, m)
-	return copy
-}
 
 func DecodeJSON(data []byte) (any, bool) {
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -25,14 +18,19 @@ func DecodeJSON(data []byte) (any, bool) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var v any
-	if d.Decode(&v) != nil {
-		return nil, false
-	}
-	var extra any
-	if d.Decode(&extra) != io.EOF {
+	// Reject a trailing value without decoding it into a second object.
+	if d.Decode(&v) != nil || len(bytes.Trim(data[d.InputOffset():], " \t\r\n")) != 0 {
 		return nil, false
 	}
 	return v, true
+}
+
+// DecodeText avoids copying ordinary tool output into a JSON decoder.
+func DecodeText(text string) (any, bool) {
+	if s := strings.TrimSpace(text); s != "" && !strings.ContainsRune(`{["-0123456789tfn`, rune(s[0])) {
+		return nil, false
+	}
+	return DecodeJSON([]byte(text))
 }
 
 // NestedJSON recognizes only encoded objects and arrays, leaving literal
@@ -100,8 +98,5 @@ func Scalar(value any, clean func(string) string, yes, no string) string {
 
 func ToolName(name string) string {
 	name = strings.ToLower(name)
-	if i := strings.LastIndex(name, "."); i >= 0 {
-		name = name[i+1:]
-	}
-	return name
+	return name[strings.LastIndexByte(name, '.')+1:]
 }

@@ -1,76 +1,74 @@
 package frame
 
-import "strconv"
-
 // Each role has its own diagonal endpoints. Palettes follow the named theme,
 // while keeping user greens, assistant blues and error reds recognizable.
-var framePresetColors = map[string][9][2]string{
+var framePresetColors = map[string][9][2]uint32{
 	"pi": {
-		{"68d3ae", "80bff5"}, {"78b5ef", "c4b0f2"}, {"e5b567", "c78bba"},
-		{"b6a0e8", "78c9e8"}, {"e6a0aa", "d6b978"},
-		{"6faabb", "a6c787"}, {"d49de0", "e6ba8b"}, {"8eade8", "78cbb8"}, {"ef7f88", "e9af70"},
+		{0x68d3ae, 0x80bff5}, {0x78b5ef, 0xc4b0f2}, {0xe5b567, 0xc78bba},
+		{0xb6a0e8, 0x78c9e8}, {0xe6a0aa, 0xd6b978},
+		{0x6faabb, 0xa6c787}, {0xd49de0, 0xe6ba8b}, {0x8eade8, 0x78cbb8}, {0xef7f88, 0xe9af70},
 	},
 	"gradient-lavender": {
-		{"a6e3a1", "94e2d5"}, {"89b4fa", "b4befe"}, {"f9e2af", "fab387"},
-		{"cba6f7", "f5c2e7"}, {"f2cdcd", "f5e0dc"},
-		{"74c7ec", "a6e3a1"}, {"f5c2e7", "fab387"}, {"b4befe", "94e2d5"}, {"f38ba8", "fab387"},
+		{0xa6e3a1, 0x94e2d5}, {0x89b4fa, 0xb4befe}, {0xf9e2af, 0xfab387},
+		{0xcba6f7, 0xf5c2e7}, {0xf2cdcd, 0xf5e0dc},
+		{0x74c7ec, 0xa6e3a1}, {0xf5c2e7, 0xfab387}, {0xb4befe, 0x94e2d5}, {0xf38ba8, 0xfab387},
 	},
 	"gradient-indigo": {
-		{"9ece6a", "73daca"}, {"7aa2f7", "7dcfff"}, {"e0af68", "ff9e64"},
-		{"bb9af7", "7aa2f7"}, {"ff9e64", "db4b4b"},
-		{"2ac3de", "9ece6a"}, {"9d7cd8", "ff9e64"}, {"7dcfff", "bb9af7"}, {"f7768e", "ff9e64"},
+		{0x9ece6a, 0x73daca}, {0x7aa2f7, 0x7dcfff}, {0xe0af68, 0xff9e64},
+		{0xbb9af7, 0x7aa2f7}, {0xff9e64, 0xdb4b4b},
+		{0x2ac3de, 0x9ece6a}, {0x9d7cd8, 0xff9e64}, {0x7dcfff, 0xbb9af7}, {0xf7768e, 0xff9e64},
 	},
 	"gradient-frost": {
-		{"a3be8c", "8fbcbb"}, {"81a1c1", "88c0d0"}, {"ebcb8b", "d08770"},
-		{"b48ead", "81a1c1"}, {"d08770", "b48ead"},
-		{"5e81ac", "a3be8c"}, {"88c0d0", "ebcb8b"}, {"81a1c1", "a3be8c"}, {"bf616a", "d08770"},
+		{0xa3be8c, 0x8fbcbb}, {0x81a1c1, 0x88c0d0}, {0xebcb8b, 0xd08770},
+		{0xb48ead, 0x81a1c1}, {0xd08770, 0xb48ead},
+		{0x5e81ac, 0xa3be8c}, {0x88c0d0, 0xebcb8b}, {0x81a1c1, 0xa3be8c}, {0xbf616a, 0xd08770},
 	},
 	"gradient-lilac": {
-		{"9ccfd8", "31748f"}, {"c4a7e7", "9ccfd8"}, {"f6c177", "ebbcba"},
-		{"ebbcba", "c4a7e7"}, {"eb6f92", "f6c177"},
-		{"9ccfd8", "908caa"}, {"c4a7e7", "f6c177"}, {"31748f", "ebbcba"}, {"eb6f92", "ebbcba"},
+		{0x9ccfd8, 0x31748f}, {0xc4a7e7, 0x9ccfd8}, {0xf6c177, 0xebbcba},
+		{0xebbcba, 0xc4a7e7}, {0xeb6f92, 0xf6c177},
+		{0x9ccfd8, 0x908caa}, {0xc4a7e7, 0xf6c177}, {0x31748f, 0xebbcba}, {0xeb6f92, 0xebbcba},
 	},
 	"gradient-clay": {
-		{"a8c693", "91b7ac"}, {"95b5c6", "c6b6d4"}, {"e6bf81", "dc9972"},
-		{"e59978", "efc2a2"}, {"d8a4a0", "e6bf81"},
-		{"a2b7ab", "c9b394"}, {"c6a7bc", "e59978"}, {"95b5c6", "a8c693"}, {"ef958c", "dc9972"},
+		{0xa8c693, 0x91b7ac}, {0x95b5c6, 0xc6b6d4}, {0xe6bf81, 0xdc9972},
+		{0xe59978, 0xefc2a2}, {0xd8a4a0, 0xe6bf81},
+		{0xa2b7ab, 0xc9b394}, {0xc6a7bc, 0xe59978}, {0x95b5c6, 0xa8c693}, {0xef958c, 0xdc9972},
 	},
 	"gradient-mint": {
-		{"77dba4", "88e1cd"}, {"85b8ed", "a1cbdf"}, {"ebc37c", "bca883"},
-		{"88e1cd", "d4ebe7"}, {"c0aedc", "a8babc"},
-		{"729dba", "8fb5a4"}, {"bba9cf", "88e1cd"}, {"89cbd0", "85b8ed"}, {"ff949f", "ebc37c"},
+		{0x77dba4, 0x88e1cd}, {0x85b8ed, 0xa1cbdf}, {0xebc37c, 0xbca883},
+		{0x88e1cd, 0xd4ebe7}, {0xc0aedc, 0xa8babc},
+		{0x729dba, 0x8fb5a4}, {0xbba9cf, 0x88e1cd}, {0x89cbd0, 0x85b8ed}, {0xff949f, 0xebc37c},
 	},
 	"gradient-azure": {
-		{"3fb950", "56d364"}, {"58a6ff", "a5d6ff"}, {"d29922", "e3b341"},
-		{"58a6ff", "bc8cff"}, {"db61a2", "d2a8ff"},
-		{"79c0ff", "7ee787"}, {"bc8cff", "ffa657"}, {"39c5cf", "79c0ff"}, {"f85149", "ff7b72"},
+		{0x3fb950, 0x56d364}, {0x58a6ff, 0xa5d6ff}, {0xd29922, 0xe3b341},
+		{0x58a6ff, 0xbc8cff}, {0xdb61a2, 0xd2a8ff},
+		{0x79c0ff, 0x7ee787}, {0xbc8cff, 0xffa657}, {0x39c5cf, 0x79c0ff}, {0xf85149, 0xff7b72},
 	},
-	"gradient-violet":    gradientFrame("50fa7b", "8be9fd", "80bfff", "ff79c6", "f1fa8c", "ffb86c", "bd93f9", "ff5555"),
-	"gradient-copper":    gradientFrame("b8bb26", "8ec07c", "83a598", "d3869b", "fabd2f", "d79921", "fe8019", "fb4934"),
-	"gradient-raspberry": gradientFrame("a6e22e", "66d9ef", "78b5ea", "ae81ff", "e6db74", "fd971f", "f92672", "ff6188"),
-	"gradient-sky":       gradientFrame("98c379", "56b6c2", "82bfff", "c678dd", "e5c07b", "d19a66", "61afef", "e06c75"),
-	"gradient-moss":      gradientFrame("a7c080", "83c092", "7fbbb3", "d699b6", "dbbc7f", "e69875", "a7c080", "e67e80"),
-	"gradient-sand":      gradientFrame("98bb6c", "7aa89f", "7e9cd8", "957fb8", "e6c384", "ffa066", "c0a36e", "e46876"),
-	"gradient-teal":      gradientFrame("92ae20", "61bdb2", "429de3", "a695d3", "d4a72c", "df8556", "2aa198", "ff7771"),
-	"gradient-amber":     gradientFrame("bae67e", "95e6cb", "73d0ff", "d4bfff", "ffd580", "ffa759", "ffcc66", "ff7373"),
-	"solid-slate":        solidFrame([9]string{"93c6a3", "9bbfea", "e1bf82", "a9b8dd", "c1abc9", "93aabe", "b4a5cc", "8fb8ca", "ef9c9b"}),
-	"solid-amber":        solidFrame([9]string{"adca88", "cabca0", "f3ca7d", "edbc6c", "d6aa86", "b3a58e", "d9b58e", "c9b799", "ec9284"}),
-	"solid-jade":         solidFrame([9]string{"9adba0", "95c7c5", "e1c477", "83c7a7", "c1b593", "96aa98", "b3c5a2", "a0bdca", "ea9792"}),
-	"solid-plum":         solidFrame([9]string{"b4ce9e", "b3b6de", "ecc382", "d5a4d9", "d9a4bb", "b6a4bf", "c5acd5", "a8b3d3", "f1a0ac"}),
+	"gradient-violet":    gradientFrame(0x50fa7b, 0x8be9fd, 0x80bfff, 0xff79c6, 0xf1fa8c, 0xffb86c, 0xbd93f9, 0xff5555),
+	"gradient-copper":    gradientFrame(0xb8bb26, 0x8ec07c, 0x83a598, 0xd3869b, 0xfabd2f, 0xd79921, 0xfe8019, 0xfb4934),
+	"gradient-raspberry": gradientFrame(0xa6e22e, 0x66d9ef, 0x78b5ea, 0xae81ff, 0xe6db74, 0xfd971f, 0xf92672, 0xff6188),
+	"gradient-sky":       gradientFrame(0x98c379, 0x56b6c2, 0x82bfff, 0xc678dd, 0xe5c07b, 0xd19a66, 0x61afef, 0xe06c75),
+	"gradient-moss":      gradientFrame(0xa7c080, 0x83c092, 0x7fbbb3, 0xd699b6, 0xdbbc7f, 0xe69875, 0xa7c080, 0xe67e80),
+	"gradient-sand":      gradientFrame(0x98bb6c, 0x7aa89f, 0x7e9cd8, 0x957fb8, 0xe6c384, 0xffa066, 0xc0a36e, 0xe46876),
+	"gradient-teal":      gradientFrame(0x92ae20, 0x61bdb2, 0x429de3, 0xa695d3, 0xd4a72c, 0xdf8556, 0x2aa198, 0xff7771),
+	"gradient-amber":     gradientFrame(0xbae67e, 0x95e6cb, 0x73d0ff, 0xd4bfff, 0xffd580, 0xffa759, 0xffcc66, 0xff7373),
+	"solid-slate":        solidFrame([9]uint32{0x93c6a3, 0x9bbfea, 0xe1bf82, 0xa9b8dd, 0xc1abc9, 0x93aabe, 0xb4a5cc, 0x8fb8ca, 0xef9c9b}),
+	"solid-amber":        solidFrame([9]uint32{0xadca88, 0xcabca0, 0xf3ca7d, 0xedbc6c, 0xd6aa86, 0xb3a58e, 0xd9b58e, 0xc9b799, 0xec9284}),
+	"solid-jade":         solidFrame([9]uint32{0x9adba0, 0x95c7c5, 0xe1c477, 0x83c7a7, 0xc1b593, 0x96aa98, 0xb3c5a2, 0xa0bdca, 0xea9792}),
+	"solid-plum":         solidFrame([9]uint32{0xb4ce9e, 0xb3b6de, 0xecc382, 0xd5a4d9, 0xd9a4bb, 0xb6a4bf, 0xc5acd5, 0xa8b3d3, 0xf1a0ac}),
 }
 
-// Most presets pair the same eight accents across the ten frame roles.
-func gradientFrame(green, aqua, blue, violet, yellow, orange, accent, red string) [9][2]string {
-	return [9][2]string{
+// Most presets pair the same eight accents across the nine frame roles.
+func gradientFrame(green, aqua, blue, violet, yellow, orange, accent, red uint32) [9][2]uint32 {
+	return [9][2]uint32{
 		{green, aqua}, {blue, violet}, {yellow, orange}, {accent, blue},
 		{violet, orange}, {aqua, green}, {violet, yellow}, {blue, aqua}, {red, orange},
 	}
 }
 
 // solidFrame gives each role its own uniform border.
-func solidFrame(colors [9]string) (pairs [9][2]string) {
+func solidFrame(colors [9]uint32) (pairs [9][2]uint32) {
 	for i, c := range colors {
-		pairs[i] = [2]string{c, c}
+		pairs[i] = [2]uint32{c, c}
 	}
 	return pairs
 }
@@ -89,8 +87,7 @@ func Palette(preset, kind string) ([4][3]int, bool) {
 	if !ok {
 		palette = framePresetColors["pi"]
 	}
-	rgb := func(hex string) [3]int {
-		n, _ := strconv.ParseUint(hex, 16, 24)
+	rgb := func(n uint32) [3]int {
 		return [3]int{int(n >> 16), int(n >> 8 & 255), int(n & 255)}
 	}
 	a, b := rgb(palette[role][0]), rgb(palette[role][1])

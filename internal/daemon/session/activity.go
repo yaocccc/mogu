@@ -320,7 +320,12 @@ func readActivityFile(ctx context.Context, r io.Reader, zone *time.Location, sta
 			return data, err
 		}
 		var e activityRecord
-		if json.Unmarshal(raw, &e) != nil || e.Type != "message" {
+		parseErr := json.Unmarshal(raw, &e)
+		// As in readSessionSummary, a second header ends this owner's history.
+		if e.Type == "session" {
+			break
+		}
+		if parseErr != nil || e.Type != "message" {
 			continue
 		}
 		stamp := activityTimestamp(e.Timestamp)

@@ -196,7 +196,7 @@ func writtenGrid(content, path string, width int, theme config.Theme) []string {
 	}
 	source := strings.TrimSuffix(cleanCode(content), "\n")
 	lines := strings.Split(source, "\n")
-	styled := highlightedLines(source, path, "", theme)
+	styled := highlightClean(source, path, "", theme)
 	out := []string{paint(strings.Repeat("─", width), visualDim(theme))}
 	start := max(0, len(lines)-10)
 	if start > 0 {
@@ -217,10 +217,10 @@ func writtenGrid(content, path string, width int, theme config.Theme) []string {
 // current filesystem or presented as a confirmed change to an empty file.
 func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 	width = max(1, min(width, changeContentWidth))
-	v := toolVisual{theme: theme, width: width}
+	var rows []string
 	line := func(text, color string) {
 		for row := range strings.SplitSeq(Clean(text), "\n") {
-			v.rows = append(v.rows, fit(paint(row, color), width))
+			rows = append(rows, fit(paint(row, color), width))
 		}
 	}
 	if item.Error {
@@ -228,51 +228,49 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		if strings.TrimSpace(item.Text) != "" {
 			line(item.Text, theme.Error)
 		}
-		return v.rows
+		return rows
 	}
 	args := visualMap(item.Arguments)
-	if visualName(item.ToolName) == "write" {
+	path := visualString(args, "path")
+	write := visualName(item.ToolName) == "write"
+	if write {
 		status := Variant(item.HasResult && !item.Running, "written", "writing")
-		path := cmp.Or(visualString(args, "path"), "(awaiting path)")
-		line("↳ "+status+" "+oneLine(path), theme.Muted)
+		line("↳ "+status+" "+oneLine(cmp.Or(path, "(awaiting path)")), theme.Muted)
 	}
 	if diff := visualString(visualMap(item.Details), "diff", "patch"); diff != "" {
 		if item.Running || !item.HasResult {
 			line("Diff · completion not confirmed", theme.Muted)
 		}
-		return append(v.rows, changeGrid(diff, visualString(args, "path"), width, theme, true)...)
+		return append(rows, changeGrid(diff, path, width, theme, true)...)
 	}
-	var lines []string
-	appendLines := func(prefix, text string) {
-		if text == "" {
-			return
-		}
-		for line := range strings.SplitSeq(strings.TrimSuffix(cleanCode(text), "\n"), "\n") {
-			lines = append(lines, prefix+line)
-		}
-	}
-	if visualName(item.ToolName) == "write" {
+	if write {
 		if content, ok := args["content"].(string); ok {
-			v.rows = append(v.rows, writtenGrid(content, visualString(args, "path"), width, theme)...)
+			return append(rows, writtenGrid(content, path, width, theme)...)
 		}
-	} else {
-		edits := tooldata.EditArguments(args)
-		if len(edits) > 0 {
-			line("Replacement preview · not a recorded diff", theme.Muted)
-		}
-		for i, edit := range edits {
-			if i > 0 {
-				lines = append(lines, "...")
-			}
-			appendLines("-", visualString(edit, "oldText"))
-			appendLines("+", visualString(edit, "newText"))
-		}
+		return rows
 	}
-	if len(lines) > 0 {
-		v.rows = append(v.rows, changeGrid(strings.Join(lines, "\n"), visualString(args, "path"), width, theme, false)...)
-	}
-	if len(v.rows) == 0 {
+	edits := tooldata.EditArguments(args)
+	if len(edits) == 0 {
 		line("(no recorded diff)", theme.Muted)
+		return rows
 	}
-	return v.rows
+	line("Replacement preview · not a recorded diff", theme.Muted)
+	var chunks []string
+	add := func(prefix, text string) {
+		if text != "" {
+			text = strings.TrimSuffix(cleanCode(text), "\n")
+			chunks = append(chunks, prefix+strings.ReplaceAll(text, "\n", "\n"+prefix))
+		}
+	}
+	for i, edit := range edits {
+		if i > 0 {
+			chunks = append(chunks, "...")
+		}
+		add("-", visualString(edit, "oldText"))
+		add("+", visualString(edit, "newText"))
+	}
+	if len(chunks) > 0 {
+		rows = append(rows, changeGrid(strings.Join(chunks, "\n"), path, width, theme, false)...)
+	}
+	return rows
 }

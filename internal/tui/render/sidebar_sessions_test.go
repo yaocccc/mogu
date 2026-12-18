@@ -9,6 +9,25 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
+func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
+	theme := testTheme()
+	name := strings.Repeat("1️⃣", 20)
+	require.That(t, fit(name, 5) == "1️⃣1️⃣…", "keycap clipped by rune")
+	checkRowsWidth(t, SidebarRows(nil, theme, 30, 20, SidebarContext{ProjectName: name, ProjectCwd: "/path/" + name}), 30)
+	for _, width := range []int{10, 16, 30} {
+		project := ProjectCard(name, name, width, false, false, true, false, theme)
+		checkRowsWidth(t, project, width)
+		require.That(t, strings.Contains(ansi.Strip(project[0]), projectMoreLabel), "missing project action")
+		session := SessionRow{Name: name, Project: name, Status: "working", Elapsed: "1:00", Hovered: true}
+		rows := sidebarSessionCards([]SessionRow{session}, width, 2, theme, 0)
+		checkRowsWidth(t, rows, width)
+		require.That(t, strings.Contains(ansi.Strip(rows[0]), sessionCloseLabel(theme.Language)), "missing close action")
+		if width > 10 {
+			require.That(t, strings.Contains(rows[0], "1️⃣"), "animation inserted SGR inside a keycap")
+		}
+	}
+}
+
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
 	rows := sidebarSessionCards(sessions, 28, 5, testTheme(), 0)

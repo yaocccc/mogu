@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -130,20 +131,31 @@ func visibleItems(items []view.Item, opts *Options) []view.Item {
 	return visible
 }
 
-func assistantItem(item view.Item) bool {
-	return item.Role == "assistant" || IsTool(item.Role) || item.Role == "thinking"
+func assistantRole(role string) bool {
+	return role == "assistant" || IsTool(role) || role == "thinking"
 }
 
 // A fold override addresses a rendered block, including tool-group headers and
 // nested extension blocks. Hidden children pick up their current overrides when
 // a parent opens. Compare presence too: an explicit false can suppress a live
 // preview's per-child default. Both maps are immutable during this layout.
-func sectionFoldsChanged(blocks []Block, before, after map[string]bool) bool {
-	for _, b := range blocks {
+func sectionFoldsChanged(section cachedSection, before, after map[string]bool) bool {
+	hiddenCalls := false
+	for _, b := range section.doc.Blocks {
 		old, had := before[b.ID]
 		next, has := after[b.ID]
 		if old != next || had != has {
 			return true
+		}
+		hiddenCalls = hiddenCalls || b.Role == "toolEarlier" && !b.Expanded
+	}
+	// A newly pinned call can reappear outside the recent window without
+	// having had a hit target in the previous document.
+	if hiddenCalls {
+		for _, it := range section.items {
+			if IsTool(it.role) && before[it.id] != after[it.id] {
+				return true
+			}
 		}
 	}
 	return false
@@ -186,9 +198,9 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 	var doc Document
 	doc, c.sections = assemble(items, opts.MessageCount, c.sections, func(chunk []view.Item, section cachedSection) cachedSection {
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
-		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
-			used := make(map[markdownKey]markdownBody)
-			compact := assistantItem(chunk[0]) && !minimalStyle(theme) && opts.Width >= 8
+		if itemsChanged || (foldsChanged && sectionFoldsChanged(section, previousFolds, opts.Expanded)) {
+			var used map[markdownKey]markdownBody
+			compact := assistantRole(chunk[0].Role) && !minimalStyle(theme) && opts.Width >= 8
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
 				key := markdownKey{body, markdownLayout{width, preserveLines}}
 				if rows, ok := used[key]; ok {
@@ -213,7 +225,7 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 					m.rows = slices.Clone(m.rows)
 					m.compactWidth = measure(m.rows[:len(m.rows)-1]) + 4
 				}
-				used[key] = m
+				maputil.Put(&used, key, m)
 				return m
 			}
 			section.doc = renderSection(chunk, theme, opts, cachedMarkdown)
@@ -238,8 +250,8 @@ func assemble(items []view.Item, count int, previous []cachedSection, render fun
 	blockCount := 0
 	for len(items) > 0 {
 		n := 1
-		if assistantItem(items[0]) {
-			for n < len(items) && assistantItem(items[n]) {
+		if assistantRole(items[0].Role) {
+			for n < len(items) && assistantRole(items[n].Role) {
 				n++
 			}
 		}
@@ -310,17 +322,14 @@ func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[m
 	lookup := make(map[markdownKey]*coldMarkdown)
 	var work []*coldMarkdown
 	width = messageArea(width, theme) // The transcript's own layout width.
-	for _, item := range items {
-		var w int
-		switch item.Role {
-		case "user":
-			w = userBodyWidth(userBubbleWidth(width), theme)
-		case "assistant":
-			w = assistantInner(width, theme)
-		default:
+	user := markdownLayout{userBodyWidth(userBubbleWidth(width), theme), true}
+	assistant := markdownLayout{assistantInner(width, theme), false}
+	for i := range items {
+		item := &items[i]
+		if item.Role != "user" && item.Role != "assistant" {
 			continue
 		}
-		key := markdownKey{item.Text, markdownLayout{w, item.Role == "user"}}
+		key := markdownKey{item.Text, Variant(item.Role == "user", user, assistant)}
 		// Don't multiply the peak memory of huge individual replies. They
 		// still go through the normal serial path with no truncation.
 		if key.text == "" || len(key.text) > 64<<10 || lookup[key] != nil {
@@ -336,15 +345,11 @@ func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[m
 		group.Go(func() {
 			// Renderer instances own mutable parser state. Never share one
 			// between workers or retain it across documents/themes.
-			renderers := make(map[markdownLayout]*markdownRenderer, 2)
+			prompt := markdownRenderer{width: user.width, theme: theme, preserveLines: true}
+			reply := markdownRenderer{width: assistant.width, theme: theme}
 			for j := i; j < len(work); j += workers {
 				d := work[j]
-				w := d.key.markdownLayout
-				r := renderers[w]
-				if r == nil {
-					r = &markdownRenderer{width: w.width, theme: theme, preserveLines: w.preserveLines}
-					renderers[w] = r
-				}
+				r := Variant(d.key.preserveLines, &prompt, &reply)
 				d.rows = r.render(d.key.text).withTargets(d.key.text)
 			}
 		})
@@ -369,7 +374,7 @@ func (s *LiveTranscript) Update(doc *Document, items []view.Item, theme config.T
 	// Only a non-assistant boundary can seal a bubble. Include even hidden
 	// thinking in the tail: a later delta may make it visible.
 	start := len(items)
-	for start > 0 && assistantItem(items[start-1]) {
+	for start > 0 && assistantRole(items[start-1].Role) {
 		start--
 	}
 	if opts.displaySecond == 0 {

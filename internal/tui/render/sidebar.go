@@ -237,7 +237,8 @@ func (v *sidebarView) project() {
 	label := title(fit(name, remaining-1))
 	v.rows = append(v.rows, v.cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, v.theme.Dim)))
 	if v.ctx.ProjectCwd != "" {
-		v.rows = append(v.rows, v.cell(paint(oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home)), v.theme.Dim)))
+		path := oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home))
+		v.rows = append(v.rows, v.cell(paint(fit(path, v.inner), v.theme.Dim)))
 	}
 }
 
@@ -452,13 +453,13 @@ func footerLayout(inner int, quotas []PlanQuota, more bool, names ...string) (Si
 			room -= 1 + min(ansi.StringWidth(footerMore), max(0, room-1))
 		}
 		if name != "" && room >= 2 { // " " plus at least one cell of name
-			name = ansi.Truncate(name, room-1, "…")
+			name = strings.TrimPrefix(fit(" "+name, room), " ")
 		} else {
 			name = ""
 		}
 		w := 3
 		if name != "" {
-			w += 1 + ansi.StringWidth(name)
+			w = 2 + ansi.StringWidth(" "+name+" ")
 		}
 		c.Daemon = FooterRange{0, w}
 		if usage && inner-(w+1) > 0 {
@@ -472,41 +473,35 @@ func footerLayout(inner int, quotas []PlanQuota, more bool, names ...string) (Si
 }
 
 // SidebarFooterLine renders the footer at exactly the cells reported by
-// SidebarFooterGeometry(inner, ctx.Usage, ctx.DaemonName). The daemon dot is
+// SidebarFooterCellsFor(inner, ctx). The daemon dot is
 // green while connected and uses the error color otherwise.
 func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 	c, name := footerLayout(inner, ctx.Usage, ctx.UsageMore, ctx.DaemonName)
 	if inner <= 0 {
 		return ""
 	}
-	cells := make([]string, 0, 4)
-	at := 0
-	place := func(r FooterRange, s string) {
-		if r.Empty() {
-			return
-		}
-		cells = append(cells, strings.Repeat(" ", r.Start-at), s)
-		at = r.Start + ansi.StringWidth(ansi.Strip(s))
-	}
 	dot := Variant(ctx.Connected, t.Success, t.Error)
 	daemon := paint(footerDaemonDot, dot)
-	if c.Daemon.End-c.Daemon.Start >= 3 {
-		if name != "" {
-			daemon += " " + paint(name, t.Text)
+	if c.Daemon.End >= 3 {
+		switch {
+		case name == "":
+			daemon += " "
+		case c.Daemon.End == 4+ansi.StringWidth(name):
+			daemon += " " + paint(name, t.Text) + " "
+		default:
+			// An SGR inside a cluster spanning a separator changes its width.
+			daemon += paint(" "+name+" ", t.Text)
 		}
-		daemon += " " + paint(footerDaemonArrow, t.Muted)
+		daemon += paint(footerDaemonArrow, t.Muted)
 	}
-	place(c.Daemon, daemon)
+	var usage string
 	if !c.Usage.Empty() {
-		s := PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		if len(ctx.Usage) == 0 {
-			s = paint(footerMore, t.Muted)
-		}
-		if s != "" {
-			w := ansi.StringWidth(s)
-			place(FooterRange{c.Usage.End - w, c.Usage.End}, s)
+			usage = paint(footerMore, t.Muted)
+		} else {
+			usage = PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		}
 	}
-	cells = append(cells, strings.Repeat(" ", max(0, inner-at)))
-	return strings.Join(cells, "")
+	padding := inner - c.Daemon.End - ansi.StringWidth(usage)
+	return daemon + strings.Repeat(" ", max(0, padding)) + usage
 }

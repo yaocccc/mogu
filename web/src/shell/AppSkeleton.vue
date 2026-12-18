@@ -72,11 +72,11 @@ const groups = computed(skeletonSections)
       <div class="mg-message-area min-h-0 flex-1"><TranscriptSkeleton /></div>
       <div class="shrink-0 pt-1" :class="[COLUMN_CLASS, narrow ? 'pb-2' : 'pb-4']">
         <div
-          class="flex items-center gap-1 rounded-composer border border-line bg-surface px-1 py-0.5 shadow-soft md:py-1.5 md:pr-2" data-testid="composer-skeleton"
+          class="flex items-center rounded-composer border border-line bg-surface p-1.5 shadow-soft max-md:grid max-md:grid-cols-[auto_1fr_auto_auto] md:gap-x-1.5 md:p-2" data-testid="composer-skeleton"
         >
           <div class="mx-2 size-4 rounded bg-line max-md:mx-3" />
-          <div class="mr-auto h-4 w-1/4 max-w-32 rounded bg-line" />
-          <div class="mx-2 h-4 w-24 rounded bg-line" />
+          <div class="mr-auto h-4 w-1/4 max-w-32 rounded bg-line max-md:order-first max-md:col-span-full max-md:mb-2 max-md:ml-[15px] max-md:mt-3" />
+          <div class="col-start-3 mx-2 h-4 w-24 rounded bg-line" />
           <div :class="narrow ? 'mg-control-glass order-2 size-10 bg-accent/25' : 'size-8 rounded-full bg-line'" />
         </div>
       </div>

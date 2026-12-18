@@ -94,31 +94,34 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 		return ""
 	}
 	dim := visualDim(t)
-	sep := paint(" | ", dim)
-	shares := make([]string, len(quotas))
-	for i := range quotas {
-		color := cmp.Or(toneColor(quotas[i].Tone, t), t.Text)
-		shares[i] = paint(quotaPercent(quotas[i].RemainingPercent), color)
-	}
-	if n := quotas[0].More; n > 0 {
-		more := fmt.Sprintf(" +%d", n)
-		if ansi.StringWidth(shares[0])+len(more) <= width {
-			return shares[0] + paint(more, dim)
+	const separator = " | "
+	ellipsisWidth := ansi.StringWidth("…")
+	var shares []string
+	for i, q := range quotas {
+		percent := quotaPercent(q.RemainingPercent)
+		// Percentages are ASCII. Each extra share costs at least " | 0%",
+		// so if " | …" won't fit, neither will the full list.
+		if i > 0 {
+			width -= len(separator)
+			if len(percent) > width || i+1 < len(quotas) && len(percent)+len(separator)+ellipsisWidth > width {
+				if width >= ellipsisWidth {
+					shares = append(shares, paint("…", dim))
+				}
+				break
+			}
+		} else if len(percent) > width {
+			return ""
 		}
-	}
-	if s := strings.Join(shares, sep); ansi.StringWidth(s) <= width {
-		return s
-	}
-	// Hidden shares are always marked, except when only the first one fits.
-	for n := len(shares) - 1; n > 0; n-- {
-		if s := strings.Join(shares[:n], sep) + sep + paint("…", dim); ansi.StringWidth(s) <= width {
-			return s
+		width -= len(percent)
+		share := paint(percent, cmp.Or(toneColor(q.Tone, t), t.Text))
+		if i == 0 && q.More > 0 {
+			if more := fmt.Sprintf(" +%d", q.More); len(more) <= width {
+				return share + paint(more, dim)
+			}
 		}
+		shares = append(shares, share)
 	}
-	if ansi.StringWidth(shares[0]) <= width {
-		return shares[0]
-	}
-	return ""
+	return strings.Join(shares, paint(separator, dim))
 }
 
 // planUsageMinWidth is the width of the "12% | 42% | 12%" summary.
@@ -131,7 +134,7 @@ func planUsageMinWidth(quotas []PlanQuota) int {
 	}
 	w := 3 * (len(quotas) - 1)
 	for i := range quotas {
-		w += ansi.StringWidth(quotaPercent(quotas[i].RemainingPercent))
+		w += len(quotaPercent(quotas[i].RemainingPercent))
 	}
 	return w
 }
@@ -214,7 +217,7 @@ func compactMeterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 			value += " " + paint(reset, t.Muted)
 		}
 		if room := w - ansi.StringWidth(value); room >= 2 {
-			label := ansi.Truncate(q.Label, room-1, "…")
+			label := fit(q.Label, room-1)
 			value = paint(label, t.Text) + strings.Repeat(" ", room-ansi.StringWidth(label)) + value
 		}
 		rows[i] = value
@@ -253,7 +256,7 @@ func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 			rows = append(rows, valueRow(item.label, strings.TrimSpace(item.share+" "+item.reset), w, t, shareColor)...)
 			continue
 		}
-		label := ansi.Truncate(item.label, labelWidth, "…")
+		label := fit(item.label, labelWidth)
 		filled := 0
 		if value > 0 {
 			filled = min(cells, max(1, int(math.Round(float64(cells)*min(100.0, value)/100))))

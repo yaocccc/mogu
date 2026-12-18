@@ -47,43 +47,61 @@ func toolActivityDefaultExpanded(item view.Item) bool {
 	if hasDisplayCard(item.Display) {
 		return item.Display.Expanded
 	}
-	switch visualName(item.ToolName) {
-	case "write", "edit", "filechange":
-		return true
-	default:
-		return false
-	}
+	return changeTool(visualName(item.ToolName))
 }
 
-// Full groups and the three-call activity preview share child layout.
-// Explicit folds always win, including in a live group.
-func toolRun(items []view.Item, theme config.Theme, opts Options, width int, active, expanded bool) ([]string, []Block) {
-	if !expanded && !active {
-		return nil, nil
-	}
+func changeTool(name string) bool {
+	return name == "write" || name == "edit" || name == "filechange"
+}
+
+// Match the Web client's recent window. Keep running, failed and manually
+// opened calls in their original positions even when the window moves.
+const recentToolCalls = 4
+
+func toolRun(items []view.Item, theme config.Theme, opts Options, width int, active bool) ([]string, []Block) {
 	indent := min(2, max(0, width-1))
 	prefix := strings.Repeat(" ", indent)
+	width = max(1, width-indent)
 	var rows []string
 	var blocks []Block
-	if !expanded && len(items) > 3 {
-		rows = append(rows, prefix+paint("…", theme.Muted))
-		items = items[len(items)-3:]
+	var earlierID string
+	if len(items) > recentToolCalls {
+		earlierID = "tool-earlier:" + items[0].ID
 	}
+	showAll := earlierID != "" && isExpanded(earlierID, opts)
+	earlier := 0
 	for i, it := range items {
+		if i < len(items)-recentToolCalls && !it.Running && !it.Error && !opts.Expanded[it.ID] {
+			earlier++
+			if !showAll {
+				continue
+			}
+		}
 		child := opts
 		child.loading.offset += len(rows)
-		if !expanded {
-			child.ExpandTools = toolActivityDefaultExpanded(it)
-		} else if active && toolActivityDefaultExpanded(it) {
-			// The child's default is local; explicit folds still win in isExpanded.
-			child.ExpandTools = i >= len(items)-3
+		child.earlierTool = i != len(items)-1
+		if active && !child.earlierTool && toolActivityDefaultExpanded(it) {
+			child.ExpandTools = true
 		}
-		// Thaw only the visible tools. Folded groups never need their JSON.
-		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, max(1, width-indent))
+		// Only visible calls need JSON layout or a ticking display timer.
+		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, width)
+		if doc := child.loading.doc; doc != nil && displayLive(it.Display) {
+			doc.LiveSecond = opts.displaySecond
+		}
 		blocks = appendBlocks(blocks, children, len(rows))
 		for _, line := range lines {
 			rows = append(rows, prefix+line)
 		}
+	}
+	if earlier > 0 {
+		blocks = append(blocks, Block{ID: earlierID, Role: "toolEarlier", Start: len(rows), End: len(rows) + 1, Foldable: true, Expanded: showAll})
+		label := fmt.Sprintf(tr(theme, Variant(earlier == 1, "%d earlier call", "%d earlier calls"), "更早的 %d 次调用"), earlier)
+		action := tr(theme, "Show", "展示")
+		if showAll {
+			action = tr(theme, "Hide", "收起")
+		}
+		left := paint(Variant(showAll, "⌄ ", "› ")+label, theme.Muted)
+		rows = append(rows, prefix+withToolBadge(left, paint(action, theme.Accent), width, 1, false))
 	}
 	return rows, blocks
 }
@@ -302,11 +320,10 @@ func toolGroupHeader(items []view.Item, expanded bool, theme config.Theme, width
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf(format, counts[name], name))
 	}
-	arrowColor := theme.Muted
+	header := paint(arrow, theme.Muted) + " "
 	if at(active, 0) {
-		arrow, arrowColor = "○", visualDim(theme)
+		header += paint("○", visualDim(theme)) + " "
 	}
-	header := paint(arrow, arrowColor) + " "
 	if minimal {
 		// A quiet statistics row: secondary weight, still readable.
 		header += paint(fmt.Sprintf("%d calls", len(items)), theme.Muted)

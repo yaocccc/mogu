@@ -114,6 +114,19 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	}
 }
 
+func TestSidebarFooterSeparatorClusters(t *testing.T) {
+	for _, name := range []string{"a\u0600", "x\u0d4e", "\ufe0fa"} {
+		ctx := SidebarContext{DaemonName: name, Usage: []PlanQuota{{RemainingPercent: 50}}}
+		line := SidebarFooterLine(ctx, 27, testTheme())
+		label := "● " + name + " ›"
+		c := SidebarFooterCellsFor(27, ctx)
+		require.Thatf(t, ansi.StringWidth(line) == 27 && ansi.StringWidth(ansi.Strip(line)) == 27, "wrong footer width: %q", line)
+		require.Thatf(t, c.Daemon.End == ansi.StringWidth(label) && c.Usage.Start == c.Daemon.End+1, "misaligned targets: %+v", c)
+		rows := SidebarRows(nil, testTheme(), 30, 20, ctx)
+		require.Thatf(t, strings.Contains(ansi.Strip(rows[19]), "50%"), "clipped quota: %q", rows[19])
+	}
+}
+
 func TestSidebarFooterConnectionColor(t *testing.T) {
 	theme := testTheme()
 	theme.Success, theme.Error = "#00ff00", "#ff0000"

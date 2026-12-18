@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { Region } from '@/ui'
-import Logo from './Logo.vue'
+import { Logo, Region } from '@/ui'
 
 /**
  * Shown while no daemon is connected: the saved daemons and why the last

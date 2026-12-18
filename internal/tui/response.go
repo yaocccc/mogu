@@ -101,6 +101,10 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 			} else {
 				t.staged.thinking = ""
 			}
+			// Only user items after the last setup reply can be ours.
+			if t.echo != nil && t.staged.empty() {
+				t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+			}
 		}
 	case proto.MethodSessionDequeue:
 		return updateJSON(res, func(v proto.DequeueResult) {
@@ -263,6 +267,9 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 		t.footer.invalidateModels()
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
+	if r.action == actCreate && !m.routes && t.echo != nil {
+		t.echo.from = s.ItemBase + len(s.Items)
+	}
 	var release tea.Cmd
 	if t.switchOp == "" {
 		release = m.releasePrevious(t)

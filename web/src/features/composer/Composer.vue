@@ -154,7 +154,7 @@ watch(
       showFiles(key, cache.fuzzy ? rankFiles(cache.files, m.query) : filterFiles(cache.files, m.query))
       return
     }
-    files.value = { ...files.value, waiting: true }
+    files.value = { key, items: [], waiting: true }
     const timer = setTimeout(async () => {
       try {
         // An older daemon rejects a draft (no session): no completion then.
@@ -200,47 +200,22 @@ function accept(item: CompletionItem) {
   setCaret(r.caret + (spaced ? 1 : 0))
 }
 
-// Measure wrapping at the compact width even while the editor spans the
-// whole row. Measuring the expanded width instead would make it oscillate.
+// Desktop measures wrapping at the compact width even while the editor
+// spans the whole row. Phones always keep the editor above the controls.
 const lineProbe = ref<HTMLElement | null>(null)
 const lineHeight = useSize(lineProbe, 'clientHeight')
 const compactWidth = useSize(lineProbe, 'clientWidth')
-// Leave space to type even when the model name needs the entire toolbar.
-// A phone follows focus instead: one row at rest (a long or multiline draft
-// shows its start), the editor above the controls while typing.
-// A press that starts while the phone editor is focused keeps it expanded
-// until the press ends: collapsing on the blur that mousedown causes would
-// move what was pressed, and the click would land elsewhere.
-const pressing = ref(false)
-const press = () => { pressing.value = true }
-const release = () => { pressing.value = false }
-watch(() => narrow.value && (focused.value || pressing.value), (on, _, cleanup) => {
-  if (!on) return release()
-  // Capture runs before the default action (the blur). A window blur is
-  // listened to without capture, so element blurs do not end the press.
-  window.addEventListener('mousedown', press, true)
-  for (const name of ['mouseup', 'pointercancel', 'dragend']) window.addEventListener(name, release, true)
-  window.addEventListener('blur', release)
-  cleanup(() => {
-    window.removeEventListener('mousedown', press, true)
-    for (const name of ['mouseup', 'pointercancel', 'dragend']) window.removeEventListener(name, release, true)
-    window.removeEventListener('blur', release)
-  })
-})
-const expanded = computed(() => narrow.value
-  ? focused.value || pressing.value
-  : text.value.includes('\n') || lineHeight.value > 24 || (compactWidth.value > 0 && compactWidth.value < 96))
+const expanded = computed(() => narrow.value || text.value.includes('\n') ||
+  lineHeight.value > 24 || (compactWidth.value > 0 && compactWidth.value < 96))
 const editorWidth = useSize(area, 'clientWidth')
 watch([text, expanded, editorWidth], () => {
   const el = area.value
   if (!el) return
   el.style.height = ''
   if (expanded.value) el.style.height = el.scrollHeight + 'px'
-  else if (narrow.value) el.scrollTop = 0
 }, { flush: 'post' })
 
-// Collapsing on blur would move a control between press and click: on a
-// phone, keep the editor focused while a control in the box is pressed.
+// Keep the phone keyboard open when tapping Send or another control.
 function holdFocus(e: MouseEvent) {
   if (narrow.value && focused.value && (e.target as Element | null)?.closest?.('button')) e.preventDefault()
 }
@@ -339,6 +314,11 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault()
       dismissed.value = text.value
       return
+    }
+    // Completion keys must not submit a partial path or move focus while
+    // the new query is in flight. Escape still dismisses the popup.
+    if (kind.value === 'file' && files.value.waiting && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
+      return e.preventDefault()
     }
     const item = items.value[selected.value] ?? items.value[0]
     if (item && (e.key === 'Tab' || enter)) {
@@ -496,7 +476,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
       </div>
 
       <div
-        class="rounded-composer border bg-surface shadow-soft transition-colors"
+        class="rounded-composer border bg-surface p-1.5 shadow-soft transition-colors md:p-2"
         :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
         data-testid="composer-box"
         @dragover="onDragOver"
@@ -505,7 +485,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         @mousedown="holdFocus"
       >
         <!-- attachments -->
-        <div v-if="attachments.length" class="flex w-full gap-2 px-3" :class="narrow ? 'overflow-x-auto overscroll-x-contain pt-2.5' : 'flex-wrap pt-3'" data-testid="attachments">
+        <div v-if="attachments.length" class="flex w-full gap-2 px-[15px] pt-2 md:px-2.5 md:pt-1" :class="narrow ? 'overflow-x-auto overscroll-x-contain' : 'flex-wrap'" data-testid="attachments">
           <div v-for="a in attachments" :key="a.id" class="group relative shrink-0 overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
             <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
             <IconButton
@@ -518,14 +498,9 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
         </div>
 
-        <div
-          class="grid items-center gap-x-1 px-1 py-0.5 md:py-1.5 md:pr-2"
-          :class="narrow && !expanded
-            ? busy ? 'grid-cols-[auto_minmax(56px,1fr)_minmax(0,max-content)_auto]' : 'grid-cols-[auto_minmax(96px,1fr)_minmax(0,max-content)_auto]'
-            : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,max-content)_auto]'"
-        >
-          <div aria-hidden="true" class="invisible col-start-2 row-start-2 h-0 overflow-hidden">
-            <div ref="lineProbe" class="max-h-[48px] whitespace-pre-wrap wrap-anywhere pr-2 text-body leading-[24px] max-md:text-[16px]">{{ text.includes('\n') ? '' : text }}</div>
+        <div class="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,max-content)_auto] items-center md:gap-x-1.5">
+          <div v-if="!narrow" aria-hidden="true" class="invisible col-start-2 row-start-2 h-0 overflow-hidden">
+            <div ref="lineProbe" class="max-h-[48px] whitespace-pre-wrap wrap-anywhere pr-2 text-body leading-[24px]">{{ text.includes('\n') ? '' : text }}</div>
           </div>
           <IconButton
             :class="controlSize"
@@ -536,8 +511,6 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             data-testid="attach" @click="fileInput?.click()"
           />
           <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
-          <!-- Borders, not padding, frame the one-row phone editor: a scrolled
-               draft never shows its next line in the padding. -->
           <textarea
             ref="area"
             v-model="text"
@@ -546,10 +519,10 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             :placeholder="placeholder"
             spellcheck="false"
             :enterkeyhint="ui.enterNewline ? 'enter' : 'send'"
-            class="w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent pr-2 text-body leading-[24px] outline-none placeholder:whitespace-nowrap placeholder:text-dim max-md:text-[16px]"
+            class="w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent text-body leading-[24px] outline-none placeholder:whitespace-nowrap placeholder:text-dim max-md:text-[16px]"
             :class="expanded
-              ? 'col-span-full row-start-1 my-1 max-h-[min(12rem,calc(var(--mg-viewport-height)*0.3))] pt-1 pl-2.5 max-md:pl-[15px]'
-              : 'col-start-2 row-start-2 h-8 py-1 max-md:h-10 max-md:border-y-8 max-md:border-transparent max-md:py-0'"
+              ? 'col-span-full row-start-1 my-1 max-h-[min(12rem,calc(var(--mg-viewport-height)*0.3))] px-[15px] pt-1 md:px-2.5 md:pt-0'
+              : 'col-start-2 row-start-2 h-8 py-1 pr-2'"
             data-testid="composer-input"
             @focus="focused = true"
             @blur="focused = false"
@@ -562,9 +535,9 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             @compositionstart="composing = true"
             @compositionend="composing = false"
           />
-          <ModelControls :tab="tab" :compact="narrow && !expanded" :tight="busy" />
+          <ModelControls :tab="tab" />
           <!-- The phone buttons already have 3px transparent edges on each side. -->
-          <div class="col-start-4 row-start-2 flex items-center max-md:-ml-1 md:gap-1">
+          <div class="col-start-4 row-start-2 flex items-center md:gap-1.5">
             <button
               v-if="busy"
               class="flex shrink-0 items-center justify-center transition-colors"

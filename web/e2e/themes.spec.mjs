@@ -160,9 +160,16 @@ test('every theme: the main screen', async () => {
     await useTheme(page, id)
     const look = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement)
-      return { bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(), scroll: s.getPropertyValue('--mg-scroll').trim() }
+      const cap = document.querySelector('[data-testid="project-button"] svg path, [data-testid="project-setup"] svg path')
+      const accent = document.createElement('span').style
+      accent.color = s.getPropertyValue('--mg-accent').trim()
+      return {
+        bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(),
+        scroll: s.getPropertyValue('--mg-scroll').trim(), cap: getComputedStyle(cap).fill, accent: accent.color,
+      }
     })
     assert.ok(look.hl && look.scroll, id + ' tokens')
+    assert.equal(look.cap, look.accent, id + ' project logo follows the palette')
     backgrounds.add(look.bg)
     await shot(page, 'theme-' + id)
   }

@@ -89,7 +89,6 @@ func (v *renderer) field(m map[string]any, key, label string) {
 	}
 }
 
-var copyMap = tooldata.CopyMap
 var decodeJSON = tooldata.DecodeJSON
 var decodeMap = tooldata.DecodeMap
 var stringField = tooldata.StringField
@@ -101,8 +100,7 @@ func (v *renderer) scalar(value any) string {
 }
 
 // Invocation parameters already shown as source are omitted exactly once.
-func (v *renderer) parameters(args map[string]any, source string, keys ...string) {
-	params := copyMap(args)
+func (v *renderer) parameters(params map[string]any, source string, keys ...string) {
 	for _, key := range keys {
 		if value, ok := params[key].(string); ok && value == source {
 			delete(params, key)

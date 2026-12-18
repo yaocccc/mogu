@@ -14,14 +14,11 @@ import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
 
 /**
- * One trigger summarizes the model, thinking level and speed. Drafts and
+ * One trigger summarizes the backend, model, thinking level and speed. Drafts and
  * sessions without a running Pi show the model they will
  * use (models.preview); staged choices win until the first send.
  */
-// compact: the phone's one-row composer. The name stays on one line and
-// ellipsizes; on the narrowest phones a running session (Stop takes room)
-// also folds the thinking level. Focus or the button shows everything.
-const props = defineProps<{ tab: Tab | null; compact?: boolean; tight?: boolean }>()
+const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => tabMeta(props.tab))
 const online = computed(() => isOnline(props.tab, meta.value?.phase))
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
@@ -43,13 +40,22 @@ const selected = computed(() => selectedModelRoute(props.tab))
 const next = computed(() => nextRoute(props.tab))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
+const backend = computed(() => {
+  const route = selected.value
+  if (route) return oneLine(route.backendName) || oneLine(route.backendId)
+  // An imported model can be visible before its route catalog arrives.
+  // Never associate a different next-turn selection with the session owner.
+  const m = meta.value
+  if (!m?.source || m.source === 'mixed' || (next.value.routeId && next.value.routeId !== m.activeRoute)) return ''
+  return oneLine(routes.value.find(r => r.backendId === m.source)?.backendName) || oneLine(m.source)
+})
 const currentLabel = computed(() => {
   const m = meta.value
   if (!m?.activeRoute || !next.value.routeId) return ''
   const level = oneLine(m.thinking)
   if (!switched.value) return next.value.thinking && level !== next.value.thinking ? level : ''
   const r = routes.value.find(r => r.routeId === m.activeRoute)
-  return [r ? oneLine(r.backendName) : oneLine(m.source), oneLine(r?.model), level].filter(Boolean).join(' · ')
+  return [oneLine(r?.backendName) || oneLine(r?.backendId) || oneLine(m.source), oneLine(r?.model), level].filter(Boolean).join(' · ')
 })
 const modelId = computed(() => {
   if (!routed()) return oneLine(shown.value.model?.id)
@@ -71,7 +77,7 @@ const thinking = computed(() => {
   return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
 })
 const selection = computed(() => [
-  oneLine(selected.value?.backendName || selected.value?.backendId), modelId.value,
+  backend.value, modelId.value,
   oneLine(thinking.value), multiplier.value,
 ].filter(Boolean).join(' · '))
 const details = computed(() => currentLabel.value
@@ -118,7 +124,7 @@ function closed() {
     <template #trigger>
       <button
         type="button"
-        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2.5 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:justify-center max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-1.5 max-md:py-0.5 max-md:text-caption"
+        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2.5 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:flex-wrap max-md:justify-center max-md:gap-y-0 max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-3 max-md:py-0.5 max-md:text-caption"
         :class="open && 'bg-hover text-fg'"
         :disabled="readOnly"
         :title="details"
@@ -127,11 +133,12 @@ function closed() {
         data-testid="model-button"
         @click="toggle"
       >
+        <span v-if="backend" class="max-w-full shrink-0 wrap-anywhere text-left text-muted md:max-w-[42%]" data-testid="model-backend">{{ backend }}</span>
         <span v-if="bolts" class="flex shrink-0 -space-x-1 text-accent" data-testid="model-fast">
           <Icon v-for="i in bolts" :key="i" name="bolt" :size="12" :stroke="2.4" class="fill-current max-md:size-2.5" />
         </span>
-        <span class="min-w-0 text-left font-normal text-fg" :class="compact ? 'truncate' : 'wrap-anywhere'" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
-        <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" :class="compact && tight && 'max-[359px]:hidden'" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
+        <span class="min-w-0 wrap-anywhere text-left font-normal text-fg" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
+        <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
       </button>
     </template>
     <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :comparison="currentLabel ? details : ''" :thinking="thinking" :fast="fast" @close="closed" />

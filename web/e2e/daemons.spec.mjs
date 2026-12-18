@@ -119,7 +119,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   const group = await controls.getByTestId('skeleton-title').boundingBox()
   assert.equal(group.height, 40)
   const box = await shell.getByTestId('composer-skeleton').boundingBox()
-  assert.equal(box.height, 46)
+  assert.equal(box.height, 90, 'the skeleton reserves both rows of the phone composer')
   assert.equal(await body.evaluate(el => getComputedStyle(el).paddingTop), '56px')
   console.log('phone skeleton', await shot(page, 'workspace-skeleton-phone'))
   await rejoin()

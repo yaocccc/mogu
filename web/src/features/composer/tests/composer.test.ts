@@ -405,6 +405,27 @@ describe('running sessions', () => {
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
   })
 
+  it('does not reattach an image already present in history when the legacy reply is lost', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'image-only')
+    const image = { mimeType: 'image/png', data: 'AAAA' }
+    const first = { ...image, id: 'first', name: 'a.png', size: 3 }
+    const later = { ...first, id: 'later' }
+    env.state.updateImages(tab, [first])
+    const result = env.actions.submit(tab, '')
+    await flush()
+    env.store.setDraft(tab.id, 'new text')
+    env.state.updateImages(tab, [first, later])
+    env.sock().event('session.patch', { session: tab.session, revision: 2, items: {
+      start: 0, items: [{ id: 'u', role: 'user', text: '[image1]', images: [image] }],
+    } })
+    await flush()
+    env.sock().drop()
+    expect(await result).toBe(false)
+    expect(env.state.attachmentsOf(tab.id)).toEqual([later])
+    expect(tab.draft).toBe('new text')
+  })
+
   function delayedPick(w: VueWrapper) {
     const bytes = new Uint8Array([0xff, 0xd8, 0xff])
     const file = new File([bytes], 'picked.jpg', { type: 'image/jpeg' })
@@ -946,6 +967,31 @@ describe('completion', () => {
     expect((await env.reply(Methods.FSFiles, { files: ['f1'] })).params).toMatchObject({ query: 'f1' })
   })
 
+  it('keeps a pending @ query in the composer until the user can select or dismiss it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = await liveTab(env, 'files')
+    const w = mountComposer(env, tab)
+    await type(w, '@a')
+    vi.advanceTimersByTime(130)
+    await flush()
+    await env.reply(Methods.FSFiles, { files: Array(50).fill('alpha.go') })
+    await type(w, '@az')
+    const area = w.get('textarea')
+    for (const key of ['Tab', 'Enter']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      area.element.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    await flush()
+    expect(tab.draft).toBe('@az')
+    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    await area.trigger('keydown', { key: 'Escape' })
+    await area.trigger('keydown', { key: 'Enter' })
+    await flush()
+    expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ text: '@az' })
+  })
+
   it('does not cache a failed @ answer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const env = await setup()
@@ -992,6 +1038,7 @@ describe('session.editor and the model panel', () => {
     const model = {routeId:'pi',model:'m',backendId:'pi',backendName:'Pi',available:true,thinking:['low','high']}
     const catalog = {routes:[model,{...model,routeId:'cx',backendId:'cx',backendName:'Codex'}]}
     await env.reply(Methods.SessionModels,catalog)
+    expect(w.get('[data-testid=model-backend]').text()).toBe('Pi')
     await w.get('[data-testid=model-button]').trigger('click')
     await env.reply(Methods.SessionModels,catalog)
     click('[data-filter="cx"]')
@@ -1000,6 +1047,9 @@ describe('session.editor and the model panel', () => {
     await flush()
     expect(w.get('[data-testid=model-name]').text()).toBe('m')
     const trigger = w.get('[data-testid=model-button]')
+    expect(trigger.get('[data-testid=model-backend]').text()).toBe('Codex')
+    expect(trigger.text()).not.toContain('Pi')
+    expect(trigger.attributes('aria-label')).toContain(trigger.attributes('title'))
     expect(trigger.attributes('title')).toContain('Codex · m')
     expect(trigger.attributes('title')).toContain('Pi · m')
     await trigger.trigger('click')
@@ -1105,6 +1155,7 @@ describe('session.editor and the model panel', () => {
     const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low', models: [{ id: 'p1', provider: 'test', levels: ['off', 'low'] }, { id: 'p2', provider: 'test' }] }
     await env.reply(Methods.ModelsPreview, preview)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p1')
+    expect(w.find('[data-testid="model-backend"]').exists()).toBe(false)
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
     env.state.openPanel(tab)
     await flush()
@@ -1147,6 +1198,23 @@ describe('session.editor and the model panel', () => {
 })
 
 describe('route panel', () => {
+  it('shows the sanitized backend first, even on a single-backend draft', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const w = mount(env.ModelControls, { props: { tab } })
+    wrappers.push(w)
+    const button = w.get('[data-testid=model-button]')
+    expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
+    const model = { routeId: 'r', backendId: 'cx', backendName: '\x1b[31mTeam\nCodex\x1b[m', model: 'm', provider: 'other', available: true }
+    await env.reply(Methods.ModelsPreview, { routes: [model], defaultRoute: 'r' })
+    const label = button.get('[data-testid=model-backend]')
+    expect(label.text()).toBe('Team Codex')
+    expect(button.element.firstElementChild).toBe(label.element)
+    expect(button.attributes('aria-label')).toContain('Team Codex · m')
+    expect(label.classes()).toContain('wrap-anywhere')
+  })
+
   it('labels inherited speed and only offers the tiers in the Codex catalog', async () => {
     const env = await setup()
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
@@ -1270,6 +1338,7 @@ describe('route panel', () => {
     const model = { routeId: 'r', provider: 'codex', model: 'test', backendId: 'cx', available: true, speeds: ['normal','fast','ultrafast'] }
     const catalog = { routes: [model], models: [], current: {} }
     await env.reply(Methods.SessionModels, catalog)
+    expect(w.get('[data-testid=model-backend]').text()).toBe('cx')
     await w.get('[data-testid="model-button"]').trigger('click')
     await env.reply(Methods.SessionModels, catalog)
     click('[data-speed="fast"]')
@@ -1353,6 +1422,9 @@ describe('route panel', () => {
     const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
     await env.reply(Methods.ModelsPreview, { routes: [codex, pi], defaultRoute: codex.routeId, thinking: 'low' })
     await w.get('[data-testid="model-button"]').trigger('click')
+    const trigger = w.get('[data-testid="model-button"]')
+    expect(trigger.element.firstElementChild).toBe(trigger.get('[data-testid="model-backend"]').element)
+    expect(trigger.get('[data-testid="model-backend"]').text()).toBe('Codex')
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('x2.5')
     const selected = (selector: string) => document.querySelector(selector + ' [aria-pressed="true"]')!
@@ -1374,6 +1446,7 @@ describe('route panel', () => {
     slide(0); await flush()
     click('[data-filter="pi"]'); await flush(); click('[data-backend="pi"]'); await flush()
     await w.get('[data-testid="model-button"]').trigger('click')
+    expect(trigger.get('[data-testid="model-backend"]').text()).toBe('Pi')
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
     expect(w.find('[data-testid="model-fast"]').exists()).toBe(false)
     expect(tab.staged.thinking).toBe('high')

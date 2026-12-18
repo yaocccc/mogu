@@ -16,7 +16,7 @@ const loading = computed(() => text.value === '[loading]')
 
 <template>
   <span
-    data-display-marker class="inline-flex min-w-3.5 shrink-0 justify-center whitespace-nowrap"
+    data-display-marker class="inline-flex min-w-4 shrink-0 justify-center whitespace-nowrap"
     :data-display-loading="loading || undefined"
     :role="row.markerLabel ? 'img' : undefined" :title="row.markerLabel || undefined" :aria-label="row.markerLabel || undefined"
   ><Spinner v-if="loading" class="self-center" /><PluginSpans v-else :text="text" :spans="row.marker" /></span>

@@ -362,8 +362,8 @@ describe('resolved tool displays', () => {
     expect(hint.element.parentElement).toBe(title.element.parentElement)
     const spacing = [...hint.element.parentElement!.classList]
     expect(spacing.filter(c => c.startsWith('gap-'))).toEqual(['gap-x-[1ch]'])
-    expect(spacing).toContain('@sm:mr-[calc(3ch-0.5rem)]')
-    expect(hint.classes()).toContain('@max-sm:hidden')
+    expect(spacing).toContain('@md:mr-[calc(3ch-0.5rem)]')
+    expect(hint.classes()).toContain('@max-md:hidden')
     expect(hint.classes().some(c => c.startsWith('ml-'))).toBe(false)
     // Only a gap separates the title from the hint; the meta, dot and timer are dim.
     expect(hint.find('[aria-hidden="true"]').exists()).toBe(false)
@@ -432,8 +432,8 @@ describe('resolved tool displays', () => {
     }
     expect(marker(4).exists()).toBe(false)
     expect(card.get('[data-subsession-task="4"]').text()).toBe('[loading]Open sub-session')
-    // Every marker box has the spinner's minimum width, so a finished glyph keeps the title in place.
-    for (const task of [1, 2, 3, 5]) expect(marker(task).classes()).toEqual(expect.arrayContaining(['inline-flex', 'min-w-3.5', 'justify-center', 'shrink-0']))
+    // Every marker reserves the same column as the tool status, so a finished glyph keeps the title in place.
+    for (const task of [1, 2, 3, 5]) expect(marker(task).classes()).toEqual(expect.arrayContaining(['inline-flex', 'min-w-4', 'justify-center', 'shrink-0']))
     // Finishing swaps the spinner for the glyph in the same box; nothing keeps turning.
     const done = rows.map(r => ({ ...r, marker: [{ text: '✓', tone: 'success' }], markerLabel: 'completed' }))
     await card.setProps({ item: { ...item, hasResult: true, display: display(done) } })
@@ -441,7 +441,7 @@ describe('resolved tool displays', () => {
       expect(marker(task).text()).toBe('✓')
       expect(marker(task).attributes('aria-label')).toBe('completed')
       expect(marker(task).attributes('data-display-loading')).toBeUndefined()
-      expect(marker(task).classes()).toContain('min-w-3.5')
+      expect(marker(task).classes()).toContain('min-w-4')
     }
     expect(card.find('[data-display-marker] svg').exists()).toBe(false)
     expect(card.find('.animate-spin').exists()).toBe(false)

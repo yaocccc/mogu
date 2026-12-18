@@ -308,3 +308,41 @@ func TestCompletionAtSlashStart(t *testing.T) {
 		require.That(t, !tb.comp.visible())
 	}
 }
+
+func TestFileCompletionNeverAcceptsPreviousPageWhileWaiting(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue("@a")
+	m.updateCompletion(tb)
+	files := make([]string, fileLimit)
+	files[0] = "alpha.go"
+	r := request{method: proto.MethodFSFiles, tab: tb.id, session: "a", version: tb.comp.version}
+	m.filesReady(r, proto.FSFilesResult{Files: files, Fuzzy: true})
+	require.That(t, len(tb.comp.items) == fileLimit)
+	m.update(key('z')) // leave the replacement request in debounce
+	require.That(t, tb.comp.waiting && len(tb.comp.items) == 0, "old page remained selectable")
+	m.acceptCompletion(tb) // mouse over the loading row
+	press(t, m, key(tea.KeyTab), key(tea.KeyEnter))
+	require.That(t, tb.editor.Value() == "@az" && !m.sideFocus && !tb.sending, "pending completion modified or submitted the draft")
+	noRequest(t, d)
+	r.version = tb.comp.version
+	m.failed(r, tb, &proto.Error{Code: proto.CodeBusy})
+	require.That(t, !tb.comp.visible() && tb.editor.Value() == "@az")
+}
+
+func TestFileCompletionIsBoundToDraftDirectory(t *testing.T) {
+	m, _ := modelFixture(t)
+	drain(t, m, m.newDraft())
+	tb := m.cur
+	tb.editor.SetValue("@a")
+	m.updateCompletion(tb)
+	m.filesReady(request{tab: tb.id, version: tb.comp.version}, proto.FSFilesResult{Files: []string{"alpha.go"}})
+	require.That(t, tb.comp.visible())
+	m.setDraftCwd("/another")
+	m.acceptCompletion(tb)
+	require.That(t, tb.editor.Value() == "@a" && !tb.comp.visible(), "old project's candidate was accepted")
+
+	tb.logicalID = "opening-codex"
+	tb.opening = true
+	require.That(t, m.updateCompletion(tb) == nil && !tb.comp.visible(), "searched a saved session as a draft")
+}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+var diffCounts = tooldata.DiffCounts
 var visualJSON = tooldata.DecodeJSON
 var visualMap = tooldata.DecodeMap
 var visualString = tooldata.StringField
@@ -55,10 +55,13 @@ type toolVisual struct {
 func (v *toolVisual) line(text, color string) {
 	v.rows = append(v.rows, visualWrap(paint(Clean(text), color), v.width)...)
 }
-func (v *toolVisual) heading(s string) {
+func (v *toolVisual) gap() {
 	if len(v.rows) > 0 && v.rows[len(v.rows)-1] != "" {
 		v.rows = append(v.rows, "")
 	}
+}
+func (v *toolVisual) heading(s string) {
+	v.gap()
 	v.line(s, v.theme.Muted)
 }
 func (v *toolVisual) source(s, path, language string, start int) {
@@ -138,7 +141,7 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 }
 
 func (v *toolVisual) output(text string) {
-	if value, ok := visualJSON([]byte(text)); ok {
+	if value, ok := tooldata.DecodeText(text); ok {
 		v.structured(value, 0, "")
 	} else {
 		v.literal(text)
@@ -168,35 +171,13 @@ func (v *toolVisual) resultBody(item view.Item) {
 	}
 }
 
-// section decodes a fresh map; dropping fields here never mutates saved payloads.
-func (v *toolVisual) section(raw json.RawMessage, metadata bool) {
-	title, invalid := "Parameters", "Parameters unavailable · incomplete or invalid payload"
-	if metadata {
-		title, invalid = "Metadata", "Result metadata unavailable · invalid payload"
-	}
-	value, ok := visualJSON(raw)
-	if !ok {
+func (v *toolVisual) section(title, invalid string, value any, valid bool) {
+	if !valid {
 		v.heading(invalid)
-		return
+	} else if m, object := value.(map[string]any); value != nil && (!object || len(m) > 0) {
+		v.heading(title)
+		v.structured(value, 0, "")
 	}
-	if value == nil {
-		return
-	}
-	if m, ok := value.(map[string]any); ok {
-		if metadata {
-			trunc, _ := m["truncation"].(map[string]any)
-			delete(trunc, "content")
-		} else {
-			delete(m, "command")
-			delete(m, "cmd")
-			delete(m, "script")
-		}
-		if len(m) == 0 {
-			return
-		}
-	}
-	v.heading(title)
-	v.structured(value, 0, "")
 }
 
 // toolDetailRows renders saved payloads only. No preview reads or executes files.
@@ -206,7 +187,6 @@ func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 		return nil
 	}
 	name := visualName(item.ToolName)
-	v := &toolVisual{theme: theme, width: width}
 	switch name {
 	case "read":
 		return readDetailRows(item, theme, width)
@@ -219,23 +199,28 @@ func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 	case "edit", "write":
 		return changeDiffRows(item, theme, width)
 	case "shell", "powershell":
-		args := visualMap(item.Arguments)
-		command := visualString(args, "command", "cmd", "script")
-		if command != "" {
+		v := toolVisual{theme: theme, width: width}
+		value, valid := visualJSON(item.Arguments)
+		args, _ := value.(map[string]any)
+		if command := visualString(args, "command", "cmd", "script"); command != "" {
 			v.heading("Command")
-			language := Variant(name == "powershell", "powershell", "bash")
-			v.source(command, "", language, 1)
+			v.source(command, "", Variant(name == "powershell", "powershell", "bash"), 1)
 		}
-		v.section(item.Arguments, false)
+		// These decoded maps belong to this call only.
+		delete(args, "command")
+		delete(args, "cmd")
+		delete(args, "script")
+		v.section("Parameters", "Parameters unavailable · incomplete or invalid payload", value, valid)
 		v.result(item)
+		details, valid := visualJSON(item.Details)
+		m, _ := details.(map[string]any)
+		trunc, _ := m["truncation"].(map[string]any)
+		delete(trunc, "content")
+		v.section("Metadata", "Result metadata unavailable · invalid payload", details, valid)
+		return v.rows
 	default:
 		return genericToolRows(item, theme, width)
 	}
-	v.section(item.Details, true)
-	if len(v.rows) == 0 {
-		v.line("No displayable result", visualDim(theme))
-	}
-	return v.rows
 }
 
 // toolPreview is a plain, compact description. It never includes object JSON;
@@ -244,7 +229,8 @@ func toolPreview(item view.Item) string {
 	if item.ToolSummary {
 		return item.ToolHint
 	}
-	if visualName(item.ToolName) == "filechange" {
+	name := visualName(item.ToolName)
+	if name == "filechange" {
 		if files := tooldata.FileChanges(item.Arguments); len(files) > 0 {
 			path := oneLine(files[0].Path)
 			if len(files) > 1 {
@@ -255,33 +241,28 @@ func toolPreview(item view.Item) string {
 		return oneLine(item.Text)
 	}
 	args := visualMap(item.Arguments)
-	details := visualMap(item.Details)
 	target := visualString(args, "path", "file_path", "filePath", "filename", "command", "cmd", "query", "pattern", "url", "code")
-	name := visualName(item.ToolName)
 	var summary string
-	if name == "edit" {
-		if diff := visualString(details, "diff", "patch"); diff != "" {
+	switch {
+	case item.Error: // Show the error instead of the requested change.
+	case name == "edit":
+		if diff := visualString(visualMap(item.Details), "diff", "patch"); diff != "" {
 			a, d := diffCounts(diff)
 			summary = fmt.Sprintf("+%d / −%d", a, d)
 		} else if edits := tooldata.EditArguments(args); len(edits) > 0 {
 			summary = fmt.Sprintf("%d replacement(s)", len(edits))
 		}
-	}
-	if name == "write" {
+	case name == "write":
 		if content, ok := args["content"].(string); ok {
 			summary = fmt.Sprintf("%d lines · %d bytes", tooldata.SourceLineCount(content), len(content))
 		}
-	}
-	if name == "read" {
+	case name == "read":
 		if offset := visualInt(args, "offset", 0); offset > 0 {
 			summary = fmt.Sprintf("from line %d", offset)
 		}
 	}
-	if item.Error {
-		summary = "" // a failed write/edit must show its error, not the requested change
-	}
 	if summary == "" && item.Text != "" && (!item.Error || strings.TrimSpace(Clean(item.Text)) != "") {
-		if obj, ok := visualJSON([]byte(item.Text)); ok {
+		if obj, ok := tooldata.DecodeText(item.Text); ok {
 			summary = resultSynopsis(obj)
 		} else {
 			text := strings.TrimSpace(Clean(item.Text))
@@ -312,15 +293,6 @@ func toolPreview(item view.Item) string {
 }
 
 const genericOutputRows = 8
-
-func genericTool(name string) bool {
-	switch visualName(name) {
-	case "read", "bash", "shell", "powershell", "edit", "write", "filechange", "codemode":
-		return false
-	default:
-		return true
-	}
-}
 
 func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 	var rows []string
@@ -421,12 +393,8 @@ const bashOutputRows = 8
 func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	width = max(1, width)
 	v := toolVisual{theme: theme, width: width}
-	args := visualMap(item.Arguments)
-	gap := func() {
-		if len(v.rows) > 0 && v.rows[len(v.rows)-1] != "" {
-			v.rows = append(v.rows, "")
-		}
-	}
+	value, valid := visualJSON(item.Arguments)
+	args, _ := value.(map[string]any)
 	var parameters []string
 	for _, key := range tooldata.Keys(args) {
 		if key != "command" && key != "cmd" && key != "script" {
@@ -448,13 +416,11 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	for _, line := range commandRows {
 		v.rows = append(v.rows, visualWrap(line, width)...)
 	}
-	if len(item.Arguments) > 0 {
-		if _, ok := visualJSON(item.Arguments); !ok {
-			gap()
-			v.line("Parameters unavailable · incomplete or invalid payload", theme.Warning)
-		}
+	if !valid {
+		v.gap()
+		v.line("Parameters unavailable · incomplete or invalid payload", theme.Warning)
 	}
-	gap()
+	v.gap()
 	output := cleanCode(item.Text)
 	if strings.TrimSpace(output) == "" {
 		v.line(tr(theme, "(no output)", "（无输出）"), visualDim(theme))
@@ -484,7 +450,7 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	// Preserve useful saved exit/truncation metadata without a section heading.
 	details := visualMap(item.Details)
 	if len(details) > 0 {
-		gap()
+		v.gap()
 		for _, key := range tooldata.Keys(details) {
 			v.structured(details[key], 0, key)
 		}
@@ -547,15 +513,21 @@ func (v *toolVisual) table(items []any, indent string) bool {
 		return false
 	}
 	keys := tooldata.Keys(first)
-	// Preserve attachment redaction and source-code-specific rendering.
-	if slices.ContainsFunc(keys, func(k string) bool { return k == "data" || k == "code" || k == "command" || k == "content" }) {
-		return false
-	}
+	remaining := v.width - ansi.StringWidth(indent) - (len(keys)-1)*3
 	widths := make([]int, len(keys))
 	headers := make([]string, len(keys))
 	for i, k := range keys {
+		// Preserve attachment redaction and source-code-specific rendering.
+		switch k {
+		case "data", "code", "command", "content":
+			return false
+		}
 		headers[i] = oneLine(visualLabel(k))
 		widths[i] = ansi.StringWidth(headers[i])
+		remaining -= widths[i]
+	}
+	if remaining < 0 {
+		return false
 	}
 	rows := make([][]string, len(items))
 	for i, item := range items {
@@ -578,29 +550,26 @@ func (v *toolVisual) table(items []any, indent string) bool {
 				}
 			}
 			rows[i][j] = oneLine(visualScalar(value))
-			widths[j] = max(widths[j], ansi.StringWidth(rows[i][j]))
+			if w := ansi.StringWidth(rows[i][j]); w > widths[j] {
+				remaining -= w - widths[j]
+				if remaining < 0 {
+					return false
+				}
+				widths[j] = w
+			}
 		}
-	}
-	total := ansi.StringWidth(indent) + (len(keys)-1)*3
-	for _, w := range widths {
-		total += w
-	}
-	if total > v.width {
-		return false
 	}
 	renderRow := func(cells []string) string {
-		parts := make([]string, len(cells))
 		for i, cell := range cells {
-			parts[i] = cell + strings.Repeat(" ", widths[i]-ansi.StringWidth(cell))
+			cells[i] += strings.Repeat(" ", widths[i]-ansi.StringWidth(cell))
 		}
-		return indent + strings.Join(parts, " │ ")
+		return indent + strings.Join(cells, " │ ")
 	}
 	v.line(renderRow(headers), v.theme.Accent)
-	rules := make([]string, len(keys))
 	for i, w := range widths {
-		rules[i] = strings.Repeat("─", w)
+		headers[i] = strings.Repeat("─", w)
 	}
-	v.line(indent+strings.Join(rules, "─┼─"), v.theme.Muted)
+	v.line(indent+strings.Join(headers, "─┼─"), v.theme.Muted)
 	for _, row := range rows {
 		v.line(renderRow(row), v.theme.Text)
 	}
@@ -619,12 +588,9 @@ func resultSynopsis(value any) string {
 			return s
 		}
 		keys := tooldata.Keys(x)
-		parts := make([]string, 0, 3)
-		for _, key := range keys {
+		parts := make([]string, 0, 4)
+		for _, key := range keys[:min(3, len(keys))] {
 			parts = append(parts, visualLabel(key)+": "+fieldSynopsis(x[key]))
-			if len(parts) == 3 {
-				break
-			}
 		}
 		if len(parts) == 0 {
 			return "empty object"
@@ -664,7 +630,7 @@ func codemodeArgs(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	value, ok := visualJSON([]byte(raw))
+	value, ok := tooldata.DecodeText(raw)
 	if !ok {
 		if strings.HasPrefix(strings.TrimSpace(raw), "{") || strings.HasPrefix(strings.TrimSpace(raw), "[") {
 			return "parameters (incomplete preview)"

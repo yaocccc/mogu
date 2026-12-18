@@ -624,8 +624,10 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 - **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。只有连接显式订阅或已启用插件订阅时 daemon 才轮询；官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键（与插件看到的 `plan.item` 及 `plugins.setUsageSource` 使用的值相同）；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
 - **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
-- **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（`@文件` 补全：按 `session`，或 `session` 为空时按草稿的 `cwd`，不会启动 Pi；可选 `fuzzy:true` 请求大小写不敏感的有序子序列匹配，文件名优先，支持的 daemon 在结果中回显 `fuzzy:true`，否则按大小写不敏感的路径子串匹配）、`fs.git`（工作区摘要）。
-  文件补全支持工作目录本身是符号链接，不递归进入其内部的链接。同一连接的并发模糊查询可共用一次遍历。搜索过载时可能返回 `busy`，客户端只应显示对应标签最新输入的结果。
+- **daemon 主机辅助功能**还包括 `models.preview` 和 `fs.dirs`（目录补全）。
+- **Git 工作区**使用 `fs.git` 按目录查询，不需要会话。默认只返回轻量状态。请求 `withLines:true` 可获得 Dashboard 统计，同一目录的查询可共享两秒内的缓存。状态列表被截断时（`truncated:true`），改动文件数只是下限。仅当 `linesKnown:true` 时，才可把省略的增删行数按零处理。行数合计已暂存和未暂存的文本差异，排除未跟踪文件和子模块。
+- **文件补全**使用 `fs.files`。传入 `session` 使用会话工作目录，草稿将其留空并指定 `cwd`。查询不会启动 Pi。路径相对于搜索根目录，目录名以 `/` 结尾。默认按路径子串匹配，忽略大小写。请求并收到 `fuzzy:true` 时按有序子序列匹配，忽略大小写，文件名优先。未回显时仍按子串匹配处理。
+  当前 daemon 最多检查 20,000 个条目。非空模糊查询先排序再截取，空查询保留遍历顺序。`limit` 非正或省略时返回最多 80 项，正数上限为 2,000。结果达到上限时，继续输入应重新查询。工作目录本身可以是符号链接，遍历时不进入其内部的符号链接。同一连接、同一根目录的并发非空模糊查询可共用一次遍历。过载时可能返回 `busy`。客户端只应显示对应标签最新输入的结果。
 - **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
 
 客户端用不到的可以全部忽略。只想发送消息的脚本完全可以跳过这些。

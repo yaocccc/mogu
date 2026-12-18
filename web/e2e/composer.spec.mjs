@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, env, multilineOffset, pairedInto, pairPage, pickWidth, send, sendSettled, shot } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, send, sendSettled, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -134,6 +134,8 @@ test('completion, model panel, steering and stopping', async () => {
     return [r.left, r.right]
   }))
   assert.ok(Math.abs(edges[0][0] - edges[1][0]) <= 1 && Math.abs(edges[0][1] - edges[1][1]) <= 1, 'columns differ: ' + JSON.stringify(edges))
+  const [model, stop, submit] = await Promise.all(['model-button', 'stop', 'send'].map(id => page.getByTestId(id).boundingBox()))
+  assert.deepEqual([stop.x - model.x - model.width, submit.x - stop.x - stop.width], [6, 6], 'desktop action gaps')
   assert.equal(await page.getByTestId('tab-state').count(), 0)
   assert.equal(await page.getByTestId('footer-hint').count(), 0)
   const working = await shot(page, 'composer-working')
@@ -218,8 +220,7 @@ async function assertRoundCorners(page) {
     return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]
   }))
   for (const radii of corners) assert.ok(radii.every(r => r === radii[0]))
-  // The composer keeps the one-line box's real corners (half of 46px),
-  // never a larger radius that a taller box would show; bubbles stay round.
+  // The composer keeps the same corners at every height; bubbles stay round.
   assert.deepEqual(corners[0], Array(4).fill('23px'))
   assert.ok(parseFloat(corners[1][0]) >= 25)
 }
@@ -242,7 +243,7 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   const draft = page.getByTestId('composer-input')
   assert.equal(await draft.getAttribute('placeholder'), 'Send a message')
   const height = (await box.boundingBox()).height
-  assert.equal(height, 46)
+  assert.equal(height, 50)
   await draft.fill('first line')
   assert.equal((await box.boundingBox()).height, height)
   const anchor = await page.getByTestId('send').boundingBox()
@@ -255,10 +256,10 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   assert.equal((await page.getByTestId('send').boundingBox()).y, anchor.y)
   await draft.fill('wrapped words '.repeat(24))
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientHeight >= 72)
-  assert.ok(Math.abs(await multilineOffset(page)) <= 1, 'wrapped text aligns with the image icon')
+  await assertExpandedInsets(page, 19, 9)
   await shot(page, 'composer-wrapped')
   await draft.fill('short')
-  await page.waitForFunction(() => document.querySelector('[data-testid="composer-box"]').clientHeight === 44)
+  await page.waitForFunction(h => document.querySelector('[data-testid="composer-box"]').offsetHeight === h, height)
   await draft.fill('')
   await draft.blur()
   assert.equal((await box.boundingBox()).height, height)
@@ -267,8 +268,9 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
     ['attach', 'composer-input', 'model-button', 'send'].map(id => box.getByTestId(id).boundingBox()))
   assert.ok(attach.x + attach.width <= input.x && input.x + input.width <= model.x && model.x + model.width <= sendButton.x)
   const caretStart = input.x + await draft.evaluate(el => parseFloat(getComputedStyle(el).paddingLeft))
-  assert.equal(caretStart - (attach.x + attach.width), 4)
-  assert.ok(attach.x - (await box.boundingBox()).x <= 5, 'compact left inset including border')
+  assert.equal(caretStart - (attach.x + attach.width), 6)
+  assert.equal(attach.x - (await box.boundingBox()).x, 9, 'compact left inset including border')
+  assert.equal(sendButton.x - model.x - model.width, 6, 'model and Send gap')
   assert.equal(await box.locator('button').count(), 3)
   assert.equal(await footer(page).getByTestId('model-thinking').count(), 1)
   assert.equal(await page.getByTestId('footer-hint').count(), 0)
@@ -353,6 +355,10 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     assert.equal(await bolts.count(), 1)
     const bolt = await bolts.first().boundingBox()
     assert.equal(bolt.width, 12)
+    const backend = footer(page).getByTestId('model-backend')
+    assert.equal(await backend.innerText(), 'Codex')
+    const label = await backend.boundingBox()
+    assert.ok(label.width > 0 && label.x + label.width <= bolt.x)
     assert.doesNotMatch(await footer(page).innerText(), /·/)
     const color = id => page.getByTestId(id).evaluate(el => getComputedStyle(el).color)
     assert.notEqual(await color('model-name'), await color('model-thinking'))
@@ -408,21 +414,18 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
     for (const width of [1280, 390, 320, 960]) {
       await page.setViewportSize({ width, height: 800 })
       if (width < 768) {
-        // An unfocused phone composer stays one row: the name ellipsizes and
-        // the model stays reachable. Focus shows the full name below.
+        // Long model names stay readable in the toolbar even when the editor loses focus.
         await page.evaluate(() => document.activeElement?.blur())
-        await page.waitForFunction(() => document.querySelector('[data-testid="composer-box"]').offsetHeight === 46)
-        const name = page.getByTestId('model-name')
-        assert.ok(await name.evaluate(el => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth > el.clientWidth), 'ellipsized at ' + width)
-        assert.ok(await footer(page).isVisible())
+        await page.getByTestId('composer-status').waitFor({ state: 'detached' })
+        assert.ok(await page.getByTestId('model-name').evaluate(el => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight)), 'wrapped at ' + width)
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scroll at ' + width)
-        await page.getByTestId('composer-input').focus()
       }
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientWidth >= 96)
+      assert.equal(await page.getByTestId('model-backend').innerText(), 'Codex')
       assert.equal(await page.getByTestId('model-name').innerText(), model)
       assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
       assert.equal(await footer(page).locator('svg').count(), 2)
-      const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-name', 'model-thinking', 'send'].every(id => {
+      const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-backend', 'model-name', 'model-thinking', 'send'].every(id => {
         const el = document.querySelector('[data-testid="' + id + '"]')
         const r = el.getBoundingClientRect()
         return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
@@ -431,6 +434,35 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
       await shot(page, 'composer-full-model-' + width)
     }
   } finally { await context.close() }
+})
+
+test('320px: a long backend and speed icons leave room for the model beside Stop', async t => {
+  const { context, page } = await site.open({ width: 320, height: 420 }, { routeRPC: () => ({
+    request(f) {
+      if (f.method === 'fast.get') return { id: f.id, result: { level: 'ultrafast', levels: ['normal', 'fast', 'ultrafast'] } }
+    },
+    response(f) {
+      if (!f.result?.routes) return
+      for (const route of f.result.routes) Object.assign(route, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
+      return f
+    },
+  }) })
+  t.after(() => context.close())
+  await send(page, '/mogu-slow')
+  await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  await modelIs(page, 'fixture-model', 'medium')
+  assert.equal(await page.getByTestId('model-backend').innerText(), 'Codex 工作帐号')
+  assert.equal(await page.getByTestId('model-fast').locator('svg').count(), 2)
+  const name = await page.getByTestId('model-name').evaluate(el => ({
+    fits: el.clientWidth > 0 && el.scrollWidth <= el.clientWidth,
+    lines: el.clientHeight / parseFloat(getComputedStyle(el).lineHeight),
+  }))
+  const button = await footer(page).boundingBox()
+  const stop = await page.getByTestId('stop').boundingBox()
+  assert.ok(name.fits && name.lines <= 2, JSON.stringify(name))
+  assert.ok(button.x + button.width <= stop.x)
+  await page.getByTestId('stop').click()
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
 })
 
 function snapshotOrPatchMeta(f) {

@@ -35,8 +35,7 @@ const (
 	actDashGit         = "dashboard-git"
 	dashboardWelcomeID = "welcome"
 	dashboardRestoreID = "restore-defaults"
-	// worktreeEvery throttles the worktree card's fs.git refresh (pi-goui
-	// requestGit uses the same five seconds).
+	// The worktree card and input footer share one throttled fs.git read.
 	worktreeEvery = 5 * time.Second
 )
 
@@ -55,8 +54,10 @@ type dashState struct {
 	// Meter countdowns can change even when passive snapshots stay unchanged.
 	meterTickPending bool
 
-	// Worktree card.
+	// Worktree card and input footer.
 	gitCwd     string
+	gitHint    worktreeHint
+	gitWake    bool
 	git        *view.GitStatus
 	gitReady   bool
 	gitPending bool
@@ -114,6 +115,9 @@ func (m *Model) ensureDashboard() tea.Cmd {
 		// The old connection's subscription and replies are gone.
 		d.gen, d.active, d.passive, d.inflight = m.generation, false, false, false
 		d.off, d.passiveOff, d.gitPending, d.meterTickPending = false, false, false, false
+		d.gitVersion++
+		d.gitChecked = time.Time{}
+		d.git, d.gitReady, m.git.status = nil, false, nil
 	}
 	if m.conn == nil {
 		return nil
@@ -133,8 +137,16 @@ func (m *Model) ensureDashboard() tea.Cmd {
 		}
 		cmds = append(cmds, m.call(request{method: method, version: d.version}, params))
 	}
-	if visible && m.opts.Dashboard.Enabled("worktree") {
-		cmds = append(cmds, m.requestWorktree(m.cur.cwd, time.Now()))
+	if t := m.cur; t != nil && m.height >= 8 && !m.lay.fullSide {
+		if g := m.branch(t); visible && m.opts.Dashboard.Enabled("worktree") || needsGitLines(g) {
+			var hint worktreeHint
+			if t.ready && g != nil {
+				hint = worktreeHint{g.Branch, g.Staged, g.Modified, t.snapshot.Meta.Busy}
+			}
+			cmds = append(cmds, m.requestWorktree(t.cwd, hint, time.Now()))
+		} else {
+			d.gitHint = worktreeHint{}
+		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -180,18 +192,36 @@ func (m *Model) dashboardMeterTick() tea.Cmd {
 	return nil
 }
 
-// requestWorktree refreshes the worktree card of cwd at most every five
-// seconds; a new directory starts over and drops the old one's replies.
-func (m *Model) requestWorktree(cwd string, now time.Time) tea.Cmd {
+type worktreeHint struct {
+	branch           string
+	staged, modified int
+	busy             bool
+}
+
+// A wake only prompts Update to reconcile the currently visible tab.
+// It carries no request or data from the previous checkout.
+type worktreeWake struct{}
+
+func (m *Model) requestWorktree(cwd string, hint worktreeHint, now time.Time) tea.Cmd {
 	d := &m.dash
-	if cwd != d.gitCwd {
+	if cwd != d.gitCwd || hint.branch != "" && hint.branch != d.gitHint.branch && (d.git == nil || d.git.Branch != hint.branch) {
 		d.gitCwd, d.git, d.gitReady, d.gitPending, d.gitChecked = cwd, nil, false, false, time.Time{}
-		d.gitVersion++
 	}
-	if d.gitPending || (!d.gitChecked.IsZero() && now.Sub(d.gitChecked) < worktreeEvery) {
+	changed := d.gitHint != hint
+	d.gitHint = hint
+	if delay := worktreeEvery - now.Sub(d.gitChecked); delay > 0 {
+		// A short turn can finish inside the cache window. Check once
+		// after expiry even if there are no more keystrokes or UI ticks.
+		if changed && hint.branch != "" && !hint.busy && !d.gitWake {
+			d.gitWake = true
+			return tea.Tick(delay, func(time.Time) tea.Msg { return worktreeWake{} })
+		}
 		return nil
 	}
-	d.gitPending, d.gitChecked = true, now
+	if d.gitPending {
+		return nil
+	}
+	d.gitPending, d.gitChecked, d.gitWake = true, now, false
 	d.gitVersion++
 	return m.call(request{method: proto.MethodFSGit, action: actDashGit, cwd: cwd, version: d.gitVersion}, proto.FSGitParams{Cwd: cwd, WithLines: true})
 }
@@ -202,6 +232,17 @@ func (m *Model) worktreeReady(r request, g *view.GitStatus) {
 		return
 	}
 	d.git, d.gitReady, d.gitPending = g, true, false
+	if r.cwd == m.opts.Cwd {
+		// Keep the project branch when the shared query replaces a plain
+		// one. Only the active worktree cache owns the line totals.
+		m.git.version++
+		m.git.cwd, m.git.status = r.cwd, nil
+		if g != nil {
+			status := *g
+			status.LinesKnown, status.AddedLines, status.DeletedLines = false, 0, 0
+			m.git.status = &status
+		}
+	}
 }
 
 // dashboardSettled handles a subscribe/unsubscribe response or error.

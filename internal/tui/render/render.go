@@ -18,8 +18,9 @@ import (
 )
 
 type Options struct {
-	ShowToolActivity bool // Live-only recent-call card; never enabled for saved history alone.
+	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
+	earlierTool      bool // Only the last call can use a card's default expansion.
 	displaySecond    int64
 	loading          loadingLayout
 	Width            int
@@ -78,11 +79,16 @@ func stripCommands(s string) string {
 
 // cleanRune is Clean's per-rune policy; a negative result drops the rune.
 func cleanRune(r rune) rune {
-	if r == '\n' {
-		return r
-	}
 	if r == '\t' {
 		return ' '
+	}
+	return sourceRune(r)
+}
+
+// Markdown and code expand tabs after determining indentation.
+func sourceRune(r rune) rune {
+	if r == '\n' || r == '\t' {
+		return r
 	}
 	if unicode.IsControl(r) || r == '\u202e' || r == '\u202d' || (r >= '\u2066' && r <= '\u2069') {
 		return -1
@@ -116,7 +122,7 @@ func guardEntities(s string) string {
 			end++
 		}
 		out.WriteString(s[:i])
-		if strings.IndexFunc(html.UnescapeString(s[i:end]), func(r rune) bool { return r != '\t' && cleanRune(r) != r }) >= 0 {
+		if strings.IndexFunc(html.UnescapeString(s[i:end]), func(r rune) bool { return sourceRune(r) != r }) >= 0 {
 			out.WriteRune(entityMark)
 		} else {
 			out.WriteByte('&')
@@ -201,6 +207,16 @@ func sequences(row string) iter.Seq2[string, int] {
 	return func(yield func(string, int) bool) {
 		var state byte
 		for len(row) > 0 {
+			// DecodeSequence treats printable ASCII as a complete cell,
+			// even if a variation selector or combining mark follows.
+			if state == 0 && len(row) > 1 && row[0] >= ' ' && row[0] < 0x7f && row[1] >= utf8.RuneSelf {
+				part, cells := ansi.FirstGraphemeCluster(row, ansi.GraphemeWidth)
+				if !yield(part, cells) {
+					return
+				}
+				row = row[len(part):]
+				continue
+			}
 			s, cells, n, next := ansi.DecodeSequence(row, state, nil)
 			if !yield(s, cells) {
 				return
@@ -228,19 +244,70 @@ func Variant[T any](active bool, on, off T) T {
 	return off
 }
 
+func foreground(color string) ansi.Style {
+	if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
+		return ansi.Style{}.ForegroundColor(fg)
+	}
+	return nil
+}
+
 func paint(s, color string) string {
 	if color == "" {
 		return s
 	}
+	// Only tabs and multiline text need Lip Gloss expansion and alignment.
+	if !strings.ContainsAny(s, "\t\n") {
+		return foreground(color).Styled(s)
+	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
-func oneLine(s string) string { return strings.Join(strings.Fields(Clean(s)), " ") }
-func fit(s string, width int) string {
+func oneLine(s string) string {
+	s = Clean(s)
+	if !strings.ContainsFunc(s, unicode.IsSpace) {
+		return s
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+func fit(s string, width int) string { return Truncate(s, width, "…") }
+
+// Truncate clips a sanitized row without splitting grapheme clusters, including
+// keycaps starting with ASCII. Preserve style resets after the clipped text.
+func Truncate(s string, width int, tail string) string {
 	if width <= 0 {
 		return ""
 	}
-	return ansi.Truncate(s, width, "…")
+	if len(s) <= width {
+		return s
+	}
+	tailWidth := ansi.StringWidth(tail)
+	end, used, cut := 0, 0, 0
+	for part, cells := range sequences(s) {
+		end += len(part)
+		used += cells
+		if used <= width-tailWidth {
+			cut = end
+		}
+		if used > width {
+			if tailWidth > width {
+				return ""
+			}
+			if !strings.Contains(s[cut:], "\x1b") {
+				return s[:cut] + tail
+			}
+			var out strings.Builder
+			out.WriteString(s[:cut])
+			out.WriteString(tail)
+			for seq := range sequences(s[cut:]) {
+				if seq[0] == '\x1b' {
+					out.WriteString(seq)
+				}
+			}
+			return out.String()
+		}
+	}
+	return s
 }
+
 func lines(s string) []string {
 	if s == "" {
 		return nil
@@ -347,7 +414,7 @@ func isExpanded(id string, opts Options) bool {
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
 	tool := visualName(item.ToolName)
-	if !item.ToolSummary && (tool == "write" || tool == "edit" || tool == "filechange") {
+	if !item.ToolSummary && changeTool(tool) {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
 	expanded := isExpanded(item.ID, opts)
@@ -371,7 +438,7 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
 			cardWidth := width
-			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || tool == "filechange" || genericTool(tool) {
+			if tool != "shell" && tool != "powershell" {
 				detail, cardWidth = compactBubble(detail, name, width)
 			}
 			detail = frame(detail, name, cardWidth, "tool", false, width, theme)
@@ -446,7 +513,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	var spans []ContentSpan
 	var labels []codeLabel
 	switch {
-	case assistantItem(it):
+	case assistantRole(it.Role):
 		owner = "assistant"
 		margin += assistantInset(width, theme)
 		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels)
@@ -489,11 +556,17 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
 		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.
-		if width < 8 {
-			rows = systemRows(it, width, theme, expanded, md)
-		} else {
+		inner := Variant(width < 8, width, width-4)
+		rows = systemHeading(it, inner, theme, expanded)
+		if expanded && systemFoldable(it) {
+			summary := md(systemSummary(it.Text), inner, theme, false)
+			rows = append(rows, "")
+			labels = summary.appendLabels(labels, len(rows)+Variant(width >= 8, 1, 0))
+			rows = append(rows, summary.rows...)
+		}
+		if width >= 8 {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "system", "系统")
-			body, bubbleWidth := compactBubble(systemRows(it, width-4, theme, expanded, md), title, width)
+			body, bubbleWidth := compactBubble(rows, title, width)
 			rows, spans = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 		}
 	default:
@@ -520,6 +593,10 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	}
 	for _, label := range labels {
 		spans[label.row] = ContentSpan{}
+		// Keep the visual inset out of selections, preserving source indentation.
+		for y := label.row + 1; y < label.end; y++ {
+			spans[y].Start = min(spans[y].Start+1, spans[y].End)
+		}
 	}
 	rows = withMargins(rows, owner, opts.Width, theme)
 	if margin > 0 {
@@ -567,7 +644,11 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			}
 			run := items[start:i]
 			id := "tool-group:" + it.ID
-			expanded, activity := isExpanded(id, opts), id == opts.activityGroup
+			activity := id == opts.activityGroup
+			expanded, set := opts.Expanded[id]
+			if !set {
+				expanded = activity || opts.ExpandTools
+			}
 			if len(body) > 0 && strings.TrimSpace(ansi.Strip(body[len(body)-1])) != "" {
 				body = append(body, "")
 			}
@@ -583,16 +664,12 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if activity {
 				activityRow = row
 			}
-			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
-			rows, blocks := toolRun(run, theme, opts, inner, activity, expanded)
-			if expanded || activity {
-				for _, child := range run {
-					if displayLive(child.Display) {
-						doc.LiveSecond = opts.displaySecond
-						break
-					}
-				}
+			afterTools = true
+			if !expanded {
+				continue
 			}
+			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
+			rows, blocks := toolRun(run, theme, opts, inner, activity)
 			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
 			for _, r := range rows {
 				if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(r, p) }) {
@@ -600,7 +677,6 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 				}
 				body = append(body, r)
 			}
-			afterTools = true
 			continue
 		}
 

@@ -48,7 +48,7 @@ func (b PluginButton) AppendTargets(dst []PluginButton, hover bool) []PluginButt
 func (b PluginButton) HoverRow(line string, x int, th config.Theme) string {
 	if b.DeleteActionID != "" {
 		col := b.Width - taskDeletePadding - 1
-		line = ansi.Truncate(line, col-taskDeletePadding, "")
+		line = Truncate(line, col-taskDeletePadding, "")
 		color := Variant(x == b.X+col, th.Text, th.Muted)
 		line += strings.Repeat(" ", max(0, col-ansi.StringWidth(line))) + paint("✗", color)
 	}
@@ -222,7 +222,7 @@ func validPluginSpans(text string, spans []view.PluginSpan) bool {
 			return false
 		}
 		for _, r := range s.Text {
-			if r != '\t' && cleanRune(r) != r {
+			if sourceRune(r) != r {
 				return false
 			}
 		}

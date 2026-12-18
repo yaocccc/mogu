@@ -126,7 +126,10 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 		if it.ToolID == "" || (!byID && it.ToolID != v.ToolID) || h.itemDriver(*it) != "pi" {
 			continue
 		}
-		if byID && (!views.HasChildren("pi", it.ToolName) || !bytes.Contains(it.Details, needle)) {
+		// A UUID may contain JSON Unicode escapes. Let the descriptor
+		// decoder match those before checking the live grant below.
+		if byID && (!views.HasChildren("pi", it.ToolName) ||
+			!bytes.Contains(it.Details, needle) && !bytes.Contains(it.Details, []byte(`\u`))) {
 			continue
 		}
 		parent := h.subsessionParent(views, it.ToolName, it.Details)

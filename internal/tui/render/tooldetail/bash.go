@@ -28,13 +28,6 @@ func (v *renderer) bash(item view.Item, args, details map[string]any) {
 	}
 }
 
-// The shared dispatcher prints failure text first; retain the invocation and
-// metadata without introducing a second, apparently successful result section.
-func (v *renderer) failedCommand(item view.Item, args, details map[string]any) {
-	v.commandInvocation(item, args)
-	v.commandExit(details)
-}
-
 func (v *renderer) commandInvocation(item view.Item, args map[string]any) bool {
 	command := stringField(args, "command", "cmd", "script")
 	language, prompt := "bash", "$"

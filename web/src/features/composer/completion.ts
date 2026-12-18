@@ -179,12 +179,12 @@ export function replaceRange(text: string, start: number, end: number, insert: s
  * neither yet and gets no completion.
  */
 export function fileScope(
-  tab: { session: string; file: string; cwd: string } | null | undefined,
+  tab: { session: string; logicalId?: string; file: string; cwd: string } | null | undefined,
   fallbackCwd: string,
 ): { session: string; cwd?: string } | null {
   if (!tab) return null
   if (tab.session) return { session: tab.session }
-  if (tab.file) return null
+  if (tab.file || tab.logicalId) return null
   const cwd = tab.cwd || fallbackCwd
   return cwd ? { session: '', cwd } : null
 }

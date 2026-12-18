@@ -405,7 +405,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID == marker && placeholder.Display != nil {
 				p.itemID = item.ID
 			}
-			for _, prefix := range []string{"", "tool-group:"} {
+			for _, prefix := range []string{"", "tool-group:", "tool-earlier:"} {
 				if open, ok := t.folds[prefix+marker]; ok {
 					t.folds[prefix+item.ID] = open
 					delete(t.folds, prefix+marker)

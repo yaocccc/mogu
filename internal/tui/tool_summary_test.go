@@ -44,6 +44,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 	summary := view.Item{ID: full.ID, Role: full.Role, ToolName: full.ToolName, ToolID: full.ToolID, HasResult: true, Error: true,
 		ToolSummary: true, ToolHint: "run\x1b[2J", Text: "output…"}
 	tb.snapshot.Items = []view.Item{summary}
+	tb.snapshot.Meta.Busy = false // Open a folded history group, not the already visible active group.
 	tb.dirty = true
 	clickToolHeader(t, m, "tool-group:b")
 	mustContain(t, m, "✗", "bash", "run")
@@ -127,8 +128,9 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "restored", Role: "tool", ToolName: "bash", Text: strings.Repeat("x", 35000)}
 	summary := view.Item{Role: full.Role, ToolName: full.ToolName, ToolSummary: true, Text: "preview"}
-	tb.snapshot.Items = []view.Item{summary, summary}
+	tb.snapshot.Items = []view.Item{summary, summary, summary, summary, summary, summary}
 	tb.folds["tool-group:"+markerID(0)] = true
+	tb.folds["tool-earlier:"+markerID(0)] = true
 	tb.dirty = true
 	serveToolDetails(d, full)
 	screen(m)
@@ -152,6 +154,7 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 		expect(t, d, proto.MethodSessionItemChunk, nil)
 	}
 	require.That(t, tb.snapshot.Items[0].ID == full.ID && tb.snapshot.Items[1].ToolSummary && tb.folds[full.ID] && tb.folds["tool-group:"+full.ID], "lost identity or fold state restoring an omitted ID")
+	require.That(t, tb.folds["tool-earlier:"+full.ID] && !tb.folds["tool-earlier:"+markerID(0)], "lost earlier calls restoring an omitted ID")
 }
 
 func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {

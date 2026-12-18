@@ -86,8 +86,8 @@ func TestMinimalStylesDrawNoLines(t *testing.T) {
 		plain := strings.Join(area, "\n")
 		require.Thatf(t, !strings.ContainsAny(plain, boxRunes) && !strings.Contains(plain, "\n│"), "%s drew lines:\n%s", style, plain)
 		mustHave(t, plain, "◈ Claude", "29.4s", "You", "2 calls", "read", "package x")
-		// Code indentation survives; UI indent is at most two levels of two cells.
-		require.Thatf(t, strings.Contains(plain, "\n        return"), "%s lost code indentation:\n%s", style, plain)
+		// One presentation cell precedes the two four-column tabs.
+		require.Thatf(t, strings.Contains(plain, "\n         return"), "%s lost code indentation:\n%s", style, plain)
 		rows := strings.Split(plain, "\n")
 		for _, row := range rows {
 			require.Thatf(t, !strings.Contains(row, "检查完成") || strings.HasPrefix(row, "检查完成"), "%s indents prose: %q", style, row)

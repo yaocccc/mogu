@@ -65,6 +65,11 @@ func (c FileChange) Patch() (diff string, added, removed int) {
 			diff = strings.TrimSuffix(diff, "\n\nMoved to: "+c.Kind.MovePath)
 		}
 	}
+	added, removed = DiffCounts(diff)
+	return
+}
+
+func DiffCounts(diff string) (added, removed int) {
 	for kind := range DiffLines(diff) {
 		switch kind {
 		case '+':
