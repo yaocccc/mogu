@@ -91,19 +91,25 @@ func (h *handle) startTransfer(j *routeInput) {
 		h.transferFailed(j, "handoff_unavailable")
 		return
 	}
-	if h.s.index.CheckTail(h.s.ctx, h.logicalID) != nil {
-		h.transferFailed(j, "handoff_unverified")
-		return
-	}
-	cwd, stamp, activity := h.state.Cwd, h.settled, h.routes.activity
+	id, cwd, stamp, activity := h.logicalID, h.state.Cwd, h.settled, h.routes.activity
 	frozen := *j
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		text, err := h.s.handoffText(ctx, cwd, &frozen, w, c)
+		// The tail check and the history read share the fence below.
+		unverified := h.s.ledger.CheckTail(ctx, id) != nil
+		var text string
+		var err error
+		if !unverified {
+			text, err = h.s.handoffText(ctx, cwd, &frozen, w, c)
+		}
 		h.post(func() {
 			if h.routes.sending != j {
 				return
 			}
-			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
+			if unverified {
+				h.transferFailed(j, "handoff_unverified")
+				return
+			}
+			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.piClosing != nil || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
 				h.transferFailed(j, transferReason(err))
 				return
 			}

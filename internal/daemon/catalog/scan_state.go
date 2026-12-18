@@ -77,7 +77,7 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 		args = append(args, backend.Kind)
 		dest = dest[1:]
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.rd.QueryContext(ctx, query, args...)
 	if err != nil {
 		return t, err
 	}

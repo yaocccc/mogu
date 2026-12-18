@@ -381,7 +381,7 @@ func (h *handle) fastPrepare() {
 	h.ops.Go(func() {
 		r := prepareFast(h.s.ctx, h.s.fast, c, snap)
 		h.post(func() {
-			if c != h.client {
+			if c != h.client || h.routes.piClosing != nil {
 				return // resetLive released the waiters
 			}
 			f.preparing = false

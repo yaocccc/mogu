@@ -42,7 +42,7 @@ func (tx *writeTx) requireCurrent(id string, expected Segment) {
 }
 
 func (s *Store) Segments(ctx context.Context, id string) ([]Segment, error) {
-	return collect(ctx, s.db, []Segment{}, scanSegment, segSelect+` WHERE s.logical_id=? ORDER BY s.ordinal`, id)
+	return collect(ctx, s.rd, []Segment{}, scanSegment, segSelect+` WHERE s.logical_id=? ORDER BY s.ordinal`, id)
 }
 
 // SegmentScans identifies discovery generations for the authorized read
@@ -52,7 +52,7 @@ func (s *Store) SegmentScans(ctx context.Context, id string) ([]ScanToken, error
 		err = r.Scan(&t.Instance, &t.Namespace)
 		return
 	}
-	tokens, err := collect(ctx, s.db, nil, scan, `SELECT DISTINCT m.instance,n.namespace
+	tokens, err := collect(ctx, s.rd, nil, scan, `SELECT DISTINCT m.instance,n.namespace
 		FROM native_sessions n JOIN member_instances m USING(native_key)
 		WHERE n.logical_id=? ORDER BY 1,2`, id)
 	s.scanMu.Lock()
@@ -68,7 +68,7 @@ func (s *Store) SegmentScans(ctx context.Context, id string) ([]ScanToken, error
 // A native session has exactly one reference. Only legacy mixed histories
 // need the old segment ledger to disambiguate the active member.
 func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
-	return scanMember(s.db.QueryRowContext(ctx, memberSelect+` n WHERE n.logical_id=? AND
+	return scanMember(s.rd.QueryRowContext(ctx, memberSelect+` n WHERE n.logical_id=? AND
 	((SELECT count(*) FROM native_sessions WHERE logical_id=n.logical_id)=1 OR
 	EXISTS(SELECT 1 FROM segments g WHERE g.logical_id=n.logical_id AND g.native_key=n.native_key AND g.state='open'))`, id))
 }
@@ -76,13 +76,13 @@ func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
 // OnlyCreatedSiblings distinguishes an authenticated, provisionally attached
 // target from unrelated claimed members whose ordering is not known.
 func (s *Store) OnlyCreatedSiblings(ctx context.Context, g Segment) (bool, error) {
-	return scalar[bool](s.db.QueryRowContext(ctx, `SELECT count(*) > 0 AND count(*) = count(CASE WHEN source IN ('creation','retired_creation') THEN 1 END) FROM native_sessions WHERE logical_id=? AND native_key<>?`, g.LogicalID, keyID(g.Key)))
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT count(*) > 0 AND count(*) = count(CASE WHEN source IN ('creation','retired_creation') THEN 1 END) FROM native_sessions WHERE logical_id=? AND native_key<>?`, g.LogicalID, keyID(g.Key)))
 }
 
 // A bound creation without a segment or send permit can be resumed only
 // after the caller authenticates its identity and live empty native tail.
 func (s *Store) CandidateState(ctx context.Context, id string, k driver.NativeKey) (string, error) {
-	return scalar[string](s.db.QueryRowContext(ctx, candidateSQL, id, keyID(k)))
+	return scalar[string](s.rd.QueryRowContext(ctx, candidateSQL, id, keyID(k)))
 }
 
 const candidateSQL = `SELECT CASE

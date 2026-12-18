@@ -143,50 +143,31 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 }
 
 func (h *handle) forceClosePi(reply func(error)) {
-	c, epoch := h.client, h.routes.epoch
-	h.routes.piClosing = c
-	h.batches = nil
-	h.phase = proto.PhaseStopping
-	h.dialogs = nil
-	h.publish()
-	h.ops.Go(func() {
-		e := c.Close()
-		h.post(func() {
-			if h.routes.piClosing != c {
-				reply(logicalUnavailable("stale_binding"))
-				return
-			}
-			h.routes.piClosing = nil
-			if h.client != c || h.routes.epoch != epoch {
-				reply(logicalUnavailable("stale_binding"))
-				return
-			}
-			h.client = nil
-			h.refreshClosedFile()
-			h.resetLive()
-			h.finishStart(logicalUnavailable("binding_closing"))
-			if e != nil {
-				h.routes.cleanupFenced = true
-				h.phase = proto.PhaseFailed
-				h.failure = "cleanup_pending"
-				h.publish()
-				reply(logicalUnavailable("cleanup_pending"))
-				return
-			}
-			h.routes.cleanupFenced = false
-			h.phase = proto.PhaseCold
-			h.failure = ""
+	// stopFrameTarget refuses a close during another exit.
+	stale := func(error) { reply(logicalUnavailable("stale_binding")) }
+	h.closePi(&piExit{force: true, lost: stale, settle: func(e error) {
+		h.finishStart(logicalUnavailable("binding_closing"))
+		if e != nil {
+			h.routes.cleanupFenced = true
+			h.phase = proto.PhaseFailed
+			h.failure = "cleanup_pending"
 			h.publish()
-			h.reconcilePiTail()
-			h.released("closed")
-			reply(nil)
-		})
-	})
+			reply(logicalUnavailable("cleanup_pending"))
+			return
+		}
+		h.routes.cleanupFenced = false
+		h.phase = proto.PhaseCold
+		h.failure = ""
+		h.publish()
+		h.reconcilePiTail()
+		h.released("closed")
+		reply(nil)
+	}})
 }
 
 // Only a forced close can cancel queued submissions or interrupt a turn.
 // Even force must wait for a pending dispatch to reach its delivery boundary.
-func (h *handle) prepareRouteClose(ctx context.Context, force bool) error {
+func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 	r := &h.routes
 	if !force {
 		switch {
@@ -195,7 +176,7 @@ func (h *handle) prepareRouteClose(ctx context.Context, force bool) error {
 		case r.hasDebt():
 			return catalog.ErrUnresolved
 		case h.client != nil || r.writer != nil:
-			if err := h.s.index.CheckTail(ctx, h.logicalID); err != nil {
+			if err := tail(); err != nil {
 				return err
 			}
 		}

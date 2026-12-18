@@ -40,6 +40,7 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 func TestListByIDsAcrossProjects(t *testing.T) {
 	ctx := t.Context()
 	s := &Store{db: sql.OpenDB(indexConnector(":memory:"))}
+	s.rd = s.db
 	s.db.SetMaxOpenConns(1)
 	t.Cleanup(func() { s.Close() })
 	require.NoError(t, s.initialize(ctx, "", true))

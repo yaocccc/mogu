@@ -417,8 +417,10 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 			s.changed()
 		}
 		p.reply(id, nil, err)
-	} else if !h.post(func() { h.mutateSelected(p, id, v, identity, target) }) {
-		p.reply(id, nil, problem(proto.CodeNotFound, "session closed"))
+	} else if gone := problem(proto.CodeNotFound, "session closed"); !h.post(func() {
+		h.admit(p, id, len(v.Name), gone, func() { h.mutateSelected(p, id, v, identity, target) })
+	}) {
+		p.reply(id, nil, gone)
 	}
 }
 
@@ -475,35 +477,47 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 			})
 			return
 		}
-		if !v.rename {
-			if target.scoped && h.s.verifyMutationTarget(v.File, target) != nil {
-				reply(busy())
-				return
+		mutate := func() {
+			err := h.s.mutateFile(v, h.state.ID, selected, target)
+			if err == nil {
+				if v.rename {
+					err = h.preview()
+					h.publish()
+				} else {
+					h.retire("deleted")
+				}
+				h.s.changed()
 			}
-			if !target.scoped && h.legacyRestricted() {
-				reply(logicalUnavailable("logical_session_required"))
-				return
-			}
-			if err = h.stop(); err != nil {
-				reply(err)
-				return
+			reply(err)
+		}
+		if v.rename {
+			mutate()
+			return
+		}
+		if target.scoped && h.s.verifyMutationTarget(v.File, target) != nil {
+			reply(busy())
+			return
+		}
+		if !target.scoped && h.legacyRestricted() {
+			reply(logicalUnavailable("logical_session_required"))
+			return
+		}
+		// Nothing new starts on this handle while Pi exits. mutateFile checks
+		// the index and the file again before it deletes.
+		h.stop(func(err error) {
+			if err == nil && h.retired {
+				err = problem(proto.CodeNotFound, "session closed")
 			}
 			// The writer flushed and exited: bind to the grown, same file.
-			if selected, err = h.selectedIdentity(selected); err != nil {
+			if err == nil {
+				selected, err = h.selectedIdentity(selected)
+			}
+			if err != nil {
 				reply(err)
 				return
 			}
-		}
-		if err = h.s.mutateFile(v, h.state.ID, selected, target); err == nil {
-			if v.rename {
-				err = h.preview()
-				h.publish()
-			} else {
-				h.retire("deleted")
-			}
-			h.s.changed()
-		}
-		reply(err)
+			mutate()
+		})
 	}
 	if checkIdle {
 		h.mayClose(force, commit)

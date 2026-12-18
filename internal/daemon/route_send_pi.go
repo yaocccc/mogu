@@ -208,7 +208,8 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 	h.writePi(2*time.Minute, cmd.Write, func(raw json.RawMessage, e error) {
 		r := driver.Receipt{}
 		var rejected *rpc.ResponseError
-		if c == h.client {
+		current := c == h.client && h.routes.piClosing == nil
+		if current {
 			if e == nil {
 				r.State = driver.Accepted
 				if j.op.Intent != "next" && pirpc.Disposition(raw) == "queued" {
@@ -225,7 +226,7 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 			}
 		}
 		h.finishRoute(j, r, "")
-		if c == h.client && e == nil && h.settled == settled && pirpc.PromptHandled(raw) && (len(h.routes.turns[""]) > 0 || h.routes.acceptedDebt != nil) && h.routes.piSettlement == nil {
+		if current && e == nil && h.settled == settled && pirpc.PromptHandled(raw) && (len(h.routes.turns[""]) > 0 || h.routes.acceptedDebt != nil) && h.routes.piSettlement == nil {
 			h.routes.piSettlement = &piSettlement{client: c}
 			h.checkPiSettlement()
 		}

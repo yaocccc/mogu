@@ -1,0 +1,115 @@
+package daemon_test
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+// slowExitPi is the fixture Pi behind a launcher that outlives it. The
+// launcher stays within the runtime's exit grace, so a close waits for it
+// and still ends cleanly.
+func slowExitPi(t *testing.T, linger time.Duration) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "slow-exit-pi")
+	script := fmt.Sprintf("#!/bin/sh\n'%s' \"$@\"\nsleep %.1f\n", fixtureScript(t, fakeRPCScript), linger.Seconds())
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
+	return bin
+}
+
+// A connection has one dispatcher. A session actor that waits for its Pi to
+// exit stops taking frames, so the next frame for it used to hold every
+// later frame of the connection, including those for other sessions.
+func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
+	f := setupPi(t, 0, slowExitPi(t, 500*time.Millisecond))
+	w := f.connect(t)
+	a, b := w.create(), w.create()
+	w.snapshot(a.Session)
+	closing := w.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session})
+	for {
+		p := readWireEvent[proto.Patch](w, proto.EventSessionPatch)
+		if p.Session == a.Session && p.Meta != nil && p.Meta.Phase == proto.PhaseStopping {
+			break
+		}
+	}
+	behind := w.send(proto.MethodSessionModels, proto.SessionRef{Session: a.Session})
+	var other proto.Snapshot
+	w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), &other)
+	_, closed := w.replies[closing]
+	require.That(t, !closed && other.Meta.Phase == proto.PhaseLive, "another session waited for a slow Pi exit")
+
+	// The frame that arrived during the exit is served afterwards, in order,
+	// by a new Pi: closing a watched, saved session leaves it reopenable.
+	w.mustWait(closing, nil)
+	var models proto.ModelsResult
+	w.mustWait(behind, &models)
+	require.That(t, len(models.Models) > 0, "request behind the close was not served", models)
+	require.That(t, w.snapshot(a.Session).Meta.Phase == proto.PhaseLive, "session did not restart for the waiting request")
+}
+
+// A request may need the index before it is admitted. While that read waits,
+// for a free connection or for the disk, the session actor used to wait with
+// it, and the next frame for that session then held the dispatcher.
+func TestSlowIndexReadKeepsOtherSessionsResponsive(t *testing.T) {
+	e := queueEdgeFixture(t)
+	hold := daemon.InstallTailGate(e.s)
+	a := e.warmPi(t, "warm", "warm")
+	b := e.newEdgeSession(e.pi, "other")
+	waiting, release := hold()
+	defer release()
+	closing := e.w.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session})
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the close never read the index")
+	}
+	behind := e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session})
+	late := time.AfterFunc(2*time.Second, release)
+	var other proto.Snapshot
+	e.w.mustWait(e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), &other)
+	require.That(t, late.Stop() && other.Meta.Phase == proto.PhaseLive, "another session waited for an index read")
+
+	// The frame that arrived during the read stays behind the close: neither
+	// is handled until the read returns. TestIndexReadOffTheActor has the order.
+	_, closed := e.w.replies[closing]
+	_, early := e.w.replies[behind]
+	require.That(t, !closed && !early, "a request did not wait for the index read", closed, early)
+	release()
+	e.w.mustWait(closing, nil)
+	e.w.mustWait(behind, nil)
+}
+
+// The index has one writer. While a write waits (here on a lock held by
+// another connection, in production on fsync), reads for other sessions used
+// to queue behind it on the same database connection.
+func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
+	w := f.connect(t)
+	a, b := w.create(), w.create()
+	db, err := sql.Open("sqlite", filepath.Join(state, "sessions", "index.sqlite")+"?_txlock=immediate")
+	require.NoError(t, err)
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	// The setter fences its selection in the index before it reaches Pi, so
+	// it waits for the lock and then fails. Read the other session throughout.
+	writing := w.send(proto.MethodSessionSetModel, proto.SetModelParams{Session: a.Session, Provider: "test", ID: "fixture-second"})
+	var slowest time.Duration
+	for done := false; !done; _, done = w.replies[writing] {
+		start := time.Now()
+		w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), nil)
+		slowest = max(slowest, time.Since(start))
+	}
+	require.That(t, w.wait(writing, nil) != nil, "the setter did not wait for the locked index")
+	require.Thatf(t, slowest < time.Second, "another session waited %v for an index write", slowest)
+}

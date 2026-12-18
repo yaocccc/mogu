@@ -20,7 +20,7 @@ func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected []Member
 	// Unlike a new write, deleting all members does not depend on reading
 	// back the handoff prefix. Require the matching receipt and a terminal
 	// operation before treating an accepted transfer as history-only debt.
-	if err := checkPredicate(ctx, s.db, false, ErrUnresolved, `SELECT EXISTS(
+	if err := checkPredicate(ctx, s.rd, false, ErrUnresolved, `SELECT EXISTS(
 		SELECT 1 FROM operations WHERE logical_id=? AND kind IN `+submitKinds+`
 		AND stage IN ('registered','queued','send_attempting','accepted','unknown')
 	) OR EXISTS(
@@ -34,7 +34,7 @@ func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected []Member
 	)`, id, id); err != nil {
 		return err
 	}
-	return noUncertainDelivery(ctx, s.db, id)
+	return noUncertainDelivery(ctx, s.rd, id)
 }
 
 // RecordMemberDeletion records only a confirmed native deletion. Keep a

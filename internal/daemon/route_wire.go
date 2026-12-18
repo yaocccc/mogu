@@ -270,37 +270,57 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if h.routes.catalogClient == h.client && h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
 		return false
 	}
-	replay := func() bool {
+	// The ledger is read off the actor: !ok while that is under way, and
+	// again then repeats the step that asked (see offActor).
+	replay := func(again func()) (known, ok bool) {
 		if f.Method != proto.MethodSessionSubmit {
-			return false
+			return false, true
 		}
-		_, e := h.s.index.Operation(p.ctx, v.OperationID)
-		return !errors.Is(e, sql.ErrNoRows)
+		return offActor(h, p, f, again, func(ctx context.Context) bool {
+			_, e := h.s.index.Operation(ctx, v.OperationID)
+			return !errors.Is(e, sql.ErrNoRows)
+		})
 	}
-	if !validExecutionCWD(h.state.Cwd) || f.Method == proto.MethodSessionSubmit && !v.LocalRoute && v.RouteID != h.routes.selected || replay() {
+	if !validExecutionCWD(h.state.Cwd) || f.Method == proto.MethodSessionSubmit && !v.LocalRoute && v.RouteID != h.routes.selected {
 		return false
+	}
+	if known, ok := replay(func() { h.routeRequest(p, f) }); !ok || known {
+		return !ok
 	}
 	only := h.s.scanner.RouteInstance(v.RouteID)
 	h.fetchModelDirectory(only, func(out proto.ModelsResult, e error) {
-		if p.ctx.Err() != nil {
-			return
-		}
-		if replay() {
+		c, w, epoch := h.client, h.routes.writer, h.routes.epoch
+		var looked func()
+		looked = func() {
+			if p.ctx.Err() != nil {
+				return
+			}
+			known, ok := replay(looked)
+			if !ok {
+				return
+			}
+			if known {
+				h.routeRequestReady(p, f)
+				return
+			}
+			if h.client != c || h.routes.writer != w || h.routes.epoch != epoch {
+				// The directory is that of a binding replaced during the read.
+				e = logicalUnavailable("binding_changed")
+			}
+			if e == nil && !v.LocalRoute && h.routes.version != *v.ExpectedSelectionVersion {
+				e = catalog.ErrSelectionConflict
+			}
+			if e == nil {
+				_, e = findInRoutes(out.Routes, v.RouteID, "")
+			}
+			if e != nil {
+				p.reply(f.ID, nil, routeError(e))
+				return
+			}
+			h.rememberModelDirectory(only, out.Routes)
 			h.routeRequestReady(p, f)
-			return
 		}
-		if e == nil && !v.LocalRoute && h.routes.version != *v.ExpectedSelectionVersion {
-			e = catalog.ErrSelectionConflict
-		}
-		if e == nil {
-			_, e = findInRoutes(out.Routes, v.RouteID, "")
-		}
-		if e != nil {
-			p.reply(f.ID, nil, routeError(e))
-			return
-		}
-		h.rememberModelDirectory(only, out.Routes)
-		h.routeRequestReady(p, f)
+		looked()
 	})
 	return true
 }
@@ -339,6 +359,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	var err error
 	var result any
 	h.touch()
+	tail := func() error { return h.checkTail(p, f, func() { h.routeRequestReady(p, f) }) }
 	switch f.Method {
 	case proto.MethodSessionModels:
 		if !validExecutionCWD(h.state.Cwd) {
@@ -392,7 +413,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			h.verifyCheckpoint(p, f)
 			return
 		}
-		err = h.resumeQueue(p.ctx)
+		err = h.resumeQueue(tail)
 	case proto.MethodSessionAbort:
 		if err = h.checkStopTarget(f.ref); err != nil {
 			break
@@ -428,7 +449,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = h.stopFrameTarget(f); err != nil {
 			break
 		}
-		if err = h.prepareRouteClose(p.ctx, v.Force); err != nil {
+		if err = h.prepareRouteClose(v.Force, tail); err != nil {
 			break
 		}
 		switch {
@@ -448,7 +469,24 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			return
 		}
 	}
+	if err == errReadPending {
+		return
+	}
 	p.reply(f.ID, result, routeError(err))
+}
+
+var errReadPending = errors.New("index read pending")
+
+// checkTail is the ledger's tail check for the request f. It reports
+// errReadPending while the read is under way: the request then repeats
+// through again with the result (see offActor).
+func (h *handle) checkTail(p *peer, f sessionCall, again func()) error {
+	id := h.logicalID
+	err, ok := offActor(h, p, f, again, func(ctx context.Context) error { return h.s.ledger.CheckTail(ctx, id) })
+	if !ok {
+		return errReadPending
+	}
+	return err
 }
 
 func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
@@ -494,14 +532,14 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 	return proto.SelectionResult{SelectionVersion: row.SelectionVersion}, nil
 }
 
-func (h *handle) resumeQueue(ctx context.Context) error {
+func (h *handle) resumeQueue(tail func() error) error {
 	switch {
 	case h.routes.hasDebt():
 		return catalog.ErrUnresolved
 	case h.routes.inFlight():
 		return logicalUnavailable("writer_busy")
 	}
-	if err := h.s.index.CheckTail(ctx, h.logicalID); err != nil {
+	if err := tail(); err != nil {
 		if errors.Is(err, catalog.ErrUnresolved) {
 			h.reconcilePiTail()
 		}

@@ -26,7 +26,7 @@ func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) 
 		args = append(args, id)
 	}
 	where := "hidden=0 AND state='visible' AND " + sessionIDs(len(ids))
-	return selectLogicalRows(ctx, s.db, where, append(args, len(ids), 0)...)
+	return selectLogicalRows(ctx, s.rd, where, append(args, len(ids), 0)...)
 }
 
 // ListWindow parses an offset for collecting a bounded result. Call Next
@@ -82,7 +82,7 @@ func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int
 	if err != nil {
 		return p, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return p, err
 	}
@@ -119,7 +119,7 @@ func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string][]M
 	for i := range page {
 		ids[i] = page[i].ID
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids))+" ORDER BY logical_id,native_key", ids...)
+	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids))+" ORDER BY logical_id,native_key", ids...)
 	if err != nil {
 		return nil, err
 	}

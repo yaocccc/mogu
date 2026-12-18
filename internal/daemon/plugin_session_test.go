@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"math"
 	"path/filepath"
 	"reflect"
@@ -272,7 +271,9 @@ func TestPluginSessionTotalBudget(t *testing.T) {
 	})
 }
 
-func TestPluginSessionCatalogBudget(t *testing.T) {
+// A catalog write waiting for a lock used to hold the catalog's only
+// connection, and these reads then spent their whole budget on the actor.
+func TestPluginSessionReadsDuringCatalogWrite(t *testing.T) {
 	root := privateStateDir(t)
 	h, sub := pluginControllerFixture(t, root)
 	index := h.s.index
@@ -292,8 +293,6 @@ func TestPluginSessionCatalogBudget(t *testing.T) {
 	raw, code := read(t.Context(), "demo", plugin.SnapshotContext)
 	require.That(t, raw != nil && code == "", code)
 
-	// Hold the catalog's only connection in a conflicting write. No test
-	// access to the store's private connection pool is needed.
 	db, err := sql.Open("sqlite", filepath.Join(root, "sessions", "index.sqlite")+"?_txlock=immediate")
 	require.NoError(t, err)
 	defer db.Close()
@@ -302,31 +301,17 @@ func TestPluginSessionCatalogBudget(t *testing.T) {
 	defer tx.Rollback()
 	written := make(chan error, 1)
 	go func() { written <- index.Rename(t.Context(), h.logicalID, "test") }()
-	for {
-		probe, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		_, err := index.Members(probe, h.logicalID)
-		cancel()
-		if errors.Is(err, context.DeadlineExceeded) {
-			break
+	// Read for as long as the write waits, so that some read overlaps it.
+	for waiting := true; waiting; {
+		for _, source := range []plugin.SnapshotSource{plugin.SnapshotContext, plugin.SnapshotSession} {
+			raw, code := read(t.Context(), "demo", source)
+			require.That(t, raw != nil && code == "", "snapshot waited for a catalog write", source, code)
 		}
-		require.NoError(t, err)
 		select {
 		case err := <-written:
-			t.Fatalf("expected a blocked catalog write, got %v", err)
+			require.That(t, err != nil, "the catalog write was never blocked")
+			waiting = false
 		default:
 		}
 	}
-	for _, source := range []plugin.SnapshotSource{plugin.SnapshotContext, plugin.SnapshotSession, plugin.SnapshotExtension} {
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		raw, code := read(ctx, "demo", source)
-		require.That(t, raw == nil && code == "unavailable" && ctx.Err() == context.DeadlineExceeded, source, code)
-		cancel()
-		select {
-		case h.jobs <- func() {}:
-		case <-time.After(500 * time.Millisecond):
-			t.Fatalf("source %v still occupied the actor after its deadline", source)
-		}
-	}
-	require.NoError(t, tx.Rollback())
-	require.NoError(t, <-written)
 }

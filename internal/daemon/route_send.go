@@ -46,6 +46,7 @@ type routeState struct {
 	pending                                    []proto.OperationStatus
 	presentation                               presentationCache
 	piClosing                                  *rpc.Client
+	piExit                                     *piExit // set together with piClosing
 	terminalDebt                               map[string]terminalWrite
 	terminalRetry                              <-chan time.Time
 	checkpoint                                 *checkpointBarrier

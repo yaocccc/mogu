@@ -245,17 +245,17 @@ func (s *Store) ReservedPathPending(ctx context.Context, ns, rel string) (bool, 
 	if !validReservedPath(rel) {
 		return false, ErrConflict
 	}
-	return scalar[bool](s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=? AND reserved_key=?)`, ns, pathTag+rel))
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=? AND reserved_key=?)`, ns, pathTag+rel))
 }
 
 // CreatePending checks the same durable fence used by discovery. A missing
 // owner row alone isn't sufficient to authorize direct access by file.
 func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, error) {
-	return blocked(ctx, s.db, m)
+	return blocked(ctx, s.rd, m)
 }
 
 func (s *Store) PendingCreates(ctx context.Context) ([]Intent, error) {
-	return collect(ctx, s.db, []Intent{}, scanIntent, `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key FROM create_intents i JOIN operations o USING(operation_id) ORDER BY i.operation_id`)
+	return collect(ctx, s.rd, []Intent{}, scanIntent, `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key FROM create_intents i JOIN operations o USING(operation_id) ORDER BY i.operation_id`)
 }
 
 func scanIntent(r row) (Intent, error) {

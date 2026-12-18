@@ -146,7 +146,7 @@ func (tx *writeTx) transfer(id string) Transfer {
 	return readOne(tx, scanTransfer, transferSelect+` WHERE t.transfer_id=?`, id)
 }
 func (s *Store) Transfers(ctx context.Context, id string) ([]Transfer, error) {
-	return collect(ctx, s.db, []Transfer{}, scanTransfer, transferSelect+` WHERE t.logical_id=? ORDER BY t.rowid`, id)
+	return collect(ctx, s.rd, []Transfer{}, scanTransfer, transferSelect+` WHERE t.logical_id=? ORDER BY t.rowid`, id)
 }
 
 // HandleTransfer settles a correlated Pi no-turn ACK without moving a segment
