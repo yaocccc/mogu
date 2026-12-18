@@ -17,9 +17,9 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Each measured workload has a new logical session. The native stdio is
-// replaced by two instrumented storage adapters; the actor, socket, SQLite
-// dispatch permit, durable readback and timeline projection are real.
+// Measures the pre-v8 segmented writer over WebSocket with SQLite and
+// two instrumented storage adapters. Its permits, readback and projection
+// are for one mixed timeline, not the production destination dispatch.
 func BenchmarkMultiBackendSwitch30(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -54,6 +54,7 @@ func (a *scaleAdapter) readsAt(after string) int {
 	return a.lower[after]
 }
 
+// Cold-open a pre-v8 mixed ledger built by switch30 outside the timer.
 // Start each cold read with the full durable ledger, both native stores and a
 // fresh server (no projection cache). Creation and shutdown are not timed.
 func BenchmarkMultiBackendColdOpenMixed(b *testing.B) {

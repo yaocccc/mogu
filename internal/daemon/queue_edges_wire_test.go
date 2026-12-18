@@ -233,6 +233,8 @@ func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
+// Queued switches resume one mixed session with the legacy writer.
+// TestNativeHandoffQueue checks current queue routing.
 func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})

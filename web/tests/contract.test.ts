@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import * as wire from '@/protocol/types'
 
 /**
@@ -116,6 +116,20 @@ describe('wire contract with the Go definitions', () => {
   it('checks route fields on their own DTO, not a namesake on another DTO', () => {
     const broken = ts.replace(/(export interface OperationStatus \{[^}]+?)  routeId\?: string/, '$1')
     expect(missing(go, broken, tables)).toEqual(['OperationStatus.routeId'])
+  })
+
+  it('maps session.submit to SubmitParams and OperationStatus', () => {
+    expectTypeOf<wire.MethodParams['session.submit']>().toEqualTypeOf<wire.SubmitParams>()
+    expectTypeOf<wire.MethodResults['session.submit']>().toEqualTypeOf<wire.OperationStatus>()
+
+    // vue-tsc also checks that a routed submission and its queued reply still fit.
+    const input = {
+      session: 'live', routeId: 'opaque', expectedSelectionVersion: 4, operationId: 'attempt', intent: 'next', text: 'example',
+    } satisfies wire.MethodParams['session.submit']
+    const result = {
+      operationId: input.operationId, logicalId: 'logical', state: 'queued', seq: 2, routeId: input.routeId,
+    } satisfies wire.MethodResults['session.submit']
+    void result
   })
 
   it('protocol version matches', () => {

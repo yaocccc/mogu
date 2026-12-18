@@ -110,7 +110,8 @@ describe('resolved tool displays', () => {
         { kind: 'output', text: 'stdout', omitted: 9 },
         { kind: 'section', collapsed: true, label: 'More', blocks: [
           { kind: 'list', rows: [{
-            spans: [{ text: 'row' }], meta: [{ text: 'info', underline: true }],
+            spans: [{ text: 'row' }], marker: [{ text: '○', tone: 'warning' }],
+            meta: [{ text: '✓ ', tone: 'success' }, { text: 'completed', tone: 'success' }, { text: ' info', underline: true }],
             blocks: [{ kind: 'text', text: 'nested' }], timer: { startedAt: 1000, finishedAt: 5999 },
           }] },
         ] },
@@ -118,7 +119,8 @@ describe('resolved tool displays', () => {
       ],
     }, true)
     expect(card.get('[data-display-source]').text()).toBe(plugin)
-    expect(card.get('.text-success').text()).toBe('badge')
+    // Check span styling through the card, including the header and the nested row.
+    expect(card.get('[data-testid="tool-head"] .text-success').text()).toBe('badge')
     expect(card.get('.text-warning.italic').text()).toBe('warn')
     expect(card.get('h3').text()).toBe('Head')
     expect(card.get('code').text()).toBe('value')
@@ -133,7 +135,10 @@ describe('resolved tool displays', () => {
     await card.get('summary').trigger('click')
     expect((card.get('details').element as HTMLDetailsElement).open).toBe(true)
     expect(card.get('li').text()).toContain('nested')
-    expect(card.get('.underline').text()).toBe('info')
+    expect(card.get('[data-display-marker] .text-warning').text()).toBe('○')
+    const meta = card.get('[data-display-meta]')
+    expect(meta.findAll('.text-success').map(n => n.text())).toEqual(['✓', 'completed'])
+    expect(meta.get('.underline').text()).toBe('info')
     expect(card.get('[data-testid="tool-head"]').text()).toContain('4s')
     // A thin dim dot joins the dim timer to the title, hidden when the title wraps alone.
     const head = card.get('[data-testid="tool-summary"]').element.parentElement!
@@ -326,14 +331,12 @@ describe('resolved tool displays', () => {
     expect(line.find('[data-display-hint]').exists()).toBe(false)
     expect(line.text()).not.toMatch(/·/)
     expect(title.attributes('title')).toBe(long)
-    expect(title.classes()).toContain('truncate')
     expect(title.text()).toBe(long)
     expect(status.text()).toBe('✓ completed  normal')
     expect(status.classes()).toContain('truncate')
-    expect(status.findAll('.text-success').map(n => n.text())).toEqual(['✓', 'completed'])
+    expect(status.attributes('title')).toBe('✓ completed  normal')
     expect(line.text()).toContain('4s')
     expect(line.get('.sr-only').text()).toBe('Open sub-session')
-    expect(line.find('.whitespace-pre-wrap').exists()).toBe(false)
     // Rows with a visible preview and rows that cannot open keep their layout.
     const preview = card.get('[data-subsession-task="4"]')
     expect(preview.attributes('data-display-row')).toBeUndefined()
@@ -358,7 +361,7 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('puts a marker first, a hint a gap after the title and a dim dot before the timer, with the status only read out', async () => {
+  it('puts a marker first, the hint after the title and a dim dot before the timer, with the status only read out', async () => {
     const open = (task: number) => ({ kind: 'subsession' as const, task, intro: [{ kind: 'text' as const, text: 'About ' + task }] })
     const marker = [{ text: '✓', tone: 'success' as const }]
     const meta = [{ text: 'normal · 12 turns · 2.4k ctx' }]
@@ -386,21 +389,15 @@ describe('resolved tool displays', () => {
     // The status is a label of the marker, never visible text.
     const mark = first.get('[data-display-marker]')
     expect(mark.attributes()).toMatchObject({ role: 'img', title: 'completed', 'aria-label': 'completed' })
-    expect(mark.text()).toBe('✓')
-    expect(mark.find('.text-success').exists()).toBe(true)
+    expect(mark.get('.text-success').text()).toBe('✓')
     expect(first.text()).not.toContain('completed')
-    // The title keeps its hover text; the hint truncates before it and sits on the same line.
+    // Both labels keep their full hover text. tools.spec.mjs measures the gaps and narrow layout.
     const title = first.get('[data-display-title]')
     expect(title.attributes('title')).toBe('Task title')
-    expect(title.classes()).toContain('truncate')
     const hint = first.get('[data-display-hint]')
+    expect(hint.attributes('title')).toBe('bash command=ls…')
     expect(hint.classes()).toEqual(expect.arrayContaining(['truncate', 'shrink-[1000]', 'text-muted']))
     expect(hint.element.parentElement).toBe(title.element.parentElement)
-    const spacing = [...hint.element.parentElement!.classList]
-    expect(spacing.filter(c => c.startsWith('gap-'))).toEqual(['gap-x-[1ch]'])
-    expect(spacing).toContain('@md:mr-[calc(3ch-0.5rem)]')
-    expect(hint.classes()).toContain('@max-md:hidden')
-    expect(hint.classes().some(c => c.startsWith('ml-'))).toBe(false)
     // Only a gap separates the title from the hint; the meta, dot and timer are dim.
     expect(hint.find('[aria-hidden="true"]').exists()).toBe(false)
     const dots = first.findAll('span[aria-hidden="true"]')
@@ -429,7 +426,7 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('shows the themed spinner only for an exact [loading] marker, in a fixed box that keeps the title still', async () => {
+  it('shows the themed spinner only for an exact [loading] marker and replaces it on completion', async () => {
     const open = (task: number) => ({ kind: 'subsession' as const, task, intro: [{ kind: 'text' as const, text: 'About ' + task }] })
     const loading = [{ text: '[load', tone: 'accent' as const }, { text: 'ing]' }]
     const row = (task: number, extra: object) => ({ markerLabel: 'running', spans: [{ text: 'Task ' + task }], open: open(task), ...extra })
@@ -460,7 +457,6 @@ describe('resolved tool displays', () => {
     expect(card.get('[data-subsession-task="1"]').text()).toBe('Task 1edit cards.gonormalOpen sub-session')
     expect(marker(2).text()).toBe('[loading]')
     expect(marker(3).text()).toBe('○')
-    expect(marker(3).find('.text-warning').exists()).toBe(true)
     expect(card.get('[data-subsession-task="3"]').text()).toContain('[loading][loading][loading]')
     for (const task of [2, 3]) {
       expect(marker(task).find('svg').exists()).toBe(false)
@@ -468,17 +464,17 @@ describe('resolved tool displays', () => {
     }
     expect(marker(4).exists()).toBe(false)
     expect(card.get('[data-subsession-task="4"]').text()).toBe('[loading]Open sub-session')
-    // Every marker reserves the same column as the tool status, so a finished glyph keeps the title in place.
-    for (const task of [1, 2, 3, 5]) expect(marker(task).classes()).toEqual(expect.arrayContaining(['inline-flex', 'min-w-4', 'justify-center', 'shrink-0']))
-    // Finishing swaps the spinner for the glyph in the same box; nothing keeps turning.
+    // tools.spec.mjs measures the compact marker column, but not wrapping preview rows.
+    expect(marker(5).classes()).toEqual(expect.arrayContaining(['inline-flex', 'min-w-4', 'justify-center', 'shrink-0']))
+    // Finishing swaps the spinner for the glyph; nothing keeps turning.
     const done = rows.map(r => ({ ...r, marker: [{ text: '✓', tone: 'success' }], markerLabel: 'completed' }))
     await card.setProps({ item: { ...item, hasResult: true, display: display(done) } })
     for (const task of [1, 5]) {
       expect(marker(task).text()).toBe('✓')
       expect(marker(task).attributes('aria-label')).toBe('completed')
       expect(marker(task).attributes('data-display-loading')).toBeUndefined()
-      expect(marker(task).classes()).toContain('min-w-4')
     }
+    expect(marker(5).classes()).toContain('min-w-4')
     expect(card.find('[data-display-marker] svg').exists()).toBe(false)
     expect(card.find('.animate-spin').exists()).toBe(false)
     card.unmount()

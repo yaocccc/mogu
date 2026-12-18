@@ -160,10 +160,16 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs the secure transport, archive, sidebar, daemon switching and plugin action suites with the runner’s Chrome, each in a fresh sandbox.
+On every push and pull request, CI runs all `e2e/*.spec.mjs` with the runner’s Chrome, screenshots disabled and a two-CPU budget. The full run builds once and gives each suite its own sandboxed daemon and simulated Pi and Codex backends.
 
-```sh
-npm run e2e              # every e2e/*.spec.mjs; use MOGU_KEEP_E2E=1 to keep successful runs
+Run these commands from `web/`. Tests use cached Playwright Chromium or the executable in `MOGU_CHROMIUM` without downloading a browser. Set `MOGU_KEEP_E2E=1` to keep successful sandboxes.
+
+```bash
+# Full suite (same scope and budget as CI)
+MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
+
+# Key regressions only (Bash, serial)
+npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 ```
 
 A protocol change must update `web/src/protocol/types.ts` in the same change; `npm test` fails when a Go method, event, error code or JSON field is missing there.

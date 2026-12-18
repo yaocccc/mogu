@@ -82,7 +82,7 @@ func TestLargeNativeBurstProcess(t *testing.T) {
 			os.Exit(3)
 		}
 		text := strings.Repeat("x", command.MiB<<20)
-		for _, prefix := range []string{
+		for i, prefix := range []string{
 			`{"type":"tool_execution_end","toolCallId":"large","result":{"content":[{"type":"text","text":"`,
 			`{"type":"message_start","message":{"role":"toolResult","toolCallId":"large","content":[{"type":"text","text":"`,
 			`{"type":"message_end","message":{"role":"toolResult","toolCallId":"large","content":[{"type":"text","text":"`,
@@ -90,6 +90,9 @@ func TestLargeNativeBurstProcess(t *testing.T) {
 			_, _ = io.WriteString(os.Stdout, prefix)
 			_, _ = io.WriteString(os.Stdout, text)
 			_, _ = io.WriteString(os.Stdout, "\"}]}}\n")
+			if i == 1 {
+				fmt.Fprintln(os.Stderr, "second frame written")
+			}
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "response", "id": command.ID, "success": true, "data": map[string]bool{"done": true}})
 	}
@@ -126,18 +129,34 @@ func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
 }
 func TestDirectBackpressureDoesNotBlockClose(t *testing.T) {
 	c := largeNativeClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	reply := make(chan error, 1)
 	go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": 20}); reply <- err }()
-	time.Sleep(100 * time.Millisecond)
+	// The second 20 MiB frame cannot fit in the pipe: writing it requires
+	// the reader to have handed off the first, already over the queue limit.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(30 * time.Second)
+	for written := false; !written; {
+		select {
+		case err := <-reply:
+			t.Fatalf("burst ended before Close: %v", err)
+		case <-deadline:
+			t.Fatal("burst never reached backpressure")
+		case <-tick.C:
+			c.mu.Lock()
+			written = strings.Contains(string(c.stderrTail), "second frame written")
+			c.mu.Unlock()
+		}
+	}
 	start := time.Now()
 	require.NoError(t, c.Close())
 	require.That(t, time.Since(start) <= 4*time.Second, "stalled event consumer prevented shutdown")
 	select {
 	case err := <-reply:
 		require.That(t, err != nil, "unfinished burst reported success")
-	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
 		t.Fatal("Call did not end after Close")
 	}
 }

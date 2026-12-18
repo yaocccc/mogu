@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// The legacy writer must recover prefix evidence from delayed Codex history, including after restart.
 func TestMultiBackendCodexLateReadback(t *testing.T) {
 	for _, mode := range []string{"accepted", "lost-ack"} {
 		t.Run(mode, func(t *testing.T) { codexLateReadback(t, mode == "lost-ack") })

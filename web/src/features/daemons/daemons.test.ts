@@ -884,6 +884,7 @@ describe('scanning a pairing QR code', () => {
 
   it('reads the code on this device with the back camera, then stops the camera', async () => {
     const cam = camera()
+    vi.useFakeTimers()
     let code = ''
     vi.stubGlobal(
       'BarcodeDetector',
@@ -900,7 +901,7 @@ describe('scanning a pairing QR code', () => {
     expect(cam.getUserMedia).toHaveBeenCalledWith({ video: { facingMode: 'environment' }, audio: false })
     expect(w.find('[data-testid="pair-scanner"]').attributes('data-state')).toBe('scanning')
     code = 'https://web.example/#daemon=' + encodeURIComponent('wss://h.example/ws') + '&pin=' + PIN
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
     await flush(5)
     expect(w.emitted('result')?.[0]).toEqual([code])
     expect(cam.track.stop).toHaveBeenCalled()

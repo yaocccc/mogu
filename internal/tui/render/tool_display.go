@@ -160,9 +160,15 @@ func (l *displayLayout) heading(item view.Item) ([]view.PluginSpan, string) {
 	var name string
 	if len(d.Title) == 0 || batch {
 		name = oneLine(item.ToolName)
-		spans = append(spans, accent(cmp.Or(name, "tool")+Variant(batch, " ", "")))
+		spans = append(spans, view.PluginSpan{Text: cmp.Or(name, "tool") + Variant(batch, " ", "")})
 	}
-	spans = append(spans, d.Title...)
+	for _, span := range d.Title {
+		// Beside the host's tool name, an untoned title reads as its summary.
+		if batch && span.Tone == "" {
+			span.Tone = "dim"
+		}
+		spans = append(spans, span)
+	}
 	if len(d.Badge) > 0 {
 		spans = append(spans, muted("  "))
 		spans = append(spans, d.Badge...)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,8 +117,37 @@ func TestRecentDirectoriesDoesNotScanMessageBodies(t *testing.T) {
 	// A sparse malformed body larger than the normal session record limit
 	// proves discovery does not parse or scan subsequent message records.
 	require.NoError(t, os.Truncate(path, 128*1024*1024))
+	const sessionFiles, headerBytes, slackBytes = 1, 64 * 1024, 8 * 1024
+	before := processReadBytes(t)
 	got, err := RecentDirectories(root, 10)
+	read := processReadBytes(t) - before
+	t.Logf("RecentDirectories read %d bytes", read)
 	require.Thatf(t, err == nil && reflect.DeepEqual(got, []string{cwd}), "got %v, %v; only the small header should be read", got, err)
+	require.Thatf(t, read <= sessionFiles*headerBytes+slackBytes, "read %d bytes; want at most %d (%d session file(s) x 64 KiB header + 8 KiB slack)", read, sessionFiles*headerBytes+slackBytes, sessionFiles)
+}
+
+// processReadBytes returns the bytes this process has passed through read
+// system calls (rchar), including sparse file holes that never reach disk.
+func processReadBytes(t *testing.T) int64 {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skipf("read-volume check needs Linux /proc/self/io; GOOS=%s", runtime.GOOS)
+	}
+	raw, err := os.ReadFile("/proc/self/io")
+	if err != nil {
+		t.Fatalf("read /proc/self/io: %v", err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(line, "rchar:"); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			if err != nil {
+				t.Fatalf("parse rchar %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("/proc/self/io has no rchar field: %q", raw)
+	return 0
 }
 
 func TestRecentDirectoriesMissingAndInvalidRoot(t *testing.T) {

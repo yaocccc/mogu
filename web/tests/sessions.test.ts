@@ -2394,6 +2394,7 @@ describe('session store', () => {
   })
 
   it('restores the draft when the outcome is unknown and never resends', async () => {
+    vi.useFakeTimers()
     const { store, sock, reply, sockets } = await setup()
     const tab = store.openSession({ session: 'h4' })!
     await reply(Methods.SessionSubscribe, snapshot('h4', 1, []))
@@ -2407,7 +2408,8 @@ describe('session store', () => {
     expect(t.pending).toBe('')
     expect(t.sending).toBe(false)
     // Reconnect to the same daemon: resubscribe only.
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sockets).toHaveLength(2)
     const s2 = sockets[sockets.length - 1]
     s2.open()
     s2.reply(s2.request(Methods.DaemonInfo)!.id!, info())
@@ -2417,6 +2419,7 @@ describe('session store', () => {
   })
 
   it('after a daemon restart reloads the viewed session by file, parks the others and moves unsaved text to New session', async () => {
+    vi.useFakeTimers()
     const { store, sock, reply, sockets, ui } = await setup()
     const saved = store.openSession({ session: 'h5' })!
     await reply(Methods.SessionSubscribe, snapshot('h5', 1, items('a'), { file: '/s/one.jsonl' }))
@@ -2429,7 +2432,8 @@ describe('session store', () => {
     store.activate(saved.id)
     sock().drop()
     await flush()
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sockets).toHaveLength(2)
     const s2 = sockets[sockets.length - 1]
     s2.open()
     s2.reply(s2.request(Methods.DaemonInfo)!.id!, info({ pid: 200, startedAt: 2000 }))
@@ -2875,6 +2879,7 @@ describe('saved views and drafts', () => {
   })
 
   it('a reload starts on the New session with an empty Active list, and brings back drafts by session and by project', async () => {
+    vi.useFakeTimers()
     const env = await setup()
     const { store } = env
     const a = await view(env, 'h30')
@@ -2884,7 +2889,7 @@ describe('saved views and drafts', () => {
     const b = await view(env, 'h31')
     store.setDraft(b.id, 'for h31')
     expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id])
-    await new Promise((r) => setTimeout(r, 300)) // saved after 250 ms
+    await vi.advanceTimersByTimeAsync(300)
     // Reload: a new page on the same daemon (same pid and start time).
     const env2 = await setup({}, true)
     await flush(10)

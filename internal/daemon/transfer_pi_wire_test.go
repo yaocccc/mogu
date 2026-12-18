@@ -18,6 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// Checks the legacy mixed timeline when Pi writes system settings.
 func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_SYSTEM", "1")
 	e := legacyQueueEdgeFixture(t)
@@ -45,10 +46,13 @@ func writeTransferModels(t *testing.T, agent string, contextWindow int) {
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": contextWindow}}}}})
 }
 
+// Legacy segmented writer with a fresh Pi target. For current round
+// trips see TestNativeHandoffIndependentHistory.
 func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	testPiRoundTrip(t, false)
 }
 
+// Legacy segmented writer, starting on Pi and resuming its original file.
 func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	testPiRoundTrip(t, true)
 }

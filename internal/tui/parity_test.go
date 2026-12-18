@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -539,23 +540,57 @@ func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
 	require.That(t, g != nil && g.Branch == "topic" && g.AddedLines == 0, g)
 }
 
+func fire(t *testing.T, cmd tea.Cmd, limit time.Duration) tea.Msg {
+	t.Helper()
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		return msg
+	case <-time.After(limit):
+		t.Fatalf("command did not fire within %s", limit)
+		return nil
+	}
+}
+
 func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
 	m, d := wideFixture(t)
-	onGit(d)
+	var queries atomic.Int32
+	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
+		g := &view.GitStatus{Branch: "main", Modified: 1, LinesKnown: true, AddedLines: 12, DeletedLines: 3}
+		if queries.Add(1) > 1 {
+			g.AddedLines, g.DeletedLines = 40, 7
+		}
+		return proto.FSGitResult{Git: g}, nil
+	})
 	tab := focusLive(t, m, d, "a")
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
 	tab.snapshot.Meta.Busy = true
+	footer := func() string { return ansi.Strip(m.inputFooter(tab, 86, 0)) }
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, nil)
-	tab.snapshot.Meta.Busy = false
+	baseline := queries.Load()
+	require.That(t, strings.Contains(footer(), "main +12 −3"), footer())
+
 	// The run ended before the query throttle expired. Only one wake is
 	// needed, even when more changes arrive before the follow-up read.
-	require.That(t, m.ensureDashboard() != nil && m.dash.gitWake)
+	tab.snapshot.Meta.Busy = false
+	m.dash.gitChecked = time.Now().Add(100*time.Millisecond - worktreeEvery)
+	wake := m.ensureDashboard()
+	require.That(t, wake != nil && m.dash.gitWake)
 	tab.snapshot.Meta.Git.Modified++
 	require.That(t, m.ensureDashboard() == nil)
 	noRequest(t, d)
-	m.dash.gitChecked = time.Now().Add(-worktreeEvery)
-	syncDashboard(t, m)
-	expect(t, d, proto.MethodFSGit, nil)
+
+	msg := fire(t, wake, 2*time.Second)
+	_, ok := msg.(worktreeWake)
+	require.Thatf(t, ok, "expected worktreeWake, got %T", msg)
+	_, cmd := m.Update(msg)
+	drain(t, m, cmd)
+	require.Thatf(t, queries.Load() == baseline+1, "got %d Git queries, want %d", queries.Load(), baseline+1)
+	got := footer()
+	require.That(t, strings.Contains(got, "main +40 −7") && !strings.Contains(got, "+12"), got)
 	require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
+	syncDashboard(t, m)
+	require.Thatf(t, queries.Load() == baseline+1, "extra Git query after refresh: %d", queries.Load())
 }

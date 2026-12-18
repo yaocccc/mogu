@@ -34,6 +34,7 @@ func (fullR4Target) CheckTransferCapacity(context.Context, driver.NativeKey, str
 	return handoff.ErrBudget
 }
 
+// Legacy segmented writer: source sealing and reuse of a prior target, not independent destination creation.
 func TestR4TransferBoundaries(t *testing.T) {
 	for _, mode := range []string{"source_flush", "second_unknown", "reuse_full", "both_full", "stream"} {
 		t.Run(mode, func(t *testing.T) {

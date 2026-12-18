@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Codes, Events, Methods } from '@/protocol/types'
 import { flush, info, scriptedSockets, trackRequests } from '../../../tests/helpers'
 
@@ -30,7 +30,7 @@ async function setup(infoFields = {}) {
 
 const snap = (revision: number, over: Record<string, unknown> = {}) => ({ revision, loading: false, ...over })
 
-beforeEach(() => vi.useRealTimers())
+afterEach(() => vi.useRealTimers())
 
 describe('dashboard subscription', () => {
   it('subscribes while visible, replaces data by revision and drops late events', async () => {
@@ -135,15 +135,16 @@ describe('dashboard subscription', () => {
   })
 
   it('subscribes again after a reconnect and resets after a daemon restart', async () => {
+    vi.useFakeTimers()
     const { state, reply, sock, sockets, open, count } = await setup()
     state.setVisible(true)
     await reply(Methods.DashboardSubscribe, snap(7))
     sock().drop()
     await flush(10)
-    await new Promise((r) => setTimeout(r, 300))
-    const first = sockets.length
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sockets).toHaveLength(2)
     await open() // same daemon
-    expect(sockets.length).toBe(first)
+    expect(sockets).toHaveLength(2)
     expect(count(Methods.DashboardSubscribe)).toBe(1)
     expect(state.dash.data?.revision).toBe(7) // kept for the same daemon
     await reply(Methods.DashboardSubscribe, snap(8))
@@ -151,7 +152,8 @@ describe('dashboard subscription', () => {
 
     sock().drop()
     await flush(10)
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sockets).toHaveLength(3)
     await open({ pid: 999, startedAt: 5000 }) // restarted: revisions start over
     expect(state.dash.data).toBeNull()
     await reply(Methods.DashboardSubscribe, snap(1))

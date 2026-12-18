@@ -66,7 +66,6 @@ test('transcript rendering, details, following and performance', async (t) => {
   const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', e => { if (JSON.parse(e.payload).method === 'session.itemChunk') chunks++ })
   } })
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
   const metrics = {}
 
   // ---- a session with the fake Pi's initial history ----
@@ -155,10 +154,8 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
   // Code blocks get a working Copy button.
   const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
-  await pre.getByTestId('code-copy').click()
-  const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))
-  assert.match(clip, /^SCROLL_LINE_0\nSCROLL_LINE_1\n/)
-  assert.ok(!clip.includes('Copy') && !clip.includes('复制'), 'the button label was copied')
+  const expected = Array.from({ length: 40 }, (_, i) => 'SCROLL_LINE_' + i).join('\n') + '\n'
+  await assertCodeCopy(page, pre, expected)
 
   // ---- a 300-line bash output ----
   const beforeBig = chunks
@@ -389,6 +386,61 @@ test('transcript rendering, details, following and performance', async (t) => {
   wire.close()
   await context.close()
 })
+
+async function assertCodeCopy(page, pre, expected, touch = false) {
+  const button = pre.getByTestId('code-copy')
+  await button.waitFor({ state: 'visible' })
+  assert.ok(await button.isEnabled(), 'Copy must be enabled')
+  if (touch) {
+    const visibleWithoutHover = await button.evaluate(el =>
+      matchMedia('(hover: none)').matches && !el.matches(':hover') && el.checkVisibility({ opacityProperty: true }))
+    assert.ok(visibleWithoutHover, 'Copy must be visible without hover on touch screens')
+  }
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
+  const sentinel = 'clipboard before code copy'
+  await page.evaluate(value => navigator.clipboard.writeText(value), sentinel)
+  if (touch) await button.tap()
+  else await button.click()
+
+  let actual
+  await poll(async () => {
+    actual = await page.evaluate(() => navigator.clipboard.readText())
+    return actual !== sentinel
+  }, 3000, 'Copy left the clipboard sentinel unchanged')
+  assert.equal(actual, expected)
+}
+
+for (const touch of [false, true]) {
+  test('code-block copy preserves Python source on ' + (touch ? 'mobile tap' : 'desktop click'), async t => {
+    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
+    const viewport = touch ? { width: 390, height: 844 } : undefined
+    let armed = false
+    const { context, page, errors } = await site.open(viewport, {
+      hasTouch: touch, isMobile: touch,
+      routeRPC: () => ({
+        response(f) {
+          if (!armed || !f.result?.meta || !Array.isArray(f.result.items)) return
+          f.result.items.push({ id: 'copy-python', role: 'assistant', text: '~~~python\n' + source + '~~~' })
+          return f
+        },
+      }),
+    })
+    t.after(() => context.close())
+    await page.getByTestId('composer-input').fill('Code copy fixture')
+    const sendButton = page.getByTestId('send')
+    if (touch) await sendButton.tap()
+    else await sendButton.click()
+    await page.getByText('Fixture prompt completed').first().waitFor()
+    armed = true
+    await page.reload()
+    const pre = page.getByTestId('transcript').locator('pre', { hasText: 'def greet(name):' })
+    await pre.waitFor({ timeout: 10000 })
+    assert.equal(await pre.locator('[data-code-bar] span').textContent(), 'python')
+    await assertCodeCopy(page, pre, source, touch)
+    assert.deepEqual(errors, [])
+  })
+}
 
 test('appending live rows preserves each scroll step before and after scroll events', async () => {
   let armed = false, stream

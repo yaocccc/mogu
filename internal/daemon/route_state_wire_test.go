@@ -80,6 +80,9 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 	e.control(t, ref, `{"type":"compaction_end"}`)
 	e.await(t, "next", "completed")
 }
+
+// Holds the legacy writer before segment commit. For current in-flight
+// admission see TestNativeHandoffAbortDuringDispatch.
 func TestHandoffAdmission(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")

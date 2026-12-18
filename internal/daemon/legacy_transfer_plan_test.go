@@ -1,3 +1,6 @@
+// Test-only pre-v8 transfer planning: reconstruct the segmented writer's
+// JSON prefix and coverage proofs, not the production Markdown handoff.
+
 package daemon
 
 import (

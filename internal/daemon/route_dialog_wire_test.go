@@ -296,8 +296,9 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	require.That(t, found, "no dialog patch")
 }
 
-// The destination can ask before its acceptance has switched the logical
-// segment. The source epoch is no authority to answer that request.
+// The legacy writer can receive a target dialog before switching segments.
+// The source epoch cannot answer it. For independent destinations see
+// TestNativeHandoffApprovalIsolation.
 func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	cwd := t.TempDir()
 	src, dst := newDialogBackendKind("a", "fake"), newDialogBackendKind("b", "fake")

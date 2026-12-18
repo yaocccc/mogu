@@ -42,6 +42,7 @@ func codexStreamSource() *captureRouteFake {
 	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 }
 
+// Only mixed and unverified switch backends, using the legacy segmented writer.
 // The native peer withholds assistant/tool deltas from thread/read until the
 // client answers its second request. A terminal-only implementation cannot pass.
 func TestMultiBackendCodexStreamWire(t *testing.T) {

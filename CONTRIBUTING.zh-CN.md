@@ -160,10 +160,16 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 用运行器的 Chrome 检查安全传输、归档、侧栏、多机切换和插件操作，每组测试使用独立沙箱。
+每次 push 和 pull request，CI 都用运行器的 Chrome 运行全部 `e2e/*.spec.mjs`，关闭截图，CPU 预算为 2。全量运行只构建一次，每个套件用独立的沙箱 daemon 和模拟的 Pi、Codex 后端。
 
-```sh
-npm run e2e              # 运行全部 e2e/*.spec.mjs；用 MOGU_KEEP_E2E=1 保留成功用例的沙箱
+在 `web/` 下运行以下命令。默认使用缓存的 Playwright Chromium，也可用 `MOGU_CHROMIUM` 指定可执行文件，不会下载浏览器。用 `MOGU_KEEP_E2E=1` 保留成功套件的沙箱。
+
+```bash
+# 全量（与 CI 相同的范围和预算）
+MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
+
+# 仅运行关键集（Bash，串行）
+npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 ```
 
 修改协议时，必须在同一次改动中更新 `web/src/protocol/types.ts`；Go 侧的方法、事件、错误码或 JSON 字段在其中缺失时，`npm test` 会失败。

@@ -135,22 +135,28 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   for (const id of ['header-ctx', 'header-menu']) assert.equal(await page.getByTestId(id).isVisible(), false)
   shots.push(await shot(page, 'mobile-nav-drawer'))
 
+  // PHONE_FIRST is both active and saved in Recent, with actions in both lists.
+  async function drawerControl(id) {
+    const controls = page.getByTestId(id)
+    assert.ok(await controls.count() > 0, id + ' missing from drawer')
+    return controls.first()
+  }
+
   // Drawer controls are touch-sized and visible without hover.
   for (const id of ['new-session', 'open-resume', 'project-button', 'active-close', 'recent-fold', 'open-settings']) {
-    const el = page.getByTestId(id).first()
-    if (!(await el.count())) continue
+    const el = await drawerControl(id)
     const b = await box(el)
     assert.ok(b.height >= TOUCH, `${id} is ${b.height}px tall`)
     if (id !== 'project-button' && id !== 'recent-fold') assert.ok(b.width >= TOUCH, `${id} is ${b.width}px wide`)
     assert.ok(await el.isVisible(), id + ' hidden')
   }
   for (const id of ['active-actions', 'row-actions']) {
-    const el = page.getByTestId(id).first()
-    if (await el.count()) assert.equal(await el.evaluate((e) => getComputedStyle(e).opacity), '1', id + ' needs hover')
+    const el = await drawerControl(id)
+    assert.equal(await el.evaluate((e) => getComputedStyle(e).opacity), '1', id + ' needs hover')
   }
   for (const id of ['active-entry', 'session-entry']) {
-    const el = page.getByTestId(id).first()
-    if (await el.count()) assert.ok((await box(el)).height >= 44, id + ' shorter than 44px')
+    const el = await drawerControl(id)
+    assert.ok((await box(el)).height >= 44, id + ' shorter than 44px')
   }
 
   await entry.first().click()

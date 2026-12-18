@@ -190,6 +190,20 @@ func req(t *testing.T, d *fakeDaemon) proto.Frame {
 	return proto.Frame{}
 }
 
+// queued returns pending requests in arrival order without waiting.
+// The result is conclusive only after drain or press, with no background sender.
+func queued(d *fakeDaemon) []proto.Frame {
+	var frames []proto.Frame
+	for {
+		select {
+		case f := <-d.requests:
+			frames = append(frames, f)
+		default:
+			return frames
+		}
+	}
+}
+
 // expect returns the next request with method, skipping others.
 func expect(t *testing.T, d *fakeDaemon, method string, params any) proto.Frame {
 	t.Helper()

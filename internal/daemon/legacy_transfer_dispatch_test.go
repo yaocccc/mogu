@@ -1,3 +1,7 @@
+// Test-only pre-v8 segmented writer: switch members within one logical
+// session and commit a transfer ledger entry. Production startTransfer
+// creates an independent destination instead (native_handoff.go).
+
 package daemon
 
 import (

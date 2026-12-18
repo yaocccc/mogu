@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -81,6 +82,39 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 	check()
 	items = nil
 	check()
+}
+
+// Expanded tool bodies render Arguments and Details, so equal-length in-place
+// rewrites of either payload must invalidate the cached rows.
+func TestTranscriptCacheSeesInPlaceToolPayloadWhileExpanded(t *testing.T) {
+	items := []view.Item{
+		{ID: "u", Role: "user", Text: "run it", MessageIndex: 1},
+		{ID: "t1", Role: "tool", ToolID: "t1", ToolName: "bash", HasResult: true, Text: "output", MessageIndex: 2,
+			Arguments: json.RawMessage(`{"command":"ls alpha-mark"}`), Details: json.RawMessage(`{"note":"old-detail"}`)},
+		{ID: "a", Role: "assistant", Text: "done", MessageIndex: 3},
+	}
+	var cache TranscriptCache
+	opts := Options{Width: 80, Expanded: map[string]bool{"tool-group:t1": true, "t1": true}}
+	render := func() string {
+		t.Helper()
+		return ansi.Strip(assertCachedTranscript(t, &cache, items, testTheme(), opts).FullText())
+	}
+	text := render()
+	require.Thatf(t, strings.Contains(text, "ls alpha-mark") && strings.Contains(text, "old-detail"), "initial payload not rendered:\n%s", text)
+
+	args := `{"command":"ps omega-mark"}`
+	require.Thatf(t, len(args) == len(items[1].Arguments), "arguments length %d != %d", len(args), len(items[1].Arguments))
+	copy(items[1].Arguments, args)
+	text = render()
+	require.Thatf(t, strings.Contains(text, "ps omega-mark") && !strings.Contains(text, "alpha-mark") && strings.Contains(text, "old-detail"),
+		"in-place arguments rewrite not rendered:\n%s", text)
+
+	details := `{"note":"new-detail"}`
+	require.Thatf(t, len(details) == len(items[1].Details), "details length %d != %d", len(details), len(items[1].Details))
+	copy(items[1].Details, details)
+	text = render()
+	require.Thatf(t, strings.Contains(text, "new-detail") && !strings.Contains(text, "old-detail") && strings.Contains(text, "ps omega-mark"),
+		"in-place details rewrite not rendered:\n%s", text)
 }
 
 func TestTranscriptCachePreservesHiddenAndEmptySections(t *testing.T) {

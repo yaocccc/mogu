@@ -98,7 +98,10 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	i := saved(t, a)
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	ref := proto.SessionRef{Session: opened.Session.Session}
-	time.Sleep(400 * time.Millisecond)
+	waitFor(t, 3*time.Second, "unwatched view expired", func() bool {
+		_, present := f.s.SubscriberCount(ref.Session)
+		return !present
+	})
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
 	ref = proto.SessionRef{Session: opened.Session.Session}
@@ -112,7 +115,10 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.That(t, again.Session.Session == ref.Session, "re-open while watched created a second view")
 	a.c.CloseNow()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, 3*time.Second, "connection detached during reconnect grace", func() bool {
+		n, present := f.s.SubscriberCount(ref.Session)
+		return present && n == 0
+	})
 	b.snapshot(ref.Session)
 	// ...and goes at once when its last subscriber explicitly leaves.
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
@@ -323,7 +329,8 @@ func follow(t *testing.T, w *wire, s *proto.Snapshot) {
 // Two clients on one running session, one joining mid-run, rebuild the same
 // state from snapshot plus patches, equal to a fresh subscription.
 func TestMidRunJoinerSeesSameState(t *testing.T) {
-	f := setup(t, 0)
+	f := setupProxy(t, 0)
+	f.proxy(t, map[string]any{"stats_step": true})
 	a, b, c := f.connect(t), f.connect(t), f.connect(t)
 	i := a.create()
 	sa := a.snapshot(i.Session)
@@ -343,9 +350,12 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 	f.control(t, i, delta("second "), delta("half"),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
 		`{"type":"agent_settled"}`)
-	c.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
-	time.Sleep(400 * time.Millisecond) // let the settled refresh land
-	want := c.snapshot(i.Session)
+	// Busy clears before the settled snapshot lands. The proxy gives its
+	// stats a different value from the startup snapshot (10000).
+	want := c.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		tokens := s.Meta.Stats.ContextTokens
+		return !s.Meta.Busy && tokens != nil && *tokens == 20000
+	})
 	for _, r := range []struct {
 		w *wire
 		s *proto.Snapshot

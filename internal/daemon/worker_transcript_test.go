@@ -213,8 +213,22 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptFailed, at(4))
 	d := time.Since(start)
 	require.Thatf(t, d <= 900*time.Millisecond, "timeout took %v", d)
-	time.Sleep(1200 * time.Millisecond)
-	a.call(proto.MethodSessionCommands, proto.SessionRef{Session: i.Session}, nil) // after the late reply
+	// fake_rpc logs events after flushing stdout. Only then enqueue a
+	// same-stream marker, so the actor must consume the late reply first.
+	waitFor(t, 3*time.Second, "late transcript reply emitted", func() bool {
+		for _, row := range edgeRows(t, filepath.Join(f.root, "wire.jsonl")) {
+			event, _ := row["event"].(map[string]any)
+			msg, _ := event["message"].(string)
+			if strings.HasPrefix(msg, "pi-ui:rpc:v1:") && strings.Contains(msg, tSlow) {
+				return true
+			}
+		}
+		return false
+	})
+	f.control(t, i, `{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"after-reply"}`)
+	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Statuses["fence"] == "after-reply"
+	})
 	for _, ev := range a.events {
 		require.Thatf(t, ev.Event != proto.EventSessionNotify, "bridge reply leaked as a notice: %s", ev.Data)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// The following prefix tests exercise the pre-v8 segmented writer, not the current Markdown exporter.
 func TestLegacySelection(t *testing.T) {
 	rows := []legacyRecord{
 		{"A", "user", "任务", true, false},
@@ -176,6 +177,7 @@ func TestHandoffStatusWhileIdle(t *testing.T) {
 	}
 }
 
+// targetStart authenticates a legacy segment boundary, not a new independent destination.
 func TestHandoffTargetSettingsBoundary(t *testing.T) {
 	live := driver.History{Through: "settings", Fingerprint: "new", Settings: driver.SettingsPrefix{Last: "settings", BaseFingerprint: "root"}}
 	for _, start := range []catalog.Boundary{{}, {Fingerprint: "root"}} {

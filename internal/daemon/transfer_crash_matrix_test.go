@@ -22,6 +22,8 @@ type cut struct {
 	creates, members, pending, effects int
 }
 
+// Crash cuts in the legacy segmented writer. For current destination
+// replay see TestNativeHandoffCrashReplay.
 func TestMultiBackendHandoffCrashMatrix(t *testing.T) {
 	for _, c := range []cut{
 		{"before_registration", "", "", 0, 1, 0, 0},
@@ -248,8 +250,8 @@ func crashAt(t *testing.T, c cut) {
 	}
 }
 
-// Crash the actual daemon on either side of the post-creation setup, before
-// BeginTransfer commits. The native journal survives both daemon processes.
+// Crash the daemon running the legacy writer before BeginTransfer commits.
+// The native journal survives both daemon processes.
 func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 	for _, point := range []string{"bound", "before_permit"} {
 		t.Run(point, func(t *testing.T) {

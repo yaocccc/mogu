@@ -371,7 +371,14 @@ func TestToolDisplayTimedCardTitle(t *testing.T) {
 		lines, _ := displayCard(item, th, Options{}, 80)
 		require.That(t, strings.Contains(ansi.Strip(lines[0]), "工具名 3 executor 1 review · 41s"), lines[0])
 		require.That(t, strings.Contains(lines[0], paint(" · 41s", th.Dim)), lines[0])
+		// The host's tool name is plain text and the task count is dim.
+		require.That(t, !strings.Contains(lines[0], paint("工具名 ", th.Accent)), lines[0])
+		require.That(t, strings.Contains(lines[0], paint("3 executor 1 review", th.Dim)), lines[0])
 	}
+	// An explicit plugin tone wins over the dim default.
+	item.Display.Title = []view.PluginSpan{{Text: "failed", Tone: "danger"}}
+	lines, _ := displayCard(item, th, Options{}, 80)
+	require.That(t, strings.Contains(lines[0], paint("failed", th.Error)), lines[0])
 }
 
 func TestToolDisplayRichCompactRows(t *testing.T) {

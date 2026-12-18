@@ -81,6 +81,7 @@ func journeyUsers(s proto.Snapshot) []string {
 	return users
 }
 
+// Records a legacy-writer round trip and reopens its single mixed timeline.
 func TestMultiBackendRichJourneyTrace(t *testing.T) {
 	for _, origin := range []string{"pi", "cx"} {
 		t.Run(origin, func(t *testing.T) {

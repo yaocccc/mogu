@@ -169,16 +169,24 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	// Coalesce: three turns while the first query is delayed → two queries.
 	f.proxy(t, map[string]any{"stats_step": true, "stats_delay": 0.3})
 	before := commands(t, f.root, "get_session_stats")
-	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`)
-	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 40000 })
-	time.Sleep(500 * time.Millisecond)
+	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`,
+		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"turns"}`)
+	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Statuses["fence"] == "turns" && tokens(s) == 40000
+	})
+	idle := func() bool { return f.s.ContextStatsIdle(i.Session) }
+	waitFor(t, 3*time.Second, "coalesced queries drained", idle)
 	n := commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 2, "%d stats queries for three coalesced turns", n)
 
 	// An answer overtaken by an authoritative boundary is discarded.
 	before = commands(t, f.root, "get_session_stats")
-	f.control(t, i, `{"type":"turn_end"}`, `{"type":"compaction_start"}`)
-	time.Sleep(800 * time.Millisecond)
+	f.control(t, i, `{"type":"turn_end"}`, `{"type":"compaction_start"}`,
+		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"compaction"}`)
+	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Statuses["fence"] == "compaction"
+	})
+	waitFor(t, 3*time.Second, "stale query drained", idle)
 	n = commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 1, "%d stats queries", n)
 	got = tokens(a.snapshot(i.Session))

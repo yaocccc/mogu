@@ -623,19 +623,28 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "h", LogicalID: "L", Cwd: "/project"}}, nil))
 			x.editor.SetValue("hi [image1]")
 			x.images = []view.Image{imgA}
+			queued(d)
 			drain(t, m, m.send(false))
 			var p proto.SessionNewParams
-			expect(t, d, proto.MethodSessionNew, &p)
 			var ref proto.OperationRef
-			expect(t, d, proto.MethodOperationsGet, &ref)
-			require.That(t, ref.OperationID == p.CreationID && p.CreationID != "", ref)
-			for len(d.requests) > 0 {
-				f := <-d.requests
+			var creates, lookups int
+			for _, f := range queued(d) {
 				switch f.Method {
-				case proto.MethodSessionNew, proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodOperationsGet:
+				case proto.MethodSessionNew:
+					creates++
+					require.NoError(t, json.Unmarshal(f.Params, &p))
+				case proto.MethodOperationsGet:
+					require.That(t, creates > 0, "operations.get before session.new")
+					lookups++
+					require.NoError(t, json.Unmarshal(f.Params, &ref))
+				case proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodOperationsAcknowledge:
 					t.Fatalf("automatic %s", f.Method)
+				case proto.MethodSessionOpen:
+					require.That(t, state == "bound", "unexpected session.open", state)
 				}
 			}
+			require.Thatf(t, creates == 1 && lookups == 1, "got %d session.new, %d operations.get; want one each", creates, lookups)
+			require.That(t, ref.OperationID == p.CreationID && p.CreationID != "", ref)
 			require.That(t, x.editor.Value() == "hi [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 0, x.editor.Value(), x.images, x.uncertain)
 			toast := m.toast.text
 			switch state {

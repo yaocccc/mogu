@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import type { VueWrapper } from '@vue/test-utils'
 import type { Dialog, Frame } from '@/protocol/types'
@@ -63,8 +63,8 @@ async function setup() {
   return { connection, store, ui, clock, drafts, readonly, sock, boot, reply, fail, pending, host, hint, open, patchMeta }
 }
 
-beforeEach(() => vi.useRealTimers())
 afterEach(() => {
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -158,9 +158,11 @@ describe('inline dialogs', () => {
   })
 
   it('disables the cards while disconnected and enables them with the fresh snapshot', async () => {
+    vi.useFakeTimers()
     const { host, open, sock, boot, reply, connection } = await setup()
     await open('h1', [fruit])
-    sock().drop()
+    const disconnected = sock()
+    disconnected.drop()
     await flush(10)
     await nextTick()
     expect(connection.connection.state).toBe('reconnecting')
@@ -170,7 +172,8 @@ describe('inline dialogs', () => {
     await host.findAll('[role="option"]')[1].trigger('click')
     expect(sock().sent.length).toBe(sent)
     // Reconnect: the fresh snapshot still lists it.
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sock()).not.toBe(disconnected)
     await boot()
     await reply('sessions.live', { sessions: [] })
     await reply('session.subscribe', snapshot('h1', 3, [], { dialogs: [fruit] }))

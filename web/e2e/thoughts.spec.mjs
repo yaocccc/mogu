@@ -28,16 +28,35 @@ const groupCounts = (page) =>
 /** No single-line label in the transcript wraps: each fits one line box. */
 async function wrappedLabels(page) {
   return page.evaluate(() => {
-    const sel = ['[data-testid="thinking-toggle"] > span', '[data-testid="tool-group-toggle"] > span', '[data-testid="tool-toggle"] > span', '[data-testid="tool-failed"]', '[data-testid="queued-label"]', '[data-testid="working"] span']
-    const bad = []
-    for (const el of document.querySelectorAll(sel.join(','))) {
-      const r = el.getBoundingClientRect()
-      if (!r.height || !el.textContent.trim()) continue
-      const line = parseFloat(getComputedStyle(el).lineHeight) || parseFloat(getComputedStyle(el).fontSize) * 1.5
-      if (r.height > line * 1.6) bad.push(el.textContent.trim().slice(0, 30) + ' ' + Math.round(r.height))
+    const selectors = {
+      thinking: '[data-testid="thinking-toggle"] > span',
+      group: '[data-testid="tool-group-toggle"] > span',
+      tool: '[data-testid="tool-toggle"] > span',
+      working: '[data-testid="working"] span',
+      // No failure or queued send is required for this run.
+      failed: '[data-testid="tool-failed"]',
+      queued: '[data-testid="queued-label"]',
     }
-    return bad
+    const checked = {}
+    const bad = []
+    for (const [kind, selector] of Object.entries(selectors)) {
+      checked[kind] = 0
+      for (const el of document.querySelectorAll(selector)) {
+        const r = el.getBoundingClientRect()
+        if (!r.height || !el.textContent.trim()) continue
+        checked[kind]++
+        const line = parseFloat(getComputedStyle(el).lineHeight) || parseFloat(getComputedStyle(el).fontSize) * 1.5
+        if (r.height > line * 1.6) bad.push(el.textContent.trim().slice(0, 30) + ' ' + Math.round(r.height))
+      }
+    }
+    return { checked, bad }
   })
+}
+
+async function assertSingleLine(page, required) {
+  const { checked, bad } = await wrappedLabels(page)
+  for (const kind of required) assert.ok(checked[kind] > 0, 'no visible ' + kind + ' label measured')
+  assert.deepEqual(bad, [])
 }
 
 test('the setting hides thinking, persist, and keep labels on one line', async () => {
@@ -77,16 +96,17 @@ test('the setting hides thinking, persist, and keep labels on one line', async (
     await page.setViewportSize({ width: 390, height: 844 })
     await send(page, '/mogu-slow')
     await transcript.locator('[data-role="thinking"]').first().waitFor()
-    assert.deepEqual(await wrappedLabels(page), [])
+    // On the phone the group is folded and the working line is replaced by metrics.
+    await assertSingleLine(page, ['thinking', 'group'])
     await shot(page, 'thoughts-shown-phone')
     await page.setViewportSize({ width: 1100, height: 900 })
-    const view = transcript.getByTestId('tool-view').first()
-    if (await view.count()) {
-      await transcript.getByTestId('tool-group-toggle').first().click().catch(() => {})
-      await transcript.getByTestId('tool-view').first().click()
-      await page.getByTestId('inspector').waitFor({ timeout: 5000 }).catch(() => {})
-      assert.deepEqual(await wrappedLabels(page), [])
-    }
+    const group = transcript.getByTestId('tool-group').first()
+    await group.getByTestId('tool-group-toggle').click()
+    const view = group.getByTestId('tool-view').first()
+    await view.waitFor({ state: 'visible' })
+    await view.click()
+    await page.getByTestId('inspector').waitFor({ state: 'visible', timeout: 5000 })
+    await assertSingleLine(page, ['thinking', 'group', 'tool', 'working'])
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
@@ -124,7 +144,9 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     await poll(async () => (await groupCounts(page)).includes('3'), 4000, 'timed out waiting for the merged group')
     const after = await groupCounts(page)
     assert.ok(after.includes('3'), 'hidden: one group of 3 calls ' + after)
-    assert.ok(!after.includes('1') || after.filter((c) => c === '1').length < before.filter((c) => c === '1').length)
+    // Merging must not leave duplicate calls in the transcript.
+    const calls = (groups) => groups.reduce((sum, count) => sum + Number(count), 0)
+    assert.equal(calls(after), calls(before))
     assert.equal(await thinkingCount(page), 0)
     assert.equal(await transcript.getByText('EXTRA_THOUGHT_ONLY').count(), 0)
     const merged = transcript.locator('[data-testid="tool-group"][data-count="3"]').first()

@@ -14,6 +14,25 @@ import (
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
+// SubscriberCount observes a view without subscribing or resetting its grace timer.
+func (s *Server) SubscriberCount(id string) (int, bool) {
+	h := s.lookupHandle(id)
+	if h == nil {
+		return 0, false
+	}
+	return askActor(s.ctx, h, func() int { return len(h.subs) })
+}
+
+// ContextStatsIdle is a barrier for replies that may be discarded without a patch.
+func (s *Server) ContextStatsIdle(id string) bool {
+	h := s.lookupHandle(id)
+	if h == nil {
+		return false
+	}
+	idle, ok := askActor(s.ctx, h, func() bool { return h.ctxStats.client == nil && !h.ctxStats.pending })
+	return ok && idle
+}
+
 // HoldWriterCleanup simulates an unresolved local writer shutdown. Until
 // the key is known, blockedRouteWriter fences the entire backend instance.
 func HoldWriterCleanup(t *testing.T, s *Server, instance string) func() {

@@ -7,11 +7,13 @@ import type { Item } from '@/protocol/types'
 import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
 import { language } from '@/lib/i18n'
 import { _languagesSettled } from '@/lib/highlight'
-import { ui } from '@/stores/ui'
+import * as uiStore from '@/stores/ui'
 import TranscriptView from './TranscriptView.vue'
 import TurnView from './TurnView.vue'
 import { buildBlocks, type TurnBlock } from './blocks'
 import { markdownStats } from '@/ui/markdownView'
+
+const { ui } = uiStore
 
 // A stand-in tool card: the real ones belong to the tools feature.
 const Stub = defineComponent({
@@ -127,9 +129,22 @@ describe('TranscriptView', () => {
     const w = view([{ id: 'a/0', role: 'assistant', text: '```\nline one\n```' }])
     await nextTick()
     await nextTick()
-    const button = w.element.querySelector('[data-testid="code-copy"]')
-    expect(button?.textContent).toBe('Copy')
-    expect(button?.closest('pre')?.querySelector('code')?.textContent).toBe('line one\n')
+    const pre = w.get('pre')
+    expect(pre.get('[data-testid="code-copy"]').element.textContent).toBe('Copy')
+    expect(pre.get('code').element.textContent).toBe('line one\n')
+  })
+
+  it('copies only the source, including indentation, blank lines and the final newline', async () => {
+    const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue(undefined)
+    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
+    const w = view([{ id: 'copy/0', role: 'assistant', text: '~~~python\n' + source + '~~~' }])
+    await nextTick()
+    const pre = w.get('pre')
+    expect(pre.get('[data-code-bar] span').text()).toBe('python')
+    const button = pre.get('button[data-testid="code-copy"]')
+    expect(button.text()).toBe('Copy')
+    await button.trigger('click')
+    expect(copy).toHaveBeenCalledExactlyOnceWith(source)
   })
 
   it('renders finished Markdown once', async () => {

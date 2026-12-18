@@ -1,3 +1,6 @@
+// Test-only pre-v8 writer cleanup for a segmented session switching
+// members. Production handoff does not retire the source this way.
+
 package daemon
 
 import (
@@ -11,8 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Called on the actor. The writer stays reserved until Close finishes. A failed
-// cleanup never hands a dispatch permit to a continuation.
 // Discovery may already see the provisional sibling. Keep the original
 // member current, including when setup stops between claim and send permit.
 func (h *handle) rememberTransferMembers(j *routeInput, ms []catalog.Member) {
@@ -48,6 +49,8 @@ func (h *handle) closeClaimedPi(w *execution.Session, inst driver.Instance, crea
 	return nil
 }
 
+// Called on the actor. The writer stays reserved until Close finishes. A failed
+// cleanup never hands a dispatch permit to a continuation.
 func (h *handle) releaseTransferWith(w *execution.Session, c *rpc.Client, closeWriter func() error, done func(error)) {
 	if w == nil && c == nil {
 		done(nil)

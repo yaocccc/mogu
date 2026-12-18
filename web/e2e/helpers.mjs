@@ -256,6 +256,8 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: 1,
+    hasTouch: opts.hasTouch,
+    isMobile: opts.isMobile,
     colorScheme: opts.colorScheme ?? 'light',
     locale: opts.locale ?? 'en-US',
   })

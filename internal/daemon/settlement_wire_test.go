@@ -58,6 +58,7 @@ func (d *settlementReader) ReadProjectedSpans(ctx context.Context, k driver.Nati
 	return out, nil
 }
 
+// The legacy writer must not lose a submit while the mixed timeline is being re-read.
 func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantReason string
@@ -133,8 +134,8 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	}
 }
 
-// The two native fixtures keep their own send journals. Run the Pi-origin
-// rich journey without using transcript visibility as an admission barrier.
+// Check the legacy writer against both native send journals without
+// using visibility of the mixed timeline as an admission barrier.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	e, routes, _, opened := openJourney(t, richJourneyConfig(t, "pi"))
 	w := e.w

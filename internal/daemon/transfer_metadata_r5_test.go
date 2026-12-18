@@ -38,6 +38,7 @@ func (d *r5Target) Open(ctx context.Context, r driver.OpenRequest) (driver.Bindi
 	return d.Driver.Open(ctx, r)
 }
 
+// Exercises the legacy writer's metadata-only tail and checkpoint proofs.
 func TestR5NativeMetadataHandoff(t *testing.T) {
 	for _, mode := range []string{"live", "close_flush", "divergent_flush"} {
 		t.Run(mode, func(t *testing.T) {

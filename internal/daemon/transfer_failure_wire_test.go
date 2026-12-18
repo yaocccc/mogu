@@ -21,6 +21,9 @@ type withheldInput struct{ *captureRouteFake }
 func (f withheldInput) ReadAcceptedInput(context.Context, driver.NativeKey, driver.Receipt) (driver.History, driver.Record, error) {
 	return driver.History{}, driver.Record{}, driver.ErrHistory
 }
+
+// Legacy transfer ledger and prefix failures. TestNativeHandoffFailures
+// covers current destination send failures.
 func TestMultiBackendDispatchFailClosed(t *testing.T) {
 	for _, mode := range []string{"queued", "budget", "missing_source", "negative_receipt", "lost_ack", "unverified"} {
 		t.Run(mode, func(t *testing.T) {

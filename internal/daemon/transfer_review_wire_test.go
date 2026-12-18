@@ -112,6 +112,7 @@ func checkTransferLogs(t *testing.T, cfg daemon.Config, password string, extra .
 	}
 }
 
+// The legacy writer reserves Pi under the source logical ID and verifies its injected prefix.
 func TestCodexToPiTransferWire(t *testing.T) {
 	for _, mode := range []string{"reserved_queue", "readback", "handled", "unsafe_history"} {
 		t.Run(mode, func(t *testing.T) {
@@ -273,6 +274,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 	}
 }
 
+// The legacy writer replaces a deferred Pi target after rejection or local handling.
 func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 	for _, mode := range []string{"rejected", "handled"} {
 		t.Run(mode, func(t *testing.T) {

@@ -64,6 +64,7 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 	}
 }
 
+// Capture client patches from the legacy writer's single-session round trip.
 func TestMultiBackendClientTrace(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
 	w := e.w

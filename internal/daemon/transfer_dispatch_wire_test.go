@@ -60,6 +60,8 @@ func fakeTransferConfig(t testing.TB, cwd string, a, b driver.Driver) daemon.Con
 	return daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
 }
 
+// The legacy writer reuses or replaces a member. For independent
+// destinations see TestNativeHandoffIndependentHistory.
 func TestMultiBackendDispatchHandoffWire(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
