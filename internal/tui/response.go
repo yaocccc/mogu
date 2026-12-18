@@ -40,6 +40,10 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		if err := json.Unmarshal(res, &l); err != nil {
 			return nil, err
 		}
+		if r.activeCache != nil {
+			m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
+			return nil, nil
+		}
 		if r.titleTabs != nil {
 			m.acceptTabTitles(r, l.Sessions)
 			return nil, nil
@@ -137,6 +141,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionsRename:
 		m.notice(m.tr("Renamed", "已重命名"))
 	case proto.MethodSessionsHide:
+		m.dropSummary(r.logicalID)
 		if m.hidden == nil {
 			m.hidden = map[string]bool{}
 		}
@@ -164,6 +169,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		}
 		return tea.Batch(m.history(), m.openRecent(recentTarget{logicalID: r.logicalID, cwd: r.cwd})), nil
 	case proto.MethodSessionsDelete:
+		m.dropSummary(r.logicalID)
 		m.notice(m.tr("Session deleted", "已删除会话"))
 		if r.action == actArchivedEdit {
 			delete(m.hidden, r.logicalID)
@@ -197,6 +203,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		case "bound":
 			if v.LogicalID != "" {
 				t.creationID, t.logicalID = "", v.LogicalID
+				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
 			}
 		}
@@ -245,6 +252,7 @@ func (m *Model) openReply(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		return cmd, nil
 	}
 	t.session, t.logicalID = v.Session.Session, v.Session.LogicalID
+	m.saveTab(t, v.Session.Modified)
 	t.cwd = cmp.Or(v.Session.Cwd, t.cwd)
 	return m.subscribe(t), nil
 }
@@ -450,7 +458,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
 	case r.action == "" && r.method == proto.MethodSessionsList:
-		if r.titleTabs == nil && r.version == m.historyVersion && r.cwd == m.opts.Cwd {
+		if r.activeCache == nil && r.titleTabs == nil && r.version == m.historyVersion && r.cwd == m.opts.Cwd {
 			return m.recentFailed(nil, r.cursor, e)
 		}
 	case r.action == "" && r.method == proto.MethodSessionsDirs:

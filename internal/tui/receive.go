@@ -113,6 +113,11 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 	case proto.EventSessionClosed:
 		return receiveJSON(f.Data, func(v proto.SessionClosed) tea.Cmd {
 			cmd := m.refreshLater()
+			if v.Reason == "deleted" {
+				if t := m.takeSummary(recentTarget{session: v.Session}); t != nil {
+					m.forgetActive(m.daemonKey(), t)
+				}
+			}
 			if t := m.byHandle(v.Session); t != nil {
 				if m.logical && t.logicalID != "" && v.Reason != "deleted" {
 					return tea.Batch(cmd, m.lostQuiet(t))
@@ -185,6 +190,14 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
+	if metaReplaced {
+		t.activeHidden = meta.Hidden
+	}
+	if t.activeHidden {
+		m.forgetActive(m.daemonKey(), t)
+	} else {
+		m.saveTab(t, meta.Modified)
+	}
 	if t.epoch != meta.BindingEpoch {
 		t.epoch = meta.BindingEpoch
 		t.footer = footerPanel{}
@@ -397,37 +410,6 @@ func (m *Model) listedVisible(rows []proto.SessionSummary) {
 // Bound automatic window subscriptions, not explicitly opened sessions.
 // Other live work stays visible using sessions.live until selected.
 const maxBackground = 8
-
-// Only the first list per daemon restores live tabs. Reconnects and
-// later updates must not reopen tabs the user has closed.
-func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
-	for _, s := range live {
-		delete(m.hidden, s.LogicalID) // live now carries authoritative visibility
-	}
-	m.setSideRunning(live)
-	if m.openedLive {
-		return nil
-	}
-	m.openedLive = true
-	// Live sessions open as background tabs; the current tab stays selected.
-	var cmds []tea.Cmd
-	for _, s := range live {
-		if s.Session == "" || s.Hidden || m.closedLive[liveKey(s)] != "" {
-			continue
-		}
-		if len(cmds) >= maxBackground {
-			if m.liveOverflow == nil {
-				m.liveOverflow = make(map[string]bool)
-			}
-			m.liveOverflow[s.Session] = true
-			continue
-		}
-		if cmd := m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	return tea.Batch(cmds...)
-}
 
 func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.requestGit(), m.requestPreview(m.opts.Cwd)}

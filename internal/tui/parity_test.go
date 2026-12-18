@@ -111,7 +111,7 @@ func testSidebarTargets(t *testing.T, right bool) {
 	// Cards are this client's tabs: clicking focuses; hovering reveals 关闭
 	// and clicking it closes the tab (unsubscribe, never session.close).
 	_, layout = sideLayout(m)
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.OpenStart + 1, Button: tea.MouseLeft}))
+	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.OpenStart + 2*render.SidebarSessionRows + 1, Button: tea.MouseLeft}))
 	require.That(t, m.sid() == "a", "card click did not focus")
 	cs, cw := m.sideContent()
 	closeX := cs + cw - 2

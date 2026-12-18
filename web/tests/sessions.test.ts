@@ -1122,6 +1122,24 @@ describe('routed operation recovery', () => {
       expectNoReplay(env.sock())
     })
 
+    it('claims a starting live row once when the draft receives its stable ID', async () => {
+      const env = await start()
+      await env.reply(Methods.ModelsPreview, preview)
+      const key = storageKey('daemon', URL, 'active')
+      const info = { session: 'h', cwd: '/p', status: 'idle', phase: 'starting' }
+      env.sock().event('sessions.live', { sessions: [info] })
+      await flush()
+      expect(env.store.activeTabs.value).toHaveLength(1)
+      expect(localStorage.getItem(key)).toBeNull()
+      await env.reply(Methods.SessionNew, { session: { ...info, logicalId: 'L', modified: 80 } })
+      expect(env.store.activeTabs.value.map(t => t.id)).toEqual([env.tab.id])
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual([{ logicalId: 'L', at: 80 }])
+      expect(env.sock().methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(1)
+      env.store.closeSession(env.tab.id)
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L' }))
+      expect(await env.sent).toBe(false)
+    })
+
     it('saves pending input on close during the first subscription and ignores its late reply', async () => {
       const env = await start()
       await env.reply(Methods.ModelsPreview, preview)
@@ -1673,7 +1691,7 @@ describe('routed operation recovery', () => {
     store.tabByLogicalId('pending')!.receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
     await vi.advanceTimersByTimeAsync(160)
     await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
-    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['untitled','pending'])
+    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['pending','untitled'])
     await vi.advanceTimersByTimeAsync(260)
     const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
     expect(saved.drafts['logical:gone'].draft).toBe('unsent')
@@ -1735,12 +1753,12 @@ describe('routed operation recovery', () => {
   it('looks up parked titles from another project without reopening or mixing sessions', async () => {
     const { store, pending, reply } = await parkTitles(['a','b'])
     await vi.advanceTimersByTimeAsync(160)
-    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'], indexed: true })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['b','a'], indexed: true })
     await reply(Methods.SessionsList, { sessions: [
       { logicalId: 'b', firstMessage: 'Second task' }, { logicalId: 'a', name: 'First task' },
       { logicalId: 'unrelated', name: 'Do not use this' },
     ] })
-    expect(store.activeTabs.value.map(store.tabTitle)).toEqual(['First task','Second task'])
+    expect(store.activeTabs.value.map(store.tabTitle)).toEqual(['Second task','First task'])
     expect(pending(Methods.SessionOpen)).toBeUndefined()
     expect(pending(Methods.SessionSubscribe)).toBeUndefined()
   })
@@ -2737,8 +2755,8 @@ describe('background subscriptions (no tabs to close)', () => {
   })
 })
 
-describe('the Active list (memory only)', () => {
-  it('lists each viewed or created session once, in joining order; New session drafts are not listed', async () => {
+describe('the Active list', () => {
+  it('lists each viewed or created session once, newest first; New session drafts are not listed', async () => {
     const env = await setup()
     const { store, reply } = env
     const draft = store.activeTab.value!
@@ -2747,16 +2765,16 @@ describe('the Active list (memory only)', () => {
     const b = await view(env, 'h41')
     store.openSession({ session: 'h40' }) // viewed again: not moved, not repeated
     store.newDraft()
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id])
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([b.id, a.id])
     // The New session joins with its first send.
     const sent = store.send(draft.id, 'hello')
     await flush()
     await reply(Methods.SessionNew, { session: { session: 'h42', cwd: '/home/u/proj' } })
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id, draft.id])
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([draft.id, b.id, a.id])
     await reply(Methods.SessionSubscribe, snapshot('h42', 1, []))
     await reply(Methods.SessionPrompt, {})
     await sent
-    expect(store.activeTabs.value.map((t) => t.session)).toEqual(['h40', 'h41', 'h42'])
+    expect(store.activeTabs.value.map((t) => t.session)).toEqual(['h42', 'h41', 'h40'])
   })
 
   it('closing unsubscribes only, keeps the draft by file, and shows the next, the previous, then New session', async () => {
@@ -2768,15 +2786,15 @@ describe('the Active list (memory only)', () => {
     store.setDraft(b.id, 'keep me')
     store.activate(b.id)
     store.closeSession(b.id)
-    expect(store.activeTab.value!.id).toBe(c.id) // the next one
+    expect(store.activeTab.value!.id).toBe(a.id) // the next one
     expect(store.getTab(b.id)).toBeUndefined()
     expect(unsubscribed(sock())).toEqual(['h44'])
-    store.closeSession(c.id)
-    expect(store.activeTab.value!.id).toBe(a.id) // no next: the previous one
     store.closeSession(a.id)
+    expect(store.activeTab.value!.id).toBe(c.id) // no next: the previous one
+    store.closeSession(c.id)
     expect(store.isDraft(store.activeTab.value)).toBe(true) // the list is empty
     expect(store.activeTabs.value).toEqual([])
-    expect(unsubscribed(sock())).toEqual(['h44', 'h45', 'h43'])
+    expect(unsubscribed(sock())).toEqual(['h44', 'h43', 'h45'])
     expect(sock().methods()).not.toContain(Methods.SessionClose)
     // Closing a background one leaves the viewed session alone.
     const d = await view(env, 'h46')
@@ -2889,12 +2907,12 @@ describe('saved views and drafts', () => {
     store.setDraft(store.activeTab.value!.id, 'for the project')
     const b = await view(env, 'h31')
     store.setDraft(b.id, 'for h31')
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id])
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([b.id, a.id])
     await vi.advanceTimersByTimeAsync(300)
     // Reload: a new page on the same daemon (same pid and start time).
     const env2 = await setup({}, true)
     await flush(10)
-    expect(env2.store.activeTabs.value).toEqual([]) // memory only
+    expect(env2.store.activeTabs.value).toEqual([]) // legacy files have no stable logical ID
     const viewed = env2.store.activeTab.value!
     expect(env2.store.isDraft(viewed)).toBe(true)
     expect(viewed.draft).toBe('for the project')

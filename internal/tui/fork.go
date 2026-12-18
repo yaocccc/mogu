@@ -198,6 +198,8 @@ func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
 	cwd := cmp.Or(v.Cwd, source.cwd)
 	nt := m.addTab(cwd)
 	nt.file, nt.logicalID, nt.explicit = v.File, v.LogicalID, true
+	nt.order = m.newOrder()
+	m.saveTab(nt, 0)
 	m.resetView(nt)
 	return tea.Batch(m.activate(nt), m.reopen(nt))
 }

@@ -131,7 +131,6 @@ type sideChoices struct {
 	recent []sideEntry
 	open   []*tab
 	remote map[*tab]*daemonScope
-	live   []proto.SessionInfo // foreground work without an open tab
 }
 
 func (m *Model) sideChoices() sideChoices {
@@ -144,56 +143,23 @@ func (m *Model) sideChoices() sideChoices {
 				s.remote[t] = host
 			}
 		}
-		// Tab IDs are allocated once across all daemons. A host switch
-		// shouldn't move the row under the pointer.
-		slices.SortFunc(s.open, func(a, b *tab) int { return cmp.Compare(a.id, b.id) })
 	}
-	s.live = m.unopenedWork()
+	s.open = append(s.open, m.summaries...)
+	slices.SortFunc(s.open, compareActive)
 	return s
 }
 
-// Show initial overflow and new questions from any project, not every
-// later run in another client. Only this daemon's tabs claim handles.
-func (m *Model) unopenedWork() []proto.SessionInfo {
-	if m.conn == nil || m.negotiating {
-		return nil
-	}
-	var rows []proto.SessionInfo
-	var seen map[string]bool
-	for _, r := range m.running {
-		if r.Status != proto.StatusWaiting && !(r.Status == proto.StatusWorking && m.liveOverflow[r.Session]) {
-			continue
-		}
-		if r.Session == "" || r.Hidden || m.hidden[r.LogicalID] {
-			continue
-		}
-		if seen == nil {
-			seen = make(map[string]bool)
-			for _, t := range m.tabs {
-				seen[t.session] = true
-				seen[historyKey(t.logicalID, t.file)] = true
-			}
-		}
-		key := liveKey(r)
-		if seen[r.Session] || seen[key] || m.closedLive[key] != "" {
-			continue
-		}
-		seen[r.Session], seen[key] = true, true
-		rows = append(rows, r)
-	}
-	return rows
-}
-
 func (s sideChoices) newRow() int      { return len(s.recent) + 1 }
-func (s sideChoices) activeCount() int { return len(s.open) + len(s.live) }
+func (s sideChoices) activeCount() int { return len(s.open) }
 func (s sideChoices) last() int        { return s.newRow() + s.activeCount() }
 
-// Active keeps open tabs in their original order, followed by live summaries.
+// All navigation uses the same sorted cards as rendering and hit testing.
 func (s sideChoices) activeAt(i int) (*tab, *proto.SessionInfo) {
-	if i < len(s.open) {
-		return s.open[i], nil
+	t := s.open[i]
+	if t.summary != nil && s.remote[t] == nil {
+		return nil, t.summary
 	}
-	return nil, &s.live[i-len(s.open)]
+	return t, nil
 }
 
 func (m *Model) selectActive(s sideChoices, i int) tea.Cmd {
@@ -205,13 +171,6 @@ func (m *Model) selectActive(s sideChoices, i int) tea.Cmd {
 }
 
 func (e sideEntry) key() string { return cmp.Or(historyKey(e.sum.LogicalID, e.sum.File), e.session) }
-
-func (m *Model) setSideRunning(live []proto.SessionInfo) {
-	m.updateSideChoices(func() {
-		m.running = live
-		pruneClosed(m.closedLive, live, true)
-	})
-}
 
 // Follow the selected RECENTS entry or Active card across live updates.
 // If it disappeared, focus New session instead of another host's tab.
@@ -230,15 +189,8 @@ func (m *Model) updateSideChoices(update func()) {
 	case at == before.newRow():
 		m.choice = after.newRow()
 	case at > before.newRow():
-		t, live := before.activeAt(at - before.newRow() - 1)
-		if t != nil {
-			m.choice = after.newRow() + 1 + slices.Index(after.open, t)
-			return
-		}
-		m.choice = after.newRow()
-		if j := slices.IndexFunc(after.live, func(r proto.SessionInfo) bool { return r.Session == live.Session }); j >= 0 {
-			m.choice += len(after.open) + 1 + j
-		}
+		t := before.open[at-before.newRow()-1]
+		m.choice = after.newRow() + 1 + slices.Index(after.open, t)
 	default:
 		key := before.recent[at-1].key()
 		i := slices.IndexFunc(after.recent, func(e sideEntry) bool { return e.key() == key })
@@ -669,6 +621,9 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 			t, r := choices.activeAt(i)
 			if r != nil {
 				rememberClosed(&m.closedLive, liveKey(*r), runningStatus(*r))
+				card := choices.open[i]
+				m.forgetActive(m.daemonKey(), card)
+				m.summaries = slices.DeleteFunc(m.summaries, func(t *tab) bool { return t == card })
 				return nil
 			}
 			return m.closeCard(choices.remote[t], t)
