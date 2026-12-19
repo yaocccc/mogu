@@ -117,7 +117,7 @@
 - [x] 5b6c364 移除配对位置迁移、旧热图下限与 planUsage 磁盘过滤迁移；重复项目引用拒绝整份列表，不重写文件。Pi 自有 codex-fast.json 和原生历史格式不改。插件 ID 处理留阶段 2。260374e 对应状态机文档第 6 节 B：四个重试通道归入实际债务和结算对象，5 种故障注入验证、31 例竞态、8 例各 5 轮通过。f9c56eb 删除用户文档中过时说明。
 - [x] 旧夹具以独立目标、原生身份和重放替换。定向集成初见插件、删除、成员、崩溃、列表及热冷快照六项失败，修正夹具与身份断言；直连 Pi 在原生投影确认后核对来源及逻辑 ID。原生交接、重启、迟到回执、权限及活动统计等定向竞态通过。崩溃覆盖直连 11 和控制器 14 个点；四个脚本验证三表缺失；共享轨迹重新脱敏录制，TUI/Web 回放通过。
 - [x] 字段行（结构体直接非空非注释行）：handle 67→63，routeState 62→48（审查文档的 72 与起点不符）。非测试 Go：`git grep -i -o legacy -- '*.go' ':!*_test.go'` 354→274 次，327→262 行；区分大小写 285→230 次。并入 main 的 MCP 改动使 `mcp/httpmcp/service.go` 增加 3 处，最终 277 次、265 行（区分大小写 233 次）。
-- 门槛 1/5（9894b84）：竞态、文档、Web 990/990 通过；普通 1 项及浏览器 3 项归因见其他问题，已修测试回归 fa45563。门槛 2/5（fcf2203）五项全过，Web 990/990、E2E 108/108。已并入最新 main 4dbb515（4da7c50）；第 3 轮在待合并提交执行：make test、make test-race、python3 tests/check-docs.py、npm --prefix web test、MOGU_CPUS=2 npm --prefix web run e2e。通过即合并、正常推送后停止；以 main 的合并记录和交接报告核对最终结果。
+- 门槛 1/5（9894b84）：竞态、文档、Web 990/990 通过；普通 1 项及浏览器 3 项归因见其他问题，已修测试回归 fa45563。门槛 2/5（fcf2203）五项全过，Web 990/990、E2E 108/108。已并入最新 main 4dbb515（4da7c50）；第 3 轮在待合并提交执行：make test、make test-race、python3 tests/check-docs.py、npm --prefix web test、MOGU_CPUS=2 npm --prefix web run e2e。9f9d5a9 普通、文档、Web 单测通过；竞态 TestCodexLiveSteerAfterLongOutput EOF、TestWorkerExampleModeHeader 和 TestWorkerExampleDeferredRunningCard 插件超时；E2E 107/108，event burst:82 第 2 次门槛失败。07:00–07:13 UTC 完成双端归因。三项 Go 在起点限核下复现；event burst 在两端均单跑失败，不适用门槛豁免。下一步第 4 轮在最终提交执行，Go 仍限 6 核、JOBS=3，浏览器按 CI MOGU_CPUS=2，均不跳过用例。通过即合并并推送；若 event burst 再失败，按 3b 立即记录并停。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
 
@@ -127,6 +127,7 @@
 
 ## 其他问题
 
+- 门槛 3：`MOGU_CPUS=6 make test-race` 出现 TestCodexLiveSteerAfterLongOutput（EOF）与 TestWorkerExampleModeHeader、TestWorkerExampleDeferredRunningCard（Lua 注册超时）；沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^用例名$' -count=20` 逐项分别在 f64e818 和 9f9d5a9 普通、竞态均 0/20。起点另做并发归因：5 个独立沙箱限在同一核（每个 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^用例名$ -count=次数'`，Codex 一份 8 次，两个 Worker 各两份 100 次）；依次复现相同 EOF 2/8、插件超时 12/200、5/200，均归基线不稳定，不改代码、用例或超时。codex-live.spec.mjs 按下列单文件命令重验：event burst:82 两端各 1/5 未跟随 progress 2199，另两例各 0/5。
 - 阶段 1 门槛 1：沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^TestCodexToPiTransferWire$' -count=20`：分支普通 1/20、竞态 3/20 失败，起点均 0/20，`source changed before ACK`。回归：临时诊断见 MessageCount=0、MessageIndex=[0,0]，正文不变但随后更新为 2、[1,2]。在相同 5 秒内要求源历史已确认索引后再采样，保留双端 DeepEqual；修复后两组均 0/20。
 - 阶段 1 门槛 1：`MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/codex-live.spec.mjs` 各 5 轮，两端 long output、large tools 都失败 0/5，event burst 各失败 1/5（:82 最后进度行不可见/未跟随，基线不稳定）。全量首轮三例分别在 :102 连接 3≠2、:100 订阅 2≠1、:100 订阅 6≠2。前两项归无法复现：直接核对的浏览器连接/订阅代码、web/e2e、web/src、WS 发送队列与写循环均未改；daemon 移除混合投影分支，不涉及这些单一原生会话的订阅逻辑。起点额外以 2 核整套浏览器验证两次均未见三例计数失败；系统 Chrome 另复现阶段 0 手机抽屉超时。未改这些用例或连接逻辑，不以重跑代替完整门槛。
 - web/e2e/mobile-nav.spec.mjs:241：系统 Chrome 149，`MOGU_CPUS=6 MOGU_E2E_JOBS=3 MOGU_E2E_SHOTS=0 npm --prefix web run e2e` 全量 1/1 次等待 aside[aria-hidden] 超时（/tmp/mogu-e2e.Q4RB1H）。锁定 Chromium，`MOGU_E2E_JOBS=1 npm --prefix web run e2e -- e2e/mobile-nav.spec.mjs` 单文件 3 项通过，维护者记录单并发 3 次通过。只记录，不修复。
