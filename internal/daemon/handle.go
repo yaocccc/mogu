@@ -278,13 +278,13 @@ func (h *handle) loop() {
 			} else {
 				h.apply(batch)
 			}
-		case <-h.routes.terminalRetry:
+		case <-h.routes.terminalDebt.retryChan():
 			h.retryTerminal()
-		case <-h.routes.acceptedRetry:
+		case <-h.routes.acceptedDebt.retryChan():
 			h.retryAccepted()
-		case <-h.routes.settleRetry:
+		case <-h.routes.settle.retryChan():
 			h.probeRouteSettlement()
-		case <-h.routes.piRetry:
+		case <-h.routes.piSettlement.retryChan():
 			h.checkPiSettlement()
 		case <-tick:
 			h.expire()
@@ -538,7 +538,7 @@ func (h *handle) drainBeforeStop() bool {
 }
 func (h *handle) retire(why string) {
 	// A pending Pi exit still owes its continuations and waiting requests.
-	if h.retired || h.routes.piClosing != nil || len(h.routes.terminalDebt) != 0 {
+	if h.retired || h.routes.piClosing != nil || h.routes.terminalDebt != nil {
 		return
 	}
 	if d := h.routes.acceptedDebt; d != nil {

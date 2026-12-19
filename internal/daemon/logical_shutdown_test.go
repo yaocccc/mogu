@@ -85,7 +85,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	h.logicalID, h.logicalOnly, h.phase = row.ID, true, proto.PhaseFailed
 	h.listed.Phase = h.phase
 	h.coldMember = catalog.Member{Instance: "cx", Key: driver.NativeKey{Kind: "codex", Namespace: root, ID: "old", Discriminator: "v"}}
-	h.routes.terminalDebt = map[string]terminalWrite{"not-settled": {}} // retire must refuse
+	h.deferReceipt(terminalWrite{op: catalog.Operation{ID: "not-settled"}}) // retire must refuse
 	s.byLogical[row.ID] = h
 	p := &peer{ctx: ctx}
 	p.logical.Store(true)

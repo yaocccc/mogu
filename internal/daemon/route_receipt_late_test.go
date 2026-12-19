@@ -191,6 +191,8 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			}
 			// BindingExited and the closing event channel can both interrupt.
 			require.NoError(t, h.interruptRouteOperations())
+			d := h.routes.acceptedDebt
+			require.That(t, d != nil && d.waiting && d.retry == nil, "retried before the late receipt")
 			require.NoError(t, w.Close())
 			h.routes.writer = nil
 			if finishMutation != nil {
@@ -227,8 +229,9 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			}
 			receipt()
 			if mode == "accepted_write_failure" {
-				require.That(t, read().State == "unknown" && h.routes.acceptedRetry != nil, read())
+				require.That(t, read().State == "unknown" && h.routes.acceptedDebt.retryChan() != nil, read())
 				h.retryAccepted()
+				require.That(t, h.routes.acceptedDebt.retryChan() == nil, "receipt retry outlived its debt")
 			}
 			require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.Counts().NativeSends == 1, f.Counts())
 			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || mode == "acknowledged") {
@@ -298,6 +301,32 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 	}
 }
 
+func TestTerminalDebtPartialRetry(t *testing.T) {
+	h, first := codexDisplayAttempt(t, "first")
+	h.routes.sending = nil
+	second, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next", Version: first.Version,
+	}, []byte("second"))
+	require.NoError(t, err)
+	InstallReviewFault(h.s, first.ID, "failed")
+	InstallReviewFault(h.s, second.ID, "failed")
+	require.That(t, h.writeTerminal(&routeInput{op: first}, "failed", "", "not_accepted") != nil)
+	retry := h.routes.terminalDebt.retryChan()
+	require.That(t, h.writeTerminal(&routeInput{op: second}, "failed", "", "not_accepted") != nil)
+	require.That(t, retry != nil && h.routes.terminalDebt.retryChan() == retry, "second failure postponed the first retry")
+
+	InstallReviewFault(h.s, second.ID, "failed")
+	h.retryTerminal()
+	row, err := h.s.index.Operation(t.Context(), first.ID)
+	require.NoError(t, err)
+	next := h.routes.terminalDebt.retryChan()
+	require.That(t, row.State == "failed" && h.routes.hasDebt() && next != nil && next != retry, row)
+	h.retryTerminal()
+	row, err = h.s.index.Operation(t.Context(), second.ID)
+	require.NoError(t, err)
+	require.That(t, row.State == "failed" && !h.routes.hasDebt() && h.routes.terminalDebt.retryChan() == nil, row)
+}
+
 func TestPermitCommitReadbackUnavailable(t *testing.T) {
 	for _, state := range []string{"registered", "queued"} {
 		t.Run(state, func(t *testing.T) {
@@ -309,9 +338,9 @@ func TestPermitCommitReadbackUnavailable(t *testing.T) {
 			j := &routeInput{op: op, bytes: 100}
 			h.routes.sending = j
 			h.dispatchWriteFailed(j, errors.New("fixture lost commit result"))
-			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalRetry != nil)
+			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalDebt.retryChan() != nil)
 			h.retryTerminal()
-			require.That(t, h.routes.hasDebt() && h.routes.terminalRetry != nil)
+			require.That(t, h.routes.hasDebt() && h.routes.terminalDebt.retryChan() != nil)
 			require.That(t, !writes.failed.Load(), "retried a stale write while the permit was unreadable")
 			h.s.ledger = writes.routeLedger
 			restore()
@@ -319,7 +348,7 @@ func TestPermitCommitReadbackUnavailable(t *testing.T) {
 			row, err := h.s.index.Operation(t.Context(), op.ID)
 			require.NoError(t, err)
 			require.That(t, row.State == "failed" && row.Reason == "dispatch_fenced", row)
-			require.That(t, !h.routes.hasDebt() && !h.routes.hasWork() && h.routes.paused && h.routes.terminalRetry == nil, "stale CAS still blocking")
+			require.That(t, !h.routes.hasDebt() && !h.routes.hasWork() && h.routes.paused && h.routes.terminalDebt.retryChan() == nil, "stale CAS still blocking")
 			require.That(t, len(h.routes.pending) == 0 && h.s.queueMemory.Load() == 0)
 			backend, _ := h.s.backends.Lookup("cx")
 			require.That(t, backend.Driver.(*drivertest.Fake).Counts().NativeSends == 0, "readback authorized a send")

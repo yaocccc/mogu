@@ -45,24 +45,54 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	return err
 }
 
+// All outstanding writes share one retry. Drop the batch with its last
+// entry, before a readback can publish or defer the same operation again.
+type terminalDebt struct {
+	writes map[string]terminalWrite
+	retry  <-chan time.Time
+}
+
+func (d *terminalDebt) retryChan() <-chan time.Time {
+	if d == nil {
+		return nil
+	}
+	return d.retry
+}
+
 func (h *handle) deferReceipt(d terminalWrite) {
-	maputil.Put(&h.routes.terminalDebt, d.op.ID, d)
-	if h.routes.terminalRetry == nil {
-		h.routes.terminalRetry = time.After(time.Second)
+	r := &h.routes
+	if r.terminalDebt == nil {
+		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
+	}
+	r.terminalDebt.writes[d.op.ID] = d
+	if r.terminalDebt.retry == nil {
+		r.terminalDebt.retry = time.After(time.Second)
 	}
 }
+
+func (r *routeState) removeTerminal(id string) {
+	delete(r.terminalDebt.writes, id)
+	if len(r.terminalDebt.writes) == 0 {
+		r.terminalDebt = nil
+	}
+}
+
 func (h *handle) retryTerminal() {
-	h.routes.terminalRetry = nil
-	for id, d := range h.routes.terminalDebt {
+	batch := h.routes.terminalDebt
+	if batch == nil {
+		return
+	}
+	batch.retry = nil
+	for id, d := range batch.writes {
 		if d.readback != "" {
-			delete(h.routes.terminalDebt, id)
+			h.routes.removeTerminal(id)
 			if j := h.routes.sending; j != nil && j.op.ID == id {
 				h.readFailedTransition(j, d.readback, d.reason)
 			}
 			continue
 		}
 		if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
-			delete(h.routes.terminalDebt, id)
+			h.routes.removeTerminal(id)
 		}
 	}
 	h.publish()
@@ -83,6 +113,14 @@ type acceptedDebt struct {
 	waiting bool // interrupted SendAdmitted; no receipt to retry yet
 	lost    bool
 	delay   time.Duration
+	retry   <-chan time.Time
+}
+
+func (d *acceptedDebt) retryChan() <-chan time.Time {
+	if d == nil {
+		return nil
+	}
+	return d.retry
 }
 
 // Evidence arriving between the native ACK and the receipt commit belongs
@@ -98,14 +136,17 @@ func (r *routeState) acceptedFor(w *execution.Session, turn string) bool {
 }
 
 func (h *handle) retryAccepted() {
-	h.routes.acceptedRetry = nil
 	d := h.routes.acceptedDebt
-	if d == nil || d.waiting {
+	if d == nil {
+		return
+	}
+	d.retry = nil
+	if d.waiting {
 		return
 	}
 	again := func() {
 		d.delay = min(max(time.Second, d.delay*2), 10*time.Second)
-		h.routes.acceptedRetry = time.After(d.delay)
+		d.retry = time.After(d.delay)
 	}
 	j := routeInput{op: d.op}
 	if j.op.State != "accepted" {
@@ -197,11 +238,18 @@ type routeSettlement struct {
 	ids         map[string]bool
 	ok, probing bool
 	delay       time.Duration
+	retry       <-chan time.Time
+}
+
+func (p *routeSettlement) retryChan() <-chan time.Time {
+	if p == nil {
+		return nil
+	}
+	return p.retry
 }
 
 func (h *handle) clearRouteSettlement() {
 	h.routes.settle = nil
-	h.routes.settleRetry = nil
 }
 func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
 	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
@@ -234,9 +282,12 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool
 	h.probeRouteSettlement()
 }
 func (h *handle) probeRouteSettlement() {
-	h.routes.settleRetry = nil
 	p := h.routes.settle
-	if p == nil || p.probing {
+	if p == nil {
+		return
+	}
+	p.retry = nil
+	if p.probing {
 		return
 	}
 	if p.w != h.routes.writer || p.epoch != h.routes.epoch {
@@ -245,7 +296,7 @@ func (h *handle) probeRouteSettlement() {
 	}
 	again := func() {
 		p.delay = min(max(100*time.Millisecond, 2*p.delay), 5*time.Second)
-		h.routes.settleRetry = time.After(p.delay)
+		p.retry = time.After(p.delay)
 	}
 	if h.routes.awaitingReceipt() {
 		again()

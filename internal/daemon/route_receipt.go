@@ -126,8 +126,10 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		e = h.writeTerminal(j, state, r.TurnID, reason)
 	}
 	if e != nil && state == "accepted" {
-		h.routes.acceptedDebt = &acceptedDebt{op: j.op, key: j.member.Key, writer: h.routes.writer, epoch: h.routes.epoch, receipt: r}
-		h.routes.acceptedRetry = time.After(time.Second)
+		h.routes.acceptedDebt = &acceptedDebt{
+			op: j.op, key: j.member.Key, writer: h.routes.writer, epoch: h.routes.epoch,
+			receipt: r, retry: time.After(time.Second),
+		}
 		e = catalog.ErrUnresolved
 	}
 	if e != nil || state != "accepted" {
@@ -211,18 +213,26 @@ type piSettlement struct {
 	retainedQueue         bool
 	probing, waitingLocal bool
 	delay                 time.Duration
+	retry                 <-chan time.Time
+}
+
+func (p *piSettlement) retryChan() <-chan time.Time {
+	if p == nil {
+		return nil
+	}
+	return p.retry
 }
 
 func (p *piSettlement) stopped() bool { return p != nil && p.failed }
 
 func (h *handle) clearPiSettlement() {
-	h.routes.piSettlement, h.routes.piRetry = nil, nil
+	h.routes.piSettlement = nil
 }
 
 func (h *handle) deferPiSettlement(p *piSettlement, local bool) {
 	p.waitingLocal = local
 	p.delay = min(max(100*time.Millisecond, p.delay*2), 10*time.Second)
-	h.routes.piRetry = time.After(p.delay)
+	p.retry = time.After(p.delay)
 }
 
 func (h *handle) checkPiSettlement() {
@@ -230,7 +240,7 @@ func (h *handle) checkPiSettlement() {
 	if p == nil || p.probing {
 		return
 	}
-	h.routes.piRetry = nil
+	p.retry = nil
 	// If the waiting input was cancelled or paused, its preflight won't
 	// refresh the display on our behalf.
 	if h.refreshAgain && h.refreshing == 0 && !h.runActive() && (len(h.routes.queue) == 0 || h.routes.paused) {
@@ -310,7 +320,7 @@ func (h *handle) interruptRouteOperations() error {
 			return e
 		}
 	}
-	if len(h.routes.terminalDebt) > 0 {
+	if h.routes.terminalDebt != nil {
 		return catalog.ErrUnresolved
 	}
 	if j := h.routes.sending; j != nil && !j.redirected {

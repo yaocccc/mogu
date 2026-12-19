@@ -14,7 +14,7 @@ func (r *routeState) inFlight() bool {
 	return r.stopping || r.compact != nil || r.sending != nil || len(r.turns) > 0
 }
 func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
-func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || len(r.terminalDebt) > 0 }
+func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || r.terminalDebt != nil }
 func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
 func (r *routeState) bindingClosing() bool {
 	return r.closing != nil || r.piClosing != nil || r.cleanupFenced
@@ -80,7 +80,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.bindingClosing() || len(r.terminalDebt) > 0 || r.legacySetting || h.usesController() && h.availability != "available" {
+	if r.compact != nil || r.bindingClosing() || r.terminalDebt != nil || r.legacySetting || h.usesController() && h.availability != "available" {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without

@@ -39,19 +39,15 @@ type routeState struct {
 	presentation                               presentationCache
 	piClosing                                  *rpc.Client
 	piExit                                     *piExit // set together with piClosing
-	terminalDebt                               map[string]terminalWrite
-	terminalRetry                              <-chan time.Time
+	terminalDebt                               *terminalDebt
 	acceptedDebt                               *acceptedDebt
-	acceptedRetry                              <-chan time.Time
 	settle                                     *routeSettlement
-	settleRetry                                <-chan time.Time
 	closing, releasing                         *execution.Session
 	deliveryChecked, deliveryBlocked           bool
 	piRunFailed, wasBusy                       bool
 	piQueued                                   map[string][sha256.Size]byte
 	piSettlement                               *piSettlement
 	notice                                     *turnNotice
-	piRetry                                    <-chan time.Time
 	catalog                                    []proto.ModelRoute
 	catalogClient                              *rpc.Client
 	catalogWriter                              *execution.Session
