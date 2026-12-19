@@ -8,7 +8,7 @@
 // write call and no codemode script, so those are covered by unit tests.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, installPlugins, send, sendSettled, shot, poll, Wire, newLiveSession } from './helpers.mjs'
+import { browserFixture, installPlugins, send, sendSettled, shot, poll, RoutedWire, newLiveSession } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture(() => installPlugins(['worker']))
@@ -329,17 +329,18 @@ test('a card folded by hand while it runs stays folded', async () => {
 })
 
 test('folding above the view does not move what is on screen', async () => {
-  const wire = new Wire()
+  const wire = new RoutedWire()
   await wire.connect()
   const { context, page, errors } = await site.open({ width: 1440, height: 640 })
   try {
   const transcript = page.getByTestId('transcript')
   const handle = await newLiveSession(page, wire)
+  await wire.bind(handle)
   await send(page, '/mogu-worker')
   const card = transcript.locator(workerCard).last()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   // More messages below the card before it folds.
-  for (let i = 1; i <= 5; i++) await wire.call('session.prompt', { session: handle, text: 'FILLER_' + i })
+  for (let i = 1; i <= 5; i++) await wire.submit('FILLER_' + i)
   await transcript.getByText('FILLER_5', { exact: true }).waitFor({ timeout: 5000 })
   assert.equal(await card.getAttribute('data-open'), 'true', 'the card folded before the check could start')
   // Scroll up by hand until the card is just above the view.

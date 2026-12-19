@@ -42,7 +42,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 128)}
-			h.subs[p] = nil
+			h.subscribeTestPeer(p, proto.SessionRef{})
 			request := func(id uint64, method string, v any) {
 				h.request(p, testSessionCall(t, proto.Frame{ID: id, Method: method, Params: marshal(v)}))
 			}
@@ -66,7 +66,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 				require.That(t, result != nil && wireErr(result).Code == proto.CodeUnknown && result.Error() == "Pi instance stopped; command not retried", result)
 				return
 			}
-			reply := func(id uint64, reason string) {
+			reply := func(id uint64, reason string) json.RawMessage {
 				t.Helper()
 				for {
 					select {
@@ -76,8 +76,8 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 						if f.Event != "" {
 							continue
 						}
-						require.Thatf(t, f.ID == id && (f.Error == nil) == (reason == "") && (f.Error == nil || f.Error.Reason == reason), "request %d: %+v", id, f)
-						return
+						require.Thatf(t, f.ID == id && (f.Error == nil) == (reason == "") && (f.Error == nil || f.Error.Reason == reason), "request %d: %+v: %v", id, f, f.Error)
+						return f.Result
 					case <-ctx.Done():
 						t.Fatal("no reply", id, ctx.Err())
 					}
@@ -101,10 +101,27 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			require.That(t, !h.retired && h.phase == proto.PhaseCold && h.client == nil, "watched session not cold", h.phase)
 			// Resume normal actor scheduling. A prompt must open a fresh process
 			// on this very handle, not bypass the barrier via another session.
-			s.wg.Add(1)
-			go h.loop()
-			h.post(func() { request(3, proto.MethodSessionPrompt, proto.PromptParams{Session: h.id, Text: "r5-reopened"}) })
-			reply(3, "")
+			row, _, err := s.fileMember(ctx, file, true)
+			require.NoError(t, err)
+			h.logicalID = row.ID
+			h.setSelection(row)
+			require.NoError(t, os.WriteFile(filepath.Join(agent, "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model"}]}}}`), 0600))
+			require.NoError(t, s.startHandle(h))
+			require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 3, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
+			var models proto.ModelsResult
+			require.NoError(t, json.Unmarshal(reply(3, ""), &models))
+			q := proto.SubmitParams{Session: h.id, OperationID: "reopen", Intent: "next", Text: "r5-reopened",
+				LocalRoute: true, ExpectedSelectionVersion: &row.SelectionVersion}
+			for _, route := range models.Routes {
+				if route.Available && route.Model == "fixture-model" {
+					q.RouteID = route.RouteID
+				}
+			}
+			require.That(t, q.RouteID != "", models)
+			require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 4, Method: proto.MethodSessionSubmit, Params: marshal(q)}))
+			var op proto.OperationStatus
+			require.NoError(t, json.Unmarshal(reply(4, ""), &op))
+			require.That(t, op.OperationID == q.OperationID && op.State == "accepted", op)
 			body, err := os.ReadFile(file)
 			require.That(t, err == nil && bytes.Contains(body, []byte("r5-reopened")), "missing reopened input", err)
 		})
@@ -125,11 +142,11 @@ func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 	check("binding_closing")
 	h.routes.releasing = w // releaseClosedRoute owns Close
 	check("binding_closing")
-	h.routes.legacySetting = true // logical rename/delete retains admission until commit
+	h.routes.nativeMutationPending = true // logical rename/delete retains admission until commit
 	h.routes.transition.Store(true)
 	h.routes.writer, h.routes.closing, h.routes.releasing = nil, nil, nil
 	check("binding_closing")
 	h.routes.transition.Store(false)
-	h.routes.legacySetting = false
+	h.routes.nativeMutationPending = false
 	check("")
 }

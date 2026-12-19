@@ -87,15 +87,14 @@ func TestPrivateAddressPinsPeer(t *testing.T) {
 	}
 }
 
-// A refused upgrade reports ErrUnauthorized for HTTP 401 only, and the
-// message never quotes the response.
+// No device credential is sent during the TCP upgrade, even on HTTP 401.
 func TestDialUnauthorized(t *testing.T) {
-	for status, want := range map[int]bool{http.StatusUnauthorized: true, http.StatusForbidden: false, http.StatusNotFound: false} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "SECRET body", status)
 		}))
 		c, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", dialTestCredential)
 		srv.Close()
-		require.Thatf(t, c == nil && err != nil && errors.Is(err, ErrUnauthorized) == want && !strings.Contains(err.Error(), "SECRET"), "%d: %v", status, err)
+		require.Thatf(t, c == nil && err != nil && !errors.Is(err, ErrUnauthorized) && errors.Is(err, ErrDaemonProtocol) == (status == http.StatusUnauthorized) && !strings.Contains(err.Error(), "SECRET"), "%d: %v", status, err)
 	}
 }

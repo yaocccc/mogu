@@ -2,39 +2,19 @@ package daemon
 
 import "github.com/yaocccc/mogu/internal/proto"
 
-// Caller holds mu. Do not share legacy live broadcasts with a negotiated peer:
-// an old client treats every advertised file/handle as a writable Pi session.
-func (s *Server) liveForLocked(logical bool) proto.SessionsLive {
+// Caller holds mu.
+func (s *Server) liveForLocked() proto.SessionsLive {
 	rows := make([]proto.SessionInfo, 0, len(s.live))
 	for _, v := range s.live {
-		if !logical {
-			if v.File == "" || s.legacyBlocked[v.Session] {
-				continue
-			}
-			v.Hidden = false
-			v.LogicalID, v.ParentLogicalID, v.Source, v.Availability = "", "", "", ""
-		}
 		rows = append(rows, v)
 	}
 	return proto.SessionsLive{Sessions: rows}
 }
 func (s *Server) broadcastLiveLocked() {
-	var msgs [2]outgoing
-	for p := range s.peers {
-		n := 0
-		if p.logical.Load() {
-			n = 1
-		}
-		if msgs[n].data == nil {
-			msgs[n] = event(proto.EventSessionsLive, s.liveForLocked(n == 1))
-		}
-		p.send(msgs[n])
-	}
+	s.broadcastLocked(event(proto.EventSessionsLive, s.liveForLocked()))
 }
 
-// Legacy session.new allocates a runtime handle before the conversation is
-// saved. Once discovery authenticates it, attach its durable identity to the
-// existing actor, rather than constructing a second writer-capable handle.
+// Attach authenticated discovery evidence to the existing live actor.
 func (s *Server) reconcileLive() {
 	s.mu.Lock()
 	hs := make([]*handle, 0, len(s.live))
@@ -58,7 +38,6 @@ func (s *Server) reconcileLive() {
 			if h.usesController() || !h.matchesPiFile(m.Key) || (h.logicalID != "" && h.logicalID != v.ID) {
 				return
 			}
-			blocked := !s.legacyVisible(v, ms)
 			s.mu.Lock()
 			if s.handles[h.id] != h {
 				s.mu.Unlock()
@@ -70,26 +49,9 @@ func (s *Server) reconcileLive() {
 			}
 			h.logicalID = v.ID
 			s.byLogical[v.ID] = h
-			changed := s.legacyBlocked[h.id] != blocked
-			s.legacyBlocked[h.id] = blocked
 			s.mu.Unlock()
 			h.parentID, h.source, h.availability = v.ParentID, source, availability
-			// A temporary settings fence doesn't end subscriptions to the same
-			// Pi generation. A real selection still detaches them in routeRequest.
-			if blocked && len(h.dialogs) == 0 && !(h.routes.legacySetting && len(ms) == 1 && !v.Hidden && v.SelectionVersion == h.routes.version) {
-				for p := range h.subs {
-					if !p.logical.Load() {
-						p.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "logical_session_required"}))
-						h.removeSubscriber(p)
-					}
-				}
-			}
 			h.publish()
-			if changed {
-				s.mu.Lock()
-				s.broadcastLiveLocked()
-				s.mu.Unlock()
-			}
 		})
 	}
 }

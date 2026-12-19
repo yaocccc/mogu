@@ -113,7 +113,7 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 			http.Error(w, "bad token", 401)
 			return
 		}
-		c, e := websocket.Accept(w, r, nil)
+		c, e := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{proto.RPCSubprotocol}})
 		if e != nil {
 			return
 		}

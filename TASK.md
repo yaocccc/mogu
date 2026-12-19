@@ -3,7 +3,7 @@
 # 维护者的决定（与 AGENTS.md、CONTRIBUTING 冲突时以这里为准）
 - 1.0 之前不考虑向后兼容：不保留旧数据格式、旧协议行为、旧客户端回退，不写迁移代码。
 - 所有后端同级。后端抽象为一个标准接口：一组必选核心，加上由后端声明的可选能力。mogud 核心（internal/daemon 中 backend/ 以外的部分）、TUI、Web 只读能力声明，不出现针对特定后端或特定模型提供方的代码。特定的部分全部放在 internal/daemon/backend 这一层。
-- 不写设计文档（TASK.md 是工作文档，不在此列）。用户文档只做两件事：删除描述已删行为的段落；同步到 tests/check-docs.py 通过。
+- 不写设计文档（TASK.md 是工作文档，不在此列）。用户文档只做两件事：删除描述已删行为的段落；同步到 tests/check-docs.py 通过。例外：每个阶段都要在 CHANGELOG 里记录本阶段的破坏性变更，以及用户升级时必须做的事；新增的命令或选项要在使用手册里有最小说明。
 - 以下不属于兼容，不得删除：防止提示词重复发送的投递账本（回执与结算）；对 Pi、Codex 原生历史文件的读取；破坏性变更前的备份。
 
 # 编排规则
@@ -44,9 +44,10 @@
 # 阶段 2：删除旧协议面，折叠能力开关
 1. 提升协议版本，版本不符的连接在握手时直接拒绝。
 2. 审查时协议有 14 个能力开关。让它们全部成为新版本的基线：删除服务端按是否协商分叉的代码，删除 TUI、Web、examples/client 里的回退分支。协商机制保留，列表清空。
-3. 删除：未协商客户端的文件协议保护（P3）；TUI 和 Web 都不调用的旧 Pi 方法（P4，先列出两个客户端实际调用的方法再删）；无窗口全量订阅（P5）；协议残留字段（P6）；quota 与 planUsage 的迁移 ID；插件面板对旧客户端的文本回退；旧 Lua 接口的迁移错误提示。
+3. 删除：未协商客户端的文件协议保护（P3）；TUI 和 Web 都不调用的旧 Pi 方法（P4，先列出两个客户端实际调用的方法再删）；无窗口全量订阅（P5）；协议残留字段（P6）；quota 与 planUsage 的迁移 ID；插件面板对旧客户端的文本回退；旧 Lua 接口的迁移错误提示。Web 侧边栏对旧设置里 'todo' 的迁移特判（web/src/features/sidebar/sections.ts）。
 4. 盘点文档 P10 列出的"名叫 legacy 但属于现行行为"的标识符，改成准确的名字，只改名不改行为，单独提交。
 5. 同步 examples/client 和 web/src/protocol/types.ts。
+6. 索引的显式重置入口。阶段 1 之后，版本不符且含数据的索引会让 mogud 备份后拒绝启动，目前没有被支持的继续方式：手工删除索引也会因为'索引缺失但备份存在'再次被拒。增加一个由用户主动执行的重置入口（命令或选项的形式按现有命令行风格决定）：要求该状态目录上没有 mogud 在运行；先生成持久的一致备份，备份失败则不做任何改动；然后建立新的空索引，使 mogud 能正常启动并从原生历史重新发现会话。它不从旧索引导入任何数据，不是迁移。它绝不自动执行，需要用户明确确认，执行前列出会丢失的内容（逻辑会话 ID、仅存于索引的名称、归档状态、所选模型与思考级别、父子关系、未结算回执）。版本不符时的拒绝启动报错要指明这个入口。测试：非空的旧版本夹具先被拒绝启动，重置后可以启动，备份存在且与原索引一致；mogud 运行中执行重置被拒绝。
 验收：非测试代码里不再有针对旧客户端或旧协议版本的回退，剩余的 "legacy"、"compat" 字样逐条说明；协议方法表与文档检查一致。
 
 # 阶段 3：抬高标准接口，让 controller 路径上的 Pi 与直连路径对等
@@ -97,8 +98,8 @@
 
 | 阶段 | 状态 | 分支 | 合并提交 |
 | --- | --- | --- | --- |
-| 1 | 已合并 | phase-1/data | 阶段 1：移除旧数据路径和死状态（第二父提交 41e7004） |
-| 2 | 未开始 | phase-2/protocol | — |
+| 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
+| 2 | 已验收 | phase-2/protocol | 2c3df0d 后第 3 条英文提交（本提交） |
 | 3 | 未开始 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
@@ -106,18 +107,42 @@
 
 ## 当前阶段
 
-本次运行（维护者最新指示，2026-12-19 06:18 UTC）：阶段 1 合并并推送 origin/main 后结束，暂不部署，保留本文，不开始阶段 2。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
-
-阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。固定区、git diff --check 和文档检查通过，已合并 f64e818，无测试改动，现已在 origin/main。
-
-阶段 1：2026-12-19 03:43:11 UTC，起点 99581/16321/1027835，截止 09:43:11 UTC，基线 f64e818。
-- [x] 先按授权仅改 TestMultiBackendCancelledIndexRead（bbdcb51），再独立更新三份规则（be9b61d）。查询和 Get 同用限为一条连接的读池，单连接回退另用 DELETE 日志。保留连接回收、context.Canceled、另一 Store 可写和 3 秒期限。四组各 100 次均通过，主会话另验 main 普通失败 20/20、修正后 -race 失败 0/20。
-- [x] 5fceba4 去除混合写者、分段读写、时间线成员、旧前缀和 A 步死状态。保留原生历史、跨实例独立会话、native_dispatch、操作回执、尾栅栏、恢复和结算。I15 在 dab0197 用 Redirect 与变更探测回投交错复现：写者退出时误走 FailTransfer，send_attempting 未落 unknown（-race 3/3 失败），修正后 3/3 通过，迟到回执仍结算且仅发一次。
-- [x] 单一 v10 建表；测试查询 sqlite_schema 确认 segments、transfers、turn_targets 均不存在。版本不符先持久化一致备份；只对可核实的空库重建，保留 v9 布局指纹用于验证，未知布局或含随机逻辑 ID、回执、别名、根绑定等不能由原生历史恢复的记录均明确拒启。临时真实 v9 夹具核对空库重建、已结算回执拒启和损坏记录拒启。catalog 普通及竞态测试通过。
-- [x] 5b6c364 移除配对位置迁移、旧热图下限与 planUsage 磁盘过滤迁移；重复项目引用拒绝整份列表，不重写文件。Pi 自有 codex-fast.json 和原生历史格式不改。插件 ID 处理留阶段 2。260374e 对应状态机文档第 6 节 B：四个重试通道归入实际债务和结算对象，5 种故障注入验证、31 例竞态、8 例各 5 轮通过。f9c56eb 删除用户文档中过时说明。
-- [x] 旧夹具以独立目标、原生身份和重放替换。定向集成初见插件、删除、成员、崩溃、列表及热冷快照六项失败，修正夹具与身份断言；直连 Pi 在原生投影确认后核对来源及逻辑 ID。原生交接、重启、迟到回执、权限及活动统计等定向竞态通过。崩溃覆盖直连 11 和控制器 14 个点；四个脚本验证三表缺失；共享轨迹重新脱敏录制，TUI/Web 回放通过。
-- [x] 字段行（结构体直接非空非注释行）：handle 67→63，routeState 62→48（审查文档的 72 与起点不符）。非测试 Go：`git grep -i -o legacy -- '*.go' ':!*_test.go'` 354→274 次，327→262 行；区分大小写 285→230 次。并入 main 的 MCP 改动使 `mcp/httpmcp/service.go` 增加 3 处，最终 277 次、265 行（区分大小写 233 次）。
-- 门槛 1/5（9894b84）：竞态、文档、Web 990/990 通过；普通 1 项及浏览器 3 项归因见其他问题，已修测试回归 fa45563。门槛 2/5（fcf2203）五项全过，Web 990/990、E2E 108/108。已并入最新 main 4dbb515（4da7c50）；第 3 轮在待合并提交执行：make test、make test-race、python3 tests/check-docs.py、npm --prefix web test、MOGU_CPUS=2 npm --prefix web run e2e。9f9d5a9 普通、文档、Web 单测通过；竞态 TestCodexLiveSteerAfterLongOutput EOF、TestWorkerExampleModeHeader 和 TestWorkerExampleDeferredRunningCard 插件超时；E2E 107/108，event burst:82 第 2 次门槛失败。07:00–07:13 UTC 完成双端归因。三项 Go 在起点限核下复现；event burst 在两端均单跑失败，不适用门槛豁免。第 4 轮 41e7004，Go 6 核 JOBS=3，普通、文档、Web 单测及浏览器均全过，只有竞态 TestPluginOpenContextLimits:343 超时。07:19–07:21 UTC 按两端普通、竞态各 20 次及起点限核运行归因，判为基线不稳定，满足维护者豁免条件。完整门槛共 4 轮，最终分支提交 41e7004 未改测试、超时或实现，合并时仅补录本次工作区结果。按指令推送后停，不部署。
+本次止于阶段 2，不部署、不开始阶段 3；保留本文。阶段 0、1、2 的原提交号保留用于追溯和归因，重排后主线为 2c3df0d → MCP 6d90363 → 阶段 0+1 57f8ee2 → 阶段 2。最终哈希见交接附件，下阶段再回填。
+09:08 UTC 维护者另行明确授权本次提交后整理历史，覆盖之前不推送、禁止改写 main 和中文标题的约定（固定区原文不动）：以 e5a9a2e 的父提交 2c3df0d 为底，含中间合并，整理为 MCP、阶段 0+1、阶段 2 三条英文提交。保留本地备份，核对最终文件树一致，以 44955bd 的完整 ID 作显式 --force-with-lease 更新 origin/main，远端前进即停。6 小时未达标或触发停问时写入“待我决定”并报告后结束。只动必要测试，逐文件列出。
+阶段 0 f64e818（文档），阶段 1 44955bd（移除旧数据路径和死状态），已合并并推送，历史详见相应提交。阶段 1：handle 67→63 行，routeState 62→48 行，非测试 Go legacy 354→274（含同期 MCP 后 277）。索引仅支持 v10；回执、结算、原生历史和备份保留。
+阶段 2：2026-12-19 07:30:01 UTC，主会话累计输入/输出/缓存读 737742/69287/21988849 token（不含子代理），截止 13:30:01 UTC，main 与 origin/main 起点均为 44955bd。维护者于 2026-12-19 07:29 UTC 本次指令仅授权固定区三处追加：文档例外、阶段 2 第 6 条显式重置、第 3 条 Web todo。首提交 30e992e 仅补记阶段 1 CHANGELOG；git diff --check、文档检查通过。
+- 正在核对实际方法、能力和 P10 标识符，安装工作树 Web 锁定依赖。实际示例目录 examples/minimal-client。
+- P4 删除前已查 cmd/mogu、internal/client、internal/tui、web/src 生产调用（剔除测试与协议声明）。两端均有 session.selectRoute、session.submit、operations.get、operations.acknowledge、session.cancelPending、session.resumePending、client.enableFeatures、sessions.hide、sessions.restore、plugins.run、plugins.act、plugins.list、plugins.reload、plugins.setEnabled、plugins.setUsageSource、daemon.info、daemon.reload、sessions.live、sessions.list、sessions.dirs、sessions.rename、sessions.delete、projects.list、projects.add、projects.use、projects.rename、projects.pin、projects.delete、models.preview、usage.settings、usage.setEnabled、usage.setSource、dashboard.subscribe、dashboard.unsubscribe、fast.get、fast.set、fs.dirs、fs.files、fs.preview、fs.git、session.new、session.open、session.subscribe、session.history、session.itemChunk、session.unsubscribe、session.prompt、session.abort、session.dequeue、session.compact、session.models、session.setModel、session.thinkingLevels、session.setThinking、session.commands、session.dialog、session.toolView、session.workerTranscript、session.fork；TUI 另有 session.close。session.prompt/setModel/setThinking/thinkingLevels 仅在旧模式可达（含 Web ModelPanel 与 TUI !routes 路径），成为路由基线后删除；保留 session.models、dequeue 等仍有调用的方法，session.new 仍需路由 thinking。盘点实际 13 个 Feature 常量而非 14，逐项核实其他开关。P10 先做首个 Pi 的纯改名；不动 pi_applied、写入控制与结算。
+- 74e8463 独立 P10 纯改名（主 Pi 实例、路径、驱动配置、原因码及两端引用），改名前后 NativeHandoffIndependentHistory、PiRouteSetsSameThinkingAfterModelSwitch、NativeHandoffStreamReopen 通过。接下来分区做 v2 握手、两端基线、额度/Lua 和离线重置，定向沙箱验证。RPC 升级请求携带 mogu.rpc.v2，TCP 同时严格要求原 Noise 子协议，配对与传输认证不变。确认重置才允许显式舍弃索引，先持久备份，保留投递账本实现。
+- 08:02 UTC 第一批：重置与 Go 握手定向先红后绿，旧版启动拒绝、WAL、运行锁均有用例。主会话正核验集成。Web/TUI 大范围工作未完成（客户端辅助任务达输出上限）；首次定向 TUI 75 项、Web 99 项和类型检查未过，多为旧夹具、能力/方法和新版 Go 字段未同步。分区修正，仍保留现行断言。旧插件专用 plugins.setUsageSource 仅旧额度分支调用，来源设置改用 usage.setSource，原生 quota 不依赖旧 ID。
+- 重置 b2e3c2c 与 Go 握手 d953c36：主会话沙箱 `go test -race` 定向 cmd/mogud、catalog、client、minimal-client、plugin、daemon 通过。重置须持 daemon.lock，stdin 输入 RESET；独立临时副本恢复 WAL 后先同步备份和目录，再原子替换。继续做 P3/P4、P5、客户端夹具和插件基线。
+- 08:26 UTC：协议方法常量和 DTO 清理，Web 实现与测试同步后，typecheck 与契约单测通过；TUI 唯一剩余的会话切换测试需核验启动时 sessions.list/dirs，定向已过。daemon 生产实现不再按协商分支，窗口默认有限，保留模型选择证明、直接命令准入、原生变更互斥、投递和结算。正按实际操作改写旧 Go 线夹具并复测，不改超时或弱化现行断言；接着核对残留字段、旧字样、文档与后续门槛。
+- 08:37 UTC：完成首轮 Go 线测试、辅助脚本与双语协议/手册适配，接下来按实际编译和包测试核对；这些是集成定向检查，不计完整门槛。
+- 集成包测首轮暴露：context 插件用伪造路径和 nil 窗口、历史和 Codex burst 仍读全量、原有旧端 rename 拒绝断言、review 夹具带失效选择阻止命令。改为真实索引和有界订阅，按 revision 取回完整进度、逐字节核验原条目；跨端仍核对原生变更，review 使用首次导入历史。定向重验后跑 daemon 普通包测。
+- 08:46 UTC：上述失败定向通过。后续包测另见 5 项：模型预览增加路由并需要已发现的文件；归档删除与原生出队不再拒绝未协商端；创建含设置后统计采样基准变化；旧 worker 立即关闭与结算竞跑。改用冷开、异端验证、相对启动查询计数、等待真实完成回执，5 项定向通过。复测 daemon、TUI 与命令行包。
+- 定向：daemon 普通整包 514 项通过；TUI、pirpc、proto 与 multi-backend 包通过；cmd/mogu Unix mock 补 RPC 版本、doctor 按普通插件 ID 核查原迁移名后，对应两项通过；Web 61 文件 976/976、typecheck、协议字段检查通过。文档 26 份/917 链接/115 示例/86 协议值。下一步审计剩余旧协议面、核验测试没有弱化、更新 E2E 必需夹具和 CHANGELOG。
+- 核对发现：协议原有 --session 显式指定文件仍是受支持的首次打开，不是旧 daemon 重开回退；不能改成只收 ID。旧 fs.files 子串降级、daemon_watch 零版本、TUI 仪表盘旧设置、旧分段及旧卡片动作 DTO 继续核实。识别仍用于真实原生格式、权限、备份和配对安全的路径，不按单词批删。
+- 08:58 UTC 复核 e566e8b：恢复示例只读边界、--session 首次显式文件打开和普通直连命令的保护断言；修复 Web/TUI 分叉首次打开失败处理，补测打开前不可误发。自定义状态目录拒启指引需注明原目录。下一步按 P6 核对并去掉已无生产者的分段展示和旧动作字段；真实原生历史不受影响。
+- 复核阶段 2 首批 E2E：按新版路由及有限窗口改写真实客户端夹具后，sidebar.spec.mjs:600 搜索中清空归档后按钮仍可用；其他定向文件通过。保持该断言，按新版服务端搜索处理空归档状态。分叉首次打开保护、示例只读、重置目录提示与命令准入补强已完成。
+- 09:09 UTC 按维护者要求精简验证：先批量静态核对，红测后只验证对应失败；各处不再重复跑整包或整文件，代码与主线稳定后一次性执行完整门槛。没有取消或降低任何规定门槛。
+- 121ac0c：只读查询示例、分叉与导入、重置提示、旧仪表盘偏好处理、E2E 夹具收尾。清空按钮仅在整批已确认且无历史变化时记为空，不以单一过滤页无结果为据。无旧分段/旧插件卡片动作的生产者，下一步删除其空协议字段和两端消费逻辑并保留现行行为；只跑必要的小范围行为检查。
+- 09:17 UTC 维护者调整顺序：暂停余下开发，先合并原提交并更新远端。先备份 main 44955bd 和阶段 2 121ac0c；当前远端仍为 44955bd，未提交修改留在原工作树。只将已验收的 MCP、阶段 0+1 推上 main；阶段 2 在分支内合成英文提交，继续完成后按同一三条提交约定收尾。
+- 09:18 UTC 已先行整理：MCP 6d90363 与原 4dbb515 仅差 TASK.md；阶段 0+1 57f8ee2 与原 main 44955bd 树相同；阶段 2 分支暂为 4492efb，与原 121ac0c 树相同，未提交 diff 哈希 4325f7c5 未变。backup/pre-squash-main-44955bd、backup/pre-squash-phase2-121ac0c 保留。精确租约推送后已核对远端 main=57f8ee21644fda980f7ef5bcf2727ba2635fc8db；仅阶段 2 验收后允许再快进。试验意图：补齐真实 v2 intents 及卡片原始报文检查；TCP 401 发生在设备认证前，不能导致误报设备凭据被拒，保留 Unix 401、认证 4401、无泄露检查。
+- 红测确认 TCP 401 被误报，修正后 client、TUI 相关用例及 Web 类型检查通过。P6 另确认卡片 checklist 没有生产者（现行进度由列表行计算），检查原始事件，不额外订阅：初版测试给未订阅的连接新增订阅而触发原有隔离断言，已改回原事件流。发现旧 daemon.json 仅有展示 URL 时被用于配对监听地址，补反例并改用当前 urls 的回环夹具，保留回环、私网与显式地址验证。
+- 09:24 UTC 分支收口：原始 sidebar/dashboard 帧证实无卡片级 actions、checklist，行级动作有效；端点及配对夹具现用 urls 列表，首轮暴露仅 url 的假端点，补齐后定向全过。原 sidebar 第 600 行浏览器失败直接按名称复跑 1/1 通过（6 秒），另有零搜索结果仍可清空非空归档的单测。Web typecheck 与历史、补全、watcher、剪贴板、插件、Pi/Codex rich trace、独立会话定向已过。git fetch 后 main、origin/main、分支父均为 57f8ee2。协议 Go 共 60 个 Method、16 个 Event；静态核对 13 个历史能力常量归零，协商方法仍在，移除 session.prompt / setModel / setThinking / thinkingLevels、plugins.setUsageSource。以下为不区分大小写的非测试源码 legacy/compat 逐行核对（按同一原因合列，路径相对 internal/daemon，T=internal/tui，W=web/src，均非 RPC 旧端回退）：
+  - cmd/mogud/main.go:90、catalog/files.go:131、catalog/schema.go:53,143,153 指索引不兼容或可恢复备份；internal/client/client.go:49、internal/proto/proto.go:49 定义不兼容的错误和版本规则。
+  - backend/codex/native/history.go:85 是 Codex 自身 historyMode；backend/codex/questions.go:85 禁止从原生旧请求推断授权。backend/pi/live_history.go:203 是现有进程；backend/pi/storage.go:38 是文件句柄 inode 核验；backend/pirpc/events.go:166 是扩展 UI 格式；fast.go:64 属原生 Pi 设置。
+  - catalog/pi_applied.go:13,16,17、logical_alias.go:204 核实原生配置和写入凭证，不是按版本选择接口。driver/spans.go:12 为原生 reader 可选批读；mcp/httpmcp/service.go:36,99,148 是独立 MCP 传输。subsession.go:44 是 UUID 缓存键，toolview/revision.go:11 是原生读取器收据。
+  - session/activity.go:54,209,215,216,225,227,228、activity_ledger.go:58,59,140,143、dashboard_stats.go:139,140,145,161 是无 ID 原生历史去重。session/files.go:142 为原生 get_entries 形状；fork.go:101 判断可用分叉；preview_metadata.go:23、projection.go:127、state.go:109,408 为原生字符串记录和 messages/entries。
+  - T/config/themes.go:12 主题拼写；T/input/editor.go:408,581 是 Bubbles 键位和高度；T/render/dashboard.go:373、T/render/dashboard_widgets.go:111、internal/view/dashboard.go:91 为活动统计范围和 pi-goui 缓存说明；T/render/tool_display.go:653 为标题宽度。T/daemon_watch.go:25,93,177、T/popup_daemon.go:140,141,172,173、T/sidebar.go:477 拒绝或显示不兼容。
+  - W/features/composer/images.ts:11,13、W/main.ts:12,14 清理废弃私有图片库（不读取）；W/features/sidebar/holdMenu.ts:48 防浏览器触摸重复点击；W/lib/pairing.ts:68,70,80、W/features/daemons/DaemonPair.vue:223、W/shell/App.vue:27,28 拒绝旧配对链接且不使用旧令牌。
+  - W/protocol/client.ts:323,328、W/protocol/errors.ts:8、W/stores/daemons.ts:65,559,605,650 显示协议不兼容；后者 32,35,44,56,98,135,163,265,281,282,303,368,653 属浏览器已有地址/凭据的标记、重配与存储范围（不变更认证版本或扩展信任，不能接通 RPC v1）。本地凭据存储不在本阶段转换。
+- 准备最终候选。完整门槛第 1 轮：make test、make test-race（均 JOBS=3、MOGU_CPUS=6）、python3 tests/check-docs.py、npm --prefix web test、MOGU_CPUS=2 npm --prefix web run e2e，依次执行，禁截图。未调整超时或跳过用例。
+- 09:30 UTC 完整门槛 1（a01c427，父 57f8ee2）：普通失败 TestCodexToPiSystemSettingsWire、TestPluginSessionPiHistoryEvents；race 失败 TestPluginSessionPiHistoryEvents。文档 26/909 链接/115 示例/86 协议值、Web 61 文件 984/984 通过，E2E 107/108，secure.spec.mjs 的两条大帧结果预期协议 1、实际 2。按规定启动本分支与原起点 44955bd 的隔离归因：两个 Go 用例分别普通、race 各 20，以及 E2E 单文件单并发各 5；不重跑无关包。
+- 09:33 UTC 修复后只回验受影响处：GOMAXPROCS=4 go test -race -count=10 ./internal/daemon -run '^TestPluginSessionPi(HistoryEvents|Stream)$' 与 secure.spec.mjs（3/3）均过。原起点跨后端同断言失败保留原样。fetch 再核实远端与候选父均为 57f8ee2，准备对更新后的候选完整门槛第 2 轮，同 1 轮五项、浏览器并发与 CPU 配置。
+- 第 2 轮改进调度：在本机 16 核的默认半机预算内分开 CPU；Go 普通→race 限 0–5，浏览器限 6–7，使用独立沙箱；文档和 Web 单测在浏览器开始前跑完。全量测试范围及浏览器配置不变。
+- 09:40 UTC 第 2 轮 7fa3146，五项全过，无豁免。Go 普通与 race 各 50 个执行单元成功；文档 26 份、909 链接、115 示例、86 协议值；Web 61 文件 984/984。浏览器首次结果未被工具留存，未算通过；同一干净提交仅补跑 E2E，退出码 0，108/108、跳过 0。测试使用沙箱，不接真实模型、不动真实服务。
+- 09:41 UTC 收尾：阶段 2 相对 57f8ee2，除本文外 388 个文件 +6174/−7983；测试、探针和共享夹具 201 个（新增 3，未删测试文件），清单随交接附件。未模拟真实断电。主会话截至收尾前输入/输出/缓存读累计 1472404/173676/75772790，本阶段增量 734662/104389/53783941 token。阶段 2 最后一次折叠仅写本文的验收记录；按“待合并的最终提交”要求在该提交核对五项门槛，结果、最终提交号与推送状态另附，禁止再改代码或启动下一阶段。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
 
@@ -126,6 +151,13 @@
 无。
 
 ## 其他问题
+
+- 阶段 2 门槛 1 a01c427 对原起点 44955bd，Go 均在 tests/e2e-env.sh 内单独执行 `GOMAXPROCS=2 go test [-race] -count=20 -timeout=600s ./internal/daemon -run '^用例名$'`，以下为失败次数（普通、race）。
+  - TestCodexToPiSystemSettingsWire：第 26 行暂态快照断言（两条内容已出现，live-1/0、live-2/0）；分支 0/20、0/20，起点 1/20、0/20，同一断言。已证实基线不稳定，不改、不跳。
+  - TestPluginSessionPiHistoryEvents：本轮普通和 race 均在 plugin_context_test.go:205 得到 227 字节而非 unavailable。两端均 0/20、0/20，但修改过包与夹具，按回归。真实索引让 publish 异步检查路由，测试向第一个 actor 任务后插入事件时可能先收到该检查而非快照任务；按现有 stream_display_test 做法隔离该旁路，不更改生产逻辑或原事件断言。
+  - `MOGU_CPUS=2 MOGU_E2E_JOBS=1 npm --prefix web run e2e -- e2e/secure.spec.mjs` 分支 5/5、起点 0/5；大帧两条 daemon.info 回复版本预期 1、实际 2。按回归同步为 2，保留大帧、顺序、撤销、4401。
+
+- 阶段 2 静态复核发现起点已有的潜在问题（未复现）：直接 Pi fork 若带有类型错误的无关 SessionRef 字段，通用解码可能失败而未走尾检查，随后仍解析 fork 专用参数。见起点 server.go:877–891、fork.go。未改投递账本或在本阶段另行修复。
 
 - 门槛 4：`MOGU_CPUS=6 make test-race JOBS=3` 唯一失败 TestPluginOpenContextLimits（plugin_context_test.go:343，plugin interrupted or timed out）。两端沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^TestPluginOpenContextLimits$' -count=20`，各普通、竞态均 0/20。起点 f64e818 额外 8 个独立沙箱共享一核，各 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^TestPluginOpenContextLimits$ -count=4'`，同一断言 :348 超时 9/32；属于基线不稳定，未改它。
 - 门槛 3：`MOGU_CPUS=6 make test-race` 出现 TestCodexLiveSteerAfterLongOutput（EOF）与 TestWorkerExampleModeHeader、TestWorkerExampleDeferredRunningCard（Lua 注册超时）；沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^用例名$' -count=20` 逐项分别在 f64e818 和 9f9d5a9 普通、竞态均 0/20。起点另做并发归因：5 个独立沙箱限在同一核（每个 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^用例名$ -count=次数'`，Codex 一份 8 次，两个 Worker 各两份 100 次）；依次复现相同 EOF 2/8、插件超时 12/200、5/200，均归基线不稳定，不改代码、用例或超时。codex-live.spec.mjs 按下列单文件命令重验：event burst:82 两端各 1/5 未跟随 progress 2199，另两例各 0/5。

@@ -101,7 +101,7 @@ func (t *tab) toolExpanded(id string) bool {
 }
 
 func deferredCard(it *view.Item) bool {
-	return it.DeferredBytes > 0 && it.Running && !it.ToolSummary && it.HistoryGap == "" && render.HasToolCard(it)
+	return it.DeferredBytes > 0 && it.Running && !it.ToolSummary && render.HasToolCard(it)
 }
 
 // Detail reads share the chunk cursor and revision retry policy with large
@@ -256,7 +256,7 @@ func (d *deferredIntent) matches(s *proto.Snapshot) bool {
 // identity and execution state that the current projection did supply.
 func matchesRunningCard(card, item *view.Item) bool {
 	return item.Role == card.Role && item.Running && item.Error == card.Error && item.HasResult == card.HasResult &&
-		item.Source == card.Source && item.SegmentID == card.SegmentID && item.HistoryGap == "" &&
+		item.Source == card.Source &&
 		(card.ToolID == "" || item.ToolID == card.ToolID) && (card.ToolName == "" || item.ToolName == card.ToolName)
 }
 
@@ -347,11 +347,11 @@ func (t *tab) prependFolds(page proto.SessionHistoryPage) {
 		return
 	}
 	tool := func(it *view.Item) bool {
-		return render.IsTool(it.Role) && it.HistoryGap == "" && (it.DeferredBytes == 0 || deferredCard(it))
+		return render.IsTool(it.Role) && (it.DeferredBytes == 0 || deferredCard(it))
 	}
 	items := t.snapshot.Items
 	i := 0
-	for i < len(items) && items[i].DeferredBytes == 0 && items[i].HistoryGap == "" && render.HiddenItem(&items[i], t.thinking) {
+	for i < len(items) && items[i].DeferredBytes == 0 && render.HiddenItem(&items[i], t.thinking) {
 		i++
 	}
 	if i == len(items) || !tool(&items[i]) {
@@ -360,12 +360,9 @@ func (t *tab) prependFolds(page proto.SessionHistoryPage) {
 	first := -1
 	for j := len(page.Items) - 1; j >= 0; j-- {
 		it := &page.Items[j]
-		if it.SegmentID != items[i].SegmentID {
-			break
-		}
 		if tool(it) {
 			first = j
-		} else if it.DeferredBytes != 0 || it.HistoryGap != "" || !render.HiddenItem(it, t.thinking) {
+		} else if it.DeferredBytes != 0 || !render.HiddenItem(it, t.thinking) {
 			break
 		}
 	}
@@ -487,27 +484,13 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 	} else if t.patched && !t.dirty {
 		unchanged = t.patchPrefix
 	}
-	// A plain prefix has no segment context, markers or substitutions.
-	segment := ""
 	for i := unchanged; i < len(items); i++ {
 		src := &items[i]
-		if src.SegmentID != "" && src.SegmentID != segment {
-			segment = src.SegmentID
-			caption := m.tr("Source · ", "来源 · ") + line(src.Source)
-			if evidence := m.handoffCaption(src.HandoffSummary()); evidence != "" {
-				caption += " · " + evidence
-			}
-			insert(i, view.Item{ID: "mogu:source:" + segment, Role: "history", Text: caption})
-		}
-		if src.HistoryGap == "" && !src.ToolSummary && src.DeferredBytes == 0 {
+		if !src.ToolSummary && src.DeferredBytes == 0 {
 			continue
 		}
 		target := historyTarget{base + i, src.ID}
 		it := *src
-		if it.HistoryGap != "" {
-			it.Role = "history"
-			it.Text = m.tr("History unavailable · ", "历史不可用 · ") + line(it.HistoryGap)
-		}
 		if it.ToolSummary {
 			it.ID = summaryID(it.ID, target.index)
 			if t.toolExpanded(it.ID) {

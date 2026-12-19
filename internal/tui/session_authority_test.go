@@ -18,7 +18,6 @@ import (
 func boundFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	t.Helper()
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, true
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 7}
@@ -53,10 +52,9 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == "next" && p.Text == "next text" && x.editor.Value() == "", p)
-	// A busy, unsegmented Pi file on the active selection retains its old
-	// default even when an older daemon omits intents and preview failed.
+	// Steering on the active selection does not depend on preview succeeding.
 	meta := &x.snapshot.Meta
-	meta.SwitchState, meta.Intents = "", nil
+	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}
 	meta.File, meta.Source, meta.ActiveRoute = "/remote/session.jsonl", "pi", meta.SelectedRoute
 	x.editor.SetValue("steer text")
 	drain(t, m, m.send(false))
@@ -80,7 +78,6 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 	}{{"project", false, false}, {"all", true, false}, {"hidden", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.logical = true
 			rows := func(ids ...string) []proto.SessionSummary {
 				var result []proto.SessionSummary
 				for _, id := range ids {
@@ -126,7 +123,6 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 
 func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Name: "Cold Codex"}
 	listed := func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil

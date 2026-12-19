@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,8 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	f := setup(t, 0)
 	fast := f.connect(t)
 	i := fast.create()
-	snap := fast.snapshot(i.Session)
+	ref := proto.SessionRef{Session: i.Session, MaxBytes: 256 << 10}
+	snap := callResult[proto.Snapshot](fast, proto.MethodSessionSubscribe, ref)
 
 	// Limit the slow connection's kernel buffer so the first tool output
 	// stalls its writer even on hosts with generous TCP autotuning.
@@ -40,19 +42,45 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	stalled := f
 	stalled.url = "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
 	slow := stalled.connect(t)
-	slow.snapshot(i.Session) // no further reads or requests
+	slow.call(proto.MethodSessionSubscribe, ref, nil) // no further reads or requests
 
 	waitForTail := func(want string) {
 		t.Helper()
-		for len(snap.Items) == 0 || snap.Items[len(snap.Items)-1].Text != want {
+		for {
 			fast.read()
 			follow(t, fast, &snap)
+			if len(snap.Items) == 0 {
+				continue
+			}
+			last := snap.Items[len(snap.Items)-1]
+			if last.DeferredBytes > 0 && len(want) > ref.MaxBytes {
+				q := proto.SessionItemChunkParams{Session: i.Session, Index: snap.ItemBase + len(snap.Items) - 1, Revision: snap.Revision}
+				var data []byte
+				for {
+					part := callResult[proto.SessionItemChunk](fast, proto.MethodSessionItemChunk, q)
+					data = append(data, part.Data...)
+					require.That(t, part.Revision == snap.Revision && part.Next == len(data) && part.Next > q.Offset)
+					q.Offset = part.Next
+					if part.Done {
+						break
+					}
+				}
+				require.That(t, len(data) == last.DeferredBytes)
+				require.NoError(t, json.Unmarshal(data, &last))
+			}
+			if last.Text == want {
+				return
+			}
 		}
 	}
-	output := strings.Repeat("x", 1<<20)
-	f.control(t, i, `{"type":"agent_start"}`,
-		`{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
-	waitForTail(output)
+	// A 1 MiB update alone sends only a deferred marker. Fill the stalled
+	// socket with in-window updates first, then verify the full output.
+	f.control(t, i, `{"type":"agent_start"}`)
+	for _, size := range []int{160 << 10, 192 << 10, 1 << 20} {
+		output := strings.Repeat("x", size)
+		f.control(t, i, `{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
+		waitForTail(output)
+	}
 	final := strings.Repeat("y", 1<<20)
 	f.control(t, i, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"t","toolName":"bash","content":[{"type":"text","text":"`+final+`"}]}}`)
 	waitForTail(final)

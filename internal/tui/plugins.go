@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -23,14 +22,10 @@ type pluginAlias struct {
 	ambiguous bool
 }
 
-func (m *Model) pluginsAvailable() bool {
-	return m.conn != nil && slices.Contains(m.info.Features, proto.FeaturePlugins)
-}
-
 func (m *Model) setPluginCommands(names []string) {
 	m.info.PluginCommands = names
 	var next map[string]pluginAlias
-	if m.pluginsAvailable() {
+	if m.conn != nil {
 		next = make(map[string]pluginAlias)
 		for _, name := range names {
 			if !pluginCommandName.MatchString(name) {
@@ -67,21 +62,21 @@ func (m *Model) refreshSlash(t *tab) {
 	}
 }
 
-// The legacy prefix is always reserved, even on older daemons.
+// The explicit plugin prefix is always reserved.
 func (m *Model) pluginSlash(text string) (tea.Cmd, bool) {
 	name, args := text, ""
 	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
 		name, args = text[:i], strings.TrimSpace(text[i:])
 	}
-	name, legacy := strings.CutPrefix(name, pluginPrefix)
+	name, prefixed := strings.CutPrefix(name, pluginPrefix)
 	alias, known := m.pluginNames[name]
-	if !known && !legacy {
+	if !known && !prefixed {
 		return nil, false
 	}
 	if alias.ambiguous {
 		return m.warn(m.tr("Ambiguous plugin command · use /id.name", "多个插件注册了此命令 · 请用 /id.name")), true
 	}
-	if alias.target == "" || legacy && alias.target != name {
+	if alias.target == "" || prefixed && alias.target != name {
 		return m.warn(m.tr("Plugin command unavailable · not sent", "插件命令不可用 · 未发送")), true
 	}
 	return m.runPlugin(alias.target, args), true
@@ -99,15 +94,9 @@ func (m *Model) runPlugin(name, args string) tea.Cmd {
 		logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision(), draft: draft}
 	m.pluginSeq++
 	r.pluginSeq = m.pluginSeq
-	params := proto.PluginRunParams{Name: name, Args: args, Blocks: slices.Contains(m.info.Features, proto.FeaturePluginBlocks)}
-	if params.Blocks || slices.Contains(m.info.Features, proto.FeaturePluginPanels) {
-		if t.ready && t.session != "" {
-			params.Session, params.BindingEpoch = t.session, &r.epoch
-		}
-		r.action = "panel"
-		if params.Blocks {
-			r.action = "blocks"
-		}
+	params := proto.PluginRunParams{Name: name, Args: args}
+	if t.ready && t.session != "" {
+		params.Session, params.BindingEpoch = t.session, &r.epoch
 	}
 	t.pendingPlugin = &r
 	return m.call(r, params)
@@ -150,12 +139,7 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 		}
 		if t == m.cur {
 			if r.pluginSeq == m.pluginSeq && unchanged && !m.sideFocus {
-				switch {
-				case r.action == "blocks":
-					m.openPluginView(t, v.Open, false)
-				case r.action == "panel" && v.Panel != nil:
-					m.openPluginView(t, legacyPanelText(v.Panel), false)
-				}
+				m.openPluginView(t, v.Open, false)
 			}
 			if v.Editor != "" && !unchanged {
 				m.warn(m.tr("Plugin result not inserted · draft changed", "草稿已修改 · 未填入插件结果"))
@@ -189,8 +173,6 @@ func (m *Model) reloaded(v proto.ReloadResult) tea.Cmd {
 
 func (m *Model) reloadFailed(e *proto.Error) tea.Cmd {
 	switch e.Code {
-	case proto.CodeUnknownMethod:
-		return m.warn(m.tr("This mogud cannot reload from clients · restart it or send SIGHUP", "此 mogud 不支持客户端重载 · 请重启或发送 SIGHUP"))
 	case proto.CodeBusy:
 		return m.warn(m.tr("A reload is already running · not retried", "已有重载在进行 · 未重试"))
 	case proto.CodeUnknown:

@@ -28,7 +28,7 @@ export async function reloadDaemon(args: string): Promise<void> {
     const code = errorCode(e)
     if (code === Codes.Busy) toast('warning', t('A reload is already running', '已有重载正在进行'))
     else if (code === LocalCodes.NotConnected) toast('error', t('Not connected; nothing reloaded', '未连接，未重载'))
-    else if (code === Codes.UnknownMethod) toast('error', t('This mogud does not support /reload; restart it or send SIGHUP', '此 mogud 不支持 /reload，请重启或发送 SIGHUP'))
+
     else if (isUnknownOutcome(e)) toast('error', t('Reload outcome unknown; not retried', '重载结果未知，未重试'))
     else if (code === Codes.Backend) toast('error', t('mogud.json is invalid or unreadable; kept the current configuration', 'mogud.json 无效或无法读取，已保留当前配置'))
     else toast('error', t('Reload failed; not retried', '重载失败，未重试'))

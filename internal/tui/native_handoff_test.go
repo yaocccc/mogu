@@ -16,14 +16,14 @@ import (
 )
 
 func nativeRouteFixture() (*Model, *tab) {
-	m := &Model{conn: &client.Client{}, routes: true, logical: true, routeThinking: map[string]string{}}
-	m.info.Features = []string{proto.FeatureNativeHandoff}
+	m := &Model{conn: &client.Client{}, routeThinking: map[string]string{}}
 	x := m.addTab("/project")
 	m.cur = x
 	x.session, x.logicalID, x.ready = "source", "S", true
 	x.snapshot = snapshot(x.session)
 	v := &x.snapshot.Meta
 	v.LogicalID, v.Source, v.SelectedRoute, v.ActiveRoute = x.logicalID, "pi", "B", "B"
+	v.SelectedThinking = "" // Route B has no thinking levels.
 	v.Intents = []string{"steer", "followUp", "next"}
 	v.BindingEpoch, x.epoch = 3, 3
 	x.footer.modelsFor, x.footer.models.Routes = x.session, routeRowsFixture()
@@ -66,7 +66,7 @@ func TestNativeHandoffHintAboveWorkingLine(t *testing.T) {
 func TestNativeRouteLocalChoiceAndFrozenSubmit(t *testing.T) {
 	m, x := nativeRouteFixture()
 	for _, id := range []string{"A", "B", "A"} {
-		require.That(t, m.chooseRoute(x, id, "") == nil && !(x.footer.setting) && x.meta().SelectedRoute == id && x.snapshot.Meta.SelectedRoute == "B" && x.logicalID == "S" && x.session == "source", "picker touched the session or sent a request", id)
+		require.That(t, m.chooseRoute(x, id, "") == nil && x.meta().SelectedRoute == id && x.snapshot.Meta.SelectedRoute == "B" && x.logicalID == "S" && x.session == "source", "picker touched the session or sent a request", id)
 		require.That(t, !(id == "B" && (routedIntent(x, false) != "steer" || routedIntent(x, true) != "followUp")), "switching back disabled native input")
 	}
 	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next", "handoff would steer the previous writer")
@@ -151,7 +151,6 @@ func TestNativeRouteSourceCancellationAfterSwitch(t *testing.T) {
 
 func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
 	m, d, x := boundFixture(t)
-	m.info.Features = []string{proto.FeatureNativeHandoff}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.snapshot.Meta.Source, x.snapshot.Meta.SelectedRoute, x.snapshot.Meta.ActiveRoute = "pi", "B", "B"
 	x.snapshot.Meta.Busy = true
@@ -182,6 +181,8 @@ func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
 	})
 	target := snapshot("new")
 	target.Meta.Source, target.Meta.LogicalID, target.Meta.SelectedRoute = "cx", "T", "A"
+	target.Meta.ActiveRoute, target.Meta.SelectedThinking = "A", "high"
+	panelModels(d, routeRowsFixture()...)
 	target.Meta.PendingOperations = slices.Clone(inputs)
 	target.Items = []view.Item{{ID: "first", Role: "user", Text: "# Conversation Handoff\n\n## Current Request\none"}}
 	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) { return target, nil })
@@ -191,14 +192,19 @@ func TestNativeRouteQueuedTransitionOnWire(t *testing.T) {
 	expect(t, d, proto.MethodSessionOpen, &open)
 	expect(t, d, proto.MethodSessionSubscribe, &sub)
 	expect(t, d, proto.MethodSessionUnsubscribe, &unsub)
+	var models proto.SessionRef
 	for len(d.requests) > 0 {
 		f := req(t, d)
 		switch f.Method {
 		case proto.MethodSessionCommands, proto.MethodSessionsList:
+		case proto.MethodSessionModels:
+			require.That(t, models.Session == "", "duplicate route lookup")
+			require.NoError(t, json.Unmarshal(f.Params, &models))
 		default:
 			t.Fatalf("switch sent unexpected request %s", f.Method)
 		}
 	}
+	require.That(t, models.Session == "new", models)
 	if open.LogicalID != "T" || sub.Session != "new" || unsub.Session != "h" || len(m.tabs) != 1 || m.cur != x || x.logicalID != "T" || x.session != "new" || x.editor.Value() != "next draft" || x.runningOperation() != inputs[0].OperationID {
 		t.Fatal(open, sub, unsub, x.logicalID, x.session, x.editor.Value())
 	}

@@ -6,13 +6,12 @@ import { t } from '@/lib/i18n'
 import { errorMessage } from '@/protocol/errors'
 import { Events, Methods, type UsageSettings, type UsageSource } from '@/protocol/types'
 import { call, connection, onEvent } from '@/stores/connection'
-import { daemon, supportsUsageSettings } from '@/stores/daemon'
+import { daemon } from '@/stores/daemon'
 import { toast } from '@/stores/ui'
 import { enabled, toggleWidget } from '../dashboard/layout'
 
 const open = computed(() => connection.state === 'open')
-const supported = computed(supportsUsageSettings)
-const generation = computed(() => open.value && supported.value ? connection.generation : null)
+const generation = computed(() => open.value ? connection.generation : null)
 const settings = ref<UsageSettings>()
 const saving = ref(false)
 const error = ref('')
@@ -99,9 +98,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="space-y-4 text-[13px] [overflow-wrap:anywhere]" data-testid="settings-usage">
     <p v-if="!open" class="text-dim">{{ t('Not connected', '未连接') }}</p>
-    <p v-else-if="!supported" class="text-dim">
-      {{ t('This daemon does not support built-in plan quota. Check Plugins or update mogud.', '此 daemon 不支持内置套餐额度。请查看「插件」或升级 mogud。') }}
-    </p>
+
     <div v-else-if="error" class="space-y-2">
       <p role="alert" class="text-warning">{{ error }}</p>
       <button type="button" class="text-accent hover:underline" @click="refresh">{{ t('Retry', '重试') }}</button>
@@ -136,7 +133,7 @@ onBeforeUnmount(() => {
         </span>
       </label>
     </div>
-    <label v-if="supported || !open" class="flex min-h-11 items-center gap-2 border-t border-line pt-3">
+    <label class="flex min-h-11 items-center gap-2 border-t border-line pt-3">
       <input type="checkbox" class="size-4 shrink-0 accent-accent" data-meter-toggle
         :checked="enabled('meter:quota')" @change="toggleWidget('meter:quota')" />
       {{ t('Show plan quota on Dashboard (this browser)', '在首页显示套餐额度（本浏览器）') }}

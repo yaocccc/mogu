@@ -117,7 +117,7 @@ npm run dev
 
 任何支持 JSON 和 WebSocket 的语言都可以编写客户端。[协议指南](docs/protocol.zh-CN.md)介绍如何发现 daemon、跟随会话更新、提交消息和处理故障。TCP 客户端还必须实现[加密传输](docs/protocol.zh-CN.md#传输加密)，私有 Unix socket 则不需要。
 
-[最小 Go 客户端](examples/minimal-client/main.go)不引用任何 Mogu 包，即可检查版本、列出活动会话、查询操作回执。协议版本 1 只做向后兼容的新增。
+[最小 Go 客户端](examples/minimal-client/main.go)不引用任何 Mogu 包，即可检查版本、列出活动会话、查询操作回执。
 
 ## 理念
 

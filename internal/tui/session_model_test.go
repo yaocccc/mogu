@@ -15,7 +15,7 @@ import (
 
 func startupSessionModel(t *testing.T) (*Model, request) {
 	t.Helper()
-	m := &Model{routes: true, logical: true, startup: true, conn: &client.Client{},
+	m := &Model{startup: true, conn: &client.Client{},
 		opts:     Options{Cwd: "/agent", Keys: config.DefaultBindings()},
 		previews: map[string]*proto.ModelsPreviewResult{"/agent": {DefaultRoute: "A", Routes: routeRowsFixture()}},
 	}
@@ -95,7 +95,6 @@ func TestStartupSessionModelSelectionChanged(t *testing.T) {
 
 func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	info := proto.SessionInfo{Session: "first", LogicalID: "one", Cwd: "/mogu", Phase: proto.PhaseLive, Status: proto.StatusWorking, SelectedRoute: "cx", SelectedThinking: "high"}
 	other := info
 	other.Session, other.LogicalID = "second", "two"

@@ -19,8 +19,8 @@ func TestEndpointURLs(t *testing.T) {
 	e, err := Read(dir)
 	require.Thatf(t, err == nil && e.URL == multi.URL && slices.Equal(URLs(e), multi.URLs), "multi %+v %v", e, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.EndpointFile), []byte(`{"pid":1,"url":"ws://127.0.0.1:1/ws","token":"t"}`), 0o600))
-	if e, err = Read(dir); err != nil || !slices.Equal(URLs(e), []string{"ws://127.0.0.1:1/ws"}) {
-		t.Fatalf("old record %+v %v", e, err)
+	if e, err = Read(dir); err != nil || len(URLs(e)) != 0 {
+		t.Fatalf("display URL advertised as listener: %+v %v", e, err)
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.EndpointFile), []byte(`{"pid":1,"urls":["","ws://10.0.0.2:1/ws"]}`), 0o600))
 	if e, err = Read(dir); err != nil || !slices.Equal(URLs(e), []string{"ws://10.0.0.2:1/ws"}) {

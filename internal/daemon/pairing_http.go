@@ -144,7 +144,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 	case proto.HealthPath:
 		writeHealth(w)
 	case proto.WSPath:
-		if !s.masterAuthorized(r) {
+		if !s.masterAuthorized(r) || !offersExactly(r, proto.RPCSubprotocol) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

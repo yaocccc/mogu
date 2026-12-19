@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -26,6 +29,45 @@ func must(e error) {
 		panic(e)
 	}
 }
+
+// Only rollback.sh's pinned pre-v2 binary reads this separate, pure Pi copy.
+// Never retry a v2 connection with this protocol.
+func checkOldCopy(ctx context.Context, e proto.Endpoint, root string) {
+	assert(os.Getenv("PI_CODING_AGENT_DIR") == root+"/revert-agent", "not the rollback copy")
+	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{
+		HTTPClient: endpoint.UnixClient(e.Socket),
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}},
+	})
+	must(err)
+	defer c.CloseNow()
+	call := func(id uint64, method string, params map[string]string, out any) {
+		must(wsjson.Write(ctx, c, map[string]any{"id": id, "method": method, "params": params}))
+		for {
+			var f proto.Frame
+			must(wsjson.Read(ctx, c, &f))
+			if f.ID == id {
+				assert(f.Error == nil, method+" failed")
+				must(json.Unmarshal(f.Result, out))
+				return
+			}
+		}
+	}
+	var rows proto.SessionsListResult
+	call(1, "sessions.list", map[string]string{"cwd": root + "/proj"}, &rows)
+	assert(len(rows.Sessions) == 1 && rows.Sessions[0].File != "", "rollback scope not pure")
+	var o proto.SessionOpened
+	call(2, "session.open", map[string]string{"file": rows.Sessions[0].File}, &o)
+	var snap proto.Snapshot
+	call(3, "session.subscribe", map[string]string{"session": o.Session.Session}, &snap)
+	for _, i := range snap.Items {
+		if i.Text == "pi-only-request" {
+			fmt.Println("old version read pure Pi copy")
+			return
+		}
+	}
+	panic("wrong history")
+}
+
 func main() {
 	r := os.Getenv("MOGU_E2E")
 	state := os.Getenv("MOGU_STATE_DIR")
@@ -35,6 +77,10 @@ func main() {
 	assert(filepath.Dir(e.Socket) == state, "non-local endpoint")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if os.Args[1] == "old" {
+		checkOldCopy(ctx, e, r)
+		return
+	}
 	dial := func() *client.Client {
 		c, err := client.DialLocal(ctx, e.URL, e.Token, e.Socket)
 		must(err)
@@ -46,27 +92,7 @@ func main() {
 	}
 	p := dial()
 	defer p.Close()
-	if os.Args[1] == "old" {
-		var rows proto.SessionsListResult
-		must(p.Call(ctx, "sessions.list", proto.SessionsListParams{Cwd: r + "/proj"}, &rows))
-		assert(len(rows.Sessions) == 1, "legacy scope not pure")
-		var o proto.SessionOpened
-		must(p.Call(ctx, "session.open", map[string]string{"file": rows.Sessions[0].File}, &o))
-		var snap proto.Snapshot
-		must(p.Call(ctx, "session.subscribe", map[string]string{"session": o.Session.Session}, &snap))
-		for _, i := range snap.Items {
-			if i.Text == "legacy request" {
-				fmt.Println("old version read pure Pi copy")
-				return
-			}
-		}
-		panic("wrong history")
-	}
 	assert(os.Args[1] == "disabled" || os.Args[1] == "receipts", "unknown phase")
-	both := []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}
-	var enabled proto.ClientFeatures
-	must(p.Call(ctx, "client.enableFeatures", proto.ClientFeatures{Features: both}, &enabled))
-	assert(slices.Contains(enabled.Features, proto.FeatureLogicalSessions) && slices.Contains(enabled.Features, proto.FeatureModelRoutes), "not negotiated")
 	var want []struct {
 		ID, NativeID, Source string
 		Items                []string
@@ -108,32 +134,47 @@ func main() {
 		assert(row.NativeID == saved.NativeID && row.Source == saved.Source && row.ParentLogicalID == "", "native ownership changed")
 		var o proto.SessionOpened
 		must(p.Call(ctx, "session.open", map[string]string{"logicalId": saved.ID}, &o))
-		var s proto.Snapshot
+		var raw json.RawMessage
 		assert(o.Session.LogicalID == saved.ID && o.Session.Source == saved.Source, "wrong handle identity")
-		err := p.Call(ctx, "session.subscribe", map[string]string{"session": o.Session.Session}, &s)
+		err := p.Call(ctx, "session.subscribe", proto.SessionRef{Session: o.Session.Session, MaxBytes: 64 << 10, ToolDisplay: true}, &raw)
 		if saved.Source == "cx" {
 			problem, ok := err.(*proto.Error)
 			assert(row.Availability == "disabled" && o.Session.ReadOnly && row.File == "" && ok && problem.Code == proto.CodeUnavailable && problem.Reason == "disabled", "disabled Codex exposed readable history")
 			continue
 		}
 		must(err)
+		var fields struct {
+			Items []map[string]json.RawMessage `json:"items"`
+		}
+		must(json.Unmarshal(raw, &fields))
+		for _, item := range fields.Items {
+			assert(item["segmentId"] == nil && item["historyGap"] == nil, "unexpected segmented Pi history")
+		}
+		var s proto.Snapshot
+		must(json.Unmarshal(raw, &s))
 		assert(saved.Source == "pi" && row.Availability == "available" && row.File != "" && len(s.Items) == len(saved.Items), "Pi history missing")
 		for j, item := range s.Items {
-			assert(item.HistoryGap == "" && item.SegmentID == "" && item.Text == saved.Items[j], "Pi history changed")
+			assert(item.Text == saved.Items[j], "Pi history changed")
 		}
 		piFiles[row.File] = o.Session.Session
 	}
-	legacy := dial()
-	defer legacy.Close()
-	var oldRows proto.SessionsListResult
-	must(legacy.Call(ctx, "sessions.list", proto.SessionsListParams{Cwd: r + "/proj"}, &oldRows))
-	assert(len(piFiles) == 3 && len(oldRows.Sessions) == 3, "wrong number of confirmed Pi files")
-	for _, row := range oldRows.Sessions {
-		assert(piFiles[row.File] != "", "legacy list exposed another backend")
+	second := dial()
+	defer second.Close()
+	var again proto.SessionsListResult
+	must(second.Call(ctx, "sessions.list", proto.SessionsListParams{Cwd: r + "/proj"}, &again))
+	assert(len(piFiles) == 3 && len(again.Sessions) == len(want), "wrong number of native sessions")
+	for _, row := range again.Sessions {
+		if row.Source == "cx" {
+			assert(row.Availability == "disabled" && row.File == "", "disabled backend exposed a file")
+			continue
+		}
+		assert(row.Source == "pi" && piFiles[row.File] != "", "unknown Pi file")
 		var opened proto.SessionOpened
-		must(legacy.Call(ctx, "session.open", map[string]string{"file": row.File}, &opened))
-		assert(opened.Session.Session == piFiles[row.File], "legacy alias did not join the same native session")
+		// Independent file selection must resolve to the same logical session.
+		must(second.Call(ctx, "session.open", proto.SessionOpenParams{File: row.File}, &opened))
+		assert(opened.Session.LogicalID == row.LogicalID && opened.Session.Session == piFiles[row.File], "file selected a different native session")
 		delete(piFiles, row.File)
 	}
+	assert(len(piFiles) == 0, "missing Pi file on second client")
 	fmt.Println("disabled Codex retained three read-only identities and all three Pi histories remained independently readable")
 }

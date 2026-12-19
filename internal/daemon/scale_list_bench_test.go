@@ -34,7 +34,6 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 	for i := range peers {
 		peers[i] = f.connect(b)
 		defer peers[i].c.CloseNow()
-		peers[i].call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1"}}, nil)
 	}
 	wait := func(pages [2]int) string {
 		deadline := time.Now().Add(30 * time.Second)

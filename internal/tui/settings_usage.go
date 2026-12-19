@@ -3,7 +3,6 @@ package tui
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,10 +18,6 @@ import (
 type usagePage struct {
 	busy, invalidated bool
 	target            string // complete daemon label shown in this visit's frame
-}
-
-func (m *Model) hasUsageSettings() bool {
-	return slices.Contains(m.info.Features, proto.FeatureUsageSettings)
 }
 
 func (m *Model) settingsUsage(p *popup) tea.Cmd {
@@ -62,7 +57,7 @@ func (m *Model) usageSettingsCall(p *popup, d *usagePage, method string, params 
 	if d.busy {
 		return nil
 	}
-	if m.conn == nil || !m.hasUsageSettings() {
+	if m.conn == nil {
 		p.options = []option{{label: m.tr("Disconnected", "未连接 daemon"), disabled: true}}
 		p.selected = 0
 		return nil

@@ -2,7 +2,6 @@
 import { shallowRef, watchSyncEffect } from 'vue'
 import { activeTab, type Tab } from '@/stores/sessions'
 import { connection, isOpen } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
 
 // Publish only eligibility changes, not every streaming revision. A same-tick
 // switch away and back must still retire an open preview.
@@ -11,7 +10,7 @@ watchSyncEffect(() => {
   const tab = activeTab.value
   const meta = tab?.snapshot?.meta
   previewableTab.value = tab?.phase === 'ready' && tab.session && meta?.session === tab.session && !meta.readOnly &&
-    isOpen() && daemon.info?.features?.includes('filePreviewV1') ? tab : null
+    isOpen() ? tab : null
 })
 </script>
 

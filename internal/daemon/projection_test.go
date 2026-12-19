@@ -50,8 +50,7 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 	s := &Server{}
 	h := newHandle(s, "", "/fixture")
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	h.subs[p] = nil // full subscription
-	var receiver proto.Snapshot
+	receiver := h.subscribeTestPeer(p, proto.SessionRef{})
 	for step, items := range [][]session.Item{
 		{{ID: "a", Text: "A"}, {ID: "b", Text: "B"}, {ID: "c", Text: "C"}},
 		{{ID: "a", Text: "AA"}, {ID: "b", Text: "B", Running: true}, {ID: "d", Thinking: "new"}},
@@ -85,8 +84,7 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"custom","customType":"web-search-content-ready","content":"hidden"}]}`)))
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
-	h.subs[p] = nil
-	var client proto.Snapshot
+	client := h.subscribeTestPeer(p, proto.SessionRef{})
 	update := func(events ...rpc.Event) {
 		t.Helper()
 		h.apply(events)
@@ -103,7 +101,7 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 	update(think, think)
 	require.That(t, &h.snapshot.Items[0] == base, "copied private history for a tail append")
 	held := h.captureSnapshot()
-	page := h.historyPage(len(held.Items), defaultHistoryBytes, &transcriptWindow{})
+	page := h.historyPage(len(held.Items), defaultHistoryBytes, h.subs[p])
 	h.publish() // An unchanged publication must not release the captured slice.
 	update(think)
 	update(text)

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -56,7 +55,6 @@ type vm struct {
 	groupHash      [sha256.Size]byte
 	renderers      [cardAreas][]renderer
 	toolViews      []ToolView
-	badToolView    bool
 	noToolViews    bool // plugins/config.json group sets "toolViews": false
 }
 
@@ -97,9 +95,6 @@ func load(dir, id string, config map[string]any, validateView ToolViewValidator)
 			v.registering = true
 			err = v.call(onLoad, 0, v.mogu)
 			v.registering = false
-			if err != nil && v.badToolView {
-				return fmt.Errorf("%w: invalid tool declaration; tools.view, detail and row.open were removed; use tools.register with views and on.click, tools.usage and tools.transcript", errOnLoad)
-			}
 			if err != nil || v.contextCommand != "" && v.commands[v.contextCommand] == nil {
 				return errOnLoad
 			}

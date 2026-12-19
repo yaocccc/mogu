@@ -19,7 +19,7 @@
 // Request IDs are chosen by the client, start at 1 and are unique per
 // connection. Every request gets exactly one response. Unknown methods return
 // CodeUnknownMethod; unknown events and unknown JSON fields must be ignored by
-// the receiver, so the protocol can grow without breaking older peers.
+// the receiver.
 //
 // # Ordering
 //
@@ -47,10 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 1
+	Version       = 2
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
+
+	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
+	RPCSubprotocol = "mogu.rpc.v2"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -100,9 +103,7 @@ const (
 //     sessions that do not exist yet, are client state. The daemon does not
 //     track or broadcast them.
 //   - A cold handle presents native history without starting a writer.
-//     After CodeNotFound or reconnect, negotiate features again on a new
-//     connection and reopen by LogicalID. File is a fallback only for
-//     compatible Pi file sessions.
+//     After CodeNotFound or reconnect, reopen by LogicalID.
 //   - When the last subscriber leaves a running session with
 //     session.unsubscribe, an idle session is stopped once the daemon has
 //     confirmed it is idle; a busy one keeps running in the background and
@@ -110,18 +111,17 @@ const (
 //     timeout. A dropped connection is not an unsubscribe: its sessions only
 //     wait for that timeout, so a client can reconnect.
 const (
-	MethodClientEnableFeatures  = "client.enableFeatures"
-	MethodSessionsHide          = "sessions.hide"
-	MethodSessionsRestore       = "sessions.restore"
-	MethodPluginsRun            = "plugins.run"            // PluginRunParams -> PluginRunResult
-	MethodPluginsAct            = "plugins.act"            // PluginActParams -> PluginRunResult (pluginActionsV1)
-	MethodPluginsList           = "plugins.list"           // - -> PluginList (pluginSettingsV1)
-	MethodPluginsReload         = "plugins.reload"         // PluginReloadParams -> PluginList (pluginReloadV1)
-	MethodPluginsSetEnabled     = "plugins.setEnabled"     // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
-	MethodPluginsSetUsageSource = "plugins.setUsageSource" // PluginSetUsageSourceParams -> PluginList (pluginSettingsV1)
-	MethodDaemonInfo            = "daemon.info"            // - -> DaemonInfo
-	MethodDaemonReload          = "daemon.reload"          // - -> ReloadResult
-	MethodDaemonShutdown        = "daemon.shutdown"        // - -> -   (graceful; stops all writers)
+	MethodClientEnableFeatures = "client.enableFeatures"
+	MethodSessionsHide         = "sessions.hide"
+	MethodSessionsRestore      = "sessions.restore"
+	MethodPluginsRun           = "plugins.run"        // PluginRunParams -> PluginRunResult
+	MethodPluginsAct           = "plugins.act"        // PluginActParams -> PluginRunResult
+	MethodPluginsList          = "plugins.list"       // - -> PluginList
+	MethodPluginsReload        = "plugins.reload"     // PluginReloadParams -> PluginList
+	MethodPluginsSetEnabled    = "plugins.setEnabled" // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
+	MethodDaemonInfo           = "daemon.info"        // - -> DaemonInfo
+	MethodDaemonReload         = "daemon.reload"      // - -> ReloadResult
+	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
@@ -148,7 +148,7 @@ const (
 	// usage.changed until usage.unsubscribe or disconnect.
 	MethodUsagePlans       = "usage.plans"       // - -> UsagePlans
 	MethodUsageUnsubscribe = "usage.unsubscribe" // - -> -
-	// FeatureUsageSettings methods do not change the connection's subscription.
+	// Usage settings do not change the connection's subscription.
 	MethodUsageSettings   = "usage.settings"   // - -> UsageSettings
 	MethodUsageSetEnabled = "usage.setEnabled" // UsageSetEnabledParams -> UsageSettings
 	MethodUsageSetSource  = "usage.setSource"  // UsageSetSourceParams -> UsageSettings
@@ -161,7 +161,6 @@ const (
 	// Dashboard subscriptions are per connection, independent of sessions and cwd.
 	// subscribe is idempotent and returns the current view.Dashboard before any
 	// later full replacements. unsubscribe and disconnect release only this peer.
-	// Optional DashboardSubscribeParams require FeaturePlugins.
 	MethodDashboardSubscribe   = "dashboard.subscribe"   // [DashboardSubscribeParams] -> view.Dashboard
 	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
 
@@ -171,7 +170,7 @@ const (
 
 	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
 	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
-	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult (FeatureFilePreview)
+	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult
 	MethodFSGit     = "fs.git"     // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
 
 	MethodSessionNew         = "session.new"         // SessionNewParams -> SessionOpened
@@ -182,16 +181,12 @@ const (
 	MethodSessionItemChunk   = "session.itemChunk"   // SessionItemChunkParams -> SessionItemChunk
 	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
 
-	MethodSessionPrompt         = "session.prompt"         // PromptParams -> -
-	MethodSessionAbort          = "session.abort"          // SessionRef -> -
-	MethodSessionDequeue        = "session.dequeue"        // SessionRef -> DequeueResult
-	MethodSessionCompact        = "session.compact"        // CompactParams -> -
-	MethodSessionModels         = "session.models"         // SessionRef -> ModelsResult
-	MethodSessionSetModel       = "session.setModel"       // SetModelParams -> -
-	MethodSessionThinkingLevels = "session.thinkingLevels" // SessionRef -> ThinkingLevelsResult
-	MethodSessionSetThinking    = "session.setThinking"    // SetThinkingParams -> -
-	MethodSessionCommands       = "session.commands"       // SessionRef -> CommandsResult
-	MethodSessionDialog         = "session.dialog"         // DialogResponse -> -
+	MethodSessionAbort    = "session.abort"    // SessionRef -> -
+	MethodSessionDequeue  = "session.dequeue"  // SessionRef -> DequeueResult
+	MethodSessionCompact  = "session.compact"  // CompactParams -> -
+	MethodSessionModels   = "session.models"   // SessionRef -> ModelsResult
+	MethodSessionCommands = "session.commands" // SessionRef -> CommandsResult
+	MethodSessionDialog   = "session.dialog"   // DialogResponse -> -
 	// Read a named view from the current tool card.
 	MethodSessionToolView = "session.toolView" // ToolViewParams -> ToolViewResult
 	// Read-only child conversation of one Worker task; never starts Pi.
@@ -215,9 +210,6 @@ const (
 	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
 	// Sent to every connection; it needs no dashboard.subscribe.
 	EventPluginSidebarChanged = "plugins.sidebarChanged" // PluginSidebar
-	// EventPluginPlanChanged replaces daemon.info's plan placement for
-	// every connection, without sending any session data.
-	EventPluginPlanChanged = "plugins.planChanged" // PluginPlan
 	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
 	// after plugin or built-in quota switch changes.
 	EventPluginsChanged = "plugins.changed"
@@ -244,43 +236,6 @@ const (
 	// of a session with a conversation only moves its handle back to PhaseCold.
 	EventSessionClosed = "session.closed" // SessionClosed
 )
-
-// FeatureNativeHandoff advertises tab-local route selection and independent
-// destination sessions. It requires the normal modelRoutesV1 negotiation.
-const FeatureNativeHandoff = "nativeHandoff"
-const FeatureModelRoutes = "modelRoutesV1"
-const FeatureLogicalSessions = "logicalSessionsV1"
-const FeaturePlugins = "pluginsV1"
-
-// FeaturePluginActions adds optional interactive card rows and plugins.act.
-// It requires no negotiation. Older clients continue to display card text.
-const FeaturePluginActions = "pluginActionsV1"
-
-// FeaturePluginBlocks adds structured cards, native views and host bindings.
-const FeaturePluginBlocks = "pluginBlocksV1"
-
-// FeaturePluginSettings is advertised in daemon.info.features and needs no
-// client.enableFeatures. It adds plugins.list, plugins.setEnabled,
-// plugins.setUsageSource and plugins.changed.
-const FeaturePluginSettings = "pluginSettingsV1"
-
-// FeatureUsageSettings advertises native quota settings and source selection.
-const FeatureUsageSettings = "usageSettingsV1"
-
-// FeaturePluginReload advertises per-plugin reload and runtime diagnostics.
-const FeaturePluginReload = "pluginReloadV1"
-
-// FeaturePluginPanels adds session-scoped plugins.run inputs and read-only panels.
-const FeaturePluginPanels = "pluginPanelsV1"
-
-// FeatureToolDisplay advertises resolved view.Item.Display on opt-in subscriptions.
-const FeatureToolDisplay = "toolDisplayV1"
-
-// FeatureToolViews advertises session.toolView for named tool card views.
-const FeatureToolViews = "toolViewsV1"
-
-// FeatureFilePreview advertises fs.preview; no client.enableFeatures required.
-const FeatureFilePreview = "filePreviewV1"
 
 // ReloadResult is returned to the caller after rereading the daemon's own
 // mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
@@ -312,8 +267,8 @@ type PluginWidget struct {
 }
 
 // PluginsChanged always invalidates plugins.list. A widgets array also
-// replaces daemon.info.pluginWidgets, including [] to clear it. Older
-// daemons and unrelated invalidations send {}.
+// replaces daemon.info.pluginWidgets, including [] to clear it. Other
+// invalidations send {}.
 type PluginsChanged struct {
 	Widgets []PluginWidget `json:"widgets,omitzero"`
 }
@@ -324,12 +279,6 @@ type PluginsChanged struct {
 type PluginSidebar struct {
 	Items  []view.PluginCard  `json:"items"`
 	Footer *view.PluginFooter `json:"footer,omitempty"`
-}
-
-// PluginPlan retains the legacy placement event for SessionMeta.Plan only.
-// An empty placement hides that plan. Extension views are independent.
-type PluginPlan struct {
-	Placement string `json:"placement"`
 }
 
 // PluginInfo uses metadata from the active VM or the source's returned table.
@@ -347,7 +296,6 @@ type PluginInfo struct {
 	Enabled       bool     `json:"enabled"`
 	Active        bool     `json:"active"`
 	Available     bool     `json:"available"`
-	Usage         bool     `json:"usage,omitempty"`         // legacy plugin flag; omitted by current daemons
 	Version       string   `json:"version,omitempty"`       // source @version, when known
 	ActiveVersion string   `json:"activeVersion,omitempty"` // version loaded by the running VM
 	SourceChanged bool     `json:"sourceChanged,omitempty"` // readable source differs, even at the same version
@@ -362,28 +310,7 @@ type PluginReloadParams struct {
 
 // PluginList lists discovered and configured plugins sorted by ID.
 type PluginList struct {
-	Plugins      []PluginInfo        `json:"plugins"`
-	UsageSources []PluginUsageSource `json:"usageSources,omitempty"`
-}
-
-// PluginUsageSource is a legacy source row returned by plugins.setUsageSource.
-// ID is "quota" on current daemons; Label is display-only.
-type PluginUsageSource struct {
-	ID         string `json:"id"`
-	InstanceID string `json:"instanceId"`
-	Provider   string `json:"provider"`
-	Item       string `json:"item"`
-	Label      string `json:"label"`
-	Enabled    bool   `json:"enabled"`
-}
-
-// PluginSetUsageSourceParams is UsageSetSourceParams plus the required ID "quota".
-type PluginSetUsageSourceParams struct {
-	ID         string `json:"id"`
-	InstanceID string `json:"instanceId"`
-	Provider   string `json:"provider"`
-	Item       string `json:"item"`
-	Enabled    bool   `json:"enabled"`
+	Plugins []PluginInfo `json:"plugins"`
 }
 
 // PluginSetEnabledParams sets a target state, not a toggle. Enabled is
@@ -394,7 +321,6 @@ type PluginSetEnabledParams struct {
 }
 
 type PluginRunParams struct {
-	Blocks  bool   `json:"blocks,omitempty"`  // request native Open instead of fallback
 	Binding string `json:"binding,omitempty"` // echo PluginBinding.ID only for host activation
 	Name    string `json:"name"`              // pluginID.command
 	Args    string `json:"args,omitempty"`
@@ -405,9 +331,8 @@ type PluginRunParams struct {
 
 // PluginActParams identifies an action in a published snapshot. Never replay a click.
 type PluginActParams struct {
-	Blocks   bool   `json:"blocks,omitempty"` // request native Open instead of fallback
-	CardID   string `json:"cardId"`           // pluginID.card
-	ActionID string `json:"actionId"`         // opaque, valid only while advertised
+	CardID   string `json:"cardId"`   // pluginID.card
+	ActionID string `json:"actionId"` // opaque, valid only while advertised
 }
 
 // PluginRunResult applies only to the requesting client. Editor is an
@@ -416,34 +341,6 @@ type PluginRunResult struct {
 	Open   *view.PluginView `json:"open,omitempty"`
 	Notify string           `json:"notify,omitempty"`
 	Editor string           `json:"editor,omitempty"`
-	Panel  *PluginPanel     `json:"panel,omitempty"` // plugins.run only
-}
-
-// PluginPanel is a one-shot, plain-text document. Navigation, selection and
-// scrolling stay local to the requesting client. No callbacks or markup.
-type PluginPanel struct {
-	Title string           `json:"title"`
-	Tabs  []PluginPanelTab `json:"tabs"`
-}
-
-type PluginPanelTab struct {
-	Title  string             `json:"title"`
-	Blocks []PluginPanelBlock `json:"blocks,omitempty"` // summary before items
-	Items  []PluginPanelItem  `json:"items,omitempty"`
-}
-
-type PluginPanelItem struct {
-	Title  string             `json:"title"`
-	Value  string             `json:"value,omitempty"` // trailing label
-	Detail []PluginPanelBlock `json:"detail"`
-}
-
-type PluginPanelBlock struct {
-	Kind  string            `json:"kind"`            // heading, text, meter or table
-	Text  string            `json:"text,omitempty"`  // meter label, heading or wrapped text
-	Spans []view.PluginSpan `json:"spans,omitempty"` // optional styles for Text
-	Value float64           `json:"value,omitempty"` // meter fraction [0,1]; absent = 0
-	Rows  [][]string        `json:"rows,omitempty"`  // table: first row contains column headings
 }
 
 // DashboardSubscribeParams: Passive receives the same snapshots and
@@ -470,7 +367,7 @@ type ScanStatus struct {
 }
 
 type DaemonInfo struct {
-	Features      []string `json:"features,omitempty"`
+	Features      []string `json:"features"`
 	Version       string   `json:"version"`
 	BuildRevision string   `json:"buildRevision,omitempty"` // optional short Git revision of mogud
 	Protocol      int      `json:"protocol"`
@@ -486,16 +383,13 @@ type DaemonInfo struct {
 
 	PluginBindings map[string]PluginBinding `json:"pluginBindings,omitempty"`
 	PluginCommands []string                 `json:"pluginCommands,omitempty"` // sorted qualified names
-	PluginWidgets  []PluginWidget           `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty, absent on older daemons
-	// PluginSidebar (pluginsV1) lists sidebar cards sorted by ID;
+	PluginWidgets  []PluginWidget           `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty
+	// PluginSidebar lists sidebar cards sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
-	// PluginFooter (pluginsV1) is the built-in quota footer, also replaced
+	// PluginFooter is the built-in quota footer, also replaced
 	// by plugins.sidebarChanged. Absent = no meters or hover detail.
 	PluginFooter *view.PluginFooter `json:"pluginFooter,omitempty"`
-	// PlanPlacement (pluginsV1) enables legacy SessionMeta.Plan for "floating"
-	// or "sidebar". It does not control Extensions. See plugins.planChanged.
-	PlanPlacement string `json:"planPlacement,omitempty"`
 }
 
 // Phase is the lifecycle of the backend writer behind a handle.
@@ -557,15 +451,14 @@ type SessionInfo struct {
 	Error     string `json:"error,omitempty"`
 	// ReadOnly: the session cannot be written now (no usable native writer,
 	// history gap). Writes by other processes are not detected.
-	ReadOnly bool   `json:"readOnly,omitempty"`
-	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"; only older daemons set it
-	Modified int64  `json:"modified"`        // Unix milliseconds of last activity
+	ReadOnly bool  `json:"readOnly,omitempty"`
+	Modified int64 `json:"modified"` // Unix milliseconds of last activity
 	// WorkingStartedAt is the daemon-clock start (Unix milliseconds) of the
-	// current active run; 0 when no run is active or the daemon predates it.
+	// current active run; 0 when no run is active.
 	WorkingStartedAt int64 `json:"workingStartedAt,omitempty"`
 }
 
-// ExtensionView retains the legacy read-only backend stream format.
+// ExtensionView is a read-only backend stream.
 // Key identifies the stream. Revision is monotonic within that live stream,
 // not a Patch revision. Renderer is chosen by configuration, never by Data.
 // Unknown renderers and malformed payloads must be ignored by clients.
@@ -608,7 +501,6 @@ type SessionMeta struct {
 	Dialogs    []Dialog          `json:"dialogs,omitempty"` // pending, oldest first
 	Statuses   map[string]string `json:"statuses,omitempty"`
 	Widgets    []Widget          `json:"widgets,omitempty"`
-	Plan       []view.PlanStep   `json:"plan,omitempty"`       // legacy plan snapshots
 	Extensions []ExtensionView   `json:"extensions,omitempty"` // full replacement, not a delta
 	// Git describes the work tree at Cwd; nil when Cwd is not inside a Git
 	// repository or the status is unknown. The daemon refreshes it when the
@@ -622,9 +514,8 @@ type QueuedPreview struct {
 	ImageCount int    `json:"imageCount,omitempty"`
 }
 
-// Dialog is a pending extension or native UI request. For native requests
-// only negotiated subscribers see the dialog; answers must echo its epoch
-// and opaque id. The first valid answer claims this occurrence.
+// Dialog is a pending extension or native UI request. Answers to native
+// requests must echo the epoch and opaque id. The first valid answer wins.
 type Dialog struct {
 	// TrustDirectory is the exact daemon-side session cwd offered for persistent trust.
 	TrustDirectory string `json:"trustDirectory,omitempty"`
@@ -652,9 +543,8 @@ type Widget struct {
 
 type SessionRef struct {
 	Session  string `json:"session"`
-	MaxBytes int    `json:"maxBytes,omitempty"` // subscribe only: opt in to a bounded transcript suffix
-	// LazyToolDetails only applies to subscriptions with MaxBytes > 0.
-	// Fetch the originals of toolSummary items explicitly via session.itemChunk.
+	MaxBytes int    `json:"maxBytes,omitempty"` // subscribe only: byte budget; zero selects the default window
+	// With LazyToolDetails, fetch originals of toolSummary items via session.itemChunk.
 	LazyToolDetails bool `json:"lazyToolDetails,omitempty"`
 	// ToolDisplay requests resolved tool presentations for this subscription,
 	// including history, patches and full item fetches. No effect on approvals.
@@ -702,10 +592,10 @@ type SessionsLive struct {
 
 type SessionsListParams struct {
 	// LogicalIDs requests up to 200 visible summaries across projects.
-	// Use alone or with Indexed, after logicalSessionsV1 negotiation. Match by ID, not order.
+	// Use alone or with Indexed. Match by ID, not order.
 	LogicalIDs []string `json:"logicalIds,omitempty"`
 	// Indexed lists use the catalog and in-memory summaries only. Both filters
-	// imply Indexed. Requires logicalSessionsV1; default page size is 20.
+	// imply Indexed. The default page size is 20.
 	Indexed bool   `json:"indexed,omitempty"`
 	Query   string `json:"query,omitempty"`  // case-insensitive substring of name, firstMessage, cwd, nativeId or logicalId
 	Source  string `json:"source,omitempty"` // exact SessionSummary.Source
@@ -868,9 +758,8 @@ type SessionsRenameParams struct {
 }
 
 type SessionsDeleteParams struct {
-	// Give exactly one of File, LogicalID or ArchivedID. Both ID forms need
-	// logicalSessionsV1. Without DeleteAll only a single native Pi history
-	// can be deleted by ID.
+	// Give exactly one of File, LogicalID or ArchivedID. Without DeleteAll
+	// only a single native Pi history can be deleted by ID.
 	LogicalID string `json:"logicalId,omitempty"`
 	// ArchivedID is a logical ID conditional on the session still being hidden.
 	// Never fall back to File or LogicalID on refusal.
@@ -879,7 +768,7 @@ type SessionsDeleteParams struct {
 	// DeleteAll echoes the selected row's value after explicit confirmation.
 	// Never send with File. A changed member set requires fresh confirmation.
 	DeleteAll string `json:"deleteAll,omitempty"`
-	// Force applies only to deletion by file (a busy legacy run is aborted).
+	// Force applies only to deletion by file (a busy Pi run is aborted).
 	Force bool `json:"force,omitempty"`
 }
 
@@ -927,14 +816,14 @@ type FSFilesParams struct {
 	Limit   int    `json:"limit,omitempty"`
 	// Fuzzy asks for a case-insensitive, in-order subsequence match ("gitn"
 	// finds ".gitignore"), file names ranked before full paths. Omitted:
-	// a case-insensitive substring of the path, as older daemons do.
+	// a case-insensitive substring of the path.
 	Fuzzy bool `json:"fuzzy,omitempty"`
 }
 
 type FSFilesResult struct {
 	Files []string `json:"files"` // paths relative to the searched cwd; directories end with "/"
 	// Fuzzy echoes a fuzzy request a daemon honored (also for an empty
-	// query). Absent from an older daemon: the files are substring matches.
+	// query).
 	Fuzzy bool `json:"fuzzy,omitempty"`
 }
 
@@ -942,14 +831,10 @@ type FSFilesResult struct {
 // until the first send. If routed creation has an uncertain outcome, query
 // operations.get with the original CreationID before taking further action.
 type SessionNewParams struct {
-	CreationID string `json:"creationId,omitempty"`
-	RouteID    string `json:"routeId,omitempty"`
+	CreationID string `json:"creationId"`
+	RouteID    string `json:"routeId"`
 	Cwd        string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
-	// Optional settings chosen while the session was a draft, applied before
-	// the method returns. Failing to apply them fails the method.
-	Provider string `json:"provider,omitempty"`
-	ModelID  string `json:"modelId,omitempty"`
-	Thinking string `json:"thinking,omitempty"`
+	Thinking   string `json:"thinking,omitempty"`
 }
 
 type SessionOpenParams struct {
@@ -971,14 +856,12 @@ type SessionCloseParams struct {
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 }
 
-// Snapshot is the state of one session at Revision. A segmented user or gap
-// block at a handoff boundary may carry view.SegmentDetails in Item.Details.
-// A window beginning later in that segment need not include its boundary.
+// Snapshot contains the most recent window of a session at Revision.
 type Snapshot struct {
 	ItemBase int         `json:"itemBase,omitempty"` // absolute index of Items[0]
 	Revision uint64      `json:"revision"`
 	Meta     SessionMeta `json:"meta"`
-	Items    []view.Item `json:"items"` // logical ordering includes any explicit history-gap blocks
+	Items    []view.Item `json:"items"`
 }
 
 // Patch moves a subscribed client from Revision-1 to Revision. Apply in this
@@ -1008,20 +891,6 @@ type ItemDelta struct {
 	Thinking string `json:"thinking,omitempty"`
 }
 
-type PromptParams struct {
-	Session string       `json:"session"`
-	Text    string       `json:"text"`
-	Images  []view.Image `json:"images,omitempty"`
-	// Behavior applies only while the session is busy: "steer" (default)
-	// interrupts at the next boundary, "followUp" waits for the run to end.
-	Behavior string `json:"behavior,omitempty"`
-}
-
-const (
-	BehaviorSteer    = "steer"
-	BehaviorFollowUp = "followUp"
-)
-
 type DequeueResult struct {
 	Steering []string `json:"steering,omitempty"`
 	FollowUp []string `json:"followUp,omitempty"`
@@ -1048,17 +917,6 @@ type ModelsResult struct {
 	Scoped  []view.ModelInfo `json:"scoped,omitempty"` // enabled subset, if configured
 	Models  []view.ModelInfo `json:"models"`
 	Current view.ModelInfo   `json:"current"`
-}
-
-type SetModelParams struct {
-	Session  string `json:"session"`
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-}
-
-type ThinkingLevelsResult struct {
-	Levels  []string `json:"levels"`
-	Current string   `json:"current"`
 }
 
 // ToolViewParams identifies an action on a parent tool item.
@@ -1134,8 +992,6 @@ const (
 type SessionForkParams struct {
 	Session string `json:"session"`
 	Entry   string `json:"entry"`
-	// AllowLogical accepts a logical fork after logical sessions and model routes were negotiated.
-	AllowLogical bool `json:"allowLogical,omitempty"`
 }
 
 // SessionForked describes a cold fork. Use session.open with File (Pi)
@@ -1161,11 +1017,6 @@ const (
 	ForkFailed          = "fork_failed"           // reading the source or writing the new file failed
 )
 
-type SetThinkingParams struct {
-	Session string `json:"session"`
-	Level   string `json:"level"`
-}
-
 type Command struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -1181,15 +1032,13 @@ type CommandsResult struct {
 // confirm uses Confirmed, any dialog may be Cancelled.
 type DialogResponse struct {
 	// TrustDirectory accepts the offered directory, never a client-provided path.
-	TrustDirectory bool `json:"trustDirectory,omitempty"`
-	// Decode legacy requests only to reject them; they never imply persistence.
-	TrustSession bool    `json:"trustSession,omitempty"`
-	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
-	Session      string  `json:"session"`
-	Dialog       string  `json:"dialog"`
-	Value        *string `json:"value,omitempty"`
-	Confirmed    *bool   `json:"confirmed,omitempty"`
-	Cancelled    bool    `json:"cancelled,omitempty"`
+	TrustDirectory bool    `json:"trustDirectory,omitempty"`
+	BindingEpoch   *uint64 `json:"bindingEpoch,omitempty"`
+	Session        string  `json:"session"`
+	Dialog         string  `json:"dialog"`
+	Value          *string `json:"value,omitempty"`
+	Confirmed      *bool   `json:"confirmed,omitempty"`
+	Cancelled      bool    `json:"cancelled,omitempty"`
 }
 
 type Notify struct {
@@ -1222,7 +1071,7 @@ type Endpoint struct {
 	// or the first listen address when none is loopback (display).
 	URL string `json:"url"`
 	// URLs lists every TCP listen address (loopback or private IPv4) in
-	// --listen order. Records of older daemons omit it; URL is then the only one.
+	// --listen order.
 	URLs  []string `json:"urls,omitempty"`
 	Token string   `json:"token"`
 	// Socket is the private Unix socket (mode 0600) local clients use with

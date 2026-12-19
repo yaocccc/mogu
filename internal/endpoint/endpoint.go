@@ -51,17 +51,13 @@ func Read(stateDir string) (proto.Endpoint, error) {
 	return e, nil
 }
 
-// URLs returns every TCP listen address of the record: URLs, or URL alone
-// for records written by older daemons. Empty entries are dropped.
+// URLs returns the advertised listeners in order, dropping empty entries.
 func URLs(e proto.Endpoint) []string {
 	var out []string
 	for _, u := range e.URLs {
 		if u != "" {
 			out = append(out, u)
 		}
-	}
-	if len(out) == 0 && e.URL != "" {
-		out = []string{e.URL}
 	}
 	return out
 }

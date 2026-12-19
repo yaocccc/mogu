@@ -32,7 +32,11 @@ func switchConnect(m *Model, infos map[string]proto.DaemonInfo, urls map[string]
 				address, token, key = urls["local"], localSwitchCredential, "local"
 			}
 			c, err := client.Dial(ctx, address, token)
-			return c, infos[key], err
+			info := infos[key]
+			if err == nil && info.Protocol == 0 {
+				info.Protocol = proto.Version
+			}
+			return c, info, err
 		}
 	}
 }
@@ -111,7 +115,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	m.update(wireMsg{gen: genA, Message: client.Message{Frame: proto.Frame{Event: proto.EventSessionPatch,
 		Data: raw(proto.Patch{Session: "a", Revision: rev + 1, Meta: &proto.SessionMeta{}})}}})
 	m.update(wireMsg{gen: genA, closed: true})
-	m.update(localFailure{gen: genA, req: request{method: proto.MethodSessionPrompt}, err: errors.New("late")})
+	m.update(localFailure{gen: genA, req: request{method: proto.MethodSessionSubmit}, err: errors.New("late")})
 	require.Thatf(t, m.conn != nil && m.daemonKey() == keyB && a.snapshot.Revision == rev, "stale message applied: conn %v key %q rev %d", m.conn, m.daemonKey(), a.snapshot.Revision)
 	// Requests now go to B only.
 	flush(dB)

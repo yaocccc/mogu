@@ -26,14 +26,11 @@ func (m *Model) detachInput(t *tab) {
 	switch {
 	case t.sendingOp != "":
 		m.holdOperation(t, t.sendingOp)
-	case t.creating || t.sending && m.routes:
+	case t.creating || t.sending:
 		// Create/selection/subscription, before building the submit step.
 		if t.echo != nil {
 			t.restoreDraft(t.echo.draft, t.echo.images)
 		}
-	case t.sending && t.echo != nil:
-		// The legacy protocol has no receipt ID. Use a local retrieval ID.
-		m.holdInput(t, operationID(), *t.echo)
 	}
 	for id := range t.unsent {
 		if t.operations[id].State == "send_attempting" {

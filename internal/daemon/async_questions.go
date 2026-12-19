@@ -58,8 +58,8 @@ func (q asyncQuestion) answer(value string) (string, bool) {
 func (h *handle) answerAsync(p *peer, id uint64, v proto.DialogResponse, index int) {
 	q := h.routes.questions[index]
 	reply := func(err error) { p.reply(id, nil, routeError(err)) }
-	if _, sub := h.subs[p]; !sub || !p.nativeDialogsEnabled() {
-		reply(logicalUnavailable("negotiated_subscription_required"))
+	if _, sub := h.subs[p]; !sub {
+		reply(logicalUnavailable("subscription_required"))
 		return
 	}
 	r := &h.routes

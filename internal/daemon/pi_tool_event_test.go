@@ -81,8 +81,7 @@ func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"a"}}]}]}`)))
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
-	h.subs[p] = nil
-	var client proto.Snapshot
+	client := h.subscribeTestPeer(p, proto.SessionRef{})
 	update := func(n int) {
 		t.Helper()
 		h.apply([]rpc.Event{{Data: []byte(fmt.Sprintf(`{"type":"tool_execution_update","toolCallId":"x","partialResult":{"content":"tick%d","details":{"n":%d}}}`, n, n))}})

@@ -107,7 +107,7 @@ func pairFixture(t *testing.T, f *fakeControl) string {
 	srv := &http.Server{Handler: f}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	if err = endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", Token: "MASTER-SECRET"}); err != nil {
+	if err = endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: []string{"ws://127.0.0.1:8765/ws"}, Token: "MASTER-SECRET"}); err != nil {
 		t.Fatal(err)
 	}
 	old := pairStatusEvery
@@ -270,8 +270,8 @@ func TestPairWaitDefaults(t *testing.T) {
 	}
 	require.Thatf(t, !strings.Contains(out, "Also reachable at: ws://127.0.0.1") && !strings.Contains(out, "camera app") && !strings.Contains(out, "MASTER-SECRET"), "unexpected:\n%s", out)
 
-	// Only loopback (an older record without urls): shared with the note.
-	out = pairShare(t, nil, "")
+	// Only loopback: shared with the note.
+	out = pairShare(t, []string{"ws://127.0.0.1:8765/ws"}, "")
 	require.Thatf(t, strings.Contains(out, "Link: ws://127.0.0.1:8765/ws#pin=") && strings.Contains(out, "loopback"), "loopback:\n%s", out)
 
 	// mogud.json supplies both addresses.

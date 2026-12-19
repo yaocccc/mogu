@@ -68,8 +68,9 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	agent := filepath.Join(home, "agent")
+	require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), []byte(`{"planUsage":true}`), 0600))
 	f := fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent,
-		Backends: reg, Plugins: []string{"quota"}})
+		Backends: reg})
 	calls := func() int {
 		b, err := os.ReadFile(filepath.Join(cx, "calls.log"))
 		if os.IsNotExist(err) {

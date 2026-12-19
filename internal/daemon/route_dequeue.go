@@ -41,8 +41,8 @@ func dequeuedOps(ops []catalog.Operation, queued map[string][sha256.Size]byte, r
 		return n
 	}
 	queues := map[string]map[[sha256.Size]byte]int{
-		proto.BehaviorSteer:    counts(result.Steering),
-		proto.BehaviorFollowUp: counts(result.FollowUp),
+		"steer":    counts(result.Steering),
+		"followUp": counts(result.FollowUp),
 	}
 	for _, op := range slices.Backward(ops) {
 		digest, ok := queued[op.ID]

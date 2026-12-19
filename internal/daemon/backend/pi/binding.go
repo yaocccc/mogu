@@ -12,7 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -92,13 +91,8 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	if err := b.check(ctx); err != nil {
 		return notWritten, err
 	}
-	v := proto.PromptParams{Text: input.Text}
 	switch input.Intent {
-	case "", proto.BehaviorSteer:
-		v.Behavior = proto.BehaviorSteer
-	case proto.BehaviorFollowUp:
-		v.Behavior = proto.BehaviorFollowUp
-	case "next": // A racing native run must reject the prompt.
+	case "", "steer", "followUp", "next":
 	default:
 		return notWritten, errors.New("unsupported input intent")
 	}
@@ -110,11 +104,11 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 			return notWritten, safeBindingError(err)
 		}
 	}
-	v.Images = make([]view.Image, len(input.Images))
+	images := make([]view.Image, len(input.Images))
 	for i, im := range input.Images {
-		v.Images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
+		images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
-	cmd := pirpc.RoutedPrompt(v)
+	cmd := pirpc.Prompt(input.Text, images, input.Intent)
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its

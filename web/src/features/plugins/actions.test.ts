@@ -4,7 +4,6 @@ import { nextTick } from 'vue'
 import { Events, Methods, type DisplayBlock, type DisplayRow, type PluginCard } from '@/protocol/types'
 import { bootTestPage, flush } from '../../../tests/helpers'
 
-const features = ['logicalSessionsV1', 'pluginsV1', 'pluginBlocksV1', 'pluginActionsV1']
 function task(key: string, text: string, checked: boolean, id?: string, remove?: string): DisplayRow {
   return {
     key, checked, spans: [{ text }],
@@ -14,13 +13,19 @@ function task(key: string, text: string, checked: boolean, id?: string, remove?:
 }
 const list = (rows: DisplayRow[]): DisplayBlock => ({ kind: 'list', key: 'tasks', rows })
 const card: PluginCard = {
-  id: 'example.items', title: 'Todo', text: 'Legacy list',
+  id: 'example.items', title: 'Todo', text: 'Plain list',
   blocks: [list([{ key: '3', spans: [{ text: '#3 中文 <img>\x1b[31m' }], action: { id: 'item3', label: 'Done' } }])],
-  actions: [{ id: 'legacy', label: 'Old action', text: 'Do not render' }],
 }
 
-async function setup(enabled = true) {
-  const env = await bootTestPage({ features: enabled ? features : ['pluginsV1', 'pluginActionsV1'], pluginSidebar: [card] })
+async function setup() {
+  const env = await bootTestPage({
+    pluginSidebar: [card],
+    pluginWidgets: [
+      { kind: 'sidebar', id: card.id, title: card.title },
+      { kind: 'card', id: card.id, title: card.title },
+      { kind: 'meter', id: 'quota', title: 'Quota' },
+    ],
+  })
   const tab = env.sessions.newDraft()
   const panel = (await import('../sidebar/PluginPanel.vue')).default
   const dashboard = (await import('../dashboard/EmptyMain.vue')).default
@@ -61,37 +66,34 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('keeps block content read-only without pluginActionsV1, including queued clicks', async () => {
+  it('rejects queued clicks when both surfaces publish rows without actions', async () => {
     const env = await setup()
-    const { daemon } = await import('@/stores/daemon')
+    const { dash } = await import('../dashboard/state')
     const side = mount(env.panel)
-    const dash = mount(env.dashboard, { props: { tab: env.tab } })
-    const buttons = [side, dash].map(w => w.get(action).element as HTMLElement)
+    const dashboard = mount(env.dashboard, { props: { tab: env.tab } })
+    const buttons = [side, dashboard].map(w => w.get(action).element as HTMLElement)
     const before = env.sock().methods()
-    daemon.info!.features = ['logicalSessionsV1', 'pluginsV1', 'pluginBlocksV1', 'toolViewsV1']
+    const row = { ...card.blocks![0].rows![0], action: undefined }
+    const readOnly = { ...card, blocks: [list([row])] }
+    env.sock().event(Events.PluginSidebarChanged, { items: [readOnly] })
+    dash.data = { revision: 2, pluginCards: [readOnly] }
     for (const button of buttons) button.click()
     await nextTick()
-    expect(env.sock().methods()).toEqual(before)
-    for (const w of [side, dash]) {
-      expect(w.text()).toContain('#3 中文 <img>')
-      const row = w.findAll('li').find(li => li.text().includes('#3 中文 <img>'))!
-      await row.trigger('click')
-      for (const button of row.findAll('button')) await button.trigger('click')
-      expect(env.sock().methods()).toEqual(before)
-      expect(row.find('button').exists()).toBe(false)
+    for (const w of [side, dashboard]) {
+      const item = w.findAll('li').find(li => li.text().includes('#3 中文 <img>'))!
+      expect(item.text()).toContain('#3 中文 <img>')
+      expect(item.find('button').exists()).toBe(false)
       expect(w.find(action).exists()).toBe(false)
+      await item.trigger('click')
+      expect(env.sock().methods()).toEqual(before)
       w.unmount()
     }
-    expect(env.sock().methods()).toEqual(before)
+    expect(env.sock().methods()).not.toContain(Methods.PluginsAct)
   })
 
-  it('uses the plain fallback without the feature and for invalid rows', async () => {
-    const env = await setup(false)
+  it('uses the plain fallback for invalid rows', async () => {
+    const env = await setup()
     const w = mount(env.panel)
-    expect(w.text()).toContain('Legacy list')
-    expect(w.find(action).exists()).toBe(false)
-    const { daemon } = await import('@/stores/daemon')
-    daemon.info!.features = features
     const button = card.blocks![0].rows![0]
     const malformed = [
       null, { ...button, checked: 'yes' }, { ...button, action: { id: '', label: 'Act' } },
@@ -103,11 +105,15 @@ describe('plugin actions', () => {
       { kind: 'meter', label: 'x', percent: 101 }, { kind: 'text', text: 123 },
       { kind: 'list', rows: [{ ...button, key: 'r' }, { key: 'r' }] },
     ]) {
-      env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [block] }] })
+      env.sock().event(Events.PluginSidebarChanged, { items: [{
+        ...card, blocks: [block], actions: [{ id: 'unpublished', label: 'Not a grant', text: 'Do not render' }],
+      }] })
       await nextTick()
-      expect(w.text()).toContain('Legacy list')
+      expect(w.text()).toContain('Plain list')
+      expect(w.text()).not.toContain('Do not render')
       expect(w.find('button').exists()).toBe(false)
     }
+    expect(env.sock().methods()).not.toContain(Methods.PluginsAct)
     w.unmount()
   })
 
@@ -160,7 +166,7 @@ describe('plugin actions', () => {
     more.click()
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
     await w.get('[role=checkbox]').trigger('click')
-    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'new', blocks: true })
+    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'new' })
     w.unmount()
   })
 
@@ -178,7 +184,7 @@ describe('plugin actions', () => {
     old.click()
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
     await w.get('[aria-label="Inspect details"]').trigger('click')
-    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'replacement', blocks: true })
+    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'replacement' })
     w.unmount()
   })
 
@@ -211,7 +217,7 @@ describe('plugin actions', () => {
     const items = document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')
     expect([...items].map(b => b.textContent?.trim())).toEqual(['Delete task', 'Pin item'])
     items[1].click()
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'pin', blocks: true })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'pin' })
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
     w.unmount()
   })
@@ -232,7 +238,7 @@ describe('plugin actions', () => {
     expect(w.text()).toContain('12s')
     expect(w.find('[data-activity-head]').exists()).toBe(false)
     await w.get(action).trigger('click')
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'start' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'start' })
     w.unmount()
   })
 
@@ -247,7 +253,7 @@ describe('plugin actions', () => {
     const w = mount(env.panel, { props: { checklists: true } })
     const acts = () => env.sock().methods().filter(m => m === Methods.PluginsAct)
     const check = async (actionId: string) => {
-      expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId })
+      expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId })
     }
     expect(w.text()).not.toContain('Details')
     const fold = w.get('button[data-activity-head]')
@@ -277,8 +283,10 @@ describe('plugin actions', () => {
     child.element.click()
     expect(acts()).toHaveLength(3)
 
-    const { daemon } = await import('@/stores/daemon')
-    daemon.info!.features = features.filter(f => f !== 'pluginActionsV1')
+    const readOnly: DisplayRow = {
+      ...row, action: undefined, actions: [], blocks: [{ kind: 'text', text: 'Details' }],
+    }
+    env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [list([readOnly])] }] })
     await nextTick()
     expect(w.get('[role=checkbox]').attributes('disabled')).toBeDefined()
     expect(w.find('[data-testid=plugin-delete]').exists()).toBe(false)
@@ -306,7 +314,7 @@ describe('plugin actions', () => {
     await nextTick()
     expect(w.findAll('[data-activity-head]').map(b => b.attributes('aria-expanded'))).toEqual(['false', 'true'])
     await w.get('[aria-label="Open A"]').trigger('click')
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'A', blocks: true })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'A' })
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(1)
     w.unmount()
   })
@@ -343,7 +351,7 @@ describe('plugin actions', () => {
     expect(widget().get('.text-danger').text()).toContain('0%')
     expect(widget().get('time').attributes('datetime')).toBe(new Date(0).toISOString())
     await widget().get('[aria-label="Inspect"]').trigger('click')
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'zero' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'zero' })
     const fold = widget().get('details').element as HTMLDetailsElement
     expect(fold.open).toBe(false)
     fold.open = true
@@ -352,7 +360,7 @@ describe('plugin actions', () => {
     expect(widget().get('[aria-selected=true]').text()).toBe('Usage')
     expect((widget().get('details').element as HTMLDetailsElement).open).toBe(true)
     await widget().get('details button').trigger('click')
-    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ blocks: true, cardId: card.id, actionId: 'child' })
+    expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'child' })
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(2)
     sidebar.unmount()
     dashboard.unmount()
@@ -384,7 +392,7 @@ describe('plugin actions', () => {
     const w = mount(env.panel)
     expect(w.get(action).attributes('aria-label')).toBe('Done · #3 中文 <img>')
     expect(w.find('img').exists()).toBe(false)
-    expect(w.text()).not.toContain('Legacy list')
+    expect(w.text()).not.toContain('Plain list')
     await w.get('li span').trigger('click')
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
     env.sessions.setDraft(env.tab.id, 'keep')
@@ -393,7 +401,7 @@ describe('plugin actions', () => {
     await w.get(action).trigger('click')
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(1)
     const f = await env.reply(Methods.PluginsAct, { notify: 'Done', editor: 'would overwrite' })
-    expect(f.params).toEqual({ blocks: true, cardId: card.id, actionId: 'item3' })
+    expect(f.params).toEqual({ cardId: card.id, actionId: 'item3' })
     expect(env.tab.draft).toBe('keep')
     env.sock().event(Events.PluginSidebarChanged, { items: [] })
     await nextTick()
@@ -428,7 +436,7 @@ describe('plugin actions', () => {
     await rows()[1].get('[dir="auto"]').trigger('click')
     expect(rows()[1].attributes('disabled')).toBeDefined()
     const f = await env.reply(Methods.PluginsAct, {})
-    expect(f.params).toEqual({ blocks: true, cardId: card.id, actionId: 'current' })
+    expect(f.params).toEqual({ cardId: card.id, actionId: 'current' })
     publish(true)
     await nextTick()
     expect(rows()).toHaveLength(2)
@@ -466,7 +474,7 @@ describe('plugin actions', () => {
     expect(row().attributes('disabled')).toBeDefined()
     await row().trigger('click')
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(1)
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'reopen' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'reopen' })
     expect(row().attributes('aria-checked')).toBe('true')
     publish(false)
     await nextTick()
@@ -475,7 +483,7 @@ describe('plugin actions', () => {
     expect(row().find('[aria-hidden] span').exists()).toBe(false)
     expect(row().find('.line-through').exists()).toBe(false)
     await row().get('[dir=auto]').trigger('click')
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'complete' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'complete' })
     expect(env.tab.draft).toBe('keep')
     w.unmount()
   })
@@ -490,7 +498,7 @@ describe('plugin actions', () => {
     host.call = send
     await nextTick()
     await w.get(action).trigger('click')
-    expect(send).toHaveBeenCalledWith(Methods.PluginsAct, { blocks: true, cardId: card.id, actionId: 'item3' })
+    expect(send).toHaveBeenCalledWith(Methods.PluginsAct, { cardId: card.id, actionId: 'item3' })
     host.call = undefined
     await nextTick()
     expect(w.get(action).attributes('disabled')).toBeDefined()
@@ -531,14 +539,14 @@ describe('plugin actions', () => {
     await boxes()[1].trigger('click')
     await del.trigger('click')
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(1)
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'del-done' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'del-done' })
     expect(boxes()).toHaveLength(3)
     publish([open])
     await nextTick()
     expect(boxes()).toHaveLength(1)
     expect(boxes()[0].attributes('aria-checked')).toBe('false')
     await w.get(remove).trigger('click')
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'del-open' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'del-open' })
     expect(env.tab.draft).toBe('private draft')
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     w.unmount()
@@ -565,7 +573,7 @@ describe('plugin actions', () => {
     const del = w.get<HTMLButtonElement>('[data-testid="plugin-delete"]')
     del.element.focus()
     await del.trigger('click', { detail: 0 })
-    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ blocks: true, cardId: card.id, actionId: 'delete-done' })
+    expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'delete-done' })
     publish([second])
     await nextTick()
     expect(document.activeElement).toBe(boxes()[0].element)
@@ -597,7 +605,7 @@ describe('plugin actions', () => {
     const last = widget().get('[aria-checked="false"]')
     await last.get('[aria-hidden]').trigger('click')
     const f = await env.reply(Methods.PluginsAct, {})
-    expect(f.params).toEqual({ blocks: true, cardId: card.id, actionId: 't2' })
+    expect(f.params).toEqual({ cardId: card.id, actionId: 't2' })
     dash.data = { revision: 4, pluginCards: [{ ...home, blocks: [list(rows.map(r => ({ ...r, checked: true, action: undefined })))] }] }
     await nextTick()
     expect(widget().get('header').text()).toBe('☑TODO3/3')
@@ -605,7 +613,7 @@ describe('plugin actions', () => {
     dash.data = { revision: 5, pluginCards: [{ ...home, blocks: undefined }] }
     await nextTick()
     expect(widget().get('header').text()).toBe('TODO')
-    expect(widget().text()).toContain('Legacy list')
+    expect(widget().text()).toContain('Plain list')
     expect(widget().find('button').exists()).toBe(false)
     w.unmount()
   })
@@ -627,7 +635,7 @@ describe('plugin actions', () => {
     await env.fail(Methods.PluginsAct, 'unknown')
     await flush()
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
-    expect(env.sock().methods()).not.toContain(Methods.SessionPrompt)
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     w.unmount()
   })
 })

@@ -410,7 +410,7 @@ func TestChildLogFoldRows(t *testing.T) {
 }
 
 func TestChildLogFallbackAndIncomplete(t *testing.T) {
-	for _, tc := range []string{"sealed", "missing", "empty", "partial", "stopped"} {
+	for _, tc := range []string{"other source", "missing", "empty", "partial", "stopped"} {
 		t.Run(tc, func(t *testing.T) {
 			m, d, tb, script := childSession(t, 160, 40)
 			item := logTool(d)
@@ -425,8 +425,8 @@ func TestChildLogFallbackAndIncomplete(t *testing.T) {
 				d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("Full title", "Report", open), nil })
 			}
 			switch tc {
-			case "sealed":
-				item.SegmentID = "archive"
+			case "other source":
+				item.Source = "archive"
 			case "missing":
 				script.then(unavailable(proto.WorkerTranscriptMissing))
 			case "empty":
@@ -442,7 +442,7 @@ func TestChildLogFallbackAndIncomplete(t *testing.T) {
 			clickDrain(t, m, x, y)
 			onlyToolView(t, d, tb, item.ID, "target-0")
 			press(t, m, key(tea.KeyF8))
-			if tc != "sealed" {
+			if tc != "other source" {
 				onlyRecording(t, d, tb, item.ToolID, 0, 0)
 			}
 			if tc == "stopped" {

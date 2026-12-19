@@ -81,8 +81,6 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 	switch {
 	case h.routes.transition.Load() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch):
 		return logicalUnavailable("binding_changed")
-	case !p.routes.Load():
-		return nil // compatible pure Pi only, checked above
 	case !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1):
 		return logicalUnavailable("binding_changed")
 	case h.client == nil || h.phase != proto.PhaseLive:
@@ -105,7 +103,7 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 	if err != nil {
 		return err
 	}
-	if !h.matchesPiFile(m.Key) || h.s.legacyPath(m) != h.file {
+	if !h.matchesPiFile(m.Key) || h.s.primaryPiPath(m) != h.file {
 		return logicalUnavailable("binding_changed")
 	}
 	return nil

@@ -104,7 +104,7 @@ func TestToastsFollowLanguage(t *testing.T) {
 func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{File: "/s/one.jsonl", Name: "会话一", Cwd: "/project", Modified: time.Now().UnixMilli()}}}, nil
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "会话一", Cwd: "/project", Modified: time.Now().UnixMilli()}}}, nil
 	})
 	m.setLanguage(i18n.English)
 	typeText(t, m, "/resume")
@@ -117,8 +117,8 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 		t.Fatal(p.options[0].label)
 	}
 	noHan(t, "resume", p.title, p.help, p.edit.Area.Placeholder)
-	mustContain(t, m, "Current project", "All projects")
-	mustNotContain(t, m, "Archived")
+	mustContain(t, m, "Current project", "All projects", "Archived")
+	mustNotContain(t, m, "已归档")
 	press(t, m, key(tea.KeyTab))
 	var scope proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &scope)
@@ -271,7 +271,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		e    proto.Error
 		want string
 	}{
-		{request{method: proto.MethodSessionPrompt}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · alt+r · lost"},
+		{request{method: proto.MethodSessionSubmit}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · alt+r · lost"},
 		{request{method: proto.MethodSessionNew}, proto.Error{Code: "internal", Message: "boom"}, "Creating the session failed (internal): boom · draft restored"},
 		{request{method: proto.MethodSessionDialog}, proto.Error{Code: "internal", Message: "x"}, "Reply failed: x"},
 		{request{method: proto.MethodSessionOpen}, proto.Error{Code: "internal", Message: "x"}, "Opening the session failed (internal): x"},
@@ -292,6 +292,6 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 
 	m.setLanguage(i18n.Chinese)
 	e = proto.Error{Code: "internal", Message: "boom"}
-	m.failed(request{method: proto.MethodSessionPrompt}, nil, &e)
+	m.failed(request{method: proto.MethodSessionSubmit}, nil, &e)
 	require.That(t, m.toast.text == "输入结果未知 · 未自动重发 · alt+r · boom", m.toast.text)
 }

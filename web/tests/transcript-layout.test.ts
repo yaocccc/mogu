@@ -42,39 +42,40 @@ it('matches full layout across streaming, regrouping and window changes', () => 
   }
 })
 
-it('matches a fresh render as segment boundaries move, translate and gain earlier rows', async () => {
+it('matches a fresh render as deferred rows move, translate and gain earlier rows', async () => {
   const originalLanguage = language.value
   language.value = 'en'
-  const first = { segmentId: 'one', source: 'pi' }
-  const second = { segmentId: 'two', source: 'codex' }
   const items: Item[] = [
-    { ...first, id: 'u', role: 'user', text: 'question' },
-    { ...first, id: 'a', role: 'assistant', text: 'reply' },
-    { ...second, id: 'v', role: 'user', text: 'next' },
-    { ...second, id: 'b', role: 'assistant', text: 'tail' },
+    { id: 'u', role: 'user', text: 'question' },
+    { id: 'a', role: 'assistant', text: 'reply' },
+    { id: 'v', role: 'user', deferredBytes: 1200 },
+    { id: 'b', role: 'assistant', text: 'tail' },
   ]
   const render = () => mount(TranscriptView, { props: { items: items.slice(), readonly: true } })
   const view = render()
-  async function check(labels: string[]) {
+  async function check(indices: number[], label = 'Loading message…') {
     await view.setProps({ items: items.slice() })
     const fresh = render()
     try {
-      expect(view.findAll('[data-testid="segment-source"]').map(el => el.text())).toEqual(labels)
+      const deferred = view.findAll('[data-testid="history-deferred"]')
+      expect(deferred.map(el => el.attributes('data-id'))).toEqual(indices.map(i => 'deferred:' + i))
+      expect(deferred.map(el => el.text())).toEqual(indices.map(() => label))
       expect(view.element.innerHTML).toBe(fresh.element.innerHTML)
     } finally { fresh.unmount() }
   }
   try {
     items[3] = { ...items[3], text: 'tail delta' }
-    await check(['Source · pi', 'Source · codex'])
-    items[2] = { ...items[2], ...first }
-    await check(['Source · pi', 'Source · codex'])
-    items.unshift({ ...first, id: 'older', role: 'user', text: 'older' })
-    items[4] = { ...items[4], ...first }
-    await check(['Source · pi'])
-    items[3] = { ...second, id: 'gap', role: 'history_gap', historyGap: 'missing' }
+    await check([2])
+    items[2] = { id: 'v', role: 'user', text: 'next' }
+    items[3] = { id: 'b', role: 'assistant', deferredBytes: 2400 }
+    await check([3])
+    items.unshift({ id: 'older', role: 'user', text: 'older' })
+    await check([4])
     language.value = 'zh'
-    await check(['来源 · pi', '来源 · codex', '来源 · pi'])
-    expect(view.text()).toContain('历史不可读或尚未核验 · missing')
+    await check([4], '正在加载消息…')
+    items[4] = { id: 'b', role: 'assistant', text: 'loaded' }
+    await check([])
+    expect(view.text()).toContain('loaded')
   } finally {
     view.unmount()
     language.value = originalLanguage

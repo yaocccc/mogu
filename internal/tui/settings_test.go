@@ -64,16 +64,24 @@ func TestSettingRowsFollowModelPickerStyle(t *testing.T) {
 
 func TestSettingDirectGroupsAndConnection(t *testing.T) {
 	m, d := wideFixture(t)
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
+	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	m.daemonURL = "ws://user:do-not-print@example.test/ws?token=test"
 	m.info.Hostname = "\x1b[31mbuild-box"
 	for _, tc := range []struct{ arg, group string }{
-		{"appearance", "appearance"}, {"dashboard", "dashboard"}, {"terminal", "terminal"},
+		{"appearance", "appearance"}, {"dashboard", "dashboard"}, {"quota", "quota"}, {"terminal", "terminal"},
 		{"plugins", "plugins"}, {"connection", "connection"}, {"unknown", "appearance"},
 	} {
 		typeText(t, m, "/setting "+tc.arg)
 		press(t, m, key(tea.KeyEnter))
 		p := m.findPopup("setting")
 		require.That(t, p != nil && p.settings.group == tc.group && m.top() == p, tc)
+		switch tc.group {
+		case "quota":
+			expectUsageRequest(t, d, "usage.settings", `{}`)
+		case "plugins":
+			expect(t, d, proto.MethodPluginsList, nil)
+		}
 		if tc.group == "connection" {
 			rows, _ := m.renderPopup(p, 100, 20)
 			text := ansi.Strip(strings.Join(rows, "\n"))
@@ -89,6 +97,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 
 func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 	m, d := wideFixture(t)
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	p := openSetting(t, m)
 	original := m.opts.ThemeName
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
@@ -98,6 +107,7 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 
 	first := m.opts.Dashboard.Normalized()[0]
 	press(t, m, key(' '), key(tea.KeyTab), key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden != first.Hidden && m.opts.Dashboard.Normalized()[0] == first)
 	press(t, m, key('s', tea.ModCtrl), key(' '))
 	require.That(t, m.opts.Dashboard.Normalized()[0].Hidden != first.Hidden, "draft mutated the saved layout")
@@ -156,7 +166,8 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 }
 
 func TestSettingDetailsFollowPreferences(t *testing.T) {
-	m, _ := wideFixture(t)
+	m, d := wideFixture(t)
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today", Hidden: true}}
 	m.opts.TerminalWidth, m.opts.TerminalHeight = 90, 65
 	p := openSetting(t, m)
@@ -175,9 +186,12 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 	list := ansi.Strip(strings.Join(widgets, "\n"))
 	require.That(t, strings.Contains(list, "[✓] "+m.dashboardWidgetName("activity")) && strings.Contains(list, "[ ] "+m.dashboardWidgetName("today")), list)
 	press(t, m, key(tea.KeyTab))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	press(t, m, key(tea.KeyTab))
 	rows, _ := m.renderPopup(p, 100, 20)
 	info := ansi.Strip(strings.Join(rows, "\n"))
 	require.That(t, strings.Contains(info, "悬浮") && strings.Contains(info, "90%") && strings.Contains(info, "65%") && strings.Contains(info, "^T 显示/隐藏终端"), info)
+	noQueuedRequest(t, d)
 }
 
 // Every value is shown at once; changes save immediately.
@@ -232,6 +246,8 @@ func TestSettingTerminalPage(t *testing.T) {
 // a setting.
 func TestSettingArrowNavigation(t *testing.T) {
 	m, d := wideFixture(t)
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
+	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	p := openSetting(t, m)
 	groups := m.settingGroups()
 	require.That(t, p.settings.group == "appearance" && len(p.options) == 5)
@@ -252,6 +268,8 @@ func TestSettingArrowNavigation(t *testing.T) {
 		press(t, m, key(tea.KeyRight))
 		require.That(t, p.settings.group == groups[(i+1)%len(groups)].value, i, p.settings.group)
 	}
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyLeft))
 	require.That(t, p.settings.group == groups[len(groups)-1].value && m.top() == p, "left did not wrap")
 	press(t, m, key(tea.KeyTab))
@@ -278,6 +296,9 @@ func TestSettingArrowNavigation(t *testing.T) {
 
 	// Terminal rows are leaves: arrows only switch groups.
 	press(t, m, key(tea.KeyRight))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	require.That(t, p.settings.group == "quota")
+	press(t, m, key(tea.KeyRight))
 	_, ok := p.stash.(*terminalPage)
 	require.That(t, ok, "right did not open the terminal group")
 	w, h, _ := config.ReadPreferences().TerminalSize()
@@ -285,6 +306,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 	for _, v := range []string{"terminalMode", "terminalWidth", "terminalHeight"} {
 		p.selectValue(v)
 		press(t, m, key(tea.KeyRight), key(tea.KeyLeft))
+		expect(t, d, proto.MethodPluginsList, nil)
 		require.That(t, m.top() == p && p.settings.group == "terminal", v)
 	}
 	w2, h2, _ := config.ReadPreferences().TerminalSize()
@@ -293,11 +315,14 @@ func TestSettingArrowNavigation(t *testing.T) {
 
 	// Dashboard: the draft survives arrow switches and is not saved.
 	press(t, m, key(tea.KeyLeft))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	press(t, m, key(tea.KeyLeft))
 	d0, ok := p.stash.(*dashboardPage)
 	require.That(t, ok, "left did not open the dashboard group")
 	layout := m.opts.Dashboard.Normalized()
 	p.selectValue(layout[0].ID)
 	press(t, m, key(' '), key(tea.KeyRight), key(tea.KeyLeft))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.stash == d0 && d0.layout[0].Hidden != layout[0].Hidden && m.opts.Dashboard.Normalized()[0] == layout[0], "arrows lost or saved the draft")
 
 	// Inside the welcome editor, arrows belong to the editor, not the groups.

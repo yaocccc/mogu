@@ -9,8 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Older daemons only supplied path and diff. An absent kind is a patch with
-// unknown operation, never proof of an add or a deletion.
+// A missing native kind is never proof of an add or a deletion.
 type FileChange struct {
 	Path string
 	Diff string
@@ -49,7 +48,7 @@ func (c FileChange) Name(lang i18n.Language) string {
 
 // Codex supplies whole file contents for adds and deletes. A leading plus,
 // minus or number in those files belongs to the source. Only updates and
-// older kind-less entries are interpreted as patch text.
+// kind-less entries are interpreted as patch text.
 func (c FileChange) Patch() (diff string, added, removed int) {
 	diff = strings.TrimSuffix(strings.ReplaceAll(c.Diff, "\r\n", "\n"), "\n")
 	if c.Diff == "" {

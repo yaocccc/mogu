@@ -17,7 +17,7 @@ import (
 func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error {
 	r, m := &h.routes, h.coldMember
 	switch {
-	case !v.AllowLogical || !p.logical.Load() || !p.routes.Load() || m.Key.Kind != "codex":
+	case m.Key.Kind != "codex":
 		return logicalUnavailable("unsupported_fork")
 	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")

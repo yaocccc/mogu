@@ -233,26 +233,23 @@ func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
-func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
+func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	e := queueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	old := e.connect(t)
-	original := old.create()
+	writer := e.connect(t)
+	original := writer.create()
 	h := original.Session
-	old.call("session.prompt", proto.PromptParams{Session: h, Text: "prior question"}, nil)
-	prior := usersUntil(old, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
-	var opened proto.SessionOpened
-	// The prompt reply and the first authenticated native identity are
-	// separate publications. Wait for adoption without retrying any write.
-	waitFor(t, 3*time.Second, "old Pi file adoption", func() bool {
-		err := e.w.wait(e.w.send("session.open", proto.SessionOpenParams{File: original.File}), &opened)
-		require.That(t, err == nil || (err.Code == proto.CodeUnavailable && err.Reason == "identity_pending"), err)
-		return err == nil
-	})
-	require.That(t, opened.Session.Session == h, "not the old live handle")
-	old.call("session.prompt", proto.PromptParams{Session: h, Text: "/fixture-hold"}, nil)
-	old.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-	old.call("session.prompt", proto.PromptParams{Session: h, Text: "native followup", Behavior: "followUp"}, nil)
+	first := writer.turn(original, "prior question")
+	usersUntil(writer, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })
+	writer.waitCompleted(t, &first, first.OperationID, 3*time.Second, "first turn settled")
+	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: original.LogicalID})
+	require.That(t, opened.Session.Session == h && opened.Session.NativeID == original.NativeID, opened)
+	held := writer.turn(original, "/fixture-hold")
+	writer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
+	follow := submitParams(original, "native followup")
+	follow.Intent = "followUp"
+	receipt := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, follow)
+	require.That(t, receipt.OperationID == follow.OperationID && receipt.State == "accepted", receipt)
 	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Meta.Dialogs) == 1 && slices.Equal(s.Meta.FollowUp, []string{"native followup"})
 	})
@@ -272,6 +269,7 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	checkHeld()
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(srcPID)}, `{"type":"fixture_drain_followup"}`)
 	op := e.await(t, "m1", "accepted")
+	require.That(t, e.op(held.OperationID).State == "completed" && e.op(follow.OperationID).State == "completed", "native run not settled before handoff")
 	require.That(t, op.TargetLogicalID != "" && op.TargetLogicalID != opened.Session.LogicalID, op)
 	target := coldEdge(t, e, op.TargetLogicalID)
 	d := e.w.singleRouteDialog(target.Session, 5*time.Second)
@@ -287,8 +285,6 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	piDir, cxDir := filepath.Join(e.agent, "sessions"), filepath.Join(e.cxHome, "fixture-threads")
 	before, files := edgeFileSet(t, piDir), edgeFileSet(t, cxDir)
 	require.That(t, len(before) == 2 && slices.Contains(before, original.File) && len(files) == 1, before, files)
-	old.forkFails(proto.CodeUnavailable, "logical_session_required", h, prior)
-	require.That(t, slices.Equal(before, edgeFileSet(t, piDir)) && slices.Equal(files, edgeFileSet(t, cxDir)) && starts(t, e.root) == 2, "stale fork wrote a file or started Pi")
 	raw, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	require.That(t, strings.Contains(string(raw), "late native followup answer") && strings.Contains(string(raw), "message one") && strings.Contains(string(raw), "queued behind approval") && !strings.Contains(string(raw), "message two"), "wrong frozen input or missing final source response")

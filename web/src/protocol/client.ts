@@ -1,9 +1,9 @@
 import { parseJSON } from '@/lib/values'
 import { MoguError, LocalCodes, localError } from './errors'
-import { Codes, Events, FeaturePluginBlocks, FeatureToolViews, FeatureUsageSettings, Methods, PROTOCOL_VERSION } from './types'
+import { Codes, Events, Methods, PROTOCOL_VERSION } from './types'
 import { isAllowedDaemonURL, isDeviceCredential } from './auth'
 import { secureSocket } from './secure.mjs'
-import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginPlan, PluginSidebar } from './types'
+import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginSidebar } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
 export interface SocketLike {
@@ -157,8 +157,7 @@ export class MoguClient {
   /** Increments each time a connection becomes open. */
   generation = 0
   info: DaemonInfo | null = null
-  // A plugin update can arrive between daemon.info and the
-  // client.enableFeatures acknowledgement, before stores see onReady.
+  // Buffer updates received with daemon.info until stores see onReady.
   private openingInfo?: DaemonInfo
   /** Last failure, without secrets. */
   error: MoguError | null = null
@@ -296,20 +295,7 @@ export class MoguClient {
     socket.onopen = () => {
       if (this.socket !== socket) return
       this.send(socket, Methods.DaemonInfo, {}, this.callTimeout, true).then(
-        async (v) => {
-          const info = v as DaemonInfo
-          const features = ['logicalSessionsV1', 'modelRoutesV1'].filter(f => info?.features?.includes(f))
-          if (info?.protocol !== PROTOCOL_VERSION || !features.length) return this.opened(socket, info)
-          try {
-            const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
-            if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
-            // These capabilities are advertised without additional negotiation.
-            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', FeaturePluginBlocks, 'pluginReloadV1', 'pluginPanelsV1', 'toolDisplayV1', FeatureToolViews, FeatureUsageSettings]) if (info.features?.includes(f)) features.push(f)
-            this.opened(socket, { ...info, features })
-          } catch {
-            this.abandon(socket, 'feature negotiation failed')
-          }
-        },
+        (v) => this.opened(socket, v as DaemonInfo),
         // No reply (timeout) or an error reply: this socket never opens. A
         // close that already arrived (e.g. 4401) was handled by onclose and
         // left this.socket changed, so abandon does nothing then.
@@ -434,7 +420,7 @@ export class MoguClient {
     const f = parseJSON(raw) as Frame
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
-      if (this.openingInfo?.features?.includes('pluginsV1')) {
+      if (this.openingInfo) {
         if (f.event === Events.PluginCommandsChanged) {
           const change = f.data as PluginCommands
           this.openingInfo.pluginCommands = change?.commands ?? []
@@ -448,7 +434,7 @@ export class MoguClient {
           this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
           this.openingInfo.pluginFooter = (f.data as PluginSidebar)?.footer
         }
-        if (f.event === Events.PluginPlanChanged) this.openingInfo.planPlacement = (f.data as PluginPlan)?.placement ?? ''
+
       }
       this.events.dispatch(f.event, f.data)
       return

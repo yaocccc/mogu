@@ -74,12 +74,11 @@ func readPluginUsage(path string) (pluginUsageState, bool) {
 // Startup only. Bind the directory and filters before initUsage evaluates
 // demand, so a fully disabled group does not make even one request.
 func (s *Server) restorePluginUsage() {
-	s.quotaEnabled = slices.ContainsFunc(s.cfg.Plugins, legacyQuotaID)
 	if s.cfg.StateDir == "" {
 		return
 	}
 	cfg, err := LoadConfig(s.cfg.StateDir)
-	if cfg.PlanUsage != nil && err == nil {
+	if err == nil {
 		s.quotaEnabled = cfg.quotaEnabled()
 	}
 	state, ok := readPluginUsage(filepath.Join(s.cfg.StateDir, pluginUsageFile))

@@ -61,8 +61,6 @@ const (
 	DeviceCredentialPrefix = "mogu_dev_"
 	// WSSubprotocol is required on both public WebSocket endpoints.
 	WSSubprotocol = "mogu.noise.v1"
-	// Deprecated: the legacy credential-bearing protocol must never be offered.
-	WSAuthSubprotocolPrefix = "mogu.auth."
 
 	// Host-only pairing control on the local socket.
 	PairingOpenPath    = "/pairing/open"    // POST → PairingOpened

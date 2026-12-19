@@ -69,19 +69,24 @@ func Open(stateDir string) (*Store, error) {
 		}
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	q := url.Values{"mode": {"rw"}, "_pragma": {"foreign_keys(1)", "busy_timeout(2000)", "trusted_schema(0)", "synchronous(FULL)"}, "_txlock": {"immediate"}}
-	u.RawQuery = q.Encode()
-	db := sql.OpenDB(indexConnector(u.String()))
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	s := &Store{db: db, rd: db, temp: temp}
+	s, u := openWriter(path)
+	s.temp = temp
 	if err = s.initialize(context.Background(), path, fresh); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("open logical index (do not rebuild; check backup): %w", err)
 	}
 	s.openReaders(u)
 	return s, nil
+}
+
+func openWriter(path string) (*Store, url.URL) {
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	q := url.Values{"mode": {"rw"}, "_pragma": {"foreign_keys(1)", "busy_timeout(2000)", "trusted_schema(0)", "synchronous(FULL)"}, "_txlock": {"immediate"}}
+	u.RawQuery = q.Encode()
+	db := sql.OpenDB(indexConnector(u.String()))
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return &Store{db: db, rd: db}, u
 }
 
 const readers = 4

@@ -53,12 +53,13 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 	var page proto.SessionHistoryPage
 	summaryRequest(t, &h, p, proto.MethodSessionHistory, proto.SessionHistoryParams{Before: 4, Revision: 10, MaxBytes: maxHistoryBytes}, &page)
 	require.That(t, page.ItemBase == 0 && bytes.Equal(marshal(page.Items), marshal(snap.Items[:4])), "history did not use the subscription projection")
-	for i := 1; i <= 3; i++ {
+	checkChunks := func(i int) {
+		t.Helper()
 		var got []byte
 		for {
 			var chunk proto.SessionItemChunk
 			summaryRequest(t, &h, p, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{Index: i, Offset: len(got), Revision: 10}, &chunk)
-			require.That(t, chunk.Revision == 10 && chunk.Next > len(got) && chunk.Next == len(got)+len(chunk.Data), "invalid chunk")
+			require.That(t, chunk.Revision == 10 && len(chunk.Data) <= itemChunkBytes && chunk.Next > len(got) && chunk.Next == len(got)+len(chunk.Data), "invalid chunk")
 			got = append(got, chunk.Data...)
 			if chunk.Done {
 				break
@@ -66,12 +67,23 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		}
 		require.Thatf(t, bytes.Equal(got, marshal(items[i])), "chunked original lost fields for item %d", i)
 	}
-	var old proto.Snapshot
-	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{MaxBytes: 2048}, &old)
-	require.That(t, len(old.Items) >= 2 && old.Items[len(old.Items)-2].DeferredBytes != 0, "old window no longer receives oversized markers")
-	var full proto.Snapshot
-	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{LazyToolDetails: true}, &full)
-	require.That(t, bytes.Equal(marshal(full.Items), marshal(items)), "non-window subscription changed")
+	for i := 1; i <= 3; i++ {
+		checkChunks(i)
+	}
+	var plain proto.Snapshot
+	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{MaxBytes: 2048}, &plain)
+	require.That(t, len(plain.Items) >= 2 && plain.Items[len(plain.Items)-2].DeferredBytes != 0, "missing oversized marker")
+	var implicit proto.Snapshot
+	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{LazyToolDetails: true}, &implicit)
+	require.That(t, bytes.Equal(marshal(implicit.Items), marshal(snap.Items)), "default window ignored lazy details")
+	var standard proto.Snapshot
+	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{}, &standard)
+	require.That(t, standard.ItemBase == 0 && len(standard.Items) == len(items) && len(marshal(standard.Items)) <= defaultHistoryBytes, "unbounded default window")
+	require.That(t, bytes.Equal(marshal(standard.Items[0]), marshal(items[0])) && bytes.Equal(marshal(standard.Items[4]), marshal(items[4])), "default window changed non-tool items")
+	for i := 1; i <= 3; i++ {
+		require.That(t, standard.Items[i].DeferredBytes == len(marshal(items[i])), "incorrect default window marker")
+		checkChunks(i)
+	}
 }
 
 func TestLazyToolSummaryMinimumBudget(t *testing.T) {
@@ -89,14 +101,14 @@ func TestLazyToolSummaryMinimumBudget(t *testing.T) {
 func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 	tool := view.Item{ID: "tool", Role: "tool", ToolName: "bash", Running: true, Arguments: json.RawMessage(`{"command":"ls"}`), Text: "work"}
 	h := handle{s: &Server{}, snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{tool}}, subs: map[*peer]*transcriptWindow{}}
-	h.routes.dialogs = map[string]*routeDialog{"private": {}}
-	meta := proto.SessionMeta{Dialogs: []proto.Dialog{{ID: "private"}}}
+	meta := proto.SessionMeta{Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 3}}}
 	clients := map[*peer]*proto.Snapshot{}
-	for _, opts := range []proto.SessionRef{{MaxBytes: minHistoryBytes, LazyToolDetails: true}, {MaxBytes: defaultHistoryBytes}, {}} {
-		for _, enabled := range []bool{true, false} {
+	requests := map[*peer]proto.SessionRef{}
+	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes, 0} {
+		for _, lazy := range []bool{true, false} {
 			p := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
-			p.logical.Store(enabled)
-			p.routes.Store(enabled)
+			opts := proto.SessionRef{MaxBytes: budget, LazyToolDetails: lazy}
+			requests[p] = opts
 			var snap proto.Snapshot
 			summaryRequest(t, &h, p, proto.MethodSessionSubscribe, opts, &snap)
 			require.That(t, bytes.Equal(marshal(snap.Items[0]), marshal(tool)), "running tool summarized")
@@ -111,13 +123,16 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 		h.emitPatch(patch)
 		for p, snap := range clients {
 			got := receiveWindowPatch(t, p)
-			require.That(t, proto.ApplyPatch(snap, got) && (len(snap.Meta.Dialogs) != 0) == p.nativeDialogsEnabled(), "unusable patch or mixed dialog visibility")
-			v := snap.Items[0]
-			if w := h.subs[p]; w != nil && w.lazyToolDetails && !tool.Running {
+			require.That(t, proto.ApplyPatch(snap, got) && len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].ID == "question" &&
+				snap.Meta.Dialogs[0].BindingEpoch == 3, "unusable patch or lost dialog binding")
+			v, opts := snap.Items[0], requests[p]
+			if !tool.Running && opts.LazyToolDetails {
 				require.That(t, len(got.Deltas) == 0 && v.ToolSummary && v.DeferredBytes == 0 && v.ToolHint == "ls" && v.Details == nil &&
 					!strings.Contains(v.Text, "secret"), "tool replacement or delta leaked details")
+			} else if !tool.Running && opts.MaxBytes == minHistoryBytes {
+				require.That(t, len(got.Deltas) == 0 && !v.ToolSummary && v.DeferredBytes == len(marshal(tool)), "missing or stale tool marker")
 			} else if !bytes.Equal(marshal(v), marshal(tool)) {
-				t.Fatal("legacy or running tool changed")
+				t.Fatal("fitting or running tool changed")
 			}
 		}
 	}

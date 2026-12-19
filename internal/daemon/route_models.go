@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Read-only calls against the already owned legacy writer. The route picker
+// Read-only calls against the already owned direct Pi writer. The route picker
 // must not open a second Pi to learn which models this Pi currently supports.
 type piOwnedCatalog struct {
 	c        *rpc.Client
@@ -42,7 +42,9 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 	}
 	currentLevels := []string(nil)
 	if b, e := pirpc.ThinkingLevels().Write(ctx, l.c, nil); e == nil {
-		var v proto.ThinkingLevelsResult
+		var v struct {
+			Levels []string `json:"levels"`
+		}
 		if json.Unmarshal(b, &v) == nil {
 			currentLevels = v.Levels
 		}
@@ -91,7 +93,7 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 	var live driver.LiveCatalog
 	var owned *piOwnedCatalog
 	if c != nil {
-		if i, _, ok := h.s.legacyInstance(); ok {
+		if i, _, ok := h.s.primaryPiInstance(); ok {
 			instance = i.ID
 		}
 		owned = &piOwnedCatalog{c: c, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
@@ -161,17 +163,12 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	if !ok {
 		return
 	}
-	routed := p.routes.Load()
 	var out proto.ModelsPreviewResult
 	var err error
-	if _, _, legacy := s.legacyInstance(); legacy {
-		out, err = s.piPreview(v, routed)
-	} else if !routed || v.File != "" {
-		err = logicalUnavailable("not_legacy_pi")
-	}
-	if !routed {
-		p.reply(f.ID, out, err)
-		return
+	if _, _, primary := s.primaryPiInstance(); primary {
+		out, err = s.piPreview(v)
+	} else if v.File != "" {
+		err = logicalUnavailable("not_primary_pi")
 	}
 	// Recheck ownership after the file preview before using its cwd to
 	// query the routed catalog. Previewing a file never changes selection.
@@ -193,23 +190,19 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	})
 }
 
-func (s *Server) piPreview(v proto.ModelsPreviewParams, routed bool) (proto.ModelsPreviewResult, error) {
+func (s *Server) piPreview(v proto.ModelsPreviewParams) (proto.ModelsPreviewResult, error) {
 	var empty proto.ModelsPreviewResult
 	if v.File != "" {
-		if routed {
-			row, m, e := s.fileMember(s.ctx, v.File, false)
-			if e != nil {
-				return empty, e
-			}
-			ms, e := s.index.Members(s.ctx, row.ID)
-			if e != nil {
-				return empty, e
-			}
-			if len(ms) != 1 || ms[0].Key != m.Key {
-				return empty, logicalUnavailable("binding_changed")
-			}
-		} else if err := s.checkFileAccess(s.ctx, v.File); err != nil {
-			return empty, err
+		row, m, e := s.fileMember(s.ctx, v.File, false)
+		if e != nil {
+			return empty, e
+		}
+		ms, e := s.index.Members(s.ctx, row.ID)
+		if e != nil {
+			return empty, e
+		}
+		if len(ms) != 1 || ms[0].Key != m.Key {
+			return empty, logicalUnavailable("binding_changed")
 		}
 		file, err := s.sessionPath(v.File, false)
 		if err != nil {

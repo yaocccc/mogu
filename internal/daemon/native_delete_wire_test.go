@@ -127,7 +127,6 @@ func TestArchivedDeleteRequiresStillHidden(t *testing.T) {
 			}
 			refused()
 			w.call(proto.MethodSessionsHide, ref, nil)
-			f.connect(t).fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
 			for _, invalid := range []proto.SessionsDeleteParams{
 				{ArchivedID: row.LogicalID, File: file},
 				{ArchivedID: row.LogicalID, LogicalID: row.LogicalID},
@@ -142,7 +141,7 @@ func TestArchivedDeleteRequiresStillHidden(t *testing.T) {
 			recoveryPeer(t, f).call(proto.MethodSessionsRestore, ref, nil)
 			refused()
 			w.call(proto.MethodSessionsHide, ref, nil)
-			w.call(proto.MethodSessionsDelete, del, nil)
+			f.connect(t).call(proto.MethodSessionsDelete, del, nil)
 			requireMemberDeleted(t, file)
 			w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, ref)
 		})

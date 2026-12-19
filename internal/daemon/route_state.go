@@ -80,7 +80,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.bindingClosing() || r.terminalDebt != nil || r.legacySetting || h.usesController() && h.availability != "available" {
+	if r.compact != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || h.usesController() && h.availability != "available" {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without

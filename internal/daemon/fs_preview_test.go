@@ -147,8 +147,10 @@ func TestFilePreviewDeferred(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 2)}
-			h := &handle{id: "h", s: s, jobs: make(chan func()), subs: map[*peer]*transcriptWindow{p: nil}}
+			h := &handle{id: "h", s: s, jobs: make(chan func())}
 			h.state.Cwd = cwd
+			bindTestPiHistory(t, h)
+			h.subscribeTestPeer(p, proto.SessionRef{})
 			s.handles = map[string]*handle{h.id: h}
 			v := proto.FSPreviewParams{Session: h.id, BindingEpoch: new(uint64), Path: "page.html"}
 			h.startPreview(p, 1, v)

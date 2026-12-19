@@ -87,9 +87,7 @@ func (m *Model) helpText() string {
 	}
 	add("", m.tr("[Slash commands]", "【斜杠命令】"))
 	for _, c := range builtins {
-		if m.showBuiltin(c) {
-			add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
-		}
+		add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
 	}
 	var b strings.Builder
 	for i, row := range entries {
@@ -286,16 +284,16 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case match("mogu.session.pending") && m.pendingAction(t) != "":
 		return m.runPendingAction(t)
 	case match("app.message.dequeue") && t.ready && t.session != "":
-		if m.routes && (t.hasQueuedNext() || t.meta().File == "") {
+		if t.hasQueuedNext() || t.meta().File == "" {
 			return m.cancelNext(t)
 		}
 		return m.call(request{method: proto.MethodSessionDequeue, session: t.session}, proto.SessionRef{Session: t.session})
 	case match("app.model.cycleForward"):
-		return m.cycleSetting(proto.MethodSessionModels, 1)
+		return m.cycleRoute(t, 1)
 	case match("app.model.cycleBackward"):
-		return m.cycleSetting(proto.MethodSessionModels, -1)
+		return m.cycleRoute(t, -1)
 	case match("app.thinking.cycle"):
-		return m.cycleSetting(proto.MethodSessionThinkingLevels, 1)
+		return m.routeLevel(t, actCycle)
 	case match("app.thinking.toggle"):
 		t.thinking = !t.thinking
 		t.dirty = true
@@ -432,9 +430,8 @@ func (m *Model) scroll(delta int) {
 }
 
 // send submits the draft. The editor clears at once and a local echo shows
-// the message until the daemon confirms; on failure the draft returns. A
-// draft tab is created on its first send (session.new, subscribe, prompt);
-// settings staged on an offline tab are applied before the prompt.
+// the message until the daemon confirms; on failure the draft returns. On a
+// draft tab the first send creates a session and subscribes before submit.
 func (m *Model) send(follow bool) tea.Cmd {
 	t := m.cur
 	draft := t.editor.Value()
@@ -457,11 +454,9 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.warn(m.tr("Choose New session in the workspace to send · draft kept", "请从工作区新建会话后发送 · 草稿已保留"))
 	case m.conn == nil:
 		return m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
-	case !m.nativeHandoff() && t.localRoute != "" || !m.routes && (t.draftRoute != "" || t.creationID != "" || len(t.operations) > 0 || len(t.unsent) > 0):
-		return m.warn(m.tr("Routes unavailable · reselect the model or start a new draft; input kept", "路由不可用 · 请重新选择模型或新建草稿；输入已保留"))
 	case t.pasting > 0:
 		return m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
-	case m.negotiating || t.sending || t.creating:
+	case t.sending || t.creating:
 		return m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
 	case t.session == "" && (t.opening || t.file != "" || t.logicalID != ""):
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
@@ -470,35 +465,26 @@ func (m *Model) send(follow bool) tea.Cmd {
 	case meta.ReadOnly && m.canSelectUnbound(t) && meta.SelectedRoute == "":
 		return m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
 	case meta.ReadOnly && !m.canSelectUnbound(t):
-		if meta.Owner == "" {
-			return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
-		}
-		return m.warn(fmt.Sprintf(m.tr("Read-only (%s); cannot send", "只读（%s），不能发送"), line(meta.Owner)))
+		return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
 	draft, images := referencedImages(draft, t.images)
 	text = strings.TrimSpace(draft)
-	behavior := ""
-	if follow {
-		behavior = proto.BehaviorFollowUp
-	} else if meta.Busy {
-		behavior = proto.BehaviorSteer
-	}
-	params := proto.PromptParams{Session: t.session, Text: text, Behavior: behavior, Images: images}
+	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
-	if m.routes && !m.checkRouteSend(t, images) {
+	if !m.checkRouteSend(t, images) {
 		return nil
 	}
 	intent := ""
 	bind := meta.SelectedRoute == ""
-	if m.routes && t.session != "" && !bind {
+	if t.session != "" && !bind {
 		_, level := m.selectedRoute(t)
 		if level != meta.SelectedThinking {
 			// The directory invalidated the selection. A different level cannot
-			// steer the active turn; older daemons need an explicit re-selection.
-			intent, bind = "next", !m.nativeHandoff()
+			// steer the active turn.
+			intent = "next"
 		} else {
 			intent = routedIntent(t, follow)
 		}
@@ -516,27 +502,15 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if t.session == "" {
 		return m.create(t, draft)
 	}
-	if m.routes {
-		if bind {
-			r, level := m.selectedRoute(t)
-			v := meta.SelectionVersion
-			if m.nativeHandoff() {
-				return m.seq(m.submitStep(t, r.RouteID, v, "next", text, draft, images))
-			}
-			return m.call(request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: "bind-first", model: r.RouteID, draft: draft, input: &params}, proto.SelectRouteParams{Session: t.session, RouteID: r.RouteID, Thinking: level, ExpectedSelectionVersion: &v})
-		}
-		if intent == "next" && meta.Busy {
-			m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
-		}
-		return m.seq(m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images))
+	if bind {
+		r, _ := m.selectedRoute(t)
+		v := meta.SelectionVersion
+		send := m.submitStep(t, r.RouteID, v, "next", text, draft, images)
+		return m.call(send.r, send.p)
 	}
-	prompt := step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: draft}, params}
-	steps := m.stagedSteps(t)
-	if len(steps) == 0 {
-		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+	if intent == "next" && meta.Busy {
+		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
 	}
-	for i := range steps {
-		steps[i].r.draft = draft
-	}
-	return m.seq(append(steps, prompt)...)
+	send := m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images)
+	return m.call(send.r, send.p)
 }

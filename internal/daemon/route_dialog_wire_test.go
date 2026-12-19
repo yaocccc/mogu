@@ -96,16 +96,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	cwd := t.TempDir()
 	fb := newDialogBackendKind("test", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})
-	join := func(routes bool) *wire {
-		w := f.connect(t)
-		features := []string{"logicalSessionsV1"}
-		if routes {
-			features = append(features, "modelRoutesV1")
-		}
-		w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: features}, nil)
-		return w
-	}
-	a, b, reader := join(true), join(true), join(false)
+	a, b, reader := f.connect(t), f.connect(t), f.connect(t)
 	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
 	r := preview.Routes[0].RouteID
 	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd})
@@ -113,6 +104,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	m := a.snapshot(h).Meta
 	b.snapshot(h)
 	reader.snapshot(h)
+	reader.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
 	writer := <-fb.opened
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fb.Plan("dlg-turn", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
@@ -144,13 +136,14 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	x, y := dialog(a), dialog(b)
 	require.That(t, x.ID == y.ID && x.ID != d.ID && x.Message == d.Message && x.BindingEpoch == writer.Source().Epoch && len(x.Raw) == 0, x, y)
 	p := params(x)
-	none(reader)
-	for _, e := range reader.events {
-		require.That(t, !strings.Contains(string(e.Data), d.Message), "action leaked to history-only reader")
+	// Neither a former subscriber nor a fresh peer can answer with a copied token.
+	for _, w := range []*wire{reader, f.connect(t)} {
+		err := w.wait(w.send("session.dialog", p), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "subscription_required", err)
 	}
-	reader.fails(proto.CodeUnavailable, "session.dialog", p)
-	f.connect(t).fails(proto.CodeUnavailable, "session.dialog", p)
-	join(true).fails(proto.CodeUnavailable, "session.dialog", p)
+	for _, e := range reader.events {
+		require.That(t, !strings.Contains(string(e.Data), d.Message), "action leaked after unsubscribe")
+	}
 	invalid := p
 	invalid.BindingEpoch = nil
 	b.fails(proto.CodeUnavailable, "session.dialog", invalid)
@@ -181,7 +174,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	emit(driver.ApprovalRequested, d)
 	x = dialog(b)
 	b.c.CloseNow()
-	b = join(true)
+	b = f.connect(t)
 	y = dialog(b)
 	require.That(t, y.ID == x.ID, y, x)
 	emit(driver.ApprovalEnded, d)
@@ -301,9 +294,6 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	src, dst := newDialogBackendKind("a", "fake"), newDialogBackendKind("b", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: dst})
 	sender, answerer := f.connect(t), f.connect(t)
-	for _, w := range []*wire{sender, answerer} {
-		w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	}
 	preview := callResult[proto.ModelsPreviewResult](sender, "models.preview", map[string]string{"cwd": cwd})
 	routes := map[string]string{}
 	for _, r := range preview.Routes {

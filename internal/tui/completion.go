@@ -38,8 +38,7 @@ type fileScope struct {
 type fileCache struct {
 	ok    bool
 	query string   // the query it answered; valid for extensions of it
-	files []string // raw daemon order
-	fuzzy bool     // the daemon matched fuzzily (an older one matches substrings)
+	paths []string // raw daemon order
 }
 
 // fileLimit is the fs.files limit; a full page may be truncated.
@@ -139,7 +138,7 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 			c.files = t.comp.files
 		}
 		if c.files.ok && strings.HasPrefix(query, c.files.query) {
-			c.items = m.fileItems(c.files.match(query))
+			c.items = m.fileItems(filematch.Rank(c.files.paths, query))
 			t.comp = c
 			return nil
 		}
@@ -169,19 +168,16 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 		}
 	}
 	for _, c := range builtins {
-		if !m.showBuiltin(c) {
-			continue
-		}
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
-	legacy := strings.HasPrefix(query, pluginPrefix)
+	prefixed := strings.HasPrefix(query, pluginPrefix)
 	for _, name := range m.info.PluginCommands {
 		if m.pluginNames[name].target != name || name == "" {
 			continue
 		}
 		id, short, _ := strings.Cut(name, ".")
 		switch {
-		case legacy:
+		case prefixed:
 			name = pluginPrefix + name
 		case m.pluginNames[short].target == name && !strings.Contains(query, "."):
 			name = short
@@ -189,7 +185,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 		add(name, m.tr("Daemon plugin", "daemon 插件")+" · "+id)
 	}
 	for _, c := range t.offlineCommands() {
-		if _, reserved := m.pluginNames[c.Name]; reserved || strings.HasPrefix(c.Name, pluginPrefix) || legacy {
+		if _, reserved := m.pluginNames[c.Name]; reserved || strings.HasPrefix(c.Name, pluginPrefix) || prefixed {
 			continue
 		}
 		d := c.Description
@@ -210,7 +206,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 // loadCommands fetches session.commands once per live session. It never
 // starts Pi for a cold session: the daemon would treat it as a write.
 func (m *Model) loadCommands(t *tab) tea.Cmd {
-	if m.routes && (t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().SelectedRoute != t.meta().ActiveRoute) {
+	if t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().SelectedRoute != t.meta().ActiveRoute {
 		return nil
 	}
 	if t.session == "" || t != m.cur || !t.ready || t.commandsLoaded || t.commandsLoading || t.meta().Phase != proto.PhaseLive {
@@ -248,33 +244,12 @@ func (m *Model) filesReady(r request, v proto.FSFilesResult) {
 	t.comp.items = m.fileItems(v.Files)
 	t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
 	if len(v.Files) < fileLimit { // a full page may hide matches of a longer query
-		t.comp.files = fileCache{ok: true, query: t.comp.query, files: v.Files, fuzzy: v.Fuzzy}
+		t.comp.files = fileCache{ok: true, query: t.comp.query, paths: v.Files}
 	}
-}
-
-// match narrows the cached answer the way the daemon that sent it matches.
-func (c fileCache) match(query string) []string {
-	if c.fuzzy {
-		return filematch.Rank(c.files, query)
-	}
-	return matchFiles(c.files, query)
 }
 
 func (m *Model) fileScope(t *tab) fileScope {
 	return fileScope{gen: m.generation, session: t.session, cwd: t.cwd}
-}
-
-// matchFiles filters like an older daemon's fs.files: a case-insensitive
-// substring of the path without a directory's trailing slash, in order.
-func matchFiles(files []string, query string) []string {
-	q := strings.ToLower(query)
-	var out []string
-	for _, f := range files {
-		if strings.Contains(strings.ToLower(strings.TrimSuffix(f, "/")), q) {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 func (m *Model) fileItems(files []string) []compItem {

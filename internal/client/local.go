@@ -30,8 +30,9 @@ func DialLocal(ctx context.Context, address, token, socket string) (*Client, err
 	}
 	// The socket carries plain HTTP; the host name is never resolved.
 	ws, err := upgrade(ctx, "ws://localhost"+proto.WSPath, &websocket.DialOptions{
-		HTTPClient: endpoint.UnixClient(socket),
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+		HTTPClient:   endpoint.UnixClient(socket),
+		HTTPHeader:   http.Header{"Authorization": {"Bearer " + token}},
+		Subprotocols: []string{proto.RPCSubprotocol},
 	})
 	if err != nil {
 		return nil, err

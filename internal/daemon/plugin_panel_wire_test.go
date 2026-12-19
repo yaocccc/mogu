@@ -70,10 +70,9 @@ func TestPluginPanelOverWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(f.agent, "models.json"), []byte(models), 0600))
 	w, other := f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeaturePluginBlocks) && slices.Contains(info.Features, proto.FeaturePluginPanels))
 	b := info.PluginBindings["header.ctx_stat"]
 	require.That(t, b.Command == "context.context" && b.ID != "", b)
-	cmd := proto.PluginRunParams{Name: b.Command, Binding: b.ID, Blocks: true}
+	cmd := proto.PluginRunParams{Name: b.Command, Binding: b.ID}
 	run := func() proto.PluginRunResult {
 		return callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
 	}
@@ -84,7 +83,7 @@ func TestPluginPanelOverWire(t *testing.T) {
 	w.snapshot(i.Session)
 	entries, stats := commands(t, f.root, "get_entries"), commands(t, f.root, "get_session_stats")
 	const prompt = "Review the current project"
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: prompt}, nil)
+	w.turn(i, prompt)
 	live := w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504 && len(s.Items) != 0 && s.Items[len(s.Items)-1].Text == "Fixture prompt completed"
 	})
@@ -100,16 +99,15 @@ func TestPluginPanelOverWire(t *testing.T) {
 		cmd.Session, cmd.BindingEpoch = s.Meta.Session, &s.Meta.BindingEpoch
 		checkPanelBindings(t, w, other, cmd)
 		result := run()
-		require.That(t, result.Open != nil && result.Open.Container == "modal" && result.Open.Title == "Context" && result.Panel == nil && result.Notify == "", result)
-		legacy := callResult[map[string]string](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: cmd.Name, Session: cmd.Session, BindingEpoch: cmd.BindingEpoch})
-		require.That(t, len(legacy) == 1 && strings.Contains(legacy["notify"], "43,520 / 128,000 tokens") && strings.Contains(legacy["notify"], "Read the contents of a file."), legacy)
+		require.That(t, result.Open != nil && result.Open.Container == "modal" && result.Open.Title == "Context" && result.Notify == "", result)
 		tabs := result.Open.Blocks[0].Tabs
 		require.That(t, len(tabs) == 3 && tabs[0].Title == "Overview" && tabs[1].Title == "Tools (3)" && tabs[2].Title == "History", tabs)
 		blocks := tabs[0].Blocks
 		require.That(t, blocks[0].Text == title+" · fixture-model", blocks)
 		require.That(t, blocks[1].Kind == "meter" && blocks[1].Label == "43,520 / 128,000 tokens" && blocks[1].Percent != nil && *blocks[1].Percent == 34, blocks)
 		checkContextFixtureTabs(t, tabs)
-		public := stringify(result) + legacy["notify"]
+		public := stringify(result)
+		require.That(t, strings.Contains(public, "Read the contents of a file."), public)
 		for _, private := range []string{prompt, "project layout", "inspect the project", "Fixture prompt",
 			"search-main", "README.md", "src/main.go", "Directory not found", "Run the test", "TODO", "arguments",
 			"SYSTEM_PRIVATE", "INSTRUCTIONS_PRIVATE", "SKILL_PRIVATE", "PATH_PRIVATE", "SCHEMA_PRIVATE",
@@ -122,7 +120,7 @@ func TestPluginPanelOverWire(t *testing.T) {
 	check(live, "Session context · pi · live")
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	started := starts(t, f.root)
-	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	check(w.snapshot(cold.Session.Session), "Last recorded context · pi · cold")
 	require.That(t, starts(t, f.root) == started, "reading a snapshot must never start Pi")
 }
@@ -190,7 +188,7 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 	w := f.connect(t)
 	i := w.create()
 	w.snapshot(i.Session)
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "Check grants"}, nil)
+	w.turn(i, "Check grants")
 	m := w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504
 	}).Meta
@@ -251,7 +249,7 @@ func TestPluginPanelLegacyProvider(t *testing.T) {
 		stringify(map[string]string{"type": "extension_ui_request", "method": "notify", "message": "pi-ui:rpc:v1:" + reply}))
 	var result proto.PluginRunResult
 	w.mustWait(id, &result)
-	require.That(t, result.Notify == "private-data" && result.Open == nil && result.Panel == nil, result)
+	require.That(t, result.Notify == "private-data" && result.Open == nil, result)
 	after := panelCommands(t, f.root)
 	require.That(t, !slices.Contains(after[len(before):], "prompt") && !slices.Contains(after[len(before):], "get_commands"), after)
 	require.That(t, len(panelResponses(t, f.root)) == 1)
@@ -266,11 +264,11 @@ func TestPluginPanelLegacyProvider(t *testing.T) {
 	}
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	started := starts(t, f.root)
-	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	cmd.Session = cold.Session.Session
 	epoch = w.snapshot(cmd.Session).Meta.BindingEpoch
 	result = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, result.Open == nil && result.Panel == nil && result.Notify == "not_live", result)
+	require.That(t, result.Open == nil && result.Notify == "not_live", result)
 	require.That(t, starts(t, f.root) == started)
 }
 
@@ -390,7 +388,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 			}
 			var result proto.PluginRunResult
 			w.mustWait(id, &result)
-			require.That(t, result.Notify == "unavailable" && result.Open == nil && result.Panel == nil, result)
+			require.That(t, result.Notify == "unavailable" && result.Open == nil, result)
 			if when == "before" {
 				require.That(t, len(panelResponses(t, f.root)) == 0, "request reached another session")
 			}
@@ -420,9 +418,9 @@ func TestPluginPanelInvalidAndLocal(t *testing.T) {
 		require.That(t, r.Notify == want, r)
 	}
 	reload := proto.PluginReloadParams{ID: "demo"}
-	cmd := proto.PluginRunParams{Name: "demo.open", Args: "text", Blocks: true}
+	cmd := proto.PluginRunParams{Name: "demo.open", Args: "text"}
 	r := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, r.Open != nil && r.Open.Title == "Menu" && r.Panel == nil)
+	require.That(t, r.Open != nil && r.Open.Title == "Menu")
 	count("1")
 	// An invalid view staged the counter first, yet fails before commit.
 	for _, args := range []string{"script", "empty", "legacy"} {
@@ -430,7 +428,7 @@ func TestPluginPanelInvalidAndLocal(t *testing.T) {
 		e := w.wait(w.send(proto.MethodPluginsRun, cmd), nil)
 		require.That(t, e != nil && e.Code == proto.CodeBackend, args, e)
 		if args == "legacy" {
-			require.That(t, strings.Contains(e.Message, "ctx:panel") && strings.Contains(e.Message, "ctx:open") && !strings.Contains(e.Message, "private"), e)
+			require.That(t, e.Message == "Lua execution failed", e)
 		} else {
 			require.That(t, e.Message == "invalid display blocks", e)
 		}
@@ -440,7 +438,7 @@ func TestPluginPanelInvalidAndLocal(t *testing.T) {
 	}
 	cmd.Args = "text"
 	r = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, r.Open != nil && r.Open.Title == "Menu" && r.Panel == nil)
+	require.That(t, r.Open != nil && r.Open.Title == "Menu")
 	callResult[proto.PluginList](w, proto.MethodPluginsReload, reload)
 	count("2")
 }

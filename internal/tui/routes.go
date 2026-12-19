@@ -27,37 +27,6 @@ func historyKey(id, file string) string {
 	return ""
 }
 
-func (m *Model) beginNegotiation() bool {
-	m.negotiating = slices.Contains(m.info.Features, proto.FeatureLogicalSessions)
-	return m.negotiating
-}
-func (m *Model) nativeHandoff() bool {
-	return m.routes && slices.Contains(m.info.Features, proto.FeatureNativeHandoff)
-}
-func (m *Model) negotiate() tea.Cmd {
-	f := []string{proto.FeatureLogicalSessions}
-	if slices.Contains(m.info.Features, proto.FeatureModelRoutes) {
-		f = append(f, proto.FeatureModelRoutes)
-	}
-	return m.call(request{method: proto.MethodClientEnableFeatures}, proto.ClientFeatures{Features: f})
-}
-func (m *Model) negotiated(f proto.ClientFeatures) tea.Cmd {
-	m.negotiating = false
-	m.logical = slices.Contains(f.Features, proto.FeatureLogicalSessions)
-	m.routes = m.logical && slices.Contains(f.Features, proto.FeatureModelRoutes)
-	cmds := []tea.Cmd{m.bootRequests()}
-	if m.reattach {
-		m.reattach = false
-		for _, t := range m.tabs {
-			cmds = append(cmds, m.attachTab(t))
-			if m.routes {
-				cmds = append(cmds, m.queryOperations(t, false))
-			}
-		}
-	}
-	return tea.Batch(cmds...)
-}
-
 const (
 	actInspectReceipt = "inspect-receipt"
 	actCreateCheck    = "create-check"
@@ -217,13 +186,10 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	meta := t.meta()
 	id, level := meta.SelectedRoute, meta.SelectedThinking
 	if t.session == "" && t.logicalID == "" {
-		id, level = t.draftRoute, t.staged.thinking
-		if id == "" && t.staged.model.ID != "" {
-			return proto.ModelRoute{}, level
-		} // A legacy provider/model pair cannot authenticate an instance.
+		id, level = t.draftRoute, t.draftThinking
 		if id == "" {
 			// A partial preview can contain only a different instance.
-			// Current is a legacy Pi hint, not authority to replace a default.
+			// Current is a primary Pi hint, not authority to replace a default.
 			if pv := m.previews[t.cwd]; pv != nil {
 				id = pv.DefaultRoute
 			}
@@ -233,7 +199,7 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 		// Imported sessions may have no Mogu selection. Only a unique route
 		// on the original instance can inherit the recorded native model.
 		var match proto.ModelRoute
-		if meta.Source == "" || meta.Source == "mixed" || meta.Model.ID == "" || meta.Model.Provider == "" {
+		if meta.Source == "" || meta.Model.ID == "" || meta.Model.Provider == "" {
 			return match, ""
 		}
 		for _, r := range rows {
@@ -287,9 +253,6 @@ func backendName(r proto.ModelRoute) string {
 // The footer follows the next selection, not the writer of the current turn.
 // A single backend is not named: every model belongs to it.
 func (m *Model) footerBackend(t *tab) string {
-	if !m.routes {
-		return ""
-	}
 	r, _ := m.selectedRoute(t)
 	filters := m.backendFilters(t)
 	if r.RouteID == "" || r.BackendID == "" || len(filters) == 0 {
@@ -306,9 +269,6 @@ func (m *Model) footerBackend(t *tab) string {
 // Display names can collide (including after terminal sanitization). The key
 // used for filtering and selecting always remains the original wire identity.
 func (m *Model) backendFilters(t *tab) []pickerFilter {
-	if !m.routes {
-		return nil
-	}
 	filters := backendChoices(m.routeRows(t), nil)
 	if len(filters) < 2 {
 		return nil
@@ -363,7 +323,7 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 		if len(filters) > 0 && t.footer.backend != "" && t.footer.backend != r.BackendID {
 			continue
 		}
-		o := footerOption{label: line(r.Model), model: routeModel(r), route: r.RouteID, selected: selected.RouteID == r.RouteID, disabled: !r.Available}
+		o := footerOption{label: line(r.Model), route: r.RouteID, selected: selected.RouteID == r.RouteID, disabled: !r.Available}
 		if counts[routeLabelKey(r)] > 1 {
 			o.label += " · " + line(r.Provider)
 		}
@@ -413,55 +373,45 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 			return nil
 		}
 		t.draftRoute = id
-		t.staged = staged{thinking: level}
+		t.draftThinking = level
 		m.notice(line(r.BackendName) + " · " + line(r.Model))
 		if explicit {
 			m.rememberThinking(m.thinkingKey(r), level)
 		}
 		return nil
 	}
-	if !t.ready || t.footer.setting {
+	if !t.ready {
 		return nil
 	}
-	if m.nativeHandoff() {
-		t.localRoute, t.localThinking = id, level
-		if explicit {
-			m.rememberThinking(m.thinkingKey(r), level)
-		}
-		return nil
-	}
-	t.localRoute, t.localThinking = "", ""
-	v := t.meta().SelectionVersion
-	t.footer.setting = true
-	req := request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: actFooter}
+	t.localRoute, t.localThinking = id, level
 	if explicit {
-		req.thinkingKey, req.thinking = m.thinkingKey(r), level
+		m.rememberThinking(m.thinkingKey(r), level)
 	}
-	return m.call(req, proto.SelectRouteParams{Session: t.session, RouteID: id, Thinking: level, ExpectedSelectionVersion: &v})
+	return nil
 }
 
 // Derive the hint from this tab's next route so it disappears on a switch
 // back or when the tab follows the destination receipt.
 func (m *Model) handoffHint(t *tab) string {
-	if !m.routes || !t.ready || t.session == "" {
+	if !t.ready || t.session == "" {
 		return ""
 	}
 	meta := t.meta()
 	rows := m.routeRows(t)
-	source := meta.Source
-	if source == "mixed" {
-		active, _ := routeByID(rows, meta.ActiveRoute)
-		source = active.BackendID
-	}
 	next, ok := routeByID(rows, meta.SelectedRoute)
-	if !ok || !next.Available || source == "" || next.BackendID == "" || next.BackendID == source {
+	if !ok || !next.Available || meta.Source == "" || next.BackendID == "" || next.BackendID == meta.Source {
 		return ""
 	}
 	target := line(next.BackendID)
-	if !m.nativeHandoff() {
-		return m.tr("Next send may share a history excerpt with ", "下次发送可能会把历史节选交给 ") + target
-	}
 	return m.tr("Next send → ", "下次发送 → ") + target + m.tr(" · New session with history excerpt · Reconnecting won't follow the queued handoff", " · 新建会话并带上历史节选 · 重连后不跟随原排队交接")
+}
+
+func nextThinking(levels []string, current string) string {
+	return levels[(slices.Index(levels, current)+1)%len(levels)]
+}
+
+func (m *Model) noModelsHint() string {
+	return m.tr("No usable models · run mogud doctor on the daemon host to check Pi or Codex", "没有可用模型 · 请在 daemon 主机上运行 mogud doctor 检查 Pi 或 Codex")
 }
 
 func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
@@ -499,17 +449,15 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
 	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
-	if m.nativeHandoff() {
-		p.LocalRoute = true
-		_, p.Thinking = m.selectedRoute(t)
-	}
+	p.LocalRoute = true
+	_, p.Thinking = m.selectedRoute(t)
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
 }
 func inputRejectedBeforeWrite(e *proto.Error) bool {
 	if e.Code == proto.CodeUnavailable {
 		switch e.Reason {
-		case "history_checkpoint_unverified", "logical_session_required", "negotiation_required",
-			"unverified_identity", "not_legacy_pi", "cwd_changed", "read_only":
+		case "history_checkpoint_unverified", "logical_session_required",
+			"unverified_identity", "not_primary_pi", "cwd_changed", "read_only":
 			return true
 		}
 	}
@@ -688,7 +636,7 @@ var unsentReasons = map[string]text{
 }
 
 func (m *Model) unsentWarning(t *tab, reason string) string {
-	if reason == "unsupported_thinking" && t != nil && m.routes {
+	if reason == "unsupported_thinking" && t != nil {
 		t.footer.invalidateModels()
 		t.footer.refresh = true
 	}
@@ -753,7 +701,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			t.operations[s.OperationID] = s
 		}
 	}
-	if !m.nativeHandoff() || s.TargetLogicalID == "" || s.TargetLogicalID == s.LogicalID {
+	if s.TargetLogicalID == "" || s.TargetLogicalID == s.LogicalID {
 		return nil
 	}
 	if t.switchOp == s.OperationID && (unsent || delivered || s.State == "acknowledged") {
@@ -777,12 +725,9 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 }
 func (m *Model) canSelectUnbound(t *tab) bool {
 	s := t.snapshot.Meta
-	return m.routes && t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Owner == "" && s.Availability == "available"
+	return t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Availability == "available"
 }
 
-// A file-backed, unsegmented Pi binding has the legacy steer/followUp
-// capabilities. For other bindings the wire does not certify followUp or
-// steer; use next rather than guessing a capability from an instance label.
 func routedIntent(t *tab, follow bool) string {
 	s := t.meta()
 	// Advertised steering and follow-up capabilities concern the active
@@ -790,53 +735,21 @@ func routedIntent(t *tab, follow bool) string {
 	if t.localRoute != "" && (s.ActiveRoute != t.localRoute || t.localThinking != t.snapshot.Meta.SelectedThinking) {
 		return "next"
 	}
-	if s.Intents != nil {
-		intent := "next"
-		if follow {
-			intent = "followUp"
-		} else if s.Busy {
-			intent = "steer"
-		}
-		if slices.Contains(s.Intents, intent) {
-			return intent
-		}
-		if slices.Contains(s.Intents, "next") {
-			return "next"
-		}
-		return ""
-	}
-	if !s.Busy || s.SwitchState != "" || s.QueuePaused || s.SelectedRoute == "" || s.ActiveRoute != s.SelectedRoute || s.Source == "" || s.File == "" {
-		return "next"
-	}
-	levelMatches := s.SelectedThinking == s.Thinking
-	for _, o := range s.PendingOperations {
-		o = t.pendingStatus(o)
-		if o.State == "queued" {
-			return "next"
-		}
-		if o.State == "accepted" && o.RouteID == s.ActiveRoute {
-			if o.Thinking != s.SelectedThinking {
-				return "next"
-			}
-			levelMatches = true
-		}
-	}
-	if !levelMatches {
-		return "next"
-	}
-	for _, o := range t.operations {
-		if o.State == "queued" {
-			return "next"
-		}
-	}
-	if slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" }) {
-		return "next"
-	}
+	intent := "next"
 	if follow {
-		return "followUp"
+		intent = "followUp"
+	} else if s.Busy {
+		intent = "steer"
 	}
-	return "steer"
+	if slices.Contains(s.Intents, intent) {
+		return intent
+	}
+	if s.Intents == nil || slices.Contains(s.Intents, "next") {
+		return "next"
+	}
+	return ""
 }
+
 func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	if t.creationID != "" {
 		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
@@ -844,10 +757,6 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	}
 	if t.meta().Availability != "" && t.meta().Availability != "available" {
 		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
-		return false
-	}
-	if t.footer.setting {
-		m.warn(m.tr("Waiting for route settings · draft kept", "正在等待路由设置 · 草稿已保留"))
 		return false
 	}
 	// The directory describes choices and capabilities, not write permission
@@ -907,7 +816,7 @@ func (m *Model) pendingAction(t *tab) string {
 }
 
 func (m *Model) remotePendingAction(t *tab) string {
-	if !m.routes || m.conn == nil || t == nil {
+	if m.conn == nil || t == nil {
 		return ""
 	}
 	if t.creationID != "" && !t.creating {

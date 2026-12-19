@@ -39,6 +39,7 @@ type watchMsg struct {
 	projects *proto.ProjectsResult
 	sidebar  bool
 	refused  bool
+	mismatch bool
 }
 
 func (m *Model) stopWatch(key string) {
@@ -89,25 +90,19 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		ctx, done := context.WithTimeout(life, 10*time.Second)
 		defer done()
 		c, info, err := dial(ctx)
-		if info.Protocol != 0 && info.Protocol != proto.Version {
+		// A dialer can return the incompatible version along with an error.
+		// Only a failed dial can have no version to check.
+		if errors.Is(err, client.ErrDaemonProtocol) || (err == nil || info.Protocol != 0) && info.Protocol != proto.Version {
 			if c != nil {
 				c.Close()
 			}
-			return watchMsg{watch: w, info: info}
+			return watchMsg{watch: w, mismatch: true}
 		}
 		if err != nil {
 			return watchMsg{watch: w, refused: !it.local && (errors.Is(err, client.ErrUnauthorized) || errors.Is(err, client.ErrNotPaired))}
 		}
 		skew := daemonSkew(info)
 		context.AfterFunc(life, c.Close)
-		// Without negotiation, the daemon only advertises legacy Pi files.
-		var enabled proto.ClientFeatures
-		if slices.Contains(info.Features, proto.FeatureLogicalSessions) {
-			features := proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions}}
-			if c.Call(ctx, proto.MethodClientEnableFeatures, features, &enabled) != nil {
-				return watchMsg{watch: w}
-			}
-		}
 		// Use wire order, not wakeup order: discard broadcasts from before
 		// the initial list response, never ones which followed it.
 		if c.Ordered(ctx, proto.MethodSessionsLive, nil, proto.MethodSessionsLive) != nil {
@@ -115,13 +110,10 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		}
 		v := watchNext(w, c, info, true, "")
 		v.skew = skew
-		if restore && v.conn != nil && slices.Contains(enabled.Features, proto.FeatureLogicalSessions) {
+		if restore && v.conn != nil {
 			v.cache = config.ActiveSessions(it.key)
-			if len(v.cache) > 0 {
-				v.listed.Total = -1
-				if c.Call(ctx, proto.MethodSessionsList, activeQuery(v.cache), &v.listed) != nil {
-					v.listed.Total = -1
-				}
+			if len(v.cache) > 0 && c.Call(ctx, proto.MethodSessionsList, activeQuery(v.cache), &v.listed) != nil {
+				v.listed = proto.SessionsListResult{}
 			}
 		}
 		return v
@@ -133,7 +125,7 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 		data := msg.Data
 		// Sidebar updates belong to the handshake snapshot, not the live
 		// list. Keep updates that arrived while that list was in flight.
-		if msg.Event == proto.EventPluginSidebarChanged && slices.Contains(info.Features, proto.FeaturePlugins) {
+		if msg.Event == proto.EventPluginSidebarChanged {
 			var v proto.PluginSidebar
 			if json.Unmarshal(data, &v) == nil {
 				info.PluginSidebar, info.PluginFooter = v.Items, v.Footer
@@ -179,10 +171,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		return nil
 	}
 	switch {
-	case v.refused || v.info.Protocol != 0 && v.info.Protocol != proto.Version:
+	case v.refused || v.mismatch:
 		// A refusal is unauthenticated. Stop retrying, but retain the credential.
 		m.stopWatch(key)
-		m.watches[key] = &daemonWatch{item: w.item, refused: v.refused, incompatible: !v.refused}
+		m.watches[key] = &daemonWatch{item: w.item, refused: v.refused, incompatible: v.mismatch}
 		return nil
 	case v.conn == nil:
 		return m.startWatch(w.item, min(15*time.Second, max(time.Second, 2*w.retry)))
@@ -195,7 +187,6 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 			s.url = v.conn.URL()
 		}
 		// A previously visited host keeps its last foreground identity.
-		s.info.Features = v.info.Features
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	}
 	w.online, w.retry = true, 0
@@ -319,7 +310,7 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 		return nil
 	}
 	m.forgetActive(s.key, t)
-	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), s.cards[t].status)
+	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, ""), t.session), s.cards[t].status)
 	delete(s.cards, t)
 	s.tabs = slices.Delete(s.tabs, i, i+1)
 	if s.cur == t {
@@ -344,7 +335,7 @@ func rememberClosed(closed *map[string]string, key, status string) {
 }
 
 func liveKey(r proto.SessionInfo) string {
-	return cmp.Or(historyKey(r.LogicalID, r.File), r.Session)
+	return cmp.Or(historyKey(r.LogicalID, ""), r.Session)
 }
 
 func pruneClosed(closed map[string]string, live []proto.SessionInfo, same bool) {
@@ -352,7 +343,7 @@ func pruneClosed(closed map[string]string, live []proto.SessionInfo, same bool) 
 		return
 	}
 	if same {
-		// A closed fileless row can gain a stable ID during the same run.
+		// A closed handle can gain a stable ID during the same run.
 		for _, r := range live {
 			if status := closed[r.Session]; status != "" {
 				closed[liveKey(r)] = status

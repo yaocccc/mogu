@@ -24,12 +24,10 @@ func (m *Model) settingGroups() []option {
 	groups := []option{
 		{value: "appearance", label: m.tr("Appearance", "外观")},
 		{value: "dashboard", label: m.tr("Dashboard", "首页")},
+		{value: "quota", label: m.tr("Quota", "额度")},
 		{value: "terminal", label: m.tr("Terminal", "终端")},
 		{value: "plugins", label: m.tr("Plugins", "插件")},
 		{value: "connection", label: m.tr("Connection", "连接")},
-	}
-	if m.hasUsageSettings() {
-		groups = slices.Insert(groups, 2, option{value: "quota", label: m.tr("Quota", "额度")})
 	}
 	return groups
 }
@@ -56,9 +54,6 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 	m.settleThemePreview()
 	p.options, p.stash, p.selected, p.top = nil, nil, 0, 0
 	p.choose, p.cancel, p.move, p.extra = nil, nil, nil, nil
-	if group == "quota" && !m.hasUsageSettings() {
-		group = "plugins" // legacy daemons expose quota as a plugin
-	}
 	p.settings.group = group
 	switch group {
 	case "quota":

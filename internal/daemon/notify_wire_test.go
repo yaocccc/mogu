@@ -242,15 +242,11 @@ func TestNotifyPiDialog(t *testing.T) {
 	events.quiet(t)
 }
 
-func TestNotifyPiLegacyPrompt(t *testing.T) {
+func TestNotifyPiHandledThenRedacted(t *testing.T) {
 	e, events := notifyFixture(t)
-	w := e.connect(t)
-	m := w.create()
-	prompt := func(text string) {
-		w.call("session.prompt", proto.PromptParams{Session: m.Session, Text: text}, nil)
-	}
-	prompt("/fixture-handled")
-	prompt("check token=supersecret")
+	m := e.newEdgeSession(e.pi, "pi-create")
+	e.submitCompleted(t, m.Session, e.pi, "handled", "/fixture-handled", m.SelectionVersion)
+	e.submit(m.Session, e.pi, "check", "check token=supersecret", m.SelectionVersion, "accepted")
 	v := events.next(t, "turn.completed")
 	require.That(t, v.Turn != nil && strings.HasPrefix(v.Turn.Input, "check ") && !strings.Contains(v.Turn.Input, "supersecret") && v.Turn.Output == "Fixture prompt completed", v)
 	events.quiet(t)

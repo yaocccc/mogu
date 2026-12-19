@@ -30,14 +30,15 @@ func pluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, st
 	t.Helper()
 	s := &Server{ctx: t.Context()}
 	p := &peer{ctx: t.Context()}
-	h := &handle{s: s, id: "h", file: "private.jsonl", phase: proto.PhaseCold, jobs: make(chan func()),
+	h := &handle{s: s, id: "h", phase: proto.PhaseCold, jobs: make(chan func()),
 		subs: map[*peer]*transcriptWindow{p: {}}}
 	s.handles = map[string]*handle{h.id: h}
 	// Cold previews adopt the validated header after loading the branch.
 	require.NoError(t, h.state.LoadEntries([]byte(contextEntries)))
-	h.state.ID, h.state.File = "native", h.file
+	h.state.ID = "native"
+	bindTestPiHistory(t, h)
 	h.snapshot.Revision = 1
-	h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, NativeID: h.state.ID, File: h.file, Phase: h.phase, SelectedRoute: "codex"}
+	h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, NativeID: h.state.ID, File: h.file, Phase: h.phase, SelectedRoute: "codex"}
 	h.snapshot.Items = h.state.Items
 	read := s.pluginReader(p, proto.PluginRunParams{Session: h.id, BindingEpoch: new(uint64)})
 	return h, func(source plugin.SnapshotSource, want string, change func()) json.RawMessage {
@@ -67,9 +68,7 @@ func pluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, st
 
 func TestPluginSessionContextColdPrefix(t *testing.T) {
 	h, read := pluginContextFixture(t)
-	h.s.cfg.AgentDir = t.TempDir()
-	path := filepath.Join(t.TempDir(), "preview.jsonl")
-	h.file, h.state.File, h.snapshot.Meta.File = path, path, path
+	path := h.file
 	const body = `{"type":"session","id":"native"}
 {"type":"message","id":"u","message":{"role":"user","content":"saved"}}
 `
@@ -89,7 +88,7 @@ func TestPluginSessionContext(t *testing.T) {
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
 			h.phase, h.snapshot.Meta.Phase, h.client = phase, phase, new(rpc.Client)
-			state := []byte(`{"sessionId":"native","sessionFile":"private.jsonl"}`)
+			state := marshal(map[string]string{"sessionId": "native", "sessionFile": h.file})
 			fresh, err := h.state.SnapshotPreparation().Prepare(state, []byte(strings.Replace(contextEntries, "Search files", "New search", 1)), nil)
 			require.NoError(t, err)
 			h.state.ApplySnapshot(fresh)
@@ -115,11 +114,15 @@ func livePluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource
 	t.Helper()
 	h, read := pluginContextFixture(t)
 	for p := range h.subs {
-		p.out, h.subs[p] = make(chan outgoing, 32), nil
+		p.out = make(chan outgoing, 32)
+		h.subscribeTestPeer(p, proto.SessionRef{})
 	}
 	h.phase, h.client = proto.PhaseLive, new(rpc.Client)
 	// Hold the query slots: events can request reads but never use the stub client.
 	h.refreshing, h.ctxStats.client = 1, h.client
+	// The fixture inserts an event between the two snapshot captures.
+	// Keep unrelated route checks off that same mailbox.
+	h.routes.presentation.loading = true
 	h.publish()
 	return h, read
 }

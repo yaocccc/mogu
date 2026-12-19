@@ -367,16 +367,16 @@ func TestPluginPanelNarrowScroll(t *testing.T) {
 	mustContain(t, m, "Summary")
 }
 
-func TestPluginsRunPanelNegotiation(t *testing.T) {
+func TestPluginsRunViewSessionBinding(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		feature, live bool
-		epoch         uint64
-		cold          bool // a Codex session without a Pi writer
+		name  string
+		live  bool
+		epoch uint64
+		cold  bool // a Codex session without a Pi writer
 	}{
-		{"legacy", false, true, 1, false}, {"draft", true, false, 0, false},
-		{"zero", true, true, 0, false}, {"bound", true, true, 9, false},
-		{"cold codex", true, true, 0, true},
+		{"draft", false, 0, false},
+		{"zero", true, 0, false}, {"bound", true, 9, false},
+		{"cold codex", true, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -388,37 +388,29 @@ func TestPluginsRunPanelNegotiation(t *testing.T) {
 						meta.Source, meta.Phase = "codex", proto.PhaseCold
 					}
 				})
+				if tc.cold {
+					var preview proto.ModelsPreviewParams
+					viewRequest(t, d, proto.MethodModelsPreview, &preview)
+					require.That(t, preview.Cwd == m.cur.cwd, preview)
+				} else if tc.epoch != 0 {
+					expectPanelModels(t, d, "a")
+				}
 			}
-			info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.show"}}
-			if tc.feature {
-				info.Features = append(info.Features, proto.FeaturePluginPanels)
-			}
-			m.setInfo(info)
+			m.setInfo(proto.DaemonInfo{PluginCommands: []string{"example.show"}})
 			d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-				doc := &proto.PluginPanel{Title: "Old", Tabs: []proto.PluginPanelTab{{
-					Title: "Legacy", Blocks: []proto.PluginPanelBlock{{Kind: "text", Text: "Summary"}},
-					Items: []proto.PluginPanelItem{{Title: "Row", Value: "123", Detail: []proto.PluginPanelBlock{
-						{Kind: "table", Rows: [][]string{{"X", "Y"}}},
-					}}},
-				}}}
-				return proto.PluginRunResult{Panel: doc, Editor: "draft", Notify: "done"}, nil
+				return proto.PluginRunResult{Open: samplePluginView(), Editor: "draft", Notify: "done"}, nil
 			})
 			m.cur.editor.SetValue("/show arg")
 			press(t, m, key(tea.KeyEnter))
 			var params proto.PluginRunParams
-			f := expect(t, d, proto.MethodPluginsRun, &params)
-			require.That(t, !params.Blocks && params.Binding == "" && params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
-			if tc.live && tc.feature {
+			f := viewRequest(t, d, proto.MethodPluginsRun, &params)
+			require.That(t, params.Binding == "" && params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
+			if tc.live {
 				require.That(t, params.Session == "a" && params.BindingEpoch != nil && *params.BindingEpoch == tc.epoch, string(f.Params))
 			} else {
 				require.That(t, !strings.Contains(string(f.Params), "session") && !strings.Contains(string(f.Params), "bindingEpoch"), string(f.Params))
 			}
-			if tc.feature {
-				mustContain(t, m, "Summary", "Row 123", "X | Y")
-				mustNotContain(t, m, "▎ Row", "/ search", "/ 搜索")
-			} else {
-				require.That(t, m.top() == nil)
-			}
+			mustContain(t, m, "Summary", "First", "123")
 		})
 	}
 }
@@ -427,7 +419,6 @@ func TestPluginsRunPanelOwnership(t *testing.T) {
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "a")
 	other := m.addTab("/other")
-	m.info.Features = append(m.info.Features, proto.FeaturePluginBlocks)
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 		return proto.PluginRunResult{Open: samplePluginView()}, nil
 	})
@@ -438,39 +429,48 @@ func TestPluginsRunPanelOwnership(t *testing.T) {
 	late := run()
 	m.activate(other)
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil, "panel opened on a different tab")
 	m.activate(origin)
 	late = run()
 	m.activate(other)
 	m.activate(origin)
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil, "panel survived a tab switch")
 	late = run()
 	origin.session = "different"
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil, "accepted wrong session")
 	origin.session = "a"
 	late = run()
 	p := m.prompt("", "Prompt", "", "", nil)
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == p && len(m.modals) == 1, "displaced popup")
 	m.pop(p)
 	late = run()
 	origin.editor.SetValue("new draft")
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil && origin.editor.Value() == "new draft", "displaced typing")
 	late = run()
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
+	expectPanelModels(t, d, "a")
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil, "accepted stale binding")
 	approval := proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?"}
 	late = run()
 	withDialogs(t, m, "a", approval)
 	drain(t, m, late)
+	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.top() == nil && origin.ask != nil, "displaced approval")
 	withDialogs(t, m, "a")
 	open := func() {
 		drain(t, m, run())
+		viewRequest(t, d, proto.MethodPluginsRun, nil)
 		mustContain(t, m, "Summary")
 	}
 	open()
@@ -483,6 +483,7 @@ func TestPluginsRunPanelOwnership(t *testing.T) {
 	m.activate(origin)
 	open()
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
+	expectPanelModels(t, d, "a")
 	require.That(t, m.top() == nil, "panel remained open across rebind")
 	open()
 	origin.editor.SetValue("keep this draft")

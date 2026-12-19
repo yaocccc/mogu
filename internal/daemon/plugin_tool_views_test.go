@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -62,28 +61,24 @@ func TestPluginToolViews(t *testing.T) {
 	entries := list()
 	require.That(t, slices.Equal(entries[0].ToolViews, []string{"pi:review"}) && slices.Equal(entries[1].ToolViews, []string{"pi:review", "codex:review"}), entries)
 	entries[0].ToolViews[0] = "changed"
-	legacy := []string{
+	for _, bad := range []string{
 		`m.tools.view{driver={"pi"}, tool="other", card={title="old"}}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, detail={}}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, genericDetail=true}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, usage={}}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, subsession={}}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={blocks={{kind="list",each="details.jobs",row={open={subsession={ref=".ref"}}}}}}}`,
-	}
-	for _, bad := range append(legacy,
 		`m.tools.usage{driver={"pi"}, tool="other", each="arguments.jobs", index=".id", live={input=".count",output=".output",turns=".turns"}}`,
 		`m.tools.transcript{driver={"codex"}, tool="other", each="details.jobs", index=".id", ref=".ref", rpc="other.transcript"}`,
 		`m.tools.transcript{driver={"pi"}, tool="other", each="details.jobs", index=".id", ref=".ref", rpc="other.command"}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title={path="private.secret"}}}`,
 		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, unknown=true}`,
 		`m.tools.register{driver={"pi","codex"}, tool="other", card={title="X"}}; m.tools.register{driver={"codex"}, tool="other", card={title="Y"}}`,
-	) {
+	} {
 		write("alpha.lua", `return {id="alpha", description="Test", onLoad=function(m) `+bad+` end}`)
 		err := m.ReloadOne("alpha")
 		require.That(t, err != nil && views.Load() == old, "failed reload replaced registry")
-		if slices.Contains(legacy, bad) {
-			require.That(t, strings.Contains(err.Error(), "tools.register") && strings.Contains(err.Error(), "tools.usage") && strings.Contains(err.Error(), "tools.transcript"), err)
-		}
+		require.That(t, err.Error() == "onLoad failed", err)
 		info := proto.PluginInfo(list()[0])
 		require.That(t, info.Active && info.LoadError == "setup" && slices.Equal(info.ToolViews, []string{"pi:review"}), info)
 	}

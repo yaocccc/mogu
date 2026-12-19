@@ -50,7 +50,7 @@ func TestPluginBindingOverWire(t *testing.T) {
 	}
 	first := registry("a.show", false)
 	run := func(name, id string) proto.PluginRunParams {
-		return proto.PluginRunParams{Name: name, Binding: id, Blocks: true}
+		return proto.PluginRunParams{Name: name, Binding: id}
 	}
 	// A malformed host activation must never fall through to a slash command.
 	for _, bad := range []any{"", nil, 3} {
@@ -70,7 +70,7 @@ func TestPluginBindingOverWire(t *testing.T) {
 	count("a", "0")
 	count("z", "0")
 	result := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, run(first.Command, first.ID))
-	require.That(t, result.Open != nil && result.Open.Container == "inspector" && result.Open.Blocks[0].Text == "1" && result.Panel == nil, result)
+	require.That(t, result.Open != nil && result.Open.Container == "inspector" && result.Open.Blocks[0].Text == "1", result)
 	reload := proto.PluginReloadParams{ID: "a"}
 	write("a", `m.bind("header.ctx_stat",{command="other"})`)
 	w.fails(proto.CodeBackend, proto.MethodPluginsReload, reload)

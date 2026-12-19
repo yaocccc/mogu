@@ -14,7 +14,6 @@ import (
 func TestHistoryRefreshChild(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
 	child := childTool()
 	child.Running, child.HasResult, child.ToolID = true, false, "batch"
 	child.Freeze()
@@ -83,7 +82,7 @@ func TestHistoryRefreshChild(t *testing.T) {
 }
 
 func TestHistoryRefreshIsolation(t *testing.T) {
-	for _, mode := range []string{"first", "empty ID", "other ID", "other index", "other tool", "other role", "segment", "completed", "failed", "binding", "session", "switch", "disconnect", "generation", "timeout"} {
+	for _, mode := range []string{"first", "empty ID", "other ID", "other index", "other tool", "other role", "source", "completed", "failed", "binding", "session", "switch", "disconnect", "generation", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			m, _ := modelFixture(t)
 			tb := m.cur
@@ -110,8 +109,8 @@ func TestHistoryRefreshIsolation(t *testing.T) {
 				stub.ToolName = "bash"
 			case "other role":
 				stub.Role = "assistant"
-			case "segment":
-				stub.SegmentID = "other"
+			case "source":
+				stub.Source = "other"
 			case "completed":
 				stub.Running = false
 			case "failed":

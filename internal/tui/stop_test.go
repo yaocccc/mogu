@@ -14,19 +14,17 @@ import (
 func TestStopRequestFrames(t *testing.T) {
 	for _, tc := range []struct {
 		name, pending, local, wantOp string
-		routes                       bool
 		epoch                        uint64
 	}{
-		{"snapshot", "a", "", "a", true, 4},
-		{"receipt", "", "a", "a", true, 0},
-		{"same operation", "a", "a", "a", true, 4},
-		{"ambiguous", "a", "b", "", true, 4},
-		{"legacy", "a", "a", "", false, 4},
+		{"snapshot", "a", "", "a", 4},
+		{"receipt", "", "a", "a", 0},
+		{"same operation", "a", "a", "a", 4},
+		{"ambiguous", "a", "b", "", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			x := m.cur
-			m.routes, x.session, x.snapshot.Meta.BindingEpoch = tc.routes, "h", tc.epoch
+			x.session, x.snapshot.Meta.BindingEpoch = "h", tc.epoch
 			x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", State: "queued"}}
 			if tc.pending != "" {
 				x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: tc.pending, State: "accepted"})
@@ -40,7 +38,7 @@ func TestStopRequestFrames(t *testing.T) {
 				var p map[string]any
 				require.NoError(t, json.Unmarshal(f.Params, &p))
 				require.That(t, p["session"] == "h", p)
-				if epoch, ok := p["bindingEpoch"]; ok != (tc.routes && tc.epoch != 0) || ok && epoch != float64(tc.epoch) {
+				if epoch, ok := p["bindingEpoch"]; ok != (tc.epoch != 0) || ok && epoch != float64(tc.epoch) {
 					t.Fatal(p)
 				}
 				want := tc.wantOp
@@ -62,7 +60,7 @@ func TestStaleStopLeavesInputAlone(t *testing.T) {
 	} {
 		for lang, want := range map[i18n.Language]string{i18n.English: "Run changed; nothing was stopped", i18n.Chinese: "运行已变化，未停止任何内容"} {
 			m, d := modelFixture(t)
-			m.opts.Theme.Language, m.routes, m.cur.session = lang, true, "h"
+			m.opts.Theme.Language, m.cur.session = lang, "h"
 			m.cur.editor.SetValue("draft")
 			m.cur.operations = map[string]proto.OperationStatus{"q": {State: "queued"}}
 			d.on(tc.method, func(proto.Frame) (any, *proto.Error) {

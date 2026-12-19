@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -30,7 +34,7 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			h.snapshot.Items = append(h.snapshot.Items, v)
 		}
 		for before := len(h.snapshot.Items); before > 0; {
-			p := h.historyPage(before, budget, &transcriptWindow{})
+			p := h.historyPage(before, budget, &transcriptWindow{budget: budget})
 			require.Thatf(t, p.Revision == 8 && p.ItemBase >= 0 && p.ItemBase < before && p.ItemBase+len(p.Items) == before && len(p.Items) <= limit && len(marshal(p.Items)) <= budget,
 				"budget %d, bad page at %d", budget, before)
 			for i, v := range p.Items {
@@ -70,11 +74,57 @@ func receiveWindowPatch(t *testing.T, p *peer) proto.Patch {
 	return patch
 }
 
+// Bind direct Pi readers through the same file identity and catalog lookup as
+// an opened history, without starting a writer.
+func bindTestPiHistory(t *testing.T, h *handle) {
+	t.Helper()
+	s := h.s
+	if s.ctx == nil {
+		s.ctx = t.Context()
+	}
+	s.cfg.AgentDir = t.TempDir()
+	d, err := pi.New(pi.Config{AgentDir: s.cfg.AgentDir})
+	require.NoError(t, err)
+	s.backends, err = driver.NewRegistry(driver.Instance{ID: "instance", Kind: "pi", Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	index, err := catalog.Open("")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		h.ops.Wait()
+		index.Close()
+	})
+	s.index = index
+	if h.state.Cwd == "" {
+		h.state.Cwd = t.TempDir()
+	}
+	if h.state.ID == "" {
+		h.state.ID = "s"
+	}
+	h.file = filepath.Join(s.cfg.AgentDir, "sessions", "test.jsonl")
+	h.state.File = h.file
+	require.NoError(t, os.MkdirAll(filepath.Dir(h.file), 0700))
+	header := marshal(map[string]string{"type": "session", "id": h.state.ID, "cwd": h.state.Cwd})
+	require.NoError(t, os.WriteFile(h.file, append(header, '\n'), 0600))
+	h.selected, err = os.Stat(h.file)
+	require.NoError(t, err)
+	row, _, err := s.fileMember(t.Context(), h.file, true)
+	require.NoError(t, err)
+	h.logicalID = row.ID
+}
+
 func (h *handle) attachTestWindow(budget int, lazy bool) (*peer, proto.Snapshot) {
 	p := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
+	return p, h.subscribeTestPeer(p, proto.SessionRef{MaxBytes: budget, LazyToolDetails: lazy})
+}
+
+func (h *handle) subscribeTestPeer(p *peer, opts proto.SessionRef) proto.Snapshot {
+	if h.subs == nil {
+		h.subs = make(map[*peer]*transcriptWindow)
+	}
 	snap := h.snapshot
-	h.subs[p] = h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: budget, LazyToolDetails: lazy})
-	return p, snap
+	snap.Meta = h.subscriptionMeta(p)
+	h.subs[p] = h.subscribeWindow(&snap, opts)
+	return snap
 }
 
 func (h *handle) publishTestWindow(p proto.Patch, next []view.Item) {
@@ -115,9 +165,9 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 		{ID: "tail", Role: "assistant", Text: strings.Repeat("t", 800)},
 	}
 	h := handle{snapshot: proto.Snapshot{Revision: 2, Items: items}}
-	h.routes.dialogs = map[string]*routeDialog{"private": {}}
+	h.creation = &piCreation{}
 	patch := proto.Patch{Session: "test", Revision: 2,
-		Meta:   &proto.SessionMeta{Dialogs: []proto.Dialog{{ID: "private"}}},
+		Meta:   &proto.SessionMeta{Intents: []string{"next"}, Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 1}}},
 		Deltas: []proto.ItemDelta{{Index: 0, ID: "stream", Text: "!"}},
 		Items:  &proto.ItemsPatch{Start: 1, Items: items[1:]},
 	}
@@ -129,19 +179,18 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 		{budget: defaultHistoryBytes, lazyToolDetails: true, fullTailEnd: 1, fullTailID: "stream"},
 		{budget: minHistoryBytes, lazyToolDetails: true},
 	} {
-		for _, native := range []bool{true, false} {
-			for range 2 {
-				p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
-				p.logical.Store(native)
-				p.routes.Store(native)
-				w := window
-				w.chunk = []byte("previous revision")
-				subs[p] = &w
-				single := window
-				h.subs = map[*peer]*transcriptWindow{p: &single}
-				h.emitPatch(patch)
-				want[p] = (<-p.out).data
+		for range 4 {
+			p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
+			if h.creation.creator == nil {
+				h.creation.creator = p
 			}
+			w := window
+			w.chunk = []byte("previous revision")
+			subs[p] = &w
+			single := window
+			h.subs = map[*peer]*transcriptWindow{p: &single}
+			h.emitPatch(patch)
+			want[p] = (<-p.out).data
 		}
 	}
 	h.subs = subs
@@ -156,11 +205,10 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 	}
 }
 
-func TestWindowPatchSizeAndLegacySubscriber(t *testing.T) {
+func TestWindowPatchSizeAndDefaultSubscriber(t *testing.T) {
 	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "a", Role: "assistant"}}}, subs: map[*peer]*transcriptWindow{}}
 	w, _ := h.attachTestWindow(minHistoryBytes, false)
-	legacy := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
-	h.subs[legacy] = nil
+	standard, _ := h.attachTestWindow(0, false)
 	h.itemSize(0)
 	for _, d := range []proto.ItemDelta{{Index: 0, ID: "a", Text: "<&", Thinking: "\n"}, {Index: 0, ID: "a", Text: strings.Repeat("<", 196)}, {Index: 0, ID: "a", Text: "!"}} {
 		next := slices.Clone(h.snapshot.Items)
@@ -170,8 +218,8 @@ func TestWindowPatchSizeAndLegacySubscriber(t *testing.T) {
 		h.publishTestWindow(p, next)
 		size, want := h.itemSize(0), len(marshal(next[0]))
 		require.Thatf(t, size == want, "size=%d, want %d", size, want)
-		full, window := receiveWindowPatch(t, legacy), receiveWindowPatch(t, w)
-		require.That(t, len(full.Deltas) == 1 && full.Deltas[0] == d, "legacy patch changed")
+		full, window := receiveWindowPatch(t, standard), receiveWindowPatch(t, w)
+		require.That(t, len(full.Deltas) == 1 && full.Deltas[0] == d, "default window lost a fitting delta")
 		if want+2 > minHistoryBytes {
 			require.That(t, window.Items != nil && window.Items.Items[0].DeferredBytes == want && len(window.Deltas) == 0, "oversized delta or missing marker")
 		} else if len(window.Deltas) != 1 {
@@ -183,16 +231,17 @@ func TestWindowPatchSizeAndLegacySubscriber(t *testing.T) {
 	h.publishTestWindow(p, h.snapshot.Items)
 	res := receiveWindowPatch(t, w)
 	require.That(t, !res.WindowReset && res.Items != nil && res.Items.Items[0].DeferredBytes == h.itemSize(0), res)
-	receiveWindowPatch(t, legacy)
+	res = receiveWindowPatch(t, standard)
+	require.That(t, !res.WindowReset && res.Items != nil && bytes.Equal(marshal(res.Items.Items), marshal(h.snapshot.Items)), res)
 	// The marker and a second item each fit on their own but exceed the
-	// budget together, so only the window subscriber must reset.
+	// budget together, so only the smaller window must reset.
 	next := append(slices.Clone(h.snapshot.Items), view.Item{ID: "b", Role: "user", Text: strings.Repeat("b", minHistoryBytes-60)})
 	p = proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1, Items: &proto.ItemsPatch{Start: 0, Items: next}}
 	h.publishTestWindow(p, next)
 	res = receiveWindowPatch(t, w)
 	require.That(t, res.WindowReset && res.Revision == p.Revision && res.Items == nil, res)
-	res = receiveWindowPatch(t, legacy)
-	require.That(t, res.Items != nil && !res.WindowReset, "legacy reset")
+	res = receiveWindowPatch(t, standard)
+	require.That(t, res.Items != nil && !res.WindowReset && bytes.Equal(marshal(res.Items.Items), marshal(next)), "default window lost a fitting replacement")
 }
 
 func TestWindowRollingStreamReplacement(t *testing.T) {
@@ -218,16 +267,14 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 	prefix := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "done"}}
 	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: prefix}, subs: map[*peer]*transcriptWindow{}}
 	lazy, lazySnap := h.attachTestWindow(defaultHistoryBytes, true)
-	plain, plainSnap := h.attachTestWindow(defaultHistoryBytes, false)
-	legacy := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
-	h.subs[legacy] = nil
-	legacySnap := h.snapshot
+	plain, plainSnap := h.attachTestWindow(0, false)
+	wide, wideSnap := h.attachTestWindow(maxHistoryBytes, false)
 	step := func(next []view.Item) proto.Patch {
 		p := proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1}
 		diffItems(&p, h.snapshot.Items, next, nil)
 		h.publishTestWindow(p, next)
-		got := receiveWindowPatch(t, legacy)
-		require.That(t, !got.WindowReset && proto.ApplyPatch(&legacySnap, got) && bytes.Equal(marshal(legacySnap.Items), marshal(next)), "legacy patch changed")
+		got := receiveWindowPatch(t, wide)
+		require.That(t, !got.WindowReset && proto.ApplyPatch(&wideSnap, got) && bytes.Equal(marshal(wideSnap.Items), marshal(next)), "wide window changed a fitting tool")
 		return p
 	}
 	tool := func(extra int, running bool) view.Item {

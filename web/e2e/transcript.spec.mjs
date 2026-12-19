@@ -3,54 +3,10 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, Wire, newLiveSession } from './helpers.mjs'
+import { assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, RoutedWire, newLiveSession } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
-
-// A second client of the sandbox daemon, for driving the session directly.
-class RoutedWire extends Wire {
-  async connect() {
-    await super.connect((f) => {
-      if (f.event === 'session.operationChanged' && f.data.state === 'completed')
-        this.onCompleted?.(f.data.operationId)
-    })
-    const features = ['logicalSessionsV1', 'modelRoutesV1']
-    const info = await this.call('daemon.info', {})
-    assert.ok(features.every(f => info.features?.includes(f)), 'sandbox must advertise routed writes')
-    const enabled = await this.call('client.enableFeatures', { features })
-    assert.ok(features.every(f => enabled.features.includes(f)))
-  }
-  async bind(session) {
-    const { meta } = await this.call('session.subscribe', { session, maxBytes: 64 * 1024 })
-    assert.ok(meta.logicalId && meta.selectedRoute, 'browser writer has no selected logical route')
-    this.target = { session, routeId: meta.selectedRoute, expectedSelectionVersion: meta.selectionVersion ?? 0 }
-  }
-  async submit(text, images) {
-    const operationId = crypto.randomUUID()
-    const op = await this.call('session.submit', { ...this.target, operationId, intent: 'next', text, images })
-    assert.equal(op.operationId, operationId)
-    // Don't fill the bounded next queue: a native ACK is not a terminal event.
-    const deadline = Date.now() + 10000
-    for (;;) {
-      const saved = await this.call('operations.get', { operationId })
-      assert.ok(['registered','queued','send_attempting','accepted','completed'].includes(saved.state), saved.state)
-      if (saved.state === 'completed') return
-      assert.ok(Date.now() < deadline, 'timed out: settlement of ' + operationId)
-      // Wake the serial sender as soon as the event arrives. Always check the
-      // receipt and keep polling if the event raced the previous query.
-      await new Promise(resolve => {
-        const timer = setTimeout(resolve, 50)
-        this.onCompleted = id => {
-          if (id !== operationId) return
-          clearTimeout(timer)
-          resolve()
-        }
-      })
-      this.onCompleted = undefined
-    }
-  }
-}
 
 // A 12×12 PNG (a purple gradient), base64.
 const PNG =

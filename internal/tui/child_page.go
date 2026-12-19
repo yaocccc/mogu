@@ -23,8 +23,7 @@ const (
 	childPollEvery = 500 * time.Millisecond
 
 	// Fallback reasons besides the proto.WorkerTranscript* values.
-	childOldDaemon = "old_daemon"
-	childUnknown   = "not_found" // the daemon does not know this task's recording
+	childUnknown = "not_found" // the daemon does not know this task's recording
 )
 
 type childPollMsg struct{ gen uint64 }
@@ -90,8 +89,8 @@ func (m *Model) newChildPage(t *tab, item view.Item, open *view.DisplayOpen) *ch
 	w := &childPage{open: open, gen: m.childGen, tab: t.id, session: t.session, toolID: item.ToolID, connGen: m.generation, epoch: t.epoch,
 		flat: open.CollapseTools, thinking: open.CollapseTools || t.thinking,
 		folds: map[string]bool{}, follow: true, dirty: true}
-	// An explicit archive entry can still show its saved brief locally.
-	if item.SegmentID != "" || item.Source != "" && item.Source != t.meta().Source {
+	// An item from another source can still show its saved brief locally.
+	if item.Source != "" && item.Source != t.meta().Source {
 		w.fallback = proto.WorkerTranscriptNotLive
 	}
 	return w
@@ -135,7 +134,7 @@ func (m *Model) childCurrent(w *childPage) bool {
 	p := m.namedPane()
 	if t == nil || !t.ready || t.session != w.session || t.epoch != w.epoch || m.generation != w.connGen ||
 		p == nil || !m.authorizedRecording(p) || p.named.recording.Task != w.open.Task ||
-		p.named.segment != "" || p.named.source != "" && p.named.source != t.meta().Source {
+		p.named.source != "" && p.named.source != t.meta().Source {
 		w.halted, w.dirty = true, true
 		return false
 	}
@@ -244,8 +243,6 @@ func (m *Model) childFailed(r request, e *proto.Error) {
 	}
 	reason := e.Reason
 	switch {
-	case e.Code == proto.CodeUnknownMethod:
-		reason = childOldDaemon
 	case e.Code == proto.CodeNotFound:
 		reason = childUnknown
 	case reason == "":
@@ -265,7 +262,6 @@ var childReasons = map[string]text{
 	proto.WorkerTranscriptMissing:     {"The recording file is missing or was cleaned up", "记录文件不存在或已清理"},
 	proto.WorkerTranscriptDenied:      {"No permission to read the recording", "无权读取会话记录"},
 	proto.WorkerTranscriptInvalid:     {"The recording is invalid", "会话记录格式无效"},
-	childOldDaemon:                    {"This daemon cannot read session recordings", "当前 daemon 不支持读取会话记录"},
 	childUnknown:                      {"The session no longer lists this recording", "会话中找不到该记录"},
 }
 

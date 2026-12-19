@@ -34,9 +34,9 @@ type delayedHistory struct{ gen, version uint64 }
 type request struct {
 	preview                  *imagePreview // one fs.preview click, not just a tab or path
 	activeCache              map[string]int64
-	titleTabs                map[string]int      // logical ID -> requesting tab
-	cursor                   string              // history page requested by the sidebar or resume picker
-	input                    *proto.PromptParams // frozen input while binding an imported Pi selection
+	titleTabs                map[string]int // logical ID -> requesting tab
+	cursor                   string         // history page requested by the sidebar or resume picker
+	input                    *echo          // frozen first input, submitted only after verifying the subscription
 	method, session, draft   string
 	tab                      int // local tab the request belongs to, if any
 	version                  uint64
@@ -44,63 +44,37 @@ type request struct {
 	action                   string // follow-up behaviour, e.g. "picker", "cycle"
 	file, cwd, logicalID, op string
 	epoch                    uint64
-	model                    string // selected route for the model list, or session/model key for levels
-	thinkingKey, thinking    string // explicit choice to remember after successful route selection
+	model                    string // selected route
 	step                     int
 	force, deleteAll         bool
 }
 
-// sentMsg reports how many ordered responses a sequence produced.
-type sentMsg struct{ n int }
-
-// step is one call of a sequence.
+// step holds a submission and its response context.
 type step struct {
 	r request
 	p any
 }
 
-// seq sends calls one after another on one goroutine, so the daemon sees
-// them in order, and stops at the first daemon error (that response still
-// arrives through receive like any other).
-func (m *Model) seq(steps ...step) tea.Cmd {
+func (m *Model) call(r request, p any) tea.Cmd {
 	if m.conn == nil {
 		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 	}
-	// Single requests capture the tab's binding. Multi-step legacy sends
-	// retain the supplied tags and report how many replies to expect.
-	single := len(steps) == 1
-	if single {
-		if t := m.requestTab(steps[0].r); t != nil {
-			steps[0].r.epoch = t.epoch
-		}
+	if t := m.requestTab(r); t != nil {
+		r.epoch = t.epoch
 	}
 	c, gen, life := m.conn, m.generation, m.ctx
 	return func() tea.Msg {
-		sent := 0
-		for _, s := range steps {
-			timeout := 45 * time.Second
-			if s.r.method == proto.MethodSessionCompact {
-				// The daemon waits for the native compaction turn to finish.
-				timeout = 6 * time.Minute
-			}
-			ctx, cancel := context.WithTimeout(life, timeout)
-			failed, err := c.OrderedFailed(ctx, s.r.method, s.p, s.r)
-			cancel()
-			if single {
-				if err != nil {
-					return localFailure{gen, s.r, err}
-				}
-				return nil
-			}
-			if err != nil {
-				return tea.BatchMsg{func() tea.Msg { return sentMsg{sent} }, func() tea.Msg { return localFailure{gen, s.r, err} }}
-			}
-			sent++
-			if failed {
-				break
-			}
+		timeout := 45 * time.Second
+		if r.method == proto.MethodSessionCompact {
+			// The daemon waits for the native compaction turn to finish.
+			timeout = 6 * time.Minute
 		}
-		return sentMsg{sent}
+		ctx, cancel := context.WithTimeout(life, timeout)
+		defer cancel()
+		if err := c.Ordered(ctx, r.method, p, r); err != nil {
+			return localFailure{gen, r, err}
+		}
+		return nil
 	}
 }
 
@@ -108,10 +82,6 @@ const (
 	actCycle  = "cycle"
 	actResume = "resume"
 )
-
-func (m *Model) call(r request, p any) tea.Cmd {
-	return m.seq(step{r, p})
-}
 
 func (m *Model) next() tea.Cmd {
 	c, gen, ctx := m.conn, m.generation, m.ctx
@@ -129,9 +99,6 @@ func (m *Model) next() tea.Cmd {
 }
 
 func (m *Model) bootstrap() tea.Cmd {
-	if m.beginNegotiation() {
-		return tea.Batch(m.next(), m.negotiate())
-	}
 	return tea.Batch(m.next(), m.bootRequests())
 }
 
@@ -236,7 +203,6 @@ func (m *Model) dropConnection() {
 		m.detachInput(t)
 		t.dirty = true
 	}
-	m.logical, m.routes, m.negotiating, m.reattach = false, false, false, false
 	if uncertain {
 		m.warn(m.tr("Disconnected before receipt · not resent · ", "回执前断线 · 未自动重发 · ") + m.keyLabel("mogu.session.pending"))
 	} else if forking {
@@ -246,9 +212,7 @@ func (m *Model) dropConnection() {
 	}
 }
 
-// retried reattaches every tab. After a daemon restart all handles are gone:
-// tabs with a file are reopened by it, the rest stay as drafts. Order, focus,
-// drafts and scrolling are kept either way.
+// retried reopens logical tabs and queries receipts without replaying writes.
 func (m *Model) retried(v retryMsg) tea.Cmd {
 	if v.gen != m.generation {
 		if v.c != nil {
@@ -286,22 +250,21 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	if !chatOnly || restarted {
 		m.running = nil
 	}
-	negotiating := m.beginNegotiation()
 	var cmds []tea.Cmd
 	lostDrafts := false
 	for _, t := range m.tabs {
-		switch {
-		case negotiating:
-			// Defer all reads until we know how this daemon identifies sessions.
-			if restarted || t.logicalID != "" {
-				t.session, t.ready = "", false
+		if restarted && t.session != "" && t.logicalID == "" {
+			// Only a lost handle, not a pending or failed file import, becomes a draft.
+			lostDrafts = true
+			if t.file != "" {
+				t.file = ""
+				m.resetView(t)
 			}
-		case restarted && t.session != "":
-			lostDrafts = lostDrafts || t.file == ""
-			cmds = append(cmds, m.lostQuiet(t))
-		default:
-			cmds = append(cmds, m.attachTab(t))
 		}
+		if restarted || t.logicalID != "" {
+			t.session, t.ready = "", false
+		}
+		cmds = append(cmds, m.attachTab(t), m.queryOperations(t, false))
 	}
 	switch {
 	case lostDrafts:
@@ -310,19 +273,15 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		// Active only changed the displayed chat, not the workspace.
 	case switched:
 		m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
-	case !negotiating && restarted:
+	case restarted:
 		m.notice(m.tr("The daemon restarted · sessions reopened", "daemon 已重启 · 已重新打开会话"))
-	case !negotiating:
+	default:
 		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
 	}
 	if switched && !chatOnly {
 		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 			m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
 		}
-	}
-	if negotiating {
-		m.reattach = true
-		return tea.Batch(m.next(), m.negotiate())
 	}
 	return tea.Batch(append(cmds, m.bootstrap())...)
 }
@@ -339,7 +298,7 @@ func (m *Model) lostQuiet(t *tab) tea.Cmd {
 	t.inlineDialog = inlineDialog{}
 	m.detachInput(t)
 	t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
-	if t.file != "" || t.logicalID != "" {
+	if t.logicalID != "" {
 		return m.reopen(t)
 	}
 	t.snapshot = proto.Snapshot{}

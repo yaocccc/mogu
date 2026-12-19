@@ -22,7 +22,7 @@ function sidebarData() {
     info: daemon.info, live: daemon.live, loaded: initialLive.value !== null,
     skew: daemon.skew,
     projects: daemon.projects, projectsLoaded: daemon.projectsLoaded,
-    projectsSupported: daemon.projectsSupported, historyVersion: daemon.historyVersion,
+    historyVersion: daemon.historyVersion,
   }
 }
 export const pinned = shallowRef<(ReturnType<typeof sidebarData> & { url: string; call?: typeof call }) | null>(null)
@@ -53,7 +53,7 @@ export function selectProject(p: ProjectRef | null): void {
   savePref('project', workspace.project, 'daemon')
 }
 
-/** setCwd uses a directory without a project (older daemons). */
+/** setCwd uses a directory without a project. */
 export function setCwd(cwd: string): void {
   workspace.project = null
   workspace.cwd = cwd

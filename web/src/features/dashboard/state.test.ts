@@ -70,7 +70,7 @@ describe('dashboard subscription', () => {
   })
 
   it('keeps plugin cards live when every history widget is hidden', async () => {
-    const { state, layout, reply, sock, pending, count } = await setup({ features: ['pluginsV1'] })
+    const { state, layout, reply, sock, pending, count } = await setup()
     for (const id of layout.HISTORY_WIDGETS) layout.toggleWidget(id)
     state.setVisible(true)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
@@ -98,8 +98,7 @@ describe('dashboard subscription', () => {
   })
 
   it('falls back to passive after a history refusal and tries full again on reconnect', async () => {
-    const plugins = { features: ['pluginsV1'] }
-    const { state, reply, fail, pending, count, sock, connection, open } = await setup(plugins)
+    const { state, reply, fail, pending, count, sock, connection, open } = await setup()
     state.setVisible(true)
     await fail(Methods.DashboardSubscribe, Codes.Unavailable)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
@@ -110,7 +109,7 @@ describe('dashboard subscription', () => {
 
     sock().drop()
     connection.retryNow()
-    await open(plugins)
+    await open()
     expect(count(Methods.DashboardSubscribe)).toBe(1)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
     await fail(Methods.DashboardSubscribe, Codes.Unavailable)
@@ -119,15 +118,19 @@ describe('dashboard subscription', () => {
     expect(count(Methods.DashboardSubscribe)).toBe(2)
   })
 
-  it('does not subscribe when every history widget is hidden', async () => {
-    const { state, layout, reply, count } = await setup()
+  it('stops subscribing with history hidden after passive access is refused', async () => {
+    const { state, layout, reply, fail, pending, count } = await setup()
     for (const id of layout.HISTORY_WIDGETS) layout.toggleWidget(id)
     await flush()
     state.setVisible(true)
-    expect(count(Methods.DashboardSubscribe)).toBe(0)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
+    await fail(Methods.DashboardSubscribe, Codes.Unavailable)
+    expect(state.dash.active).toBe(false)
+    expect(count(Methods.DashboardSubscribe)).toBe(1)
     layout.toggleWidget('activity')
     await flush()
-    expect(count(Methods.DashboardSubscribe)).toBe(1)
+    expect(count(Methods.DashboardSubscribe)).toBe(2)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
     await reply(Methods.DashboardSubscribe, snap(1))
     layout.toggleWidget('activity')
     await flush()
@@ -160,15 +163,7 @@ describe('dashboard subscription', () => {
     expect(state.dash.data?.revision).toBe(1)
   })
 
-  it('does not retry on an older daemon', async () => {
-    const { state, fail, count } = await setup()
-    state.setVisible(true)
-    await fail(Methods.DashboardSubscribe, Codes.UnknownMethod)
-    expect(state.dash.off).toBe('unsupported')
-    state.setVisible(false)
-    state.setVisible(true)
-    expect(count(Methods.DashboardSubscribe)).toBe(1)
-  })
+
 })
 
 describe('worktree card', () => {

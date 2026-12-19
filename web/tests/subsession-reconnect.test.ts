@@ -292,8 +292,7 @@ describe('Sub-session page across a reconnect', () => {
     daemonStore.installDaemonStore()
     store.installSessionStore()
     const { sock } = scriptedSockets(connection.setSocketFactory)
-    const features = ['logicalSessionsV1', 'modelRoutesV1', 'toolDisplayV1']
-    await connectTestDaemon(connection, sock, { features })
+    await connectTestDaemon(connection, sock, {})
     const { pending, reply } = trackRequests(sock)
     const tab = store.openSession({ session: 's', logicalId: 'L' })!
     const sub = () => reply(Methods.SessionSubscribe, snapshot('s', 1, [review()], { logicalId: 'L', bindingEpoch: 1 }))
@@ -304,8 +303,8 @@ describe('Sub-session page across a reconnect', () => {
       sock().drop()
       await vi.advanceTimersByTimeAsync(500)
       sock().open()
-      await reply(Methods.DaemonInfo, info({ features, startedAt: restarted ? 2000 : 1000 }))
-      await reply(Methods.ClientEnableFeatures, pending(Methods.ClientEnableFeatures)!.params)
+      await reply(Methods.DaemonInfo, info({ startedAt: restarted ? 2000 : 1000 }))
+
       expect(tab).toMatchObject({ phase: 'opening', session: '' })
       expect(pending(Methods.SessionWorkerTranscript)).toBeUndefined()
       await reply(Methods.SessionOpen, { session: { logicalId: 'L', session: 's' } })

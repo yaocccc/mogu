@@ -1,15 +1,14 @@
 import { Methods } from '@/protocol/types'
-import type { ModelInfo } from '@/protocol/types'
-import { errorCode, errorMessage, isUnknownMethod } from '@/protocol/errors'
+import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { bindingKey, chooseRoute, needsNextTurn, routed } from '@/stores/routes'
+import { bindingKey, chooseRoute, needsNextTurn } from '@/stores/routes'
 import { daemon } from '@/stores/daemon'
-import { isBusy, pendingOperations, send, setStaged, tabMeta } from '@/stores/sessions'
+import { isBusy, send, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { attachmentsOf, loadPreview, selectedModelRoute, updateImages } from './state'
-import { isOnline } from './models'
+
 import { MAX_IMAGE_BYTES, totalBytes } from './images'
 
 export function warnImageLimit() {
@@ -20,17 +19,13 @@ export function warnImageLimit() {
  * busyIntent is what a plain send (Enter or the Send button) submits while
  * the session runs: undefined when idle, null when the daemon advertises no
  * usable intent. A staged route or thinking change is always the next turn.
- * Without advertised intents (older daemon) only a matching pure Pi file
- * session without a queued next turn steers.
+
  */
 export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | null | undefined {
   if (!tab || !isBusy(tab)) return undefined
   if (needsNextTurn(tab)) return 'next'
-  if (!routed()) return 'steer'
-  const meta = tabMeta(tab)
-  if (meta?.intents) return (['steer', 'next', 'followUp'] as const).find(i => meta.intents!.includes(i)) ?? null
-  return meta?.file && meta.activeRoute && meta.activeRoute === meta.selectedRoute &&
-    !pendingOperations(tab).some(o => o.state === 'queued' && (!o.intent || o.intent === 'next')) ? 'steer' : 'next'
+  const intents = tabMeta(tab)?.intents
+  return (['steer', 'next', 'followUp'] as const).find(i => intents?.includes(i)) ?? null
 }
 
 /**
@@ -57,7 +52,7 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
   }
   const intents = tabMeta(tab)?.intents
   const intent = next ? 'next' : explicitSteer && isBusy(tab) && !needsNextTurn(tab) ? 'steer' : busyIntent(tab)
-  if (intent === null || (next && isBusy(tab) && !needsNextTurn(tab) && intents && !intents.includes('next'))) {
+  if (intent === null || (next && isBusy(tab) && !needsNextTurn(tab) && !intents?.includes('next'))) {
     toast('warning', t('No input intent available', '当前不能提交输入'))
     return false
   }
@@ -66,51 +61,23 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
   const detach = () => {
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
   }
-  const ok = await send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
-  if (ok && !routed()) detach()
-  return ok
-}
-
-/** chooseModel switches a running session's model, or stages it for the first send. */
-export const chooseModel = (tab: Tab, model: ModelInfo) => chooseLegacy(tab, model)
-
-async function chooseLegacy(tab: Tab, value: ModelInfo | string): Promise<boolean> {
-  const thinking = typeof value === 'string'
-  const session = tab.session
-  if (isOnline(tab, tabMeta(tab)?.phase)) {
-    try {
-      if (thinking) await call(Methods.SessionSetThinking, { session, level: value })
-      else await call(Methods.SessionSetModel, { session, provider: value.provider ?? '', id: value.id })
-      return true
-    } catch (e) {
-      const message = thinking ? t('Cannot set the thinking level: ', '无法设置思考档位：') : t('Cannot switch the model: ', '无法切换模型：')
-      toast('error', message + errorMessage(e))
-      return false
-    }
-  }
-  setStaged(tab.id, thinking ? { thinking: value } : { provider: value.provider ?? '', modelId: value.id, thinking: undefined })
-  const label = thinking ? t('Thinking level ', '思考档位 ') + value : t('Model ', '模型 ') + value.id
-  toast('info', label + t(' · applies on first send', ' · 首次发送时生效'))
-  return true
+  return send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
 }
 
 export async function chooseThinking(tab: Tab, level: string): Promise<boolean> {
-  if (routed()) {
-    const key = bindingKey(tab)
-    await loadPreview(tab)
-    const r = selectedModelRoute(tab)
-    if (key !== bindingKey(tab) || !r || !r.thinking?.includes(level)) {
-      toast('warning',t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
-      return false
-    }
-    return chooseRoute(tab,r,level)
+  const key = bindingKey(tab)
+  await loadPreview(tab)
+  const r = selectedModelRoute(tab)
+  if (key !== bindingKey(tab) || !r || !r.thinking?.includes(level)) {
+    toast('warning',t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
+    return false
   }
-  return chooseLegacy(tab, level)
+  return chooseRoute(tab, r, level)
 }
 
 let fastSetting = false
 
-/** chooseFast sets the daemon's Fastmode; an older daemon hides the row. */
+/** chooseFast sets the daemon's Fastmode. */
 export async function chooseFast(level: string): Promise<boolean> {
   if (fastSetting) return false
   fastSetting = true
@@ -121,13 +88,7 @@ export async function chooseFast(level: string): Promise<boolean> {
     daemon.fast = value
     return true
   } catch (e) {
-    if (isUnknownMethod(e)) {
-      daemon.fast = null
-      daemon.fastSupported = false
-      toast('warning', t('The daemon does not support Fastmode', 'daemon 不支持 Fastmode'))
-    } else {
-      toast('error', t('Cannot set Fastmode (', '无法设置 Fastmode（') + errorCode(e) + t('): ', '）：') + errorMessage(e))
-    }
+    toast('error', t('Cannot set Fastmode (', '无法设置 Fastmode（') + errorCode(e) + t('): ', '）：') + errorMessage(e))
     return false
   } finally {
     fastSetting = false

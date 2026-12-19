@@ -46,10 +46,10 @@ type handle struct {
 	failure                                   string
 	barrierErr                                error // a bridge that wasn't primed before work can't prove deferred work ended
 	hidden, reconciling                       bool
-	selected                                  os.FileInfo                 // opened inode, checked again before writing
-	subs                                      map[*peer]*transcriptWindow // nil value: legacy full subscription
-	itemSizes                                 map[int]int                 // encoded sizes of items measured for window subscribers
-	snapshot                                  proto.Snapshot              // actor-owned, use captureSnapshot for background readers
+	selected                                  os.FileInfo // opened inode, checked again before writing
+	subs                                      map[*peer]*transcriptWindow
+	itemSizes                                 map[int]int    // encoded sizes of items measured for window subscribers
+	snapshot                                  proto.Snapshot // actor-owned, use captureSnapshot for background readers
 	snapshotShared                            bool
 	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
@@ -117,7 +117,7 @@ func newHandle(s *Server, file, cwd string) *handle {
 
 // startHandle publishes the lookup keys and registers the actor with Close
 // under the same lock. A Pi creation has no durable alias until CommitCreate.
-func (s *Server) startHandle(h *handle, blockLegacy bool) error {
+func (s *Server) startHandle(h *handle) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ctx.Err(); err != nil {
@@ -131,9 +131,6 @@ func (s *Server) startHandle(h *handle, blockLegacy bool) error {
 	}
 	if h.logicalID != "" && h.creation == nil {
 		s.byLogical[h.logicalID] = h
-	}
-	if blockLegacy {
-		s.legacyBlocked[h.id] = true
 	}
 	s.handles[h.id] = h
 	s.wg.Add(1)

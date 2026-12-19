@@ -25,6 +25,9 @@ func respond(t *testing.T, mode string, echo func(*secureConn)) *httptest.Server
 		if r.Header.Get("Authorization") != "" || strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), "mogu_dev_") {
 			t.Error("credential sent in the HTTP upgrade")
 		}
+		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.noise.v1,mogu.rpc.v2" {
+			t.Error("expected Noise followed by RPC v2")
+		}
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{subprotocol}})
 		if err != nil {
 			return
@@ -77,7 +80,7 @@ func respond(t *testing.T, mode string, echo func(*secureConn)) *httptest.Server
 func dialTest(t *testing.T, srv *httptest.Server) (*secureConn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{subprotocol}})
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{subprotocol, rpcProtocol}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +115,8 @@ func TestUntrustedTerminalOutput(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		srv := respond(t, "ok", func(c *secureConn) {
 			for _, frame := range []string{
-				`{"id":1,"result":{"protocol":1,"version":"1\u001b[2J","hostname":"host\rname"}}`,
-				`{"id":2,"result":{"sessions":[{"session":"session\u0007","title":"标题\u001b]0;bad\u0007","status":"ok\n","cwd":"/p\u202eath"}]}}`,
+				`{"id":1,"result":{"protocol":2,"version":"1\u001b[2J","hostname":"host\rname"}}`,
+				`{"id":2,"result":{"sessions":[{"session":"handle","logicalId":"logical\u0007","title":"标题\u001b]0;bad\u0007","status":"ok\n","cwd":"/p\u202eath"}]}}`,
 			} {
 				if _, err := c.read(t.Context()); err != nil {
 					return
@@ -153,7 +156,7 @@ func TestUntrustedTerminalOutput(t *testing.T) {
 			out = err.Error()
 		}
 		if strings.ContainsAny(out, "\r\a\x1b\u202e") || failed && (strings.Contains(out, "\n") || !strings.Contains(out, "error")) ||
-			!failed && (strings.Count(out, "\n") != 3 || !strings.Contains(out, "标题")) {
+			!failed && (strings.Count(out, "\n") != 3 || !strings.Contains(out, "标题") || !strings.Contains(out, "logical") || strings.Contains(out, "handle")) {
 			t.Errorf("unsafe or incomplete terminal output %q", out)
 		}
 	}

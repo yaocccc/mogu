@@ -71,7 +71,6 @@ func childSession(t *testing.T, w, h int) (*Model, *fakeDaemon, *tab, *transcrip
 	m, d := modelFixture(t)
 	script := &transcriptScript{}
 	script.install(d)
-	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
 	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
 		return toolReply("Port cards", "Cards ported", &view.DisplayOpen{Kind: "subsession", Task: 0, Intro: []view.DisplayBlock{{Kind: "text", Text: "Cards ported"}}}), nil
 	})
@@ -144,14 +143,14 @@ func TestChildReadDeadlineKeepsConnection(t *testing.T) {
 	require.That(t, p.Revision == 1 && w.ended && w.revision == 2 && len(w.items) == 3)
 }
 
-func TestHistoryAssistantUsesOnlySource(t *testing.T) {
+func TestHistoryAssistantDoesNotUseCurrentModel(t *testing.T) {
 	m, _, tb, _ := childSession(t, 160, 40)
 	tb.snapshot.Meta.Model.Name = "WRONG_CURRENT_MODEL"
-	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", SegmentID: "s2", Source: "cx", Text: "OLD_ANSWER"}}
+	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Source: "cx", Text: "OLD_ANSWER"}}
 	tb.dirty = true
 	screen(m)
 	text := ansi.Strip(tb.doc.FullText())
-	require.That(t, strings.Contains(text, "cx") && strings.Contains(text, "OLD_ANSWER") && !strings.Contains(text, "WRONG_CURRENT_MODEL"), text)
+	require.That(t, strings.Contains(text, "OLD_ANSWER") && !strings.Contains(text, "来源 · cx") && !strings.Contains(text, "WRONG_CURRENT_MODEL"), text)
 }
 
 func TestChildPageBindingFence(t *testing.T) {
@@ -253,9 +252,9 @@ func TestChildPageFallbackReasons(t *testing.T) {
 		{"denied", unavailable(proto.WorkerTranscriptDenied), "No permission to read the recording", "无权读取会话记录"},
 		{"invalid", unavailable(proto.WorkerTranscriptInvalid), "The recording is invalid", "会话记录格式无效"},
 		{"failed", unavailable(proto.WorkerTranscriptFailed), "Reading the recording failed", "会话记录读取失败"},
-		{"old daemon", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
-			return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
-		}, "This daemon cannot read session recordings", "当前 daemon 不支持读取会话记录"},
+		{"no reason", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
+			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "backend unavailable"}
+		}, "Reading the recording failed", "会话记录读取失败"},
 		{"undeclared", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
 			return nil, &proto.Error{Code: proto.CodeNotFound, Message: "unknown recording"}
 		}, "The session no longer lists this recording", "会话中找不到该记录"},

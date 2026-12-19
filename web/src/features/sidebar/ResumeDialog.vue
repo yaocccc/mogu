@@ -5,9 +5,9 @@ import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, onUnmounted, watch, ref } from 'vue'
 import { routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
-import { daemon, initialLive, logicalSessions } from '@/stores/daemon'
+import { daemon, initialLive } from '@/stores/daemon'
 import { activeTab, openSession } from '@/stores/sessions'
-import { previews, previewKey, routed } from '@/stores/modelPreviews'
+import { previews, previewKey } from '@/stores/modelPreviews'
 import { closeDrawer, openLayer, toast } from '@/stores/ui'
 import { knownSummaryTitle, oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -40,10 +40,9 @@ const scopes = computed(() => {
     { id: 'current', label: t('Current project', '当前项目') },
     { id: 'all', label: t('All projects', '全部项目') },
   ]
-  if (!logicalSessions()) return items
   items.push({ id: 'archived', label: t('Archived', '已归档') })
   const names = new Map<string, string>()
-  if (routed() && activeTab.value) {
+  if (activeTab.value) {
     const preview = previews.value[previewKey(activeTab.value)]
     for (const r of preview?.routes ?? []) {
       if (r.backendId) names.set(r.backendId, oneLine(r.backendName) || oneLine(r.backendId))
@@ -83,31 +82,27 @@ function switchScope(id: Scope) {
 }
 
 const query = computed(() => filter.value.trim())
-let legacy = false
 watch(pages, results => {
   if (!results.length) return
-  legacy = !logicalSessions() || results[0].total == null
   for (const page of results) {
     for (const scan of page.discovery ?? []) if (scan.instance) instances.value.add(scan.instance)
     for (const { source } of page.sessions ?? []) if (source && source !== 'mixed') sources.value.add(source)
   }
 })
 watch(() => connection.generation, () => {
-  legacy = false
+
   instances.value.clear()
   sources.value.clear()
   if (backend.value) scope.value = 'current'
 })
 
 function load() {
-  const logical = logicalSessions()
-  const indexed = logical && !legacy
   void start({
     cwd: scope.value === 'current' ? props.cwd : '',
     ...(archived.value ? { hidden: true } : {}),
-    ...(indexed && query.value ? { query: query.value } : {}),
-    ...(indexed && backend.value ? { source: backend.value } : {}),
-  }, logical)
+    ...(query.value ? { query: query.value } : {}),
+    ...(backend.value ? { source: backend.value } : {}),
+  })
 }
 
 watch([scope, () => props.cwd, () => connection.generation, clearing, query], (
@@ -115,11 +110,7 @@ watch([scope, () => props.cwd, () => connection.generation, clearing, query], (
 ) => {
   if (deleting) return
   const sameScope = cwd === oldCwd && gen === oldGen && !wasDeleting
-  if (legacy && sameScope) {
-    // Old daemons ignore query/source. Backend filters share the all-projects list.
-    const global = (s: Scope) => s === 'all' || s.startsWith('backend:')
-    if (group === oldGroup || (global(group) && oldGroup && global(oldGroup))) return
-  }
+
   if (sameScope && group === oldGroup && q !== oldQuery) {
     reset()
     const timer = setTimeout(load, 180)
@@ -140,23 +131,22 @@ function archiveRows(list: SessionSummary[], waitingForTitles = false) {
   return threadRows([...list, ...extra], initialLive.value === null ? null : daemon.live, true)
 }
 
-const serverSearch = computed(() => logicalSessions() && total.value != null && !!query.value)
+const serverSearch = computed(() => !!query.value)
 const searching = computed(() => serverSearch.value && pending.value)
 const unfiltered = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
   if (archived.value && !serverSearch.value) return archiveRows(list, waiting.value)
   return threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
 })
-const rows = computed(() => {
-  const q = query.value.toLowerCase()
-  return q && !serverSearch.value ? unfiltered.value.filter(x => summaryTitle(x.summary).toLowerCase().includes(q)) : unfiltered.value
-})
+const rows = unfiltered
 
-// The search can have no matches even when other archived rows are deletable.
+// No matches are not proof of an empty archive. Only a successful deletion
+// of the complete selection can establish that, until history changes.
+const clearedVersion = ref<number>()
 const needSnapshot = computed(() => serverSearch.value || !!next.value || (total.value != null && all.value.length !== total.value))
-const canClear = computed(() => archived.value && logicalSessions() && !loading.value && !error.value && !busy.value &&
+const canClear = computed(() => archived.value && !loading.value && !error.value && !busy.value &&
   !restoring.value && !clearing.value && !preparing.value &&
-  (needSnapshot.value || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true), true))))
+  ((needSnapshot.value && clearedVersion.value !== daemon.historyVersion) || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true)))))
 
 async function askClear() {
   if (!canClear.value) return
@@ -178,7 +168,7 @@ async function askClear() {
   }
   // Freeze deduplicated IDs and deletion hints before confirmation.
   const targets = snapshot.map(row => rowTarget(row, true))
-  if (!targets.some(target => target.logicalId && canDelete(target, true))) {
+  if (!targets.some(target => target.logicalId && canDelete(target))) {
     toast('warning', t('No archived sessions can be deleted.', '暂无可删除的归档会话。'))
     return
   }
@@ -194,7 +184,7 @@ async function askClear() {
       if (closed || clearing.value || generation !== connection.generation) return
       clearing.value = true
       try {
-        await clearArchive(targets, generation)
+        if (await clearArchive(targets, generation)) clearedVersion.value = daemon.historyVersion
       } finally {
         clearing.value = false
       }
@@ -219,7 +209,7 @@ async function restore(row: HistoryRow): Promise<boolean> {
 }
 
 function menu(row: HistoryRow) {
-  return sessionMenu(rowTarget(row, archived.value), logicalSessions(), archived.value ? () => restore(row) : undefined)
+  return sessionMenu(rowTarget(row, archived.value), archived.value ? () => restore(row) : undefined)
 }
 
 async function choose(row: HistoryRow) {

@@ -2,15 +2,12 @@ package tui
 
 import (
 	"cmp"
-	"fmt"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -19,7 +16,6 @@ import (
 type pluginsPage struct {
 	busy, invalidated bool
 	list              *popup // saved catalog and viewport while editing one plugin
-	sources           []proto.PluginUsageSource
 }
 
 func (m *Model) settingsPlugins(p *popup) tea.Cmd {
@@ -38,11 +34,10 @@ func (m *Model) settingsPlugins(p *popup) tea.Cmd {
 	p.help = m.tr("Enlarge to manage plugins", "放大窗口以管理插件")
 	p.choose = func(m *Model, o option) tea.Cmd {
 		m.push(p)
-		_, local := o.data.(proto.PluginWidget)
 		switch {
 		case o.value == "refresh":
 			return m.loadPluginSettings(p, d)
-		case d.list != nil || local:
+		case d.list != nil:
 			return m.togglePluginSwitch(p, d, o)
 		default:
 			d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
@@ -71,13 +66,9 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 	switch v := o.data.(type) {
 	case proto.PluginWidget:
 		return m.toggleSettingWidget(p, o, v)
-	case proto.PluginUsageSource:
-		return m.pluginSettingsCall(p, d, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
-			ID: v.ID, InstanceID: v.InstanceID, Provider: v.Provider, Item: v.Item, Enabled: !v.Enabled,
-		})
 	case proto.PluginInfo:
 		if o.value == "reload" {
-			if v.Enabled && v.Available && slices.Contains(m.info.Features, proto.FeaturePluginReload) {
+			if v.Enabled && v.Available {
 				return m.pluginSettingsCall(p, d, proto.MethodPluginsReload, proto.PluginReloadParams{ID: v.ID})
 			}
 			return nil
@@ -112,26 +103,9 @@ func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected st
 	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
 	p.options = []option{{value: "enabled", label: m.tr("Plugin status", "插件开关"), detail: state, data: v, hint: entry.hint}}
 	p.options = append(p.options, m.pluginWidgetOptions(v)...)
-	if v.Enabled && v.Available && slices.Contains(m.info.Features, proto.FeaturePluginReload) {
+	if v.Enabled && v.Available {
 		p.options = append(p.options, option{value: "reload", label: m.tr("Reload plugin", "重新加载插件"), detail: "↻", data: v,
 			hint: m.tr("Reload only this plugin for all clients. Saved data is retained.", "仅重载此插件，影响所有客户端。已保存的数据会保留。")})
-	}
-	if v.Usage && !m.hasUsageSettings() {
-		first := len(p.options)
-		for _, s := range d.sources {
-			if s.ID != v.ID {
-				continue
-			}
-			// Neither the display label nor a provider identifies a quota item.
-			key := fmt.Sprintf("usage/%q/%q/%q/%q", s.ID, s.InstanceID, s.Provider, s.Item)
-			label := cmp.Or(line(s.Label), line(s.InstanceID+"-"+s.Item))
-			p.options = append(p.options, option{value: key, data: s, label: label,
-				detail: render.Variant(s.Enabled, m.tr("On", "开"), m.tr("Off", "关")),
-				hint:   line(s.InstanceID + " / " + s.Provider + " / " + s.Item)})
-		}
-		if len(p.options) == first {
-			p.options[0].hint = m.tr("No usage sources reported yet", "尚未上报用量来源") + "\n" + entry.hint
-		}
 	}
 	p.selectValue(selected)
 }
@@ -161,12 +135,6 @@ func (m *Model) pluginWarning(v proto.PluginInfo) string {
 
 func (m *Model) pluginDiagnostics(v proto.PluginInfo) string {
 	var details []string
-	if !slices.Contains(m.info.Features, proto.FeaturePluginReload) {
-		if v.Active {
-			return m.tr("Update and restart mogud for version checks and individual reloads.", "升级并重启 mogud 后可检查版本并单独重载。")
-		}
-		return ""
-	}
 	if v.LoadError != "" {
 		reason := m.tr("Load failed", "加载失败")
 		switch v.LoadError {
@@ -192,7 +160,6 @@ func (m *Model) pluginDiagnostics(v proto.PluginInfo) string {
 
 func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status string) {
 	d := p.stash.(*pluginsPage)
-	d.sources = catalog.UsageSources
 	list := cmp.Or(d.list, p)
 	selected, _ := list.chosen()
 	list.options = nil
@@ -218,21 +185,6 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 			hint = m.tr("Place trusted scripts in <state-dir>/plugins/ on the daemon host, then press r", "在 daemon 主机的 <状态目录>/plugins/ 放入可信脚本后按 r 刷新")
 		}
 		list.options = []option{{value: "refresh", label: cmp.Or(status, m.tr("No plugins found", "未发现插件")), hint: hint}}
-		if status != "" && !m.hasUsageSettings() {
-			// The local control remains available on legacy and offline daemons.
-			w := proto.PluginWidget{Kind: "meter", ID: config.QuotaPluginID}
-			for _, widget := range m.pluginWidgets() {
-				if widget.Kind == "meter" && (widget.ID == config.LegacyQuotaPluginID || widget.ID == config.QuotaPluginID) {
-					w = widget
-					if w.ID == config.QuotaPluginID {
-						break
-					}
-				}
-			}
-			o := option{value: widgetKey(w), data: w, label: m.tr("Dashboard · QUOTA", "首页 · QUOTA"), detail: m.widgetSettingName(w),
-				hint: m.tr("Show this card on the Dashboard", "在首页显示此卡片")}
-			list.options = append(list.options, o)
-		}
 	}
 	list.selected = 0
 	list.selectValue(selected.value)
@@ -253,18 +205,14 @@ func (m *Model) loadPluginSettings(p *popup, d *pluginsPage) tea.Cmd {
 	if d.busy {
 		return nil
 	}
-	switch {
-	case m.conn == nil:
+	if m.conn == nil {
 		m.showPluginSettings(p, proto.PluginList{}, m.tr("Disconnected", "未连接 daemon"))
-	case !slices.Contains(m.info.Features, proto.FeaturePluginSettings):
-		m.showPluginSettings(p, proto.PluginList{}, m.tr("Update mogud to manage plugins", "请升级 mogud 以管理插件"))
-	default:
-		if len(p.options) == 0 {
-			m.showPluginSettings(p, proto.PluginList{}, m.tr("Loading…", "加载中…"))
-		}
-		return m.pluginSettingsCall(p, d, proto.MethodPluginsList, nil)
+		return nil
 	}
-	return nil
+	if len(p.options) == 0 {
+		m.showPluginSettings(p, proto.PluginList{}, m.tr("Loading…", "加载中…"))
+	}
+	return m.pluginSettingsCall(p, d, proto.MethodPluginsList, nil)
 }
 
 func (m *Model) pluginSettingsCall(p *popup, d *pluginsPage, method string, params any) tea.Cmd {
@@ -338,8 +286,6 @@ func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
 		} else if o.value == "reload" {
 			verb = m.tr(" reload", " 重载")
 		}
-	} else if s, ok := o.data.(proto.PluginUsageSource); ok {
-		verb = render.Variant(s.Enabled, m.tr(" disable", " 停用"), m.tr(" enable", " 启用"))
 	} else if o.value == "refresh" {
 		verb = m.tr(" refresh", " 刷新")
 	}
@@ -392,9 +338,7 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 		if warning := m.pluginWarning(v); warning != "" && height-len(rows) > 2 {
 			rows = append(rows, bold(ansi.Truncate(warning, width, "…"), t.Warning))
 		}
-		if _, source := o.data.(proto.PluginUsageSource); source {
-			title = m.tr("Daemon usage", "daemon 用量来源")
-		} else if o.value == "enabled" || o.value == "reload" {
+		if o.value == "enabled" || o.value == "reload" {
 			title = m.tr("All clients", "所有客户端")
 			if len(v.ToolViewRPCs) > 0 {
 				hint = m.tr("Subsession RPC: ", "子会话 RPC：") + line(strings.Join(v.ToolViewRPCs, ", ")) + "\n" + hint
@@ -402,10 +346,11 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 			if len(v.ToolViews) > 0 {
 				hint = m.tr("Tool views: ", "工具视图：") + line(strings.Join(v.ToolViews, ", ")) + "\n" + hint
 			}
-			if diagnostic := m.pluginDiagnostics(v); diagnostic != "" {
+			// In a one-line hint, keep the description ahead of routine version details.
+			if diagnostic := m.pluginDiagnostics(v); diagnostic != "" && (height-len(rows) > 2 || v.LoadError != "" || o.value == "reload") {
 				hint = diagnostic + "\n" + hint
 			}
-			if !v.Usage && len(p.options) == 1 {
+			if len(p.options) == 1 {
 				hint += "\n" + m.tr("No additional settings", "暂无其他配置")
 			}
 		} else {

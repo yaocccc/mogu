@@ -2,7 +2,7 @@ import { markRaw, reactive, shallowReactive, shallowRef, toRaw, watch } from 'vu
 import { Codes, Methods, type Item, type Snapshot } from '@/protocol/types'
 import { errorCode } from '@/protocol/errors'
 import { call, connection } from './connection'
-import { activeTab, settlePrompt, type Tab } from './sessions'
+import { activeTab, type Tab } from './sessions'
 import { t } from '@/lib/i18n'
 import { deferredCard } from '@/lib/toolStatus'
 import { parseJSON } from '@/lib/values'
@@ -112,7 +112,7 @@ async function run(tab: Tab, c: Candidate, probe = false): Promise<boolean> {
     attempts.delete(c.key)
     if (c.index === undefined) pageProbes = 0
     tab.snapshot = markRaw(result)
-    settlePrompt(tab, result)
+
     return true
   } catch (err) {
     if (errorCode(err) === Codes.Conflict) {
@@ -182,8 +182,8 @@ async function readItem(session: string, revision: number, index: number, stub: 
   const item = parseJSON(parts.join('')) as Item
   // A daemon may omit an exceptionally long id/role from the placeholder.
   if (!item || typeof item.id !== 'string' || typeof item.role !== 'string' || (stub.id && item.id !== stub.id) || (stub.role && item.role !== stub.role) || item.deferredBytes || item.toolSummary) throw invalidReply()
-  if (stub.toolSummary && (item.running || item.segmentId !== stub.segmentId || (stub.toolId && item.toolId !== stub.toolId))) throw invalidReply()
-  if (deferredCard(stub) && (!item.running || item.historyGap || item.source !== stub.source || item.segmentId !== stub.segmentId ||
+  if (stub.toolSummary && (item.running || item.source !== stub.source || (stub.toolId && item.toolId !== stub.toolId))) throw invalidReply()
+  if (deferredCard(stub) && (!item.running || item.source !== stub.source ||
       !!item.error !== !!stub.error || !!item.hasResult !== !!stub.hasResult || (stub.toolId && item.toolId !== stub.toolId) ||
       (stub.toolName && item.toolName !== stub.toolName) || item.display?.plugin !== stub.display?.plugin)) throw invalidReply()
   return item

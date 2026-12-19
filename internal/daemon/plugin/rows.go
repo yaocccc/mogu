@@ -42,25 +42,27 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 		if p.bad {
 			return nil
 		}
-		if r.Checked != nil {
-			if *r.Checked {
-				text = "✓ " + text
-			} else {
-				text = "☐ " + text
+		if p.area != container {
+			if r.Checked != nil {
+				if *r.Checked {
+					text = "✓ " + text
+				} else {
+					text = "☐ " + text
+				}
 			}
-		}
-		if r.MarkerLabel != "" {
-			text = r.MarkerLabel + " " + text
-		}
-		for _, group := range [][]Span{r.Meta, r.Hint} {
-			if len(group) > 0 {
-				text += " "
+			if r.MarkerLabel != "" {
+				text = r.MarkerLabel + " " + text
 			}
-			for _, span := range group {
-				text += span.Text
+			for _, group := range [][]Span{r.Meta, r.Hint} {
+				if len(group) > 0 {
+					text += " "
+				}
+				for _, span := range group {
+					text += span.Text
+				}
 			}
+			p.lines = append(p.lines, text)
 		}
-		p.lines = append(p.lines, text)
 		if children := t.RawGetString("blocks"); children != lua.LNil {
 			childPath := path
 			if p.area != container {

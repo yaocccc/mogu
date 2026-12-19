@@ -117,7 +117,7 @@ Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal
 
 Use any language with JSON and WebSocket support. The [protocol guide](docs/protocol.md) covers discovery, session updates, submissions and recovery. TCP clients also need the [encrypted transport](docs/protocol.md#transport-encryption); the private Unix socket does not.
 
-The [minimal Go client](examples/minimal-client/main.go) checks the version, lists live sessions and looks up operation receipts without importing any Mogu packages. Protocol version 1 accepts backward-compatible additions only.
+The [minimal Go client](examples/minimal-client/main.go) checks the version, lists live sessions and looks up operation receipts without importing any Mogu packages.
 
 ## Philosophy
 

@@ -127,7 +127,7 @@ func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 	require.Thatf(t, !m.dash.active && !m.dash.inflight, "state %+v", m.dash)
 }
 
-func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
+func TestDashboardWithoutHistoryWidgetsSubscribesPassively(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	layout := config.DashboardLayout(nil).Normalized()
@@ -135,28 +135,32 @@ func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts"
 	}
 	m.opts.Dashboard = layout
+	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1} })
 	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
 	noRequest(t, d)
 	mustContain(t, m, "SHORTCUTS")
 	mustNotContain(t, m, "Plugin meters", "PLAN USAGE", "No plan usage available")
 	mustNotContain(t, m, "Loading history", "History unavailable")
 }
 
-func TestDashboardOlderDaemonDegradesQuietly(t *testing.T) {
+func TestDashboardUnavailableDegradesQuietly(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
 	})
 	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
 	})
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	expect(t, d, proto.MethodFSGit, nil)
-	require.Thatf(t, m.conn != nil && m.toast.text == "", "older daemon: conn %v toast %q", m.conn != nil, m.toast.text)
+	require.Thatf(t, m.conn != nil && m.toast.text == "", "conn %v toast %q", m.conn != nil, m.toast.text)
 	mustContain(t, m, "History unavailable", "Not a worktree", "SHORTCUTS")
 	mustNotContain(t, m, "Loading history")
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
 	syncDashboard(t, m)
 	noRequest(t, d) // no retry on this connection
 	ok, _ := m.needsTick(time.Now())
@@ -374,6 +378,8 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	path := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
+	expectDashboardMode(t, d, false)
+	expect(t, d, proto.MethodFSGit, nil)
 	p := enterDashboardPage(t, m)
 	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 11 && p.options[0].label == "[✓] 活动", "settings %+v", p)
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
@@ -411,7 +417,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	layout, welcome = config.ReadPreferences().DashboardPrefs()
 	require.Thatf(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome != nil && *welcome == "", "restore %+v %v", layout, welcome)
-	// Hiding the history widgets releases the subscription only on apply.
+	// Hiding the history widgets switches to passive mode only on apply.
 	p = enterDashboardPage(t, m)
 	for _, widget := range m.opts.Dashboard.Normalized() {
 		if widget.ID != "worktree" {
@@ -423,7 +429,8 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.That(t, cmd == nil, "layout preview requested a subscription change")
 	press(t, m, key('s', tea.ModCtrl))
 	syncDashboard(t, m)
-	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+	expectDashboardMode(t, d, true)
+	noQueuedRequest(t, d)
 }
 
 func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
@@ -473,6 +480,7 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	})
 	onGit(d)
 	drain(t, m, m.bootstrap())
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "meter", ID: "plugin", Title: "Progress"}}})
 	syncDashboard(t, m)
 	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
 	for _, right := range []bool{false, true} {

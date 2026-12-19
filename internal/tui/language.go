@@ -64,7 +64,7 @@ func languageName(l i18n.Language) string {
 }
 
 // localizedNotice shows a known notice code in the client's language. Plain
-// notices, unknown codes and older daemons (no code) keep Message unchanged.
+// notices and unknown codes keep Message unchanged.
 func localizedNotice(v proto.Notify, lang i18n.Language) string {
 	if v.Code == "" {
 		return v.Message

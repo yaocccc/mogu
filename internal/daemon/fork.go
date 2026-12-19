@@ -74,10 +74,6 @@ func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
 		return
 	}
 	selected, _, _ := strings.Cut(v.Entry, "/")
-	if !p.routes.Load() && h.legacyRestricted() {
-		p.reply(id, nil, logicalUnavailable("logical_session_required"))
-		return
-	}
 	switch {
 	case h.phase == proto.PhaseStarting:
 		// Fork from the branch Pi reports once it runs (or the file if it
@@ -172,10 +168,6 @@ func (r *forkRequest) prepare() {
 
 // forkPrepared runs on the actor with the prepared plan.
 func (h *handle) forkPrepared(r *forkRequest) {
-	if !r.p.routes.Load() && h.legacyRestricted() {
-		r.p.reply(r.id, nil, logicalUnavailable("logical_session_required"))
-		return
-	}
 	if r.err != nil {
 		r.p.reply(r.id, nil, r.err)
 		return

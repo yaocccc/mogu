@@ -39,8 +39,8 @@ func savedFileChanges(raw json.RawMessage) []FileChange {
 	return files
 }
 
-// FileResult projects both live updates and thread/read. Older clients still
-// get [{path,diff,...}] plus a concise result if Codex emitted no output.
+// FileResult projects both live updates and thread/read, including a concise
+// result when the native event has no output.
 // Never forward an unknown status, change kind or extra native metadata.
 // A zero preview budget selects full, paged history.
 func FileResult(changes []FileChange, status, output string, budget int) (args, details json.RawMessage, text string) {

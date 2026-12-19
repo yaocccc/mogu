@@ -32,8 +32,6 @@ export function layoutTranscript(items: readonly Item[], previous: TranscriptLay
 
 <script setup lang="ts">
 import { narrow } from '@/lib/media'
-import { routeLabel } from '@/stores/routes'
-import { handoffCaption } from './handoff'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { connection } from '@/stores/connection'
 import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
@@ -116,7 +114,7 @@ watch(transcript, ({ items, itemBase }) => {
   const last = liveTail.value
   if (!item.deferredBytes || deferredCard(item)) liveTail.value = { item, index }
   else if (!last || last.index !== index || last.item.id !== item.id || last.item.role !== item.role ||
-           last.item.segmentId !== item.segmentId || last.item.source !== item.source ||
+           last.item.source !== item.source ||
            (item.toolId && item.toolId !== last.item.toolId) || (item.toolName && item.toolName !== last.item.toolName)) {
     liveTail.value = undefined
   }
@@ -172,10 +170,6 @@ watch(
   ([key, w, items]) => recordRun(key, w, items ?? []),
   { immediate: true },
 )
-function firstItem(b: Block) { return b.kind === 'turn' ? b.items[0] : b.item }
-function startsSegment(item: Item, i: number) {
-  return item.segmentId && (!i || firstItem(blocks.value[i - 1]).segmentId !== item.segmentId)
-}
 
 /** Blocks far from the end are skipped by the browser while off screen. */
 const LIVE_TAIL = 30
@@ -183,12 +177,11 @@ function lazyClass(i: number): string {
   return i < blocks.value.length - LIVE_TAIL ? 'mg-lazy' : ''
 }
 
-// Ordinary rows depend on their neighbours for spacing. Leave translated
-// source/gap labels and reactive history controls out of the memo cache.
+// Ordinary rows depend on their neighbours for spacing. Leave reactive
+// history controls out of the memo cache.
 const rowContext = computed(() => [tab.value, props.session, props.readonly, runStats.value, hasPending.value])
 function rowMemo(block: Block, i: number) {
-  const item = firstItem(block)
-  if (block.kind === 'deferred' || startsSegment(item, i) || item.historyGap) return [{}]
+  if (block.kind === 'deferred') return [{}]
   const rows = blocks.value
   return [block, rows[i - 1], rows[i + 1], lazyClass(i), rowContext.value]
 }
@@ -500,9 +493,7 @@ watch(
           class="mg-row" :class="[lazyClass(i), block.kind === 'deferred' && 'mg-history-stub']"
           :data-history-index="block.kind === 'deferred' ? block.index : undefined"
         >
-          <div v-if="startsSegment(firstItem(block), i)" class="mb-3 border-t border-line pt-1 text-caption text-muted" data-testid="segment-source">{{ t('Source', '来源') }} · {{ routeLabel(firstItem(block)?.source) }}<span v-if="handoffCaption(firstItem(block))"> · {{ handoffCaption(firstItem(block)) }}</span></div>
-          <p v-if="firstItem(block)?.historyGap" class="mb-4 text-meta text-warning">{{ t('History unavailable or not verified', '历史不可读或尚未核验') }} · {{ firstItem(block)?.historyGap }}</p>
-          <div v-else-if="block.kind === 'deferred'" data-testid="history-deferred" data-role="deferred" :data-id="block.key" :aria-busy="loading && historyRead?.index === block.index" class="mb-4 space-y-2 rounded-card bg-hover px-4 py-3">
+          <div v-if="block.kind === 'deferred'" data-testid="history-deferred" data-role="deferred" :data-id="block.key" :aria-busy="loading && historyRead?.index === block.index" class="mb-4 space-y-2 rounded-card bg-hover px-4 py-3">
             <button v-if="tab && historyFailed(tab, block.index)" class="text-caption text-muted hover:text-fg" :disabled="loading" @click="loadDeferred(tab, block.index)">{{ t('Retry loading message', '重试加载消息') }}</button>
             <template v-else>
               <span class="sr-only">{{ t('Loading message…', '正在加载消息…') }}</span>

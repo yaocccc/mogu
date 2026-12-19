@@ -61,7 +61,6 @@ func writeColdPiTitle(t *testing.T, f fixture, id, prompt, name string) {
 func TestIndexedTitlesColdPiSearch(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
-	enableLogical(w)
 	writeColdPiTitle(t, f, "cold", "cold Pi preview", "")
 	q := proto.SessionsListParams{Indexed: true, Cwd: f.root, Query: "PI PREVIEW", Refresh: true}
 	var pending bool
@@ -78,12 +77,10 @@ func TestIndexedTitlesColdPiSearch(t *testing.T) {
 
 func TestLogicalListColdPiTitles(t *testing.T) {
 	f := setup(t, 0)
-	legacy, logical := f.connectLogicalPair(t)
+	peer, logical := f.connectLogicalPair(t)
 	writeColdPiTitle(t, f, "named", "initial prompt", "Cold title")
 	writeColdPiTitle(t, f, "unnamed", "initial prompt", "")
 	q := proto.SessionsListParams{Cwd: f.root}
-	want := callResult[proto.SessionsListResult](legacy, proto.MethodSessionsList, q)
-	require.That(t, len(want.Sessions) == 2, want)
 	list := func() proto.SessionsListResult {
 		return callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, q)
 	}
@@ -96,14 +93,16 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 		}
 		return len(got.Sessions) == 2
 	})
+	want := callResult[proto.SessionsListResult](peer, proto.MethodSessionsList, q)
+	require.That(t, len(want.Sessions) == 2, want)
 	var named string
 	for range 2 {
 		require.That(t, len(got.Sessions) == 2, got)
-		for _, old := range want.Sessions {
-			i := slices.IndexFunc(got.Sessions, func(row proto.SessionSummary) bool { return old.NativeID == row.NativeID })
-			require.That(t, i >= 0, old, got)
+		for _, other := range want.Sessions {
+			i := slices.IndexFunc(got.Sessions, func(row proto.SessionSummary) bool { return other.NativeID == row.NativeID })
+			require.That(t, i >= 0, other, got)
 			row := got.Sessions[i]
-			require.That(t, row.Name == old.Name && row.FirstMessage == old.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, old)
+			require.That(t, row.LogicalID != "" && row.LogicalID == other.LogicalID && row.Name == other.Name && row.FirstMessage == other.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, other)
 			if row.NativeID == "named" {
 				require.That(t, row.Name == "Cold title", row)
 				named = row.LogicalID
@@ -111,7 +110,7 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 		}
 		got = list()
 	}
-	logical.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: named, Name: "New title"}, nil)
+	peer.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: named, Name: "New title"}, nil)
 	got = list()
 	for _, row := range got.Sessions {
 		if row.LogicalID == named && row.Name == "New title" {

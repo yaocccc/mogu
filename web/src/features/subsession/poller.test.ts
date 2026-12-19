@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { MoguError, LocalCodes } from '@/protocol/errors'
 import { WorkerTranscriptReasons, type WorkerTranscript, type WorkerTranscriptParams } from '@/protocol/types'
 import { language } from '@/lib/i18n'
-import { NOT_LISTED, OLD_DAEMON, STALE, TranscriptPoller, incompleteNote, reasonText } from './poller'
+import { NOT_LISTED, STALE, TranscriptPoller, incompleteNote, reasonText } from './poller'
 
 afterEach(() => {
   language.value = 'en'
@@ -108,7 +108,7 @@ describe('polling', () => {
     const cases: [MoguError, string][] = [
       ...['not_live', 'unsupported', 'not_recorded', 'missing', 'denied', 'invalid', 'failed'].map((r) => [new MoguError('unavailable', '', { reason: r }), r] as [MoguError, string]),
       [new MoguError('unavailable', ''), 'failed'],
-      [new MoguError('unknown_method', 'no'), OLD_DAEMON],
+
       [new MoguError('not_found', 'no'), NOT_LISTED],
       [new MoguError('bad_request', 'no'), 'failed'],
     ]

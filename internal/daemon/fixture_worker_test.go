@@ -66,7 +66,8 @@ func TestFixtureWorkerBatch(t *testing.T) {
 	i := a.create()
 	s := a.snapshot(i.Session)
 	a.events = nil
-	id := a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"})
+	q := submitParams(i, "/mogu-worker")
+	id := a.send(proto.MethodSessionSubmit, q)
 
 	// The fixture runs the batch in the background like a real Pi, so the
 	// prompt is acknowledged first; follow patches until the item finishes.
@@ -81,7 +82,9 @@ func TestFixtureWorkerBatch(t *testing.T) {
 			break
 		}
 	}
-	a.mustWait(id, nil)
+	var op proto.OperationStatus
+	a.mustWait(id, &op)
+	require.That(t, op.OperationID == q.OperationID && op.State == "accepted", op)
 	require.That(t, running != nil, "no running worker item with details reached the subscriber")
 	require.Thatf(t, running.Kind == "worker-ui" && running.BatchID == "fixture-batch" && running.Status == "running" && len(running.Tasks) == 2 && running.Tasks[0].Status == "running" && running.Tasks[1].Status == "queued" && running.Tasks[0].Usage["lastInput"] != 0, "running details: %+v", running)
 
@@ -103,7 +106,7 @@ func TestFixtureBigToolResult(t *testing.T) {
 		oldCalls[it.ToolID] = true
 	}
 	a.events = nil
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-big"}, nil)
+	a.turn(i, "/mogu-big")
 	var result view.Item
 	for it := range a.fixtureToolUpdates(s, "bash") {
 		if it.ToolID != "" && !oldCalls[it.ToolID] && !it.Running && it.HasResult {

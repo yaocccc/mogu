@@ -28,7 +28,6 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(b, &tr))
 			m, d := modelFixture(t)
-			m.routes, m.logical = true, true
 			tb := m.cur
 			tb.session = tr.Initial.Meta.Session
 			d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) { return tr.Initial, nil })

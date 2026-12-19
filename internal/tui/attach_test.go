@@ -64,6 +64,7 @@ func TestPasteTextPreservesLineBreaks(t *testing.T) {
 
 func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
+	seedDraft(m)
 	drain(t, m, m.newDraft())
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Text: "@\"/tmp/my notes.txt\" "})
 	typeText(t, m, "see ")
@@ -74,8 +75,12 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	require.Thatf(t, tb.editor.Value() == "see [image1] and @\"/tmp/my notes.txt\" " && len(tb.images) == 1 && tb.session == "", "%q %d", tb.editor.Value(), len(tb.images))
 	noRequest(t, d) // pasting starts nothing
 	press(t, m, key(tea.KeyEnter))
-	nextOf(t, d, proto.MethodSessionNew)
-	p := firstSubscribedPrompt(t, d)
+	create := req(t, d)
+	n, err := decode[proto.SessionNewParams](create.Params)
+	require.NoError(t, err)
+	require.That(t, create.Method == proto.MethodSessionNew && n.CreationID != "" && n.RouteID == "fixture", create.Method, n)
+	p := firstSubscribedSubmit(t, d)
+	require.That(t, p.OperationID != "" && p.RouteID == n.RouteID, p)
 	require.Thatf(t, p.Session == "n" && p.Text == "see [image1] and @\"/tmp/my notes.txt\"" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
 	require.That(t, tb.images == nil && tb.editor.Value() == "", "attachments kept after send")
 }
@@ -83,27 +88,28 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 func TestPastedImagesFollowMarkers(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // busy: Enter steers
+	tb.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m), pasteKey(m))
 	require.Thatf(t, tb.editor.Value() == "[image1][image2]", "%q", tb.editor.Value())
 	// Deleting a marker drops its image; the rest is renumbered.
 	tb.editor.SetValue("x [image2] y [image2] [image9]")
 	press(t, m, key(tea.KeyEnter))
-	var p proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &p)
-	require.Thatf(t, p.Behavior == proto.BehaviorSteer && p.Text == "x [image1] y [image1] [image9]" && len(p.Images) == 1 && p.Images[0] == imgB, "%+v", p)
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.Thatf(t, p.Intent == "steer" && p.Text == "x [image1] y [image1] [image9]" && len(p.Images) == 1 && p.Images[0] == imgB, "%+v", p)
 	// Follow-up carries images too.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m), key(tea.KeyEnter, tea.ModAlt))
-	expect(t, d, proto.MethodSessionPrompt, &p)
-	require.Thatf(t, p.Behavior == proto.BehaviorFollowUp && p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.Thatf(t, p.Intent == "followUp" && p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
 	// Without a marker nothing is attached.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m))
 	tb.editor.SetValue("plain")
 	press(t, m, key(tea.KeyEnter))
-	p = proto.PromptParams{}
-	expect(t, d, proto.MethodSessionPrompt, &p)
+	p = proto.SubmitParams{}
+	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.Thatf(t, len(p.Images) == 0 && p.Text == "plain", "%+v", p)
 }
 
@@ -111,7 +117,7 @@ func rejectedImagePromptFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	t.Helper()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBadRequest, Message: "nope"}
 	})
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
@@ -127,14 +133,14 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	press(t, m, pasteKey(m))
 	typeText(t, m, " new")
 	drain(t, m, cmd)
-	expect(t, d, proto.MethodSessionPrompt, nil)
+	expect(t, d, proto.MethodSessionSubmit, nil)
 	require.Thatf(t, tb.editor.Value() == "[image1] old\n\n[image2] new" && len(tb.images) == 2 && tb.images[0] == imgA && tb.images[1] == imgB, "%q %v", tb.editor.Value(), tb.images)
 	// A disconnect while sending keeps the images as well.
-	d.on(proto.MethodSessionPrompt, nil)
+	d.on(proto.MethodSessionSubmit, nil)
 	tb.editor.SetValue("[image2] only")
 	cmd = m.update(key(tea.KeyEnter))
 	cmd() // peer received it, but the client hasn't processed its reply
-	expect(t, d, proto.MethodSessionPrompt, nil)
+	expect(t, d, proto.MethodSessionSubmit, nil)
 	m.disconnected()
 	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
 	choosePending(t, m, "retrieve")
@@ -148,7 +154,7 @@ func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
 	// Same marker text, different image, while the prompt is in flight.
 	press(t, m, pasteKey(m))
 	drain(t, m, cmd)
-	expect(t, d, proto.MethodSessionPrompt, nil)
+	expect(t, d, proto.MethodSessionSubmit, nil)
 	text, sent := referencedImages(tb.editor.Value(), tb.images)
 	require.Thatf(t, text == "[image1]\n\n[image2]" && len(sent) == 2 && sent[0] == imgA && sent[1] == imgB, "%q %v", tb.editor.Value(), tb.images)
 	// A plain-text draft already back in the editor is not duplicated.

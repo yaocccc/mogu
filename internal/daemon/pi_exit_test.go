@@ -49,7 +49,7 @@ func newExitFixture(t *testing.T) exitFixture {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 128)}
-	h.subs[p] = nil
+	h.subscribeTestPeer(p, proto.SessionRef{})
 	return exitFixture{t, h, p}
 }
 

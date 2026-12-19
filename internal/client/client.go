@@ -53,19 +53,30 @@ var (
 	ErrDaemonUnreachable = errors.New("daemon unreachable")
 )
 
-// ErrUnauthorized indicates a refused credential (HTTP 401 or close 4401).
+// ErrUnauthorized indicates a refused credential (Unix HTTP 401 or TCP close 4401).
 // This is not authenticated evidence of revocation; retain saved credentials.
 var ErrUnauthorized = errors.New("the daemon refused this device credential")
 
 // upgradeError is a refused WebSocket upgrade. It never quotes the response.
-type upgradeError struct{ status int }
+type upgradeError struct {
+	status int
+	local  bool
+}
 
 func (e upgradeError) Error() string {
 	return fmt.Sprintf("daemon WebSocket upgrade: HTTP %d", e.status)
 }
 
 func (e upgradeError) Is(target error) bool {
-	return target == ErrUnauthorized && e.status == http.StatusUnauthorized
+	if e.status != http.StatusUnauthorized {
+		return false
+	}
+	// The private socket receives a token in the upgrade. On TCP the daemon
+	// checks the RPC offer before the Noise handshake carries any proof.
+	if e.local {
+		return target == ErrUnauthorized
+	}
+	return target == ErrDaemonProtocol
 }
 
 // ErrNotPaired: the credential given for a TCP connection is not a paired
@@ -91,7 +102,7 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 	}
 	setup, cancel := context.WithTimeout(ctx, pairSetupTimeout)
 	defer cancel()
-	ws, err := upgrade(setup, u.String(), remoteOptions(peer))
+	ws, err := upgrade(setup, u.String(), remoteOptions(peer, proto.RPCSubprotocol))
 	if err != nil {
 		return nil, err
 	}
@@ -127,20 +138,26 @@ type transport interface {
 	CloseNow() error
 }
 
-func remoteOptions(peer peerRule) *websocket.DialOptions {
-	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: []string{proto.WSSubprotocol}}
+func remoteOptions(peer peerRule, extra ...string) *websocket.DialOptions {
+	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: append([]string{proto.WSSubprotocol}, extra...)}
 }
 
 func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (*websocket.Conn, error) {
 	ws, resp, err := websocket.Dial(ctx, address, opts)
 	if err != nil {
 		if resp != nil {
-			return nil, upgradeError{resp.StatusCode}
+			return nil, upgradeError{status: resp.StatusCode, local: opts.HTTPHeader.Get("Authorization") != ""}
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, ErrDaemonUnreachable
+	}
+	// TCP selects Noise, Unix selects RPC. Never start a session without it.
+	selected := resp.Header.Values("Sec-WebSocket-Protocol")
+	if len(selected) != 1 || selected[0] != opts.Subprotocols[0] {
+		_ = ws.CloseNow()
+		return nil, ErrDaemonProtocol
 	}
 	return ws, nil
 }

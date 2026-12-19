@@ -101,7 +101,7 @@ func (m *Model) usageValid() bool {
 
 func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 	h := &m.usageHover
-	// The legacy footer dismisses on leaving its row. Explicit hover
+	// The default footer dismisses on leaving its row. Explicit hover
 	// popovers let the pointer enter the frame to scroll it.
 	if m.usageValid() && (h.pinned || h.box.contains(x, y) && h.target.popover() == "hover") {
 		m.side.tooltip = nil

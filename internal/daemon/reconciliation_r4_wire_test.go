@@ -26,18 +26,17 @@ func coldEdge(t *testing.T, e edgeFixture, id string) proto.SessionMeta {
 	return e.w.snapshot(o.Session.Session).Meta
 }
 
-func TestLogicalDeleteNeverForcesRunningLegacyPrompt(t *testing.T) {
+func TestLogicalDeleteNeverForcesRunningPiSubmit(t *testing.T) {
 	e := queueEdgeFixture(t)
-	old := e.connect(t)
-	o := old.create()
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: o.Session, Text: "warm"}, nil)
-	old.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) > 0 })
-	var opened proto.SessionOpened
-	waitFor(t, 3*time.Second, "adopt legacy file", func() bool {
-		return e.w.wait(e.w.send(proto.MethodSessionOpen, proto.SessionOpenParams{File: o.File}), &opened) == nil && opened.Session.LogicalID != ""
-	})
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: o.Session, Text: "/fixture-hold"}, nil)
-	old.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
+	writer := e.connect(t)
+	o := writer.create()
+	warm := writer.turn(o, "warm")
+	writer.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) > 0 })
+	writer.waitCompleted(t, &warm, warm.OperationID, 3*time.Second, "warm turn settled")
+	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: o.LogicalID})
+	require.That(t, opened.Session.Session == o.Session && opened.Session.LogicalID != "", opened)
+	held := writer.turn(o, "/fixture-hold")
+	writer.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	pid, _ := e.piCalls(t)
 	for _, force := range []bool{false, true} {
 		params := map[string]any{"logicalId": opened.Session.LogicalID}
@@ -46,11 +45,11 @@ func TestLogicalDeleteNeverForcesRunningLegacyPrompt(t *testing.T) {
 		}
 		require.That(t, e.w.wait(e.w.send(proto.MethodSessionsDelete, params), nil) != nil, "deleted running prompt", force)
 		_, err := os.Stat(o.File)
-		require.That(t, err == nil && alive(pid) && old.snapshot(o.Session).Meta.Busy, "interrupted or deleted running prompt", force, err)
+		require.That(t, err == nil && alive(pid) && e.op(held.OperationID).State == "accepted" && writer.snapshot(o.Session).Meta.Busy, "interrupted or deleted running prompt", force, err)
 	}
 }
 
-func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
+func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", m.SelectionVersion, "accepted")

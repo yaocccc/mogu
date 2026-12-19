@@ -210,16 +210,13 @@ func (m *Model) editorStyles() textarea.Styles {
 
 // editorPlaceholder is the initial input hint; mainView localizes it and
 // appends the send and newline keys on every render.
-const editorPlaceholder = "Message pi…  /command  @file"
+const editorPlaceholder = "Message…  /command  @file"
 
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
 	t.editor.Area.SetStyles(m.editorStyles())
-	t.editor.Area.Placeholder = m.tr(editorPlaceholder, "给 pi 发消息…  /命令  @文件")
-	if m.routes {
-		t.editor.Area.Placeholder = m.tr("Message…  /command  @file", "输入消息…  /命令  @文件")
-	}
+	t.editor.Area.Placeholder = m.tr(editorPlaceholder, "输入消息…  /命令  @文件")
 	t.editor.Area.Placeholder += "  " + m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	var hint []string
 	if text := m.handoffHint(t); text != "" {
@@ -369,10 +366,9 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	timerChanged := t.doc.LiveSecond != 0 && t.doc.LiveSecond != time.Now().Unix()
 	if (t.needsLayout() || t.docWidth != w || timerChanged) && !frozen {
 		// The current model does not identify the author of a historical item.
-		// historyDisplayItems already shows authenticated segment sources.
 		items, unchanged := m.historyDisplayItems(t)
 		t.cache.Update(&t.doc, items, m.opts.Theme, render.Options{
-			Width: w, MessageCount: meta.MessageCount, ToolViews: t.ready && m.conn != nil && m.toolViewsEnabled(),
+			Width: w, MessageCount: meta.MessageCount, ToolViews: t.ready && m.conn != nil,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 		}, unchanged)
@@ -470,11 +466,7 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
 	case meta.Phase == proto.PhaseFailed:
 		lines = append([]string{bold(m.tr("Backend error", "后端错误"), th.Error)}, wrapText(meta.Error, max(10, w-8))...)
-		if m.routes {
-			lines = append(lines, "", m.tr("Check delivery and the selected route before sending", "发送前请核对送达状态和所选路由"))
-		} else {
-			lines = append(lines, "", m.tr("Send a message to start Pi again", "发送消息以重试启动 Pi"))
-		}
+		lines = append(lines, "", m.tr("Check delivery and the selected route before sending", "发送前请核对送达状态和所选路由"))
 	default:
 		return make([]string, h)
 	}
@@ -490,8 +482,7 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	return out
 }
 
-// A receipt alone has no body. Prefer the author's copy, including on
-// older daemons, then the subscribed preview for another client's input.
+// Prefer the author’s copy, then the subscribed preview for other clients.
 func (m *Model) queueLines(t *tab, w int) []string {
 	meta := t.meta()
 	native := append(append([]string{}, meta.Steering...), meta.FollowUp...)
@@ -499,35 +490,33 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	height := max(4, min(9, m.height/3))
 	var entries []render.QueueEntry
 	hint := ""
-	if m.routes {
-		for _, op := range meta.PendingOperations {
-			op = t.pendingStatus(op)
-			if op.State != "queued" || op.LogicalID != "" && !t.matchesOperation(op) {
-				continue
-			}
-			preview := meta.QueuedPreviews[op.OperationID]
-			text := preview.Text
-			body, own := t.unsent[op.OperationID]
-			if !own {
-				body, own = t.uncertain[op.OperationID]
-			}
-			if own {
-				text = body.draft
-			} else if preview.ImageCount > 0 {
-				text += fmt.Sprintf(m.tr(" [%d image(s)]", " [%d 张图片]"), preview.ImageCount)
-			}
-			if text == "" {
-				text = m.tr("Message preview unavailable", "暂无消息预览")
-			}
-			if hint == "" {
-				hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
-			}
-			detail := line(op.Thinking)
-			if _, known := routeByID(m.routeRows(t), op.RouteID); known {
-				detail = m.routeLabel(t, op.RouteID) + " " + detail
-			}
-			entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
+	for _, op := range meta.PendingOperations {
+		op = t.pendingStatus(op)
+		if op.State != "queued" || op.LogicalID != "" && !t.matchesOperation(op) {
+			continue
 		}
+		preview := meta.QueuedPreviews[op.OperationID]
+		text := preview.Text
+		body, own := t.unsent[op.OperationID]
+		if !own {
+			body, own = t.uncertain[op.OperationID]
+		}
+		if own {
+			text = body.draft
+		} else if preview.ImageCount > 0 {
+			text += fmt.Sprintf(m.tr(" [%d image(s)]", " [%d 张图片]"), preview.ImageCount)
+		}
+		if text == "" {
+			text = m.tr("Message preview unavailable", "暂无消息预览")
+		}
+		if hint == "" {
+			hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
+		}
+		detail := line(op.Thinking)
+		if _, known := routeByID(m.routeRows(t), op.RouteID); known {
+			detail = m.routeLabel(t, op.RouteID) + " " + detail
+		}
+		entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
 	}
 	if len(entries) == 0 {
 		return render.Queued(native, key, w, height, m.opts.Theme)
@@ -577,7 +566,7 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		}
 		out = append(out, paint(clip(" "+m.tr("Route switch: ", "路由切换：")+state, w), th.Muted))
 	}
-	if m.routes && meta.ActiveRoute != "" && meta.SelectedRoute != "" {
+	if meta.ActiveRoute != "" && meta.SelectedRoute != "" {
 		_, next := m.selectedRoute(t)
 		if meta.ActiveRoute != meta.SelectedRoute || meta.Thinking != "" && next != "" && meta.Thinking != next {
 			out = append(out, paint(clip(" "+m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(next), w), th.Muted))
@@ -701,9 +690,7 @@ func (m *Model) workingLine(t *tab) string {
 		return paint(m.tr("Choose a route · /model", "选择路由 · /model"), th.Muted)
 	case meta.ReadOnly:
 		status := m.tr("Read-only", "只读")
-		if meta.Owner != "" {
-			status += " · " + line(meta.Owner)
-		} else if m.routes && meta.Availability != "" && meta.Availability != "available" {
+		if meta.Availability != "" && meta.Availability != "available" {
 			status += " · " + line(meta.Availability)
 		}
 		if meta.Busy {
@@ -758,9 +745,9 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	model := cmp.Or(shown.ID, shown.Name)
 	if model == "" {
 		switch {
-		case m.routes && (t.subscribing || meta.SelectedRoute != "" && (t.footer.loading || t.footer.previewing)):
+		case (t.subscribing || meta.SelectedRoute != "" && (t.footer.loading || t.footer.previewing)):
 			model = m.tr("loading model…", "加载模型中…")
-		case m.routes && meta.SelectedRoute != "":
+		case meta.SelectedRoute != "":
 			model = m.tr("model unknown", "模型未知")
 		default:
 			model = m.tr("select model", "选择模型")
@@ -768,9 +755,6 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	}
 	model = line(model)
 	thinking := line(m.displayThinking(t, level))
-	if thinking == "" && !m.routes {
-		thinking = "—"
-	}
 	// Session state sits on the left and the model on the right. Each left
 	// item also reserves three cells: its separator or the gap to the model.
 	budget := max(1, width)

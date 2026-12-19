@@ -66,9 +66,8 @@ func TestSidebarNewSessionOpensDraft(t *testing.T) {
 	require.That(t, m.sid() == "" && m.cur.explicit, "New session did not open a draft")
 }
 
-func TestLegacyPlansLeaveTranscriptAndEditorUnchanged(t *testing.T) {
+func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "sidebar"})
 	tb.follow = true
 	tb.editor.SetValue("draft")
 	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
@@ -76,8 +75,6 @@ func TestLegacyPlansLeaveTranscriptAndEditorUnchanged(t *testing.T) {
 	body, editor := m.lay.bodyHeight, m.lay.editorTop
 	require.That(t, strings.Contains(before, "queued preview") && strings.Contains(before, "draft"))
 
-	tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "legacy goal", Status: "in_progress"}}
-	require.That(t, screen(m) == before, "legacy plan changed the frame")
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{{
 		Key: "demo.plan", Renderer: "todos", Revision: 1,
 		Data: []byte(`{"steps":[{"id":"a","goal":"extension goal","status":"in_progress"}]}`),
@@ -121,6 +118,9 @@ func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
 	focusLive(t, m, d, "b")
 	focusLive(t, m, d, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
+	for _, f := range queued(d) {
+		require.That(t, f.Method == proto.MethodSessionsList || f.Method == proto.MethodSessionsDirs, "unexpected request before switching", f.Method)
+	}
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown, tea.ModCtrl))
 	noRequest(t, d) // no answer was sent
 	require.That(t, m.sid() == "b" && m.top() == nil && m.cur.ask == nil, "did not switch away from the dialog")

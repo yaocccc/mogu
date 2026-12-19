@@ -18,11 +18,9 @@ describe('model previews', () => {
     env = await setup()
   })
   afterEach(() => env.connection.disconnect())
-
-  it.each([false, true])('discards a late preview across generations (routed: %s)', async routed => {
+  it('discards a late preview across generations', async () => {
     env.daemonStore.installDaemonStore()
-    await connectTestDaemon(env.connection, env.sock, { features: routed ? ['modelRoutesV1'] : [] })
-    expect(env.previews.routed()).toBe(routed)
+    await connectTestDaemon(env.connection, env.sock)
     const tab = env.sessions.newDraft('/p')
     const key = env.previews.previewKey(tab)
     const first = env.previews.loadPreview(tab)

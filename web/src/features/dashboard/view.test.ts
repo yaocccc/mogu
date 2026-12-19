@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { DashboardStats } from '@/protocol/types'
-import { flush } from '../../../tests/helpers'
+import type { DashboardStats, PluginWidget } from '@/protocol/types'
+import { flush, info } from '../../../tests/helpers'
 
 const DAY = 86_400_000
 const FIXTURE_WEEKS = 36
 
-async function setup() {
+async function setup(pluginWidgets: PluginWidget[] = []) {
   vi.resetModules()
   localStorage.clear()
   const i18n = await import('@/lib/i18n')
   i18n.language.value = 'en'
   const daemon = await import('@/stores/daemon')
+  daemon.daemon.info = info({ pluginWidgets })
   const layout = await import('./layout')
   const state = await import('./state')
   const view = await import('./view')
@@ -53,11 +54,15 @@ beforeEach(() => vi.useRealTimers())
 
 describe('dashboard view', () => {
   it('shows plugin cards as plain text without history or visible built-in widgets', async () => {
-    const { state, layout, EmptyMain } = await setup()
+    const { state, layout, EmptyMain } = await setup([
+      { kind: 'card', id: 'demo.first', title: 'Example' },
+      { kind: 'card', id: 'demo.second', title: 'More' },
+    ])
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     state.dash.data = { revision: 1, failed: true, pluginCards: [
       { id: 'demo.first', title: '\x1b[31m<b>Example</b>', text: '**raw**\n<img src=x>\u202e' },
       { id: 'demo.second', title: 'More', text: '第二张' },
+      { id: 'demo.removed', title: 'Unregistered', text: 'Stale snapshot' },
     ] }
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
@@ -109,7 +114,10 @@ describe('dashboard view', () => {
   })
 
   it('keeps bars passive by default and opens only the selected meter group’s own details', async () => {
-    const { state, layout, daemon, EmptyMain } = await setup()
+    const { state, layout, daemon, EmptyMain } = await setup([
+      { kind: 'meter', id: 'bars', title: 'Bars' },
+      { kind: 'meter', id: 'small', title: 'Small' },
+    ])
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     const resetAt = daemon.daemonNow() + 29.5 * 60_000
     const meters = [{ label: 'Requests', percent: 57, resetAt }, { label: 'Space', percent: 1 }]
@@ -148,7 +156,12 @@ describe('dashboard view', () => {
   })
 
   it('shows plugin meters only when present and visible, with plugin colors and the daemon clock', async () => {
-    const { state, daemon, layout, i18n, EmptyMain } = await setup()
+    const { state, daemon, layout, i18n, EmptyMain } = await setup([
+      { kind: 'meter', id: 'first', title: 'Build', titleZh: '编译' },
+      { kind: 'meter', id: 'second', title: 'Other' },
+      { kind: 'meter', id: 'empty', title: 'Empty' },
+      { kind: 'meter', id: 'bad', title: 'Invalid' },
+    ])
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     daemon.daemon.skew = 3_600_000
     const w = mount(EmptyMain, { props: { tab: null } })
@@ -190,25 +203,28 @@ describe('dashboard view', () => {
   })
 
   it('hides one plugin\'s meters locally without touching the snapshot, and reports meter plugins', async () => {
-    const { state, layout, EmptyMain } = await setup()
+    const { state, layout, EmptyMain } = await setup([
+      { kind: 'meter', id: 'quota', title: 'Plan' },
+      { kind: 'meter', id: 'other', title: 'Other' },
+    ])
     const { pluginWidgets } = await import('@/stores/pluginWidgets')
     ;(await import('./index')).install()
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     const w = mount(EmptyMain, { props: { tab: null } })
     const cards = () => w.findAll('[data-testid^="widget-meter:"]')
     const snapshot = { revision: 1, pluginMeters: [
-      { id: 'planUsage', title: 'Plan', meters: [{ label: 'Week', percent: 10 }] },
+      { id: 'quota', title: 'Plan', meters: [{ label: 'Week', percent: 10 }] },
       { id: 'other', title: 'Other', meters: [{ label: 'Load', percent: 5 }] },
     ] }
     state.dash.data = snapshot
     await flush()
-    expect([...pluginWidgets.value.keys()]).toEqual(['meter:planUsage', 'meter:other'])
+    expect([...pluginWidgets.value.keys()]).toEqual(['meter:quota', 'meter:other'])
     expect(cards()).toHaveLength(2)
-    layout.toggleWidget('meter:planUsage')
+    layout.toggleWidget('meter:quota')
     await flush()
     expect(cards().map((c) => c.find('h3').text())).toEqual(['Other'])
     expect(state.dash.data.pluginMeters).toHaveLength(2)
-    expect([...pluginWidgets.value.keys()]).toEqual(['meter:planUsage', 'meter:other'])
+    expect([...pluginWidgets.value.keys()]).toEqual(['meter:quota', 'meter:other'])
     expect(layout.enabled('meter:other')).toBe(true)
     layout.toggleWidget('meter:other')
     await flush()
@@ -220,12 +236,12 @@ describe('dashboard view', () => {
     vi.resetModules()
     const again = await import('./layout')
     again.loadDashboardPrefs()
-    expect(again.enabled('meter:planUsage')).toBe(false)
+    expect(again.enabled('meter:quota')).toBe(false)
     expect(again.enabled('meter:other')).toBe(false)
   })
 
   it('follows the layout and hides the heading for an empty welcome', async () => {
-    const { state, layout, EmptyMain } = await setup()
+    const { state, layout, EmptyMain } = await setup([{ kind: 'meter', id: 'test', title: 'Meters' }])
     state.dash.data = { revision: 1, pluginMeters: [{ id: 'test', title: 'Meters', meters: [{ label: 'Load', percent: 5 }] }] }
     layout.setWelcome('')
     layout.moveWidget('meter:test', -20)

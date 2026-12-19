@@ -14,12 +14,11 @@ export const foldedSections = usePref('sidebar.folded', { recent: false, active:
   !!v && typeof v === 'object' && 'active' in v && typeof v.active === 'boolean' && 'recent' in v && typeof v.recent === 'boolean')
 export const foldedChecklists = usePref<string[]>('sidebar.foldedChecklists', [], Array.isArray)
 
-// Keep the same validated display data for the list and the legacy registry.
 export const sidebarCards = computed(() => {
   const info = browsing.value.info
   return pluginSidebarOf(info).map(card => ({
     card, id: card.id, title: oneLine(card.title), lines: plainLines(card.text).split('\n').slice(0, 4),
-    content: cardContent(card, info),
+    content: cardContent(card),
   })).filter(c => !c.content?.emptyChecklist && c.lines.some(line => line.trim()))
 })
 
@@ -29,7 +28,7 @@ const labels = computed(() => {
     ['divider', t('Top and bottom divider', '上下分隔线')],
   ])
   const widgets = browsing.value.info?.pluginWidgets
-  // Registrations may have no current content. Older daemons send only cards.
+  // Registry and card updates may arrive separately.
   if (Array.isArray(widgets)) for (const w of widgets) {
     if (w?.kind !== 'sidebar' || !w.id || typeof w.id !== 'string' || typeof w.title !== 'string') continue
     names.set('sidebar:' + w.id, oneLine(widgetTitle(w)) || w.id)
@@ -46,7 +45,6 @@ export function normalizeOrder(raw: unknown): string[] {
   const ids = new Set<string>()
   if (Array.isArray(raw)) for (const id of raw) {
     if (id === 'active' || id === 'recent' || id === 'divider' || (typeof id === 'string' && id.startsWith('sidebar:'))) ids.add(id)
-    if (id === 'todo') ids.add('sidebar:todo.tasks')
   }
   if (!ids.has('active') || !ids.has('recent')) return ['active', 'recent', 'divider']
   const order = [...ids]

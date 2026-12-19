@@ -2,11 +2,9 @@ package tui
 
 import (
 	"cmp"
-	"slices"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -88,7 +86,7 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 // pluginFooter follows the daemon being browsed in the sidebar.
 func (m *Model) pluginFooter() *view.PluginFooter {
 	ws := m.sidebarScope()
-	if (m.workspace == nil && m.conn == nil) || !slices.Contains(ws.info.Features, proto.FeaturePlugins) {
+	if m.workspace == nil && m.conn == nil {
 		return nil
 	}
 	if f := ws.info.PluginFooter; f != nil && (len(f.Meters) > 0 || len(f.Details) > 0) {

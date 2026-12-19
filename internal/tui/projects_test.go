@@ -191,17 +191,17 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	require.That(t, add.Name == "project" && add.Cwd == "/project" && m.selected.Cwd == "/project" && m.form == nil, add, m.selected)
 }
 
-func TestOlderDaemonWithoutProjects(t *testing.T) {
+func TestProjectListUnavailable(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "project list unavailable"}
 	})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	require.That(t, !m.projectsKnown && m.form == nil && m.toast.level != levelError, "projects fallback failed")
+	require.That(t, !m.projectsKnown && m.form == nil && m.toast.level != levelError, "failed to settle startup after project list error")
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "/project")
 	drain(t, m, m.openProjectPicker())
-	require.That(t, m.picker == nil && strings.Contains(m.toast.text, "不支持项目列表"), "dropdown opened without projects support")
+	require.That(t, m.picker == nil && strings.Contains(m.toast.text, "项目列表暂不可用"), "dropdown opened without a project list")
 }
 
 func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
@@ -333,14 +333,18 @@ func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
 
 // --continue waits for the first project list: the project may move.
 func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
-	for _, tc := range []struct{ launch, want string }{{"/project", "/project/a.jsonl"}, {"/project/sub", "/project/a.jsonl"}} {
+	for _, tc := range []struct{ launch, want string }{{"/project", "workspace"}, {"/project/sub", "workspace"}} {
 		m, d := wideFixture(t)
 		m.opts.Continue = true
 		m.launchCwd, m.opts.Cwd, m.cur.cwd = tc.launch, tc.launch, tc.launch
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			var p proto.SessionsListParams
 			_ = json.Unmarshal(f.Params, &p)
-			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
+			id := "subdirectory"
+			if p.Cwd == "/project" {
+				id = "workspace"
+			}
+			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: id, File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
 		})
 		drain(t, m, m.history())
 		require.That(t, m.startup && m.cur.file == "" && !slices.Contains(methods(d), proto.MethodSessionOpen), "opened a session before the project was known")
@@ -348,7 +352,7 @@ func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
 		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 		var open proto.SessionOpenParams
 		expect(t, d, proto.MethodSessionOpen, &open)
-		require.Thatf(t, !m.startup && open.File == tc.want, "%s: opened %q", tc.launch, open.File)
+		require.Thatf(t, !m.startup && open.LogicalID == tc.want && open.File == "", "%s: opened %+v", tc.launch, open)
 	}
 }
 

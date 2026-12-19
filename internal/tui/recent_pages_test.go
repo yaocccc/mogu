@@ -19,7 +19,6 @@ func recentPage(start int, next string) proto.SessionsListResult {
 
 func TestSidebarRecentScroll(t *testing.T) {
 	m, d := wideFixture(t)
-	m.logical = true
 	serve := func(pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			q, _ := decode[proto.SessionsListParams](f.Params)
@@ -96,7 +95,6 @@ func TestSidebarRecentScroll(t *testing.T) {
 
 func TestSidebarCtrlRInert(t *testing.T) {
 	m, d := wideFixture(t)
-	m.logical = true
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return recentPage(0, "next"), nil })
 	drain(t, m, m.history())
 	expect(t, d, proto.MethodSessionsList, nil)
@@ -110,7 +108,6 @@ func TestSidebarCtrlRInert(t *testing.T) {
 
 func TestSidebarRecentStale(t *testing.T) {
 	m, d := wideFixture(t)
-	m.logical = true
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		if q.Cursor != "" {

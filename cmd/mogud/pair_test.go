@@ -128,10 +128,17 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		return out.String(), err
 	}
 	// The private token is refused over TCP and accepted on the socket.
-	if _, resp, err := websocket.Dial(t.Context(), e.URL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}}}); err == nil || resp == nil || resp.StatusCode != 401 {
+	if _, resp, err := websocket.Dial(t.Context(), e.URL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": {"Bearer " + e.Token}},
+		Subprotocols: []string{proto.WSSubprotocol, proto.RPCSubprotocol},
+	}); err == nil || resp == nil || resp.StatusCode != 401 {
 		t.Fatal("private token accepted over TCP")
 	}
-	c, _, err := websocket.Dial(t.Context(), "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}}})
+	c, _, err := websocket.Dial(t.Context(), "ws://localhost/ws", &websocket.DialOptions{
+		HTTPClient:   socketClient(e.Socket),
+		HTTPHeader:   http.Header{"Authorization": {"Bearer " + e.Token}},
+		Subprotocols: []string{proto.RPCSubprotocol},
+	})
 	require.That(t, err == nil, "private socket:", err)
 	c.CloseNow()
 	if out, err := pair("status"); err != nil || !strings.Contains(out, "State: idle") {

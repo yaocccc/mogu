@@ -23,7 +23,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 		return logicalUnavailable("binding_closing")
 	case r.hasDebt() || r.unresolved():
 		return catalog.ErrUnresolved
-	case r.hasWork() || r.settle != nil || r.legacySetting || h.busy() || len(r.questions) != 0:
+	case r.hasWork() || r.settle != nil || r.nativeMutationPending || h.busy() || len(r.questions) != 0:
 		return driver.ErrBusy
 	case h.availability != "available":
 		return logicalUnavailable("history_unavailable")

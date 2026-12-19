@@ -60,7 +60,7 @@ watch(() => parent.value.toolId, (id, old) => {
 }, { flush: 'sync' })
 const s = computed(() => poller.value.state)
 
-if (!original || props.item.segmentId) poller.value.fallBack(WorkerTranscriptReasons.NotLive)
+if (!original) poller.value.fallBack(WorkerTranscriptReasons.NotLive)
 
 const item = computed(() => sourceTab.value && toolParent(sourceTab.value, props.item.id))
 
@@ -88,11 +88,11 @@ const binding = computed((): 'keep' | 'wait' | 'renew' | 'retire' => {
   const live = item.value
   // Only a pinned recording may survive a parent outside the loaded window.
   if (!live) {
-    if (!snap.itemBase || props.item.segmentId) return 'retire'
+    if (!snap.itemBase) return 'retire'
     if (!s.value.id) return 'wait'
   } else {
     const target = toolTargets(live)?.get(props.linkKey)
-    if (!target || live.segmentId !== props.item.segmentId || live.source !== props.item.source ||
+    if (!target || live.source !== props.item.source ||
       (live.role !== 'tool' && live.role !== 'toolResult') || live.toolName !== parent.value.toolName ||
       live.toolId !== parent.value.toolId || live.display?.plugin !== props.item.display?.plugin) return 'retire'
     const grant = props.currentTarget ? props.currentTarget() : toolTargets(props.item)?.get(props.linkKey)

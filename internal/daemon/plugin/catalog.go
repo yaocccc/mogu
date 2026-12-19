@@ -18,11 +18,9 @@ type Info struct {
 	ToolViewRPCs                         []string // unique subsession RPC methods of those declarations
 	ID, Name, Description, DescriptionZh string
 	Enabled, Active, Available           bool
-	// Always false; retained for struct conversion to proto.PluginInfo.
-	Usage                        bool
-	Version, ActiveVersion       string
-	SourceChanged, ConfigChanged bool
-	LoadError                    string
+	Version, ActiveVersion               string
+	SourceChanged, ConfigChanged         bool
+	LoadError                            string
 }
 
 // Keep Lua diagnostics, private paths, config values and fingerprints local.
@@ -47,19 +45,12 @@ const maxDiscoveryEntries = 256
 
 // List includes safe local entry points plus configured or live IDs without a usable source.
 func (m *Manager) List(configured []string) ([]Info, error) {
-	return m.ListExcept(configured, nil)
-}
-
-// ListExcept skips host-reserved IDs before discovery accounting or source reads.
-func (m *Manager) ListExcept(configured []string, reserved func(string) bool) ([]Info, error) {
 	if err := ValidateIDs(configured); err != nil {
 		return nil, err
 	}
 	ids := make(map[string]Info)
 	for _, id := range configured {
-		if reserved == nil || !reserved(id) {
-			ids[id] = Info{Enabled: true}
-		}
+		ids[id] = Info{Enabled: true}
 	}
 	// The published maps, metadata and digests are immutable. Never hold
 	// the registry lock across filesystem reads or metadata evaluation.
@@ -67,9 +58,6 @@ func (m *Manager) ListExcept(configured []string, reserved func(string) bool) ([
 	active, failures := m.active, m.failures
 	m.mu.RUnlock()
 	for id, p := range active {
-		if reserved != nil && reserved(id) {
-			continue
-		}
 		info := ids[id]
 		info.Active = true
 		info.ActiveVersion = p.meta.Version
@@ -98,9 +86,6 @@ func (m *Manager) ListExcept(configured []string, reserved func(string) bool) ([
 			}
 			for _, e := range entries {
 				id, file := strings.CutSuffix(e.Name(), ".lua")
-				if reserved != nil && reserved(id) {
-					continue
-				}
 				remaining--
 				if (!file && !e.IsDir()) || !validID.MatchString(id) {
 					continue

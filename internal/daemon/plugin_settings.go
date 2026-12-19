@@ -20,7 +20,7 @@ func pluginChange(raw json.RawMessage) (proto.PluginSetEnabledParams, error) {
 	if configShape(json.NewDecoder(bytes.NewReader(raw)), 0) == nil && json.Unmarshal(raw, &fields) == nil && len(fields) == 2 {
 		id, _ := fields["id"].(string)
 		enabled, ok := fields["enabled"].(bool)
-		if ok && !legacyQuotaID(id) && plugin.ValidateIDs([]string{id}) == nil {
+		if ok && plugin.ValidateIDs([]string{id}) == nil {
 			return proto.PluginSetEnabledParams{ID: id, Enabled: enabled}, nil
 		}
 	}
@@ -30,7 +30,6 @@ func pluginChange(raw json.RawMessage) (proto.PluginSetEnabledParams, error) {
 func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 	var reload proto.PluginReloadParams
 	var change proto.PluginSetEnabledParams
-	var source proto.UsageSetSourceParams
 	var err error
 	switch f.Method {
 	case proto.MethodPluginsReload:
@@ -42,12 +41,12 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 		}
 	case proto.MethodPluginsSetEnabled:
 		change, err = pluginChange(f.Params)
-	case proto.MethodPluginsSetUsageSource:
-		source, err = usageChange(f.Method, f.Params)
-	default:
+	case proto.MethodPluginsList:
 		if _, ok := requestParams[struct{}](p, f); !ok {
 			return
 		}
+	default:
+		err = problem(proto.CodeUnknownMethod, "unknown method")
 	}
 	if err != nil {
 		p.reply(f.ID, nil, err)
@@ -59,18 +58,7 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 				return nil, err
 			}
 		}
-		result, err := s.pluginSettings(change)
-		if err == nil && source.Item != "" {
-			err = s.setUsageSource(source)
-			if err == nil {
-				for _, item := range s.usageSettings().Sources {
-					result.UsageSources = append(result.UsageSources, proto.PluginUsageSource{
-						ID: "quota", InstanceID: item.InstanceID, Provider: item.Provider, Item: item.Item, Label: item.Label, Enabled: item.Enabled,
-					})
-				}
-			}
-		}
-		return result, err
+		return s.pluginSettings(change)
 	})
 }
 
@@ -164,7 +152,7 @@ func (s *Server) pluginSettings(change proto.PluginSetEnabledParams) (proto.Plug
 		}
 		ids = cfg.Plugins
 	}
-	entries, err := s.plugins.manager.ListExcept(ids, legacyQuotaID)
+	entries, err := s.plugins.manager.List(ids)
 	if err != nil {
 		return result, errors.New("could not list plugins")
 	}
@@ -192,17 +180,15 @@ func (s *Server) setPluginEnabled(change proto.PluginSetEnabledParams) ([]string
 	if err != nil {
 		return nil, invalid
 	}
-	update := func(ids []string) []string {
-		if change.Enabled {
-			return append(ids, change.ID)
-		}
-		i := slices.Index(ids, change.ID)
-		return slices.Delete(ids, i, i+1)
-	}
 	ids := cfg.Plugins
-	changed := slices.Contains(ids, change.ID) != change.Enabled
+	i := slices.Index(ids, change.ID)
+	changed := (i >= 0) != change.Enabled
 	if changed {
-		ids = update(ids)
+		if change.Enabled {
+			ids = append(ids, change.ID)
+		} else {
+			ids = slices.Delete(ids, i, i+1)
+		}
 		if err := plugin.ValidateIDs(ids); err != nil {
 			return nil, problem(proto.CodeBadRequest, err.Error())
 		}
@@ -215,16 +201,7 @@ func (s *Server) setPluginEnabled(change proto.PluginSetEnabledParams) ([]string
 			}
 			return s.ctx.Err()
 		}
-		changes := map[string]any{"plugins": ids}
-		if cfg.legacyPlugins != nil {
-			if s.quotaAvailable && s.canSaveQuota() && s.usageStateCurrent() {
-				changes["planUsage"] = cfg.quotaEnabled()
-			} else {
-				// Leave read-only quota settings alone when editing other plugins.
-				changes["plugins"] = update(cfg.legacyPlugins)
-			}
-		}
-		return writeConfigFields(path, data, changes, func(check FileConfig) bool {
+		return writeConfigList(path, data, "plugins", ids, func(check FileConfig) bool {
 			return s.ctx.Err() == nil && slices.Equal(check.Plugins, ids) && cfg.quotaEnabled() == check.quotaEnabled()
 		})
 	})

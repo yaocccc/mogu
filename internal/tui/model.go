@@ -136,23 +136,21 @@ type Model struct {
 	// --token credential which is never saved, drawn or logged).
 	// The chat connection follows the selected Active tab. While viewing a
 	// different host, workspace retains the sidebar's selected daemon.
-	workspace                    *daemonScope
-	afterConnect                 func() tea.Cmd // single workspace UI action awaiting feature negotiation
-	parked                       map[string]*daemonScope
-	watches                      map[string]*daemonWatch // live lists of visited or explicitly followed daemons
-	visited                      bool
-	closedLive                   map[string]string // closed cards in this workspace, while still running
-	startDial                    Dialer
-	startKey                     string
-	startURL                     string
-	link                         daemonLink
-	logical, routes, negotiating bool
-	routeThinking                map[string]string
-	routeSpeed                   map[string]string // tui.json "routeSpeed": explicit native Codex speed
-	modelGroup                   *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
-	modelGroupRead               bool
-	reattach                     bool
-	needCwd                      bool // the current daemon's project directory waits for daemon.info
+	workspace      *daemonScope
+	afterConnect   func() tea.Cmd // single workspace UI action awaiting connection
+	parked         map[string]*daemonScope
+	watches        map[string]*daemonWatch // live lists of visited or explicitly followed daemons
+	visited        bool
+	closedLive     map[string]string // closed cards in this workspace, while still running
+	startDial      Dialer
+	startKey       string
+	startURL       string
+	link           daemonLink
+	routeThinking  map[string]string
+	routeSpeed     map[string]string // tui.json "routeSpeed": explicit native Codex speed
+	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
+	modelGroupRead bool
+	needCwd        bool // the current daemon's project directory waits for daemon.info
 
 	// Projects (projects.*): the list is the daemon user's, shared with
 	// pi-goui; the selection is ours. opts.Cwd is the selected project's
@@ -477,7 +475,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		cmd := m.receive(v.Message)
 		if p := m.namedPane(); p != nil && t != nil && t.id == p.tabID {
 			r, _ := v.Tag.(request)
-			if t.snapshot.Revision != revision || !t.ready || r.method == proto.MethodClientEnableFeatures ||
+			if t.snapshot.Revision != revision || !t.ready ||
 				r.tab == t.id && (r.method == proto.MethodSessionSubscribe || r.method == proto.MethodSessionHistory || r.method == proto.MethodSessionItemChunk) {
 				cmd = tea.Batch(cmd, m.syncNamedTool())
 			}

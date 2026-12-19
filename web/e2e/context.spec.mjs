@@ -304,8 +304,8 @@ test('header.ctx_stat follows a different binding once, then falls back on failu
   const { context, page, errors } = await site.open({ width: 390, height: 844 }, {
     routeRPC: () => ({
       request({ method, params }) {
-        if (method === 'plugins.run') requests.push([params.name, params.binding, params.blocks])
-        if (method === 'session.new' || method === 'session.prompt') requests.push(method)
+        if (method === 'plugins.run') requests.push([params.name, params.binding, 'blocks' in params])
+        if (method === 'session.new' || method === 'session.submit') requests.push(method)
       },
       response(frame) {
         if (frame.event === 'plugins.commandsChanged') published = frame.data.bindings?.['header.ctx_stat']
@@ -321,6 +321,7 @@ test('header.ctx_stat follows a different binding once, then falls back on failu
   await send(page, prompt)
   await page.getByText('Fixture prompt completed').first().waitFor()
   await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  assert.ok(requests.includes('session.submit'))
   requests.length = 0
   const draft = page.getByTestId('composer-input')
   await draft.fill('Unsent draft')
@@ -337,7 +338,7 @@ test('header.ctx_stat follows a different binding once, then falls back on failu
   }
 
   // Revoke while the real modal reply is in transit. Fallback must not wait for it.
-  const firstRun = [binding.command, binding.id, true]
+  const firstRun = [binding.command, binding.id, false]
   try {
     await header.click()
     await waitBeforeDeadline(() => held, 5000, 'usage probe reply')
@@ -361,7 +362,7 @@ test('header.ctx_stat follows a different binding once, then falls back on failu
   await cell.waitFor()
   assert.ok(await cell.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
   assert.ok(await probe.evaluate(el => el.scrollWidth <= el.clientWidth))
-  const run = [published.command, published.id, true]
+  const run = [published.command, published.id, false]
   assert.deepEqual(requests, [firstRun, run])
   await page.keyboard.press('Escape')
   await probe.waitFor({ state: 'detached' })

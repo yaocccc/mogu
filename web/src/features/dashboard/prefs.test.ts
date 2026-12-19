@@ -18,8 +18,8 @@ beforeEach(() => vi.useRealTimers())
 describe('dashboard preferences', () => {
   it('normalizes stored layouts: unknown and repeated ids dropped, missing widgets appended', async () => {
     const { layout } = await setup()
-    const l = layout.normalizeLayout([{ id: 'plugin-meters', hidden: true }, { id: 'bogus' }, { id: 'plugin-meters' }, { id: 'today' }])
-    expect(l.map((w) => w.id)).toEqual(['plugin-meters', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
+    const l = layout.normalizeLayout([{ id: 'meter:demo', hidden: true }, { id: 'bogus' }, { id: 'meter:demo' }, { id: 'today' }])
+    expect(l.map((w) => w.id)).toEqual(['meter:demo', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
     expect(l[0].hidden).toBe(true)
     expect(layout.normalizeLayout('garbage')).toHaveLength(8)
   })
@@ -43,16 +43,15 @@ describe('dashboard preferences', () => {
     expect(layout.dashPrefs.welcome).toBeNull()
   })
 
-  it('expands an old meter slot without reviving hidden items, and keeps dormant positions', async () => {
+  it('restores individual meters without reviving hidden items, and keeps dormant positions', async () => {
     const { prefs, layout } = await setup()
     const { daemon } = await import('@/stores/daemon')
     const { info } = await import('../../../tests/helpers')
-    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'plugin-meters', hidden: true }, { id: 'activity' }, { id: 'card:other.work', hidden: true }])
-    prefs.savePref('hiddenPluginMeters', ['planUsage', 'planUsage', 'bad.id'])
+    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:build', hidden: true }, { id: 'meter:demo', hidden: true }, { id: 'activity' }, { id: 'card:other.work', hidden: true }])
     layout.loadDashboardPrefs()
     const pluginWidgets = [
       { kind: 'meter', id: 'build', title: 'Build' },
-      { kind: 'meter', id: 'planUsage', title: 'Plan' },
+      { kind: 'meter', id: 'demo', title: 'Plan' },
       { kind: 'card', id: 'todo.tasks', title: 'Todo' },
       { kind: 'card', id: 'todo.tasks', title: 'Duplicate' },
       { kind: 'sidebar', id: 'todo.tasks', title: 'Sidebar' },
@@ -61,15 +60,13 @@ describe('dashboard preferences', () => {
     ]
     daemon.info = info({ pluginWidgets })
     const ids = () => layout.activeLayout.value.map(row => row.id)
-    expect(ids().slice(0, 4)).toEqual(['today', 'meter:planUsage', 'meter:build', 'activity'])
+    expect(ids().slice(0, 4)).toEqual(['today', 'meter:build', 'meter:demo', 'activity'])
     expect(ids().length).toBe(11)
     expect(ids().at(-1)).toBe('card:todo.tasks')
     expect(layout.enabled('meter:build')).toBe(false)
-    expect(layout.enabled('meter:planUsage')).toBe(false)
-    layout.toggleWidget('meter:planUsage')
+    expect(layout.enabled('meter:demo')).toBe(false)
+    layout.toggleWidget('meter:demo')
     layout.placeWidget('card:todo.tasks', 0)
-    expect(prefs.loadPref('hiddenPluginMeters', null)).toBeNull()
-    expect(layout.dashPrefs.layout.some(w => w.id === 'plugin-meters')).toBe(false)
     expect(layout.dashPrefs.layout[4]).toEqual({ id: 'card:other.work', hidden: true })
     daemon.info = info({ pluginWidgets: [] })
     expect(ids()).toHaveLength(8)
@@ -78,7 +75,7 @@ describe('dashboard preferences', () => {
     daemon.info = info({ pluginWidgets })
     expect(ids()[0]).toBe('card:todo.tasks')
     expect(layout.enabled('meter:build')).toBe(false)
-    expect(layout.enabled('meter:planUsage')).toBe(true)
+    expect(layout.enabled('meter:demo')).toBe(true)
     expect(layout.enabled('meter:new')).toBe(true)
   })
 
@@ -90,20 +87,20 @@ describe('dashboard preferences', () => {
     expect(layout.needsHistory()).toBe(false)
   })
 
-  it('inherits the old quota position and visibility once, then keeps IDs independent', async () => {
+  it('does not inherit a dormant planUsage meter’s position or visibility for native quota', async () => {
     const { layout, prefs } = await setup()
     const { daemon } = await import('@/stores/daemon')
     const { info } = await import('../../../tests/helpers')
     prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:planUsage', hidden: true }, { id: 'worktree' }])
     layout.loadDashboardPrefs()
     daemon.info = info({ pluginWidgets: [{ kind: 'meter', id: 'quota', title: 'QUOTA' }] })
-    expect(layout.activeLayout.value[1]).toEqual({ id: 'meter:quota', hidden: true })
-    expect(layout.enabled('meter:quota')).toBe(false)
+    expect(layout.activeLayout.value[1]).toEqual({ id: 'worktree' })
+    expect(layout.activeLayout.value.at(-2)).toEqual({ id: 'meter:quota' })
+    expect(layout.enabled('meter:quota')).toBe(true)
     layout.toggleWidget('meter:quota')
     layout.loadDashboardPrefs()
-    expect(layout.enabled('meter:quota')).toBe(true)
-    expect(layout.enabled('meter:planUsage')).toBe(false)
-    expect(layout.activeLayout.value[1].id).toBe('meter:quota')
+    expect(layout.enabled('meter:quota')).toBe(false)
+    expect(layout.dashPrefs.layout[1]).toEqual({ id: 'meter:planUsage', hidden: true })
   })
 
   it('disambiguates duplicate translated titles and ignores unknown kinds', async () => {

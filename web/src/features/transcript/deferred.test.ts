@@ -35,7 +35,7 @@ afterEach(() => {
 
 function show(item = batch('initial')) {
   vi.useFakeTimers()
-  daemon.info = info({ features: ['toolViewsV1'] })
+  daemon.info = info({ })
   const call = vi.spyOn(transport, 'call')
   transport.connection.state = 'open'
   sessions.tabs = [{ id: 't', phase: 'ready', session: 's', snapshot: windowOf(1, item) } as Tab]

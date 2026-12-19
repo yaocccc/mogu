@@ -115,7 +115,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	}
 	activeFD, activeG := fd(), runtime.NumGoroutine()
 	require.That(t, starts(t, root) == 1, "subscribe started extra Pi")
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: info.Session, Text: "fixture"}, nil)
+	a.turn(info, "fixture")
 	waitFor(t, 3*time.Second, "completed fixture stream", func() bool {
 		s := a.snapshot(info.Session)
 		return s.Meta.Status == proto.StatusIdle && strings.Contains(stringify(s.Items), "Fixture prompt completed")

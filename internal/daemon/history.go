@@ -25,7 +25,7 @@ const (
 type transcriptWindow struct {
 	budget          int
 	lazyToolDetails bool
-	toolDisplay     bool // budget zero: full opt-in subscription, no history API
+	toolDisplay     bool
 	// A nonzero end identifies the complete tail last sent in a snapshot or replacement.
 	fullTailEnd int
 	fullTailID  string
@@ -180,7 +180,7 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 	w := h.subs[p]
 	var result any
 	var err error
-	if w == nil || w.budget == 0 {
+	if w == nil {
 		err = problem(proto.CodeBadRequest, "history requires a window subscription")
 	} else if f.Method == proto.MethodSessionHistory {
 		var opts proto.SessionHistoryParams
@@ -238,32 +238,24 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 	return v, nil
 }
 
-// Keep the encoding cache keyed by both independent metadata restrictions.
-// Only the actor computes this view, after the usual identity checks.
+// Keep the metadata cache separate for peers observing someone else's draft.
 type metaVisibility uint8
 
 const (
-	hideRouteDialogs metaVisibility = 1 << iota
+	fullMeta metaVisibility = iota
 	readOnlyDraft
 	metaVariants
 )
 
 func (h *handle) metaVisibility(p *peer) metaVisibility {
-	var v metaVisibility
-	if !p.nativeDialogsEnabled() && (len(h.routes.dialogs) > 0 || len(h.routes.questions) > 0) {
-		v |= hideRouteDialogs
-	}
 	if h.creation != nil && h.creation.creator != p {
-		v |= readOnlyDraft
+		return readOnlyDraft
 	}
-	return v
+	return fullMeta
 }
 
 func (h *handle) projectMeta(m proto.SessionMeta, v metaVisibility) proto.SessionMeta {
-	if v&hideRouteDialogs != 0 {
-		m = h.withoutRouteDialogs(m)
-	}
-	if v&readOnlyDraft != 0 {
+	if v == readOnlyDraft {
 		// Missing intents alone would still let the client default to next.
 		m.ReadOnly, m.Intents = true, nil
 	}
@@ -274,8 +266,6 @@ func (h *handle) subscriptionMeta(p *peer) proto.SessionMeta {
 	return h.projectMeta(h.snapshot.Meta, h.metaVisibility(p))
 }
 
-// Legacy peers get the original event. Encode it lazily: a large replacement
-// should never need serializing in full just to send window subscribers a reset.
 func (h *handle) emitPatch(patch proto.Patch) {
 	h.emitProjectedPatch(patch, false)
 }
@@ -300,12 +290,11 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	}
 	var frames, displayFrames [metaVariants]outgoing
 	var reset outgoing
-	var projected, projectedFull bool
-	var withDisplay, fullDisplay proto.Patch
+	var projected bool
+	var withDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
-		display := w != nil && w.toolDisplay && (refresh || h.display.registry != nil)
-		windowed := w != nil && w.budget > 0
+		display := w.toolDisplay && (refresh || h.display.registry != nil)
 		if display {
 			if !projected {
 				withDisplay, projected = h.displayPatch(patch, refresh), true
@@ -320,31 +309,21 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 		if display {
 			frame = &displayFrames[v]
 		}
-		if !windowed && display && p.Items != nil {
-			if !projectedFull {
-				fullDisplay, projectedFull = p, true
-				fullDisplay.Items = &proto.ItemsPatch{Start: p.Items.Start, Items: h.projectFull(p.Items.Items)}
-			}
-			p = fullDisplay
+		w.chunk = nil
+		key := windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, display, v}
+		if result, ok := shared[key]; ok {
+			w.fullTailEnd, w.fullTailID = result.tailEnd, result.tailID
+			peer.send(result.msg)
+			continue
 		}
-		var key windowKey
-		if windowed {
-			w.chunk = nil
-			key = windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, display, v}
-			if result, ok := shared[key]; ok {
-				w.fullTailEnd, w.fullTailID = result.tailEnd, result.tailID
-				peer.send(result.msg)
-				continue
-			}
-			if !h.prepareWindowPatch(&p, w) {
-				w.rememberTail(0, nil)
-				p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
-				frame = &reset
-			} else if p.Items != nil {
-				w.rememberTail(p.Items.Start, p.Items.Items)
-				if p.Items != patch.Items || display {
-					frame = &outgoing{}
-				}
+		if !h.prepareWindowPatch(&p, w) {
+			w.rememberTail(0, nil)
+			p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
+			frame = &reset
+		} else if p.Items != nil {
+			w.rememberTail(p.Items.Start, p.Items.Items)
+			if p.Items != patch.Items || display {
+				frame = &outgoing{}
 			}
 		}
 		if frame.data == nil {
@@ -353,7 +332,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 			}
 			*frame = event(proto.EventSessionPatch, p)
 		}
-		if shared != nil && windowed {
+		if shared != nil {
 			shared[key] = windowResult{*frame, w.fullTailEnd, w.fullTailID}
 		}
 		peer.send(*frame)

@@ -62,7 +62,7 @@ async function setup(turns = 1) {
   language.value = 'en'
   installDaemonStore()
   const { sock } = scriptedSockets(client.setSocketFactory)
-  await connectTestDaemon(client, sock, { features: ['filePreviewV1'] })
+  await connectTestDaemon(client, sock, { })
   const tab = newDraft('/home/u/proj')
   const items = [{ id: 'a', role: 'assistant', text: '`demo.html` `icon.svg`' }]
   const block: TurnBlock = { kind: 'turn', key: 'a', index: 0, items, parts: partsOf(items) }
@@ -90,20 +90,20 @@ describe('assistant file preview', () => {
   it('retains the advertised preview capability when negotiating logical sessions', async () => {
     installDaemonStore()
     const { sock } = scriptedSockets(client.setSocketFactory)
-    await connectTestDaemon(client, sock, { features: ['logicalSessionsV1', 'modelRoutesV1', 'filePreviewV1'] })
-    expect(daemon.info?.features).toContain('filePreviewV1')
+    await connectTestDaemon(client, sock, { })
+    expect(daemon.info?.features).toEqual([])
   })
 
   it('only reads on click; scopes requests and renders HTML in an empty sandbox', async () => {
     const { w, tab, click, readonly, pending, reply } = await setup()
     expect(pending('fs.preview')).toBeUndefined()
-    for (const disable of [() => { readonly.value = true }, () => { tab.phase = 'draft' }, () => { daemon.info!.features = [] }]) {
+    for (const disable of [() => { readonly.value = true }, () => { tab.phase = 'draft' }]) {
       disable()
       await nextTick()
       expect(w.find('button[title="demo.html"]').exists()).toBe(false)
       readonly.value = false
       tab.phase = 'ready'
-      daemon.info!.features = ['filePreviewV1']
+
       await nextTick()
     }
     await click()

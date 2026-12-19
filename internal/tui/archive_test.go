@@ -30,14 +30,11 @@ func TestArchiveCommand(t *testing.T) {
 
 func TestArchiveUnavailable(t *testing.T) {
 	m, d := modelFixture(t)
-	for _, logical := range []bool{false, true} {
-		m.logical = logical
-		require.That(t, strings.Contains(m.helpText(), "/archive") == logical && (len(m.slashItems(m.cur, "archive")) > 0) == logical, "archive command visibility")
-		typeText(t, m, "/archive")
-		press(t, m, key(tea.KeyEnter))
-		require.That(t, m.top() == nil && strings.Contains(m.toast.text, "归档"), m.toast)
-		noRequest(t, d)
-	}
+	require.That(t, strings.Contains(m.helpText(), "/archive") && len(m.slashItems(m.cur, "archive")) > 0, "archive command visibility")
+	typeText(t, m, "/archive")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.top() == nil && strings.Contains(m.toast.text, "归档"), m.toast)
+	noRequest(t, d)
 }
 
 func TestArchiveFromRecentTooltip(t *testing.T) {
@@ -125,7 +122,6 @@ func TestRecentTooltipActionsStayAligned(t *testing.T) {
 
 func TestResumeArchiveTabs(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	drain(t, m, m.openResume(false))
 	expect(t, d, proto.MethodSessionsList, nil)
 	p := m.top()
@@ -170,7 +166,6 @@ func TestArchivedPickerActions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.logical = true
 			current := m.cur
 			row := proto.SessionSummary{LogicalID: "a", Name: "target", File: tc.file, DeleteAll: tc.hint}
 			d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
@@ -186,6 +181,13 @@ func TestArchivedPickerActions(t *testing.T) {
 			expect(t, d, proto.MethodSessionsList, nil)
 			p := m.top()
 			typeText(t, m, "tar")
+			for _, query := range []string{"t", "ta", "tar"} {
+				f := req(t, d)
+				q, err := decode[proto.SessionsListParams](f.Params)
+				require.NoError(t, err)
+				require.That(t, f.Method == proto.MethodSessionsList && q.Indexed && q.Hidden && q.Query == query, f.Method, q)
+			}
+			noQueuedRequest(t, d)
 			// Same help row as the other scopes; no separate action buttons.
 			mustContain(t, m, "⏎ 恢复并打开   tab 范围   ^R 恢复   ^D 删除   esc 关闭")
 			mustNotContain(t, m, "Ctrl+", "[^R")
@@ -259,7 +261,6 @@ func TestArchivedPickerActions(t *testing.T) {
 
 func TestArchivedPickerNoSelectionOrStaleConfirmation(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	drain(t, m, m.resumeScope(true, true))
 	expect(t, d, proto.MethodSessionsList, nil)
 	p := m.top()
@@ -286,7 +287,6 @@ func TestResumeShortcut(t *testing.T) {
 
 func TestResumeFixedGeometry(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	m.setLanguage(i18n.English)
 	drain(t, m, m.openResume(false))
 	expect(t, d, proto.MethodSessionsList, nil)
@@ -325,14 +325,19 @@ func TestResumeFixedGeometry(t *testing.T) {
 	require.That(t, gutter() == "┃┃││││││", gutter())
 	p.moveTo(m, len(many)-1)
 	require.That(t, gutter() == "││││││┃┃", gutter())
-	p.edit.SetValue("Session 7")
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: 1, Sessions: many[7:8]}, nil))
+	drain(t, m, m.paste("Session 7"))
+	var search proto.SessionsListParams
+	expect(t, d, proto.MethodSessionsList, &search)
+	require.That(t, search.Indexed && search.Query == "Session 7" && len(p.options) == 1 && p.options[0].label == "Session 7", search)
 	require.That(t, geom() == loading, "filtering resized the picker")
 	require.That(t, strings.TrimSpace(gutter()) == "", gutter())
 	drain(t, m, m.selectResumeFilter(p, "archived"))
 	expect(t, d, proto.MethodSessionsList, nil)
 	require.That(t, geom() == loading, "switching scope resized the picker")
-	m.resumeReady(request{version: p.version}, proto.SessionsListResult{})
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	p.edit.SetValue("")
+	drain(t, m, m.popupChanged(p))
 	mustContain(t, m, "No archived sessions")
 	require.That(t, geom() == loading, "empty list resized the picker")
 

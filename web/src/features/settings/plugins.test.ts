@@ -3,9 +3,7 @@ import { Codes, Events, Methods } from '@/protocol/types'
 import type { Frame, PluginList } from '@/protocol/types'
 import { flush, info, scriptedSockets } from '../../../tests/helpers'
 
-const FEATURES = { features: ['pluginsV1', 'pluginSettingsV1'] }
-
-async function setup(infoFields: Record<string, unknown> = FEATURES) {
+async function setup(infoFields: Record<string, unknown> = {}) {
   vi.resetModules()
   localStorage.clear()
   sessionStorage.clear()
@@ -59,16 +57,12 @@ async function setup(infoFields: Record<string, unknown> = FEATURES) {
   return { connection, plugins, sock, reply, fail, pending: all, open, count, show, showUsage }
 }
 
-const src = (instanceId: string, provider: string, item: string, enabled = true) =>
-  ({ id: 'quota', instanceId, provider, item, label: `${instanceId} ${provider}\u001b[31m\n${item}`, enabled })
-
 function list(over: Partial<PluginList> = {}): PluginList {
   return {
     plugins: [
       { id: 'devFlow', name: 'Dev Flow', description: 'flow', enabled: false, active: false, available: true },
-      { id: 'quota', name: 'Quota', description: 'quota', enabled: true, active: true, available: true, usage: true },
+      { id: 'quota', name: 'Quota', description: 'quota', enabled: true, active: true, available: true },
     ],
-    usageSources: [src('pi', 'codex', '5h'), src('pi', 'claude', '5h'), src('pi', 'fable', '5h'), src('codex', 'codex', '5h', false)],
     ...over,
   }
 }
@@ -76,13 +70,13 @@ function list(over: Partial<PluginList> = {}): PluginList {
 beforeEach(() => vi.useRealTimers())
 
 describe('built-in plan quota settings', () => {
-  const features = ['usageSettingsV1']
+
   const off = { available: true, enabled: false, sources: [] }
   const source = { instanceId: 'pi', provider: 'codex', item: '5h', enabled: true, label: 'Codex' }
   const on = { available: true, enabled: true, sources: [source, { ...source, instanceId: 'other' }] }
 
   it('enables discovery and selects by the whole source identity, not a plugin id or label', async () => {
-    const { showUsage, reply, sock, pending } = await setup({ features })
+    const { showUsage, reply, sock, pending } = await setup({})
     expect(sock().methods()).not.toContain('usage.settings')
     const w = await showUsage()
     await reply('usage.settings', off)
@@ -117,10 +111,42 @@ describe('built-in plan quota settings', () => {
     w.unmount()
   })
 
+  it('shows and toggles each native source once, without touching plugins', async () => {
+    const { showUsage, reply, pending, sock } = await setup()
+    const w = await showUsage()
+    const sources = [
+      { instanceId: 'pi', provider: 'codex', item: '5h', enabled: true },
+      { instanceId: 'pi', provider: 'claude', item: '5h', enabled: true },
+      { instanceId: 'pi', provider: 'fable', item: '5h', enabled: true },
+      { instanceId: 'codex', provider: 'codex', item: '5h', enabled: false },
+    ].map(s => ({ ...s, label: s.instanceId + ' ' + s.provider + '\x1b[31m\n' + s.item }))
+    await reply(Methods.UsageSettings, { ...on, sources })
+    const boxes = () => w.findAll<HTMLInputElement>('[data-usage-source]')
+    expect(boxes()).toHaveLength(4)
+    for (const [i, s] of sources.entries()) {
+      const { instanceId, provider, item, enabled } = s
+      const box = boxes()[i]
+      const label = box.element.closest('label')!.textContent!
+      expect(label).toContain([instanceId, provider, item].join(' '))
+      expect(label).toContain([instanceId, provider, item].join(' / '))
+      await box.trigger('change')
+      expect(box.element.disabled).toBe(true)
+      await box.trigger('change')
+      expect(pending(Methods.UsageSetSource).map(f => f.params)).toEqual([{ instanceId, provider, item, enabled: !enabled }])
+      s.enabled = !enabled
+      await reply(Methods.UsageSetSource, { ...on, sources })
+      expect(boxes().map(b => b.element.checked)).toEqual(sources.map(row => row.enabled))
+    }
+    expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual([
+      Methods.UsageSettings, ...Array(4).fill(Methods.UsageSetSource),
+    ])
+    w.unmount()
+  })
+
   it('keeps the saved preference read-only when unavailable and the Dashboard switch local even without a widget', async () => {
-    const { showUsage, reply, sock, show } = await setup({ features })
+    const { showUsage, reply, sock, show } = await setup({})
     const { savePref, loadPref } = await import('@/stores/prefs')
-    savePref('dashboard', [{ id: 'meter:planUsage', hidden: true }])
+    savePref('dashboard', [{ id: 'meter:quota', hidden: true }, { id: 'meter:planUsage', hidden: true }])
     const layout = await import('../dashboard/layout')
     layout.loadDashboardPrefs()
     const w = await showUsage()
@@ -130,20 +156,25 @@ describe('built-in plan quota settings', () => {
     expect(toggle.element.checked).toBe(true)
     expect(toggle.element.disabled).toBe(true)
     expect(w.get<HTMLInputElement>('[data-usage-source]').element.disabled).toBe(true)
+    await toggle.trigger('change')
+    await w.get('[data-usage-source]').trigger('change')
     const local = w.get<HTMLInputElement>('[data-meter-toggle]')
     expect(local.element.checked).toBe(false)
     await local.trigger('change')
     expect(loadPref('dashboard', [])).toContainEqual({ id: 'meter:quota' })
     expect(layout.enabled('meter:planUsage')).toBe(false)
     w.unmount()
-    const plugins = await show()
-    expect(plugins.find('[data-plugin-fallback]').exists()).toBe(false)
     expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual(['usage.settings'])
+    const plugins = await show()
+    await reply(Methods.PluginsList, list({ plugins: [] }))
+    expect(plugins.find('[data-plugin-fallback]').exists()).toBe(false)
+    expect(plugins.find('[data-usage-toggle]').exists()).toBe(false)
+    expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual(['usage.settings', Methods.PluginsList])
     plugins.unmount()
   })
 
   it('identifies the foreground daemon by hostname and port without exposing URL details', async () => {
-    const { showUsage, reply, connection } = await setup({ features, hostname: 'chat-box' })
+    const { showUsage, reply, connection } = await setup({ hostname: 'chat-box' })
     const w = await showUsage()
     await reply('usage.settings', off)
     const notice = () => w.get('[data-testid="settings-usage"] p').text()
@@ -158,7 +189,7 @@ describe('built-in plan quota settings', () => {
   })
 
   it('coalesces invalidations, drops stale snapshots, re-reads failed writes and reconnects without replay', async () => {
-    const { showUsage, reply, fail, sock, connection, open, count } = await setup({ features })
+    const { showUsage, reply, fail, sock, connection, open, count } = await setup({})
     const w = await showUsage()
     for (let i = 0; i < 12; i++) sock().event('usage.settingsChanged', {})
     await flush()
@@ -190,17 +221,6 @@ describe('built-in plan quota settings', () => {
     expect(sock().methods().filter(m => m.startsWith('usage.'))).toEqual(['usage.settings'])
     w.unmount()
   })
-
-  it('does not send new methods to an old daemon, even on invalidation', async () => {
-    const { showUsage, sock } = await setup(FEATURES)
-    const w = await showUsage()
-    sock().event('usage.settingsChanged', {})
-    await flush()
-    expect(w.get('[data-testid="settings-usage"]').text()).toContain('Plugins')
-    expect(w.find('[data-usage-toggle]').exists()).toBe(false)
-    expect(sock().methods().filter(m => m.startsWith('usage.'))).toEqual([])
-    w.unmount()
-  })
 })
 
 describe('plugin settings', () => {
@@ -218,8 +238,8 @@ describe('plugin settings', () => {
     w.unmount()
   })
 
-  it('queries only while shown, lists real ids and one switch per usage source', async () => {
-    const { count, reply, show } = await setup()
+  it('queries only while shown, lists real plugin IDs separately from usage settings', async () => {
+    const { count, reply, pending, show } = await setup()
     expect(count(Methods.PluginsList)).toBe(0)
     const w = await show()
     expect(count(Methods.PluginsList)).toBe(1)
@@ -228,48 +248,19 @@ describe('plugin settings', () => {
     expect(w.findAll('[data-plugin-name]').map(r => r.text())).toEqual(['Dev Flow', 'Quota'])
     expect(w.text()).toContain('devFlow')
     expect(w.find('[data-testid="plugins-scope"]').text()).toContain('host')
-    const rows = w.findAll('[data-plugin="quota"] [data-source]')
-    expect(rows).toHaveLength(4)
-    expect(rows.map((r) => r.find('[data-source-label]').text())).toEqual(['pi codex 5h', 'pi claude 5h', 'pi fable 5h', 'codex codex 5h'])
-    expect(rows.map((r) => r.find('[data-source-id]').text())).toEqual(['pi / codex / 5h', 'pi / claude / 5h', 'pi / fable / 5h', 'codex / codex / 5h'])
-    expect(w.find('[data-plugin="devFlow"] [data-plugin-description]').text()).toBe('flow')
-    // Daemon-wide and local scopes are both spelled out; only quota has meters here.
+    // Daemon-wide and local scopes are both spelled out.
     expect(w.find('[data-testid="plugins-scope"]').text()).toContain('only affect this browser')
-    expect(w.findAll('[data-plugin="quota"] [data-meter-toggle]')).toHaveLength(1)
-    expect(w.findAll('[data-plugin="devFlow"] [data-meter-toggle]')).toHaveLength(0)
-    expect(w.findAll('[data-plugin="devFlow"] [data-source]')).toHaveLength(0)
+    expect(w.find('[data-usage-source]').exists()).toBe(false)
     expect(count(Methods.UsagePlans)).toBe(0)
+    await w.get('[data-plugin="devFlow"] [data-plugin-toggle]').trigger('change')
+    expect(pending(Methods.PluginsSetEnabled).map(f => f.params)).toEqual([{ id: 'devFlow', enabled: true }])
+    const updated = list()
+    updated.plugins[0].enabled = updated.plugins[0].active = true
+    await reply(Methods.PluginsSetEnabled, updated)
+    expect(w.get<HTMLInputElement>('[data-plugin="devFlow"] [data-plugin-toggle]').element.checked).toBe(true)
+    expect(count(Methods.UsageSetSource)).toBe(0)
     w.unmount()
     expect(count(Methods.UsageUnsubscribe)).toBe(0)
-  })
-
-  it('toggles each of the 4 sources independently and never resends a write', async () => {
-    const { count, reply, pending, show } = await setup()
-    const w = await show()
-    await reply(Methods.PluginsList, list())
-    const boxes = () => w.findAll('[data-plugin="quota"] [data-source-toggle]')
-    for (const b of boxes()) await b.trigger('change')
-    expect(count(Methods.PluginsSetUsageSource)).toBe(4)
-    expect(pending(Methods.PluginsSetUsageSource).map((f) => f.params)).toEqual([
-      { id: 'quota', instanceId: 'pi', provider: 'codex', item: '5h', enabled: false },
-      { id: 'quota', instanceId: 'pi', provider: 'claude', item: '5h', enabled: false },
-      { id: 'quota', instanceId: 'pi', provider: 'fable', item: '5h', enabled: false },
-      { id: 'quota', instanceId: 'codex', provider: 'codex', item: '5h', enabled: true },
-    ])
-    // In flight: disabled, and a second click sends nothing.
-    expect(boxes().every((b) => (b.element as HTMLInputElement).disabled)).toBe(true)
-    await boxes()[0].trigger('change')
-    expect(count(Methods.PluginsSetUsageSource)).toBe(4)
-    await reply(Methods.PluginsSetUsageSource, list({ usageSources: [src('pi', 'codex', '5h', false), src('pi', 'claude', '5h'), src('pi', 'fable', '5h'), src('codex', 'codex', '5h', false)] }))
-    expect((boxes()[0].element as HTMLInputElement).checked).toBe(false)
-    expect((boxes()[0].element as HTMLInputElement).disabled).toBe(false)
-    expect((boxes()[1].element as HTMLInputElement).disabled).toBe(true)
-
-    await w.find('[data-plugin="devFlow"] [data-plugin-toggle]').trigger('change')
-    expect(pending(Methods.PluginsSetEnabled).map((f) => f.params)).toEqual([{ id: 'devFlow', enabled: true }])
-    // The box keeps the daemon's value until the reply.
-    expect((w.find('[data-plugin="devFlow"] [data-plugin-toggle]').element as HTMLInputElement).checked).toBe(false)
-    expect(count(Methods.UsagePlans)).toBe(0)
   })
 
   it('drops stale replies: an older list, and any reply of an older connection', async () => {
@@ -289,8 +280,8 @@ describe('plugin settings', () => {
     const write = old.sent.find((f) => f.method === Methods.PluginsSetEnabled)!
     old.drop()
     await flush()
-    expect(w.find('[data-plugin-fallback] [data-meter-toggle]').exists()).toBe(true)
     expect(w.find('[data-plugin-toggle]').exists()).toBe(false)
+    expect(w.find('[data-plugin-fallback]').exists()).toBe(false)
     connection.retryNow()
     await open()
     expect(count(Methods.PluginsSetEnabled)).toBe(0)
@@ -298,6 +289,7 @@ describe('plugin settings', () => {
     old.reply(write.id!, list({ plugins: [] })) // late reply of the old connection
     await flush(10)
     expect(plugins.pluginSettings.loaded).toBe(false)
+    expect(plugins.pluginSettings.plugins).toEqual([])
     await reply(Methods.PluginsList, list())
     expect(w.findAll('[data-plugin]')).toHaveLength(2)
     expect((w.find('[data-plugin-toggle]').element as HTMLInputElement).disabled).toBe(false)
@@ -310,9 +302,7 @@ describe('plugin settings', () => {
     sock().event(Events.PluginsChanged, {})
     await flush(10)
     expect(count(Methods.PluginsList)).toBe(2)
-    await reply(Methods.PluginsList, list({ usageSources: [] }))
-    expect(w.findAll('[data-source]')).toHaveLength(0)
-    expect(w.text()).toContain('No usage sources reported')
+    await reply(Methods.PluginsList, list())
 
     await w.find('[data-plugin="quota"] [data-plugin-toggle]').trigger('change')
     await fail(Methods.PluginsSetEnabled, Codes.Unavailable)
@@ -327,30 +317,16 @@ describe('plugin settings', () => {
     expect(count(Methods.UsagePlans)).toBe(0)
   })
 
-  it('does not query a daemon without pluginSettingsV1 and keeps the local quota switch', async () => {
-    const { count, show } = await setup({ features: ['pluginsV1'] })
-    const w = await show()
-    expect(count(Methods.PluginsList)).toBe(0)
-    expect(w.text()).toContain('cannot manage plugins')
-    expect(w.find('[data-plugins-refresh]').exists()).toBe(false)
-    const layout = await import('../dashboard/layout')
-    await w.find('[data-plugin-fallback] [data-meter-toggle]').trigger('change')
-    expect(layout.enabled('meter:quota')).toBe(false)
-    const { loadPref } = await import('@/stores/prefs')
-    expect(loadPref('dashboard', [])).toContainEqual({ id: 'meter:quota', hidden: true })
-    expect(count(Methods.PluginsSetEnabled) + count(Methods.UsagePlans)).toBe(0)
-  })
-
-  it('shows the local quota switch after a failed read; refresh re-reads, empty lists are not unsupported', async () => {
+  it('keeps plugin controls separate from quota after a failed read; refresh re-reads, empty lists are not unsupported', async () => {
     const { count, fail, reply, show } = await setup()
     const w = await show()
     await fail(Methods.PluginsList, Codes.Unavailable)
     expect(w.find('[data-testid="plugins-error"]').exists()).toBe(true)
-    expect(w.find('[data-plugin-fallback] [data-meter-toggle]').exists()).toBe(true)
+    expect(w.find('[data-plugin-fallback]').exists()).toBe(false)
     await w.find('[data-plugins-refresh]').trigger('click')
     await flush(10)
     expect(count(Methods.PluginsList)).toBe(2)
-    await reply(Methods.PluginsList, list({ plugins: [], usageSources: [] }))
+    await reply(Methods.PluginsList, list({ plugins: [] }))
     expect(w.find('[data-plugin-fallback]').exists()).toBe(false)
     expect(w.find('[data-testid="plugins-empty"]').text()).toContain('plugins/')
     expect(w.text()).not.toContain('cannot manage plugins')
@@ -368,14 +344,15 @@ describe('plugin settings', () => {
     expect(w.find('[data-plugin="gone"] [data-plugin-status]').text()).toBe('Source missing')
     expect(w.find('[data-plugin="gone"] [data-plugin-description]').text()).toBe('No description')
     expect((box('stray').element as HTMLInputElement).checked).toBe(true)
-    expect(w.find('[data-plugin="stray"] [data-plugin-status]').text()).toBe('Running')
+    expect(w.find('[data-plugin="stray"] [data-plugin-status]').text()).toBe('Running · disabled in config')
+    expect(w.find('[data-plugin-reload]').exists()).toBe(false)
     await box('gone').trigger('change')
     await box('stray').trigger('change')
     expect(pending(Methods.PluginsSetEnabled).map((f) => f.params)).toEqual([{ id: 'stray', enabled: false }])
   })
 
   it('shows the active and file versions, reloads just the selected plugin and refreshes on failure', async () => {
-    const { pending, reply, fail, show, count } = await setup({ features: [...FEATURES.features, 'pluginReloadV1'] })
+    const { pending, reply, fail, show, count } = await setup()
     const w = await show()
     const demo = { id: 'demo', name: 'Demo', description: 'old', active: true, enabled: true, available: true,
       version: '2.0', activeVersion: '1.0', sourceChanged: true }
@@ -403,7 +380,7 @@ describe('plugin settings', () => {
 
   it('shares each Dashboard switch with the layout and retains saved preferences across unloads', async () => {
     const widgets = [{ kind: 'meter', id: 'devFlow', title: 'Quota' }]
-    const { count, reply, show, sock } = await setup({ ...FEATURES, pluginWidgets: widgets })
+    const { count, reply, show, sock } = await setup({ pluginWidgets: widgets })
     const layout = await import('../dashboard/layout')
     const w = await show()
     await reply(Methods.PluginsList, list())
@@ -425,12 +402,12 @@ describe('plugin settings', () => {
     await flush()
     expect((box().element as HTMLInputElement).checked).toBe(true)
     expect(w.find('[data-meter-hint]').exists()).toBe(false)
-    expect(count(Methods.PluginsSetEnabled) + count(Methods.PluginsSetUsageSource)).toBe(0)
+    expect(count(Methods.PluginsSetEnabled)).toBe(0)
     w.unmount()
   })
 
   it('accepts camelCase plugin ids in command names', async () => {
-    await setup({ features: ['pluginsV1'], pluginCommands: ['devFlow.start', 'Bad.x'] })
+    await setup({ pluginCommands: ['devFlow.start', 'Bad.x'] })
     const { pluginCommands } = await import('@/stores/daemon')
     expect([...pluginCommands.value.keys()]).toEqual(['devFlow.start', 'start'])
   })
@@ -441,7 +418,7 @@ describe('plugin settings', () => {
       { kind: 'meter', id: 'devFlow', title: 'Coverage' },
       { kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' },
     ]
-    const { count, reply, show } = await setup({ ...FEATURES, pluginWidgets })
+    const { count, reply, show } = await setup({ pluginWidgets })
     const w = await show()
     await reply(Methods.PluginsList, list())
     const rows = w.findAll('[data-plugin="devFlow"] [data-widget-toggle]')
@@ -454,7 +431,7 @@ describe('plugin settings', () => {
     expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, true])
     await rows[2].trigger('change')
     expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, false])
-    expect(count(Methods.PluginsSetEnabled) + count(Methods.PluginsSetUsageSource)).toBe(0)
+    expect(count(Methods.PluginsSetEnabled)).toBe(0)
     w.unmount()
   })
 })

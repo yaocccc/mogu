@@ -20,7 +20,11 @@ import (
 
 func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 	for _, path := range []string{proto.WSPath, proto.PairPath} {
-		for _, mode := range []string{"no-subprotocol", "plaintext", "cancel"} {
+		modes := []string{"no-subprotocol", "plaintext", "cancel"}
+		if path == proto.WSPath {
+			modes = append(modes, "rpc-instead-of-noise")
+		}
+		for _, mode := range modes {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
@@ -32,12 +36,19 @@ func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 						return
 					}
 					defer close(closed)
-					if r.URL.Path != path || r.Header.Get("Authorization") != "" || r.Header.Get("Sec-WebSocket-Protocol") != proto.WSSubprotocol {
+					want := "mogu.noise.v1"
+					if path == proto.WSPath {
+						want += ",mogu.rpc.v2"
+					}
+					if r.URL.Path != path || r.Header.Get("Authorization") != "" || r.Header.Get("Sec-WebSocket-Protocol") != want {
 						t.Error("unexpected upgrade")
 						return
 					}
 					var opts websocket.AcceptOptions
-					if mode != "no-subprotocol" {
+					switch mode {
+					case "rpc-instead-of-noise":
+						opts.Subprotocols = []string{proto.RPCSubprotocol}
+					case "plaintext", "cancel":
 						opts.Subprotocols = []string{proto.WSSubprotocol}
 					}
 					ws, err := websocket.Accept(w, r, &opts)
@@ -46,7 +57,7 @@ func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 						return
 					}
 					defer ws.CloseNow()
-					if mode != "no-subprotocol" {
+					if mode == "plaintext" || mode == "cancel" {
 						kind, data, err := ws.Read(r.Context())
 						if err != nil || kind != websocket.MessageBinary || bytes.Contains(data, []byte(testCredential)) || bytes.Contains(data, []byte(testInvite)) {
 							t.Error("invalid or leaking first message")

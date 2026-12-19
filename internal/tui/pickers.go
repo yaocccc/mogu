@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // requireSession reports a toast when the focused tab has no session yet.
@@ -18,75 +17,6 @@ func (m *Model) requireSession() bool {
 		return false
 	}
 	return true
-}
-
-// ---- model and thinking ----
-//
-// Choosing happens in the model panel above the footer (footer.go); the
-// cycle keys below step through the list without opening it.
-
-// The cycle keys share the same live/offline boundary. A cold tab uses
-// models.preview and never acquires a writer just to choose a setting.
-func (m *Model) cycleSetting(method string, step int) tea.Cmd {
-	t := m.cur
-	if m.routes {
-		if method == proto.MethodSessionThinkingLevels {
-			return m.routeLevel(t, actCycle)
-		}
-		return m.cycleRoute(t, step)
-	}
-	if t.meta().ReadOnly {
-		return nil
-	}
-	if t.offline() {
-		return m.cyclePreview(t, method, step)
-	}
-	return m.call(request{method: method, session: t.session, tab: t.id, action: actCycle, step: step}, proto.SessionRef{Session: t.session})
-}
-
-func previewModels(pv *proto.ModelsPreviewResult, all bool) []view.ModelInfo {
-	list := render.Variant(all && len(pv.Available) > 0, pv.Available, pv.Models)
-	out := slices.Grow([]view.ModelInfo(nil), len(list))
-	for _, x := range list {
-		out = append(out, x.ModelInfo)
-	}
-	return out
-}
-
-func cycleModel(models []view.ModelInfo, current view.ModelInfo, step int) view.ModelInfo {
-	key := modelKey(current)
-	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == key })
-	n := len(models)
-	return models[((i+step)%n+n)%n]
-}
-
-func (m *Model) noModelsHint() string {
-	return m.tr("No usable models · run mogud doctor on the daemon host to check Pi or Codex", "没有可用模型 · 请在 daemon 主机上运行 mogud doctor 检查 Pi 或 Codex")
-}
-
-func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
-
-// modelsReady cycles through the enabled scope (all models when none is
-// configured), like pi-goui's cycle_model.
-func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
-	models := render.Variant(len(v.Scoped) > 0, v.Scoped, v.Models)
-	if len(models) == 0 {
-		return m.warn(m.noModelsHint())
-	}
-	x := cycleModel(models, v.Current, r.step)
-	return m.call(request{method: proto.MethodSessionSetModel, session: r.session}, proto.SetModelParams{Session: r.session, Provider: x.Provider, ID: x.ID})
-}
-
-func nextThinking(levels []string, current string) string {
-	return levels[(slices.Index(levels, current)+1)%len(levels)]
-}
-
-func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
-	if len(v.Levels) == 0 {
-		return m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
-	}
-	level := nextThinking(v.Levels, v.Current)
-	return m.call(request{method: proto.MethodSessionSetThinking, session: r.session}, proto.SetThinkingParams{Session: r.session, Level: level})
 }
 
 // ---- resume ----
@@ -110,7 +40,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 	p := m.findPopup("resume")
 	if p == nil {
 		p = newPopup(kindList, m.tr("Resume session", "恢复会话"))
-		p.tag, p.hasEdit, p.filter = "resume", true, true
+		p.tag, p.hasEdit = "resume", true
 		p.edit.Area.Placeholder = m.tr("Search titles or directories…", "按标题或目录搜索…")
 		p.extra, p.change = resumeKeys, resumeEdited
 		p.choose = func(m *Model, o option) tea.Cmd {
@@ -119,7 +49,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 				return nil
 			}
 			if p.hidden {
-				if s.LogicalID == "" || !m.logical {
+				if s.LogicalID == "" {
 					return nil
 				}
 				return m.call(request{method: proto.MethodSessionsRestore, logicalID: s.LogicalID, cwd: s.Cwd}, proto.LogicalRef{LogicalID: s.LogicalID})
@@ -140,13 +70,8 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 }
 
 func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
-	if cursor == "" {
-		p.resumeScanned = nil
-	}
-	q := proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: m.logical}
-	if m.logical && !p.resumeLegacy {
-		q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
-	}
+	q := proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: true}
+	q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
 	p.resumeBusy = true
 	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
 }
@@ -163,9 +88,6 @@ func (m *Model) refreshResume() tea.Cmd {
 
 func (m *Model) resumeFilters(p *popup) []pickerFilter {
 	filters := []pickerFilter{{"project", m.tr("Current project", "当前项目")}, {"all", m.tr("All projects", "全部项目")}}
-	if !m.logical {
-		return filters
-	}
 	filters = append(filters, pickerFilter{"archived", m.tr("Archived", "已归档")})
 	var routes []proto.ModelRoute
 	if m.cur != nil {
@@ -236,7 +158,7 @@ func (p *popup) resumeFilter() string {
 }
 
 func (m *Model) selectResumeFilter(p *popup, id string) tea.Cmd {
-	if id == p.resumeFilter() || (!m.logical && id != "project" && id != "all") {
+	if id == p.resumeFilter() {
 		return nil
 	}
 	if backend, ok := strings.CutPrefix(id, "backend:"); ok {
@@ -250,7 +172,7 @@ const actArchivedEdit = "archived-edit"
 
 func (m *Model) editArchived(o option, remove bool) tea.Cmd {
 	s, ok := o.data.(proto.SessionSummary)
-	if !m.logical || !ok || o.disabled || s.LogicalID == "" {
+	if !ok || o.disabled || s.LogicalID == "" {
 		return nil
 	}
 	if remove {
@@ -323,16 +245,10 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if !p.hidden {
 		m.listedVisible(v.Sessions)
 	}
-	if m.logical {
-		for _, status := range v.Discovery {
-			p.rememberSource(status.Instance)
-		}
+	for _, status := range v.Discovery {
+		p.rememberSource(status.Instance)
 	}
-	// Missing total is a legacy reply. An inconsistent zero must not
-	// disable local filtering or make old backend scopes unreachable.
-	p.resumeLegacy = p.resumeLegacy || !m.logical || v.Total < 0 || (v.Total == 0 && (len(v.Sessions) != 0 || v.Next != ""))
-	p.filter = p.resumeLegacy
-	if v.TitlesPending && !p.resumeLegacy {
+	if v.TitlesPending {
 		for _, page := range p.resumePages {
 			if page.cursor != r.cursor || page.start+len(v.Sessions) > len(p.options) {
 				continue
@@ -351,9 +267,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		viewing = historyKey(m.cur.logicalID, m.cur.file)
 	}
 	for _, s := range v.Sessions {
-		if m.logical {
-			p.rememberSource(s.Source)
-		}
+		p.rememberSource(s.Source)
 		if p.resumeBackend != "" && s.Source != p.resumeBackend {
 			continue
 		}
@@ -364,44 +278,14 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if len(p.options) == 1 && p.options[0].disabled {
 		p.options = nil
 	}
-	previous := -1
-	if p.resumeLegacy {
-		if r.cursor == "" {
-			p.options = nil
-		}
-		p.options = append(p.options, page...)
-		p.nextPage = v.Next
-	} else {
-		previous = p.mergeResumePage(r.cursor, v, page)
-	}
-	// Older daemons page across all instances. Skip pages with no rows for
-	// this backend, retaining only matches. Bound each burst; scrolling continues.
-	if p.resumeLegacy && p.resumeBackend != "" && p.nextPage != "" {
-		switch {
-		case p.nextPage == r.cursor || slices.Contains(p.resumeScanned, p.nextPage):
-			p.nextPage = ""
-			msg := m.tr("Repeated history cursor", "历史分页游标重复")
-			if len(p.options) == 0 {
-				p.options = []option{{label: msg, disabled: true}}
-			}
-			m.warn(msg)
-		case len(page) == 0 && len(p.resumeScanned) < 16:
-			p.resumeScanned = append(p.resumeScanned, p.nextPage)
-			if len(p.options) == 0 {
-				p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
-			}
-			return m.resumePage(p, p.nextPage)
-		}
-	}
+	previous := p.mergeResumePage(r.cursor, v, page)
 	p.resumeRestart = false
 	if len(p.options) == 0 {
 		empty := m.tr("No past sessions", "没有历史会话")
-		if !p.resumeLegacy && strings.TrimSpace(p.edit.Value()) != "" {
+		if strings.TrimSpace(p.edit.Value()) != "" {
 			empty = render.Variant(v.TitlesPending, m.tr("Searching…", "搜索中…"), m.tr("No matches", "无匹配项"))
 		} else if v.TitlesPending {
 			empty = m.tr("Loading…", "加载中…")
-		} else if p.resumeBackend != "" && p.nextPage != "" {
-			empty = m.tr("Scroll down to search more history", "向下滚动继续查找历史会话")
 		} else if p.hidden {
 			empty = m.tr("No archived sessions", "暂无已归档会话")
 		}

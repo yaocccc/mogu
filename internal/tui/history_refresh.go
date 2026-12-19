@@ -31,7 +31,7 @@ func (m *Model) checkHistoryTail(t *tab, now time.Time) {
 	}
 	it := &t.snapshot.Items[i]
 	if !it.Running || it.Error || it.ToolSummary || deferredCard(it) || it.Role != last.item.Role || it.Source != last.item.Source ||
-		it.SegmentID != last.item.SegmentID || it.HistoryGap != "" || it.ToolID != "" && it.ToolID != last.item.ToolID ||
+		it.ToolID != "" && it.ToolID != last.item.ToolID ||
 		it.ToolName != "" && it.ToolName != last.item.ToolName {
 		t.historyTail, t.dirty = nil, true
 	} else if it.DeferredBytes > 0 && last.expires.IsZero() {
@@ -47,7 +47,7 @@ func (m *Model) rememberHistoryTail(t *tab) {
 		return
 	}
 	it := &t.snapshot.Items[i]
-	if it.DeferredBytes == 0 && it.Running && !it.Error && !it.ToolSummary && it.HistoryGap == "" && it.ID != "" && render.IsTool(it.Role) {
+	if it.DeferredBytes == 0 && it.Running && !it.Error && !it.ToolSummary && it.ID != "" && render.IsTool(it.Role) {
 		t.historyTail = &historyTail{historyTarget: t.historyItem(i), generation: m.generation, session: t.session,
 			logical: t.logicalID, epoch: t.epoch, item: *it}
 	}

@@ -66,8 +66,7 @@ func (s *Server) initPlugins() {
 	b.manager = plugin.New(s.cfg.StateDir, b.wakeCards)
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
 	bindToolViews(b.manager, &b.views)
-	ids, _ := splitQuotaIDs(s.cfg.Plugins)
-	if err := b.manager.Reload(ids); err != nil {
+	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
@@ -213,7 +212,7 @@ func pluginRunParams(p *peer, f proto.Frame) (proto.PluginRunParams, bool) {
 	return v.PluginRunParams, ok
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, blocks bool, run func(context.Context) (plugin.Result, error)) {
+func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
 	select {
 	case s.plugins.slots <- struct{}{}:
 	default:
@@ -227,14 +226,7 @@ func (s *Server) runPlugin(p *peer, id uint64, blocks bool, run func(context.Con
 		r, err := run(ctx)
 		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
 		if err == nil && r.Open != "" {
-			if blocks {
-				err = json.Unmarshal([]byte(r.Open), &out.Open)
-			} else {
-				if out.Notify != "" {
-					out.Notify += "\n"
-				}
-				out.Notify += r.Text
-			}
+			err = json.Unmarshal([]byte(r.Open), &out.Open)
 		}
 		p.reply(id, out, err)
 	})

@@ -63,7 +63,7 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 					event(m, proto.EventSessionPatch, proto.Patch{Session: tb.session, Revision: tb.snapshot.Revision + 1, Meta: &meta})
 					require.That(t, tb.assistantStats == nil)
 				case "history":
-					tb.snapshot.Items[0] = view.Item{ID: "q", Role: "user", Text: "src/new.go", SegmentID: "older", Source: "archive"}
+					tb.snapshot.Items[0] = view.Item{ID: "q", Role: "user", Text: "src/new.go", Source: "archive"}
 					tb.dirty = true
 				case "width":
 					m.update(tea.WindowSizeMsg{Width: 80, Height: 36})

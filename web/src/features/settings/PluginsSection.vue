@@ -2,19 +2,17 @@
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import type { PluginInfo, PluginUsageSource, PluginWidget } from '@/protocol/types'
+import type { PluginInfo, PluginWidget } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { daemon, supportsUsageSettings } from '@/stores/daemon'
-import { LEGACY_QUOTA_PLUGIN, pluginWidgets, QUOTA_PLUGIN, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
-import { dashPrefs, enabled, toggleWidget } from '../dashboard/layout'
+import { daemon } from '@/stores/daemon'
+import { pluginWidgets, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
+import { enabled, toggleWidget } from '../dashboard/layout'
 import {
-  pluginKey, pluginSettings, refreshPluginSettings, reloadPlugin, setPluginEnabled, setPluginSettingsVisible, setUsageSource,
-  sourceKey, sourceLabel, supportsPluginSettings,
+  pluginKey, pluginSettings, refreshPluginSettings, reloadPlugin, setPluginEnabled, setPluginSettingsVisible,
 } from './plugins'
 
 /**
- * Plugins of the connected daemon: state, on/off, and for usage plugins one
- * switch per reported usage source. These changes are daemon-wide (saved in
+ * Plugin state changes are daemon-wide (saved in
  * the daemon's mogud.json), so they affect every client of that daemon.
  * Widget switches are local. Dashboard switches share the layout setting.
  */
@@ -22,20 +20,13 @@ onMounted(() => setPluginSettingsVisible(true))
 onBeforeUnmount(() => setPluginSettingsVisible(false))
 
 const open = computed(() => connection.state === 'open')
-const supported = computed(supportsPluginSettings)
-const legacyUsage = computed(() => !supportsUsageSettings())
-const canReload = computed(() => daemon.info?.features?.includes('pluginReloadV1') === true)
 const host = computed(() => oneLine(daemon.info?.hostname))
-// No catalog to show: offline, an older daemon or a failed first read.
-const fallback = computed(() => !supported.value || (!pluginSettings.loaded && !!pluginSettings.error))
-const fallbackMeter = computed(() => pluginWidgets.value.has(`meter:${LEGACY_QUOTA_PLUGIN}`) &&
-  !pluginWidgets.value.has(`meter:${QUOTA_PLUGIN}`) ? LEGACY_QUOTA_PLUGIN : QUOTA_PLUGIN)
 
 function status(p: PluginInfo): string {
   if (p.active && p.loadError) return t('Previous version running', '仍在运行旧版')
   if (p.active && !p.available) return t('Running without source', '缺源 · 仍在运行')
   if (!p.available) return t('Source missing', '源文件缺失')
-  if (canReload.value && p.active && !p.enabled) return t('Running · disabled in config', '运行中 · 配置已停用')
+  if (p.active && !p.enabled) return t('Running · disabled in config', '运行中 · 配置已停用')
   if (p.sourceChanged || p.configChanged) return t('Reload needed', '待重载')
   if (p.active) return t('Running', '运行中')
   return p.enabled ? t('Not running', '未运行') : t('Off', '已停用')
@@ -64,8 +55,6 @@ function description(p: PluginInfo) {
   return t(text, zh || text) || t('No description', '暂无描述')
 }
 
-const sourcesOf = (id: string) => pluginSettings.sources.filter((s) => s.id === id)
-const sourceId = (s: PluginUsageSource) => [s.instanceId, s.provider, s.item].map((p) => oneLine(p)).join(' / ')
 
 const widgetControls = computed(() => {
   const groups = new Map<string, PluginWidget[]>()
@@ -74,16 +63,7 @@ const widgetControls = computed(() => {
     if (!groups.has(id)) groups.set(id, [])
     groups.get(id)!.push(w)
   }
-  // Older daemons managed quota as a plugin and omitted inactive meters.
-  for (const { id } of pluginSettings.plugins) {
-    const rows = groups.get(id) ?? []
-    const quota = legacyUsage.value && (id === QUOTA_PLUGIN || id === LEGACY_QUOTA_PLUGIN)
-    if (!rows.some(w => w.kind === 'meter') && (quota ||
-        (!daemon.info?.pluginWidgets && dashPrefs.layout.some(w => w.id === `meter:${id}` && w.hidden)))) {
-      rows.push({ id, kind: 'meter', title: quota ? 'QUOTA' : id })
-      groups.set(id, rows)
-    }
-  }
+
   return groups
 })
 
@@ -102,19 +82,15 @@ function togglePlugin(e: Event, p: PluginInfo) {
   ;(e.target as HTMLInputElement).checked = isOn(p)
   if (canToggle(p)) void setPluginEnabled(p.id, !isOn(p))
 }
-function toggleSource(e: Event, s: PluginUsageSource) {
-  ;(e.target as HTMLInputElement).checked = s.enabled
-  void setUsageSource(s, !s.enabled)
-}
+
 </script>
 
 <template>
   <div class="space-y-3 text-sm" data-testid="settings-plugins">
     <p v-if="!open" class="text-[13px] text-dim">{{ t('Not connected', '未连接') }}</p>
-    <p v-else-if="!supported" class="text-[13px] text-dim">{{ t('This daemon cannot manage plugins here. Update mogud to enable this feature.', '此 daemon 不支持在这里管理插件，请升级 mogud。') }}</p>
     <div v-else class="flex items-start gap-3">
       <div class="min-w-0 flex-1 space-y-1 text-[12px] text-warning [overflow-wrap:anywhere]">
-        <p v-if="!fallback" data-testid="plugins-scope">
+        <p data-testid="plugins-scope">
           {{ t('Plugin switches affect all clients of ' + (host || 'this daemon') + '. Dashboard and sidebar visibility settings only affect this browser.',
                '插件开关会影响连接到 ' + (host || '此 daemon') + ' 的所有客户端。首页和侧栏的显示设置只影响本浏览器。') }}
         </p>
@@ -123,8 +99,7 @@ function toggleSource(e: Event, s: PluginUsageSource) {
       <button type="button" class="shrink-0 text-[12px] text-accent hover:underline" data-plugins-refresh
         @click="refreshPluginSettings()">{{ t('Refresh', '刷新') }}</button>
     </div>
-    <template v-if="!fallback">
-      <p v-if="!canReload" class="text-meta text-muted">{{ t('Update and restart mogud for version checks and individual reloads.', '升级并重启 mogud 后可检查版本并单独重载。') }}</p>
+    <template v-if="open">
       <p v-if="!pluginSettings.loaded" class="text-[13px] text-dim">{{ t('Loading…', '加载中…') }}</p>
       <div v-else-if="!pluginSettings.plugins.length" class="space-y-1" data-testid="plugins-empty">
         <p class="text-[13px] text-dim">{{ t('No plugins found', '未发现插件') }}</p>
@@ -140,7 +115,7 @@ function toggleSource(e: Event, s: PluginUsageSource) {
             <span v-if="pluginName(p).toLowerCase() !== p.id.toLowerCase()" class="truncate font-mono text-[12px] text-dim">{{ oneLine(p.id) }}</span>
             <span class="ml-auto shrink-0 text-[12px]" :class="warn(p) ? 'text-warning' : 'text-dim'" data-plugin-status>{{ status(p) }}</span>
           </label>
-          <div v-if="canReload" class="ml-6 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
+          <div class="ml-6 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta">
             <span v-if="p.active" class="text-muted [overflow-wrap:anywhere]" data-running-version>{{ t('Running', '运行') }} {{ versionLabel(p.activeVersion) }}</span>
             <span v-if="p.available" class="text-muted [overflow-wrap:anywhere]" data-file-version>{{ t('File', '文件') }} {{ versionLabel(p.version) }}</span>
             <button v-if="p.enabled && p.available" type="button" data-plugin-reload
@@ -167,28 +142,8 @@ function toggleSource(e: Event, s: PluginUsageSource) {
               @change="w.kind === 'sidebar' ? toggleSidebarWidget(w.id) : toggleWidget(`${w.kind}:${w.id}`)" />
             <span class="[overflow-wrap:anywhere]">{{ widgetLabel(p.id, w) }}</span>
           </label>
-          <ul v-if="legacyUsage && p.usage" class="mt-1 ml-6 space-y-1" data-usage-sources>
-            <li v-if="!sourcesOf(p.id).length" class="text-[12px] text-dim">{{ t('No usage sources reported', '暂无用量来源') }}</li>
-            <li v-for="s in sourcesOf(p.id)" :key="sourceKey(s)" :data-source="sourceKey(s)">
-              <label class="flex items-center gap-2 text-[13px]" :title="sourceId(s)">
-                <input type="checkbox" class="size-4 shrink-0 accent-accent" data-source-toggle
-                  :checked="s.enabled" :disabled="pluginSettings.pending.has(sourceKey(s))" @change="toggleSource($event, s)" />
-                <span class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 [overflow-wrap:anywhere]">
-                  <span :class="s.enabled ? 'text-fg' : 'text-dim'" data-source-label>{{ sourceLabel(s) }}</span>
-                  <span class="font-mono text-[11px] text-dim" data-source-id>{{ sourceId(s) }}</span>
-                </span>
-              </label>
-            </li>
-          </ul>
         </li>
       </ul>
     </template>
-    <div v-else-if="legacyUsage" class="space-y-0.5" data-plugin-fallback>
-      <label class="flex items-center gap-2 text-[13px]">
-        <input type="checkbox" class="size-4 accent-accent" data-meter-toggle
-          :checked="enabled(`meter:${fallbackMeter}`)" @change="toggleWidget(`meter:${fallbackMeter}`)" />
-        <span>{{ t('Show QUOTA on Dashboard (this browser)', '在首页显示 QUOTA（本浏览器）') }}</span>
-      </label>
-    </div>
   </div>
 </template>

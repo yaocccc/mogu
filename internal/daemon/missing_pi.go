@@ -10,14 +10,14 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// Only a negotiated delete may resolve a vanished alias. Never pass this
+// A delete may resolve a vanished alias. Never pass this
 // result to a file mutation, even if a file reappears during confirmation.
 func (s *Server) deleteMissingPiFile(ctx context.Context, file, id string) error {
 	byFile := id == ""
 	if byFile {
-		i, l, ok := s.legacyInstance()
+		i, l, ok := s.primaryPiInstance()
 		if !ok {
-			return logicalUnavailable("not_legacy_pi")
+			return logicalUnavailable("not_primary_pi")
 		}
 		ns := l.DiscoveryNamespace()
 		rel, err := filepath.Rel(ns, file)
@@ -34,7 +34,7 @@ func (s *Server) deleteMissingPiFile(ctx context.Context, file, id string) error
 		return logicalUnavailable("delete_changed")
 	}
 	ms, err := s.index.Members(ctx, id)
-	if err != nil || len(ms) != 1 || s.legacyPath(ms[0]) != file {
+	if err != nil || len(ms) != 1 || s.primaryPiPath(ms[0]) != file {
 		return logicalUnavailable("unverified_identity")
 	}
 	d := s.missingPiDriver(ctx, ms[0])

@@ -110,6 +110,8 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	require.That(t, err == nil && token == e.Token, "token not reused")
 	err = run(ctx, []string{"--listen", "127.0.0.1:0"}, io.Discard, io.Discard)
 	require.Thatf(t, err != nil && strings.Contains(err.Error(), fmt.Sprint(e.PID)), "missing existing PID: %v", err)
+	err = run(ctx, []string{"--reset-index"}, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), fmt.Sprint(e.PID)), "reset did not respect daemon lock: %v", err)
 	resp, err := http.Get("http" + strings.TrimSuffix(strings.TrimPrefix(e.URL, "ws"), proto.WSPath) + proto.HealthPath)
 	require.NoError(t, err)
 	defer resp.Body.Close()

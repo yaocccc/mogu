@@ -17,7 +17,7 @@ export function install(): void {
     icon: 'fork',
     order: 50,
     // Saved sessions only; not in read-only recordings or while forking.
-    when: (ctx) => !ctx.readonly && !!ctx.tab && !!ctx.session && !ctx.item.segmentId && hasForkSource(ctx.tab) && !forking[ctx.tab.id],
+    when: (ctx) => !ctx.readonly && !!ctx.tab && !!ctx.session && hasForkSource(ctx.tab) && !forking[ctx.tab.id],
     run: (ctx) => {
       if (ctx.tab) void requestFork(ctx.tab, ctx.item.id)
     },

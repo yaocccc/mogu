@@ -34,6 +34,29 @@ func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 
 const blankPi = "../../tests/fake_daemon_blank.py"
 
+// The cold catalog also advertises a model the live Pi fixture rejects.
+func blankDraft(t *testing.T, w *wire, model string) proto.SessionNewParams {
+	t.Helper()
+	writeJSON(t, filepath.Join(w.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{
+		map[string]any{"id": "blank-model"}, map[string]any{"id": "blank-second", "reasoning": true}, map[string]any{"id": "missing"},
+	}}}})
+	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
+	for _, r := range preview.Routes {
+		if r.Model == model && r.Available {
+			return proto.SessionNewParams{RouteID: r.RouteID, CreationID: "create-" + model}
+		}
+	}
+	t.Fatalf("missing draft model %q: %+v", model, preview)
+	return proto.SessionNewParams{}
+}
+
+func blankSession(t *testing.T, w *wire) proto.SessionInfo {
+	t.Helper()
+	i := callResult[proto.SessionOpened](w, proto.MethodSessionNew, blankDraft(t, w, "blank-model")).Session
+	require.That(t, i.Phase == proto.PhaseLive, i)
+	return i
+}
+
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func liveList(w *wire) []proto.SessionInfo {
@@ -62,14 +85,26 @@ func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
 	}
 }
 
+// Direct commands and compact require evidence that the selected route
+// was applied, and no outstanding turn receipt.
+func appliedPiSession(t *testing.T, w *wire) proto.SessionInfo {
+	t.Helper()
+	i := w.create()
+	op := w.turn(i, "first turn")
+	w.waitCompleted(t, &op, op.OperationID, 5*time.Second, "Pi route applied and settled")
+	return i
+}
+
 // Running sessions are daemon state; a history view is private to its client.
 func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
-	i := saved(t, a)
+	i := appliedPiSession(t, a)
+	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	gone(t, pidOf(t, i))
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	b.events = nil
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	a.snapshot(opened.Session.Session)
 	l := liveList(b)
 	require.Thatf(t, len(l) == 0 && !hasEvent(b.events, proto.EventSessionsLive), "history view published as running: %+v", l)
@@ -85,25 +120,25 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	require.Thatf(t, len(l) == 1 && l[0].Session == opened.Session.Session && l[0].Phase == proto.PhaseLive, "%+v", l)
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
 	require.Thatf(t, list.Sessions[0].Session == opened.Session.Session && list.Sessions[0].Status == proto.StatusIdle, "%+v", list)
-	// Another client opening the same file joins the same handle.
-	joined := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	// Another client opening the same logical session joins the same handle.
+	joined := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	require.That(t, joined.Session.Session == opened.Session.Session, "second client got a separate handle")
 }
 
 // An unwatched view lives only for the grace period, then is gone; opening
-// by file works again. An explicit unsubscribe drops it at once.
+// by logical ID works again. An explicit unsubscribe drops it at once.
 func TestColdViewGraceAndReopen(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.ColdGrace = 150 * time.Millisecond })
 	a := f.connect(t)
 	i := saved(t, a)
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	waitFor(t, 3*time.Second, "unwatched view expired", func() bool {
 		_, present := f.s.SubscriberCount(ref.Session)
 		return !present
 	})
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, &opened)
 	ref = proto.SessionRef{Session: opened.Session.Session}
 	s := a.snapshot(ref.Session)
 	require.Thatf(t, s.Meta.Phase == proto.PhaseCold && len(s.Items) != 0, "%+v", s.Meta)
@@ -112,7 +147,7 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	a.snapshot(ref.Session)
 	// A dropped connection is not an unsubscribe: the view waits for a reconnect...
 	b := f.connect(t)
-	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	require.That(t, again.Session.Session == ref.Session, "re-open while watched created a second view")
 	a.c.CloseNow()
 	waitFor(t, 3*time.Second, "connection detached during reconnect grace", func() bool {
@@ -217,7 +252,7 @@ func TestCloseOutcomes(t *testing.T) {
 	t.Run("unsaved", func(t *testing.T) {
 		f := setupWith(t, blankPi, func(*daemon.Config) {})
 		a, b := f.connect(t), f.connect(t)
-		i := a.create()
+		i := blankSession(t, a)
 		a.snapshot(i.Session)
 		b.snapshot(i.Session)
 		_, err := os.Stat(i.File)
@@ -235,7 +270,7 @@ func TestCloseOutcomes(t *testing.T) {
 	t.Run("malformed-message-kept", func(t *testing.T) {
 		f := setupWith(t, blankPi, func(*daemon.Config) {})
 		a := f.connect(t)
-		i := a.create()
+		i := blankSession(t, a)
 		file, err := os.OpenFile(i.File, os.O_APPEND|os.O_WRONLY, 0)
 		require.NoError(t, err)
 		_, err = file.WriteString(`{"type":"message","id":"m","parentId":null,"message":{"content":"saved"}}` + "\n")
@@ -249,10 +284,11 @@ func TestCloseOutcomes(t *testing.T) {
 	t.Run("conversation-kept", func(t *testing.T) {
 		f := setupWith(t, blankPi, func(*daemon.Config) {})
 		a := f.connect(t)
-		i := a.create()
+		i := blankSession(t, a)
 		a.snapshot(i.Session)
-		a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "hello"}, nil)
+		op := a.turn(i, "hello")
 		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "Blank reply") })
+		a.waitCompleted(t, &op, op.OperationID, 3*time.Second, "blank reply settled")
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 		s := a.snapshot(i.Session)
 		require.Thatf(t, s.Meta.Phase == proto.PhaseCold && strings.Contains(stringify(s.Items), "Blank reply"), "%+v", s.Meta)
@@ -266,7 +302,7 @@ func TestCloseOutcomes(t *testing.T) {
 func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 	f := setupWith(t, blankPi, func(c *daemon.Config) { c.IdleTimeout = 100 * time.Millisecond })
 	a, b := f.connect(t), f.connect(t)
-	i := a.create()
+	i := blankSession(t, a)
 	_, err := os.Stat(i.File)
 	require.NoError(t, err)
 	a.c.CloseNow()
@@ -283,18 +319,22 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 func TestNewAppliesDraftSettings(t *testing.T) {
 	f := setupWith(t, blankPi, func(*daemon.Config) {})
 	a := f.connect(t)
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "blank-second", Thinking: "high"})
+	draft := blankDraft(t, a, "blank-second")
+	draft.Thinking = "high"
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, draft)
 	s := a.snapshot(opened.Session.Session)
 	require.Thatf(t, s.Meta.Model.ID == "blank-second" && s.Meta.Thinking == "high" && opened.Session.Phase == proto.PhaseLive, "draft settings not in effect: %+v", s.Meta)
-	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test"})
+	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "no-route"})
 	before := len(liveList(a))
-	e := a.wait(a.send(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "missing"}), nil)
-	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "Model not found"), "rejected model: %+v", e)
+	rejected := blankDraft(t, a, "missing")
+	e := a.wait(a.send(proto.MethodSessionNew, rejected), nil)
+	require.That(t, e != nil && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed", e)
 	l := liveList(a)
 	require.Thatf(t, len(l) == before, "failed creation left a handle: %+v", l)
 	// Every process the fixture started has exited except the first session.
 	raw, err := os.ReadFile(filepath.Join(f.root, "blank.jsonl"))
 	require.NoError(t, err)
+	rejectedStarts := 0
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		var r struct {
 			Kind string
@@ -302,11 +342,13 @@ func TestNewAppliesDraftSettings(t *testing.T) {
 			File string
 		}
 		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "start" && strconv.Itoa(r.PID) != opened.Session.NativeID {
+			rejectedStarts++
 			gone(t, r.PID)
 			_, err := os.Stat(r.File)
 			require.That(t, os.IsNotExist(err), "failed creation left its file: ", r.File)
 		}
 	}
+	require.That(t, rejectedStarts == 1, "expected exactly one rejected writer", rejectedStarts)
 }
 
 // follow applies the patches a wire has read since its snapshot.
@@ -351,10 +393,12 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
 		`{"type":"agent_settled"}`)
 	// Busy clears before the settled snapshot lands. The proxy gives its
-	// stats a different value from the startup snapshot (10000).
+	// stats one increment above the snapshots used by routed creation.
+	require.That(t, sa.Meta.Stats.ContextTokens != nil)
+	settled := *sa.Meta.Stats.ContextTokens + 10000
 	want := c.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		tokens := s.Meta.Stats.ContextTokens
-		return !s.Meta.Busy && tokens != nil && *tokens == 20000
+		return !s.Meta.Busy && tokens != nil && *tokens == settled
 	})
 	for _, r := range []struct {
 		w *wire

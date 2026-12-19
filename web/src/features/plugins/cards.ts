@@ -1,5 +1,5 @@
 import { oneLine } from '@/lib/format'
-import { FeaturePluginBlocks, type DaemonInfo, type DisplayAction, type DisplayBlock, type DisplayRow, type PluginCard } from '@/protocol/types'
+import { type DisplayAction, type DisplayBlock, type DisplayRow, type PluginCard } from '@/protocol/types'
 
 /** Only a published card supplies controls. Tools and read-only views do not. */
 export interface DisplayControls {
@@ -23,8 +23,8 @@ function keyed(items: { key?: string }[]): boolean {
 
 // Index the actions of this snapshot, never commands, labels or array indices.
 // Fall back as a unit if the structure or an action is ambiguous.
-export function cardContent(card: PluginCard, info?: DaemonInfo | null) {
-  if (!card.id || !info?.features?.includes(FeaturePluginBlocks) || !card.blocks?.length) return
+export function cardContent(card: PluginCard) {
+  if (!card.id || !card.blocks?.length) return
   const index = inspectBlocks(card.blocks)
   if (!index) return
   const { actions, rows, checked, total, emptyList } = index
@@ -32,9 +32,7 @@ export function cardContent(card: PluginCard, info?: DaemonInfo | null) {
   // inside another view must not hide its other content.
   const emptyChecklist = emptyList && !rows && !actions.size && card.blocks.every(b => b.kind === 'text' || b.kind === 'list')
   const progress = total || emptyChecklist ? checked + '/' + total : undefined
-  const actionsEnabled = info.features.includes('pluginActionsV1')
-  if (!actionsEnabled) actions.clear()
-  return { blocks: card.blocks, actions, actionsEnabled, rows, progress, emptyChecklist }
+  return { blocks: card.blocks, actions, rows, progress, emptyChecklist }
 }
 
 export function inspectBlocks(blocks: DisplayBlock[]) {

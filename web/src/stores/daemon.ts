@@ -1,9 +1,8 @@
 import { computed, reactive, shallowRef } from 'vue'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
-import { Events, FeatureUsageSettings, Methods } from '@/protocol/types'
+import { Events, Methods } from '@/protocol/types'
 import type { DaemonInfo, FastState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
-import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
@@ -18,10 +17,8 @@ export const daemon = reactive({
   loadingLive: false,
   projects: [] as Project[],
   projectsLoaded: false,
-  /** false on an older daemon without projects.*: the directory is the project. */
-  projectsSupported: true,
+
   fast: null as FastState | null,
-  fastSupported: true,
   /** Bumped on sessions.changed: history lists should reload. */
   historyVersion: 0,
 })
@@ -36,16 +33,13 @@ export const liveSession = lookup(live, s => s.session)
 export const liveByFile = lookup(live, s => s.file || undefined)
 export const liveByLogicalId = lookup(live, s => s.logicalId)
 
-export const supportsUsageSettings = () => daemon.info?.features?.includes(FeatureUsageSettings) === true
-export const supportsPlugins = () => daemon.info?.features?.includes('pluginsV1') === true
-export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
 
 // Index both spellings from the same snapshot. A null short name is
 // ambiguous: only the qualified names can safely identify the plugin.
 export const pluginCommands = computed(() => {
   const index = new Map<string, string | null>()
   const names = daemon.info?.pluginCommands
-  if (connection.state !== 'open' || !supportsPlugins() || !Array.isArray(names)) return index
+  if (connection.state !== 'open' || !Array.isArray(names)) return index
   for (const name of names) {
     if (typeof name !== 'string' || index.has(name) || !/^[a-z][a-zA-Z0-9_-]{0,31}\.[\p{L}\p{N}_-]{1,32}$/u.test(name)) continue
     const short = name.slice(name.indexOf('.') + 1)
@@ -55,19 +49,19 @@ export const pluginCommands = computed(() => {
   return index
 })
 
-/** Valid sidebar items of a daemon's info; none on an older daemon. */
+/** Valid sidebar items of a daemon's info. */
 export function pluginSidebarOf(info: DaemonInfo | null | undefined): PluginCard[] {
-  if (!info?.features?.includes('pluginsV1') || !Array.isArray(info.pluginSidebar)) return []
+  if (!info || !Array.isArray(info.pluginSidebar)) return []
   return info.pluginSidebar.filter(c => c && typeof c.id === 'string' && typeof c.title === 'string' && typeof c.text === 'string' && c.text !== '')
 }
 
 /**
  * The plugin sidebar footer of a daemon's info with its valid meters and
- * detail-only rows, or null when there is none (no plugin, an older daemon,
+ * detail-only rows, or null when there is none (no plugin,
  * or nothing to show).
  */
 export function pluginFooterOf(info: DaemonInfo | null | undefined): PluginFooter | null {
-  const f = info?.features?.includes('pluginsV1') ? info.pluginFooter : undefined
+  const f = info?.pluginFooter
   if (!f || typeof f !== 'object' || typeof f.title !== 'string' || !Array.isArray(f.meters)) return null
   const meters = f.meters.filter((m): m is PluginMeter =>
     !!m && typeof m.label === 'string' && m.label !== '' && typeof m.percent === 'number' && Number.isFinite(m.percent))
@@ -104,24 +98,19 @@ export async function refreshLive(): Promise<void> {
   }
 }
 
-/** Only unknown_method turns off an optional capability. Other failures
- * leave the last values in place until a replacement event or reconnect. */
+/** Keep the last values until a replacement event or reconnect. */
 async function refresh<T>(
-  support: 'projectsSupported' | 'fastSupported',
-  request: Promise<T>, apply: (value: T) => void, clear?: () => void,
+  request: Promise<T>, apply: (value: T) => void, done?: () => void,
 ) {
   const generation = connection.generation
   try {
     const value = await request
     if (generation !== connection.generation) return
     apply(value)
-    daemon[support] = true
-  } catch (e) {
-    if (generation !== connection.generation || !isUnknownMethod(e)) return
-    clear?.()
-    daemon[support] = false
+  } catch {
+    // Keep the latest event value.
   } finally {
-    if (generation === connection.generation && support === 'projectsSupported') daemon.projectsLoaded = true
+    if (generation === connection.generation) done?.()
   }
 }
 
@@ -130,19 +119,19 @@ export function applyProjects(v: ProjectsResult): void {
   daemon.projects = v.projects ?? []
 }
 
-export const refreshProjects = () => refresh('projectsSupported', call(Methods.ProjectsList), applyProjects)
+export const refreshProjects = () => refresh(call(Methods.ProjectsList), applyProjects, () => { daemon.projectsLoaded = true })
 const applyFast = (v: FastState | null) => { daemon.fast = v }
 
 /** installDaemonStore wires events and ready hooks (idempotent). */
 export const installDaemonStore = once(() => {
   onReady((info) => {
-    if (info.features?.includes('logicalSessionsV1')) initialLive.value = null // discard pre-negotiation legacy handles
+    initialLive.value = null
     previousPluginNames.clear()
     daemon.info = info
     daemon.skew = info.now ? info.now - Date.now() : 0
     void refreshLive()
     void refreshProjects()
-    void refresh('fastSupported', call(Methods.FastGet), applyFast, () => applyFast(null))
+    void refresh(call(Methods.FastGet), applyFast)
     daemon.historyVersion++
   })
   onReset(() => {
@@ -155,23 +144,23 @@ export const installDaemonStore = once(() => {
     initialLive.value = null
     daemon.projects = []
     daemon.projectsLoaded = false
-    daemon.projectsSupported = true
+
     daemon.fast = null
     daemon.historyVersion++
   })
   onEvent(Events.PluginsChanged, (v) => {
-    if (connection.state === 'open' && daemon.info && supportsPlugins() && Array.isArray(v?.widgets)) {
+    if (connection.state === 'open' && daemon.info && Array.isArray(v?.widgets)) {
       daemon.info.pluginWidgets = v.widgets
     }
   })
   onEvent(Events.PluginCommandsChanged, (v) => {
-    if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
+    if (connection.state !== 'open' || !daemon.info) return
     for (const name of pluginCommands.value.keys()) previousPluginNames.add(name)
     daemon.info.pluginCommands = v?.commands ?? []
     daemon.info.pluginBindings = v?.bindings
   })
   onEvent(Events.PluginSidebarChanged, (v) => {
-    if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
+    if (connection.state !== 'open' || !daemon.info) return
     daemon.info.pluginSidebar = Array.isArray(v?.items) ? v.items : []
     daemon.info.pluginFooter = v?.footer ?? undefined
   })

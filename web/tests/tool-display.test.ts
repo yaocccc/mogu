@@ -11,7 +11,7 @@ import { install as subsession } from '@/features/subsession'
 import SubsessionPage from '@/features/subsession/SubsessionPage.vue'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
 import ToolRow from '@/features/transcript/ToolRow.vue'
-import { Methods, WorkerTranscriptReasons, FeatureToolViews, type DisplayOpen, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
+import { Methods, WorkerTranscriptReasons, type DisplayOpen, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { MoguError } from '@/protocol/errors'
@@ -39,12 +39,12 @@ afterEach(() => {
 })
 
 const plugin = 'example'
-function show(id: string, display: ToolDisplay | undefined, summary = false, toolName = 'arbitrary', segmentId?: string) {
+function show(id: string, display: ToolDisplay | undefined, summary = false, toolName = 'arbitrary', source?: string) {
   const call = vi.spyOn(transport, 'call')
-  daemon.info = info({ features: [FeatureToolViews] })
+  daemon.info = info({ })
   transport.connection.state = 'open'
   const item: Item = {
-    id, role: 'tool', toolName, toolId: 'call', display, segmentId,
+    id, role: 'tool', toolName, toolId: 'call', display, source,
     hasResult: true, toolSummary: summary,
     ...(summary ? {} : { text: '<script>raw output</script>', arguments: { secret: 'original' }, details: { other: 42 } }),
   }
@@ -517,8 +517,8 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('demand-loads a sealed raw tool from its original history index without a recording read', async () => {
-    const { card, item, call, tab } = show('sealed', taskDisplay(), true, 'example', 'archive')
+  it('demand-loads a summarized raw tool from its original history index without a recording read', async () => {
+    const { card, item, call, tab } = show('summary', taskDisplay(), true, 'example', 'pi')
     tab.snapshot = markRaw({ ...tab.snapshot!, itemBase: 8, items: [{ id: 'other', role: 'user' }, item] })
     call.mockResolvedValueOnce(chunk({ ...item, toolSummary: false, text: 'Archived' }, 3))
     expect(call).not.toHaveBeenCalled()
@@ -531,9 +531,9 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('rejects another segment’s detail and never follows a tab reusing the handle', async () => {
-    const { card, item, call, tab } = show('sealed-stale', taskDisplay(), true, 'example', 'archive')
-    call.mockResolvedValueOnce(chunk({ ...item, segmentId: 'other', toolSummary: false, text: 'Stale' }, 3))
+  it('rejects another source’s detail and never follows a tab reusing the handle', async () => {
+    const { card, item, call, tab } = show('summary-stale', taskDisplay(), true, 'example', 'pi')
+    call.mockResolvedValueOnce(chunk({ ...item, source: 'codex', toolSummary: false, text: 'Stale' }, 3))
     await card.get('[data-testid="tool-view"]').trigger('click')
     const pane = inspector()
     await flush(15)

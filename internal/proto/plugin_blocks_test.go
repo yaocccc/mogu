@@ -9,15 +9,15 @@ import (
 )
 
 func TestPluginBlocksWire(t *testing.T) {
-	if FeatureToolViews != "toolViewsV1" || MethodSessionToolView != "session.toolView" {
-		t.Fatalf("unexpected tool view identifiers: %q %q", FeatureToolViews, MethodSessionToolView)
+	if MethodSessionToolView != "session.toolView" {
+		t.Fatalf("unexpected tool view method: %q", MethodSessionToolView)
 	}
 	for _, tc := range []struct {
 		name string
 		dst  any
 		wire string
 	}{
-		{"legacy card", &view.PluginCard{}, `{"id":"todo.list","title":"Tasks","text":"Pending"}`},
+		{"text card", &view.PluginCard{}, `{"id":"todo.list","title":"Tasks","text":"Pending"}`},
 		{"explicit zero and unchecked", &view.PluginCard{}, `{
 			"id":"todo.list","title":"Tasks","text":"0%",
 			"blocks":[{"kind":"meter","label":"Progress","percent":0},

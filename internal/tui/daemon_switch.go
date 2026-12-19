@@ -269,7 +269,7 @@ func (m *Model) followChat(it daemonItem) tea.Cmd {
 
 // Workspace actions must run through the workspace's own client. Restore
 // its tabs before making a draft; for requests and dialogs, also wait for
-// feature negotiation. A failed or superseded dial drops the action.
+// connection setup. A failed or superseded dial drops the action.
 func (m *Model) inWorkspace(connected bool, run func() tea.Cmd) tea.Cmd {
 	m.afterConnect = nil
 	if m.workspace == nil {

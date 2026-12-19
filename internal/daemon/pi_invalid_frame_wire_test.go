@@ -48,7 +48,13 @@ func TestPiInvalidFrameWire(t *testing.T) {
 	require.That(t, warnings == 1, "missing or repeated frame warning", warnings)
 	f.control(t, i, `{"type":"agent_settled"}`)
 	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
-	w.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: i.Session, Level: "high"}, nil)
+	q := submitParams(i, "after invalid frame")
+	q.LocalRoute, q.Thinking = true, "high"
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
+	require.That(t, op.OperationID == q.OperationID, op)
+	w.waitPiTurn(op)
+	meta := w.snapshot(i.Session).Meta
+	require.That(t, meta.Thinking == "high" && meta.BindingEpoch == before.BindingEpoch, meta)
 }
 
 func TestControllerPiInvalidFrameWire(t *testing.T) {

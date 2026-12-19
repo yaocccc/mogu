@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,12 +69,24 @@ func openJourney(t *testing.T, cfg daemon.Config) (edgeFixture, map[string]strin
 	return e, routes, id, callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 }
 
+func journeySnapshot(w *wire, session string) proto.Snapshot {
+	w.t.Helper()
+	raw := callResult[json.RawMessage](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: session, MaxBytes: 64 << 10, ToolDisplay: true})
+	var fields struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	require.NoError(w.t, json.Unmarshal(raw, &fields))
+	for i, item := range fields.Items {
+		require.That(w.t, item["segmentId"] == nil && item["historyGap"] == nil, "unexpected segmented history", i)
+	}
+	var s proto.Snapshot
+	require.NoError(w.t, json.Unmarshal(raw, &s))
+	return s
+}
+
 func journeyUsers(s proto.Snapshot) []string {
 	var users []string
 	for _, it := range s.Items {
-		if it.HistoryGap != "" {
-			return nil
-		}
 		if it.Role == "user" {
 			users = append(users, it.Text)
 		}
@@ -118,7 +131,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				other = "cx"
 			}
-			v := e.pick(h, routes[origin], w.snapshot(h).Meta.SelectionVersion)
+			v := e.pick(h, routes[origin], journeySnapshot(w, h).Meta.SelectionVersion)
 			ids := []string{id}
 			users := []string{"turn 01"}
 			var hot []proto.Snapshot
@@ -162,11 +175,13 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 				}
 				// Wait for indexed native rows, not just a terminal or a streaming delta.
-				last := w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
-					if s.Meta.Busy || len(s.Items) < 2 || s.Items[len(s.Items)-1].Role != "assistant" {
+				var last proto.Snapshot
+				waitFor(t, 4*time.Second, "indexed native rows", func() bool {
+					last = journeySnapshot(w, h)
+					if last.Meta.Busy || len(last.Items) < 2 || last.Items[len(last.Items)-1].Role != "assistant" {
 						return false
 					}
-					got := journeyUsers(s)
+					got := journeyUsers(last)
 					if len(got) != len(users) {
 						return false
 					}
@@ -176,7 +191,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 						}
 						got[0] = users[0]
 					}
-					return slices.Equal(got, users) && s.Items[len(s.Items)-1].MessageIndex > 0
+					return slices.Equal(got, users) && last.Items[len(last.Items)-1].MessageIndex > 0
 				})
 				// A Pi draft publishes its owner on the first confirmed native
 				// projection, not necessarily when the operation completes.
@@ -227,7 +242,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			w = recoveryPeer(t, f)
 			for i, logicalID := range ids {
 				w.call("session.open", proto.SessionOpenParams{LogicalID: logicalID}, &o)
-				cold := w.snapshot(o.Session.Session)
+				cold := journeySnapshot(w, o.Session.Session)
 				require.That(t, counts() == before, "cold reopen acquired a writer", i)
 				want := journeyPersistedItems(t, hot[i], i == 0)
 				require.That(t, stringify(cold.Items) == stringify(want), "cold reopen differs", i)

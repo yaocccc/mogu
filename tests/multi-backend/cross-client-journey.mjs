@@ -54,7 +54,7 @@ function activity() {
   ];
 }
 const list = async () => (await call('sessions.list', {cwd})).sessions;
-const snap = session => call('session.subscribe', {session});
+const snap = session => call('session.subscribe', {session, maxBytes: 64 << 10, toolDisplay: true});
 const opened = async (logicalId) => (await call('session.open', {logicalId})).session.session;
 const meta = async (session) => (await snap(session)).meta;
 // Pi rich projection labels an original inline attachment in the text; it is
@@ -102,8 +102,6 @@ function checkTurns(snapshot, d, n, texts) {
 }
 let ui, server, browser;
 try {
-  const features = ['logicalSessionsV1', 'modelRoutesV1'];
-  assert.deepEqual((await call('client.enableFeatures', {features})).features.sort(), features.sort());
   const routes = (await call('models.preview', {cwd})).routes, rt = {};
   for (const r of routes)
     if (r.model === 'fixture-model') rt[r.backendId] = r.routeId;

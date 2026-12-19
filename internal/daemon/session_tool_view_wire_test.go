@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func readNamedView(t *testing.T, w *wire, req proto.ToolViewParams) (proto.ToolV
 
 func TestToolViewWorkerOverWire(t *testing.T) {
 	f, w, other, i := workerReaders(t)
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
+	w.turn(i, "/mogu-worker-broken")
 	tool := workerToolID(t, w, i.Session)
 	w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	s := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{
@@ -70,12 +71,14 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 	bad = req
 	bad.Item = tool
 	w.fails(proto.CodeNotFound, proto.MethodSessionToolView, bad)
-	// Route selection detaches legacy readers. It must not invalidate the
-	// cards of the remaining routed subscriber.
+	// Selecting another route keeps both readers bound to the same native cards.
 	models := callResult[proto.ModelsResult](other, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	idx := slices.IndexFunc(models.Routes, func(r proto.ModelRoute) bool { return r.Model == "fixture-second" })
 	require.That(t, idx >= 0)
 	other.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: i.Session, RouteID: models.Routes[idx].RouteID, ExpectedSelectionVersion: &full.Meta.SelectionVersion}, nil)
+	retained, _ := readNamedView(t, w, req)
+	require.That(t, retained.Open.Title == "Incomplete recording" && retained.Transcript != nil && retained.Transcript.Task == 1)
+	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	w.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	req.Target = rows[2].Action.ID
 	r := callResult[proto.ToolViewResult](other, proto.MethodSessionToolView, req)
@@ -89,10 +92,14 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 // session handle distinguishes these two otherwise identical histories.
 func coldReview(t *testing.T, w *wire) proto.Snapshot {
 	t.Helper()
-	i := saved(t, w)
-	data, err := os.ReadFile(i.File)
+	// Import native histories without an applied selection. Opening an
+	// inspector must not start Pi or require a model change.
+	dir := filepath.Join(w.agent, "sessions", "review")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	f, err := os.CreateTemp(dir, "review-*.jsonl")
 	require.NoError(t, err)
-	header, _, _ := strings.Cut(string(data), "\n")
+	require.NoError(t, f.Close())
+	header := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"cwd":%q}`, filepath.Base(f.Name()), dir)
 	body := fmt.Sprintf(`%s
 {"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"Review"}}
 {"type":"message","id":"calls","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"one","name":"review","arguments":{"target":"parser.go","focus":"bounds"}},{"type":"toolCall","id":"two","name":"review","arguments":{}}]}}
@@ -100,8 +107,8 @@ func coldReview(t *testing.T, w *wire) proto.Snapshot {
 {"type":"message","id":"b","parentId":"a","message":{"role":"toolResult","toolCallId":"two","toolName":"review","content":[{"type":"text","text":"Other report"}]}}
 {"type":"message","id":"tail","parentId":"b","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}
 `, header, strings.Repeat("<&>", 30000), strings.Repeat("x", 3800))
-	require.NoError(t, os.WriteFile(i.File, []byte(body), 0600))
-	sid := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}).Session.Session
+	require.NoError(t, os.WriteFile(f.Name(), []byte(body), 0600))
+	sid := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: f.Name()}).Session.Session
 	return callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, ToolDisplay: true})
 }
 
@@ -109,6 +116,7 @@ func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
 	script, err := os.ReadFile("../../examples/plugins/review.lua")
 	require.NoError(t, err)
 	f := extensionFixture(t, "review", script)
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "wire.jsonl"), nil, 0600))
 	w := f.connect(t)
 	a, b := coldReview(t, w), coldReview(t, w)
 	started := starts(t, f.root)
@@ -143,7 +151,7 @@ func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
 	// Activate the cold writer from another connection, retaining the old
 	// history card and the original window subscription on this connection.
 	other := f.connect(t)
-	other.call(proto.MethodSessionModels, proto.SessionRef{Session: sid}, nil)
+	other.call(proto.MethodSessionCommands, proto.SessionRef{Session: sid}, nil)
 	live := other.snapshot(sid)
 	require.That(t, live.Meta.BindingEpoch > 0 && live.Meta.Phase == proto.PhaseLive)
 	w.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)

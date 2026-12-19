@@ -25,7 +25,7 @@ func (m *Model) filterChrome(t *tab) int {
 
 func (m *Model) cycleBackend(t *tab, dir int) {
 	filters := m.backendFilters(t)
-	if len(filters) == 0 || t.footer.setting {
+	if len(filters) == 0 {
 		return
 	}
 	m.filterBackend(t, nextFilter(filters, t.footer.backend, dir))
@@ -43,7 +43,7 @@ func (m *Model) filterBackend(t *tab, id string) {
 // A loading catalog or a single backend has no real group to remember.
 func (m *Model) rememberInitialGroup(t *tab) {
 	f := &t.footer
-	if m.routes && f.pinned && f.backendReady && m.savedModelGroup() == nil && m.backendFilters(t) != nil {
+	if f.pinned && f.backendReady && m.savedModelGroup() == nil && m.backendFilters(t) != nil {
 		m.saveModelGroup(f.backend)
 	}
 }

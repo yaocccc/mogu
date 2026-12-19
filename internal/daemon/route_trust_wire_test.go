@@ -39,8 +39,10 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	e.w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[2]}, nil)
 	d = dialog("approval")
 	v := trust(d)
-	legacy := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true}
-	e.w.fails(proto.CodeBadRequest, "session.dialog", legacy)
+	// An unknown key alone is not an answer and must not grant trust.
+	e.w.fails(proto.CodeBadRequest, "session.dialog", map[string]any{
+		"session": h, "dialog": d.ID, "bindingEpoch": d.BindingEpoch, "trustSession": true,
+	})
 	// Duplicate/aliased keys and even null answer fields must not be
 	// normalized into a durable grant. The same request remains actionable.
 	raw, err := json.Marshal(v)
@@ -181,20 +183,26 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	require.That(t, w.singleRouteDialog(request(child, "revoked"), 2*time.Second).TrustDirectory == child, "global grant survived revocation")
 }
 
-func TestLegacyPiRejectsTrust(t *testing.T) {
+func TestPiRejectsDirectoryTrust(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
-	h := w.create().Session
+	i := w.create()
+	h := i.Session
 	w.snapshot(h)
-	id := w.send(proto.MethodSessionPrompt, proto.PromptParams{Session: h, Text: "/ask"})
+	q := submitParams(i, "/ask")
+	id := w.send(proto.MethodSessionSubmit, q)
 	d := w.singleRouteDialog(h, 2*time.Second)
 	require.That(t, d.TrustDirectory == "" && d.Method == "confirm", d)
 	yes := true
-	v := proto.DialogResponse{Session: h, Dialog: d.ID, Confirmed: &yes, TrustDirectory: true}
+	v := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}
+	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, v)
+	v.Confirmed = &yes
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, v)
 	v.TrustDirectory = false
 	w.call(proto.MethodSessionDialog, v, nil)
-	w.mustWait(id, nil)
+	var op proto.OperationStatus
+	w.mustWait(id, &op)
+	require.That(t, op.OperationID == q.OperationID && op.State == "accepted", op)
 }
 
 // A controlled responder lets native withdrawal and the next request arrive

@@ -92,16 +92,6 @@ export function fileItems(files: string[], labels: { file: string; dir: string }
   return files.map((f) => ({ insert: fileRef(f), label: f, detail: f.endsWith('/') ? labels.dir : labels.file, again: f.endsWith('/') }))
 }
 
-/**
- * filterFiles narrows an earlier fs.files answer the way the daemon matches:
- * a case-insensitive substring of the path (without a directory's "/"), in
- * order.
- */
-export function filterFiles(files: string[], query: string): string[] {
-  const q = query.toLowerCase()
-  return files.filter((f) => f.replace(/\/$/, '').toLowerCase().includes(q))
-}
-
 /** lowerRunes lowercases code point by code point, like Go's unicode.ToLower. */
 function lowerRunes(s: string): string {
   if (!/[^\x00-\x7f]/.test(s)) return s.toLowerCase()

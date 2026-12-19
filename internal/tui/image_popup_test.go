@@ -25,7 +25,6 @@ func imagePopupFixture(t *testing.T) (*Model, *fakeDaemon, string) {
 		t.Fatalf("looked for daemon path on client: %q", path)
 		return nil, fs.ErrNotExist
 	}
-	m.info.Features = []string{proto.FeatureFilePreview}
 	tb.snapshot.Items = []view.Item{
 		{ID: "u", Role: "user", Text: "[image1]", Images: []view.Image{layerTestPNG}},
 		{ID: "a", Role: "assistant", Text: "结果 `out/pic.PNG`"},
@@ -130,15 +129,15 @@ func TestImageDragCopiesWithoutPreview(t *testing.T) {
 
 func TestImagePreviewUnavailable(t *testing.T) {
 	for _, tc := range []struct{ name, label string }{
-		{"no helper", "[image1]"}, {"no helper", "out/pic.PNG"}, {"no feature", "out/pic.PNG"}, {"no subscription", "out/pic.PNG"},
+		{"no helper", "[image1]"}, {"no helper", "out/pic.PNG"}, {"disconnected", "out/pic.PNG"}, {"no subscription", "out/pic.PNG"},
 	} {
 		t.Run(tc.name+"/"+tc.label, func(t *testing.T) {
 			m, d, _ := imagePopupFixture(t)
 			switch tc.name {
 			case "no helper":
 				m.imageLayer = nil
-			case "no feature":
-				m.info.Features = nil
+			case "disconnected":
+				m.conn = nil
 			case "no subscription":
 				m.cur.ready = false
 			}

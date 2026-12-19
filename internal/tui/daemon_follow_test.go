@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +29,7 @@ func TestDaemonFollowRestart(t *testing.T) {
 	_, other := newFakeDaemon(t)
 	frontKey := m.daemonKey()
 	var targets []DaemonTarget
-	info := proto.DaemonInfo{PID: 13, StartedAt: 10, DefaultCwd: "/remote", Features: []string{proto.FeatureLogicalSessions}}
+	info := proto.DaemonInfo{PID: 13, StartedAt: 10, DefaultCwd: "/remote"}
 	switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
 	require.NoError(t, config.AddVerifiedDaemon(other, "Other", testCredential, true))
@@ -49,9 +48,6 @@ func TestDaemonFollowRestart(t *testing.T) {
 	require.NoError(t, config.AddVerifiedDaemon(frontKey, "Here", harnessCredential, true))
 	require.NoError(t, config.SetDaemonFollowAtStartup(frontKey, true))
 	front.on(proto.MethodSessionsLive, liveRows())
-	b.on(proto.MethodClientEnableFeatures, func(proto.Frame) (any, *proto.Error) {
-		return proto.ClientFeatures{Features: info.Features}, nil
-	})
 	row := proto.SessionInfo{Session: "a", LogicalID: "id-b", Cwd: "/remote", Status: proto.StatusWaiting, Phase: proto.PhaseLive, Title: "Approve B"}
 	b.on(proto.MethodSessionsLive, liveRows(row, proto.SessionInfo{Session: "hidden", LogicalID: "hidden", Hidden: true, Status: proto.StatusWorking},
 		proto.SessionInfo{Session: "idle", LogicalID: "idle", Status: proto.StatusIdle}))
@@ -66,7 +62,7 @@ func TestDaemonFollowRestart(t *testing.T) {
 	initial.editor.SetValue("private draft A")
 	msg := watchStep(t, cmds[1])
 	m.handle(msg)
-	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
+	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
 	noQueuedRequest(t, b)
 	noQueuedRequest(t, front)
 	require.That(t, m.followOnStartup() == nil && len(targets) == 1)
@@ -196,7 +192,7 @@ func TestDaemonFollowIndependentReconnect(t *testing.T) {
 		connect := dial(target)
 		return func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
 			if target.Local && offline {
-				return nil, proto.DaemonInfo{}, errors.New("offline")
+				return nil, proto.DaemonInfo{}, client.ErrDaemonUnreachable
 			}
 			return connect(ctx)
 		}
@@ -207,7 +203,8 @@ func TestDaemonFollowIndependentReconnect(t *testing.T) {
 	retry := m.handle(watchStep(t, cmds[0]))
 	pump := m.handle(watchStep(t, cmds[1]))
 	m.handle(watchStep(t, cmds[2]))
-	require.That(t, m.watches["local"].retry > 0 && m.watches[url].online && m.watches[refused].refused)
+	require.That(t, retry != nil && m.watches["local"].retry > 0 && !m.watches["local"].incompatible)
+	require.That(t, m.watches[url].online && m.watches[refused].refused)
 	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
 	other := m.watches[url]
 	offline = false
@@ -268,6 +265,22 @@ func TestDaemonFollowAfterLocalFallback(t *testing.T) {
 	require.That(t, err == nil && token == switchCredential)
 }
 
+func TestDaemonFollowMissingProtocol(t *testing.T) {
+	m, _ := wideFixture(t)
+	b, url := newFakeDaemon(t)
+	require.NoError(t, config.AddVerifiedDaemon(url, "", switchCredential, true))
+	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
+	m.opts.Connect = func(target DaemonTarget) Dialer {
+		return func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+			c, err := client.Dial(ctx, target.URL, target.Token)
+			return c, proto.DaemonInfo{}, err
+		}
+	}
+	msg := watchStep(t, m.followOnStartup())
+	require.That(t, m.handle(msg) == nil && m.watches[url].incompatible)
+	noRequest(t, b)
+}
+
 func TestDaemonFollowUnpairedOrIncompatible(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage(i18n.English)
@@ -298,7 +311,8 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	var targets []DaemonTarget
 	infos := map[string]proto.DaemonInfo{url: {PID: 2, StartedAt: 100}}
 	switchConnect(m, infos, nil, &targets)
-	row := proto.SessionInfo{Session: "h", Status: proto.StatusWorking, Title: "First"}
+	// Neither an ephemeral handle nor a reused display path identifies a session across restarts.
+	row := proto.SessionInfo{Session: "h", File: "/same.jsonl", Status: proto.StatusWorking, Title: "First"}
 	b.on(proto.MethodSessionsLive, liveRows(row))
 	v := watchStep(t, m.followOnStartup())
 	m.handle(v)

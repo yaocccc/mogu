@@ -39,8 +39,7 @@ type sessionRead struct {
 func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) sessionRead {
 	s := h.snapshot
 	m, r := s.Meta, &h.routes
-	// An unbound legacy file would require a fresh header probe in
-	// handleAccess. Only a reserved draft has in-memory authority for it.
+	// Only a reserved draft has in-memory authority before binding.
 	if h.logicalID == "" && h.creation == nil && h.s.index != nil {
 		return sessionRead{}
 	}
@@ -82,7 +81,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		if !b.partial && len(s.Items) == r.stableN && h.client == nil && h.wholePiRoute(b.key) {
 			b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
 		}
-	} else { // Legacy file handles belong to Pi, including cold previews.
+	} else { // Direct file handles belong to Pi, including cold previews.
 		if m.File != h.file || h.file == "" {
 			return sessionRead{}
 		}

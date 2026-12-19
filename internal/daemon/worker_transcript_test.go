@@ -91,7 +91,7 @@ func startWorkerRecording(t *testing.T, prompt string) (fixture, *wire, proto.Se
 	w := f.connect(t)
 	i := w.create()
 	w.snapshot(i.Session)
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: prompt}, nil)
+	w.turn(i, prompt)
 	return f, w, i, workerToolID(t, w, i.Session)
 }
 
@@ -139,7 +139,7 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	a.transcriptFails(proto.CodeBadRequest, "", proto.WorkerTranscriptParams{Session: i.Session, ID: tLive, ToolID: "x", Task: task(0)})
 	a.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: "missing", ID: tLive})
 
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
+	a.turn(i, "/mogu-worker")
 	var last proto.WorkerTranscript
 	live := false
 	deadline := time.Now().Add(10 * time.Second)
@@ -170,6 +170,8 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	if v, e := a.transcript(proto.WorkerTranscriptParams{Session: i.Session, ID: tLive, Revision: last.Revision}); e != nil || !v.Unchanged || v.Items != nil || !v.Ended || v.Busy {
 		t.Fatalf("unchanged: %+v %v", v, e)
 	}
+	b.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
+	b.snapshot(i.Session)
 	if v, e := b.transcript(ref); e != nil || v.Revision != last.Revision || stringify(v.Items) != all {
 		t.Fatalf("second client: %+v %v", v, e)
 	}
@@ -238,7 +240,7 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	n := starts(t, f.root)
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotLive, at(1))
-	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotRecorded, at(2))
+	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotLive, at(2))
 	time.Sleep(100 * time.Millisecond)
 	require.That(t, starts(t, f.root) == n && a.snapshot(i.Session).Meta.Phase != proto.PhaseLive, "reading a recording started Pi")
 }

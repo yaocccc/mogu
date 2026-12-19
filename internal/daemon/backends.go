@@ -31,7 +31,7 @@ const DefaultHandoffBytes = 256 << 10 // hard ceiling for adaptive planning
 
 var backendID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
-// Keep the legacy Pi reader and default even when its executable is offline.
+// Keep the primary Pi reader and default even when its executable is offline.
 // Only probe known commands on the host PATH. A relative PATH entry must
 // never allow a project to supply the executable for a metadata scan.
 func backendEntries(cfg Config) []BackendConfig {
@@ -47,7 +47,7 @@ func backendEntries(cfg Config) []BackendConfig {
 	return entries
 }
 
-// configureBackends also pins the single legacy Pi path to its configured
+// configureBackends also pins the single primary Pi path to its configured
 // instance, so old RPCs cannot launch one binary against another's store.
 func configureBackends(cfg *Config) (*driver.Registry, error) {
 	if cfg.HandoffBytes == 0 {
@@ -66,7 +66,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 		for _, i := range cfg.Backends.Instances() {
 			cfg.DefaultBackend = cmp.Or(cfg.DefaultBackend, i.ID)
 			if d, ok := i.Driver.(*pi.Driver); ok && cfg.AgentDir == "" {
-				p := d.LegacyConfig()
+				p := d.Config()
 				cfg.AgentDir, cfg.Pi, cfg.PiArgs = p.AgentDir, p.Bin, p.Args
 			}
 		}
@@ -231,7 +231,7 @@ func CheckBackends(file FileConfig) (string, []BackendCheck, error) {
 		if d, ok := i.Driver.(*pi.Driver); ok && b.Available {
 			// Pi can create a missing agent directory on first use. An
 			// existing non-directory, however, cannot serve as its store.
-			info, err := os.Lstat(d.LegacyConfig().AgentDir)
+			info, err := os.Lstat(d.Config().AgentDir)
 			switch {
 			case errors.Is(err, os.ErrNotExist):
 				b.Reason = "Pi agent directory not created yet"
@@ -244,6 +244,6 @@ func CheckBackends(file FileConfig) (string, []BackendCheck, error) {
 	return cfg.DefaultBackend, checks, nil
 }
 
-// PiAgentDir is the legacy compatibility store advertised in private discovery.
+// PiAgentDir is the primary Pi store advertised in private discovery.
 // No enabled Pi means no Pi path, even when PI_CODING_AGENT_DIR is set.
 func (s *Server) PiAgentDir() string { return s.cfg.AgentDir }

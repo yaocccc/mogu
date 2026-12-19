@@ -61,7 +61,7 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 - daemon 的会话 actor 不同步等待 Pi 的 RPC 应答：查询放到 actor 之外，结果回投时按客户端代次与事件序号丢弃过期结果。
 - 改名、删除前用句柄打开时记录的文件身份核对当前文件；Pi 报告的会话身份与打开的会话不符时停止接受命令。
 - 后端文本不可信：渲染前净化 ANSI/控制字符。token 是访问凭据：不写日志、不进错误信息；状态目录 `0700`，`daemon.json` 与 `token` 为 `0600`。
-- TCP 的 `/ws`、`/pair` 必须经 `internal/secure`（子协议 `mogu.noise.v1`，auth 2），线契约见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md#传输加密)；禁止新增明文、旧凭据头或自动回退，未认证的 4401 不得导致删除凭据。私有 Unix socket 不加密。`paired-devices.json` 的哈希兼作 daemon 认证密钥，按秘密处理。
+- TCP 的 `/ws`、`/pair` 必须经 `internal/secure`（auth 2）。`/ws` 按序且仅提供 `mogu.noise.v1, mogu.rpc.v2`，`/pair` 只提供 `mogu.noise.v1`，均选中 `mogu.noise.v1`。线契约见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md#传输加密)；禁止新增明文、旧凭据头或自动回退，未认证的 4401 不得导致删除凭据。私有 Unix socket 的 `/ws` 只提供并选中 `mogu.rpc.v2`，不加密。`paired-devices.json` 的哈希兼作 daemon 认证密钥，按秘密处理。
 - 认证用户能以 daemon 宿主权限运行 Pi 工具；默认只监听回环地址。本程序不是沙箱。
 - 不自动安装扩展、不复制凭据、不改写 Pi 设置，不为 Codex 自动登录、扩大权限或默认批准服务端请求。
 - 源码中“移植自 pi-goui”之类的来源注释是 MIT 归属说明，必须保留；`LICENSE` 不改。

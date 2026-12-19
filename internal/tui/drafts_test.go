@@ -16,15 +16,9 @@ import (
 
 func previewFixture(d *fakeDaemon) {
 	d.on(proto.MethodModelsPreview, func(f proto.Frame) (any, *proto.Error) {
-		var p proto.ModelsPreviewParams
-		_ = json.Unmarshal(f.Params, &p)
-		current, thinking := view.ModelInfo{ID: "m1", Provider: "p"}, "medium"
-		if p.File != "" {
-			current, thinking = view.ModelInfo{ID: "hist", Provider: "p"}, "low"
-		}
-		return proto.ModelsPreviewResult{Current: current, Thinking: thinking, Models: []proto.ModelPreview{
-			{ModelInfo: view.ModelInfo{ID: "m1", Provider: "p"}, Levels: []string{"low", "medium", "high"}},
-			{ModelInfo: view.ModelInfo{ID: "m2", Provider: "p"}, Levels: []string{"off", "high"}},
+		return proto.ModelsPreviewResult{DefaultRoute: "m1", Routes: []proto.ModelRoute{
+			{RouteID: "m1", BackendID: "pi", Provider: "p", Model: "m1", Available: true, Thinking: []string{"low", "medium", "high"}},
+			{RouteID: "m2", BackendID: "pi", Provider: "p", Model: "m2", Available: true, Thinking: []string{"off", "high"}},
 		}}, nil
 	})
 }
@@ -37,17 +31,20 @@ func nextOf(t *testing.T, d *fakeDaemon, methods ...string) proto.Frame {
 		if slices.Contains(methods, f.Method) {
 			return f
 		}
-		require.Thatf(t, !strings.HasPrefix(f.Method, "session.") || f.Method == proto.MethodSessionCommands, "unexpected %s before %v", f.Method, methods)
+		require.Thatf(t, !strings.HasPrefix(f.Method, "session.") || f.Method == proto.MethodSessionCommands || f.Method == proto.MethodSessionModels, "unexpected %s before %v", f.Method, methods)
 	}
 }
 
-// firstSubscribedPrompt checks wire order without skipping an early prompt.
-func firstSubscribedPrompt(t *testing.T, d *fakeDaemon) proto.PromptParams {
+// Check wire order without skipping an early submit.
+func firstSubscribedSubmit(t *testing.T, d *fakeDaemon) proto.SubmitParams {
 	t.Helper()
-	f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt)
-	require.That(t, f.Method == proto.MethodSessionSubscribe, "prompt before subscribe")
-	var p proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &p)
+	f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionSubmit)
+	require.That(t, f.Method == proto.MethodSessionSubscribe, "submit before subscribe")
+	var sub proto.SessionRef
+	require.NoError(t, json.Unmarshal(f.Params, &sub))
+	var p proto.SubmitParams
+	require.NoError(t, json.Unmarshal(nextOf(t, d, proto.MethodSessionSubmit).Params, &p))
+	require.That(t, sub.Session == p.Session && sub.MaxBytes > 0 && sub.ToolDisplay, sub)
 	return p
 }
 
@@ -62,16 +59,22 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	press(t, m, key('n', tea.ModCtrl))
 	noRequest(t, d)
 	require.That(t, m.sid() == "" && m.cur.explicit && len(m.listedTabs()) == 1, "New session did not open a listed draft")
-	mustContain(t, m, "New session", "m1 medium")
+	mustContain(t, m, "New session", "m1 high")
 	// Ctrl+N again reuses the empty draft.
 	press(t, m, key('n', tea.ModCtrl))
 	require.That(t, len(m.tabs) == 1, "second New session added a tab")
+	// Pick a level unavailable on m2 before switching models.
+	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
+	mustContain(t, m, "New session", "m1 medium")
+	noQueuedRequest(t, d)
 	// The model panel uses the preview and only stages choices.
 	press(t, m, key('l', tea.ModCtrl))
-	noRequest(t, d)
-	mustContain(t, m, "▎ m1", "m2", "Thinking")
+	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected only a route preview")
+	noQueuedRequest(t, d)
+	mustContain(t, m, "▎ m1", "m2", "Thinking", "‹ medium ›", "✓")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
+	mustContain(t, m, "m2 high")
 	mustNotContain(t, m, "m2 medium")
 	require.That(t, slices.Equal(m.thinkingLevels(m.cur), []string{"off", "high"}), "carried m1's level into m2")
 	press(t, m, key(tea.KeyEscape))
@@ -82,7 +85,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	noRequest(t, d)
 	mustContain(t, m, "m2 high")
 	// The first send creates the session with the staged settings, then
-	// subscribes and prompts, in that order. A second Enter meanwhile does
+	// subscribes and submits, in that order. A second Enter meanwhile does
 	// not create another session.
 	typeText(t, m, "hello")
 	first := m.update(key(tea.KeyEnter))
@@ -94,29 +97,31 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	drain(t, m, first)
 	var n proto.SessionNewParams
 	f := nextOf(t, d, proto.MethodSessionNew)
-	_ = json.Unmarshal(f.Params, &n)
-	require.That(t, n.Cwd == "/project" && n.Provider == "p" && n.ModelID == "m2" && n.Thinking == "high", n)
-	p := firstSubscribedPrompt(t, d)
-	require.That(t, p.Session == "n" && p.Text == "hello" && m.sid() == "n" && m.cur.staged.empty() && m.cur.editor.Value() == "again", p, m.sid(), m.cur.editor.Value())
+	require.NoError(t, json.Unmarshal(f.Params, &n))
+	require.That(t, n.Cwd == "/project" && n.RouteID == "m2" && n.CreationID != "" && n.Thinking == "high", n)
+	p := firstSubscribedSubmit(t, d)
+	require.That(t, p.Session == "n" && p.Text == "hello" && p.LocalRoute && p.RouteID == n.RouteID && p.OperationID != "" && p.Thinking == n.Thinking, p)
+	require.That(t, m.sid() == "n" && m.cur.draftRoute == "" && m.cur.draftThinking == "" && m.cur.editor.Value() == "again", m.sid(), m.cur.draftRoute, m.cur.draftThinking, m.cur.editor.Value())
 }
 
-func TestLegacyModelSwitchClearsStagedThinking(t *testing.T) {
+func TestModelSwitchReplacesStagedThinking(t *testing.T) {
 	m, d := modelFixture(t)
 	previewFixture(d)
 	x := m.cur
 	drain(t, m, m.requestPreview(x.cwd))
 	expect(t, d, proto.MethodModelsPreview, nil)
-	x.staged.thinking = "low"
-	m.cyclePreview(x, proto.MethodSessionModels, 1)
-	require.That(t, x.staged.model.ID == "m2" && x.staged.thinking == "", x.staged)
-	x.staged.thinking = "off"
-	m.applyModel(x, footerOption{model: m.previewFor(x).Current})
-	require.That(t, x.staged.model.ID == "m1" && x.staged.thinking == "", x.staged)
+	x.draftThinking = "low"
+	m.cycleRoute(x, 1)
+	require.That(t, x.draftRoute == "m2" && x.draftThinking == "high", x.draftThinking)
+	x.draftThinking = "off"
+	m.applyModel(x, footerOption{route: "m1"})
+	require.That(t, x.draftRoute == "m1" && x.draftThinking == "high", x.draftThinking)
 	noRequest(t, d)
 }
 
 func TestDraftCreateFailureRestoresInput(t *testing.T) {
 	m, d := modelFixture(t)
+	seedDraft(m)
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnknown, Message: "timeout"}
 	})
@@ -136,6 +141,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 		s := snapshot(ref.Session)
 		s.Meta.Phase, s.Meta.Status, s.Meta.Busy = proto.PhaseCold, proto.StatusIdle, false
 		s.Meta.Model, s.Meta.Thinking = view.ModelInfo{ID: "hist", Provider: "p"}, "low"
+		s.Meta.ActiveRoute, s.Meta.SelectedRoute, s.Meta.SelectedThinking = "hist", "hist", "low"
 		return s, nil
 	})
 	tb := focusLive(t, m, d, "a")
@@ -143,11 +149,14 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	press(t, m, key('l', tea.ModCtrl))
 	var pp proto.ModelsPreviewParams
 	f := nextOf(t, d, proto.MethodModelsPreview, proto.MethodSessionModels)
-	_ = json.Unmarshal(f.Params, &pp)
-	require.That(t, f.Method == proto.MethodModelsPreview && pp.File == "/sessions/a.jsonl", f.Method, pp)
+	require.NoError(t, json.Unmarshal(f.Params, &pp))
+	require.That(t, f.Method == proto.MethodModelsPreview && pp.Cwd == "/project" && pp.File == "", f.Method, pp)
 	press(t, m, key(tea.KeyEnter)) // m1 (the first) is staged
+	mustContain(t, m, "m1 high")
 	mustNotContain(t, m, "m1 low")
-	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	mustContain(t, m, "m1 low")
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
 	mustContain(t, m, "m1 medium")
 	// Slash completion offers built-ins only while Pi is not running.
@@ -156,15 +165,12 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	require.That(t, !strings.Contains(screen(m), "/ext-only"), "cold tab completes Pi commands")
 	press(t, m, key('u', tea.ModCtrl))
 	m.update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	// The first send applies the staged settings, then prompts.
+	// The first send carries the staged choice in the submission itself.
 	typeText(t, m, "go")
 	press(t, m, key(tea.KeyEnter))
-	f = nextOf(t, d, proto.MethodSessionSetModel)
-	require.That(t, f.Method == proto.MethodSessionSetModel, f.Method)
-	nextOf(t, d, proto.MethodSessionSetThinking)
-	var p proto.PromptParams
-	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
-	require.That(t, p.Text == "go" && tb.staged.empty(), p, tb.staged)
+	var p proto.SubmitParams
+	require.NoError(t, json.Unmarshal(nextOf(t, d, proto.MethodSessionSubmit).Params, &p))
+	require.That(t, p.Session == "a" && p.Text == "go" && p.LocalRoute && p.RouteID == "m1" && p.Thinking == "medium", p)
 }
 
 func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {

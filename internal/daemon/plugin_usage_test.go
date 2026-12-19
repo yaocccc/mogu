@@ -38,7 +38,7 @@ func TestPluginUsageSettings(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(src), 0600))
 	}
 	config := filepath.Join(dir, proto.DaemonConfigFile)
-	const original = `{"plugins":["live","quota"],"backends":[]}`
+	const original = `{"plugins":["live"],"planUsage":true,"backends":[]}`
 	var calls atomic.Int32
 	var omitFable atomic.Bool
 	instance := func(id string, providers ...string) driver.Instance {
@@ -118,7 +118,7 @@ func TestPluginUsageSettings(t *testing.T) {
 	got := list()
 	plugins, err := s.pluginSettings(proto.PluginSetEnabledParams{})
 	require.NoError(t, err)
-	require.That(t, len(plugins.Plugins) == 3 && len(plugins.UsageSources) == 0 && !plugins.Plugins[1].Usage && !plugins.Plugins[1].Active, plugins)
+	require.That(t, len(plugins.Plugins) == 3 && !plugins.Plugins[1].Active, plugins)
 	want := []proto.UsageSource{
 		{InstanceID: "pi", Provider: "openai-codex", Item: "codex", Label: "pi-codex", Enabled: true},
 		{InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "pi-claude", Enabled: true},
@@ -130,8 +130,8 @@ func TestPluginUsageSettings(t *testing.T) {
 		t.Helper()
 		return request(proto.MethodUsageSetSource, proto.UsageSetSourceParams{InstanceID: row.InstanceID, Provider: row.Provider, Item: row.Item, Enabled: enabled}, code)
 	}
-	for _, id := range []string{"plain", "other", "live", "missing", "../live"} {
-		request(proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{ID: id, InstanceID: "pi", Provider: "anthropic", Item: "claude"}, proto.CodeBadRequest)
+	for _, id := range []string{"quota", "plain", "other", "live", "missing", "../live"} {
+		request(proto.MethodUsageSetSource, map[string]any{"id": id, "instanceId": "pi", "provider": "anthropic", "item": "claude", "enabled": false}, proto.CodeBadRequest)
 	}
 	stale := want[2]
 	stale.InstanceID = "codex"
@@ -222,13 +222,13 @@ func TestPluginUsageSettings(t *testing.T) {
 }
 
 func TestPluginUsageChangeStrict(t *testing.T) {
-	const prefix = `{"id":"quota","instanceId":"pi","provider":"anthropic","item":"claude"`
+	const prefix = `{"instanceId":"pi","provider":"anthropic","item":"claude"`
 	for _, suffix := range []string{
 		`}`, `,"enabled":null}`, `,"enabled":0}`, `,"Enabled":true}`,
 		`,"enabled":true,"source":"/tmp/key"}`, `,"enabled":true,"enabled":false}`,
 		`,"enabled":false,"ID":"live"}`, `,"enabled":false} {}`,
 	} {
-		_, err := usageChange(proto.MethodPluginsSetUsageSource, []byte(prefix+suffix))
+		_, err := usageChange(proto.MethodUsageSetSource, []byte(prefix+suffix))
 		require.That(t, err != nil && wireErr(err).Code == proto.CodeBadRequest && !strings.Contains(err.Error(), "/tmp"), suffix, err)
 	}
 }
@@ -310,13 +310,9 @@ func TestQuotaFiltersAtStartupAndReload(t *testing.T) {
 func checkQuotaFilters(t *testing.T, hot bool) {
 	t.Helper()
 	dir := privateStateDir(t)
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	for _, id := range []string{"quota", "planUsage"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(`error("must not run")`), 0600))
-	}
 	config := filepath.Join(dir, proto.DaemonConfigFile)
-	const legacy = `{"plugins":["quota"],"backends":[]}`
-	require.NoError(t, os.WriteFile(config, []byte(legacy), 0600))
+	const enabled = `{"planUsage":true,"backends":[]}`
+	require.NoError(t, os.WriteFile(config, []byte(enabled), 0600))
 	source := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
 	other := disabledUsage{"unrelated", source}
 	state := pluginUsageState{Disabled: []disabledUsage{{"quota", source}, other}, Items: []usageItem{{source, "Claude"}}}
@@ -328,23 +324,23 @@ func checkQuotaFilters(t *testing.T, hot bool) {
 		calls.Add(1)
 		return []driver.PlanQuota{{Provider: "anthropic", Item: "claude", Label: "Claude"}}, nil
 	}}}
-	start := func(ids ...string) *Server {
+	start := func() *Server {
 		t.Helper()
 		reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: fake})
 		require.NoError(t, err)
-		s, err := New(Config{Token: "test", Backends: reg, StateDir: dir, Plugins: ids})
+		s, err := New(Config{Token: "test", Backends: reg, StateDir: dir})
 		require.NoError(t, err)
 		return s
 	}
 	func() {
 		var s *Server
 		if hot {
-			require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["planUsage"],"planUsage":false}`), 0600))
-			s = start("planUsage")
+			require.NoError(t, os.WriteFile(config, []byte(`{"planUsage":false}`), 0600))
+			s = start()
 			require.That(t, !s.usageSettings().Enabled)
-			require.NoError(t, os.WriteFile(config, []byte(legacy), 0600))
+			require.NoError(t, os.WriteFile(config, []byte(enabled), 0600))
 		} else {
-			s = start("quota")
+			s = start()
 		}
 		defer s.Close()
 		if hot {
@@ -375,7 +371,7 @@ func checkQuotaFilters(t *testing.T, hot bool) {
 	}()
 	after, ok := readPluginUsage(path)
 	require.That(t, ok && slices.Equal(after.Disabled, []disabledUsage{other}), after)
-	s := start("quota")
+	s := start()
 	defer s.Close()
 	s.usage.mu.Lock()
 	defer s.usage.mu.Unlock()
@@ -455,7 +451,7 @@ func TestQuotaFiltersSurviveEdits(t *testing.T) {
 				case "switch":
 					require.NoError(t, s.setQuotaEnabled(false))
 				case "plugin":
-					require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["planUsage","missing"],"backends":[]}`), 0600))
+					require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["planUsage","missing"],"planUsage":true,"backends":[]}`), 0600))
 					_, err := s.setPluginEnabled(proto.PluginSetEnabledParams{ID: "missing"})
 					require.NoError(t, err)
 				}
@@ -471,7 +467,10 @@ func TestQuotaFiltersSurviveEdits(t *testing.T) {
 				require.That(t, err == nil && string(data) == string(before), "config edit rewrote filters")
 			}
 			cfg, err := LoadConfig(dir)
-			require.That(t, err == nil && cfg.Backends != nil && cfg.legacyPlugins == nil && cfg.quotaEnabled() == (edit != "switch"), cfg)
+			require.That(t, err == nil && cfg.Backends != nil && cfg.quotaEnabled() == (edit != "switch"), cfg)
+			if edit == "plugin" {
+				require.That(t, slices.Equal(cfg.Plugins, []string{"planUsage"}), cfg)
+			}
 			s := start()
 			defer s.Close()
 			s.reloadMu.Lock()
@@ -571,7 +570,7 @@ func TestPluginSettingsReadOnlyQuota(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "live.lua"), []byte(`return {id="live", description="Test", onLoad=function() end}`), 0600))
 			config, path := filepath.Join(dir, proto.DaemonConfigFile), filepath.Join(dir, pluginUsageFile)
-			original := `{"plugins":["planUsage"],"backends":[]}`
+			original := `{"planUsage":true,"backends":[]}`
 			current := usageSource{"pi", "anthropic", "claude"}
 			state := pluginUsageState{Disabled: []disabledUsage{{"quota", current}}, Items: []usageItem{{current, "Claude"}}}
 			if mode == "explicit" {
@@ -613,7 +612,7 @@ func TestPluginSettingsReadOnlyQuota(t *testing.T) {
 					cfg, err := LoadConfig(dir)
 					require.NoError(t, err)
 					require.That(t, cfg.Backends != nil && cfg.PlanUsage != nil && slices.Contains(cfg.Plugins, "live") == on, cfg)
-					require.That(t, cfg.quotaEnabled() == (mode != "explicit") && slices.Contains(cfg.legacyPlugins, "planUsage") == (mode != "explicit"), cfg)
+					require.That(t, cfg.quotaEnabled() == (mode != "explicit"), cfg)
 					data, err := os.ReadFile(path)
 					require.That(t, err == nil && string(data) == string(marshal(state)), string(data))
 				}

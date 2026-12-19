@@ -284,10 +284,9 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	require.NoError(t, err)
 	h, q := childFixture(t)
 	creator, observer := &peer{}, &peer{}
-	h.subs = map[*peer]*transcriptWindow{creator: nil, observer: nil}
-	for p := range h.subs {
+	for _, p := range []*peer{creator, observer} {
 		p.ctx, p.out = t.Context(), make(chan outgoing, 1)
-		p.routes.Store(true)
+		h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 	}
 	h.phase, h.state.ID = proto.PhaseLive, "native"
 	h.routes.epoch = 1
@@ -324,7 +323,7 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	delete(h.subs, creator)
 	h.subsessionTranscript(creator, 4, marshal(q))
 	denied(creator, proto.CodeUnavailable, "binding_changed")
-	h.subs[creator] = nil
+	h.subscribeTestPeer(creator, proto.SessionRef{ToolDisplay: true})
 	h.subsessionTranscript(creator, 5, marshal(q))
 	require.That(t, len(e.waiters) == 1 && len(creator.out) == 0)
 
@@ -346,6 +345,9 @@ func TestChildTranscriptRechecksBinding(t *testing.T) {
 	for _, change := range []string{"method", "generation", "descriptor", "epoch", "disabled"} {
 		t.Run(change, func(t *testing.T) {
 			h, q := childFixture(t)
+			bindTestPiHistory(t, h)
+			h.phase, h.routes.epoch = proto.PhaseLive, 1
+			q.BindingEpoch = new(h.routes.epoch)
 			item := &h.state.Items[0]
 			h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 			m, err := h.subsessionTask(q)
@@ -353,6 +355,7 @@ func TestChildTranscriptRechecksBinding(t *testing.T) {
 			e := &transcriptEntry{transcriptBinding: m.binding(h.routes.epoch), parent: m.parent, reading: true, used: time.Now()}
 			h.transcripts = map[string]*transcriptEntry{childID: e}
 			p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
+			h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 			h.subsessionTranscript(p, 1, marshal(q))
 			require.That(t, len(e.waiters) == 1)
 			switch change {
@@ -375,7 +378,14 @@ func TestChildTranscriptRechecksBinding(t *testing.T) {
 			var frame proto.Frame
 			require.NoError(t, json.Unmarshal((<-p.out).data, &frame))
 			require.That(t, frame.Error != nil && frame.Error.Reason == "binding_changed", frame)
-			// A stopped handle must not serve the previous generation's cache.
+			// Recheck the live grant at the current epoch. Even a fresh grant
+			// cannot expose the previous generation's cache after stopping.
+			q.BindingEpoch = new(h.routes.epoch)
+			if change == "generation" || change == "method" {
+				current, err := h.subsessionTask(q)
+				require.That(t, err == nil && current.binding(h.routes.epoch) != e.transcriptBinding, "expected a new recording binding")
+				h.phase, h.client = proto.PhaseCold, nil
+			}
 			h.subsessionTranscript(p, 2, marshal(q))
 			var retry proto.Frame
 			require.NoError(t, json.Unmarshal((<-p.out).data, &retry))

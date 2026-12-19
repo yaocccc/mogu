@@ -57,7 +57,7 @@ func (h *handle) dropNotice(op string) {
 	}
 }
 
-// Legacy Pi uses the same settlement gate as routed Pi but has no turn ID.
+// Direct Pi reports settlement without a turn ID.
 func (n *turnNotice) observePi(e pirpc.Event, raw json.RawMessage) {
 	switch {
 	case e.RunStarted || e.RetryStarted:

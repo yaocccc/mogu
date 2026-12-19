@@ -31,9 +31,6 @@ func TestPluginSidebar(t *testing.T) {
 		}
 		info := proto.DaemonInfo{PluginSidebar: cards}
 		m.setInfo(info)
-		mustNotContain(t, m, "标题 A") // no pluginsV1
-		info.Features = []string{proto.FeaturePlugins}
-		m.setInfo(info)
 		_, l := sideLayout(m)
 		require.That(t, l.PluginCount == 6 && l.UsageRow == base.UsageRow, l)
 		mustContain(t, m, "标题 A", "一 二", "Second")
@@ -68,7 +65,7 @@ func TestPluginSidebar(t *testing.T) {
 
 func TestPluginCommandFromDraft(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{
 		"devFlow.review", "DevFlow.review", "bad.name\n/quit", strings.Repeat("a", 33) + ".x", "x." + strings.Repeat("b", 33),
 	}})
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
@@ -89,7 +86,7 @@ func TestPluginCommandFromDraft(t *testing.T) {
 
 func TestPluginShortNames(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"work.待办", "work.Review-2"}})
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"work.待办", "work.Review-2"}})
 	typeText(t, m, "/待")
 	items := m.cur.comp.items
 	require.That(t, len(items) == 1 && items[0].label == "/待办" && strings.Contains(items[0].detail, "work"), items)
@@ -125,7 +122,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Source: "prompt"}}}, nil
 	})
 	tb := focusLive(t, m, d, "a")
-	info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"code.review", "code.help"}}
+	info := proto.DaemonInfo{PluginCommands: []string{"code.review", "code.help"}}
 	m.setInfo(info)
 	items := m.slashItems(tb, "help")
 	require.That(t, len(items) == 2 && items[0].label == "/help" && items[1].label == "/code.help", items)
@@ -165,7 +162,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 		require.That(t, tb.editor.Value() == input && m.toast.level == levelWarning, input)
 	}
 	noRequest(t, d)
-	for _, next := range []proto.DaemonInfo{{Features: info.Features}, {PluginCommands: info.PluginCommands}} {
+	for _, next := range []proto.DaemonInfo{{}, {PluginCommands: []string{"other.command"}}} {
 		m.setInfo(next)
 		_, handled := m.slash("/review pi")
 		require.That(t, !handled, "new connection must not reserve stale commands")
@@ -175,26 +172,23 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
 	m, d := modelFixture(t)
 	const prefix = "/plugin:"
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.one"}})
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"example.one"}})
 	typeText(t, m, prefix)
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"example.two"}}))
 	require.That(t, len(m.cur.comp.items) == 1 && m.cur.comp.items[0].label == prefix+"example.two", m.cur.comp.items)
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{}}))
 	require.That(t, !m.cur.comp.visible(), m.cur.comp.items)
-	for _, info := range []proto.DaemonInfo{m.info, {PluginCommands: []string{"example.two"}}} {
-		m.setInfo(info)
-		text := prefix + "example.two PRIVATE"
-		m.cur.editor.SetValue(text)
-		drain(t, m, m.send(true))
-		require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
-	}
+	text := prefix + "example.two PRIVATE"
+	m.cur.editor.SetValue(text)
+	drain(t, m, m.send(true))
+	require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
 	noRequest(t, d)
 }
 
 func TestPluginDelayedResultsAndReconnect(t *testing.T) {
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "a")
-	info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.review"}}
+	info := proto.DaemonInfo{PluginCommands: []string{"example.review"}}
 	m.setInfo(info)
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 		return proto.PluginRunResult{Editor: "replacement", Notify: "done"}, nil
@@ -227,7 +221,7 @@ func TestPluginDelayedResultsAndReconnect(t *testing.T) {
 
 func TestPluginEditedThenCleared(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.review"}})
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"example.review"}})
 	for _, failure := range []*proto.Error{nil, {Code: proto.CodeUnavailable}} {
 		d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 			return proto.PluginRunResult{Editor: "replacement"}, failure
@@ -244,7 +238,7 @@ func TestPluginEditedThenCleared(t *testing.T) {
 func TestPluginDisconnectRestoresOnlyUneditedCommand(t *testing.T) {
 	m, d := modelFixture(t)
 	info := m.info
-	info.Features, info.PluginCommands = []string{proto.FeaturePlugins}, []string{"example.review"}
+	info.PluginCommands = []string{"example.review"}
 	m.setInfo(info)
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 		return proto.PluginRunResult{Editor: "old result"}, nil
@@ -270,7 +264,7 @@ func TestPluginDisconnectRestoresOnlyUneditedCommand(t *testing.T) {
 	require.That(t, origin.editor.Value() == command, "stale result or reconnect replaced the restored command")
 	for len(d.requests) > 0 {
 		switch f := req(t, d); f.Method {
-		case proto.MethodPluginsRun, proto.MethodSessionNew, proto.MethodSessionPrompt, proto.MethodSessionSubmit:
+		case proto.MethodPluginsRun, proto.MethodSessionNew, proto.MethodSessionSubmit:
 			t.Fatal("replayed on reconnect", f.Method)
 		}
 	}
@@ -285,7 +279,7 @@ func expectDashboardMode(t *testing.T, d *fakeDaemon, passive bool) {
 
 func TestPluginCardsWithoutHistory(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "example.stats", Title: "Stats"}}})
 	hideAllDashboardWidgets(m)
 	cards := []view.PluginCard{{ID: "example.stats", Title: "\x1b]0;bad\aStats", Text: "**plain**\n\x1b[31msecond\x1b[0m\n\n" + strings.Repeat("👩‍💻", 20)}}
 	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1, Failed: true, PluginCards: cards} })
@@ -304,7 +298,11 @@ func TestPluginCardsWithoutHistory(t *testing.T) {
 
 func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
+		{Kind: "meter", ID: "build", Title: "Build", TitleZh: "构建"},
+		{Kind: "meter", ID: "hidden", Title: "Empty meter"},
+		{Kind: "meter", ID: "other", Title: "Storage"},
+	}})
 	m.setLanguage(i18n.English)
 	m.skew = 2 * time.Hour
 	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:build"}, {ID: "meter:other"}}.Normalized()
@@ -345,7 +343,7 @@ func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 
 func TestPluginDashboardModeChanges(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setInfo(proto.DaemonInfo{})
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}}.Normalized()
 	for i := range m.opts.Dashboard {
 		m.opts.Dashboard[i].Hidden = i != 0
@@ -368,7 +366,7 @@ func TestPluginDashboardModeChanges(t *testing.T) {
 
 func TestPluginDashboardFallback(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "example.stats", Title: "Stats"}}})
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "meter:example", Hidden: true}}
 	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var params proto.DashboardSubscribeParams
@@ -403,10 +401,8 @@ func TestPluginDashboardFallback(t *testing.T) {
 func TestReloadCommand(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
-	// Neither pluginsV1 nor a plugin is needed; a plugin's short name and
-	// a Pi command of the same name never take /reload.
+	// A plugin's short name and a Pi command of the same name never take /reload.
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"x.reload"}})
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"x.reload"}})
 	reply := func(r proto.ReloadResult, e *proto.Error) {
 		d.on(proto.MethodDaemonReload, func(proto.Frame) (any, *proto.Error) {
 			if e != nil {
@@ -444,7 +440,6 @@ func TestReloadCommand(t *testing.T) {
 		want  string
 	}{
 		{&proto.Error{Code: proto.CodeBusy, Message: "busy"}, levelWarning, "already running"},
-		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}, levelWarning, "SIGHUP"},
 		{&proto.Error{Code: proto.CodeBackend, Message: "invalid mogud.json\x07"}, levelError, "nothing changed: invalid mogud.json"},
 	} {
 		reply(proto.ReloadResult{}, c.e)
@@ -466,7 +461,7 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 		{Kind: "card", ID: "todo.tasks", Title: "Todo"},
 		{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
 	}
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginSettings}, PluginWidgets: widgets})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: widgets})
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.PluginList{Plugins: []proto.PluginInfo{{ID: "todo", Active: true, Enabled: true, Available: true}}}, nil
 	})
@@ -481,7 +476,7 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 	expect(t, d, proto.MethodPluginsList, nil)
 	// Both controls are available before the first sidebar or Dashboard snapshot.
 	_, hit := m.renderPopup(p, 100, 24)
-	require.That(t, len(hit.pluginRows) == 3 && hit.pluginRows[1].value == home && hit.pluginRows[2].value == side, hit.pluginRows)
+	require.That(t, len(hit.pluginRows) == 4 && hit.pluginRows[3].value == "reload" && hit.pluginRows[1].value == home && hit.pluginRows[2].value == side, hit.pluginRows)
 	drain(t, m, m.popupClick(p, hit, hit.previewLeft+1, hit.optionY+2))
 	hidden, err := config.ReadPreferences().HiddenPluginSidebar()
 	require.That(t, err == nil && slices.Equal(hidden, []string{"todo.tasks"}) && m.opts.Dashboard.Enabled(home), hidden, err)
@@ -520,7 +515,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 		{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
 	}
 	side := actionCard("s", 1)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginWidgets: widgets, PluginSidebar: []view.PluginCard{side}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: widgets, PluginSidebar: []view.PluginCard{side}})
 	hideAllDashboardWidgets(m)
 	m.dash.data = &view.Dashboard{
 		PluginCards: []view.PluginCard{actionCard("d", 1), {ID: "todo.stats", Title: "Stats", Text: "One"}},

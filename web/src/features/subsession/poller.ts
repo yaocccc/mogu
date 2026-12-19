@@ -9,7 +9,7 @@ import { messages, t } from '@/lib/i18n'
 export const POLL_MS = 500
 
 /** Fallback reasons besides the protocol's WorkerTranscriptReasons. */
-export const OLD_DAEMON = 'old_daemon'
+
 /** The daemon does not know this recording (not_found). */
 export const NOT_LISTED = 'not_found'
 /** The page's connection or binding is gone; a new page must read again. */
@@ -185,8 +185,7 @@ export class TranscriptPoller {
       return
     }
     let reason = e.reason
-    if (code === Codes.UnknownMethod) reason = OLD_DAEMON
-    else if (code === Codes.NotFound) reason = NOT_LISTED
+    if (code === Codes.NotFound) reason = NOT_LISTED
     else if (!reason) reason = R.Failed
     this.retire(reason)
   }
@@ -199,7 +198,7 @@ const reasonLabel = messages({
   [R.Missing]: ['The recording file is missing or was cleaned up', '记录文件不存在或已清理'],
   [R.Denied]: ['No permission to read the recording', '无权读取会话记录'],
   [R.Invalid]: ['The recording is invalid', '会话记录格式无效'],
-  [OLD_DAEMON]: ['This daemon cannot read sub-sessions', '当前 daemon 不支持读取子会话'],
+
   [NOT_LISTED]: ['The session no longer lists this recording', '会话中找不到该记录'],
   [STALE]: ['The connection or session changed; open the sub-session again to read it', '连接或会话已变化，请重新打开该子会话以读取'],
 })

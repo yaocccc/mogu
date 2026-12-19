@@ -105,7 +105,7 @@ func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
 }
 
 func TestRoutedQueuePreview(t *testing.T) {
-	m := &Model{routes: true, height: 36}
+	m := &Model{height: 36}
 	m.opts.Theme.Language = i18n.Chinese
 	m.opts.Keys = config.DefaultBindings()
 	x := newTab()
@@ -137,7 +137,7 @@ func TestRoutedQueuePreview(t *testing.T) {
 }
 
 func TestPendingActionReplacesCommands(t *testing.T) {
-	m := &Model{routes: true, conn: &client.Client{}}
+	m := &Model{conn: &client.Client{}}
 	m.opts.Keys = config.DefaultBindings()
 	x := newTab()
 	m.cur = x
@@ -181,7 +181,6 @@ func TestPendingRecoverOfflineByClick(t *testing.T) {
 
 func TestPendingCreationWithoutSession(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	x.creationID, x.creationState = "creation", "create_unknown"
 	d.on(proto.MethodOperationsAcknowledge, func(proto.Frame) (any, *proto.Error) {

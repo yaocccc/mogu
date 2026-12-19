@@ -41,8 +41,6 @@ func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFun
 		}
 		view, err := validate(v.id, kind, raw)
 		if err != nil || view == nil || view.Kind() != kind {
-			// Give static migration guidance without exposing compiler or Lua data.
-			v.badToolView = true
 			L.RaiseError("invalid tool view")
 		}
 		keys := view.Keys()

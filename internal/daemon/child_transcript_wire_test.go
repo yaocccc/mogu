@@ -18,7 +18,7 @@ func TestChildTranscriptNoDefaultReader(t *testing.T) {
 	w := f.connect(t)
 	i := w.create()
 	w.snapshot(i.Session)
-	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
+	w.turn(i, "/mogu-worker-broken")
 	tool := workerToolID(t, w, i.Session)
 	w.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ID: tIncomplete})
 	w.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1)})
@@ -63,7 +63,7 @@ func TestChildTranscriptBridge(t *testing.T) {
 			w := f.connect(t)
 			i := w.create()
 			w.snapshot(i.Session)
-			w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
+			w.turn(i, "/mogu-worker-broken")
 			tool := workerToolID(t, w, i.Session)
 			if method == "excluded" {
 				w.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ID: tMissing})

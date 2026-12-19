@@ -3,7 +3,7 @@ import { tabTitle } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import Sidebar from './Sidebar.vue'
-import { logicalSessions } from '@/stores/daemon'
+
 import { askArchive, askDelete, askRename, openProjectPicker, openResume, renameSession, tabTarget } from './actions'
 
 /**
@@ -28,7 +28,7 @@ export function install(): void {
   }, { args: '[name]', order: 42 })
   registerBuiltin('archive', ['Archive the current session (asks first)', '归档当前会话（需确认）'],
     ({ tab }) => { if (tab?.logicalId) askArchive(tab.logicalId) },
-    { order: 43, available: ({ tab }) => !!tab?.logicalId && logicalSessions() && !tabTarget(tab, '')?.archived })
+    { order: 43, available: ({ tab }) => !!tab?.logicalId && !tabTarget(tab, '')?.archived })
   registerBuiltin('delete', ['Delete the current session permanently (asks first)', '永久删除当前会话（需确认）'],
     ({ tab }) => askDelete(tabTarget(tab, tab ? tabTitle(tab) : '')), { order: 44 })
 }

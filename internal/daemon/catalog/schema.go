@@ -136,7 +136,7 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 	}
 	switch {
 	case fresh && app == 0 && version == 0:
-		if err := s.createSchema(ctx, version); err != nil {
+		if err := s.createSchema(ctx, path, version); err != nil {
 			return err
 		}
 	case app != appID:
@@ -188,12 +188,8 @@ func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (ret
 	// Preserve the checkpointed bytes before interpreting any rows. Even a
 	// damaged index may contain unique data. Never run unknown schema SQL
 	// (including via VACUUM INTO) to make this snapshot.
-	var busy, logged, moved int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &moved); err != nil {
+	if err := s.checkpoint(ctx); err != nil {
 		return err
-	}
-	if busy != 0 {
-		return errors.New("index in use by another program; close it and reopen")
 	}
 	if err := backup(src, path, version); err != nil {
 		return fmt.Errorf("backup failed; index not rebuilt: %w", err)
@@ -211,16 +207,27 @@ func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (ret
 	if version < 1 || version >= schemaVersion {
 		return errors.New("backup saved; unknown format, cannot safely rebuild from native history")
 	}
-	return s.createSchema(ctx, version)
+	return s.createSchema(ctx, path, version)
 }
 
-func (s *Store) createSchema(ctx context.Context, version int) error {
+func (s *Store) checkpoint(ctx context.Context) error {
+	var busy, logged, moved int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &moved); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return errors.New("index in use by another program; close it and reopen")
+	}
+	return nil
+}
+
+func (s *Store) createSchema(ctx context.Context, path string, version int) error {
 	return s.write(ctx, func(tx *writeTx) error {
 		if readOne(tx, scalar[int], `PRAGMA user_version`) != version {
 			return errors.New("index changed during open")
 		}
 		if version != 0 {
-			if err := tx.dropEmptyIndex(version); err != nil {
+			if err := tx.dropEmptyIndex(path, version); err != nil {
 				return err
 			}
 		}
@@ -245,28 +252,45 @@ func (s *Store) createSchema(ctx context.Context, version int) error {
 // Even a discovered session has a random logical ID. Native history cannot
 // recover that ID, aliases, root pins or receipts. Require every data table
 // to be empty; don't try to enumerate the kinds of irreplaceable rows.
-func (tx *writeTx) dropEmptyIndex(version int) error {
-	if err := checkSchema(tx.ctx, tx.raw, version); err != nil {
-		return err
-	}
-	// Only use names from the verified schema, in reverse creation order for FKs.
-	tables, err := collect(tx.ctx, tx.raw, nil, scalar[string], `SELECT name FROM sqlite_schema WHERE type='table' ORDER BY rowid DESC`)
+func (tx *writeTx) dropEmptyIndex(path string, version int) error {
+	tables, empty, err := indexTables(tx.ctx, tx.raw, version)
 	if err != nil {
 		return err
 	}
-	notEmpty := errors.New("backup saved; index has data not recoverable from native history; refusing to rebuild")
-	for _, name := range tables {
-		if strings.ContainsRune(name, '"') {
-			return errIndexSchema
-		}
-		if name != "installation" && name != "list_clock" {
-			tx.require(false, notEmpty, `SELECT EXISTS(SELECT 1 FROM main."`+name+`")`)
-		}
+	if !empty {
+		stateDir := filepath.Dir(filepath.Dir(path))
+		return fmt.Errorf("backup saved; index has data not recoverable from native history; refusing to rebuild; run mogud --reset-index --state-dir '%s' to discard it", strings.ReplaceAll(stateDir, "'", `'\''`))
 	}
 	for _, name := range tables {
 		tx.exec(`DROP TABLE "` + name + `"`)
 	}
 	return tx.err
+}
+
+func indexTables(ctx context.Context, db interface {
+	querier
+	reader
+}, version int) ([]string, bool, error) {
+	if err := checkSchema(ctx, db, version); err != nil {
+		return nil, false, err
+	}
+	// Only use names from the verified schema, in reverse creation order for FKs.
+	tables, err := collect(ctx, db, nil, scalar[string], `SELECT name FROM sqlite_schema WHERE type='table' ORDER BY rowid DESC`)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, name := range tables {
+		if strings.ContainsRune(name, '"') {
+			return nil, false, errIndexSchema
+		}
+		if name != "installation" && name != "list_clock" {
+			found, err := scalar[bool](db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main."`+name+`")`))
+			if err != nil || found {
+				return nil, false, err
+			}
+		}
+	}
+	return tables, true, nil
 }
 
 // A publication interrupted between link and unlink must be an exact copy
@@ -345,9 +369,13 @@ func backup(src *os.File, path string, version int) error {
 	if err = os.Remove(tmp); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	return syncPath(filepath.Dir(path))
+}
+
+func syncPath(path string) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return errors.Join(f.Sync(), f.Close())
 }

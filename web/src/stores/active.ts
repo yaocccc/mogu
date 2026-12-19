@@ -126,7 +126,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[], query: Activ
   if (cache.started) return
   cache.started = true
   list.rows.sort((a, b) => (b.at || 0) - (a.at || 0))
-  if (!list.info.features?.includes('logicalSessionsV1')) return
+
   const initial = new Map(list.rows.map(r => [workKey(r), r.at || 0]))
   void cache.restore(query, currentHost).then(saved => {
     if (!currentHost() || !saved.length) return

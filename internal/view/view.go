@@ -91,13 +91,6 @@ type Account struct {
 	Username   string `json:"username,omitempty"`
 }
 
-// PlanStep is neutral, read-only checklist presentation data.
-type PlanStep struct {
-	ID     string `json:"id"`
-	Goal   string `json:"goal"`
-	Status string `json:"status"`
-}
-
 // Working is the live statistics of the current (or last) run of a session.
 type Working struct {
 	Active  bool      `json:"active"`
@@ -117,8 +110,6 @@ type Working struct {
 // must render unknown roles with a generic fallback.
 type Item struct {
 	Source        string       `json:"source,omitempty"`
-	SegmentID     string       `json:"segmentId,omitempty"`
-	HistoryGap    string       `json:"historyGap,omitempty"`
 	DeferredBytes int          `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
 	ID            string       `json:"id"`
 	Role          string       `json:"role"`
@@ -131,9 +122,7 @@ type Item struct {
 	// output preview (Text). Unlike DeferredBytes, load only on user action.
 	ToolSummary bool   `json:"toolSummary,omitempty"`
 	ToolHint    string `json:"toolHint,omitempty"`
-	// Tool Arguments and Details are raw native payloads. On a segmented
-	// leading user/history_gap item Details may instead be daemon-authored
-	// SegmentDetails; a tool cannot issue a handoff disclosure.
+	// Tool Arguments and Details are raw native payloads.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Details   json.RawMessage `json:"details,omitempty"`
 	Images    []Image         `json:"images,omitempty"`

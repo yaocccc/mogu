@@ -7,7 +7,7 @@
 // "mogud --pair"); the daemon's private token is never accepted over TCP.
 // Every TCP connection uses the encrypted "mogu.noise.v1" transport (network
 // auth version 2): the credential is never sent in HTTP headers, and the JSON
-// protocol (version 1) runs inside Noise records. There is no plaintext
+// protocol (version 2) runs inside Noise records. There is no plaintext
 // fallback. Plain ws:// is still allowed only to a loopback address (an SSH
 // tunnel); use wss:// otherwise. Redirects and proxy settings are ignored.
 //
@@ -26,7 +26,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,9 +38,10 @@ import (
 
 // Encrypted transport (see "Network transport" in docs/protocol.md).
 const (
-	subprotocol   = "mogu.noise.v1" // the only subprotocol offered over TCP
-	noiseSize     = 32 + 16         // each handshake message: ephemeral key + empty payload tag
-	overhead      = 1 + 16          // encrypted more-flag byte + AEAD tag
+	subprotocol   = "mogu.noise.v1"
+	rpcProtocol   = "mogu.rpc.v2"
+	noiseSize     = 32 + 16 // each handshake message: ephemeral key + empty payload tag
+	overhead      = 1 + 16  // encrypted more-flag byte + AEAD tag
 	maxPart       = noise.MaxMsgLen - overhead
 	maxMessage    = 128 << 20 // snapshots and events can be large
 	maxCredential = 256
@@ -179,14 +179,8 @@ type frame struct {
 	Event string `json:"event,omitempty"`
 }
 
-// messenger moves whole JSON messages; secureConn is the network one.
-type messenger interface {
-	read(ctx context.Context) ([]byte, error)
-	write(ctx context.Context, data []byte) error
-}
-
 type conn struct {
-	m    messenger
+	m    *secureConn
 	next uint64
 }
 
@@ -297,7 +291,7 @@ func run() error {
 	// No credential in the upgrade request: it is proven inside Noise.
 	ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{
 		HTTPClient:   httpClient(loopback),
-		Subprotocols: []string{subprotocol},
+		Subprotocols: []string{subprotocol, rpcProtocol},
 	})
 	if err != nil {
 		return err
@@ -310,29 +304,28 @@ func run() error {
 	c := &conn{m: sc}
 
 	var info struct {
-		Version  string   `json:"version"`
-		Protocol int      `json:"protocol"`
-		Hostname string   `json:"hostname"`
-		Features []string `json:"features"`
+		Version  string `json:"version"`
+		Protocol int    `json:"protocol"`
+		Hostname string `json:"hostname"`
 	}
 	if err := c.call(ctx, "daemon.info", struct{}{}, &info); err != nil {
 		return err
 	}
-	if info.Protocol != 1 {
+	if info.Protocol != 2 {
 		return fmt.Errorf("unsupported protocol %d", info.Protocol)
 	}
 	fmt.Printf("mogud %s on %s (protocol %d)\n", terminal(info.Version), terminal(info.Hostname), info.Protocol)
 
-	if err := inspectOperation(ctx, c, info.Features, os.Getenv("MOGU_OPERATION_ID")); err != nil {
+	if err := inspectOperation(ctx, c, os.Getenv("MOGU_OPERATION_ID")); err != nil {
 		return err
 	}
 
 	var live struct {
 		Sessions []struct {
-			Session string `json:"session"`
-			Title   string `json:"title"`
-			Status  string `json:"status"`
-			Cwd     string `json:"cwd"`
+			LogicalID string `json:"logicalId"`
+			Title     string `json:"title"`
+			Status    string `json:"status"`
+			Cwd       string `json:"cwd"`
 		} `json:"sessions"`
 	}
 	if err := c.call(ctx, "sessions.live", struct{}{}, &live); err != nil {
@@ -340,35 +333,16 @@ func run() error {
 	}
 	fmt.Printf("%d running session(s)\n", len(live.Sessions))
 	for _, s := range live.Sessions {
-		fmt.Printf("  %s  %-8s %s  (%s)\n", terminal(s.Session), terminal(s.Status), terminal(s.Title), terminal(s.Cwd))
+		fmt.Printf("  %s  %-8s %s  (%s)\n", terminal(s.LogicalID), terminal(s.Status), terminal(s.Title), terminal(s.Cwd))
 	}
 	return ws.Close(websocket.StatusNormalClosure, "")
 }
 
 // The optional lookup is read-only even after a timeout, disconnection or
 // not_found. Never infer non-delivery or generate a replacement operation ID.
-func inspectOperation(ctx context.Context, c *conn, offered []string, id string) error {
-	type features struct {
-		Features []string `json:"features"`
-	}
-	want := features{}
-	for _, name := range []string{"logicalSessionsV1", "modelRoutesV1"} {
-		if !slices.Contains(offered, name) {
-			break // model routes depend on logical sessions
-		}
-		want.Features = append(want.Features, name)
-	}
-	var enabled features
-	if len(want.Features) > 0 {
-		if err := c.call(ctx, "client.enableFeatures", want, &enabled); err != nil {
-			return err
-		}
-	}
+func inspectOperation(ctx context.Context, c *conn, id string) error {
 	if id == "" {
 		return nil
-	}
-	if len(want.Features) != 2 || !slices.Contains(enabled.Features, "modelRoutesV1") || !slices.Contains(enabled.Features, "logicalSessionsV1") {
-		return errors.New("operation lookup not negotiated on this connection")
 	}
 	var op struct {
 		ID    string `json:"operationId"`

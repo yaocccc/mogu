@@ -41,7 +41,7 @@ func runSessionContext(t *testing.T, e edgeFixture, m proto.SessionMeta) proto.P
 		return [2]int{codex, len(edgeRows(t, filepath.Join(e.root, "wire.jsonl")))}
 	}
 	before := calls()
-	cmd := proto.PluginRunParams{Name: "context.context", Blocks: true, Session: m.Session, BindingEpoch: &m.BindingEpoch}
+	cmd := proto.PluginRunParams{Name: "context.context", Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, cmd)
 	after := calls()
 	require.That(t, after == before, "context read changed Codex/Pi journals:", before, after)
@@ -51,7 +51,7 @@ func runSessionContext(t *testing.T, e edgeFixture, m proto.SessionMeta) proto.P
 func sessionContextTabs(t *testing.T, e edgeFixture, m proto.SessionMeta, private ...string) []view.DisplayTab {
 	t.Helper()
 	r := runSessionContext(t, e, m)
-	require.That(t, r.Panel == nil && r.Open != nil && r.Open.Title == "Context" && len(r.Open.Blocks) == 1 && len(r.Open.Blocks[0].Tabs) == 3, r)
+	require.That(t, r.Open != nil && r.Open.Title == "Context" && len(r.Open.Blocks) == 1 && len(r.Open.Blocks[0].Tabs) == 3, r)
 	require.That(t, len(r.Open.Blocks[0].Tabs[0].Blocks) >= 4, r.Open.Blocks[0].Tabs[0])
 	require.That(t, m.NativeID != "" && m.LogicalID != "", "expected indexed session identities")
 	public := stringify(r)

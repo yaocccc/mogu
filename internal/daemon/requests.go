@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -60,14 +58,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 			}
 			snap := h.snapshot
 			snap.Meta = h.subscriptionMeta(p)
-			var w *transcriptWindow
-			if opts.MaxBytes > 0 {
-				w = h.subscribeWindow(&snap, opts)
-			} else if opts.ToolDisplay {
-				w = &transcriptWindow{toolDisplay: true}
-				snap.Items = h.projectFull(snap.Items)
-			}
-			h.subs[p] = w
+			h.subs[p] = h.subscribeWindow(&snap, opts)
 			p.reply(f.ID, snap, nil)
 			h.requestGit()
 		}
@@ -85,19 +76,6 @@ func (h *handle) request(p *peer, f sessionCall) {
 	case proto.MethodSessionClose:
 		v, ok := requestParams[proto.SessionCloseParams](p, f.Frame)
 		if !ok {
-			return
-		}
-		if h.usesController() {
-			if h.routes.writer != nil || h.routes.hasWork() {
-				ref(logicalUnavailable("negotiation_required"))
-				return
-			}
-			// No writer to close. A saved native history need not have a Pi
-			// file; leave its read-only view alive for the other subscribers.
-			if len(h.subs) == 0 {
-				h.retire("closed")
-			}
-			ref(nil)
 			return
 		}
 		// Stops Pi for every client. A saved session stays a read-only view
@@ -139,20 +117,9 @@ func (h *handle) request(p *peer, f sessionCall) {
 		return
 	}
 	var cmd pirpc.Command
-	var verifySetter func(piObservation) bool
 	refresh := false
 	var convert func(json.RawMessage) (any, error)
 	switch f.Method {
-	case proto.MethodSessionPrompt:
-		v, ok := requestParams[proto.PromptParams](p, f.Frame)
-		if !ok {
-			return
-		}
-		if strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Behavior != "" && v.Behavior != proto.BehaviorSteer && v.Behavior != proto.BehaviorFollowUp {
-			ref(problem(proto.CodeBadRequest, "invalid prompt or streaming behavior"))
-			return
-		}
-		cmd = pirpc.Prompt(v)
 	case proto.MethodSessionAbort:
 		if h.client == nil {
 			ref(nil)
@@ -174,50 +141,6 @@ func (h *handle) request(p *peer, f sessionCall) {
 		}
 		cmd = pirpc.Compact(v.Instructions)
 		refresh = true
-	case proto.MethodSessionModels:
-		cmd = pirpc.Models()
-		convert = func(raw json.RawMessage) (any, error) {
-			var v proto.ModelsResult
-			err := json.Unmarshal(raw, &v)
-			v.Current = h.state.Model
-			// The enabled subset is what pi-goui's model list shows by default.
-			if patterns := pi.EnabledModels(h.s.cfg.AgentDir, h.state.Cwd); len(patterns) > 0 {
-				v.Scoped = pi.ConfiguredModels(v.Models, patterns)
-			}
-			return v, err
-		}
-	case proto.MethodSessionSetModel:
-		v, ok := requestParams[proto.SetModelParams](p, f.Frame)
-		if !ok {
-			return
-		}
-		if v.Provider == "" || v.ID == "" {
-			ref(problem(proto.CodeBadRequest, "model provider and id required"))
-			return
-		}
-		cmd = pirpc.SetModel(v.Provider, v.ID)
-		verifySetter = func(s piObservation) bool { return s.provider == v.Provider && s.model == v.ID }
-		refresh = true
-	case proto.MethodSessionThinkingLevels:
-		cmd = pirpc.ThinkingLevels()
-		convert = func(raw json.RawMessage) (any, error) {
-			var v proto.ThinkingLevelsResult
-			err := json.Unmarshal(raw, &v)
-			v.Current = h.state.Thinking
-			return v, err
-		}
-	case proto.MethodSessionSetThinking:
-		v, ok := requestParams[proto.SetThinkingParams](p, f.Frame)
-		if !ok {
-			return
-		}
-		if v.Level == "" {
-			ref(problem(proto.CodeBadRequest, "thinking level required"))
-			return
-		}
-		cmd = pirpc.SetThinking(v.Level)
-		verifySetter = func(s piObservation) bool { return s.thinking == v.Level }
-		refresh = true
 	case proto.MethodSessionCommands:
 		cmd = pirpc.Commands()
 		convert = piResult[proto.CommandsResult]
@@ -227,19 +150,10 @@ func (h *handle) request(p *peer, f sessionCall) {
 			ref(err)
 			return
 		}
-		// A prompt never runs at a stale Codex mode; later commands keep
-		// their order behind it.
-		h.fastReady(cmd.IsPrompt(), func(err error) {
+		// Keep native commands ordered behind a pending Codex mode update.
+		h.fastReady(false, func(err error) {
 			if err != nil {
 				ref(err)
-				return
-			}
-			if (!p.routes.Load() || cmd.IsPrompt() || verifySetter != nil) && h.legacyRestricted() {
-				ref(logicalUnavailable("logical_session_required"))
-				return
-			}
-			if verifySetter != nil && h.logicalID != "" && h.creation == nil {
-				h.legacySetter(p, f.Frame, cmd, verifySetter)
 				return
 			}
 			if f.Method == proto.MethodSessionDequeue {
@@ -273,31 +187,15 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 		p.reply(id, nil, problem(proto.CodeBusy, "too many pending Pi requests"))
 		return
 	}
-	c, settled := h.client, h.settled
-	var notice *turnNotice
-	if cmd.IsPrompt() && h.routes.notice == nil && !h.dialogOrRunActive() {
-		notice = h.newNotice(cmd.PromptText())
-		h.routes.notice = notice
-	}
+	c := h.client
 	h.touch()
 	h.call(cmd, 2*time.Minute, func(raw json.RawMessage, err error) {
-		// A synchronous Pi may answer "handled" after emitting a complete run.
-		// Without run evidence this is just an extension acknowledgement.
-		if notice != nil && notice == h.routes.notice && (err != nil || pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy) {
-			h.routes.notice = nil
-		}
 		if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 && c == h.client && h.phase == proto.PhaseLive {
 			defer h.checkPiSettlement()
 		}
 		if err != nil {
 			p.reply(id, nil, err)
 			return
-		}
-		if cmd.IsPrompt() {
-			if pirpc.PromptStarted(raw) && h.settled == settled {
-				h.pendingRun = true
-			}
-			h.modified = time.Now().UnixMilli()
 		}
 		// Settle a successful clear_queue before a refresh can certify idle.
 		// Only rename verifies its result against the refreshed snapshot.
@@ -351,7 +249,7 @@ func validTrustReply(raw json.RawMessage) bool {
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 	if i := h.asyncIndex(v.Dialog); i >= 0 {
-		if v.TrustSession || v.TrustDirectory {
+		if v.TrustDirectory {
 			p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
 			return
 		}
@@ -367,12 +265,12 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
 		return
 	}
-	if v.TrustSession || v.TrustDirectory {
+	if v.TrustDirectory {
 		p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
 		return
 	}
 	d := h.dialogs[i]
-	if v.BindingEpoch != nil && *v.BindingEpoch != d.BindingEpoch || d.BindingEpoch != 0 && p.routes.Load() && v.BindingEpoch == nil {
+	if v.BindingEpoch != nil && *v.BindingEpoch != d.BindingEpoch || d.BindingEpoch != 0 && v.BindingEpoch == nil {
 		p.reply(id, nil, logicalUnavailable("stale_binding"))
 		return
 	}
@@ -394,22 +292,6 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		defer close(written)
 		return nil, reply.Send(ctx, c)
 	}, func(_ json.RawMessage, err error) { respond(err) }, respond)
-}
-
-// draftSettings turns the settings a client chose for a draft into the Pi
-// commands applied before session.new returns.
-func draftSettings(v proto.SessionNewParams) ([]pirpc.Command, error) {
-	if (v.Provider == "") != (v.ModelID == "") {
-		return nil, problem(proto.CodeBadRequest, "model provider and id must be given together")
-	}
-	var cmds []pirpc.Command
-	if v.Provider != "" {
-		cmds = append(cmds, pirpc.SetModel(v.Provider, v.ModelID))
-	}
-	if v.Thinking != "" {
-		cmds = append(cmds, pirpc.SetThinking(v.Thinking))
-	}
-	return cmds, nil
 }
 
 // applySettings sends cmds one after another, then waits for the refreshed
@@ -444,11 +326,6 @@ func (h *handle) confirmSettings(remaining int, deadline time.Time, then func(er
 	c, seq := h.client, h.refreshSeq+1
 	h.requestRefresh(func() {
 		observed := h.routes.piObservation.seq
-		if h.routes.sending == nil && h.routes.selected == "" {
-			// A legacy draft can ask for just one field. Even a partial
-			// read may have been overtaken; startDraft checks the final one.
-			observed = h.routes.piObservation.readSeq
-		}
 		switch {
 		case c == nil || h.client != c || h.phase != proto.PhaseLive:
 			then(problem(proto.CodeUnknown, "Pi stopped while applying settings"))

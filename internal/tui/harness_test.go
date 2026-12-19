@@ -32,7 +32,7 @@ func raw(v any) json.RawMessage {
 
 func snapshot(id string) proto.Snapshot {
 	return proto.Snapshot{Revision: 3, Meta: proto.SessionMeta{
-		SessionInfo: proto.SessionInfo{Session: id, Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusWorking, File: "/sessions/" + id + ".jsonl", Title: "Title " + id},
+		SessionInfo: proto.SessionInfo{Session: id, Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusWorking, File: "/sessions/" + id + ".jsonl", Title: "Title " + id, Source: "pi", ActiveRoute: "fixture", SelectedRoute: "fixture", SelectedThinking: "medium", SelectionVersion: 1},
 		Busy:        true, Model: view.ModelInfo{ID: "fixture", Provider: "test"}, Thinking: "medium",
 	}, Items: []view.Item{{ID: "block", Role: "assistant", Text: "stream"}}}
 }
@@ -44,6 +44,7 @@ type fakeDaemon struct {
 	requests chan proto.Frame
 	mu       sync.Mutex
 	handlers map[string]handler
+	opened   map[string]proto.SessionInfo
 }
 
 func (d *fakeDaemon) on(method string, h handler) {
@@ -53,12 +54,12 @@ func (d *fakeDaemon) on(method string, h handler) {
 }
 
 func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
-	d.mu.Lock()
-	h := d.handlers[f.Method]
-	d.mu.Unlock()
-	var res any = struct{}{}
 	var ref proto.SessionRef
 	_ = json.Unmarshal(f.Params, &ref)
+	d.mu.Lock()
+	h, info := d.handlers[f.Method], d.opened[ref.Session]
+	d.mu.Unlock()
+	var res any = struct{}{}
 	switch {
 	case h != nil:
 		r, e := h(f)
@@ -67,21 +68,41 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 		}
 		res = r
 	case f.Method == proto.MethodSessionSubscribe:
-		res = snapshot(ref.Session)
+		s := snapshot(ref.Session)
+		// Only the daemon's explicit open/create result supplies an identity.
+		s.Meta.LogicalID = info.LogicalID
+		if info.Phase == proto.PhaseCold {
+			s.Meta.SessionInfo = info
+			s.Meta.Busy = false
+		}
+		res = s
+	case f.Method == proto.MethodSessionSubmit:
+		p, _ := decode[proto.SubmitParams](f.Params)
+		res = proto.OperationStatus{OperationID: p.OperationID, LogicalID: info.LogicalID, RouteID: p.RouteID, State: "completed"}
+	case f.Method == proto.MethodSessionModels:
+		res = proto.ModelsResult{Routes: []proto.ModelRoute{fixtureRoute()}}
 	case f.Method == proto.MethodSessionsLive:
-		res = proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", Title: "Alpha", File: "/sessions/a.jsonl"}, {Session: "b", Title: "Beta", File: "/sessions/b.jsonl"}}}
+		res = proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", LogicalID: "a", Title: "Alpha", File: "/sessions/a.jsonl"}, {Session: "b", LogicalID: "b", Title: "Beta", File: "/sessions/b.jsonl"}}}
 	case f.Method == proto.MethodProjectsList:
 		res = proto.ProjectsResult{Projects: []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 1}}}
 	case f.Method == proto.MethodSessionOpen:
-		// Handles are the file's base name: /sessions/a.jsonl -> "a".
+		// This fixture uses the logical ID as the temporary handle.
 		var o proto.SessionOpenParams
 		_ = json.Unmarshal(f.Params, &o)
-		h := strings.TrimSuffix(o.File[strings.LastIndex(o.File, "/")+1:], ".jsonl")
-		res = proto.SessionOpened{Session: proto.SessionInfo{Session: h, File: o.File, Cwd: "/project", Phase: proto.PhaseLive}}
+		h := o.LogicalID
+		if h == "" || o.File != "" {
+			return proto.Frame{ID: f.ID, Error: &proto.Error{Code: proto.CodeBadRequest, Message: "expected logical ID only"}}
+		}
+		res = proto.SessionOpened{Session: proto.SessionInfo{Session: h, LogicalID: h, Cwd: "/project", Phase: proto.PhaseLive}}
 	case f.Method == proto.MethodSessionNew:
 		var n proto.SessionNewParams
 		_ = json.Unmarshal(f.Params, &n)
-		res = proto.SessionOpened{Session: proto.SessionInfo{Session: "n", Cwd: n.Cwd, Phase: proto.PhaseLive}}
+		res = proto.SessionOpened{Session: proto.SessionInfo{Session: "n", LogicalID: "n", SelectedRoute: n.RouteID, SelectedThinking: n.Thinking, SelectionVersion: 1, Cwd: n.Cwd, Phase: proto.PhaseCold}}
+	}
+	if v, ok := res.(proto.SessionOpened); ok {
+		d.mu.Lock()
+		d.opened[v.Session.Session] = v.Session
+		d.mu.Unlock()
 	}
 	return proto.Frame{ID: f.ID, Result: raw(res)}
 }
@@ -96,7 +117,7 @@ func newFakeDaemon(t *testing.T) (*fakeDaemon, string) {
 // newGuardedDaemon accepts only the paired devices in credentials.
 func newGuardedDaemon(t *testing.T, credentials ...string) (*fakeDaemon, string) {
 	t.Helper()
-	d := &fakeDaemon{requests: make(chan proto.Frame, 256), handlers: map[string]handler{}}
+	d := &fakeDaemon{requests: make(chan proto.Frame, 256), handlers: map[string]handler{}, opened: map[string]proto.SessionInfo{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, e := securetest.Accept(w, r, credentials...)
 		if e != nil {
@@ -116,6 +137,14 @@ func newGuardedDaemon(t *testing.T, credentials ...string) (*fakeDaemon, string)
 	}))
 	t.Cleanup(srv.Close)
 	return d, "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+}
+
+func fixtureRoute() proto.ModelRoute {
+	return proto.ModelRoute{RouteID: "fixture", BackendID: "pi", Model: "fixture", Provider: "test", Available: true, Images: true, Thinking: []string{"low", "medium", "high"}}
+}
+
+func seedDraft(m *Model) {
+	m.previews[m.opts.Cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{fixtureRoute()}, DefaultRoute: "fixture"}
 }
 
 func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -153,8 +182,6 @@ func drain(t *testing.T, m *Model, cmd tea.Cmd) {
 		switch v := c().(type) {
 		case nil:
 			pending++
-		case sentMsg:
-			pending += v.n
 		case tea.BatchMsg:
 			for _, x := range v {
 				walk(x)
@@ -284,7 +311,7 @@ func mustNotContain(t *testing.T, m *Model, parts ...string) {
 	}
 }
 
-// focusLive opens /sessions/<id>.jsonl in a tab (handle id) or focuses the
+// focusLive opens a logical session (fixture handle id) or focuses the
 // tab already showing it, and applies its snapshot.
 func focusLive(t *testing.T, m *Model, d *fakeDaemon, id string) *tab {
 	t.Helper()
@@ -292,14 +319,24 @@ func focusLive(t *testing.T, m *Model, d *fakeDaemon, id string) *tab {
 		drain(t, m, m.activate(tb))
 		return tb
 	}
-	drain(t, m, m.openRecent(recentTarget{file: "/sessions/" + id + ".jsonl", cwd: "/project"}))
-	expect(t, d, proto.MethodSessionOpen, nil)
-	expect(t, d, proto.MethodSessionSubscribe, nil)
-	// A live session loads its slash commands once; consume that request.
-	select {
-	case f := <-d.requests:
-		require.Thatf(t, f.Method == proto.MethodSessionCommands, "unexpected %s after subscribe", f.Method)
-	case <-time.After(20 * time.Millisecond):
+	// Leave earlier requests for the caller. Never skip writes looking for
+	// the expected open/subscribe pair.
+	prior := queued(d)
+	drain(t, m, m.openRecent(recentTarget{logicalID: id, file: "/sessions/" + id + ".jsonl", cwd: "/project"}))
+	f := req(t, d)
+	open, err := decode[proto.SessionOpenParams](f.Params)
+	require.NoError(t, err)
+	require.That(t, f.Method == proto.MethodSessionOpen && open.LogicalID == id && open.File == "", f.Method, open)
+	sub := req(t, d)
+	ref, err := decode[proto.SessionRef](sub.Params)
+	require.NoError(t, err)
+	require.That(t, sub.Method == proto.MethodSessionSubscribe && ref.Session == id && ref.MaxBytes > 0 && ref.ToolDisplay, sub.Method, ref)
+	// Validate all follow-up reads. No write may be hidden by fixture setup.
+	for _, f := range queued(d) {
+		require.Thatf(t, f.Method == proto.MethodSessionCommands || f.Method == proto.MethodSessionModels || f.Method == proto.MethodModelsPreview, "unexpected %s after subscribe", f.Method)
+	}
+	for _, f := range prior {
+		d.requests <- f
 	}
 	return m.byHandle(id)
 }

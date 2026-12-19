@@ -41,7 +41,7 @@ func dashboardSources(s *Server) (string, []session.DashboardSource) {
 		switch d := instance.Driver.(type) {
 		case *pi.Driver:
 			// This canonical absolute path is the original single-Pi cache key.
-			root := d.LegacyConfig().AgentDir
+			root := d.Config().AgentDir
 			stores[root] = session.DashboardSource{AgentDir: root}
 		case *codex.Driver:
 			stores[d.DiscoveryNamespace()] = session.DashboardSource{CodexHome: d.DashboardHome}

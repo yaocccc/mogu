@@ -25,27 +25,13 @@ type PluginSpan struct {
 	Code      bool   `json:"code,omitempty"`
 }
 
-// PluginCard always has a plain-text fallback. Cards with Blocks omit
-// legacy Actions, which replace Text with buttons or checklist rows.
+// PluginCard presents a plugin panel with text or display blocks.
 type PluginCard struct {
-	Blocks    []DisplayBlock `json:"blocks,omitempty"`
-	ID        string         `json:"id"`
-	Title     string         `json:"title"`
-	Text      string         `json:"text"`
-	Spans     []PluginSpan   `json:"spans,omitempty"`
-	Checklist bool           `json:"checklist,omitempty"` // only checkbox rows, including an empty list (0/0)
-	Actions   []PluginAction `json:"actions,omitempty"`
-}
-
-// PluginAction is presentation only. Spans decorate Text, not the button label.
-type PluginAction struct {
-	ID             string       `json:"id"` // opaque identifier for plugins.act
-	Text           string       `json:"text"`
-	Spans          []PluginSpan `json:"spans,omitempty"`
-	Label          string       `json:"label"`
-	Checked        *bool        `json:"checked,omitempty"`        // absent: button, false: open, true: completed
-	CanUncheck     bool         `json:"canUncheck,omitempty"`     // allow clicking a completed row to reopen it, default read-only
-	DeleteActionID string       `json:"deleteActionId,omitempty"` // optional separate plugins.act target for deleting this checkbox row
+	Blocks []DisplayBlock `json:"blocks,omitempty"`
+	ID     string         `json:"id"`
+	Title  string         `json:"title"`
+	Text   string         `json:"text"`
+	Spans  []PluginSpan   `json:"spans,omitempty"`
 }
 
 // PluginMeterCard is a Dashboard meter group. ID is "quota" for the built-in

@@ -81,15 +81,12 @@ func TestToolViewReconnect(t *testing.T) {
 			snap.Meta.LogicalID, snap.Meta.BindingEpoch = "L", 5
 			card.Display.Blocks[0].Rows[0].Action.ID = "fresh"
 			snap.Items = []view.Item{card}
-			features := []string{proto.FeatureToolViews, proto.FeatureLogicalSessions}
-			d.on(proto.MethodClientEnableFeatures, fixedReply(proto.ClientFeatures{Features: features}, nil))
 			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: snap.Meta.SessionInfo}, nil))
 			d.on(proto.MethodSessionSubscribe, fixedReply(snap, nil))
 			d.on(proto.MethodSessionToolView, fixedReply(toolReply("New", "FRESH_BODY", &view.DisplayOpen{Kind: "subsession"}), nil))
 			c, info, err := m.dial(t.Context())
 			require.NoError(t, err)
 			defer c.Close()
-			info.Features = features
 			if tc == "restart" {
 				info.StartedAt++
 			}
@@ -98,14 +95,29 @@ func TestToolViewReconnect(t *testing.T) {
 			drain(t, m, m.update(tick))
 			noQueuedRequest(t, d)
 			drain(t, m, cmd)
-			subscribed := false
+			opened, subscribed, models := false, false, false
 			for _, f := range queued(d) {
-				require.That(t, f.Method != proto.MethodSessionToolView && f.Method != proto.MethodSessionWorkerTranscript, "read before resubscription")
-				if f.Method == proto.MethodSessionSubscribe {
+				switch f.Method {
+				case proto.MethodSessionOpen:
+					open, err := decode[proto.SessionOpenParams](f.Params)
+					require.That(t, err == nil && !opened && open.LogicalID == "L" && open.File == "", open, err)
+					opened = true
+				case proto.MethodSessionSubscribe:
+					sub, err := decode[proto.SessionRef](f.Params)
+					require.That(t, err == nil && opened && !subscribed && sub.Session == "new" && sub.ToolDisplay && sub.MaxBytes > 0, sub, err)
 					subscribed = true
+				case proto.MethodSessionCommands, proto.MethodSessionModels:
+					ref, err := decode[proto.SessionRef](f.Params)
+					require.That(t, err == nil && subscribed && ref.Session == "new", f.Method, ref, err)
+					if f.Method == proto.MethodSessionModels {
+						require.That(t, !models)
+						models = true
+					}
+				default:
+					checkStartupRead(t, f.Method)
 				}
 			}
-			require.That(t, subscribed && tb.ready && tb.session == "new")
+			require.That(t, subscribed && models && tb.ready && tb.session == "new", subscribed, models, tb.session)
 			// drain drives receive directly. Run the post-message reconciliation
 			// that Model.update also runs after a real wireMsg.
 			cmd = m.syncNamedTool()
@@ -205,7 +217,7 @@ func TestToolViewInflight(t *testing.T) {
 }
 
 func TestToolViewFocusExpired(t *testing.T) {
-	for _, mode := range []string{"gone", "changed", "offscreen", "duplicate", "old", "paste", "logical"} {
+	for _, mode := range []string{"gone", "changed", "offscreen", "duplicate", "paste", "logical"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb, _ := childSession(t, 160, 24)
 			tb.editor.SetValue("draft")
@@ -229,22 +241,24 @@ func TestToolViewFocusExpired(t *testing.T) {
 				tb.follow = true
 			case "duplicate":
 				rows[1].Key = "0"
-			case "old":
-				m.info.Features = nil
 			}
 			tb.dirty = true
 			screen(m)
 			press(t, m, key(tea.KeyEnter))
 			fs := queued(d)
-			require.Thatf(t, len(fs) == 1 && fs[0].Method == proto.MethodSessionPrompt, "expired focus captured draft; requests: %d", len(fs))
+			require.Thatf(t, len(fs) == 1 && fs[0].Method == proto.MethodSessionSubmit, "expired focus captured draft; requests: %d", len(fs))
 		})
 	}
 }
 
 func TestToolViewRevalidateBinding(t *testing.T) {
-	for _, mode := range []string{"epoch", "logical", "handle", "daemon", "plugin", "tool", "parent", "row", "duplicate", "capability", "no logical proof"} {
+	for _, mode := range []string{"epoch", "logical", "handle", "daemon", "plugin", "tool", "parent", "row", "duplicate", "no logical proof", "file alone"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb, _ := childSession(t, 160, 26)
+			if mode == "file alone" {
+				tb.logicalID, tb.snapshot.Meta.LogicalID = "", ""
+				require.That(t, tb.file != "" && tb.file == tb.snapshot.Meta.File)
+			}
 			x, y := taskRowCell(t, m)
 			clickDrain(t, m, x, y)
 			onlyToolView(t, d, tb, "w", "target-0")
@@ -275,11 +289,12 @@ func TestToolViewRevalidateBinding(t *testing.T) {
 				item.Display.Blocks[0].Rows[0].Key = "changed"
 			case "duplicate":
 				tb.snapshot.Items = append(tb.snapshot.Items, item)
-			case "capability":
-				m.info.Features = nil
+			case "file alone":
+				m.childDisconnected()
 			case "no logical proof":
 				m.childDisconnected()
 				tb.session, tb.snapshot.Meta.Session = "other", "other"
+				tb.snapshot.Meta.LogicalID = ""
 			}
 			drain(t, m, m.syncNamedTool())
 			require.That(t, !m.inspectorOpen(), "retained a different identity")
@@ -334,7 +349,7 @@ func TestToolViewFoldReadAndBack(t *testing.T) {
 }
 
 func TestToolViewUnavailable(t *testing.T) {
-	for _, mode := range []string{"empty", "segment", "source", "old", "duplicate", "blank", "missing parent", "no recording"} {
+	for _, mode := range []string{"empty", "source", "duplicate", "blank", "missing parent", "no recording"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb, _ := childSession(t, 50, 20)
 			item := resolvedItem()
@@ -342,12 +357,8 @@ func TestToolViewUnavailable(t *testing.T) {
 			switch mode {
 			case "empty":
 				item.ToolID = ""
-			case "segment":
-				item.SegmentID = "past"
 			case "source":
 				item.Source = "different"
-			case "old":
-				m.info.Features = nil
 			case "duplicate":
 				item.Display.Blocks = append(item.Display.Blocks, view.DisplayBlock{Kind: "button", Key: row.Key, Action: &view.DisplayAction{ID: "other", Label: "Other"}})
 			case "blank":
@@ -360,7 +371,7 @@ func TestToolViewUnavailable(t *testing.T) {
 			tb.snapshot.Items, tb.dirty = []view.Item{item}, true
 			mustContain(t, m, "ROW")
 			press(t, m, key(tea.KeyF7))
-			if mode == "old" || mode == "duplicate" || mode == "blank" || mode == "missing parent" {
+			if mode == "duplicate" || mode == "blank" || mode == "missing parent" {
 				require.That(t, m.toolFocus.item == "", "focused an invalid control")
 				x, y := cellOf(t, m, "ROW")
 				clickDrain(t, m, x, y)
@@ -370,7 +381,7 @@ func TestToolViewUnavailable(t *testing.T) {
 				onlyToolView(t, d, tb, item.ID, "target-0")
 				require.That(t, m.inspectorFullscreen() && m.inspector.plugin != nil)
 			}
-			if mode == "segment" || mode == "source" {
+			if mode == "source" {
 				mustContain(t, m, "完整记录")
 				press(t, m, key(tea.KeyF8))
 				mustContain(t, m, "只有父会话运行时才能读取记录", "Cards ported")
@@ -581,7 +592,6 @@ func TestToolViewIdleAndActivation(t *testing.T) {
 
 func TestToolViewExplicitRecording(t *testing.T) {
 	m, d, tb, script := childSession(t, 52, 28)
-	m.info.Features = []string{proto.FeatureToolViews}
 	item := childTool()
 	item.ToolID = "other-id"
 	item.ToolSummary = true

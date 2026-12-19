@@ -55,7 +55,6 @@ func TestActiveProjectRows(t *testing.T) {
 
 func TestActiveCardBackend(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.routes = true
 	a, b := m.addTab("/work"), m.addTab("/work")
 	a.session, b.session = "a", "b"
 	a.snapshot.Meta.Source = "pi"

@@ -5,7 +5,7 @@ import { bindingKey } from '@/stores/routes'
 import { activeTab } from '@/stores/sessions'
 import { closeLayer, openLayer, pushInspector, ui } from '@/stores/ui'
 import { inspectBlocks } from './cards'
-import { legacyText } from './panel'
+
 import PluginViewShell from './PluginViewShell.vue'
 
 let latest = 0
@@ -18,15 +18,10 @@ export function restoreFocus(target: Element | null) {
   })
 }
 
-function documentOf(result: PluginRunResult, blocks: boolean): PluginView | undefined {
+function documentOf(result: PluginRunResult): PluginView | undefined {
   const view = result.open
-  if (blocks && view && (view.container === 'modal' || view.container === 'inspector') &&
+  if (view && (view.container === 'modal' || view.container === 'inspector') &&
       typeof view.title === 'string' && oneLine(view.title) && view.blocks?.length && inspectBlocks(view.blocks)) return view
-  if (result.panel && typeof result.panel.title === 'string') {
-    const text = legacyText(result.panel)
-    const title = oneLine(result.panel.title)
-    if (title && text) return { container: 'modal', title, blocks: [{ kind: 'text', text }] }
-  }
 }
 
 // A reply gets one chance to open. Even a temporary switch away or another
@@ -43,9 +38,9 @@ export function viewRequest(valid: () => boolean, trigger = document.activeEleme
   const stop = watch(eligible, () => { pending = false }, { flush: 'sync', once: true })
 
   const active = () => pending && serial === latest && eligible()
-  function present(result: PluginRunResult, blocks: boolean, inPlace?: (view: PluginView) => void) {
+  function present(result: PluginRunResult, inPlace?: (view: PluginView) => void) {
     if (!active()) return false
-    const doc = documentOf(result, blocks)
+    const doc = documentOf(result)
     if (!doc) return false
     pending = false
     stop()

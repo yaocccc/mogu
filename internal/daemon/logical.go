@@ -22,14 +22,7 @@ func (s *Server) discoveryChanged() {
 }
 
 func (s *Server) notifyIndexedSessions() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	msg := event(proto.EventSessionsChanged, struct{}{})
-	for p := range s.peers {
-		if p.logical.Load() {
-			p.send(msg)
-		}
-	}
+	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
 func (s *Server) scanState() []proto.ScanStatus {
 	var out []proto.ScanStatus
@@ -55,28 +48,9 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		}
 		var row catalog.Logical
 		if v.LogicalID != "" {
-			if !p.logical.Load() {
-				err = logicalUnavailable("feature_required")
-				break
-			}
 			row, err = s.index.Get(p.ctx, v.LogicalID)
 		} else {
 			row, _, err = s.fileMember(p.ctx, v.File, true)
-			if errors.Is(err, os.ErrNotExist) {
-				s.mu.Lock()
-				h := s.files[v.File]
-				s.mu.Unlock()
-				if h != nil && !h.usesController() && s.handleAccess(p, h, f.Method) == nil {
-					// Only this already-known unsaved draft was authorized. If
-					// it retires, do not reopen a replacement file by name.
-					if h.post(func() {
-						h.touch()
-						p.reply(f.ID, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-					}) {
-						return
-					}
-				}
-			}
 		}
 		if err == nil {
 			err = s.openLogical(p, f.ID, row)
@@ -107,10 +81,6 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			s.mutate(p, f.ID, v)
 			return
 		}
-		if !p.logical.Load() {
-			err = logicalUnavailable("feature_required")
-			break
-		}
 		if v.LogicalID == "" || v.File != "" {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
@@ -137,7 +107,7 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				break
 			}
 			if len(ms) == 1 && ms[0].Key.Kind == "pi" {
-				if file := s.legacyPath(ms[0]); file != "" && !row.Hidden {
+				if file := s.primaryPiPath(ms[0]); file != "" && !row.Hidden {
 					// A logical delete is never a forced file-only mutation.
 					v.File, v.LogicalID, v.Force = file, row.ID, false
 					s.mutate(p, f.ID, v)
@@ -357,7 +327,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			// A missing file's old path could now identify another session.
 			// Have clients delete the indexed owner by logical ID instead.
 			if ms[0].Availability != "missing" {
-				a.File = s.legacyPath(ms[0])
+				a.File = s.primaryPiPath(ms[0])
 			}
 			a.NativeDelete = a.File == "" && s.nativePiOwner(ms[0])
 		}
@@ -498,10 +468,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	source, availability := s.describe(ms)
 	var file string
 	if availability == "available" {
-		file = s.legacyPath(ms[0])
-	}
-	if !p.logical.Load() && (file == "" || !s.legacyVisible(row, ms)) {
-		return logicalUnavailable("logical_session_required")
+		file = s.primaryPiPath(ms[0])
 	}
 	var previous *handle
 	for {
@@ -549,10 +516,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		if h.post(func() {
 			if h.routes.transition.Load() {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
-				return
-			}
-			if !p.logical.Load() && !s.legacyVisible(row, ms) {
-				p.reply(request, nil, logicalUnavailable("logical_session_required"))
 				return
 			}
 			if !h.usesController() {
@@ -640,7 +603,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if err != nil {
 		return err
 	}
-	if current.SelectionVersion != row.SelectionVersion || !p.logical.Load() && !s.legacyVisible(current, members) || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
+	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
 		return logicalUnavailable("binding_changed")
 	}
 	h.hidden = current.Hidden
@@ -656,8 +619,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("unverified_identity")
 		}
 	}
-	compatible := s.legacyVisible(current, members)
-	if err := s.startHandle(h, !compatible); err != nil {
+	if err := s.startHandle(h); err != nil {
 		return err
 	}
 	if !h.post(func() {

@@ -336,9 +336,9 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		HistoryOffset: m.side.historyOffset, Frame: m.frame,
 		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
-	if (m.workspace != nil || m.conn != nil) && slices.Contains(ws.info.Features, proto.FeaturePlugins) {
+	if m.workspace != nil || m.conn != nil {
 		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
-		ctx.PluginState = m.pluginState(true, ws.info.Features)
+		ctx.PluginState = m.pluginState(true)
 		ctx.PluginTime = time.Now().Add(ws.skew)
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()

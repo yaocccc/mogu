@@ -20,10 +20,8 @@ func routeRowsFixture() []proto.ModelRoute {
 	return []proto.ModelRoute{{RouteID: "A", BackendID: "cx", BackendName: "main", Model: "shared", Available: true, Images: true, Thinking: []string{"low", "high"}}, {RouteID: "B", BackendID: "pi", BackendName: "main", Model: "shared", Available: true}}
 }
 
-// routedFixture enables model routes (and optionally logical sessions).
-func routedFixture(t *testing.T, logical bool) (*Model, *fakeDaemon, *tab) {
+func routedFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, logical
 	return m, d, m.cur
 }
 
@@ -37,7 +35,7 @@ func openRoutedPreview(t *testing.T, m *Model, d *fakeDaemon, rows []proto.Model
 
 func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	x := &tab{id: 1, cwd: "/project"}
-	m := &Model{cur: x, tabs: []*tab{x}, routes: true, conn: &client.Client{},
+	m := &Model{cur: x, tabs: []*tab{x}, conn: &client.Client{},
 		previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: routeRowsFixture()}}}
 	require.That(t, m.openFooter(x) != nil && x.footer.previewing && m.ensureFooter() == nil, "expected one draft refresh")
 	x.footer.cursor = 1
@@ -53,18 +51,18 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	require.That(t, m.openFooter(x) != nil && x.footer.loading && m.ensureFooter() == nil, "expected one live catalog refresh")
 }
 
-func TestLegacyModelPanelWithoutModels(t *testing.T) {
+func TestModelPanelEmptyPreview(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
 	openPanel(t, m)
-	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a legacy model preview")
+	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a route preview")
 	mustContain(t, m, "mogud doctor")
 	mustNotContain(t, m, "正在加载", "pi 登录")
 	noRequest(t, d)
 }
 
 func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
 
 	// Hold the preview while rendering the panel, then deliver an empty
@@ -101,7 +99,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 }
 
 func TestRoutePickerBackendFilters(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows = append(rows, proto.ModelRoute{RouteID: "C", BackendID: "pi", BackendName: "main", Model: "unsafe\x1b[31m", Reason: "denied\x1b[31m\nnow"})
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows[:1]}
@@ -112,7 +110,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	m.key(key(tea.KeyTab, tea.ModShift))
 	require.That(t, x.footer.backend == "pi" && x.footer.cursor == 0, "reverse wrap")
 	mustContain(t, m, "main (pi)", "main (cx)")
-	opts, _, _ := m.footerOptionsFor(x)
+	opts, _, _ := m.routeOptions(x)
 	require.That(t, len(opts) == 2 && opts[0].detail == "" && opts[1].disabled && !strings.Contains(opts[1].detail, "\x1b"), opts)
 	m.key(key(tea.KeyTab))
 	require.That(t, x.footer.backend == "" && x.draftRoute == "", "cycling changed selection")
@@ -132,7 +130,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	noRequest(t, d)
 }
 func TestBackendTabsLayoutAndClicks(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[1].BackendName = "Pi", "Codex"
 	openRoutedPreview(t, m, d, rows)
@@ -159,7 +157,7 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 }
 
 func TestModelGroupRemembered(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	x.draftRoute = "B"
 	reopen := func(fresh bool) {
 		t.Helper()
@@ -197,13 +195,13 @@ func TestModelGroupRemembered(t *testing.T) {
 }
 
 func TestModelPanelKeyboardSettings(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	m.dismissFooter(x)
 	m.key(key('l', tea.ModCtrl))
 	require.That(t, x.footer.pinned && x.footer.backend == "" && x.footer.cursor == 1, "ctrl+l did not open the panel")
 	m.key(key(' '))
-	require.That(t, x.draftRoute == "A" && x.footer.pinned && x.staged.thinking == "high", "space did not apply in place")
+	require.That(t, x.draftRoute == "A" && x.footer.pinned && x.draftThinking == "high", "space did not apply in place")
 	m.key(key(tea.KeyDown))
 	require.That(t, x.footer.cursor == 3 && x.footer.focus == 0, x.footer.cursor)
 	m.key(key(tea.KeyDown))
@@ -212,14 +210,14 @@ func TestModelPanelKeyboardSettings(t *testing.T) {
 	m.key(key(tea.KeyDown))
 	require.That(t, x.footer.focus == 1, "moved past the last settings row")
 	m.key(key(tea.KeyLeft))
-	require.That(t, x.staged.thinking == "low" && x.draftRoute == "A", x.staged)
+	require.That(t, x.draftThinking == "low" && x.draftRoute == "A", x.draftThinking)
 	m.key(key(' '))
 	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space on settings applied a model")
 	m.key(key(tea.KeyUp))
 	require.That(t, x.footer.focus == 0 && x.footer.cursor == 3, "up did not return to the list")
 	m.key(key(tea.KeyDown))
 	m.key(key(tea.KeyEnter))
-	require.That(t, !x.footer.pinned && x.draftRoute == "A" && x.staged.thinking == "low", "Enter on Thinking must only close")
+	require.That(t, !x.footer.pinned && x.draftRoute == "A" && x.draftThinking == "low", "Enter on Thinking must only close")
 	m.key(key('l', tea.ModCtrl))
 	require.That(t, x.footer.focus == 0, "reopening kept the settings focus")
 	m.key(key(tea.KeyUp))
@@ -229,7 +227,7 @@ func TestModelPanelKeyboardSettings(t *testing.T) {
 }
 
 func TestAllRoutesGroupedByBackend(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[0].Model = "Codex", "alpha"
 	rows[1].BackendName, rows[1].Model = "Pi", "beta"
@@ -256,7 +254,6 @@ func TestAllRoutesGroupedByBackend(t *testing.T) {
 
 func TestRouteCursorUsesSessionBackground(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes = true
 	rows := routeRowsFixture()
 	rows[0].Model, rows[1].Model = "alpha", "beta"
 	x := m.cur
@@ -286,7 +283,6 @@ func TestRouteCursorUsesSessionBackground(t *testing.T) {
 
 func TestInputFooterBackend(t *testing.T) {
 	m, _ := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[1].BackendName = "Codex", "Pi"
@@ -322,7 +318,7 @@ func TestInputFooterBackend(t *testing.T) {
 }
 
 func TestRouteThinkingDraft(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[1].Thinking = []string{"low", "xhigh", "medium"}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, DefaultRoute: "A", Thinking: "low"}
@@ -331,16 +327,16 @@ func TestRouteThinkingDraft(t *testing.T) {
 	mustContain(t, m, "main (cx) · shared high")
 	m.routeLevel(x, "low")
 	m.chooseRoute(x, "B", "")
-	require.That(t, x.staged.thinking == "medium", x.staged)
+	require.That(t, x.draftThinking == "medium", x.draftThinking)
 	m.routeThinking = nil // reload from tui.json
 	m.chooseRoute(x, "A", "")
-	require.That(t, x.staged.thinking == "low", x.staged)
+	require.That(t, x.draftThinking == "low", x.draftThinking)
 	mustContain(t, m, "main (cx) · shared low")
 	rows[0].Thinking = []string{"xhigh"}
 	m.chooseRoute(x, "A", "")
-	require.That(t, x.staged.thinking == "xhigh", x.staged)
+	require.That(t, x.draftThinking == "xhigh", x.draftThinking)
 	rows[0].Thinking = []string{"low", "high", "xhigh"}
-	x.staged, x.draftRoute = staged{}, ""
+	x.draftThinking, x.draftRoute = "", ""
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
 	drain(t, m, m.create(x, "first"))
 	var p proto.SessionNewParams
@@ -349,26 +345,22 @@ func TestRouteThinkingDraft(t *testing.T) {
 }
 
 func TestRouteThinkingOnlyRemembersAcceptedSelection(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	x.session, x.ready = "h", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A"}
 	rows := routeRowsFixture()
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows}
-	d.on(proto.MethodSessionSelectRoute, fixedReply(proto.SelectionResult{SelectionVersion: 1}, nil))
 	drain(t, m, m.routeLevel(x, "low"))
-	expect(t, d, proto.MethodSessionSelectRoute, nil)
-	d.on(proto.MethodSessionSelectRoute, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
-	drain(t, m, m.routeLevel(x, "high"))
-	expect(t, d, proto.MethodSessionSelectRoute, nil)
+	require.That(t, x.localThinking == "low" && m.preferredThinking(rows[0]) == "low")
+	drain(t, m, m.routeLevel(x, "bad"))
+	require.That(t, x.localThinking == "low" && m.preferredThinking(rows[0]) == "low")
 	drain(t, m, m.chooseRoute(x, "A", ""))
-	var p proto.SelectRouteParams
-	expect(t, d, proto.MethodSessionSelectRoute, &p)
-	require.That(t, p.Thinking == "low", p)
+	require.That(t, x.meta().SelectedThinking == "low" && x.snapshot.Meta.SelectedThinking == "")
+	noQueuedRequest(t, d)
 }
 
 func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 	m, _ := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	rows := routeRowsFixture()
 	rows[0].Provider = "openai-codex"
@@ -377,7 +369,7 @@ func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 	m.previews[x.cwd] = pv
 	x.draftRoute = "A"
 	row := m.settingRow(x, false)
-	require.That(t, row.index >= 0 && row.values[row.index] == "low" && len(row.values) == 2 && x.staged.thinking == "", row)
+	require.That(t, row.index >= 0 && row.values[row.index] == "low" && len(row.values) == 2 && x.draftThinking == "", row)
 	pv.Routes = rows
 	label := m.settingRow(x, false)
 	require.Thatf(t, label.index == -1 && label.enabled(), "borrowed ambiguous preview or disabled manual selection: %v", label)
@@ -385,22 +377,21 @@ func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 }
 
 func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
-	m, d, x := routedFixture(t, true)
+	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "logical", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "logical", SelectedRoute: "A", ActiveRoute: "A", SelectionVersion: 7, BindingEpoch: 4}
 	x.epoch = 4
 	saved := x.snapshot
 	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) { return saved, nil })
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
-	opts, _, _ := m.footerOptionsFor(x)
+	opts, _, _ := m.routeOptions(x)
 	require.Thatf(t, len(opts) == 4 && opts[0].heading && opts[2].heading && opts[0].label != opts[2].label, "indistinguishable routes: %v", opts)
-	d.on(proto.MethodSessionSelectRoute, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict"}))
 	_ = screen(m)
 	m.filterBackend(x, "pi")
 	drain(t, m, m.footerMove(x, 0))
-	var selectRoute proto.SelectRouteParams
-	expect(t, d, proto.MethodSessionSelectRoute, &selectRoute)
-	require.That(t, selectRoute.RouteID == "B" && selectRoute.ExpectedSelectionVersion != nil && *selectRoute.ExpectedSelectionVersion == 7 && x.meta().SelectedRoute == "A", selectRoute)
+	noQueuedRequest(t, d)
+	require.That(t, x.localRoute == "B" && x.snapshot.Meta.SelectedRoute == "A" && x.snapshot.Meta.SelectionVersion == 7)
+	drain(t, m, m.chooseRoute(x, "A", ""))
 	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SubmitParams](f.Params)
 		return proto.OperationStatus{OperationID: p.OperationID, LogicalID: "logical", State: "unknown", RouteID: p.RouteID}, nil
@@ -421,6 +412,18 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	noRequest(t, d)
 }
 
+// Startup is read-only. Neither the first connection nor reconnect should
+// need a separate negotiation before these requests.
+func checkStartupRead(t *testing.T, method string) {
+	t.Helper()
+	switch method {
+	case proto.MethodSessionsLive, proto.MethodProjectsList, proto.MethodFastGet,
+		proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSGit, proto.MethodModelsPreview:
+	default:
+		t.Fatalf("unexpected startup request %s", method)
+	}
+}
+
 // The public WebSocket contract is exercised on a second connection. The
 // only legal recovery for the original ID is a status read, never submit.
 func TestTUIRouteReconnectQuery(t *testing.T) {
@@ -431,8 +434,6 @@ func TestTUIRouteReconnectQuery(t *testing.T) {
 	x.editor.SetValue("new draft")
 	x.operations = map[string]proto.OperationStatus{"written": {OperationID: "written", LogicalID: "L", State: "unknown"}}
 	m.dropConnection()
-	f := proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}
-	d.on(proto.MethodClientEnableFeatures, func(proto.Frame) (any, *proto.Error) { return f, nil })
 	d.on(proto.MethodOperationsGet, fixedReply(proto.OperationStatus{OperationID: "written", LogicalID: "L", State: "unknown"}, nil))
 	d.on(proto.MethodSessionsLive, fixedReply(proto.SessionsLive{}, nil))
 	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new", LogicalID: "L"}}, nil))
@@ -440,30 +441,32 @@ func TestTUIRouteReconnectQuery(t *testing.T) {
 	c, info, err := m.dial(t.Context())
 	require.NoError(t, err)
 	defer c.Close()
-	info.Features = f.Features
 	info.PID++
 	drain(t, m, m.retried(retryMsg{gen: m.generation, c: c, info: info}))
 	require.That(t, x.session == "new" && x.editor.Value() == "new draft" && x.operations["written"].State == "unknown", "lost logical tab or receipt")
-	first := req(t, d)
-	require.That(t, first.Method == proto.MethodClientEnableFeatures, first)
 	queries := 0
 	for len(d.requests) > 0 {
 		r := req(t, d)
 		switch r.Method {
 		case proto.MethodOperationsGet:
 			var p proto.OperationRef
-			json.Unmarshal(r.Params, &p)
+			require.NoError(t, json.Unmarshal(r.Params, &p))
 			require.That(t, p.OperationID == "written", p)
 			queries++
-		case proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodSessionNew:
-			t.Fatal("reconnect dispatched", r)
+		case proto.MethodSessionOpen:
+			var p proto.SessionOpenParams
+			require.NoError(t, json.Unmarshal(r.Params, &p))
+			require.That(t, p.LogicalID == "L" && p.File == "", p)
+		case proto.MethodSessionSubscribe, proto.MethodSessionCommands:
+		default:
+			checkStartupRead(t, r.Method)
 		}
 	}
 	require.Thatf(t, queries == 1, "%d query calls", queries)
 }
 
 func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
-	m, d, x := routedFixture(t, true)
+	m, d, x := routedFixture(t)
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.editor.SetValue("keep")
 	openRoutedPreview(t, m, d, routeRowsFixture())
@@ -477,14 +480,12 @@ func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
 	noRequest(t, d)
 }
 
-func TestTUILogicalIDsAndNegotiation(t *testing.T) {
+func TestTUILogicalIDsWithoutNegotiation(t *testing.T) {
 	m, d := modelFixture(t)
-	features := proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}
-	m.info.Features = features.Features
-	d.on(proto.MethodClientEnableFeatures, func(f proto.Frame) (any, *proto.Error) { return features, nil })
 	d.on(proto.MethodSessionsLive, fixedReply(proto.SessionsLive{}, nil))
 	d.on(proto.MethodSessionOpen, func(f proto.Frame) (any, *proto.Error) {
 		v, _ := decode[proto.SessionOpenParams](f.Params)
+		require.That(t, v.LogicalID != "" && v.File == "", "must reopen by logical ID")
 		return proto.SessionOpened{Session: proto.SessionInfo{Session: "h:" + v.LogicalID, LogicalID: v.LogicalID, Cwd: "/project"}}, nil
 	})
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
@@ -492,8 +493,11 @@ func TestTUILogicalIDsAndNegotiation(t *testing.T) {
 		return proto.Snapshot{Revision: 1, Meta: proto.SessionMeta{SessionInfo: proto.SessionInfo{Session: v.Session, LogicalID: strings.TrimPrefix(v.Session, "h:"), Cwd: "/project", Phase: proto.PhaseCold}}}, nil
 	})
 	drain(t, m, m.Init())
-	f := req(t, d)
-	require.That(t, f.Method == proto.MethodClientEnableFeatures && m.logical && m.routes, f.Method, m.logical, m.routes)
+	startup := queued(d)
+	require.That(t, len(startup) > 0, "no startup reads")
+	for _, f := range startup {
+		checkStartupRead(t, f.Method)
+	}
 	a, b := proto.SessionSummary{LogicalID: "a", Cwd: "/project", Name: "same"}, proto.SessionSummary{LogicalID: "b", Cwd: "/project", Name: "same", ParentLogicalID: "a"}
 	m.recent = []proto.SessionSummary{b, a}
 	entries := m.sideEntries()
@@ -516,19 +520,22 @@ func TestTUILogicalIDsAndNegotiation(t *testing.T) {
 func TestTUIRoutedIntentCannotOvertake(t *testing.T) {
 	x := newTab()
 	x.snapshot.Meta = proto.SessionMeta{Busy: true, Thinking: "low", SessionInfo: proto.SessionInfo{File: "/pi/file", Source: "pi", ActiveRoute: "A", SelectedRoute: "A", SelectedThinking: "low"}}
-	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp", "lost Pi native queue")
-	x.snapshot.Meta.SelectedThinking = "high"
+	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next", "guessed native queue support from a file")
+	x.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
+	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp", "lost native queue")
+	x.localRoute, x.localThinking = "A", "high"
 	require.That(t, routedIntent(x, false) == "next", "steered into old effort")
-	x.snapshot.Meta.SelectedThinking = "low"
+	x.localThinking = "low"
+	x.snapshot.Meta.Intents = []string{"next"}
 	x.operations = map[string]proto.OperationStatus{"first": {State: "queued", RouteID: "B"}}
 	require.That(t, routedIntent(x, false) == "next", "overtook queued B on A")
 	delete(x.operations, "first")
-	x.snapshot.Meta.File = ""
+	x.snapshot.Meta.File, x.snapshot.Meta.Intents = "", nil
 	require.That(t, routedIntent(x, true) == "next", "guessed an unsupported native queue")
 }
 
 func TestTUIDraftObserverReadOnly(t *testing.T) {
-	m, d, x := routedFixture(t, true)
+	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", ReadOnly: true, SelectedRoute: "A", Phase: proto.PhaseLive}
 	x.editor.SetValue("keep")
@@ -540,28 +547,27 @@ func TestTUIDraftObserverReadOnly(t *testing.T) {
 }
 
 func TestTUIUnboundReadOnlyCanSelect(t *testing.T) {
-	m, d, x := routedFixture(t, true)
+	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", ReadOnly: true, Phase: proto.PhaseCold, Availability: "available"}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	noRequest(t, d)
 	require.That(t, m.canSelectUnbound(x), "cannot select initial route")
-	x.snapshot.Meta.Owner = "someone else"
-	require.That(t, !m.canSelectUnbound(x) && m.footerBlocked(x), "allowed a foreign writer")
+	x.snapshot.Meta.Availability = "unavailable"
+	require.That(t, !m.canSelectUnbound(x) && m.footerBlocked(x), "allowed selection on unavailable session")
 }
 
 func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
-	m.routes = true
 	x.ready = true
 	x.session = "h"
 	x.logicalID = "ID"
 	x.epoch = 1
 	x.commands = []proto.Command{{Name: "old"}}
 	x.commandsLoaded = true
-	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "ID", BindingEpoch: 2, SelectedRoute: "B", ActiveRoute: "A", Source: "pi"}
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "ID", BindingEpoch: 2, SelectedRoute: "B", ActiveRoute: "A", Source: "pi", File: "/pi/file"}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", LogicalID: "ID", State: "queued", RouteID: "A", Thinking: "high"}}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	m.snapshotChanged(x, true)
@@ -579,11 +585,6 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodSessionCancelPending, &ref)
 	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
-	x.snapshot.Items = []view.Item{{ID: "one", Role: "user", SegmentID: "s1", Source: "cx", Text: "first"}, {ID: "two", Role: "user", SegmentID: "s1", Source: "cx", Text: "second"}, {ID: "gap", Role: "history_gap", SegmentID: "s2", Source: "pi", HistoryGap: "missing"}}
-	got, _ := m.historyDisplayItems(x)
-	require.That(t, len(got) == 5 && slices.ContainsFunc(got, func(i view.Item) bool {
-		return i.ID == "gap" && i.Role == "history" && strings.Contains(i.Text, "missing")
-	}) && x.snapshot.Items[2].Role == "history_gap", got)
 }
 
 func TestDraftNeverSubstitutesSoleSurvivingBackend(t *testing.T) {
@@ -615,7 +616,6 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 	for _, state := range []string{"not_written", "discarded_empty", "create_unknown", "creating", "bound", "acknowledged", "lookup_failed"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.routes, m.logical = true, true
 			x := m.cur
 			x.draftRoute = "A"
 			x.creationState = "create_unknown" // left over from an earlier creation
@@ -645,10 +645,12 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 					require.That(t, creates > 0, "operations.get before session.new")
 					lookups++
 					require.NoError(t, json.Unmarshal(f.Params, &ref))
-				case proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodOperationsAcknowledge:
+				case proto.MethodSessionSubmit, proto.MethodOperationsAcknowledge:
 					t.Fatalf("automatic %s", f.Method)
 				case proto.MethodSessionOpen:
-					require.That(t, state == "bound", "unexpected session.open", state)
+					var open proto.SessionOpenParams
+					require.NoError(t, json.Unmarshal(f.Params, &open))
+					require.That(t, state == "bound" && open.LogicalID == "L" && open.File == "", "unexpected session.open", state, open)
 				}
 			}
 			require.Thatf(t, creates == 1 && lookups == 1, "got %d session.new, %d operations.get; want one each", creates, lookups)
@@ -669,7 +671,7 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 				_, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, tab: x.id, op: p.CreationID, action: actCreateCheck}, Frame: proto.Frame{Result: late}})
 				require.That(t, err == nil && x.creationID == again.CreationID && x.creationState == "creating" && m.toast.text == "", x.creationState, m.toast.text)
 			case "bound":
-				require.That(t, x.creationID == "" && x.logicalID == "L" && strings.Contains(toast, "会话已创建"), toast)
+				require.That(t, x.creationID == "" && x.logicalID == "L" && x.session == "h" && x.ready && strings.Contains(toast, "会话已创建"), x.creationID, x.logicalID, x.session, x.ready, toast)
 			case "acknowledged":
 				require.That(t, x.creationID == "" && strings.Contains(toast, "可能已创建"), toast)
 			default:
@@ -685,7 +687,7 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 }
 
 func TestModelGroupInitialAllRemembered(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	require.That(t, x.footer.backend == "", "no selection should open All")
 	g, _ := config.ModelGroup()
@@ -707,7 +709,7 @@ func TestModelGroupInitialAllRemembered(t *testing.T) {
 }
 
 func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	for _, k := range []tea.KeyPressMsg{key(tea.KeyTab), key(tea.KeyTab, tea.ModShift)} {
 		m.key(key(tea.KeyDown))
@@ -722,10 +724,10 @@ func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
 }
 
 func TestModelPanelArrowsSwitchGroups(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	x.draftRoute = "B"
 	openRoutedPreview(t, m, d, routeRowsFixture())
-	start, staged := x.footer.backend, x.staged
+	start, staged := x.footer.backend, x.draftThinking
 	groups := []string{start}
 	for range 3 {
 		m.key(key(tea.KeyRight))
@@ -734,7 +736,7 @@ func TestModelPanelArrowsSwitchGroups(t *testing.T) {
 	require.That(t, groups[3] == start && groups[1] != start && groups[2] != groups[1], groups)
 	m.key(key(tea.KeyLeft))
 	require.That(t, x.footer.backend == groups[2], "← did not cycle back", x.footer.backend)
-	require.That(t, x.draftRoute == "B" && x.staged == staged && x.footer.focus == 0, "switching groups changed the selection")
+	require.That(t, x.draftRoute == "B" && x.draftThinking == staged && x.footer.focus == 0, "switching groups changed the selection")
 	g, _ := config.ModelGroup()
 	require.Thatf(t, g != nil && *g == groups[2], "group not remembered: %v", g)
 	// On Thinking, ←/→ adjust the row and keep the group.
@@ -749,7 +751,7 @@ func TestModelPanelArrowsSwitchGroups(t *testing.T) {
 
 // A focused setting row only gains a background: same text and columns.
 func TestSettingFocusOnlyBackground(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	x.draftRoute = "A"
 	rows := routeRowsFixture()
 	rows[0].Speeds = []string{"normal", "fast"}
@@ -768,11 +770,11 @@ func TestSettingFocusOnlyBackground(t *testing.T) {
 }
 
 func TestModelPanelKeyboardFastmode(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	native := proto.ModelRoute{RouteID: "c", BackendID: "cx", Provider: "codex", Model: "gpt-x", Available: true, Thinking: []string{"low", "high"}, Speeds: []string{"normal", "fast"}}
 	x.draftRoute = "c"
 	openRoutedPreview(t, m, d, []proto.ModelRoute{native})
-	thinking := x.staged.thinking
+	thinking := x.draftThinking
 	m.key(key(tea.KeyDown))
 	m.key(key(tea.KeyDown))
 	require.That(t, x.footer.focus == 2, x.footer.focus)
@@ -782,14 +784,13 @@ func TestModelPanelKeyboardFastmode(t *testing.T) {
 	require.That(t, ok && row.native && row.value == "normal", row)
 	m.key(key(tea.KeyLeft))
 	row, _ = m.fastRow(x)
-	require.That(t, row.value == "auto" && x.staged.thinking == thinking && x.draftRoute == "c", "Fastmode keys changed more than the speed")
+	require.That(t, row.value == "auto" && x.draftThinking == thinking && x.draftRoute == "c", "Fastmode keys changed more than the speed")
 	noRequest(t, d)
 }
 
 func thinkingFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	t.Helper()
 	m, d, x := boundFixture(t)
-	m.info.Features = []string{proto.FeatureNativeHandoff}
 	x.snapshot.Meta.Source, x.snapshot.Meta.ActiveRoute, x.snapshot.Meta.SelectedThinking = "pi", "A", "high"
 	x.snapshot.Meta.Phase = proto.PhaseLive
 	r := proto.ModelRoute{RouteID: "A", BackendID: "pi", Model: "astra", Available: true, Images: true, Thinking: []string{"low", "high", "xhigh"}}
@@ -818,7 +819,7 @@ func TestLiveThinkingReplacesProjectLevels(t *testing.T) {
 }
 
 func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
-	m, d, x := routedFixture(t, false)
+	m, d, x := routedFixture(t)
 	r := proto.ModelRoute{RouteID: "A", BackendID: "pi", Model: "astra", Available: true, Thinking: []string{"xhigh"}}
 	pv := &proto.ModelsPreviewResult{Current: routeModel(r), Thinking: "xhigh", Routes: []proto.ModelRoute{r}}
 	m.previews[x.cwd] = pv
@@ -844,37 +845,22 @@ func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
 }
 
 func TestThinkingRevalidatedBeforeBusySend(t *testing.T) {
-	for _, native := range []bool{true, false} {
-		m, d, x := thinkingFixture(t)
-		if !native {
-			m.info.Features = nil
-		}
-		x.snapshot.Meta.Busy, x.snapshot.Meta.Thinking, x.snapshot.Meta.SelectedThinking = true, "xhigh", "xhigh"
-		x.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
-		m.previews[x.cwd].Routes[0].Thinking = []string{"medium"}
-		_, level := m.selectedRoute(x)
-		require.That(t, level == "xhigh", "preview overrode a live selection")
-		drain(t, m, m.fetchFooterModels(x))
-		expect(t, d, proto.MethodSessionModels, nil)
-		d.on(proto.MethodSessionSelectRoute, fixedReply(proto.SelectionResult{SelectionVersion: 8}, nil))
-		d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
-		x.editor.SetValue("next")
-		drain(t, m, m.send(false))
-		if !native {
-			var p proto.SelectRouteParams
-			expect(t, d, proto.MethodSessionSelectRoute, &p)
-			require.That(t, p.Thinking == "high" && p.RouteID == "A", p)
-		}
-		var p proto.SubmitParams
-		expect(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.Intent == "next" && p.LocalRoute == native, p)
-		if native {
-			require.That(t, p.Thinking == "high", p)
-		} else {
-			require.That(t, p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 8, p)
-		}
-		require.That(t, x.snapshot.Meta.SelectedThinking == "xhigh", "changed shared snapshot")
-	}
+	m, d, x := thinkingFixture(t)
+	x.snapshot.Meta.Busy, x.snapshot.Meta.Thinking, x.snapshot.Meta.SelectedThinking = true, "xhigh", "xhigh"
+	x.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
+	m.previews[x.cwd].Routes[0].Thinking = []string{"medium"}
+	_, level := m.selectedRoute(x)
+	require.That(t, level == "xhigh", "preview overrode a live selection")
+	drain(t, m, m.fetchFooterModels(x))
+	expect(t, d, proto.MethodSessionModels, nil)
+	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
+	x.editor.SetValue("next")
+	drain(t, m, m.send(false))
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Intent == "next" && p.LocalRoute && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == x.meta().SelectionVersion, p)
+	require.That(t, p.Thinking == "high", p)
+	require.That(t, x.snapshot.Meta.SelectedThinking == "xhigh", "changed shared snapshot")
 }
 
 func TestLiveThinkingDropsOldModelLookup(t *testing.T) {

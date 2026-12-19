@@ -39,9 +39,9 @@ type Driver struct {
 
 var _ driver.Driver = (*Driver)(nil)
 
-// LegacyConfig supplies a detached copy to the daemon composition root. Old
+// Config supplies a detached copy to the daemon composition root. Direct
 // file-based sessions must use the same native bin, arguments and store.
-func (d *Driver) LegacyConfig() Config { cfg := d.cfg; cfg.Args = slices.Clone(cfg.Args); return cfg }
+func (d *Driver) Config() Config { cfg := d.cfg; cfg.Args = slices.Clone(cfg.Args); return cfg }
 
 func New(cfg Config) (*Driver, error) {
 	agent, err := rpc.SessionAgentDir(cfg.AgentDir)

@@ -1,5 +1,5 @@
 import { computed, reactive } from 'vue'
-import { isDashboardPluginId, LEGACY_QUOTA_PLUGIN, pluginWidgets, QUOTA_PLUGIN, widgetTitle, type DashboardPluginId } from '@/stores/pluginWidgets'
+import { isDashboardPluginId, pluginWidgets, widgetTitle, type DashboardPluginId } from '@/stores/pluginWidgets'
 import { loadPref, savePref } from '@/stores/prefs'
 import { t } from '@/lib/i18n'
 
@@ -17,9 +17,6 @@ export const WIDGET_IDS = [
 ] as const
 export type BuiltinId = (typeof WIDGET_IDS)[number]
 export type WidgetId = BuiltinId | DashboardPluginId
-const LEGACY_METERS = 'plugin-meters'
-const QUOTA_METER = `meter:${QUOTA_PLUGIN}` as const
-const LEGACY_QUOTA_METER = `meter:${LEGACY_QUOTA_PLUGIN}` as const
 
 /** Title, icon and whether a widget needs the history scan. */
 export const widgets = {
@@ -61,46 +58,34 @@ export interface WidgetPref {
   id: WidgetId
   hidden?: boolean
 }
-type StoredWidget = { id: WidgetId | typeof LEGACY_METERS; hidden?: boolean }
+type StoredWidget = { id: WidgetId; hidden?: boolean }
 
 /** Keep valid plugin positions even while the owning plugin is offline. */
 export function normalizeLayout(raw: unknown): StoredWidget[] {
   const entries = new Map<StoredWidget['id'], StoredWidget>()
   for (const row of Array.isArray(raw) ? raw : []) {
     const id = row?.id
-    if (typeof id !== 'string' || !(isBuiltin(id) || isDashboardPluginId(id) || id === LEGACY_METERS)) continue
+    if (typeof id !== 'string' || !(isBuiltin(id) || isDashboardPluginId(id))) continue
     if (!entries.has(id)) entries.set(id, row.hidden === true ? { id, hidden: true } : { id })
   }
   for (const id of WIDGET_IDS) if (!entries.has(id)) entries.set(id, { id })
   return [...entries.values()]
 }
 
-/** Expand the old slot once into independent preferences. Fresh meters
- * precede Shortcuts by default. Other plugin cards follow the built-ins. */
-function withPlugins(layout: StoredWidget[], keys: string[], importingHidden = false): StoredWidget[] {
+/** Fresh meters precede Shortcuts. Other plugin cards follow the built-ins. */
+function withPlugins(layout: StoredWidget[], keys: string[]): StoredWidget[] {
   const rows = layout.slice()
   const seen = new Set(rows.map(w => w.id))
-  // Preserve the old position and visibility on first use of the renamed
-  // meter. Older daemons can still have their own preference.
-  const old = rows.findIndex(w => w.id === LEGACY_QUOTA_METER)
-  if (!importingHidden && old >= 0 && !seen.has(QUOTA_METER) && keys.includes(QUOTA_METER)) {
-    rows.splice(old + 1, 0, { ...rows[old], id: QUOTA_METER })
-    seen.add(QUOTA_METER)
-  }
-  const legacy = rows.findIndex(w => w.id === LEGACY_METERS)
   const meters: WidgetPref[] = []
-  let hasMeter = false
   for (const id of keys) {
     if (!isDashboardPluginId(id)) continue
     const meter = id.startsWith('meter:')
-    if (meter) hasMeter = true
     if (seen.has(id)) continue
     seen.add(id)
-    if (meter) meters.push(importingHidden || rows[legacy]?.hidden ? { id, hidden: true } : { id })
+    if (meter) meters.push({ id })
     else rows.push({ id })
   }
-  if (hasMeter && legacy >= 0) rows.splice(legacy, importingHidden ? 0 : 1, ...meters)
-  else rows.splice(rows.findIndex(w => w.id === 'keyboard-shortcuts'), 0, ...meters)
+  rows.splice(rows.findIndex(w => w.id === 'keyboard-shortcuts'), 0, ...meters)
   return rows
 }
 
@@ -139,9 +124,7 @@ export const dashPrefs = reactive({
 
 export function loadDashboardPrefs(): void {
   const rows = loadPref<unknown>(LAYOUT_KEY, null)
-  const hidden = loadPref<unknown>('hiddenPluginMeters', [])
-  const legacy = Array.isArray(hidden) ? hidden.flatMap(id => typeof id === 'string' ? ['meter:' + id] : []) : []
-  dashPrefs.layout = withPlugins(normalizeLayout(rows), legacy, true)
+  dashPrefs.layout = normalizeLayout(rows)
   const w = loadPref<unknown>(WELCOME_KEY, null)
   dashPrefs.welcome = typeof w === 'string' ? w.slice(0, MAX_WELCOME) : null
 }
@@ -149,11 +132,7 @@ export function loadDashboardPrefs(): void {
 export function setLayout(layout: StoredWidget[]): void {
   dashPrefs.layout = normalizeLayout(layout)
   savePref(LAYOUT_KEY, dashPrefs.layout)
-  // Storage is best-effort. Retire the old list only after the new layout stuck.
-  if (loadPref('hiddenPluginMeters', null) !== null &&
-      JSON.stringify(loadPref(LAYOUT_KEY, null)) === JSON.stringify(dashPrefs.layout)) {
-    savePref('hiddenPluginMeters', undefined)
-  }
+
 }
 
 export function setWelcome(value: string | null): void {
@@ -168,8 +147,7 @@ export function resetDashboardPrefs(): void {
 
 export function enabled(id: WidgetId): boolean {
   const entry = dashPrefs.layout.find(w => w.id === id)
-  if (!entry && id === QUOTA_METER) return enabled(LEGACY_QUOTA_METER)
-  if (!entry && id.startsWith('meter:')) return !dashPrefs.layout.find(w => w.id === LEGACY_METERS)?.hidden
+
   return !entry?.hidden
 }
 

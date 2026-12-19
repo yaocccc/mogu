@@ -11,7 +11,7 @@ export type ToolStatus = 'running' | 'error' | 'done' | 'interrupted'
 // Only explicit detail reads need the (potentially very large) raw item.
 export function deferredCard(item: Item): boolean {
   const d = item.display
-  return !!(item.deferredBytes && item.deferredBytes > 0 && item.running && !item.historyGap && !item.toolSummary &&
+  return !!(item.deferredBytes && item.deferredBytes > 0 && item.running && !item.toolSummary &&
     (item.role === 'tool' || item.role === 'toolResult') && d?.plugin &&
     (d.title?.length || d.badge?.length || d.blocks?.length || d.timer))
 }

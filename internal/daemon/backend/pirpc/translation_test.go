@@ -5,22 +5,22 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestMultiBackendLegacyPromptWire(t *testing.T) {
-	// Compare complete RPC objects. Prompts without attachments must omit
-	// images (not encode null), and an omitted behavior keeps legacy steer.
+func TestMultiBackendPromptWire(t *testing.T) {
+	// Compare complete RPC objects, including omitted optional fields.
 	for _, tc := range []struct {
-		v    proto.PromptParams
-		want string
+		text, intent string
+		images       []view.Image
+		want         string
 	}{
-		{proto.PromptParams{Text: "hello"}, `{"type":"prompt","message":"hello","streamingBehavior":"steer"}`},
-		{proto.PromptParams{Behavior: "followUp", Images: []view.Image{{MimeType: "image/png", Data: "AQ=="}}}, `{"type":"prompt","message":"","streamingBehavior":"followUp","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
+		{"hello", "", nil, `{"type":"prompt","message":"hello","streamingBehavior":"steer"}`},
+		{"hello", "next", nil, `{"type":"prompt","message":"hello"}`},
+		{"", "followUp", []view.Image{{MimeType: "image/png", Data: "AQ=="}}, `{"type":"prompt","message":"","streamingBehavior":"followUp","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
 	} {
-		raw, err := json.Marshal(Prompt(tc.v).payload)
+		raw, err := json.Marshal(Prompt(tc.text, tc.images, tc.intent).payload)
 		require.NoError(t, err)
 		var got, want map[string]any
 		require.NoError(t, json.Unmarshal(raw, &got))

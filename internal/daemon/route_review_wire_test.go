@@ -121,18 +121,15 @@ func TestHandledReceiptRetries(t *testing.T) {
 	}
 }
 
-func TestLegacyPiStopPreconditions(t *testing.T) {
+func TestPiStopPreconditions(t *testing.T) {
 	e := queueEdgeFixture(t)
-	old := e.connect(t)
-	info := old.create()
-	m := e.w.snapshot(info.Session).Meta
-	require.That(t, m.LogicalID == "", "expected anonymous Pi handle")
+	info := e.newEdgeSession(e.pi, "source")
+	e.submitCompleted(t, info.Session, e.pi, "first", "first question", info.SelectionVersion)
+	peer := e.connect(t)
+	m := peer.snapshot(info.Session).Meta
+	require.That(t, m.LogicalID != "" && m.LogicalID == info.LogicalID && !m.ReadOnly, m)
 	wrong := m.BindingEpoch + 1
-	for _, negotiated := range []bool{false, true} {
-		w := old
-		if negotiated {
-			w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-		}
+	for _, w := range []*wire{e.w, peer} {
 		for _, method := range []string{proto.MethodSessionClose, proto.MethodSessionAbort} {
 			for _, tc := range []struct {
 				params any
@@ -143,7 +140,7 @@ func TestLegacyPiStopPreconditions(t *testing.T) {
 			}
 		}
 	}
-	s := old.snapshot(m.Session)
+	s := e.w.snapshot(m.Session)
 	require.That(t, s.Meta.Phase == proto.PhaseLive, s.Meta)
 }
 

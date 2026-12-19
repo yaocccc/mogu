@@ -66,25 +66,12 @@ func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto
 	}
 	return findInRoutes(dir.rows, id, thinking)
 }
-func supportsLegacyRoute(method string) bool {
-	return method == proto.MethodSessionModels || method == proto.MethodSessionAbort || method == proto.MethodSessionClose
-}
 
 // Admission for a creation ID is ordered on the connection. Release the
 // dispatcher before opening a writer so it can still receive approvals.
 func (s *Server) startNew(p *peer, id uint64, v proto.SessionNewParams) error {
-	if !p.routes.Load() {
-		if v.RouteID != "" || v.CreationID != "" {
-			return logicalUnavailable("negotiation_required")
-		}
-		if _, _, ok := s.legacyInstance(); !ok {
-			return logicalUnavailable("not_legacy_pi")
-		}
-		s.createLegacyPi(p, id, v)
-		return nil
-	}
-	if v.RouteID == "" || strings.TrimSpace(v.CreationID) == "" || v.Provider != "" || v.ModelID != "" {
-		return problem(proto.CodeBadRequest, "expected creationId and routeId without legacy model fields")
+	if v.RouteID == "" || strings.TrimSpace(v.CreationID) == "" {
+		return problem(proto.CodeBadRequest, "expected creationId and routeId")
 	}
 	release, err := s.reserveLogicalOpen(p.ctx, "create:"+v.CreationID)
 	if err != nil {
@@ -180,7 +167,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
 	h.state.ID = key.ID
 	h.phase = proto.PhaseLive
-	if err := s.startHandle(h, false); err != nil {
+	if err := s.startHandle(h); err != nil {
 		h.releaseRoute(w)
 		return proto.SessionOpened{}, err
 	}
@@ -345,11 +332,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
 	case h.logicalID == "":
-		if supportsLegacyRoute(f.Method) {
-			h.request(p, f)
-		} else {
-			p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
-		}
+		p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
 		return
 	}
 	var err error
@@ -504,10 +487,6 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 		return nil, err
 	}
 	h.setSelection(row)
-	h.detachLegacyRouteReaders()
-	h.s.mu.Lock()
-	h.s.legacyBlocked[h.id] = true
-	h.s.mu.Unlock()
 	h.publish()
 	// Selection invalidates list metadata, not the native discovery index.
 	h.s.broadcast(proto.EventSessionsChanged, struct{}{})
@@ -536,17 +515,6 @@ func (h *handle) resumeQueue(tail func() error) error {
 	return nil
 }
 
-func (h *handle) detachLegacyRouteReaders() {
-	if !h.legacyRestricted() || len(h.dialogs) > 0 {
-		return
-	}
-	for p := range h.subs {
-		if !p.routes.Load() {
-			h.removeSubscriber(p)
-			p.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "logical_session_required"}))
-		}
-	}
-}
 func validExecutionCWD(cwd string) bool {
 	if !filepath.IsAbs(cwd) {
 		return false

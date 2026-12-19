@@ -43,8 +43,8 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 	// Unknown slash text goes to Pi verbatim.
 	typeText(t, m, "/review src please")
 	press(t, m, key(tea.KeyEnter))
-	var p proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &p)
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Text == "/review src please", p)
 	// Esc dismisses until the text changes.
 	typeText(t, m, "/he")
@@ -119,12 +119,13 @@ func TestFileCompletionNarrowsCachedResults(t *testing.T) {
 		if p.Query == "big" {
 			return proto.FSFilesResult{Files: make([]string, fileLimit)}
 		}
-		// An older daemon: no Fuzzy echo, so the cache narrows by substring.
-		return proto.FSFilesResult{Files: matchFiles(files, p.Query)}
+		return proto.FSFilesResult{Files: filematch.Rank(files, p.Query)}
 	})
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "see @a") // "@" asks once; "a" narrows that answer
 	require.That(t, len(queries) == 1 && len(tb.comp.items) == 4, queries, tb.comp.items)
+	// Rank by the requested mode even without a response flag.
+	require.That(t, tb.comp.items[0].label == "ade/", tb.comp.items)
 	typeText(t, m, "b")
 	require.That(t, len(queries) == 1 && !tb.comp.waiting, queries)
 	mustContain(t, m, "ab.go")

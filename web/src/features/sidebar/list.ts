@@ -78,14 +78,13 @@ export function useSessionPages() {
   }
   onScopeDispose(reset)
 
-  function start(scope: SessionsListParams, logical: boolean) {
+  function start(scope: SessionsListParams) {
     reset()
-    return attach(scope, logical)
+    return attach(scope)
   }
 
-  function attach(scope: SessionsListParams, logical: boolean, send = call) {
-    // File-only connections cannot negotiate cursors or indexed lists.
-    params = { ...scope, ...(logical ? indexed : { limit: 500 }) }
+  function attach(scope: SessionsListParams, send = call) {
+    params = { ...scope, ...indexed }
     request = send
     return load()
   }

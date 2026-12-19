@@ -56,10 +56,8 @@ type routeState struct {
 	writerInstance                             string
 	selected, thinking, active, activeThinking string
 	version, epoch, lastVerified               uint64
-	legacySetting                              bool
-	legacyWait                                 []func()
+	nativeMutationPending                      bool
 	piObservation                              piObservation
-	failedSetter                               *peer
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
 	compact                                    *compactRequest
@@ -171,7 +169,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("binding_closing")
 	case h.routes.compact != nil:
 		return driver.ErrBusy
-	case h.routes.legacySetting:
+	case h.routes.nativeMutationPending:
 		return logicalUnavailable("settings_pending")
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict

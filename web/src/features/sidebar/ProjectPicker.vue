@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Methods, type Project, type ProjectRef } from '@/protocol/types'
-import { call } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
+import { type Project, type ProjectRef } from '@/protocol/types'
 import { inWorkspace } from '@/stores/daemons'
-import { browsing, projectRef, setCwd, workspace } from '@/stores/workspace'
+import { browsing, projectRef, workspace } from '@/stores/workspace'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
@@ -23,8 +21,7 @@ const trigger = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const home = computed(() => browsing.value.info?.home)
 const projects = computed(() => browsing.value.projects)
-const supported = computed(() => browsing.value.projectsSupported)
-const needsSetup = computed(() => supported.value && browsing.value.projectsLoaded && projects.value.length === 0)
+const needsSetup = computed(() => browsing.value.projectsLoaded && projects.value.length === 0)
 
 const name = computed(() => workspace.project?.name || (workspace.cwd ? baseName(workspace.cwd) : t('No project', '无项目')))
 const path = computed(() => displayPath(workspace.cwd, home.value))
@@ -49,7 +46,7 @@ watch(
     if (!open) return
     document.addEventListener('mousedown', onDown, true)
     cleanup(() => document.removeEventListener('mousedown', onDown, true))
-    if (!supported.value) void loadDirs()
+
     const i = projectIndex(projects.value, workspace.project)
     setCursor(i >= 0 ? i : 0)
     await nextTick()
@@ -64,7 +61,7 @@ function toggle() {
 
 function onKey(e: KeyboardEvent) {
   if (e.isComposing) return
-  const n = supported.value ? projects.value.length + 1 : dirs.value.length
+  const n = projects.value.length + 1
   if (e.key === 'ArrowDown') setCursor((cursor.value + 1) % Math.max(1, n))
   else if (e.key === 'ArrowUp') setCursor((cursor.value - 1 + Math.max(1, n)) % Math.max(1, n))
   else if (e.key === 'Enter') activate(cursor.value)
@@ -77,11 +74,7 @@ function onKey(e: KeyboardEvent) {
 }
 
 function activate(i: number) {
-  if (!supported.value) {
-    const d = dirs.value[i]
-    if (d) pickDir(d)
-    return
-  }
+
   const p = projects.value[i]
   inWorkspace(() => p ? void chooseProject(p) : openProjectForm())
 }
@@ -101,21 +94,7 @@ function onDown(e: Event) {
   sidebar.pickerOpen = false
 }
 
-// ---- older daemons: recent directories instead of projects ----
-const dirs = ref<string[]>([])
-async function loadDirs() {
-  try {
-    const v = await call(Methods.SessionsDirs, { limit: 20 })
-    const all = [daemon.info?.defaultCwd ?? '', ...(v.dirs ?? [])].filter(Boolean)
-    dirs.value = [...new Set(all)]
-  } catch {
-    dirs.value = daemon.info?.defaultCwd ? [daemon.info.defaultCwd] : []
-  }
-}
-function pickDir(d: string) {
-  setCwd(d)
-  sidebar.pickerOpen = false
-}
+
 </script>
 
 <template>
@@ -138,7 +117,7 @@ function pickDir(d: string) {
         :aria-expanded="needsSetup ? undefined : sidebar.pickerOpen"
         :aria-controls="needsSetup ? undefined : 'mg-project-list'"
         :data-testid="needsSetup ? 'project-setup' : 'project-button'"
-        @click="supported ? toggle() : inWorkspace(toggle)"
+        @click="toggle()"
       >
         <span class="grid size-9 shrink-0 place-items-center rounded-card bg-accent/10">
           <Logo :size="20" class="opacity-85" />
@@ -170,7 +149,7 @@ function pickDir(d: string) {
       data-testid="project-list"
       @keydown="onKey"
     >
-      <template v-if="supported">
+
         <div
           v-for="(p, i) in projects"
           :key="p.name + '\u0000' + p.cwd"
@@ -209,23 +188,7 @@ function pickDir(d: string) {
           <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center"><Icon name="plus" :size="13" /></span>
           {{ t('Add project…', '添加项目…') }}
         </div>
-      </template>
-      <template v-else>
-        <p class="px-3 pb-1 pt-1.5 text-caption text-dim">{{ t('Recent directories (this daemon has no project list)', '最近目录（该 daemon 不支持项目列表）') }}</p>
-        <div
-          v-for="(d, i) in dirs"
-          :key="d"
-          role="option"
-          :data-index="i"
-          :aria-selected="i === cursor"
-          class="mx-1 cursor-pointer truncate rounded-control px-2 py-1.5 font-mono text-xs max-md:py-3"
-          :class="i === cursor ? 'bg-hover text-fg' : 'text-muted'"
-          @mouseenter="cursor = i"
-          @click="pickDir(d)"
-        >
-          {{ displayPath(d, home) }}
-        </div>
-      </template>
+
     </div>
   </div>
 </template>

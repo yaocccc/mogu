@@ -222,13 +222,11 @@ func TestPluginRichActionRow(t *testing.T) {
 	row.Marker = []view.PluginSpan{{Text: "[loading]"}}
 	row.Blocks = []view.DisplayBlock{{Kind: "text", Text: "Hidden"}}
 	card := view.PluginCard{ID: "jobs", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
-	for _, readOnly := range []bool{true, false} {
-		body := pluginWidgetBody(card, &DisplayState{ReadOnly: readOnly}, 36, testTheme(), true, time.Unix(13, 0))
-		lines := ansi.Strip(strings.Join(body.rows, "\n"))
-		require.That(t, strings.Contains(lines, loadingFrames[0]) && strings.Contains(lines, "12s") && strings.Contains(lines, "✓"), lines)
-		require.That(t, !strings.Contains(lines, "Hidden") && strings.Contains(lines, "[Run]") != readOnly, lines)
-		require.That(t, len(body.buttons) == Variant(readOnly, 1, 2) && body.buttons[0].Fold, body.buttons)
-	}
+	body := pluginWidgetBody(card, &DisplayState{}, 36, testTheme(), true, time.Unix(13, 0))
+	lines := ansi.Strip(strings.Join(body.rows, "\n"))
+	require.That(t, strings.Contains(lines, loadingFrames[0]) && strings.Contains(lines, "12s") && strings.Contains(lines, "✓"), lines)
+	require.That(t, !strings.Contains(lines, "Hidden") && strings.Contains(lines, "[Run]"), lines)
+	require.That(t, len(body.buttons) == 2 && body.buttons[0].Fold, body.buttons)
 }
 
 func TestPluginBlockSafeControls(t *testing.T) {

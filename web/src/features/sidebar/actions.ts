@@ -3,7 +3,7 @@ import { Codes, Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
-import { applyProjects, daemon, logicalSessions } from '@/stores/daemon'
+import { applyProjects, daemon } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, selectProject, workspace } from '@/stores/workspace'
@@ -26,9 +26,7 @@ export const sidebar = reactive({
 
 export function openProjectPicker(): void {
   inWorkspace(() => {
-    if (!daemon.projectsSupported) {
-      toast('info', t('This daemon has no project list (projects.*) · using its directory', '该 daemon 不支持项目列表（projects.*）· 使用其目录'))
-    }
+
     revealSidebar()
     sidebar.pickerOpen = true
   })
@@ -117,23 +115,23 @@ export function rowTarget(row: HistoryRow, archived = false): SessionTarget {
   return { logicalId, nativeDelete, deleteAll, file, archived, session: row.session, title: summaryTitle(row.summary) }
 }
 
-export function canDelete(target: SessionTarget, logical: boolean): boolean {
-  return !!(target.file || (logical && target.logicalId && (target.nativeDelete || target.deleteAll)))
+export function canDelete(target: SessionTarget): boolean {
+  return !!(target.file || (target.logicalId && (target.nativeDelete || target.deleteAll)))
 }
 
-export function sessionMenu(target: SessionTarget, logical: boolean, restore?: () => void): MenuEntry[] {
+export function sessionMenu(target: SessionTarget, restore?: () => void): MenuEntry[] {
   const { logicalId, file } = target
   if (!file && !logicalId) return []
   const menu: MenuEntry[] = [
     { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => askRename(target)) },
   ]
-  if (logical && logicalId) {
+  if (logicalId) {
     if (restore) menu.push({ id: 'restore', label: t('Restore', '恢复'), icon: 'back', run: restore })
     else menu.push({ id: 'archive', label: t('Archive…', '归档…'), icon: 'archive', run: () => inWorkspace(() => askArchive(logicalId)) })
   }
   menu.push({
     id: 'delete', label: t('Delete…', '删除…'), icon: 'trash',
-    disabled: !canDelete(target, logical) ? t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。') : undefined,
+    disabled: !canDelete(target) ? t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。') : undefined,
     run: () => inWorkspace(() => askDelete(target)),
   })
   return menu
@@ -157,7 +155,7 @@ export function askArchive(logicalId: string, message = t(
   'The native history is kept. Restore the session from Archived in the session picker.',
   '保留原生历史，可在会话搜索的「已归档」中恢复。',
 )): void {
-  if (!logicalId || !logicalSessions()) return
+  if (!logicalId) return
   const generation = connection.generation
   openLayer(ConfirmDialog, {
     title: t('Archive this session?', '归档此会话？'), message, confirm: t('Archive', '归档'),
@@ -178,7 +176,7 @@ export function askArchive(logicalId: string, message = t(
 export function askDelete(target: SessionTarget | null): void {
   if (!target) return
   const generation = connection.generation
-  const logical = logicalSessions() && target.logicalId
+  const logical = target.logicalId
   if (logical && target.deleteAll) {
     openLayer(ConfirmDialog, {
       title: t('Delete all session history?', '删除全部会话历史？'),
@@ -207,14 +205,22 @@ export function askDelete(target: SessionTarget | null): void {
 
 export async function deleteSession(target: SessionTarget, force: boolean, generation = connection.generation): Promise<void> {
   if (generation !== connection.generation || (force && (!target.file || target.archived))) return
-  // Archived Pi rows still have a file, but are not addressable through the legacy file path.
-  if (target.archived && (!target.logicalId || !logicalSessions())) return
+  if (target.archived && !target.logicalId) return
   try {
-    if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll) && logicalSessions())) return
+    if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll))) return
     const address = target.file && !target.archived ? { file: target.file } : { logicalId: target.logicalId, deleteAll: target.deleteAll }
     await call(Methods.SessionsDelete, force ? { ...address, force: true } : address)
   } catch (e) {
     if (generation !== connection.generation) return
+    if (!target.archived && isMoguError(e) && e.reason === 'logical_session_required') {
+      if (target.logicalId) {
+        askArchive(target.logicalId, t('This session cannot be permanently deleted. Archive it and keep its native history?', '无法永久删除此会话，归档会话并保留原生历史？'))
+      } else {
+        daemon.historyVersion++
+        toast('warning', t('Refreshing the list; select the session again', '正在刷新列表，请重新选择会话'))
+      }
+      return
+    }
     if (target.archived && isMoguError(e) && ['hide_only', 'delete_referenced', 'logical_session_required'].includes(e.reason ?? '')) {
       daemon.historyVersion++
       toast('warning', t('This session cannot be permanently deleted. It is still archived.', '此会话无法永久删除，仍保留在已归档中。'))
@@ -245,15 +251,7 @@ export async function deleteSession(target: SessionTarget, force: boolean, gener
       daemon.historyVersion++
       return
     }
-    if (isMoguError(e) && e.reason === 'logical_session_required' && logicalSessions()) {
-      if (target.logicalId) {
-        askArchive(target.logicalId, t('This session cannot be permanently deleted. Archive it and keep its native history?', '无法永久删除此会话，归档会话并保留原生历史？'))
-      } else {
-        daemon.historyVersion++
-        toast('warning', t('Refreshing the list; select the session again', '正在刷新列表，请重新选择会话'))
-      }
-      return
-    }
+
     if (target.file && !target.archived && errorCode(e) === Codes.Busy && !force) {
       openLayer(ConfirmDialog, {
         title: t('Session is running', '会话正在运行'),
@@ -278,7 +276,7 @@ function forgetDeleted(target: SessionTarget) {
 
 // Use public error categories only: native messages may include paths or session IDs.
 function archiveRefusal({ code, reason }: MoguError): string {
-  if (code === Codes.BadRequest || code === Codes.UnknownMethod || reason === 'feature_required') {
+  if (code === Codes.BadRequest) {
     return t('The daemon may not support safe clearing. Check its version.', 'daemon 可能不支持安全清空，请检查版本。')
   }
   if (code === Codes.Busy || code === Codes.ReadOnly || reason === 'writer_busy') {
@@ -301,13 +299,13 @@ function archiveRefusal({ code, reason }: MoguError): string {
   }
 }
 
-/** Never fall back to deleting an active session, including on an older daemon. */
+/** Never fall back to deleting an active session. */
 export async function clearArchive(targets: SessionTarget[], generation: number) {
   let deleted = 0, skipped = 0, refused = 0, partial = 0, unknown = 0
   let hint = ''
   for (const target of targets) {
-    if (generation !== connection.generation || !isOpen() || !logicalSessions()) break
-    if (!target.archived || !target.logicalId || !canDelete(target, true)) {
+    if (generation !== connection.generation || !isOpen()) break
+    if (!target.archived || !target.logicalId || !canDelete(target)) {
       skipped++
       continue
     }
@@ -340,10 +338,10 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
     forgetDeleted(target)
     deleted++
   }
-  if (generation !== connection.generation) return
+  if (generation !== connection.generation) return false
   if (deleted === targets.length) {
     toast('success', t(`Deleted ${deleted} archived sessions.`, `已删除 ${deleted} 个归档会话。`))
-    return
+    return true
   }
   const pending = targets.length - deleted - skipped - refused - partial - unknown
   const counts = [t(`Confirmed deletion of ${deleted} of ${targets.length} archived sessions`, `共 ${targets.length} 个归档会话，已确认删除 ${deleted} 个`)]
@@ -356,6 +354,7 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
     hint ||= t('Check the daemon connection and archive support.', '请检查 daemon 连接及归档支持。')
   }
   toast('warning', counts.join(t('; ', '；')) + t('. ', '。') + hint)
+  return false
 }
 
 export function openResume(): void {

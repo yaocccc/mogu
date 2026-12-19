@@ -225,7 +225,7 @@ func shiftImages(text string, count, delta int) string {
 
 // promptTooLarge reports whether a prompt frame would exceed the daemon's
 // read limit.
-func promptTooLarge(p proto.PromptParams) bool {
+func promptTooLarge(p proto.SubmitParams) bool {
 	if len(p.Images) == 0 {
 		return false
 	}

@@ -312,25 +312,26 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	require.Thatf(t, errors.Is(err, os.ErrNotExist), "HOME cache touched: %v", err)
 }
 
-// A failed read without a cache must neither shrink the plugin's usage
+// A failed read without a cache must neither shrink the built-in usage
 // catalog nor stop polling: with the Codex weekly row off and only its
 // credits on, a failure hides just that group and the next success brings
 // the row back. No usage.plans subscriber keeps the poll alive.
 func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	state := pluginWireDir(t)
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"quota"} })
+	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
+	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: true}, nil)
 	// shows reports whether the footer has the Claude meters (the Codex
 	// weekly row is off) and exactly the given hover rows.
 	shows := func(want []view.PluginFooterDetail) bool {
 		ft := w.quotaFooter()
 		return ft != nil && len(ft.Meters) == 2 && ft.Meters[0].Label == "Claude" && reflect.DeepEqual(ft.Details, want)
 	}
-	codexSources := func() map[string]bool {
+	codexSources := func(settings proto.UsageSettings) map[string]bool {
 		out := map[string]bool{}
-		for _, s := range callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil).Sources {
+		for _, s := range settings.Sources {
 			if s.Provider == "openai-codex" {
 				out[s.Item] = s.Enabled
 			}
@@ -343,10 +344,13 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	// Sources become visible before the provider saves its first catalog
 	// under reloadMu. Each provider finishes that write before its next poll.
 	eventually(t, func() bool { return q.count("chatgpt.com") > 1 && q.count("api.anthropic.com") > 1 })
-	require.That(t, len(codexSources()) == 2, "missing Codex sources after initial polls")
-	legacy := callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
-		ID: "quota", InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
-	require.That(t, len(legacy.Plugins) == 0 && len(legacy.UsageSources) > 0 && legacy.UsageSources[0].ID == "quota", legacy)
+	sources := func() map[string]bool {
+		return codexSources(callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil))
+	}
+	require.That(t, len(sources()) == 2, "missing Codex sources after initial polls")
+	updated := callResult[proto.UsageSettings](w, proto.MethodUsageSetSource, proto.UsageSetSourceParams{
+		InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
+	require.That(t, updated.Available && updated.Enabled && reflect.DeepEqual(codexSources(updated), wantSources), updated)
 	eventually(t, func() bool { return shows(credits) })
 
 	// A new Codex login has no cache; its reads fail while Claude succeeds.
@@ -355,13 +359,13 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	eventually(t, func() bool { return shows(nil) })
 	n := q.count("chatgpt.com")
 	eventually(t, func() bool { return q.count("chatgpt.com") >= n+3 })
-	require.Thatf(t, reflect.DeepEqual(codexSources(), wantSources), "failure changed the catalog: %v", codexSources())
+	require.Thatf(t, reflect.DeepEqual(sources(), wantSources), "failure changed the catalog: %v", sources())
 	require.That(t, shows(nil), "failed group still shown or Claude lost")
 
 	// Recovery publishes the enabled row again without any other action.
 	q.set("chatgpt.com", 200, codexBody)
 	eventually(t, func() bool { return shows(credits) })
-	require.Thatf(t, reflect.DeepEqual(codexSources(), wantSources), "recovery changed the catalog: %v", codexSources())
+	require.Thatf(t, reflect.DeepEqual(sources(), wantSources), "recovery changed the catalog: %v", sources())
 	require.That(t, !hasEvent(w.events, proto.EventUsageChanged), "test subscribed to usage.plans")
 	noSecrets(t, w)
 }

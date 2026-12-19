@@ -5,7 +5,7 @@ import { connection } from './connection'
 import { loadPref, savePref } from './prefs'
 import { toast } from './ui'
 import { t } from '@/lib/i18n'
-import { matchesSession, nativeHandoff, routeOwner, terminal } from './routes'
+import { matchesSession, routeOwner, terminal } from './routes'
 import type { Image, OperationStatus } from '@/protocol/types'
 import type { Tab } from './sessions'
 
@@ -41,7 +41,7 @@ export function queuedInputs(logicalId: string | undefined, pending: OperationSt
 }
 
 export function keepQueued(op: OperationStatus, text: string, images?: Image[]) {
-  const body = {logicalId: op.logicalId, text, owner: nativeHandoff() ? routeOwner : undefined}
+  const body = {logicalId: op.logicalId, text, owner: routeOwner}
   if (!memory.has(connection.url)) memory.set(connection.url, new Map())
   memory.get(connection.url)!.set(op.operationId, {...body, images})
   savePref('queued-input',{...saved(), [op.operationId]: body},'daemon')

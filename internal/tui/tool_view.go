@@ -16,36 +16,32 @@ import (
 // the opaque action does not. Never derive either from a row position.
 type namedToolView struct {
 	toolOrigin
-	key, target                      string
-	session, logicalID, file, daemon string
-	epoch                            uint64
-	display                          *view.ToolDisplay // a replacement dirties the next read, not the current grant
-	pending, timer                   uint64
-	last                             time.Time
-	reconnect                        bool
-	recording                        *view.DisplayOpen
+	key, target                string
+	session, logicalID, daemon string
+	epoch                      uint64
+	display                    *view.ToolDisplay // a replacement dirties the next read, not the current grant
+	pending, timer             uint64
+	last                       time.Time
+	reconnect                  bool
+	recording                  *view.DisplayOpen
 }
 
 type namedRefresh uint64
 
 type toolOrigin struct {
-	plugin, toolID, toolName, segment, source string
+	plugin, toolID, toolName, source string
 }
 
 func originOf(it *view.Item) toolOrigin {
-	return toolOrigin{it.Display.Plugin, it.ToolID, it.ToolName, it.SegmentID, it.Source}
+	return toolOrigin{it.Display.Plugin, it.ToolID, it.ToolName, it.Source}
 }
 
 type toolCardFocus struct {
-	tab, row                 int
-	item, key, target        string
-	session, logicalID, file string
-	epoch                    uint64
-	origin                   toolOrigin
-}
-
-func (m *Model) toolViewsEnabled() bool {
-	return slices.Contains(m.info.Features, proto.FeatureToolViews)
+	tab, row           int
+	item, key, target  string
+	session, logicalID string
+	epoch              uint64
+	origin             toolOrigin
 }
 
 // Reject ambiguous keys, including a collision between a button and a row.
@@ -115,7 +111,7 @@ func namedParent(t *tab, id string) *view.Item {
 }
 
 func (m *Model) toolControl(t *tab, b render.Block) *view.Item {
-	if t == nil || t != m.cur || !t.ready || m.conn == nil || !m.toolViewsEnabled() || t.session == "" || b.InspectorTarget == "" {
+	if t == nil || t != m.cur || !t.ready || m.conn == nil || t.session == "" || b.InspectorTarget == "" {
 		return nil
 	}
 	it := namedParent(t, b.InspectorParent)
@@ -135,7 +131,7 @@ func (m *Model) openNamedTool(t *tab, b render.Block) tea.Cmd {
 	}
 	n := &namedToolView{
 		toolOrigin: originOf(it), key: b.InspectorTask, epoch: t.epoch,
-		session: t.session, logicalID: t.logicalID, file: t.file, daemon: m.daemonKey(),
+		session: t.session, logicalID: t.logicalID, daemon: m.daemonKey(),
 	}
 	m.dismissFooter(t)
 	m.side.tooltip = nil
@@ -159,16 +155,16 @@ func (m *Model) readNamed(p *toolInspector, d *view.ToolDisplay, target string) 
 
 func (m *Model) currentNamed(p *toolInspector) (*view.ToolDisplay, string) {
 	t, n := m.cur, p.named
-	if t == nil || t.id != p.tabID || !t.ready || t.session == "" || m.conn == nil || !m.toolViewsEnabled() ||
+	if t == nil || t.id != p.tabID || !t.ready || t.session == "" || m.conn == nil ||
 		t.epoch != n.epoch || t.logicalID != n.logicalID || m.daemonKey() != n.daemon {
 		return nil, ""
 	}
-	if n.logicalID == "" && t.file != n.file || t.session != n.session && (!n.reconnect || n.logicalID == "") {
+	if !n.reconnect && t.session != n.session {
 		return nil, ""
 	}
 	if n.reconnect {
 		meta := t.meta()
-		if meta.Session != t.session || meta.LogicalID != n.logicalID || meta.BindingEpoch != n.epoch || n.logicalID == "" && (n.file == "" || meta.File != n.file) {
+		if n.logicalID == "" || meta.Session != t.session || meta.LogicalID != n.logicalID || meta.BindingEpoch != n.epoch {
 			return nil, ""
 		}
 	}
@@ -187,7 +183,7 @@ func (m *Model) syncNamedTool() tea.Cmd {
 	}
 	n := p.named
 	if t := m.cur; n.reconnect && t != nil && t.id == p.tabID && !t.ready &&
-		n.daemon == m.daemonKey() && t.logicalID == n.logicalID && (m.conn == nil || m.toolViewsEnabled()) {
+		n.daemon == m.daemonKey() && n.logicalID != "" && t.logicalID == n.logicalID {
 		return nil
 	}
 	d, target := m.currentNamed(p)
@@ -318,7 +314,7 @@ func (m *Model) openRecording() tea.Cmd {
 // A control can span multiple runs around nested rows. Offer it once,
 // at its first visible line, and recheck the grant before handling Enter.
 func (m *Model) toolCardChoices(t *tab) []toolCardFocus {
-	if !m.toolViewsEnabled() || m.inspectorOpen() || t.needsLayout() || !t.ready || m.lay.fullSide || m.showDashboard(t) {
+	if m.inspectorOpen() || t.needsLayout() || !t.ready || m.lay.fullSide || m.showDashboard(t) {
 		return nil
 	}
 	var choices []toolCardFocus
@@ -341,7 +337,7 @@ func (m *Model) toolCardChoices(t *tab) []toolCardFocus {
 		seen[key] = true
 		choices = append(choices, toolCardFocus{
 			tab: t.id, row: max(t.offset, b.Start), item: it.ID, key: b.InspectorTask, target: b.InspectorTarget,
-			session: t.session, logicalID: t.logicalID, file: t.file, epoch: t.epoch, origin: originOf(it),
+			session: t.session, logicalID: t.logicalID, epoch: t.epoch, origin: originOf(it),
 		})
 	}
 	return choices
