@@ -38,6 +38,11 @@ func (h *handle) apply(batch []rpc.Event) {
 		if !ok {
 			continue
 		}
+		// Once the call returned a background receipt, only versioned snapshots
+		// can update its display, usage or live recording grants.
+		if r := e.ToolReport; r != nil && !r.Start && h.toolUpdates[r.ToolID] != nil {
+			continue
+		}
 		if e.InvalidateHistory {
 			// Settling requests a refresh; it doesn't confirm the branch.
 			h.piHistoryGap = true
@@ -50,6 +55,7 @@ func (h *handle) apply(batch []rpc.Event) {
 		}
 		if r := e.ToolReport; r != nil {
 			h.observeChildCall(r)
+			h.trackBackgroundTool(r)
 		}
 		h.contextStatsEvent(e)
 		if n := h.routes.notice; n != nil {
@@ -125,6 +131,8 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 		h.fastSaved(u.FastSaved)
 	}
 	switch {
+	case u.Snapshot != nil:
+		h.updateBackgroundTool(u.Snapshot)
 	case u.Dialog != nil:
 		if !slices.ContainsFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == u.Dialog.ID }) {
 			if h.routes.selected != "" {
@@ -287,6 +295,10 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		if h.routes.writer != nil && h.routes.settle == nil {
 			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
+	}
+	// A pure tail delta cannot contain a UI request or replace an old receipt.
+	if change.Previous == nil && change.Text == "" && change.Thinking == "" && change.Unchanged == nil {
+		h.projectBackgroundTools()
 	}
 	refresh := h.refreshToolProjection()
 	old := &h.snapshot
