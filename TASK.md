@@ -239,6 +239,8 @@
 
 ## 其他问题
 
+- 阶段 3 第 2 项差分预检（非完整门槛）：ed0418e 普通 20/20（128.754 s），竞态 18/20（202.689 s）；accept-race 的 Queues 两次在 run 完成而 steer 尚未结算时读到 accepted/5，预期 completed/8。沙箱 GOMAXPROCS=4、GORACE=atexit_sleep_ms=0，独立 git archive 的 f1eb661 与 ed0418e 各跑 `go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestPiParity$/^Queues$'` 均失败 0/20（sample-版本-模式）。按本次修改范围内的回归处理，未豁免。逐操作结算没有跨 ID 原子性，查询又直接读索引。隔离 overlay 在两笔终态之间等首次查询再放行，qterminal-red-{f1eb661,ed0418e} 均失败 1/1（8 对 5），确认原采样缺陷也存在于第 1 项。只在测试用原 5 秒等待已接收输入终态，保留原正式查询、完整差分与顺序；qterminal-green-ed0418e 同时序先读 accepted/5 后读 completed/8（退出 0），篡改最终 seq=99、持续 accepted、未知状态的三组反证均退出 1。未改生产行为、账本或清单。
+
 - 2026-12-19 11:06 UTC 阶段 3 第 1 项验证期间，另一路工作将 refactor/worker-leaves 合入 main（reflog 11:06:06，3e3f19add67e45a0b2d101712ebeaaf8ee8b54f6），origin/main 于 11:06:14 更新；已对照 git ls-remote。相对起点 4da8ae0 另改 11 个文件，涉及 Worker 投影，与本项 8 个改动路径无重合。不能说 main 自开工以来没变。本工作只保留获准起点上的 review 分支，未更新、回退或合并 main；验证仅属于该分支，不代表新主线或合并结果。后续整合最新主线时应重测，尤其检查 Workers 场景，不沿用此处结果。
 
 - 阶段 2 最终提交环境归因：为保护临时日志而设置的 umask 077 误传给测试，TestPluginStateUnsafe/perms（internal/daemon/plugin/state_test.go:139 “perms”）和 TestDevicesFileFailsClosed（internal/daemon/pairing_test.go:544 “public daemon started”）预设公开 0644 的夹具实际变成 0600，普通、race 均失败。按两侧对照归入基线可复现的环境问题，不是生产回归。分支 3d62a0b 与起点 44955bd 均在 tests/e2e-env.sh 沙箱，执行 umask 077 或默认 0022，然后 GOMAXPROCS=2 go test [-race] -count=20 -timeout=600s ./internal/daemon/plugin -run '^TestPluginStateUnsafe$' 和 ./internal/daemon -run '^TestDevicesFileFailsClosed$'。077 下每一项每一侧普通和 race 都失败 20/20，0022 下都失败 0/20。只恢复测试进程原有环境，不修改凭据或文件权限规则。
