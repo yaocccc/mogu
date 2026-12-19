@@ -3,6 +3,7 @@ package pi
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -14,10 +15,35 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// The native id is used only on this transport. A new occurrence
-// token, even for a repeated Pi id, prevents replaying a prior UI answer.
+// The native id may appear in the public display, but only a fresh
+// occurrence token can answer a request, even when Pi reuses an id.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
-	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message, Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options, TimeoutMS: d.TimeoutMS}}
+	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{
+		ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message,
+		Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options,
+		TimeoutMS: d.TimeoutMS, Display: dialogDisplay(d.Raw),
+	}}
+}
+
+// DecodeUI already checked the method and field types. Keep only its public
+// request fields, including explicit empty values, never extension-private data.
+func dialogDisplay(raw json.RawMessage) json.RawMessage {
+	var display struct {
+		Type        json.RawMessage `json:"type,omitempty"`
+		ID          json.RawMessage `json:"id,omitempty"`
+		Method      json.RawMessage `json:"method,omitempty"`
+		Title       json.RawMessage `json:"title,omitempty"`
+		Message     json.RawMessage `json:"message,omitempty"`
+		Options     json.RawMessage `json:"options,omitempty"`
+		Placeholder json.RawMessage `json:"placeholder,omitempty"`
+		Prefill     json.RawMessage `json:"prefill,omitempty"`
+		Timeout     json.RawMessage `json:"timeout,omitempty"`
+	}
+	if json.Unmarshal(raw, &display) != nil {
+		return nil
+	}
+	data, _ := json.Marshal(display)
+	return data
 }
 
 const maxDialogTimeoutMS = int64(30 * 24 * time.Hour / time.Millisecond)

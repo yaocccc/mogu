@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -21,6 +22,11 @@ type Dialog struct {
 	Options                    []string
 	Placeholder, Prefill       string
 	TimeoutMS                  int // optional remaining time; adapter enforces the real deadline
+
+	// Display is optional public JSON for enhanced client views. The adapter
+	// selects safe fields; the core forwards it verbatim, never as identity,
+	// authorization or input to an answer.
+	Display json.RawMessage
 }
 
 // Answer names exactly the request originally shown. Exactly one payload
