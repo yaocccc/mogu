@@ -275,6 +275,11 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 	w.apply(e, now)
 }
 
+// KnowsToolCall reports whether this run can attribute an unnamed result.
+func (w *WorkingState) KnowsToolCall(id string) bool {
+	return w.Active && w.toolName(id, "") != ""
+}
+
 // Keep names through tool_execution_end: the corresponding toolResult can
 // repeat a snapshot under the inner call ID without repeating the name.
 func (w *WorkingState) toolName(id, name string) string {

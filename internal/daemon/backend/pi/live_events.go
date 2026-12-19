@@ -111,8 +111,27 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 	m := record.Decoded
 	e := driver.Event{TurnID: r.displayTurn(), State: &driver.StateUpdate{Failed: r.failed}}
 	if strings.HasPrefix(m.Type, "tool_execution_") {
-		if m.ToolCallID == "" || m.ToolName == "" {
+		if m.ToolCallID == "" {
 			return driver.Event{}, false
+		}
+		if m.ToolName == "" {
+			// A remembered name authorizes usage only, not a transcript row or receipt.
+			if m.ParentToolCallID != "" || m.Type == "tool_execution_start" || !r.live.working.KnowsToolCall(m.ToolCallID) {
+				return driver.Event{}, false
+			}
+			result := m.PartialResult
+			if m.Type == "tool_execution_end" {
+				result = m.Result
+			}
+			if _, registered := r.background[m.ToolCallID]; registered || result == nil {
+				return driver.Event{}, false
+			}
+			if _, registered := r.background[result.ToolCallID]; registered {
+				return driver.Event{}, false
+			}
+			r.live.working.Apply(record.Raw, time.Now())
+			e.State.Working = new(r.live.working.View())
+			return driver.Event{Kind: driver.StateUpdated, State: e.State}, true
 		}
 		e.Kind, e.ItemID = driver.ToolUpdated, m.ToolCallID
 		if m.ParentToolCallID == "" {

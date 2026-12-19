@@ -26,6 +26,25 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		}).Meta.Working
 		require.Thatf(p.t, w.Input == input && w.Output == output, "turn %d: got ↑%v ↓%v, want ↑%v ↓%v", turn, w.Input, w.Output, input, output)
 	}
+	const first = `{"type":"tool_execution_update","toolCallId":"parent","toolName":"worker","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"usage":{"turns":1,"lastInput":99,"output":4}}]}}}`
+	for _, tc := range []struct {
+		name, event string
+		input       float64
+	}{
+		{"UnnamedPartial", `{"type":"tool_execution_update","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"usage":{"turns":2,"lastInput":12,"output":34}}]}}}`, 12},
+		{"UnnamedFinal", `{"type":"tool_execution_end","toolCallId":"parent","result":{"details":{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":2,"output":34}}]}}}`, 0},
+	} {
+		for index, path := range []string{"Direct", "Routed"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				p := parityFixture(t, "Workers", index)
+				p.hold()
+				p.emit(start, first)
+				check(p, 1, 99, 4)
+				p.emit(tc.event)
+				check(p, 2, tc.input, 34)
+			})
+		}
+	}
 	t.Run("Workers", func(t *testing.T) {
 		p := parityFixture(t, "Workers", 1)
 		p.hold()

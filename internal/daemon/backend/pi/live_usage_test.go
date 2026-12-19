@@ -18,6 +18,28 @@ func (u *usageProbe) ApplyToolDetails(name, id string, details json.RawMessage) 
 
 func (u *usageProbe) Totals() (float64, float64) { return 3, 4 }
 
+func TestPiLiveUnnamedToolUsage(t *testing.T) {
+	var run runEvents
+	var probe usageProbe
+	run.setToolUsageFactory(func() driver.ToolUsageObserver { return &probe })
+	translated(t, &run, `{"type":"agent_start"}`)
+	const update = `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":{"count":1}}}`
+	_, ok := run.translate([]byte(update))
+	require.That(t, !ok && probe == (usageProbe{}), probe)
+
+	translated(t, &run, `{"type":"tool_execution_start","toolCallId":"call","toolName":"inspect","args":{}}`)
+	const details = `{"background":true,"originToolCallId":"call","batchId":"b","revision":1}`
+	const end = `"type":"tool_execution_end","toolCallId":"call","result":{"details":` + details + `}}`
+	e := translated(t, &run, `{`+end)
+	require.That(t, probe == (usageProbe{"inspect", "call", details}), probe)
+	require.That(t, e.Kind == driver.StateUpdated && e.State.Working != nil && e.State.Snapshot == nil &&
+		e.Live == nil && e.Display == nil && len(run.background) == 0, e)
+	receipt := translated(t, &run, `{"toolName":"inspect",`+end)
+	require.That(t, receipt.State.Snapshot != nil, receipt)
+	_, ok = run.translate([]byte(update))
+	require.That(t, !ok && probe.details == details, probe)
+}
+
 func TestPiLiveToolUsage(t *testing.T) {
 	var run runEvents
 	var probe *usageProbe
