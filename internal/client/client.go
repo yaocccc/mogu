@@ -91,7 +91,7 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 	}
 	setup, cancel := context.WithTimeout(ctx, pairSetupTimeout)
 	defer cancel()
-	ws, err := upgrade(setup, u.String(), remoteOptions(peer))
+	ws, err := upgrade(setup, u.String(), remoteOptions(peer, proto.RPCSubprotocol))
 	if err != nil {
 		return nil, err
 	}
@@ -127,8 +127,8 @@ type transport interface {
 	CloseNow() error
 }
 
-func remoteOptions(peer peerRule) *websocket.DialOptions {
-	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: []string{proto.WSSubprotocol}}
+func remoteOptions(peer peerRule, extra ...string) *websocket.DialOptions {
+	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: append([]string{proto.WSSubprotocol}, extra...)}
 }
 
 func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (*websocket.Conn, error) {
@@ -141,6 +141,12 @@ func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (
 			return nil, ctx.Err()
 		}
 		return nil, ErrDaemonUnreachable
+	}
+	// TCP selects Noise, Unix selects RPC. Never start a session without it.
+	selected := resp.Header.Values("Sec-WebSocket-Protocol")
+	if len(selected) != 1 || selected[0] != opts.Subprotocols[0] {
+		_ = ws.CloseNow()
+		return nil, ErrDaemonProtocol
 	}
 	return ws, nil
 }

@@ -116,7 +116,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
+	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{Subprotocols: []string{proto.RPCSubprotocol}, HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
 	require.NoError(t, err)
 	defer c.CloseNow()
 	if err = c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"session.new"}`)); err != nil {

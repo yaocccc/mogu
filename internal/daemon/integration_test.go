@@ -85,7 +85,10 @@ func (f fixture) connect(t testing.TB) *wire {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, f.url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer secret"}}})
+	c, _, err := websocket.Dial(ctx, f.url, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer secret"}},
+		Subprotocols: []string{proto.RPCSubprotocol},
+	})
 	require.NoError(t, err)
 	c.SetReadLimit(16 << 20)
 	t.Cleanup(func() { c.CloseNow() })
@@ -199,7 +202,7 @@ func gone(t *testing.T, pid int) {
 func stringify(v any) string { b, _ := json.Marshal(v); return string(b) }
 func TestAuthAndDispatch(t *testing.T) {
 	f := setup(t, 0)
-	_, resp, err := websocket.Dial(t.Context(), f.url+"?token=wrong", nil)
+	_, resp, err := websocket.Dial(t.Context(), f.url+"?token=wrong", &websocket.DialOptions{Subprotocols: []string{proto.RPCSubprotocol}})
 	require.Thatf(t, err != nil && resp.StatusCode == 401, "wrong token accepted: %v", err)
 	w := f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)

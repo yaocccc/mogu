@@ -16,7 +16,7 @@ import (
 // Accept requires the encrypted subprotocol and a proof of one of the supplied
 // credentials. The test server must not accept a credential in the upgrade.
 func Accept(w http.ResponseWriter, r *http.Request, credentials ...string) (*secure.Conn, error) {
-	if r.Header.Get("Authorization") != "" || r.Header.Get("Sec-WebSocket-Protocol") != proto.WSSubprotocol {
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Sec-WebSocket-Protocol") != proto.WSSubprotocol+","+proto.RPCSubprotocol {
 		http.Error(w, "unexpected upgrade", http.StatusBadRequest)
 		return nil, errors.New("unexpected upgrade")
 	}

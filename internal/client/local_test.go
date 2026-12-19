@@ -39,7 +39,10 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.Store(r.Header.Get("Authorization"))
 		path.Store(r.URL.Path)
-		c, err := websocket.Accept(w, r, nil)
+		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.rpc.v2" {
+			t.Error("unexpected local protocol offer")
+		}
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"mogu.rpc.v2"}})
 		if err != nil {
 			return
 		}
@@ -75,6 +78,29 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	}
 	_, err = DialLocal(ctx, public+"?token=x", "private", socket)
 	require.That(t, err != nil, "accepted a query in the public address")
+}
+
+func TestDialLocalRequiresRPCVersion(t *testing.T) {
+	for _, selected := range []string{"", "mogu.rpc.v1", "MOGU.RPC.V2"} {
+		socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if selected != "" {
+				w.Header().Set("Sec-WebSocket-Protocol", selected)
+			}
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			c.CloseNow()
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		c, err := DialLocal(ctx, "ws://localhost/ws", "private", socket)
+		if c != nil {
+			c.Close()
+		}
+		cancel()
+		require.Thatf(t, c == nil && err != nil && !errors.Is(err, context.DeadlineExceeded), "selected %q: %v", selected, err)
+	}
 }
 
 // An explicit address never receives the locally discovered credential, and

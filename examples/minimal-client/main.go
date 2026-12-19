@@ -7,9 +7,14 @@
 // "mogud --pair"); the daemon's private token is never accepted over TCP.
 // Every TCP connection uses the encrypted "mogu.noise.v1" transport (network
 // auth version 2): the credential is never sent in HTTP headers, and the JSON
-// protocol (version 1) runs inside Noise records. There is no plaintext
+// protocol (version 2) runs inside Noise records. There is no plaintext
 // fallback. Plain ws:// is still allowed only to a loopback address (an SSH
 // tunnel); use wss:// otherwise. Redirects and proxy settings are ignored.
+//
+// By default this only lists live sessions. To create a session and submit
+// once, set MOGU_ROUTE_ID (an available routeId from models.preview) and
+// MOGU_PROMPT. For read-only recovery set MOGU_OPERATION_ID to the printed
+// creation or submission ID instead; it takes precedence over send options.
 //
 //	MOGU_URL=wss://mogu.example.com/ws MOGU_TOKEN=mogu_dev_... go run ./examples/minimal-client
 package main
@@ -26,7 +31,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,9 +43,10 @@ import (
 
 // Encrypted transport (see "Network transport" in docs/protocol.md).
 const (
-	subprotocol   = "mogu.noise.v1" // the only subprotocol offered over TCP
-	noiseSize     = 32 + 16         // each handshake message: ephemeral key + empty payload tag
-	overhead      = 1 + 16          // encrypted more-flag byte + AEAD tag
+	subprotocol   = "mogu.noise.v1"
+	rpcProtocol   = "mogu.rpc.v2"
+	noiseSize     = 32 + 16 // each handshake message: ephemeral key + empty payload tag
+	overhead      = 1 + 16  // encrypted more-flag byte + AEAD tag
 	maxPart       = noise.MaxMsgLen - overhead
 	maxMessage    = 128 << 20 // snapshots and events can be large
 	maxCredential = 256
@@ -179,14 +184,8 @@ type frame struct {
 	Event string `json:"event,omitempty"`
 }
 
-// messenger moves whole JSON messages; secureConn is the network one.
-type messenger interface {
-	read(ctx context.Context) ([]byte, error)
-	write(ctx context.Context, data []byte) error
-}
-
 type conn struct {
-	m    messenger
+	m    *secureConn
 	next uint64
 }
 
@@ -297,7 +296,7 @@ func run() error {
 	// No credential in the upgrade request: it is proven inside Noise.
 	ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{
 		HTTPClient:   httpClient(loopback),
-		Subprotocols: []string{subprotocol},
+		Subprotocols: []string{subprotocol, rpcProtocol},
 	})
 	if err != nil {
 		return err
@@ -310,29 +309,39 @@ func run() error {
 	c := &conn{m: sc}
 
 	var info struct {
-		Version  string   `json:"version"`
-		Protocol int      `json:"protocol"`
-		Hostname string   `json:"hostname"`
-		Features []string `json:"features"`
+		Version    string `json:"version"`
+		Protocol   int    `json:"protocol"`
+		Hostname   string `json:"hostname"`
+		DefaultCwd string `json:"defaultCwd"`
 	}
 	if err := c.call(ctx, "daemon.info", struct{}{}, &info); err != nil {
 		return err
 	}
-	if info.Protocol != 1 {
+	if info.Protocol != 2 {
 		return fmt.Errorf("unsupported protocol %d", info.Protocol)
 	}
 	fmt.Printf("mogud %s on %s (protocol %d)\n", terminal(info.Version), terminal(info.Hostname), info.Protocol)
 
-	if err := inspectOperation(ctx, c, info.Features, os.Getenv("MOGU_OPERATION_ID")); err != nil {
-		return err
+	if id := os.Getenv("MOGU_OPERATION_ID"); id != "" {
+		var op receipt
+		if err := c.call(ctx, "operations.get", map[string]string{"operationId": id}, &op); err != nil {
+			return err
+		}
+		if err := op.show(id, ""); err != nil {
+			return err
+		}
+	} else if text := os.Getenv("MOGU_PROMPT"); text != "" {
+		if err := submit(ctx, c, info.DefaultCwd, os.Getenv("MOGU_ROUTE_ID"), text); err != nil {
+			return err
+		}
 	}
 
 	var live struct {
 		Sessions []struct {
-			Session string `json:"session"`
-			Title   string `json:"title"`
-			Status  string `json:"status"`
-			Cwd     string `json:"cwd"`
+			LogicalID string `json:"logicalId"`
+			Title     string `json:"title"`
+			Status    string `json:"status"`
+			Cwd       string `json:"cwd"`
 		} `json:"sessions"`
 	}
 	if err := c.call(ctx, "sessions.live", struct{}{}, &live); err != nil {
@@ -340,48 +349,79 @@ func run() error {
 	}
 	fmt.Printf("%d running session(s)\n", len(live.Sessions))
 	for _, s := range live.Sessions {
-		fmt.Printf("  %s  %-8s %s  (%s)\n", terminal(s.Session), terminal(s.Status), terminal(s.Title), terminal(s.Cwd))
+		fmt.Printf("  %s  %-8s %s  (%s)\n", terminal(s.LogicalID), terminal(s.Status), terminal(s.Title), terminal(s.Cwd))
 	}
 	return ws.Close(websocket.StatusNormalClosure, "")
 }
 
-// The optional lookup is read-only even after a timeout, disconnection or
-// not_found. Never infer non-delivery or generate a replacement operation ID.
-func inspectOperation(ctx context.Context, c *conn, offered []string, id string) error {
-	type features struct {
-		Features []string `json:"features"`
+// session.submit and operations.get return the same receipt. Even an
+// unknown outcome is not permission to send again.
+type receipt struct {
+	ID        string `json:"operationId"`
+	LogicalID string `json:"logicalId"`
+	State     string `json:"state"`
+	Reason    string `json:"reason"`
+}
+
+func (op receipt) show(id, logicalID string) error {
+	if op.ID != id || op.State == "" || logicalID != "" && op.LogicalID != logicalID {
+		return errors.New("invalid operation receipt")
 	}
-	want := features{}
-	for _, name := range []string{"logicalSessionsV1", "modelRoutesV1"} {
-		if !slices.Contains(offered, name) {
-			break // model routes depend on logical sessions
-		}
-		want.Features = append(want.Features, name)
+	fmt.Printf("Operation %q (logical session %q): %q reason=%q\n", op.ID, op.LogicalID, op.State, op.Reason)
+	return nil
+}
+
+// Print each ID before the write so even a lost reply can be looked up.
+// A persistent client should durably record these IDs before sending.
+func submit(ctx context.Context, c *conn, cwd, route, text string) error {
+	if route == "" || strings.TrimSpace(text) == "" {
+		return errors.New("sending requires MOGU_ROUTE_ID and a nonempty MOGU_PROMPT")
 	}
-	var enabled features
-	if len(want.Features) > 0 {
-		if err := c.call(ctx, "client.enableFeatures", want, &enabled); err != nil {
-			return err
-		}
+	creation := rand.Text()
+	fmt.Printf("Create: MOGU_OPERATION_ID=%s\n", creation)
+	type session struct {
+		Handle           string `json:"session"`
+		LogicalID        string `json:"logicalId"`
+		SelectedRoute    string `json:"selectedRoute"`
+		SelectionVersion uint64 `json:"selectionVersion"`
 	}
-	if id == "" {
-		return nil
+	var opened struct {
+		Session session `json:"session"`
 	}
-	if len(want.Features) != 2 || !slices.Contains(enabled.Features, "modelRoutesV1") || !slices.Contains(enabled.Features, "logicalSessionsV1") {
-		return errors.New("operation lookup not negotiated on this connection")
-	}
-	var op struct {
-		ID    string `json:"operationId"`
-		State string `json:"state"`
-	}
-	if err := c.call(ctx, "operations.get", map[string]string{"operationId": id}, &op); err != nil {
+	if err := c.call(ctx, "session.new", map[string]string{
+		"creationId": creation, "routeId": route, "cwd": cwd,
+	}, &opened); err != nil {
 		return err
 	}
-	if op.ID != id || op.State == "" {
-		return errors.New("invalid operation response")
+	s := opened.Session
+	if s.Handle == "" || s.LogicalID == "" {
+		return errors.New("missing session identity")
 	}
-	fmt.Printf("Operation %q: %q (no send attempted)\n", op.ID, op.State)
-	return nil
+
+	// The handle is for this daemon connection; use logicalId for recovery.
+	var snapshot struct {
+		Meta session `json:"meta"`
+	}
+	if err := c.call(ctx, "session.subscribe", map[string]any{
+		"session": s.Handle, "maxBytes": 1 << 20,
+	}, &snapshot); err != nil {
+		return err
+	}
+	m := snapshot.Meta
+	if m.Handle != s.Handle || m.LogicalID != s.LogicalID || m.SelectedRoute != route {
+		return errors.New("session or route changed before submission")
+	}
+
+	id := rand.Text()
+	fmt.Printf("Submit: MOGU_OPERATION_ID=%s (logical session %q)\n", id, s.LogicalID)
+	var op receipt
+	if err := c.call(ctx, "session.submit", map[string]any{
+		"session": s.Handle, "operationId": id, "routeId": route,
+		"expectedSelectionVersion": m.SelectionVersion, "intent": "next", "text": text,
+	}, &op); err != nil {
+		return err
+	}
+	return op.show(id, s.LogicalID)
 }
 
 func main() {

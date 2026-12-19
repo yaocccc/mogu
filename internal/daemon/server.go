@@ -254,8 +254,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case proto.WSPath, proto.PairPath:
 		// Never accept a credential in the upgrade, including alongside a
 		// valid protocol offer. A single, exact match prevents downgrade.
-		offers := r.Header.Values("Sec-WebSocket-Protocol")
-		if len(offers) != 1 || strings.TrimSpace(offers[0]) != proto.WSSubprotocol ||
+		want := []string{proto.WSSubprotocol}
+		if r.URL.Path == proto.WSPath {
+			want = append(want, proto.RPCSubprotocol)
+		}
+		if !offersExactly(r, want...) ||
 			len(r.Header.Values("Authorization")) != 0 || r.URL.RawQuery != "" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -264,6 +267,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// Require one header with the ordered, case-sensitive protocol tokens.
+func offersExactly(r *http.Request, want ...string) bool {
+	values := r.Header.Values("Sec-WebSocket-Protocol")
+	if len(values) != 1 {
+		return false
+	}
+	offers := strings.SplitN(values[0], ",", len(want)+1)
+	if len(offers) != len(want) {
+		return false
+	}
+	for i, token := range offers {
+		if strings.Trim(token, " \t") != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func writeHealth(w http.ResponseWriter) {
@@ -298,7 +319,7 @@ func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request, local bool)
 
 	// LocalHandler checked the master token and refused browser origins.
 	if local {
-		c, err := websocket.Accept(w, r, nil)
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{proto.RPCSubprotocol}})
 		if err != nil {
 			return
 		}
