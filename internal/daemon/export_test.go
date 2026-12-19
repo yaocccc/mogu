@@ -32,6 +32,20 @@ func (s *Server) ContextStatsIdle(id string) bool {
 	return ok && idle
 }
 
+// SessionRefreshIdle observes settlement without triggering another read.
+// Live rows can already have the final count before verified history takes over.
+func (s *Server) SessionRefreshIdle(id string) bool {
+	h := s.lookupHandle(id)
+	if h == nil {
+		return false
+	}
+	idle, ok := askActor(s.ctx, h, func() bool {
+		return h.refreshing == 0 && !h.refreshAgain && h.ctxStats.client == nil && !h.ctxStats.pending &&
+			!h.routes.reading && h.piRoutePending == 0
+	})
+	return ok && idle
+}
+
 // HoldWriterCleanup simulates an unresolved local writer shutdown. Until
 // the key is known, blockedRouteWriter fences the entire backend instance.
 func HoldWriterCleanup(t *testing.T, s *Server, instance string) func() {

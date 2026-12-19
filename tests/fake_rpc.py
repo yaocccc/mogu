@@ -651,7 +651,8 @@ try:
             queue_approved.clear()
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
-            emit({'type': 'message_end', 'message': user['message']})
+            if c['message'] != '/controller-hold' or os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
+                emit({'type': 'message_end', 'message': user['message']})
             data = {'disposition': 'started' if c['message'] == '/controller-hold' else 'handled'}
         elif typ == 'prompt' and held_turn and c.get('streamingBehavior') in ('steer', 'followUp'):
             queue = native_followup if c['streamingBehavior'] == 'followUp' else native_steering
