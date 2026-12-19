@@ -63,7 +63,12 @@ for (const [name, config] of [
       })
       ws.on('framereceived', f => { if (JSON.parse(f.payload).data?.windowReset) resets++ })
     } })
-    t.after(() => context.close())
+    // All three pages share a daemon. Closing a page leaves its held turn
+    // running, so the next page would also subscribe to that session.
+    let cleanupTurn
+    t.after(async () => {
+      try { await cleanupTurn?.() } finally { await context.close() }
+    })
     page.setDefaultTimeout(10000)
     await watchHeader(page)
     await page.getByTestId('model-button').click()
@@ -72,6 +77,13 @@ for (const [name, config] of [
     await send(page, `begin ${name}`)
     const transcript = page.getByTestId('transcript')
     const stop = page.getByTestId('stop')
+    const interrupt = async () => {
+      cleanupTurn = undefined // never retry a Stop whose outcome is unknown
+      await stop.click()
+      await stop.waitFor({ state: 'hidden' })
+      await transcript.getByText('interrupted', { exact: true }).waitFor()
+    }
+    cleanupTurn = interrupt
     const latest = transcript.getByText(`progress ${config.liveProgress - 1}`, { exact: true })
     const checkSteer = async (text, index) => {
       await inView(transcript.locator('[data-role="user"]').getByText(text, { exact: true }))
@@ -101,9 +113,7 @@ for (const [name, config] of [
     if (config.liveBurst) assert.ok(sockets.size === 1 || sockets.size === 2)
     else assert.equal(sockets.size, reload ? 2 : 1)
     const live = subscribes
-    await stop.click()
-    await stop.waitFor({ state: 'hidden' })
-    await transcript.getByText('interrupted', { exact: true }).waitFor()
+    await interrupt()
     const actions = journal().slice(before).filter(x => x.action.startsWith('turn/'))
     assert.deepEqual(actions.map(x => x.action), ['turn/start', 'turn/steer', ...(reload ? ['turn/steer'] : []), 'turn/interrupt'])
     assert.equal(new Set(actions.map(x => x.turn)).size, 1)
