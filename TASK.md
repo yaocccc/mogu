@@ -239,6 +239,10 @@
 
 ## 其他问题
 
+- 第 2 项候选 7652095：final2 普通 20/20（115.755 s）、竞态 20/20（176.212 s）。完整门槛 2，14:28:53–14:32:26，`MOGU_CPUS=8 make verify` 退出 2，/tmp/mogu-verify-rlolrrx7；竞态 50 个执行单元、文档、Web 单测通过。上轮 Go 故障全部通过，普通测试本轮仅 TestRoutedPiFork :148 报 identity_pending，浏览器 105/108。
+  - fork2-*：7652095 与 4da8ae0 各单跑 `go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestRoutedPiFork$'`，两端两组均失败 0/20。按回归处理。操作完成和出现用户消息并不证明分叉所需身份已确认。隔离副本将首次提示后的 get_entries 应答异步暂扣 500 ms，forkfix2-red2 复现 identity_pending，原 8 秒预算内追加公开 availability=available 前提后 forkfix2-green2 通过；未改协议、生产、超时或重试，两个 fork 测试普通/竞态回验通过。
+  - codex-live 同样三项计数在完整门槛中第二次失败。browser2-* 按下方相同单文件命令各 5 轮，7652095 三项均失败 0/5，4da8ae0 前两例 0/5、burst 1/5（:82 末行未跟随，非 :100 计数）。计数故障单跑仍无法复现；末行问题属于基线不稳。首例额外连接后在 stop 之前失败，同一 spec 的后两例可能还会自动订阅此前未停止的忙碌会话。计数符合这一解释，但没有逐帧身份和断连原因证据，不作定论；不改 Web、Codex、并发、断言、超时或停止规则。
+
 - 第 2 项候选 bf8ea00：d32c3ba 修正采样后 final1 普通 20/20（115.951 s）、竞态 20/20（176.744 s）。完整门槛 1，14:05:14–14:08:58，`MOGU_CPUS=8 make verify` 退出 2，/tmp/mogu-verify-3_iyn0gx；文档及 Web 单测通过，Go 两种模式退出 2、浏览器退出 1。下列为全部失败及归因。
   - TestDependencyDirection 普通和竞态失败，明确回归：新 driver 通过展示契约让原生回放间接依赖 view。archfix1-red、archfix2-red→archfix2-targeted。478ea78 将上下文契约和过滤函数原样移至 driver/contextdata；收紧 native 白名单至此叶包，该包不准依赖任何模块内包，未放宽原隔离。
   - TestPluginSessionSecondaryPiWire 两种模式、TestPluginSessionRoutedPiWire 普通失败。g1-版本-场景-模式：两例单独 `go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestPluginSession场景PiWire$'`，4da8ae0 均失败 0/20；bf8ea00 前例两种均 20/20 失败，后例均失败 0/20。两例按回归处理。前例依赖尚未显示的用户行，后例首次观察到插件前后日志从 [1 51] 到 [1 53]；plugfix1-gated-red3 证明在插件执行前后台 get_session_stats 的请求和应答就可占用这两行。b52f020 以专用静默夹具保留原无实时块场景，读取前同步后台刷新和历史证明，不放宽原计数、日志等值、隐私、冷热与上下文断言。受控回验 plugfix1-{gated,history-gated,stats-gated}-green 通过，普通及竞态各 20 轮通过。
