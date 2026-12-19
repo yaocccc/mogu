@@ -45,6 +45,28 @@ function view(items: Item[], readonly = true) {
 const XSS = '<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1)) <a href="javascript:alert(2)">y</a>'
 
 describe('TranscriptView', () => {
+  it('does not let a tail update override the restored reading position on session switch', async () => {
+    const items: Item[] = [{ id: 'a', role: 'user', text: 'First session' }]
+    const w = view(items)
+    const box = w.get('[data-testid="transcript"]')
+    const el = box.element as HTMLElement
+    Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { value: 1000 } })
+    await box.trigger('wheel', { deltaY: -200 })
+    el.scrollTop = 300
+    await box.trigger('scroll')
+    expect(w.find('[data-testid="latest"]').exists()).toBe(true)
+
+    await w.setProps({ session: 'other', items: [{ id: 'b', role: 'user', text: 'Other session' }] })
+    await nextTick() // restore after rendering the new rows
+    await nextTick() // render the resulting Latest state
+    expect(w.find('[data-testid="latest"]').exists()).toBe(false)
+    await w.setProps({ session: '', items })
+    await nextTick()
+    await nextTick()
+    expect(el.scrollTop).toBe(300)
+    expect(w.find('[data-testid="latest"]').exists()).toBe(true)
+  })
+
   it('keeps following after an early resize without a reader gesture', async () => {
     const w = view([])
     const box = w.get('[data-testid="transcript"]')

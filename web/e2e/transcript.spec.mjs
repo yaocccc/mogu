@@ -398,6 +398,103 @@ for (const touch of [false, true]) {
   })
 }
 
+test('a bounded resubscription follows layout growth but respects a reader moving during sync', async () => {
+  let subscriptions = 0
+  const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {
+    onSocket: ws => ws.on('framesent', ({ payload }) => {
+      if (JSON.parse(payload).method === 'session.subscribe') subscriptions++
+    }),
+  })
+  try {
+    await send(page, 'Window replacement fixture')
+    await page.getByText('Fixture prompt completed').first().waitFor()
+    // Release real subscription replies inside the browser so layout and
+    // snapshot installation can happen before the next ResizeObserver delivery.
+    await page.addInitScript(() => {
+      let snapshot, start = 0
+      const row = i => ({ id: 'line-' + i, role: 'user', text: 'Line ' + i })
+      window.__onRPCSocket = push => {
+        window.resetWindow = () => push({ event: 'session.patch', data: {
+          session: snapshot.meta.session, revision: ++snapshot.revision, windowReset: true,
+        } })
+        window.appendLine = () => push({ event: 'session.patch', data: {
+          session: snapshot.meta.session, revision: ++snapshot.revision, items: { start, items: [row(start++)] },
+        } })
+      }
+      window.__routeRPC = async (_, direction, payload) => {
+        if (direction !== 'response') return
+        const f = JSON.parse(payload)
+        if (!f.result?.meta || !Array.isArray(f.result.items)) return
+        if (snapshot) await new Promise(resolve => { window.releaseWindow = resolve })
+        snapshot ??= f.result
+        snapshot.itemBase = start ? start - 40 : 0
+        start = snapshot.itemBase + 44
+        snapshot.items = Array.from({ length: 44 }, (_, i) => row(snapshot.itemBase + i))
+        return JSON.stringify({ id: f.id, result: snapshot })
+      }
+    })
+    await page.reload()
+    const transcript = page.getByTestId('transcript')
+    const latest = page.getByTestId('latest')
+    const line = i => transcript.locator(`[data-id="line-${i}"]`)
+    const inView = async i => {
+      await line(i).waitFor()
+      await poll(() => line(i).evaluate(row => {
+        const port = row.closest('[data-testid="transcript"]').getBoundingClientRect()
+        const box = row.getBoundingClientRect()
+        return box.top >= port.top && box.bottom <= port.bottom
+      }), 3000, `line ${i} outside the transcript viewport`)
+    }
+    async function reset() {
+      await page.evaluate(() => { delete window.releaseWindow; window.resetWindow() })
+      await page.waitForFunction(() => !!window.releaseWindow)
+    }
+    await inView(43)
+    await reset()
+    const gap = await transcript.evaluate(el => {
+      el.firstElementChild.style.paddingBottom = '64px'
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+      window.releaseWindow()
+      return distance
+    })
+    assert.ok(gap > 24, `expected transient content growth, got ${gap}px`)
+    await inView(47)
+    await latest.waitFor({ state: 'hidden' })
+
+    await reset()
+    await transcript.hover()
+    await page.mouse.wheel(0, -520)
+    await latest.waitFor()
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="transcript"]')
+      return el.scrollHeight - el.scrollTop - el.clientHeight >= 518
+    })
+    const { id, y } = await transcript.evaluate(el => {
+      const port = el.getBoundingClientRect()
+      const row = [...el.querySelectorAll('[data-role="user"]')].find(node => {
+        const box = node.getBoundingClientRect()
+        return box.top >= port.top && box.bottom <= port.bottom && box.height > 0
+      })
+      return { id: row.dataset.id, y: row.getBoundingClientRect().top }
+    })
+    const reading = transcript.locator(`[data-id="${id}"]`)
+    for (const last of [51, 55]) {
+      await page.evaluate(() => window.releaseWindow())
+      await line(last).waitFor()
+      assert.ok(Math.abs((await reading.boundingBox()).y - y) < 4, 'replacement moved the reading line')
+      assert.ok(await latest.isVisible())
+      if (last === 51) await reset() // already reading before this request
+    }
+    await latest.click()
+    await inView(55)
+    await page.evaluate(() => window.appendLine())
+    await inView(56)
+    await latest.waitFor({ state: 'hidden' })
+    assert.equal(subscriptions, 5) // initial send, reload and three resets
+    assert.deepEqual(errors, [])
+  } finally { await context.close() }
+})
+
 test('appending live rows preserves each scroll step before and after scroll events', async () => {
   let armed = false, stream
   const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {

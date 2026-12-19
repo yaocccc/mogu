@@ -200,6 +200,17 @@ let observer: ResizeObserver | undefined
 const positions = new Map<string, { top: number; following: boolean }>()
 const viewKey = computed(() => (props.readonly ? 'readonly:' + props.session : (tab.value?.id ?? props.session)))
 
+// The same scrollport can be reused for another tab or a new session.
+function afterRender(scroll: () => void) {
+  const key = viewKey.value
+  const session = props.session
+  nextTick(() => {
+    if (key === viewKey.value && session === props.session) scroll()
+  })
+}
+function followAfterRender() {
+  afterRender(() => { if (following.value) toBottom() })
+}
 function distance(el: HTMLElement): number {
   return el.scrollHeight - el.scrollTop - el.clientHeight
 }
@@ -337,7 +348,7 @@ watch(
 )
 watch(
   () => ui.showThinking,
-  () => nextTick(() => (following.value ? toBottom() : restore())),
+  () => afterRender(() => (following.value ? toBottom() : restore())),
   { flush: 'post' },
 )
 
@@ -403,7 +414,7 @@ watch(
   { flush: 'pre' },
 )
 watch(viewKey, (key) =>
-  nextTick(() => {
+  afterRender(() => {
     const saved = positions.get(key)
     const el = scroller.value
     unseen.value = false
@@ -419,11 +430,10 @@ watch(() => tab.value?.snapshot, (next, prev) => {
   const el = scroller.value
   if (!el || !next || !prev || next.meta.session !== prev.meta.session || next.items === prev.items ||
       (next.revision !== prev.revision && next.itemBase === prev.itemBase)) return
-  if (following.value && distance(el) < 24) { nextTick(() => { if (following.value) toBottom() }); return }
-  const key = viewKey.value
+  // Layout can grow before ResizeObserver runs. A gap isn't a scroll gesture.
+  if (following.value) return followAfterRender()
   const height = el.scrollHeight
   const top = el.scrollTop
-  following.value = false
   snapshot()
   const saved = anchor
   // Materializing an assistant stub can merge adjacent turns and remount
@@ -431,8 +441,8 @@ watch(() => tab.value?.snapshot, (next, prev) => {
   const part = saved?.el.closest<HTMLElement>('[data-history-part]') ?? saved?.el.querySelector<HTMLElement>('[data-history-part]')
   const partKey = part?.dataset.historyPart
   const partTop = part?.getBoundingClientRect().top ?? 0
-  nextTick(() => {
-    if (key !== viewKey.value || !el.isConnected || following.value) return
+  afterRender(() => {
+    if (!el.isConnected || following.value) return
     // Prepending may merge the first assistant turn and replace its DOM.
     if (saved?.el.isConnected) { anchor = saved; restore() }
     else {
@@ -447,7 +457,7 @@ watch(() => tab.value?.snapshot, (next, prev) => {
 // A routed send moves its pending text into the operation ledger in the same
 // tick. Observe the transition synchronously, but scroll after DOM updates.
 watch(pending, (text, old) => {
-  if (text && !old) nextTick(() => toBottom())
+  if (text && !old) afterRender(() => toBottom())
 }, { flush: 'sync' })
 
 // New output: follow it, or mark it as unseen.
@@ -460,7 +470,7 @@ watch(
   tail,
   (next, prev) => {
     if (prev && next.every((v, i) => v === prev[i])) return
-    if (following.value) nextTick(() => toBottom())
+    if (following.value) followAfterRender()
     else unseen.value = true
   },
   { flush: 'post' },
