@@ -113,7 +113,11 @@ func TestCodexToPiTransferWire(t *testing.T) {
 	w.call(proto.MethodSessionSubmit, localInput(m, cr, "source-turn", history), &op)
 	require.That(t, op.State == "accepted" || op.State == "completed", op)
 	w.waitCompleted(t, &op, "source-turn", 5*time.Second, "source settled")
-	before := w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool { return len(s.Items) == 2 })
+	// Both streamed items can precede the native history projection.
+	before := w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Items) == 2 && s.Meta.MessageCount == 2 &&
+			s.Items[0].MessageIndex == 1 && s.Items[1].MessageIndex == 2
+	})
 	first := localInput(m, pr, "switch", "first transfer")
 	id := w.send(proto.MethodSessionSubmit, first)
 	waitFor(t, 5*time.Second, "Pi reached write before ACK", func() bool { _, err := os.Stat(filepath.Join(cfg.Cwd, "pi-before-ack")); return err == nil })
