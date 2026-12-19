@@ -45,14 +45,35 @@ func (p *parityRun) requirePayload(raw json.RawMessage, expected string) {
 	require.That(p.t, reflect.DeepEqual(got, want), got, want)
 }
 
+func (p *parityRun) streamRows(s proto.Snapshot, want ...view.Item) {
+	p.t.Helper()
+	p.liveRows(s, want...)
+	m := s.Meta
+	messages := want[len(want)-1].MessageIndex
+	if m.Title != "/controller-hold" || m.MessageCount != messages {
+		p.t.Errorf("live title/count = %q/%d, want /controller-hold/%d", m.Title, m.MessageCount, messages)
+	}
+	w := m.Working
+	if !m.Busy || m.Status != proto.StatusWorking || !w.Present || !w.Active || w.Turn != messages-1 ||
+		m.WorkingStartedAt <= 0 || w.Started.UnixMilli() != m.WorkingStartedAt {
+		p.t.Errorf("live run: busy=%t status=%s started=%d working=%+v", m.Busy, m.Status, m.WorkingStartedAt, w)
+	}
+	stats := m.Stats
+	if stats.Input != 120 || stats.Output != 80 || stats.Total != 200 || !stats.HasCost || stats.Cost != .125 ||
+		stats.ContextWindow != 200000 || stats.ContextTokens == nil || *stats.ContextTokens != 200 ||
+		stats.ContextPercent == nil || *stats.ContextPercent != .1 {
+		p.t.Errorf("live fixture stats: %s", stringify(stats))
+	}
+}
+
 func (p *parityRun) stream() {
 	p.hold()
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"First"}}`)
 	text := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Text: "First"}
-	p.liveRows(p.check("first delta", parityText("First")), text)
+	p.streamRows(p.check("first delta", parityText("First")), text)
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" and second"}}`)
 	text.Text = "First and second"
-	p.liveRows(p.check("second delta", parityText("First and second")), text)
+	p.streamRows(p.check("second delta", parityText("First and second")), text)
 	// Isolate a single append: compare its wire shape as well as its effect.
 	require.That(p.t, len(p.changes) == 1, p.changes)
 	p.note("patch:append", p.changes[0])
@@ -63,7 +84,7 @@ func (p *parityRun) stream() {
 	second := p.check("thinking", parityText("First and second!"))
 	text.Text = "First and second!"
 	thought := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Thinking: "Consider the target"}
-	p.liveRows(second, text, thought)
+	p.streamRows(second, text, thought)
 	hasThought := func(i view.Item) bool { return i.Thinking == "Consider the target" }
 	p.note("view:thought", slices.ContainsFunc(second.Items, hasThought))
 
@@ -77,7 +98,7 @@ func (p *parityRun) stream() {
 	p.note("view:preview", shown)
 	text.Text = "First and second!."
 	writer := view.Item{Role: "tool", MessageIndex: 2, ToolID: "write-1", ToolName: "write", Running: true, EstimatedTokens: 9}
-	p.liveRows(partial, text, thought, writer)
+	p.streamRows(partial, text, thought, writer)
 	require.That(p.t, shown, partial.Items)
 	p.requirePayload(preview.Arguments, `{"path":"a.txt","content":"first"}`)
 
@@ -100,7 +121,7 @@ func (p *parityRun) stream() {
 	writer.HasResult, writer.Text, writer.EstimatedTokens = true, "Writing a.txt", 14
 	reader := view.Item{Role: "tool", MessageIndex: 2, ToolID: "read-1", ToolName: "read", Running: true, EstimatedTokens: 6}
 	checking := view.Item{Role: "assistant", MessageIndex: 3, Running: true, Text: "Checking"}
-	p.liveRows(progress, text, thought, writer, reader, checking)
+	p.streamRows(progress, text, thought, writer, reader, checking)
 	p.requirePayload(w.Arguments, args)
 	p.requirePayload(progress.Items[4].Arguments, `{"path":"missing.txt"}`)
 
@@ -122,7 +143,7 @@ func (p *parityRun) stream() {
 	p.note("view:result", []string{w.Text, r.Text})
 	writer.Running, writer.Text, writer.EstimatedTokens = false, "Wrote a.txt", 13
 	reader.Running, reader.HasResult, reader.Error, reader.Text, reader.EstimatedTokens = false, true, true, "Missing file", 9
-	p.liveRows(results, text, thought, writer, reader, checking)
+	p.streamRows(results, text, thought, writer, reader, checking)
 	p.requirePayload(w.Arguments, args)
 	p.requirePayload(r.Arguments, `{"path":"missing.txt"}`)
 
@@ -134,7 +155,7 @@ func (p *parityRun) stream() {
 	)
 	p.awaitOp("run", "completed")
 	final := p.check("persisted tool results", func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Checking complete" })
+		return p.historyReady(s, 1, 5, "live-1/0") && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Checking complete" })
 	})
 	w, _ = toolItem(final.Items, "write")
 	r, _ = toolItem(final.Items, "read")
@@ -186,7 +207,7 @@ func (p *parityRun) workers() {
 	)
 	p.awaitOp("run", "completed")
 	final := p.check("worker task recorded", func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
+		return p.historyReady(s, 1, 4, "live-1/0") && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
 	})
 	item := parent(final)
 	require.That(p.t, len(final.Items) == 3 && item.Text == "Cards inspected" && !item.Error, final.Items)

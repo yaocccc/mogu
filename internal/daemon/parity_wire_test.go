@@ -278,15 +278,35 @@ func (p *parityRun) emit(lines ...string) {
 	p.control(p.t, p.piControlRef(p.t), lines...)
 }
 
+// Busy and the final message ordinal can both settle before readback. The
+// fixture's user row then has a native cursor on the controller path; direct
+// keeps its live alias (numbered from scratch after reopening).
+func (p *parityRun) historyReady(s proto.Snapshot, user, last int, liveID string) bool {
+	if s.Meta.Busy || len(s.Items) < user || s.Items[len(s.Items)-1].MessageIndex != last {
+		return false
+	}
+	wantID := liveID
+	if p.owner.ID != p.cfg.BackendConfigs[0].ID {
+		wantID = fmt.Sprintf("e%d/0", user-1)
+	}
+	u := s.Items[user-1]
+	return u.Role == "user" && u.MessageIndex == user && u.ID == wantID
+}
+
 func (p *parityRun) turn(id, text string) proto.Snapshot {
+	p.t.Helper()
+	return p.turnAt(id, text, 1, "live-1/0")
+}
+
+func (p *parityRun) turnAt(id, text string, user int, liveID string) proto.Snapshot {
 	p.t.Helper()
 	op, err := p.submit(id, "next", text)
 	require.That(p.t, err == nil && op.State == "accepted", err, op)
 	p.awaitOp(id, "completed")
 	return p.check(id, func(s proto.Snapshot) bool {
 		n := len(s.Items)
-		return !s.Meta.Busy && n >= 2 && s.Items[n-2].Text == text &&
-			s.Items[n-1].Text == "Fixture prompt completed" && s.Items[n-1].MessageIndex > 0
+		return p.historyReady(s, user, user+1, liveID) && n >= 2 &&
+			s.Items[n-2].Text == text && s.Items[n-1].Text == "Fixture prompt completed"
 	})
 }
 
@@ -342,7 +362,7 @@ func (p *parityRun) compact() {
 	started := p.check("compressing", parityText("compressing"))
 	p.emit(`{"type":"compaction_end"}`, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"compressed"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
-	ended := p.check("compressed", controlSettled(4))
+	ended := p.check("compressed", p.controlSettled(3, 4, "live-3/0"))
 	if !started.Meta.Compacting || ended.Meta.Compacting {
 		p.t.Errorf("compacting: got %t -> %t, want true -> false", started.Meta.Compacting, ended.Meta.Compacting)
 	}

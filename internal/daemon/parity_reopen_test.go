@@ -34,7 +34,7 @@ func (p *parityRun) reopen() {
 	require.That(p.t, cold.Meta.LogicalID == id && len(cold.Items) == 2 &&
 		cold.Items[0].Text == "before close" && cold.Items[1].Text == "Fixture prompt completed", "lost saved turn")
 
-	after := p.turn("after", "after reopen")
+	after := p.turnAt("after", "after reopen", 3, "live-1/0")
 	require.That(p.t, after.Meta.LogicalID == id && len(after.Items) == 4 &&
 		after.Items[0].Text == cold.Items[0].Text && after.Items[1].Text == cold.Items[1].Text &&
 		after.Items[2].Text == "after reopen" && after.Items[3].Text == "Fixture prompt completed", "resume did not append one turn")
@@ -75,7 +75,7 @@ func (p *parityRun) history() {
 	// Each prompt fits the small window on its own, but the two cannot fit together.
 	first, second := strings.Repeat("a", 1500), strings.Repeat("b", 1500)
 	p.turn("older", first)
-	full := p.turn("newer", second)
+	full := p.turnAt("newer", second, 3, "live-3/0")
 	require.That(p.t, full.ItemBase == 0 && len(full.Items) == 4 &&
 		full.Items[0].Text == first && full.Items[1].Text == "Fixture prompt completed" &&
 		full.Items[2].Text == second && full.Items[3].Text == "Fixture prompt completed", "expected two ordered turns")

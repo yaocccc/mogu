@@ -11,10 +11,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The operation can settle before history readback replaces the streaming row.
-func controlSettled(messages int) func(proto.Snapshot) bool {
+func (p *parityRun) controlSettled(user, messages int, liveID string) func(proto.Snapshot) bool {
 	return func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && len(s.Items) >= messages && s.Items[len(s.Items)-1].MessageIndex > 0
+		return len(s.Items) >= messages && p.historyReady(s, user, messages, liveID)
 	}
 }
 
@@ -57,7 +56,7 @@ func (p *parityRun) queues() {
 	for _, id := range []string{"steer", "followUp"} {
 		p.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, nil)
 	}
-	p.check("queues settled", controlSettled(2))
+	p.check("queues settled", p.controlSettled(1, 2, "live-1/0"))
 }
 
 func (p *parityRun) abort() {
@@ -71,7 +70,7 @@ func (p *parityRun) abort() {
 	p.awaitOp("run", "failed")
 	var later proto.OperationStatus
 	err = p.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"}, &later)
-	settled := p.check("abort settled", controlSettled(1)).Meta
+	settled := p.check("abort settled", p.controlSettled(1, 1, "live-1/0")).Meta
 	_, prompts := p.piCalls(p.t)
 	require.That(p.t, slices.Equal(prompts, []string{"/controller-hold"}), prompts)
 	require.That(p.t, err == nil && later.OperationID == "later" && later.State == "queued", err, later)
@@ -94,6 +93,9 @@ func (p *parityRun) failure() {
 		}
 		return false
 	})
+	if !live.Meta.QueuePaused {
+		p.t.Error("queue not paused on live failure before agent_end")
+	}
 	if !slices.ContainsFunc(live.Items, func(i view.Item) bool {
 		return i.Role == "assistant" && i.Text == "Partial reply" && i.Error
 	}) {
@@ -106,7 +108,7 @@ func (p *parityRun) failure() {
 	}
 	p.emit(`{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "failed")
-	p.check("failure settled", controlSettled(2))
+	p.check("failure settled", p.controlSettled(1, 2, "live-1/0"))
 }
 
 func (p *parityRun) dialogs() {
@@ -128,7 +130,7 @@ func (p *parityRun) dialogs() {
 	require.That(p.t, err == nil, err)
 	p.emit(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Dialogs complete"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
-	p.check("dialogs settled", controlSettled(2))
+	p.check("dialogs settled", p.controlSettled(1, 2, "live-1/0"))
 	answers := p.journal("extension_ui_response")
 	require.That(p.t, len(answers) == 2 && answers[0]["id"] == "approval" && answers[0]["confirmed"] == true &&
 		answers[1]["id"] == "name" && answers[1]["value"] == "Ada", answers)
