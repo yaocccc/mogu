@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/contextdata"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -16,7 +16,7 @@ func prompt(id, body string) Entry {
 	return Entry{ID: id, Type: "message", Role: "system", Message: json.RawMessage(body)}
 }
 
-func replay(path []Entry) *driver.ContextBreakdown {
+func replay(path []Entry) *contextdata.ContextBreakdown {
 	got, _ := ReplayPrefix(path)
 	return got
 }

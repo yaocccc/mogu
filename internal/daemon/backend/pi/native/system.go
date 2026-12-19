@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/contextdata"
 )
 
 // Keep only lengths and the current public declarations during replay.
@@ -19,12 +19,12 @@ type system struct {
 	seen     bool
 	body     int
 	sections map[string]int
-	tools    map[string]driver.ContextTool
+	tools    map[string]contextdata.ContextTool
 }
 
 // Count the complete declaration, but decode only the two public fields.
 // In particular, do not keep a copy of the parameter schema.
-type declaration driver.ContextTool
+type declaration contextdata.ContextTool
 
 func (t *declaration) UnmarshalJSON(raw []byte) error {
 	var v struct{ Name, Description string }
@@ -158,7 +158,7 @@ func (s *system) apply(raw json.RawMessage) bool {
 	}
 	if s.sections == nil {
 		s.sections = make(map[string]int)
-		s.tools = make(map[string]driver.ContextTool)
+		s.tools = make(map[string]contextdata.ContextTool)
 	}
 	if len(delta.content) > 0 && string(delta.content) != "null" {
 		c := content(delta.content)
@@ -184,7 +184,7 @@ func (s *system) apply(raw json.RawMessage) bool {
 		delete(s.tools, name)
 	}
 	for _, t := range delta.added {
-		s.tools[t.Name] = driver.ContextTool(t)
+		s.tools[t.Name] = contextdata.ContextTool(t)
 		if len(s.tools) > maxEntries {
 			return false
 		}
@@ -210,7 +210,7 @@ func (s *system) finish(out *breakdown) {
 	for _, name := range slices.Sorted(maps.Keys(s.tools)) {
 		t := s.tools[name]
 		out.Categories["tools"] += t.Tokens
-		if len(out.Tools) >= 64 || len(name) > 128 || !identifier.MatchString(name) || driver.PrivateText(name) {
+		if len(out.Tools) >= 64 || len(name) > 128 || !identifier.MatchString(name) || contextdata.PrivateText(name) {
 			out.Partial = true
 			continue
 		}
@@ -232,7 +232,7 @@ func description(s string) string {
 	}
 	// Fold only ordinary line breaks and tabs; other controls stay unsafe.
 	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
-	if driver.PrivateText(s) {
+	if contextdata.PrivateText(s) {
 		return ""
 	}
 	// Check again after folding Unicode spaces such as U+00A0, which can
@@ -245,7 +245,7 @@ func description(s string) string {
 		}
 	}
 	// Check the full declaration before clipping; never expose half a secret.
-	if pathChar.MatchString(strings.Join(words, " ")) || driver.PrivateText(s) {
+	if pathChar.MatchString(strings.Join(words, " ")) || contextdata.PrivateText(s) {
 		return ""
 	}
 	if len(s) > 512 {

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"unicode/utf16"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/contextdata"
 )
 
 // Fields are optional entry-level data, discarded after snapshot preparation.
@@ -124,7 +124,7 @@ func retained(path []Entry) (start, checkpoint int, partial bool) {
 // transcript. It distinguishes an authenticated path with no effective system
 // declaration (nil, true) from a failed replay. Only this replay knows which
 // declarations survived the last compaction.
-func ReplayPrefix(path []Entry) (*driver.ContextBreakdown, bool) {
+func ReplayPrefix(path []Entry) (*contextdata.ContextBreakdown, bool) {
 	out := &breakdown{}
 	out.Categories = make(map[string]int)
 	start, checkpoint, partial := retained(path)
@@ -199,7 +199,7 @@ func ReplayPrefix(path []Entry) (*driver.ContextBreakdown, bool) {
 	return &out.ContextBreakdown, true
 }
 
-type breakdown struct{ driver.ContextBreakdown }
+type breakdown struct{ contextdata.ContextBreakdown }
 
 func (d *breakdown) add(category string, n int) {
 	if n > 0 {
