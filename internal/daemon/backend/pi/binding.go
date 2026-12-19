@@ -166,6 +166,7 @@ func (b *binding) Close() error {
 	return safeBindingError(err)
 }
 func (b *binding) pump(initial []stagedEvent, events *runEvents) {
+	events.pumping = true
 	defer close(b.joined)
 	defer close(b.events)
 	defer b.dialogs.clear()
@@ -282,7 +283,9 @@ type runEvents struct {
 	failed, active bool
 	outcome        driver.TurnOutcome
 	run, item      uint64
-	text           strings.Builder
+	live           liveRun
+	pumping        bool
+	stagedBytes    int
 }
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
@@ -297,100 +300,111 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 		return driver.Event{}, false, raw.Err
 	}
 	e, ok := run.translate(raw.Data)
+	if ok && !run.pumping {
+		// initialState budgets the input and legacy text. Include cumulative
+		// frames too: even tiny deltas can retain many projected rows.
+		run.stagedBytes += len(raw.Data) + len(e.Text)
+		if e.Live != nil {
+			body, err := json.Marshal(e.Live)
+			if err != nil {
+				return driver.Event{}, false, errors.New("invalid Pi startup display")
+			}
+			run.stagedBytes += len(body)
+		}
+		if run.stagedBytes > 1<<20 {
+			return driver.Event{}, false, errors.New("Pi startup event buffer exhausted")
+		}
+	}
 	return e, ok, nil
 }
 
 func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
-	var envelope struct{ Type string }
-	if json.Unmarshal(data, &envelope) == nil && envelope.Type == "extension_ui_request" {
+	var envelope struct {
+		Type, TurnID, ItemID string
+		Name, Level          *string
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
+	}
+	switch envelope.Type {
+	case "queue_update", "session_info_changed", "thinking_level_changed":
+		if len(data) > maxLiveBytes {
+			return driver.Event{}, false
+		}
+	case "extension_ui_request":
 		d := pirpc.DecodeUI(data, time.Now()).Dialog
 		if d == nil {
 			return driver.Event{}, false
 		}
 		return dialogRequest(d, run.displayTurn()), true
 	}
-	var m struct {
-		Type, TurnID, ItemID, ToolCallID, ToolName, ID, Method string
-		ParentToolCallID                                       string
-		Aborted, IsError                                       bool
-		Result                                                 json.RawMessage
-		Args                                                   struct{ Command string }
-		Message                                                struct {
-			message
-			StopReason string
-		}
-		AssistantMessageEvent struct{ Type, Delta string }
-	}
-	if json.Unmarshal(data, &m) != nil {
+	native, record, ok := pirpc.DecodeActorEvent(data)
+	if !ok {
 		return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
 	}
-	e := driver.Event{TurnID: m.TurnID, ItemID: m.ItemID}
-	switch m.Type {
-	// A Pi agent cycle can contain multiple internal model turns. Report one
-	// user-run start/end pair; neither signal certifies a safe idle writer.
+	e := driver.Event{TurnID: envelope.TurnID, ItemID: envelope.ItemID, State: &driver.StateUpdate{}}
+	switch envelope.Type {
+	// Several model turns can belong to one unkeyed run. Display IDs must
+	// never replace the native correlation on the two lifecycle edges.
 	case "agent_start":
 		run.failed, run.active = false, true
 		run.outcome = driver.NoTurnEvidence
 		run.run++
 		run.item = 1
-		run.text.Reset()
+		run.live = liveRun{}
 		e.Kind = driver.TurnStarted
 	case "auto_retry_start":
 		run.failed, run.outcome = false, driver.NoTurnEvidence
-		return e, false
-	// agent_end can precede queued input and other post-processing. Only
-	// agent_settled closes the unkeyed run; the actor still verifies idle.
+		return driver.Event{}, false
+	// agent_end may precede queued input or retries. Only settlement closes
+	// the run, and the actor still verifies idle separately.
 	case "agent_settled":
 		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
-		if m.Aborted {
+		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
 		}
 		run.active = false
-		run.text.Reset()
-		if run.failed || m.Aborted {
-			e.Text = "turn_failed"
+		if run.failed || native.RunFailed {
+			e.Text, e.State.Failed = "turn_failed", true
 		}
-	case "message_update":
-		if !run.active || m.AssistantMessageEvent.Type != "text_delta" || run.text.Len()+len(m.AssistantMessageEvent.Delta) > 4<<20 {
-			return e, false
+		e.State.Compacting = new(false)
+	case "queue_update":
+		if record.Decoded == nil {
+			return driver.Event{}, false
 		}
-		run.text.WriteString(m.AssistantMessageEvent.Delta)
-		e.Kind, e.Text, e.Display, e.TurnID, e.ItemID = driver.MessageUpdated, run.text.String(), &driver.DisplayUpdate{}, run.displayTurn(), run.displayItem()
-	case "message_end":
-		if m.Message.Role != "assistant" {
-			return e, false
+		e.Kind = driver.StateUpdated
+		e.State.Queue = &driver.QueueSnapshot{Steering: record.Decoded.Steering, FollowUp: record.Decoded.FollowUp}
+	case "compaction_start", "compaction_end":
+		e.Kind = driver.StateUpdated
+		e.State.Compacting = new(envelope.Type == "compaction_start")
+	case "session_info_changed":
+		if envelope.Name == nil {
+			return driver.Event{}, false
 		}
-		run.outcome = pirpc.AssistantOutcome(m.Message.StopReason)
-		if run.outcome == driver.TurnFailed || run.outcome == driver.TurnInterrupted {
-			run.failed = true
+		e.Kind, e.Text = driver.NameUpdated, *envelope.Name
+	case "thinking_level_changed":
+		if envelope.Level == nil {
+			return driver.Event{}, false
 		}
+		e.Kind, e.State.Thinking = driver.StateUpdated, envelope.Level
+	case "turn_start":
 		if !run.active {
-			return e, false
+			return driver.Event{}, false
 		}
-		e.Kind, e.Text, e.Display, e.TurnID, e.ItemID = driver.MessageUpdated, visible(m.Message.message), &driver.DisplayUpdate{Finished: true, Failed: run.failed}, run.displayTurn(), run.displayItem()
-		run.item++
-		run.text.Reset()
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		if !run.active || m.ToolCallID == "" || m.ToolName == "" || m.ParentToolCallID != "" {
-			return e, false
+		e.Kind = driver.StateUpdated
+	case "message_start", "message_update", "message_end",
+		"tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if !run.active || record.Decoded == nil {
+			return driver.Event{}, false
 		}
-		e.Kind, e.TurnID, e.ItemID = driver.ToolUpdated, run.displayTurn(), m.ToolCallID
-		e.Display = &driver.DisplayUpdate{ToolName: m.ToolName, Command: m.Args.Command, Finished: m.Type == "tool_execution_end", Failed: m.IsError}
-		if e.Display.Finished && len(m.Result) > 0 {
-			var result struct {
-				Details json.RawMessage
-				IsError bool
-			}
-			if json.Unmarshal(m.Result, &result) == nil {
-				e.Display.Failed = e.Display.Failed || result.IsError
-				if len(result.Details) <= pirpc.MaxToolDetails {
-					e.Display.Details = result.Details
-				}
-			}
-		}
-
+		return run.displayEvent(record)
 	default:
-		return e, false
+		return driver.Event{}, false
+	}
+	run.live.apply(record, e.State)
+	if e.Kind == driver.TurnEnded {
+		// Idle metadata still carries the last completed usage snapshot.
+		run.live = liveRun{working: run.live.working}
 	}
 	return e, true
 }
