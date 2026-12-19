@@ -11,27 +11,24 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 type binding struct {
-	c             *rpc.Client
-	src           driver.Source
-	verify        func(context.Context) error
-	prepare       func(context.Context, driver.Input) error
-	beforePrefix  func(context.Context, driver.Input) error
-	prefixMessage func(context.Context, driver.Input) string
-	sending       sync.Mutex
-	events        chan driver.Event
-	done          chan struct{}
-	joined        chan struct{}
-	once          sync.Once
-	history       func(context.Context, string) (driver.History, error)
-	dialogs       dialogSet
-	ended         chan driver.Event
+	c       *rpc.Client
+	src     driver.Source
+	verify  func(context.Context) error
+	prepare func(context.Context, driver.Input) error
+	sending sync.Mutex
+	events  chan driver.Event
+	done    chan struct{}
+	joined  chan struct{}
+	once    sync.Once
+	history func(context.Context, string) (driver.History, error)
+	dialogs dialogSet
+	ended   chan driver.Event
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
@@ -57,7 +54,7 @@ func safeBindingError(e error) error {
 	if e == nil {
 		return nil
 	}
-	for _, safe := range []error{handoff.ErrBudget, handoff.Reason("handoff_model_window_unconfirmed"), driver.ErrHistory, driver.ErrBusy, driver.ErrClosed, driver.ErrNotFound, context.DeadlineExceeded, context.Canceled} {
+	for _, safe := range []error{driver.ErrHistory, driver.ErrBusy, driver.ErrClosed, driver.ErrNotFound, context.DeadlineExceeded, context.Canceled} {
 		if errors.Is(e, safe) {
 			return safe
 		}
@@ -118,14 +115,6 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 		v.Images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
 	cmd := pirpc.RoutedPrompt(v)
-	if input.PrefixStart != nil {
-		if b.beforePrefix == nil {
-			return notWritten, driver.ErrUnavailable
-		}
-		if err := b.beforePrefix(ctx, input); err != nil {
-			return notWritten, safeBindingError(err)
-		}
-	}
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
@@ -145,14 +134,11 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	case "queued": // Native queue admission, not start or input readback.
 		r.AckID = "pi:queued:" + id
 		return r, nil
-	case "started": // The only receipt for which a prefix input might exist.
+	case "started":
+		return r, nil
 	default:
 		return driver.Receipt{State: driver.Unknown, AckID: id}, driver.ErrDeliveryUnknown
 	}
-	if input.PrefixStart != nil {
-		r.MessageID = b.prefixMessage(ctx, input)
-	}
-	return r, nil
 }
 
 // The controller preserves Accepted + AckID, but normalizes unfamiliar delivery

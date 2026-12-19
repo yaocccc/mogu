@@ -16,15 +16,10 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" {
 		return false, ""
 	}
-	members := h.timelineMembership()
-	if members == nil {
-		members = []catalog.Member{h.coldMember}
-	}
-	return len(members) == 1 && h.s.nativePiOwner(members[0]), h.s.deleteAllHint(h.logicalID, h.hidden, members)
+	return h.s.nativePiOwner(h.coldMember), h.s.deleteAllHint(h.logicalID, h.hidden, []catalog.Member{h.coldMember})
 }
 
-// A sole Pi member can also be removed after confirmed loss. Mixed deletion
-// independently requires every remaining member to be available.
+// A Pi session can also be removed after confirmed loss.
 func (s *Server) nativePiOwner(m catalog.Member) bool {
 	return s.piDeleteOwner(m) != nil
 }
@@ -159,16 +154,12 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 	}
 	done := make(chan error, 1)
 	if h.post(func() {
-		// Only confirmed whole-session deletion can proceed past this fence.
-		// CheckDeleteAll still requires the turn to have actually terminated.
-		b := h.routes.checkpoint
-		blocked := b != nil && (kind != deleteAllMembers || b.probing || !b.unverifiedHandoff)
 		// A missing file never authorizes closing or forcing a writer.
 		if kind == deleteMissingPi && h.scopedMutationBusy(false) {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || blocked || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
+		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}

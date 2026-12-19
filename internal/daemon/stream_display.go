@@ -12,9 +12,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// Latest bounded typed updates, never raw envelopes, transfer prefixes or a
-// durable transcript. Notifications can run ahead of both the correlated ACK
-// and installation of the independently verified handoff projection.
+// Latest bounded typed updates, never raw envelopes or a durable transcript.
+// Notifications can run ahead of the correlated ACK.
 type routeStream struct {
 	questions      []driver.Questions
 	fingerprint    string
@@ -55,11 +54,7 @@ func (h *handle) trimStream(id string, cost int, adding bool) {
 			if !force && (row.Kind == driver.UserUpdated || row.Kind == driver.ToolUpdated && !row.Display.Finished) {
 				return false
 			}
-			key := row.ItemID
-			if h.segmented() {
-				key = timelineID(h.routes.displaySegment, "item", key)
-			}
-			dropped[key] = true
+			dropped[row.ItemID] = true
 			s.bytes -= displayBytes(row)
 			remove--
 			return true
@@ -74,11 +69,7 @@ func (h *handle) trimStream(id string, cost int, adding bool) {
 	}
 	// Never remove a verified item, even if its ID is also in a replay.
 	items := h.state.Items
-	base := h.routes.stableN
-	if h.segmented() {
-		base = h.streamBase()
-	}
-	for i := base; i < len(items); i++ {
+	for i := h.routes.stableN; i < len(items); i++ {
 		if items[i].MessageIndex != 0 || !dropped[items[i].ID] {
 			continue
 		}
@@ -229,17 +220,12 @@ func (h *handle) canDisplay() bool {
 }
 func (h *handle) ownsDisplay() bool {
 	s := &h.routes.stream
-	if s.turn == "" || h.routes.writer == nil || s.source != h.routes.writer.Source() || s.source.Epoch != h.routes.epoch || h.routes.transition.Load() {
-		return false
-	}
-	// Only loadTimeline can grant a current segment ID. An accepted but
-	// unverified handoff instead installs a gap with no display grant.
-	return !h.segmented() || h.routes.displayKey == s.source.Key && h.routes.displaySegment != ""
+	return s.turn != "" && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
+		s.source.Epoch == h.routes.epoch && !h.routes.transition.Load()
 }
 
-// A fast turn can settle before its submit reply or verified segment is
-// installed. Drop provisional rows immediately, but retain the counters until
-// the same source and turn pass the normal display gate in replayDisplay.
+// A fast turn can settle before its submit reply. Drop provisional rows
+// immediately, but retain counters until the source and turn pass replayDisplay's gate.
 func (h *handle) finishDisplay(ev driver.Event) {
 	s := &h.routes.stream
 	if s.turn != ev.TurnID || s.source != ev.Source {
@@ -296,22 +282,9 @@ func (h *handle) replayDisplay() {
 	}
 	// ACK and history readback can arrive in either order. Settlement may
 	// already have removed the accepted turn when its projection arrives.
-	if s.endReplayed && s.through != "" && h.displayThrough(s.through) {
+	if s.endReplayed && s.through != "" && h.routes.tail == s.through {
 		*s = routeStream{}
 	}
-}
-
-func (h *handle) displayThrough(through string) bool {
-	if !h.segmented() {
-		return h.routes.tail == through
-	}
-	// A provisional item can share the native ID but has no message index.
-	items := h.state.Items
-	if len(items) == 0 {
-		return false
-	}
-	last := items[len(items)-1]
-	return last.MessageIndex > 0 && last.ID == timelineID(h.routes.displaySegment, "item", through)
 }
 
 func (h *handle) streamStats() {
@@ -342,13 +315,6 @@ func (h *handle) streamStats() {
 			s.fingerprint = ""
 		}
 	}
-}
-
-func (h *handle) streamBase() int {
-	if h.segmented() && h.routes.prefix != nil {
-		return len(h.routes.prefix.items)
-	}
-	return 0
 }
 
 // New IDs must still be checked against verified history before appending.
@@ -385,23 +351,16 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 			v.Arguments = marshal(map[string]string{"command": d.Command})
 		}
 	}
-	if h.segmented() {
-		scopeTimelineItem(&v, h.routes.writerInstance, h.routes.displaySegment)
-	}
-	base := h.streamBase()
 	items := h.state.Items
-	if base > len(items) {
-		return -1, v
-	}
-	i := base + streamIndex(items[base:], v.ID)
+	i := streamIndex(items, v.ID)
 	if i == len(items) {
 		return i, v
 	}
-	if !h.segmented() && i < h.routes.stableN {
+	if i < h.routes.stableN {
 		return -1, v
 	}
 	prev := &items[i]
-	if prev.Role != v.Role || prev.SegmentID != v.SegmentID || prev.ToolID != v.ToolID {
+	if prev.Role != v.Role || prev.ToolID != v.ToolID {
 		return -1, v
 	}
 	v.MessageIndex = prev.MessageIndex

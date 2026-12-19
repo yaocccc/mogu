@@ -93,7 +93,7 @@ func notifyFixture(t *testing.T) (edgeFixture, notifications) {
 func telegramFixture(t *testing.T, enabled bool) (edgeFixture, notifications) {
 	t.Helper()
 	events := make(notifications, 16)
-	return edgeBackendFixture(t, false, func(cfg *daemon.Config) {
+	return edgeBackendFixture(t, func(cfg *daemon.Config) {
 		events.install(t, cfg)
 		writeTelegramChat(t, cfg.StateDir, "123")
 		cfg.Plugins = []string{}

@@ -14,7 +14,7 @@ func (r *routeState) inFlight() bool {
 	return r.stopping || r.compact != nil || r.sending != nil || len(r.turns) > 0
 }
 func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
-func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || len(r.terminalDebt) > 0 }
+func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || r.terminalDebt != nil }
 func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
 func (r *routeState) bindingClosing() bool {
 	return r.closing != nil || r.piClosing != nil || r.cleanupFenced
@@ -25,10 +25,6 @@ func (r *routeState) unresolved() bool {
 	})
 }
 
-func (h *handle) logicalTransition() bool {
-	j := h.routes.sending
-	return h.routes.transition.Load() && j != nil && j.op.LogicalID == h.logicalID && h.logicalID != "" && h.creation == nil
-}
 func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
@@ -73,8 +69,6 @@ func (h *handle) routePresentation() (string, []string) {
 	}
 	sw := ""
 	switch {
-	case r.transition.Load():
-		sw = "transferring"
 	case r.sending != nil:
 		sw = "dispatching"
 		if r.sending.op.State != "send_attempting" {
@@ -86,7 +80,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.bindingClosing() || r.checkpoint != nil || len(r.terminalDebt) > 0 || r.legacySetting || r.historyGap || h.usesController() && h.availability != "available" {
+	if r.compact != nil || r.bindingClosing() || r.terminalDebt != nil || r.legacySetting || h.usesController() && h.availability != "available" {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
@@ -106,24 +100,20 @@ func (h *handle) routePresentation() (string, []string) {
 		// Pi can be live before the first turn binds h.source. Use the
 		// reserved instance for presentation, just as routeMember does.
 		source = h.creation.instance
-	} else if h.timelineMembers != nil && r.writer == nil {
-		source = h.presentationMember().Instance
 	}
-	if !h.logicalTransition() {
-		if _, e := h.s.backends.Writer(source); e != nil {
-			return "blocked", nil
-		}
-		// Missing picker metadata is unknown, not authority for a steer or handoff.
-		route, e := h.resolveRoute(h.s.ctx, r.selected, r.thinking)
-		if e != nil {
-			return sw, nil
-		}
-		if _, e := h.s.backends.Writer(route.BackendID); e != nil {
-			return "blocked", nil
-		}
-		if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.Member{Instance: source}, route: route})) {
-			return "blocked", nil
-		}
+	if _, e := h.s.backends.Writer(source); e != nil {
+		return "blocked", nil
+	}
+	// Missing picker metadata is unknown, not authority for a steer or handoff.
+	route, e := h.resolveRoute(h.s.ctx, r.selected, r.thinking)
+	if e != nil {
+		return sw, nil
+	}
+	if _, e := h.s.backends.Writer(route.BackendID); e != nil {
+		return "blocked", nil
+	}
+	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.Member{Instance: source}, route: route})) {
+		return "blocked", nil
 	}
 	if !h.routeAdmissionBusy() && len(r.queue) == 0 || r.fitsQueue(1, 1) && h.s.queueMemory.Load() < serverQueueBytes {
 		intents = append(intents, "next")
@@ -197,24 +187,11 @@ func (h *handle) invalidateDelivery() {
 	h.routes.presentation.ready = false
 }
 
-// A timeline reader has no coldMember. Its verified open segment identifies
-// the owning instance; a reader alias must not imply write authority.
-func (h *handle) presentationMember() catalog.Member {
-	if h.timelineMembers != nil {
-		for _, m := range h.timelineMembership() {
-			if m.Key == h.routes.displayKey {
-				return m
-			}
-		}
-		return catalog.Member{}
-	}
-	return h.coldMember
-}
 func (h *handle) presentationWriterAvailable() bool {
-	if h.routes.writer != nil || h.routes.membership.Load() != nil {
+	if h.routes.writer != nil {
 		return true
 	}
-	m := h.presentationMember()
+	m := h.coldMember
 	if m.Key.ID == "" || m.Availability != "available" {
 		return false
 	}

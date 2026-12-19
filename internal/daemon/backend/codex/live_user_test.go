@@ -33,11 +33,8 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	e := <-b.events
 	d := e.Display
 	require.That(t, e.Kind == driver.StatsUpdated && d != nil && d.InputTokens != nil && *d.InputTokens == 30 && d.OutputTokens != nil && *d.OutputTokens == 7, e)
-	b.prefixedTurn = true
-	send("item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"handoff","type":"userMessage","content":[{"type":"text","text":"private prefix"}]}}`)
-	b.prefixedTurn = false
 	send("item/completed", `{"threadId":"thread","turnId":"different","item":{"id":"other","type":"userMessage","content":[{"type":"text","text":"wrong turn"}]}}`)
-	require.That(t, len(b.events) == 0, "leaked transfer or unrelated turn")
+	require.That(t, len(b.events) == 0, "leaked unrelated turn")
 }
 
 func TestCodexCompletedAnswer(t *testing.T) {

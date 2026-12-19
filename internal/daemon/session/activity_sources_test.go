@@ -12,20 +12,18 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestDashboardStoreFloorsAndSharedProjects(t *testing.T) {
+func TestDashboardStoreIsolationAndSharedProjects(t *testing.T) {
 	now := time.Date(2026, 4, 18, 11, 0, 0, 0, time.UTC)
-	store := func(floor int, usage string) DashboardSource {
+	store := func(usage string) DashboardSource {
 		root := t.TempDir()
 		raw := `{"type":"session","id":"same-session","cwd":"/shared"}` + "\n" +
 			activityEntry("same-prompt", now.Format(time.RFC3339), "user", "prompt") + "\n" +
 			dashboardAssistant("same-reply", now, "m", usage) + "\n"
 		writeSessionFixture(t, root, "same-file", []byte(raw))
-		seed := NewActivityWindow(now)
-		seed.Counts[seed.TodayIndex] = floor
-		return DashboardSource{AgentDir: root, Ledger: filepath.Join(t.TempDir(), "ledger"), Legacy: &seed}
+		return DashboardSource{AgentDir: root, Ledger: filepath.Join(t.TempDir(), "ledger")}
 	}
-	a := store(4, `{"input":90,"cacheRead":10,"cacheWrite":0}`)
-	b := store(7, `{"input":2,"cacheRead":8,"cacheWrite":0}`)
+	a := store(`{"input":90,"cacheRead":10,"cacheWrite":0}`)
+	b := store(`{"input":2,"cacheRead":8,"cacheWrite":0}`)
 	read := func(sources ...DashboardSource) ActivityWindow {
 		w, _, err := (ActivityCache{}).RefreshSources(t.Context(), sources, now, nil)
 		require.NoError(t, err)
@@ -33,10 +31,10 @@ func TestDashboardStoreFloorsAndSharedProjects(t *testing.T) {
 	}
 	w := read(a, b)
 	s := w.Stats
-	require.Thatf(t, w.Counts[w.TodayIndex] == 11 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && *s.TotalsForWeeks(1) == (ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
-	a.Legacy, b.Legacy = nil, nil
+	require.Thatf(t, w.Counts[w.TodayIndex] == 2 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && *s.TotalsForWeeks(1) == (ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
 	require.That(t, reflect.DeepEqual(w, read(b, a)), "reordering or replaying sources changed the window")
-	require.That(t, read(a).Counts[w.TodayIndex] == 4, "second store bled into first ledger")
+	first := read(a)
+	require.That(t, first.Counts[w.TodayIndex] == 1 && first.Stats.Input == 90, "second store bled into first ledger")
 
 	// A single failed source must not publish a partial replacement.
 	bad := DashboardSource{Ledger: t.TempDir(), CodexHome: func(context.Context) (string, error) { return "", os.ErrPermission }}

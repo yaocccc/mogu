@@ -70,7 +70,7 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	var n int
 	e = s.db.QueryRow(`SELECT count(*) FROM uncertain_candidates`).Scan(&n)
 	require.That(t, e == nil && n == 2, n, e)
-	e = s.Claim(ctx, d.ID, "pi1", m)
+	_, e = s.BeginCreate(ctx, exact)
 	require.That(t, errors.Is(e, ErrPending), e)
 	moved := m
 	moved.Key.Discriminator = "1.2:sub/moved.jsonl"

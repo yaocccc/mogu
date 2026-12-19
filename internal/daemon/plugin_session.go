@@ -21,13 +21,13 @@ import (
 // The published projection is immutable. Keep identity and generation fences
 // separate from the data: none of these identifiers are plugin fields.
 type sessionStamp struct {
-	client                  *rpc.Client
-	writer                  *execution.Session
-	key                     driver.NativeKey
-	segment, file, logical  string
-	revision, rev, timeline uint64
-	partial                 bool
-	recorded                *driver.ContextBreakdown
+	client        *rpc.Client
+	writer        *execution.Session
+	key           driver.NativeKey
+	file, logical string
+	revision, rev uint64
+	partial       bool
+	recorded      *driver.ContextBreakdown
 }
 
 type sessionRead struct {
@@ -62,16 +62,10 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		return sessionRead{}
 	}
 	b := sessionStamp{client: h.client, writer: r.writer, file: h.file, logical: h.logicalID,
-		revision: s.Revision, rev: h.rev, timeline: r.timelineVersion}
+		revision: s.Revision, rev: h.rev}
 	// Bounded streams may omit entire updates or carry placeholder arguments.
-	b.partial = r.historyGap || r.stream.turn != "" || r.reading
-	switch {
-	case h.segmented():
-		b.key, b.segment = r.displayKey, r.displaySegment
-		if b.segment == "" || b.key.ID == "" {
-			return sessionRead{}
-		}
-	case h.usesController():
+	b.partial = r.stream.turn != "" || r.reading
+	if h.usesController() {
 		b.partial = b.partial || h.piRoutePending != 0 || len(s.Items) > r.stableN
 		b.key = h.coldMember.Key
 		if b.key.ID == "" || b.key.ID != m.NativeID {
@@ -88,7 +82,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		if !b.partial && len(s.Items) == r.stableN && h.client == nil && h.wholePiRoute(b.key) {
 			b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
 		}
-	default: // Legacy file handles belong to Pi, including cold previews.
+	} else { // Legacy file handles belong to Pi, including cold previews.
 		if m.File != h.file || h.file == "" {
 			return sessionRead{}
 		}
@@ -98,7 +92,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		// Only use the native branch held by this file owner. A refresh can
 		// replace declarations without changing the visible revision.
 		if m.NativeID != "" && h.state.File == h.file && h.creation == nil && r.writer == nil &&
-			!b.partial && !h.skipEntries && !r.historyGap {
+			!b.partial && !h.skipEntries {
 			b.recorded = h.state.RecordedContext()
 		}
 	}
@@ -211,16 +205,6 @@ func (r sessionRead) aggregate(ctx context.Context) (json.RawMessage, error) {
 	for _, v := range slices.Backward(items) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		if v.SegmentID != r.stamp.segment {
-			out.Partial = true
-			out.Recorded = nil
-			break // only the displayed, contiguous suffix of a legacy timeline
-		}
-		if v.HistoryGap != "" || v.Role == "history_gap" {
-			out.Partial = true
-			out.Recorded = nil
-			continue
 		}
 		if v.DeferredBytes != 0 || v.ToolSummary {
 			out.Partial = true

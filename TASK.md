@@ -97,7 +97,7 @@
 
 | 阶段 | 状态 | 分支 | 合并提交 |
 | --- | --- | --- | --- |
-| 1 | 未开始 | phase-1/data | — |
+| 1 | 已合并 | phase-1/data | 阶段 1：移除旧数据路径和死状态（第二父提交 41e7004） |
 | 2 | 未开始 | phase-2/protocol | — |
 | 3 | 未开始 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
@@ -106,11 +106,18 @@
 
 ## 当前阶段
 
-本次运行（维护者追加指示）：阶段 2 合并后结束，保留本文，不开始阶段 3。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
+本次运行（维护者最新指示，2026-12-19 06:18 UTC）：阶段 1 合并并推送 origin/main 后结束，暂不部署，保留本文，不开始阶段 2。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
 
-阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。已移出原阻塞项。下一步：仅核对固定区、git diff --check 和文档检查，通过即合并，不推送。
+阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。固定区、git diff --check 和文档检查通过，已合并 f64e818，无测试改动，现已在 origin/main。
 
-阶段 1 定点授权（优先于先改规则）：首个独立提交仅修 TestMultiBackendCancelledIndexRead。先在未改的 main 上提高 -count，配合 -race 和不同并发度，确认失败断言及原因。若确为数据库取消与读取不同步，只改测试，确定地等待取消，保留三项行为断言，判断独立只读池下的覆盖并按需覆盖单连接回退。若为生产问题，不修，写入“待我决定”后停止。其余基线问题无修复授权。
+阶段 1：2026-12-19 03:43:11 UTC，起点 99581/16321/1027835，截止 09:43:11 UTC，基线 f64e818。
+- [x] 先按授权仅改 TestMultiBackendCancelledIndexRead（bbdcb51），再独立更新三份规则（be9b61d）。查询和 Get 同用限为一条连接的读池，单连接回退另用 DELETE 日志。保留连接回收、context.Canceled、另一 Store 可写和 3 秒期限。四组各 100 次均通过，主会话另验 main 普通失败 20/20、修正后 -race 失败 0/20。
+- [x] 5fceba4 去除混合写者、分段读写、时间线成员、旧前缀和 A 步死状态。保留原生历史、跨实例独立会话、native_dispatch、操作回执、尾栅栏、恢复和结算。I15 在 dab0197 用 Redirect 与变更探测回投交错复现：写者退出时误走 FailTransfer，send_attempting 未落 unknown（-race 3/3 失败），修正后 3/3 通过，迟到回执仍结算且仅发一次。
+- [x] 单一 v10 建表；测试查询 sqlite_schema 确认 segments、transfers、turn_targets 均不存在。版本不符先持久化一致备份；只对可核实的空库重建，保留 v9 布局指纹用于验证，未知布局或含随机逻辑 ID、回执、别名、根绑定等不能由原生历史恢复的记录均明确拒启。临时真实 v9 夹具核对空库重建、已结算回执拒启和损坏记录拒启。catalog 普通及竞态测试通过。
+- [x] 5b6c364 移除配对位置迁移、旧热图下限与 planUsage 磁盘过滤迁移；重复项目引用拒绝整份列表，不重写文件。Pi 自有 codex-fast.json 和原生历史格式不改。插件 ID 处理留阶段 2。260374e 对应状态机文档第 6 节 B：四个重试通道归入实际债务和结算对象，5 种故障注入验证、31 例竞态、8 例各 5 轮通过。f9c56eb 删除用户文档中过时说明。
+- [x] 旧夹具以独立目标、原生身份和重放替换。定向集成初见插件、删除、成员、崩溃、列表及热冷快照六项失败，修正夹具与身份断言；直连 Pi 在原生投影确认后核对来源及逻辑 ID。原生交接、重启、迟到回执、权限及活动统计等定向竞态通过。崩溃覆盖直连 11 和控制器 14 个点；四个脚本验证三表缺失；共享轨迹重新脱敏录制，TUI/Web 回放通过。
+- [x] 字段行（结构体直接非空非注释行）：handle 67→63，routeState 62→48（审查文档的 72 与起点不符）。非测试 Go：`git grep -i -o legacy -- '*.go' ':!*_test.go'` 354→274 次，327→262 行；区分大小写 285→230 次。并入 main 的 MCP 改动使 `mcp/httpmcp/service.go` 增加 3 处，最终 277 次、265 行（区分大小写 233 次）。
+- 门槛 1/5（9894b84）：竞态、文档、Web 990/990 通过；普通 1 项及浏览器 3 项归因见其他问题，已修测试回归 fa45563。门槛 2/5（fcf2203）五项全过，Web 990/990、E2E 108/108。已并入最新 main 4dbb515（4da7c50）；第 3 轮在待合并提交执行：make test、make test-race、python3 tests/check-docs.py、npm --prefix web test、MOGU_CPUS=2 npm --prefix web run e2e。9f9d5a9 普通、文档、Web 单测通过；竞态 TestCodexLiveSteerAfterLongOutput EOF、TestWorkerExampleModeHeader 和 TestWorkerExampleDeferredRunningCard 插件超时；E2E 107/108，event burst:82 第 2 次门槛失败。07:00–07:13 UTC 完成双端归因。三项 Go 在起点限核下复现；event burst 在两端均单跑失败，不适用门槛豁免。第 4 轮 41e7004，Go 6 核 JOBS=3，普通、文档、Web 单测及浏览器均全过，只有竞态 TestPluginOpenContextLimits:343 超时。07:19–07:21 UTC 按两端普通、竞态各 20 次及起点限核运行归因，判为基线不稳定，满足维护者豁免条件。完整门槛共 4 轮，最终分支提交 41e7004 未改测试、超时或实现，合并时仅补录本次工作区结果。按指令推送后停，不部署。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
 
@@ -120,6 +127,10 @@
 
 ## 其他问题
 
+- 门槛 4：`MOGU_CPUS=6 make test-race JOBS=3` 唯一失败 TestPluginOpenContextLimits（plugin_context_test.go:343，plugin interrupted or timed out）。两端沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^TestPluginOpenContextLimits$' -count=20`，各普通、竞态均 0/20。起点 f64e818 额外 8 个独立沙箱共享一核，各 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^TestPluginOpenContextLimits$ -count=4'`，同一断言 :348 超时 9/32；属于基线不稳定，未改它。
+- 门槛 3：`MOGU_CPUS=6 make test-race` 出现 TestCodexLiveSteerAfterLongOutput（EOF）与 TestWorkerExampleModeHeader、TestWorkerExampleDeferredRunningCard（Lua 注册超时）；沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^用例名$' -count=20` 逐项分别在 f64e818 和 9f9d5a9 普通、竞态均 0/20。起点另做并发归因：5 个独立沙箱限在同一核（每个 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^用例名$ -count=次数'`，Codex 一份 8 次，两个 Worker 各两份 100 次）；依次复现相同 EOF 2/8、插件超时 12/200、5/200，均归基线不稳定，不改代码、用例或超时。codex-live.spec.mjs 按下列单文件命令重验：event burst:82 两端各 1/5 未跟随 progress 2199，另两例各 0/5。
+- 阶段 1 门槛 1：沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^TestCodexToPiTransferWire$' -count=20`：分支普通 1/20、竞态 3/20 失败，起点均 0/20，`source changed before ACK`。回归：临时诊断见 MessageCount=0、MessageIndex=[0,0]，正文不变但随后更新为 2、[1,2]。在相同 5 秒内要求源历史已确认索引后再采样，保留双端 DeepEqual；修复后两组均 0/20。
+- 阶段 1 门槛 1：`MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/codex-live.spec.mjs` 各 5 轮，两端 long output、large tools 都失败 0/5，event burst 各失败 1/5（:82 最后进度行不可见/未跟随，基线不稳定）。全量首轮三例分别在 :102 连接 3≠2、:100 订阅 2≠1、:100 订阅 6≠2。前两项归无法复现：直接核对的浏览器连接/订阅代码、web/e2e、web/src、WS 发送队列与写循环均未改；daemon 移除混合投影分支，不涉及这些单一原生会话的订阅逻辑。起点额外以 2 核整套浏览器验证两次均未见三例计数失败；系统 Chrome 另复现阶段 0 手机抽屉超时。未改这些用例或连接逻辑，不以重跑代替完整门槛。
 - web/e2e/mobile-nav.spec.mjs:241：系统 Chrome 149，`MOGU_CPUS=6 MOGU_E2E_JOBS=3 MOGU_E2E_SHOTS=0 npm --prefix web run e2e` 全量 1/1 次等待 aside[aria-hidden] 超时（/tmp/mogu-e2e.Q4RB1H）。锁定 Chromium，`MOGU_E2E_JOBS=1 npm --prefix web run e2e -- e2e/mobile-nav.spec.mjs` 单文件 3 项通过，维护者记录单并发 3 次通过。只记录，不修复。
-- internal/daemon/catalog：`MOGU_CPUS=6 make test` 两轮中 TestMultiBackendCancelledIndexRead 第一轮过、第二轮失败（1/2），当时未确认断言。阶段 1 有定点授权。
+- internal/daemon/catalog：`MOGU_CPUS=6 make test` 两轮中 TestMultiBackendCancelledIndexRead 第一轮过、第二轮失败（1/2），阶段 1 在 f64e818 原代码上以 `. tests/e2e-env.sh` 沙箱执行 `GOMAXPROCS=1 go test ./internal/daemon/catalog -run '^TestMultiBackendCancelledIndexRead$' -count=100 -v`，普通失败 99/100，加 -race 失败 60/100；改为 GOMAXPROCS=6 分别失败 0/100、0/100。均为 sqlite_test.go:30 `cancelled read reported <nil>`。database/sql 的 Rows.awaitDone 异步发布取消；WAL 下 a.Get 走 a.rd，不必等 a.db 归还连接，因而原测试可能过早读 Rows.Err，且未验证原池连接回收。
 - 维护者提供：TestCodexBurstBeforeReceipt/steer_and_interrupt 曾在全量读帧遇 EOF 1 次（总轮次未知），沙箱内 `go test ./internal/daemon -run '^TestCodexBurstBeforeReceipt$/^steer_and_interrupt$' -count=20` 单跑失败 0/20。只记录，不修复。

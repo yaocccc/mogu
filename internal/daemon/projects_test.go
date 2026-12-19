@@ -67,6 +67,7 @@ func TestProjectsRejectAmbiguousAndUnreadableEdits(t *testing.T) {
 	}{
 		{"duplicate", proto.MethodProjectsAdd, proto.CodeBadRequest, proto.ProjectAddParams{Name: " one ", Cwd: f.root + "/."}, false},
 		{"collision", proto.MethodProjectsRename, proto.CodeBadRequest, proto.ProjectRenameParams{ProjectRef: ref, NewName: " two "}, false},
+		{"ambiguousRegistry", proto.MethodProjectsAdd, proto.CodeBadRequest, proto.ProjectAddParams{Name: "three", Cwd: f.root}, true},
 		{"ambiguous", proto.MethodProjectsDelete, proto.CodeBadRequest, ref, true},
 		{"symlink", proto.MethodProjectsAdd, proto.CodeNotFound, proto.ProjectAddParams{Name: "chosen", Cwd: unclean}, false},
 		{"escapedSize", proto.MethodProjectsRename, proto.CodeBadRequest, proto.ProjectRenameParams{ProjectRef: ref, NewName: strings.Repeat("<", (4<<20)/6)}, false},
@@ -84,8 +85,16 @@ func TestProjectsRejectAmbiguousAndUnreadableEdits(t *testing.T) {
 			after, err := os.ReadFile(file)
 			require.NoError(t, err)
 			require.Thatf(t, e != nil && e.Code == tc.code && bytes.Equal(before, after), "error %v, expected %s and unchanged projects file, size %d -> %d", e, tc.code, len(before), len(after))
-			list := callResult[proto.ProjectsResult](w, proto.MethodProjectsList, nil)
-			require.That(t, len(list.Projects) == len(projects) && !hasEvent(w.events, proto.EventProjectsChanged), "rejected edit changed project list")
+			if tc.ambiguous {
+				w.fails(proto.CodeBadRequest, proto.MethodProjectsList, nil)
+				listed, err := os.ReadFile(file)
+				require.NoError(t, err)
+				require.That(t, bytes.Equal(before, listed), "listing changed ambiguous rows")
+			} else {
+				list := callResult[proto.ProjectsResult](w, proto.MethodProjectsList, nil)
+				require.That(t, len(list.Projects) == len(projects), "rejected edit changed project list")
+			}
+			require.That(t, !hasEvent(w.events, proto.EventProjectsChanged), "rejected edit emitted a change")
 		})
 	}
 	t.Run("distinct", func(t *testing.T) {

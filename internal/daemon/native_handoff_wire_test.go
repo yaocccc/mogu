@@ -33,7 +33,15 @@ func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {
 
 func TestNativeHandoffIndependentHistory(t *testing.T) {
 	e := queueEdgeFixture(t)
-	a := e.warmPi(t, "warm", "original task")
+	pi, cx := e.cfg.BackendConfigs[0], e.cfg.BackendConfigs[1]
+	// warmPi returns the initial draft. A completed operation can precede
+	// the snapshot that confirms Pi's identity and publishes its owner.
+	published := func(m proto.SessionMeta) proto.SessionMeta {
+		return e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+			return s.Meta.Source == pi.ID
+		}).Meta
+	}
+	a := published(e.warmPi(t, "warm", "original task"))
 	observer := recoveryPeer(t, e.fixture)
 	before := observer.snapshot(a.Session)
 	v := localInput(a, e.cx, "two", "check it")
@@ -53,7 +61,7 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 	back := e.local(localInput(b, e.pi, "four", "continue here"))
 	require.That(t, back.State == "accepted" && back.TargetLogicalID != "" && back.TargetLogicalID != a.LogicalID, back)
 	e.await(t, "four", "completed")
-	c := coldEdge(t, e, back.TargetLogicalID)
+	c := published(coldEdge(t, e, back.TargetLogicalID))
 	require.That(t, c.NativeID != a.NativeID && c.Source == "pi", c)
 	after := observer.snapshot(a.Session)
 	require.That(t, after.Meta.Source == "pi" && before.Meta.SelectedRoute == after.Meta.SelectedRoute && len(after.Items) == 2 && after.Items[0].Text == "original task", after.Meta)
@@ -63,13 +71,13 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 	e.stop()
 	index, err := catalog.Open(e.cfg.StateDir)
 	require.NoError(t, err)
-	for _, meta := range []proto.SessionMeta{a, b, c} {
-		ms, err := index.Members(t.Context(), meta.LogicalID)
-		require.That(t, err == nil && len(ms) == 1, ms, err)
-		gs, err := index.Segments(t.Context(), meta.LogicalID)
-		require.That(t, err == nil && len(gs) == 0, gs, err)
-		ts, err := index.Transfers(t.Context(), meta.LogicalID)
-		require.That(t, err == nil && len(ts) == 0, ts, err)
+	for _, want := range []struct {
+		meta     proto.SessionMeta
+		instance daemon.BackendConfig
+	}{{a, pi}, {b, cx}, {c, pi}} {
+		ms, err := index.Members(t.Context(), want.meta.LogicalID)
+		require.That(t, err == nil && len(ms) == 1 && ms[0].Instance == want.instance.ID &&
+			ms[0].Key.Kind == want.instance.Driver && ms[0].Key.ID == want.meta.NativeID, ms, err, want.meta)
 	}
 	require.NoError(t, index.Close())
 	restartEdge(t, &e)
@@ -85,7 +93,7 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 	e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, v)
 	b = coldEdge(t, e, b.LogicalID)
 	snap := e.w.snapshot(b.Session)
-	require.That(t, len(snap.Items) == 4 && strings.HasPrefix(snap.Items[0].Text, "# Conversation Handoff") && snap.Items[0].SegmentID == "" && snap.Items[2].Text == "follow up", snap.Items)
+	require.That(t, len(snap.Items) == 4 && strings.HasPrefix(snap.Items[0].Text, "# Conversation Handoff") && snap.Items[2].Text == "follow up", snap.Items)
 	for _, r := range summary.Sessions {
 		if r.LogicalID == b.LogicalID {
 			e.w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: r.LogicalID, DeleteAll: r.DeleteAll}, nil)
@@ -387,8 +395,10 @@ func TestNativeHandoffFailures(t *testing.T) {
 				require.That(t, first.State == "failed" && first.TargetLogicalID != "" && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 0, first)
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 				b := coldEdge(t, e, first.TargetLogicalID)
-				e.local(localInput(b, e.cx, "retry", "fresh input"))
-				e.await(t, "retry", "completed")
+				retry := localInput(b, e.cx, "retry", "fresh input")
+				e.local(retry)
+				done := e.await(t, "retry", "completed")
+				require.That(t, done.LogicalID == first.TargetLogicalID && done.TargetLogicalID == "" && e.local(retry) == done && e.local(v) == first, done, first)
 				require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1, "empty target not reusable")
 			case "lostTurnAck":
 				require.That(t, first.State == "unknown" && first.TargetLogicalID != "" && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1, first)
@@ -399,25 +409,49 @@ func TestNativeHandoffFailures(t *testing.T) {
 	}
 }
 
-// Kill the sandbox daemon while its fake Pi is blocked at a native barrier.
+// Kill the sandbox daemon at a durable ledger boundary or inside its fake Pi.
 // The operation digest and external effects survive the entire process tree.
 func TestNativeHandoffCrashReplay(t *testing.T) {
-	for _, tc := range []struct {
+	runNativeHandoffCrashReplay(t, false)
+	t.Run("controller", func(t *testing.T) { runNativeHandoffCrashReplay(t, true) })
+}
+
+func runNativeHandoffCrashReplay(t *testing.T, controller bool) {
+	type cut struct {
 		point, state               string
 		creates, receives, effects int
-	}{
-		{"registered", "interrupted_unsent", 0, 0, 0},
-		{"created_before_identity", "interrupted_unsent", 1, 0, 0},
-		{"received_before_effect", "unknown", 1, 1, 0},
-		{"native_accept_before_ack", "unknown", 1, 1, 1},
-	} {
+		redirected                 bool
+	}
+	cuts := []cut{
+		{"before_registration", "", 0, 0, 0, false},
+		{"registered", "interrupted_unsent", 0, 0, 0, false},
+		{"created_before_identity", "interrupted_unsent", 1, 0, 0, false},
+		{"before_permit", "interrupted_unsent", 1, 0, 0, true},
+		{"permitted", "unknown", 1, 0, 0, true},
+		{"received_before_effect", "unknown", 1, 1, 0, true},
+		{"native_accept_before_ack", "unknown", 1, 1, 1, true},
+		{"ack_before_commit", "unknown", 1, 1, 1, true},
+		{"committed", "accepted", 1, 1, 1, true},
+		{"terminal_before_commit", "accepted", 1, 1, 1, true},
+		{"completed", "completed", 1, 1, 1, true},
+	}
+	if controller {
+		// Unlike a direct Pi draft, a controller target can commit a
+		// native identity before Redirect and before the first prompt.
+		cuts = append(cuts,
+			cut{"creation_reserved", "interrupted_unsent", 0, 0, 0, false},
+			cut{"identity_before_bind", "interrupted_unsent", 1, 0, 0, false},
+			cut{"bound", "interrupted_unsent", 1, 0, 0, false},
+		)
+	}
+	for _, tc := range cuts {
 		t.Run(tc.point, func(t *testing.T) {
 			root := crashRoot(t)
-			p, w := startCrashServer(t, root, tc.point, true)
+			p, w := startCrashProcess(t, root, tc.point, controller)
 			route := crashPiRoute(t, w, root)
 			row := singleDiscoveredRow(t, w)
 			opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
-			v := localInput(w.snapshot(opened.Session.Session).Meta, route, "crash", "single effect")
+			v := localInput(w.snapshot(opened.Session.Session).Meta, route, crashSubmitID, "single effect")
 			w.send(proto.MethodSessionSubmit, v)
 			waitFor(t, 8*time.Second, tc.point, func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == tc.point })
 			p.stop(t, true)
@@ -425,14 +459,116 @@ func TestNativeHandoffCrashReplay(t *testing.T) {
 			waitFor(t, 5*time.Second, "native exit", func() bool { return journal(t, root).exits == tc.creates })
 			before := journal(t, root)
 			require.That(t, before.creates == tc.creates && before.receives == tc.receives && before.effects == tc.effects, before)
-			q, restarted := startCrashServer(t, root, "recovery", true)
-			restarted.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}, &opened)
-			v.Session = opened.Session.Session
-			op := callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v)
-			require.That(t, op.State == tc.state && op.LogicalID == row.LogicalID && (op.TargetLogicalID != "") == (tc.receives == 1), op)
+			// Pi's prompt ACK correlates with the transport request, not
+			// a native turn ID suitable for OperationStatus.NativeReceipt.
+			require.That(t, (before.receivedID != "") == (tc.receives > 0), before)
+			if tc.effects > 0 {
+				require.That(t, before.receipt != "" && before.receivedID == before.receipt, before)
+			}
+			dst := inspectCrashDestination(t, root, row.LogicalID, before.native, "creating")
+			switch {
+			case controller && tc.redirected || tc.point == "bound":
+				require.That(t, dst.key.ID != "", "missing binding", dst)
+			case !controller && tc.effects == 1 && tc.point != "native_accept_before_ack":
+				// Once the RPC peer can answer refreshes, confirmCreation
+				// races receipt and terminal commits. Recovery must preserve
+				// the exact binding or reservation observed here, before restart.
+				require.That(t, dst.id != "", "missing destination", dst)
+			case tc.creates == 1 || tc.point == "creation_reserved":
+				require.That(t, dst.createID != "", "missing reservation", dst)
+			default:
+				require.That(t, dst == (crashDestination{}), "unexpected creation", dst)
+			}
+			q, restarted := startCrashProcess(t, root, "recovery", controller)
+			ref := proto.OperationRef{OperationID: v.OperationID}
+			var saved proto.OperationStatus
+			if tc.state == "" {
+				restarted.fails(proto.CodeNotFound, proto.MethodOperationsGet, ref)
+			} else {
+				restarted.call(proto.MethodOperationsGet, ref, &saved)
+				target := ""
+				if tc.redirected {
+					target = dst.id
+				}
+				require.That(t, saved.OperationID == v.OperationID && saved.State == tc.state && saved.LogicalID == row.LogicalID && saved.RouteID == route &&
+					saved.SelectionVersion == *v.ExpectedSelectionVersion && saved.TargetLogicalID != row.LogicalID &&
+					saved.TargetLogicalID == target && saved.NativeReceipt == "", saved, dst)
+				switch saved.State {
+				case "accepted":
+					require.That(t, saved.Reason == "terminal_unknown", saved)
+				case "unknown", "interrupted_unsent":
+					require.That(t, saved.Reason == "daemon_restarted", saved)
+				}
+			}
+			source := callResult[proto.SessionOpened](restarted, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}).Session
+			require.That(t, source.Session != v.Session && source.Phase == proto.PhaseCold && source.BindingEpoch == 0, source)
+			require.That(t, strings.Contains(stringify(restarted.snapshot(source.Session).Items), "known source task"), "source history lost")
+			require.That(t, journal(t, root) == before, "recovery or cold open dispatched")
+			v.Session = source.Session
+			replay := callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v)
+			if tc.state == "" {
+				// Only the request that never registered can execute on replay.
+				require.That(t, replay.State == "accepted" && replay.TargetLogicalID != "", replay)
+				restarted.waitCompleted(t, &saved, v.OperationID, 5*time.Second, "explicit first dispatch")
+				require.That(t, saved.TargetLogicalID == replay.TargetLogicalID, saved, replay)
+				target := callResult[proto.SessionOpened](restarted, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: saved.TargetLogicalID}).Session
+				restarted.until(target.Session, 5*time.Second, func(s proto.Snapshot) bool {
+					return s.Meta.Source == "pi" && s.Meta.NativeID == journal(t, root).native
+				})
+			} else {
+				require.That(t, replay == saved, replay, saved)
+			}
+			require.That(t, callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v) == saved, saved)
+			require.That(t, tc.state == "" || journal(t, root) == before, "original ID dispatched")
+			retryUnsent := dst.key.ID != "" && saved.State == "interrupted_unsent"
+			if dst.createID != "" {
+				// The durable submit and even a prompt ACK are not a binding.
+				// A cold daemon cannot adopt a dead process's private draft.
+				id := restarted.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: dst.id})
+				err := restarted.wait(id, nil)
+				require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
+				require.That(t, callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v) == saved, saved)
+			} else if retryUnsent || saved.State == "unknown" || saved.State == "accepted" {
+				target := callResult[proto.SessionOpened](restarted, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: dst.id}).Session
+				require.That(t, target.LogicalID == dst.id && target.Phase == proto.PhaseCold && target.BindingEpoch == 0, target)
+				m := restarted.snapshot(target.Session).Meta
+				retry := localInput(m, route, "explicit-retry", "fresh input")
+				switch saved.State {
+				case "interrupted_unsent":
+					// Both before and after Redirect, only a fresh operation
+					// on the bound destination may reuse its native identity.
+					got := callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, retry)
+					require.That(t, got.State == "accepted" && got.LogicalID == dst.id && got.TargetLogicalID == "", got)
+					restarted.waitCompleted(t, &got, retry.OperationID, 5*time.Second, "retry completed")
+					require.That(t, callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, retry) == got, got)
+				case "unknown":
+					restarted.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, retry)
+				case "accepted":
+					// The fixture has no wall-clock terminal proof. An idle
+					// reopen reconciles only the destination, never resends.
+					got := callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v)
+					want := saved
+					want.State, want.Reason, want.Seq = "failed", "interrupted", got.Seq
+					require.That(t, got == want && got.Seq > saved.Seq, got, saved)
+					saved = got
+				}
+				require.That(t, callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v) == saved, saved)
+			}
 			restarted.c.CloseNow()
 			q.stop(t, false)
-			require.That(t, journal(t, root) == before, "replay created or sent a second time")
+			end := journal(t, root)
+			got := inspectCrashDestination(t, root, row.LogicalID, end.native, "create_unknown")
+			if tc.state == "" {
+				require.That(t, got.key.ID != "" && saved.TargetLogicalID == got.id, saved, got)
+			} else {
+				require.That(t, got == dst, "recovery changed destination", got, dst)
+			}
+			if retryUnsent || tc.state == "" {
+				require.That(t, end.creates == 1 && end.effects == 1 && end.receives == 1 && end.exits == before.exits+1 && end.receipt != "" &&
+					end.receivedID == end.receipt && (before.native == "" || end.native == before.native), end)
+			} else {
+				require.That(t, end == before, "replay created or sent a second time", end, before)
+			}
 		})
 	}
 }

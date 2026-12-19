@@ -32,10 +32,12 @@ func TestPiStoppedQueueDrain(t *testing.T) {
 	r.sending = &routeInput{}
 	h.state.Steering = nil
 	h.publish()
-	require.That(t, p.waitingLocal && p.delay < time.Second && r.piRetry != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
+	require.That(t, p.waitingLocal && p.delay < time.Second && r.piSettlement.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
 	r.sending = nil
 	h.publish()
 	require.That(t, h.snapshot.Meta.Status == proto.StatusIdle && r.inFlight(), "draining the queue reactivated or prematurely settled the turn")
+	h.clearPiSettlement()
+	require.That(t, r.piSettlement.retryChan() == nil, "stopped turn left a retry behind")
 }
 
 func TestDequeueOnlyMatchesQueueTailBeforeClear(t *testing.T) {

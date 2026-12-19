@@ -143,35 +143,31 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 #### 列表与重开
 
-`logicalId` 是 Mogu 分配的持久会话 ID，不同于后端的原生 ID 和临时句柄 `session`。每个新会话只对应一个后端实例上的一个原生会话。旧版混合会话保留原 ID 和成员。
+`logicalId` 是 Mogu 分配的持久会话 ID，不同于后端的原生 ID 和临时句柄 `session`。每个新会话只对应一个后端实例上的一个原生会话。
 
-- **读列表。** 关注 `logicalId`、可选的 `parentLogicalId`、实例 `source`、`availability` 和各实例的 `discovery` 进度。混合会话行合并各段的运行状态，历史标题取自首段。`storage_changed` 表示原路径已被另一 inode 替换，不是 `missing`。
+- **读列表。** 关注 `logicalId`、可选的 `parentLogicalId`、实例 `source`、`availability` 和各实例的 `discovery` 进度。`storage_changed` 表示原路径已被另一 inode 替换，不是 `missing`。
 - **翻页或刷新。** 沿用查询条件，把 `next` 作为下一页的 `cursor`。列表代次或查询条件变化时（`unavailable/list_changed`），从第一页重取。`refresh:true` 发起异步重扫；收到 `sessions.changed` 后重新获取列表。目录发现不依赖会话分页。
 - **重开。** 调用 `session.open` 时，`logicalId` 和 `file` 二选一。重连后重新协商 `logicalSessionsV1`，优先按 `logicalId` 重开。只有兼容的纯 Pi 文件会话才能回退到 `file`，没有文件名时不能拿原生 ID 代替。返回的 `session` 只是临时句柄。
-- **只读历史。** 列表、打开和订阅均不获取写者。若混合历史的分段边界无法核验，返回 `segments_unavailable`，不拼出误导性的对话。
+- **只读历史。** 列表、打开和订阅均不获取写者。
 - **隐藏会话。** 协商 `logicalSessionsV1` 后，快照及 `sessions.live` 用可选的 `hidden:true` 标记已隐藏会话。运行中的隐藏会话仍在 `sessions.live` 中，客户端只在隐藏列表展示；隐藏或恢复会话会更新历史列表和运行中会话行，不停止写者、不改原生历史。
 
 - **索引列表。** 协商后传 `indexed:true`，daemon 只查会话索引和内存中的标题，不等待原生历史，默认每页 20 条；传 `query` 或 `source` 即启用。不传 `indexed` 时保持旧行为：每页 200 条，同步读取标题。`total` 是当前 `cwd`、`hidden`、`query`、`source` 下的全部匹配数，`0` 也返回。搜索不含对话正文，也不持久化正文。未命名会话的标题由后台尽力补齐：`titlesPending:true` 表示仍在加载，下次 `sessions.changed` 后搜索可能命中更多。超大搜索的后台预算有上限，尚未加载标题的会话可能漏匹配。续页游标同时绑定筛选条件和匹配结果，变化时返回 `list_changed`，从第一页重取。
 
 协商后可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行，以兼容忽略新参数的旧服务端。读取摘要不打开会话。
 
-#### 旧版分段历史
-
-仅旧版混合历史适用以下分段规则。有顺序分段记录时，协商连接通过 `session.subscribe` 得到同一条时间线。块的可选 `source` 标识实例，`segmentId` 变化表示段边界，不是额外的用户轮。块和工具 ID 在段内映射，请视为不透明值。`role:"history_gap"` 的 `historyGap` 为 `history_unavailable`、`handoff_unverified` 或 `native_tail_advanced`，不计入消息数；不返回未经核验的交接包装。`native_tail_advanced` 表示已封段的原生历史在固定边界之后被外部追加：时间线保持原边界，不显示追加的内容，也不因此切回该后端。交接正在尝试发送或结果未知时，源段只显示到已保存的源尾，不展示后续追加。完整订阅过大时返回 `unavailable/history_too_large`；已完整订阅的读者若遇到超限的重载则收到同原因的 `session.closed`。请带 `maxBytes` 订阅，按该 revision 用 `session.history`、`session.itemChunk` 读取，不要把单页当成全文。
-
 #### 改名、删除与隐藏
 
-`sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 或混合会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。按 `logicalId` 删除时，`force` 不能绕过忙碌（含运行中的旧式 prompt）或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。按 `logicalId` 删除须先确认已绑定的写者空闲。已协商 `logicalSessionsV1` 的客户端按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲，而非旧协议兼容性。单是 `session.selectRoute` 不会使客户端失去此权限；未协商客户端仍受旧协议限制。只有按 `file` 删除才能强停旧式 prompt，不能绕过未结清的路由操作。
+`sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。按 `logicalId` 删除时，`force` 不能绕过忙碌（含运行中的旧式 prompt）或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。按 `logicalId` 删除须先确认已绑定的写者空闲。已协商 `logicalSessionsV1` 的客户端按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲，而非旧协议兼容性。单是 `session.selectRoute` 不会使客户端失去此权限；未协商客户端仍受旧协议限制。只有按 `file` 删除才能强停旧式 prompt，不能绕过未结清的路由操作。
 
 协商 `logicalSessionsV1` 后，若单原生 Pi 会话的 `.jsonl` 已丢失，仍可用 `sessions.delete` 永久删除该条目。列表中已确认缺失的条目不再提供旧路径，而以 `nativeDelete` 提示按 `logicalId` 删除；归档条目用 `archivedId`。缓存的默认 Pi `file` 必须唯一匹配一条未归档记录才能用于清理缺失条目。原实例须在核实原存储根目录后确认文件缺失。仅凭列表状态、根目录不可用、符号链接、文件替换或权限错误不能判定缺失。若仍有写者或未决操作，即使 `force` 也会拒绝。成功后仅在索引中标记永久删除，保留归属和收据，不删除任何文件。
 
 若要**仅在会话仍归档时删除**，协商 `logicalSessionsV1` 后，对每个已确认的会话分别发送 `sessions.delete {"archivedId":"…"}`，值取该行的 `logicalId`。不要同时传 `file`、`logicalId` 或 `force`。daemon 会在取得与 `sessions.restore` 相同的互斥预留后复核归档状态；若会话已可见，返回 `unavailable/delete_changed`。原生删除限制与 `deleteAll` 确认要求不变。旧 daemon 会忽略 `archivedId`，因缺少目标而拒绝请求。禁止改用其他寻址方式重试。
 
-对于纯 Codex 或混合会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。
+对于 Codex 会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。
 
-daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。每个原生会话只删除一次，即使它出现在多段中。跨后端删除无法回滚。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
+daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件。旧端已知的 Pi 文件和句柄不能用来操作混合成员。
+`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件。
 
 #### 交接摘要
 
@@ -182,12 +178,6 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 1. 查原 `operationId` 的回执。`logicalId` 指向源会话，`targetLogicalId` 指向目标。**只有发起操作的标签**用 `session.open` 和 `session.subscribe` 跟随目标。
 2. 首轮审批可能早于提交应答。收到带目标的 `send_attempting` 事件时，先临时订阅目标。审批和停止操作发给实际目标句柄。确认未送达时，回到源会话。
 3. 断线后按原操作 ID 查回执，禁止自动重发。
-
-#### 旧版交接元数据
-
-以下字段仅用于旧版混合会话。目标段起始的 `user` 或 `history_gap` 块可带 `details.handoff`。已核验示例：`{"status":"excerpted","target":"reused","included":{"records":2,"ranges":[[1,1],[4,4]]},"omitted":{"records":2,"ranges":[[2,3]]}}`。`target` 表示该原生身份在此旧版混合会话中是首次使用（`first`）还是复用（`reused`），不证明模型记忆。`complete` 仅表示**本次交接增量**无省略，不表示已发送全部转录。区间为从 1 开始、含两端的逻辑记录序号，不是轮次或条目 ID。每组最多列前三个区间，可选 `more` 是其余区间数，`records` 是本组的记录总数。不能推断未列序号的覆盖情况；摘要不含正文、原生身份、回执或散列值。
-
-旧版分段交接中，只有 ACK 而无可信回读、原输入被改写或目标不可读时，只给 `{"status":"unverified"}`。导出时会脱敏 curl 的 `-u VALUE`、`-uVALUE`、`--user VALUE`、`--user=VALUE` （也包括 `curl -su user:pass` 等组合短选项）和 URL 的 `user:pass@` 中可明确识别的明文凭据；凭据边界不明确时，非必要助手回复整条计入 `omitted`，必要记录则以 `handoff_credential_material` 拒绝交接。`-u` 规则只针对 curl，不适用于 `git push -u` 或 `sort -u`。不要把工具详情当交接摘要。旧 daemon、首段或从段中间开始的窗口可以没有该字段，不代表完整或缺失。旧端可忽略新增字段。`operations.acknowledge` 是人工结束等待，不是原生回执。浏览器要求二次确认，不会解锁原生历史尾部、发送输入或排空队列。
 
 <a id="路由提交p3-集成"></a>
 
@@ -209,8 +199,8 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 `session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 支持 `next`、`steer` 和 `followUp`。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
-- `switchState` 描述路由状态（`waiting`、`preparing`、`transferring`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
-- `intents` 列出当前普通输入可用的意图。旧 daemon 缺省此字段时，可用意图未知。普通输入默认用 `next`，但满足原有转向条件的忙碌、未分段 Pi 文件会话保留 `steer` 默认值。
+- `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
+- `intents` 列出当前普通输入可用的意图。旧 daemon 缺省此字段时，可用意图未知。普通输入默认用 `next`，但满足原有转向条件的忙碌 Pi 文件会话保留 `steer` 默认值。
 
 交接期间，路由选择与 `next` 输入可以排队。`steer` 和 `followUp` 需要匹配当前活动配置，交接时会被拒绝。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。
 
@@ -245,10 +235,8 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 **判断写入为何被阻止**
 
 - `unavailable/reconciliation_required`：原生已接受但状态未能入库，或缺少必要原生证据。`session.submit` 和 `session.resumePending` 都不会重发输入。
-- `meta.error` 中的 `history_checkpoint_unverified`：分段轮次结束后无法核验检查点。派发前 daemon 在同一写者及 `bindingEpoch` 下重读并提交检查点；失败则提交或继续队列返回 `unavailable/history_checkpoint_unverified`，本次输入不发送。该屏障独立于 `queuePaused`。
-- 上述登记前检查点拒绝和登记后的 `failed/source_tail_unverified` 回执都证明未写入，可把正文和仍在内存中的附件归还草稿，不要重发。
 
-恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。旧版混合历史还要检查活动段和已保存的交接前缀。
+恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。
 
 - Pi 须核对成员、文件身份和稳定分支。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
 - Codex 按持久化的 turn ID 对账，不按线程尾猜测。写者退出且空闲历史可重读后，原生终态可补 `completed` 或 `failed/turn_failed`，写者退出时存在但仍非终态的轮次可补 `failed/interrupted`。空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。找不到该轮不能结算已接受的发送。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
@@ -286,7 +274,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 `session.new` 和 `session.open` 都返回 `{"session":{...SessionInfo...}}`。冷开不启动写者。如果现有句柄已持有写者，重开时直接加入该句柄的实时视图，不重读原生历史。刚结束的一轮可能随后通过 `Patch` 到达。
 
-- **未选路由。** 可用会话不会仅因此变为 `readOnly`。支持 `nativeHandoff` 时在标签内选路由，旧版路由服务用 `session.selectRoute`。按 `logicalId` 重开健康的旧版多段会话时，`readOnly=false`，可沿用原选择直接调用 `session.submit`。
+- **未选路由。** 可用会话不会仅因此变为 `readOnly`。支持 `nativeHandoff` 时在标签内选路由，旧版路由服务用 `session.selectRoute`。
 - **`readOnly`。** 除只读别名外，它表示写者冲突、历史缺口或不可用。如果仅实例 ID 改变而 driver 和根目录不变，核验通过的单成员历史可以只读冷开。发送选择不会迁移，发送前须重新选路由。
 - **`unavailable/binding_changed`。** 请求期间成员或绑定发生变化。若打开时成员变化，而写者或写入屏障使旧句柄暂不能退役，daemon 直接返回此错误，不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。
 
@@ -345,7 +333,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 - 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响子会话标题）、`timer` 和嵌套的 `blocks`。`collapsed:true` 让行内块初始折叠。旧客户端可忽略 `marker`、`markerLabel` 和 `hint`，协议版本不变。
 - 一律按不可信文本处理。仅 `markdown` 支持行内斜体、粗体、删除线和代码；不执行 HTML、链接、终端控制序列或命令。跳过未知类型，保留真实工具名、错误状态和查看原始结果的入口。客户端不需要模板、回调或桥调用指令。缺失或不可用时按原有方式展示。
 
-**分页与替换。** daemon 根据工具项所在分段的驱动，对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片编码后限 8 KiB，可截短文本，无效、空或超预算的卡片会被舍弃。展示数据也计入分页预算和完整分段历史的大小限制（`history_too_large` 时改用分页）。页预算不足时可去掉卡片。摘要或占位条目只要带有可操作的卡片，就能读取命名视图；`session.itemChunk` 仍用于读取原条目，不返回命名页面。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
+**分页与替换。** daemon 对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片编码后限 8 KiB，可截短文本，无效、空或超预算的卡片会被舍弃。展示数据也计入分页预算。页预算不足时可去掉卡片。摘要或占位条目只要带有可操作的卡片，就能读取命名视图；`session.itemChunk` 仍用于读取原条目，不返回命名页面。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
 
 **读取单个命名视图。** daemon 声明 `toolViewsV1` 且本连接订阅时指定了 `toolDisplay:true`，用户才可从工具卡片的行或按钮调用 `session.toolView`。四个字段都必填：已订阅的 `session`、当前 `bindingEpoch`（**即使为 0 也必传**）、`item` = 父项 `view.Item.ID`（线上字段 `id`，不是 `toolId`）、`target` = 该控件的不透明 `action.id`。不能把行号、`key` 或页面名当作目标。以下标识仅作示例：
 
@@ -382,7 +370,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 `key` 标识数据流，`renderer` 由本地插件声明，不能由数据指定。跳过未知渲染器和格式错误的视图。官方 Web 和 TUI 不显示任何渲染器（包括 `todos`），该字段和格式保留给兼容和第三方客户端。有效的 `todos` 视图包含 `steps` 数组，每项的 `id` 为唯一非空字符串，`goal` 为非空字符串，`status` 为 `pending`、`in_progress` 或 `completed`；空数组表示没有步骤。与旧的 `planPlacement` 无关。所有后端文本都应按不可信纯文本处理。
 
-**工具结果来源。** 显式声明 `source = "tool_result"` 后，daemon 从当前 Pi 分段中最近一次成功的顶层工具结果映射指定的 `details` 字段，按视图流生成修订号。可从已有历史恢复，不受客户端分页影响。不调用 Pi 桥，不增加 WebSocket 方法。数据大小和嵌套深度限制与下述来源相同。
+**工具结果来源。** 显式声明 `source = "tool_result"` 后，daemon 从 Pi 最近一次成功的顶层工具结果映射指定的 `details` 字段，按视图流生成修订号。可从已有历史恢复，不受客户端分页影响。不调用 Pi 桥，不增加 WebSocket 方法。数据大小和嵌套深度限制与下述来源相同。
 
 **Pi 提供方约定（可选，并非 Mogu 的 WebSocket 方法）。** 仅在有订阅者的 live Pi 上，daemon 为每个 `extension_state` 键异步读取一次快照，再接收完整替换推送。冷会话不会因此启动。提供方负责保存和恢复状态，且只可提供允许本会话所有订阅者查看的公开数据；内容不经 Lua，daemon 不从工具或历史记录推断 RPC 状态。以下三行依次为通过 `get_commands` 发现扩展命令后的请求、关联响应和独立推送。后两行均为 Pi `extension_ui_request`（`method: "notify"`）的 `message` 字符串：
 
@@ -446,7 +434,7 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 
 `session.workerTranscript` 保留历史名称，但已是通用方法：只读取已启用插件为 Pi 工具[声明为子会话](tool-views.zh-CN.md#只读子会话)的行。Mogu 没有为任何工具内置读取器。没有这类声明时（例如 [Worker 示例](tool-views.zh-CN.md#试用-workerlua)未启用），Pi `worker` 任务无法读取，请求返回 `not_found`。内置 `@host` 模板和 Codex 的行都不提供记录入口。此方法不要求打开视图开关。
 
-使用父工具项的 `toolId` 加 `transcript.task`（旧版用 `row.open.task`；不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议；Pi Worker 的这些字段由其扩展定义，并由 [worker.lua](../examples/plugins/worker.lua) 读取。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。首轮中，已保留逻辑 ID 的 Pi 草稿在发布前仅允许创建连接读取；daemon 还要核对启动时的文件身份和本代实时授权。其他连接此时收到 `unavailable` / `identity_pending`。读取本身不会发布草稿。选择下轮模型不改变读取目标；混合历史、过期代次及未经本代活动工具上报的记录不能借其他桥读取：
+使用父工具项的 `toolId` 加 `transcript.task`（旧版用 `row.open.task`；不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议；Pi Worker 的这些字段由其扩展定义，并由 [worker.lua](../examples/plugins/worker.lua) 读取。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。首轮中，已保留逻辑 ID 的 Pi 草稿在发布前仅允许创建连接读取；daemon 还要核对启动时的文件身份和本代实时授权。其他连接此时收到 `unavailable` / `identity_pending`。读取本身不会发布草稿。选择下轮模型不改变读取目标；过期代次及未经本代活动工具上报的记录不能借其他桥读取：
 
 ```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
@@ -495,7 +483,7 @@ pi-ui:rpc:v1:{"id":"goui-ext-43","result":{"cursor":"793dc569-1969-46e3-b586-c72
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"<user-item-id>","allowLogical":true}}
 ```
 
-daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生轮次结束的全部历史。需要支持指定轮次的 Codex 版本，仅支持归属已核实的单一 Codex 历史，不支持混合历史。结果包含 `nativeId`、`name`、`cwd`、`turn`，`file`、`parentFile` 为空字符串，另有新会话的 `logicalId` 和源会话的 `parentLogicalId`。核对父会话与请求来源一致后，以新的 `logicalId` 调用 `session.open` 冷打开，不传文件路径。历史列表按父子关系展示分支。
+daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生轮次结束的全部历史。需要支持指定轮次的 Codex 版本，仅支持归属已核实的单一 Codex 历史。结果包含 `nativeId`、`name`、`cwd`、`turn`，`file`、`parentFile` 为空字符串，另有新会话的 `logicalId` 和源会话的 `parentLogicalId`。核对父会话与请求来源一致后，以新的 `logicalId` 调用 `session.open` 冷打开，不传文件路径。历史列表按父子关系展示分支。
 
 **Pi**：分叉需要首个 Pi 实例上的兼容文件会话。`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
 

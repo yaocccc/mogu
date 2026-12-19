@@ -64,7 +64,7 @@ func TestDaemonReloadOverWire(t *testing.T) {
 
 func TestDaemonReloadNotificationPlugin(t *testing.T) {
 	events := make(notifications, 16)
-	e := edgeBackendFixture(t, false, func(cfg *daemon.Config) { events.install(t, cfg) })
+	e := edgeBackendFixture(t, func(cfg *daemon.Config) { events.install(t, cfg) })
 	m := openEdgePi(e)
 	writeExamplePlugin(t, e.cfg.StateDir)
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)

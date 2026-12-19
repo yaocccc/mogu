@@ -47,8 +47,8 @@ func TestMultiBackendSelectionCAS(t *testing.T) {
 		require.NoError(t, e)
 	}
 	after, e := a.Get(ctx, l.ID)
-	require.That(t, e == nil && after.HistorySeq == before.HistorySeq && after.SelectionVersion == 100 && after.Activity == before.Activity, after, e)
-	for table, want := range map[string]int{"operations": 0, "transfers": 0, "segments": 0, "native_sessions": 1} {
+	require.That(t, e == nil && after.SelectionVersion == 100 && after.Activity == before.Activity, after, e)
+	for table, want := range map[string]int{"operations": 0, "native_sessions": 1} {
 		var count int
 		e := a.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count)
 		require.That(t, e == nil && count == want, table, count, e)

@@ -25,8 +25,6 @@ type Thread struct {
 }
 type turnEvidence struct {
 	status  driver.TurnOutcome
-	input   string
-	empty   bool
 	errored bool
 	end     int // exclusive row boundary, including synthetic outcome
 }
@@ -101,7 +99,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		if !token(turn.ID) || h.turns[turn.ID].status != "" || turn.Items == nil {
 			return nil, driver.ErrHistory
 		}
-		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status), empty: len(turn.Items) == 0}
+		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status)}
 		switch turn.Status {
 		case "completed", "failed", "interrupted", "inProgress":
 		default:
@@ -134,15 +132,6 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 				// Position within the native turn stays stable across history pages.
 				item.Text += fmt.Sprintf(" · %d/%d", n+1, len(turn.Items))
 			}
-			// A prefix receipt requires exactly one user message, first in
-			// the turn, containing a single text part. A second user item
-			// invalidates the first even if its display text is identical.
-			if i.Type == "userMessage" {
-				evidence.input = ""
-				if n == 0 && i.singleText {
-					evidence.input = id
-				}
-			}
 			if err = h.add(raw, id, item, role, txt, i.Type == "contextCompaction"); err != nil {
 				return nil, err
 			}
@@ -168,17 +157,6 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 	return h, nil
 }
 
-// FirstUser returns an authenticated native cursor, never a text match.
-func (h *Thread) FirstUser(turn string) (string, error) {
-	v, ok := h.turns[turn]
-	if !ok || v.empty {
-		return "", driver.ErrNotFound
-	}
-	if v.input == "" {
-		return "", driver.ErrHistory
-	}
-	return v.input, nil
-}
 func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }
 func (h *Thread) LastTurn() string {
 	if len(h.order) == 0 {

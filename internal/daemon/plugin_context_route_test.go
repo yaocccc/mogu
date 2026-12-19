@@ -80,10 +80,10 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	appendStable("ext") // A non-public message is not a non-message cursor.
 	require.That(t, h.routes.tail == "a")
 	d.suffix = valid
-	h.routes.historyGap = true
+	h.piHistoryGap = true
 	appendStable("ext")
 	require.That(t, h.routes.tail == "a")
-	h.routes.historyGap = false
+	h.piHistoryGap = false
 	appendStable("ext")
 	got = h.routeContext.RecordedContext(key, h.routes.tail)
 	require.That(t, h.routes.tail == "ext" && got != nil && got.Categories["assistant"] == 2 && got.Categories["extensions"] == 1)
@@ -170,15 +170,10 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	h.coldMember.Key.Kind = "codex"
 	read(plugin.SnapshotContext, "unavailable", nil)
 	h.coldMember.Key = key
-	h.routes.historyGap = true
-	fallback()
-	h.routes.historyGap = false
-	h.timelineMembers = []catalog.Member{h.coldMember}
-	h.routes.displayKey, h.routes.displaySegment = key, "seg"
-	h.snapshot.Items[0].SegmentID = "seg"
+	h.piHistoryGap = true
 	fallback()
 	h.routeContext = nil
-	mixed, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
+	partial, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
-	require.That(t, mixed.RouteContext == nil)
+	require.That(t, partial.RouteContext == nil)
 }

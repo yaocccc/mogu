@@ -58,32 +58,32 @@ func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
 	}
 }
 
-func TestMultiBackendMigrateClientRecovery(t *testing.T) {
+func TestMultiBackendNativeCreateRecovery(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
-	i := Intent{OperationID: "v2-create", Instance: "instance", Kind: "pi", Namespace: "namespace", CWD: "/project", ReservedPath: "old.jsonl"}
+	i := Intent{OperationID: "native-create", Instance: "instance", Kind: "pi", Namespace: "namespace", CWD: "/project", ReservedPath: "old.jsonl"}
 	d, err := s.BeginCreate(ctx, i)
 	require.That(t, err == nil && d.Dispatch, d, err)
 	require.NoError(t, s.MarkCreateUnknown(ctx, i.OperationID))
-	op := submitted(t, s, "old-ack")
+	op := submitted(t, s, "send")
 	if _, _, err = s.RegisterOperation(ctx, op, []byte("input")); err != nil {
 		t.Fatal(err)
 	}
-	// Rebuild exactly the prior schema. Its acknowledged row contains no tail proof.
-	if _, err := s.db.Exec(dropListClock + `DROP INDEX logical_transfers;DROP TABLE pi_applied;DROP TABLE tail_fences;DROP TABLE client_creates;PRAGMA user_version=2;UPDATE operations SET stage='acknowledged' WHERE kind='submit:next'`); err != nil {
-		t.Fatal(err)
-	}
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	advanceTestOperation(t, s, op.ID, "send_attempting", "unknown", "")
+	_, err = s.AcknowledgeOperation(ctx, op.ID)
+	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	s = testStore(t, dir)
 	if _, err := s.LookupClientCreate(ctx, i.OperationID, []byte("guess")); !errors.Is(err, ErrConflict) {
-		t.Fatal("migration invented client consent", err)
+		t.Fatal("restart invented client consent", err)
 	}
 	if again, err := s.BeginCreate(ctx, i); err != nil || again.Dispatch || again.ID != d.ID {
 		t.Fatal(again, err)
 	}
 	if err := s.CheckTail(ctx, op.LogicalID); !errors.Is(err, ErrUnresolved) {
-		t.Fatal("lost v2 fence", err)
+		t.Fatal("lost submit fence", err)
 	}
 	for range 2 {
 		ack, err := s.AcknowledgeOperation(ctx, i.OperationID)
@@ -97,8 +97,5 @@ func TestMultiBackendMigrateClientRecovery(t *testing.T) {
 	}
 	if pending, err := s.ReservedPathPending(ctx, i.Namespace, i.ReservedPath); err != nil || !pending {
 		t.Fatal("acknowledgement dropped create reservation", pending, err)
-	}
-	if files, err := filepath.Glob(filepath.Join(dir, "sessions", "backup-v2-*.sqlite")); err != nil || len(files) != 1 {
-		t.Fatal(files, err)
 	}
 }

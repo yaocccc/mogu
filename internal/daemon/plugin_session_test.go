@@ -177,10 +177,6 @@ func TestPluginSessionLimits(t *testing.T) {
 	require.Thatf(t, len(out.Tools) == 65 && out.Tools[0].Name == "tool64" && out.Tools[64].Name == "" && out.Tools[64].Count == 2, "unexpected overflow buckets: %+v", out.Tools)
 	out = check([]view.Item{{Role: "tool", ToolName: "read", EstimatedTokens: math.MaxInt}, {Role: "tool", ToolName: "read", EstimatedTokens: 1}})
 	require.That(t, out.Tools[0].Tokens == math.MaxInt && out.Groups["tool"].Tokens == math.MaxInt, "overflow")
-	check([]view.Item{{Role: "history_gap", HistoryGap: "private"}})
-	r.stamp.segment = "current"
-	out = check([]view.Item{{Role: "tool", SegmentID: "previous"}, {Role: "user", SegmentID: "current"}})
-	require.That(t, len(out.Tools) == 0 && out.Groups["user"].Count == 1, "crossed segment boundary")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	raw, err := r.aggregate(ctx)

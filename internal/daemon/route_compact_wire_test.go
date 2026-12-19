@@ -82,12 +82,11 @@ func TestCodexCompactSurvivesDisconnect(t *testing.T) {
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1 && e.cxCount(t, "turn/interrupt") == 1, "replayed or abandoned compact")
 }
 
-func TestCodexCompactLegacyTimeline(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+func TestCodexCompactHandoffTarget(t *testing.T) {
+	e := queueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
-	// The cold resume verifies the full current segment against its checkpoint.
 	e.submitCompleted(t, m.Session, e.cx, "resume", "after compact", v)
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1, "unexpected compact count")
 }

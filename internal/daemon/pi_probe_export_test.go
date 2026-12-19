@@ -11,7 +11,7 @@ func PiProbeRefused(s *Server, id string) bool {
 	result := make(chan bool, 1)
 	if !h.post(func() {
 		p := h.routes.piSettlement
-		result <- p != nil && !p.probing && !p.waitingLocal && h.routes.piRetry != nil && h.refreshing == 0 && h.inflight == 0
+		result <- p != nil && !p.probing && !p.waitingLocal && p.retry != nil && h.refreshing == 0 && h.inflight == 0
 	}) {
 		return false
 	}

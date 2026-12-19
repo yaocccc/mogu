@@ -47,11 +47,11 @@ func ExportText(role, value string) (string, bool, bool, error) {
 	if role == "assistant" && isOutputBlock(strings.TrimSpace(value)) {
 		return "", false, false, nil
 	}
-	text, ok, required, err := exportText(role, value, true)
+	text, ok, required, err := exportText(role, value)
 	// A continuation can split the field name, option or token itself.
 	// Check the joined spelling without changing the exported formatting.
 	if err == nil && (strings.Contains(value, "\\\n") || strings.Contains(value, "\\\r\n")) {
-		joined, _, _, check := exportText(role, joinLines.Replace(value), true)
+		joined, _, _, check := exportText(role, joinLines.Replace(value))
 		if check != nil || joined != joinLines.Replace(text) {
 			err = UnsafeCredentials
 		}

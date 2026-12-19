@@ -286,7 +286,7 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 		// A deferred next will request a fresh snapshot after its backoff.
 		// Don't spin on the same history in the meantime or delay explicit readers.
 		r := &h.routes
-		if len(h.refreshAfter) == 0 && r.piRetry != nil && len(r.queue) > 0 && r.queue[0].piBackoff > 0 && !r.paused && !h.busy() {
+		if len(h.refreshAfter) == 0 && r.piSettlement.retryChan() != nil && len(r.queue) > 0 && r.queue[0].piBackoff > 0 && !r.paused && !h.busy() {
 			return
 		}
 		h.startRefresh()

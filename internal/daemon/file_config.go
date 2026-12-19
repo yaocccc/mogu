@@ -45,8 +45,7 @@ type FileConfig struct {
 	Plugins   []string `json:"plugins,omitempty"`
 	PlanUsage *bool    `json:"planUsage,omitempty"`
 
-	legacyPlugins  []string // original list when it contains quota IDs
-	legacyPlanOnly bool     // planUsage was the sole quota plugin, without an explicit switch
+	legacyPlugins []string // original list when it contains quota IDs
 
 	// PluginHTTPProxy sends plugin HTTP through this proxy (notify.ParseProxy).
 	PluginHTTPProxy string `json:"pluginHttpProxy,omitempty"`
@@ -239,7 +238,6 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	c.legacyPlanOnly = c.PlanUsage == nil && slices.Contains(c.Plugins, "planUsage") && !slices.Contains(c.Plugins, "quota")
 	if ids, legacy := splitQuotaIDs(c.Plugins); legacy {
 		c.legacyPlugins, c.Plugins = c.Plugins, ids
 		if c.PlanUsage == nil {

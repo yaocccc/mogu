@@ -115,8 +115,8 @@ func (s *Server) usageSettings() proto.UsageSettings {
 	off := s.pluginUsage.filters()
 	out := proto.UsageSettings{Enabled: s.quotaEnabled, Sources: make([]proto.UsageSource, len(items))}
 	if s.quotaAvailable && s.canSaveQuota() && s.usageStateCurrent() {
-		cfg, err := LoadConfig(s.cfg.StateDir)
-		out.Available = err == nil && s.pluginUsage.filtersCurrent(cfg)
+		_, err := LoadConfig(s.cfg.StateDir)
+		out.Available = err == nil
 	}
 	for i, item := range items {
 		out.Sources[i] = proto.UsageSource{InstanceID: item.InstanceID, Provider: item.Provider, Item: item.Item,
@@ -127,8 +127,7 @@ func (s *Server) usageSettings() proto.UsageSettings {
 
 func (s *Server) reloadQuota(cfg FileConfig) {
 	enabled, available := cfg.quotaEnabled(), s.canSaveQuota() && s.usageStateCurrent()
-	if enabled != s.quotaEnabled || available != s.quotaAvailable || cfg.legacyPlanOnly != s.pluginUsage.legacyPlanOnly {
-		s.pluginUsage.legacyPlanOnly = cfg.legacyPlanOnly
+	if enabled != s.quotaEnabled || available != s.quotaAvailable {
 		s.quotaEnabled, s.quotaAvailable = enabled, available
 		s.refreshQuota()
 		s.broadcast(proto.EventUsageSettingsChanged, struct{}{})
@@ -154,14 +153,7 @@ func (s *Server) setQuotaEnabled(enabled bool) error {
 	if err != nil || !s.usageStateCurrent() {
 		return failed
 	}
-	// The switch can start polling even when the disk value needs no write.
-	if s.quotaEnabled != enabled && !s.pluginUsage.filtersCurrent(cfg) {
-		return failed
-	}
 	if cfg.quotaEnabled() != enabled || (cfg.PlanUsage == nil && s.quotaEnabled != enabled) {
-		if !s.migrateUsageFilters(cfg) {
-			return failed
-		}
 		changes := map[string]any{"planUsage": enabled}
 		if cfg.Plugins != nil {
 			changes["plugins"] = cfg.Plugins
@@ -191,18 +183,18 @@ func (s *Server) setUsageSource(change proto.UsageSetSourceParams) error {
 	if !s.quotaAvailable || !s.canSaveQuota() {
 		return problem(proto.CodeUnavailable, "usage settings unavailable")
 	}
-	off := s.pluginUsage.forEdit()
-	i := slices.Index(off, key)
+	i := slices.Index(s.pluginUsage.Disabled, key)
 	if (i < 0) == change.Enabled {
 		return nil
 	}
+	// Keep the committed filters intact if validation or the write fails.
+	off := slices.Clone(s.pluginUsage.Disabled)
 	if change.Enabled {
 		off = slices.Delete(off, i, i+1)
 	} else {
 		off = append(off, key)
 	}
-	cfg, err := LoadConfig(s.cfg.StateDir)
-	if err != nil || !s.pluginUsage.filtersCurrent(cfg) || !s.savePluginUsage(off, items) {
+	if _, err := LoadConfig(s.cfg.StateDir); err != nil || !s.savePluginUsage(off, items) {
 		return errors.New("could not save usage settings")
 	}
 	s.refreshQuota()

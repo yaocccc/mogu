@@ -15,20 +15,10 @@ import (
 // Callers reserve the actor's write slot until the open completes.
 func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	h.routes.epoch++
-	id, segmented := h.logicalID, h.segmented()
 	req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		dir := h.s.bindTrustDirectory(m.Key.Kind, req.CWD)
 		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
-		if e == nil && segmented {
-			g, b, end, err := h.s.currentProgress(ctx, id, w)
-			if err != nil || g.Tail != b || g.SeqEnd != end {
-				e = driver.ErrHistory
-				if h.releaseRouteInstance(w, m.Instance) == nil {
-					w = nil
-				}
-			}
-		}
 		if !h.post(func() {
 			if w != nil {
 				h.routes.writer = w
@@ -63,11 +53,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	if !h.routes.trustDir.current() || h.routes.trustDir.path != h.state.Cwd {
 		h.routes.trustDir = trustDirectory{}
 	}
-	sameThread := key == h.coldMember.Key
-	if h.segmented() {
-		sameThread = key == h.routes.displayKey
-	}
-	if key.Kind != "codex" || !sameThread || h.routes.transition.Load() {
+	if key.Kind != "codex" || key != h.coldMember.Key || h.routes.transition.Load() {
 		h.state.Stats = session.Stats{}
 	}
 	h.ops.Go(func() {
@@ -77,7 +63,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
-					if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() && !h.segmented() {
+					if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() {
 						h.state.Name = ev.Text
 						h.publish()
 						h.s.broadcast(proto.EventSessionsChanged, struct{}{})
@@ -125,9 +111,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.finishDisplay(ev)
 					h.readRouteThrough(ev.ItemID)
 				case driver.MessageUpdated:
-					if h.segmented() || h.routes.transition.Load() {
+					if h.routes.transition.Load() {
 						return
-					} // never publish a raw transfer echo
+					}
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {
 						i := streamIndex(h.state.Items, ev.ItemID)
 						v := session.Item{ID: ev.ItemID, Role: "assistant"}
@@ -203,7 +189,7 @@ func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
 	return r.writer != nil && r.writer.CanConfirmIdle() && r.closing == nil &&
 		h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && !h.busy() &&
-		!r.hasWork() && !r.hasDebt() && r.checkpoint == nil && len(r.questions)+len(r.dialogs) == 0
+		!r.hasWork() && !r.hasDebt() && len(r.questions)+len(r.dialogs) == 0
 }
 func (h *handle) confirmNeutralIdle() {
 	if !h.neutralIdleCandidate() {

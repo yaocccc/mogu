@@ -10,11 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Restore the exact historical declarations before constructing pre-v9 fixtures.
-const restoreV8 = `ALTER TABLE native_sessions ADD COLUMN discovery_batch INTEGER NOT NULL DEFAULT 0;
-DROP TABLE discovery_roots;` + oldDiscoveryState + ";"
-const dropListClock = restoreV8 + `DROP TABLE native_dispatch;DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
-
 func TestReviewListCursor(t *testing.T) {
 	for _, change := range []string{"scan", "activity", "hide", "restore", "cwd", "filter", "stable"} {
 		t.Run(change, func(t *testing.T) {
@@ -60,22 +55,19 @@ func TestReviewListCursor(t *testing.T) {
 	}
 }
 
-func TestReviewUpgradeAfterBackupPublication(t *testing.T) {
+func TestReviewRebuildAfterBackupPublication(t *testing.T) {
 	for _, kind := range []string{"pair", "extra_link", "unknown_name", "unrelated_contents"} {
 		t.Run(kind, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "s")
 			dir := filepath.Join(state, "sessions")
 			s := testStore(t, state)
-			row := observe(t, s, "a", native("n", "keep", "/cwd"))
-			if _, err := s.db.Exec(dropListClock + `PRAGMA user_version=5`); err != nil {
-				t.Fatal(err)
-			}
-			tmp := filepath.Join(dir, ".backup-v5-123456789")
-			require.NoError(t, os.WriteFile(tmp, nil, 0600))
-			if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
-				t.Fatal(err)
-			}
+			_, err := s.db.Exec(`PRAGMA user_version=5`)
+			require.NoError(t, err)
 			require.NoError(t, s.Close())
+			tmp := filepath.Join(dir, ".backup-v5-123456789")
+			snapshot, err := os.ReadFile(filepath.Join(dir, "index.sqlite"))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(tmp, snapshot, 0600))
 			name := "backup-v5-123456789.sqlite"
 			if kind == "unknown_name" {
 				name = "backup-v5-98765.sqlite"
@@ -109,8 +101,7 @@ func TestReviewUpgradeAfterBackupPublication(t *testing.T) {
 			}
 			after, err := os.ReadFile(dst)
 			require.That(t, err == nil && bytes.Equal(before, after), "published backup overwritten", err)
-			kept, err := s.Get(t.Context(), row.ID)
-			require.That(t, err == nil && kept.ID == row.ID, kept, err)
+			require.That(t, len(listing(t, s, "", false)) == 0, "unexpected session")
 		})
 	}
 }

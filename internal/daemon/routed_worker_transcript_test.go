@@ -3,13 +3,12 @@
 package daemon_test
 
 import (
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -22,6 +21,19 @@ func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	i := old.create()
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	return f, old, w, opened.Session
+}
+
+// Simulate an external change of the owning instance with the same native
+// key. Availability alone does not revoke a file-backed Pi reader's alias.
+func reassignPiOwner(t *testing.T, f fixture, logicalID string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(f.root, "state", "sessions", "index.sqlite")+"?mode=rw&_pragma=busy_timeout(2000)")
+	require.NoError(t, err)
+	defer db.Close()
+	result, err := db.ExecContext(t.Context(), "UPDATE native_sessions SET instance='other' WHERE logical_id=? AND driver='pi' AND instance<>'other'", logicalID)
+	require.NoError(t, err)
+	n, err := result.RowsAffected()
+	require.That(t, err == nil && n == 1, n, err)
 }
 
 func TestMultiBackendWorkerReadBinding(t *testing.T) {
@@ -51,12 +63,8 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	w.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
 	w.snapshot(i.Session)
-	// Simulate another native member being attached while the handle still
-	// has this recording cached. Neither handle nor revision authorizes a read.
-	index, e := catalog.Open(filepath.Join(f.root, "state"))
-	require.NoError(t, e)
-	defer index.Close()
-	require.NoError(t, index.Claim(t.Context(), i.LogicalID, "other", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "other", ID: "x", Discriminator: "x"}, CWD: f.root}))
+	// Neither the cached recording nor its revision grants access after a change of owner.
+	reassignPiOwner(t, f, i.LogicalID)
 	ref.Revision = v.Revision
 	w.transcriptFails(proto.CodeUnavailable, "logical_session_required", ref)
 	n := transcriptReads(t, f.root, tDone)

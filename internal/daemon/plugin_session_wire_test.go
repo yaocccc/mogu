@@ -18,7 +18,7 @@ import (
 
 func sessionContextFixture(t *testing.T) edgeFixture {
 	t.Helper()
-	return edgeBackendFixture(t, false, func(c *daemon.Config) {
+	return edgeBackendFixture(t, func(c *daemon.Config) {
 		c.Plugins = []string{"context"}
 		dir := filepath.Join(c.StateDir, "plugins")
 		require.NoError(t, os.MkdirAll(dir, 0700))

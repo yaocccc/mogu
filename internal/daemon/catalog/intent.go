@@ -13,8 +13,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// Intent is persisted before dispatching a native create. LogicalID may be
-// empty for a new conversation. Reserved, when provided, is an exact identity,
+// Intent is persisted before dispatching a native create. LogicalID is
+// assigned by the store and returned in PendingCreates. Reserved, when provided, is an exact identity,
 // not a guess based on a displayed title or the newest file in the directory.
 type Intent struct {
 	OperationID, LogicalID, Instance, Kind, Namespace, CWD string
@@ -64,7 +64,7 @@ func (s *Store) BeginCreate(ctx context.Context, i Intent) (CreateDecision, erro
 
 // BeginClientCreate persists both the native reservation and a separate keyed
 // digest of the immutable client request. Never infer this request from the
-// current route or from a pre-v3 intent, even after the intent is bound.
+// current route or a native reservation, even after the intent is bound.
 func (s *Store) BeginClientCreate(ctx context.Context, i Intent, request []byte) (CreateDecision, error) {
 	if len(request) == 0 {
 		return CreateDecision{}, ErrConflict
@@ -74,7 +74,7 @@ func (s *Store) BeginClientCreate(ctx context.Context, i Intent, request []byte)
 
 func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) (v CreateDecision, err error) {
 	cwd := canon(i.CWD)
-	if i.OperationID == "" || !valid(i.OperationID, 256) || !valid(i.LogicalID, 256) || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || cwd == "" {
+	if i.OperationID == "" || !valid(i.OperationID, 256) || i.LogicalID != "" || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || cwd == "" {
 		return v, errors.New("invalid native creation intent")
 	}
 	reserved := ""
@@ -132,12 +132,7 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		// Two uncorrelatable creations in the same native namespace/cwd must
 		// not race each other. Exact keys can proceed independently.
 		tx.require(false, ErrPending, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, cwd, reserved)
-		id = i.LogicalID
-		if id == "" {
-			id = tx.create(i.CWD, "creating")
-		} else {
-			tx.requireResolved(id)
-		}
+		id = tx.create(i.CWD, "creating")
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
 			return ErrConflict
@@ -193,7 +188,7 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 			// because the expected file is now back at the expected path.
 			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, native)
 		}
-		if e = tx.attach(id, instance, m, "creation"); e != nil {
+		if e = tx.attach(id, instance, m); e != nil {
 			return e
 		}
 		tx.exec(`UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, native, time.Now().UnixMilli(), op)

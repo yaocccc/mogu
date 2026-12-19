@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -63,7 +64,7 @@ func TestPiPublicBranchForHandoff(t *testing.T) {
 	require.NoError(t, err)
 	var public []string
 	for _, r := range h.Records {
-		if ok, _ := f.d.ExportRecord(f.k, r); ok {
+		if strings.TrimSpace(r.Text) != "" && f.d.PublicRecord(f.k, r) {
 			public = append(public, r.Text)
 		}
 	}

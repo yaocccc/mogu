@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 type routeLedger interface {
 	AdvanceOperation(context.Context, string, string, string, string, string) (catalog.Operation, error)
 	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
-	Checkpoint(context.Context, catalog.Segment, catalog.Boundary, uint64) error
 	CheckTail(context.Context, string) error
 }
 
@@ -47,24 +45,54 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	return err
 }
 
+// All outstanding writes share one retry. Drop the batch with its last
+// entry, before a readback can publish or defer the same operation again.
+type terminalDebt struct {
+	writes map[string]terminalWrite
+	retry  <-chan time.Time
+}
+
+func (d *terminalDebt) retryChan() <-chan time.Time {
+	if d == nil {
+		return nil
+	}
+	return d.retry
+}
+
 func (h *handle) deferReceipt(d terminalWrite) {
-	maputil.Put(&h.routes.terminalDebt, d.op.ID, d)
-	if h.routes.terminalRetry == nil {
-		h.routes.terminalRetry = time.After(time.Second)
+	r := &h.routes
+	if r.terminalDebt == nil {
+		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
+	}
+	r.terminalDebt.writes[d.op.ID] = d
+	if r.terminalDebt.retry == nil {
+		r.terminalDebt.retry = time.After(time.Second)
 	}
 }
+
+func (r *routeState) removeTerminal(id string) {
+	delete(r.terminalDebt.writes, id)
+	if len(r.terminalDebt.writes) == 0 {
+		r.terminalDebt = nil
+	}
+}
+
 func (h *handle) retryTerminal() {
-	h.routes.terminalRetry = nil
-	for id, d := range h.routes.terminalDebt {
+	batch := h.routes.terminalDebt
+	if batch == nil {
+		return
+	}
+	batch.retry = nil
+	for id, d := range batch.writes {
 		if d.readback != "" {
-			delete(h.routes.terminalDebt, id)
+			h.routes.removeTerminal(id)
 			if j := h.routes.sending; j != nil && j.op.ID == id {
 				h.readFailedTransition(j, d.readback, d.reason)
 			}
 			continue
 		}
 		if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
-			delete(h.routes.terminalDebt, id)
+			h.routes.removeTerminal(id)
 		}
 	}
 	h.publish()
@@ -73,40 +101,6 @@ func (h *handle) retryTerminal() {
 
 func terminalOperation(state string) bool {
 	return state == "completed" || state == "failed" || state == "cancelled" || state == "acknowledged"
-}
-
-type checkpointBarrier struct {
-	w                 *execution.Session
-	epoch             uint64
-	probing           bool
-	unverifiedHandoff bool
-}
-
-func (h *handle) verifyCheckpoint(p *peer, f sessionCall) {
-	b := h.routes.checkpoint
-	fail := func() { p.reply(f.ID, nil, logicalUnavailable("history_checkpoint_unverified")) }
-	if b.probing || h.routes.inFlight() || h.routes.settle != nil || h.busy() || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.closing != nil {
-		fail()
-		return
-	}
-	b.probing = true
-	id, activity := h.logicalID, h.routes.activity
-	h.goWithTimeout(p.ctx, startTimeout, func(ctx context.Context) {
-		g, bound, end, e := h.s.currentProgress(ctx, id, b.w)
-		h.post(func() {
-			b.probing = false
-			if h.routes.checkpoint != b || h.logicalID != id || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.activity != activity || h.routes.closing != nil || e != nil || h.s.ledger.Checkpoint(p.ctx, g, bound, end) != nil {
-				fail()
-				return
-			}
-			h.routes.checkpoint = nil
-			if h.failure == "history_checkpoint_unverified" {
-				h.failure = ""
-			}
-			h.publish()
-			h.routeRequestReady(p, f)
-		})
-	})
 }
 
 // Retain metadata only. A failed SQL write is not a negative native ACK.
@@ -119,6 +113,14 @@ type acceptedDebt struct {
 	waiting bool // interrupted SendAdmitted; no receipt to retry yet
 	lost    bool
 	delay   time.Duration
+	retry   <-chan time.Time
+}
+
+func (d *acceptedDebt) retryChan() <-chan time.Time {
+	if d == nil {
+		return nil
+	}
+	return d.retry
 }
 
 // Evidence arriving between the native ACK and the receipt commit belongs
@@ -134,14 +136,17 @@ func (r *routeState) acceptedFor(w *execution.Session, turn string) bool {
 }
 
 func (h *handle) retryAccepted() {
-	h.routes.acceptedRetry = nil
 	d := h.routes.acceptedDebt
-	if d == nil || d.waiting {
+	if d == nil {
+		return
+	}
+	d.retry = nil
+	if d.waiting {
 		return
 	}
 	again := func() {
 		d.delay = min(max(time.Second, d.delay*2), 10*time.Second)
-		h.routes.acceptedRetry = time.After(d.delay)
+		d.retry = time.After(d.delay)
 	}
 	j := routeInput{op: d.op}
 	if j.op.State != "accepted" {
@@ -216,42 +221,47 @@ func (h *handle) operationTurn(id string) (string, bool) {
 // Pi has unkeyed terminal notifications. Require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
-	unkeyed := turn == "" && w != nil && w.Source().Key.Kind == "pi"
-	segmented := h.segmented()
-	if w == nil || !unkeyed && !segmented {
+	if turn != "" || w == nil || w.Source().Key.Kind != "pi" {
 		h.finishTurn(turn, ok)
 		return
 	}
-	h.beginRouteSettlement(w, turn, ok, unkeyed, segmented)
+	h.beginRouteSettlement(w, turn, ok)
 }
 
 // A settled notification describes only the operations admitted at that edge.
 // Rechecking idle must not consume a newer operation on an unkeyed Pi writer.
 type routeSettlement struct {
-	next                            *routeSettlement // ordered by terminal notification, owned by the actor
-	w                               *execution.Session
-	epoch                           uint64
-	turn                            string
-	ids                             map[string]bool
-	ok, unkeyed, segmented, probing bool
-	delay                           time.Duration
+	next        *routeSettlement // ordered by terminal notification, owned by the actor
+	w           *execution.Session
+	epoch       uint64
+	turn        string
+	ids         map[string]bool
+	ok, probing bool
+	delay       time.Duration
+	retry       <-chan time.Time
+}
+
+func (p *routeSettlement) retryChan() <-chan time.Time {
+	if p == nil {
+		return nil
+	}
+	return p.retry
 }
 
 func (h *handle) clearRouteSettlement() {
 	h.routes.settle = nil
-	h.routes.settleRetry = nil
 }
-func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unkeyed, segmented bool) {
-	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok, unkeyed: unkeyed, segmented: segmented}
+func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
+	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
 	for _, op := range h.routes.turns[turn] {
 		p.ids[op.ID] = true
 	}
-	if j := h.routes.sending; unkeyed && j != nil && j.op.State == "send_attempting" {
+	if j := h.routes.sending; j != nil && j.op.State == "send_attempting" {
 		p.ids[j.op.ID] = true
 	}
 	// An unkeyed terminal edge also covers inputs already ACKed by this
 	// writer but not yet recorded. The probe waits for the ledger retry.
-	if unkeyed && h.routes.acceptedFor(w, turn) {
+	if h.routes.acceptedFor(w, turn) {
 		p.ids[h.routes.acceptedDebt.op.ID] = true
 	}
 	// Discard IDs covered by earlier terminal events, including any
@@ -272,9 +282,12 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unk
 	h.probeRouteSettlement()
 }
 func (h *handle) probeRouteSettlement() {
-	h.routes.settleRetry = nil
 	p := h.routes.settle
-	if p == nil || p.probing {
+	if p == nil {
+		return
+	}
+	p.retry = nil
+	if p.probing {
 		return
 	}
 	if p.w != h.routes.writer || p.epoch != h.routes.epoch {
@@ -283,25 +296,16 @@ func (h *handle) probeRouteSettlement() {
 	}
 	again := func() {
 		p.delay = min(max(100*time.Millisecond, 2*p.delay), 5*time.Second)
-		h.routes.settleRetry = time.After(p.delay)
+		p.retry = time.After(p.delay)
 	}
 	if h.routes.awaitingReceipt() {
 		again()
 		return
 	}
 	p.probing = true
-	id, activity := h.logicalID, h.routes.activity
+	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		var idleErr, err error
-		var g catalog.Segment
-		var b catalog.Boundary
-		var end uint64
-		if p.unkeyed {
-			idleErr = checkWriterIdle(ctx, p.w)
-		}
-		if idleErr == nil && p.segmented {
-			g, b, end, err = h.s.currentProgress(ctx, id, p.w)
-		}
+		idleErr := checkWriterIdle(ctx, p.w)
 		h.post(func() {
 			if h.routes.settle != p || h.routes.writer != p.w || h.routes.epoch != p.epoch {
 				return
@@ -328,20 +332,6 @@ func (h *handle) probeRouteSettlement() {
 					h.pumpRoute()
 				}
 				return
-			}
-			if p.segmented {
-				unverified := false
-				if err == nil && len(other) == 0 && len(h.routes.turns) == 1 {
-					err = h.s.ledger.Checkpoint(h.s.ctx, g, b, end)
-					// Keep native read failures and other checkpoint errors distinct
-					// from a ledger fence on this specific unverified handoff.
-					unverified = p.ids[h.routes.unverifiedTurn] && errors.Is(err, catalog.ErrUnresolved)
-				}
-				if err != nil {
-					h.routes.checkpoint = &checkpointBarrier{w: p.w, epoch: p.epoch, unverifiedHandoff: unverified}
-					h.routes.paused = len(h.routes.queue) > 0 || h.routes.paused
-					h.failure = "history_checkpoint_unverified"
-				}
 			}
 			h.finishRouteOps(p.turn, p.ok, done, other)
 		})

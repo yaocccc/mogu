@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,10 +24,11 @@ func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
 	m := e.warmPi(t, "warm", "warm")
 	v := e.pick(m.Session, e.cx, m.SelectionVersion)
 	e.submitCompleted(t, m.Session, e.cx, "switch", "switch", v)
-	return m, v
+	target := e.handoffTarget(t, m.LogicalID, "switch")
+	return target, target.SelectionVersion
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+	e := queueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true})
@@ -61,8 +63,8 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	e.submitCompleted(t, h, e.cx, "after", "after", v)
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
-func TestColdVerifiedTimelineSubmit(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+func TestColdHandoffTargetSubmit(t *testing.T) {
+	e := queueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	e.stop()
 	restartEdge(t, &e)
@@ -73,85 +75,25 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	s := e.w.until(o.Session.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.Text == "cold-next" })
 	})
-	seg := map[string]string{}
-	for _, it := range s.Items {
-		if it.Role == "user" {
-			seg[it.Text] = it.SegmentID
-		}
-	}
-	require.That(t, seg["cold-next"] != "" && seg["cold-next"] == seg["switch"] && seg["warm"] != seg["cold-next"], seg)
+	users := journeyUsers(s)
+	require.That(t, len(users) == 2 && strings.HasPrefix(users[0], "# Conversation Handoff") && strings.Contains(users[0], "warm") && strings.HasSuffix(users[0], "switch") && users[1] == "cold-next", users)
 	e.stop()
-	// Remove only this fixture's active native history. A verified sealed
-	// prefix is not a writable entry point past a missing open segment.
+	// A missing destination history must not become an empty writable session.
 	files := edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))
 	require.That(t, len(files) == 1, files)
 	require.NoError(t, os.Remove(files[0]))
 	restartEdge(t, &e)
-	// The startup scan marks the removed member unavailable concurrently with
-	// this open. A reader built from the older membership is refused with
-	// binding_changed (reopen from current evidence); nothing else is tolerated.
-	var gap proto.Snapshot
 	waitFor(t, 5*time.Second, "reopen once discovery has seen the removal", func() bool {
 		er := e.w.wait(e.w.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}), &o)
-		if er == nil {
-			er = e.w.wait(e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session}), &gap)
-		}
 		require.That(t, er == nil || (er.Code == proto.CodeUnavailable && er.Reason == "binding_changed"), er)
-		return er == nil
+		return er == nil && o.Session.Availability == "missing"
 	})
-	require.That(t, gap.Meta.ReadOnly && gap.Meta.Phase == proto.PhaseCold && slices.ContainsFunc(gap.Items, func(it view.Item) bool { return it.HistoryGap != "" }), gap.Meta)
-}
-func TestTerminalCheckpointFailurePausesNext(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
-	arm := daemon.InstallCheckpointFailure(e.s)
-	m := e.warmPi(t, "first", "first")
-	h := m.Session
-	v := e.pick(h, e.cx, m.SelectionVersion)
-	e.submitCompleted(t, h, e.cx, "transfer", "transfer", v)
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	e.submit(h, e.cx, "sent", "sent", v, "accepted")
-	dialog := e.w.singleRouteDialog(h, 3*time.Second)
-	e.submit(h, e.cx, "depends", "depends", v, "queued")
-	arm()
-	edgeAnswer(e.w, h, dialog)
-	e.await(t, "sent", "completed")
-	meta := e.w.snapshot(h).Meta
-	require.That(t, meta.QueuePaused && meta.Error == "history_checkpoint_unverified" && meta.SwitchState == "blocked" && e.op("depends").State == "queued" && e.cxCount(t, "turn/start") == 2, meta)
+	require.That(t, o.Session.Phase == proto.PhaseCold && o.Session.ReadOnly, o.Session)
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session})
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: e.cx, OperationID: "missing", Text: "no", Intent: "next", ExpectedSelectionVersion: &v})
+	require.That(t, e.cxCount(t, "turn/start") == 2, "dispatched to a missing history")
 }
 
-func TestCheckpointBarrierReverification(t *testing.T) {
-	for _, queued := range []bool{false, true} {
-		t.Run(map[bool]string{true: "resume", false: "empty"}[queued], func(t *testing.T) {
-			e := legacyQueueEdgeFixture(t)
-			arm := daemon.InstallCheckpointFailure(e.s)
-			m, v := reviewHandoff(t, e)
-			path := filepath.Join(e.cxHome, "fixture.json")
-			writeJSON(t, path, map[string]any{"requests": []string{"command"}})
-			e.submit(m.Session, e.cx, "edge", "edge", v, "accepted")
-			dialog := e.w.singleRouteDialog(m.Session, 3*time.Second)
-			if queued {
-				e.submit(m.Session, e.cx, "after", "after", v, "queued")
-			}
-			writeJSON(t, path, map[string]any{})
-			arm()
-			edgeAnswer(e.w, m.Session, dialog)
-			e.await(t, "edge", "completed")
-			require.That(t, e.w.snapshot(m.Session).Meta.Error == "history_checkpoint_unverified", "missing barrier")
-			method := proto.MethodSessionSubmit
-			var params any = proto.SubmitParams{Session: m.Session, OperationID: "after", Text: "after", RouteID: e.cx, ExpectedSelectionVersion: &v, Intent: "next"}
-			if queued {
-				method = proto.MethodSessionResumePending
-				params = proto.SessionRef{Session: m.Session}
-			}
-			arm()
-			er := e.w.wait(e.w.send(method, params), nil)
-			require.That(t, er != nil && er.Reason == "history_checkpoint_unverified" && e.cxCount(t, "turn/start") == 2, er)
-			e.w.call(method, params, nil)
-			e.await(t, "after", "completed")
-			require.That(t, e.cxCount(t, "turn/start") == 3, "extra send")
-		})
-	}
-}
 func TestHandledReceiptRetries(t *testing.T) {
 	for _, mode := range []string{"pi-accepted", "pi-completed", "controller-completed"} {
 		t.Run(mode, func(t *testing.T) {

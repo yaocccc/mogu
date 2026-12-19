@@ -55,7 +55,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	m := e.warmPi(t, "warm", "warm")
 	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", m.SelectionVersion, "accepted")
 	e.stop()
-	// Seed the exact old ledger while its daemon is offline. The ordinary accepted
+	// Seed acknowledged receipts while the daemon is offline. The ordinary accepted
 	// row has no terminal_unknown category until startup recovery.
 	db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
 	require.NoError(t, err)
@@ -66,12 +66,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 		_, err = db.Exec(`INSERT INTO tail_fences VALUES(?,?)`, m.LogicalID, id)
 		require.NoError(t, err)
 	}
-	// Recreate the v6 scan columns and root pins before exercising the upgrade.
-	if _, err = db.Exec(`ALTER TABLE native_sessions ADD COLUMN discovery_batch INTEGER NOT NULL DEFAULT 0;
-		CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace));
-		INSERT INTO discovery_state SELECT instance,namespace,1,1,CASE storage_changed WHEN 1 THEN 'storage_changed' ELSE 'available' END,root_id FROM discovery_roots;
-		DROP TABLE discovery_roots;
-		UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE native_dispatch; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
+	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'`); err != nil {
 		t.Fatal(err)
 	}
 	require.NoError(t, db.Close())
@@ -160,15 +155,19 @@ func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.Session
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 	for _, target := range []string{"codex", "pi"} {
 		t.Run(target, func(t *testing.T) {
-			e := legacyQueueEdgeFixture(t)
+			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
 			v := e.pick(m.Session, e.cx, m.SelectionVersion)
 			e.submitCompleted(t, m.Session, e.cx, "handoff", "to codex", v)
+			m = e.handoffTarget(t, m.LogicalID, "handoff")
+			v = m.SelectionVersion
 			r, text, want := e.cx, "interrupted connection", "completed"
 			if target == "pi" {
 				r, text, want = e.pi, "/controller-hold", "failed"
 				v = e.pick(m.Session, r, v)
 				e.submitCompleted(t, m.Session, r, "back", "to pi", v)
+				m = e.handoffTarget(t, m.LogicalID, "back")
+				v = m.SelectionVersion
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
 			}

@@ -57,8 +57,63 @@ func TestCancelledQueueCommitReadback(t *testing.T) {
 	require.That(t, err != nil && wireErr(err).Reason == "already_dispatched" && h.s.queueMemory.Load() == 0, err)
 }
 
+// Hold the target's idle result until its first native send has lost the writer.
+// The source redirects an ordinary submit, not a change to its own history.
+func sendFirstDuringMutation(t *testing.T, h *handle, target catalog.Logical) (*routeInput, func()) {
+	t.Helper()
+	s, ctx := h.s, h.s.ctx
+	from, _, err := s.index.Observe(ctx, "source", driver.Metadata{
+		Key: driver.NativeKey{Kind: "codex", Namespace: "source", ID: "original"}, CWD: h.state.Cwd,
+	})
+	require.NoError(t, err)
+	dir, err := s.catalogFor(ctx, h.state.Cwd, "cx", h.routes.writer, "cx")
+	require.That(t, err == nil && len(dir.rows) == 1, err, dir.rows)
+	route := dir.rows[0]
+	op, _, err := s.index.RegisterOperation(ctx, catalog.Operation{
+		ID: "sent", LogicalID: from.ID, Route: route.RouteID, Intent: "next", LocalRoute: true,
+	}, []byte("once"))
+	require.NoError(t, err)
+
+	h.phase, h.routes.first = proto.PhaseLive, op.ID
+	h.done = make(chan struct{})
+	t.Cleanup(func() { close(h.done) })
+	s.byLogical = map[string]*handle{target.ID: h}
+	s.opening = make(map[string]chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- s.withLogicalMutation(ctx, target, deleteAllMembers, "", nil, func(nativeCommit) error {
+			return errors.New("unexpected mutation")
+		})
+	}()
+	nextCodexPost(t, h)() // Start the mutation while the first input is reserved.
+	idle := nextCodexPost(t, h)
+	require.NoError(t, s.index.Redirect(ctx, from.ID, target.ID, []catalog.Operation{op}))
+	op, err = s.index.Operation(ctx, op.ID)
+	require.NoError(t, err)
+	require.That(t, op.OriginID == from.ID && op.LogicalID == target.ID, op)
+	j := &routeInput{op: op, route: route, v: proto.SubmitParams{Text: "once", Intent: "next", LocalRoute: true}}
+	var reply proto.OperationStatus
+	var replyErr error
+	j.reply = func(v any, err error) { reply, replyErr = v.(proto.OperationStatus), err }
+	h.routes.first = ""
+	h.sendRoute(j)
+	nextCodexPost(t, h)() // Live model validation dispatches the first input.
+	return j, func() {
+		require.NoError(t, replyErr)
+		require.That(t, reply.OperationID == op.ID && reply.LogicalID == from.ID && reply.TargetLogicalID == target.ID &&
+			reply.State == "unknown" && reply.Reason == "writer_closed", reply)
+		idle()
+		select {
+		case err := <-done:
+			require.That(t, err != nil && wireErr(err).Code == proto.CodeBusy, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("mutation did not finish after writer exit")
+		}
+	}
+}
+
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
-	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
+	for _, mode := range []string{"accepted", "handoff_during_mutation", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			idx, err := catalog.Open("")
@@ -71,35 +126,43 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			require.NoError(t, err)
 			l, _, err := idx.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
-			l, err = idx.SelectRoute(ctx, l.ID, "route", "", 0)
-			require.NoError(t, err)
-			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
-			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
+			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
+			require.NoError(t, err)
+			defer w.Close()
+			h.routes.writer, h.routes.epoch = w, 1
+			entered := make(chan struct{}, 1)
+			var j *routeInput
+			var finishMutation func()
+			if mode == "handoff_during_mutation" {
+				h.state.Cwd, h.source = cwd, "cx"
+				j, finishMutation = sendFirstDuringMutation(t, h, l)
+			} else {
+				l, err = idx.SelectRoute(ctx, l.ID, "route", "", 0)
+				require.NoError(t, err)
+				op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
+				require.NoError(t, err)
+				j = &routeInput{op: op, member: h.coldMember, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once", Intent: "next"}}
+				h.routes.sending = j
+				gate := drivertest.Gate{Entered: entered, Release: make(chan struct{})}
+				switch mode {
+				case "in_flight":
+					f.Plan(op.ID, drivertest.Script{AfterWrite: gate})
+				case "lost_ack":
+					f.Plan(op.ID, drivertest.Script{AfterAccept: gate})
+				}
+				h.writeBound(j, w)
+			}
+			op := j.op
 			read := func() catalog.Operation {
 				t.Helper()
 				row, err := idx.Operation(ctx, op.ID)
 				require.NoError(t, err)
 				return row
 			}
-			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
-			require.NoError(t, err)
-			defer w.Close()
-			h.routes.writer, h.routes.epoch = w, 1
-			j := &routeInput{op: op, member: h.coldMember, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once", Intent: "next"}}
-			h.routes.sending = j
-			entered := make(chan struct{}, 1)
-			gate := drivertest.Gate{Entered: entered, Release: make(chan struct{})}
-			switch mode {
-			case "in_flight":
-				f.Plan(op.ID, drivertest.Script{AfterWrite: gate})
-			case "lost_ack":
-				f.Plan(op.ID, drivertest.Script{AfterAccept: gate})
-			}
-			h.writeBound(j, w)
 			var receipt func()
 			if mode == "in_flight" || mode == "lost_ack" {
 				select {
@@ -122,14 +185,19 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			if mode == "unknown_write_failure" {
 				require.That(t, err != nil, err)
 			} else {
-				require.NoError(t, err)
 				row := read()
-				require.That(t, h.routes.sending == nil && row.State == "unknown" && row.Receipt == "", row)
+				require.That(t, err == nil && row.State == "unknown" && row.Reason == "writer_closed", row.State, row.Reason, err)
+				require.That(t, h.routes.sending == nil && row.Receipt == "", row)
 			}
 			// BindingExited and the closing event channel can both interrupt.
 			require.NoError(t, h.interruptRouteOperations())
+			d := h.routes.acceptedDebt
+			require.That(t, d != nil && d.waiting && d.retry == nil, "retried before the late receipt")
 			require.NoError(t, w.Close())
 			h.routes.writer = nil
+			if finishMutation != nil {
+				finishMutation()
+			}
 			h.reconcilePiTail() // release ran first, with no turn ID yet
 			if receipt == nil {
 				receipt = nextCodexPost(t, h)
@@ -161,8 +229,9 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			}
 			receipt()
 			if mode == "accepted_write_failure" {
-				require.That(t, read().State == "unknown" && h.routes.acceptedRetry != nil, read())
+				require.That(t, read().State == "unknown" && h.routes.acceptedDebt.retryChan() != nil, read())
 				h.retryAccepted()
+				require.That(t, h.routes.acceptedDebt.retryChan() == nil, "receipt retry outlived its debt")
 			}
 			require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.Counts().NativeSends == 1, f.Counts())
 			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || mode == "acknowledged") {
@@ -232,6 +301,32 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 	}
 }
 
+func TestTerminalDebtPartialRetry(t *testing.T) {
+	h, first := codexDisplayAttempt(t, "first")
+	h.routes.sending = nil
+	second, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next", Version: first.Version,
+	}, []byte("second"))
+	require.NoError(t, err)
+	InstallReviewFault(h.s, first.ID, "failed")
+	InstallReviewFault(h.s, second.ID, "failed")
+	require.That(t, h.writeTerminal(&routeInput{op: first}, "failed", "", "not_accepted") != nil)
+	retry := h.routes.terminalDebt.retryChan()
+	require.That(t, h.writeTerminal(&routeInput{op: second}, "failed", "", "not_accepted") != nil)
+	require.That(t, retry != nil && h.routes.terminalDebt.retryChan() == retry, "second failure postponed the first retry")
+
+	InstallReviewFault(h.s, second.ID, "failed")
+	h.retryTerminal()
+	row, err := h.s.index.Operation(t.Context(), first.ID)
+	require.NoError(t, err)
+	next := h.routes.terminalDebt.retryChan()
+	require.That(t, row.State == "failed" && h.routes.hasDebt() && next != nil && next != retry, row)
+	h.retryTerminal()
+	row, err = h.s.index.Operation(t.Context(), second.ID)
+	require.NoError(t, err)
+	require.That(t, row.State == "failed" && !h.routes.hasDebt() && h.routes.terminalDebt.retryChan() == nil, row)
+}
+
 func TestPermitCommitReadbackUnavailable(t *testing.T) {
 	for _, state := range []string{"registered", "queued"} {
 		t.Run(state, func(t *testing.T) {
@@ -243,9 +338,9 @@ func TestPermitCommitReadbackUnavailable(t *testing.T) {
 			j := &routeInput{op: op, bytes: 100}
 			h.routes.sending = j
 			h.dispatchWriteFailed(j, errors.New("fixture lost commit result"))
-			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalRetry != nil)
+			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalDebt.retryChan() != nil)
 			h.retryTerminal()
-			require.That(t, h.routes.hasDebt() && h.routes.terminalRetry != nil)
+			require.That(t, h.routes.hasDebt() && h.routes.terminalDebt.retryChan() != nil)
 			require.That(t, !writes.failed.Load(), "retried a stale write while the permit was unreadable")
 			h.s.ledger = writes.routeLedger
 			restore()
@@ -253,7 +348,7 @@ func TestPermitCommitReadbackUnavailable(t *testing.T) {
 			row, err := h.s.index.Operation(t.Context(), op.ID)
 			require.NoError(t, err)
 			require.That(t, row.State == "failed" && row.Reason == "dispatch_fenced", row)
-			require.That(t, !h.routes.hasDebt() && !h.routes.hasWork() && h.routes.paused && h.routes.terminalRetry == nil, "stale CAS still blocking")
+			require.That(t, !h.routes.hasDebt() && !h.routes.hasWork() && h.routes.paused && h.routes.terminalDebt.retryChan() == nil, "stale CAS still blocking")
 			require.That(t, len(h.routes.pending) == 0 && h.s.queueMemory.Load() == 0)
 			backend, _ := h.s.backends.Lookup("cx")
 			require.That(t, backend.Driver.(*drivertest.Fake).Counts().NativeSends == 0, "readback authorized a send")

@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// The legacy writer must recover prefix evidence from delayed Codex history, including after restart.
+// A delayed native history flush is not an ACK. Restarting with either
+// view must preserve the original receipt and must not start a writer.
 func TestMultiBackendCodexLateReadback(t *testing.T) {
 	for _, mode := range []string{"accepted", "lost-ack"} {
 		t.Run(mode, func(t *testing.T) { codexLateReadback(t, mode == "lost-ack") })
@@ -29,11 +28,11 @@ func codexLateReadback(t *testing.T, lost bool) {
 		writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"readback": mode, "lostTurnAck": lost})
 	}
 	configure("pending-flush")
-	src := codexStreamSource()
+	src := transferFakes([]string{"source question", "source answer"}, nil, 2)("src")
 	reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready}, driver.Instance{ID: "src", Kind: "fake", Driver: src, Health: driver.Ready})
 	require.NoError(t, e)
 	cfg.Backends = reg
-	f, stop := legacyRecoveryDaemon(t, cfg)
+	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
 	from := routeIDFor(preview, "src", "")
@@ -60,90 +59,57 @@ func codexLateReadback(t *testing.T, lost bool) {
 		require.That(t, op.State == "accepted" && op.NativeReceipt != "", op)
 		w.waitCompleted(t, &op, req.OperationID, 5*time.Second, "native terminal, still no readable input")
 	}
-	receipt := op.NativeReceipt
+	require.That(t, op.LogicalID == id && op.TargetLogicalID != "" && op.TargetLogicalID != id, op)
 	stop()
-	check := func(state string) {
+	check := func() {
 		t.Helper()
-		s, err := catalog.Open(cfg.StateDir)
-		require.NoError(t, err)
-		defer s.Close()
-		ts, err := s.Transfers(t.Context(), id)
-		require.That(t, err == nil && len(ts) == 1, err, len(ts))
-		tr := ts[0]
-		if tr.State != state || tr.Receipt != receipt || (tr.MessageID != "") != (state == "verified") {
-			t.Fatalf("ledger state=%s receiptMatch=%v hasID=%v want=%s", tr.State, tr.Receipt == receipt, tr.MessageID != "", state)
-		}
-		// Exercise the actual durable admission fence without touching a native writer.
-		probe := catalog.Operation{ID: "probe", LogicalID: id, Route: to, Version: v, Intent: "next"}
-		_, _, err = s.RegisterOperation(t.Context(), probe, []byte("probe"))
-		require.That(t, (state == "verified" || errors.Is(err, catalog.ErrUnresolved)) && (state != "verified" || err == nil), "dispatch fence", state, err)
-		log, err := os.ReadFile(filepath.Join(cx, "fixture-counts.jsonl"))
-		require.NoError(t, err)
-		var sends, resumes, creates int
-		for _, line := range strings.Split(strings.TrimSpace(string(log)), "\n") {
-			var row struct{ Action string }
-			require.That(t, json.Unmarshal([]byte(line), &row) == nil, "bad native journal")
-			switch row.Action {
-			case "turn/start", "turn/steer":
-				sends++
-			case "thread/resume":
-				resumes++
-			case "create":
-				creates++
-			}
-		}
-		require.That(t, sends == 1 && creates == 1 && resumes == 0, "recovery opened writer or replayed", sends, creates, resumes)
+		e := edgeFixture{cxHome: cx}
+		require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 &&
+			e.cxCount(t, "create") == 1 && e.cxCount(t, "thread/resume") == 0, "recovery opened writer or replayed")
 	}
-	state := "accepted"
-	modes := []string{"pending-flush", "wrong-thread", "wrong-turn", "duplicate", "wrong-position", "wrong-branch", "different-prefix", "different-input", "flushed"}
-	if lost {
-		state = "unknown"
-		modes = []string{"flushed"}
-	}
-	check(state)
-	for _, m := range modes {
+	check()
+	for _, m := range []string{"pending-flush", "flushed"} {
 		configure(m)
-		f, stop = legacyRecoveryDaemon(t, cfg)
+		f, stop = recoveryDaemon(t, cfg)
 		w = recoveryPeer(t, f)
-		w.call("session.open", map[string]string{"logicalId": id}, &o)
-		snap := w.snapshot(o.Session.Session)
-		req.Session = o.Session.Session
-		op = proto.OperationStatus{}
-		w.call("session.submit", req, &op)
-		require.That(t, op.NativeReceipt == receipt && (!lost || op.State == "unknown") && (lost || op.State == "completed"), "replay changed stored outcome", m, op)
-		raw, _ := json.Marshal(snap)
-		require.That(t, !strings.Contains(string(raw), "Historical reference only;"), "wrapped input exposed", m)
-		found := 0
-		for _, i := range snap.Items {
-			if i.Role == "user" && i.Text == req.Text {
-				found++
-			}
+		open := func(id string) proto.SessionInfo {
+			return callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}).Session
 		}
-		if !lost && m == "flushed" {
-			state = "verified"
-			require.That(t, found == 1, "missing verified input", found)
-		} else if found != 0 {
-			t.Fatal("unverified input exposed", m)
-		}
+		req.Session = open(id).Session
 		if m == "pending-flush" {
-			// Suspend the explicit reopen in its native history read. Existing
-			// subscribers must still be able to request an actor snapshot.
+			// Hold the destination's first cold read. It must not block the
+			// existing source actor or the already durable submission receipt.
 			configure("held-flush")
 			other := recoveryPeer(t, f)
-			request := other.send("session.open", map[string]string{"logicalId": id})
+			request := other.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.TargetLogicalID})
 			waitFor(t, 5*time.Second, "metadata readback barrier", func() bool { _, err := os.Stat(filepath.Join(cx, "reader-waiting")); return err == nil })
-			got := w.snapshot(o.Session.Session)
-			require.That(t, got.Meta.LogicalID == id, "wrong actor at barrier")
+			got := w.snapshot(req.Session)
+			require.That(t, got.Meta.LogicalID == id && !strings.Contains(stringify(got.Items), req.Text), "wrong source at barrier")
+			require.That(t, callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req) == op, "replay while read blocked")
 			if _, e := os.Stat(filepath.Join(cx, "gate-timed-out")); !errors.Is(e, os.ErrNotExist) {
 				t.Fatal("subscribe waited for readback timeout", e)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(cx, "release-reader"), nil, 0600))
 			var reopened proto.SessionOpened
-			if e := other.wait(request, &reopened); e != nil || reopened.Session.Session != o.Session.Session {
-				t.Fatal(reopened, e)
+			other.mustWait(request, &reopened)
+			require.That(t, reopened.Session.LogicalID == op.TargetLogicalID, reopened)
+		}
+		target := open(op.TargetLogicalID)
+		snap := w.snapshot(target.Session)
+		replay := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req)
+		require.That(t, replay == op, "replay changed stored outcome", m, replay, op)
+		found := 0
+		for _, i := range snap.Items {
+			if i.Role == "user" && strings.HasPrefix(i.Text, "# Conversation Handoff") && strings.HasSuffix(i.Text, req.Text) {
+				found++
 			}
 		}
+		require.That(t, m == "flushed" && found == 1 || m == "pending-flush" && found == 0, "wrong native input count", m, found)
+		if lost {
+			retry := localInput(snap.Meta, to, "new-attempt", "not permitted")
+			w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, retry)
+		}
 		stop()
-		check(state)
+		check()
 	}
 }

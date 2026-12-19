@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -91,7 +90,7 @@ func newDialogBackendKind(id, kind string) *dialogBackend {
 }
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()
-	return fixture{}.serve(t, daemon.LegacyTransfers(routeWireConfig(t, cwd, instances...)))
+	return fixture{}.serve(t, routeWireConfig(t, cwd, instances...))
 }
 func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	cwd := t.TempDir()
@@ -296,9 +295,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	require.That(t, found, "no dialog patch")
 }
 
-// The legacy writer can receive a target dialog before switching segments.
-// The source epoch cannot answer it. For independent destinations see
-// TestNativeHandoffApprovalIsolation.
+// Only an explicit target subscription may answer a pre-ACK approval.
 func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	cwd := t.TempDir()
 	src, dst := newDialogBackendKind("a", "fake"), newDialogBackendKind("b", "fake")
@@ -337,10 +334,18 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	dw := <-dst.opened
 	d := driver.Dialog{ID: "42/occurrence-1", Method: "input", Title: "Tool input", Message: "Which fixture file?"}
 	require.NoError(t, dst.Emit(dw.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn-1", ItemID: "input-1", Dialog: &d}))
-	q := answerer.singleRouteDialog(h, 3*time.Second)
-	require.That(t, q.BindingEpoch == dw.Source().Epoch && q.BindingEpoch != sw.Source().Epoch && q.Message == d.Message, q)
+	var pending proto.OperationStatus
+	answerer.call("operations.get", proto.OperationRef{OperationID: "b"}, &pending)
+	require.That(t, pending.TargetLogicalID != "" && pending.TargetLogicalID != meta.LogicalID && pending.State == "send_attempting", pending)
+	target := coldEdge(t, edgeFixture{fixture: f, w: answerer}, pending.TargetLogicalID)
+	q := answerer.singleRouteDialog(target.Session, 3*time.Second)
+	require.That(t, q.BindingEpoch == dw.Source().Epoch && q.Message == d.Message && len(answerer.snapshot(h).Meta.Dialogs) == 0, q)
 	choice := "fixture.txt"
 	v := proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &meta.BindingEpoch, Value: &choice}
+	answerer.fails(proto.CodeNotFound, "session.dialog", v)
+	v.Session = target.Session
+	stale := q.BindingEpoch + 1
+	v.BindingEpoch = &stale
 	answerer.fails(proto.CodeUnavailable, "session.dialog", v)
 	v.BindingEpoch = &q.BindingEpoch
 	dst.results <- nil
@@ -354,7 +359,7 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	}
 	close(release)
 	err = sender.wait(id, &op)
-	require.That(t, err == nil && op.State == "accepted", op, err)
+	require.That(t, err == nil && op.State == "accepted" && op.TargetLogicalID == target.LogicalID, op, err)
 	if dst.Counts().AcceptedTurns != 1 {
 		t.Fatal(dst.Counts())
 	}

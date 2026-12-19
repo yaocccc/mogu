@@ -25,6 +25,23 @@ func workerViewReader(t *testing.T) (*handle, *peer) {
 	return h, p
 }
 
+// A negotiated reader may inspect a controller's Pi card, but that
+// subscription does not confer access to a live Pi recording.
+func controllerToolReader(t *testing.T, h *handle, p *peer) {
+	t.Helper()
+	index, err := catalog.Open("")
+	require.NoError(t, err)
+	t.Cleanup(func() { index.Close() })
+	h.s.index = index
+	key := driver.NativeKey{Kind: "pi", Namespace: "other", ID: "native", Discriminator: "identity"}
+	row, _, err := index.Observe(t.Context(), "other", driver.Metadata{Key: key, CWD: "/fixture"})
+	require.NoError(t, err)
+	h.logicalOnly, h.logicalID, h.availability = true, row.ID, "available"
+	h.coldMember, err = index.CurrentMember(t.Context(), row.ID)
+	require.NoError(t, err)
+	p.logical.Store(true)
+}
+
 func TestToolViewWorkerRecordingBudget(t *testing.T) {
 	h, p := workerViewReader(t)
 	// The Worker brief fits alone, but not twice with the recording intro.
@@ -48,12 +65,9 @@ func TestToolViewWorkerRecordingBudget(t *testing.T) {
 		}
 	}
 	read(true)
-	h.timelineMembers = []catalog.Member{{Instance: item.Source, Key: driver.NativeKey{Kind: "pi"}}}
+	controllerToolReader(t, h, p)
 	read(false)
-	h.timelineMembers = nil
-	h.snapshot.Items[0].SegmentID = "sealed"
-	read(false)
-	h.snapshot.Items[0].SegmentID = ""
+	h.logicalOnly, h.logicalID = false, ""
 	h.snapshot.Items[0].ToolID = ""
 	read(false)
 }
@@ -118,7 +132,7 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	h.snapshot = proto.Snapshot{Revision: 3, Items: []view.Item{item}}
 	h.refreshToolProjection()
 	last := h.last
-	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID}
+	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID}
 	read := func(code string) proto.ToolViewResult {
 		t.Helper()
 		require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 1, Method: proto.MethodSessionToolView, Params: marshal(req)}))
@@ -149,18 +163,18 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	h.routes.cleanupFenced = false
 	h.logicalOnly = true // unnegotiated controller history
 	read(proto.CodeNotFound)
-	h.logicalOnly = false
-	h.timelineMembers = []catalog.Member{{Instance: item.Source, Key: driver.NativeKey{Kind: "pi"}}}
+	controllerToolReader(t, h, p)
 	r := read("")
 	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
-	h.timelineMembers[0].Key.Kind = "codex"
+	h.logicalOnly, h.logicalID = false, ""
+	h.coldMember.Key.Kind = "codex"
 	read(proto.CodeNotFound)
 	piTarget := req.Target
-	req.Target = h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID
+	req.Target = h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID
 	r = read("")
 	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
 	req.Target = piTarget
-	h.timelineMembers = nil
+	h.coldMember.Key.Kind = ""
 	s.plugins.views.Store(displayRegistry(t)) // before the actor gets the reload wakeup
 	read(proto.CodeNotFound)
 
@@ -169,6 +183,6 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s.plugins.views.Store(toolview.New(card))
 	h.snapshot.Items[0] = view.Item{ID: item.ID, Role: "toolResult", ToolName: "report", Text: strings.Repeat("x", 5<<20)}
 	h.refreshToolProjection()
-	req.Target = h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Action.ID
+	req.Target = h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Action.ID
 	read(proto.CodeUnavailable)
 }

@@ -2,9 +2,13 @@
 
 本指南适用于整个仓库。使用说明见 [README](README.zh-CN.md)，开发与发布流程见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。
 
-Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是好用、轻量、灵活的 agent 编排：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。新增设计应避免妨碍 [README 中的路线图](README.zh-CN.md#路线图)所列方向，继续遵守协议只增不改、客户端不读 daemon 主机文件等规则。
+Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是好用、轻量、灵活的 agent 编排：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。新增设计应避免妨碍 [README 中的路线图](README.zh-CN.md#路线图)所列方向，客户端不得读取 daemon 主机文件。
 
-默认状态目录为 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 或 `--state-dir` 覆盖）。Mogu 自己的数据（发现记录、token、项目列表、缓存、客户端设置）都在此目录。升级索引前先保存一致备份，只升级受支持的 schema；必须拒绝未知版本或损坏的索引，禁止删除索引来重建归属。
+1.0 前不保证向后兼容：不保留旧数据格式、旧协议行为或旧客户端回退，不写迁移代码。必须保留防止提示词重复发送的投递账本（回执与结算）、对 Pi 和 Codex 原生历史文件的读取，以及破坏性变更前的备份。
+
+所有后端同级，共用必选核心接口，各自声明可选能力。mogud 核心（`internal/daemon` 中 `backend/` 以外的部分）、TUI 和 Web 只按能力声明判断支持的功能。后端或模型提供方特有的代码只放在 `internal/daemon/backend`。
+
+默认状态目录为 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 或 `--state-dir` 覆盖）。Mogu 自己的数据（发现记录、token、项目列表、缓存、客户端设置）都在此目录。索引只支持当前 schema。版本不符时先保存一致备份，能从原生历史重建才重建，否则拒绝启动并明确提示。拒绝损坏的索引，禁止直接删除索引来重建归属。
 
 Pi agent 目录中的会话、设置、模型和登录信息，以及项目内的 `.pi/settings.json`，都归 Pi 后端所有，只按 Pi 的格式读写。Mogu 不读写 `~/.pi` 下其他前端的文件。
 
@@ -36,22 +40,23 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 
 ## 状态归属
 
-- **会话归属原生后端**。Pi JSONL 文件和 Codex 线程各自独立，首次创建的实例永久拥有该会话。daemon 按工作目录聚合发现结果。`<state-dir>/sessions/index.sqlite` 保存一对一身份引用、别名、隐藏状态、创建意图和操作收据，不保存正文。仅旧版混合历史保留原有成员和分段核验，禁止为新会话写分段、覆盖区间或拼接历史。协议、客户端和 driver 不得引入 SQLite。冷读可用 Codex 元数据进程，但不能取得 writer、start 或 resume。临时句柄回收后按 daemon + `logicalId` 重开；旧端只按文件重开已证实兼容的纯 Pi。
+- **会话归属原生后端**。Pi JSONL 文件和 Codex 线程各自独立，首次创建的实例永久拥有该会话。daemon 按工作目录聚合发现结果。`<state-dir>/sessions/index.sqlite` 保存一对一身份引用、别名、隐藏状态、创建意图和操作收据，不保存正文。不读写旧版混合历史，禁止写分段、覆盖区间或拼接历史。协议、客户端和 driver 不得引入 SQLite。冷读可用 Codex 元数据进程，但不能取得 writer、start 或 resume。临时句柄回收后按 daemon + `logicalId` 重开。
 - **Dashboard** 的历史统计由 daemon 按连接订阅、单次扫描供所有订阅者复用；不要把它绑到会话 actor、让 TUI 扫描文件，或广播给未订阅的连接。工作区 Git 仍按 cwd 隔离。热力图按 daemon 的日历日解释，偏好保存在客户端。缓存或测试不得写进其他程序的目录或真实 agent 目录。
 - **套餐额度**属于 daemon 主机的登录，不属于会话；`usage.plans` / `usage.changed` 只传展示数据。OAuth 凭据不进协议和日志；额度测试用假 transport、临时凭据和缓存，不访问真实服务。
 - **项目列表**由 daemon 读写状态目录中的 `projects.json`（flock `projects.json.lock`、原子替换）；选中哪个项目是客户端状态。
 - **客户端拥有展示状态与自己的标签**：打开了哪些会话、新会话草稿（首次发送才 `session.new`）、滚动、折叠、主题、侧栏位置（`tui.json`）。客户端不读会话文件、不启动 Pi、不访问 daemon 主机的文件系统；需要的数据一律走协议方法（例如 `sessions.list`、`fs.dirs`、`models.preview`）。TUI 可能与 daemon 不在同一台机器上。
 - 关闭标签 = `session.unsubscribe`：最后一个订阅者离开时，空闲会话确认后停止，忙碌会话后台继续、空闲超时后回收。断线不等于退订，只等空闲超时。`session.close` 为所有客户端停止 Pi。从未产生对话的会话文件在其 Pi 停止时删除。
-- 订阅会话默认得到完整 `Snapshot`；TUI 和 Web 请求有字节预算的最近条目，按需向前翻页。后续 `Patch` 的条目索引仍是绝对索引，`Revision` 必须连续；客户端发现缺口或收到窗口重置信号就重新订阅；断线重连后重新打开并订阅即可恢复，草稿保留在本地。
+- 订阅会话时，TUI 和 Web 请求有字节预算的最近条目（`Snapshot`），按需向前翻页。后续 `Patch` 的条目索引仍是绝对索引，`Revision` 必须连续；客户端发现缺口或收到窗口重置信号就重新订阅；断线重连后重新打开并订阅即可恢复，草稿保留在本地。
 - 多个客户端可同时订阅同一运行中会话，看到的内容一致；对话框先答先得。
 
 ## 修改约束
 
-- 协议只增不改：新增方法/事件/字段保持向后兼容，接收方忽略未知字段与未知事件。不兼容变更才提升 `proto.Version`。协议字段的权威定义是 [internal/proto/proto.go](internal/proto/proto.go)，不要在别处复制一份字段说明。
-- 协议优先：协议是面向第三方客户端的公开契约，官方 TUI 只是其中一个客户端，不得为它开私有通道或依赖协议之外的 daemon 状态。改协议必须同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md) 与使用手册中的索引；`examples/minimal-client` 不得导入本模块任何包（由 `internal/archtest` 守护）。
+- 协议不兼容时提升 `proto.Version`，握手时拒绝版本不符的连接。同版本内接收方忽略未知字段和事件。协议字段的权威定义是 [internal/proto/proto.go](internal/proto/proto.go)，不要在别处复制一份字段说明。
+- 协议优先：协议是面向第三方客户端的公开契约，官方 TUI 只是其中一个客户端，不得为它开私有通道或依赖协议之外的 daemon 状态。改协议必须同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md) 与使用手册中的索引。本次分阶段任务例外：不写设计文档（`TASK.md` 是工作文档）。用户文档只删除描述已删行为的段落，并做通过 `tests/check-docs.py` 所需的同步。
+- `examples/minimal-client` 不得导入本模块任何包（由 `internal/archtest` 守护）。
 - 不使用跨进程会话锁，也不检测其他进程的写入：只假定单 daemon，其他 daemon 或手动启动的 `pi`、`codex` 并发写入不在保障范围。不新增单实例限制；`daemon.lock` 仍只保护同一状态目录。旧版 `~/.config/mogu/locks` 中的文件忽略，不读写、不清理。不自动重发结果未知的操作。
 - 模型选择留在当前标签。每个原生会话最多一个 writer。同实例继续当前会话。跨实例 next 到达队首且前序已结束时，仅读取当前有效分支的公开用户及助手文本，按容量脱敏裁剪，与本次请求合并为新会话的普通首条消息。禁止跨实例复用、同步、注入或额外推理。只有发起标签跟随操作收据中的目标，审批、停止、流式事件按目标句柄隔离。超时不证明未送达。连接代次与操作收据不可混用。
-- 冷会话（`cold`）只读原生历史；首次写类操作才启动写者。`read_only` 与 `Owner` 等协议字段为兼容保留。
+- 冷会话（`cold`）只读原生历史；首次写类操作才启动写者。
 - 空闲回收只在确认无运行、无队列、无待答对话框、无订阅者且超过空闲时限后进行；活动状态未知（含后台活动桥的能力目录残缺）时保留。daemon 退出时回收自己启动的全部 Pi 进程组。
 - daemon 的会话 actor 不同步等待 Pi 的 RPC 应答：查询放到 actor 之外，结果回投时按客户端代次与事件序号丢弃过期结果。
 - 改名、删除前用句柄打开时记录的文件身份核对当前文件；Pi 报告的会话身份与打开的会话不符时停止接受命令。

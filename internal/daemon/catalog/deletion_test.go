@@ -8,13 +8,13 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestArchivedDeletionInvalidatesPageOnlyOnLastMember(t *testing.T) {
+func TestArchivedDeletionInvalidatesPageOnlyOnMatchingMember(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")
 	first := native("n", "first", "/project")
 	row := observe(t, s, "one", first)
 	other := native("m", "second", "/project")
-	require.NoError(t, s.Claim(ctx, row.ID, "two", other))
+	observe(t, s, "two", other)
 	next := observe(t, s, "one", native("n", "next", "/project"))
 	_, err := s.NoteActivity(ctx, first.Key, 100)
 	require.NoError(t, err)
@@ -22,10 +22,10 @@ func TestArchivedDeletionInvalidatesPageOnlyOnLastMember(t *testing.T) {
 	require.NoError(t, s.Hide(ctx, next.ID, true))
 	page, err := s.ListPage(ctx, "/project", true, 1, "")
 	require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID == row.ID && page.Next != "", page, err)
-	require.NoError(t, s.RecordMemberDeletion(ctx, row.ID, first.Key, 2))
+	require.That(t, s.RecordMemberDeletion(ctx, row.ID, other.Key, 1) != nil, "wrong key accepted")
 	partial, err := s.ListPage(ctx, "/project", true, 1, page.Next)
-	require.That(t, err == nil && len(partial.Rows) == 1 && partial.Rows[0].ID == next.ID && partial.Generation == page.Generation, "partial deletion changed membership", partial, err)
-	require.NoError(t, s.RecordMemberDeletion(ctx, row.ID, other.Key, 2))
+	require.That(t, err == nil && len(partial.Rows) == 1 && partial.Rows[0].ID == next.ID && partial.Generation == page.Generation, "rejected deletion changed membership", partial, err)
+	require.NoError(t, s.RecordMemberDeletion(ctx, row.ID, first.Key, 1))
 	if _, err = s.ListPage(ctx, "/project", true, 1, page.Next); !errors.Is(err, ErrListChanged) {
 		t.Errorf("old cursor would skip the remaining archive: %v", err)
 	}
@@ -46,15 +46,15 @@ func TestVisibleDeletionAdvancesListOnce(t *testing.T) {
 	require.That(t, err == nil && after.Total == 0 && after.Generation == before.Generation+1, before, after, err)
 }
 
-func TestDeleteAllHandoffRequiresTerminalOperation(t *testing.T) {
+func TestDeleteAllRequiresTerminalOperation(t *testing.T) {
 	for _, outcome := range []string{"completed", "failed", "unknown", "terminal_unknown"} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			s := testStore(t, filepath.Join(t.TempDir(), "state"))
-			id := observe(t, s, "first", native("codex", "a", "/project")).ID
-			b := native("pi", "b", "/project")
-			require.NoError(t, s.Claim(ctx, id, "other", b))
-			p := planFor(t, s, id, "one", b.Key, "p10", "", 10)
+			op := submitted(t, s, "one")
+			id := op.LogicalID
+			_, fresh, err := s.RegisterOperation(ctx, op, []byte("request"))
+			require.That(t, fresh && err == nil, err)
 			blocked := func() {
 				t.Helper()
 				ms, err := s.Members(ctx, id)
@@ -62,14 +62,15 @@ func TestDeleteAllHandoffRequiresTerminalOperation(t *testing.T) {
 				err = s.CheckDeleteAll(ctx, id, ms)
 				require.That(t, errors.Is(err, ErrUnresolved), "expected deletion fence", err)
 			}
-			require.NoError(t, s.BeginTransfer(ctx, p))
+			blocked()
+			advanceTestOperation(t, s, "one", "registered", "send_attempting", "")
 			blocked()
 			if outcome == "unknown" {
-				require.NoError(t, s.FailTransfer(ctx, "one", false, "lost_ack"))
+				advanceTestOperation(t, s, "one", "send_attempting", "unknown", "")
 				blocked()
 				return
 			}
-			require.NoError(t, s.CommitHandoff(ctx, "one", b.Key, proof(p).Receipt, ""))
+			advanceTestOperation(t, s, "one", "send_attempting", "accepted", "receipt")
 			blocked()
 			if outcome == "terminal_unknown" {
 				require.NoError(t, s.RecoverOperations(ctx))
@@ -83,8 +84,7 @@ func TestDeleteAllHandoffRequiresTerminalOperation(t *testing.T) {
 			ms, err := s.Members(ctx, id)
 			require.NoError(t, err)
 			require.NoError(t, s.CheckDeleteAll(ctx, id, ms))
-			err = s.CheckTail(ctx, id)
-			require.That(t, errors.Is(err, ErrUnresolved), "unverified history must still block writes", err)
+			require.NoError(t, s.CheckTail(ctx, id))
 		})
 	}
 }

@@ -10,10 +10,8 @@ import (
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 )
 
-func (h *handle) segmented() bool {
-	return h.timelineMembers != nil || h.routes.membership.Load() != nil
-}
-func (h *handle) usesController() bool { return h.logicalOnly || h.routes.membership.Load() != nil }
+func (h *handle) usesController() bool { return h.logicalOnly }
+
 func (h *handle) canTransfer(j *routeInput) bool {
 	a, ok := h.s.backends.Lookup(j.member.Instance)
 	if !ok {
@@ -25,14 +23,13 @@ func (h *handle) canTransfer(j *routeInput) bool {
 	}
 	_, export := a.Driver.(driver.PublicHistory)
 	_, target := b.Driver.(historyBudget)
-	_, legacy := a.Driver.(ownedBranchReader)
-	return export && target && (h.usesController() || legacy)
+	_, direct := a.Driver.(ownedBranchReader)
+	return export && target && (h.usesController() || direct)
 }
 func (h *handle) transferFailed(j *routeInput, reason string) {
 	if h.routes.sending != j {
 		return
 	}
-	h.routes.transition.Store(false)
 	h.routeNotWritten(j, reason)
 }
 
@@ -81,7 +78,7 @@ func transferReason(err error) string {
 	if errors.Is(err, handoff.ErrBudget) {
 		return "handoff_budget"
 	}
-	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText, "source_tail_unverified", "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
+	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText, "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
 		if errors.Is(err, r) {
 			return string(r)
 		}
@@ -94,60 +91,4 @@ func checkWriterIdle(ctx context.Context, w *execution.Session) error {
 		return driver.ErrBusy
 	}
 	return e
-}
-
-func (h *handle) reloadTransferTimeline() {
-	if h.routes.transition.Load() {
-		return
-	}
-	id := h.logicalID
-	w := h.routes.writer
-	if h.routes.timelineLoading {
-		h.routes.timelineAgain = true
-		return
-	}
-	h.routes.timelineLoading = true
-	cache, version, epoch := h.routes.prefix, h.routes.timelineVersion, h.routes.epoch
-	wait := h.routes.checkHistoryFor
-	h.routes.checkHistoryFor = nil
-	if wait != nil && cache != nil && hasHistoryGap(cache.items) {
-		cache = nil // a cached missing sealed span is not independent evidence
-	}
-	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		ms, e := h.s.index.Members(ctx, id)
-		var proj timelineProjection
-		var plan timelineEvidence
-		if e == nil {
-			plan, e = h.s.timelineEvidence(ctx, id)
-		}
-		if e == nil && len(plan.segments) > 0 {
-			proj, e = h.s.loadTimelineUsing(ctx, id, ms, plan, cache)
-		}
-		h.post(func() {
-			h.routes.timelineLoading = false
-			again := h.routes.timelineAgain
-			h.routes.timelineAgain = false
-			if again {
-				defer h.reloadTransferTimeline()
-			}
-			current := e == nil && len(plan.segments) > 0 && version == h.routes.timelineVersion && epoch == h.routes.epoch && w == h.routes.writer && !h.routes.transition.Load() && h.sameColdMember(ms)
-			if current {
-				h.installTimeline(proj)
-				h.publish()
-			}
-			if wait != nil && h.routes.sending == wait {
-				if h.routes.paused {
-					h.routeNotWritten(wait, "dispatch_paused")
-					return
-				}
-				if !current || h.routes.historyGap || proj.activeKey != plan.segments[len(plan.segments)-1].Key {
-					h.routeNotWritten(wait, "history_unavailable")
-					return
-				}
-				// Still before send_attempting: repeat normal ownership and route
-				// admission, not registration or a previous native dispatch.
-				h.sendRoute(wait)
-			}
-		})
-	})
 }

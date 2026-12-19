@@ -25,7 +25,7 @@ type ActivityWindow struct {
 	TodayIndex int       // later cells in the current week remain blank
 	Counts     [ActivityDays]int
 	Stats      *DashboardStats // nil if no current statistics are available
-	AsOf       time.Time       // local time used for the scan; zero for legacy snapshots
+	AsOf       time.Time       // local time used for the scan
 }
 
 // ActivityCache is an immutable, in-memory snapshot; its zero value is ready

@@ -212,9 +212,9 @@ func TestChildTranscriptFirstEpoch(t *testing.T) {
 	check(false)
 	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 	check(true)
-	item.SegmentID = "history"
+	h.coldMember.Key.Kind = "codex"
 	check(false)
-	item.SegmentID = ""
+	h.coldMember.Key.Kind = ""
 	h.s.plugins.views.Store(childRegistry(t, "other.transcript"))
 	check(false)
 }

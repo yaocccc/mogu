@@ -29,8 +29,8 @@ root=pathlib.Path(sys.argv[1]); pi,cx=[collections.Counter(json.loads(x)[key] fo
 assert (pi['settings_at_prompt'], cx['turn/start'], pi['start'], cx['create'],cx['thread/resume'])==(16,15,16,15,0),(pi,cx)
 db=sqlite3.connect((root/'state/sessions/index.sqlite').as_uri()+'?mode=ro',uri=True)
 assert db.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(31,31)
-for table in ('segments','transfers','turn_targets'):
-    assert db.execute(f'select count(*) from {table}').fetchone()==(0,),table
+tables = {r[0] for r in db.execute("select name from sqlite_schema where type='table'")}
+assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
 assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(30,)
 print('31 native sends in 31 sessions, with 16 Pi starts, 15 Codex creates and zero resumes in', root)
 PY

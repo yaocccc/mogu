@@ -11,25 +11,11 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 )
 
-// Existing Codex dialog-display predicate. History export uses the shared policy below.
+// Codex dialog-display predicate. History export uses the shared handoff policy.
 var sensitive = regexp.MustCompile(`(?i)(password|passphrase|passwd|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\btoken\s*[:=]|access[ _-]?token|refresh[ _-]?token|session[ _-]?cookie|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|://[^\s/]+@|[A-Za-z0-9+/=_-]{32,}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|密码|密钥|口令|助记词|凭据)`)
 
 func (d *Driver) PublicRecord(k driver.NativeKey, r driver.Record) bool {
 	return k.Kind == "codex" && k.Namespace == d.DiscoveryNamespace() && (r.Role == "user" || r.Role == "assistant")
-}
-
-func (d *Driver) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) {
-	a, req, _ := d.ExportRecordReason(k, r)
-	return a, req
-}
-
-// ExportRecordReason adds a body-free explanation to the legacy two-bit policy.
-func (d *Driver) ExportRecordReason(k driver.NativeKey, r driver.Record) (bool, bool, error) {
-	if !d.PublicRecord(k, r) {
-		return false, false, nil
-	}
-	_, allowed, required, reason := handoff.LegacyExportText(r.Role, r.Text)
-	return allowed, required, reason
 }
 
 // Some servers advertise a per-model window; absence is not capacity.
@@ -106,81 +92,4 @@ func (d *Driver) prefixLimit(ctx context.Context, c *rpc.Client, cwd string, in 
 }
 func (d *Driver) PrefixBudget(ctx context.Context, cwd string, in driver.Input) (int, error) {
 	return meta(ctx, d, cwd, func(ctx context.Context, c *rpc.Client) (int, error) { return d.prefixLimit(ctx, c, cwd, in) })
-}
-
-// Read-only preflight while the controller owns the target. The binding
-// repeats this check against its own session immediately before writing.
-func (d *Driver) CheckTransferCapacity(ctx context.Context, k driver.NativeKey, cwd string, in driver.Input) error {
-	_, e := meta(ctx, d, cwd, func(ctx context.Context, c *rpc.Client) (bool, error) {
-		return true, d.checkPrefix(ctx, c, k, cwd, "", in)
-	})
-	return e
-}
-func (b *binding) checkPrefix(ctx context.Context, in driver.Input) error {
-	return b.d.checkPrefix(ctx, b.c, b.src.Key, b.cwd, b.sessionID, in)
-}
-func (d *Driver) checkPrefix(ctx context.Context, c *rpc.Client, k driver.NativeKey, cwd, sid string, in driver.Input) error {
-	if in.Intent != "next" || in.PrefixStart == nil || in.PrefixStart.Fingerprint == "" {
-		return driver.ErrHistory
-	}
-	room, e := d.prefixLimit(ctx, c, cwd, in)
-	if e != nil {
-		return e
-	}
-	s, e := d.load(ctx, c, k, cwd)
-	if e != nil {
-		return e
-	}
-	tip := s.projection.Tip()
-	if sid != "" && s.header.SessionID != sid || tip.Through != in.PrefixStart.Through || tip.Fingerprint != in.PrefixStart.Fingerprint {
-		return driver.ErrHistory
-	}
-	for _, n := range s.header.Turns {
-		room -= int(n)
-		if room <= 0 {
-			return handoff.ErrBudget
-		}
-	}
-	return nil
-}
-func (d *Driver) ReadAcceptedInput(ctx context.Context, k driver.NativeKey, r driver.Receipt) (driver.History, driver.Record, error) {
-	var h driver.History
-	var rec driver.Record
-	if r.State != driver.Accepted || !valid(r.TurnID) || (r.MessageID != "" && !valid(r.MessageID)) {
-		return h, rec, driver.ErrHistory
-	}
-	s, e := d.read(ctx, k)
-	if e != nil {
-		return h, rec, e
-	}
-	id, e := s.projection.FirstUser(r.TurnID)
-	if e != nil {
-		return h, rec, e
-	}
-	if r.MessageID != "" && id != r.MessageID {
-		return h, rec, driver.ErrHistory
-	}
-	p, e := s.projection.Project(driver.Span{Through: id})
-	if e != nil || len(p.History.Records) == 0 {
-		return h, rec, driver.ErrHistory
-	}
-	rec = p.History.Records[len(p.History.Records)-1]
-	if rec.Role != "user" {
-		return h, rec, driver.ErrHistory
-	}
-	if rec.Parent == "" {
-		h.Fingerprint = s.projection.RootFingerprint()
-		return h, rec, nil
-	}
-	p, e = s.projection.Project(driver.Span{Through: rec.Parent})
-	return p.History, rec, e
-}
-func (d *Driver) RecoverReceipt(ctx context.Context, k driver.NativeKey, ack, item string) (driver.Receipt, error) {
-	r := driver.Receipt{State: driver.Accepted, TurnID: ack, MessageID: item}
-	_, row, e := d.ReadAcceptedInput(ctx, k, r)
-	if e != nil {
-		return driver.Receipt{}, e
-	}
-	r.MessageID = row.ID
-	return r, nil
 }

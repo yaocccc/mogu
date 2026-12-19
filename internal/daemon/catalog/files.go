@@ -57,9 +57,9 @@ func privateFile(path string) error {
 	return nil
 }
 
-var backupTemp = regexp.MustCompile(`^\.backup-v([1-9][0-9]*)-[0-9]+$`)
+var backupTemp = regexp.MustCompile(`^\.backup-v(-?[0-9]+)-[0-9]+$`)
 
-// A VACUUM snapshot is linked only after fsync. Recover solely the exact
+// A checkpointed snapshot is linked only after fsync. Recover solely the exact
 // publication pair inside the checked private directory, never an extra link
 // to the active DB, journal, or an unrelated file. Stat_t.Nlink has different
 // widths across Unix platforms; unknown metadata fails closed.

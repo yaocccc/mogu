@@ -33,7 +33,6 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	logicalOnly                               bool
-	timelineMembers                           []catalog.Member  // immutable for the lifetime of this segmented reader
 	coldMember                                catalog.Member    // immutable native identity for a single fileless reader
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	jobs                                      chan func()
@@ -49,11 +48,8 @@ type handle struct {
 	hidden, reconciling                       bool
 	selected                                  os.FileInfo                 // opened inode, checked again before writing
 	subs                                      map[*peer]*transcriptWindow // nil value: legacy full subscription
-	encodedItems                              int
-	sizeRevision                              uint64
-	sizeTracked                               bool
-	itemSizes                                 map[int]int    // encoded sizes of items measured for window subscribers
-	snapshot                                  proto.Snapshot // actor-owned, use captureSnapshot for background readers
+	itemSizes                                 map[int]int                 // encoded sizes of items measured for window subscribers
+	snapshot                                  proto.Snapshot              // actor-owned, use captureSnapshot for background readers
 	snapshotShared                            bool
 	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
@@ -282,13 +278,13 @@ func (h *handle) loop() {
 			} else {
 				h.apply(batch)
 			}
-		case <-h.routes.terminalRetry:
+		case <-h.routes.terminalDebt.retryChan():
 			h.retryTerminal()
-		case <-h.routes.acceptedRetry:
+		case <-h.routes.acceptedDebt.retryChan():
 			h.retryAccepted()
-		case <-h.routes.settleRetry:
+		case <-h.routes.settle.retryChan():
 			h.probeRouteSettlement()
-		case <-h.routes.piRetry:
+		case <-h.routes.piSettlement.retryChan():
 			h.checkPiSettlement()
 		case <-tick:
 			h.expire()
@@ -542,7 +538,7 @@ func (h *handle) drainBeforeStop() bool {
 }
 func (h *handle) retire(why string) {
 	// A pending Pi exit still owes its continuations and waiting requests.
-	if h.retired || h.routes.piClosing != nil || len(h.routes.terminalDebt) != 0 || h.routes.checkpoint != nil && h.routes.writer != nil {
+	if h.retired || h.routes.piClosing != nil || h.routes.terminalDebt != nil {
 		return
 	}
 	if d := h.routes.acceptedDebt; d != nil {

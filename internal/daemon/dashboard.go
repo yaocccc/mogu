@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -217,14 +216,7 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 	path := d.path
 	sources := slices.Clone(d.sources)
 	for i := range sources {
-		source := &sources[i]
-		source.Ledger = filepath.Join(filepath.Dir(path), source.Ledger)
-		if len(sources) == 1 {
-			source.Legacy = previous
-		} else if source.AgentDir != "" && !d.fresh {
-			// Only a store's own old snapshot can seed its migration floor.
-			source.Legacy = loadActivityWindow(strings.TrimSuffix(source.Ledger, ".ledger"), now)
-		}
+		sources[i].Ledger = filepath.Join(filepath.Dir(path), sources[i].Ledger)
 	}
 	return cache.RefreshSources(ctx, sources, now, func(w session.ActivityWindow) error {
 		if err := ctx.Err(); err != nil {
