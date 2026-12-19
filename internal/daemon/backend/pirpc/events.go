@@ -153,7 +153,13 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 }
 
 type Status struct{ Key, Text string }
+type ToolSnapshot struct {
+	ToolCallID, ToolName string
+	Details              json.RawMessage
+}
+
 type UIUpdate struct {
+	Snapshot     *ToolSnapshot
 	Dialog       *proto.Dialog
 	Status       *Status
 	Widget       *proto.Widget // nil Lines means delete
@@ -191,6 +197,13 @@ func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
 		var code string
 		var params *view.NoticeParams
 		if ev, ok := protocol.DecodeEvent(msg); ok {
+			if ev.Name == "tool.snapshot" {
+				var snapshot ToolSnapshot
+				if json.Unmarshal(ev.Data, &snapshot) == nil && snapshot.ToolCallID != "" && snapshot.ToolName != "" {
+					out.Snapshot = &snapshot
+				}
+				return
+			}
 			if ev.Name == "codex.settings-saved" {
 				out.FastSaved = ev.Data
 				out.HasFastSaved = true

@@ -23,9 +23,10 @@ return {
 
     -- The first eligible elapsed value supplies the timer, without a visible line.
     -- Saved snapshots supply their own clock. Only tick without a sample.
-    local function timer(from, to, status)
+    local function timer(from, to, status, guard)
       local when = { path = to, exists = true }
       if status then when = { any = { when, { path = status, eq = "running" } } } end
+      if guard then when = { all = { guard, when } } end
       return { kind = "line", when = when, spans = { elapsed = { from = from, to = to } } }
     end
     local finished = timer(".startedAt", ".finishedAt")
@@ -69,7 +70,10 @@ return {
     } }
     local status = value(".result.status", value(".status"))
     local snapshot = { path = "details.kind", eq = "worker-ui" }
-    local errors = { kind = "list", each = "details.controlErrors", row = {
+    -- A background collection carries the same tasks for usage accounting.
+    -- Only the original call owns the task list and recording bindings.
+    local original = { path = "details.continuation", ne = true }
+    local errors = { kind = "list", when = original, each = "details.controlErrors", row = {
       spans = { path = ".message", tone = "danger" },
     } }
 
@@ -128,12 +132,15 @@ return {
       driver = { "pi" }, tool = "worker", when = snapshot, expanded = true,
       card = {
         -- The host adds the tool name, elapsed time, source and actions.
-        title = { countBy = "details.tasks", key = ".mode", missing = "task" },
+        title = { path = "details.continuation", map = { ["true"] = "Collected" },
+          default = { countBy = "details.tasks", key = ".mode", missing = "task" } },
         blocks = {
-          timer("details.startedAt", "details.finishedAt"),
-          timer("details.startedAt", "details.snapshotAt", "details.status"),
+          { kind = "line", when = { path = "details.continuation", eq = true },
+            spans = { value("details.batchId"), " · ", value("details.payload.status", value("details.status")) } },
+          timer("details.startedAt", "details.finishedAt", nil, original),
+          timer("details.startedAt", "details.snapshotAt", "details.status", original),
           errors,
-          { kind = "list", each = "details.tasks", max_rows = 12, row = {
+          { kind = "list", when = original, each = "details.tasks", max_rows = 12, row = {
             -- The card is the entry point for every task in a batch.
             when = hasTask, spans = title, key = ".index",
             on = { click = { view = "task", label = "Open task" } },
@@ -167,7 +174,7 @@ return {
     }
 
     mogu.tools.transcript {
-      driver = { "pi" }, tool = "worker", when = snapshot,
+      driver = { "pi" }, tool = "worker", when = { all = { snapshot, original } },
       each = "details.tasks", ref = ".transcript", index = ".index", model = ".modelId",
       active = { path = ".status", ["in"] = { "queued", "running", "cancelling", "retrying" } },
       rpc = "worker.transcript", collapseTools = true,
