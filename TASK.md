@@ -97,7 +97,7 @@
 
 | 阶段 | 状态 | 分支 | 合并提交 |
 | --- | --- | --- | --- |
-| 1 | 未开始 | phase-1/data | — |
+| 1 | 进行中 | phase-1/data | — |
 | 2 | 未开始 | phase-2/protocol | — |
 | 3 | 未开始 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
@@ -108,7 +108,13 @@
 
 本次运行（维护者追加指示）：阶段 2 合并后结束，保留本文，不开始阶段 3。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
 
-阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。已移出原阻塞项。下一步：仅核对固定区、git diff --check 和文档检查，通过即合并，不推送。
+阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。固定区、git diff --check 和文档检查通过，已合并 f64e818，无测试改动，未推送。
+
+阶段 1：2026-12-19 03:43:11 UTC，起点 99581/16321/1027835，截止 09:43:11 UTC，基线 f64e818。清单：定点复现（已确认测试同步问题）与单文件修复；单独改规则；核实并去除混合历史、旧索引升级路径、旧磁盘支持、死状态；逐项核对测试及替代覆盖，记录三表和字段、legacy 计数，定向验证后交主会话。internal/daemon/catalog/sqlite_test.go：查询与 Get 同用限为一条连接的读池，另测单连接回退（DELETE 日志使未释放的读锁能阻止写提交）。两种情况均保留连接回收、context.Canceled、另一 Store 可写三项断言及 3 秒期限。同参数复测（见其他问题）四组各失败 0/100。已单独提交 bbdcb51。主会话也在 main 复核 GOMAXPROCS=1 普通失败 20/20、修正后分支 -race 失败 0/20。
+
+阶段 1 第 1 项：已按固定区统一 AGENTS.md 与中英文 CONTRIBUTING 的兼容、后端边界和文档规则，保留同版本未知字段和事件处理、投递账本、原生历史读取与破坏性变更前备份。`python3 tests/check-docs.py` 通过。已单独提交 be9b61d。
+
+第 2–6 项起点：按结构体内非空非注释字段行计，handle 67、routeState 62（非调查文档所说 72）；git grep -i -o legacy -- '*.go' ':!*_test.go' 共 354 次、327 行（区分大小写 285 次）。先核 I15 写者退出窗口与混合夹具替代覆盖，再并行按包删 P1/P2、重置 schema；最后 P7、A/B 和文档复核。新会话已有 native_dispatch、operations、tail_fences 和创建意图等独立账本，不移除任何含回执的记录。版本不符先做一致备份，无法证明可由原生历史重建（包括任何回执或仅存索引的用户数据）一律明确拒启，不迁移；保留原生发现和冷读。
 
 阶段 1 定点授权（优先于先改规则）：首个独立提交仅修 TestMultiBackendCancelledIndexRead。先在未改的 main 上提高 -count，配合 -race 和不同并发度，确认失败断言及原因。若确为数据库取消与读取不同步，只改测试，确定地等待取消，保留三项行为断言，判断独立只读池下的覆盖并按需覆盖单连接回退。若为生产问题，不修，写入“待我决定”后停止。其余基线问题无修复授权。
 
@@ -121,5 +127,5 @@
 ## 其他问题
 
 - web/e2e/mobile-nav.spec.mjs:241：系统 Chrome 149，`MOGU_CPUS=6 MOGU_E2E_JOBS=3 MOGU_E2E_SHOTS=0 npm --prefix web run e2e` 全量 1/1 次等待 aside[aria-hidden] 超时（/tmp/mogu-e2e.Q4RB1H）。锁定 Chromium，`MOGU_E2E_JOBS=1 npm --prefix web run e2e -- e2e/mobile-nav.spec.mjs` 单文件 3 项通过，维护者记录单并发 3 次通过。只记录，不修复。
-- internal/daemon/catalog：`MOGU_CPUS=6 make test` 两轮中 TestMultiBackendCancelledIndexRead 第一轮过、第二轮失败（1/2），当时未确认断言。阶段 1 有定点授权。
+- internal/daemon/catalog：`MOGU_CPUS=6 make test` 两轮中 TestMultiBackendCancelledIndexRead 第一轮过、第二轮失败（1/2），阶段 1 在 f64e818 原代码上以 `. tests/e2e-env.sh` 沙箱执行 `GOMAXPROCS=1 go test ./internal/daemon/catalog -run '^TestMultiBackendCancelledIndexRead$' -count=100 -v`，普通失败 99/100，加 -race 失败 60/100；改为 GOMAXPROCS=6 分别失败 0/100、0/100。均为 sqlite_test.go:30 `cancelled read reported <nil>`。database/sql 的 Rows.awaitDone 异步发布取消；WAL 下 a.Get 走 a.rd，不必等 a.db 归还连接，因而原测试可能过早读 Rows.Err，且未验证原池连接回收。
 - 维护者提供：TestCodexBurstBeforeReceipt/steer_and_interrupt 曾在全量读帧遇 EOF 1 次（总轮次未知），沙箱内 `go test ./internal/daemon -run '^TestCodexBurstBeforeReceipt$/^steer_and_interrupt$' -count=20` 单跑失败 0/20。只记录，不修复。
