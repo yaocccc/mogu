@@ -64,7 +64,7 @@ func TestActivityStopsAtSecondSessionHeader(t *testing.T) {
 	var cache ActivityCache
 	scan := func() *DashboardStats {
 		t.Helper()
-		w, next, err := cache.RefreshDashboard(t.Context(), root, ledger, now, nil, nil)
+		w, next, err := cache.RefreshDashboard(t.Context(), root, ledger, now, nil)
 		require.NoError(t, err)
 		cache = next
 		return w.Stats

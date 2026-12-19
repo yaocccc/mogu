@@ -19,7 +19,7 @@ func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	activityFixture(t, root, "p", "s", "", dashboardAssistant("a", now, "model", `{"input":3,"output":2,"cacheRead":7,"cacheWrite":0}`), dashboardAssistant("unmetered", now, "model", "null"))
 	scan := func() ActivityWindow {
-		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 		require.NoError(t, err)
 		return w
 	}
@@ -50,7 +50,7 @@ func TestActivityLedgerBackfillsOlderWeeks(t *testing.T) {
 		activityEntry("old", old.Format(time.RFC3339), "user", "old"),
 		activityEntry("recent", now.Format(time.RFC3339), "user", "recent"))
 	scan := func() ActivityWindow {
-		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 		require.NoError(t, err)
 		return w
 	}
@@ -71,7 +71,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	a := dashboardAssistant("assistant-id", now, "real-model", `{"input":2,"output":3,"cacheRead":4,"cacheWrite":0}`)
 	path := activityFixture(t, root, "a", "s", "", p, a)
 	scan := func(cache ActivityCache, at time.Time) (ActivityWindow, ActivityCache) {
-		w, c, e := cache.RefreshDashboard(ctx, root, ledger, at, nil, nil)
+		w, c, e := cache.RefreshDashboard(ctx, root, ledger, at, nil)
 		require.NoError(t, e)
 		return w, c
 	}
@@ -119,7 +119,7 @@ func TestActivityLedgerMigratedForkOfDeletedLegacySession(t *testing.T) {
 	assistant := dashboardAssistant("", now, "model", `{"input":5,"output":0,"cacheRead":0,"cacheWrite":0}`)
 	path := activityFixture(t, root, "parent", "s", "", prompt, assistant)
 	scan := func() ActivityWindow {
-		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 		require.NoError(t, err)
 		return w
 	}
@@ -137,7 +137,7 @@ func TestActivityLedgerWaitHonorsCancel(t *testing.T) {
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	_, _, err = (ActivityCache{}).RefreshDashboard(ctx, t.TempDir(), dir, time.Now(), nil, nil)
+	_, _, err = (ActivityCache{}).RefreshDashboard(ctx, t.TempDir(), dir, time.Now(), nil)
 	require.That(t, err == context.DeadlineExceeded, err)
 }
 
@@ -150,42 +150,42 @@ func TestActivityLedgerConcurrentMergeAndCorruption(t *testing.T) {
 		wg.Add(1)
 		go func(root string) {
 			defer wg.Done()
-			_, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+			_, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 			if e != nil {
 				t.Error(e)
 			}
 		}(r)
 	}
 	wg.Wait()
-	w, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), t.TempDir(), ledger, now, nil, nil)
+	w, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), t.TempDir(), ledger, now, nil)
 	require.Thatf(t, e == nil && w.Stats.TodayTurns == 2, "lost concurrent update: %v %+v", e, w.Stats)
 	shard := filepath.Join(ledger, strconv.Itoa(activityDay(now))+".json")
 	require.NoError(t, os.WriteFile(shard, []byte(`{"events":`), 0600))
-	_, _, e = (ActivityCache{}).RefreshDashboard(context.Background(), roots[0], ledger, now, nil, func(ActivityWindow) error { t.Fatal("published corrupt ledger"); return nil })
+	_, _, e = (ActivityCache{}).RefreshDashboard(context.Background(), roots[0], ledger, now, func(ActivityWindow) error { t.Fatal("published corrupt ledger"); return nil })
 	require.That(t, e != nil, "corruption ignored")
 	b, _ := os.ReadFile(shard)
 	require.That(t, string(b) == `{"events":`, "overwrote corrupt shard")
 }
 
-func TestActivityLedgerLegacyCountsAndLateDiscovery(t *testing.T) {
+func TestActivityLedgerCountsOnlyEventsOnLateDiscovery(t *testing.T) {
 	now := time.Now().UTC()
-	seed := NewActivityWindow(now)
-	seed.Counts[seed.TodayIndex-1] = 4
 	ledger, root := t.TempDir(), t.TempDir()
+	path := filepath.Join(ledger, strconv.Itoa(activityDay(now)-1)+".json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"events":{},"legacy":4}`), 0600))
 	scan := func() *ActivityWindow {
-		w, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, &seed, nil)
+		w, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 		require.NoError(t, e)
 		return &w
 	}
 	w := scan()
-	require.That(t, w.Counts[w.TodayIndex-1] == 4 && len(w.Stats.Projects) <= 0, "legacy attribution fabricated")
+	require.That(t, w.Counts[w.TodayIndex-1] == 0 && len(w.Stats.Projects) == 0, "counted activity without events")
 	var entries []string
 	for i := 0; i < 5; i++ {
 		entries = append(entries, activityEntry(strconv.Itoa(i), now.AddDate(0, 0, -1).Format(time.RFC3339Nano), "user", "late"))
 	}
 	activityFixture(t, root, "p", "old", "", entries...)
 	w = scan()
-	require.That(t, w.Counts[w.TodayIndex-1] == 5 && w.Stats.Projects[0].Count == 5, "legacy floor added to recovered counts or late events skipped")
+	require.That(t, w.Counts[w.TodayIndex-1] == 5 && len(w.Stats.Projects) == 1 && w.Stats.Projects[0].Count == 5, "late events not counted exactly once")
 }
 
 func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) {
@@ -194,7 +194,7 @@ func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) 
 	assistant := dashboardAssistant("", now, "model", `{"input":5,"output":0,"cacheRead":0,"cacheWrite":0}`)
 	scan := func(ledger string) ActivityWindow {
 		t.Helper()
-		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil)
 		require.NoError(t, err)
 		return w
 	}
@@ -255,7 +255,7 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 			activityFixture(t, root, "p", "s", "", dashboardAssistant("reply", now.Add(-90*time.Minute), "model", `{"input":1}`))
 			scan := func(dir string, at time.Time) *DashboardStats {
 				t.Helper()
-				w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, dir, at, nil, nil)
+				w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, dir, at, nil)
 				require.NoError(t, err)
 				return w.Stats
 			}
@@ -270,7 +270,7 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 	root, ledger := t.TempDir(), t.TempDir()
 	now := time.Date(2026, 4, 18, 1, 0, 0, 0, time.FixedZone("before", 0))
 	activityFixture(t, root, "p", "s", "", dashboardAssistant("reply", now.Add(-90*time.Minute), "model", `{"input":1}`))
-	if _, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil); err != nil {
+	if _, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(ledger, strconv.Itoa(activityDay(now.Add(-90*time.Minute)))+".json")
@@ -283,7 +283,7 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 	require.NoError(t, saveLedgerJSON(path, shard))
 	moved := now.In(time.FixedZone("after", 2*3600))
 	for i := 0; i < 2; i++ {
-		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, moved, nil, nil)
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, moved, nil)
 		require.Thatf(t, err == nil && w.Stats.TodayTools == 2, "repair pass %d: %+v, %v", i, w.Stats, err)
 	}
 }

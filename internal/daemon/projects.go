@@ -82,6 +82,15 @@ func readProjects(path string) ([]proto.Project, error) {
 	if err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &projects); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// Reject ambiguous references before listing or editing any row.
+	seen := make(map[proto.ProjectRef]bool, len(projects))
+	for _, p := range projects {
+		ref := proto.ProjectRef{Name: p.Name, Cwd: p.Cwd}
+		if seen[ref] {
+			return nil, problem(proto.CodeBadRequest, "ambiguous project reference")
+		}
+		seen[ref] = true
+	}
 	return nonNilJSONSlice(projects), nil
 }
 
@@ -235,17 +244,12 @@ func (s *Server) projects(f proto.Frame) (proto.ProjectsResult, error) {
 	}
 
 	projects, err := s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
-		// Name and directory together are the public reference. Legacy
-		// duplicates remain visible, but an edit must identify a single row.
 		i, collision := -1, false
 		for j, p := range list {
 			if p.Cwd != ref.Cwd {
 				continue
 			}
 			if p.Name == ref.Name {
-				if i >= 0 {
-					return nil, false, problem(proto.CodeBadRequest, "ambiguous project reference")
-				}
 				i = j
 			} else if f.Method == proto.MethodProjectsRename && p.Name == rename.NewName {
 				collision = true

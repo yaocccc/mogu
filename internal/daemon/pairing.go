@@ -92,7 +92,8 @@ func newPairing(stateDir string) (*pairing, error) {
 		return nil, err
 	}
 	p.path = path
-	if err := p.loadDevices(stateDir); err != nil {
+	p.devices, err = readDevices(path)
+	if err != nil {
 		return nil, err
 	}
 	return p, nil

@@ -42,11 +42,8 @@ package proto
 // Paired devices are stored per daemon instance in its private state
 // directory, as DevicesFile (mode 0600). It holds only each device's ID,
 // label, approval time and a SHA-256 hash of its credential, never PINs,
-// check codes or credentials. Earlier versions kept the file in
-// ~/.config/PairingConfigDir/PairingDevicesDir/<instance>/DevicesFile, where
-// <instance> is the first 32 hex digits of SHA-256 of the absolute state
-// directory; a daemon without DevicesFile in its state directory moves that
-// file in once. Without a state directory (tests) devices are kept in memory.
+// check codes or credentials. Without a state directory (tests) devices
+// are kept in memory.
 const (
 	// AuthVersion is the version of this transport authentication and
 	// pairing scheme. It is reported by HealthPath and in pairing replies.
@@ -56,10 +53,6 @@ const (
 
 	// LocalSocketFile is the private Unix socket in the state directory.
 	LocalSocketFile = "daemon.sock"
-	// Legacy location of paired devices, migrated into the state directory:
-	// ~/.config/PairingConfigDir/PairingDevicesDir/<instance>/DevicesFile.
-	PairingConfigDir  = "mogud"
-	PairingDevicesDir = "pairing"
 	// DevicesFile stores hashes of paired device credentials (mode 0600) in
 	// the state directory.
 	DevicesFile = "paired-devices.json"

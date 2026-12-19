@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,7 +38,7 @@ func pairHome(t *testing.T) string {
 }
 
 // newPairFixture starts a daemon. With a state directory the caller must
-// have isolated HOME (pairHome) so restarts share the paired devices.
+// have isolated HOME (pairHome) before starting the daemon.
 func newPairFixture(t *testing.T, stateDir string) *pairFixture {
 	t.Helper()
 	root := t.TempDir()
@@ -484,9 +483,7 @@ func newDaemonErr(t *testing.T, state string) error {
 	return err
 }
 
-// Unsafe or malformed device files and directories stop the daemon (fail
-// closed) and are left as they were: in the state directory, and at the
-// legacy ~/.config/mogud location when the state directory has no file.
+// Unsafe or malformed state files and directories stop startup without modification.
 func TestDevicesFileFailsClosed(t *testing.T) {
 	pairHome(t)
 	require.NoError(t, newDaemonErr(t, privateStateDir(t))) // control: only the setups below fail
@@ -504,56 +501,24 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 			require.NoError(t, os.Symlink(p+".real", p))
 		},
 	}
-	check := func(name, state, path string, setup func(string)) {
-		t.Helper()
-		setup(path)
-		before, _ := os.ReadFile(path)
-		require.That(t, newDaemonErr(t, state) != nil, name, "daemon started")
-		after, _ := os.ReadFile(path)
-		require.That(t, string(after) == string(before), name, "devices file changed")
-	}
-	// In the state directory.
 	for name, setup := range unsafeFile {
 		pairHome(t)
 		state := privateStateDir(t)
-		check("state "+name, state, devicesPath(state), setup)
+		path := devicesPath(state)
+		setup(path)
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.That(t, newDaemonErr(t, state) != nil, name, "daemon started")
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.That(t, string(after) == string(before), name, "devices file changed")
 	}
 	// A state directory others can write.
 	open := t.TempDir()
 	require.NoError(t, os.Chmod(open, 0o777))
 	require.That(t, newDaemonErr(t, open) != nil, "open state directory: daemon started")
 
-	// At the legacy location: not migrated, nothing created in the state
-	// directory, the legacy file left as it was.
-	chmodParent := func(levels int, mode os.FileMode) func(string) {
-		return func(p string) {
-			write(p, empty, 0o600)
-			for range levels {
-				p = filepath.Dir(p)
-			}
-			require.NoError(t, os.Chmod(p, mode))
-		}
-	}
-	legacy := map[string]func(string){
-		"symlink instance": func(p string) {
-			other := t.TempDir()
-			write(filepath.Join(other, "paired-devices.json"), empty, 0o600)
-			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700))
-			require.NoError(t, os.Symlink(other, filepath.Dir(p)))
-		},
-		"open instance":   chmodParent(1, 0o755),
-		"open mogud":      chmodParent(3, 0o750),
-		"writable config": chmodParent(4, 0o777),
-	}
-	maps.Copy(legacy, unsafeFile)
-	for name, setup := range legacy {
-		home := pairHome(t)
-		state := privateStateDir(t)
-		check("legacy "+name, state, legacyDevicesFile(home, state), setup)
-		_, err := os.Lstat(devicesPath(state))
-		require.Thatf(t, os.IsNotExist(err), "legacy %s: state file created: %v", name, err)
-	}
-	// Without a legacy file, an unsafe ~/.config does not matter.
+	// An unsafe ~/.config does not matter.
 	home := pairHome(t)
 	config := filepath.Join(home, ".config")
 	require.NoError(t, os.MkdirAll(config, 0o777))
@@ -562,58 +527,41 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 }
 
 func TestPairingDeviceFileSizeLimit(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(map[bool]string{false: "approve", true: "migrate"}[legacy], func(t *testing.T) {
-			home := pairHome(t)
-			state := privateStateDir(t)
-			path := devicesPath(state)
-			if legacy {
-				path = legacyDevicesFile(home, state)
-				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-			}
-			// A compact registry can fit at the read limit while indentation
-			// alone would make the replacement impossible to load.
-			const limit = 1 << 20
-			header := `{"devices":[{"id":"existing","hash":"` + strings.Repeat("a", 64) + `","label":"`
-			const suffix = `"}]}`
-			original := header + strings.Repeat("x", limit-len(header)-len(suffix)) + suffix
-			require.NoError(t, os.WriteFile(path, []byte(original), 0600))
-			p, err := newPairing(state)
-			if legacy {
-				require.That(t, err != nil && p == nil, "oversized migration accepted")
-				_, err = os.Lstat(devicesPath(state))
-				require.That(t, os.IsNotExist(err), "published an unreadable registry")
-			} else {
-				require.NoError(t, err)
-				o, err := p.open()
-				require.NoError(t, err)
-				w := p.reserve()
-				claim, _, ok := p.claim(w, o.Invite, "new")
-				p.finish(w)
-				require.That(t, ok, "claim failed")
-				dev, err := p.approve(claim.check, o.WindowID)
-				require.That(t, err != nil && dev.ID == "" && len(p.devices) == 1, "oversized approval took effect")
-				select {
-				case _, sent := <-claim.result:
-					require.That(t, !sent, "handed out a credential after a failed save")
-				default:
-					t.Fatal("claim remained open")
-				}
-				restarted, err := newPairing(state)
-				require.NoError(t, err)
-				require.That(t, restarted.valid("existing"), "lost the existing device")
-			}
-			after, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.That(t, string(after) == original, "replaced the original registry")
-		})
+	pairHome(t)
+	state := privateStateDir(t)
+	path := devicesPath(state)
+	// A compact registry can fit at the read limit while indentation
+	// alone would make the replacement impossible to load.
+	const limit = 1 << 20
+	header := `{"devices":[{"id":"existing","hash":"` + strings.Repeat("a", 64) + `","label":"`
+	const suffix = `"}]}`
+	original := header + strings.Repeat("x", limit-len(header)-len(suffix)) + suffix
+	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
+	p, err := newPairing(state)
+	require.NoError(t, err)
+	o, err := p.open()
+	require.NoError(t, err)
+	w := p.reserve()
+	claim, _, ok := p.claim(w, o.Invite, "new")
+	p.finish(w)
+	require.That(t, ok, "claim failed")
+	dev, err := p.approve(claim.check, o.WindowID)
+	require.That(t, err != nil && dev.ID == "" && len(p.devices) == 1, "oversized approval took effect")
+	select {
+	case _, sent := <-claim.result:
+		require.That(t, !sent, "handed out a credential after a failed save")
+	default:
+		t.Fatal("claim remained open")
 	}
+	restarted, err := newPairing(state)
+	require.NoError(t, err)
+	require.That(t, restarted.valid("existing"), "lost the existing device")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, string(after) == original, "replaced the original registry")
 }
 
-// A devices file at the legacy location moves into the state directory
-// once: credentials keep working, the legacy file and its now empty
-// directories are removed, and a file already in the state directory wins.
-func TestPairingDevicesMigrate(t *testing.T) {
+func TestPairingIgnoresOldDevicesFile(t *testing.T) {
 	home := pairHome(t)
 	// Pair with an in-memory daemon to get a real record and credential.
 	f := newPairFixture(t, "")
@@ -635,19 +583,14 @@ func TestPairingDevicesMigrate(t *testing.T) {
 	}
 	state := privateStateDir(t)
 	legacy := writeLegacy(state)
-	other := writeLegacy(t.TempDir()) // Another instance's legacy directory is left alone.
 
 	a := newPairFixture(t, state)
-	require.That(t, a.s.pairing.valid(id), "migrated device not paired")
-	a.connect(t, cred).CloseNow()
-	st, err := os.Lstat(devicesPath(state))
-	require.Thatf(t, err == nil && st.Mode().Perm() == 0o600 && st.Mode().IsRegular(), "state file %v %v", st, err)
-	for _, path := range []string{legacy, filepath.Dir(legacy)} {
-		_, err := os.Lstat(path)
-		require.Thatf(t, os.IsNotExist(err), "legacy path %s left: %v", path, err)
-	}
-	after, err := os.ReadFile(other)
-	require.That(t, err == nil && string(after) == string(data), "another instance's legacy file changed")
+	require.That(t, !a.s.pairing.valid(id), "device imported from outside state directory")
+	a.refuseDevice(t, cred)
+	_, err := os.Lstat(devicesPath(state))
+	require.That(t, os.IsNotExist(err), "state file created")
+	after, err := os.ReadFile(legacy)
+	require.That(t, err == nil && string(after) == string(data), "old file changed")
 
 	// The state directory's file wins over a legacy one.
 	state2 := privateStateDir(t)
