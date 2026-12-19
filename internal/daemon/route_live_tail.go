@@ -110,9 +110,31 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {
 			v.ID = p.turn + ":" + v.ID
 		}
+		if v.ToolID != "" && v.HasResult {
+			l.removeRunningTool(f, v.ToolID)
+		}
 		l.appendItem(f, p, v, p.base-stable)
 	}
 	l.limit(f)
+}
+
+// A result can arrive in a different retry fragment from its running
+// overlay. Compact only the actor-owned rows of this unsettled execution.
+func (l *routeLive) removeRunningTool(f *driver.LiveFrame, id string) {
+	end := len(f.Items) - l.current().rows
+	for i := len(l.parts) - 2; i >= 0 && l.parts[i].through == ""; i-- {
+		p := &l.parts[i]
+		start := end - p.rows
+		for j := end - 1; j >= start; j-- {
+			v := f.Items[j]
+			if v.Running && v.ToolID == id {
+				p.rows--
+				p.bytes -= liveItemBytes(v)
+				f.Items = slices.Delete(f.Items, j, j+1)
+			}
+		}
+		end = start
+	}
 }
 
 // Both a cumulative replay and a history handoff must honor the same tool

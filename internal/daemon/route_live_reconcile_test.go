@@ -56,6 +56,42 @@ func TestRouteLiveTailTool(t *testing.T) {
 	require.That(t, len(s.Items) == 2 && s.Items[0].ToolID == "call" && !s.Items[0].Running && s.Items[1].Text == "success", s.Items)
 }
 
+func TestRouteLiveTailRetryTool(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	tool := view.Item{ID: "running", Role: "tool", ToolID: "call", Running: true, Text: "working"}
+	other := view.Item{ID: "other", Role: "tool", ToolID: "other", Running: true}
+	first := tailStart(h, "first", tool, other)
+	before := h.captureSnapshot()
+	result := view.Item{ID: "receipt", Role: "tool", ToolID: "call", MessageIndex: 1, HasResult: true, Text: "done"}
+	retry := tailStart(h, "retry", result)
+	h.displayUpdate(h.routes.writer, retry)
+	s := h.snapshot
+	require.That(t, len(s.Items) == 2 && s.Meta.MessageCount == 1 && s.Items[0].ToolID == "other" && s.Items[1].ID == "receipt" && s.Items[1].HasResult, s.Items)
+	p := h.routes.live.parts[0]
+	require.That(t, p.rows == 1 && p.bytes == len(p.turn)+liveItemBytes(other), p)
+	require.That(t, before.Items[0].Running && before.Items[0].ID == "running" && first.Live.Items[0].ID == "running" && retry.Live.Items[0].MessageIndex == 1)
+}
+
+func TestRouteLiveTailInterruptedRetry(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	pair := tailPair(1)
+	pair[1].Error = true
+	tailStart(h, "first", pair...)
+	reply := view.Item{ID: "a", Role: "assistant", MessageIndex: 1, Text: "partial"}
+	tailStart(h, "retry", reply)
+	tailEnd(h, "stopped", driver.TurnInterrupted)
+	next := tailStart(h, "next", tailPair(2)...)
+	tailRead(h, "user", pair[0])
+	require.That(t, len(h.snapshot.Items) == 5 && h.snapshot.Items[2].Text == "partial", h.snapshot.Items)
+	reply.ID = "persisted"
+	tailRead(h, "stopped", reply)
+	h.displayUpdate(h.routes.writer, next)
+	s := h.snapshot
+	require.That(t, len(s.Items) == 4 && s.Meta.MessageCount == 4 && s.Items[1].ID == "persisted" && s.Items[2].Text == "question2" && s.Items[3].MessageIndex == 4, s.Items)
+}
+
 func TestRouteLiveTailInterrupted(t *testing.T) {
 	h := liveDisplayHandle(t)
 	tailAccept(h)

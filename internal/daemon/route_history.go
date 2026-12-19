@@ -172,12 +172,7 @@ func (l *routeLive) livePrefix(data session.ProjectedSpan, stable int) (int, boo
 		return 0, false
 	}
 	for i, item := range data.Items[first:] {
-		v := f.Items[i]
-		if item.MessageIndex <= 0 || item.MessageIndex > data.MessageCount || item.Text != v.Text || item.Thinking != v.Thinking {
-			return 0, false
-		}
-		v.ID, v.Running = item.ID, item.Running
-		if !sameNonText(&v, &item) {
+		if item.MessageIndex <= 0 || item.MessageIndex > data.MessageCount || !sameLiveBlock(f.Items[i], item) {
 			return 0, false
 		}
 	}
@@ -187,6 +182,32 @@ func (l *routeLive) livePrefix(data session.ProjectedSpan, stable int) (int, boo
 		}
 	}
 	return first, true
+}
+
+func sameLiveBlock(v, item session.Item) bool {
+	v.ID, v.Running = item.ID, item.Running
+	return v.Text == item.Text && v.Thinking == item.Thinking && sameNonText(&v, &item)
+}
+
+// A retry can leave failed previews between the user and the final reply.
+// At its verified leaf, require the entire last fragment to match the history
+// suffix before discounting those previews. A user alone is not evidence.
+func retryReplyCovered(data session.ProjectedSpan, part []session.Item, end int) bool {
+	first := len(data.Items) - len(part)
+	if first < 0 || len(part) == 0 {
+		return false
+	}
+	last := part[len(part)-1]
+	if last.Role != "assistant" || last.MessageIndex != end {
+		return false
+	}
+	for i, v := range part {
+		v.MessageIndex -= end - data.MessageCount
+		if v.MessageIndex <= 0 || !sameLiveBlock(v, data.Items[first+i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Reserve native IDs before adopting aliases. An earlier alias must yield
@@ -239,15 +260,19 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 			}
 		}
 	}
+	start := 0
 	for i, p := range l.parts {
 		if p.through == "" || p.through != data.History.Through {
+			start += p.rows
 			continue
 		}
 		end := f.MessageCount
 		if i+1 < len(l.parts) {
 			end = max(0, l.parts[i+1].base-stable)
 		}
-		if !p.interrupted || data.MessageCount >= end {
+		retry := i > 0 && l.parts[i-1].through == ""
+		if !p.interrupted || data.MessageCount >= end ||
+			count == 0 && retry && retryReplyCovered(data, f.Items[start:start+p.rows], end) {
 			count = end
 		}
 		break
