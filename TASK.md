@@ -91,13 +91,47 @@
 | --- | --- | --- | --- |
 | 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
 | 2 | 已合并 | phase-2/protocol | 3d62a0b |
-| 3 | 第 1 项已完成，待复核；其余未开始 | phase-3/parity | — |
+| 3 | 第 1 项已发布；第 2 项提交复核，验收见下 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
 
 ## 当前阶段
 
-本次仅阶段 3 第 1 项：同脚本双路径差分门槛与已知差异，不改生产，不合并，不动 main；完成后推送 review/phase-3 即停。
+### 当前授权：第 2 项标准事件（2026-12-19，UTC）
+
+- 第 1 项已发布 f1eb661，编排者核验后授权从该点继续第 2 项及第 6 项相关清单维护，不合并/变基 main，不实施第 3–5 项；仅允许正常快进推送 review/phase-3。未解决项保留原值与分类并列证据。基准 128 行/442 处，其中第 2 项 82 行/259 处。
+- 11:30:07 恢复，主会话输入/输出/缓存读 2356295/268379/94263481。保守扣除首段全部墙钟 49 分 36 秒（10:31:43–11:21:19），剩余 5:10:24，本段无新增等待时最迟 16:40:31 停。沙箱日志 /tmp/mogu-event.FPo3GE5b；main 与远端 main 为 3e3f19a，远端 review/phase-3 为 f1eb661。
+- 先由两名 Deep Planner 分析已有事件链、实时投影与状态/元数据依赖。实时正确性须在历史刷新前断言，双方同时退化也要拦截；禁止改动投递账本、操作能力、AckID 或速度契约来消差。
+
+#### 实施与验证记录
+
+- 11:39 Deep 研究结论：原生适配层仅累计正文和部分工具字段，单行更新不能表达多块、消息原序号及执行覆盖；执行通道已有来源代次和递增序号，无需改回执。采用后端内归并、对外发有序展示尾部与可选状态快照的契约，按当前绑定和获准的展示轮消费，不向核心交付原生记录解析。命名、用量、原生排队与实际命令准入分开。
+- 11:45 独立红测 59467e3（red-stream-02、red-control-02），补强已有输入与检查点。Stream、Workers、Queues、Compact、Failure、Model 直连通过，controller 分别在实时用户行、父工具、插话展示、压缩、错误标记和实际设置断言失败；Abort 双侧通过，新增完整 prompt、原操作与后续 next 回执、待发预览、暂停和未误取消检查。b4d3de5 定义标准展示载荷（contract02 driver 通过）。上述各首次尝试缺 Go PATH，未启动用例，不作红绿证据。各组沙箱 go test -count=1 -timeout=600s，GOMAXPROCS=2，GORACE=atexit_sleep_ms=0，原始日志和 .exit 同名。已在本工作树离线准备 Web 依赖。
+
+- 11:58 适配 6d3af6b、展示与历史 08f7602、审批 ee9b765、冷读 a537e0a。适配层用已有 session 投影归并，工作量按轮累计，审批仅白名单展示字段，原生 id、随机 occurrence 与公开句柄分开。冷读仅在完整分支恢复统计，未加一次读盘。定向 translate-race、actor-final、dialogs-regression、cold-race 退出 0。首次整合 integrate1 退出 1：29/30 路径独立断言通过，Model/controller 仍空；旧表 119 处未命中、13 处未列。9650e75 只删核实相等的 60 行/116 处（消息、工具、思考、索引、运行量、压缩、审批、冷读、插话、暂停、标题等）。在独立 git archive 9650e75 中，pre-9650e75 定向普通 259 项通过；pre-boundary 竞态 10 场景 ×6 每次均为相同 13 处未列，未当作通过。
+- 已逐项追查表形变化。Failure.failure-reported 仍为第 2 项，controller 新增用户与带错误标志的部分正文，只差直连独有的原生诊断行。backend/pi/controller_test.go 的 TestControllerNativeErrorBodyNotPublic 明确禁止把可能含凭据的原生 errorMessage 经实时事件发出；保留此边界，独立检查了结算前快照和补丁，未过滤失败工具的合法结果正文。后续仍能抽象安全的用户诊断，但不能把未审查的任意字符串当作公开错误。
+- 只读核验身份：直连 logical_create.go 的未确认草稿由 history.go 的 readOnlyDraft 限制非创建者；controller 在 route_wire.go 的 createRoute 中已验证原生租约、CommitCreate 后才返回，公开 source、availability 并非无依据的显示默认值。保留原第 2 项 5 行/33 处差异，不伪造未绑定、改变权限或延后目录提交。关联准入/创建策略须在后续能力及统一路径工作中核对。
+
+- 12:15 第二轮：79f6e63 复用已认证启动状态、设置后实际回读、启动统计和异步刷新；566ec68 以控制事件单独验证原生队列、关联审批、名称与清名、压缩、思考级别，0d563e8 初步实现跨轮与历史交接。metadata-red1、identity-red* 先红，metadata-backend2、metadata-wire2、identity-race1、qcheck-race 通过；qcheck-red1–4 分别保留故障对照。integrate2 30 条路径独立断言通过但清单退出 1，integrate2-race 10 场景 ×6 仍有同组 10 处未列值。d7d7f44 核销模型、思考、统计 11 行/102 处。Stream.append 两侧均已带 meta，余 file/nativeDelete 与其他检查点表现一致，intents 同原第 3 项；Queues.native-dequeue 直连收到清空，controller 明确拒绝撤回，仍有插话（新增精确第 3 项），结算后另核对。未把准入拒绝视作缺事件，也不删除原第 2 项中因缺 followUp 准入而未产生的审批、答复、队列和等待状态。
+- 12:26 独立复审：abort-G5ofVKYx-{old,new,restore} 对两侧注入同一暂停展示故障，旧测试未检出（0），新断言两侧均失败（1），还原通过（0）。rev-tail-wire01/02、rev-tail-probe01/02、rev-state-probe01–03、rev-state-{queue01,queue02,stats01,startup01} 为隔离副本复现（退出 1），发现早到展示被下一 ACK 借用、非终态错误误暂停、重试及历史重复、退出残留、滚动序号、全量刷新、启动和工具用量问题；不作豁免。未通过的研发红测及差分表失配不计作阶段完整门槛。
+
+- 12:45 回验：gatefix-red、pausefix-red01 确认门禁、暂停红测；8252dca 在拒绝/失效后撤销未获准的显示开始信号，826d44c 把暂停预览与真实投递隔离。guards-all 竞态通过（含 TestControllerPiDisplayACK、TestPiRetryQueue）；后者同脚本两侧均完成重试和后续投递。b141bdf 保留遭压缩打断的全量刷新义务并独立核实队列代次，补启动名称、队列、压缩及模型窗口。statsfix01 竞态通过，含 startup/compact/newer 及不应答统计。
+- 12:46 以 b141bdf 隔离副本复核 review-identity1，30 条独立路径通过；原表仍有 19 处未命中、6 处未列值，逐项比对后 3a5aa3b 更新。普通成功回答经完整块核对复用已发布的别名，恢复后也保留本写者首次回答别名；用户行保留分叉所需原生游标。Compact.compressing 的四行、索引、运行态已相同，差异从整表收窄为首条用户游标及新一轮两个块的唯一标识。Compact.compressed 和 History.newer/subscribe 复用后一回答的展示轮次限定别名。保留精确 ID 比较和失败、工具结果等未满足别名条件的原差异；不增加归一化。
+
+- 13:00 statsfix-negative 以 826d44c 实现加 b141bdf 的测试，startup/compact/newer 三例均在目标断言失败。34c6cfe 修复私有窗口滚动和重试用量：滚动保留累计消息基数，真实新执行才重置工作量。fc84171 合并待确认片段和当前累计帧，展示预算 64 段、512 行、8 MiB 载荷（不是堆内存承诺），淘汰不推进稳定游标；区分历史明确覆盖与别名继承，处理较短重试终态、工具覆盖、退出和未闭合条目。tails2-red*、stop2-red4、window2-red* 留存反例，tails2-verified、window2-race01、stop2-green1 通过。joint03 定向竞态 47 项通过（含 TestPiParity 全场景一次）；移除停止测试中额外的直接清理调用后，joint04 仅经事件处理，29 项竞态通过。
+
+- 13:29 87cef9d 按运行捕获已启用声明，创建与恢复走同一工具用量工厂。8360e93 由适配器将匹配真实顶层成功回执的版本通知转成限域详情更新，按绑定、调用、批次、版本与终态过滤；既不把历史回执当作新注册，也不往下一轮重复记账或取得转录权限。usage2-red、resusage-red01、bgsnapred、bgsnapreceiptred、bgsnapabortred 均留有红测，bgsnaprace 暴露重复解码问题，bgsnaprace2 与 bgsnapfinal 通过；joint05 定向竞态 50 项通过。复核 fc84171 的 rev3diff-bg01 为缺此行为的早期版本。
+- 复核清单：第 2 项未消除 12 行/42 处（5 行/33 处创建绑定，6 行/8 处 followUp 准入及随附审批，1 行/1 处诊断边界）。第 3 项 14 行/25 处、第 5 项 2 行/2 处，表现形式差异 30 行/145 处，合计 58 行/214 处。保留第 3–5 项的原依赖，不推断 ACK、速度或权限已对等。rev3tail-current2、rev3tail-window1 在隔离副本暴露重试后中断及工具重复、活动消息越过窗口边界；rev3diff-delay01 说明只等待操作完成不能证明持久化，rev3diff-both01 暴露共有元数据故障漏检。均继续处理。
+
+- 13:45 组合边界回验：a035570 为第二实例在滚动时保留活动消息和工具绑定；win3-negative 以旧 8360e93 加新测试复现 Active 和 ToolTail 失败，win3-first 竞态通过。94f82bb 修复重试后中断和历史前同工具重复，retry3-red1/2 先红，retry3-race1 通过。189c35e 加强持久化屏障与逐侧检查：parcheck3-red-delay01 给历史读取加 300 ms 后八场景失配；parcheck3-green-delayall01 同样延迟，15 场景均通过。两侧同时抹除实时元数据，parcheck3-red-both01 漏检，parcheck3-detect-both01 的 Stream 和 Failure 两侧均失败，正常 parcheck3-normal01 和竞态 parcheck3-race01 通过。未改差分算法、归一化、超时或请求序列。
+- 另有 snapreview-repro 对 8360e93 的三个合成反例：已知工具省略名称时用量不更新、待确认的新发送遭拒后丢失旧工具的终态通知、绑定累计完成 512 次后新后台任务无法登记。均不属于待豁免的基线故障。
+
+- 13:48 name4-red、pending4-red、retire4-red 先红，name4-green、pending4-race、retire4-regression 通过；联合验证 joint06 竞态 70 项通过（daemon、backend/pi、session，含 15 场景差分）。仅已知顶层调用可在省略名称时记用量，不据此增加卡片、回执或转录资格。旧调用通知独立更新已发布登记，遭拒只丢弃私有内容。在 512 个登记的预算内优先回收此前执行的已终态登记；全是活动或当次执行时不驱逐已有登记。
+- 本轮候选仅复核第 2 项，不代表阶段 3 合并验收；不改原有回执处置、不预支第 3–5 项。待运行差分两种模式各 20 次、daemon 整包两种模式、相关模块和完整五项门槛；验证记录仅追加在工作区。
+
+### 上次授权：第 1 项（已按要求停止并交接）
+
+仅阶段 3 第 1 项：同脚本双路径差分门槛与已知差异，不改生产，不合并，不动 main；完成后推送 review/phase-3 即停。
 
 ### 差分门槛与复核（2026-12-19，UTC）
 
