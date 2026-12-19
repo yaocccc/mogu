@@ -16,7 +16,6 @@ import (
 
 func TestResumeBackendScopes(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "archived", BackendName: "Pi", RouteID: "one"},
 		{BackendID: "archived", BackendName: "Pi", RouteID: "two"},
@@ -32,12 +31,12 @@ func TestResumeBackendScopes(t *testing.T) {
 			}, nil
 		case q.Hidden:
 			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "archived", Name: "find hidden"}}}, nil
-		case q.Cursor == "":
-			return proto.SessionsListResult{Next: "more", Sessions: []proto.SessionSummary{
+		case q.Source == "":
+			return proto.SessionsListResult{Total: 2, Next: "more", Sessions: []proto.SessionSummary{
 				{LogicalID: "else", Source: "all", Name: "find wrong", SelectedRoute: "one"},
 			}}, nil
 		default:
-			return proto.SessionsListResult{Sessions: []proto.SessionSummary{
+			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{
 				{LogicalID: "right", Source: "archived", Name: "find right", SelectedRoute: "other", Cwd: "/elsewhere"},
 				{LogicalID: "unknown", Source: "mixed", Name: "find mixed"},
 			}}, nil
@@ -56,11 +55,9 @@ func TestResumeBackendScopes(t *testing.T) {
 	mustContain(t, m, "find hidden")
 	old := request{version: p.version, cursor: "stale"}
 	press(t, m, key(tea.KeyTab))
-	for _, cursor := range []string{"", "more"} {
-		var q proto.SessionsListParams
-		expect(t, d, proto.MethodSessionsList, &q)
-		require.That(t, q.Cwd == "" && !q.Hidden && q.Cursor == cursor, q)
-	}
+	var q proto.SessionsListParams
+	expect(t, d, proto.MethodSessionsList, &q)
+	require.That(t, q.Indexed && q.Source == "archived" && q.Query == "find" && q.Cwd == "" && !q.Hidden && q.Cursor == "", q)
 	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Next: "stale", Discovery: []proto.ScanStatus{{Instance: "stale"}}}))
 	noRequest(t, d)
 	mustContain(t, m, "find right", "/elsewhere")
@@ -70,13 +67,11 @@ func TestResumeBackendScopes(t *testing.T) {
 	require.That(t, slices.Equal(m.resumeFilters(p), filters) && p.resumeBackend == "archived" && len(p.options) == 1, m.resumeFilters(p))
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	require.That(t, p.hidden && p.resumeBackend == "" && p.edit.Value() == "find", p.resumeFilter())
-	m.logical = false
-	require.That(t, len(m.resumeFilters(p)) == 2, "legacy daemon exposed backend tabs")
+	require.That(t, slices.Equal(m.resumeFilters(p), filters), "scope lost its discovered backend tabs")
 }
 
 func TestResumeBackendOverflow(t *testing.T) {
 	m, _ := modelFixture(t)
-	m.logical, m.routes = true, true
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{BackendID: "just-one", BackendName: strings.Repeat("长", 60)}, {BackendID: "second", BackendName: "Codex"}}}
 	m.update(tea.WindowSizeMsg{Width: 40, Height: 22})
 	drain(t, m, m.openResume(false))
@@ -98,9 +93,8 @@ func TestResumeBackendOverflow(t *testing.T) {
 	require.That(t, p.hidden, "cannot click back to archive")
 }
 
-func TestResumeBackendScanStops(t *testing.T) {
+func TestResumeBackendPagingStops(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		return proto.SessionsListResult{Discovery: []proto.ScanStatus{{Instance: "other"}, {Instance: "solo"}}, Next: q.Cursor + "x"}, nil
@@ -116,8 +110,8 @@ func TestResumeBackendScanStops(t *testing.T) {
 	press(t, m, key(tea.KeyDown))
 	require.That(t, len(p.options) == 1 && p.options[0].label == "found", p.options)
 
-	// A broken cursor must not trigger a continuous loop or allow Ctrl+L to
-	// append the same page a second time.
+	// A broken cursor must not trigger a continuous loop or allow scrolling
+	// to append the same page a second time.
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		result := proto.SessionsListResult{Next: "same"}
@@ -127,6 +121,8 @@ func TestResumeBackendScanStops(t *testing.T) {
 		return result, nil
 	})
 	drain(t, m, m.refreshResume())
+	require.That(t, p.nextPage == "same" && len(p.options) == 1 && p.options[0].disabled)
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
 	require.That(t, p.nextPage == "" && len(p.options) == 1 && p.options[0].label == "once", p.options)
 }
 
@@ -134,7 +130,6 @@ func TestResumeBackendScanStops(t *testing.T) {
 // filter; a second distinct instance adds both.
 func TestResumeSingleBackend(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "pi", BackendName: "Pi", RouteID: "one"},
 		{BackendID: "pi", BackendName: "Pi", RouteID: "two"},
@@ -167,7 +162,6 @@ func TestResumeSingleBackend(t *testing.T) {
 
 func TestResumeLayout(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "pi", BackendName: "Pi"}, {BackendID: "codex", BackendName: "Codex"},
 	}}
@@ -221,7 +215,6 @@ func TestResumeLayout(t *testing.T) {
 
 func TestResumeRowStyle(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	m.cur.logicalID = "viewing"
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{
@@ -268,16 +261,22 @@ func TestResumeRowStyle(t *testing.T) {
 // the ✓ column and its padding, however long the title or directory.
 func TestResumeSearchAndTimeColumn(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	m.cur.logicalID = "viewing"
 	now := time.Now()
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		q, _ := decode[proto.SessionsListParams](f.Params)
+		rows := []proto.SessionSummary{
 			{LogicalID: "a", Name: "短", Cwd: "/srv/a", Modified: now.UnixMilli()},
 			{LogicalID: "viewing", Name: "中文标题" + strings.Repeat("很长", 30), Cwd: "/srv/" + strings.Repeat("deep/", 20), Modified: now.Add(-3 * time.Hour).UnixMilli()},
 			{LogicalID: "c", Name: "Old", Cwd: "/srv/c", Modified: now.Add(-400 * 24 * time.Hour).UnixMilli()},
 			{LogicalID: "d", Name: "Timeless"},
-		}}, nil
+		}
+		if q.Indexed && q.Cwd == "" && q.Query != "" {
+			rows = slices.DeleteFunc(rows, func(s proto.SessionSummary) bool {
+				return !strings.Contains(strings.ToLower(s.Name), q.Query)
+			})
+		}
+		return proto.SessionsListResult{Total: len(rows), Sessions: rows}, nil
 	})
 	drain(t, m, m.openResume(false))
 	p := m.findPopup("resume")
@@ -330,7 +329,6 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 
 func TestResumeIndexedSearch(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		if q.Query != "" {
@@ -366,7 +364,6 @@ func TestResumeIndexedSearch(t *testing.T) {
 
 func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	first := proto.SessionsListResult{Total: 601, Next: "more"}
 	for i := range 20 {
 		id := fmt.Sprintf("id%d", i)
@@ -429,7 +426,6 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 // past the last loaded row; the next scroll after the reply continues.
 func TestResumeScrollLoadsOnePage(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	page := func(cursor, next string) proto.SessionsListResult {
 		v := proto.SessionsListResult{Total: 100, Next: next}
 		for i := range 20 {
@@ -460,20 +456,26 @@ func TestResumeScrollLoadsOnePage(t *testing.T) {
 
 func TestIndexedTitleLookupByID(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.cur.logicalID = true, "outside"
+	m.cur.logicalID = "outside"
 	drain(t, m, m.requestTabTitles())
 	var q proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &q)
 	require.That(t, q.Indexed && q.Limit == 0 && len(q.LogicalIDs) == 1 && q.LogicalIDs[0] == "outside", q)
 }
 
-func TestResumeLegacyMissingTotal(t *testing.T) {
+func TestResumePasteUsesIndexedSearch(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
-	d.on(proto.MethodSessionsList, fixedReply(map[string]any{"sessions": []proto.SessionSummary{{Name: "match"}, {Name: "other"}}}, nil))
+	rows := []proto.SessionSummary{{LogicalID: "first", Name: "match"}, {LogicalID: "second", Name: "other"}}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: len(rows), Sessions: rows}, nil))
 	drain(t, m, m.openResume(false))
 	expect(t, d, proto.MethodSessionsList, nil)
+	mustContain(t, m, "match", "other")
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: 1, Sessions: rows[:1]}, nil))
 	drain(t, m, m.paste("match"))
+	var q proto.SessionsListParams
+	f := req(t, d)
+	require.NoError(t, json.Unmarshal(f.Params, &q))
+	require.That(t, f.Method == proto.MethodSessionsList && q.Indexed && q.Query == "match" && q.Cwd == m.opts.Cwd && q.Cursor == "", q)
 	mustContain(t, m, "match")
 	mustNotContain(t, m, "other")
 	noRequest(t, d)

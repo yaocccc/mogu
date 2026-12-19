@@ -22,7 +22,7 @@ type Card struct {
 type Widget struct{ Kind, ID, Title, TitleZh string }
 type Result struct {
 	Notify, Editor string
-	Open, Text     string // validated view JSON and its plain-text fallback
+	Open           string // validated view JSON
 }
 
 var (

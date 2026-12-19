@@ -45,8 +45,7 @@ const forked: SessionForked = { file: '/s/b.jsonl', nativeId: 'n', name: '[1]a',
 
 const branch: SessionForked = { ...forked, file: '', parentFile: '', logicalId: 'child', parentLogicalId: 'source' }
 
-function logicalTab(features = ['logicalSessionsV1', 'modelRoutesV1']) {
-  daemon.info = { features } as NonNullable<typeof daemon.info>
+function logicalTab() {
   return addTab({ file: '', logicalId: 'source' })
 }
 
@@ -82,11 +81,11 @@ describe('fork', () => {
     closeLayer()
   })
 
-  test('opts in for a logical fork and opens only its child by ID', async () => {
+  test('requests a logical fork and opens only its child by ID', async () => {
     const tab = logicalTab()
     const d = deps(async () => branch)
     await requestFork(tab, 'e1/0', d)
-    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', allowLogical: true })
+    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0' })
     expect(d.open).toHaveBeenCalledWith({ logicalId: 'child', cwd: '/p' })
     expect(tab).toMatchObject({ logicalId: 'source', session: 'S1', draft: 'keep me' })
     tab.file = '/s/a.jsonl'
@@ -96,12 +95,6 @@ describe('fork', () => {
     expect(pi.open).toHaveBeenCalledWith({ file: forked.file, cwd: '/p' })
   })
 
-  test.each(['logicalSessionsV1', 'modelRoutesV1'])('rejects fileless sessions with only %s', async (feature) => {
-    const tab = logicalTab([feature])
-    const d = deps(async () => branch)
-    await requestFork(tab, 'e1/0', d)
-    expect(d.call).not.toHaveBeenCalled()
-  })
 
   test('lets the daemon resolve the latest Codex user item while busy', async () => {
     const tab = logicalTab()
@@ -178,7 +171,7 @@ describe('fork', () => {
       [new MoguError('unavailable', '', { reason: 'fork_no_turn' }), 'error', '当前对话中找不到该轮'],
       [new MoguError('unavailable', 'disk full', { reason: 'fork_failed' }), 'error', '创建分支失败：读取或写入会话失败 · disk full'],
       [new MoguError('read_only', 'pi-goui'), 'warning', '会话只读，暂时无法分叉 · pi-goui'],
-      [new MoguError('unknown_method', 'no'), 'warning', '当前 daemon 不支持分叉，请升级 mogud'],
+
       [new MoguError('unavailable', 'lost', { reason: 'delivery_unknown' }), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],
       [new MoguError('unknown', 'lost'), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],
     ]

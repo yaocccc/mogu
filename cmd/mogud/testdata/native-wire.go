@@ -37,18 +37,9 @@ func (w peer) call(m string, p any, out any) {
 		panic(fmt.Sprintf("%s: %v", m, e))
 	}
 }
-func (w peer) negotiate(want bool) {
-	var d proto.DaemonInfo
-	w.call("daemon.info", nil, &d)
-	check(slices.Contains(d.Features, proto.FeatureModelRoutes) == want, d.Features)
-	check(slices.Contains(d.Features, proto.FeatureNativeHandoff) == want, d.Features)
-	var f proto.ClientFeatures
-	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, &f)
-	check(slices.Contains(f.Features, proto.FeatureModelRoutes) == want, f)
-}
 func (w peer) snap(h string) proto.Snapshot {
 	var s proto.Snapshot
-	w.call("session.subscribe", args{"session": h}, &s)
+	w.call("session.subscribe", proto.SessionRef{Session: h, MaxBytes: 64 << 10, ToolDisplay: true}, &s)
 	return s
 }
 func read(path string, out any) { b, e := os.ReadFile(path); must(e); must(json.Unmarshal(b, out)) }
@@ -179,13 +170,13 @@ func main() {
 	w := dial()
 	defer w.Close()
 	phase := os.Args[1]
-	w.negotiate(phase != "disabled")
-	if phase == "disabled" {
-		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj"}, nil) != nil, "implicit Pi on empty registry")
-		return
-	}
 	var pv proto.ModelsPreviewResult
 	w.call("models.preview", args{"cwd": root + "/proj"}, &pv)
+	if phase == "disabled" {
+		check(len(pv.Routes) == 0 && pv.DefaultRoute == "", "routes on empty registry")
+		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "creationId": "disabled", "routeId": "missing"}, nil) != nil, "implicit Pi on empty registry")
+		return
+	}
 	rs := map[string]string{}
 	for _, r := range pv.Routes {
 		check(r.BackendID != "broken", "failed instance leaked a route")
@@ -219,28 +210,30 @@ func main() {
 	}
 	if phase == "pi-only" {
 		check(len(rs) == 1 && rs["pi"] != "", "default Pi routes")
-		legacy := dial()
-		defer legacy.Close()
+		writer := dial()
+		defer writer.Close()
 		var o proto.SessionOpened
-		legacy.call("session.new", args{"cwd": root + "/proj"}, &o)
+		writer.call("session.new", args{"cwd": root + "/proj", "creationId": "pi-only", "routeId": rs["pi"]}, &o)
 		h := o.Session.Session
-		legacy.snap(h)
-		legacy.call("session.prompt", args{"session": h, "text": "legacy request"}, nil)
-		// A prompt ACK does not certify discovery/identity publication.
+		m := writer.snap(h).Meta
+		op := writer.submit(h, rs["pi"], "pi-only-request", m.SelectionVersion)
+		check(op.LogicalID == m.LogicalID && op.RouteID == rs["pi"], op)
+		// A receipt does not certify discovery/identity publication.
 		for {
 			var list proto.SessionsListResult
 			w.call("sessions.list", args{"cwd": root + "/proj"}, &list)
 			if slices.ContainsFunc(list.Sessions, func(v proto.SessionSummary) bool {
-				return v.File == o.Session.File && v.NativeID != "" && v.LogicalID != ""
+				return v.File != "" && v.File == o.Session.File && v.NativeID != "" && v.LogicalID == m.LogicalID
 			}) {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		legacy.call("session.open", args{"file": o.Session.File}, &o)
-		check(h == o.Session.Session, "Pi file reopened under different writer")
-		check(slices.Contains(texts(legacy.snap(h)), "legacy request"), "legacy Pi submit not readable")
-		fmt.Println("Pi only: legacy create, prompt and file reopen")
+		w.call("session.open", args{"logicalId": m.LogicalID}, &o)
+		check(h == o.Session.Session, "Pi session reopened under different writer")
+		s := w.waitReply(w.snap(h), "pi", 1)
+		check(s.Items[0].Text == "pi-only-request", "Pi submit not readable")
+		fmt.Println("Pi only: routed create, submit and logical reopen")
 		return
 	}
 	check(rs["cx"] != "", "no Codex route")
@@ -251,9 +244,7 @@ func main() {
 	}
 	if phase == "codex-only" {
 		check(rs["pi"] == "", "implicit Pi catalog")
-		legacy := dial()
-		defer legacy.Close()
-		check(legacy.Call(ctx, "session.new", args{"cwd": root + "/proj"}, nil) != nil, "implicit Pi writer")
+		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "creationId": "missing-pi", "routeId": "missing"}, nil) != nil, "implicit Pi writer")
 		var o proto.SessionOpened
 		w.call("session.new", args{"cwd": root + "/proj", "creationId": "cx-only", "routeId": rs["cx"]}, &o)
 		check(o.Session.File == "" && o.Session.LogicalID != "", o.Session)
@@ -262,7 +253,6 @@ func main() {
 		m := w.snap(h).Meta
 		second := dial()
 		defer second.Close()
-		second.negotiate(true)
 		second.snap(h)
 		submitted := make(chan error, 1)
 		go func() {

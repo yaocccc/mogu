@@ -76,21 +76,59 @@ func TestPiDraftBoundsSettingsRetries(t *testing.T) {
 
 func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
 	for name, state := range map[string]any{
-		"model":    map[string]any{"model": map[string]string{"provider": "test", "id": "fixture-second"}},
-		"thinking": map[string]any{"thinkingLevel": "low"},
-		"missing":  map[string]any{"thinkingLevel": nil},
+		"no_model":  map[string]any{"model": nil},
+		"model":     map[string]any{"model": map[string]string{"provider": "test", "id": "fixture-second"}},
+		"thinking":  map[string]any{"thinkingLevel": "low"},
+		"overtaken": map[string]any{"thinkingLevel": "low"},
+		"missing":   map[string]any{"thinkingLevel": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if name == "missing" {
-				// An overtaken read without a live level cannot justify a retry.
+			reads := 1
+			if name == "missing" || name == "overtaken" {
 				t.Setenv("MOGU_TEST_THINKING_EVENTS", "1")
+				// Only a complete overtaken read can justify a retry.
+				if name == "overtaken" {
+					reads++
+				}
 			}
 			e := piProxyFixture(t)
 			e.proxy(t, map[string]any{"state": state})
 			v := piDraftParams(t, e)
 			failure := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
-			require.That(t, failure != nil && failure.Reason == "creation_unconfirmed", failure)
-			checkPiDraftCalls(t, e, 1)
+			require.That(t, failure != nil && failure.Code == proto.CodeUnavailable && failure.Reason == "creation_unconfirmed", failure)
+			checkPiDraftCalls(t, e, reads)
+		})
+	}
+}
+
+// Even when thinking is not selected, a routed draft needs a complete
+// get_state to certify its model. It must not write a thinking level.
+func TestPiDraftModelOnly(t *testing.T) {
+	for name, state := range map[string]map[string]any{
+		"confirmed": nil,
+		"different": {"model": map[string]string{"provider": "test", "id": "fixture-second"}},
+		"missing":   {"model": nil},
+		"no_level":  {"thinkingLevel": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := piProxyFixture(t)
+			if state != nil {
+				e.proxy(t, map[string]any{"state": state})
+			}
+			v := piDraftParams(t, e)
+			v.Thinking = ""
+			var opened proto.SessionOpened
+			err := e.w.wait(e.w.send(proto.MethodSessionNew, v), &opened)
+			require.That(t, commands(t, e.root, "set_model") == 1 && commands(t, e.root, "set_thinking_level") == 0, "unexpected setters")
+			require.That(t, starts(t, e.root) == 1, "writer restarted")
+			e.requirePiInputs(t)
+			if state != nil {
+				require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "creation_unconfirmed", err)
+				return
+			}
+			require.That(t, err == nil, err)
+			m := e.w.snapshot(opened.Session.Session).Meta
+			require.That(t, m.Model.Provider == "test" && m.Model.ID == "fixture-model" && m.SelectedRoute == v.RouteID, m)
 		})
 	}
 }

@@ -3,9 +3,9 @@ import { viewRequest } from '@/features/plugins/views'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
-import { FeaturePluginBlocks, Methods } from '@/protocol/types'
+import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { daemon, pluginCommands, wasPluginCommand } from '@/stores/daemon'
+import { pluginCommands, wasPluginCommand } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
 import { activeTab, getTab, setDraft, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
@@ -50,13 +50,10 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   const { cwd, logicalId } = tab
   const key = bindingKey(tab)
   const sameTab = () => getTab(tab.id) === tab && bindingKey(tab) === key && tab.cwd === cwd && tab.logicalId === logicalId
-  const blocks = daemon.info?.features?.includes(FeaturePluginBlocks) === true
   const current = () => sameTab() && connection.state === 'open' && pluginCommands.value.has(name) &&
-    !composer.panelTab && (!blocks || daemon.info?.features?.includes(FeaturePluginBlocks) === true)
+    !composer.panelTab
   const request = viewRequest(current)
-  // Older panel-capable daemons also use session scope for slash commands.
-  const scoped = blocks || daemon.info?.features?.includes('pluginPanelsV1')
-  const scope = scoped && tab.phase === 'ready' && tab.session && tab.snapshot
+  const scope = tab.phase === 'ready' && tab.session && tab.snapshot
     ? { session: tab.session, bindingEpoch: tab.snapshot.meta.bindingEpoch ?? 0 } : undefined
   setDraft(tab.id, '')
   // Even if the user erases their next draft (or runs another command), the
@@ -66,7 +63,7 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   const stop = watch(() => tab.draft, () => { edited = true }, { flush: 'sync', once: true })
   try {
     const args = text.trim().slice(command.length + 1).trim()
-    const result = await call(Methods.PluginsRun, { name, args, ...scope, ...(blocks && { blocks }) })
+    const result = await call(Methods.PluginsRun, { name, args, ...scope })
     if (activeTab.value !== tab || !sameTab() || !pluginCommands.value.has(name)) return
     const editor = plainLines(result.editor)
     const draftAvailable = canInsert()
@@ -77,7 +74,7 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
     const message = oneLine(result.notify)
     if (message) toast('info', message, { title: name })
     if (editor) setDraft(tab.id, editor)
-    const opened = draftAvailable && request.present(result, blocks)
+    const opened = draftAvailable && request.present(result)
     if (editor && !opened && !ui.layers.length) ui.inputFocus++
   } catch (e) {
     // A transport loss rejects the request after leaving the open state.

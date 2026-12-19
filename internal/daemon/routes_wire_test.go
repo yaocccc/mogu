@@ -112,26 +112,26 @@ func promptSettings(t *testing.T, root string) (promptSettingsRow, bool) {
 	return promptSettingsRow{}, false
 }
 
-func TestMultiBackendRoutedLegacyBinding(t *testing.T) {
+func TestMultiBackendRoutedSharedPiBinding(t *testing.T) {
 	f := setup(t, 0)
-	legacy, routed := f.connect(t), f.connect(t)
-	old := legacy.create()
-	routed.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-	opened := callResult[proto.SessionOpened](routed, proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File})
-	require.That(t, opened.Session.Session == old.Session && opened.Session.NativeID == old.NativeID, opened, old)
-	models := callResult[proto.ModelsResult](routed, proto.MethodSessionModels, proto.SessionRef{Session: old.Session})
+	creator, routed := f.connect(t), f.connect(t)
+	original := creator.create()
+	opened := callResult[proto.SessionOpened](routed, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: original.LogicalID})
+	require.That(t, opened.Session.Session == original.Session && opened.Session.NativeID == original.NativeID, opened, original)
+	models := callResult[proto.ModelsResult](routed, proto.MethodSessionModels, proto.SessionRef{Session: original.Session})
 	require.That(t, len(models.Routes) == 2 && len(models.Models) == 2 && models.Current.ID != "", models)
 	r := models.Routes[1]
 	require.That(t, slices.Equal(r.Thinking, []string{"off", "low", "medium", "high"}), r)
-	ver := callResult[proto.SelectionResult](routed, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: old.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
-	legacy.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: old.Session, Text: "must not dispatch"})
-	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: old.File, Force: true})
-	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: old.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", ExpectedSelectionVersion: &ver.SelectionVersion, Text: "routed"})
+	ver := callResult[proto.SelectionResult](routed, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: original.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
+	stale := submitParams(original, "must not dispatch")
+	err := creator.wait(creator.send(proto.MethodSessionSubmit, stale), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict" && commands(t, f.root, "prompt") == 0, err)
+	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: original.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", ExpectedSelectionVersion: &ver.SelectionVersion, Text: "routed"})
 	if op.State != "accepted" || starts(t, f.root) != 1 {
 		t.Fatal(op, starts(t, f.root))
 	}
-	routed.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File}, &opened)
-	require.That(t, opened.Session.Session == old.Session && opened.Session.NativeID == old.NativeID, opened)
+	creator.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: original.LogicalID}, &opened)
+	require.That(t, opened.Session.Session == original.Session && opened.Session.NativeID == original.NativeID, opened)
 }
 
 func TestMultiBackendRouteRecoveryWire(t *testing.T) {
@@ -139,9 +139,6 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	start := func() (*wire, *wire, func()) {
 		f, closeServer := recoveryDaemon(t, cfg)
 		a, b := f.connect(t), f.connect(t)
-		for _, w := range []*wire{a, b} {
-			w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-		}
 		return a, b, func() {
 			a.c.CloseNow()
 			b.c.CloseNow()
@@ -203,9 +200,6 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	a, b := f.connect(t), f.connect(t)
 	defer a.c.CloseNow()
 	defer b.c.CloseNow()
-	for _, w := range []*wire{a, b} {
-		w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	}
 	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
 	require.That(t, len(preview.Routes) == 2, preview)
 	r := preview.Routes[0].RouteID

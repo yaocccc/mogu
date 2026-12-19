@@ -43,7 +43,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	})
 	w := e.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeaturePlugins) && slices.Equal(info.PluginCommands, []string{"example.review"}), info)
+	require.That(t, slices.Equal(info.PluginCommands, []string{"example.review"}), info)
 	first := subscribeDashboard(w)
 	require.That(t, reflect.DeepEqual(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready", Blocks: []view.DisplayBlock{{Kind: "text", Text: "ready"}}}}), first)
 	fs.waitStart(t)

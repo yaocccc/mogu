@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -31,27 +29,16 @@ type piCreation struct {
 	lastSize               int64
 }
 
-// Both new-session paths start the reserved writer and apply the draft
-// settings in order. A failed start retires the handle. Keep cleanup errors
-// separate so the legacy client still receives the original RPC failure.
-func (h *handle) startDraft(v proto.SessionNewParams, cmds []pirpc.Command, done func(error, error), lost func()) {
+// Start the reserved writer and apply route settings in order.
+func (h *handle) startDraft(cmds []pirpc.Command, done func(error, error), lost func()) {
 	route, thinking := h.routes.selected, h.routes.thinking
 	finish := func(err error) {
 		// A routed draft must match the final get_state, not projected
 		// fields that may have survived from an earlier snapshot.
 		obs := h.routes.piObservation
-		if err == nil && route != "" {
+		if err == nil {
 			if obs.seq == 0 || obs.seq != h.routes.lastVerified ||
 				h.actualPiRoute(obs.provider, obs.model) != route || thinking != "" && obs.thinking != thinking {
-				err = problem(proto.CodeUnknown, "could not verify Pi settings")
-			}
-		}
-		// A legacy draft checks only the fields it asked for, each of which
-		// that same read must have reported.
-		if err == nil && route == "" && len(cmds) > 0 {
-			if obs.readSeq == 0 || obs.readSeq != h.routes.lastVerified ||
-				v.ModelID != "" && (obs.provider != v.Provider || obs.model != v.ModelID) ||
-				v.Thinking != "" && obs.thinking != v.Thinking {
 				err = problem(proto.CodeUnknown, "could not verify Pi settings")
 			}
 		}
@@ -77,42 +64,13 @@ func (h *handle) startDraft(v proto.SessionNewParams, cmds []pirpc.Command, done
 	})
 }
 
-// Only session.new needs this compatibility path. File opens also go
-// through openLogical, which verifies the alias and reuses the live actor.
-func (s *Server) createLegacyPi(p *peer, id uint64, v proto.SessionNewParams) {
-	s.disk.Lock()
-	defer s.disk.Unlock()
-	cmds, err := draftSettings(v)
-	if err == nil {
-		v.Cwd, err = directory(cmp.Or(v.Cwd, s.cfg.Cwd))
-	}
-	var h *handle
-	if err == nil {
-		h, err = s.reservePiDraft(p, v, "")
-	}
-	if err != nil {
-		p.reply(id, nil, err)
-		return
-	}
-	if !h.post(func() {
-		h.startDraft(v, cmds, func(err, _ error) {
-			p.reply(id, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, err)
-		}, func() {
-			p.reply(id, nil, problem(proto.CodeUnknown, "session closed while applying its settings"))
-		})
-	}) {
-		h.creationNotDispatched()
-		p.reply(id, nil, problem(proto.CodeShuttingDown, "daemon stopping"))
-	}
-}
-
 // Routed creation must complete the actual Pi start/settings result before
 // releasing the per-creationId slot. The direct Pi actor
 // remains the writer. Do not hold the filesystem mutex across native RPC.
-func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string) (opened proto.SessionOpened, resultErr error) {
-	cmds, err := draftSettings(v)
-	if err != nil {
-		return proto.SessionOpened{}, err
+func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, route proto.ModelRoute, first string) (opened proto.SessionOpened, resultErr error) {
+	cmds := []pirpc.Command{pirpc.SetModel(route.Provider, route.Model)}
+	if v.Thinking != "" {
+		cmds = append(cmds, pirpc.SetThinking(v.Thinking))
 	}
 	s.disk.Lock()
 	h, err := s.reservePiDraft(p, v, first)
@@ -127,7 +85,7 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	}
 	done := make(chan result, 1)
 	if !h.post(func() {
-		h.startDraft(v, cmds, func(err, cleanup error) {
+		h.startDraft(cmds, func(err, cleanup error) {
 			done <- result{h.snapshot.Meta.SessionInfo, errors.Join(err, cleanup)}
 		}, func() { done <- result{err: logicalUnavailable("creation_unknown")} })
 	}) {
@@ -142,8 +100,7 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	}
 }
 
-// Caller holds disk. Both creation modes reserve a unique path and a
-// catalog intent before the actor can write to Pi.
+// Caller holds disk. Reserve a unique path and a catalog intent before writing to Pi.
 func (s *Server) reservePiDraft(p *peer, v proto.SessionNewParams, first string) (*handle, error) {
 	file, err := rpc.NewSessionPath(s.cfg.AgentDir, v.Cwd)
 	if err == nil {
@@ -152,25 +109,14 @@ func (s *Server) reservePiDraft(p *peer, v proto.SessionNewParams, first string)
 	if err != nil {
 		return nil, err
 	}
-	if v.RouteID == "" {
-		s.mu.Lock()
-		used := s.files[file] != nil
-		s.mu.Unlock()
-		if used {
-			return nil, logicalUnavailable("path_in_use")
-		}
-	}
 	h := newHandle(s, file, v.Cwd)
 	h.routes.first = first
 	h.created = true
 	if err := h.reserveCreation(p, v); err != nil {
 		return nil, err
 	}
-	if err := s.startHandle(h, h.routes.selected != ""); err != nil {
+	if err := s.startHandle(h); err != nil {
 		h.creationNotDispatched()
-		if v.RouteID == "" {
-			return nil, problem(proto.CodeShuttingDown, "daemon stopping")
-		}
 		return nil, logicalUnavailable("writer_unavailable")
 	}
 	return h, nil
@@ -193,21 +139,13 @@ func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
 	if err != nil {
 		return err
 	}
-	c := &piCreation{handoff: h.routes.first != "", op: rand.Text(), rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
-	if v.CreationID != "" {
-		c.op = v.CreationID
-	}
+	c := &piCreation{handoff: h.routes.first != "", op: v.CreationID, rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
 	intent := catalog.Intent{OperationID: c.op, Instance: c.instance, Kind: "pi", Namespace: l.DiscoveryNamespace(), CWD: c.cwd, ReservedPath: rel}
-	var d catalog.CreateDecision
-	if v.CreationID != "" {
-		ctx := p.ctx
-		if h.routes.first != "" {
-			ctx = h.s.ctx
-		}
-		d, err = h.s.index.BeginClientCreate(ctx, intent, clientCreateRequest(v))
-	} else {
-		d, err = h.s.index.BeginCreate(p.ctx, intent)
+	ctx := p.ctx
+	if h.routes.first != "" {
+		ctx = h.s.ctx
 	}
+	d, err := h.s.index.BeginClientCreate(ctx, intent, clientCreateRequest(v))
 	if err != nil {
 		return err
 	}
@@ -215,15 +153,13 @@ func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
 		return logicalUnavailable("identity_pending")
 	}
 	h.creation = c
-	if v.RouteID != "" {
-		row, e := h.s.index.SelectRoute(h.s.ctx, d.ID, v.RouteID, v.Thinking, d.SelectionVersion)
-		if e != nil {
-			h.creationNotDispatched()
-			return e
-		}
-		h.logicalID = d.ID
-		h.setSelection(row)
+	row, e := h.s.index.SelectRoute(h.s.ctx, d.ID, v.RouteID, v.Thinking, d.SelectionVersion)
+	if e != nil {
+		h.creationNotDispatched()
+		return e
 	}
+	h.logicalID = d.ID
+	h.setSelection(row)
 	return nil
 }
 

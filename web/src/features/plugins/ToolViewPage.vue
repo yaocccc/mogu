@@ -10,7 +10,7 @@ import { closeInspector, pushInspector, ui } from '@/stores/ui'
 import { Button, Spinner } from '@/ui'
 import { inspectBlocks } from './cards'
 import DisplayBlocks from './DisplayBlocks.vue'
-import { supportsToolViews, toolParent, toolTargets } from './toolView'
+import { toolParent, toolTargets } from './toolView'
 import { restoreFocus } from './views'
 
 const props = defineProps<{
@@ -45,7 +45,7 @@ const parent = computed(() => {
   if (tab.phase !== 'ready' || !snap || !tab.session) return
   if (toRaw(snap) === stale.value) return 'wait'
   const meta = snap.meta
-  if (!supportsToolViews() || meta.session !== tab.session || (meta.logicalId || '') !== logical ||
+  if (meta.session !== tab.session || (meta.logicalId || '') !== logical ||
       (!logical && props.file !== meta.file) || (meta.bindingEpoch ?? 0) !== epoch || !Number.isSafeInteger(epoch) || epoch < 0 ||
       (session !== tab.session && (!logical || generation === connection.generation))) return
   const live = toolParent(tab, itemId)

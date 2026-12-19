@@ -1,5 +1,5 @@
-// Package pirpc encodes native Pi commands for both legacy and routed
-// sessions. It owns the native wire shapes, not admission, writer ownership or
+// Package pirpc encodes native Pi commands for the direct and controller
+// writers. It owns the native wire shapes, not admission, writer ownership or
 // asynchronous reply ordering; those belong to the session actor.
 package pirpc
 
@@ -29,38 +29,31 @@ func (c Command) WriteNotified(ctx context.Context, client *rpc.Client, notify f
 	return client.CallNotified(ctx, c.payload, notify)
 }
 
-func (c Command) PromptText() string {
-	text, _ := c.payload["message"].(string)
-	return text
-}
 func (c Command) IsAbort() bool  { return c.payload["type"] == "abort" }
-func (c Command) IsPrompt() bool { return c.payload["type"] == "prompt" }
 func (c Command) IsRename() bool { return c.payload["type"] == "set_session_name" }
-func Prompt(v proto.PromptParams) Command {
-	v.Behavior = cmp.Or(v.Behavior, proto.BehaviorSteer)
-	return RoutedPrompt(v)
-}
 
-// RoutedPrompt leaves the native busy behavior unset for next.
-func RoutedPrompt(v proto.PromptParams) Command {
+// Prompt leaves streamingBehavior unset for next, so a racing run cannot
+// silently convert the prompt to steering.
+func Prompt(text string, images []view.Image, intent string) Command {
 	c := simple("prompt")
-	c.payload["message"] = v.Text
-	if v.Behavior != "" {
-		c.payload["streamingBehavior"] = v.Behavior
+	c.payload["message"] = text
+	if intent != "next" {
+		c.payload["streamingBehavior"] = cmp.Or(intent, "steer")
 	}
-	if len(v.Images) > 0 {
+	if len(images) > 0 {
 		type attachment struct {
 			view.Image
 			Type string `json:"type"`
 		}
-		images := make([]attachment, len(v.Images))
-		for i, img := range v.Images {
-			images[i] = attachment{img, "image"}
+		parts := make([]attachment, len(images))
+		for i, img := range images {
+			parts[i] = attachment{img, "image"}
 		}
-		c.payload["images"] = images
+		c.payload["images"] = parts
 	}
 	return c
 }
+
 func PromptStarted(raw json.RawMessage) bool {
 	return Disposition(raw) == "started"
 }

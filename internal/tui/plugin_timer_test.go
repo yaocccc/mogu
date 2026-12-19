@@ -28,7 +28,7 @@ func TestPluginTimerClock(t *testing.T) {
 		t.Run(surface, func(t *testing.T) {
 			m, d := wideFixture(t)
 			hideAllDashboardWidgets(m)
-			m.info.Features = []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}
+			m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 			synctest.Test(t, func(t *testing.T) {
 				m.skew = 37*time.Second + 250*time.Millisecond
 				card := timerCard(time.Now().Add(25 * time.Second))
@@ -36,7 +36,7 @@ func TestPluginTimerClock(t *testing.T) {
 				case "dashboard":
 					m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
 				case "sidebar":
-					m.workspace = &daemonScope{key: "other", skew: m.skew, info: proto.DaemonInfo{Features: m.info.Features, PluginSidebar: []view.PluginCard{card}}}
+					m.workspace = &daemonScope{key: "other", skew: m.skew, info: proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}}}
 					m.watches["other"] = &daemonWatch{conn: m.conn, online: true}
 					m.skew = -time.Hour
 				case "modal":
@@ -103,7 +103,7 @@ func TestPluginTimerBrowser(t *testing.T) {
 func TestPluginTimerHiddenBranchStops(t *testing.T) {
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
-	m.info.Features = []string{proto.FeaturePlugins, proto.FeaturePluginBlocks}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 	synctest.Test(t, func(t *testing.T) {
 		card := timerCard(time.Now())
 		card.Blocks = []view.DisplayBlock{{Kind: "tabs", Tabs: []view.DisplayTab{
@@ -125,7 +125,7 @@ func TestPluginTimerHiddenBranchStops(t *testing.T) {
 func TestPluginTimerFinishedIdle(t *testing.T) {
 	m, _ := wideFixture(t)
 	hideAllDashboardWidgets(m)
-	m.info.Features = []string{proto.FeaturePlugins, proto.FeaturePluginBlocks}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now().Add(-12 * time.Second)
 		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{timerCard(start)}}

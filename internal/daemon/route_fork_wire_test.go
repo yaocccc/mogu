@@ -24,7 +24,7 @@ func codexForkSource(t *testing.T, e edgeFixture) (proto.Snapshot, proto.Session
 		return !s.Meta.Busy && len(s.Items) == 4 && s.Items[3].MessageIndex == 4
 	})
 	require.That(t, s.Meta.Phase == proto.PhaseLive && s.Items[0].Role == "user" && s.Items[0].Text == "first" && s.Items[2].Text == "second", s)
-	return s, proto.SessionForkParams{Session: m.Session, Entry: s.Items[0].ID, AllowLogical: true}
+	return s, proto.SessionForkParams{Session: m.Session, Entry: s.Items[0].ID}
 }
 
 // Check the backend's independent journal, including the native turn boundary.
@@ -94,13 +94,9 @@ func TestCodexForkCold(t *testing.T) {
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.Session}, nil)
 	require.That(t, e.w.snapshot(p.Session).Meta.Phase == proto.PhaseCold, "source not cold")
 
-	// Neither capability negotiation alone nor the request flag alone suffices.
-	e.w.forkFails(proto.CodeUnavailable, "unsupported_fork", p.Session, p.Entry)
-	old := e.connect(t)
-	old.fails(proto.CodeUnavailable, proto.MethodSessionFork, p)
-	enableLogical(old)
-	old.snapshot(p.Session)
-	old.fails(proto.CodeUnavailable, proto.MethodSessionFork, p)
+	peer := e.connect(t)
+	cold := peer.snapshot(p.Session)
+	require.That(t, cold.Meta.LogicalID == s.Meta.LogicalID && reflect.DeepEqual(cold.Items, s.Items), cold)
 	invalid := p
 	invalid.Entry = s.Items[1].ID
 	err := e.w.wait(e.w.send(proto.MethodSessionFork, invalid), nil)
@@ -110,7 +106,7 @@ func TestCodexForkCold(t *testing.T) {
 	release()
 	require.That(t, e.cxCount(t, "thread/fork") == 0, "blocked request reached native fork")
 
-	f := callResult[proto.SessionForked](e.w, proto.MethodSessionFork, p)
+	f := callResult[proto.SessionForked](peer, proto.MethodSessionFork, p)
 	c := coldEdge(t, e, f.LogicalID)
 	require.That(t, c.ParentLogicalID == s.Meta.LogicalID && c.Phase == proto.PhaseCold && len(e.w.snapshot(c.Session).Items) == 2, c)
 	after := e.w.snapshot(p.Session)
@@ -145,14 +141,15 @@ func routedPiForkSource(t *testing.T) (edgeFixture, string, uint64, string) {
 	return e, h, v, first
 }
 
-// A negotiated Pi alias can fork completed turns without the legacy Pi
-// certificate. Old peers stay fenced out of the logical session.
+// Both clients can fork completed Pi turns without touching the source writer.
 func TestRoutedPiFork(t *testing.T) {
 	e, h, v, first := routedPiForkSource(t)
 	before := len(e.w.snapshot(h).Items)
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.LogicalID == "" && got.Turn == 1, got)
-	e.connect(t).forkFails(proto.CodeUnavailable, "logical_session_required", h, first)
+	peer := e.connect(t)
+	other := peer.forked(h, first)
+	require.That(t, other.File != "" && other.File != got.File && other.Turn == 1, got, other)
 	require.That(t, len(e.w.snapshot(h).Items) == before && starts(t, e.root) == 1, "fork touched the source Pi")
 
 	e.submit(h, e.pi, "held", "/fixture-hold", v, "accepted")

@@ -183,7 +183,6 @@ func startCrashProcess(t *testing.T, root, point string, controller bool) (*cras
 		return strings.HasSuffix(url, proto.WSPath)
 	})
 	w := fixture{url: url}.connect(t)
-	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 	return p, w
 }
 func (p *crashProcess) wait(t *testing.T) {

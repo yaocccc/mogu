@@ -32,7 +32,7 @@ func (s *Server) primaryPiInstance() (driver.Instance, piLocator, bool) {
 func logicalUnavailable(reason string) error {
 	msg := "session unavailable: " + reason
 	if reason == "logical_session_required" {
-		msg = "Session unavailable. Reopen it from the history list with a compatible client."
+		msg = "Session unavailable. Reopen it from the history list."
 	}
 	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: msg}
 }
@@ -131,40 +131,6 @@ func (s *Server) primaryPiPath(m catalog.Member) string {
 func (s *Server) hasPiAlias(v catalog.Logical, ms []catalog.Member) bool {
 	return len(ms) == 1 && !v.Hidden && s.primaryPiPath(ms[0]) != ""
 }
-func (s *Server) legacyVisible(v catalog.Logical, ms []catalog.Member) bool {
-	return s.legacyVisibleContext(s.ctx, v, ms)
-}
-
-func (s *Server) legacyVisibleContext(ctx context.Context, v catalog.Logical, ms []catalog.Member) bool {
-	return s.hasPiAlias(v, ms) && s.index.CompatiblePi(ctx, v.ID, ms[0].Key)
-}
-
-func (s *Server) pureMember(ctx context.Context, v catalog.Logical) (catalog.Member, error) {
-	ms, err := s.index.Members(ctx, v.ID)
-	if err != nil {
-		return catalog.Member{}, err
-	}
-	if !s.legacyVisibleContext(ctx, v, ms) {
-		return catalog.Member{}, logicalUnavailable("logical_session_required")
-	}
-	return ms[0], nil
-}
-
-func (s *Server) checkFileAccess(ctx context.Context, file string) error {
-	if s.index == nil {
-		return nil
-	}
-	v, _, err := s.fileMember(ctx, file, false)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = s.pureMember(ctx, v)
-	return err
-}
-
 func (h *handle) sameColdMember(ms []catalog.Member) bool {
 	return len(ms) == 1 && h.coldMember == ms[0]
 }
@@ -174,8 +140,7 @@ func readsHistory(method string) bool {
 		method == proto.MethodSessionItemChunk || method == proto.MethodFSPreview
 }
 
-// Called before legacy operations addressed by a known handle (not just open).
-// A logical-only reader must never fall through to ensureLive/legacy fork.
+// A logical-only reader must never fall through to ensureLive or a Pi fork.
 func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 	return s.handleAccessContext(p.ctx, p, h, method)
 }
@@ -189,9 +154,6 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	}
 	reading := readsHistory(method)
 	if h.usesController() {
-		if !p.logical.Load() {
-			return logicalUnavailable("logical_session_required")
-		}
 		switch {
 		case reading:
 			if h.availability != "available" {
@@ -206,17 +168,11 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 			}
 			return nil
 		case method == proto.MethodSessionDialog:
-			if !p.nativeDialogsEnabled() {
-				return logicalUnavailable("negotiation_required")
-			}
 			return nil // actor checks subscription, live occurrence and binding epoch
 		case method == proto.MethodSessionClose:
 			return nil
 		case method == proto.MethodSessionFork:
-			if !p.routes.Load() {
-				return logicalUnavailable("unsupported_fork")
-			}
-			return nil // actor checks explicit opt-in, ownership and the selected cursor
+			return nil // actor checks ownership and the selected cursor
 		}
 		return logicalUnavailable("read_only")
 	}
@@ -236,14 +192,11 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 			return err
 		}
 
-		if reading && p.logical.Load() {
+		if reading {
 			v.Hidden = false
 		}
-		// Taking back a native queue is safe on a negotiated Pi alias even
-		// while its accepted submissions fence out legacy commands. Fork only
-		// reads the source and writes a new file; it never takes the writer.
-		aliasOnly := method == proto.MethodSessionDialog || p.routes.Load() &&
-			(reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue || method == proto.MethodSessionFork)
+		// Reads, native dequeue and fork do not acquire the direct Pi writer.
+		aliasOnly := method == proto.MethodSessionDialog || reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue || method == proto.MethodSessionFork
 		ms, e := s.index.Members(ctx, id)
 		if e != nil {
 			return e
@@ -253,19 +206,5 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		}
 		return nil
 	}
-	// An unnegotiated Pi draft can predate its first saved native record.
-	// Do not let that handle bypass ownership if discovery has since claimed it.
-	if s.index != nil && h.file != "" {
-		st, err := os.Lstat(h.file)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if st.Size() > 0 {
-			return s.checkFileAccess(ctx, h.file)
-		}
-	}
-	return nil
+	return logicalUnavailable("unverified_identity")
 }

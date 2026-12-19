@@ -2,8 +2,6 @@
 
 package daemon_test
 
-// Deliberately uses only baseline types so this exact benchmark can also be
-// copied into an isolated checkout of the pre-index daemon for comparison.
 import (
 	"context"
 	"encoding/json"
@@ -12,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,35 +67,37 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 					b.Fatalf("%s: %v", method, err)
 				}
 			}
-			var info struct{ Features []string }
-			call("daemon.info", nil, &info)
-			ref := map[string]string{"file": path}
-			if slices.Contains(info.Features, "logicalSessionsV1") {
-				call("client.enableFeatures", map[string]any{"features": []string{"logicalSessionsV1"}}, nil)
-				for {
-					var rows struct {
-						Sessions  []struct{ LogicalID string }
-						Discovery []struct{ Complete bool }
-					}
-					call("sessions.list", map[string]string{"cwd": root}, &rows)
-					if len(rows.Sessions) == 1 && len(rows.Discovery) == 1 && rows.Discovery[0].Complete {
-						ref = map[string]string{"logicalId": rows.Sessions[0].LogicalID}
-						break
-					}
-					select {
-					case <-ctx.Done():
-						b.Fatal("fixture not discovered")
-					case <-time.After(time.Millisecond):
-					}
+			var ref proto.SessionOpenParams
+			for {
+				var rows proto.SessionsListResult
+				call("sessions.list", proto.SessionsListParams{Cwd: root}, &rows)
+				if len(rows.Sessions) == 1 && len(rows.Discovery) == 1 && rows.Discovery[0].Complete {
+					ref.LogicalID = rows.Sessions[0].LogicalID
+					break
+				}
+				select {
+				case <-ctx.Done():
+					b.Fatal("fixture not discovered")
+				case <-time.After(time.Millisecond):
 				}
 			}
 			var opened proto.SessionOpened
 			var snap proto.Snapshot
 			b.StartTimer()
 			call("session.open", ref, &opened)
-			call("session.subscribe", proto.SessionRef{Session: opened.Session.Session}, &snap)
+			const budget = 256 << 10
+			call("session.subscribe", proto.SessionRef{Session: opened.Session.Session, MaxBytes: budget}, &snap)
+			// Keep measuring all 800 items, including the history outside the initial window.
+			count := len(snap.Items)
+			for before := snap.ItemBase; before > 0; {
+				var page proto.SessionHistoryPage
+				call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: opened.Session.Session, Revision: snap.Revision, Before: before, MaxBytes: budget}, &page)
+				require.That(b, page.Revision == snap.Revision && len(page.Items) > 0 && page.ItemBase+len(page.Items) == before)
+				count += len(page.Items)
+				before = page.ItemBase
+			}
 			b.StopTimer()
-			require.Thatf(b, snap.Meta.Phase == proto.PhaseCold && len(snap.Items) == 800 && snap.Items[799].Text == strings.Repeat("historical content <tag>\n", 512), "cold snapshot phase=%s count=%d", snap.Meta.Phase, len(snap.Items))
+			require.Thatf(b, snap.Meta.Phase == proto.PhaseCold && count == 800 && len(snap.Items) > 0 && snap.Items[len(snap.Items)-1].Text == strings.Repeat("historical content <tag>\n", 512), "cold snapshot phase=%s count=%d", snap.Meta.Phase, count)
 		}()
 	}
 }

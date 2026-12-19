@@ -91,6 +91,7 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 				return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "[1]Title a", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
 			})
+			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "f", LogicalID: "child", File: "/sessions/f.jsonl", Cwd: "/project"}}, nil))
 			drain(t, m, cmd)
 			var p proto.SessionForkParams
 			expect(t, d, proto.MethodSessionFork, &p)
@@ -99,11 +100,30 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 			var o proto.SessionOpenParams
 			expect(t, d, proto.MethodSessionOpen, &o)
 			require.That(t, o.File == "/sessions/f.jsonl", o)
-			require.Thatf(t, m.cur != src && m.cur.file == "/sessions/f.jsonl" && m.cur.editor.Value() == "", "fork tab: %+v", m.cur.file)
+			require.Thatf(t, m.cur != src && m.cur.ready && m.cur.logicalID == "child" && m.cur.file == "/sessions/f.jsonl" && m.cur.editor.Value() == "", "fork tab: %+v", m.cur.file)
 			require.That(t, !src.forking && src.editor.Value() == "my draft" && src.offset == 0 && !src.follow && src.session == "a", "source tab changed")
 			mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
 		})
 	}
+}
+
+func TestForkImportsNewFileOnce(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.English)
+	const path = "/sessions/reused.jsonl"
+	other := m.addTab(src.cwd)
+	other.file, other.logicalID = path, "unrelated"
+	d.on(proto.MethodSessionFork, fixedReply(proto.SessionForked{File: path, Turn: 1}, nil))
+	child := proto.SessionInfo{Session: "fresh", LogicalID: "child", File: path, Cwd: src.cwd}
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+	d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child}}, nil))
+	drain(t, m, m.requestFork(src, "u1/0"))
+	var first proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &first)
+	require.That(t, first.File == path && first.LogicalID == "" && m.cur != other && m.cur.logicalID == "child" && m.cur.ready, first)
+	drain(t, m, m.lost(m.cur))
+	var reopened proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &reopened)
+	require.That(t, reopened.LogicalID == "child" && reopened.File == "" && m.cur.ready, reopened)
 }
 
 func TestForkButtonHiddenWhereCovered(t *testing.T) {
@@ -167,7 +187,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionFork, nil)
 	noRequest(t, d)
-	require.That(t, len(m.tabs) == tabs && m.byFile("/sessions/late.jsonl") == nil, "stale reply opened a tab")
+	require.That(t, len(m.tabs) == tabs && firstMatch(m.tabs, func(t *tab) bool { return sameFile(t.file, "/sessions/late.jsonl") }) == nil, "stale reply opened a tab")
 	src.forking = false
 
 	cases := []struct {
@@ -183,7 +203,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkNoTurn}, "not in the current conversation", "找不到该轮"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkFailed, Message: "disk full"}, "disk full", "disk full"},
 		{&proto.Error{Code: proto.CodeReadOnly, Message: "pi 42"}, "read-only", "只读"},
-		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "x"}, "does not support forking", "不支持分叉"},
+		{&proto.Error{Code: proto.CodeBackend, Message: "failed to fork"}, "Fork failed (backend): failed to fork", "创建分支失败（backend）：failed to fork"},
 		{&proto.Error{Code: proto.CodeUnknown, Message: "timeout"}, "not retried", "未自动重试"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: "logical_session_required", Message: "logical session unavailable: logical_session_required"}, "reopen it from the history list", "重新打开会话后再试"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: "binding_changed", Message: "logical session unavailable: binding_changed"}, "binding changed", "绑定的后端已变化"},
@@ -224,7 +244,6 @@ func TestForkLocalRefusals(t *testing.T) {
 
 func TestLogicalForkOpensChild(t *testing.T) {
 	m, d, src := forkFixture(t, false, i18n.English)
-	m.logical, m.routes = true, true
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	src.snapshot.Meta.NativeID = "native-parent"
@@ -246,22 +265,17 @@ func TestLogicalForkOpensChild(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
-	require.That(t, fp.AllowLogical && fp.Entry == "u2/0" && fp.Session == "a", fp)
+	require.That(t, fp.Entry == "u2/0" && fp.Session == "a", fp)
 	var op proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &op)
 	require.That(t, op.LogicalID == "child" && op.File == "" && m.cur.logicalID == "child" && m.cur.session == "b", op)
 	require.That(t, !src.forking && src.logicalID == "parent" && src.editor.Value() == "keep draft" && src.meta().SelectedRoute == "next", "changed source")
 }
 
-func TestLogicalForkMouseRequiresNegotiation(t *testing.T) {
+func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {
 	m, d, src := forkFixture(t, false, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
-	m.logical, m.routes = true, false
-	drain(t, m, m.requestFork(src, "u1/0"))
-	noRequest(t, d)
-	m.toast = toast{} // Clear the refusal covering the first message.
-	m.routes = true
 	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "delivery_unknown"}
 	})
@@ -272,13 +286,12 @@ func TestLogicalForkMouseRequiresNegotiation(t *testing.T) {
 	drain(t, m, m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft}))
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
-	require.That(t, fp.AllowLogical && fp.Entry == "u1/0" && m.cur == src && !src.forking && strings.Contains(m.toast.text, "history list"), fp)
+	require.That(t, fp.Entry == "u1/0" && m.cur == src && !src.forking && strings.Contains(m.toast.text, "history list"), fp)
 	noRequest(t, d)
 }
 
 func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
 	m, d, src := forkFixture(t, false, i18n.English)
-	m.logical, m.routes = true, true
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	r := request{tab: src.id, logicalID: "parent", session: src.session}
@@ -311,7 +324,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
-	require.That(t, !fp.AllowLogical && fp.Entry == "u2/0", fp)
+	require.That(t, fp.Entry == "u2/0", fp)
 	expect(t, d, proto.MethodSessionOpen, nil)
 	require.That(t, m.cur.file == "/sessions/f2.jsonl" && !(src.forking), m.cur.file)
 	// A draft says why instead of listing.

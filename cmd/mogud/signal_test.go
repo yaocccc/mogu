@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -15,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -85,7 +84,12 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	t.Setenv("MOGU_DAEMON_TEST_PROCESS", "yes")
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
-	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "agent"))
+	agent := filepath.Join(home, "agent")
+	require.NoError(t, os.Mkdir(agent, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(agent, "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}`), 0600))
+	require.NoError(t, os.Mkdir(state, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), []byte(`{"backends":[{"id":"pi","driver":"pi","enabled":true}]}`), 0600))
+	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("PI_BIN", bin)
 	t.Setenv("MOGU_TEST_DIR", home)
 	t.Setenv(proto.EnvStateDir, state)
@@ -116,29 +120,20 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{Subprotocols: []string{proto.RPCSubprotocol}, HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
+	c, err := client.DialLocal(ctx, e.URL, e.Token, e.Socket)
 	require.NoError(t, err)
-	defer c.CloseNow()
-	if err = c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"session.new"}`)); err != nil {
-		t.Fatal(err)
-	}
+	defer c.Close()
+	var models proto.ModelsPreviewResult
+	require.NoError(t, c.Call(ctx, "models.preview", proto.ModelsPreviewParams{Cwd: home}, &models))
+	require.That(t, models.DefaultRoute != "", "missing Pi route")
 	var opened proto.SessionOpened
-	for {
-		_, b, err := c.Read(ctx)
-		require.NoError(t, err)
-		var reply proto.Frame
-		err = json.Unmarshal(b, &reply)
-		require.That(t, err == nil, err)
-		if reply.ID != 1 {
-			continue
-		}
-		require.That(t, reply.Error == nil, reply.Error)
-		err = json.Unmarshal(reply.Result, &opened)
-		require.That(t, err == nil, err)
-		break
-	}
+	require.NoError(t, c.Call(ctx, "session.new", proto.SessionNewParams{
+		CreationID: "signal-writer", RouteID: models.DefaultRoute, Cwd: home,
+	}, &opened))
 	pid, err := strconv.Atoi(opened.Session.NativeID)
 	require.NoError(t, err)
+	require.That(t, pid > 0 && pid != cmd.Process.Pid, "invalid writer PID", pid)
+	require.NoError(t, syscall.Kill(pid, 0))
 	err = cmd.Process.Signal(syscall.SIGTERM)
 	require.That(t, err == nil, err)
 	err = cmd.Wait()

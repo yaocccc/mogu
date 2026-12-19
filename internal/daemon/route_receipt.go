@@ -31,9 +31,6 @@ func (h *handle) cacheOperation(o catalog.Operation) {
 }
 func (h *handle) notifyOperation(o catalog.Operation) {
 	h.cacheOperation(o)
-	if !h.usesController() && h.logicalID != "" {
-		h.updateLegacyView()
-	}
 	h.emitOperation(statusOf(o), nil)
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
@@ -275,9 +272,7 @@ func (h *handle) checkPiSettlement() {
 				return
 			}
 			h.clearPiSettlement()
-			h.detachLegacyRouteReaders()
 			if !p.queueOnly {
-				h.finishNotice("", "", !p.failed) // legacy prompt has no operation receipt
 				h.finishTurn("", !p.failed)
 			}
 			h.pumpRoute()

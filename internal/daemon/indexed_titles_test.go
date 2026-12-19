@@ -47,21 +47,27 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		current := &peer{ctx: ctx, out: make(chan outgoing, 2)}
-		current.logical.Store(true)
-		legacy := &peer{ctx: ctx, out: make(chan outgoing, 2)}
-		s := &Server{ctx: ctx, backends: reg, peers: map[*peer]bool{current: true, legacy: true},
+		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
+		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}
+		s := &Server{ctx: ctx, backends: reg, peers: map[*peer]bool{a: true, b: true},
 			handles: map[string]*handle{"active": {file: "test.jsonl"}}, live: []proto.SessionInfo{{Session: "active"}}}
 		s.titles.changed = make(chan struct{}, 1)
 		go s.notifyIndexedTitles()
 		s.titles.changed <- struct{}{}
-		msg := waitIndexedTitle(t, current.out, time.Second, "missing completion notification")
-		var f proto.Frame
-		require.NoError(t, json.Unmarshal(msg.data, &f))
-		require.That(t, f.Event == proto.EventSessionsChanged && len(legacy.out) == 0, "incorrect subscriber scope")
+		checkBoth := func() {
+			t.Helper()
+			for _, p := range []*peer{a, b} {
+				msg := waitIndexedTitle(t, p.out, time.Second, "missing index notification")
+				var f proto.Frame
+				require.NoError(t, json.Unmarshal(msg.data, &f))
+				require.That(t, f.Event == proto.EventSessionsChanged && len(p.out) == 0, "expected one index notification per peer")
+			}
+		}
+		checkBoth()
 		require.That(t, d.calls == 0, "title-only refresh inspected live handles", d.calls)
 		s.discoveryChanged()
-		require.That(t, d.calls == 1 && len(current.out) == 1 && len(legacy.out) == 0, "native discovery must still reconcile")
+		checkBoth()
+		require.That(t, d.calls == 1, "native discovery must still reconcile")
 	})
 }
 
@@ -128,7 +134,6 @@ func TestIndexedTitlesSharedColdSearch(t *testing.T) {
 	connect := func() *peer {
 		ctx, cancel := context.WithCancel(s.ctx)
 		p := &peer{ctx: ctx, cancel: cancel, out: make(chan outgoing, 4)}
-		p.logical.Store(true)
 		s.peers[p] = true
 		return p
 	}

@@ -277,7 +277,7 @@ func (h *handle) notifyReconnected(sender *peer, status proto.OperationStatus) {
 func (h *handle) emitOperation(status proto.OperationStatus, sender *peer) {
 	var msg outgoing
 	for p := range h.subs {
-		if !p.routes.Load() || sender != nil && p.device != sender.device {
+		if sender != nil && p.device != sender.device {
 			continue
 		}
 		if msg.data == nil {

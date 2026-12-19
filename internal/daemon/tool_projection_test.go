@@ -24,10 +24,12 @@ func displayRegistry(t *testing.T) *toolview.Registry {
 
 func TestToolDisplayCoalescedReload(t *testing.T) {
 	s := &Server{ctx: t.Context(), handles: make(map[string]*handle)}
+	reader := &peer{ctx: t.Context()}
 	for _, id := range []string{"one", "two"} {
 		h := newHandle(s, id, "/fixture")
-		h.subs[&peer{}] = &transcriptWindow{toolDisplay: true}
 		h.snapshot.Items = []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Details: json.RawMessage(`{"title":"Latest"}`)}}
+		snap := h.subscribeTestPeer(reader, proto.SessionRef{ToolDisplay: true})
+		require.That(t, len(snap.Items) == 1 && snap.Items[0].Display == nil)
 		s.handles[id] = h
 	}
 	s.wakeToolProjections()
@@ -37,19 +39,21 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 		require.That(t, len(h.toolViewWake) == 1, id)
 		<-h.toolViewWake
 		require.That(t, h.refreshToolProjection(), id)
-		d := h.projectFull(h.snapshot.Items)[0].Display
-		require.That(t, d != nil && d.Plugin == "one" && !h.refreshToolProjection(), id)
+		w := h.subs[reader]
+		item, _ := h.windowItem(0, w.budget, w)
+		require.That(t, item.Display != nil && item.Display.Plugin == "one" && !h.refreshToolProjection(), id)
 	}
 }
 
 func TestToolDisplayLastSubscriber(t *testing.T) {
 	h := newHandle(&Server{ctx: t.Context()}, "", "/fixture")
 	h.display.registry = displayRegistry(t)
-	full, windowed := &peer{}, &peer{}
-	h.subs[full], h.subs[windowed] = nil, &transcriptWindow{budget: minHistoryBytes}
+	display, plain := &peer{}, &peer{}
+	h.subscribeTestPeer(display, proto.SessionRef{ToolDisplay: true})
+	h.subscribeTestPeer(plain, proto.SessionRef{MaxBytes: minHistoryBytes})
 	h.snapshot.Revision = 2
-	require.That(t, h.removeSubscriber(full) && h.display.registry != nil, "detaching one reader dropped the shared projection")
-	require.That(t, h.removeSubscriber(windowed) && h.display.registry == nil, "last removal kept the projection")
+	require.That(t, h.removeSubscriber(display) && h.display.registry != nil, "detaching one reader dropped the shared projection")
+	require.That(t, h.removeSubscriber(plain) && h.display.registry == nil, "last removal kept the projection")
 	require.That(t, h.snapshot.Revision == 2, "detach changed the canonical snapshot")
 }
 
@@ -57,15 +61,14 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.display.registry = displayRegistry(t)
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview","echo":true}`), Text: "start"}}}
-	for _, budget := range []int{0, defaultHistoryBytes} {
+	readers := map[*peer]bool{}
+	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes} {
 		for _, enabled := range []bool{true, false} {
 			for range 2 {
 				p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
-				if budget == 0 && !enabled {
-					h.subs[p] = nil
-				} else {
-					h.subs[p] = &transcriptWindow{budget: budget, toolDisplay: enabled}
-				}
+				snap := h.subscribeTestPeer(p, proto.SessionRef{MaxBytes: budget, ToolDisplay: enabled})
+				require.That(t, len(snap.Items) == 1 && (snap.Items[0].Display != nil) == enabled)
+				readers[p] = enabled
 			}
 		}
 	}
@@ -81,9 +84,8 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
 		diffItems(&patch, h.snapshot.Items, next, nil)
 		h.publishTestWindow(patch, next)
-		for p, w := range h.subs {
+		for p, enabled := range readers {
 			got := receiveWindowPatch(t, p)
-			enabled := w != nil && w.toolDisplay
 			if !enabled && step == 0 {
 				require.That(t, got.Items == nil && len(got.Deltas) == 1)
 				continue
@@ -127,8 +129,8 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	}
 	v.Details = marshal(map[string]string{"title": strings.Repeat("x", minHistoryBytes)})
 	h.snapshot.Items = []view.Item{v}
-	w := &transcriptWindow{toolDisplay: true, lazyToolDetails: true}
-	card, n := h.windowItem(0, minHistoryBytes, w)
+	w := &transcriptWindow{budget: minHistoryBytes, toolDisplay: true, lazyToolDetails: true}
+	card, n := h.windowItem(0, w.budget, w)
 	require.That(t, card.ToolSummary && card.Display == nil && n+2 <= minHistoryBytes)
 }
 
@@ -187,10 +189,10 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 func TestToolDisplayNativeDriver(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.display.registry = displayRegistry(t)
-	items := []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}
+	h.snapshot.Items = []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}
 	for kind, plugin := range map[string]string{"pi": "one", "codex": "two"} {
 		h.coldMember.Key.Kind = kind
-		full := h.projectFull(items)
-		require.That(t, full[0].Display.Plugin == plugin && items[0].Display == nil)
+		snap := h.subscribeTestPeer(&peer{ctx: t.Context()}, proto.SessionRef{ToolDisplay: true})
+		require.That(t, len(snap.Items) == 1 && snap.Items[0].Display != nil && snap.Items[0].Display.Plugin == plugin && h.snapshot.Items[0].Display == nil)
 	}
 }

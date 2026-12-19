@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -40,7 +39,7 @@ func (m *Model) pluginTimerCandidates() (main, side bool) {
 	w, full := m.sideWidth(m.width, m.height)
 	if w > 0 {
 		ws := m.sidebarScope()
-		if m.pluginConnection(true) != nil && slices.Contains(ws.info.Features, proto.FeaturePlugins) && slices.Contains(ws.info.Features, proto.FeaturePluginBlocks) {
+		if m.pluginConnection(true) != nil {
 			side = slices.ContainsFunc(m.visibleSidebarCards(ws.info.PluginSidebar), func(c view.PluginCard) bool {
 				return render.PluginBlocksLive(c.Blocks)
 			})
@@ -54,7 +53,7 @@ func (m *Model) pluginTimerCandidates() (main, side bool) {
 			return true, side
 		}
 	}
-	if d := m.dash.data; d != nil && !m.inspectorFullscreen() && m.dashboardVisible() && slices.Contains(m.info.Features, proto.FeaturePluginBlocks) {
+	if d := m.dash.data; d != nil && !m.inspectorFullscreen() && m.dashboardVisible() {
 		main = slices.ContainsFunc(m.dashboardCards(d.PluginCards), func(c view.PluginCard) bool {
 			return m.opts.Dashboard.Enabled(config.CardPrefix+c.ID) && render.PluginBlocksLive(c.Blocks)
 		})

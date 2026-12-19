@@ -14,7 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestLegacyAttachmentConfirmedByChunk(t *testing.T) {
+func TestSubmittedAttachmentConfirmedByChunk(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	images := []view.Image{imgA}
@@ -28,7 +28,7 @@ func TestLegacyAttachmentConfirmedByChunk(t *testing.T) {
 	m.historyReply(r, tb, raw(proto.SessionItemChunk{Revision: tb.snapshot.Revision, Data: data[32768:], Next: len(data), Done: true}))
 	require.That(t, tb.echo == nil)
 	tb.setDraft("new edits")
-	m.sendFailed(request{method: proto.MethodSessionPrompt, draft: "look", input: &proto.PromptParams{Images: images}}, tb,
+	m.sendFailed(request{method: proto.MethodSessionSubmit, draft: "look", op: "already-delivered"}, tb,
 		&proto.Error{Code: proto.CodeBadRequest, Message: "late reply"}, false)
 	require.That(t, tb.editor.Value() == "new edits" && len(tb.images) == 0 && len(tb.uncertain) == 0)
 }

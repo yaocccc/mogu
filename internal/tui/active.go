@@ -49,7 +49,10 @@ func (m *Model) forgetActive(key string, t *tab) {
 
 func (m *Model) takeSummary(r recentTarget) *tab {
 	i := slices.IndexFunc(m.summaries, func(t *tab) bool {
-		return r.logicalID != "" && t.logicalID == r.logicalID || r.session != "" && t.session == r.session || r.logicalID == "" && sameFile(t.file, r.file)
+		if r.logicalID != "" && t.logicalID != "" {
+			return t.logicalID == r.logicalID
+		}
+		return r.session != "" && t.session == r.session
 	})
 	if i < 0 {
 		return nil
@@ -76,7 +79,7 @@ func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
 func (m *Model) addSummary(s *daemonScope, r proto.SessionInfo, at int64) *tab {
 	m.nextID++
 	t := &tab{id: m.nextID, cwd: r.Cwd, logicalID: r.LogicalID, file: r.File, explicit: true, summary: &r}
-	if s.cards == nil || historyKey(t.logicalID, t.file) == "" {
+	if s.cards == nil || t.logicalID == "" {
 		t.session = r.Session
 	}
 	t.order.tie = t.id
@@ -90,8 +93,8 @@ func (m *Model) addSummary(s *daemonScope, r proto.SessionInfo, at int64) *tab {
 	return t
 }
 
-// The foreground keeps summaries outside m.tabs so reconnect, history
-// hydration and feature negotiation never open a transcript for a card.
+// The foreground keeps summaries outside m.tabs so reconnect and history
+// hydration never open a transcript for a card.
 func (m *Model) activeScope() *daemonScope {
 	s := m.currentScope()
 	s.tabs = slices.Concat(s.tabs, m.summaries)
@@ -114,7 +117,7 @@ func activeQuery(cache map[string]int64) proto.SessionsListParams {
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	first := !m.openedLive
 	var cache map[string]int64
-	if first && m.logical {
+	if first {
 		cache = config.ActiveSessions(m.daemonKey())
 	}
 	var cmds []tea.Cmd
@@ -152,7 +155,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 	active := make(map[*tab]string)
 	byKey := make(map[string]*tab)
 	for _, t := range s.tabs {
-		if key := historyKey(t.logicalID, t.file); key != "" {
+		if key := historyKey(t.logicalID, ""); key != "" {
 			byKey[key] = t
 		}
 		if same && t.session != "" {
@@ -167,7 +170,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		if r.Session == "" {
 			continue
 		}
-		stable := historyKey(r.LogicalID, r.File)
+		stable := historyKey(r.LogicalID, "")
 		t := byKey[stable]
 		if t == nil {
 			t = byKey["handle:"+r.Session]
@@ -241,7 +244,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			return false
 		}
 		_, present := active[t]
-		if t.activeHidden || (t.reminder && active[t] != "input") || (active[t] == "" && historyKey(t.logicalID, t.file) == "") {
+		if t.activeHidden || (t.reminder && active[t] != "input") || (active[t] == "" && t.logicalID == "") {
 			delete(s.cards, t)
 			return true
 		}
@@ -265,10 +268,10 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 	}
 }
 
-// A server ignoring logicalIds may return an unrelated history page.
-// Only a complete, scoped result may invalidate entries.
+// Only a complete, scoped result may invalidate entries. The daemon
+// returns an explicit empty array when none of the IDs still exist.
 func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto.SessionsListResult) {
-	if list.Total != len(list.Sessions) || list.Next != "" {
+	if list.Sessions == nil || list.Total != len(list.Sessions) || list.Next != "" {
 		return
 	}
 	verified := map[string]int64{}

@@ -15,8 +15,7 @@ import (
 // openai-codex models, and a multiplier after the thinking level in the
 // footer. The daemon owns the desired mode (fast.get, fast.set,
 // fast.changed); a running session reports the mode its Pi actually uses in
-// SessionMeta.Fast, empty when the extension is missing. An older daemon has
-// none of this: the row simply never appears.
+// SessionMeta.Fast, empty when the extension is missing.
 
 // codexFastLevels is pi-goui's hostui.CodexFastLevels.
 var codexFastLevels = []string{"normal", "fast", "ultrafast"}
@@ -39,44 +38,40 @@ type fastState struct {
 // fastRow is the Fastmode setting for the tab's shown model, if any.
 func (m *Model) fastRow(t *tab) (fastState, bool) {
 	useLive := !t.offline()
-	if m.routes {
-		r, _ := m.selectedRoute(t)
-		if len(r.Speeds) > 0 {
-			levels := []string{"auto"}
-			for _, level := range codexFastLevels {
-				if slices.Contains(r.Speeds, level) {
-					levels = append(levels, level)
-				}
+	r, _ := m.selectedRoute(t)
+	if len(r.Speeds) > 0 {
+		levels := []string{"auto"}
+		for _, level := range codexFastLevels {
+			if slices.Contains(r.Speeds, level) {
+				levels = append(levels, level)
 			}
-			value := cmp.Or(m.preferredSpeed(r), "auto")
-			return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
 		}
-		if r.RouteID == "" || r.Provider != "openai-codex" {
+		value := cmp.Or(m.preferredSpeed(r), "auto")
+		return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
+	}
+	if r.RouteID == "" || r.Provider != "openai-codex" {
+		return fastState{}, false
+	}
+
+	// Fastmode belongs to a Pi instance, not a particular model. While
+	// switching backends the active writer may still be native Codex.
+	meta := t.meta()
+	rows := m.routeRows(t)
+	backend := meta.Source
+	if active, ok := routeByID(rows, meta.ActiveRoute); ok {
+		backend = active.BackendID
+	}
+	useLive = useLive && meta.Phase == proto.PhaseLive && backend == r.BackendID
+	if !useLive {
+		// fast.set targets the primary Pi, never a second Pi instance.
+		if !t.offline() && meta.Fast != "" && backend != "" && backend != r.BackendID {
 			return fastState{}, false
 		}
-
-		// Fastmode belongs to a Pi instance, not a particular model. While
-		// switching backends the active writer may still be native Codex.
-		meta := t.meta()
-		rows := m.routeRows(t)
-		backend := meta.Source
-		if active, ok := routeByID(rows, meta.ActiveRoute); ok {
-			backend = active.BackendID
-		}
-		useLive = useLive && meta.Phase == proto.PhaseLive && backend == r.BackendID
-		if !useLive {
-			// fast.set targets the primary Pi, never a second Pi instance.
-			if !t.offline() && meta.Fast != "" && backend != "" && backend != r.BackendID {
+		for _, other := range rows {
+			if other.BackendID != r.BackendID && other.Provider == r.Provider {
 				return fastState{}, false
 			}
-			for _, other := range rows {
-				if other.BackendID != r.BackendID && other.Provider == r.Provider {
-					return fastState{}, false
-				}
-			}
 		}
-	} else if model, _ := m.shownSettings(t); model.Provider != "openai-codex" {
-		return fastState{}, false
 	}
 	value, levels := m.fast.Level, m.fast.Levels
 	if useLive {
@@ -125,17 +120,12 @@ func (m *Model) fastReady(v proto.FastState) {
 	m.fast = v
 }
 
-// fastFailed: fast.get failing (an older daemon) hides the row quietly.
+// A failed background fast.get leaves no global setting to display.
 func (m *Model) fastFailed(r request, e *proto.Error) {
 	if r.method == proto.MethodFastGet {
 		m.fast = proto.FastState{}
 		return
 	}
 	m.fastSetting = false
-	if e.Code == proto.CodeUnknownMethod {
-		m.fast = proto.FastState{}
-		m.warn(m.tr("The daemon does not support Fastmode", "daemon 不支持 Fastmode"))
-		return
-	}
 	m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 }

@@ -40,14 +40,12 @@ func TestWireTranscriptWindow(t *testing.T) {
 	w := f.connect(t)
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: path})
 	sid := opened.Session.Session
-	full := w.snapshot(sid)
-	require.Thatf(t, len(full.Items) >= 151 && full.ItemBase == 0, "legacy snapshot: %d items", len(full.Items))
-	win := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536})
-	require.That(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == len(full.Items), "wrong suffix")
+	win := w.snapshot(sid)
+	require.Thatf(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == 151, "wrong default suffix: %d/%d", win.ItemBase, len(win.Items))
 	i := slices.IndexFunc(win.Items, func(v view.Item) bool { return v.DeferredBytes > 0 })
 	require.That(t, i >= 0, "expected deferred item")
 	item, index := win.Items[i], win.ItemBase+i
-	require.That(t, item.Role == full.Items[index].Role && item.ID == full.Items[index].ID, "lost identity")
+	require.That(t, index == 149 && item.Role == "user" && item.ID == "149/0", "lost identity", item.ID, index)
 	var buf bytes.Buffer
 	request := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: win.Revision}
 	for {
@@ -59,11 +57,13 @@ func TestWireTranscriptWindow(t *testing.T) {
 			break
 		}
 	}
-	encoded, err := json.Marshal(full.Items[index])
-	require.That(t, err == nil && bytes.Equal(encoded, buf.Bytes()) && buf.Len() == item.DeferredBytes, "original item did not round trip")
+	original := view.Item{ID: "149/0", Role: "user", MessageIndex: 150, Text: strings.Repeat("多<&\n", 20000)}
+	encoded, err := json.Marshal(original)
+	require.NoError(t, err)
+	require.That(t, bytes.Equal(encoded, buf.Bytes()) && buf.Len() == item.DeferredBytes, "original item did not round trip")
 	opts := proto.SessionHistoryParams{Session: sid, Revision: win.Revision, Before: win.ItemBase, MaxBytes: 65536}
 	page := callResult[proto.SessionHistoryPage](w, proto.MethodSessionHistory, opts)
-	require.That(t, page.ItemBase == 0 && len(page.Items) == win.ItemBase && page.Items[0].ID == full.Items[0].ID, "wrong preceding page")
+	require.That(t, page.ItemBase == 0 && len(page.Items) == win.ItemBase && page.Items[0].ID == "0/0" && page.Items[len(page.Items)-1].ID == fmt.Sprintf("%d/0", win.ItemBase-1), "wrong preceding page")
 	opts.Revision++
 	w.fails(proto.CodeConflict, proto.MethodSessionHistory, opts)
 	request.Revision++
@@ -73,7 +73,7 @@ func TestWireTranscriptWindow(t *testing.T) {
 	opts.Revision--
 	opts.Before = -1
 	w.fails(proto.CodeBadRequest, proto.MethodSessionHistory, opts)
-	// Resubscribing without options restores the original contract.
-	full = w.snapshot(sid)
-	require.That(t, full.ItemBase == 0 && full.Items[index].DeferredBytes == 0 && len(full.Items[index].Text) >= 10000, "incomplete legacy result")
+	// Both implicit and explicit budgets retain the same bounded suffix.
+	again := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536})
+	require.That(t, again.ItemBase == win.ItemBase && stringify(again.Items) == stringify(win.Items), "changed window")
 }

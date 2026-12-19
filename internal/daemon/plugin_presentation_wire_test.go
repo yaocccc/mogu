@@ -47,7 +47,7 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	}
 	require.That(t, len(info.PluginSidebar) == 1 && info.PluginFooter == nil)
 	card := info.PluginSidebar[0]
-	require.That(t, slices.Contains(info.Features, proto.FeaturePluginBlocks) && !card.Checklist && card.Text == "☐ Task" && len(card.Actions) == 0 && len(card.Blocks) == 1)
+	require.That(t, !card.Checklist && card.Text == "☐ Task" && len(card.Actions) == 0 && len(card.Blocks) == 1)
 	row := card.Blocks[0].Rows[0]
 	require.That(t, row.Checked != nil && !*row.Checked && row.Key == "1" && row.Spans[0].Text == "Task" && row.Spans[0].Underline && row.Action.Label == "Done" && row.Actions[0].Icon == "delete" && row.Actions[0].ID != "")
 	dash := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
@@ -59,11 +59,11 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	require.That(t, meter.Percent != nil && *meter.Percent == 0 && meter.ResetAt == 12345 && meter.Action.Label == "Budget")
 	for _, target := range []struct{ id, want string }{{button.Action.ID, "button"}, {meter.Action.ID, "meter"}, {row.Action.ID, "task"}} {
 		result := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, map[string]string{"cardId": card.ID, "actionId": target.id, "args": "forged", "command": "show"})
-		require.That(t, result.Notify == target.want+"\nDetails\nView action" && result.Panel == nil && result.Open == nil, result)
-		rich := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, proto.PluginActParams{CardID: card.ID, ActionID: target.id, Blocks: true})
+		require.That(t, result.Notify == target.want && result.Open != nil && result.Open.Container == "inspector" && result.Open.Title == "Details" && result.Open.Blocks[0].Text == "View action", result)
+		rich := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, proto.PluginActParams{CardID: card.ID, ActionID: target.id})
 		require.That(t, rich.Notify == target.want && rich.Open != nil && rich.Open.Container == "inspector" && rich.Open.Blocks[0].Text == "View action", rich)
 	}
-	open := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.show", Blocks: true}).Open
+	open := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.show"}).Open
 	require.That(t, open != nil && open.Container == "modal" && len(open.Blocks) == 1 && len(open.Blocks[0].Tabs) == 1)
 	tab := open.Blocks[0].Tabs[0]
 	require.That(t, len(tab.Blocks) == 3 && tab.Blocks[0].Spans[0].Text == "Status" && tab.Blocks[0].Spans[0].Bold &&
@@ -79,7 +79,7 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	f, _, _ := standalonePluginFixture(t, dir, "todo", code)
 	a, b := f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeaturePluginActions) && len(info.PluginSidebar) == 0)
+	require.That(t, len(info.PluginSidebar) == 0)
 	require.That(t, slices.Equal(info.PluginCommands, []string{"todo.todo", "todo.todo_clear"}), info.PluginCommands)
 	for _, name := range []string{"todo.待办", "todo.done", "todo.reopen", "todo.remove", "todo.todo-clear", "todo.tasks"} {
 		a.fails(proto.CodeBackend, proto.MethodPluginsRun, proto.PluginRunParams{Name: name, Args: "ignored"})

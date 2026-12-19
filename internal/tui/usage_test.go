@@ -15,7 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// fixtureFooter is what a planUsage-like plugin publishes: its own title,
+// fixtureFooter is what a quota provider publishes: its own title,
 // tones and countdowns.
 func fixtureFooter() *view.PluginFooter {
 	return &view.PluginFooter{Title: "Quota", TitleZh: "额度", Meters: []view.PluginMeter{
@@ -26,7 +26,6 @@ func fixtureFooter() *view.PluginFooter {
 
 // setFooter installs a plugin footer on the foreground daemon.
 func setFooter(m *Model, f *view.PluginFooter) {
-	m.info.Features = []string{proto.FeaturePlugins}
 	m.info.PluginFooter = f
 }
 
@@ -59,9 +58,8 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	}
 	got := lastRow(m)
 	require.Thatf(t, !strings.Contains(got, "%") && !m.usageRowAt(0, m.height-1), "usage shown without a plugin: %q", got)
-	// Without pluginsV1 a footer is ignored.
-	m.info.PluginFooter = fixtureFooter()
-	require.That(t, !strings.Contains(lastRow(m), "%"), "footer shown without pluginsV1")
+	m.setInfo(proto.DaemonInfo{PluginFooter: fixtureFooter()})
+	require.That(t, strings.Contains(lastRow(m), "56% | 25%"), "missing initial footer")
 	setFooter(m, nil)
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: fixtureFooter()}))
 	got = lastRow(m)

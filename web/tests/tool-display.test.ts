@@ -11,7 +11,7 @@ import { install as subsession } from '@/features/subsession'
 import SubsessionPage from '@/features/subsession/SubsessionPage.vue'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
 import ToolRow from '@/features/transcript/ToolRow.vue'
-import { Methods, WorkerTranscriptReasons, FeatureToolViews, type DisplayOpen, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
+import { Methods, WorkerTranscriptReasons, type DisplayOpen, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { MoguError } from '@/protocol/errors'
@@ -41,7 +41,7 @@ afterEach(() => {
 const plugin = 'example'
 function show(id: string, display: ToolDisplay | undefined, summary = false, toolName = 'arbitrary', segmentId?: string) {
   const call = vi.spyOn(transport, 'call')
-  daemon.info = info({ features: [FeatureToolViews] })
+  daemon.info = info({ })
   transport.connection.state = 'open'
   const item: Item = {
     id, role: 'tool', toolName, toolId: 'call', display, segmentId,

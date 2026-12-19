@@ -2,32 +2,25 @@ import { reactive } from 'vue'
 import { readJSON, storageKey, writeJSON } from '@/lib/storage'
 import { prefKey } from './prefs'
 import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } from '@/protocol/types'
-import { Methods } from '@/protocol/types'
 import { oneLine } from '@/lib/format'
-import { t } from '@/lib/i18n'
-import { errorMessage } from '@/protocol/errors'
-import { call } from './connection'
-import { previewKey, previews, routed } from './modelPreviews'
-import { daemon } from './daemon'
-import { toast } from './ui'
+import { previewKey, previews } from './modelPreviews'
 import type { Tab } from './sessions'
 
-export { bindingKey, routed } from './modelPreviews'
+export { bindingKey } from './modelPreviews'
 
 // Render protocol labels as inert single-line text. Never transform the
 // opaque IDs used for RPCs or the original submitted message.
 export const routeLabel = oneLine
-export const nativeHandoff = () => routed() && daemon.info?.features?.includes('nativeHandoff') === true
 
 // Keep the subscribed metadata intact. Only the next submission uses the
 // choice made in this view, even as other clients change the active model.
 export function nextRoute(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
-  const choice = tab?.staged.routeId && (!tab.logicalId || nativeHandoff())
+  const choice = tab?.staged.routeId
     ? tab.staged : { routeId: meta?.selectedRoute, thinking: meta?.selectedThinking }
   // A restored choice can predate the current catalog. Leave it intact until
   // this binding advertises the route, and never rewrite a shared selection.
-  if (!choice.routeId || !choice.thinking || (tab?.session && !nativeHandoff())) return choice
+  if (!choice.routeId || !choice.thinking) return choice
   const route = previews.value[previewKey(tab)]?.routes?.find(r => r.routeId === choice.routeId)
   return route ? { ...choice, thinking: preferredThinking(route, choice.thinking) } : choice
 }
@@ -35,10 +28,10 @@ export function nextRoute(tab: Tab | null) {
 export function needsNextTurn(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
   const route = nextRoute(tab)
-  return nativeHandoff() && !!meta && !!route.routeId && (route.routeId !== meta.activeRoute ||
+  return !!meta && !!route.routeId && (route.routeId !== meta.activeRoute ||
     (route.thinking || '') !== (meta.selectedThinking || ''))
 }
-export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : s.file || ''
+export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : ''
 export function newOperationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
 }
@@ -53,9 +46,7 @@ export function matchesSession(op: OperationStatus, id: string) {
 }
 export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
   const list = catalog.routes ?? []
-  // A partial directory may contain only an unrelated backend. Legacy
-  // provider/model hints cannot identify an instance on this connection.
-  const id = tab.staged.routeId || (!tab.staged.modelId && !tab.staged.provider && catalog.defaultRoute)
+  const id = tab.staged.routeId || catalog.defaultRoute
   return id ? list.find(r => r.available && r.routeId === id) : undefined
 }
 // History can identify a route only on its exact native instance.
@@ -102,24 +93,14 @@ export function rememberSpeed(route: ModelRoute, level: string) {
 }
 
 export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
-  if ((!tab.session && tab.sending) || !routed() || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
+  if ((!tab.session && tab.sending) || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)
   const meta = tab.snapshot?.meta
   if (identity(tab) || tab.session) {
     if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
   }
-  if (!tab.session || nativeHandoff()) {
-    tab.staged = { routeId: route.routeId, modelId: route.model, provider: route.provider, thinking }
-  } else {
-    try {
-      // The authoritative selection still comes from the subscription.
-      await call(Methods.SessionSelectRoute, { session: tab.session, routeId: route.routeId, thinking, expectedSelectionVersion: meta?.selectionVersion ?? 0 })
-    } catch(e) {
-      toast('error', t('Selection not applied: ', '选择未应用：') + errorMessage(e))
-      return false
-    }
-  }
+  tab.staged = { routeId: route.routeId, thinking }
   if (key) {
     writeJSON(key, thinking)
     thinkingChoices.set(key, thinking)
@@ -137,7 +118,7 @@ export function terminal(s: OperationStatus) {
   return ['bound','not_written','discarded_empty','settled','completed','failed','acknowledged','interrupted_unsent','cancelled'].includes(s.state)
 }
 
-// Old daemons omit seq. Never roll back a final or natively accepted state.
+// Never roll back a final or natively accepted state.
 export function advances(old: OperationStatus | undefined, op: OperationStatus) {
   if (!old) return true
   if (old.seq && op.seq && old.seq !== op.seq) return op.seq > old.seq

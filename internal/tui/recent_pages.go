@@ -77,14 +77,14 @@ func (m *Model) moreRecent() tea.Cmd {
 // A nil scope means the foreground connection (even when a different
 // daemon owns the sidebar). Watch requests never use that connection.
 func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
-	p, cwd, logical := &m.recentPages, m.opts.Cwd, m.logical
+	p, cwd := &m.recentPages, m.opts.Cwd
 	var w *daemonWatch
 	if s != nil {
 		w = m.watches[s.key]
 		if w == nil || w.conn == nil {
 			return nil
 		}
-		p, cwd, logical = &s.recentPages, s.cwd, slices.Contains(s.info.Features, proto.FeatureLogicalSessions)
+		p, cwd = &s.recentPages, s.cwd
 	} else if m.conn == nil {
 		return nil
 	}
@@ -99,7 +99,7 @@ func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
 		p.refresh = false
 	}
 	p.busy, p.cursor, p.version = true, cursor, m.historyVersion
-	q := proto.SessionsListParams{Cwd: cwd, Indexed: logical, Limit: sessionPageSize, Cursor: cursor}
+	q := proto.SessionsListParams{Cwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
 	if s == nil {
 		return m.call(request{method: proto.MethodSessionsList, version: p.version, cwd: cwd, cursor: cursor}, q)
 	}

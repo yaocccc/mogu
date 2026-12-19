@@ -215,7 +215,8 @@ func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), []byte(`error("legacy quota must not run")`), 0600))
+	const script = `return {id="quota", description="Test", onLoad=function() error("must not run") end}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), []byte(script), 0600))
 	p := setupTwoPi(t, func(c *daemon.Config) { c.StateDir = dir })
 	w := p.connect(t)
 	reload := func(config string) {
@@ -226,15 +227,16 @@ func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
 	quiet(t, p.q, "before enabling native quota")
 	require.That(t, p.q.total() == 0, "queried plan usage without demand")
 
-	// The legacy ID starts native polling without executing its Lua source.
-	reload(`{"plugins":["quota"]}`)
+	reload(`{"planUsage":true}`)
 	eventually(t, func() bool {
 		return len(callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil).Sources) != 0
 	})
 	polling(t, p.q)
+	// Built-in quota polling must not activate a plugin with the same name.
+	plugins := callResult[proto.PluginList](w, proto.MethodPluginsList, nil).Plugins
+	require.That(t, len(plugins) == 1 && plugins[0].ID == "quota" && !plugins[0].Enabled && !plugins[0].Active && plugins[0].LoadError == "", plugins)
 
-	// An explicit preference wins over both legacy IDs on reload.
-	reload(`{"plugins":["quota","planUsage"],"planUsage":false}`)
+	reload(`{"planUsage":false}`)
 	quiet(t, p.q, "after disabling usage")
 	reload(`{"planUsage":true}`)
 	polling(t, p.q)

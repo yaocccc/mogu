@@ -240,8 +240,8 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 	return nil
 }
 
-// projectsUnsupported: an older daemon. The directory alone is the project.
-func (m *Model) projectsUnsupported(e *proto.Error) tea.Cmd {
+// Settle startup even if the project list could not be loaded.
+func (m *Model) projectsListFailed() tea.Cmd {
 	m.projectsKnown = false
 	m.askedSetup = true
 	return m.settleStartup()
@@ -299,7 +299,7 @@ func (m *Model) openProjectPicker() tea.Cmd {
 		return m.inWorkspace(true, m.openProjectPicker)
 	}
 	if !m.projectsKnown {
-		return m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
+		return m.warn(m.tr("Project list unavailable · using the current directory ", "项目列表暂不可用 · 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 	}
 	m.modals = nil
 	m.sideFocus = false

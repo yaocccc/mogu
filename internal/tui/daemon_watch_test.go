@@ -56,8 +56,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	original.editor.SetValue("private draft A")
 	focusLive(t, m, a, "other")
 	keyA := m.daemonKey()
-	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}}
-	features := []string{proto.FeatureLogicalSessions, proto.FeaturePlugins}
+	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}, opened: map[string]proto.SessionInfo{}}
 	sidebar := func(text string) proto.Frame {
 		items := []view.PluginCard{{ID: "demo.note", Title: "Note", Text: text}}
 		v := proto.PluginSidebar{Items: items}
@@ -70,9 +69,6 @@ func TestMultiDaemonActive(t *testing.T) {
 	row := proto.SessionInfo{Session: "a", LogicalID: "shared", Cwd: "/project", Title: "Build B", Status: proto.StatusWorking,
 		WorkingStartedAt: nowB.Add(-132 * time.Second).UnixMilli()}
 	list := proto.SessionsLive{Sessions: []proto.SessionInfo{row, {Session: "secret", Title: "Hidden B", Status: proto.StatusWaiting, Hidden: true}}}
-	b.on(proto.MethodClientEnableFeatures, func(f proto.Frame) (any, *proto.Error) {
-		return proto.ClientFeatures{Features: features}, nil
-	})
 	b.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var ref proto.SessionRef
@@ -116,7 +112,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	t.Cleanup(srv.Close)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 	var targets []DaemonTarget
-	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 8, StartedAt: 2, Now: nowB.UnixMilli(), DefaultCwd: "/project", Features: features}}, nil, &targets)
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 8, StartedAt: 2, Now: nowB.UnixMilli(), DefaultCwd: "/project"}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Bee", switchCredential, true))
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyDown))
@@ -174,7 +170,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	_, meters := m.footerMeters()
 	require.Thatf(t, len(meters) == 1 && meters[0].RemainingPercent == 77 && m.info.PluginFooter == nil, "workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
-	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
+	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
 	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)
 	m.skew = time.Hour
 	original.snapshot.Meta.Working.Active = true
@@ -226,7 +222,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, m.sessionRows(m.sideChoices(), layout)[0].Elapsed == "")
 	// The replacement daemon has the same endpoint and a new process
 	// identity. Returning to the workspace still resolves by logical ID.
-	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project", Features: features}}, nil, &targets)
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project"}}, nil, &targets)
 	b.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
 		s := row
@@ -272,7 +268,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 			var ref proto.SessionRef
 			_ = json.Unmarshal(f.Params, &ref)
 			s := snapshot(ref.Session)
-			s.Meta.Cwd, s.Meta.Title = cwd, "Chat "+cwd
+			s.Meta.Cwd, s.Meta.Title, s.Meta.LogicalID = cwd, "Chat "+cwd, ref.Session
 			return s, nil
 		})
 		d.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
@@ -281,8 +277,9 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 		d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 			var l proto.SessionsListResult
 			for i := 0; i < 30; i++ {
-				l.Sessions = append(l.Sessions, proto.SessionSummary{Cwd: cwd, File: fmt.Sprintf("%s/%d.jsonl", cwd, i), Name: fmt.Sprintf("History %s %d", cwd, i)})
+				l.Sessions = append(l.Sessions, proto.SessionSummary{LogicalID: fmt.Sprintf("history-%d", i), Cwd: cwd, File: fmt.Sprintf("%s/%d.jsonl", cwd, i), Name: fmt.Sprintf("History %s %d", cwd, i)})
 			}
+			l.Total = len(l.Sessions)
 			return l, nil
 		})
 	}
@@ -317,8 +314,8 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	m.closeDaemonMenu()
 	typeText(t, m, "only B")
 	press(t, m, key(tea.KeyEnter))
-	var prompt proto.PromptParams
-	expect(t, b, proto.MethodSessionPrompt, &prompt)
+	var prompt proto.SubmitParams
+	expect(t, b, proto.MethodSessionSubmit, &prompt)
 	require.That(t, prompt.Session == "a" && prompt.Text == "only B")
 	drain(t, m, m.abort())
 	expect(t, b, proto.MethodSessionAbort, nil)
@@ -326,17 +323,22 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	flush(b)
 	// Mouse selection from RECENTS still opens the saved row on A.
 	x, _ := m.sideContent()
-	want := m.sideEntries()[layout.HistoryOffset].sum.File
+	want := m.sideEntries()[layout.HistoryOffset].sum.LogicalID
 	drain(t, m, m.sidebarClick(x, layout.HistoryStart))
-	var opened proto.SessionOpenParams
-	expect(t, a, proto.MethodSessionOpen, &opened)
-	require.That(t, opened.File == want && m.daemonKey() == keyA && m.workspace == nil)
+	// Reconnecting A also resolves its existing tab by logical ID.
+	for _, id := range []string{aTab.logicalID, want} {
+		var opened proto.SessionOpenParams
+		expect(t, a, proto.MethodSessionOpen, &opened)
+		require.That(t, opened.LogicalID == id && opened.File == "", opened, id)
+	}
+	require.That(t, m.cur.logicalID == want && m.cur.ready && m.daemonKey() == keyA && m.workspace == nil)
 	noRequest(t, b)
 
 	visitB()
 	_, layout = sideLayout(m)
 	drain(t, m, m.sidebarClick(x, layout.NewRow))
 	require.That(t, m.cur.draftOnly() && m.cur.cwd == "/project" && m.daemonKey() == keyA)
+	seedDraft(m)
 	typeText(t, m, "new on A")
 	press(t, m, key(tea.KeyEnter))
 	var created proto.SessionNewParams

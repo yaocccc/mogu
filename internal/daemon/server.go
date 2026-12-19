@@ -73,48 +73,47 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
-	queueMemory   atomic.Int64
-	contexts      contextCache
-	routeCleanup  map[*execution.Session]string
-	cfg           Config
-	fileSlots     chan struct{} // concurrent directory walks and rankings
-	previewSlots  chan struct{} // bounded through the final socket write
-	backends      *driver.Registry
-	index         *catalog.Store // always open before serving, even without a persistent state directory
-	ledger        routeLedger
-	scanner       *catalog.Scanner
-	titles        titleQueue
-	byLogical     map[string]*handle
-	opening       map[string]chan struct{}
-	legacyBlocked map[string]bool // guarded by mu; suppress stale file/handle aliases
-	info          proto.DaemonInfo
-	ctx           context.Context
-	cancel        context.CancelFunc
-	mu            sync.Mutex // serializes membership, published summaries and live broadcasts
-	peers         map[*peer]bool
-	rpcSlots      chan struct{} // bounded unauthenticated TCP handshakes
-	pairSlots     chan struct{} // separate pool; a user may be waiting for approval
-	handles       map[string]*handle
-	files         map[string]*handle
-	live          []proto.SessionInfo
-	disk          sync.Mutex // orders selection, closed-file mutations and creation
-	wg            sync.WaitGroup
-	cleanupErr    error
-	gitMu         sync.Mutex
-	gitFlights    map[string]*gitFlight
-	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
-	projectsTemp  string     // private project list directory when no StateDir is configured (under projectsMu)
-	usage         *usageFeed[view.PlanQuota]
-	usageGroups   []usageGroup     // registry order; items guarded by usage.mu
-	savedUsage    []usageItem      // startup only, consumed by initUsage
-	pluginUsage   pluginUsageState // last committed preferences and directory, under reloadMu
-	accounts      *usageFeed[view.Account]
-	fast          *fastMode
-	dashboard     *dashboardFeed
-	plugins       pluginBridge
-	pairing       *pairing   // paired devices and the host-opened pairing window
-	reloadMu      sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
-	settings      atomic.Pointer[hotSettings]
+	queueMemory  atomic.Int64
+	contexts     contextCache
+	routeCleanup map[*execution.Session]string
+	cfg          Config
+	fileSlots    chan struct{} // concurrent directory walks and rankings
+	previewSlots chan struct{} // bounded through the final socket write
+	backends     *driver.Registry
+	index        *catalog.Store // always open before serving, even without a persistent state directory
+	ledger       routeLedger
+	scanner      *catalog.Scanner
+	titles       titleQueue
+	byLogical    map[string]*handle
+	opening      map[string]chan struct{}
+	info         proto.DaemonInfo
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex // serializes membership, published summaries and live broadcasts
+	peers        map[*peer]bool
+	rpcSlots     chan struct{} // bounded unauthenticated TCP handshakes
+	pairSlots    chan struct{} // separate pool; a user may be waiting for approval
+	handles      map[string]*handle
+	files        map[string]*handle
+	live         []proto.SessionInfo
+	disk         sync.Mutex // orders selection, closed-file mutations and creation
+	wg           sync.WaitGroup
+	cleanupErr   error
+	gitMu        sync.Mutex
+	gitFlights   map[string]*gitFlight
+	projectsMu   sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
+	projectsTemp string     // private project list directory when no StateDir is configured (under projectsMu)
+	usage        *usageFeed[view.PlanQuota]
+	usageGroups  []usageGroup     // registry order; items guarded by usage.mu
+	savedUsage   []usageItem      // startup only, consumed by initUsage
+	pluginUsage  pluginUsageState // last committed preferences and directory, under reloadMu
+	accounts     *usageFeed[view.Account]
+	fast         *fastMode
+	dashboard    *dashboardFeed
+	plugins      pluginBridge
+	pairing      *pairing   // paired devices and the host-opened pairing window
+	reloadMu     sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
+	settings     atomic.Pointer[hotSettings]
 
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
@@ -185,22 +184,12 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	// Older clients use pluginPanelsV1 to decide whether to send the session
-	// and epoch. Keep accepting that scope; results without blocks are text only.
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginBlocks, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay, proto.FeatureToolViews, proto.FeatureUsageSettings}
+	s.info.Features = []string{}
 	if previewSupported {
-		s.info.Features = append(s.info.Features, proto.FeatureFilePreview)
 		s.previewSlots = make(chan struct{}, 4)
-	}
-	for _, instance := range backends.Instances() {
-		if instance.Health == driver.Ready {
-			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
-			break
-		}
 	}
 	s.byLogical = make(map[string]*handle)
 	s.opening = make(map[string]chan struct{})
-	s.legacyBlocked = make(map[string]bool)
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
 	s.startIndexedTitles()
@@ -441,8 +430,6 @@ type peer struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	out         chan outgoing
-	logical     atomic.Bool
-	routes      atomic.Bool
 	device      string // paired device ID; "" on the local socket
 }
 
@@ -609,7 +596,6 @@ func (s *Server) remove(h *handle) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.handles, h.id)
-	delete(s.legacyBlocked, h.id)
 	if s.byLogical[h.logicalID] == h {
 		delete(s.byLogical, h.logicalID)
 	}
@@ -662,24 +648,6 @@ func (s *Server) lookupHandle(id string) *handle {
 	return s.handles[id]
 }
 
-// Negotiation is additive on a connection. Routes require logical identities.
-func (p *peer) enableFeatures(v proto.ClientFeatures) proto.ClientFeatures {
-	if slices.Contains(v.Features, proto.FeatureLogicalSessions) {
-		p.logical.Store(true)
-	}
-	if p.logical.Load() && slices.Contains(p.s.info.Features, proto.FeatureModelRoutes) && slices.Contains(v.Features, proto.FeatureModelRoutes) {
-		p.routes.Store(true)
-	}
-	v.Features = []string{}
-	if p.routes.Load() {
-		v.Features = append(v.Features, proto.FeatureModelRoutes)
-	}
-	if p.logical.Load() {
-		v.Features = append(v.Features, proto.FeatureLogicalSessions)
-	}
-	return v
-}
-
 func (s *Server) dispatch(p *peer, f proto.Frame) {
 	var result any
 	var err error
@@ -696,19 +664,19 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.requestReload(p, f.ID)
 		}
 		return
-	case proto.MethodPluginsList, proto.MethodPluginsReload, proto.MethodPluginsSetEnabled, proto.MethodPluginsSetUsageSource:
+	case proto.MethodPluginsList, proto.MethodPluginsReload, proto.MethodPluginsSetEnabled:
 		s.requestPluginSettings(p, f)
 		return
 	case proto.MethodPluginsRun:
 		if v, ok := pluginRunParams(p, f); ok {
-			s.runPlugin(p, f.ID, v.Blocks, func(ctx context.Context) (plugin.Result, error) {
+			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
 				return s.plugins.manager.RunCommand(ctx, v.Name, v.Args, v.Binding, s.pluginReader(p, v))
 			})
 		}
 		return
 	case proto.MethodPluginsAct:
 		if v, ok := requestParams[proto.PluginActParams](p, f); ok {
-			s.runPlugin(p, f.ID, v.Blocks, func(ctx context.Context) (plugin.Result, error) {
+			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
 				return s.plugins.manager.Act(ctx, v.CardID, v.ActionID)
 			})
 		}
@@ -730,12 +698,12 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodSessionsLive:
 		s.mu.Lock()
-		p.reply(f.ID, s.liveForLocked(p.logical.Load()), nil)
+		p.reply(f.ID, s.liveForLocked(), nil)
 		s.mu.Unlock()
 		return
 	case proto.MethodClientEnableFeatures:
-		if v, ok := requestParams[proto.ClientFeatures](p, f); ok {
-			p.reply(f.ID, p.enableFeatures(v), nil)
+		if _, ok := requestParams[proto.ClientFeatures](p, f); ok {
+			p.reply(f.ID, proto.ClientFeatures{Features: []string{}}, nil)
 		}
 		return
 	case proto.MethodSessionsList, proto.MethodSessionsDirs:
@@ -810,10 +778,6 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			return
 		}
 	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge:
-		if !p.routes.Load() {
-			err = logicalUnavailable("negotiation_required")
-			break
-		}
 		v, ok := requestParams[proto.OperationRef](p, f)
 		if !ok {
 			return
@@ -856,8 +820,7 @@ func parseSessionCall(f proto.Frame) (sessionCall, error) {
 			c.ref, c.submit, c.Params = v.SessionRef, &v.SubmitParams, nil
 			return c, nil
 		}
-		// Preserve error ordering for malformed bodies: handle lookup and
-		// negotiation precede submit-specific parameter errors.
+		// Preserve handle lookup before submit-specific parameter errors.
 	}
 	err := decode(f.Params, &c.ref)
 	return c, err
@@ -872,19 +835,10 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		return s.previewFile(p, f)
 	case proto.MethodSessionToolView:
 		return s.sessionToolView(p, f)
-	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit:
-		if !p.routes.Load() {
-			return logicalUnavailable("negotiation_required")
-		}
+	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit,
+		proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
 		routed = true
-	case proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
-		routed = p.routes.Load()
-		if !routed {
-			var close proto.SessionCloseParams
-			checkTail = f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionClose && decode(f.Params, &close) == nil && !close.Force
-		}
-	case proto.MethodSessionPrompt, proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork,
-		proto.MethodSessionSetModel, proto.MethodSessionSetThinking, proto.MethodSessionThinkingLevels, proto.MethodSessionCommands:
+	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionCommands:
 		checkTail = true
 	case proto.MethodSessionWorkerTranscript, proto.MethodSessionSubscribe, proto.MethodSessionHistory,
 		proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodFSFiles, proto.MethodSessionDialog:
@@ -893,7 +847,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	}
 
 	call, err := parseSessionCall(f)
-	// Even read-like legacy operations may call ensureLive. Do not open or
+	// Even read-like native operations may call ensureLive. Do not open or
 	// fork an uncertain writer on the strength of a human acknowledgement.
 	if checkTail && err == nil {
 		s.mu.Lock()
@@ -927,13 +881,17 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	call.gone = gone
 	if h != nil && h.deliver(p, call.ID, len(call.Params), gone, func() {
 		switch {
-		case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
+		case routed, call.Method == proto.MethodSessionCompact && h.usesController():
 			h.routeRequest(p, call)
 		case call.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.
 			h.subsessionTranscript(p, call.ID, call.Params)
 		default:
-			h.compatRequest(p, call)
+			if err := s.handleAccess(p, h, call.Method); err != nil {
+				p.reply(call.ID, nil, err)
+				return
+			}
+			h.request(p, call)
 		}
 	}) {
 		return nil

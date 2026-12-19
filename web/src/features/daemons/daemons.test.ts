@@ -18,14 +18,8 @@ async function greet(s: FakeSocket, props: Record<string, unknown> = {}, ticks =
   await flush(ticks)
 }
 
-/** greet, then accepts any client.enableFeatures. */
 async function handshake(s: FakeSocket, props: Record<string, unknown>) {
   await greet(s, props, 10)
-  const enable = s.request(Methods.ClientEnableFeatures)
-  if (enable) {
-    s.reply(enable.id!, enable.params)
-    await flush(10)
-  }
 }
 
 async function setup() {
@@ -162,12 +156,11 @@ describe('the daemon switcher', () => {
     for (const url of [A, B]) localStorage.setItem(key(url), JSON.stringify([{ logicalId: 'same', at: 10 }]))
     const ready = store.switchTo(a.id)
     const front = sock()
-    const features = ['logicalSessionsV1']
     const task = { session: 'h', logicalId: 'run', status: 'working', modified: 20 }
-    await open([task], front, { features })
+    await open([task], front, {})
     await ready
     const other = sock()
-    await open([task], other, { features })
+    await open([task], other, {})
     for (const [s, name, modified] of [[other, 'B', 30], [front, 'A', 10]] as const) {
       const query = s.request(Methods.SessionsList)!
       expect(query.params).toEqual({ logicalIds: ['same'], indexed: true })
@@ -421,14 +414,14 @@ describe('the daemon switcher', () => {
     const remote = activeHosts.get(b.id)!.list!.rows[0]
     const jump = store.switchTo(b.id, remote)
     const chat = sock()
-    await open([], chat, { features: ['pluginsV1'], pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
+    await open([], chat, { pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
     await jump
 
     // The browsed host A: an update during the initial live list wins over
     // the handshake snapshot.
     const sidebar = sock()
     expect(sidebar.url).toBe(A)
-    await handshake(sidebar, { features: ['pluginsV1'], pluginSidebar: [{ id: 'a.x', title: 'A', text: 'old' }] })
+    await handshake(sidebar, { pluginSidebar: [{ id: 'a.x', title: 'A', text: 'old' }] })
     sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'early' }], footer: { title: 'F', meters: [{ label: 'early', percent: 1 }] } })
     await flush()
     sidebar.reply(sidebar.request(Methods.SessionsLive)!.id!, { sessions: [] })
@@ -468,18 +461,18 @@ describe('the daemon switcher', () => {
     expect(chat.methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(9) // selected + eight
   })
 
-  it('retains idle and completed sessions, reopens by file after restart and respects remote close', async () => {
+  it('retains idle and completed sessions, reopens by logical ID after restart and respects remote close', async () => {
     const { store, a, b, sessions, sock, sockets, open, activeHosts, closeParked } = await setup()
-    const one = sessions.openSession({ session: '10', file: '/one.jsonl' })!
+    const one = sessions.openSession({ session: '10', logicalId: 'one', file: '/one.jsonl' })!
     one.draft = 'from A'
-    sessions.openSession({ session: '11', file: '/two.jsonl' })
-    sessions.openSession({ session: '12', file: '/three.jsonl' })
+    sessions.openSession({ session: '11', logicalId: 'two', file: '/two.jsonl' })
+    sessions.openSession({ session: '12', logicalId: 'three', file: '/three.jsonl' })
     const there = store.switchTo(b.id)
     const observer = sockets.at(-2)!
     await open()
     await there
     await open([{ session: '13', status: 'working' }], observer)
-    observer.event(Events.SessionsLive, { sessions: [{ session: '13', file: '/done.jsonl', status: 'idle' }] })
+    observer.event(Events.SessionsLive, { sessions: [{ session: '13', logicalId: 'done', file: '/done.jsonl', status: 'idle' }] })
     observer.event(Events.SessionsLive, { sessions: [] })
     const list = activeHosts.get(a.id)!.list!
     expect(list.rows.map(r => r.file)).toEqual(['/done.jsonl', '/three.jsonl', '/two.jsonl', '/one.jsonl'])
@@ -503,30 +496,29 @@ describe('the daemon switcher', () => {
     await jump
     expect(sessions.activeTabs.value.map(t => t.file)).toEqual(['/done.jsonl', '/two.jsonl', '/one.jsonl'])
     expect(sessions.activeTab.value?.draft).toBe('from A')
-    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ file: '/one.jsonl' })
+    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'one' })
     expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
   })
 
   it('keeps the same logical ID and draft isolated across hosts when a handle is reused', async () => {
     const { store, a, b, sessions, open, sock, sockets, activeHosts } = await setup()
-    const features = ['logicalSessionsV1']
     const same = { logicalId: 'shared', session: '5', cwd: '/p' }
     const there = store.switchTo(b.id)
-    await open([], sock(), { features })
+    await open([], sock(), {})
     await there
     sessions.openSession(same)!.draft = 'draft B'
     const back = store.switchTo(a.id)
     const observer = sockets.at(-2)!
-    await open([], sock(), { features })
+    await open([], sock(), {})
     await back
     sessions.openSession(same)!.draft = 'draft A'
-    await open([{ ...same, status: 'waiting', title: 'Remote B' }], observer, { features })
+    await open([{ ...same, status: 'waiting', title: 'Remote B' }], observer, {})
     const row = activeHosts.get(b.id)!.list!.rows[0]
     expect(row.title).toBe('Remote B')
     expect(sessions.activeTab.value?.draft).toBe('draft A')
     const jump = store.switchTo(b.id, row)
     const chat = sock()
-    await open([{ ...same, logicalId: 'different', status: 'idle' }], chat, { features, pid: 700 })
+    await open([{ ...same, logicalId: 'different', status: 'idle' }], chat, { pid: 700 })
     await jump
     expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'shared' })
     expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()

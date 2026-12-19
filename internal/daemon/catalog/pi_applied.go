@@ -25,45 +25,25 @@ func (s *Store) AppliedPi(ctx context.Context, id string, version uint64, k driv
 }
 
 // Fence before writing a setter, not after its reply: a crash or an unknown
-// delivery cannot leave the old certificate usable. Legacy admission also
-// rechecks compatibility in this transaction.
-func (s *Store) FencePiSettings(ctx context.Context, id string, k driver.NativeKey, legacy bool, version uint64) error {
+// delivery cannot leave the old certificate usable.
+func (s *Store) FencePiSettings(ctx context.Context, id string, k driver.NativeKey) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		if legacy {
-			ok, e := compatiblePi(ctx, tx.raw, id, k)
-			if e != nil {
-				return e
-			}
-			if !ok {
-				return ErrConflict
-			}
-			if tx.logical(id).SelectionVersion != version {
-				return ErrSelectionConflict
-			}
-		}
 		tx.update(`INSERT INTO pi_applied(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+availablePiMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
 		return tx.err
 	})
 }
 
-// ConfirmPi records a checked live model and level. A legacy setter changes
-// the shared selection; a routed send only attests its already-chosen version.
-// Neither can bless a different member or overwrite an intervening selection.
-func (s *Store) ConfirmPi(ctx context.Context, id string, k driver.NativeKey, route, thinking string, version uint64, legacy bool) (Logical, error) {
+// ConfirmPi attests the checked live model and level for the selected version.
+// It cannot bless a different member or overwrite an intervening selection.
+func (s *Store) ConfirmPi(ctx context.Context, id string, k driver.NativeKey, route, thinking string, version uint64) (Logical, error) {
 	var out Logical
 	if route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
 		return out, ErrConflict
 	}
 	err := s.write(ctx, func(tx *writeTx) error {
-		if legacy {
-			if e := tx.setSelection(&out, id, route, thinking, version); e != nil {
-				return e
-			}
-		} else {
-			out = tx.logical(id)
-			if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
-				return ErrSelectionConflict
-			}
+		out = tx.logical(id)
+		if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
+			return ErrSelectionConflict
 		}
 		tx.update(`UPDATE pi_applied SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=pi_applied.logical_id AND `+availablePiMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
 		return tx.err

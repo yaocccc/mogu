@@ -14,7 +14,7 @@ import (
 
 func viewInfo() proto.DaemonInfo {
 	return proto.DaemonInfo{
-		Features:       []string{proto.FeaturePlugins, proto.FeaturePluginBlocks},
+		PluginWidgets:  []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}},
 		PluginCommands: []string{"other.stats"},
 		PluginBindings: map[string]proto.PluginBinding{"header.ctx_stat": {Command: "other.stats", ID: "generation/18"}},
 	}
@@ -26,6 +26,12 @@ func viewRequest(t *testing.T, d *fakeDaemon, method string, params any) proto.F
 	t.Helper()
 	f := req(t, d)
 	require.That(t, f.Method == method, f.Method)
+	if method == proto.MethodPluginsRun || method == proto.MethodPluginsAct {
+		fields, err := decode[map[string]json.RawMessage](f.Params)
+		require.NoError(t, err)
+		_, sent := fields["blocks"]
+		require.That(t, !sent, method, string(f.Params))
+	}
 	if params != nil {
 		require.NoError(t, json.Unmarshal(f.Params, params))
 	}
@@ -126,13 +132,14 @@ func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
 		meta.Stats.ContextTokens = new(1234)
 		meta.Stats.ContextWindow = 10000
 	})
+	expectPanelModels(t, d, "live")
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) { return viewReply("modal"), nil })
 	typeText(t, m, "/stats")
 	viewRequest(t, d, proto.MethodSessionCommands, nil) // slash completion after rebind
 	press(t, m, key(tea.KeyEnter))
 	var q proto.PluginRunParams
 	viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 9 && q.Name == "other.stats" && q.Blocks && q.Binding == "", q)
+	require.That(t, q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 9 && q.Name == "other.stats" && q.Binding == "", q)
 	mustContain(t, m, "Native report")
 	press(t, m, key(tea.KeyEscape))
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{}))
@@ -146,7 +153,6 @@ func TestPluginViewSidebarReturn(t *testing.T) {
 		t.Run(container, func(t *testing.T) {
 			m, d := modelFixture(t)
 			info := viewInfo()
-			info.Features = append(info.Features, proto.FeaturePluginActions)
 			info.PluginSidebar = []view.PluginCard{actionCard("side", 1)}
 			m.setInfo(info)
 			m.update(tea.WindowSizeMsg{Width: 42, Height: 24})
@@ -178,7 +184,7 @@ func TestPluginViewHeader(t *testing.T) {
 	drain(t, m, cmd)
 	var q proto.PluginRunParams
 	f := viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Blocks && q.Binding == "generation/18" && q.Name == "other.stats" && q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 0 && q.Args == "", string(f.Params))
+	require.That(t, q.Binding == "generation/18" && q.Name == "other.stats" && q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 0 && q.Args == "", string(f.Params))
 	mustContain(t, m, "Native report", "Budget: 42")
 	x, y := viewCell(t, m, "Not published")
 	drain(t, m, pressAt(m, x, y))
@@ -203,6 +209,7 @@ func TestPluginViewFallbackAndReplacement(t *testing.T) {
 	fallback() // no session
 	focusLive(t, m, d, "live")
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 7 })
+	expectPanelModels(t, d, "live")
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"other.stats"}}))
 	fallback() // full replacement, no bindings
 	noQueuedRequest(t, d)
@@ -212,7 +219,7 @@ func TestPluginViewFallbackAndReplacement(t *testing.T) {
 	noQueuedRequest(t, d)
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"demo.show"}, Bindings: b}))
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "error"}
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "error"}
 	})
 	fallback()
 	var q proto.PluginRunParams
@@ -223,7 +230,7 @@ func TestPluginViewFallbackAndReplacement(t *testing.T) {
 	viewRequest(t, d, proto.MethodPluginsRun, nil)
 	require.That(t, m.cur.editor.Value() == "")
 	info := viewInfo()
-	info.Features = []string{proto.FeaturePlugins}
+	info.PluginCommands = nil
 	m.setInfo(info)
 	fallback()
 	noQueuedRequest(t, d)
@@ -251,7 +258,7 @@ func TestPluginViewBindingLostWhileLoading(t *testing.T) {
 			require.That(t, send() == nil)
 			var q proto.PluginRunParams
 			viewRequest(t, d, proto.MethodPluginsRun, &q)
-			require.That(t, q.Binding == "generation/18" && q.Session == "live" && q.Blocks)
+			require.That(t, q.Binding == "generation/18" && q.Session == "live")
 			reply := wireMsg{gen: gen, Message: <-m.conn.Events()}
 			mustContain(t, m, "Loading")
 			change := proto.PluginCommands{}
@@ -268,6 +275,7 @@ func TestPluginViewBindingLostWhileLoading(t *testing.T) {
 				m.activate(origin)
 			case "epoch":
 				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
+				expectPanelModels(t, d, "live")
 			case "disconnect":
 				m.dropConnection()
 			}
@@ -312,6 +320,7 @@ func TestPluginViewStaleActivation(t *testing.T) {
 	stale(late)
 	late = request()
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
+	expectPanelModels(t, d, "live")
 	stale(late)
 	late = request()
 	newBindings := viewInfo().PluginBindings
@@ -348,7 +357,6 @@ func TestPluginViewActionLifetime(t *testing.T) {
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(viewInfo())
-	m.info.Features = append(m.info.Features, proto.FeaturePluginActions)
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("inspector"), nil })
 	run := func(id string) tea.Cmd {
@@ -383,7 +391,7 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var q proto.PluginRunParams
 	viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Blocks && q.Binding == "" && q.Name == "other.stats" && q.Args == "arg" && q.BindingEpoch == nil && m.inspectorOpen() && m.top() == nil, q)
+	require.That(t, q.Binding == "" && q.Name == "other.stats" && q.Args == "arg" && q.BindingEpoch == nil && m.inspectorOpen() && m.top() == nil, q)
 	mustContain(t, m, "Native report", "Budget: 42")
 	checkGeometry(t, m, 46, 20)
 	press(t, m, key(tea.KeyTab))
@@ -403,7 +411,6 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	require.That(t, !m.inspectorOpen() && m.cur.editor.Value() == "")
 	checkGeometry(t, m, 168, 32)
 	hideAllDashboardWidgets(m)
-	m.info.Features = append(m.info.Features, proto.FeaturePluginActions)
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
 	m.dash.built = false
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("modal"), nil })
@@ -412,7 +419,7 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: b.X + 1, Y: b.Y}))
 	var a proto.PluginActParams
 	viewRequest(t, d, proto.MethodPluginsAct, &a)
-	require.That(t, a.Blocks && a.ActionID == "d1" && m.top() != nil)
+	require.That(t, a.ActionID == "d1" && m.top() != nil)
 	mustContain(t, m, "Native report", "Budget: 42")
 	press(t, m, key(tea.KeyEscape))
 	typeText(t, m, "!")

@@ -71,7 +71,6 @@ func childSession(t *testing.T, w, h int) (*Model, *fakeDaemon, *tab, *transcrip
 	m, d := modelFixture(t)
 	script := &transcriptScript{}
 	script.install(d)
-	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
 	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
 		return toolReply("Port cards", "Cards ported", &view.DisplayOpen{Kind: "subsession", Task: 0, Intro: []view.DisplayBlock{{Kind: "text", Text: "Cards ported"}}}), nil
 	})
@@ -253,9 +252,9 @@ func TestChildPageFallbackReasons(t *testing.T) {
 		{"denied", unavailable(proto.WorkerTranscriptDenied), "No permission to read the recording", "无权读取会话记录"},
 		{"invalid", unavailable(proto.WorkerTranscriptInvalid), "The recording is invalid", "会话记录格式无效"},
 		{"failed", unavailable(proto.WorkerTranscriptFailed), "Reading the recording failed", "会话记录读取失败"},
-		{"old daemon", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
-			return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
-		}, "This daemon cannot read session recordings", "当前 daemon 不支持读取会话记录"},
+		{"no reason", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
+			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "backend unavailable"}
+		}, "Reading the recording failed", "会话记录读取失败"},
 		{"undeclared", func(proto.WorkerTranscriptParams) (any, *proto.Error) {
 			return nil, &proto.Error{Code: proto.CodeNotFound, Message: "unknown recording"}
 		}, "The session no longer lists this recording", "会话中找不到该记录"},

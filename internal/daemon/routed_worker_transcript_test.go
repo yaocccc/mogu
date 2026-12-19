@@ -17,10 +17,11 @@ func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	t.Helper()
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	f := childRecordingFixture(t)
-	old, w := f.connect(t), recoveryPeer(t, f)
-	i := old.create()
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
-	return f, old, w, opened.Session
+	writer, w := f.connect(t), f.connect(t)
+	i := writer.create()
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
+	require.That(t, opened.Session.Session == i.Session)
+	return f, writer, w, opened.Session
 }
 
 // Simulate an external change of the owning instance with the same native
@@ -37,9 +38,9 @@ func reassignPiOwner(t *testing.T, f fixture, logicalID string) {
 }
 
 func TestMultiBackendWorkerReadBinding(t *testing.T) {
-	f, old, w, i := workerReaders(t)
+	f, writer, w, i := workerReaders(t)
 	meta := w.snapshot(i.Session).Meta
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
+	writer.turn(i, "/mogu-worker")
 	tool := workerToolID(t, w, i.Session)
 	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	var pick proto.SelectionResult
@@ -50,7 +51,8 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 	}
 	require.That(t, pick.SelectionVersion != 0, "fixture did not offer second route and high before switching")
 	ref := proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1), BindingEpoch: &meta.BindingEpoch}
-	old.transcriptFails(proto.CodeUnavailable, "logical_session_required", ref)
+	// Submitting a turn does not grant the writer a read subscription.
+	writer.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
 	v, err := w.transcript(ref)
 	require.Thatf(t, err == nil && strings.Contains(stringify(v.Items), "WORKER_CHILD_DONE 2"), "current routed reader: %v: %+v", err, v)
 	stale := meta.BindingEpoch + 1
@@ -75,9 +77,9 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 // native reply, even when the same process is still running.
 func TestMultiBackendWorkerLateRead(t *testing.T) {
 	t.Setenv("MOGU_TEST_TRANSCRIPT_DELAY", "0.5")
-	f, old, w, i := workerReaders(t)
+	f, writer, w, i := workerReaders(t)
 	epoch := w.snapshot(i.Session).Meta.BindingEpoch
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker-broken"}, nil)
+	writer.turn(i, "/mogu-worker-broken")
 	workerToolID(t, w, i.Session)
 	id := w.send(proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: i.Session, ID: tSlow, BindingEpoch: &epoch})
 	waitFor(t, 2*time.Second, "native read", func() bool { return transcriptReads(t, f.root, tSlow) == 1 })
@@ -88,15 +90,16 @@ func TestMultiBackendWorkerLateRead(t *testing.T) {
 }
 
 func TestMultiBackendWorkerReadReopened(t *testing.T) {
-	f, old, w, i := workerReaders(t)
+	f, writer, w, i := workerReaders(t)
 	before := w.snapshot(i.Session).Meta.BindingEpoch
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
+	op := writer.turn(i, "/mogu-worker")
 	tool := workerToolID(t, w, i.Session)
 	ref := proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1)}
 	v, e := w.transcript(ref)
 	require.Thatf(t, e == nil && v.ID == tDone, "initial read %v %v", v, e)
-	old.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "reopen same Pi"}, nil)
+	writer.waitCompleted(t, &op, op.OperationID, 3*time.Second, "settle the worker turn before close")
+	writer.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	writer.turn(i, "reopen same Pi")
 	after := w.snapshot(i.Session).Meta.BindingEpoch
 	require.That(t, before != after, "writer reopened without a new epoch")
 	w.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
@@ -110,8 +113,8 @@ func TestMultiBackendWorkerReadReopened(t *testing.T) {
 }
 
 func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
-	f, old, w, i := workerReaders(t)
-	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-fork"}, nil)
+	f, writer, w, i := workerReaders(t)
+	writer.turn(i, "/mogu-fork")
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		rows := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})

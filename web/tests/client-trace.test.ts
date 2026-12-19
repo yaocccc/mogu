@@ -38,10 +38,8 @@ it('drops a middle frame, subscribes once and ignores old buffered revisions and
   store.installSessionStore()
   const sock = new FakeSocket('ws://localhost:8765/ws')
   conn.setSocketFactory(() => sock)
-  const features = ['logicalSessionsV1','modelRoutesV1']
   const ready = conn.connect({url:sock.url, credential:'mogu_dev_testcredential00000000', remember:false})
-  sock.open(); sock.reply(sock.request('daemon.info')!.id!,info({features})); await flush()
-  sock.reply(sock.request('client.enableFeatures')!.id!,{features}); await ready
+  sock.open(); sock.reply(sock.request('daemon.info')!.id!,info()); await ready
   const h = trace.initial.meta.session
   const tab = store.openSession({session:h})!
   sock.reply(sock.request('session.subscribe')!.id!,trace.initial); await flush()

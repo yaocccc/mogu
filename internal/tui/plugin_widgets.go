@@ -19,26 +19,10 @@ func (m *Model) widgetTitle(w proto.PluginWidget) string {
 	return m.tr(title, cmp.Or(line(w.TitleZh), title))
 }
 
-// Older daemons only advertise widgets with visible content. Never infer
-// registrations from stale snapshots once the daemon supplies a registry.
 func (m *Model) pluginWidgets() []proto.PluginWidget {
-	widgets := m.info.PluginWidgets
-	if widgets == nil {
-		if d := m.dash.data; d != nil {
-			for _, c := range d.PluginCards {
-				widgets = append(widgets, proto.PluginWidget{Kind: "card", ID: c.ID, Title: c.Title})
-			}
-			for _, c := range d.PluginMeters {
-				widgets = append(widgets, proto.PluginWidget{Kind: "meter", ID: c.ID, Title: c.Title, TitleZh: c.TitleZh})
-			}
-		}
-		for _, c := range m.info.PluginSidebar {
-			widgets = append(widgets, proto.PluginWidget{Kind: "sidebar", ID: c.ID, Title: c.Title})
-		}
-	}
 	seen := make(map[string]bool)
 	var out []proto.PluginWidget
-	for _, w := range widgets {
+	for _, w := range m.info.PluginWidgets {
 		key := widgetKey(w)
 		valid := config.IsPluginWidget(key) || w.Kind == "sidebar" && config.IsPluginWidget(config.CardPrefix+w.ID)
 		if valid && !seen[key] && m.widgetTitle(w) != "" {
@@ -118,13 +102,13 @@ func (m *Model) visibleSidebarCards(cards []view.PluginCard) []view.PluginCard {
 // Registry changes and Dashboard snapshots travel separately. A cached
 // snapshot must not restore a widget after its owner has been unloaded.
 func (m *Model) registeredWidget(kind, id string) bool {
-	return m.info.PluginWidgets == nil || slices.ContainsFunc(m.info.PluginWidgets, func(w proto.PluginWidget) bool {
+	return slices.ContainsFunc(m.info.PluginWidgets, func(w proto.PluginWidget) bool {
 		return w.Kind == kind && w.ID == id
 	})
 }
 
 func (m *Model) dashboardCards(cards []view.PluginCard) []view.PluginCard {
-	if m.info.PluginWidgets == nil || len(cards) == 0 {
+	if len(cards) == 0 {
 		return cards
 	}
 	active := make(map[string]bool, len(cards))
@@ -154,12 +138,6 @@ func (m *Model) pluginWidgetOptions(v proto.PluginInfo) []option {
 			widgets = append(widgets, w)
 			counts[w.Kind]++
 		}
-	}
-	// Legacy daemons expose quota as a plugin even before activation.
-	quota := !m.hasUsageSettings() && (v.ID == config.QuotaPluginID || v.ID == config.LegacyQuotaPluginID)
-	if counts["meter"] == 0 && (quota ||
-		m.info.PluginWidgets == nil && slices.Contains(m.opts.Dashboard, config.DashboardWidget{ID: config.MeterPrefix + v.ID, Hidden: true})) {
-		widgets = append(widgets, proto.PluginWidget{Kind: "meter", ID: v.ID, Title: render.Variant(quota, "QUOTA", v.ID)})
 	}
 	var options []option
 	for _, w := range widgets {

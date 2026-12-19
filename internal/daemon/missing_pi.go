@@ -10,7 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// Only a negotiated delete may resolve a vanished alias. Never pass this
+// A delete may resolve a vanished alias. Never pass this
 // result to a file mutation, even if a file reappears during confirmation.
 func (s *Server) deleteMissingPiFile(ctx context.Context, file, id string) error {
 	byFile := id == ""

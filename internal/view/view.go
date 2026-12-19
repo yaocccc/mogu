@@ -91,13 +91,6 @@ type Account struct {
 	Username   string `json:"username,omitempty"`
 }
 
-// PlanStep is neutral, read-only checklist presentation data.
-type PlanStep struct {
-	ID     string `json:"id"`
-	Goal   string `json:"goal"`
-	Status string `json:"status"`
-}
-
 // Working is the live statistics of the current (or last) run of a session.
 type Working struct {
 	Active  bool      `json:"active"`

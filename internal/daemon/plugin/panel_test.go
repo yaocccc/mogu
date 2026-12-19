@@ -88,7 +88,7 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 		t.Fatalf("invalid command or unwanted read: %v, calls=%d", err, calls)
 	}
 	got, err := m.RunWithSnapshot(t.Context(), "demo.show", "draft", read)
-	want := Result{Notify: "标题", Editor: "draft", Open: `{"container":"modal","title":"标题","blocks":[{"kind":"text","text":"Body"}]}`, Text: "标题\nBody"}
+	want := Result{Notify: "标题", Editor: "draft", Open: `{"container":"modal","title":"标题","blocks":[{"kind":"text","text":"Body"}]}`}
 	require.Thatf(t, err == nil && got == want && calls == 1, "got %+v, %v, calls=%d", got, err, calls)
 }
 

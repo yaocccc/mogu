@@ -57,8 +57,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 
 func (s *Server) newNative(p *peer, v proto.SessionNewParams, r proto.ModelRoute, first string) (proto.SessionOpened, error) {
 	if i, _, ok := s.primaryPiInstance(); ok && i.ID == r.BackendID {
-		v.Provider, v.ModelID = r.Provider, r.Model
-		return s.createRoutedPi(p, v, first)
+		return s.createRoutedPi(p, v, r, first)
 	}
 	return s.createRoute(p, v, r, first)
 }

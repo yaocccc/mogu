@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { storageKey } from '@/lib/storage'
 import { Methods } from '@/protocol/types'
 import type { SessionInfo, SessionSummary } from '@/protocol/types'
-import { bootTestPage, flush, info, scriptedSockets, snapshot, startTestDaemon } from '../../../tests/helpers'
+import { bootTestPage, flush, info, snapshot } from '../../../tests/helpers'
 import {
   dirCandidates,
   keepHighlight,
@@ -125,7 +125,7 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
 
 /** Boots a logical-sessions daemon and opens the resume dialog for /p. */
 async function bootResume() {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   return { ...env, picker: mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } }) }
 }
 
@@ -143,7 +143,7 @@ afterEach(() => {
 
 describe('Active across page loads', () => {
   const key = storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'active')
-  const features = ['logicalSessionsV1']
+
   const row = (id: string, modified = 0) => sum('/private/' + id, { logicalId: id, name: 'title ' + id, modified })
   const run = (id: string, modified: number, status: SessionInfo['status'] = 'working') =>
     live('handle-' + id, '/private/' + id, status, row(id, modified))
@@ -163,7 +163,7 @@ describe('Active across page loads', () => {
     seed(['idle', 2], ['gone', 3], ['work', 4], ['fallback', 30], ['hidden', 5])
     const sessions = [run('work', 10), { ...run('wait', 0, 'waiting'), workingStartedAt: 40 },
       run('foreign', 50, 'idle'), { ...run('hidden', 60), hidden: true }, { ...run('start', 15, 'idle'), phase: 'starting' }]
-    const env = await bootTestPage({ features }, { keepStorage: true, live: sessions })
+    const env = await bootTestPage({}, { keepStorage: true, live: sessions })
     const { w, ids } = await render()
     await env.reply(Methods.SessionsList, { sessions: [row('idle', 20), row('work', 10), row('fallback')] })
     expect(ids()).toEqual(['wait', 'fallback', 'idle', 'start', 'work'])
@@ -176,12 +176,12 @@ describe('Active across page loads', () => {
 
   it('writes only stable IDs and times and restores idle summaries on a new page', async () => {
     vi.useFakeTimers()
-    const env = await bootTestPage({ features }, { live: [run('first', 42)] })
+    const env = await bootTestPage({}, { live: [run('first', 42)] })
     env.sessions.openSession(row('second', 50))
     env.sessions.newDraft()
     await flush()
     expect(read()).toEqual([{ logicalId: 'second', at: 50 }, { logicalId: 'first', at: 42 }])
-    const next = await bootTestPage({ features }, { keepStorage: true })
+    const next = await bootTestPage({}, { keepStorage: true })
     await next.reply(Methods.SessionsList, { sessions: [row('first'), row('second')] })
     const { w, ids } = await render()
     expect(ids()).toEqual(['second', 'first'])
@@ -193,7 +193,7 @@ describe('Active across page loads', () => {
     vi.useFakeTimers()
     seed(['x', 1], ['y', 2], ['z', 3])
     const work = Array.from({ length: 100 }, (_, i) => run('run' + i, i + 10))
-    const env = await bootTestPage({ features }, { keepStorage: true, live: work })
+    const env = await bootTestPage({}, { keepStorage: true, live: work })
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['x', 'y', 'z'], indexed: true })
     await env.reply(Methods.SessionsList, { sessions: [row('x'), row('y'), row('z')] })
     const { w, entries, ids } = await render()
@@ -218,12 +218,11 @@ describe('Active across page loads', () => {
     w.unmount()
   })
 
-  it.each(['unsupported', 'failed', 'ignored', 'partial', 'disconnect', 'legacy'])('keeps cache but hides unverified rows on %s lookup', async reason => {
+  it.each(['unsupported', 'failed', 'ignored', 'partial', 'disconnect'])('keeps cache but hides unverified rows on %s lookup', async reason => {
     vi.useFakeTimers()
     seed(['idle', 5])
-    const env = await bootTestPage({ features: reason === 'legacy' ? [] : features }, { keepStorage: true })
-    if (reason === 'legacy') expect(env.pending(Methods.SessionsList)).toBeUndefined()
-    else if (reason === 'disconnect') env.sock().drop()
+    const env = await bootTestPage({}, { keepStorage: true })
+    if (reason === 'disconnect') env.sock().drop()
     else if (reason === 'ignored') await env.reply(Methods.SessionsList, { sessions: [row('idle'), row('unrelated')] })
     else if (reason === 'partial') await env.reply(Methods.SessionsList, { sessions: [], next: 'cursor' })
     else await env.fail(Methods.SessionsList, reason === 'unsupported' ? 'unknown_method' : 'unavailable')
@@ -237,7 +236,7 @@ describe('Active across page loads', () => {
     vi.useFakeTimers()
     seed(['idle', 5])
     const sessions = [run('task', 10)]
-    const env = await bootTestPage({ features }, { keepStorage: true, live: sessions })
+    const env = await bootTestPage({}, { keepStorage: true, live: sessions })
     await env.reply(Methods.SessionsList, { sessions: [row('idle')] })
     const { w, ids } = await render()
     expect(ids()).toEqual(['task', 'idle'])
@@ -258,7 +257,7 @@ describe('Active across page loads', () => {
     expect(ids()).toEqual([])
     expect(read()).toEqual([])
     w.unmount()
-    await bootTestPage({ features }, { keepStorage: true, live: sessions })
+    await bootTestPage({}, { keepStorage: true, live: sessions })
     const next = await render()
     expect(next.ids()).toEqual(['task'])
     next.w.unmount()
@@ -271,7 +270,7 @@ describe('Active across page loads', () => {
       v: 2, fresh: {}, drafts: { 'logical:saved': { draft: 'unsent', at: 1 } }, logicalTabs: [],
     }))
     const handle = live('fresh', '', 'working', { phase: 'starting' })
-    const env = await bootTestPage({ features }, { keepStorage: true, live: [handle] })
+    const env = await bootTestPage({}, { keepStorage: true, live: [handle] })
     await env.reply(Methods.SessionsList, { sessions: [row('saved', 10)] })
     env.sock().event('sessions.live', { sessions: [{ ...handle, logicalId: 'saved', phase: 'live' }] })
     await flush()
@@ -283,7 +282,7 @@ describe('Active across page loads', () => {
   it('refreshes cached titles and prunes newly archived sessions on history changes', async () => {
     vi.useFakeTimers()
     seed(['keep', 2], ['archive', 1])
-    const env = await bootTestPage({ features }, { keepStorage: true })
+    const env = await bootTestPage({}, { keepStorage: true })
     await env.reply(Methods.SessionsList, { sessions: [row('keep'), row('archive')] })
     await vi.advanceTimersByTimeAsync(160)
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
@@ -301,7 +300,7 @@ describe('Active across page loads', () => {
     localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views'), JSON.stringify({
       v: 2, fresh: {}, drafts: {}, viewed: 'viewed', logicalTabs: [{ logicalId: 'viewed', cwd: '/p' }],
     }))
-    const env = await bootTestPage({ features }, { keepStorage: true })
+    const env = await bootTestPage({}, { keepStorage: true })
     await env.reply(Methods.SessionsList, { sessions: [row('idle', 10), row('viewed', 20)] })
     expect(env.sessions.activeTabs.value.map(t => t.logicalId)).toEqual(['viewed', 'idle'])
     expect(env.sessions.activeTab.value?.logicalId).toBe('viewed')
@@ -310,7 +309,7 @@ describe('Active across page loads', () => {
 
   it('drops a closed task’s question when it resolves without a second dismissal', async () => {
     vi.useFakeTimers()
-    const env = await bootTestPage({ features }, { live: [run('task', 10)] })
+    const env = await bootTestPage({}, { live: [run('task', 10)] })
     env.sessions.closeSession(env.sessions.activeTabs.value[0].id)
     env.sock().event('sessions.live', { sessions: [run('task', 11, 'waiting')] })
     await flush()
@@ -324,7 +323,7 @@ describe('Active across page loads', () => {
   it('uses the first valid live snapshot and keeps changes made during validation', async () => {
     vi.useFakeTimers()
     seed(['old', 10], ['task', 8])
-    const env = await bootTestPage({ features }, { keepStorage: true, live: null })
+    const env = await bootTestPage({}, { keepStorage: true, live: null })
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     await env.fail(Methods.SessionsLive, 'unavailable')
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
@@ -342,7 +341,7 @@ describe('Active across page loads', () => {
     vi.useFakeTimers()
     const saved = Array.from({ length: 200 }, (_, i): [string, number] => ['old' + i, i + 1])
     seed(...saved)
-    const env = await bootTestPage({ features }, { keepStorage: true, live: [run('new', 300)] })
+    const env = await bootTestPage({}, { keepStorage: true, live: [run('new', 300)] })
     await env.reply(Methods.SessionsList, { sessions: saved.map(([id, at]) => row(id, at)) })
     expect(env.sessions.activeTabs.value).toHaveLength(201)
     expect(env.sessions.activeTabs.value.at(-1)?.logicalId).toBe('old0')
@@ -353,15 +352,15 @@ describe('Active across page loads', () => {
   it('retains at most 200 logical IDs by activity, even with more live work', async () => {
     vi.useFakeTimers()
     const work = Array.from({ length: 210 }, (_, i) => run('id' + i, i + 1))
-    const env = await bootTestPage({ features }, { live: work })
+    const env = await bootTestPage({}, { live: work })
     expect(env.sessions.activeTabs.value).toHaveLength(210)
     expect(read()).toEqual(work.slice(10).reverse().map(s => ({ logicalId: s.logicalId, at: s.modified })))
   })
 
   it('applies only local membership changes across two pages, including during validation', async () => {
     vi.useFakeTimers()
-    const a = await bootTestPage({ features }, { live: [run('first', 1), run('second', 2)] })
-    const b = await bootTestPage({ features }, { keepStorage: true })
+    const a = await bootTestPage({}, { live: [run('first', 1), run('second', 2)] })
+    const b = await bootTestPage({}, { keepStorage: true })
     a.sessions.closeSession(a.sessions.tabByLogicalId('first')!.id)
     a.sessions.openSession(row('third', 3))
     await flush()
@@ -378,7 +377,7 @@ describe('Active across page loads', () => {
 
   it('keeps Active usable when setItem throws', async () => {
     vi.useFakeTimers()
-    const env = await bootTestPage({ features })
+    const env = await bootTestPage({})
     const write = vi.fn(() => { throw new Error('quota') })
     const storage = Object.create(window.localStorage, { setItem: { value: write } })
     const denied = vi.spyOn(window, 'localStorage', 'get').mockReturnValue(storage)
@@ -394,7 +393,7 @@ describe('Active across page loads', () => {
 
   it('prepends new work and manually opened sessions without moving existing rows', async () => {
     vi.useFakeTimers()
-    const env = await bootTestPage({ features }, { live: [run('a', 30), run('b', 20)] })
+    const env = await bootTestPage({}, { live: [run('a', 30), run('b', 20)] })
     const { w, ids } = await render()
     expect(ids()).toEqual(['a', 'b'])
     env.sock().event('sessions.live', { sessions: [run('b', 60), run('c', 1), run('a', 30)] })
@@ -421,7 +420,7 @@ it('drops both the stale status and handle once the live list is authoritative',
 
 it.each(['cancel', 'confirm', 'noId', 'other', 'reconnect'])('logical delete refusal: %s', async (action) => {
   const env = await boot()
-  env.daemonStore.daemon.info!.features = ['logicalSessionsV1']
+
   const { deleteSession } = await import('./actions')
   const { closeLayer, ui } = await import('@/stores/ui')
   const { connection } = await import('@/stores/connection')
@@ -457,7 +456,7 @@ it.each([
   ['hide-only logical', '', undefined, Methods.SessionsHide],
 ] as const)('confirms and addresses the selected row: %s', async (_, file, nativeDelete, method) => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
   const { ui } = await import('@/stores/ui')
   const logicalId = 'logical-A'
   const sidebar = await mountSidebar()
@@ -486,7 +485,7 @@ it.each([
 })
 
 it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers hiding separately for %s', async (reason) => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { askDelete, tabTarget } = await import('./actions')
   const { ui, closeLayer } = await import('@/stores/ui')
   const { daemon } = await import('@/stores/daemon')
@@ -512,7 +511,7 @@ it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers h
 
 it('archives the selected file-backed row by logical ID without deleting it', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
   const { ui } = await import('@/stores/ui')
   const sidebar = await mountSidebar()
   await env.reply(Methods.SessionsList, { sessions: [sum('/p/A', { logicalId: 'A' }), sum('/p/B', { logicalId: 'B' })] })
@@ -667,7 +666,7 @@ it('keeps the selected session when loading an older parent moves a fork', async
 
 it('only enumerates the full archive for explicit clear, never confirming a partial or filtered set', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
   await env.reply(Methods.SessionsList, { total: 0, sessions: [] })
@@ -710,11 +709,12 @@ it('preserves the query and ignores late results when switching resume scopes', 
     { cwd: '/p', limit: 20, indexed: true }, { cwd: '', limit: 20, indexed: true, query: 'find' },
     { cwd: '', hidden: true, limit: 20, indexed: true, query: 'find' },
   ])
-  env.sock().reply(requests[2].id!, { sessions: [
+  env.sock().reply(requests[2].id!, { total: 1, sessions: [
     sum('', { logicalId: 'wanted', cwd: '/other', name: 'Find this' }),
-    sum('', { logicalId: 'unrelated', name: 'Not this' }),
   ] })
-  for (const req of requests.slice(0, 2)) env.sock().reply(req.id!, { sessions: [] })
+  for (const req of requests.slice(0, 2)) env.sock().reply(req.id!, { sessions: [
+    sum('', { logicalId: 'unrelated', name: 'Find stale' }),
+  ] })
   await flush(10)
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
   expect(picker.get('[role="option"]').text()).toContain('/other')
@@ -727,9 +727,9 @@ it('preserves the query and ignores late results when switching resume scopes', 
   picker.unmount()
 })
 
-it('groups by exact source across pages and projects, retaining search and sharing the visible list', async () => {
+it('groups by exact source across pages and projects, retaining search and isolating cursor chains', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1', 'modelRoutesV1'] })
+  const env = await boot([], { })
   const { loadPreview } = await import('@/stores/modelPreviews')
   const loaded = loadPreview(env.sessions.newDraft('/p'))
   await env.reply(Methods.ModelsPreview, { routes: [
@@ -760,31 +760,41 @@ it('groups by exact source across pages and projects, retaining search and shari
   await input.trigger('keydown', { key: 'Tab' })
   expect(backends()[0].attributes('aria-pressed')).toBe('true')
   expect(picker.find('[data-testid="resume-clear"]').exists()).toBe(false)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true })
-  await env.reply(Methods.SessionsList, { next: 'more', sessions: [
-    sum('/pi', { source: 'pi', selectedRoute: 'r1', name: 'Find Pi' }),
-    sum('/other', { source: 'archived', name: 'Other' }),
-    sum('/prefix', { source: 'pi-secondary', name: 'Find prefix' }),
-  ] })
-  // Switching backend while following a cursor must not restart or lose the request.
-  await input.trigger('keydown', { key: 'Tab' })
-  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  const scope = { cwd: '', limit: 20, indexed: true, query: 'find' }
+  const pi = sum('/pi', { logicalId: 'one', source: 'pi', selectedRoute: 'r1', name: 'Find Pi' })
+  const pi2 = sum('/pi2', { logicalId: 'two', cwd: '/r', source: 'pi', name: 'Find Pi 2' })
+  const cross = sum('/elsewhere', { logicalId: 'three', cwd: '/q', source: 'archived', selectedRoute: 'r3', name: 'Find cross-project' })
+  const prefix = sum('/prefix', { logicalId: 'four', source: 'pi-secondary', name: 'Find prefix' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived' })
+  await env.reply(Methods.SessionsList, { next: 'more', sessions: [cross] })
   await picker.get('[role="listbox"]').trigger('scroll')
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, cursor: 'more' })
-  await env.reply(Methods.SessionsList, { sessions: [
-    sum('/elsewhere', { cwd: '/q', source: 'archived', selectedRoute: 'r3', name: 'Find cross-project' }),
-    sum('/pi2', { cwd: '/r', source: 'pi', name: 'Find Pi 2' }),
-  ] })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived', cursor: 'more' })
+  // Each source has its own chain. A late page cannot replace the new results.
+  await input.trigger('keydown', { key: 'Tab' })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/stale', { source: 'archived', name: 'Find stale' })] })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'pi' })
+  await env.reply(Methods.SessionsList, { next: 'pi-more', sessions: [pi, prefix] })
+  expect(picker.findAll('[role="option"]')).toHaveLength(1)
+  expect(picker.get('[role="option"]').text()).toContain('Find Pi')
+  await picker.get('[role="listbox"]').trigger('scroll')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'pi', cursor: 'pi-more' })
+  await env.reply(Methods.SessionsList, { sessions: [pi2] })
   expect(picker.findAll('[role="option"]')).toHaveLength(2)
   expect(picker.text()).toContain('Find Pi 2')
   await input.trigger('keydown', { key: 'Tab', shiftKey: true })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived' })
+  await env.reply(Methods.SessionsList, { sessions: [cross] })
   expect(picker.get('[role="option"]').text()).toContain('Find cross-project')
   expect(picker.get('[role="option"]').text()).toContain('/q')
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
   expect((input.element as HTMLInputElement).value).toBe('find')
   await picker.get('[data-testid="resume-all"]').trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+  await env.reply(Methods.SessionsList, { sessions: [pi, pi2, cross, prefix] })
   expect(picker.findAll('[role="option"]')).toHaveLength(4)
   await backends()[1].trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'pi' })
+  await env.reply(Methods.SessionsList, { sessions: [pi, pi2] })
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   env.daemonStore.daemon.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
@@ -795,7 +805,7 @@ it('groups by exact source across pages and projects, retaining search and shari
 })
 
 it('shows no backend filter for a single instance, however many routes or sources name it', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1', 'modelRoutesV1'] })
+  const env = await boot([], { })
   const { loadPreview } = await import('@/stores/modelPreviews')
   const loaded = loadPreview(env.sessions.newDraft('/p'))
   await env.reply(Methods.ModelsPreview, { routes: [
@@ -835,7 +845,7 @@ it('forgets the old backend selection and results on reconnect', async () => {
   await env.reply(Methods.SessionsList, { discovery: [{ instance: 'current' }, { instance: 'other' }], sessions: [] })
   expect(picker.find('[data-backend="all"]').exists()).toBe(false)
   await picker.get('[data-backend="current"]').trigger('click')
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, source: 'current' })
   await env.reply(Methods.SessionsList, { sessions: [] })
   expect(picker.text()).not.toContain('Old row')
   picker.unmount()
@@ -843,7 +853,7 @@ it('forgets the old backend selection and results on reconnect', async () => {
 
 it('clears the confirmed archive snapshot across pages, not just matches, and refreshes once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
   const skeleton = '[data-testid="resume-skeleton"]'
@@ -853,7 +863,8 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   await picker.get('[data-testid="resume-archived"]').trigger('click')
   const clear = picker.get('[data-testid="resume-clear"]')
   const filter = picker.get('[data-testid="resume-filter"]')
-  await filter.setValue('Alpha')
+  const scope = { cwd: '', limit: 20, indexed: true, hidden: true }
+  const search = { ...scope, query: 'Alpha' }
   const first = sum('/a', { logicalId: 'A', name: 'Alpha' })
   const second = sum('', { logicalId: 'B', name: 'Beta', cwd: '/other', deleteAll: 'members' })
   const unsupported = sum('', { logicalId: 'C', name: 'Gamma' })
@@ -865,18 +876,35 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, hidden: true, cursor: 'page2' })
   await env.reply(Methods.SessionsList, { sessions: [first, second, unsupported] })
   expect(picker.find(skeleton).exists()).toBe(false)
+  expect(picker.findAll('[role="option"]')).toHaveLength(3)
+  await filter.setValue('Alpha')
+  await vi.advanceTimersByTimeAsync(200)
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(search)
+  await env.reply(Methods.SessionsList, { sessions: [first] })
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
-  await clear.trigger('click')
+  async function prepareClear() {
+    await clear.trigger('click')
+    expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+    await env.reply(Methods.SessionsList, { total: 3, sessions: [first], next: 'all2' })
+    expect(ui.layers).toHaveLength(0)
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, cursor: 'all2' })
+    await env.reply(Methods.SessionsList, { total: 3, sessions: [second, unsupported] })
+  }
+  await prepareClear()
   expect(ui.layers[0].props.message).toMatch(/3 archived sessions across all projects.*outside the current search.*Codex.*cannot be undone/)
   closeLayer() // Cancel
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
 
-  await clear.trigger('click')
+  await prepareClear()
   const confirm = ui.layers[0].props.run as () => Promise<void>
-  const added = sum('/added', { logicalId: 'new' })
+  const added = sum('/added', { logicalId: 'new', name: 'Alpha added' })
   env.daemonStore.daemon.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
-  await env.reply(Methods.SessionsList, { sessions: [first, second, unsupported, added] })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(search)
+  await env.reply(Methods.SessionsList, { sessions: [first, added] })
+  const listCount = () => env.sock().methods().filter(m => m === Methods.SessionsList).length
+  const beforeClear = listCount()
+  expect(beforeClear).toBe(9)
   closeLayer()
   const done = confirm()
   await nextTick()
@@ -891,9 +919,9 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   await done
   await nextTick()
   expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(2)
-  expect(env.sock().methods().filter(m => m === Methods.SessionsList)).toHaveLength(5)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, hidden: true })
-  await env.reply(Methods.SessionsList, { sessions: [unsupported, added] })
+  expect(listCount()).toBe(beforeClear + 1)
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(search)
+  await env.reply(Methods.SessionsList, { sessions: [] })
   expect((filter.element as HTMLInputElement).value).toBe('Alpha')
   expect(picker.findAll('[role="option"]')).toHaveLength(0)
   expect(ui.layers).toHaveLength(0)
@@ -902,7 +930,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
 })
 
 it('reports all refused archive deletions without exposing native errors or identifiers', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { clearArchive } = await import('./actions')
   const { connection } = await import('@/stores/connection')
   const { ui } = await import('@/stores/ui')
@@ -928,7 +956,7 @@ it.each([
   ['unknown', '', /1 outcome unknown; 1 not attempted.*Check native history/],
   ['unavailable', 'delete_unknown', /1 outcome unknown; 1 not attempted.*Check native history/],
 ])('distinguishes a partial deletion from a stop on %s/%s, without retrying', async (code, reason, summary) => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { clearArchive } = await import('./actions')
   const { connection } = await import('@/stores/connection')
   const { ui } = await import('@/stores/ui')
@@ -949,7 +977,7 @@ it.each([
 })
 
 it('stops clearing archives on a connection generation change', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { connection } = await import('@/stores/connection')
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
@@ -973,7 +1001,7 @@ it('stops clearing archives on a connection generation change', async () => {
 
 it('restores only the targeted archived result without opening it or leaving search', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' }, attachTo: document.body })
   await env.reply(Methods.SessionsList, { sessions: [] })
   const input = picker.get('[data-testid="resume-filter"]')
@@ -993,7 +1021,7 @@ it('restores only the targeted archived result without opening it or leaving sea
   await env.reply(Methods.SessionsRestore, {})
   env.daemonStore.daemon.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', hidden: true, limit: 20, indexed: true })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', hidden: true, limit: 20, indexed: true, query: 'Test' })
   await env.reply(Methods.SessionsList, { sessions: [first] })
   expect((input.element as HTMLInputElement).value).toBe('Test')
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
@@ -1003,7 +1031,7 @@ it('restores only the targeted archived result without opening it or leaving sea
 })
 
 it.each(['logical_session_required', 'hide_only', 'delete_referenced'])('never re-archives an archived row on delete refusal: %s', async reason => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
   await env.reply(Methods.SessionsList, { sessions: [] })
@@ -1031,7 +1059,7 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced'])('never r
 })
 
 it('keeps the logical draft through archive and restore; permanent deletion clears it', async () => {
-  const env = await boot([], {features:['logicalSessionsV1']})
+  const env = await boot([], {})
   const { askDelete, deleteSession } = await import('./actions')
   const { ui, closeLayer } = await import('@/stores/ui')
   const { installComposerState, updateImages, attachmentsOf } = await import('@/features/composer/state')
@@ -1076,7 +1104,7 @@ it('keeps the logical draft through archive and restore; permanent deletion clea
 })
 
 it.each(['','/p/file'])('offers force after busy only for a file address (%s)', async file => {
-  const env = await boot([], {features:['logicalSessionsV1']})
+  const env = await boot([], {})
   const { deleteSession } = await import('./actions')
   const { ui } = await import('@/stores/ui')
   const target = {logicalId:'logical-A', file, nativeDelete:true, title:'A'}
@@ -1100,7 +1128,7 @@ it.each(['','/p/file'])('offers force after busy only for a file address (%s)', 
 })
 
 it('reports hide_only in the current language without hiding or closing the tab', async () => {
-  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const env = await boot([], { })
   const { deleteSession } = await import('./actions')
   const { ui } = await import('@/stores/ui')
   const { language } = await import('@/lib/i18n')
@@ -1115,23 +1143,6 @@ it('reports hide_only in the current language without hiding or closing the tab'
   expect(env.sock().methods()).not.toContain(Methods.SessionsHide)
 })
 
-it('does not offer archives or send logical deletion to a legacy daemon', async () => {
-  const env = await boot()
-  const { askArchive, askDelete, deleteSession } = await import('./actions')
-  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
-  expect(picker.find('[data-testid="resume-archived"]').exists()).toBe(false)
-  await env.reply(Methods.SessionsList, { discovery: [{ instance: 'legacy' }], sessions: [sum('/a', { source: 'legacy' })] })
-  expect(picker.find('[data-testid="resume-backend"]').exists()).toBe(false)
-  expect(picker.find('[data-testid="resume-scope-separator"]').exists()).toBe(false)
-  picker.unmount()
-  askArchive('logical-A')
-  const { ui } = await import('@/stores/ui')
-  const target = { logicalId: 'logical-A', file: '', nativeDelete: true, title: 'A' }
-  askDelete(target)
-  expect(ui.layers).toHaveLength(0)
-  await deleteSession(target, false)
-  expect(env.sock().methods()).not.toContain(Methods.SessionsDelete)
-})
 
 describe('project selection', () => {
   it('starts on the remembered project, else the first, and keeps it by identity on changes', async () => {
@@ -1160,29 +1171,13 @@ describe('project selection', () => {
     expect(env.workspace.workspace.project).toEqual({ name: 'B2', cwd: '/b' })
   })
 
-  it('falls back to the daemon directory on an older daemon without projects.*', async () => {
-    vi.resetModules()
-    localStorage.clear()
-    const connection = await import('@/stores/connection')
-    const daemonStore = await import('@/stores/daemon')
-    const workspace = await import('@/stores/workspace')
-    daemonStore.installDaemonStore()
-    workspace.installWorkspaceStore()
-    const { sock } = scriptedSockets(connection.setSocketFactory)
-    await startTestDaemon(connection, sock, undefined, 'wss://x/ws')
-    await flush()
-    const f = sock().request(Methods.ProjectsList)!
-    sock().fail(f.id!, 'unknown_method')
-    await flush(10)
-    expect(daemonStore.daemon.projectsSupported).toBe(false)
-    expect(workspace.workspace.cwd).toBe('/home/u/proj')
-  })
+
 })
 
 describe('Sidebar component', () => {
   it('publishes whole recent pages, retaining known titles through a pending refresh', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
     const w = mount((await import('./Sidebar.vue')).default)
     const titles = () => w.findAll('[data-testid="history-title"]').map(item => item.text())
     const refresh = async () => {
@@ -1237,7 +1232,7 @@ describe('Sidebar component', () => {
 
   it('keeps expanded pages across chat switches and rejects replies from the previous connection', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
     const { connection } = await import('@/stores/connection')
     const w = mount((await import('./Sidebar.vue')).default)
     await vi.advanceTimersByTimeAsync(200)
@@ -1284,7 +1279,7 @@ describe('Sidebar component', () => {
 
   it('paginates recents by 20 without hiding a running session on a later page', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
     const w = mount((await import('./Sidebar.vue')).default)
     await vi.advanceTimersByTimeAsync(200)
     const params = { cwd: '/p', indexed: true, limit: 20 }
@@ -1450,8 +1445,8 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
     const w = await mountSidebar()
     const names = Array.from({ length: 14 }, (_, i) => 'S' + (i + 1))
-    env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working')] })
-    await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
+    env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working', { logicalId: 'id-S13', name: 'S13' })] })
+    await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
     await nextTick()
     const titles = () => w.findAll('[data-testid="history-title"]').map((r) => r.text())
     expect(titles()).toEqual(names.slice(0, 5))
@@ -1461,7 +1456,8 @@ describe('Sidebar component', () => {
     expect(button.text()).toBe('Show less')
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     // Viewing one adds no second RECENTS row: it is in ACTIVE.
-    env.sessions.openSession({ session: '', file: '/s/S12.jsonl', cwd: '/home/u/proj' })
+    env.sessions.openSession({ session: '', logicalId: 'id-S12', file: '/s/S12.jsonl', cwd: '/home/u/proj' })
+    expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'id-S12' })
     await nextTick()
     expect(titles()).toEqual(names)
     // Each section folds from its heading and remembers it.
@@ -1478,7 +1474,11 @@ describe('Sidebar component', () => {
     // A refresh replaces the loaded rows.
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(400)
-    await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
+    // The active tab still opening also looks up its title by logical ID.
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['id-S12'] })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/s/S12.jsonl', { name: 'S12', logicalId: 'id-S12' })] })
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, cwd: '/home/u/proj', limit: 20 })
+    await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
     // Both the background run and the viewed session stay in ACTIVE after leaving history.
@@ -1562,7 +1562,7 @@ describe('Sidebar component', () => {
   })
 
   it('draws one ring per plugin meter and shows the details on tap', async () => {
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { features: ['pluginsV1'] })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { })
     const PluginFooter = (await import('./PluginFooter.vue')).default
     // No plugin contribution, no rings. The client never subscribes to raw usage.
     expect(env.sock().sent.some((f) => f.method === 'usage.plans')).toBe(false)
@@ -1630,7 +1630,7 @@ describe('Sidebar component', () => {
   })
 
   it('keeps minimal meters compact and supports delayed hover, pin, keyboard, and disabled details', async () => {
-    const env = await boot([], { features: ['pluginsV1'] })
+    const env = await boot([], { })
     const PluginFooter = (await import('./PluginFooter.vue')).default
     const w = mount(PluginFooter, { props: { max: 0 }, attachTo: document.body })
     vi.useFakeTimers()
@@ -1701,7 +1701,7 @@ describe('Sidebar component', () => {
   })
 
   it('shows plugin footer details only in the hover detail, one row each', async () => {
-    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { features: ['pluginsV1'] })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { })
     const PluginFooter = (await import('./PluginFooter.vue')).default
     const w = mount(PluginFooter, { attachTo: document.body })
     const reset = env.daemonStore.daemonNow() + 2 * 3_600_000
@@ -1750,15 +1750,6 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('ignores a plugin footer from a daemon without pluginsV1', async () => {
-    const env = await boot([], { pluginFooter: { title: 'T', meters: [{ label: 'A', percent: 50 }] } })
-    const PluginFooter = (await import('./PluginFooter.vue')).default
-    const w = mount(PluginFooter)
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'T', meters: [{ label: 'A', percent: 50 }] } })
-    await nextTick()
-    expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(false)
-    w.unmount()
-  })
 
   it('maps the remaining share onto the ring and its warning colors', () => {
     const c = 2 * Math.PI * RING_RADIUS
@@ -1770,8 +1761,8 @@ describe('Sidebar component', () => {
     expect(ringDash(Number.NaN).offset).toBeCloseTo(c, 10)
   })
 
-  it('keeps composer rows free of both legacy plans and todos extension views', async () => {
-    const env = await boot([], { features: ['pluginsV1'], planPlacement: 'floating' })
+  it('keeps composer rows free of todos extension views', async () => {
+    const env = await boot()
     const { install } = await import('./index')
     install()
     const { loadPref, savePref } = await import('@/stores/prefs')
@@ -1787,11 +1778,10 @@ describe('Sidebar component', () => {
     const Region = (await import('@/ui/Region.vue')).default
     const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
     const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
-    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, [], { plan: steps }))
+    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, []))
     const bottom = mount(Region, { props: { id: 'composer.above' } })
     expect(bottom.text()).toBe('noticehandoffworking')
 
-    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
     tab.snapshot = snapshot('a', 2, [], {
       extensions: [{ key: 'tasks', renderer: 'todos', revision: 1, data: { steps } }],
     })
@@ -1804,7 +1794,7 @@ describe('Sidebar component', () => {
 
   it('appends new sidebar registrations after the divider and keeps offline positions', async () => {
     const widget = (id: string) => ({ kind: 'sidebar' as const, id, title: id })
-    const env = await boot([], { features: ['pluginsV1'], pluginWidgets: [widget('notes.z')] })
+    const env = await boot([], { pluginWidgets: [widget('notes.z')] })
     const { sections, moveSection, normalizeOrder } = await import('./sections')
     const ids = () => sections.value.map(row => row.id)
     expect(ids()).toEqual(['active', 'recent', 'divider', 'sidebar:notes.z'])
@@ -1822,12 +1812,13 @@ describe('Sidebar component', () => {
     expect(ids()).toEqual(['sidebar:notes.z', 'active', 'divider', 'recent', 'sidebar:notes.a', 'sidebar:notes.b'])
     const { loadPref } = await import('@/stores/prefs')
     expect(loadPref('sidebar.sectionOrder', [])).toEqual(ids())
-    expect(normalizeOrder(['recent', 'todo', 'active', 'recent'])).toEqual(['recent', 'divider', 'sidebar:todo.tasks', 'active'])
+    expect(normalizeOrder(['recent', 'todo', 'active', 'recent'])).toEqual(['recent', 'divider', 'active'])
+    expect(normalizeOrder(['recent', 'sidebar:todo.tasks', 'active'])).toEqual(['recent', 'divider', 'sidebar:todo.tasks', 'active'])
     expect(normalizeOrder(null)).toEqual(['active', 'recent', 'divider'])
   })
 
   it('shows plugin sidebar items as plain text and follows full replacements', async () => {
-    const env = await boot([], { features: ['pluginsV1'], pluginSidebar: [{ id: 'notes.note', title: 'Pinned\nnote', text: 'buy milk' }] })
+    const env = await boot([], { pluginSidebar: [{ id: 'notes.note', title: 'Pinned\nnote', text: 'buy milk' }] })
     const PluginPanel = (await import('./PluginPanel.vue')).default
     const w = mount(PluginPanel, { attachTo: document.body })
     await nextTick()
@@ -1867,7 +1858,7 @@ describe('Sidebar component', () => {
     const connection = await import('@/stores/connection')
     connection.retryNow()
     env.sock().open()
-    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ features: ['pluginsV1'], pluginSidebar: [{ id: 'c.y', title: 'C', text: 'fresh' }] }))
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ pluginSidebar: [{ id: 'c.y', title: 'C', text: 'fresh' }] }))
     await flush()
     expect(titles()).toEqual(['C'])
     connection.disconnect()
@@ -1876,15 +1867,7 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('ignores plugin sidebar items from a daemon without pluginsV1', async () => {
-    const env = await boot([], { pluginSidebar: [{ id: 'notes.note', title: 'Pinned', text: 'x' }] })
-    const PluginPanel = (await import('./PluginPanel.vue')).default
-    const w = mount(PluginPanel)
-    env.sock().event('plugins.sidebarChanged', { items: [{ id: 'a.x', title: 'A', text: 'x' }] })
-    await nextTick()
-    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
-    w.unmount()
-  })
+
 })
 
 async function bootLoading(holdLive = false) {
@@ -1964,7 +1947,7 @@ describe('sidebar footer', () => {
   it('shows the short name inside each ring and a +N ring for the rest', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
     const PluginFooter = (await import('./PluginFooter.vue')).default
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['pluginsV1'], pluginFooter: { title: 'Plan usage', meters: [
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'Plan usage', meters: [
       { label: 'Codex', short: 'Cx', percent: 50 },
       { label: 'Claude', short: 'Cl', percent: 40 },
       { label: 'Opus', short: 'Op', percent: 30 },

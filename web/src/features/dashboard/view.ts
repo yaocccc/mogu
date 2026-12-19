@@ -1,11 +1,12 @@
 import { computed, ref } from 'vue'
 import type { ActivityWindow, PluginCard, PluginMeterCard } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { daemon, daemonNow } from '@/stores/daemon'
+
 import { cardContent } from '../plugins/cards'
 import { isBuiltin, visibleWidgets, type BuiltinId } from './layout'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { daemonNow } from '@/stores/daemon'
 import { dash } from './state'
 import { statsOf, validWindow } from './calendar'
 
@@ -57,7 +58,7 @@ export const displayWidgets = computed(() => {
   if (Array.isArray(cards)) for (const card of cards) {
     if (!card || typeof card.id !== 'string' || typeof card.title !== 'string' || typeof card.text !== 'string') continue
     const id = `card:${card.id}` as const
-    const progress = cardContent(card, daemon.info)?.progress
+    const progress = cardContent(card)?.progress
     byId.set(id, { kind: 'card', id, card, progress })
   }
   for (const card of meterCards.value) {
@@ -77,7 +78,7 @@ export const displayWidgets = computed(() => {
 
 export const disconnected = computed(() => connection.state !== 'open')
 export const failed = computed(() => !!dash.off || !!dash.data?.failed)
-export const unsupported = computed(() => dash.off === 'unsupported')
+
 /** Waiting for the daemon's first (or a loading) snapshot. */
 export const waiting = computed(() => !disconnected.value && dash.active && !failed.value && (!dash.data || !!dash.data.loading))
 export const activityWindow = computed<ActivityWindow | null>(() => {
@@ -95,6 +96,6 @@ export function missingText(): string {
   if (waiting.value) return t('Loading history…', '正在加载历史…')
   if (staleDay.value) return t("Today's statistics will appear after the history scan", '历史扫描完成后显示今日统计')
   if (disconnected.value) return t('Daemon disconnected', '与 daemon 断开')
-  if (unsupported.value) return t('This daemon has no history statistics', '此 daemon 不提供历史统计')
+
   return t('History unavailable', '历史不可用')
 }

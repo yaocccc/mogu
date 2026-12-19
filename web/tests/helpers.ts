@@ -84,12 +84,7 @@ export function startTestDaemon(connection: typeof import('@/stores/connection')
 }
 
 export async function connectTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>) {
-  const ready = startTestDaemon(connection, sock, over)
-  await flush()
-  const enable = sock().request(Methods.ClientEnableFeatures)
-  if (enable) sock().reply(enable.id!, enable.params)
-  await ready
-  await flush()
+  return startTestDaemon(connection, sock, over)
 }
 
 /** Fresh, installed page stores (daemon, workspace, sessions) on scripted sockets, not yet connected. */
@@ -165,7 +160,8 @@ export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
 export function info(over: Record<string, unknown> = {}) {
   return {
     version: '0.1.0',
-    protocol: 1,
+    protocol: 2,
+    features: [],
     pid: 100,
     hostname: 'host',
     home: '/home/u',

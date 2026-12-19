@@ -137,9 +137,6 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	h.source, h.snapshot.Meta.Source = "second", "second"
 	h.availability, h.snapshot.Meta.Availability = "available", "available"
 	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
-	for p := range h.subs {
-		p.logical.Store(true)
-	}
 	d := new(contextRouteReader)
 	row, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
@@ -150,9 +147,9 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &got))
 	require.That(t, got.Recorded != nil && len(got.Recorded.Tools) == 1 && got.Recorded.Tools[0].Name == "list" && !bytes.Contains(raw, []byte("private")))
 	got.Recorded = nil
-	legacy, err := json.Marshal(got)
+	sessionOnly, err := json.Marshal(got)
 	require.NoError(t, err)
-	require.That(t, bytes.Equal(read(plugin.SnapshotSession, "", nil), legacy))
+	require.That(t, bytes.Equal(read(plugin.SnapshotSession, "", nil), sessionOnly))
 	read(plugin.SnapshotContext, "unavailable", func() { h.routeContext = nil })
 	h.routeContext = row.RouteContext
 	require.That(t, d.reads == 1)

@@ -23,8 +23,7 @@ const (
 	childPollEvery = 500 * time.Millisecond
 
 	// Fallback reasons besides the proto.WorkerTranscript* values.
-	childOldDaemon = "old_daemon"
-	childUnknown   = "not_found" // the daemon does not know this task's recording
+	childUnknown = "not_found" // the daemon does not know this task's recording
 )
 
 type childPollMsg struct{ gen uint64 }
@@ -244,8 +243,6 @@ func (m *Model) childFailed(r request, e *proto.Error) {
 	}
 	reason := e.Reason
 	switch {
-	case e.Code == proto.CodeUnknownMethod:
-		reason = childOldDaemon
 	case e.Code == proto.CodeNotFound:
 		reason = childUnknown
 	case reason == "":
@@ -265,7 +262,6 @@ var childReasons = map[string]text{
 	proto.WorkerTranscriptMissing:     {"The recording file is missing or was cleaned up", "记录文件不存在或已清理"},
 	proto.WorkerTranscriptDenied:      {"No permission to read the recording", "无权读取会话记录"},
 	proto.WorkerTranscriptInvalid:     {"The recording is invalid", "会话记录格式无效"},
-	childOldDaemon:                    {"This daemon cannot read session recordings", "当前 daemon 不支持读取会话记录"},
 	childUnknown:                      {"The session no longer lists this recording", "会话中找不到该记录"},
 }
 

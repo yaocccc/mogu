@@ -66,10 +66,17 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 		{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
 		{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
 	}
+	require.That(t, len(draft.Routes) == len(models) && draft.DefaultRoute != "" && draft.DefaultRoute == draft.Routes[0].RouteID, draft.Routes)
+	for i, route := range draft.Routes {
+		require.That(t, route.Available && route.Provider == models[i].Provider && route.Model == models[i].ID &&
+			reflect.DeepEqual(route.Thinking, models[i].Levels), route)
+	}
 	want := proto.ModelsPreviewResult{
-		Current:  models[0].ModelInfo,
-		Thinking: "high",
-		Models:   models,
+		Routes:       draft.Routes,
+		DefaultRoute: draft.DefaultRoute,
+		Current:      models[0].ModelInfo,
+		Thinking:     "high",
+		Models:       models,
 		// The whole local catalog, for the all-models view.
 		Available: append(models, proto.ModelPreview{ModelInfo: view.ModelInfo{ID: "unscoped", Provider: "other"}}),
 	}
@@ -91,12 +98,12 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	}
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 	require.NoError(t, os.WriteFile(file, body, 0600))
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	hist := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file})
 	other := models[1].ModelInfo
 	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], models[1]) {
 		t.Fatalf("history preview: %s", stringify(hist))
 	}
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	cold := a.snapshot(opened.Session.Session)
 	require.Thatf(t, cold.Meta.Model == other && cold.Meta.Thinking == "minimal" && cold.Meta.Stats.ContextWindow == 2000,
 		"cold view model: %+v %q", cold.Meta.Model, cold.Meta.Thinking)

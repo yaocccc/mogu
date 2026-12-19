@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func mustShowUsage(t *testing.T, m *Model, parts ...string) {
 func TestUsageSettingsFromTabs(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}, Hostname: "buildbox"})
+	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
 	off := proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}
 	on := proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{
 		{InstanceID: "east", Provider: "codex", Item: "weekly", Label: "Weekly", Enabled: true},
@@ -84,8 +85,10 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	mustShowUsage(t, m, "▎ Track quota On", "west · Weekly On")
+	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	press(t, m, key(tea.KeyRight), key(tea.KeyRight))
-	mustContain(t, m, "Update mogud to manage plugins")
+	expect(t, d, proto.MethodPluginsList, nil)
+	mustContain(t, m, "No plugins found")
 	mustNotContain(t, m, "Dashboard · QUOTA")
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	noQueuedRequest(t, d)
@@ -94,7 +97,7 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 func TestUsageSettingsSourceDisappears(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}, Hostname: "buildbox"})
+	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
 	snapshot := proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{
 		{InstanceID: "east", Provider: "codex", Item: "week", Label: "Weekly", Enabled: true},
 	}}
@@ -127,7 +130,7 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 func TestUsageSettingsNarrowWindows(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}, Hostname: "box"})
+	m.setInfo(proto.DaemonInfo{Hostname: "box"})
 	v := proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{
 		{InstanceID: "codex", Provider: "openai-codex", Item: "codex.primary", Label: "codex-codex-5h", Enabled: true},
 		{InstanceID: "codex", Provider: "openai-codex", Item: "codex.secondary", Label: "codex-codex-7d", Enabled: true},
@@ -146,7 +149,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 		t.Run(host, func(t *testing.T) {
 			m, d := wideFixture(t)
 			m.setLanguage(i18n.English)
-			m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}, Hostname: host})
+			m.setInfo(proto.DaemonInfo{Hostname: host})
 			v := proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{
 				{InstanceID: "east", Provider: "codex", Item: "week", Label: "Weekly", Enabled: true},
 			}}
@@ -187,8 +190,8 @@ func TestUsageSettingsTarget(t *testing.T) {
 
 func TestUsageSettingsDashboardDraft(t *testing.T) {
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}, PluginWidgets: []proto.PluginWidget{}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}, {ID: "meter:planUsage", Hidden: true}, {ID: "meter:build"}}.Normalized()
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{}})
+	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}, {ID: "meter:quota", Hidden: true}, {ID: "meter:build"}}.Normalized()
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) {
 		return proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil
 	})
@@ -200,7 +203,7 @@ func TestUsageSettingsDashboardDraft(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	mustShowUsage(t, m, "▎ 首页显示额度 显示")
 	got, _ := config.ReadPreferences().DashboardPrefs()
-	require.That(t, got.Enabled("today") && got.Enabled("meter:quota") && !got.Enabled("meter:planUsage") && got[2].ID == "meter:quota", got)
+	require.That(t, got.Enabled("today") && got.Enabled("meter:quota") && got[1].ID == "meter:quota" && got[2].ID == "meter:build", got)
 	press(t, m, key(tea.KeyLeft), key('s', tea.ModCtrl))
 	got, _ = config.ReadPreferences().DashboardPrefs()
 	require.That(t, !got.Enabled("today") && got.Enabled("meter:quota") && got.Enabled("meter:build"), got)
@@ -209,7 +212,7 @@ func TestUsageSettingsDashboardDraft(t *testing.T) {
 
 func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}})
+	m.setInfo(proto.DaemonInfo{})
 	v := proto.UsageSettings{Enabled: true}
 	for i := range 20 {
 		v.Sources = append(v.Sources, proto.UsageSource{InstanceID: "pi" + itoa(i), Label: "周额", Provider: "p", Item: "week", Enabled: true})
@@ -241,7 +244,7 @@ func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 
 func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeatureUsageSettings}})
+	m.setInfo(proto.DaemonInfo{})
 	v := proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return v, nil })
 	d.on(proto.MethodUsageSetEnabled, func(proto.Frame) (any, *proto.Error) {
@@ -287,22 +290,131 @@ func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestUsageSettingsLegacyDaemon(t *testing.T) {
+func TestUsageSettingsSourceIdentity(t *testing.T) {
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})
-	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.PluginList{Plugins: []proto.PluginInfo{{ID: "quota", Available: true, Usage: true}}}, nil
+	m.setLanguage(i18n.English)
+	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
+	sources := []proto.UsageSource{
+		{InstanceID: "pi", Provider: "codex", Item: "codex", Label: "pi-codex", Enabled: true},
+		{InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "pi-claude", Enabled: true},
+		{InstanceID: "pi", Provider: "anthropic", Item: "fable", Label: "pi-fable"},
+		{InstanceID: "codex", Provider: "codex", Item: "codex", Label: "codex-codex", Enabled: true},
+	}
+	settings := proto.UsageSettings{Available: true, Enabled: true, Sources: slices.Clone(sources)}
+	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return settings, nil })
+	d.on(proto.MethodUsageSetSource, func(f proto.Frame) (any, *proto.Error) {
+		v, _ := decode[proto.UsageSetSourceParams](f.Params)
+		for i, s := range settings.Sources {
+			if s.InstanceID == v.InstanceID && s.Provider == v.Provider && s.Item == v.Item {
+				settings.Sources[i].Enabled = v.Enabled
+			}
+		}
+		return settings, nil
 	})
-	openSetting(t, m)
-	mustNotContain(t, m, "额度")
-	press(t, m, key(tea.KeyLeft), key(tea.KeyLeft), key(tea.KeyEnter))
-	expectUsageRequest(t, d, "plugins.list", `{}`)
-	mustContain(t, m, "插件开关", "首页 · QUOTA")
-	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
-	typeText(t, m, "/setting quota")
-	press(t, m, key(tea.KeyEnter))
-	expectUsageRequest(t, d, "plugins.list", `{}`)
-	mustContain(t, m, "quota", "首页 · QUOTA")
+	drain(t, m, m.openSettings("quota"))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	p := m.top()
+	_, preview := m.renderPopup(p, 100, 24)
+	drain(t, m, m.popupClick(p, preview, preview.optionLeft, preview.optionY+3))
+	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`)
+	rows, g := m.renderPopup(p, 100, 24)
+	require.That(t, g.rows == 6 && len(p.options) == 6, g, p.options)
+	for i, state := range []string{"On", "Off", "Off", "On"} {
+		row := ansi.Cut(ansi.Strip(rows[g.optionY+2+i]), g.optionLeft, g.optionRight)
+		require.That(t, slices.Equal(strings.Fields(strings.TrimPrefix(row, "▎")), []string{sources[i].Label, state}), row)
+	}
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
+	mustContain(t, m, "This TUI only", "Show on Dashboard")
+	for range 3 {
+		hit := m.lay.popup
+		m.wheel(tea.Mouse{X: m.lay.mainX + hit.x + hit.optionLeft, Y: hit.y + hit.optionY, Button: tea.MouseWheelDown})
+	}
+	mustContain(t, m, "▎ pi-fable", "Quota source", "fable / pi / anthropic")
+	write := m.update(key(tea.KeyEnter))
+	mustContain(t, m, "Syncing")
+	press(t, m, key(tea.KeyEnter), key('r'))
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
+	noQueuedRequest(t, d)
+	drain(t, m, write)
+	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"fable","enabled":true}`)
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	o, _ := p.chosen()
+	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[3].detail == "Off" && m.opts.Dashboard.Enabled("meter:quota"), p.options)
+	noQueuedRequest(t, d)
+
+	// Reorder sources, rename the selected row and change its state.
+	// A matching item on a different provider or instance must not steal focus.
+	_, stale := m.renderPopup(p, 100, 24)
+	moved := sources[2]
+	moved.Label = "\x1b[31mrenamed\x1b[0m"
+	a, b := moved, moved
+	a.InstanceID, b.Provider = "elsewhere", "other"
+	updated := proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{a, b, sources[1], moved}}
+	d.on(proto.MethodUsageSettings, fixedReply(updated, nil))
+	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	o, _ = p.chosen()
+	require.That(t, o.data == moved && o.label == "pi · renamed" && o.detail == "Off", o)
+	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+4))
+	noQueuedRequest(t, d)
+}
+
+func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setInfo(proto.DaemonInfo{Hostname: "box"})
+	v := proto.UsageSettings{Available: true, Enabled: true}
+	for i := range 15 {
+		v.Sources = append(v.Sources, proto.UsageSource{
+			InstanceID: "remote", Provider: "provider", Item: itoa(i), Label: "remote-" + itoa(i), Enabled: true,
+		})
+	}
+	d.on(proto.MethodUsageSettings, fixedReply(v, nil))
+	d.on(proto.MethodUsageSetSource, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeBusy, Message: "secret"}
+	})
+	drain(t, m, m.openSettings("quota"))
+	press(t, m, key(tea.KeyUp))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	p := m.top()
+	for _, size := range [][2]int{{100, 24}, {70, 12}, {38, 16}, {32, 9}} {
+		rows, g := m.renderPopup(p, size[0], size[1])
+		for _, row := range rows {
+			require.That(t, ansi.StringWidth(row) == g.w, size, row)
+		}
+		last := ansi.Strip(rows[g.optionY+g.rows-1])
+		require.That(t, g.first+g.rows == 17 && strings.Contains(last, "▎ remote-14") && strings.Contains(last, "开"), size, g, last)
+		require.That(t, strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "额度来源"), size, rows)
+	}
+	_, g := m.renderPopup(p, 32, 9)
+	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY+g.rows-1))
+	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"remote","provider":"provider","item":"14","enabled":false}`)
+	mustContain(t, m, "更改未确认")
+	mustNotContain(t, m, "secret")
+	press(t, m, key('r'))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	mustShowUsage(t, m, "box", "remote-0 开")
+	noQueuedRequest(t, d)
+}
+
+func TestUsageSettingsLocalPreferences(t *testing.T) {
+	m, d := wideFixture(t)
+	layout := config.DashboardLayout{{ID: "today", Hidden: true}, {ID: "meter:quota"}}.Normalized()
+	welcome := "hello"
+	m.opts.Dashboard, m.opts.DashboardWelcome = layout, &welcome
+	require.NoError(t, config.SaveDashboardPrefs(layout, &welcome))
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
+	drain(t, m, m.openSettings("quota"))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	press(t, m, key('r'))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	mustShowUsage(t, m, "首页显示额度 显示")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	mustContain(t, m, "仅本机 TUI", "隐藏")
+	require.That(t, !layout[1].Hidden, "previous layout was mutated")
+	got, title := config.ReadPreferences().DashboardPrefs()
+	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("today") && got[1].ID == "meter:quota", got)
+	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.top() == nil, "Esc did not close the quota group")
 	noQueuedRequest(t, d)
 }

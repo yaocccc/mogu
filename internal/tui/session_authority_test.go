@@ -18,7 +18,6 @@ import (
 func boundFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	t.Helper()
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, true
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 7}
@@ -80,7 +79,6 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 	}{{"project", false, false}, {"all", true, false}, {"hidden", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.logical = true
 			rows := func(ids ...string) []proto.SessionSummary {
 				var result []proto.SessionSummary
 				for _, id := range ids {
@@ -126,7 +124,6 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 
 func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Name: "Cold Codex"}
 	listed := func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil

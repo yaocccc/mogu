@@ -18,7 +18,7 @@ import ToolDetailView from '@/ui/ToolDetailView.vue'
 import ToolFrame from '@/ui/ToolFrame.vue'
 import { displayText } from './display'
 import { restoreFocus } from './views'
-import { supportsToolViews, toolParent, toolTargets, type ToolLinks } from './toolView'
+import { toolParent, toolTargets, type ToolLinks } from './toolView'
 import ToolViewPage from './ToolViewPage.vue'
 import DisplayBlocks from './DisplayBlocks.vue'
 import DisplayTimer from './DisplayTimer.vue'
@@ -39,14 +39,14 @@ const inline = computed(() => display.value.plugin === props.item.toolName && !d
 
 const links = computed<ToolLinks | undefined>(() => {
   const { tab, session, item } = props
-  if (!tab || props.readonly || !session || !item.id || !supportsToolViews()) return
+  if (!tab || props.readonly || !session || !item.id) return
   const targets = toolTargets(item)
   if (!targets) return
   return {
     targets,
     open(link, trigger) {
       const meta = tab.snapshot?.meta
-      if (!link.key || !link.action || targets.get(link.key) !== link.action.id || !supportsToolViews() ||
+      if (!link.key || !link.action || targets.get(link.key) !== link.action.id ||
           tab !== activeTab.value || connection.state !== 'open' || tab.phase !== 'ready' ||
           tab.session !== session || meta?.session !== session || toolParent(tab, item.id) !== toRaw(item)) return
       const current = ui.inspector[0]

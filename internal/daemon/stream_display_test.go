@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,8 +120,7 @@ func TestCodexContextBeforeHistoryReadback(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "op")
 	w, index, ctx := h.routes.writer, h.s.index, t.Context()
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	p.logical.Store(true)
-	h.subs = map[*peer]*transcriptWindow{p: nil}
+	h.subscribeTestPeer(p, proto.SessionRef{})
 	partial := func() bool {
 		t.Helper()
 		r := h.sessionRead(p, w.Source().Epoch)
@@ -218,7 +218,8 @@ func TestCodexWorkerStream(t *testing.T) {
 		require.That(t, it.ID == "call" && it.Role == "tool" && it.ToolName == "worker" && it.ToolID == "" && it.Running != done && it.HasResult == done, it)
 		require.That(t, string(it.Details) == details && string(it.Arguments) == string(d.Arguments), it)
 		if done {
-			summary, _ := h.windowItem(0, defaultHistoryBytes, &transcriptWindow{lazyToolDetails: true})
+			window := &transcriptWindow{budget: defaultHistoryBytes, lazyToolDetails: true}
+			summary, _ := h.windowItem(0, window.budget, window)
 			require.That(t, summary.ToolSummary && summary.ToolHint == "spawnAgent", summary)
 		}
 	}
@@ -364,21 +365,33 @@ func TestRouteAsyncQuestion(t *testing.T) {
 	h.beginRouteWork("a")
 	h.replayDisplay()
 	h.replayDisplay()
-	m := h.meta()
-	require.That(t, len(m.Dialogs) == 1 && len(h.withoutRouteDialogs(m).Dialogs) == 0 && m.Dialogs[0].BindingEpoch == 1 &&
+	h.publish()
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
+	other := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
+	snap := h.subscribeTestPeer(p, proto.SessionRef{})
+	m := snap.Meta
+	require.That(t, len(m.Dialogs) == 1 && m.Dialogs[0].BindingEpoch == 1 &&
 		m.Dialogs[0].Placeholder == questions.Payload(), m.Dialogs)
 	q := h.routes.questions[0]
 	answer, ok := q.answer(`{"answers":[{"answers":["B"],"completed":true},{"answers":["custom"],"completed":true}]}`)
 	require.That(t, ok && answer == "1. B\n2. custom", answer)
-	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	p.logical.Store(true)
-	p.routes.Store(true)
-	h.subs = map[*peer]*transcriptWindow{p: nil}
-	v := proto.DialogResponse{Dialog: q.view.ID, Cancelled: true}
-	h.answer(p, 1, v)
-	require.That(t, len(h.meta().Dialogs) == 1, "stale peer cancelled question")
-	v.BindingEpoch = &q.view.BindingEpoch
+	v := proto.DialogResponse{Dialog: m.Dialogs[0].ID, BindingEpoch: &m.Dialogs[0].BindingEpoch, Cancelled: true}
+	h.answer(other, 1, v)
+	var reply proto.Frame
+	require.That(t, len(other.out) == 1 && len(h.meta().Dialogs) == 1, "unsubscribed peer cancelled question")
+	require.NoError(t, json.Unmarshal((<-other.out).data, &reply))
+	require.That(t, reply.Error != nil && reply.Error.Reason == "subscription_required", reply)
+	observer := h.subscribeTestPeer(other, proto.SessionRef{MaxBytes: minHistoryBytes})
+	require.That(t, len(observer.Meta.Dialogs) == 1 && observer.Meta.Dialogs[0].ID == v.Dialog, observer.Meta.Dialogs)
+	h.answer(p, 1, proto.DialogResponse{Dialog: v.Dialog, Cancelled: true})
+	require.That(t, len(p.out) == 1 && len(h.meta().Dialogs) == 1, "stale peer cancelled question")
+	reply = proto.Frame{}
+	require.NoError(t, json.Unmarshal((<-p.out).data, &reply))
+	require.That(t, reply.Error != nil && reply.Error.Reason == "stale_binding", reply)
 	h.answer(p, 2, v)
+	require.That(t, len(other.out) == 1, "missing dismissal patch")
+	require.NoError(t, observer.Apply(receiveWindowPatch(t, other)))
+	require.That(t, len(observer.Meta.Dialogs) == 0, "observer retained dismissed question")
 	h.replayDisplay()
 	require.That(t, len(h.meta().Dialogs) == 0 && h.routes.sending == nil, "dismissed question reappeared or sent a message")
 }
@@ -389,8 +402,7 @@ func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
 	h.state.Items = []session.Item{{ID: "stable", Role: "assistant", Text: "history", MessageIndex: 1}}
 	h.routes.stableN = 1
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
-	h.subs = map[*peer]*transcriptWindow{p: nil}
-	var client proto.Snapshot
+	client := h.subscribeTestPeer(p, proto.SessionRef{})
 	check := func() proto.Patch {
 		t.Helper()
 		require.That(t, len(p.out) == 1, "expected one patch")

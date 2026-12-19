@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -39,7 +38,7 @@ func (h *handle) refreshToolProjection() bool {
 	}
 	h.display = toolProjection{registry: r}
 	for _, w := range h.subs {
-		if w != nil && w.toolDisplay && len(h.snapshot.Items) != 0 {
+		if w.toolDisplay && len(h.snapshot.Items) != 0 {
 			return true
 		}
 	}
@@ -71,24 +70,6 @@ func toolDisplayBytes(d *view.ToolDisplay) int {
 		return 0
 	}
 	return len(`,"display":`) + len(marshal(d))
-}
-
-func (h *handle) projectFull(items []view.Item) []view.Item {
-	if h.display.registry == nil {
-		return items
-	}
-	out := items
-	cloned := false
-	for i, item := range items {
-		d := h.toolDisplay(item)
-		if d != nil {
-			if !cloned {
-				out, cloned = slices.Clone(items), true
-			}
-			out[i].Display = d
-		}
-	}
-	return out
 }
 
 // Output blocks may depend on text even if all other native fields are

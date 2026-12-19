@@ -57,9 +57,7 @@ type popup struct {
 	resumeCwd, nextPage string
 	resumeBackend       string
 	resumeSources       []string // retained across scopes and refreshes
-	resumeScanned       []string // cursors in the current automatic scan
 	resumeRestart       bool
-	resumeLegacy        bool // daemon lacks indexed paging; filter loaded rows locally
 	resumeBusy          bool
 	resumeDirty         bool
 	resumePages         []sessionPage

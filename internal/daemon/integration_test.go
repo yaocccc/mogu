@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -75,6 +76,7 @@ func (f fixture) serve(t *testing.T, cfg daemon.Config) fixture {
 
 type wire struct {
 	t       testing.TB
+	agent   string
 	c       *websocket.Conn
 	next    uint64
 	events  []proto.Frame
@@ -92,7 +94,7 @@ func (f fixture) connect(t testing.TB) *wire {
 	require.NoError(t, err)
 	c.SetReadLimit(16 << 20)
 	t.Cleanup(func() { c.CloseNow() })
-	return &wire{t: t, c: c, replies: map[uint64]proto.Frame{}}
+	return &wire{t: t, agent: f.agent, c: c, replies: map[uint64]proto.Frame{}}
 }
 func (w *wire) send(method string, v any) uint64 {
 	w.t.Helper()
@@ -179,9 +181,71 @@ func (w *wire) fails(code, method string, params any) {
 	e := w.wait(w.send(method, params), nil)
 	require.Thatf(w.t, e != nil && e.Code == code, "%s: got %+v want %s", method, e, code)
 }
+
+// piDraft uses the public catalog, including the test's own models when
+// present. Do not start a writer or subscribe as a side effect of lookup.
+func (w *wire) piDraft() proto.SessionNewParams {
+	w.t.Helper()
+	require.That(w.t, filepath.IsAbs(w.agent), "missing fixture agent")
+	path := filepath.Join(w.agent, "models.json")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		require.NoError(w.t, os.MkdirAll(w.agent, 0700))
+		require.NoError(w.t, os.WriteFile(path, []byte(`{"providers":{"test":{"models":[{"id":"fixture-model","reasoning":true},{"id":"fixture-second","reasoning":true}]}}}`), 0600))
+	}
+	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
+	for _, row := range preview.Routes {
+		if row.Model == "fixture-model" && row.Available {
+			return proto.SessionNewParams{CreationID: rand.Text(), RouteID: row.RouteID}
+		}
+	}
+	w.t.Fatalf("missing fixture-model: %+v", preview.Routes)
+	return proto.SessionNewParams{}
+}
+
+func submitParams(i proto.SessionInfo, text string) proto.SubmitParams {
+	return proto.SubmitParams{OperationID: rand.Text(), Intent: "next", Text: text, Session: i.Session,
+		RouteID: i.SelectedRoute, ExpectedSelectionVersion: &i.SelectionVersion}
+}
+
+func (w *wire) turn(i proto.SessionInfo, text string) proto.OperationStatus {
+	w.t.Helper()
+	q := submitParams(i, text)
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
+	require.That(w.t, op.OperationID == q.OperationID && op.State == "accepted", op)
+	return op
+}
+
+// Subscribed callers can wait for the settlement that follows acceptance
+// before testing the next idle-only action.
+func (w *wire) waitPiTurn(op proto.OperationStatus) {
+	w.t.Helper()
+	require.That(w.t, op.State == "accepted", op)
+	for {
+		done := readWireEvent[proto.OperationStatus](w, proto.EventSessionOperationChanged)
+		if done.OperationID == op.OperationID {
+			require.That(w.t, done.State == "completed", done)
+			return
+		}
+	}
+}
+
+func (w *wire) secondPiRoute(i proto.SessionInfo) proto.SelectRouteParams {
+	w.t.Helper()
+	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
+	require.That(w.t, len(models.Models) == 2, models)
+	for _, r := range models.Routes {
+		if r.Available && r.Model == "fixture-second" {
+			require.That(w.t, slices.Contains(r.Thinking, "high"), r)
+			return proto.SelectRouteParams{Session: i.Session, RouteID: r.RouteID, Thinking: "high", ExpectedSelectionVersion: &i.SelectionVersion}
+		}
+	}
+	w.t.Fatalf("missing fixture-second: %+v", models.Routes)
+	return proto.SelectRouteParams{}
+}
+
 func (w *wire) create() proto.SessionInfo {
 	w.t.Helper()
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{})
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, w.piDraft())
 	require.Thatf(w.t, opened.Session.Phase == proto.PhaseLive, "new: %+v", opened)
 	return opened.Session
 }
@@ -221,7 +285,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	require.That(t, hasEvent(a.events, proto.EventSessionsLive) && hasEvent(b.events, proto.EventSessionsLive),
 		"open handles not broadcast to unfiltered connections")
 	a.events, b.events = nil, nil
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "fixture"}, nil)
+	a.waitPiTurn(a.turn(i, "fixture"))
 	for !hasEvent(a.events, proto.EventSessionsChanged) {
 		a.read()
 	}
@@ -246,7 +310,8 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	// Leave a prompt waiting inside Pi and answer via the same connection. The
 	// other subscriber sees the pending dialog and gets not_found for a late answer.
 	a.events = nil
-	promptID := a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/ask"})
+	ask := submitParams(i, "/ask")
+	promptID := a.send(proto.MethodSessionSubmit, ask)
 	for !strings.Contains(stringify(a.events), "fixture-dialog") {
 		a.read()
 	}
@@ -254,10 +319,13 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	require.That(t, wb.Meta.Status == proto.StatusWaiting && len(wb.Meta.Dialogs) == 1, wb.Meta)
 	a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 	yes := true
-	answer := proto.DialogResponse{Session: i.Session, Dialog: "fixture-dialog", Confirmed: &yes}
+	answer := proto.DialogResponse{Session: i.Session, Dialog: "fixture-dialog", BindingEpoch: &wb.Meta.Dialogs[0].BindingEpoch, Confirmed: &yes}
 	a.call(proto.MethodSessionDialog, answer, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionDialog, answer)
-	a.mustWait(promptID, nil)
+	var op proto.OperationStatus
+	a.mustWait(promptID, &op)
+	require.That(t, op.OperationID == ask.OperationID, op)
+	a.waitPiTurn(op)
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
 	a.events = nil
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
@@ -288,7 +356,7 @@ func blockOldSessionLocks(t *testing.T, home string) {
 	})
 }
 
-func TestLegacyRenameDuringPiStartup(t *testing.T) {
+func TestFileRenameDuringPiStartup(t *testing.T) {
 	// Hold the resumed Pi before its first reply, without racing a timer.
 	t.Setenv("MOGU_TEST_FAKE_PI", fixtureScript(t, fakeRPCScript))
 	bin := filepath.Join(t.TempDir(), "pi")
@@ -297,16 +365,20 @@ while [ -e "$MOGU_TEST_DIR/gate" ]; do sleep .01; done
 exec "$MOGU_TEST_FAKE_PI" "$@"
 `), 0700))
 	f := setupPi(t, 0, bin)
-	a, b := f.connect(t), f.connect(t) // neither negotiates logicalSessionsV1
-	i := saved(t, a)
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	a, b := f.connect(t), f.connect(t)
+	// A settled turn certifies the selection, so commands can resume Pi
+	// without a pending submit independently fencing the rename.
+	i := appliedPiSession(t, a)
+	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	gone(t, pidOf(t, i))
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	before, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	gate := filepath.Join(f.root, "gate")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
-	start := a.send(proto.MethodSessionModels, ref)
+	start := a.send(proto.MethodSessionCommands, ref)
 	b.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseStarting })
 	rename := proto.SessionsRenameParams{File: i.File, Name: "new name"}
 	b.fails(proto.CodeBusy, proto.MethodSessionsRename, rename)
@@ -330,21 +402,21 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	gone(t, p)
 	before := starts(t, f.root)
 	var opened, again proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &again)
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, &opened)
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, &again)
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	cold := a.snapshot(ref.Session)
 	require.That(t, again.Session.Session == ref.Session && cold.Meta.Phase == proto.PhaseCold && len(cold.Items) != 0 && before == starts(t, f.root),
 		"opening history spawned Pi or lost its transcript")
-	require.That(t, !cold.Meta.ReadOnly && cold.Meta.Owner == "" && !opened.Session.ReadOnly && opened.Session.Owner == "", cold.Meta)
-	models := callResult[proto.ModelsResult](a, proto.MethodSessionModels, ref)
-	require.That(t, len(models.Models) == 2, models)
+	require.That(t, !cold.Meta.ReadOnly && !opened.Session.ReadOnly, cold.Meta)
+	// session.models can serve a cold catalog; a routed turn opens Pi.
+	a.waitPiTurn(a.turn(opened.Session, "resume"))
 	live := a.snapshot(ref.Session).Meta
-	require.That(t, !live.ReadOnly && live.Owner == "" && live.Phase == proto.PhaseLive, live)
-	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: ref.Session, Provider: "test", ID: "fixture-second"}, nil)
-	levels := callResult[proto.ThinkingLevelsResult](a, proto.MethodSessionThinkingLevels, ref)
-	require.That(t, len(levels.Levels) != 0, levels)
-	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: ref.Session, Level: "high"}, nil)
+	require.That(t, !live.ReadOnly && live.Phase == proto.PhaseLive, live)
+	selection := a.secondPiRoute(live.SessionInfo)
+	result := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, selection)
+	live.SelectedRoute, live.SelectionVersion = selection.RouteID, result.SelectionVersion
+	a.waitPiTurn(a.turn(live.SessionInfo, "use the new settings"))
 	a.call(proto.MethodSessionCommands, ref, nil)
 	a.call(proto.MethodSessionCompact, proto.CompactParams{Session: ref.Session}, nil)
 	a.call(proto.MethodSessionAbort, ref, nil)

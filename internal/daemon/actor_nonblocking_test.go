@@ -39,7 +39,9 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 			break
 		}
 	}
-	behind := w.send(proto.MethodSessionModels, proto.SessionRef{Session: a.Session})
+	// The model catalog can be read cold. A submit needs a live Pi.
+	q := submitParams(a, "after close")
+	behind := w.send(proto.MethodSessionSubmit, q)
 	var other proto.Snapshot
 	w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), &other)
 	_, closed := w.replies[closing]
@@ -48,9 +50,12 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 	// The frame that arrived during the exit is served afterwards, in order,
 	// by a new Pi: closing a watched, saved session leaves it reopenable.
 	w.mustWait(closing, nil)
-	var models proto.ModelsResult
-	w.mustWait(behind, &models)
-	require.That(t, len(models.Models) > 0, "request behind the close was not served", models)
+	var op proto.OperationStatus
+	w.mustWait(behind, &op)
+	require.That(t, op.OperationID == q.OperationID && starts(t, f.root) == 3, "request behind the close was not served", op)
+	w.waitPiTurn(op)
+	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: a.Session})
+	require.That(t, len(models.Models) > 0, models)
 	require.That(t, w.snapshot(a.Session).Meta.Phase == proto.PhaseLive, "session did not restart for the waiting request")
 }
 
@@ -106,22 +111,24 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)
 	a, b := w.create(), w.create()
+	selection := w.secondPiRoute(a)
 	lockIndex(t, state)
 
-	// The setter fences its selection in the index before it reaches Pi, so
-	// it waits for the lock and then fails. Read the other session throughout.
-	writing := w.send(proto.MethodSessionSetModel, proto.SetModelParams{Session: a.Session, Provider: "test", ID: "fixture-second"})
+	// The selection must commit to the index, so it waits for the lock
+	// and then fails. Read the other session throughout.
+	writing := w.send(proto.MethodSessionSelectRoute, selection)
 	var slowest time.Duration
 	for done := false; !done; _, done = w.replies[writing] {
 		start := time.Now()
 		w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), nil)
 		slowest = max(slowest, time.Since(start))
 	}
-	require.That(t, w.wait(writing, nil) != nil, "the setter did not wait for the locked index")
+	err := w.wait(writing, nil)
+	require.That(t, err != nil && err.Code == proto.CodeBackend, "selection did not fail on the locked index", err)
 	require.Thatf(t, slowest < time.Second, "another session waited %v for an index write", slowest)
 }
 
-// The setter's own write to the index is made on its session's actor. While
+// The selection write to the index is made on its session's actor. While
 // it waits the actor takes nothing, so the next frame for that session used
 // to hold the dispatcher, and with it every later frame of the connection.
 func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
@@ -129,10 +136,13 @@ func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)
 	a, b := w.create(), w.create()
+	// Warm the directory first so the actor blocks on the write itself,
+	// not on an asynchronous catalog lookup that later requests could pass.
+	selection := w.secondPiRoute(a)
 	lockIndex(t, state)
 
 	behind := []uint64{
-		w.send(proto.MethodSessionSetModel, proto.SetModelParams{Session: a.Session, Provider: "test", ID: "fixture-second"}),
+		w.send(proto.MethodSessionSelectRoute, selection),
 		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
 		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
 	}
@@ -146,7 +156,8 @@ func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
 	require.Thatf(t, took < time.Second, "another session waited %v behind a blocked actor", took)
 
 	// The requests behind the write are answered once it gives up the lock.
-	require.That(t, w.wait(behind[0], nil) != nil, "the setter did not wait for the locked index")
+	err := w.wait(behind[0], nil)
+	require.That(t, err != nil && err.Code == proto.CodeBackend, "selection did not fail on the locked index", err)
 	w.mustWait(behind[1], nil)
 	w.mustWait(behind[2], nil)
 }

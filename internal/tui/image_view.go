@@ -4,7 +4,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"path"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,7 +64,7 @@ func (m *Model) canPreviewImage(x, y int, file bool) bool {
 	if _, _, ok := m.transcriptCell(x, y, true); !ok {
 		return false
 	}
-	return !file || m.conn != nil && m.cur.ready && m.cur.session != "" && slices.Contains(m.info.Features, proto.FeatureFilePreview)
+	return !file || m.conn != nil && m.cur.ready && m.cur.session != ""
 }
 
 func (m *Model) attachmentAt(x, y int) (render.ImageLink, bool) {

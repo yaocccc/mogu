@@ -175,7 +175,7 @@ func TestToolDisplaySubscriptionAndSettings(t *testing.T) {
 	ref := windowSubscription("fixture")
 	require.That(t, ref.ToolDisplay && ref.LazyToolDetails && ref.MaxBytes > 0, "subscription did not opt in")
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings, proto.FeatureToolDisplay}})
+	m.setInfo(proto.DaemonInfo{})
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Active: true, Available: true, ToolViews: []string{"pi:review", "codex:other"}, ToolViewRPCs: []string{"worker.transcript"}}}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	openSetting(t, m)

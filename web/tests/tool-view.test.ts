@@ -6,7 +6,7 @@ import { install as plugins } from '@/features/plugins'
 import { install as tools } from '@/features/tools'
 import { install as subsession } from '@/features/subsession'
 import ToolRow from '@/features/transcript/ToolRow.vue'
-import { FeatureToolViews, Methods, type DisplayBlock, type Item, type ToolViewResult } from '@/protocol/types'
+import { Methods, type DisplayBlock, type Item, type ToolViewResult } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
@@ -33,9 +33,9 @@ const result = (text: string, blocks: DisplayBlock[] = []): ToolViewResult => ({
   open: { container: 'inspector', title: 'Task page', blocks: [{ kind: 'text', text }, ...blocks] },
 })
 const named = (target = 'grant', session = 's') => [Methods.SessionToolView, { session, bindingEpoch: 0, item: 'parent', target }]
-function setup(source = item(list(row())), features = [FeatureToolViews]) {
+function setup(source = item(list(row()))) {
   const call = vi.spyOn(transport, 'call').mockRejectedValue(new Error('unexpected request'))
-  daemon.info = info({ features })
+  daemon.info = info({})
   transport.connection.state = 'open'
   const snap = (entry: Item, session = 's', bindingEpoch = 0) => markRaw(snapshot(session, 2, [entry], { logicalId: 'L', bindingEpoch }))
   sessions.tabs = [{ id: 't', session: 's', logicalId: 'L', phase: 'ready', snapshot: snap(source) } as Tab]
@@ -83,15 +83,16 @@ it('supports a keyed button on sealed history, with no implicit transcript or it
   } finally { stop() }
 })
 
-it.each(['legacy', 'missing key', 'duplicate key', 'duplicate target', 'old action'])('leaves %s inert', async kind => {
+it.each(['read-only view', 'missing key', 'duplicate key', 'duplicate target', 'old action'])('leaves %s inert', async kind => {
   const source = item(list(row()))
   const rows = source.display!.blocks![0].rows!
   if (kind === 'missing key') delete rows[0].key
   if (kind === 'duplicate key') rows.push(row('0', 'other'))
   if (kind === 'duplicate target') rows.push(row('1'))
   if (kind === 'old action') { delete rows[0].action; rows[0].open = { kind: 'subsession', task: 0 } }
-  const { card, call, stop } = setup(source, kind === 'legacy' ? [] : undefined)
+  const { card, call, stop } = setup(source)
   try {
+    if (kind === 'read-only view') await card.setProps({ readonly: true })
     expect(card.get('li').text()).toContain('Task 0')
     expect(card.find('li button').exists()).toBe(false)
     await card.get('li').trigger('click')
@@ -419,11 +420,10 @@ it('waits for real logical reopen and resubscription before reading a rotated gr
   daemonStore.installDaemonStore()
   store.installSessionStore()
   const { sock } = scriptedSockets(connection.setSocketFactory)
-  const features = ['logicalSessionsV1', 'modelRoutesV1', 'toolDisplayV1', FeatureToolViews]
-  await connectTestDaemon(connection, sock, { features })
-  expect(daemonStore.daemon.info?.features).toContain(FeatureToolViews)
-  expect(sock().request(Methods.ClientEnableFeatures)?.params).toEqual({ features: ['logicalSessionsV1', 'modelRoutesV1'] })
-  const { pending, reply } = trackRequests(sock)
+  await connectTestDaemon(connection, sock, {})
+  expect(daemonStore.daemon.info?.features).toEqual([])
+  expect(sock().request(Methods.ClientEnableFeatures)).toBeUndefined()
+  const { reply } = trackRequests(sock)
   const tab = store.openSession({ session: 's', logicalId: 'L' })!
   const sub = (id: string) => reply(Methods.SessionSubscribe, snapshot('s', 1, [item(list(row('0', id)))], { logicalId: 'L' }))
   await sub('grant')
@@ -438,8 +438,8 @@ it('waits for real logical reopen and resubscription before reading a rotated gr
     sock().drop()
     await vi.advanceTimersByTimeAsync(500)
     sock().open()
-    await reply(Methods.DaemonInfo, info({ features, startedAt: 2000 }))
-    await reply(Methods.ClientEnableFeatures, pending(Methods.ClientEnableFeatures)!.params)
+    await reply(Methods.DaemonInfo, info({ startedAt: 2000 }))
+
     await reply(Methods.SessionOpen, { session: { logicalId: 'L', session: 's' } })
     expect(frame.find('[data-testid="tool-transcript"]').exists()).toBe(false)
     expect(reads()).toEqual([])

@@ -43,8 +43,8 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 	// Unknown slash text goes to Pi verbatim.
 	typeText(t, m, "/review src please")
 	press(t, m, key(tea.KeyEnter))
-	var p proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &p)
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Text == "/review src please", p)
 	// Esc dismisses until the text changes.
 	typeText(t, m, "/he")

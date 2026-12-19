@@ -159,15 +159,15 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
+		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.nativeMutationPending || h.client != nil {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
 		w, epoch := h.routes.writer, h.routes.epoch
-		h.routes.legacySetting = true // submit admission fence, independent of the close generation
+		h.routes.nativeMutationPending = true // submit admission fence, independent of the close generation
 		h.routes.transition.Store(true)
 		finish := func(err error) {
-			h.routes.legacySetting = false
+			h.routes.nativeMutationPending = false
 			h.routes.transition.Store(false)
 			if err == nil {
 				if h.routes.epoch != epoch || h.routes.writer != nil || h.retired {

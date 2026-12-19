@@ -36,7 +36,7 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	// A session closed by the daemon closes its tab; unsent typing would
 	// have been kept as a draft.
 	t1.editor.SetValue("")
-	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "a"}))
+	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "a", Reason: "deleted"}))
 	require.That(t, m.sid() == "b" && m.current().editor.Value() == "beta" && m.byHandle("a") == nil, "close broke other tab")
 }
 
@@ -79,12 +79,12 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	require.That(t, tb.sending, "not marked as sending")
 	tb.editor.SetValue("edited while sending")
 	drain(t, m, cmd)
-	var p proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &p)
-	require.Thatf(t, p.Behavior == proto.BehaviorSteer && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.Thatf(t, p.Intent == "steer" && p.OperationID != "" && p.LocalRoute && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
 	press(t, m, key(tea.KeyEnter, tea.ModAlt))
-	expect(t, d, proto.MethodSessionPrompt, &p)
-	require.That(t, p.Behavior == proto.BehaviorFollowUp && tb.editor.Value() == "", p)
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Intent == "followUp" && tb.editor.Value() == "", p)
 	press(t, m, key(tea.KeyEscape))
 	expect(t, d, proto.MethodSessionAbort, nil)
 }
@@ -101,18 +101,18 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnknown, Message: "outcome unknown"}
 	})
 	tb.editor.SetValue("draft")
 	cmd := m.update(key(tea.KeyEnter))
 	tb.editor.SetValue("newer")
 	drain(t, m, cmd)
-	expect(t, d, proto.MethodSessionPrompt, nil)
+	expect(t, d, proto.MethodSessionSubmit, nil)
 	noRequest(t, d)
 	require.Thatf(t, !tb.sending && tb.echo == nil && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
 	mustContain(t, m, "结果未知", "未自动重发")
-	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
 	})
 	tb.editor.SetValue("again")
@@ -123,20 +123,24 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 func TestReadOnlyAndFailedSessions(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly = true })
 	tb.editor.SetValue("x")
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
 	require.That(t, tb.editor.Value() == "x", "read-only send cleared draft")
-	mustContain(t, m, "只读", "PID 42")
+	mustContain(t, m, "只读", "草稿已保留")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.ReadOnly, meta.Phase, meta.Error, meta.Busy = false, proto.PhaseFailed, "pi exited 7", false
 	})
-	mustContain(t, m, "pi exited 7", "发送消息以重试")
+	mustContain(t, m, "pi exited 7", "stream")
+	// With no transcript the backend error includes the delivery warning.
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1, Items: &proto.ItemsPatch{Start: 0}}))
+	mustContain(t, m, "pi exited 7", "发送前请核对送达状态和所选路由")
 }
 
 func TestFailedNewSessionShowsError(t *testing.T) {
 	m, d := modelFixture(t)
+	seedDraft(m)
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBackend, Message: "pi missing"}
 	})
@@ -153,12 +157,18 @@ func TestFailedNewSessionShowsError(t *testing.T) {
 	require.That(t, m.sid() == "" && m.byHandle("x") == nil, "adopted a handle from the broadcast")
 }
 
-func TestReconnectReattachesTabsAndRestartReopensByFile(t *testing.T) {
+func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	drain(t, m, m.newDraft())
 	m.cur.editor.SetValue("draft text")
+	// A display path does not make this handle durable across restarts.
+	drain(t, m, m.openRecent(recentTarget{session: "temp", file: "/sessions/temp.jsonl"}))
+	volatile := m.cur
+	volatile.editor.SetValue("volatile draft")
+	require.That(t, volatile.ready && volatile.logicalID == "" && volatile.file != "")
+	expect(t, d, proto.MethodSessionSubscribe, nil)
 	drain(t, m, focusTab(m, "b"))
 	m.current().editor.SetValue("keep")
 	order := func() []int {
@@ -181,6 +191,11 @@ func TestReconnectReattachesTabsAndRestartReopensByFile(t *testing.T) {
 		for {
 			select {
 			case f := <-d.requests:
+				if f.Method == proto.MethodSessionOpen {
+					var p proto.SessionOpenParams
+					require.NoError(t, json.Unmarshal(f.Params, &p))
+					require.That(t, p.File == "" && (p.LogicalID == "a" || p.LogicalID == "b"), p)
+				}
 				seen[f.Method]++
 				continue
 			case <-time.After(50 * time.Millisecond):
@@ -188,19 +203,21 @@ func TestReconnectReattachesTabsAndRestartReopensByFile(t *testing.T) {
 			return seen
 		}
 	}
-	// Same daemon: the handles are still valid; resubscribe both.
+	// Resolve both logical bindings even if the daemon stayed up.
 	seen := reconnect(proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"})
-	require.That(t, seen[proto.MethodSessionSubscribe] == 2 && seen[proto.MethodSessionOpen] == 0, seen)
+	require.That(t, seen[proto.MethodSessionSubscribe] == 3 && seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionNew] == 0, seen)
+	require.That(t, volatile.session == "temp" && volatile.ready && volatile.editor.Value() == "volatile draft")
 	require.That(t, m.sid() == "b" && m.current().ready && m.current().editor.Value() == "keep" && slices.Equal(order(), before), "focus, draft or order lost")
-	// A restarted daemon: tabs with a file are reopened by it, in order,
+	// A restarted daemon: tabs are reopened by logical ID, in order,
 	// keeping focus and typing; the draft stays a draft.
 	retry = m.update(wireMsg{gen: m.generation, closed: true})
 	seen = reconnect(proto.DaemonInfo{PID: 8, StartedAt: 2, Home: "/home/u"})
-	require.That(t, seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionNew] == 0, seen)
+	require.That(t, seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionSubscribe] == 2 && seen[proto.MethodSessionNew] == 0, seen)
+	require.That(t, volatile.draftOnly() && volatile.editor.Value() == "volatile draft" && !volatile.ready)
 	require.That(t, m.sid() == "b" && m.current().editor.Value() == "keep" && slices.Equal(order(), before) && m.tabs[2].editor.Value() == "draft text" && m.tabs[2].session == "", "restart lost tabs, focus or typing")
 }
 
-func TestReclaimedHandleIsReopenedByFile(t *testing.T) {
+func TestReclaimedHandleIsReopenedByLogicalID(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("typing")
@@ -211,16 +228,47 @@ func TestReclaimedHandleIsReopenedByFile(t *testing.T) {
 		if ref.Session == "a" {
 			return nil, &proto.Error{Code: proto.CodeNotFound, Message: "unknown session"}
 		}
-		return snapshot(ref.Session), nil
+		s := snapshot(ref.Session)
+		s.Meta.LogicalID, s.Meta.File = "a", "/sessions/moved.jsonl"
+		return s, nil
 	})
 	d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionOpened{Session: proto.SessionInfo{Session: "a2", File: "/sessions/a.jsonl", Cwd: "/project"}}, nil
+		return proto.SessionOpened{Session: proto.SessionInfo{Session: "a2", LogicalID: "a", File: "/sessions/moved.jsonl", Cwd: "/project"}}, nil
 	})
 	drain(t, m, m.subscribe(tb))
 	var o proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &o)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
-	require.That(t, o.File == "/sessions/a.jsonl" && tb.session == "a2" && tb.ready && tb.editor.Value() == "typing" && m.cur == tb, o, tb.session)
+	require.That(t, o.LogicalID == "a" && o.File == "" && tb.session == "a2" && tb.logicalID == "a" && tb.file == "/sessions/moved.jsonl" && tb.ready && tb.editor.Value() == "typing" && m.cur == tb, o, tb.session)
+}
+
+func TestLogicalRecentIgnoresStaleHandle(t *testing.T) {
+	m, d := modelFixture(t)
+	other := focusLive(t, m, d, "stale")
+	drain(t, m, m.openRecent(recentTarget{logicalID: "stable", session: "stale"}))
+	f := req(t, d)
+	p, err := decode[proto.SessionOpenParams](f.Params)
+	require.NoError(t, err)
+	require.That(t, f.Method == proto.MethodSessionOpen && p.LogicalID == "stable" && p.File == "", f.Method, p)
+	require.That(t, m.cur != other && m.cur.ready && m.cur.session == "stable" && m.cur.logicalID == "stable")
+}
+
+func TestFileAloneDoesNotReopenSession(t *testing.T) {
+	m, d := modelFixture(t)
+	const file = "/sessions/handle.jsonl"
+	drain(t, m, m.openRecent(recentTarget{file: file}))
+	noQueuedRequest(t, d)
+	drain(t, m, m.openRecent(recentTarget{file: file, session: "handle"}))
+	require.That(t, m.cur.ready && m.cur.logicalID == "" && m.cur.meta().LogicalID == "" && m.cur.file == file)
+	for _, f := range queued(d) {
+		require.That(t, f.Method == proto.MethodSessionSubscribe || f.Method == proto.MethodSessionCommands || f.Method == proto.MethodSessionModels, f.Method)
+	}
+	m.cur.editor.SetValue("keep")
+	d.on(proto.MethodSessionSubscribe, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+	drain(t, m, m.subscribe(m.cur))
+	require.That(t, req(t, d).Method == proto.MethodSessionSubscribe)
+	noQueuedRequest(t, d)
+	require.That(t, m.cur.draftOnly() && m.cur.editor.Value() == "keep")
 }
 
 func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
@@ -256,7 +304,7 @@ func TestSessionClosedEventClosesTab(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
-	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b"}))
+	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b", Reason: "deleted"}))
 	require.Thatf(t, m.byHandle("b") == nil && m.sid() == "a", "closed tab kept or focus lost: %q", m.sid())
 	for {
 		select {
@@ -301,7 +349,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	focusLive(t, m, d, "b")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy, meta.Title = proto.StatusIdle, false, "Alpha" })
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
 	// pi-goui's sidebar: project header, RECENTS, + New session, cards.
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "Old talk", "+ New session", "  Alpha", "? Beta")
@@ -312,7 +360,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &p)
-	require.That(t, p.File == "/sessions/old.jsonl", p)
+	require.That(t, p.LogicalID == "saved" && p.File == "", p)
 }
 
 func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
@@ -324,11 +372,14 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			tb.editor.SetValue(draft)
 			tb.images = []view.Image{imgA}
 			if scenario == "staged" {
-				tb.staged.thinking = "low"
+				m.routeLevel(tb, "low")
 			}
 			_ = m.send(false) // no prompt can have reached the daemon yet
 			other := view.Item{ID: "other", Role: "user", Text: draft, Images: []view.Image{imgA}}
 			switch scenario {
+			case "staged":
+				require.That(t, tb.localThinking == "low")
+				other.Text = "earlier"
 			case "window":
 				tb.snapshot.ItemBase = 9
 				other.Text = "another client"
@@ -347,19 +398,21 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 	}
 }
 
-func TestEchoStartsAfterStagedReplies(t *testing.T) {
+func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a")
-	tb.staged = staged{model: view.ModelInfo{ID: "m"}, thinking: "low"}
+	seedDraft(m)
+	tb := m.cur
 	tb.setDraft("hello")
 	_ = m.send(false)
-	for _, method := range []string{proto.MethodSessionSetModel, proto.MethodSessionSetThinking} {
-		tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
-		_, err := m.succeeded(request{method: method, action: actApplyStaged}, tb, nil, false)
-		require.NoError(t, err)
-		tb.settleEcho()
-		require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
-	}
+	require.That(t, tb.creating && tb.echo != nil && tb.echo.from < 0)
+	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
+	tb.settleEcho()
+	require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
+	tb.session, tb.logicalID = "n", "n"
+	m.submitStep(tb, "fixture", 1, "next", "hello", "hello", nil)
+	tb.settleEcho()
+	require.That(t, tb.echo != nil, "a subscription-time message retired the prompt")
+	noQueuedRequest(t, d)
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
 	tb.settleEcho()
 	require.That(t, tb.echo == nil, "the prompt did not settle after setup")

@@ -7,10 +7,9 @@ import { daemon } from '@/stores/daemon'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { bindingKey, nextRoute, preferredThinking, routed, routeLabel as oneLine } from '@/stores/routes'
+import { bindingKey, nextRoute, preferredThinking, routeLabel as oneLine } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
-import ModelPanel from './ModelPanel.vue'
-import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
+import { fastRow, fastSuffix } from './models'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
 
 /**
@@ -21,21 +20,17 @@ import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKe
  */
 const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => tabMeta(props.tab))
-const online = computed(() => isOnline(props.tab, meta.value?.phase))
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
 
 watch(
-  () => [props.tab?.id, previewKey(props.tab), online.value, bindingKey(props.tab), routed(), connection.generation, connection.state] as const,
+  () => [props.tab?.id, previewKey(props.tab), bindingKey(props.tab), connection.generation, connection.state] as const,
   () => {
-    if (props.tab && connection.state === 'open' && (routed() || (!online.value && !meta.value?.model?.id))) void loadPreview(props.tab)
+    if (props.tab && connection.state === 'open') void loadPreview(props.tab)
   },
   { immediate: true },
 )
 
-const shown = computed(() => shownSettings(meta.value, preview.value, props.tab?.staged))
-const fast = computed(() => routed()
-  ? nativeSpeedRow(props.tab) ?? fastRow(selected.value, daemon.fast, false, undefined)
-  : fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
+const fast = computed(() => nativeSpeedRow(props.tab) ?? fastRow(selected.value, daemon.fast))
 const routes = computed(() => preview.value?.routes ?? [])
 const selected = computed(() => selectedModelRoute(props.tab))
 const next = computed(() => nextRoute(props.tab))
@@ -63,7 +58,7 @@ const currentLabel = computed(() => {
   return [name, oneLine(r?.model), level].filter(Boolean).join(' · ')
 })
 const modelId = computed(() => {
-  if (!routed()) return oneLine(shown.value.model?.id)
+
   if (selected.value) return oneLine(selected.value.model)
   return oneLine(meta.value?.model?.id || meta.value?.model?.name)
 })
@@ -75,7 +70,7 @@ const multiplier = computed(() => {
 })
 const thinking = computed(() => {
   if (!modelId.value) return ''
-  if (!routed()) return shown.value.thinking
+
   if (!props.tab?.session && selected.value) {
     return preferredThinking(selected.value, props.tab?.staged.thinking)
   }
@@ -91,9 +86,9 @@ const details = computed(() => currentLabel.value
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)
 const routeStatus = ref<'loading' | 'failed' | 'offline' | 'ready'>('loading')
-watch(() => [open.value, routed(), previewKey(props.tab), connection.state, connection.generation] as const,
-  async ([visible, hasRoutes, , state], _, onCleanup) => {
-    if (!visible || !hasRoutes || !props.tab) return
+watch(() => [open.value, previewKey(props.tab), connection.state, connection.generation] as const,
+  async ([visible, , state], _, onCleanup) => {
+    if (!visible || !props.tab) return
     if (state !== 'open') {
       routeStatus.value = 'offline'
       return
@@ -146,7 +141,6 @@ function closed() {
         <span v-if="thinking" class="ml-0.5 shrink-0 text-dim" data-testid="model-thinking">{{ oneLine(thinking) }}</span>
       </button>
     </template>
-    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :comparison="currentLabel ? details : ''" :thinking="thinking" :fast="fast" @close="closed" />
-    <ModelPanel v-else :tab="tab" @close="closed" />
+    <RoutePanel :tab="tab" :routes="routes" :status="routeStatus" :selected="selected" :comparison="currentLabel ? details : ''" :thinking="thinking" :fast="fast" @close="closed" />
   </Popover>
 </template>

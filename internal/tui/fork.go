@@ -124,14 +124,11 @@ func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	}
 	meta := t.meta()
 	var parent string
-	if t.file == "" && meta.File == "" && m.logical && m.routes && meta.LogicalID == t.logicalID {
+	if t.file == "" && meta.File == "" && meta.LogicalID == t.logicalID {
 		parent = t.logicalID
 	}
-	if m.routes && parent == "" && (meta.File == "" || meta.ActiveRoute != "" && meta.ActiveRoute != meta.SelectedRoute) {
+	if parent == "" && (meta.File == "" || meta.ActiveRoute != "" && meta.ActiveRoute != meta.SelectedRoute) {
 		return m.warn(m.forkReason("unsupported_fork", ""))
-	}
-	if parent == "" && t.file == "" && meta.File == "" {
-		return m.warn(m.tr("This session is not saved yet and cannot be forked", "当前会话尚未保存，无法创建分支"))
 	}
 	// Pi fences its newest message while busy. Codex knows the native
 	// turn boundary; a busy thread may just be compacting.
@@ -144,7 +141,7 @@ func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	m.forkVersion++
 	t.forking, t.forkVersion = true, m.forkVersion
 	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, action: actFork, logicalID: parent},
-		proto.SessionForkParams{Session: t.session, Entry: entry, AllowLogical: parent != ""})
+		proto.SessionForkParams{Session: t.session, Entry: entry})
 }
 
 // forkOwner is the tab still waiting for this fork reply; nil drops it.
@@ -154,7 +151,7 @@ func (m *Model) forkOwner(r request) *tab {
 		return nil
 	}
 	t.forking = false
-	if r.logicalID != "" && (t.logicalID != r.logicalID || t.meta().LogicalID != r.logicalID || !m.logical || !m.routes) {
+	if r.logicalID != "" && (t.logicalID != r.logicalID || t.meta().LogicalID != r.logicalID) {
 		return nil
 	}
 	return t
@@ -192,16 +189,19 @@ func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
 	if ex := m.byLogical(v.LogicalID); ex != nil {
 		return m.activate(ex)
 	}
-	if ex := m.byFile(v.File); ex != nil {
-		return m.activate(ex)
-	}
 	cwd := cmp.Or(v.Cwd, source.cwd)
 	nt := m.addTab(cwd)
 	nt.file, nt.logicalID, nt.explicit = v.File, v.LogicalID, true
 	nt.order = m.newOrder()
 	m.saveTab(nt, 0)
 	m.resetView(nt)
-	return tea.Batch(m.activate(nt), m.reopen(nt))
+	if v.LogicalID != "" {
+		return tea.Batch(m.activate(nt), m.reopen(nt))
+	}
+	// The direct Pi fork returns a new file, not an existing logical ID.
+	// Import it once. Only its daemon-assigned logical ID can be reopened.
+	nt.opening = true
+	return tea.Batch(m.activate(nt), m.call(request{method: proto.MethodSessionOpen, tab: nt.id, file: v.File, action: actFork}, proto.SessionOpenParams{File: v.File}))
 }
 
 // forkFailed explains a refused fork in the UI language. It never treats
@@ -211,8 +211,6 @@ func (m *Model) forkFailed(r request, e *proto.Error) {
 		return
 	}
 	switch e.Code {
-	case proto.CodeUnknownMethod:
-		m.warn(m.tr("This daemon does not support forking; upgrade mogud", "当前 daemon 不支持分叉，请升级 mogud"))
 	case proto.CodeReadOnly:
 		m.warn(m.tr("This session is read-only; it cannot be forked now · ", "会话只读，暂时无法分叉 · ") + e.Message)
 	case proto.CodeUnknown:

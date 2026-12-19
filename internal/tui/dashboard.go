@@ -125,7 +125,7 @@ func (m *Model) ensureDashboard() tea.Cmd {
 	visible := m.dashboardVisible()
 	var cmds []tea.Cmd
 	history := visible && !d.off && m.needsHistory()
-	passive := visible && !history && !d.passiveOff && m.pluginsAvailable()
+	passive := visible && !history && !d.passiveOff
 	want := history || passive
 	if !d.inflight && (want != d.active || passive != d.passive) {
 		d.active, d.passive, d.inflight = want, passive, true
@@ -180,13 +180,13 @@ func (m *Model) dashboardMeterTick() tea.Cmd {
 	if m.lay.sideW > 0 {
 		ws := m.sidebarScope()
 		now := time.Now().Add(ws.skew)
-		if slices.Contains(ws.info.Features, proto.FeaturePluginBlocks) && cardsCounting(m.visibleSidebarCards(ws.info.PluginSidebar), now) {
+		if cardsCounting(m.visibleSidebarCards(ws.info.PluginSidebar), now) {
 			return tick(now)
 		}
 	}
 	if d.data != nil && m.dashboardVisible() {
 		now := time.Now().Add(m.skew)
-		if slices.Contains(m.info.Features, proto.FeaturePluginBlocks) && cardsCounting(m.dashboardCards(d.data.PluginCards), now) {
+		if cardsCounting(m.dashboardCards(d.data.PluginCards), now) {
 			return tick(now)
 		}
 		for _, card := range m.visiblePluginMeters(d.data.PluginMeters) {
@@ -309,9 +309,6 @@ func (m *Model) dashboardData(v view.Dashboard) {
 		return
 	}
 	d.data = &v
-	if m.info.PluginWidgets == nil {
-		m.syncDashboardWidgets()
-	}
 }
 
 // dashboardForget drops data of a previous daemon (revisions restart).
@@ -350,7 +347,7 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	var window *render.ActivityWindow
 	if data != nil {
 		d.PluginCards = m.dashboardCards(data.PluginCards)
-		d.PluginState = m.pluginState(false, m.info.Features)
+		d.PluginState = m.pluginState(false)
 		d.PluginMeters = m.visiblePluginMeters(data.PluginMeters)
 		if len(d.PluginMeters) > 0 || d.PluginState != nil && len(d.PluginCards) > 0 {
 			d.PluginTime = time.Now().Add(m.skew).Truncate(time.Second)

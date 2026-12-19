@@ -35,11 +35,10 @@ var dashboardDefaults = [...]struct{ id, name string }{
 // Card IDs are qualified, meter IDs are plugin IDs. Keep both distinct
 // from built-ins and from sidebar items with the same qualified name.
 const (
-	CardPrefix          = "card:"
-	MeterPrefix         = "meter:"
-	legacyMeters        = "plugin-meters"
-	QuotaPluginID       = "quota"
-	LegacyQuotaPluginID = "planUsage"
+	CardPrefix    = "card:"
+	MeterPrefix   = "meter:"
+	legacyMeters  = "plugin-meters"
+	QuotaPluginID = "quota"
 )
 
 var pluginWidgetID = regexp.MustCompile(`^(meter:[a-z][a-zA-Z0-9_-]{0,31}|card:[a-z][a-zA-Z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,31})$`)
@@ -86,15 +85,6 @@ func (l DashboardLayout) withPlugins(ids []string, importingHidden bool) Dashboa
 	out := l.Normalized()
 	if len(ids) == 0 {
 		return out
-	}
-	// Keep the legacy entry for older daemons. Seed the new meter beside
-	// it on first use, unless an explicit new preference already exists.
-	const quota = MeterPrefix + QuotaPluginID
-	if !importingHidden && slices.Contains(ids, quota) {
-		old := slices.IndexFunc(out, func(w DashboardWidget) bool { return w.ID == MeterPrefix+LegacyQuotaPluginID })
-		if old >= 0 && !slices.ContainsFunc(out, func(w DashboardWidget) bool { return w.ID == quota }) {
-			out = slices.Insert(out, old+1, DashboardWidget{ID: quota, Hidden: out[old].Hidden})
-		}
 	}
 	seen := make(map[string]bool, len(out))
 	pos, legacy := len(out), -1
@@ -149,9 +139,6 @@ func (l DashboardLayout) Enabled(id string) bool {
 		if widget.ID == legacyMeters && strings.HasPrefix(id, MeterPrefix) {
 			enabled = !widget.Hidden
 		}
-	}
-	if id == MeterPrefix+QuotaPluginID {
-		return l.Enabled(MeterPrefix + LegacyQuotaPluginID)
 	}
 	return enabled
 }

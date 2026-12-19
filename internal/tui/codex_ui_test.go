@@ -17,7 +17,7 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	x := newTab()
 	x.id, x.session, x.logicalID, x.ready = 1, "h", "l", true
 	x.snapshot.Meta.SelectedRoute = "r"
-	m := &Model{routes: true, cur: x, tabs: []*tab{x}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
+	m := &Model{cur: x, tabs: []*tab{x}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
 	row := m.settingRow(x, true)
 	require.That(t, len(row.values) == 4 && row.labels[3] == "ultrafast", row)
 	m.setNativeSpeed(x, "ultrafast")
@@ -45,7 +45,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 		x := newTab()
 		x.id, x.cwd, x.session, x.logicalID, x.ready = 1, "/w", "h", "l", true
 		x.snapshot.Meta.SelectedRoute = "r"
-		return &Model{routes: true, cur: x, tabs: []*tab{x}, previews: preview}, x
+		return &Model{cur: x, tabs: []*tab{x}, previews: preview}, x
 	}
 	m, x := session()
 	if row, ok := m.fastRow(x); !ok || row.value != "auto" {
@@ -102,7 +102,7 @@ func TestWorkingTurnLabel(t *testing.T) {
 func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 	x := newTab()
 	x.session, x.logicalID, x.ready = "h", "opaque", true
-	m := &Model{cur: x, tabs: []*tab{x}, answered: map[string]bool{}, routes: true}
+	m := &Model{cur: x, tabs: []*tab{x}, answered: map[string]bool{}}
 	m.recent = []proto.SessionSummary{{LogicalID: x.logicalID, NativeID: "native"}}
 	require.That(t, m.tabName(x) != "opaque", "exposed logical id")
 	m.running = []proto.SessionInfo{{LogicalID: "opaque", Session: "h", Title: "real title"}}
@@ -115,7 +115,7 @@ func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 func TestCodexHandoffReason(t *testing.T) {
 	x := newTab()
 	x.logicalID = "logical"
-	m := &Model{cur: x, tabs: []*tab{x}, routes: true}
+	m := &Model{cur: x, tabs: []*tab{x}}
 	step := m.submitStep(x, "pi", 2, "next", "continue", "continue", nil)
 	m.operationUpdate(x, proto.OperationStatus{
 		OperationID: step.r.op, LogicalID: x.logicalID, State: "failed",
@@ -125,7 +125,7 @@ func TestCodexHandoffReason(t *testing.T) {
 }
 
 func TestCrossProjectTabTitles(t *testing.T) {
-	m := &Model{logical: true, conn: &client.Client{}, historyVersion: 2}
+	m := &Model{conn: &client.Client{}, historyVersion: 2}
 	m.opts.Cwd = "/mogu"
 	a, b := m.addTab("/agent"), m.addTab("/agent")
 	a.logicalID, b.logicalID = "one", "two"
@@ -150,7 +150,7 @@ func TestImportedModelExactRoute(t *testing.T) {
 	other := match
 	other.BackendID, other.RouteID = "other", "wrong-id"
 	pv := &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{other, match}, DefaultRoute: other.RouteID, Current: view.ModelInfo{ID: "unrelated"}}
-	m := &Model{routes: true, cur: x, previews: map[string]*proto.ModelsPreviewResult{"": pv}}
+	m := &Model{cur: x, previews: map[string]*proto.ModelsPreviewResult{"": pv}}
 	r, level := m.selectedRoute(x)
 	require.That(t, r.RouteID == "original-id" && level == "high", r, level)
 	pv.Routes = pv.Routes[:1]

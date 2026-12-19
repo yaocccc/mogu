@@ -11,7 +11,7 @@ const tab = (staged: Tab['staged']) => ({staged}) as Tab
 describe('logical routes',()=>{
   it('does not substitute a same-name route for a staged route or an ambiguous default',()=>{
     expect(initialRoute(catalog,tab({}))).toBeUndefined()
-    expect(initialRoute(catalog,tab({routeId:'missing',modelId:'m',provider:'p'}))).toBeUndefined()
+    expect(initialRoute(catalog,tab({routeId:'missing'}))).toBeUndefined()
     expect(initialRoute(catalog,tab({routeId:'r-two'}))).toBe(rows[1])
   })
   it('prefers an available daemon default only without a staged choice',()=>{

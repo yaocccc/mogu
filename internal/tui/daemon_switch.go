@@ -234,7 +234,7 @@ func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer) te
 	if key != old {
 		m.stopWatch(key)
 		// --session and --continue were for the daemon the client started on.
-		m.opts.File, m.opts.Continue = "", false
+		m.opts.LogicalID, m.opts.Continue = "", false
 		if s := m.parked[key]; s != nil {
 			delete(m.parked, key)
 			m.loadScope(s)
@@ -269,7 +269,7 @@ func (m *Model) followChat(it daemonItem) tea.Cmd {
 
 // Workspace actions must run through the workspace's own client. Restore
 // its tabs before making a draft; for requests and dialogs, also wait for
-// feature negotiation. A failed or superseded dial drops the action.
+// connection setup. A failed or superseded dial drops the action.
 func (m *Model) inWorkspace(connected bool, run func() tea.Cmd) tea.Cmd {
 	m.afterConnect = nil
 	if m.workspace == nil {

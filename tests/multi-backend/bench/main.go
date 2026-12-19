@@ -44,11 +44,6 @@ func main() {
 			panic(fmt.Sprintf("%s: %v", method, err))
 		}
 	}
-	var enabled proto.ClientFeatures
-	call("client.enableFeatures", proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, &enabled)
-	if !slices.Contains(enabled.Features, proto.FeatureModelRoutes) {
-		panic("routes unavailable")
-	}
 	// Each crossing must allocate a distinct native session. On restart,
 	// recover those identities solely from receipts, then check each history.
 	verify := func(cold bool) {
@@ -74,7 +69,7 @@ func main() {
 			var snap proto.Snapshot
 			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 				snap = proto.Snapshot{}
-				call("session.subscribe", proto.SessionRef{Session: opened.Session.Session}, &snap)
+				call("session.subscribe", proto.SessionRef{Session: opened.Session.Session, MaxBytes: 64 << 10, ToolDisplay: true}, &snap)
 				if cold || len(snap.Items) >= 2 || time.Now().After(deadline) {
 					break
 				}

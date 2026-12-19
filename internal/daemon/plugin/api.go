@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"errors"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -47,15 +46,6 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	tools.RawSetString("register", L.NewFunction(v.registerToolView("card", validateView)))
 	tools.RawSetString("usage", L.NewFunction(v.registerToolView("usage", validateView)))
 	tools.RawSetString("transcript", L.NewFunction(v.registerToolView("transcript", validateView)))
-	// As with ctx:panel, removed methods stay nil for capability checks.
-	meta := L.NewTable()
-	meta.RawSetString("__index", L.NewFunction(func(L *lua.LState) int {
-		if L.Get(2) == lua.LString("view") {
-			v.badToolView = true
-		}
-		return 0
-	}))
-	L.SetMetatable(tools, meta)
 	api.RawSetString("tools", tools)
 	api.RawSetString("on", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
@@ -193,29 +183,15 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx || result.Open != "" {
 			L.RaiseError("invalid open call")
 		}
-		result.Open, result.Text, invalid = parseOpen(L.Get(2))
+		result.Open, invalid = parseOpen(L.Get(2))
 		if invalid != nil {
 			L.RaiseError("invalid display blocks")
 		}
 		return 0
 	}))
-	// Keep the removed method nil for capability checks. If a legacy
-	// invocation fails, report only static guidance, never a Lua traceback.
-	legacy := false
-	meta := L.NewTable()
-	meta.RawSetString("__index", L.NewFunction(func(L *lua.LState) int {
-		if L.Get(2) == lua.LString("panel") {
-			legacy = true
-		}
-		return 0
-	}))
-	L.SetMetatable(ctx, meta)
 	if err := v.call(fn, 0, ctx); err != nil {
 		if invalid != nil {
 			return invalid
-		}
-		if legacy {
-			return errors.New("ctx:panel was removed; use ctx:open with kind, title and blocks")
 		}
 		return err
 	}

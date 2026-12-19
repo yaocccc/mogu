@@ -473,7 +473,7 @@ function observe(id: string, startup = false) {
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
     })
     c.on(Events.PluginSidebarChanged, data => {
-      if (!current() || !authenticated || c.state !== 'open' || !known?.features?.includes('pluginsV1')) return
+      if (!current() || !authenticated || c.state !== 'open' || !known) return
       // A full replacement; a new object so readers of sidebar.info update.
       known = { ...known, pluginSidebar: Array.isArray(data?.items) ? data.items : [], pluginFooter: data?.footer ?? undefined }
       if (published && browsing() && sidebar) sidebar.info = known
@@ -743,7 +743,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
       // Keep the selected project through the return handshake. The
       // authoritative projects.list response will reconcile any edits.
       daemon.projects = pinned.value!.projects
-      daemon.projectsSupported = pinned.value!.projectsSupported
+
       daemon.projectsLoaded = pinned.value!.projectsLoaded
       pinned.value = null
     }

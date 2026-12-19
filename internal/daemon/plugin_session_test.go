@@ -38,9 +38,8 @@ func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
 	require.NoError(t, err)
 	s := &Server{ctx: t.Context(), index: index, backends: reg}
 	p := &peer{ctx: t.Context()}
-	p.logical.Store(true)
 	h := &handle{s: s, id: "h", logicalOnly: true, source: "second", availability: "available", phase: proto.PhaseLive,
-		jobs: make(chan func()), subs: map[*peer]*transcriptWindow{p: {}}}
+		jobs: make(chan func())}
 	s.handles = map[string]*handle{h.id: h}
 	w, err := h.routes.controller.Open(t.Context(), reg, h.source, driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
 	require.NoError(t, err)
@@ -57,6 +56,7 @@ func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
 	span, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
 	h.snapshot.Items = span.Items
+	h.subscribeTestPeer(p, proto.SessionRef{})
 	h.routeContext, h.routes.tail, h.routes.stableN = span.RouteContext, span.History.Through, len(span.Items)
 	return h, p
 }
@@ -198,15 +198,16 @@ func TestPluginSessionBinding(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			p := &peer{ctx: ctx}
-			h := &handle{s: s, id: "h", file: "private", jobs: make(chan func()), phase: proto.PhaseCold,
-				subs: map[*peer]*transcriptWindow{p: {}}, source: "instance"}
+			h := &handle{s: s, id: "h", jobs: make(chan func()), phase: proto.PhaseCold, source: "instance"}
+			bindTestPiHistory(t, h)
 			s.handles = map[string]*handle{h.id: h}
 			if change != "cold" {
 				h.phase, h.client = proto.PhaseLive, new(rpc.Client)
 			}
 			h.snapshot.Revision = 1
-			h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, Phase: h.phase, File: h.file, Source: h.source, SelectedRoute: "codex"}
+			h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, Phase: h.phase, File: h.file, LogicalID: h.logicalID, NativeID: h.state.ID, Source: h.source, SelectedRoute: "codex"}
 			h.snapshot.Items = []view.Item{{Role: "user", Text: "private"}}
+			h.subscribeTestPeer(p, proto.SessionRef{})
 			// Run the actor's two jobs with a deterministic change between
 			// capture and the final check. A zero rpc.Client must not be used.
 			go func() {
@@ -253,7 +254,10 @@ func TestPluginSessionBinding(t *testing.T) {
 func TestPluginSessionTotalBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, _ := pluginContextFixture(t)
+		bindTestPiHistory(t, h)
+		h.snapshot.Meta.LogicalID, h.snapshot.Meta.File = h.logicalID, h.file
 		for p := range h.subs {
+			h.subscribeTestPeer(p, proto.SessionRef{})
 			// Consume a second before the first capture, then withhold the
 			// verification job. It must not receive a fresh 1.5 s budget.
 			go func() {

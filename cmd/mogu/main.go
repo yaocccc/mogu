@@ -30,7 +30,7 @@ func run(args []string, out, stderr io.Writer) error {
 	f.StringVar(&address, "url", "", "daemon WebSocket URL (MOGU_URL or, interactively, the last connected daemon; otherwise local discovery)")
 	f.StringVar(&token, "token", "", "daemon access token (prefer MOGU_TOKEN)")
 	f.StringVar(&opts.Cwd, "cwd", "", "project directory on the daemon host")
-	f.StringVar(&opts.File, "session", "", "open this session on the daemon host")
+	f.StringVar(&opts.LogicalID, "session", "", "open this logical session ID on the daemon host")
 	f.BoolVar(&opts.Continue, "continue", false, "open the most recent session in this project")
 	f.BoolVar(&opts.Continue, "c", false, "alias for --continue")
 	f.BoolVar(&check, "check", false, "check connection without entering the TUI")
@@ -42,7 +42,7 @@ func run(args []string, out, stderr io.Writer) error {
 		fmt.Fprintf(out, "mogu %s (protocol %d)\n", version.Build(), proto.Version)
 		return nil
 	}
-	if f.NArg() != 0 || opts.File != "" && opts.Continue {
+	if f.NArg() != 0 || opts.LogicalID != "" && opts.Continue {
 		return errors.New("unexpected arguments (use --session or --continue, not both)")
 	}
 	// The UI language also covers the messages printed before the TUI starts.
@@ -98,7 +98,7 @@ func run(args []string, out, stderr io.Writer) error {
 	opts.WorkDir, _ = os.Getwd()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start, err := connectStartup(ctx, address, token, check, opts.File != "" || opts.Continue, lang, connectTarget)
+	start, err := connectStartup(ctx, address, token, check, opts.LogicalID != "" || opts.Continue, lang, connectTarget)
 	if err != nil && start.notice != "" {
 		return fmt.Errorf("%s: %w", start.notice, err)
 	}

@@ -55,25 +55,11 @@ func limit(n, d int) int {
 	return min(n, 2000)
 }
 
-// A legacy connection can only enumerate a supported Pi store. Keep an
-// empty result for unsupported lists, including clients with older parameters.
 func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
-	logical := p.logical.Load()
-	legacy := false
-	if !logical {
-		_, _, legacy = s.primaryPiInstance()
-	}
 	if f.Method == proto.MethodSessionsDirs {
-		if !logical && !legacy {
-			return proto.DirsResult{Dirs: []string{}}, nil
-		}
 		var v proto.DirsParams
 		if err := decode(f.Params, &v); err != nil {
 			return nil, err
-		}
-		if legacy {
-			dirs, err := session.RecentDirectories(s.cfg.AgentDir, limit(v.Limit, 10))
-			return proto.DirsResult{Dirs: dirs}, err
 		}
 		dirs, err := s.logicalDirs(p.ctx)
 		if v.Limit > 0 {
@@ -81,42 +67,11 @@ func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
 		}
 		return proto.DirsResult{Dirs: dirs, Discovery: s.scanState()}, err
 	}
-	result := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
-	if !logical && !legacy {
-		return result, nil
-	}
 	var v proto.SessionsListParams
 	if err := decode(f.Params, &v); err != nil {
 		return nil, err
 	}
-	if logical {
-		return s.logicalList(p.ctx, v)
-	}
-	if v.Indexed || v.Query != "" || v.Source != "" {
-		return nil, problem(proto.CodeBadRequest, "indexed lists require logicalSessionsV1")
-	}
-	rows, err := session.List(s.cfg.AgentDir, v.Cwd)
-	if err != nil {
-		return result, err
-	}
-	s.mu.Lock()
-	byFile := map[string]proto.SessionInfo{}
-	for _, info := range s.live {
-		byFile[info.File] = info
-	}
-	s.mu.Unlock()
-	for _, r := range rows {
-		if err := s.checkFileAccess(p.ctx, r.Path); err != nil {
-			continue
-		}
-		result.Total++
-		if len(result.Sessions) >= limit(v.Limit, 200) {
-			continue
-		}
-		i := byFile[r.Path]
-		result.Sessions = append(result.Sessions, proto.SessionSummary{File: r.Path, NativeID: r.ID, Cwd: r.Cwd, Name: r.Name, FirstMessage: r.FirstMessage, Modified: r.Modified, ParentFile: r.ParentSession, Session: i.Session, Status: i.Status})
-	}
-	return result, nil
+	return s.logicalList(p.ctx, v)
 }
 
 func (s *Server) directories(v proto.FSDirsParams) (any, error) {
@@ -279,12 +234,11 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 // A logical request names an owner, not whoever next occupies the path.
 // Keep that identity across the actor queue and native ACK.
 type piMutationTarget struct {
-	id     string
-	key    driver.NativeKey
-	scoped bool // negotiated native mutation, not a legacy file capability
+	id  string
+	key driver.NativeKey
 }
 
-func (s *Server) piMutationTarget(ctx context.Context, file, expected string, scoped bool) (piMutationTarget, error) {
+func (s *Server) piMutationTarget(ctx context.Context, file, expected string) (piMutationTarget, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
 		return piMutationTarget{}, logicalUnavailable("unverified_identity")
@@ -295,34 +249,23 @@ func (s *Server) piMutationTarget(ctx context.Context, file, expected string, sc
 	if expected != "" && expected != row.ID {
 		return piMutationTarget{}, logicalUnavailable("unverified_identity")
 	}
-	if scoped {
-		ms, err := s.index.Members(ctx, row.ID)
-		if err != nil {
-			return piMutationTarget{}, err
-		}
-		if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryPiPath(ms[0]) != file {
-			return piMutationTarget{}, logicalUnavailable("unverified_identity")
-		}
-		if err := s.index.CheckPiMutation(ctx, row.ID, member.Key); err != nil {
-			return piMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
-		}
-		return piMutationTarget{id: row.ID, key: member.Key, scoped: true}, nil
-	}
-	owner, err := s.pureMember(ctx, row)
+	ms, err := s.index.Members(ctx, row.ID)
 	if err != nil {
 		return piMutationTarget{}, err
 	}
-	if owner.Instance != member.Instance || owner.Key != member.Key {
+	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryPiPath(ms[0]) != file {
 		return piMutationTarget{}, logicalUnavailable("unverified_identity")
+	}
+	if err := s.index.CheckPiMutation(ctx, row.ID, member.Key); err != nil {
+		return piMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
 	}
 	return piMutationTarget{id: row.ID, key: member.Key}, nil
 }
-
 func (s *Server) verifyMutationTarget(file string, target piMutationTarget) error {
 	if target.id == "" {
 		return nil // no logical index
 	}
-	current, err := s.piMutationTarget(s.ctx, file, target.id, target.scoped)
+	current, err := s.piMutationTarget(s.ctx, file, target.id)
 	if err == nil && current != target {
 		return logicalUnavailable("unverified_identity")
 	}
@@ -333,10 +276,7 @@ func (s *Server) recordRename(file string, target piMutationTarget, name string)
 	if _, _, err := s.verifyFileMember(s.ctx, file, target.id, target.key); err != nil {
 		return err
 	}
-	if target.scoped {
-		return s.index.RecordScopedPiName(s.ctx, target.id, target.key, name)
-	}
-	return s.index.RecordPiName(s.ctx, target.id, target.key, name)
+	return s.index.RecordScopedPiName(s.ctx, target.id, target.key, name)
 }
 
 func nativeSessionName(name string) (string, error) {
@@ -348,12 +288,12 @@ func nativeSessionName(name string) (string, error) {
 }
 
 // Actor-local vetoes in addition to the catalog and identity checks. The explicit
-// file-only force option can stop a legacy prompt, never bypass routed debt.
+// file-only force option can stop an active Pi run, never bypass routed debt.
 func (h *handle) scopedMutationBusy(forceFile bool) bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
 		h.client != nil && h.phase != proto.PhaseLive || r.writer != nil || r.transition.Load() ||
-		r.bindingClosing() || r.legacySetting || r.hasDebt() || r.hasWork() ||
+		r.bindingClosing() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
 		!forceFile && h.busy()
 }
 
@@ -380,13 +320,13 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
 	}
-	if !v.rename && p.logical.Load() && errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
+	if !v.rename && errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
 		s.disk.Unlock() // the logical reservation must precede the disk lock
 		p.reply(id, nil, s.deleteMissingPiFile(p.ctx, file, v.LogicalID))
 		return
 	}
 	if err == nil {
-		target, err = s.piMutationTarget(p.ctx, v.File, v.LogicalID, p.logical.Load())
+		target, err = s.piMutationTarget(p.ctx, v.File, v.LogicalID)
 	}
 	if err != nil {
 		s.disk.Unlock()
@@ -395,11 +335,11 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	}
 	s.mu.Lock()
 	h := s.files[v.File]
-	if target.scoped && h == nil {
+	if h == nil {
 		h = s.byLogical[target.id]
 	}
 	s.mu.Unlock()
-	if target.scoped && h != nil && h.usesController() {
+	if h != nil && h.usesController() {
 		// File aliases must use the native actor's idle proof. Logical-open
 		// reservations precede the disk lock.
 		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
@@ -426,10 +366,6 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 // replacement with the same native ID must not receive the mutation.
 func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity session.MutationIdentity, target piMutationTarget) {
 	reply := func(e error) { p.reply(id, nil, e) }
-	if !target.scoped && h.legacyRestricted() {
-		reply(logicalUnavailable("logical_session_required"))
-		return
-	}
 	selected, err := h.selectedIdentity(identity)
 	force := !v.rename && v.LogicalID == "" && v.Force
 	busy := func() error { return problem(proto.CodeBusy, "writer busy") }
@@ -440,25 +376,25 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 	case target.id != "" && (h.state.ID != target.key.ID || h.logicalID != "" && h.logicalID != target.id):
 		reply(logicalUnavailable("unverified_identity"))
 		return
-	case target.scoped && h.scopedMutationBusy(force):
+	case h.scopedMutationBusy(force):
 		reply(busy())
 		return
 	}
 
 	c, epoch := h.client, h.routes.epoch
 	liveRename := v.rename && c != nil
-	// Even legacy file renames must go through Pi while it owns the file.
+	// File renames must go through Pi while it owns the file.
 	if liveRename && h.phase != proto.PhaseLive {
 		reply(busy())
 		return
 	}
-	checkIdle := !v.rename || liveRename && target.scoped
+	checkIdle := !v.rename || liveRename
 	commit := func(err error) {
 		if err != nil {
 			reply(err)
 			return
 		}
-		if target.scoped && checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy(force)) {
+		if checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy(force)) {
 			reply(busy())
 			return
 		}
@@ -492,12 +428,8 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 			mutate()
 			return
 		}
-		if target.scoped && h.s.verifyMutationTarget(v.File, target) != nil {
+		if h.s.verifyMutationTarget(v.File, target) != nil {
 			reply(busy())
-			return
-		}
-		if !target.scoped && h.legacyRestricted() {
-			reply(logicalUnavailable("logical_session_required"))
 			return
 		}
 		// Nothing new starts on this handle while Pi exits. mutateFile checks

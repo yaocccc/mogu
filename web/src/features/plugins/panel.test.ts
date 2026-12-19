@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { nextTick, type Ref } from 'vue'
 import { Methods, type PluginView } from '@/protocol/types'
 import { bootTestPage, snapshot } from '../../../tests/helpers'
-import { legacyText } from './panel'
 
 const view: PluginView = {
   title: '\x1b[1mOverview\x1b[0m', container: 'modal',
@@ -28,9 +27,9 @@ const view: PluginView = {
   ] }],
 }
 
-async function setup(enabled = true, legacyPanels = false) {
+async function setup() {
   const { connection, sessions, reply } = await bootTestPage({
-    features: ['logicalSessionsV1', 'pluginsV1', ...(enabled ? ['pluginBlocksV1'] : legacyPanels ? ['pluginPanelsV1'] : [])], pluginCommands: ['demo.show'],
+    pluginCommands: ['demo.show'],
   })
   const layers = await import('@/stores/ui')
   const { runPlugin } = await import('../composer/plugins')
@@ -84,25 +83,6 @@ describe('plugin panels', () => {
     }, doc)
   })
 
-  it('flattens legacy results as sanitized text only, skipping unusable blocks and bounding meter fractions', async () => {
-    expect(legacyText({ title: 'Empty', tabs: [] })).toBe('')
-    const panel = { title: 'Mixed', tabs: [{ title: 'Data', blocks: [
-      null, { kind: 'html', text: '<img>' }, { kind: 'table', rows: [null] },
-      { kind: 'meter', text: 'Low', value: -1 }, { kind: 'meter', text: 'High', value: 5 },
-    ], items: [{ title: 'Entry', value: '7', detail: [{ kind: 'table', rows: [['Label', 'Value'], ['a', 'b\x1b[0m']] }] }] }] }
-    const env = await setup(false, true)
-    const done = env.run()
-    expect((await env.reply(Methods.PluginsRun, { panel })).params)
-      .toEqual({ name: 'demo.show', args: 'args', session: 's1', bindingEpoch: 0 })
-    await done
-    const layer = env.stack[0]
-    const w = mount(layer.component, { props: layer.props })
-    expect(w.find('img, table, [role="tab"], [role="meter"]').exists()).toBe(false)
-    expect(w.text()).toMatch(/Mixed.*Data.*Low.*0%.*High.*100%.*Entry.*7.*Label.*Value.*a.*b/s)
-    expect(w.text()).not.toMatch(/<img>|\x1b/)
-    w.unmount()
-    env.layers.closeLayer()
-  })
 
   it('opens a read-only inspector over the current page, drops it on an epoch change', async () => {
     const env = await setup()
@@ -126,15 +106,13 @@ describe('plugin panels', () => {
     w.unmount()
   })
 
-  it('omits both fields on drafts and legacy daemons; a local panel does not need a session', async () => {
-    for (const enabled of [false, true]) {
-      const env = await setup(enabled)
-      if (enabled) env.sessions.activate(env.draft.id)
-      const done = env.run()
-      expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', ...(enabled && { blocks: true }) })
-      await done
-      expect(env.stack).toHaveLength(enabled ? 1 : 0)
-    }
+  it('omits session and epoch on drafts; a local panel does not need a session', async () => {
+    const env = await setup()
+    env.sessions.activate(env.draft.id)
+    const done = env.run()
+    expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args' })
+    await done
+    expect(env.stack).toHaveLength(1)
   })
 
   it('previews the current item on wide screens without moving focus to the detail', async () => {
@@ -361,7 +339,7 @@ describe('plugin panels', () => {
   it('sends epoch zero and drills into a plain-text document inside one narrow modal', async () => {
     const env = await setup()
     const done = env.run()
-    expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', blocks: true, session: 's1', bindingEpoch: 0 })
+    expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', session: 's1', bindingEpoch: 0 })
     await done
     expect(env.stack).toHaveLength(1)
     const layer = env.stack[0]

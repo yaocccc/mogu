@@ -24,8 +24,7 @@ func (m *Model) focusedPluginPane() *popup {
 
 func contextBinding(info proto.DaemonInfo) proto.PluginBinding {
 	b := info.PluginBindings[contextHost]
-	if !slices.Contains(info.Features, proto.FeaturePlugins) || !slices.Contains(info.Features, proto.FeaturePluginBlocks) ||
-		!pluginCommandName.MatchString(b.Command) || !slices.Contains(info.PluginCommands, b.Command) || strings.TrimSpace(b.ID) == "" {
+	if !pluginCommandName.MatchString(b.Command) || !slices.Contains(info.PluginCommands, b.Command) || strings.TrimSpace(b.ID) == "" {
 		return proto.PluginBinding{}
 	}
 	return b
@@ -49,7 +48,7 @@ func (m *Model) activateContext(t *tab) tea.Cmd {
 		tab: t.id, session: t.session, epoch: t.epoch, logicalID: t.logicalID}
 	p.stash = r
 	m.push(p)
-	return m.call(r, proto.PluginRunParams{Name: b.Command, Binding: b.ID, Blocks: true, Session: r.session, BindingEpoch: &r.epoch})
+	return m.call(r, proto.PluginRunParams{Name: b.Command, Binding: b.ID, Session: r.session, BindingEpoch: &r.epoch})
 }
 
 // A lost binding and a failed reply may only replace their own loading
@@ -121,32 +120,4 @@ func (m *Model) dismissBoundView() {
 			m.showContextUsage(m.cur, true)
 		}
 	}
-}
-
-// Older pluginPanelsV1 results are transcripts, never a second UI protocol.
-func legacyPanelText(doc *proto.PluginPanel) *view.PluginView {
-	var lines []string
-	appendBlocks := func(blocks []proto.PluginPanelBlock) {
-		for _, b := range blocks {
-			text := b.Text
-			if b.Kind == "meter" {
-				text += fmt.Sprintf(" %.0f%%", 100*b.Value)
-			}
-			if text != "" {
-				lines = append(lines, text)
-			}
-			for _, row := range b.Rows {
-				lines = append(lines, strings.Join(row, " | "))
-			}
-		}
-	}
-	for _, tab := range doc.Tabs {
-		lines = append(lines, tab.Title)
-		appendBlocks(tab.Blocks)
-		for _, item := range tab.Items {
-			lines = append(lines, strings.TrimSpace(item.Title+" "+item.Value))
-			appendBlocks(item.Detail)
-		}
-	}
-	return &view.PluginView{Container: "modal", Title: doc.Title, Blocks: []view.DisplayBlock{{Kind: "text", Text: strings.Join(lines, "\n")}}}
 }

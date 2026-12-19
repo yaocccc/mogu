@@ -16,7 +16,7 @@ import (
 
 func activeFixture(t *testing.T) (*Model, *fakeDaemon) {
 	m, d := wideFixture(t)
-	m.opts.DaemonLocal, m.logical = true, true
+	m.opts.DaemonLocal = true
 	return m, d
 }
 
@@ -77,7 +77,6 @@ func TestActivePersistRestore(t *testing.T) {
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "secret-handle", LogicalID: "stable", File: "/secret", Title: "private title", Status: proto.StatusWorking, Modified: 12}}))
 	b, err := os.ReadFile(activeFile())
 	require.NoError(t, err)
-	t.Log(string(b))
 	require.That(t, string(b) == `{"local":{"stable":12}}`+"\n", string(b))
 	require.That(t, len(cachedIDs(t)) == 1 && cachedIDs(t)["stable"] == 12)
 	dir := os.Getenv(proto.EnvStateDir)
@@ -152,12 +151,11 @@ func TestActiveBudgetAndSelection(t *testing.T) {
 }
 
 func TestActiveCacheUnavailable(t *testing.T) {
-	for _, mode := range []string{"error", "unsupported", "ignored", "partial", "no-total"} {
+	for _, mode := range []string{"error", "ignored", "partial", "no-total"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d := activeFixture(t)
 			const saved = `{"local":{"id":7}}`
 			require.NoError(t, os.WriteFile(activeFile(), []byte(saved), 0600))
-			m.logical = mode != "unsupported"
 			d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 				switch mode {
 				case "ignored":
@@ -174,13 +172,17 @@ func TestActiveCacheUnavailable(t *testing.T) {
 			require.NoError(t, err)
 			require.That(t, string(b) == saved && m.sideChoices().activeCount() == 1 && m.byHandle("volatile") != nil, string(b))
 			frames := queued(d)
-			if mode == "unsupported" {
-				require.That(t, len(frames) == 1 && frames[0].Method == proto.MethodSessionSubscribe, frames)
-			} else {
-				require.That(t, len(frames) == 2 && frames[0].Method == proto.MethodSessionsList && frames[1].Method == proto.MethodSessionSubscribe, frames)
-			}
+			require.That(t, len(frames) == 2 && frames[0].Method == proto.MethodSessionsList && frames[1].Method == proto.MethodSessionSubscribe, frames)
 		})
 	}
+}
+
+func TestActiveEmptyLookupClearsCache(t *testing.T) {
+	m, d := activeFixture(t)
+	require.NoError(t, config.UpdateActive("local", map[string]int64{"gone": 7}))
+	answerActive(d, []proto.SessionSummary{}...)
+	drain(t, m, m.acceptLive(nil))
+	require.That(t, len(cachedIDs(t)) == 0 && len(activeIDs(m)) == 0)
 }
 
 func TestActiveCloseAndRestart(t *testing.T) {
@@ -208,7 +210,7 @@ func TestActiveCloseAndRestart(t *testing.T) {
 	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t)) == 0)
 	require.That(t, len(queued(d)) == 0)
 	next := New(m.ctx, m.conn, m.info, m.dial, m.opts)
-	next.manualPump, next.logical = true, true
+	next.manualPump = true
 	drain(t, next, next.acceptLive([]proto.SessionInfo{a, b}))
 	require.That(t, slices.Equal(activeIDs(next), []string{"a"}) && len(cachedIDs(t)) == 1, activeIDs(next))
 	calls := queued(d)
@@ -220,10 +222,14 @@ func TestActiveFirstSend(t *testing.T) {
 	drain(t, m, m.acceptLive(nil))
 	drain(t, m, m.newDraft())
 	require.That(t, len(config.ActiveSessions(m.daemonKey())) == 0 && len(queued(d)) == 0)
-	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18}
+	seedDraft(m)
+	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18, Phase: proto.PhaseCold, SelectedRoute: "fixture", SelectionVersion: 1}
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) { return proto.SessionOpened{Session: info}, nil })
 	m.cur.editor.SetValue("private message")
 	drain(t, m, m.send(false))
+	var submit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &submit)
+	require.That(t, submit.Session == "tmp" && submit.RouteID == "fixture" && submit.Text == "private message", submit)
 	require.That(t, cachedIDs(t)["stable"] == 18 && slices.Equal(activeIDs(m), []string{"stable"}))
 }
 
@@ -301,12 +307,11 @@ func TestActiveFollowedCache(t *testing.T) {
 	b, url := newFakeDaemon(t)
 	var targets []DaemonTarget
 	now := time.Now().UnixMilli()
-	info := proto.DaemonInfo{PID: 13, StartedAt: 10, Hostname: "Build", Now: now + 3600000, Features: []string{proto.FeatureLogicalSessions}}
+	info := proto.DaemonInfo{PID: 13, StartedAt: 10, Hostname: "Build", Now: now + 3600000}
 	switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
 	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
 	require.NoError(t, config.UpdateActive(url, map[string]int64{"remote": now + 3500000, "gone": 1}))
-	b.on(proto.MethodClientEnableFeatures, func(proto.Frame) (any, *proto.Error) { return proto.ClientFeatures{Features: info.Features}, nil })
 	b.on(proto.MethodSessionsLive, liveRows(proto.SessionInfo{Session: "work", LogicalID: "busy", Status: proto.StatusWorking, Modified: now + 3700000}))
 	answerActive(b, proto.SessionSummary{LogicalID: "remote", Name: "Remote idle", Cwd: "/remote"})
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "here", LogicalID: "here", Status: proto.StatusWorking, Modified: now}}))
@@ -316,7 +321,7 @@ func TestActiveFollowedCache(t *testing.T) {
 	got := activeIDs(m)
 	require.That(t, slices.Equal(got, []string{"busy", "here", "remote"}) && m.cur == initial, got)
 	calls := queued(b)
-	require.That(t, len(calls) == 3 && calls[0].Method == proto.MethodClientEnableFeatures && calls[1].Method == proto.MethodSessionsLive && calls[2].Method == proto.MethodSessionsList, calls)
+	require.That(t, len(calls) == 2 && calls[0].Method == proto.MethodSessionsLive && calls[1].Method == proto.MethodSessionsList, calls)
 	ids := config.ActiveSessions(url)
 	require.That(t, len(ids) == 2 && ids["busy"] != 0 && ids["remote"] != 0 && len(cachedIDs(t)) == 1, ids)
 	_, layout := sideLayout(m)

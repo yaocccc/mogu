@@ -1,8 +1,6 @@
 import { watch } from 'vue'
 import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
-import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
-import { supportsPlugins } from '@/stores/daemon'
 import { dash } from '@/stores/dashboard'
 import { needsHistory } from './layout'
 
@@ -50,7 +48,7 @@ export function reconcile(): void {
   // A passive subscriber gets the same snapshots, but never drives scans.
   const want = visible > 0 && (
     needsHistory() && !dash.off ? 'history' :
-    supportsPlugins() && !passiveDenied && dash.off !== 'unsupported' ? 'passive' : false
+    !passiveDenied ? 'passive' : false
   )
   if (want === previous || dash.inflight) return
   dash.active = want
@@ -67,13 +65,13 @@ export function reconcile(): void {
       if (want && res) accept(res)
       reconcile()
     },
-    (e) => {
+    () => {
       if (v !== version || g !== connection.generation) return
       dash.inflight = false
       // A refused mode change leaves the previous subscription intact.
       dash.active = want && previous
       if (!isOpen()) return
-      if (want === 'history') dash.off = isUnknownMethod(e) ? 'unsupported' : 'failed'
+      if (want === 'history') dash.off = 'failed'
       if (want === 'passive') passiveDenied = true
       reconcile()
     },

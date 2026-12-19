@@ -161,10 +161,7 @@ const DIFFERENCES = [
   'SessionsRenameParams.file: always present in Go, optional in types.ts',
   // Daemons that do not page the list send no total.
   'SessionsListResult.total: always present in Go, optional in types.ts',
-  // Narrowed to the Behavior* constants.
-  'PromptParams.behavior: Go string, types.ts Behavior',
-  // Legacy field that the daemon rejects: a client must never send it.
-  'DialogResponse.trustSession: Go bool, types.ts never',
+
 ]
 
 /** missing compares Go and TS and lists every gap as text. */
@@ -176,7 +173,7 @@ export function missing(go: string, ts: string, values: Record<string, Record<st
     ['Code', values.Codes],
     ['Phase', values.Phases],
     ['Status', values.Statuses],
-    ['Behavior', values.Behaviors],
+
     ['WorkerTranscript', values.WorkerTranscriptReasons],
     ['Fork', values.ForkReasons],
     ['Notice', values.NoticeCodes],
@@ -203,7 +200,7 @@ const tables = {
   Codes: wire.Codes,
   Phases: wire.Phases,
   Statuses: wire.Statuses,
-  Behaviors: wire.Behaviors,
+
   WorkerTranscriptReasons: wire.WorkerTranscriptReasons,
   ForkReasons: wire.ForkReasons,
   NoticeCodes: wire.NoticeCodes,

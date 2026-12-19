@@ -50,17 +50,8 @@ describe('working line across a resubscribe', () => {
 })
 
 describe('working line read-only state', () => {
-  it('shows the owner only when one is reported', () => {
-    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true, owner: 'PID 42' }) } })
-    expect(text()).toBe('Read-only · PID 42')
-    w.unmount()
-    language.value = 'zh'
-    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true, owner: 'PID 42' }) } })
-    expect(text()).toBe('只读 · PID 42')
-  })
-
-  it('says only read-only when no owner holds the session', () => {
-    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true, owner: '' }) } })
+  it('shows read-only in either language', () => {
+    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true }) } })
     expect(text()).toBe('Read-only')
     w.unmount()
     language.value = 'zh'

@@ -217,7 +217,7 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 		r, err := m.Run(t.Context(), "memo.put", args)
 		require.That(t, err != nil && r == (Result{}), args, r, err)
 		if args == "legacy" {
-			require.That(t, strings.Contains(err.Error(), "ctx:panel") && strings.Contains(err.Error(), "ctx:open") && !strings.Contains(err.Error(), "private"), err)
+			require.That(t, err == errLua, err)
 		}
 		run(t, m, "memo.show", "", Result{Notify: "1"})
 		require.That(t, card(t, m) == "1", args)

@@ -243,9 +243,9 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 	}
 	// A draft settings waiter also needs the identity-checked read, even
 	// when the initial snapshot already bound the draft and cleared creation.
-	if r.err == nil && (len(h.refreshAfter) > 0 || h.routes.legacySetting || h.routes.sending != nil) {
+	if r.err == nil && (len(h.refreshAfter) > 0 || h.routes.nativeMutationPending || h.routes.sending != nil) {
 		provider, model, level := r.prepared.LiveFields()
-		obs := piObservation{readSeq: seq, provider: provider, model: model}
+		obs := piObservation{provider: provider, model: model}
 		if level != nil {
 			obs.thinking = *level
 			if model != "" {

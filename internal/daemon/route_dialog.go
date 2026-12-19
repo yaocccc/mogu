@@ -182,14 +182,6 @@ func (h *handle) showRouteDialog(r *routeDialog) {
 	h.publish()
 }
 
-// A logical-history-only peer may still receive revisions and waiting status,
-// but not the actionable request (including its command, scope and token).
-func (h *handle) withoutRouteDialogs(meta proto.SessionMeta) proto.SessionMeta {
-	if len(h.routes.dialogs) != 0 || len(h.routes.questions) > 0 {
-		meta.Dialogs = slices.DeleteFunc(slices.Clone(meta.Dialogs), func(d proto.Dialog) bool { return h.routes.dialogs[d.ID] != nil || h.asyncIndex(d.ID) >= 0 })
-	}
-	return meta
-}
 func (h *handle) hideRouteDialog(id string) {
 	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == id })
 }
@@ -247,11 +239,10 @@ func (h *handle) invokeRouteAnswer(w *execution.Session, a driver.Answer, done f
 		}
 	})
 }
-func (p *peer) nativeDialogsEnabled() bool { return p.routes.Load() && p.logical.Load() }
 func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r *routeDialog) {
 	reply := func(err error) { p.reply(id, nil, err) }
-	if _, sub := h.subs[p]; !sub || !p.nativeDialogsEnabled() {
-		reply(logicalUnavailable("negotiated_subscription_required"))
+	if _, sub := h.subs[p]; !sub {
+		reply(logicalUnavailable("subscription_required"))
 		return
 	}
 	if v.BindingEpoch == nil || *v.BindingEpoch != r.key.Source.Epoch || h.routes.writer != r.writer {
@@ -265,9 +256,6 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 	}
 	a := r.key
 	switch {
-	case v.TrustSession:
-		reply(problem(proto.CodeBadRequest, "session trust no longer supported"))
-		return
 	case v.TrustDirectory:
 		if r.view.TrustDirectory == "" || r.view.TrustDirectory != h.routes.trustDir.path || !h.routes.trustDir.current() || v.Cancelled || v.Confirmed != nil || v.Value != nil {
 			reply(problem(proto.CodeBadRequest, "invalid trust response"))

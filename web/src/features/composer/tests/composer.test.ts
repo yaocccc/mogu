@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { Methods } from '@/protocol/types'
-import type { SessionMeta } from '@/protocol/types'
+import type { ModelRoute, SessionMeta, SubmitParams } from '@/protocol/types'
 import { flush, info, loadPageStores, meta, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../../tests/helpers'
 
 // Fresh page singletons per test, as in tests/sessions.test.ts.
-async function setup(keepLocal = false, plugins?: string[], features = ['pluginsV1']) {
+async function setup(keepLocal = false, plugins?: string[]) {
   vi.resetModules()
   if (!keepLocal) localStorage.clear()
   sessionStorage.clear()
@@ -23,7 +23,7 @@ async function setup(keepLocal = false, plugins?: string[], features = ['plugins
   store.installSessionStore()
   feature.install()
   const { sock } = scriptedSockets(connection.setSocketFactory)
-  await startTestDaemon(connection, sock, plugins && { features, pluginCommands: plugins })
+  await startTestDaemon(connection, sock, plugins && { pluginCommands: plugins })
   await flush()
   const { pending, reply, fail } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
@@ -34,6 +34,21 @@ async function setup(keepLocal = false, plugins?: string[], features = ['plugins
 }
 
 type Env = Awaited<ReturnType<typeof setup>>
+
+const firstRoute: ModelRoute = {
+  routeId: 'r1', backendId: 'pi', backendName: 'Pi', provider: 'test', model: 'fixture-model',
+  name: 'One', available: true, images: true, thinking: ['high', 'off', 'medium'],
+}
+const secondRoute = { ...firstRoute, routeId: 'r2', model: 'fixture-second', name: 'Two' }
+const catalog = { defaultRoute: firstRoute.routeId, routes: [firstRoute, secondRoute] }
+const routed = { logicalId: 'L', selectedRoute: firstRoute.routeId, activeRoute: firstRoute.routeId }
+
+async function acceptSubmit(env: Env) {
+  const params = env.pending(Methods.SessionSubmit)!.params as SubmitParams
+  expect(params.operationId).toBeTruthy()
+  await env.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId: routed.logicalId, state: 'accepted' })
+  return params
+}
 
 async function liveTab(env: Env, handle: string, over: Partial<SessionMeta> = {}) {
   const tab = env.store.openSession({ session: handle })!
@@ -82,6 +97,7 @@ describe('composer keys', () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, catalog)
     await type(w, 'hello')
     const ta = w.get('textarea')
     await ta.trigger('keydown', { key: 'Enter', isComposing: true })
@@ -91,6 +107,7 @@ describe('composer keys', () => {
     await ta.trigger('compositionend')
     await ta.trigger('keydown', { key: 'Enter', shiftKey: true })
     await flush()
+    expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(env.store.getTab(tab.id)!.draft).toBe('hello')
     // Ctrl+J inserts a newline at the caret.
@@ -100,7 +117,8 @@ describe('composer keys', () => {
     expect(env.store.getTab(tab.id)!.draft).toBe('he\nllo')
     await ta.trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.pending(Methods.SessionNew)).toBeDefined()
+    await env.reply(Methods.ModelsPreview, catalog)
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
   })
 
   it('keeps a separate draft per session, and one New session per project', async () => {
@@ -159,7 +177,7 @@ describe('input history', () => {
     expect(draft()).toBe('first')
     expect(await press(w, 'ArrowDown')).toBe(true)
     expect(draft()).toBe('  ')
-    expect(env.sock().methods()).not.toContain(Methods.SessionPrompt)
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
   })
 
   it('leaves arrows to the textarea for typed or edited text, modifiers, IME and completion, per tab', async () => {
@@ -204,65 +222,85 @@ describe('input history', () => {
 })
 
 describe('first send and staged settings', () => {
-  it('passes a model and level chosen on a draft to session.new', async () => {
+  it('passes the staged route and level through creation and the first submission', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
-    await env.actions.chooseModel(tab, { id: 'fixture-second', provider: 'test' })
-    await env.actions.chooseThinking(tab, 'high')
-    expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
+    const { chooseRoute } = await import('@/stores/routes')
+    await chooseRoute(tab, secondRoute)
+    const choosing = env.actions.chooseThinking(tab, 'medium')
+    await env.reply(Methods.ModelsPreview, catalog)
+    expect(await choosing).toBe(true)
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
     const sent = env.actions.submit(tab, 'go')
-    await flush()
-    const f = await env.reply(Methods.SessionNew, { session: { session: 'h1', cwd: '/home/u/proj' } })
-    expect(f.params).toMatchObject({ provider: 'test', modelId: 'fixture-second', thinking: 'high' })
-    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, []))
-    await env.reply(Methods.SessionPrompt, {})
+    await env.reply(Methods.ModelsPreview, catalog)
+    const session = { session: 'h1', logicalId: 'L', selectedRoute: 'r2', selectedThinking: 'medium', cwd: tab.cwd }
+    const f = await env.reply(Methods.SessionNew, { session })
+    expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', creationId: expect.any(String), thinking: 'medium' })
+    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], session))
+    expect(await acceptSubmit(env)).toMatchObject({ session: 'h1', routeId: 'r2', thinking: 'medium', text: 'go', intent: 'next' })
     await expect(sent).resolves.toBe(true)
     expect(env.store.getTab(tab.id)!.staged).toEqual({})
   })
 
-  it('applies a model staged on a saved session with session.setModel {id} before the prompt', async () => {
+  it('submits a saved session’s staged route with its text, without changing the shared selection', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'c1', { phase: 'cold', file: '/s/c1.jsonl' })
-    await env.actions.chooseModel(tab, { id: 'fixture-second', provider: 'test' })
-    expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
-    const sent = env.actions.submit(env.store.getTab(tab.id)!, 'go')
-    await flush()
-    const set = await env.reply(Methods.SessionSetModel, {})
-    expect(set.params).toEqual({ session: 'c1', provider: 'test', id: 'fixture-second' })
-    const prompt = await env.reply(Methods.SessionPrompt, {})
-    expect(prompt.params).toMatchObject({ session: 'c1', text: 'go' })
+    const tab = await liveTab(env, 'c1', { ...routed, phase: 'cold', file: '/s/c1.jsonl', selectionVersion: 3 })
+    const { chooseRoute } = await import('@/stores/routes')
+    expect(await chooseRoute(tab, secondRoute)).toBe(true)
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    const sent = env.actions.submit(tab, 'go')
+    expect(await acceptSubmit(env)).toMatchObject({
+      session: 'c1', routeId: 'r2', localRoute: true, expectedSelectionVersion: 3, intent: 'next', text: 'go',
+    })
     await expect(sent).resolves.toBe(true)
   })
 
-  it('does not send when the staged model cannot be applied', async () => {
+  it('restores a saved session’s draft without retrying on another route after rejection', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'c2', { phase: 'cold' })
-    await env.actions.chooseModel(tab, { id: 'gone', provider: 'test' })
-    const sent = env.actions.submit(env.store.getTab(tab.id)!, 'go')
-    await flush()
-    await env.fail(Methods.SessionSetModel, 'bad_request')
+    const tab = await liveTab(env, 'c2', { ...routed, phase: 'cold' })
+    const { chooseRoute } = await import('@/stores/routes')
+    expect(await chooseRoute(tab, secondRoute)).toBe(true)
+    const sent = env.actions.submit(tab, 'go')
+    const f = await env.fail(Methods.SessionSubmit, 'unavailable', 'route_unavailable')
+    expect(f.params).toMatchObject({ session: 'c2', routeId: 'r2', text: 'go' })
     await expect(sent).resolves.toBe(false)
-    expect(env.sock().methods()).not.toContain(Methods.SessionPrompt)
+    expect(tab.draft).toBe('go')
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
+  })
+
+  it('does not create or submit when the staged route becomes unavailable', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const { chooseRoute } = await import('@/stores/routes')
+    expect(await chooseRoute(tab, secondRoute)).toBe(true)
+    const sent = env.actions.submit(tab, 'go')
+    await env.reply(Methods.ModelsPreview, { ...catalog, routes: [firstRoute, { ...secondRoute, available: false }] })
+    await expect(sent).resolves.toBe(false)
+    expect(env.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+    expect(tab.draft).toBe('go')
   })
 })
 
 describe('running sessions', () => {
-  it('always steers while busy: no mode switch, Alt+Enter sends nothing', async () => {
+  it('steers when that is the only busy intent: no mode switch, Alt+Enter sends nothing', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h2', { busy: true, status: 'working' })
+    const tab = await liveTab(env, 'h2', { ...routed, intents: ['steer'], busy: true, status: 'working' })
     const w = mountComposer(env, tab)
     await type(w, 'turn left')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect((await env.reply(Methods.SessionPrompt, {})).params).toMatchObject({ text: 'turn left', behavior: 'steer' })
+    expect(await acceptSubmit(env)).toMatchObject({ text: 'turn left', intent: 'steer' })
     expect(w.find('[data-testid="behavior"]').exists()).toBe(false)
     await type(w, 'later')
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
-    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect((await env.reply(Methods.SessionPrompt, {})).params).toMatchObject({ text: 'later', behavior: 'steer' })
+    expect(await acceptSubmit(env)).toMatchObject({ text: 'later', intent: 'steer' })
     // Esc stops the run.
     await w.get('textarea').trigger('keydown', { key: 'Escape' })
     await flush()
@@ -271,7 +309,6 @@ describe('running sessions', () => {
 
   async function routedBusy(over: Partial<SessionMeta>) {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff'] }
     const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r', busy: true, status: 'working', ...over })
     return { env, tab, w: mountComposer(env, tab) }
   }
@@ -279,10 +316,6 @@ describe('running sessions', () => {
   async function catalog(env: Env) {
     const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
     if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route, { ...route, routeId: 'other' }] })
-    await flush()
-  }
-  async function accept(env: Env) {
-    await env.reply(Methods.SessionSubmit, { operationId: submitted(env)!.operationId, logicalId: 'L', state: 'accepted' })
     await flush()
   }
 
@@ -312,7 +345,7 @@ describe('running sessions', () => {
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
-    await accept(env)
+    await acceptSubmit(env)
     await type(w, 'now')
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
@@ -336,12 +369,13 @@ describe('running sessions', () => {
     expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toMatch(/No input intent/)
   })
 
-  it('keeps the older-daemon fallback for a tap', async () => {
-    const { env, w } = await routedBusy({ file: '/pi' })
-    await type(w, 'legacy')
+  it('does not guess a steering intent from the file when no intent is available', async () => {
+    const { env, tab, w } = await routedBusy({ file: '/pi' })
+    await type(w, 'wait')
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    expect(submitted(env)).toMatchObject({ text: 'legacy', intent: 'steer' })
+    expect(submitted(env)).toBeUndefined()
+    expect(tab.draft).toBe('wait')
   })
 
   it('a staged route change stays the next turn for a tap', async () => {
@@ -381,21 +415,21 @@ describe('running sessions', () => {
 
   it('sends attached images and keeps them when sending fails', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4')
+    const tab = await liveTab(env, 'h4', routed)
     const img = { id: 'i1', name: 'a.png', size: 3, mimeType: 'image/png', data: 'AAAA' }
     env.state.composer.attachments[tab.id] = [img]
     const w = mountComposer(env, tab)
-    await flush()
+    await env.reply(Methods.SessionModels, catalog)
     expect(w.findAll('[data-testid="attachments"] img').length).toBe(1)
     let sent = env.actions.submit(tab, '')
     await flush()
-    await env.fail(Methods.SessionPrompt, 'internal')
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ images: [{ data: 'AAAA', mimeType: 'image/png' }] })
+    await env.fail(Methods.SessionSubmit, 'bad_request')
     await expect(sent).resolves.toBe(false)
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(1)
     sent = env.actions.submit(env.store.getTab(tab.id)!, 'look')
     await flush()
-    const f = await env.reply(Methods.SessionPrompt, {})
-    expect(f.params).toMatchObject({ text: 'look', images: [{ data: 'AAAA', mimeType: 'image/png' }] })
+    expect(await acceptSubmit(env)).toMatchObject({ text: 'look', images: [{ data: 'AAAA', mimeType: 'image/png' }] })
     await expect(sent).resolves.toBe(true)
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
     // Removing before sending.
@@ -405,21 +439,24 @@ describe('running sessions', () => {
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
   })
 
-  it('does not reattach an image already present in history when the legacy reply is lost', async () => {
+  it('does not reattach an image already present in history when the submit reply is lost', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'image-only')
+    const tab = await liveTab(env, 'image-only', routed)
     const image = { mimeType: 'image/png', data: 'AAAA' }
     const first = { ...image, id: 'first', name: 'a.png', size: 3 }
     const later = { ...first, id: 'later' }
     env.state.updateImages(tab, [first])
     const result = env.actions.submit(tab, '')
     await flush()
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ images: [image] })
+    expect(env.state.attachmentsOf(tab.id)).toEqual([])
     env.store.setDraft(tab.id, 'new text')
-    env.state.updateImages(tab, [first, later])
+    env.state.updateImages(tab, [later])
     env.sock().event('session.patch', { session: tab.session, revision: 2, items: {
       start: 0, items: [{ id: 'u', role: 'user', text: '[image1]', images: [image] }],
     } })
     await flush()
+    expect(tab.snapshot?.items[0].images).toEqual([image])
     env.sock().drop()
     expect(await result).toBe(false)
     expect(env.state.attachmentsOf(tab.id)).toEqual([later])
@@ -502,7 +539,7 @@ describe('running sessions', () => {
     await flush()
     const sent = env.actions.submit(tab, 'look')
     await flush()
-    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     expect(await sent).toBe(false)
     expect(ui.toasts.at(-1)?.text).toBe('Images are limited to 8 MiB in total')
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(2)
@@ -540,15 +577,12 @@ describe('running sessions', () => {
     expect(env.state.attachmentsOf(tab.id).map(a => a.name)).toEqual(['a.png'])
   })
 
-  it.each([
-    ['disables input on a read-only session and names the owner', 'h5', 'pi (pid 42)', 'Read-only (pi (pid 42))'],
-    ['does not blame another process when a read-only session has no owner', 'h8', '', 'Read-only'],
-  ] as const)('%s', async (_case, session, owner, placeholder) => {
+  it.each(['cold', 'live'] as const)('disables input without naming an owner on a read-only %s session', async phase => {
     const env = await setup()
-    const tab = await liveTab(env, session, { readOnly: true, owner })
+    const tab = await liveTab(env, 'h5', { phase, readOnly: true })
     const ta = mountComposer(env, tab).get('textarea')
     expect(ta.attributes('disabled')).toBeDefined()
-    expect(ta.attributes('placeholder')).toBe(placeholder)
+    expect(ta.attributes('placeholder')).toBe('Read-only')
   })
 })
 
@@ -584,7 +618,6 @@ describe('daemon plugins', () => {
 
   it('prefers builtins over plugins and plugins over Pi, including Alt+Enter while busy', async () => {
     const env = await setup(false, ['tools.new', 'tools.review'])
-    env.daemonStore.daemon.info!.features!.push('modelRoutesV1')
     const tab = await liveTab(env, 'h-plugins', { busy: true, intents: ['steer', 'next'] })
     const w = mountComposer(env, tab)
     await type(w, '/')
@@ -601,11 +634,11 @@ describe('daemon plugins', () => {
     await type(w, '/review pending')
     expect(w.findAll('button').some(b => b.text() === 'Next')).toBe(false)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
-    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.review', args: 'pending' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ session: 'h-plugins', bindingEpoch: 0, name: 'tools.review', args: 'pending' })
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     await type(w, '/tools.new')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
-    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.new', args: '' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ session: 'h-plugins', bindingEpoch: 0, name: 'tools.new', args: '' })
     await type(w, '/new')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
@@ -631,8 +664,9 @@ describe('daemon plugins', () => {
 
   it('never guesses ambiguous names or forwards unloaded aliases to Pi, but forgets them on reconnect', async () => {
     const env = await setup(false, ['a.review', 'b.review'])
-    const tab = await liveTab(env, 'h-guard')
+    const tab = await liveTab(env, 'h-guard', routed)
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     const ta = w.get('textarea')
     await type(w, '/review')
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'review', source: 'skill' }] })
@@ -647,7 +681,7 @@ describe('daemon plugins', () => {
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
     await type(w, '/b.review ok')
     await ta.trigger('keydown', { key: 'Enter' })
-    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'b.review', args: 'ok' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ session: 'h-guard', bindingEpoch: 0, name: 'b.review', args: 'ok' })
     env.sock().event('plugins.commandsChanged', { commands: ['a.review'] })
     await type(w, '/review')
     expect(w.find('[data-label="/review"]').exists()).toBe(true)
@@ -660,17 +694,20 @@ describe('daemon plugins', () => {
       expect(tab.draft).toBe(value)
     }
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
-    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     env.sock().drop()
     await flush()
     env.connection.retryNow()
     env.sock().open()
     env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info())
     await flush()
-    await env.reply(Methods.SessionSubscribe, snapshot('h-guard', 2, []))
+    const reopened = await env.reply(Methods.SessionOpen, { session: { session: 'reopened', logicalId: routed.logicalId } })
+    expect(reopened.params).toEqual({ logicalId: routed.logicalId })
+    await env.reply(Methods.SessionSubscribe, snapshot('reopened', 2, [], { ...routed, bindingEpoch: 1 }))
+    await env.reply(Methods.SessionModels, catalog)
     await type(w, '/review ordinary')
     await ta.trigger('keydown', { key: 'Enter' })
-    expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ text: '/review ordinary' })
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ session: 'reopened', text: '/review ordinary' })
   })
 
   it('completes and runs in a fresh draft, updating just the draft and notification', async () => {
@@ -708,7 +745,7 @@ describe('daemon plugins', () => {
     expect(w.find('[data-label="/plugin:example.review"]').exists()).toBe(true)
     await type(w, '/plugin:example.review')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
-    expect(env.pending(Methods.PluginsRun)?.params).toEqual({ name: 'example.review', args: '' })
+    expect(env.pending(Methods.PluginsRun)?.params).toEqual({ session: 'h-plugin', bindingEpoch: 0, name: 'example.review', args: '' })
     env.sock().event('plugins.commandsChanged', { commands: [] })
     await env.reply(Methods.PluginsRun, { editor: 'from old plugin' })
     expect(tab.draft).toBe('')
@@ -718,10 +755,10 @@ describe('daemon plugins', () => {
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(tab.draft).toBe('/plugin:example.review private')
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
-    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
   })
 
-  it('reserves the prefix on old daemons and shows no command arguments in errors', async () => {
+  it('reserves the prefix without any registered plugins and shows no command arguments in errors', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const w = mountComposer(env, tab)
@@ -768,7 +805,7 @@ describe('daemon plugins', () => {
     expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toBe('Plugin command outcome unknown; not retried')
     env.connection.retryNow()
     env.sock().open()
-    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ features: ['pluginsV1'], pluginCommands: ['example.review'] }))
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ pluginCommands: ['example.review'] }))
     await flush()
     expect(env.sock().methods()).not.toContain(Methods.PluginsRun)
     expect(tab.draft).toBe(input)
@@ -816,9 +853,10 @@ describe('daemon plugins', () => {
 describe('completion', () => {
   it('lists client commands and the session’s Pi commands with their source', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h6')
+    const tab = await liveTab(env, 'h6', routed)
     env.ext.registerCommand({ name: 'project', description: () => 'Projects', run: () => {} })
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     await type(w, '/')
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'skill:review', description: 'Review code', source: 'skill' }] })
     await flush()
@@ -836,7 +874,7 @@ describe('completion', () => {
     await type(w, '/skill:review now')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.pending(Methods.SessionPrompt)!.params).toMatchObject({ text: '/skill:review now' })
+    expect(env.pending(Methods.SessionSubmit)!.params).toMatchObject({ text: '/skill:review now' })
   })
 
   it('runs a typed client command without arguments on Enter', async () => {
@@ -852,18 +890,19 @@ describe('completion', () => {
 
   it('runs a client command while a message is still being sent (e.g. waiting for a dialog)', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h1')
+    const tab = await liveTab(env, 'h1', routed)
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     await type(w, 'ask me')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.pending(Methods.SessionPrompt)).toBeDefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeDefined()
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
     // Another prompt waits for the first; /new does not.
     await type(w, 'again')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.sock().sent.filter((f) => f.method === Methods.SessionPrompt).length).toBe(1)
+    expect(env.sock().sent.filter((f) => f.method === Methods.SessionSubmit).length).toBe(1)
     await type(w, '/new')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
@@ -884,7 +923,7 @@ describe('completion', () => {
     await flush()
     // A draft searches its directory without a session (never starts Pi).
     expect(env.pending(Methods.FSFiles)!.params).toEqual({ session: '', cwd: '/home/u/proj', query: 'src', limit: 50, fuzzy: true })
-    // An older daemon rejects it: quietly no completion.
+    // The daemon rejects the query: quietly no completion.
     await env.fail(Methods.FSFiles, 'bad_request')
     expect(w.find('[data-testid="completion"]').exists()).toBe(false)
 
@@ -970,8 +1009,9 @@ describe('completion', () => {
   it('keeps a pending @ query in the composer until the user can select or dismiss it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const env = await setup()
-    const tab = await liveTab(env, 'files')
+    const tab = await liveTab(env, 'files', routed)
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     await type(w, '@a')
     vi.advanceTimersByTime(130)
     await flush()
@@ -985,11 +1025,11 @@ describe('completion', () => {
     }
     await flush()
     expect(tab.draft).toBe('@az')
-    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     await area.trigger('keydown', { key: 'Escape' })
     await area.trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ text: '@az' })
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ text: '@az' })
   })
 
   it('does not cache a failed @ answer', async () => {
@@ -1032,7 +1072,6 @@ describe('completion', () => {
 describe('session.editor and the model panel', () => {
   it('stages a local model in the same panel and sends the chosen level without a shared selection', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features:['logicalSessionsV1','modelRoutesV1','nativeHandoff'] }
     const tab = await liveTab(env, 'pi-a', {logicalId:'A', selectedRoute:'pi', activeRoute:'pi',busy:true,intents:['steer','next']})
     const w = mountComposer(env,tab)
     const model = {routeId:'pi',model:'m',backendId:'pi',backendName:'Pi',available:true,thinking:['low','high']}
@@ -1098,53 +1137,56 @@ describe('session.editor and the model panel', () => {
 
   it('switches a running session’s model and thinking level from the panel', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h9', { model: { id: 'fixture-model', provider: 'test' }, thinking: 'medium' })
+    const tab = await liveTab(env, 'h9', { ...routed, model: { id: 'fixture-model', provider: 'test' }, thinking: 'medium' })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-model')
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('medium')
     await w.get('[data-testid="model-button"]').trigger('click')
     await flush()
-    await env.reply(Methods.SessionModels, { models: [{ id: 'fixture-model', provider: 'test' }, { id: 'fixture-second', provider: 'test' }], current: { id: 'fixture-model', provider: 'test' } })
-    await env.reply(Methods.SessionThinkingLevels, { levels: ['high', 'off', 'medium'], current: 'medium' })
+    await env.reply(Methods.SessionModels, catalog)
     expect(env.sock().methods().filter((m) => m === Methods.SessionModels)).toHaveLength(1)
     expect([slider().min, slider().value, slider().max]).toEqual(['0', '1', '2'])
     expect(slider().getAttribute('aria-valuetext')).toBe('medium')
     slide(0, false)
     await flush()
     expect(slider().getAttribute('aria-valuetext')).toBe('off')
-    expect(env.pending(Methods.SessionSetThinking)).toBeUndefined()
+    expect(tab.staged).toEqual({})
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     slide(2)
     await flush()
-    expect(slider().disabled).toBe(true)
-    expect((await env.reply(Methods.SessionSetThinking, {})).params).toEqual({ session: 'h9', level: 'high' })
+    expect(tab.staged).toEqual({ routeId: 'r1', thinking: 'high' })
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
+    expect(env.state.composer.panelTab).toBe(tab.id)
     click('[data-model="fixture-second"]')
     await flush()
-    expect((await env.reply(Methods.SessionSetModel, {})).params).toEqual({ session: 'h9', provider: 'test', id: 'fixture-second' })
-    await flush(10)
+    expect(tab.staged).toEqual({ routeId: 'r2', thinking: 'high' })
+    expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-second')
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.state.composer.panelTab).toBe('')
+    const sent = env.actions.submit(tab, 'go')
+    expect(await acceptSubmit(env)).toMatchObject({ session: 'h9', routeId: 'r2', thinking: 'high', intent: 'next' })
+    await expect(sent).resolves.toBe(true)
   })
 
-  it.each([false, true])('guides an empty model panel after the catalog loads (routes %s)', async (routed) => {
+  it.each(['draft', 'session'])('guides an empty route panel after the %s catalog loads', async kind => {
     const env = await setup()
-    if (routed) env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
-    const tab = env.store.activeTab.value!
+    const tab = kind === 'draft' ? env.store.activeTab.value! : await liveTab(env, 'empty', routed)
+    const method = kind === 'draft' ? Methods.ModelsPreview : Methods.SessionModels
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     await w.get('[data-testid="model-button"]').trigger('click')
     const status = () => document.querySelector('[data-testid="model-list"] [role="status"]')?.textContent
     expect(status()).toMatch(/Loading models|正在加载模型/)
     expect(status()).not.toContain('mogud doctor')
-    await env.reply(Methods.ModelsPreview, { models: [], routes: [] })
+    await env.reply(method, { routes: [] })
     expect(status()).toMatch(/No usable models|没有可用模型/)
     expect(status()).toMatch(/mogud doctor.*Pi.*Codex/)
-    if (routed) {
-      await w.get('[data-testid="model-button"]').trigger('click')
-      expect(document.querySelector('[data-testid="model-panel"]')).toBeNull()
-      await w.get('[data-testid="model-button"]').trigger('click')
-      await env.fail(Methods.ModelsPreview, 'backend')
-      expect(status()).toMatch(/Could not load models|无法加载模型/)
-    }
+    await w.get('[data-testid="model-button"]').trigger('click')
+    expect(document.querySelector('[data-testid="model-panel"]')).toBeNull()
+    await w.get('[data-testid="model-button"]').trigger('click')
+    await env.fail(method, 'backend')
+    expect(status()).toMatch(/Could not load models|无法加载模型/)
   })
 
   it('stages choices for a draft from models.preview and hides Fastmode for other providers', async () => {
@@ -1152,11 +1194,17 @@ describe('session.editor and the model panel', () => {
     const tab = env.store.activeTab.value!
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
-    const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low', models: [{ id: 'p1', provider: 'test', levels: ['off', 'low'] }, { id: 'p2', provider: 'test' }] }
+    const preview = {
+      defaultRoute: 'r1',
+      routes: [
+        { ...firstRoute, model: 'p1', thinking: ['off', 'medium'] },
+        { ...secondRoute, model: 'p2', thinking: [] },
+      ],
+    }
     await env.reply(Methods.ModelsPreview, preview)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p1')
     expect(w.find('[data-testid="model-backend"]').exists()).toBe(false)
-    expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
+    expect(w.get('[data-testid="model-thinking"]').text()).toBe('medium')
     env.state.openPanel(tab)
     await flush()
     await env.reply(Methods.ModelsPreview, preview)
@@ -1166,9 +1214,9 @@ describe('session.editor and the model panel', () => {
     expect(tab.staged.thinking).toBe('off')
     click('[data-model="p2"]')
     await flush()
-    expect(env.store.getTab(tab.id)!.staged).toMatchObject({ provider: 'test', modelId: 'p2' })
-    expect(tab.staged.thinking).toBeUndefined()
-    expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
+    expect(tab.staged).toEqual({ routeId: 'r2', thinking: '' })
+    expect(env.sock().methods()).not.toContain(Methods.SessionSelectRoute)
+    expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
     await w.get('[data-testid="model-button"]').trigger('click')
@@ -1176,23 +1224,29 @@ describe('session.editor and the model panel', () => {
     expect(document.querySelector('[data-testid="thinking-levels"]')).toBeNull()
   })
 
-  it('shows Fastmode for openai-codex and hides it on an older daemon', async () => {
+  it('shows Fastmode for openai-codex, keeps the last level on failure and hides unavailable levels', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h10', { model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high', fast: 'fast' })
+    const tab = await liveTab(env, 'h10', { ...routed, model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high' })
+    const route = { ...firstRoute, model: 'gpt-x', provider: 'openai-codex', thinking: ['high'] }
+    env.sock().event('fast.changed', { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
+    await env.reply(Methods.SessionModels, { routes: [route] })
     expect(w.get('[data-testid="model-name"]').text()).toBe('gpt-x')
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     env.state.openPanel(tab)
     await flush()
-    await env.reply(Methods.SessionModels, { models: [{ id: 'gpt-x', provider: 'openai-codex' }], current: { id: 'gpt-x', provider: 'openai-codex' } })
-    await env.reply(Methods.SessionThinkingLevels, { levels: ['high'], current: 'high' })
+    await env.reply(Methods.SessionModels, { routes: [route] })
     const row = document.querySelector('[data-testid="fastmode"]')!
     ;(row.querySelectorAll('button')[2] as HTMLButtonElement).click()
     await flush()
-    await env.fail(Methods.FastSet, 'unknown_method')
-    expect(env.daemonStore.daemon.fastSupported).toBe(false)
+    expect(env.pending(Methods.FastSet)?.params).toEqual({ level: 'ultrafast' })
+    await env.fail(Methods.FastSet, 'backend')
+    expect(env.daemonStore.daemon.fast?.level).toBe('fast')
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
+    env.sock().event('fast.changed', { level: 'fast', levels: [] })
+    await flush()
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
   })
 })
@@ -1200,7 +1254,6 @@ describe('session.editor and the model panel', () => {
 describe('route panel', () => {
   it('names the backend only when the catalog has several, sanitized and first', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
@@ -1223,7 +1276,6 @@ describe('route panel', () => {
 
   it('labels inherited speed and only offers the tiers in the Codex catalog', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
@@ -1239,10 +1291,8 @@ describe('route panel', () => {
   })
 
   it('restores native speed on a fresh page, including a new first turn and a reopened session before opening the model panel', async () => {
-    const features = ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff']
     const model = { routeId: 'old', provider: 'codex', model: 'm', backendId: 'cx', available: true, speeds: ['normal', 'fast'] }
     const before = await setup()
-    before.daemonStore.daemon.info = { ...before.daemonStore.daemon.info!, features }
     const draft = before.store.newDraft('/p')
     const loading = before.state.loadPreview(draft)
     await before.reply(Methods.ModelsPreview, { defaultRoute: 'old', routes: [model] })
@@ -1252,7 +1302,6 @@ describe('route panel', () => {
 
     // New sessionStorage owner and route ID; no model panel to stage a speed.
     const env = await setup(true)
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features }
     const route = { ...model, routeId: 'r', thinking: ['medium'] }
     const submit = async (logicalId: string, speed?: string) => {
       const params = env.pending(Methods.SessionSubmit)!.params as { operationId: string; speed?: string }
@@ -1290,7 +1339,6 @@ describe('route panel', () => {
     // Imported history has no selected route. Use the exact backend
     // authenticated by the existing send-time model lookup.
     const page = await setup(true)
-    page.daemonStore.daemon.info = { ...page.daemonStore.daemon.info!, features }
     const history = await liveTab(page, 'history', {
       logicalId: 'H', source: 'cx', model: { provider: 'codex', id: 'm' }, phase: 'cold',
     })
@@ -1304,7 +1352,6 @@ describe('route panel', () => {
 
   it('isolates speed by daemon, backend, provider and model, ignores unsupported tiers and clears on auto', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff'] }
     const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
     const route = { routeId: 'r', provider: 'codex', model: 'm', backendId: 'cx', backendName: 'Codex', name: 'M', images: false, available: true, speeds: ['normal', 'fast', 'ultrafast'] }
     const { chooseRoute, preferredSpeed } = await import('@/stores/routes')
@@ -1337,7 +1384,6 @@ describe('route panel', () => {
 
   it('uses the advertised native speed for the next Codex request without calling Pi', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1'] }
     const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
@@ -1364,7 +1410,6 @@ describe('route panel', () => {
 
   it('checks restored thinking against both the displayed and the fresh creation catalog', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1', 'nativeHandoff'] }
     const tab = env.store.newDraft()
     tab.staged = { routeId: 'r', thinking: 'xhigh' }
     const w = mount(env.ModelControls, { props: { tab } })
@@ -1385,7 +1430,6 @@ describe('route panel', () => {
 
   it('revalidates a live choice when the pending catalog arrives without changing the active turn', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1', 'nativeHandoff'] }
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', selectedRoute: 'r', selectedThinking: 'high', thinking: 'high' })
     tab.staged = { routeId: 'r', thinking: 'xhigh' }
     const w = mount(env.ModelControls, { props: { tab } })
@@ -1403,7 +1447,6 @@ describe('route panel', () => {
 
   it('refreshes cached Pi models when the panel opens without staging a choice', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
@@ -1419,7 +1462,6 @@ describe('route panel', () => {
 
   it('shows the authoritative thinking slider and Codex Fastmode pills and multiplier on a routed draft', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     env.daemonStore.daemon.fast = { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] }
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
@@ -1463,22 +1505,18 @@ describe('route panel', () => {
 
   it('restores only successful choices on routed sessions and checks current support', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
     const { chooseRoute, preferredThinking } = await import('@/stores/routes')
     const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'p', available: true, images: false, thinking: ['low', 'xhigh', 'medium', 'high'] }
-    const first = chooseRoute(tab, route)
-    expect((await env.reply(Methods.SessionSelectRoute, {})).params).toMatchObject({ thinking: 'high' })
-    expect(await first).toBe(true)
-    const manual = chooseRoute(tab, route, 'low')
-    await env.reply(Methods.SessionSelectRoute, {})
-    expect(await manual).toBe(true)
-    const failed = chooseRoute(tab, route, 'high')
-    await env.fail(Methods.SessionSelectRoute, 'bad_request')
-    expect(await failed).toBe(false)
-    const restored = chooseRoute(tab, { ...route, routeId: 'new-id' })
-    expect((await env.reply(Methods.SessionSelectRoute, {})).params).toMatchObject({ thinking: 'low' })
-    expect(await restored).toBe(true)
+    expect(await chooseRoute(tab, route)).toBe(true)
+    expect(tab.staged.thinking).toBe('high')
+    expect(await chooseRoute(tab, route, 'low')).toBe(true)
+    expect(await chooseRoute(tab, { ...route, available: false }, 'high')).toBe(false)
+    expect(await chooseRoute(tab, { ...route, thinking: ['low'] }, 'high')).toBe(false)
+    expect(tab.staged.thinking).toBe('low')
+    expect(await chooseRoute(tab, { ...route, routeId: 'new-id' })).toBe(true)
+    expect(tab.staged).toEqual({ routeId: 'new-id', thinking: 'low' })
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(preferredThinking({ ...route, thinking: ['xhigh', 'medium'] })).toBe('medium')
     expect(preferredThinking({ ...route, thinking: ['xhigh'] })).toBe('xhigh')
     expect(preferredThinking({ ...route, thinking: [] })).toBe('')
@@ -1494,7 +1532,6 @@ describe('route panel', () => {
 
   it('filters by backend, resets the cursor, and cycles without applying a route', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const route = (id: string, backendId: string) => ({
       routeId: id, name: id, model: id, backendId, backendName: '\u001b[31mTwin\u001b[0m', provider: 'fixture',
@@ -1569,7 +1606,6 @@ describe('model panel keys and remembered group', () => {
 
   it('applies with Space, walks to thinking and Fastmode, and remembers the group', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const chooseNative = vi.fn()
     const RoutePanel = (await import('../RoutePanel.vue')).default
@@ -1647,7 +1683,6 @@ describe('model panel keys and remembered group', () => {
 
   it('focuses a model once routes load and remembers the shown group on the first choice', async () => {
     const env = await setup()
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     const tab = env.store.newDraft()
     const RoutePanel = (await import('../RoutePanel.vue')).default
     const panel = mount(RoutePanel, { props: { tab, routes: [], status: 'loading', thinking: 'low', fast: { value: 'auto', levels: ['auto', 'fast'], chooseNative: vi.fn() } }, attachTo: document.body })
@@ -1672,16 +1707,16 @@ describe('model panel keys and remembered group', () => {
     expect(again.get('[data-filter][aria-pressed="true"]').attributes('data-filter')).toBe('')
   })
 
-  it('focuses the current model of a legacy panel after it loads, and Space keeps it open', async () => {
+  it('focuses the current model of the route panel after it loads, and Space keeps it open', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h9', { model: { id: 'one', provider: 'test' }, thinking: 'low' })
+    const tab = await liveTab(env, 'h9', { ...routed, model: { id: 'one', provider: 'test' }, thinking: 'low' })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     await w.get('[data-testid="model-button"]').trigger('click')
     await flush()
-    const one = { id: 'one', provider: 'test' }
-    await env.reply(Methods.SessionModels, { models: [one, { id: 'two', provider: 'test' }], scoped: [one], current: one })
-    await env.reply(Methods.SessionThinkingLevels, { levels: ['low', 'high'], current: 'low' })
+    const one = { ...firstRoute, model: 'one', thinking: ['low', 'high'] }
+    const two = { ...secondRoute, model: 'two', backendId: 'cx', backendName: 'Codex' }
+    await env.reply(Methods.SessionModels, { routes: [one, two] })
     const panel = document.querySelector('[data-testid="model-panel"]') as HTMLElement
     const press = async (key: string) => { panel.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await flush() }
     expect(panel.querySelector('[data-focused]')).toBeNull()
@@ -1692,18 +1727,23 @@ describe('model panel keys and remembered group', () => {
     await press('ArrowLeft')
     expect(panel.querySelector('[data-model="two"]')).toBeNull()
     await press('Tab')
-    expect(env.pending(Methods.SessionSetThinking)).toBeUndefined()
+    expect(panel.querySelector('[data-filter="cx"]')?.getAttribute('aria-pressed')).toBe('true')
+    await press('Tab') // All: both models are now in the same list.
+    expect(panel.querySelectorAll('[role="option"]')).toHaveLength(2)
+    expect(tab.staged).toEqual({})
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     await press('ArrowDown')
     expect(document.activeElement).toBe(panel)
     await press(' ')
-    expect((await env.reply(Methods.SessionSetModel, {})).params).toEqual({ session: 'h9', provider: 'test', id: 'two' })
+    expect(tab.staged).toEqual({ routeId: 'r2', thinking: 'high' })
     await flush()
     expect(env.state.composer.panelTab).toBe(tab.id)
     await press('ArrowDown')
     expect(panel.querySelector('[data-focused]')?.textContent).toMatch(/Thinking|思考档位/)
     expect(panel.querySelector('[role="option"].bg-selected')).toBeNull()
     await press('Enter')
-    expect(env.pending(Methods.SessionSetModel)).toBeUndefined()
+    expect(tab.staged.routeId).toBe('r2')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     expect(env.state.composer.panelTab).toBe('')
   })
 
@@ -1844,12 +1884,11 @@ describe('controls inside the box, state under it', () => {
 // /context reads daemon session stats through the context plugin; neither
 // path may wait for a Pi writer, and neither depends on the panel's content.
 describe('/context on Codex sessions', () => {
-  const panels = ['pluginsV1', 'pluginBlocksV1']
-  const context = { name: 'context.context', args: '', blocks: true }
+  const context = { name: 'context.context', args: '' }
   const binding = { command: 'another.inspect', id: 'opaque-v1' }
   const open = { container: 'modal', title: 'T', blocks: [{ kind: 'text', text: 'x' }] }
-  async function bound(features = panels) {
-    const env = await setup(false, [binding.command], features)
+  async function bound() {
+    const env = await setup(false, [binding.command])
     env.daemonStore.daemon.info!.pluginBindings = { 'header.ctx_stat': binding }
     return env
   }
@@ -1859,7 +1898,7 @@ describe('/context on Codex sessions', () => {
     ['cold', 'cx-cold', { phase: 'cold' }, 0],
     ['hot', 'cx-hot', { phase: 'live', bindingEpoch: 4, stats: usage }, 4],
   ] as const)('runs from the composer on a %s session with its binding', async (_, handle, over, epoch) => {
-    const env = await setup(false, ['context.context'], panels)
+    const env = await setup(false, ['context.context'])
     const tab = await liveTab(env, handle, { source: 'codex', ...over })
     const header = mount(env.StatusBar, { props: { tab, header: true } })
     wrappers.push(header)
@@ -1869,7 +1908,7 @@ describe('/context on Codex sessions', () => {
     await type(w, '/context')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ ...context, session: handle, bindingEpoch: epoch })
-    for (const m of [Methods.SessionPrompt, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
+    for (const m of [Methods.SessionSubmit, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
   })
 
   async function openDetail(env: Env, tab: Awaited<ReturnType<typeof liveTab>>) {
@@ -1900,12 +1939,12 @@ describe('/context on Codex sessions', () => {
     env.store.setDraft(tab.id, 'keep me')
     await openDetail(env, tab)
     expect((await env.reply(Methods.PluginsRun, { open, editor: 'MALICIOUS' })).params).toEqual({
-      name: binding.command, binding: binding.id, blocks: true, args: '', session: 'cx', bindingEpoch: epoch,
+      name: binding.command, binding: binding.id, args: '', session: 'cx', bindingEpoch: epoch,
     })
     await flush()
     expect(document.querySelector('[data-testid="plugin-panel"]')).not.toBeNull()
     expect(tab.draft).toBe('keep me')
-    for (const m of [Methods.SessionPrompt, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
+    for (const m of [Methods.SessionSubmit, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
   })
 
   it.each(['unload', 'Escape', 'switch', 'reconnect'])('handles binding loss during a header request: %s', async reason => {
@@ -1968,7 +2007,7 @@ describe('/context on Codex sessions', () => {
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
     await openDetail(env, tab)
     expect((await env.reply(Methods.PluginsRun, { open: { ...open, container: 'inspector' }, editor: 'bad' })).params)
-      .toMatchObject({ name: binding.command, binding: 'changed', blocks: true })
+      .toMatchObject({ name: binding.command, binding: 'changed' })
     expect(ui.layers).toHaveLength(0)
     expect(ui.inspector[0].title).toBe('T')
     expect(tab.draft).toBe('')
@@ -2009,9 +2048,10 @@ describe('/context on Codex sessions', () => {
     expect(env.sock().methods().filter(m => m === Methods.PluginsRun)).toHaveLength(1)
   })
 
-  it('keeps native usage for old daemons even with a command and binding', async () => {
-    const env = await bound(['pluginsV1', 'pluginPanelsV1'])
+  it('keeps native usage while a bound session is resubscribing', async () => {
+    const env = await bound()
     const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
+    tab.phase = 'subscribing'
     await openDetail(env, tab)
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
     expect(document.querySelector('[data-testid="header-ctx-detail"]')?.textContent).toContain('1,234 / 200,000')
@@ -2085,7 +2125,7 @@ describe('/reload', () => {
     expect(f.params ?? {}).toEqual({}) // no arguments ever reach the daemon
     expect(tab.draft).toBe('')
     expect((await lastToast())?.text).toBe('mogud config and plugins reloaded: 2 active')
-    for (const m of [Methods.PluginsRun, Methods.SessionNew, Methods.SessionPrompt]) expect(env.pending(m)).toBeUndefined()
+    for (const m of [Methods.PluginsRun, Methods.SessionNew, Methods.SessionSubmit]) expect(env.pending(m)).toBeUndefined()
 
     // Partial failure: sanitized diagnostics; text typed meanwhile stays.
     await type(w, '/reload')
@@ -2099,7 +2139,7 @@ describe('/reload', () => {
     expect(tab.draft).toBe('next draft')
   })
 
-  it('reports arguments, older daemons, busy, invalid config and lost connections without retrying', async () => {
+  it('reports arguments, unexpected errors, busy, invalid config and lost connections without retrying', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const w = mountComposer(env, tab)
@@ -2110,7 +2150,7 @@ describe('/reload', () => {
     expect(env.pending(Methods.DaemonReload)).toBeUndefined()
     expect((await lastToast())?.text).toContain('Usage: /reload')
     for (const [code, text] of [
-      ['unknown_method', 'does not support /reload'],
+      ['unknown_method', 'Reload failed; not retried'],
       ['busy', 'already running'],
       ['backend', 'kept the current configuration'],
     ]) {

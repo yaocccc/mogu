@@ -32,26 +32,23 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('MoguClient', () => {
-  it('preserves advertised capabilities and the latest command list during negotiation, but not after reconnect', async () => {
+  it('preserves plugin updates during daemon.info, but not after reconnect', async () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginBlocksV1', 'usageSettingsV1'], pluginCommands: ['demo.old'] })
-    const req = s.request(Methods.ClientEnableFeatures)!
-    expect(req.params).toEqual({ features: ['logicalSessionsV1'] })
+    s.open()
+    s.reply(s.request(Methods.DaemonInfo)!.id!, info({ pluginCommands: ['demo.old'] }))
+    expect(s.request(Methods.ClientEnableFeatures)).toBeUndefined()
     const bindings = { 'header.ctx_stat': { command: 'demo.new', id: 'opaque' } }
     s.event('plugins.commandsChanged', { commands: ['demo.new'], bindings })
     const widgets = [{ kind: 'card', id: 'demo.first', title: 'First' }]
     s.event('plugins.changed', { widgets })
     s.event('plugins.changed', {})
-    s.event('plugins.planChanged', { placement: 'floating' })
     s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
-    s.reply(req.id!, { features: ['logicalSessionsV1'] })
     await expect(ready).resolves.toMatchObject({
-      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginBlocksV1', 'usageSettingsV1'], pluginCommands: ['demo.new'], pluginBindings: bindings,
+      features: [], pluginCommands: ['demo.new'], pluginBindings: bindings,
       pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
       pluginWidgets: widgets,
-      planPlacement: 'floating',
     })
     s.drop()
     await vi.advanceTimersByTimeAsync(500)
@@ -60,8 +57,7 @@ describe('MoguClient', () => {
     expect(c.info?.pluginBindings).toBeUndefined()
     expect(c.info?.pluginWidgets).toBeUndefined()
     expect(c.info?.pluginSidebar).toBeUndefined()
-    expect(c.info?.planPlacement).toBeUndefined()
-    expect(c.info?.features).toBeUndefined()
+    expect(c.info?.features).toEqual([])
     c.close()
   })
 
@@ -82,7 +78,7 @@ describe('MoguClient', () => {
     })
     try {
       void new MoguClient({ url: 'ws://127.0.0.1:8765/ws', credential: CRED }).connect()
-      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1'] }])
+      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v2'] }])
       expect(JSON.stringify(opened)).not.toContain(CRED)
     } finally {
       vi.unstubAllGlobals()
@@ -107,7 +103,7 @@ describe('MoguClient', () => {
     const s = sockets[0]
     expect(s.url).not.toContain('mogu_dev_')
     await opened(c, s)
-    await expect(ready).resolves.toMatchObject({ protocol: 1 })
+    await expect(ready).resolves.toMatchObject({ protocol: 2 })
     expect(c.state).toBe('open')
     expect(c.generation).toBe(1)
 
@@ -134,7 +130,7 @@ describe('MoguClient', () => {
   it('rejects another protocol version', async () => {
     const c = client()
     const ready = c.connect()
-    await opened(c, sockets[0], { protocol: 2 })
+    await opened(c, sockets[0], { protocol: 1 })
     await expect(ready).rejects.toMatchObject({ code: 'incompatible' })
     expect(c.state).toBe('failed')
   })
@@ -145,7 +141,7 @@ describe('MoguClient', () => {
     c.onReady((_, gen) => ready.push(gen))
     void c.connect()
     await opened(c, sockets[0])
-    const p = c.call(Methods.SessionPrompt, { session: 's', text: 'hi' })
+    const p = c.call(Methods.SessionSubmit, { session: 's', text: 'hi', operationId: 'op', intent: 'next', routeId: 'r', expectedSelectionVersion: 1 })
     sockets[0].drop()
     await expect(p).rejects.toMatchObject({ code: Codes.Unknown })
     expect(c.state).toBe('reconnecting')

@@ -27,7 +27,7 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
 	a, b := f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeaturePluginSettings) && len(info.PluginCommands) == 0, info)
+	require.That(t, len(info.PluginCommands) == 0, info)
 	list := callResult[proto.PluginList](a, proto.MethodPluginsList, nil)
 	example := proto.PluginInfo{ID: "example", Name: "Review", Description: "View status", Available: true}
 	missing := proto.PluginInfo{ID: "missing", Name: "missing", Enabled: true}
@@ -194,7 +194,6 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 	install("1.0", withView)
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
 	a, b := f.connect(t), f.connect(t)
-	require.That(t, slices.Contains(callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil).Features, proto.FeaturePluginReload))
 	for _, raw := range []string{`{}`, `{"id":"other"}`, `{"id":"../other"}`, `{"id":"example","id":"other"}`, `{"id":"example","source":"x"}`, `{"ID":"example"}`} {
 		a.fails(proto.CodeBadRequest, proto.MethodPluginsReload, json.RawMessage(raw))
 	}

@@ -55,5 +55,9 @@ func TestPluginOpenBounds(t *testing.T) {
 	var open view.PluginView
 	require.NoError(t, json.Unmarshal([]byte(r.Open), &open))
 	require.That(t, len(open.Blocks[0].Spans) == 64 && open.Blocks[0].Spans[0].Bold && open.Blocks[1].Text == "界\n\ttext")
-	require.That(t, r.Text == "Test\n"+strings.Repeat("a", 64)+"\n界\n\ttext")
+	var text strings.Builder
+	for _, span := range open.Blocks[0].Spans {
+		text.WriteString(span.Text)
+	}
+	require.That(t, open.Title == "Test" && text.String() == strings.Repeat("a", 64) && r.Notify == "")
 }

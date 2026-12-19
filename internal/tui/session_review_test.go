@@ -14,17 +14,15 @@ import (
 func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, method, confirm string
-		native, logical, hideOnly   bool
+		native, hideOnly            bool
 	}{
-		{"file wins", "/project/session.jsonl", proto.MethodSessionsDelete, "永久删除", true, true, false},
-		{"native", "", proto.MethodSessionsDelete, "永久删除", true, true, false},
-		{"hide only reply", "", proto.MethodSessionsDelete, "永久删除", true, true, true},
-		{"logical", "", proto.MethodSessionsHide, "保留原生历史", false, true, false},
-		{"old daemon", "", "", "", true, false, false},
+		{"file wins", "/project/session.jsonl", proto.MethodSessionsDelete, "永久删除", true, false},
+		{"native", "", proto.MethodSessionsDelete, "永久删除", true, false},
+		{"hide only reply", "", proto.MethodSessionsDelete, "永久删除", true, true},
+		{"logical", "", proto.MethodSessionsHide, "保留原生历史", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.logical = tc.logical
 			row := proto.SessionSummary{LogicalID: "id", File: tc.file, Name: "sample", NativeDelete: tc.native}
 			d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 				return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil
@@ -39,10 +37,6 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			p := m.top()
 			press(t, m, key('d', tea.ModCtrl))
 			noRequest(t, d)
-			if tc.method == "" {
-				require.That(t, m.top() == p, "unexpected confirmation")
-				return
-			}
 			mustContain(t, m, tc.confirm)
 			press(t, m, key('y'))
 			var ref proto.SessionsDeleteParams
@@ -58,7 +52,6 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 
 func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	m.openedLive = true
 	row := proto.SessionInfo{Session: "live", LogicalID: "hidden-id", Cwd: m.opts.Cwd}
 	x := m.cur
@@ -100,13 +93,13 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	var ref proto.LogicalRef
 	expect(t, d, proto.MethodSessionsRestore, &ref)
 	require.That(t, ref.LogicalID == row.LogicalID, ref)
-	expect(t, d, proto.MethodSessionOpen, &ref)
-	require.That(t, ref.LogicalID == row.LogicalID && len(m.sideEntries()) == 1 && m.cur.logicalID == row.LogicalID, "restore/open mismatch")
+	var opened proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &opened)
+	require.That(t, opened.LogicalID == row.LogicalID && opened.File == "" && len(m.sideEntries()) == 1 && m.cur.logicalID == row.LogicalID, "restore/open mismatch")
 }
 
 func TestResumeCursorAndListChanged(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsListParams
 		json.Unmarshal(f.Params, &p)
@@ -136,20 +129,13 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 	press(t, m, key(tea.KeyDown))
 	require.That(t, len(p.options) == 2 && p.options[1].data.(proto.SessionSummary).LogicalID == "page2", p.options)
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	var ref proto.LogicalRef
+	var ref proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &ref)
-	require.That(t, ref.LogicalID == "page2", ref)
-	m.logical = false
-	drain(t, m, m.openResume(false))
-	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
-	p = m.top()
-	require.That(t, !p.scopeAll && !p.hidden, "legacy archive filter")
-	mustNotContain(t, m, "已归档")
+	require.That(t, ref.LogicalID == "page2" && ref.File == "", ref)
 }
 
 func TestRoutedFirstSubscribeFailure(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	x := m.cur
 	x.draftRoute = "A"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
@@ -181,7 +167,6 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 
 func TestFirstSubscribeRejectsChangedSelection(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical, m.routes = true, true
 	x := m.cur
 	x.draftRoute = "A"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
@@ -202,7 +187,6 @@ func TestFirstSubscribeRejectsChangedSelection(t *testing.T) {
 
 func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	x := m.cur
 	x.session, x.logicalID = "h", "L"
 	x.unsent = map[string]echo{"queued": {draft: "input"}}
@@ -223,7 +207,6 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 
 func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	x.logicalID = "L"
 	o := proto.OperationStatus{LogicalID: "L", OperationID: "op", State: "accepted", Reason: "terminal_unknown"}
@@ -238,7 +221,6 @@ func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 
 func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SelectedRoute = "A"
@@ -267,7 +249,6 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	}{{proto.CodeUnavailable, "reconciliation_required", false}, {proto.CodeUnavailable, "binding_closing", true}, {proto.CodeUnavailable, "identity_pending", true}, {proto.CodeUnavailable, "binding_changed", true}, {proto.CodeUnavailable, "history_unavailable", true}, {proto.CodeNotFound, "", true}, {proto.CodeUnknown, "", false}} {
 		t.Run(test.code+test.reason, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.routes, m.logical = true, true
 			x := m.cur
 			x.session, x.logicalID, x.ready = "h", "L", true
 			x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A"}
@@ -298,7 +279,6 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 		})
 	}
 	m, d := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	x.draftRoute = "A"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
@@ -315,7 +295,6 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 
 func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes = true
 	x := m.cur
 	x.logicalID, x.session, x.ready = "L", "h", true
 	x.snapshot.Meta.SelectedRoute = "A"
@@ -351,7 +330,7 @@ func TestQueuedCloseRequiresConsent(t *testing.T) {
 	require.That(t, x.editor.Value() == "queued [image1]" && len(x.images) == 1, "queue lost")
 }
 
-func TestRouteDefaultsLabelsIntentsAndDowngrade(t *testing.T) {
+func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	rows := routeRowsFixture()
@@ -368,15 +347,16 @@ func TestRouteDefaultsLabelsIntentsAndDowngrade(t *testing.T) {
 	}
 	pv.Current = routeModel(rows[0])
 	if r, _ := m.selectedRoute(x); r.RouteID != "" {
-		t.Fatal("legacy Pi hint replaced an invalid routed default")
+		t.Fatal("Pi model hint replaced an invalid routed default")
 	}
 	opts, _, _ := m.routeOptions(x)
 	require.That(t, opts[0].label != opts[1].label && !strings.Contains(opts[0].label, "\x1b") && strings.Contains(m.routeLabel(x, "B"), "providerB"), opts)
 	x.draftRoute = "B"
-	x.editor.SetValue("legacy")
+	rows[1].Available = false
+	x.editor.SetValue("unsent")
 	drain(t, m, m.send(false))
 	noRequest(t, d)
-	require.That(t, x.editor.Value() == "legacy", "lost routed legacy draft")
+	require.That(t, x.editor.Value() == "unsent" && x.draftRoute == "B", "unavailable route lost the draft or changed selection")
 	s := &x.snapshot.Meta
 	s.Busy = true
 	s.ActiveRoute, s.Source = "B", r.BackendID
@@ -421,7 +401,6 @@ func TestResumeDeleteAllRequiresConfirmation(t *testing.T) {
 func resumeDeleteFallback(t *testing.T, deleteAll, reason string) (*Model, *fakeDaemon) {
 	t.Helper()
 	m, d := modelFixture(t)
-	m.logical = true
 	row := proto.SessionSummary{LogicalID: "id", Name: "sample", DeleteAll: deleteAll}
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil

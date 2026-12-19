@@ -16,27 +16,12 @@ import (
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
 	switch r.method {
-	case proto.MethodClientEnableFeatures:
-		return receiveJSON(res, m.negotiated)
 	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
 		return m.operationReply(r, t, res, staleSubmit)
-	case proto.MethodSessionSelectRoute:
-		if t != nil && r.thinkingKey != "" {
-			m.rememberThinking(r.thinkingKey, r.thinking)
-		}
-		if r.action == "bind-first" && t != nil && t.sending && r.input != nil {
-			return receiveJSON(res, func(v proto.SelectionResult) tea.Cmd {
-				return m.seq(m.submitStep(t, r.model, v.SelectionVersion, "next", r.input.Text, r.draft, r.input.Images))
-			})
-		}
-		if t != nil && t.meta().SelectedRoute == "" {
-			return m.subscribe(t), nil
-		}
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
-		// A missing total distinguishes older daemons from an empty search.
-		l := proto.SessionsListResult{Total: -1}
+		var l proto.SessionsListResult
 		if err := json.Unmarshal(res, &l); err != nil {
 			return nil, err
 		}
@@ -96,23 +81,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return m.historyReply(r, t, res), nil
 	case proto.MethodSessionSubscribe:
 		return m.subscriptionReply(r, t, res)
-	case proto.MethodSessionPrompt:
-		if t != nil {
-			t.echo = nil
-			t.dirty = true
-		}
-	case proto.MethodSessionSetModel, proto.MethodSessionSetThinking:
-		if t != nil && r.action == actApplyStaged {
-			if r.method == proto.MethodSessionSetModel {
-				t.staged.model = view.ModelInfo{}
-			} else {
-				t.staged.thinking = ""
-			}
-			// Only user items after the last setup reply can be ours.
-			if t.echo != nil && t.staged.empty() {
-				t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
-			}
-		}
 	case proto.MethodSessionDequeue:
 		return updateJSON(res, func(v proto.DequeueResult) {
 			if t != nil {
@@ -121,18 +89,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		})
 	case proto.MethodSessionModels:
 		return receiveJSON(res, func(v proto.ModelsResult) tea.Cmd {
-			if r.action == actFooter {
-				return m.footerModelsReady(r, t, v)
-			}
-			return m.modelsReady(r, v)
-		})
-	case proto.MethodSessionThinkingLevels:
-		return receiveJSON(res, func(v proto.ThinkingLevelsResult) tea.Cmd {
-			if r.action == actFooter {
-				m.footerLevelsReady(r, t, v.Levels)
-				return nil
-			}
-			return m.thinkingReady(r, v)
+			return m.footerModelsReady(r, t, v)
 		})
 	case proto.MethodSessionCommands:
 		return updateJSON(res, func(v proto.CommandsResult) {
@@ -242,7 +199,7 @@ func (m *Model) openReply(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	if e != nil {
 		return nil, e
 	}
-	if t == nil || t.session != "" || (r.logicalID != "" && (t.logicalID != r.logicalID || v.Session.LogicalID != r.logicalID)) || (r.logicalID == "" && !sameFile(t.file, r.file)) {
+	if t == nil || t.session != "" || (r.logicalID != "" && (t.logicalID != r.logicalID || v.Session.LogicalID != r.logicalID)) || (r.logicalID == "" && (r.action != actFork || !sameFile(t.file, r.file))) {
 		return nil, nil // closed or rebound meanwhile
 	}
 	if other := m.byHandle(v.Session.Session); other != nil {
@@ -274,27 +231,24 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	for i := range s.Items {
 		s.Items[i].Freeze()
 	}
-	if m.routes && liveModelChanged(&t.snapshot.Meta, &s.Meta) {
+	if liveModelChanged(&t.snapshot.Meta, &s.Meta) {
 		t.footer.invalidateModels()
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
-	if r.action == actCreate && !m.routes && t.echo != nil {
-		t.echo.from = s.ItemBase + len(s.Items)
-	}
 	var release tea.Cmd
 	if t.switchOp == "" {
 		release = m.releasePrevious(t)
 	}
 	cmd := tea.Batch(release, m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && t.sending {
-		if !m.routes || r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version {
-			t.restoreDraft(r.draft, r.input.Images)
+		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version {
+			t.restoreDraft(r.draft, r.input.images)
 			t.sending, t.echo = false, nil
 			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
 			return cmd, nil
 		}
-		send := m.submitStep(t, r.model, r.version, "next", r.input.Text, r.draft, r.input.Images)
-		return tea.Batch(cmd, m.seq(send)), nil
+		send := m.submitStep(t, r.model, r.version, "next", r.input.text, r.draft, r.input.images)
+		return tea.Batch(cmd, m.call(send.r, send.p)), nil
 	}
 	return cmd, nil
 }
@@ -306,7 +260,7 @@ func (m *Model) stopSession(id string, force bool) tea.Cmd {
 		return nil
 	}
 	p := proto.SessionCloseParams{Session: id, Force: force}
-	if t := m.byHandle(id); force && m.routes && t != nil {
+	if t := m.byHandle(id); force && t != nil {
 		p.BindingEpoch = t.stopEpoch()
 	}
 	return m.call(request{method: proto.MethodSessionClose, session: id, force: force}, p)
@@ -316,10 +270,6 @@ func (m *Model) stopSession(id string, force bool) tea.Cmd {
 func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	if (r.method == proto.MethodSessionAbort || r.method == proto.MethodSessionClose) && e.Code == proto.CodeUnavailable && (e.Reason == "stale_binding" || e.Reason == "stale_operation") {
 		return m.warn(m.tr("Run changed; nothing was stopped", "运行已变化，未停止任何内容"))
-	}
-	if r.method == proto.MethodClientEnableFeatures {
-		m.warn(m.tr("Feature negotiation failed; reconnecting", "能力协商失败，正在重连"))
-		return m.disconnected()
 	}
 	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required") {
 		t.creationID, t.creationState = "", ""
@@ -361,8 +311,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.action == actFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)
-	case r.action == "bind-first" || r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionPrompt || r.method == proto.MethodSessionNew ||
-		(t != nil && (r.action == actApplyStaged || (r.action == actCreate && r.method == proto.MethodSessionSubscribe))):
+	case r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionNew ||
+		(t != nil && r.action == actCreate && r.method == proto.MethodSessionSubscribe):
 		return m.sendFailed(r, t, e, lost)
 	case r.method == proto.MethodSessionDialog:
 		if e.Code != proto.CodeNotFound { // otherwise answered elsewhere or expired
@@ -387,11 +337,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
 			return m.releasePrevious(t)
 		}
-		if t != nil && e.Code == proto.CodeNotFound && t.session == "" {
-			m.warn(m.tr("Session file no longer exists · ", "会话文件已不存在 · ") + e.Message)
-			t.file = ""
-			return m.closedByDaemon(t)
-		}
 		return m.fail(m.tr("Opening the session failed ("+e.Code+"): ", "打开会话失败（"+e.Code+"）：") + e.Message)
 	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
 		m.warn(m.tr("Restore failed: ", "恢复失败：") + line(e.Message))
@@ -400,7 +345,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.permanentDeleteFailed(r, e)
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeUnavailable && e.Reason == "hide_only":
 		return m.warn(m.tr("This session can only be archived", "该会话只能归档"))
-	case r.method == proto.MethodSessionsDelete && e.Reason == "logical_session_required" && m.logical:
+	case r.method == proto.MethodSessionsDelete && e.Reason == "logical_session_required":
 		if r.logicalID == "" {
 			m.warn(m.tr("Refreshing the list; select the session again", "正在刷新列表，请重新选择会话"))
 			return m.history()
@@ -431,14 +376,14 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodFastGet || r.method == proto.MethodFastSet:
 		m.fastFailed(r, e)
 	case r.method == proto.MethodModelsPreview:
-		if m.routes && r.action == "" && r.step == 0 && e.Code != proto.CodeUnknownMethod {
+		if r.action == "" && r.step == 0 {
 			r.step++ // Retry only the background directory read, never the send.
 			return m.call(r, proto.ModelsPreviewParams{Cwd: r.cwd})
 		}
 	case r.method == proto.MethodDaemonReload:
 		return m.reloadFailed(e)
 	case r.method == proto.MethodProjectsList && r.action == "":
-		return m.projectsUnsupported(e)
+		return m.projectsListFailed()
 	case strings.HasPrefix(r.method, "projects."):
 		return m.projectsFailed(r, e)
 	case r.method == proto.MethodFSDirs && r.action == actProjectPath:
@@ -453,9 +398,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			if r.cursor != "" && e.Reason == "list_changed" && !p.resumeRestart {
 				p.resumeRestart = true
 				return m.refreshResume()
-			}
-			if p.resumeLegacy {
-				p.nextPage = r.cursor
 			}
 			if len(p.options) == 1 && p.options[0].disabled {
 				p.options[0].label = m.tr("Could not load sessions", "无法加载会话")
@@ -496,15 +438,11 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 }
 
 func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd {
-	// An error in a setup step stops the sequence before the prompt.
+	// A setup failure precedes submit. Once submitted, consult its receipt.
 	// An error on the input request itself need not be a refusal.
-	if (r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionPrompt) && !inputRejectedBeforeWrite(e) {
+	if r.method == proto.MethodSessionSubmit && !inputRejectedBeforeWrite(e) {
 		if t != nil {
-			if r.method == proto.MethodSessionSubmit {
-				m.holdOperation(t, r.op)
-			} else if t.echo != nil {
-				m.holdInput(t, operationID(), *t.echo)
-			}
+			m.holdOperation(t, r.op)
 			t.echo, t.dirty = nil, true
 		}
 		return m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(e.Reason+" "+e.Message))
@@ -512,7 +450,7 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 	if t != nil {
 		draft, images := r.draft, []view.Image(nil)
 		if r.input != nil {
-			images = r.input.Images
+			images = r.input.images
 		}
 		if r.method == proto.MethodSessionSubmit {
 			// An earlier receipt may already have consumed this body.
@@ -521,8 +459,6 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 			delete(t.unsent, r.op)
 		} else if t.echo != nil {
 			draft, images = t.echo.draft, t.echo.images
-		} else if r.method == proto.MethodSessionPrompt {
-			draft, images = "", nil // the echo already appeared in native history
 		}
 		t.echo, t.dirty, t.sending = nil, true, false
 		t.restoreDraft(draft, images)
@@ -534,8 +470,6 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 	en, zh := "Send", "发送"
 	if r.method == proto.MethodSessionNew {
 		en, zh = "Creating the session", "新建会话"
-	} else if r.action == actApplyStaged {
-		en, zh = "Applying model settings", "应用模型设置"
 	}
 	if r.method == proto.MethodSessionNew && t != nil && r.op != "" && r.op == t.creationID && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed" {
 		// Look up the original creation once. Never repeat session.new or submit.

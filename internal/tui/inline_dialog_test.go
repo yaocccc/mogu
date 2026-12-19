@@ -25,8 +25,8 @@ func TestInlineDialogLeavesComposerUsable(t *testing.T) {
 	expect(t, d, proto.MethodSessionAbort, nil) // Esc still belongs to the busy session.
 	typeText(t, m, " text")
 	press(t, m, key(tea.KeyEnter))
-	var msg proto.PromptParams
-	expect(t, d, proto.MethodSessionPrompt, &msg)
+	var msg proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &msg)
 	require.That(t, msg.Text == "draft text" && tb.ask != nil, "lost draft or pending question")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyTab))
 	require.That(t, !tb.askFocus && tb.ask != nil, "Tab should release, not answer")

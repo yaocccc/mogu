@@ -44,7 +44,6 @@ func setupNativeQuota(t *testing.T, q *fakeQuota, interval time.Duration) (fixtu
 	writeAuth(t, f.agent, auth)
 	w := f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.Thatf(t, slices.Contains(info.Features, proto.FeatureUsageSettings), "daemon.info missing usageSettingsV1: %v", info.Features)
 	require.That(t, info.PluginFooter == nil, "quota visible before enabling")
 	w.checkUsageSettings(false)
 	return f, w
@@ -247,7 +246,7 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 	}
 }
 
-func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
+func TestNativeQuotaConfigAndWidgets(t *testing.T) {
 	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	const source = `return {id="example", description="Test", onLoad=function(m)
@@ -256,7 +255,7 @@ func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
 	end}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte(source), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
-	const original = `{"PLUGINS":["planUsage","quota"],"backends":[],"listen":"127.0.0.1:8765"}`
+	const original = `{"PLUGINS":[],"planUsage":true,"backends":[],"listen":"127.0.0.1:8765"}`
 	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 30*time.Millisecond, func(c *daemon.Config) { c.StateDir = dir })
@@ -267,10 +266,6 @@ func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
 	w.checkUsageSettings(true)
 	// Plugin writes use TryLock; let the first directory commit finish.
 	eventually(t, func() bool { return q.count("chatgpt.com") > 1 })
-	for _, id := range []string{"planUsage", "quota"} {
-		w.fails(proto.CodeBadRequest, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: id, Enabled: true})
-		w.fails(proto.CodeBadRequest, proto.MethodPluginsReload, proto.PluginReloadParams{ID: id})
-	}
 	list := callResult[proto.PluginList](w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: true})
 	require.That(t, len(list.Plugins) == 1 && list.Plugins[0].ID == "example" && list.Plugins[0].Active, list)
 	check := func(enabled bool) {

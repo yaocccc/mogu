@@ -17,8 +17,7 @@ import (
 )
 
 func actionCard(prefix string, n int) view.PluginCard {
-	c := view.PluginCard{ID: "todo.tasks", Title: "Todo", Text: "legacy list",
-		Actions: []view.PluginAction{{ID: "old", Label: "Legacy", Text: "ignored"}}}
+	c := view.PluginCard{ID: "todo.tasks", Title: "Todo", Text: "plain list"}
 	var rows []view.DisplayRow
 	for i := 1; i <= n; i++ {
 		rows = append(rows, view.DisplayRow{Key: fmt.Sprint(i), Spans: []view.PluginSpan{{Text: fmt.Sprintf("#%d 中文 <task>", i)}}, Action: &view.DisplayAction{ID: fmt.Sprintf("%s%d", prefix, i), Label: "Done"}})
@@ -47,12 +46,16 @@ func drawnAction(t *testing.T, m *Model, id string) render.PluginButton {
 func TestPluginBlocksWithoutActions(t *testing.T) {
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{actionCard("side", 1)}})
-	card := actionCard("dash", 1)
-	card.Blocks = append(card.Blocks, view.DisplayBlock{Kind: "button", Action: &view.DisplayAction{ID: "child", Label: "Read report"}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("side", 1)}})
+	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("dash", 1)}}
 	dash, side := drawnAction(t, m, "dash1"), drawnAction(t, m, "side1")
-	m.info.Features = []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeatureToolViews}
+	// A new snapshot can withdraw controls before the old hit targets are repainted.
+	card := actionCard("dash", 1)
+	card.Blocks[0].Rows[0].Action = nil
+	card.Blocks = append(card.Blocks, view.DisplayBlock{Kind: "text", Text: "Read report"})
+	m.dash.active = true
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 1, PluginCards: []view.PluginCard{card}}))
+	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{card}}))
 	for _, b := range []render.PluginButton{dash, side} {
 		drain(t, m, pressAt(m, b.X+1, b.Y))
 		drain(t, m, releaseAt(m, b.X+1, b.Y))
@@ -61,7 +64,8 @@ func TestPluginBlocksWithoutActions(t *testing.T) {
 	mustContain(t, m, "#1 中文 <task>", "Read report")
 	mustNotContain(t, m, "[Done]", "[Read report]")
 	require.That(t, len(m.lay.pluginButtons) == 0)
-	m.info.Features = append(m.info.Features, proto.FeaturePluginActions)
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 2, PluginCards: []view.PluginCard{actionCard("dash", 1)}}))
+	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{actionCard("side", 1)}}))
 	drawnAction(t, m, "dash1")
 	drawnAction(t, m, "side1")
 	noQueuedRequest(t, d)
@@ -72,13 +76,10 @@ func TestPluginButtons(t *testing.T) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		hideAllDashboardWidgets(m)
-		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
+		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
 		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
-		mustContain(t, m, "legacy list")
-		mustNotContain(t, m, "[Done]", "[Legacy]")
-		m.info.Features = append(m.info.Features, proto.FeaturePluginBlocks)
 		mustContain(t, m, "#1 中文 <task>", "[Done]")
-		mustNotContain(t, m, "legacy list")
+		mustNotContain(t, m, "plain list")
 		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) {
 			return proto.PluginRunResult{Notify: "Done", Editor: "draft from plugin"}, nil
 		})
@@ -88,10 +89,9 @@ func TestPluginButtons(t *testing.T) {
 			cmd := m.click(mouse)
 			require.That(t, cmd != nil && m.click(mouse) == nil, "pending click repeated")
 			drain(t, m, cmd)
-			f := req(t, d)
 			var q proto.PluginActParams
-			require.NoError(t, json.Unmarshal(f.Params, &q))
-			require.That(t, f.Method == proto.MethodPluginsAct && q.Blocks && q.ActionID == id && q.CardID == "todo.tasks", f)
+			viewRequest(t, d, proto.MethodPluginsAct, &q)
+			require.That(t, q.ActionID == id && q.CardID == "todo.tasks", q)
 		}
 		m.cur.editor.SetValue("preserve me")
 		click("d1")
@@ -112,7 +112,7 @@ func TestPluginButtons(t *testing.T) {
 
 func TestPluginActionScrolledAndNarrow(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 	c := actionCard("dash", 8)
 	c.Blocks[0].Rows[0].Spans[0].Text = "\x1b]0;bad\x07" + strings.Repeat("长行", 23)
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
@@ -139,7 +139,7 @@ func TestPluginActionWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	defer c.Close()
 	remote.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{Editor: "foreign text"}, nil })
-	m.workspace = &daemonScope{key: url, url: url, info: proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{actionCard("side", 1)}}}
+	m.workspace = &daemonScope{key: url, url: url, info: proto.DaemonInfo{PluginSidebar: []view.PluginCard{actionCard("side", 1)}}}
 	m.parked[url] = m.workspace
 	m.watches[url] = &daemonWatch{conn: c, online: true}
 	b := drawnAction(t, m, "side1")
@@ -168,7 +168,7 @@ func TestPluginChecklistSidebar(t *testing.T) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		card := checklistCard()
-		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{card}})
+		m.setInfo(proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}})
 		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 		_, layout := sideLayout(m)
 		require.That(t, layout.PluginCount == 3 && layout.PluginTotal == 3 && layout.PluginStart+3 == layout.UsageRow-1, layout)
@@ -228,7 +228,7 @@ func TestPluginChecklistReopen(t *testing.T) {
 				}
 				return c
 			}
-			m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{card("side")}})
+			m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{card("side")}})
 			m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card("home")}}
 		}
 		publish(0)
@@ -289,7 +289,7 @@ func TestPluginChecklistDelete(t *testing.T) {
 			return c
 		}
 		side, home := card("side-"), card("home-")
-		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{side}})
+		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{side}})
 		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{home}}
 		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 		m.cur.editor.SetValue("keep draft")
@@ -347,7 +347,7 @@ func TestPluginChecklistDashboardAndScroll(t *testing.T) {
 	hideAllDashboardWidgets(m)
 	c := checklistCard()
 	c.Blocks[0].Rows[2].Spans[0].Text = strings.Repeat("长任务", 14)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	for w := 1; w <= 100; w++ {
@@ -394,7 +394,7 @@ func TestPluginDeleteInFullscreenSidebar(t *testing.T) {
 	m, d := wideFixture(t)
 	c := checklistCard()
 	c.Blocks[0].Rows[2].Actions = []view.DisplayAction{deleteControl("delete-third")}
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{c}})
+	m.setInfo(proto.DaemonInfo{PluginSidebar: []view.PluginCard{c}})
 	m.update(tea.WindowSizeMsg{Width: 42, Height: 24})
 	m.sideFocus = true
 	_, l := sideLayout(m)
@@ -417,13 +417,13 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 		{Key: "first", Collapsed: true, Spans: []view.PluginSpan{{Text: "Expand first"}}, Blocks: []view.DisplayBlock{{Kind: "button", Action: &view.DisplayAction{ID: "fresh", Label: "Run child"}}}},
 		{Key: "second", Collapsed: true, Spans: []view.PluginSpan{{Text: "Expand second"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "Wrong child"}}},
 	}
-	card := view.PluginCard{ID: "sample.card", Title: "Demo", Text: "legacy", Blocks: []view.DisplayBlock{
+	card := view.PluginCard{ID: "sample.card", Title: "Demo", Blocks: []view.DisplayBlock{
 		{Kind: "tabs", Key: "views", Action: &view.DisplayAction{ID: "parent", Label: "Forbidden"}, Tabs: []view.DisplayTab{
 			{Key: "a", Title: "Summary", Blocks: []view.DisplayBlock{{Kind: "field", Label: "Info", Text: "overview"}}},
 			{Key: "b", Title: "Details", Blocks: []view.DisplayBlock{{Kind: "list", Rows: rows}}},
 		}},
 	}}
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginSidebar: []view.PluginCard{card}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: card.ID, Title: card.Title}}, PluginSidebar: []view.PluginCard{card}})
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
 	hit := func(label string) render.PluginButton {
 		t.Helper()
@@ -455,7 +455,7 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 	click(child)
 	var q proto.PluginActParams
 	expect(t, d, proto.MethodPluginsAct, &q)
-	require.That(t, q.ActionID == "fresh" && q.Blocks, q)
+	require.That(t, q.ActionID == "fresh", q)
 	click(hit("Summary"))
 	require.That(t, m.clickPluginButton(child) == nil, "hidden child fired")
 	noQueuedRequest(t, d)
@@ -472,7 +472,7 @@ func TestPluginFoldActionClicks(t *testing.T) {
 		Blocks:  []view.DisplayBlock{{Kind: "button", Action: &view.DisplayAction{ID: "child", Label: "Details"}}},
 	}
 	c := view.PluginCard{ID: "demo.build", Title: "Jobs", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: c.ID, Title: c.Title}}})
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	click := func(label string) tea.Cmd {
@@ -484,7 +484,7 @@ func TestPluginFoldActionClicks(t *testing.T) {
 		t.Helper()
 		var q map[string]any
 		viewRequest(t, d, proto.MethodPluginsAct, &q)
-		require.That(t, len(q) == 3 && q["blocks"] == true && q["cardId"] == c.ID && q["actionId"] == id, q)
+		require.That(t, len(q) == 2 && q["cardId"] == c.ID && q["actionId"] == id, q)
 	}
 	mustContain(t, m, "Build", "◆", "12s", "Inspect")
 	mustNotContain(t, m, "Details")
@@ -549,7 +549,7 @@ func TestPluginBlockPublishedActions(t *testing.T) {
 		{Kind: "table", Table: [][]string{{"Name", "Count"}, {"safe", "19"}}},
 		{Kind: "section", Label: "Group", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: "hidden"}}},
 	}}
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: c.ID, Title: c.Title}}})
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
 	mustContain(t, m, "Remaining", "0%", "0m", "Inspect", "safe", "19")
 	mustNotContain(t, m, "fallback", "hidden")
@@ -571,7 +571,7 @@ func TestPluginBlockPublishedActions(t *testing.T) {
 		drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: target.X, Y: target.Y}))
 		var q proto.PluginActParams
 		expect(t, d, proto.MethodPluginsAct, &q)
-		require.That(t, q.ActionID == id && q.Blocks && q.CardID == c.ID, q)
+		require.That(t, q.ActionID == id && q.CardID == c.ID, q)
 	}
 	noQueuedRequest(t, d)
 }

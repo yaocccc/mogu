@@ -28,7 +28,7 @@ func TestPluginSIGHUP(t *testing.T) {
 	code := `return {id="demo", description="Test", onLoad=function(m) m.command("hello",function(ctx) end) end}`
 	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "demo.lua"), []byte(code), 0600))
 	file := filepath.Join(state, proto.DaemonConfigFile)
-	require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["demo","planUsage"]}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["demo"],"planUsage":true}`), 0600))
 	t.Setenv("MOGU_DAEMON_TEST_PROCESS", "yes")
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
@@ -58,7 +58,11 @@ func TestPluginSIGHUP(t *testing.T) {
 		require.NoError(t, ctx.Err())
 		time.Sleep(5 * time.Millisecond)
 	}
-	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
+	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{
+		HTTPClient:   socketClient(e.Socket),
+		HTTPHeader:   map[string][]string{"Authorization": {"Bearer " + e.Token}},
+		Subprotocols: []string{proto.RPCSubprotocol},
+	})
 	require.NoError(t, err)
 	defer c.CloseNow()
 	require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"daemon.info"}`)))
@@ -73,7 +77,7 @@ func TestPluginSIGHUP(t *testing.T) {
 			require.NoError(t, json.Unmarshal(f.Result, &info))
 			require.That(t, slices.Equal(info.PluginCommands, []string{"demo.hello"}), info.PluginCommands)
 			require.That(t, slices.Contains(info.PluginWidgets, proto.PluginWidget{Kind: "meter", ID: "quota", Title: "QUOTA"}), info.PluginWidgets)
-			require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["quota"],"planUsage":false}`), 0600))
+			require.NoError(t, os.WriteFile(file, []byte(`{"plugins":[],"planUsage":false}`), 0600))
 			require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
 		}
 		if f.Event == proto.EventUsageSettingsChanged {

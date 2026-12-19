@@ -72,14 +72,14 @@ func testSidebarTargets(t *testing.T, right bool) {
 	m.opts.SidebarRight = right
 	focusLive(t, m, d, "a")
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{
-		{Session: "a", Title: "Alpha", File: "/sessions/a.jsonl", Cwd: "/project", Status: proto.StatusIdle, Phase: proto.PhaseLive},
-		{Session: "b", Title: "Beta", File: "/sessions/b.jsonl", Cwd: "/project", Status: proto.StatusIdle, Phase: proto.PhaseLive},
+		{Session: "a", LogicalID: "a", Title: "Alpha", File: "/sessions/a.jsonl", Cwd: "/project", Status: proto.StatusIdle, Phase: proto.PhaseLive},
+		{Session: "b", LogicalID: "b", Title: "Beta", File: "/sessions/b.jsonl", Cwd: "/project", Status: proto.StatusIdle, Phase: proto.PhaseLive},
 	}}))
 	now := time.Now()
 	m.recent = []proto.SessionSummary{
-		{File: "/sessions/old.jsonl", Name: "Old talk", Cwd: "/project", Modified: now.Add(-3 * time.Hour).UnixMilli()},
-		{File: "/sessions/child.jsonl", Name: "Child talk", ParentFile: "/sessions/old.jsonl", Cwd: "/project", Modified: now.Add(-time.Hour).UnixMilli()},
-		{File: "/sessions/b.jsonl", Name: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
+		{LogicalID: "old", File: "/sessions/old.jsonl", Name: "Old talk", Cwd: "/project", Modified: now.Add(-3 * time.Hour).UnixMilli()},
+		{LogicalID: "child", ParentLogicalID: "old", File: "/sessions/child.jsonl", Name: "Child talk", ParentFile: "/sessions/old.jsonl", Cwd: "/project", Modified: now.Add(-time.Hour).UnixMilli()},
+		{LogicalID: "b", File: "/sessions/b.jsonl", Name: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
 	}
 	_, layout := sideLayout(m)
 	x := m.sideX() + 3
@@ -97,12 +97,12 @@ func testSidebarTargets(t *testing.T, right bool) {
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart + 1, Button: tea.MouseLeft}))
 	var open proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &open)
-	require.That(t, open.File == "/sessions/old.jsonl", open)
+	require.That(t, open.LogicalID == "old" && open.File == "", open)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	// A running session with a file opens the same (shared) handle.
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
 	expect(t, d, proto.MethodSessionOpen, &open)
-	require.Thatf(t, m.sid() == "b" && open.File == "/sessions/b.jsonl", "running history row did not attach to its handle: %q", m.sid())
+	require.Thatf(t, m.sid() == "b" && open.LogicalID == "b" && open.File == "", "running history row did not attach to its handle: %q", m.sid())
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	// Clicking it again focuses the existing tab.
 	drain(t, m, focusTab(m, "a"))
@@ -173,16 +173,28 @@ func testSidebarDeleteFromTooltip(t *testing.T, right bool) {
 	require.That(t, p != nil && strings.Contains(p.message, "Old talk"), "delete did not ask for confirmation")
 }
 
+func focusAstra(t *testing.T, m *Model, d *fakeDaemon) *tab {
+	t.Helper()
+	route := fixtureRoute()
+	route.RouteID, route.Model = "astra", "gpt-6-astra"
+	panelModels(d, route)
+	s := snapshot("a")
+	s.Meta.Model = routeModel(route)
+	s.Meta.Model.ContextWindow = 1000000
+	s.Meta.ActiveRoute, s.Meta.SelectedRoute = route.RouteID, route.RouteID
+	s.Meta.Thinking, s.Meta.SelectedThinking = "high", "high"
+	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
+	return focusLive(t, m, d, "a")
+}
+
 func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	m, d := wideFixture(t)
-	tb := focusLive(t, m, d, "a")
+	tb := focusAstra(t, m, d)
 	tokens, percent := 124200, 12.4
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Busy = false
 		meta.Stats.ContextTokens, meta.Stats.ContextPercent = &tokens, &percent
 		meta.Stats.Cost, meta.Stats.HasCost = 3.5, true
-		meta.Model = view.ModelInfo{ID: "gpt-6-astra", ContextWindow: 1000000}
-		meta.Thinking = "high"
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }

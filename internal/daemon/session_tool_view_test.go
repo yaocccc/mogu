@@ -15,31 +15,28 @@ import (
 
 func workerViewReader(t *testing.T) (*handle, *peer) {
 	t.Helper()
-	// Copy only the compiled example. The reader has no Lua manager or backend.
+	// Copy only the compiled example. No Lua manager or running writer.
 	s := &Server{}
 	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
 	h := newHandle(s, "", "/fixture")
+	bindTestPiHistory(t, h)
 	h.display.registry = s.plugins.toolViews()
 	p := &peer{ctx: t.Context()}
-	h.subs[p] = &transcriptWindow{toolDisplay: true}
+	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 	return h, p
 }
 
-// A negotiated reader may inspect a controller's Pi card, but that
+// A subscribed reader may inspect a controller's Pi card, but that
 // subscription does not confer access to a live Pi recording.
-func controllerToolReader(t *testing.T, h *handle, p *peer) {
+func controllerToolReader(t *testing.T, h *handle, kind string) {
 	t.Helper()
-	index, err := catalog.Open("")
-	require.NoError(t, err)
-	t.Cleanup(func() { index.Close() })
-	h.s.index = index
-	key := driver.NativeKey{Kind: "pi", Namespace: "other", ID: "native", Discriminator: "identity"}
-	row, _, err := index.Observe(t.Context(), "other", driver.Metadata{Key: key, CWD: "/fixture"})
+	index := h.s.index
+	key := driver.NativeKey{Kind: kind, Namespace: "other", ID: "native", Discriminator: "identity"}
+	row, _, err := index.Observe(t.Context(), "other-"+kind, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
 	h.logicalOnly, h.logicalID, h.availability = true, row.ID, "available"
 	h.coldMember, err = index.CurrentMember(t.Context(), row.ID)
 	require.NoError(t, err)
-	p.logical.Store(true)
 }
 
 func TestToolViewWorkerRecordingBudget(t *testing.T) {
@@ -65,9 +62,10 @@ func TestToolViewWorkerRecordingBudget(t *testing.T) {
 		}
 	}
 	read(true)
-	controllerToolReader(t, h, p)
+	direct := h.logicalID
+	controllerToolReader(t, h, "pi")
 	read(false)
-	h.logicalOnly, h.logicalID = false, ""
+	h.logicalOnly, h.logicalID, h.coldMember = false, direct, catalog.Member{}
 	h.snapshot.Items[0].ToolID = ""
 	read(false)
 }
@@ -124,15 +122,22 @@ func TestToolViewWorkerSnapshotLimits(t *testing.T) {
 func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
+	bindTestPiHistory(t, h)
 	s.handles = map[string]*handle{h.id: h}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
-	w := &transcriptWindow{toolDisplay: true}
-	h.subs[p] = w
+	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
+	w := h.subs[p]
 	item := view.Item{ID: "parent", Role: "tool", ToolName: "worker", ToolID: "call", Source: "first", Details: json.RawMessage(workerExampleLive)}
 	h.snapshot = proto.Snapshot{Revision: 3, Items: []view.Item{item}}
 	h.refreshToolProjection()
 	last := h.last
-	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID}
+	projected := func() view.Item {
+		t.Helper()
+		got, n := h.windowItem(0, w.budget, w)
+		require.That(t, got.Display != nil && n+2 <= w.budget)
+		return got
+	}
+	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: projected().Display.Blocks[0].Rows[0].Action.ID}
 	read := func(code string) proto.ToolViewResult {
 		t.Helper()
 		require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 1, Method: proto.MethodSessionToolView, Params: marshal(req)}))
@@ -161,20 +166,21 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	h.routes.cleanupFenced = true
 	read(proto.CodeNotFound)
 	h.routes.cleanupFenced = false
-	h.logicalOnly = true // unnegotiated controller history
+	controllerToolReader(t, h, "pi")
+	member := h.coldMember
+	h.coldMember.Key.ID = "stale"
 	read(proto.CodeNotFound)
-	controllerToolReader(t, h, p)
+	h.coldMember = member
 	r := read("")
 	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
-	h.logicalOnly, h.logicalID = false, ""
-	h.coldMember.Key.Kind = "codex"
+	controllerToolReader(t, h, "codex")
 	read(proto.CodeNotFound)
 	piTarget := req.Target
-	req.Target = h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID
+	req.Target = projected().Display.Blocks[0].Rows[0].Action.ID
 	r = read("")
 	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
 	req.Target = piTarget
-	h.coldMember.Key.Kind = ""
+	controllerToolReader(t, h, "pi")
 	s.plugins.views.Store(displayRegistry(t)) // before the actor gets the reload wakeup
 	read(proto.CodeNotFound)
 
@@ -183,6 +189,9 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s.plugins.views.Store(toolview.New(card))
 	h.snapshot.Items[0] = view.Item{ID: item.ID, Role: "toolResult", ToolName: "report", Text: strings.Repeat("x", 5<<20)}
 	h.refreshToolProjection()
-	req.Target = h.projectFull(h.snapshot.Items)[0].Display.Blocks[0].Action.ID
+	h.itemSizes = nil
+	marker := projected()
+	require.That(t, marker.DeferredBytes > w.budget && marker.ID == item.ID)
+	req.Target = marker.Display.Blocks[0].Action.ID
 	read(proto.CodeUnavailable)
 }

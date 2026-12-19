@@ -14,7 +14,6 @@ import (
 func TestHistoryRefreshChild(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
 	child := childTool()
 	child.Running, child.HasResult, child.ToolID = true, false, "batch"
 	child.Freeze()

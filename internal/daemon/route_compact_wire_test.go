@@ -17,7 +17,7 @@ func TestCodexCompactColdAndLive(t *testing.T) {
 	e := queueEdgeFixture(t)
 	blockOldSessionLocks(t, filepath.Join(e.root, "home"))
 	m := discoveredCodex(t, e)
-	require.That(t, !m.ReadOnly && m.Owner == "" && m.Phase == proto.PhaseCold, m)
+	require.That(t, !m.ReadOnly && m.Phase == proto.PhaseCold, m)
 	p := proto.CompactParams{Session: m.Session, Instructions: "keep details"}
 	err := e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBadRequest && strings.Contains(err.Message, "instructions"), err)
@@ -94,8 +94,7 @@ func TestCodexCompactHandoffTarget(t *testing.T) {
 func TestPiCompactInstructions(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
-	i := w.create()
-	w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
+	i := appliedPiSession(t, w)
 	w.call(proto.MethodSessionCompact, proto.CompactParams{Session: i.Session, Instructions: "keep details"}, nil)
 	for _, row := range edgeRows(t, filepath.Join(f.root, "wire.jsonl")) {
 		if c, ok := row["command"].(map[string]any); ok && c["type"] == "compact" && c["customInstructions"] == "keep details" {

@@ -230,9 +230,25 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 		require.That(t, tail[0].Text == "progress 1099" && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
-	return e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Working.Active && len(s.Items) == codexProgressCount+4 && s.Items[codexProgressCount+3].Text == "interrupted"
+	var final proto.Snapshot
+	e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
+		if s.Meta.Working.Active || len(s.Items) == 0 || s.ItemBase+len(s.Items) != codexProgressCount+4 || s.Items[len(s.Items)-1].Text != "interrupted" {
+			return false
+		}
+		for s.ItemBase > 0 {
+			var page proto.SessionHistoryPage
+			q := proto.SessionHistoryParams{Session: h, Revision: s.Revision, Before: s.ItemBase, MaxBytes: 256 << 10}
+			if err := e.w.wait(e.w.send(proto.MethodSessionHistory, q), &page); err != nil {
+				require.That(t, err.Code == proto.CodeConflict, err)
+				return false // retry the entire read at the new revision
+			}
+			require.That(t, page.Revision == s.Revision && len(page.Items) > 0 && page.ItemBase+len(page.Items) == s.ItemBase, "non-adjacent history")
+			s.Items, s.ItemBase = append(page.Items, s.Items...), page.ItemBase
+		}
+		final = s
+		return true
 	})
+	return final
 }
 
 // A fresh Web subscription used to stop at row 256 until turn/completed,
@@ -267,7 +283,7 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		final := e.await(t, "start", "completed")
 		require.That(t, final.NativeReceipt == op.NativeReceipt, final)
 		e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-			return !s.Meta.Working.Active && len(s.Items) == count+2 && s.Items[count+1].Text == "fixture answer"
+			return !s.Meta.Working.Active && len(s.Items) > 0 && s.ItemBase+len(s.Items) == count+2 && s.Items[len(s.Items)-1].Text == "fixture answer"
 		})
 		require.That(t, e.cxCount(t, "turn/start") == 1)
 	})
@@ -287,7 +303,7 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		// The interrupted turn settles its ordered operations as failed.
 		e.await(t, "steer", "failed")
 		e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-			return !s.Meta.Working.Active && len(s.Items) == 2*count+3 && s.Items[2*count+2].Text == "interrupted"
+			return !s.Meta.Working.Active && len(s.Items) > 0 && s.ItemBase+len(s.Items) == 2*count+3 && s.Items[len(s.Items)-1].Text == "interrupted"
 		})
 		require.That(t, e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
 	})
@@ -297,7 +313,7 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"completeBeforeCompactAck": true, "preAckProgress": count})
 		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
 		e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-			return !s.Meta.Compacting && len(s.Items) == count+2 && s.Items[count+1].Role == "compaction"
+			return !s.Meta.Compacting && len(s.Items) > 0 && s.ItemBase+len(s.Items) == count+2 && s.Items[len(s.Items)-1].Role == "compaction"
 		})
 		require.That(t, e.cxCount(t, "thread/compact/start") == 1)
 	})

@@ -60,20 +60,20 @@ type tab struct {
 const container = cardAreas // read-only modal or inspector
 const maxOpenBytes = 256 << 10
 
-func parseOpen(value lua.LValue) (string, string, error) {
+func parseOpen(value lua.LValue) (string, error) {
 	if !blockTree(value, maxOpenBytes) {
-		return "", "", errBlocks
+		return "", errBlocks
 	}
 	p := blockParser{area: container}
 	t := p.object(value, "kind", "title", "blocks")
 	kind := p.str(t, "kind", 16, true)
 	title := p.str(t, "title", 256, true)
 	if p.bad || kind != "modal" && kind != "inspector" {
-		return "", "", errBlocks
+		return "", errBlocks
 	}
 	blocks := p.blocks(t.RawGetString("blocks"), "", 0)
 	if p.bad || len(blocks) == 0 {
-		return "", "", errBlocks
+		return "", errBlocks
 	}
 	body, err := json.Marshal(struct {
 		Container string  `json:"container"`
@@ -81,9 +81,9 @@ func parseOpen(value lua.LValue) (string, string, error) {
 		Blocks    []block `json:"blocks"`
 	}{kind, title, blocks})
 	if err != nil || len(body) > maxOpenBytes {
-		return "", "", errBlocks
+		return "", errBlocks
 	}
-	return string(body), title + "\n" + p.fallback(), nil
+	return string(body), nil
 }
 
 // A parser handles just one contribution. Validation is sticky: never publish
@@ -109,7 +109,13 @@ func (v *vm) renderCard(r renderer, area int, prev, out snapshot) (Card, error) 
 	return p.card, err
 }
 
-// Older sidebars display four lines / 512 bytes. Keep whole lines and
+func (p *blockParser) cardLine(text string) {
+	if p.area != container {
+		p.lines = append(p.lines, text)
+	}
+}
+
+// Sidebar text has a budget of four lines / 512 bytes. Keep whole lines and
 // reserve a final ellipsis when the rich card would overflow.
 func (p *blockParser) fallback() string {
 	text := strings.Join(p.lines, "\n")
@@ -123,7 +129,7 @@ func (p *blockParser) fallback() string {
 			return prefix + suffix
 		}
 	}
-	// A single row with its metadata can itself exceed the old limit.
+	// A single row with its metadata can itself exceed the sidebar limit.
 	if len(lines[0]) <= 512 {
 		return lines[0]
 	}
@@ -306,19 +312,19 @@ func (p *blockParser) blocks(raw lua.LValue, parent string, depth int) []block {
 			if c := p.flag(t, "collapsed"); c != nil {
 				b.Collapsed = *c
 			}
-			p.lines = append(p.lines, b.Label)
+			p.cardLine(b.Label)
 			b.Blocks = p.blocks(t.RawGetString("blocks"), path, depth+1)
 		case "list":
 			fields = append(fields, "rows")
 			if b.Label != "" {
-				p.lines = append(p.lines, b.Label)
+				p.cardLine(b.Label)
 			}
 			b.Rows = p.rows(t.RawGetString("rows"), path, depth)
 		case "table":
 			fields = append(fields, "table")
 			p.require(p.area != sidebar)
 			if b.Label != "" {
-				p.lines = append(p.lines, b.Label)
+				p.cardLine(b.Label)
 			}
 			b.Table = p.matrix(t.RawGetString("table"))
 		case "tabs":
@@ -331,7 +337,9 @@ func (p *blockParser) blocks(raw lua.LValue, parent string, depth int) []block {
 			p.require(ok && n >= 0 && n <= 100 && b.Label != "")
 			b.Percent = new(float64(n))
 			b.ResetAt = p.integer(t, "resetAt", maxDisplayTime)
-			p.lines = append(p.lines, fmt.Sprintf("%s: %.4g%%", b.Label, n))
+			if p.area != container {
+				p.lines = append(p.lines, fmt.Sprintf("%s: %.4g%%", b.Label, n))
+			}
 			b.Action = p.primary(t, b.Label)
 		case "line", "heading", "field", "text", "markdown", "code", "output", "button":
 			fields = append(fields, "text", "markdown", "spans", "on")
@@ -359,7 +367,7 @@ func (p *blockParser) leaf(t *lua.LTable, b *block) {
 	if b.Kind == "button" {
 		p.require(b.Label != "" && b.Action != nil)
 		if t.RawGetString("text") == lua.LNil && t.RawGetString("markdown") == lua.LNil && t.RawGetString("spans") == lua.LNil {
-			p.lines = append(p.lines, b.Label)
+			p.cardLine(b.Label)
 			return
 		}
 	}
@@ -385,7 +393,7 @@ func (p *blockParser) leaf(t *lua.LTable, b *block) {
 		p.require(b.Label != "")
 		text = b.Label + ": " + text
 	}
-	p.lines = append(p.lines, text)
+	p.cardLine(text)
 }
 
 func (p *blockParser) matrix(raw lua.LValue) [][]string {
@@ -398,7 +406,9 @@ func (p *blockParser) matrix(raw lua.LValue) [][]string {
 			cells = append(cells, s)
 		}
 		p.require(len(cells) > 0 && (len(out) == 0 || len(cells) == len(out[0])))
-		p.lines = append(p.lines, strings.Join(cells, " | "))
+		if p.area != container {
+			p.lines = append(p.lines, strings.Join(cells, " | "))
+		}
 		out = append(out, cells)
 	}
 	p.require(len(out) > 0)
@@ -411,7 +421,6 @@ func (p *blockParser) tabs(raw lua.LValue, parent string, depth int) []tab {
 	for i, v := range p.array(raw, 16) {
 		t := p.object(v, "key", "title", "blocks")
 		item := tab{Key: p.str(t, "key", 128, true), Title: p.str(t, "title", 128, true)}
-		p.lines = append(p.lines, item.Title)
 		item.Blocks = p.blocks(t.RawGetString("blocks"), p.path(parent, item.Key, i, seen), depth+1)
 		tabs = append(tabs, item)
 	}

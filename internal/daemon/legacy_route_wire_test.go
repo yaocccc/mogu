@@ -14,77 +14,12 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// A client without modelRoutes may ask for a model, a level, both or
-// neither. Each requested field must match the final identity-checked
-// get_state; an unrequested one is not checked, even if get_state omits it.
-func TestLegacyDraftConfirmsRequestedSettings(t *testing.T) {
-	low := map[string]any{"thinkingLevel": "low"}
-	otherModel := map[string]any{"model": map[string]string{"provider": "test", "id": "fixture-model"}}
-	noLevel := map[string]any{"thinkingLevel": nil}
-	noModel := map[string]any{"model": nil}
-	for _, tc := range []struct {
-		name            string
-		model, thinking string
-		state           map[string]any
-		ok              bool
-	}{
-		{"none", "", "", nil, true},
-		{"thinking", "", "high", nil, true},
-		{"thinking_mismatch", "", "high", low, false},
-		{"thinking_missing", "", "high", noLevel, false},
-		{"thinking_without_model", "", "high", noModel, true},
-		{"model", "fixture-second", "", nil, true},
-		{"model_mismatch", "fixture-second", "", otherModel, false},
-		{"model_missing", "fixture-second", "", noModel, false},
-		{"model_without_level", "fixture-second", "", noLevel, true},
-		{"both", "fixture-second", "high", nil, true},
-		{"both_level_mismatch", "fixture-second", "high", low, false},
-	} {
-		for _, events := range []string{"0", "1"} {
-			t.Run(tc.name+"/events="+events, func(t *testing.T) {
-				t.Setenv("MOGU_TEST_THINKING_EVENTS", events)
-				e := piProxyFixture(t)
-				if tc.state != nil {
-					e.proxy(t, map[string]any{"state": tc.state})
-				}
-				w := e.connect(t)
-				v := proto.SessionNewParams{Cwd: e.root, Thinking: tc.thinking}
-				if tc.model != "" {
-					v.Provider, v.ModelID = "test", tc.model
-				}
-				var o proto.SessionOpened
-				failure := w.wait(w.send(proto.MethodSessionNew, v), &o)
-				setModel, setThinking := 0, 0
-				if tc.model != "" {
-					setModel = 1
-				}
-				if tc.thinking != "" {
-					setThinking = 1
-				}
-				// Never repeat a setter, restart the writer or send a prompt.
-				require.That(t, commands(t, e.root, "set_model") == setModel && commands(t, e.root, "set_thinking_level") == setThinking, "setters")
-				require.That(t, starts(t, e.root) == 1, "writer restarted")
-				_, inputs := e.piCalls(t)
-				require.That(t, len(inputs) == 0, inputs)
-				if !tc.ok {
-					require.That(t, failure != nil && failure.Code == proto.CodeUnknown, failure)
-					return
-				}
-				require.That(t, failure == nil, failure)
-				m := w.snapshot(o.Session.Session).Meta
-				require.That(t, tc.model == "" || m.Model.Provider == "test" && m.Model.ID == tc.model, m.Model)
-				require.That(t, tc.thinking == "" || m.Thinking == tc.thinking, m.Thinking)
-			})
-		}
-	}
-}
-
-func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto.ModelRoute) {
+func piRoutePair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto.ModelRoute) {
 	t.Helper()
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
-	b.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-	o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
+	require.That(t, o.Session.Session == i.Session && o.Session.LogicalID != "" && o.Session.SelectedRoute == i.SelectedRoute, o)
 	models := callResult[proto.ModelsResult](b, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	for _, r := range models.Routes {
 		if r.Model != models.Current.ID {
@@ -95,9 +30,28 @@ func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto
 	return nil, nil, i, proto.ModelRoute{}
 }
 
+func pickPiRoute(w *wire, h proto.SessionInfo, route, thinking string) proto.SessionInfo {
+	w.t.Helper()
+	v := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
+		Session: h.Session, RouteID: route, Thinking: thinking, ExpectedSelectionVersion: &h.SelectionVersion,
+	})
+	require.That(w.t, v.SelectionVersion > h.SelectionVersion, v)
+	current := w.snapshot(h.Session).Meta.SessionInfo
+	require.That(w.t, current.SelectionVersion == v.SelectionVersion && current.SelectedRoute == route && current.SelectedThinking == thinking, current)
+	return current
+}
+
+// session.commands can acquire a direct Pi writer. Unlike session.models,
+// it needs a pi_applied certificate for this generation of the selection.
+func requirePiFenced(w *wire, h string) {
+	w.t.Helper()
+	err := w.wait(w.send(proto.MethodSessionCommands, proto.SessionRef{Session: h}), nil)
+	require.That(w.t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "logical_session_required", err)
+}
+
 // Gate a native receipt after the effect, not before dispatch. A different
 // WebSocket can commit a selection while this actor awaits the old reply.
-func TestMultiBackendLegacyLateReceipt(t *testing.T) {
+func TestMultiBackendPiLateReceipt(t *testing.T) {
 	fake := fixtureScript(t, fakeRPCScript)
 	bin := filepath.Join(t.TempDir(), "gate")
 	script := fmt.Sprintf(`#!/usr/bin/env python3
@@ -112,112 +66,90 @@ for line in p.stdout:
 `, fake)
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	f := setupPi(t, 0, bin)
-	a, b, h, r := legacyPair(t, f)
-	setter := a.send(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: h.Session, Level: "high"})
+	a, b, h, r := piRoutePair(t, f)
+	frozen := pickPiRoute(a, h, h.SelectedRoute, "high")
+	input := submitParams(frozen, "frozen settings")
+	pending := a.send(proto.MethodSessionSubmit, input)
 	waitFor(t, 3*time.Second, "native setter response held", func() bool { _, e := os.Stat(filepath.Join(f.root, "holding")); return e == nil })
-	v := callResult[proto.SelectionResult](b, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion})
+	current := pickPiRoute(b, frozen, r.RouteID, "")
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "release"), nil, 0600))
-	err := a.wait(setter, nil)
-	require.That(t, err != nil && err.Reason == "selection_conflict", err)
+	var op proto.OperationStatus
+	a.mustWait(pending, &op)
+	require.That(t, op.State == "accepted" && op.OperationID == input.OperationID, op)
+	a.waitCompleted(t, &op, input.OperationID, 5*time.Second, "frozen turn settled")
+	require.That(t, op.RouteID == frozen.SelectedRoute && op.SelectionVersion == frozen.SelectionVersion && op.Thinking == "high", op)
+	row, ok := promptSettings(t, f.root)
+	require.That(t, ok && row.Model == "fixture-model" && row.Thinking == "high" && commands(t, f.root, "prompt") == 1, row)
 	s := b.snapshot(h.Session)
-	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectionVersion == v.SelectionVersion && s.Meta.Thinking == "high", s.Meta)
-	a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
-	a.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: h.Session, Text: "never send"})
-	l := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
-	require.That(t, len(l.Sessions) == 0, l)
+	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectionVersion == current.SelectionVersion && s.Meta.SelectedThinking == "" && s.Meta.Thinking == "high", s.Meta)
+	// The late receipt is valid for its frozen turn, not for the newer selection.
+	requirePiFenced(a, h.Session)
 }
 
-func TestMultiBackendConfirmedRoutedPiRestoresLegacy(t *testing.T) {
-	f := setup(t, 0)
-	a, b, h, r := legacyPair(t, f)
-	v := callResult[proto.SelectionResult](b, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion})
-	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "native", Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &v.SelectionVersion, Intent: "next", Text: "test"})
-	b.waitCompleted(t, &op, "native", 5*time.Second, "routed operation terminal")
-	// operations.get reads the durable ledger directly. Round-trip through
-	// the actor as well before asserting its published live projection.
-	o := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
-	require.That(t, o.Session.Session == h.Session, o)
-	l := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
-	require.That(t, len(l.Sessions) == 1 && l.Sessions[0].Session == h.Session, l)
-	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: o.Session.Session, Level: "high"}, nil)
-	s := b.snapshot(h.Session)
-	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectedThinking == "high" && s.Meta.SelectionVersion > v.SelectionVersion && starts(t, f.root) == 1,
-		s.Meta)
+func TestMultiBackendConfirmedPiSelection(t *testing.T) {
+	for _, field := range []string{"model", "thinking"} {
+		t.Run(field, func(t *testing.T) {
+			f := setup(t, 0)
+			a, b, h, r := piRoutePair(t, f)
+			route, level := r.RouteID, ""
+			if field == "thinking" {
+				route, level = h.SelectedRoute, "high"
+			}
+			selected := pickPiRoute(a, h, route, level)
+			requirePiFenced(b, h.Session)
+			op := a.turn(selected, "test")
+			b.waitCompleted(t, &op, op.OperationID, 5*time.Second, "routed operation terminal")
+			o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
+			require.That(t, o.Session.Session == h.Session && o.Session.SelectionVersion == selected.SelectionVersion, o)
+			b.call(proto.MethodSessionCommands, proto.SessionRef{Session: h.Session}, nil)
+			l := liveList(b)
+			require.That(t, len(l) == 1 && l[0].Session == h.Session && starts(t, f.root) == 1, l)
+			m := b.snapshot(h.Session).Meta
+			require.That(t, m.SelectedRoute == route && m.SelectedThinking == level, m)
+			if field == "model" {
+				require.That(t, m.Model.ID == r.Model && m.Model.Provider == r.Provider, m)
+			} else {
+				require.That(t, m.Thinking == level, m)
+			}
+			stale := proto.SelectRouteParams{Session: h.Session, RouteID: h.SelectedRoute, ExpectedSelectionVersion: &h.SelectionVersion}
+			err := b.wait(b.send(proto.MethodSessionSelectRoute, stale), nil)
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict", err)
+		})
+	}
 }
 
 func TestMultiBackendPiAppliedRestart(t *testing.T) {
 	for _, applied := range []bool{false, true} {
 		t.Run(fmt.Sprint(applied), func(t *testing.T) {
 			f := setupWith(t, "", func(cfg *daemon.Config) { cfg.StateDir = filepath.Join(cfg.Cwd, "state") })
-			old, routed, h, r := legacyPair(t, f)
-			var version uint64
+			a, b, h, r := piRoutePair(t, f)
+			selected := pickPiRoute(b, h, r.RouteID, "")
 			if applied {
-				old.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: h.Session, Provider: r.Provider, ID: r.Model}, nil)
-				s := routed.snapshot(h.Session)
-				version = s.Meta.SelectionVersion
-				require.That(t, version > h.SelectionVersion && s.Meta.SelectedRoute == r.RouteID, s.Meta)
+				op := b.turn(selected, "apply before restart")
+				b.waitCompleted(t, &op, op.OperationID, 5*time.Second, "Pi route applied")
+				a.call(proto.MethodSessionCommands, proto.SessionRef{Session: h.Session}, nil)
 			} else {
-				v := callResult[proto.SelectionResult](routed, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion})
-				version = v.SelectionVersion
+				requirePiFenced(a, h.Session)
 			}
-			l := callResult[proto.SessionsLive](old, proto.MethodSessionsLive, nil)
-			require.That(t, (len(l.Sessions) == 1) == applied, l)
-			old.c.CloseNow()
-			routed.c.CloseNow()
+			a.c.CloseNow()
+			b.c.CloseNow()
 			require.NoError(t, f.s.Close())
 			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: fixtureScript(t, fakeRPCScript)})
-			a, b := second.connectLogicalPair(t)
-			o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
-			require.That(t, o.Session.SelectedRoute == r.RouteID && o.Session.SelectionVersion == version, o)
-			alias := proto.SessionOpenParams{File: h.File}
+			w := second.connect(t)
+			o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
+			require.That(t, o.Session.SelectedRoute == r.RouteID && o.Session.SelectionVersion == selected.SelectionVersion, o)
 			if !applied {
-				a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, alias)
-				a.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: h.File, Name: "not applied"})
+				requirePiFenced(w, o.Session.Session)
+				require.That(t, starts(t, f.root) == 1 && commands(t, f.root, "prompt") == 0, "unapplied route started Pi")
 				return
 			}
-			oldOpen := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, alias)
-			require.That(t, o.Session.Session == oldOpen.Session.Session, oldOpen)
-			// The fake process deliberately does not save model switches in its native
-			// file. Its newly started get_state disagrees with the prior certificate.
-			a.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: o.Session.Session, Text: "never send after drift"})
-			require.That(t, commands(t, second.root, "prompt") == 0, "wrong-route prompt reached restarted Pi")
-			a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, alias)
-		})
-	}
-}
-
-// Hold a routed client's edit open while the legacy client changes the same
-// Pi binding. Its stale edit must lose even after the setter's reply returned.
-func TestMultiBackendLegacySetterInvalidatesStaleSelection(t *testing.T) {
-	for _, setter := range []string{proto.MethodSessionSetModel, proto.MethodSessionSetThinking} {
-		t.Run(setter, func(t *testing.T) {
-			f := setup(t, 0)
-			legacy, routed := f.connect(t), f.connect(t)
-			h := legacy.create()
-			routed.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-			opened := callResult[proto.SessionOpened](routed, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
-			require.Thatf(t, opened.Session.Session == h.Session && opened.Session.LogicalID != "", "expected shared indexed handle, got %+v", opened.Session)
-			models := callResult[proto.ModelsResult](routed, proto.MethodSessionModels, proto.SessionRef{Session: h.Session})
-			var original, target proto.ModelRoute
-			for _, r := range models.Routes {
-				if r.Model == models.Current.ID {
-					original = r
-				} else {
-					target = r
-				}
-			}
-			require.That(t, original.RouteID != "" && target.RouteID != "", models)
-			if setter == proto.MethodSessionSetModel {
-				legacy.call(setter, proto.SetModelParams{Session: h.Session, Provider: target.Provider, ID: target.Model}, nil)
-			} else {
-				legacy.call(setter, proto.SetThinkingParams{Session: h.Session, Level: "high"}, nil)
-			}
-			snap := routed.snapshot(h.Session)
-			require.That(t, !(setter == proto.MethodSessionSetModel && snap.Meta.Model.ID != target.Model) && !(setter == proto.MethodSessionSetThinking && snap.Meta.Thinking != "high"), "setter did not apply to the shared live binding")
-			v := proto.SelectRouteParams{Session: h.Session, RouteID: original.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion}
-			err := routed.wait(routed.send(proto.MethodSessionSelectRoute, v), nil)
-			require.Thatf(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict",
-				"stale selection version %d after confirmed %s: got %v, want unavailable/selection_conflict", opened.Session.SelectionVersion, setter, err)
+			// The certificate permits startup, but the fixture does not persist
+			// model switches. The first get_state must revoke it before reuse.
+			w.call(proto.MethodSessionCommands, proto.SessionRef{Session: o.Session.Session}, nil)
+			m := w.snapshot(o.Session.Session).Meta
+			require.That(t, m.Model.ID == "fixture-model" && m.SelectedRoute == r.RouteID && m.ActiveRoute == "", m)
+			requirePiFenced(w, o.Session.Session)
+			require.That(t, starts(t, f.root) == 2 && commands(t, f.root, "prompt") == 1, "unexpected replay after drift")
 		})
 	}
 }

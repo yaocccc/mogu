@@ -83,8 +83,7 @@ watch(
     const pin = pinned.value
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
-      const logical = browsing.value.info?.features?.includes('logicalSessionsV1') === true
-      void attach({ cwd }, logical, pin?.call)
+      void attach({ cwd }, pin?.call)
     }, 150)
     cleanup(() => clearTimeout(timer))
   },
@@ -116,7 +115,7 @@ function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
     target = rowTarget(row)
     if (pinned.value) target.session = undefined
   }
-  return target ? sessionMenu(target, !!browsing.value.info?.features?.includes('logicalSessionsV1')) : []
+  return target ? sessionMenu(target) : []
 }
 
 /** The saved project of a directory, else the directory's own name. */

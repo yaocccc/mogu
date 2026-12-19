@@ -32,7 +32,7 @@ func (h *handle) stopFrameTarget(f sessionCall) error {
 	}
 	// Logical native mutation keeps its admission fence through the file
 	// transaction, even after releasing the writer and its closing token.
-	if f.Method == proto.MethodSessionClose && (h.routes.closing != nil || h.routes.releasing != nil || h.routes.piClosing != nil || h.routes.legacySetting && h.routes.transition.Load()) {
+	if f.Method == proto.MethodSessionClose && (h.routes.closing != nil || h.routes.releasing != nil || h.routes.piClosing != nil || h.routes.nativeMutationPending && h.routes.transition.Load()) {
 		return logicalUnavailable("binding_closing")
 	}
 	return nil

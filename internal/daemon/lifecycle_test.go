@@ -52,7 +52,9 @@ func TestInterruptedPromptNotRetried(t *testing.T) {
 	a := f.connect(t)
 	i := a.create()
 	a.snapshot(i.Session)
-	a.fails(proto.CodeUnknown, proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/crash-fixture"})
+	q := submitParams(i, "/crash-fixture")
+	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
+	require.That(t, op.OperationID == q.OperationID && op.State == "unknown", op)
 	deadline := time.Now().Add(time.Second)
 	for {
 		snap := a.snapshot(i.Session)
@@ -87,19 +89,21 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 		snap.Meta.Statuses["fixture"] == "ready" && len(snap.Meta.Widgets) == 1 && stringify(snap) == stringify(a.snapshot(i.Session)),
 		"extension metadata did not survive resubscription")
 	wrong := "C"
-	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Value: &wrong})
-	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Cancelled: true}, nil)
+	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Value: &wrong})
+	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Cancelled: true}, nil)
 	require.That(t, len(a.snapshot(i.Session).Meta.Dialogs) == 0, "cancel did not clear dialog")
 }
 
 // Concurrent response waits must not reorder commands from one input stream.
+// Compact carries a distinct marker and uses the direct Pi command path;
+// routed turns would instead test the bounded, serialized input queue.
 func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
-	s := w.create()
+	s := appliedPiSession(t, w)
 	var ids []uint64
 	for i := range 16 {
-		ids = append(ids, w.send(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: s.Session, Level: fmt.Sprint(i)}))
+		ids = append(ids, w.send(proto.MethodSessionCompact, proto.CompactParams{Session: s.Session, Instructions: fmt.Sprint(i)}))
 	}
 	for _, id := range ids {
 		w.mustWait(id, nil)
@@ -110,11 +114,11 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		var log struct {
 			Kind    string
-			Command struct{ Type, Level string }
+			Command struct{ Type, CustomInstructions string }
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &log))
-		if log.Kind == "command" && log.Command.Type == "set_thinking_level" {
-			require.Thatf(t, log.Command.Level == fmt.Sprint(index), "command %d delivered at %s", index, log.Command.Level)
+		if log.Kind == "command" && log.Command.Type == "compact" {
+			require.Thatf(t, log.Command.CustomInstructions == fmt.Sprint(index), "command %d delivered at %s", index, log.Command.CustomInstructions)
 			index++
 		}
 	}

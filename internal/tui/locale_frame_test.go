@@ -12,16 +12,13 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The main frame's own copy follows the UI language; data (branch, model,
-// owner, plan status) stays as received.
+// The main frame follows the UI language; branch, model and status data stay verbatim.
 
 func TestFrameCopyFollowsLanguage(t *testing.T) {
 	m, d := wideFixture(t)
-	tb := focusLive(t, m, d, "a")
+	tb := focusAstra(t, m, d)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Busy = false
-		meta.Model = view.ModelInfo{ID: "gpt-6-astra", ContextWindow: 1000000}
-		meta.Thinking = "high"
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
 	// The key hints belong to the empty-message placeholder; the footer keeps
@@ -30,7 +27,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	for _, c := range []struct {
 		language      i18n.Language
 		context, hint string
-	}{{i18n.Chinese, "上下文", "给 pi 发消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Context", "Message pi…  /command  @file  ⏎ send  ^J newline"}} {
+	}{{i18n.Chinese, "上下文", "输入消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Context", "Message…  /command  @file  ⏎ send  ^J newline"}} {
 		m.setLanguage(c.language)
 		f := footer()
 		require.Thatf(t, strings.HasPrefix(f, c.context+" · main   ") && strings.HasSuffix(f, "   gpt-6-astra high") && !strings.Contains(f, "⏎"), "footer %q", f)
@@ -41,17 +38,17 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 		tb.editor.SetValue("")
 	}
 
-	// Ownership and failure states keep the owner and the error verbatim.
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })
-	if s := ansi.Strip(m.workingLine(tb)); s != "Read-only · PID 42" {
+	// Keep the availability reason and the backend error verbatim.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Availability = true, "read_only" })
+	if s := ansi.Strip(m.workingLine(tb)); s != "Read-only · read_only" {
 		t.Fatalf("en read-only %q", s)
 	}
 	m.setLanguage(i18n.Chinese)
-	if s := ansi.Strip(m.workingLine(tb)); s != "只读 · PID 42" {
+	if s := ansi.Strip(m.workingLine(tb)); s != "只读 · read_only" {
 		t.Fatalf("zh read-only %q", s)
 	}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-		meta.ReadOnly, meta.Phase, meta.Error = false, proto.PhaseFailed, "pi exited 7"
+		meta.ReadOnly, meta.Availability, meta.Phase, meta.Error = false, "", proto.PhaseFailed, "pi exited 7"
 	})
 	if s := ansi.Strip(m.workingLine(tb)); s != "Pi 已退出：pi exited 7 · 发送消息以重试" {
 		t.Fatalf("zh failed %q", s)

@@ -46,10 +46,6 @@ func (m *Model) byLogical(id string) *tab {
 
 func sameFile(a, b string) bool { return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b) }
 
-func (m *Model) byFile(file string) *tab {
-	return firstMatch(m.tabs, func(t *tab) bool { return sameFile(t.file, file) })
-}
-
 // addTab appends a local draft tab in cwd.
 func (m *Model) addTab(cwd string) *tab {
 	t := m.allocTab(cwd)
@@ -114,7 +110,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 // The first live tab can belong to a different project than the startup
 // draft. Its snapshot may identify the selected model only by route ID.
 func (m *Model) sessionPreview(t *tab) tea.Cmd {
-	if !m.routes || t != m.cur || m.conn == nil || !t.ready || t.session == "" {
+	if t != m.cur || m.conn == nil || !t.ready || t.session == "" {
 		return nil
 	}
 	meta := t.meta()
@@ -167,8 +163,8 @@ func (m *Model) newDraft() tea.Cmd {
 	return m.activate(t)
 }
 
-// recentTarget is a RECENTS row: a saved file, or a running session that
-// has none yet.
+// A RECENTS row is identified by logical ID or a live handle. The file
+// is display metadata, not a durable identity.
 type recentTarget struct {
 	file, session, cwd, logicalID string
 }
@@ -180,14 +176,11 @@ func (m *Model) openRecent(r recentTarget) tea.Cmd {
 }
 
 func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
-	t := m.byLogical(r.logicalID)
-	if r.logicalID == "" {
-		t = m.byFile(r.file)
-		if m.logical && t != nil && t.logicalID != "" {
-			t = nil
-		}
+	if r.logicalID == "" && r.session == "" {
+		return nil
 	}
-	if t == nil {
+	t := m.byLogical(r.logicalID)
+	if t == nil && (!focus || r.logicalID == "") {
 		t = m.byHandle(r.session)
 	}
 	if t != nil {
@@ -205,14 +198,16 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 	if card := m.takeSummary(r); card != nil {
 		t.order, t.cachedID = card.order, card.cachedID
 	}
-	delete(m.closedLive, cmp.Or(historyKey(r.logicalID, r.file), r.session))
+	delete(m.closedLive, cmp.Or(historyKey(r.logicalID, ""), r.session))
 	m.saveTab(t, 0)
 	m.resetView(t)
 	if !focus {
 		t.session = r.session
 		return m.subscribe(t)
 	}
-	if r.session != "" && r.file == "" {
+	// A saved row may still carry a handle from an earlier live list.
+	// Attach by handle only when no logical identity is available.
+	if r.logicalID == "" {
 		t.session = r.session
 		return m.activate(t)
 	}
@@ -225,7 +220,7 @@ func (m *Model) resetBinding(t *tab) {
 	m.dismissPluginPanel(t)
 	t.historyTail = nil
 	t.inlineDialog = inlineDialog{}
-	t.preview, t.commands = nil, nil
+	t.commands = nil
 	t.commandsLoaded, t.commandsLoading = false, false
 	t.assistantStats = nil
 	t.forking = false // a reply for the previous session is dropped
@@ -275,33 +270,34 @@ func (m *Model) releasePrevious(t *tab) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionUnsubscribe, session: old}, proto.SessionRef{Session: old})
 }
 
-// reopen binds a tab to a handle for its file (session.open is idempotent
-// per file, so every client shares one handle).
+// Reopen by durable identity, never by a saved file path or native ID.
 func (m *Model) reopen(t *tab) tea.Cmd {
+	if !t.opening && t.session == "" && t.logicalID == "" && t.file != "" {
+		// On restart a handle-only session becomes a draft, even if its
+		// snapshot included a display path.
+		t.file = ""
+		m.resetView(t)
+	}
 	return m.reopenFor(t, "")
 }
 
 func (m *Model) reopenFor(t *tab, action string) tea.Cmd {
-	if t.opening || m.conn == nil || (t.logicalID == "" && t.file == "") || (t.logicalID != "" && !m.logical) {
+	if t.opening || m.conn == nil || t.logicalID == "" {
 		return nil
 	}
-	// A logical identity always takes precedence over the Pi file.
-	var file string
-	if t.logicalID == "" {
-		file = t.file
-	}
 	t.opening = true
-	return m.call(request{method: proto.MethodSessionOpen, tab: t.id, logicalID: t.logicalID, file: file, action: action}, proto.SessionOpenParams{LogicalID: t.logicalID, File: file})
+	return m.call(request{method: proto.MethodSessionOpen, tab: t.id, logicalID: t.logicalID, action: action}, proto.SessionOpenParams{LogicalID: t.logicalID})
 }
 
 // lost handles a handle the daemon no longer knows (reclaimed cold handle,
-// daemon restart): reopen by file, or keep the tab as a draft.
+// daemon restart): reopen by logical ID, or keep the tab as a draft.
 func (m *Model) lost(t *tab) tea.Cmd {
 	cmd := m.lostQuiet(t)
-	if t.file != "" || t.logicalID != "" {
+	if t.logicalID != "" {
 		return cmd
 	}
-	return m.warn(m.tr("The session no longer runs on the daemon and was never saved; kept as a draft", "会话已不在 daemon 上运行且尚未保存，已保留为草稿"))
+	t.file = ""
+	return m.warn(m.tr("The session is no longer running and has no logical ID; kept as a draft", "会话已不在 daemon 上运行且没有逻辑 ID，已保留为草稿"))
 }
 
 // cycle moves between the open cards.
@@ -341,7 +337,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 			status = runningStatus(row)
 		}
 	}
-	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session), status)
+	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, ""), t.session), status)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {
@@ -407,13 +403,10 @@ func summaryTarget(s proto.SessionSummary, session, title string) target {
 }
 
 func (m *Model) rename(tg target, name string) tea.Cmd {
-	if m.logical && tg.logicalID != "" {
+	if tg.logicalID != "" {
 		return m.call(request{method: proto.MethodSessionsRename, logicalID: tg.logicalID}, proto.SessionsRenameParams{LogicalID: tg.logicalID, Name: name})
 	}
-	if tg.file == "" {
-		return m.warn(m.tr("This session is not saved yet (the file appears after the first message); it cannot be renamed", "该会话尚未保存到磁盘（发送第一条消息后才有会话文件），暂不能重命名"))
-	}
-	return m.call(request{method: proto.MethodSessionsRename, file: tg.file, session: tg.session}, proto.SessionsRenameParams{File: tg.file, Name: name})
+	return m.warn(m.tr("This session is not saved yet; it cannot be renamed", "该会话尚未保存，暂不能重命名"))
 }
 
 func (m *Model) remove(tg target, force bool) tea.Cmd {
@@ -423,10 +416,10 @@ func (m *Model) remove(tg target, force bool) tea.Cmd {
 			proto.SessionsDeleteParams{ArchivedID: tg.logicalID, DeleteAll: tg.deleteAll})
 	}
 	params := proto.SessionsDeleteParams{File: tg.file, Force: force}
-	if tg.deleteAll != "" && m.logical && tg.logicalID != "" {
+	if tg.deleteAll != "" && tg.logicalID != "" {
 		params = proto.SessionsDeleteParams{LogicalID: tg.logicalID, DeleteAll: tg.deleteAll}
 		tg.file = ""
-	} else if tg.file == "" && m.logical && tg.nativeDelete && tg.logicalID != "" {
+	} else if tg.file == "" && tg.nativeDelete && tg.logicalID != "" {
 		params.LogicalID = tg.logicalID
 	} else if tg.file == "" {
 		return m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
@@ -435,7 +428,7 @@ func (m *Model) remove(tg target, force bool) tea.Cmd {
 }
 
 func (m *Model) askRename(tg target) tea.Cmd {
-	if tg.file == "" && tg.logicalID == "" {
+	if tg.logicalID == "" {
 		return m.rename(tg, "")
 	}
 	name := tg.title
@@ -449,9 +442,6 @@ func (m *Model) askRename(tg target) tea.Cmd {
 }
 
 func (m *Model) askArchive(tg target) tea.Cmd {
-	if !m.logical {
-		return m.warn(m.tr("This daemon does not support archiving", "当前 daemon 不支持归档"))
-	}
 	if tg.logicalID == "" {
 		return m.warn(m.tr("Only saved sessions can be archived", "只能归档已保存的会话"))
 	}
@@ -467,7 +457,7 @@ func (m *Model) askArchive(tg target) tea.Cmd {
 func (m *Model) confirmArchive(id string, tabID int, message string) tea.Cmd {
 	gen := m.generation
 	m.confirm("", m.tr("Archive session", "归档会话"), message, func(m *Model) tea.Cmd {
-		if gen != m.generation || !m.logical {
+		if gen != m.generation {
 			return nil
 		}
 		return m.call(request{method: proto.MethodSessionsHide, logicalID: id, tab: tabID}, proto.LogicalRef{LogicalID: id})
@@ -476,33 +466,33 @@ func (m *Model) confirmArchive(id string, tabID int, message string) tea.Cmd {
 }
 
 func (m *Model) askDelete(tg target) tea.Cmd {
-	if tg.archived && (!m.logical || tg.logicalID == "" || (tg.file == "" && !tg.nativeDelete && tg.deleteAll == "")) {
+	if tg.archived && (tg.logicalID == "" || (tg.file == "" && !tg.nativeDelete && tg.deleteAll == "")) {
 		return m.warn(m.tr("Permanent deletion is not supported for this session", "该会话不支持永久删除"))
 	}
 	if t := m.byLogical(tg.logicalID); t != nil {
 		tg.tabID = t.id
 	}
-	if m.logical && tg.logicalID != "" && tg.deleteAll != "" {
+	if tg.logicalID != "" && tg.deleteAll != "" {
 		gen := m.generation
 		message := m.tr("Permanently delete all native histories for “%s”, including all Codex-spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及 Codex 派生的所有子线程？此操作不可撤销。")
 		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title)), func(m *Model) tea.Cmd {
-			if gen != m.generation || !m.logical {
+			if gen != m.generation {
 				return nil
 			}
 			return m.remove(tg, false)
 		})
 		return nil
 	}
-	if m.logical && tg.logicalID != "" && tg.file == "" && !tg.nativeDelete {
+	if tg.logicalID != "" && tg.file == "" && !tg.nativeDelete {
 		return m.askArchive(tg)
 	}
-	if tg.file == "" && !(m.logical && tg.logicalID != "" && tg.nativeDelete) {
+	if tg.file == "" && !(tg.logicalID != "" && tg.nativeDelete) {
 		return m.remove(tg, false)
 	}
 	title := cmp.Or(tg.title, baseName(tg.file))
 	gen := m.generation
 	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title)), func(m *Model) tea.Cmd {
-		if gen != m.generation || (tg.archived && !m.logical) {
+		if gen != m.generation {
 			return nil
 		}
 		return m.remove(tg, false)

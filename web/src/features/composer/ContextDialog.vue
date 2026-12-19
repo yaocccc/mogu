@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { FeaturePluginBlocks, Methods, type PluginBinding, type PluginView } from '@/protocol/types'
+import { Methods, type PluginBinding, type PluginView } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { daemon, pluginCommands } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
@@ -35,7 +35,7 @@ function available() {
   const live = daemon.info?.pluginBindings?.['header.ctx_stat']
   return !!binding && typeof binding.command === 'string' && typeof binding.id === 'string' && !!binding.id.trim() &&
     live?.id === binding.id && live.command === binding.command && pluginCommands.value.get(binding.command) === binding.command &&
-    daemon.info?.features?.includes(FeaturePluginBlocks) === true && connection.state === 'open' &&
+    connection.state === 'open' &&
     tab.phase === 'ready' && !!tab.session && !!tab.snapshot
 }
 
@@ -57,11 +57,11 @@ onMounted(async () => {
   }, { flush: 'sync', once: true })
   try {
     const result = await call(Methods.PluginsRun, {
-      name: binding.command, binding: binding.id, blocks: true, args: '',
+      name: binding.command, binding: binding.id, args: '',
       session: tab.session, bindingEpoch: tab.snapshot!.meta.bindingEpoch ?? 0,
     })
     if (disposed || !request.active()) return
-    if (!request.present({ open: result.open }, true, doc => { view.value = doc })) {
+    if (!request.present({ open: result.open }, doc => { view.value = doc })) {
       notice.value = oneLine(result.notify) || unavailable
     } else if (!view.value) {
       handedOff = true

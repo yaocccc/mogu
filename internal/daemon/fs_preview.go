@@ -9,7 +9,7 @@ import (
 
 func previewNotFound() error { return problem(proto.CodeNotFound, "preview not found") }
 
-// Go straight to the subscribed actor. In particular, never run a legacy
+// Go straight to the subscribed actor. In particular, never run a native
 // command, probe a draft, start a writer or extend its idle timeout.
 func (s *Server) previewFile(p *peer, f proto.Frame) error {
 	if !previewSupported {

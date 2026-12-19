@@ -60,10 +60,6 @@ export function isUnknownOutcome(e: unknown): boolean {
   return errorCode(e) === Codes.Unknown
 }
 
-/** An older daemon without the method: treat the feature as unavailable. */
-export function isUnknownMethod(e: unknown): boolean {
-  return errorCode(e) === Codes.UnknownMethod
-}
 
 export function errorMessage(e: unknown): string {
   if (isMoguError(e)) return e.message || e.code

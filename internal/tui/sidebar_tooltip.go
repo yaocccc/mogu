@@ -99,7 +99,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		width: width, entry: &entry, deleteLabel: m.recentDeleteLabel(),
 	}
 	// A parked workspace's logical rows belong to its daemon, not the active chat.
-	if entry.sum.LogicalID != "" && (m.workspace != nil || m.logical) {
+	if entry.sum.LogicalID != "" {
 		box.archiveLabel = m.tr("Archive", "归档")
 	}
 	// Reserve the actions even while hidden. Only the first title line is

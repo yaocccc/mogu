@@ -22,14 +22,7 @@ func (s *Server) discoveryChanged() {
 }
 
 func (s *Server) notifyIndexedSessions() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	msg := event(proto.EventSessionsChanged, struct{}{})
-	for p := range s.peers {
-		if p.logical.Load() {
-			p.send(msg)
-		}
-	}
+	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
 func (s *Server) scanState() []proto.ScanStatus {
 	var out []proto.ScanStatus
@@ -55,28 +48,9 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		}
 		var row catalog.Logical
 		if v.LogicalID != "" {
-			if !p.logical.Load() {
-				err = logicalUnavailable("feature_required")
-				break
-			}
 			row, err = s.index.Get(p.ctx, v.LogicalID)
 		} else {
 			row, _, err = s.fileMember(p.ctx, v.File, true)
-			if errors.Is(err, os.ErrNotExist) {
-				s.mu.Lock()
-				h := s.files[v.File]
-				s.mu.Unlock()
-				if h != nil && !h.usesController() && s.handleAccess(p, h, f.Method) == nil {
-					// Only this already-known unsaved draft was authorized. If
-					// it retires, do not reopen a replacement file by name.
-					if h.post(func() {
-						h.touch()
-						p.reply(f.ID, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-					}) {
-						return
-					}
-				}
-			}
 		}
 		if err == nil {
 			err = s.openLogical(p, f.ID, row)
@@ -106,10 +80,6 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		if editFile && v.LogicalID == "" {
 			s.mutate(p, f.ID, v)
 			return
-		}
-		if !p.logical.Load() {
-			err = logicalUnavailable("feature_required")
-			break
 		}
 		if v.LogicalID == "" || v.File != "" {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
@@ -500,9 +470,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if availability == "available" {
 		file = s.primaryPiPath(ms[0])
 	}
-	if !p.logical.Load() && (file == "" || !s.legacyVisible(row, ms)) {
-		return logicalUnavailable("logical_session_required")
-	}
 	var previous *handle
 	for {
 		s.mu.Lock()
@@ -549,10 +516,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		if h.post(func() {
 			if h.routes.transition.Load() {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
-				return
-			}
-			if !p.logical.Load() && !s.legacyVisible(row, ms) {
-				p.reply(request, nil, logicalUnavailable("logical_session_required"))
 				return
 			}
 			if !h.usesController() {
@@ -640,7 +603,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if err != nil {
 		return err
 	}
-	if current.SelectionVersion != row.SelectionVersion || !p.logical.Load() && !s.legacyVisible(current, members) || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
+	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
 		return logicalUnavailable("binding_changed")
 	}
 	h.hidden = current.Hidden
@@ -656,8 +619,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("unverified_identity")
 		}
 	}
-	compatible := s.legacyVisible(current, members)
-	if err := s.startHandle(h, !compatible); err != nil {
+	if err := s.startHandle(h); err != nil {
 		return err
 	}
 	if !h.post(func() {

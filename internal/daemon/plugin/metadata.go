@@ -54,8 +54,13 @@ func (v *vm) readSpec(src []byte) (*lua.LFunction, error) {
 	if !ok {
 		return nil, errors.New("plugin must return a table")
 	}
-	if spec.RawGetString("setup") != lua.LNil || spec.RawGetString("teardown") != lua.LNil {
-		return nil, errors.New("replace setup/teardown with onLoad/onUnload")
+	for key, _ := spec.Next(lua.LNil); key != lua.LNil; key, _ = spec.Next(key) {
+		switch key {
+		case lua.LString("id"), lua.LString("name"), lua.LString("description"), lua.LString("descriptionZh"),
+			lua.LString("version"), lua.LString("onLoad"), lua.LString("onUnload"):
+		default:
+			return nil, errors.New("invalid plugin declaration")
+		}
 	}
 	if spec.RawGetString("id") != lua.LString(v.id) {
 		return nil, errors.New("plugin ID mismatch")

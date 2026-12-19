@@ -78,7 +78,7 @@ func (h *handle) apply(batch []rpc.Event) {
 			changed = true
 		}
 		// The native stop reason is authoritative; the error description is
-		// optional. A queued next may also depend on an old client's Pi run.
+		// optional. A queued next may still depend on this Pi run.
 		if e.RunFailed {
 			h.routes.piRunFailed = true
 			if h.routes.hasWork() {

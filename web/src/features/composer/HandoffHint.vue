@@ -2,14 +2,14 @@
 import { computed } from 'vue'
 import { COLUMN_CLASS } from '@/ext'
 import { t } from '@/lib/i18n'
-import { nativeHandoff, routeLabel } from '@/stores/routes'
+import { routeLabel } from '@/stores/routes'
 import type { Tab } from '@/stores/sessions'
 import { composer, previewKey, selectedModelRoute } from './state'
 
 const props = defineProps<{ tab: Tab | null }>()
 const hint = computed(() => {
   const tab = props.tab
-  if (!tab?.session || tab.phase !== 'ready' || !nativeHandoff()) return ''
+  if (!tab?.session || tab.phase !== 'ready') return ''
   const meta = tab.snapshot?.meta
   const source = meta?.source === 'mixed'
     ? composer.previews[previewKey(tab)]?.routes?.find(r => r.routeId === meta.activeRoute)?.backendId

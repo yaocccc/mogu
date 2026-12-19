@@ -43,7 +43,7 @@ func TestToolViewRegistration(t *testing.T) {
 		published = views
 	})
 	legacy := reload(`m.tools.view({secret="private"})`)
-	require.That(t, errors.Is(legacy, errOnLoad) && strings.Contains(legacy.Error(), "tools.register") && !strings.Contains(legacy.Error(), "private"), legacy)
+	require.That(t, errors.Is(legacy, errOnLoad) && legacy.Error() == "plugin demo: onLoad failed", legacy)
 	require.NoError(t, reload(`assert(m.tools.view == nil); local t={name="good", data={true,3,"text"}}; add(t); t.name="other"; t.data[1]=false
 		m.command("late", function() add({name="late"}) end)`))
 	require.That(t, len(published) == 1)

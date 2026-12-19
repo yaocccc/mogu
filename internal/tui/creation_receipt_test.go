@@ -19,7 +19,6 @@ func TestCreationReceiptTabSwitch(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			switchBeforeLookup := when == "before lookup"
 			m, d := modelFixture(t)
-			m.routes, m.logical = true, true
 			a := m.cur
 			a.draftRoute = "A"
 			m.previews[a.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
@@ -86,7 +85,6 @@ func TestCreationReceiptTabSwitch(t *testing.T) {
 
 func TestCreationReceiptPendingTab(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, true
 	a := m.cur
 	a.creationID = "first"
 	a.editor.SetValue("A")
@@ -128,7 +126,6 @@ func TestCreationReceiptPendingTab(t *testing.T) {
 
 func TestCreationReceiptShortcutReopensOnlyOwner(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, true
 	a := m.cur
 	a.creationID = "first"
 	a.editor.SetValue("keep me")
@@ -159,7 +156,6 @@ func TestCreationReceiptShortcutReopensOnlyOwner(t *testing.T) {
 
 func TestCreationReceiptStaleID(t *testing.T) {
 	m, d := modelFixture(t)
-	m.routes, m.logical = true, true
 	a := m.cur
 	a.creationID, a.draftRoute = "old", "A"
 	a.editor.SetValue("draft")

@@ -20,19 +20,17 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 			views={plan={title='Plan',blocks={{kind='output'}}}}}
 	end}`
 	f := extensionFixture(t, "demo", []byte(script))
-	legacy, full, lazy := f.connect(t), f.connect(t), f.connect(t)
-	info := callResult[proto.DaemonInfo](full, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeatureToolDisplay) && slices.Contains(info.Features, proto.FeatureToolViews))
-	i := legacy.create()
-	legacy.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-plan"}, nil)
-	legacy.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
+	plain, full, lazy := f.connect(t), f.connect(t), f.connect(t)
+	i := plain.create()
+	plain.turn(i, "/mogu-plan")
+	plain.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Plan ready"
 	})
 	require.That(t, commands(t, f.root, "prompt") == 1, "tool views sent an extra prompt")
 	started := starts(t, f.root)
-	legacy.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	sid := callResult[proto.SessionOpened](legacy, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}).Session.Session
-	raw := legacy.snapshot(sid)
+	plain.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+	sid := callResult[proto.SessionOpened](plain, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}).Session.Session
+	raw := plain.snapshot(sid)
 	index := slices.IndexFunc(raw.Items, func(item view.Item) bool { return item.ToolName == "update_plan" && item.HasResult })
 	require.That(t, index >= 0 && raw.Items[index].Display == nil)
 	complete := callResult[proto.Snapshot](full, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, ToolDisplay: true})
@@ -41,9 +39,14 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 	req := proto.ToolViewParams{Session: sid, BindingEpoch: &complete.Meta.BindingEpoch, Item: item.ID, Target: item.Display.Blocks[0].Action.ID}
 	report := callResult[proto.ToolViewResult](full, proto.MethodSessionToolView, req)
 	require.That(t, report.Open.Title == "Plan" && report.Open.Blocks[0].Text == item.Text && report.Transcript == nil)
-	legacy.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
+	plain.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	require.That(t, len(item.Details) > 0 && string(item.Details) == string(raw.Items[index].Details) && item.Text == raw.Items[index].Text)
-	full.fails(proto.CodeBadRequest, proto.MethodSessionHistory, proto.SessionHistoryParams{Session: sid, Revision: complete.Revision, Before: index + 1})
+	// A zero budget still establishes a window, including tool projections on history reads.
+	history := proto.SessionHistoryParams{Session: sid, Revision: complete.Revision, Before: index + 1}
+	lazy.fails(proto.CodeBadRequest, proto.MethodSessionHistory, history)
+	page := callResult[proto.SessionHistoryPage](full, proto.MethodSessionHistory, history)
+	recorded := page.Items[index-page.ItemBase]
+	require.That(t, recorded.ID == item.ID && string(recorded.Details) == string(item.Details) && recorded.Display.Blocks[0].Action.ID == req.Target)
 
 	for _, enabled := range []bool{false, true} {
 		s := callResult[proto.Snapshot](lazy, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536, LazyToolDetails: true, ToolDisplay: enabled})
@@ -73,7 +76,7 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 	// without a native event or resubscribe.
 	seen := 0
 	for _, enabled := range []bool{false, true} {
-		legacy.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
+		plain.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
 		// Without the plugin, update_plan has no host display and falls back
 		// to generic rendering of the retained record.
 		done := func() bool {

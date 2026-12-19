@@ -25,11 +25,10 @@ func TestRoutedPiDequeue(t *testing.T) {
 		return len(s.Meta.Dialogs) == 1 && len(s.Meta.Steering) == 1 && len(s.Meta.FollowUp) == 1
 	})
 	ref := proto.SessionRef{Session: h}
-	e.connect(t).fails(proto.CodeUnavailable, proto.MethodSessionDequeue, ref)
 	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: m.LogicalID}, nil)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionDequeue, ref)
 	e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: m.LogicalID}, nil)
-	result := callResult[proto.DequeueResult](e.w, proto.MethodSessionDequeue, ref)
+	result := callResult[proto.DequeueResult](e.connect(t), proto.MethodSessionDequeue, ref)
 	require.That(t, slices.Equal(result.Steering, []string{"steer"}) && slices.Equal(result.FollowUp, []string{"followUp"}), result)
 	m = e.w.snapshot(h).Meta
 	require.That(t, len(m.Steering)+len(m.FollowUp) == 0 && !m.QueuePaused && len(m.PendingOperations) == 1 && m.PendingOperations[0].OperationID == "run", m)

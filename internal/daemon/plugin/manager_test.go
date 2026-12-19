@@ -125,11 +125,10 @@ func TestPluginSpecErrors(t *testing.T) {
 		err := m.ReloadOne("demo")
 		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "SECRET"), "invalid spec %q: %v", fields, err)
 	}
-	for old, replacement := range map[string]string{"setup": "onLoad", "teardown": "onUnload"} {
-		// Check migration guidance even for scripts missing the new description.
-		write(t, dir, "demo.lua", `return {id="demo", `+old+`=function() error("SECRET") end, onLoad=function() end}`)
+	for _, key := range []string{"setup", "teardown", "unknown"} {
+		write(t, dir, "demo.lua", `return {id="demo", description="Test", `+key+`=function() error("SECRET") end, onLoad=function() end}`)
 		err := m.ReloadOne("demo")
-		require.That(t, err != nil && strings.Contains(err.Error(), old) && strings.Contains(err.Error(), replacement) && !strings.Contains(err.Error(), "SECRET"), err)
+		require.That(t, err != nil && err.Error() == "invalid plugin declaration", err)
 	}
 	run(t, m, "demo.show", "", Result{Notify: "0", Editor: "draft "})
 }

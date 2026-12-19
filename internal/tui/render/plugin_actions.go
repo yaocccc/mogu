@@ -19,9 +19,8 @@ import (
 // DisplayState is local to a surface; paths include the instance, block and
 // (when supplied) stable row or tab keys. No local key is a wire action.
 type DisplayState struct {
-	ReadOnly bool // local navigation only; no published plugin actions
-	Folds    map[string]bool
-	Tabs     map[string]string
+	Folds map[string]bool
+	Tabs  map[string]string
 }
 
 // PluginButton records cells, not escape offsets. Local controls and published
@@ -227,34 +226,6 @@ func pluginWidget(c view.PluginCard, state *DisplayState) dashboardWidget {
 	}
 }
 
-// Preserve local tabs, disclosures and check marks without drawing a fake
-// button or mutating the shared daemon snapshot. Tool views do not use this path.
-func readOnlyCardBlocks(blocks []view.DisplayBlock) []view.DisplayBlock {
-	out := slices.Clone(blocks)
-	for i := range out {
-		b := &out[i]
-		if b.Kind == "button" {
-			b.Kind, b.Text = "text", b.Label
-			if b.Text == "" && b.Action != nil {
-				b.Text = b.Action.Label
-			}
-		}
-		b.Action = nil
-		b.Blocks = readOnlyCardBlocks(b.Blocks)
-		b.Tabs = slices.Clone(b.Tabs)
-		for j := range b.Tabs {
-			b.Tabs[j].Blocks = readOnlyCardBlocks(b.Tabs[j].Blocks)
-		}
-		b.Rows = slices.Clone(b.Rows)
-		for j := range b.Rows {
-			r := &b.Rows[j]
-			r.Action, r.Actions = nil, nil
-			r.Blocks = readOnlyCardBlocks(r.Blocks)
-		}
-	}
-	return out
-}
-
 func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.Theme, compact bool, now time.Time) widgetBody {
 	if state == nil || len(c.Blocks) == 0 {
 		text := Clean(c.Text)
@@ -269,9 +240,6 @@ func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.T
 			rows[i] = fit(row, w)
 		}
 		return widgetBody{rows: rows}
-	}
-	if state.ReadOnly {
-		c.Blocks = readOnlyCardBlocks(c.Blocks)
 	}
 	page := state.display(c.Blocks, th, w, strconv.Quote(c.ID), compact, now.Truncate(time.Minute), now.Unix())
 	for i := range page.Buttons {

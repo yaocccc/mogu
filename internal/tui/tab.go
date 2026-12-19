@@ -42,13 +42,11 @@ type tab struct {
 	cwd                                              string                           // project directory
 	// explicit: listed in the sidebar while still a draft (New session);
 	// the startup draft stays unlisted, like pi-goui.
-	explicit bool
-	staged   staged // model/thinking chosen offline, applied on first send
-	creating bool   // session.new in flight
-	opening  bool   // session.open in flight
-	unread   bool   // a run finished while unfocused
-	// preview caches models.preview{file} for a cold session.
-	preview *proto.ModelsPreviewResult
+	explicit      bool
+	draftThinking string
+	creating      bool // session.new in flight
+	opening       bool // session.open in flight
+	unread        bool // a run finished while unfocused
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
@@ -168,7 +166,7 @@ func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 // empty reports a draft nobody has typed into; opening a recent session
 // reuses it instead of adding a tab (pi-goui's openRecent).
 func (t *tab) empty() bool {
-	return t.unlisted() && t.editor.Value() == "" && t.staged.empty() && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
+	return t.unlisted() && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
 }
 
 // offline reports a tab without a running Pi: a draft, or a cold or failed
@@ -180,14 +178,6 @@ func (t *tab) offline() bool {
 	p := t.meta().Phase
 	return p == proto.PhaseCold || p == proto.PhaseFailed
 }
-
-// staged holds settings chosen while offline (pi-goui draft_settings.go).
-type staged struct {
-	model    view.ModelInfo
-	thinking string
-}
-
-func (s staged) empty() bool { return s.model.ID == "" && s.thinking == "" }
 
 func (t *tab) needsLayout() bool { return t.dirty || t.patched }
 
@@ -318,7 +308,7 @@ func (t *tab) offlineCommands() []proto.Command {
 // Recent rows are project-scoped. Hydrate only the other open tabs that
 // have neither an explicit name nor a usable live title, without opening them.
 func (m *Model) requestTabTitles() tea.Cmd {
-	if !m.logical || m.conn == nil {
+	if m.conn == nil {
 		return nil
 	}
 	known := map[string]string{}

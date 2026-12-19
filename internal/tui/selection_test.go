@@ -243,7 +243,7 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 	m, tb := selectionFixture(t)
 	tb.editor.SetValue("")
 	screen(m)
-	x, y := cellOf(t, m, "给 pi 发消息")
+	x, y := cellOf(t, m, "输入消息…")
 	_, ok := selectionDrag(t, m, x, y, x+8, y)
 	require.That(t, !(ok) && !(m.sel.active()), "placeholder was selectable")
 	tb.editor.SetValue("abc")

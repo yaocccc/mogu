@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,9 +30,6 @@ func TestEmptyPluginToolViews(t *testing.T) {
 
 func TestPluginSettingsQuotaDiscoveryBudget(t *testing.T) {
 	dir := privateStateDir(t)
-	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}})
-	require.NoError(t, err)
-	defer s.Close()
 	plugins := filepath.Join(dir, "plugins")
 	require.NoError(t, os.MkdirAll(plugins, 0700))
 	write := func(id string) {
@@ -41,19 +39,41 @@ func TestPluginSettingsQuotaDiscoveryBudget(t *testing.T) {
 	}
 	// Fill the entire discovery batch with ordinary plugins.
 	const limit = 256
-	for i := range limit {
-		if i == limit/2 {
-			write("quota")
-			write("planUsage")
-		}
+	ids := []string{"quota", "planUsage"}
+	for _, id := range ids {
+		write(id)
+	}
+	for i := range limit - len(ids) {
 		write(fmt.Sprintf("demo%d", i))
 	}
-	list, err := s.pluginSettings(proto.PluginSetEnabledParams{})
+	func() {
+		s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}})
+		require.NoError(t, err)
+		defer s.Close()
+		list, err := s.pluginSettings(proto.PluginSetEnabledParams{})
+		require.NoError(t, err)
+		require.Thatf(t, len(list.Plugins) == limit, "discovered %d ordinary plugins", len(list.Plugins))
+		for _, id := range ids {
+			require.That(t, slices.ContainsFunc(list.Plugins, func(p proto.PluginInfo) bool { return p.ID == id }), id)
+			change, err := pluginChange(marshal(proto.PluginSetEnabledParams{ID: id, Enabled: true}))
+			require.NoError(t, err)
+			list, err = s.pluginSettings(change)
+			require.NoError(t, err)
+			require.That(t, slices.ContainsFunc(list.Plugins, func(p proto.PluginInfo) bool { return p.ID == id && p.Active && p.Enabled }), id)
+		}
+		require.That(t, !s.quotaEnabled)
+	}()
+	cfg, err := LoadConfig(dir)
 	require.NoError(t, err)
-	require.Thatf(t, len(list.Plugins) == limit, "discovered %d ordinary plugins", len(list.Plugins))
-	for _, p := range list.Plugins {
-		require.That(t, !legacyQuotaID(p.ID), p.ID)
-	}
+	require.That(t, cfg.PlanUsage == nil && slices.Equal(cfg.Plugins, ids), cfg)
+	s, err := New(Config{Token: "test", StateDir: dir, Plugins: cfg.Plugins, BackendConfigs: []BackendConfig{}})
+	require.NoError(t, err)
+	defer s.Close()
+	require.That(t, !s.quotaEnabled && len(s.plugins.manager.IDs()) == len(ids), s.plugins.manager.IDs())
+	require.NoError(t, s.setQuotaEnabled(true))
+	cfg, err = LoadConfig(dir)
+	require.NoError(t, err)
+	require.That(t, cfg.quotaEnabled() && slices.Equal(cfg.Plugins, ids), cfg)
 }
 
 func TestUsageSettingsAdmission(t *testing.T) {

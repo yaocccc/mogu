@@ -7,7 +7,7 @@ import { abort, getTab, isBusy, setDraft, tabMeta, takeBackQueued, type Tab } fr
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
-import { oneLine } from '@/lib/format'
+
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
 import { busyIntent, submit, warnImageLimit } from './actions'
@@ -20,7 +20,7 @@ import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
 import { attachmentKey, attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
-import { bindingKey, routed } from '@/stores/routes'
+import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
 import { narrow, useSize } from '@/lib/media'
@@ -29,7 +29,7 @@ import { narrow, useSize } from '@/lib/media'
  * Plain Enter follows this browser's setting. Shift+Enter and Ctrl+J
  * add a line. IME composition never sends; completion takes priority.
  * While the session runs, Enter and Send share the daemon's available
- * intents; on routed sessions Alt+Enter asks for the next turn instead.
+ * intents; Alt+Enter asks for the next turn instead.
  * Esc stops the run and Alt+↑
  * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
  * goes back (recall.ts). "/" completes commands, "@" files. Images can
@@ -157,7 +157,7 @@ watch(
     files.value = { key, items: [], waiting: true }
     const timer = setTimeout(async () => {
       try {
-        // An older daemon rejects a draft (no session): no completion then.
+
         const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: FILE_LIMIT, fuzzy: true })
         if (version !== fileVersion) return
         const list = v?.files ?? []
@@ -340,7 +340,7 @@ function onKey(e: KeyboardEvent) {
   if (arrow && plain && !e.ctrlKey && !showList.value && props.tab && recallInput(props.tab, arrow)) return e.preventDefault()
   // Leave newlines to the textarea so selection replacement and undo work.
   if (enter && ui.enterNewline) return
-  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && busy.value && routed()) void send(true)
+  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && busy.value) void send(true)
   else if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
   else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void takeBackQueued(props.tab)
@@ -410,10 +410,7 @@ function size(n: number) {
 }
 
 const placeholder = computed(() => {
-  if (readOnly.value) {
-    const owner = oneLine(meta.value?.owner)
-    return owner ? t(`Read-only (${owner})`, `只读（${owner}）`) : t('Read-only', '只读')
-  }
+  if (readOnly.value) return t('Read-only', '只读')
   if (narrow.value) return t('Send a message', '发送消息')
   if (intent.value === 'steer') return t('Steer the running task…', '引导正在运行的任务…')
   if (intent.value) return t('Queue a message…', '排队一条消息…')
@@ -568,7 +565,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
         </div>
       </div>
-      <RouteStatus v-if="tab && routed()" :tab="tab" />
+      <RouteStatus v-if="tab" :tab="tab" />
       <StatusBar v-if="!narrow" :tab="tab" />
     </div>
     </div>

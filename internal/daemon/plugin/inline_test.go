@@ -138,15 +138,15 @@ func TestPluginOpenEncodedBoundary(t *testing.T) {
 		{kind="text",text=string.rep("c",65536)},
 		{kind="text",text="d"},
 	}}`)
-	small, _, err := parseOpen(root)
+	small, err := parseOpen(root)
 	require.NoError(t, err)
 	last := root.RawGetString("blocks").(*lua.LTable).RawGetInt(4).(*lua.LTable)
 	fill := strings.Repeat("d", (256<<10)-len(small)+1)
 	last.RawSetString("text", lua.LString(fill))
-	body, _, err := parseOpen(root)
+	body, err := parseOpen(root)
 	require.That(t, err == nil && len(body) == 256<<10, len(body), err)
 	last.RawSetString("text", lua.LString(fill+"d"))
-	_, _, err = parseOpen(root)
+	_, err = parseOpen(root)
 	require.That(t, err == errBlocks, err)
 }
 
@@ -156,7 +156,7 @@ func TestInlineOpen(t *testing.T) {
 	root := inlineTable(t, L, `{kind="modal",title="Tab",blocks={{kind="text",markdown="**Status**"}}}`)
 	before, err := encodePostJSON(root)
 	require.NoError(t, err)
-	got, _, err := parseOpen(root)
+	got, err := parseOpen(root)
 	require.NoError(t, err)
 	after, err := encodePostJSON(root)
 	require.That(t, err == nil && string(before) == string(after) && strings.Contains(got, `"bold":true`) && !strings.Contains(got, "markdown"), got, err)

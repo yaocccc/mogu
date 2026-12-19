@@ -18,7 +18,6 @@ func titlePage(title string, pending bool) proto.SessionsListResult {
 
 func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	m, d := wideFixture(t)
-	m.logical = true
 	serve := func(title string, pending bool) {
 		d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return titlePage(title, pending), nil })
 	}
@@ -69,7 +68,6 @@ func TestParkedWorkspaceWaitsForPageTitles(t *testing.T) {
 
 func TestResumeTitlesWaitForWholePage(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	serve := func(title string, pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			var q proto.SessionsListParams
@@ -115,7 +113,6 @@ func TestResumeTitlesWaitForWholePage(t *testing.T) {
 
 func TestResumeWaitsForAppendedTitles(t *testing.T) {
 	m, d := modelFixture(t)
-	m.logical = true
 	serve := func(pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			var q proto.SessionsListParams

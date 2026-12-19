@@ -13,7 +13,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func withDialogs(t *testing.T, m *Model, id string, dialogs ...proto.Dialog) {
@@ -191,60 +190,76 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 
 func TestModelPanelOnRunningSession(t *testing.T) {
 	m, d := modelFixture(t)
-	focusLive(t, m, d, "a")
-	all := []view.ModelInfo{{ID: "fixture", Provider: "test"}, {ID: "big", Provider: "other", Name: "Big One"}, {ID: "extra", Provider: "other"}}
-	models := proto.ModelsResult{Scoped: all[:2], Models: all, Current: all[0]}
-	d.on(proto.MethodSessionModels, func(proto.Frame) (any, *proto.Error) { return models, nil })
-	d.on(proto.MethodSessionThinkingLevels, func(proto.Frame) (any, *proto.Error) {
-		return proto.ThinkingLevelsResult{Levels: []string{"low", "medium", "high"}, Current: "medium"}, nil
-	})
+	tb := focusLive(t, m, d, "a")
+	big := bigRoute()
+	big.BackendID = "pi"
+	extra := proto.ModelRoute{RouteID: "extra", BackendID: "work", Provider: "other", Model: "extra", Available: true}
+	panelModels(d, extra, big, fixtureRoute())
+	m.rememberThinking(m.thinkingKey(big), "medium")
 	typeText(t, m, "/model")
 	press(t, m, key(tea.KeyEnter))
-	expect(t, d, proto.MethodSessionModels, nil)
-	expect(t, d, proto.MethodSessionThinkingLevels, nil)
-	// Grouped by provider, the enabled scope first; the headings are rows.
-	mustContain(t, m, "▎ fixture", "big", "Thinking", "medium ▾")
+	expectPanelModels(t, d, "a")
+	// Open on the active backend, then show all routes and return.
+	mustContain(t, m, "▎ fixture", "big", "Thinking", "‹ medium ›")
 	mustNotContain(t, m, "extra", "选择模型")
 	press(t, m, key(tea.KeyTab))
-	mustContain(t, m, "extra")
-	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "extra", "big", "▎  fixture")
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustNotContain(t, m, "extra")
-	// Providers sort: other (big), test (fixture). ↓ after fixture reaches
-	// Thinking; ↑ from fixture skips the "test" heading to reach big.
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	require.That(t, !m.cur.footer.pinned, "Enter on Thinking left the panel open")
+	require.That(t, !tb.footer.pinned, "Enter on Thinking left the panel open")
 	mustNotContain(t, m, "Thinking")
-	press(t, m, key('l', tea.ModCtrl), key(tea.KeyUp), key(tea.KeyEnter))
-	var sm proto.SetModelParams
-	expect(t, d, proto.MethodSessionSetModel, &sm)
-	require.That(t, sm.Provider == "other" && sm.ID == "big" && sm.Session == "a", sm)
-	require.That(t, !m.cur.footer.pinned && !m.cur.footer.setting, "panel open or still applying after the reply")
+
+	// On All, up and down skip backend headings.
+	press(t, m, key('l', tea.ModCtrl))
+	expectPanelModels(t, d, "a")
+	press(t, m, key(tea.KeyTab), key(tea.KeyUp), key(tea.KeyUp))
+	mustContain(t, m, "▎  extra")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.That(t, !tb.footer.pinned && tb.localRoute == big.RouteID && tb.session == "a", tb.localRoute, tb.session)
+	mustContain(t, m, "big medium")
 	mustNotContain(t, m, "Thinking")
 	// Only on the Thinking row do ←/→ step the level.
-	press(t, m, key('l', tea.ModCtrl), key(tea.KeyDown))
-	require.That(t, m.cur.footer.focus == 1, "cursor did not reach Thinking")
+	press(t, m, key('l', tea.ModCtrl))
+	expectPanelModels(t, d, "a")
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	require.That(t, tb.footer.focus == 1, "cursor did not reach Thinking")
 	press(t, m, key(tea.KeyRight))
-	var st proto.SetThinkingParams
-	expect(t, d, proto.MethodSessionSetThinking, &st)
-	require.That(t, st.Level == "high", st)
+	mustContain(t, m, "big high", "‹ high ›")
 	press(t, m, key(tea.KeyLeft))
-	expect(t, d, proto.MethodSessionSetThinking, &st)
-	require.That(t, st.Level == "low", st)
+	mustContain(t, m, "big medium", "‹ medium ›")
+	press(t, m, key(tea.KeyLeft))
+	mustContain(t, m, "big low", "‹ low ›")
 	press(t, m, key(tea.KeyEscape))
 	mustNotContain(t, m, "Thinking")
-	// The cycle keys step through the scope without the panel.
+	// Cycle locally through the catalog, restoring big's saved level.
 	press(t, m, key('p', tea.ModCtrl))
-	expect(t, d, proto.MethodSessionModels, nil)
-	expect(t, d, proto.MethodSessionSetModel, &sm)
-	require.That(t, sm.ID == "big", sm)
+	mustContain(t, m, "fixture high")
+	press(t, m, key('p', tea.ModCtrl))
+	mustContain(t, m, "extra")
+	press(t, m, key('p', tea.ModCtrl))
+	mustContain(t, m, "big low")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
-	expect(t, d, proto.MethodSessionThinkingLevels, nil)
-	expect(t, d, proto.MethodSessionSetThinking, &st)
-	require.That(t, st.Level == "high", st)
+	mustContain(t, m, "big medium")
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	mustContain(t, m, "big high")
+	require.That(t, tb.localRoute == big.RouteID && tb.localThinking == "high" && tb.snapshot.Meta.SelectedRoute == "fixture" && tb.snapshot.Meta.SelectedThinking == "medium", tb.meta())
+	noQueuedRequest(t, d)
 	typeText(t, m, "/model")
 	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.cur.footer.pinned, "/model did not open the panel")
+	expectPanelModels(t, d, "a")
+	require.That(t, tb.footer.pinned, "/model did not open the panel")
+	mustContain(t, m, "▎  big", "‹ high ›")
+	press(t, m, key(tea.KeyEscape))
+	typeText(t, m, "use the selected model")
+	press(t, m, key(tea.KeyEnter))
+	f := req(t, d)
+	var p proto.SubmitParams
+	require.NoError(t, json.Unmarshal(f.Params, &p))
+	require.That(t, f.Method == proto.MethodSessionSubmit && p.Session == "a" && p.Intent == "next" && p.Text == "use the selected model", f.Method, p)
+	require.That(t, p.LocalRoute && p.RouteID == big.RouteID && p.Thinking == "high" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 1, p)
 }
 
 func TestResumeRenameDelete(t *testing.T) {
@@ -252,9 +267,9 @@ func TestResumeRenameDelete(t *testing.T) {
 	list := func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsListParams
 		_ = json.Unmarshal(f.Params, &p)
-		rows := []proto.SessionSummary{{File: "/s/one.jsonl", Name: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
+		rows := []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
 		if p.Cwd == "" {
-			rows = append(rows, proto.SessionSummary{File: "/sessions/b.jsonl", FirstMessage: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
+			rows = append(rows, proto.SessionSummary{LogicalID: "b", File: "/sessions/b.jsonl", FirstMessage: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
 		}
 		return proto.SessionsListResult{Sessions: rows}, nil
 	}
@@ -281,7 +296,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
 	expect(t, d, proto.MethodSessionsRename, &rp)
-	require.That(t, rp.File == "/s/one.jsonl" && rp.Name == "Renamed", rp)
+	require.That(t, rp.LogicalID == "one" && rp.File == "" && rp.Name == "Renamed", rp)
 	// Delete: busy asks again, then forces.
 	d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsDeleteParams
@@ -313,14 +328,13 @@ func TestResumeRenameDelete(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var op proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &op)
-	require.That(t, op.File == "/s/one.jsonl", op)
+	require.That(t, op.LogicalID == "one" && op.File == "", op)
 }
 
 func TestDeleteLogicalRefusal(t *testing.T) {
 	for _, action := range []string{"cancel", "confirm", "force", "noID", "other"} {
 		t.Run(action, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.logical = true
 			id := render.Variant(action == "noID", "", "logical-A")
 			d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
 				var p proto.SessionsDeleteParams
@@ -365,7 +379,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
 	expect(t, d, proto.MethodSessionsRename, &rp)
-	require.That(t, rp.File == "/sessions/a.jsonl" && rp.Name == "Fresh name", rp)
+	require.That(t, rp.LogicalID == "a" && rp.File == "" && rp.Name == "Fresh name", rp)
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
 	press(t, m, key(tea.KeyEscape))
@@ -373,8 +387,14 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	m.cur.file = ""
 	typeText(t, m, "/name")
 	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "重命名会话") // A logical session does not need a file.
+	press(t, m, key(tea.KeyEscape))
+	drain(t, m, m.newDraft())
+	typeText(t, m, "/name")
+	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
 	mustContain(t, m, "尚未保存")
+	drain(t, m, focusTab(m, "a"))
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "/sessions/a.jsonl" })
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter))
@@ -436,7 +456,6 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 
 func TestHelpUsesEffectiveKeys(t *testing.T) {
 	m, _ := modelFixture(t)
-	m.logical = true
 	typeText(t, m, "/help")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "快捷键与命令", "^N", "在当前项目新建会话")

@@ -1,11 +1,9 @@
 import { toRaw } from 'vue'
-import { FeatureToolViews, type DisplayBlock, type DisplayRow, type Item } from '@/protocol/types'
-import { daemon } from '@/stores/daemon'
+import { type DisplayBlock, type DisplayRow, type Item } from '@/protocol/types'
 import { toolContent } from '@/stores/sessionHistory'
 import type { Tab } from '@/stores/sessions'
 import { inspectBlocks } from './cards'
 
-export const supportsToolViews = () => daemon.info?.features?.includes(FeatureToolViews) === true
 
 export interface ToolLinks {
   targets: Map<string, string>

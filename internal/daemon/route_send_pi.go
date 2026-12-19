@@ -137,7 +137,7 @@ func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline
 		return
 	}
 	if j.member.Key.ID != "" {
-		if err := h.s.index.FencePiSettings(h.s.ctx, h.logicalID, j.member.Key, false, j.op.Version); err != nil {
+		if err := h.s.index.FencePiSettings(h.s.ctx, h.logicalID, j.member.Key); err != nil {
 			h.routeNotWritten(j, "binding_changed")
 			return
 		}
@@ -177,7 +177,7 @@ func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
 		return
 	}
 	if j.member.Key.ID != "" && (j.v.LocalRoute || h.routes.version == j.op.Version) {
-		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, obs.thinking, h.routes.version, false); e != nil {
+		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, obs.thinking, h.routes.version); e != nil {
 			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
@@ -194,11 +194,7 @@ func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
 	if !h.attemptRoute(j) {
 		return
 	}
-	v := proto.PromptParams{Text: j.v.Text, Images: j.v.Images}
-	if j.v.Intent == proto.BehaviorSteer || j.v.Intent == proto.BehaviorFollowUp {
-		v.Behavior = j.v.Intent
-	}
-	h.piRoutePrompt(j, pirpc.RoutedPrompt(v))
+	h.piRoutePrompt(j, pirpc.Prompt(j.v.Text, j.v.Images, j.v.Intent))
 }
 func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 	if j.op.Intent == "next" {

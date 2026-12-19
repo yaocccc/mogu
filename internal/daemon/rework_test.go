@@ -96,7 +96,10 @@ func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
 	a.snapshot(i.Session)
 	f.proxy(t, map[string]any{"flood": 3000})
 	start = time.Now()
-	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: i.Session, Provider: "test", ID: "fixture-second"}, nil)
+	selection := a.secondPiRoute(i)
+	result := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, selection)
+	i.SelectedRoute, i.SelectionVersion = selection.RouteID, result.SelectionVersion
+	a.turn(i, "refresh under flood")
 	d = time.Since(start)
 	require.Thatf(t, d <= 5*time.Second, "refresh took %v", d)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
@@ -116,16 +119,22 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 			i := a.create()
 			a.snapshot(i.Session)
 			f.proxy(t, map[string]any{"state": state})
-			// set_thinking_level refreshes the projection afterwards.
-			a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: i.Session, Level: "high"}, nil)
+			// A routed settings change must detect drift during its preflight
+			// refresh, before applying the level or delivering the prompt.
+			q := submitParams(i, "during drift")
+			q.LocalRoute, q.Thinking = true, "high"
+			op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
+			require.That(t, op.OperationID == q.OperationID && op.State == "failed", op)
 			s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
 			require.That(t, strings.Contains(s.Meta.Error, "identity"), s.Meta.Error)
 			gone(t, pidOf(t, i))
-			prompts := commands(t, f.root, "prompt")
+			require.That(t, commands(t, f.root, "prompt") == 0 && commands(t, f.root, "set_thinking_level") == 0, "wrote after identity drift")
 			// The next write starts from disk; the drift is detected again
-			// before any command reaches Pi.
-			a.fails(proto.CodeBackend, proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "after drift"})
-			require.That(t, commands(t, f.root, "prompt") == prompts, "prompt reached a Pi with an unexpected identity")
+			// before any prompt reaches Pi.
+			q = submitParams(s.Meta.SessionInfo, "after drift")
+			op = callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
+			require.That(t, op.OperationID == q.OperationID && op.State == "failed" && starts(t, f.root) == 2, op)
+			require.That(t, commands(t, f.root, "prompt") == 0, "prompt reached a Pi with an unexpected identity")
 		})
 	}
 }
@@ -162,9 +171,10 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 		return *s.Meta.Stats.ContextTokens
 	}
 	got := tokens(a.snapshot(i.Session))
-	require.Thatf(t, got == 10000, "startup tokens %d", got)
+	// Routed creation reads stats at startup and again to verify set_model.
+	require.Thatf(t, got == 20000, "startup tokens %d", got)
 	f.control(t, i, `{"type":"turn_end"}`)
-	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 20000 })
+	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 30000 })
 
 	// Coalesce: three turns while the first query is delayed → two queries.
 	f.proxy(t, map[string]any{"stats_step": true, "stats_delay": 0.3})
@@ -172,7 +182,7 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`,
 		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"turns"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Statuses["fence"] == "turns" && tokens(s) == 40000
+		return s.Meta.Statuses["fence"] == "turns" && tokens(s) == 50000
 	})
 	idle := func() bool { return f.s.ContextStatsIdle(i.Session) }
 	waitFor(t, 3*time.Second, "coalesced queries drained", idle)
@@ -190,7 +200,7 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	n = commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 1, "%d stats queries", n)
 	got = tokens(a.snapshot(i.Session))
-	require.Thatf(t, got == 40000, "stale answer applied: %d", got)
+	require.Thatf(t, got == 50000, "stale answer applied: %d", got)
 }
 
 func gitRun(t *testing.T, dir string, args ...string) string {
@@ -239,7 +249,9 @@ func TestGitStatus(t *testing.T) {
 	}
 
 	// Meta.Git: filled on open/subscribe, refreshed after a settled run.
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: repo})
+	draft := a.piDraft()
+	draft.Cwd = repo
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, draft)
 	s := a.until(opened.Session.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Git != nil })
 	require.Thatf(t, s.Meta.Git.Branch == "main" && s.Meta.Git.Untracked == 1, "%+v", s.Meta.Git)
 	// An unchanged status publishes nothing.
@@ -250,12 +262,14 @@ func TestGitStatus(t *testing.T) {
 	a.call(proto.MethodSessionsLive, nil, nil)
 	require.That(t, !hasEvent(a.events, proto.EventSessionPatch), "unchanged git status was published")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "second.txt"), []byte("y"), 0600))
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: opened.Session.Session, Text: "turn"}, nil)
+	a.turn(opened.Session, "turn")
 	deadline := time.Now().Add(3 * time.Second)
-	for {
+	for n := 0; ; n++ {
+		for n == len(a.events) {
+			a.read()
+		}
 		var p proto.Patch
-		a.read()
-		ev := a.events[len(a.events)-1]
+		ev := a.events[n]
 		if ev.Event == proto.EventSessionPatch && json.Unmarshal(ev.Data, &p) == nil && p.Meta != nil && p.Meta.Git != nil && p.Meta.Git.Untracked == 2 {
 			break
 		}
@@ -276,31 +290,50 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	header, rest, _ := strings.Cut(string(raw), "\n")
 	var h map[string]any
 	require.NoError(t, json.Unmarshal([]byte(header), &h))
+	// Native discovery verifies the source ID as well as the path before
+	// exposing the parent as a logical session.
+	h["piGouiFork"] = map[string]any{"version": 1, "sourceId": h["id"]}
 	h["id"], h["parentSession"] = "child-session", i.File
 	b, _ := json.Marshal(h)
 	child := filepath.Join(filepath.Dir(i.File), "child.jsonl")
 	require.NoError(t, os.WriteFile(child, append(append(b, '\n'), rest...), 0600))
-	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
-	found := false
-	for _, s := range list.Sessions {
-		if s.File == child {
-			found = s.ParentFile == i.File
-		} else if s.ParentFile != "" {
-			t.Fatalf("unexpected parent %+v", s)
+	a.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
+	discoveryWait(t, a, func(list proto.SessionsListResult) bool {
+		var found, parent bool
+		for _, s := range list.Sessions {
+			if s.File == child {
+				found = s.ParentLogicalID == i.LogicalID && s.ParentLogicalID != ""
+			} else if s.ParentLogicalID != "" || s.ParentFile != "" {
+				t.Fatalf("unexpected parent %+v", s)
+			} else if s.LogicalID == i.LogicalID {
+				parent = s.File == i.File
+			}
 		}
-	}
-	require.Thatf(t, found, "%+v", list)
+		return found && parent
+	})
 }
 
 // F7: a failed session.new leaves no handle, even when two fail at once.
 func TestFailedNewLeavesNoHandle(t *testing.T) {
-	for name, pi := range map[string]string{"exits": "/bin/false", "missing": "/nonexistent/pi"} {
+	for _, name := range []string{"exits", "missing"} {
 		t.Run(name, func(t *testing.T) {
+			pi := "/bin/false"
+			if name == "missing" {
+				// A missing executable at discovery time has no selectable
+				// route. Lose the binary after preview to exercise real starts.
+				pi = filepath.Join(t.TempDir(), "pi")
+				require.NoError(t, os.Symlink(fixtureScript(t, fakeRPCScript), pi))
+			}
 			f := setupPi(t, 0, pi)
 			a := f.connect(t)
-			ids := []uint64{a.send(proto.MethodSessionNew, proto.SessionNewParams{}), a.send(proto.MethodSessionNew, proto.SessionNewParams{})}
+			first, second := a.piDraft(), a.piDraft()
+			if name == "missing" {
+				require.NoError(t, os.Remove(pi))
+			}
+			ids := []uint64{a.send(proto.MethodSessionNew, first), a.send(proto.MethodSessionNew, second)}
 			for _, id := range ids {
-				require.That(t, a.wait(id, nil) != nil, "start unexpectedly succeeded")
+				err := a.wait(id, nil)
+				require.That(t, err != nil && err.Reason == "creation_unconfirmed", err)
 			}
 			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			require.Thatf(t, len(live.Sessions) == 0, "failed handles left behind: %+v", live)
@@ -315,7 +348,7 @@ func TestMutationRejectsReplacedSelection(t *testing.T) {
 	a := f.connect(t)
 	i := a.create()
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, nil)
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, nil)
 	raw, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	backup := i.File + ".restore"

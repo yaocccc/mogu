@@ -61,7 +61,7 @@ export function nativeSpeedRow(tab: Tab | null): FastRow | null {
         return
       }
       rememberSpeed(route, level)
-      if (tab.speed?.routeId === route.routeId) tab.speed = undefined // old per-draft override
+
     },
   }
 }
@@ -102,15 +102,7 @@ export const installComposerState = once(() => {
     for (const [session, epoch] of list) if (old?.some(([s,e]) => s === session && e !== epoch)) delete composer.commands[session]
   }, { flush: 'sync' })
   watch(() => connection.generation, drop)
-  // A restored speed is a hint: drop it once the route catalog no longer
-  // offers that level for its route, so a stale tier is never submitted.
-  watch(() => sessions.tabs.map(tab => [tab, composer.previews[previewKey(tab)]] as const), rows => {
-    for (const [tab, catalog] of rows) {
-      if (!tab.speed || !catalog?.routes) continue
-      const route = catalog.routes.find(r => r.routeId === tab.speed!.routeId)
-      if (!route?.speeds?.includes(tab.speed.level)) tab.speed = undefined
-    }
-  }, { flush: 'sync' })
+
   // Another daemon: its session handles and commands are not the old one's.
   onReset(drop)
   watch(returned, () => {

@@ -4,8 +4,7 @@ import { reactive } from 'vue'
 import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
-import { logicalSessions } from '@/stores/daemon'
-import { bindingKey, routed } from '@/stores/routes'
+import { bindingKey } from '@/stores/routes'
 import { getTab, isBusy, openSession, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
@@ -60,8 +59,7 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
     return ['error', unknownFork() + ' · ' + message]
   }
   switch (code) {
-    case Codes.UnknownMethod:
-      return ['warning', t('This daemon does not support forking; upgrade mogud', '当前 daemon 不支持分叉，请升级 mogud')]
+
     case Codes.ReadOnly:
       return ['warning', t('This session is read-only; it cannot be forked now · ', '会话只读，暂时无法分叉 · ') + message]
     case Codes.Unavailable:
@@ -72,10 +70,10 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
   return ['error', t('Fork failed (' + code + '): ', '创建分支失败（' + code + '）：') + message]
 }
 
-// Always prefer the legacy file protocol for Pi, even with logical sessions.
+// A Pi branch returns a new file; other backends return a logical child.
 function logicalSource(tab: Tab) {
   const meta = tabMeta(tab)
-  if (tab.file || meta?.file || !logicalSessions() || !routed()) return ''
+  if (tab.file || meta?.file) return ''
   return tab.logicalId && (!meta?.logicalId || meta.logicalId === tab.logicalId) ? tab.logicalId : ''
 }
 
@@ -131,7 +129,7 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
   }
   forking[id] = true
   try {
-    const v = await deps.call(Methods.SessionFork, { session, entry, ...(parent && { allowLogical: true }) })
+    const v = await deps.call(Methods.SessionFork, { session, entry })
     const current = owner()
     if (!current) return null
     if (parent) {

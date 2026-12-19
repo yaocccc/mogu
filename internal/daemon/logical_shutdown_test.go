@@ -88,7 +88,6 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	h.deferReceipt(terminalWrite{op: catalog.Operation{ID: "not-settled"}}) // retire must refuse
 	s.byLogical[row.ID] = h
 	p := &peer{ctx: ctx}
-	p.logical.Store(true)
 	end := make(chan struct{})
 	count := make(chan int, 1)
 	go func() {

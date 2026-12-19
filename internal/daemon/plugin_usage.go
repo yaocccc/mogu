@@ -15,7 +15,7 @@ import (
 )
 
 // Exact keys matter: the zero value of an absent enabled is not a request
-// to disable anything. The old setter is only an alias for quota.
+// to disable anything.
 func usageChange(method string, raw json.RawMessage) (proto.UsageSetSourceParams, error) {
 	var change proto.UsageSetSourceParams
 	invalid := problem(proto.CodeBadRequest, "invalid usage settings parameters")
@@ -40,11 +40,8 @@ func usageChange(method string, raw json.RawMessage) (proto.UsageSetSourceParams
 		}
 		return change, nil
 	}
-	if method == proto.MethodPluginsSetUsageSource {
-		if fields["id"] != "quota" {
-			return change, invalid
-		}
-		delete(fields, "id")
+	if method != proto.MethodUsageSetSource {
+		return change, invalid
 	}
 	change.InstanceID, _ = fields["instanceId"].(string)
 	change.Provider, _ = fields["provider"].(string)
@@ -153,12 +150,8 @@ func (s *Server) setQuotaEnabled(enabled bool) error {
 	if err != nil || !s.usageStateCurrent() {
 		return failed
 	}
-	if cfg.quotaEnabled() != enabled || (cfg.PlanUsage == nil && s.quotaEnabled != enabled) {
-		changes := map[string]any{"planUsage": enabled}
-		if cfg.Plugins != nil {
-			changes["plugins"] = cfg.Plugins
-		}
-		err = writeConfigFields(path, data, changes, func(check FileConfig) bool {
+	if cfg.quotaEnabled() != enabled {
+		err = writeConfigField(path, data, "planUsage", enabled, func(check FileConfig) bool {
 			return s.ctx.Err() == nil && check.quotaEnabled() == enabled && slices.Equal(check.Plugins, cfg.Plugins)
 		})
 		if err != nil {

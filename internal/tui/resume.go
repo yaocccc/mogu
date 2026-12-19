@@ -52,6 +52,10 @@ func (m *Model) resumeActions(p *popup) (enter, action, remove string) {
 }
 
 func (m *Model) resumeHint(p *popup) string {
+	// A filtered-out page with a cursor is not the end of the list.
+	if n := len(p.resumePages); n > 0 && !p.resumePages[n-1].waiting && p.nextPage != "" && len(p.options) == 1 && p.options[0].disabled {
+		p.options[0].label = m.tr("Scroll down to load more", "向下滚动加载更多")
+	}
 	enter, action, remove := m.resumeActions(p)
 	keys := []string{enter, m.tr("tab scope", "tab 范围"), action, remove, m.tr("esc close", "esc 关闭")}
 	return strings.Join(keys, resumeGap)
@@ -104,9 +108,6 @@ func (m *Model) resumeHelp(p *popup, g *popupGeom, width, y int) string {
 type resumeSearch struct{ version uint64 }
 
 func resumeEdited(m *Model, p *popup) tea.Cmd {
-	if !m.logical || p.resumeLegacy {
-		return nil
-	}
 	// Invalidate the previous query immediately, not when the timer fires.
 	m.popupVersion++
 	p.version = m.popupVersion
@@ -132,7 +133,7 @@ func (m *Model) resumeScrolled(p *popup, delta int) tea.Cmd {
 	if n := len(p.resumePages); n > 0 && p.resumePages[n-1].waiting {
 		return nil
 	}
-	p.resumeScanned, p.resumeRestart = nil, false
+	p.resumeRestart = false
 	return m.resumePage(p, p.nextPage)
 }
 
@@ -157,6 +158,16 @@ func (m *Model) refreshChangedResume() tea.Cmd {
 // lack titles; a query's pending flag covers its entire search scope.
 func (p *popup) mergeResumePage(cursor string, v proto.SessionsListResult, options []option) int {
 	at := slices.IndexFunc(p.resumePages, func(page sessionPage) bool { return page.cursor == cursor })
+	// An invalid cursor must not duplicate a page on further scrolling.
+	if v.Next != "" {
+		prior := p.resumePages
+		if at >= 0 {
+			prior = prior[:at]
+		}
+		if v.Next == cursor || slices.ContainsFunc(prior, func(page sessionPage) bool { return page.cursor == v.Next }) {
+			v.Next = ""
+		}
+	}
 	waiting := waitingForTitles(v)
 	if waiting {
 		// Keep the cursor so sessions.changed can retry it, but expose

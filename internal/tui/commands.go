@@ -66,11 +66,6 @@ func init() {
 	}
 }
 
-// Keep unsupported builtins reserved so typed commands never reach the backend.
-func (m *Model) showBuiltin(c command) bool {
-	return c.name != "archive" || m.logical
-}
-
 func findBuiltin(name string) (command, bool) {
 	for _, c := range builtins {
 		if c.name == name {
@@ -105,10 +100,8 @@ func (m *Model) abort() tea.Cmd {
 		return nil
 	}
 	p := proto.SessionRef{Session: m.sid()}
-	if m.routes {
-		p.BindingEpoch = m.cur.stopEpoch()
-		p.Operation = m.cur.runningOperation()
-	}
+	p.BindingEpoch = m.cur.stopEpoch()
+	p.Operation = m.cur.runningOperation()
 	return m.call(request{method: proto.MethodSessionAbort, session: p.Session}, p)
 }
 

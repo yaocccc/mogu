@@ -12,14 +12,11 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
 
-export const FeaturePluginBlocks = 'pluginBlocksV1'
-export const FeatureToolViews = 'toolViewsV1'
-export const FeatureUsageSettings = 'usageSettingsV1'
 
 export const Methods = {
   ClientEnableFeatures: 'client.enableFeatures',
@@ -31,7 +28,7 @@ export const Methods = {
   PluginsList: 'plugins.list',
   PluginsReload: 'plugins.reload',
   PluginsSetEnabled: 'plugins.setEnabled',
-  PluginsSetUsageSource: 'plugins.setUsageSource',
+
   DaemonReload: 'daemon.reload',
   DaemonShutdown: 'daemon.shutdown',
 
@@ -80,14 +77,12 @@ export const Methods = {
   SessionResumePending: 'session.resumePending',
   OperationsGet: 'operations.get',
   OperationsAcknowledge: 'operations.acknowledge',
-  SessionPrompt: 'session.prompt',
+
   SessionAbort: 'session.abort',
   SessionDequeue: 'session.dequeue',
   SessionCompact: 'session.compact',
   SessionModels: 'session.models',
-  SessionSetModel: 'session.setModel',
-  SessionThinkingLevels: 'session.thinkingLevels',
-  SessionSetThinking: 'session.setThinking',
+
   SessionCommands: 'session.commands',
   SessionDialog: 'session.dialog',
   SessionToolView: 'session.toolView',
@@ -106,7 +101,7 @@ export const Events = {
   DashboardChanged: 'dashboard.changed',
   PluginCommandsChanged: 'plugins.commandsChanged',
   PluginSidebarChanged: 'plugins.sidebarChanged',
-  PluginPlanChanged: 'plugins.planChanged',
+
   PluginsChanged: 'plugins.changed',
   SessionsChanged: 'sessions.changed',
   SessionOperationChanged: 'session.operationChanged',
@@ -150,11 +145,6 @@ export const Statuses = {
 } as const
 export type Status = (typeof Statuses)[keyof typeof Statuses]
 
-export const Behaviors = {
-  Steer: 'steer',
-  FollowUp: 'followUp',
-} as const
-export type Behavior = (typeof Behaviors)[keyof typeof Behaviors]
 
 /** Error.reason values of session.workerTranscript (code `unavailable`). */
 export const WorkerTranscriptReasons = {
@@ -267,7 +257,7 @@ export interface PluginSpan {
   code?: boolean
 }
 
-/** pluginsV1: the built-in quota footer's meters and hover detail. */
+/** the built-in quota footer's meters and hover detail. */
 export interface PluginFooter {
   variant?: 'compact' | 'minimal'
   popover?: 'hover' | 'click' | 'none'
@@ -302,13 +292,8 @@ export interface PluginMeter {
   resetAt?: number
 }
 
-/** Legacy plugins.planChanged: replaces the placement; an empty string resets it. */
-export interface PluginPlan {
-  placement: string
-}
 
 export interface PluginRunParams {
-  blocks?: boolean
   /** Echo PluginBinding.id only for host activation. */
   binding?: string
   name: string
@@ -318,7 +303,6 @@ export interface PluginRunParams {
 }
 
 export interface PluginActParams {
-  blocks?: boolean
   cardId: string
   actionId: string
 }
@@ -327,36 +311,9 @@ export interface PluginRunResult {
   open?: PluginView
   notify?: string
   editor?: string
-  panel?: PluginPanel
 }
 
-/** pluginPanelsV1: a read-only document returned only by plugins.run. */
-export interface PluginPanel {
-  title: string
-  tabs: PluginPanelTab[]
-}
-
-export interface PluginPanelTab {
-  title: string
-  blocks?: PluginPanelBlock[]
-  items?: PluginPanelItem[]
-}
-
-export interface PluginPanelItem {
-  title: string
-  value?: string
-  detail: PluginPanelBlock[]
-}
-
-export interface PluginPanelBlock {
-  spans?: PluginSpan[]
-  kind: 'heading' | 'text' | 'meter' | 'table'
-  text?: string
-  value?: number
-  rows?: string[][]
-}
-
-/** pluginSettingsV1: one discovered or configured plugin; name is display-only. */
+/** one discovered or configured plugin; name is display-only. */
 export interface PluginInfo {
   id: string
   name: string
@@ -365,8 +322,7 @@ export interface PluginInfo {
   enabled: boolean
   active: boolean
   available: boolean
-  /** Legacy plugin flag; omitted by current daemons. */
-  usage?: boolean
+
   version?: string
   activeVersion?: string
   toolViews?: string[]
@@ -380,20 +336,9 @@ export interface PluginReloadParams {
   id: string
 }
 
-/** Legacy plugins.setUsageSource row; id is "quota" on current daemons, label is display-only. */
-export interface PluginUsageSource {
-  id: string
-  instanceId: string
-  provider: string
-  item: string
-  label: string
-  enabled: boolean
-}
-
 /** plugins.list, plugins.reload and every plugins.set* reply. */
 export interface PluginList {
   plugins: PluginInfo[]
-  usageSources?: PluginUsageSource[]
 }
 
 export interface PluginSetEnabledParams {
@@ -401,13 +346,6 @@ export interface PluginSetEnabledParams {
   enabled: boolean
 }
 
-export interface PluginSetUsageSourceParams {
-  id: string
-  instanceId: string
-  provider: string
-  item: string
-  enabled: boolean
-}
 
 /** daemon.reload: active plugin IDs and one safe diagnostic per failed plugin. */
 export interface ReloadResult {
@@ -416,16 +354,14 @@ export interface ReloadResult {
 }
 
 export interface DaemonInfo {
-  features?: string[]
+  features: string[]
   pluginCommands?: string[]
   pluginBindings?: Record<string, PluginBinding>
   pluginWidgets?: PluginWidget[]
-  /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
+  /** daemon-wide plain-text sidebar items, sorted by id. */
   pluginSidebar?: PluginCard[]
-  /** pluginsV1: the built-in quota footer; absent = none. */
+  /** the built-in quota footer; absent = none. */
   pluginFooter?: PluginFooter
-  /** pluginsV1: "floating" or "sidebar" enables legacy meta.plan only. */
-  planPlacement?: string
   version: string
   buildRevision?: string
   protocol: number
@@ -468,8 +404,7 @@ export interface SessionInfo extends SessionIdentity, SessionHandle {
   status: Status
   error?: string
   readOnly?: boolean
-  owner?: string
-  /** Daemon-clock Unix ms when the current active run started; absent when idle or on older daemons. */
+  /** Daemon-clock Unix ms when the current active run started; absent when idle. */
   workingStartedAt?: number
 }
 
@@ -478,7 +413,7 @@ export interface QueuedPreview {
   imageCount?: number
 }
 
-/** Legacy read-only backend stream. */
+/** Read-only backend stream. */
 export interface ExtensionView {
   key: string
   renderer: string
@@ -504,7 +439,7 @@ export interface SessionMeta extends SessionInfo {
   dialogs?: Dialog[]
   statuses?: Record<string, string>
   widgets?: Widget[]
-  plan?: PlanStep[]
+
   extensions?: ExtensionView[]
   git?: GitStatus
   messageCount: number
@@ -534,7 +469,7 @@ export interface Widget {
 export interface SessionRef extends SessionHandle {
   maxBytes?: number // subscribe only
   lazyToolDetails?: boolean // window subscriptions only
-  toolDisplay?: boolean // subscribe only (toolDisplayV1)
+  toolDisplay?: boolean // subscribe only
   bindingEpoch?: number // abort only: observed writer generation
   operation?: string // abort only: observed running operation
 }
@@ -744,7 +679,7 @@ export interface SessionsRenameParams extends SessionOpenParams {
 }
 
 export interface SessionsDeleteParams extends SessionOpenParams {
-  /** Instead of logicalId/file, require that this logical session is still archived. */
+  /** Instead of logicalId, require that this logical session is still archived. */
   archivedId?: string
   deleteAll?: string
   force?: boolean
@@ -760,7 +695,7 @@ export interface FSDirsResult {
   exists: boolean
 }
 
-/** filePreviewV1: a subscribed session's file, including epoch zero. */
+/** a subscribed session's file, including epoch zero. */
 export interface FSPreviewParams extends SessionHandle {
   bindingEpoch: number
   path: string
@@ -798,16 +733,14 @@ export interface FSFilesParams extends SessionHandle {
 
 export interface FSFilesResult {
   files: string[]
-  /** Echoed when the daemon honored a fuzzy request; absent from older daemons (substring matches). */
+  /** Echoed when the daemon honored a fuzzy request. */
   fuzzy?: boolean
 }
 
 export interface SessionNewParams {
-  creationId?: string
-  routeId?: string
+  creationId: string
+  routeId: string
   cwd: string
-  provider?: string
-  modelId?: string
   thinking?: string
 }
 
@@ -826,7 +759,7 @@ export interface SessionCloseParams extends SessionHandle {
 }
 
 export interface Snapshot {
-  /** First loaded absolute item index (older daemons send a complete snapshot). */
+  /** First loaded absolute item index. */
   itemBase?: number
   revision: number
   meta: SessionMeta
@@ -853,11 +786,6 @@ export interface ItemDelta {
   thinking?: string
 }
 
-export interface PromptParams extends SessionHandle {
-  text: string
-  images?: Image[]
-  behavior?: Behavior
-}
 
 export interface DequeueResult {
   steering?: string[]
@@ -882,16 +810,6 @@ export interface ModelsResult {
   scoped?: ModelInfo[]
   models: ModelInfo[]
   current: ModelInfo
-}
-
-export interface SetModelParams extends SessionHandle {
-  provider: string
-  id: string
-}
-
-export interface ThinkingLevelsResult {
-  levels: string[]
-  current: string
 }
 
 export interface ToolViewParams extends SessionHandle {
@@ -930,7 +848,7 @@ export interface WorkerTranscript {
 
 export interface SessionForkParams extends SessionHandle {
   entry: string
-  allowLogical?: boolean
+
 }
 
 export interface SessionForked {
@@ -944,9 +862,6 @@ export interface SessionForked {
   turn: number
 }
 
-export interface SetThinkingParams extends SessionHandle {
-  level: string
-}
 
 export interface Command {
   name: string
@@ -960,8 +875,7 @@ export interface CommandsResult {
 
 export interface DialogResponse extends SessionHandle {
   trustDirectory?: boolean
-  /** Legacy wire field: rejected by the daemon, never send it. */
-  trustSession?: never
+
   bindingEpoch?: number
   dialog: string
   value?: string
@@ -1066,11 +980,6 @@ export interface PlanQuota {
   unlimitedCredits?: boolean
 }
 
-export interface PlanStep {
-  id: string
-  goal: string
-  status: 'pending' | 'in_progress' | 'completed' | string
-}
 
 export interface Working {
   active: boolean
@@ -1223,7 +1132,7 @@ export interface DashboardSubscribeParams {
 }
 
 export interface PluginCard {
-  /** With blocks, text remains the fallback and legacy actions are omitted. */
+  /** With blocks, text remains the fallback and text actions are omitted. */
   blocks?: DisplayBlock[]
   spans?: PluginSpan[]
   id: string
@@ -1326,7 +1235,7 @@ interface Calls {
   [Methods.PluginsList]: [undefined, PluginList]
   [Methods.PluginsReload]: [PluginReloadParams, PluginList]
   [Methods.PluginsSetEnabled]: [PluginSetEnabledParams, PluginList]
-  [Methods.PluginsSetUsageSource]: [PluginSetUsageSourceParams, PluginList]
+
   [Methods.DaemonReload]: [undefined, ReloadResult]
   [Methods.DaemonShutdown]: [undefined]
   [Methods.SessionsLive]: [undefined, SessionsLive]
@@ -1369,14 +1278,12 @@ interface Calls {
   [Methods.SessionResumePending]: [SessionRef]
   [Methods.OperationsGet]: [OperationRef, OperationStatus]
   [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
-  [Methods.SessionPrompt]: [PromptParams]
+
   [Methods.SessionAbort]: [SessionRef]
   [Methods.SessionDequeue]: [SessionRef, DequeueResult]
   [Methods.SessionCompact]: [CompactParams]
   [Methods.SessionModels]: [SessionRef, ModelsResult]
-  [Methods.SessionSetModel]: [SetModelParams]
-  [Methods.SessionThinkingLevels]: [SessionRef, ThinkingLevelsResult]
-  [Methods.SessionSetThinking]: [SetThinkingParams]
+
   [Methods.SessionCommands]: [SessionRef, CommandsResult]
   [Methods.SessionDialog]: [DialogResponse]
   [Methods.SessionToolView]: [ToolViewParams, ToolViewResult]
@@ -1401,7 +1308,7 @@ export interface EventPayloads {
   'dashboard.changed': Dashboard
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar
-  'plugins.planChanged': PluginPlan
+
   'plugins.changed': PluginsChanged
   'sessions.changed': Record<string, never>
   'session.operationChanged': OperationStatus

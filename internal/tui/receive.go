@@ -73,9 +73,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			return m.operationUpdate(t, s), nil
 		}
 	case proto.EventSessionsLive:
-		if m.negotiating {
-			return nil, nil
-		}
 		return receiveJSON(f.Data, func(l proto.SessionsLive) tea.Cmd {
 			changed := !sameHandles(m.running, l.Sessions)
 			cmd := m.acceptLive(l.Sessions)
@@ -114,9 +111,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			}
 		})
 	case proto.EventPluginSidebarChanged:
-		if m.pluginsAvailable() {
-			return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
-		}
+		return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
 	case proto.EventDashboardChanged:
 		return updateJSON(f.Data, m.dashboardData)
 	case proto.EventSessionClosed:
@@ -128,7 +123,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				}
 			}
 			if t := m.byHandle(v.Session); t != nil {
-				if m.logical && t.logicalID != "" && v.Reason != "deleted" {
+				if t.logicalID != "" && v.Reason != "deleted" {
 					return tea.Batch(cmd, m.lostQuiet(t))
 				}
 				cmd = tea.Batch(cmd, m.closedByDaemon(t))
@@ -147,8 +142,8 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		})
 	case proto.EventSessionEditor:
 		return updateJSON(f.Data, func(v proto.EditorText) {
-			if t := m.byHandle(v.Session); t != nil && (!m.routes || t.epoch <= 1 && t.meta().File != "" && !slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" })) {
-				// A legacy editor notification has no binding epoch. Never let it overwrite a draft after handoff.
+			if t := m.byHandle(v.Session); t != nil && (t.epoch <= 1 && t.meta().File != "" && !slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" })) {
+				// An editor notification has no binding epoch. Never let it overwrite a draft after handoff.
 				t.setDraft(render.Clean(v.Text))
 			}
 		})
@@ -160,7 +155,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			}
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
 			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
-			modelChanged := m.routes && p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
+			modelChanged := p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
 			}
@@ -241,9 +236,6 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		}
 	}
 	t.wasWorking = meta.Working.Active
-	if !t.offline() {
-		t.preview = nil
-	}
 	phase := meta.Phase
 	var cmd tea.Cmd
 	if phase != t.phase && phase == proto.PhaseLive {
@@ -313,7 +305,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodUsageSettings || r.method == proto.MethodUsageSetEnabled || r.method == proto.MethodUsageSetSource {
 		return m.usageSettingsReply(r, msg), nil
 	}
-	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled || r.method == proto.MethodPluginsSetUsageSource {
+	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled {
 		return m.pluginSettingsReply(r, msg)
 	}
 	t := m.requestTab(r)
@@ -335,7 +327,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
-		case proto.MethodSessionCommands, proto.MethodSessionModels, proto.MethodSessionThinkingLevels, proto.MethodSessionWorkerTranscript, proto.MethodSessionFork, proto.MethodModelsPreview:
+		case proto.MethodSessionCommands, proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodSessionFork, proto.MethodModelsPreview:
 			return nil, nil
 		}
 	}
@@ -367,7 +359,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		if r.model != t.meta().SelectedRoute {
 			return m.sessionPreview(t), nil
 		}
-		if msg.Error != nil && m.routes && !t.footer.pinned {
+		if msg.Error != nil && !t.footer.pinned {
 			return m.fallbackRoutePreview(t), nil
 		}
 	}
@@ -381,7 +373,7 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 	switch r.method {
 	case proto.MethodSessionSubscribe:
 		t.subscribing = false
-	case proto.MethodSessionSubmit, proto.MethodSessionPrompt:
+	case proto.MethodSessionSubmit:
 		if !staleSubmit {
 			t.sending, t.sendingOp = false, ""
 		}
@@ -391,10 +383,6 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 		t.opening = false
 	case proto.MethodSessionNew:
 		t.creating = false
-	case proto.MethodSessionSelectRoute, proto.MethodSessionSetModel, proto.MethodSessionSetThinking:
-		if r.action == actFooter {
-			t.footer.setting = false
-		}
 	}
 }
 
@@ -425,9 +413,9 @@ const maxBackground = 8
 
 func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.requestGit(), m.requestPreview(m.opts.Cwd)}
-	if m.startup && m.opts.File != "" {
+	if m.startup && m.opts.LogicalID != "" {
 		m.startup = false
-		cmds = append(cmds, m.openRecent(recentTarget{file: m.opts.File, cwd: m.opts.Cwd}))
+		cmds = append(cmds, m.openRecent(recentTarget{logicalID: m.opts.LogicalID, cwd: m.opts.Cwd}))
 	}
 	return tea.Batch(cmds...)
 }

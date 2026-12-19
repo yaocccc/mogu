@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -18,10 +17,8 @@ import (
 func TestFSPreviewColdPi(t *testing.T) {
 	f := setupWith(t, "", func(cfg *daemon.Config) { cfg.StateDir = filepath.Join(cfg.Cwd, "state") })
 	w, other := f.connect(t), f.connect(t)
-	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, "filePreviewV1"))
 	i := saved(t, w)
-	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
 	s := w.snapshot(o.Session.Session)
 	require.That(t, s.Meta.Phase == proto.PhaseCold && s.Meta.BindingEpoch == 0)
 	const page = "<h1>private!</h1>"

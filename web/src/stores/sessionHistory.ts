@@ -2,7 +2,7 @@ import { markRaw, reactive, shallowReactive, shallowRef, toRaw, watch } from 'vu
 import { Codes, Methods, type Item, type Snapshot } from '@/protocol/types'
 import { errorCode } from '@/protocol/errors'
 import { call, connection } from './connection'
-import { activeTab, settlePrompt, type Tab } from './sessions'
+import { activeTab, type Tab } from './sessions'
 import { t } from '@/lib/i18n'
 import { deferredCard } from '@/lib/toolStatus'
 import { parseJSON } from '@/lib/values'
@@ -112,7 +112,7 @@ async function run(tab: Tab, c: Candidate, probe = false): Promise<boolean> {
     attempts.delete(c.key)
     if (c.index === undefined) pageProbes = 0
     tab.snapshot = markRaw(result)
-    settlePrompt(tab, result)
+
     return true
   } catch (err) {
     if (errorCode(err) === Codes.Conflict) {

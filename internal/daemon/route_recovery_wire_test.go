@@ -17,9 +17,7 @@ import (
 )
 
 func recoveryPeer(t *testing.T, f fixture) *wire {
-	w := f.connect(t)
-	w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-	return w
+	return f.connect(t)
 }
 
 func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {

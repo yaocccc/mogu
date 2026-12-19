@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, filterFiles, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
 import { queued } from '../queue'
 import { mergeDraft } from '@/stores/sessions'
-import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
+import { codexFastLevels, fastRow, fastSuffix, isOnline, sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
@@ -103,8 +103,7 @@ describe('queue', () => {
 describe('models', () => {
   it('orders thinking levels from off to xhigh', () => {
     expect(sortLevels(['high', 'zeta', 'off', 'medium', 'alpha', 'high'])).toEqual(['off', 'medium', 'high', 'alpha', 'zeta'])
-    expect(previewLevels([{ id: 'm', provider: 'p', levels: ['high', 'low'] }], { id: 'm', provider: 'p' })).toEqual(['low', 'high'])
-    expect(previewLevels([], { id: 'm' })).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+
   })
 
   it('treats only a ready, live session as online', () => {
@@ -114,22 +113,12 @@ describe('models', () => {
     expect(isOnline({ session: '', phase: 'draft' }, undefined)).toBe(false)
   })
 
-  it('shows staged choices first, then the session, then the preview', () => {
-    const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low' }
-    expect(shownSettings(null, preview, {})).toEqual({ model: preview.current, thinking: 'low' })
-    expect(shownSettings({ model: { id: 'm1', provider: 'x' }, thinking: 'high' }, preview, {})).toMatchObject({ model: { id: 'm1' }, thinking: 'high' })
-    expect(shownSettings(null, preview, { provider: 'test', modelId: 's1', thinking: 'off' })).toMatchObject({ model: { id: 's1', provider: 'test' }, thinking: 'off' })
-  })
-
   it('shows Fastmode only for openai-codex with known levels', () => {
     const daemonFast = { level: 'fast', levels: codexFastLevels }
-    expect(fastRow({ provider: 'test' }, daemonFast, false, undefined)).toBeNull()
-    expect(fastRow({ provider: 'openai-codex' }, null, false, undefined)).toBeNull()
-    expect(fastRow({ provider: 'openai-codex' }, daemonFast, false, undefined)).toEqual({ value: 'fast', levels: codexFastLevels })
-    // A running Pi reports its own mode; without the extension it has none.
-    expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, 'ultrafast')).toEqual({ value: 'ultrafast', levels: codexFastLevels })
-    expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, '')).toBeNull()
-    expect(fastRow({ provider: 'openai-codex' }, { level: 'weird', levels: ['weird'] }, false, undefined)).toBeNull()
+    expect(fastRow({ provider: 'test' }, daemonFast)).toBeNull()
+    expect(fastRow({ provider: 'openai-codex' }, null)).toBeNull()
+    expect(fastRow({ provider: 'openai-codex' }, daemonFast)).toEqual({ value: 'fast', levels: codexFastLevels })
+    expect(fastRow({ provider: 'openai-codex' }, { level: 'weird', levels: ['weird'] })).toBeNull()
     expect(['normal', 'fast', 'ultrafast', 'x'].map(fastSuffix)).toEqual(['', 'x2.5', 'x8', ''])
   })
 })

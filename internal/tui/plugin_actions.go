@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,19 +19,18 @@ type pluginSurface struct {
 	state *render.DisplayState
 }
 
-func (m *Model) pluginState(side bool, features []string) *render.DisplayState {
+func (m *Model) pluginState(side bool) *render.DisplayState {
 	surface := &m.pluginHome
 	if side {
 		surface = &m.pluginSide
 	}
 	c := m.pluginConnection(side)
-	if c == nil || !slices.Contains(features, proto.FeaturePluginBlocks) {
+	if c == nil {
 		*surface = pluginSurface{}
 		return nil
 	}
-	readOnly := !slices.Contains(features, proto.FeaturePluginActions)
-	if c != surface.conn || surface.state.ReadOnly != readOnly {
-		*surface = pluginSurface{c, &render.DisplayState{ReadOnly: readOnly}}
+	if c != surface.conn {
+		*surface = pluginSurface{c, &render.DisplayState{}}
 		if !side {
 			m.dash.built = false
 		}
@@ -100,14 +98,13 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 		return nil
 	}
 	var cards []view.PluginCard
-	features := m.info.Features
 	if side {
 		s := m.sidebarScope()
-		cards, features = m.visibleSidebarCards(s.info.PluginSidebar), s.info.Features
+		cards = m.visibleSidebarCards(s.info.PluginSidebar)
 	} else if m.showDashboard(m.cur) && m.dash.data != nil && m.opts.Dashboard.Enabled(config.CardPrefix+b.CardID) && m.registeredWidget("card", b.CardID) {
 		cards = m.dash.data.PluginCards
 	}
-	state := m.pluginState(side, features)
+	state := m.pluginState(side)
 	if !b.Published(cards, state, m.opts.Theme, side) {
 		return nil
 	}
@@ -116,9 +113,6 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 		if !side {
 			m.dash.built = false
 		}
-		return nil
-	}
-	if state.ReadOnly {
 		return nil
 	}
 	rowID := pluginRow{state, b.Path}
@@ -132,7 +126,7 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	t := m.cur
 	m.pluginSeq++
 	r := request{pluginSeq: m.pluginSeq, tab: t.id, session: t.session, cwd: t.cwd, logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision()}
-	q := proto.PluginActParams{CardID: b.CardID, ActionID: b.ActionID, Blocks: true}
+	q := proto.PluginActParams{CardID: b.CardID, ActionID: b.ActionID}
 	life := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 5*time.Second)

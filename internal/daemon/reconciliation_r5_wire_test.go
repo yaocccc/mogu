@@ -119,7 +119,6 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 		t.Run(fmt.Sprintf("file=%t", byFile), func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			var opened proto.SessionOpened
-			old := e.connect(t)
 			// Select a route on an imported cold session; never start Pi.
 			file := filepath.Join(e.cfg.AgentDir, "sessions", "p", "native.jsonl")
 			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
@@ -128,8 +127,6 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 			e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &opened)
 			m := e.w.snapshot(opened.Session.Session).Meta
 			e.pick(m.Session, e.pi, m.SelectionVersion)
-			old.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: file, Name: "denied"})
-			old.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: file, Force: true})
 			rename := proto.SessionsRenameParams{Name: "scoped native"}
 			del := proto.SessionsDeleteParams{}
 			if byFile {
@@ -137,7 +134,7 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 			} else {
 				rename.LogicalID, del.LogicalID = m.LogicalID, m.LogicalID
 			}
-			e.w.call(proto.MethodSessionsRename, rename, nil)
+			e.connect(t).call(proto.MethodSessionsRename, rename, nil)
 			if data, err := os.ReadFile(file); err != nil || !bytes.Contains(data, []byte(`"name":"scoped native"`)) {
 				t.Fatal(string(data), err)
 			}

@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { pluginSidebarOf } from '@/stores/daemon'
 import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
 import { Methods, type DisplayAction, type PluginCard } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { daemon, pluginSidebarOf } from '@/stores/daemon'
+
 import { dash } from '@/stores/dashboard'
 import { bindingKey } from '@/stores/routes'
 import { activeTab, setDraft } from '@/stores/sessions'
@@ -22,12 +23,12 @@ const props = defineProps<{ card: PluginCard; sidebar?: boolean }>()
 const pending = reactive(new Set<string>())
 const owner = computed(() => props.sidebar ? pinned.value : null)
 const transport = computed(() => owner.value ? owner.value.call : connection.state === 'open' ? call : undefined)
-const content = computed(() => cardContent(props.card, props.sidebar ? browsing.value.info : daemon.info))
+const content = computed(() => cardContent(props.card))
 // Bind each control to the rendered snapshot, not the ID a reactive object
 // might hold by the time a queued click reaches it.
 const controls = computed<DisplayControls | undefined>(() => {
   const snapshot = content.value
-  if (!snapshot?.actionsEnabled) return
+  if (!snapshot) return
   const host = owner.value
   const generation = connection.generation
   const send = transport.value
@@ -93,7 +94,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
     button instanceof HTMLElement ? button : document.activeElement)
   pending.add(actionId)
   try {
-    const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId, blocks: true })
+    const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId })
     if (!current()) return
     const editor = plainLines(result.editor)
     if (editor) {
@@ -104,7 +105,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
       }
       setDraft(tab.id, editor)
     }
-    if (request.present(result, true)) restoreFocus = undefined
+    if (request.present(result)) restoreFocus = undefined
     else if (editor) ui.inputFocus++
     const message = oneLine(result.notify)
     if (message) toast('info', message)
