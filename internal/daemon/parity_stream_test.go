@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -21,12 +22,37 @@ func parityText(text string) func(proto.Snapshot) bool {
 	}
 }
 
+// Assert the live rows independently of the differential comparison. IDs of
+// temporary rows may differ, but the branch ordinals and row order must not.
+func (p *parityRun) liveRows(s proto.Snapshot, want ...view.Item) {
+	p.t.Helper()
+	require.That(p.t, len(s.Items) == 1+len(want), s.Items)
+	user := s.Items[0]
+	require.That(p.t, user.Role == "user" && user.MessageIndex == 1 && user.Text == "/controller-hold" && !user.Running, user)
+	for n, row := range want {
+		got := s.Items[n+1]
+		require.That(p.t, got.Role == row.Role && got.MessageIndex == row.MessageIndex && got.Running == row.Running &&
+			got.Text == row.Text && got.Thinking == row.Thinking && got.ToolID == row.ToolID && got.ToolName == row.ToolName &&
+			got.HasResult == row.HasResult && got.Error == row.Error && got.EstimatedTokens == row.EstimatedTokens, n+1, got, row)
+	}
+}
+
+func (p *parityRun) requirePayload(raw json.RawMessage, expected string) {
+	p.t.Helper()
+	var got, want any
+	require.NoError(p.t, json.Unmarshal(raw, &got))
+	require.NoError(p.t, json.Unmarshal([]byte(expected), &want))
+	require.That(p.t, reflect.DeepEqual(got, want), got, want)
+}
+
 func (p *parityRun) stream() {
 	p.hold()
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"First"}}`)
-	p.check("first delta", parityText("First"))
+	text := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Text: "First"}
+	p.liveRows(p.check("first delta", parityText("First")), text)
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" and second"}}`)
-	p.check("second delta", parityText("First and second"))
+	text.Text = "First and second"
+	p.liveRows(p.check("second delta", parityText("First and second")), text)
 	// Isolate a single append: compare its wire shape as well as its effect.
 	require.That(p.t, len(p.changes) == 1, p.changes)
 	p.note("patch:append", p.changes[0])
@@ -35,6 +61,9 @@ func (p *parityRun) stream() {
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"!"}}`,
 	)
 	second := p.check("thinking", parityText("First and second!"))
+	text.Text = "First and second!"
+	thought := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Thinking: "Consider the target"}
+	p.liveRows(second, text, thought)
 	hasThought := func(i view.Item) bool { return i.Thinking == "Consider the target" }
 	p.note("view:thought", slices.ContainsFunc(second.Items, hasThought))
 
@@ -46,11 +75,11 @@ func (p *parityRun) stream() {
 	partial := p.check("unclosed write arguments", parityText("First and second!."))
 	preview, shown := toolItem(partial.Items, "write")
 	p.note("view:preview", shown)
-	if shown {
-		var args struct{ Path, Content string }
-		require.NoError(p.t, json.Unmarshal(preview.Arguments, &args))
-		require.That(p.t, preview.ToolID == "write-1" && !preview.HasResult && args.Path == "a.txt" && args.Content == "first", preview)
-	}
+	text.Text = "First and second!."
+	writer := view.Item{Role: "tool", MessageIndex: 2, ToolID: "write-1", ToolName: "write", Running: true, EstimatedTokens: 9}
+	p.liveRows(partial, text, thought, writer)
+	require.That(p.t, shown, partial.Items)
+	p.requirePayload(preview.Arguments, `{"path":"a.txt","content":"first"}`)
 
 	const args = `{"path":"a.txt","content":"first line"}`
 	const write = `{"type":"toolCall","id":"write-1","name":"write","arguments":` + args + `}`
@@ -67,6 +96,13 @@ func (p *parityRun) stream() {
 	w, ok := toolItem(progress.Items, "write")
 	require.That(p.t, ok && w.ToolID == "write-1" && w.Running, w)
 	p.note("view:progress", w.Text)
+	text.Running, thought.Running = false, false
+	writer.HasResult, writer.Text, writer.EstimatedTokens = true, "Writing a.txt", 14
+	reader := view.Item{Role: "tool", MessageIndex: 2, ToolID: "read-1", ToolName: "read", Running: true, EstimatedTokens: 6}
+	checking := view.Item{Role: "assistant", MessageIndex: 3, Running: true, Text: "Checking"}
+	p.liveRows(progress, text, thought, writer, reader, checking)
+	p.requirePayload(w.Arguments, args)
+	p.requirePayload(progress.Items[4].Arguments, `{"path":"missing.txt"}`)
 
 	// Observe execution results before toolResult history can fill in the text.
 	const success = `"content":[{"type":"text","text":"Wrote a.txt"}]`
@@ -84,6 +120,11 @@ func (p *parityRun) stream() {
 	r, _ := toolItem(results.Items, "read")
 	require.That(p.t, w.ToolID == "write-1" && w.HasResult && !w.Error && !w.Running && r.ToolID == "read-1" && r.Error, w, r)
 	p.note("view:result", []string{w.Text, r.Text})
+	writer.Running, writer.Text, writer.EstimatedTokens = false, "Wrote a.txt", 13
+	reader.Running, reader.HasResult, reader.Error, reader.Text, reader.EstimatedTokens = false, true, true, "Missing file", 9
+	p.liveRows(results, text, thought, writer, reader, checking)
+	p.requirePayload(w.Arguments, args)
+	p.requirePayload(r.Arguments, `{"path":"missing.txt"}`)
 
 	p.emit(
 		`{"type":"message_end","message":{"role":"toolResult","toolCallId":"write-1","toolName":"write","isError":false,`+success+`}}`,
@@ -127,13 +168,14 @@ func (p *parityRun) workers() {
 		require.That(p.t, ok && item.ToolID == "parent", s.Items)
 		return item
 	}
-	live := parent(p.check("nested read under worker", parityText("Reviewing")))
-	require.That(p.t, live.Running, live)
-	if len(live.Details) > 0 {
-		var d workerDetails
-		require.NoError(p.t, json.Unmarshal(live.Details, &d))
-		require.That(p.t, d.Kind == "worker-ui" && len(d.Tasks) == 1 && d.Tasks[0].Status == "running", live)
-	}
+	snapshot := p.check("nested read under worker", parityText("Reviewing"))
+	live := parent(snapshot)
+	p.liveRows(snapshot,
+		view.Item{Role: "tool", MessageIndex: 2, ToolID: "parent", ToolName: "worker", Text: "Inspecting", Running: true, HasResult: true, EstimatedTokens: 25},
+		view.Item{Role: "assistant", MessageIndex: 3, Text: "Reviewing", Running: true},
+	)
+	p.requirePayload(live.Arguments, args)
+	p.requirePayload(live.Details, running)
 
 	const result = `"content":[{"type":"text","text":"Cards inspected"}],"details":` + done
 	p.emit(
@@ -147,6 +189,8 @@ func (p *parityRun) workers() {
 		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
 	})
 	item := parent(final)
+	require.That(p.t, len(final.Items) == 3 && item.Text == "Cards inspected" && !item.Error, final.Items)
+	p.requirePayload(item.Details, done)
 	var details workerDetails
 	require.NoError(p.t, json.Unmarshal(item.Details, &details))
 	require.That(p.t, item.HasResult && !item.Running && details.Kind == "worker-ui" && len(details.Tasks) == 1 &&

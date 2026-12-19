@@ -339,10 +339,13 @@ func (p *parityRun) compact() {
 	require.That(p.t, slices.Equal(actual, accepted), actual, accepted)
 	p.hold()
 	p.emit(`{"type":"compaction_start"}`, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"compressing"}}`)
-	p.check("compressing", parityText("compressing"))
+	started := p.check("compressing", parityText("compressing"))
 	p.emit(`{"type":"compaction_end"}`, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"compressed"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
-	p.check("compressed", controlSettled(4))
+	ended := p.check("compressed", controlSettled(4))
+	if !started.Meta.Compacting || ended.Meta.Compacting {
+		p.t.Errorf("compacting: got %t -> %t, want true -> false", started.Meta.Compacting, ended.Meta.Compacting)
+	}
 }
 
 func (p *parityRun) model() {
@@ -350,9 +353,12 @@ func (p *parityRun) model() {
 	err := p.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: p.h, RouteID: p.second, Thinking: "low", ExpectedSelectionVersion: &p.v}, &selection)
 	require.That(p.t, err == nil, err)
 	p.pi, p.v = p.second, selection.SelectionVersion
-	p.turn("switch", "check model")
+	m := p.turn("switch", "check model").Meta
 	applied := p.journal("settings_at_prompt")
 	require.That(p.t, len(applied) == 1 && applied[0]["model"] == "fixture-second" && applied[0]["thinking"] == "low", applied)
+	if m.Model.Provider != "test" || m.Model.ID != "fixture-second" || m.Thinking != "low" {
+		p.t.Errorf("after switch: effective model = %+v, thinking = %q, want test/fixture-second low", m.Model, m.Thinking)
+	}
 }
 
 func (p *parityRun) speed() {
