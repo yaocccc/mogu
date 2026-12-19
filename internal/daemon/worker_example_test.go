@@ -184,6 +184,31 @@ func TestWorkerExampleProjection(t *testing.T) {
 	require.That(t, row.Open == nil && queued.Open == nil, "card offered a direct recording")
 }
 
+func TestWorkerExampleReplayModes(t *testing.T) {
+	r := workerUsageServer(t).plugins.toolViews()
+	for _, mode := range []string{"planner", "executor", "reviewer", "scout", "review", "advisor", "Custom QA-v2"} {
+		t.Run(mode, func(t *testing.T) {
+			prompt := `{"mode":"` + mode + `","objective":"Check parser"}`
+			got := r.ProjectMessages("worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
+			require.That(t, got[0].Display != nil, "missing layout")
+			detail := got[0].Display.Detail
+			workerExampleContains(t, detail, "Check parser")
+			require.That(t, workerExampleText(workerExampleBlock(t, &view.PluginView{Blocks: detail}, "Mode").Spans) == mode, detail)
+		})
+	}
+	for _, prompt := range []string{
+		`{"mode":"custom",`, `{"objective":"Check parser"}`, `{"mode":"custom"}`,
+		`{"mode":"","objective":"Check parser"}`, `{"mode":"custom","objective":""}`,
+		`{"mode":42,"objective":"Check parser"}`, `{"mode":"custom","objective":false}`,
+		`{"mode":{},"objective":"Check parser"}`, `{"mode":"custom","objective":[]}`,
+		`{"mode":null,"objective":"Check parser"}`, `{"mode":"custom","objective":null}`,
+		`{"mode":"  ","objective":"Check parser"}`, `{"mode":"custom","objective":"\t"}`,
+	} {
+		got := r.ProjectMessages("worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
+		require.That(t, got[0].Display == nil && got[0].Text == prompt, prompt)
+	}
+}
+
 func TestWorkerExampleReplayMessages(t *testing.T) {
 	r := workerUsageServer(t).plugins.toolViews()
 	const format = `{"status":"completed | blocked | failed","summary":["结论与限制"],"validation":[{"command":"命令","result":"passed | failed | not_run","details":"简要证据"}],"acceptance":[{"criterion":"验收条件","result":"passed | failed | uncertain","evidence":"证据"}]}`
@@ -209,12 +234,12 @@ func TestWorkerExampleReplayMessages(t *testing.T) {
 		}
 		require.That(t, item.Display != nil && item.Display.Plugin == "worker", "missing layout", i)
 		encoded := string(marshal(item.Display))
-		for _, hidden := range []string{"PRIVATE", "结论与限制", "Risks"} {
+		for _, hidden := range []string{"PRIVATE", "结论与限制", "Risks", "Allow delegation"} {
 			require.That(t, !strings.Contains(encoded, hidden), hidden, encoded)
 		}
 	}
 	request, report := got[0].Display.Detail, got[1].Display.Detail
-	workerExampleContains(t, request, "Fix parser", "Keep API", "executor", "fork", "/work", "true", `• parser.go\n• test/**`,
+	workerExampleContains(t, request, "Fix parser", "Keep API", "executor", "fork", "/work", `• parser.go\n• test/**`,
 		"keys/**", "reader.go", "Stable output", "notes.md")
 	workerExampleContains(t, report, "completed", `• Fixed parser\n• Kept API`, "parser.go", "make test", "passed", "12 checks",
 		"Stable output", "Snapshot compared", "P2", "Missing fixture", "Deploy", "Retest")

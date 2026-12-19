@@ -138,7 +138,7 @@ On click, the daemon rechecks the subscription, current binding, history access 
 
 Paths are literal object lookups rooted at `arguments` or `details`. Inside a row, `.` means its value and `.name` a field on it. No indexing, wildcards, interpolation or parent traversal. Use at most eight dot-separated components including the root (empty for relative paths); field names follow the tool-name character and length limits. Missing and JSON null are treated as absent.
 
-A condition is `{path=".status", eq="done"}` with exactly one of `eq`, `ne`, `["in"]` (array of scalars) or `exists` (boolean). Compare strings, numbers or booleans without type conversion. Missing values satisfy `ne`, not `eq` or membership. Combine conditions with `{all={...}}` or `{any={...}}`. Quote `in` as shown because it is a Lua keyword.
+A condition is `{path=".status", eq="done"}` with exactly one of `eq`, `ne`, `["in"]` (array of scalars), `exists` or `nonBlank` (both boolean). `nonBlank=true` requires a string containing a non-whitespace character. Compare strings, numbers or booleans without type conversion. Missing values satisfy `ne`, not `eq` or membership. Combine conditions with `{all={...}}` or `{any={...}}`. Quote `in` as shown because it is a Lua keyword.
 
 A **value** is a literal string, an ordered array of values to concatenate, or one of these expressions:
 

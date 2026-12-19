@@ -145,6 +145,10 @@ func (e *evaluation) matches(c, row *node) bool {
 		return true
 	}
 	n := e.lookup(c.get("path"), row)
+	if c.get("nonBlank") != nil {
+		s := n.str()
+		return e.spend(len(s)) && c.flag("nonBlank") == (strings.TrimSpace(s) != "")
+	}
 	if c.get("exists") != nil {
 		return c.flag("exists") == (n != nil)
 	}

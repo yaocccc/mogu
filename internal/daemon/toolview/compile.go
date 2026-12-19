@@ -276,7 +276,7 @@ func (c *compiler) fields(n *node, required, optional string) bool {
 			return false
 		}
 		switch k {
-		case "bold", "italic", "strike", "underline", "code", "expanded", "collapsed", "collapseTools", "exists":
+		case "bold", "italic", "strike", "underline", "code", "expanded", "collapsed", "collapseTools", "exists", "nonBlank":
 			if _, ok := v.scalar.(bool); !ok {
 				c.fail(k + " must be boolean")
 			}
@@ -346,7 +346,7 @@ func (c *compiler) condition(n *node, depth int) {
 			return
 		}
 	}
-	if !c.fields(n, "path", "eq ne in exists") || len(n.obj) != 2 {
+	if !c.fields(n, "path", "eq ne in exists nonBlank") || len(n.obj) != 2 {
 		c.fail("expected one comparison")
 		return
 	}

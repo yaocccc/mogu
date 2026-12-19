@@ -92,6 +92,7 @@ type handle struct {
 	fast         handleFast
 	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
 	childReports liveChildReports
+	toolUpdates  map[string]*backgroundTool
 }
 
 type refreshWaiter struct {
@@ -577,6 +578,7 @@ func (h *handle) resetLive() {
 	h.lastWrite = nil
 	h.transcripts = nil // recordings are read through this Pi only
 	h.childReports = liveChildReports{}
+	h.toolUpdates = nil
 	h.barrierErr = nil
 	h.dialogs = nil
 	h.statuses = nil
