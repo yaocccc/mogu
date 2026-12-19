@@ -113,7 +113,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // ---- a Worker task conversation: one continuous recording ----
   await send(page, '/mogu-worker')
   const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
-  const task = workerCard.locator('button[data-subsession-task="0"]')
+  const task = workerCard.locator('button[data-tool-view-key="0"]')
   // Open by itself while it runs; opened by hand it stays open afterwards.
   await task.waitFor({ timeout: 15000 })
   assert.equal(await workerCard.locator('[data-display-source]').innerText(), 'worker')
@@ -121,8 +121,13 @@ test('a whole session across every feature, at three sizes, through a daemon res
   if ((await workerCard.getAttribute('data-open')) !== 'true') await workerCard.getByTestId('tool-toggle').click()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await task.click()
-  await pane(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
+  const report = pane(page).getByTestId('tool-view-page')
+  await report.getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 5000 })
   assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
+  const full = report.getByRole('button', { name: 'Full transcript' })
+  await full.click()
+  await pane(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('inspector-title').innerText(), 'Full transcript')
   // Child tools are inline log entries, not nested cards or pages.
   const child = pane(page).locator('[data-testid="subsession-tool"][data-tool="read"]')
   await child.waitFor()
@@ -133,6 +138,9 @@ test('a whole session across every feature, at three sizes, through a daemon res
   assert.equal(await pane(page).locator('[data-testid="tool-card"]').count(), 0)
   assert.equal(await pane(page).getByTestId('subsession-status').count(), 0)
   shots.push(await shot(page, 'journey-desktop-worker'))
+  await page.getByTestId('inspector-back').click()
+  await full.waitFor({ timeout: 5000 })
+  assert.match(await report.innerText(), /WORKER_TASK_ONE_DONE/)
   await page.getByTestId('inspector-close').click()
   await pane(page).waitFor({ state: 'hidden' })
 

@@ -1,8 +1,6 @@
 package plugin
 
 import (
-	"bytes"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -24,19 +22,17 @@ func TestInlineSources(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()
 	for _, tc := range []struct {
-		expr, key, text string
-		spans           []Span
+		expr, text string
+		spans      []Span
 	}{
-		{`{text="**字**"}`, "text", "**字**", nil},
-		{`{text="",tone="success"}`, "text", "", nil},
-		{`{text="*x*",tone="accent"}`, "text", "*x*", []Span{{Text: "*x*", Tone: "accent"}}},
-		{`{value="**x**",tone="warning"}`, "value", "**x**", nil},
-		{`{markdown="**x**",tone="danger"}`, "value", "x", []Span{{Text: "x", Bold: true}}},
-		{`{markdown="*x*好",tone="muted"}`, "text", "x好", []Span{{Text: "x", Italic: true, Tone: "muted"}, {Text: "好", Tone: "muted"}}},
-		{`{tone="warning",spans={{text="**a**",underline=true,italic=false},{text="b",tone="default",bold=true,italic=true},{text="c",tone="success",code=true,strike=true}}}`, "text", "**a**bc",
+		{`{text="**字**"}`, "**字**", nil},
+		{`{text="",tone="success"}`, "", nil},
+		{`{text="*x*",tone="accent"}`, "*x*", []Span{{Text: "*x*", Tone: "accent"}}},
+		{`{markdown="*x*好",tone="muted"}`, "x好", []Span{{Text: "x", Italic: true, Tone: "muted"}, {Text: "好", Tone: "muted"}}},
+		{`{tone="warning",spans={{text="**a**",underline=true,italic=false},{text="b",tone="default",bold=true,italic=true},{text="c",tone="success",code=true,strike=true}}}`, "**a**bc",
 			[]Span{{Text: "**a**", Tone: "warning", Underline: true}, {Text: "b", Tone: "default", Bold: true, Italic: true}, {Text: "c", Tone: "success", Code: true, Strike: true}}},
 	} {
-		got, spans, ok := readInline(inlineTable(t, L, tc.expr), tc.key, 128, false)
+		got, spans, ok := readInline(inlineTable(t, L, tc.expr), 128, false)
 		if !ok || got != tc.text || !slices.Equal(spans, tc.spans) {
 			t.Errorf("%s: %q %+v %v", tc.expr, got, spans, ok)
 		}
@@ -59,7 +55,7 @@ func TestInlineMarkdown(t *testing.T) {
 	} {
 		var obj lua.LTable
 		obj.RawSetString("markdown", lua.LString(tc.src))
-		text, spans, ok := readInline(&obj, "text", 8192, true)
+		text, spans, ok := readInline(&obj, 8192, true)
 		var plain string
 		for _, s := range tc.want {
 			plain += s.Text
@@ -80,7 +76,7 @@ func TestInlineInvalid(t *testing.T) {
 		`{spans={{text="a",bold=1}}}`, `{spans={{text="a",url="x"}}}`, `{spans={{text="你"},{text="好"}}}`,
 		`{text="你好"}`, `{markdown="**好**"}`, `{spans={{text="a\tb"}}}`, `{markdown="a\nb"}`, `{text="\t"}`,
 	} {
-		if _, _, ok := readInline(inlineTable(t, L, expr), "text", 5, false); ok {
+		if _, _, ok := readInline(inlineTable(t, L, expr), 5, false); ok {
 			t.Errorf("accepted %s", expr)
 		}
 	}
@@ -95,7 +91,7 @@ func TestInlineInvalid(t *testing.T) {
 			} else {
 				obj.RawSetString(key, lua.LString(s))
 			}
-			if _, _, ok := readInline(&obj, "text", 64, true); ok {
+			if _, _, ok := readInline(&obj, 64, true); ok {
 				t.Errorf("accepted %s=%q", key, s)
 			}
 		}
@@ -111,15 +107,15 @@ func TestInlineLimits(t *testing.T) {
 	for i := 1; i <= 65; i++ {
 		list.RawSetInt(i, item)
 	}
-	_, _, ok := readInline(obj, "text", 128, true)
+	_, _, ok := readInline(obj, 128, true)
 	require.That(t, !ok, "accepted 65 spans")
 	list.RawSetInt(65, lua.LNil)
-	text, spans, ok := readInline(obj, "text", 64, true)
+	text, spans, ok := readInline(obj, 64, true)
 	require.That(t, ok && len(text) == 64 && len(spans) == 64, "rejected 64 spans")
 	for _, src := range []string{strings.Repeat("*", 8192), strings.Repeat("`", 8192), strings.Repeat("x~", 4096), strings.Repeat("*a*b", 32), "中\t\n"} {
 		var row lua.LTable
 		row.RawSetString("markdown", lua.LString(src))
-		_, spans, ok := readInline(&row, "text", len(src), true)
+		_, spans, ok := readInline(&row, len(src), true)
 		if !ok || len(spans) > 64 {
 			t.Errorf("bad limit at %d bytes", len(src))
 		}
@@ -127,81 +123,41 @@ func TestInlineLimits(t *testing.T) {
 	for _, src := range []string{strings.Repeat("*a*b", 32) + "*c*", strings.Repeat("x*", 4096)} {
 		var row lua.LTable
 		row.RawSetString("markdown", lua.LString(src))
-		if _, _, ok := readInline(&row, "text", 8192, true); ok {
+		if _, _, ok := readInline(&row, 8192, true); ok {
 			t.Fatal("accepted more than 64 markdown spans")
 		}
 	}
 }
 
-func TestInlinePanel(t *testing.T) {
+func TestPluginOpenEncodedBoundary(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()
-	root := inlineTable(t, L, `{title="**literal**",tabs={{blocks={
-		{kind="heading",markdown="**标题**"}, {kind="meter",text="*a*",tone="accent",value=0.25},
-		{kind="table",rows={{"*a*"}}}}, items={{title="x",detail={{kind="text",spans={{text="a\n",underline=true},{text="b",tone="danger"}}}}}}}}}`)
+	root := inlineTable(t, L, `{kind="inspector", title="Boundary",blocks={
+		{kind="text",text=string.rep("a",65536)},
+		{kind="text",text=string.rep("b",65536)},
+		{kind="text",text=string.rep("c",65536)},
+		{kind="text",text="d"},
+	}}`)
+	small, _, err := parseOpen(root)
+	require.NoError(t, err)
+	last := root.RawGetString("blocks").(*lua.LTable).RawGetInt(4).(*lua.LTable)
+	fill := strings.Repeat("d", (256<<10)-len(small)+1)
+	last.RawSetString("text", lua.LString(fill))
+	body, _, err := parseOpen(root)
+	require.That(t, err == nil && len(body) == 256<<10, len(body), err)
+	last.RawSetString("text", lua.LString(fill+"d"))
+	_, _, err = parseOpen(root)
+	require.That(t, err == errBlocks, err)
+}
+
+func TestInlineOpen(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	root := inlineTable(t, L, `{kind="modal",title="Tab",blocks={{kind="text",markdown="**Status**"}}}`)
 	before, err := encodePostJSON(root)
 	require.NoError(t, err)
-	got, err := encodePanel(root)
+	got, _, err := parseOpen(root)
 	require.NoError(t, err)
 	after, err := encodePostJSON(root)
-	require.That(t, err == nil && bytes.Equal(before, after), "mutated input")
-	want := `{"title":"**literal**","tabs":[{"blocks":[{"kind":"heading","text":"标题","spans":[{"text":"标题","bold":true}]},{"kind":"meter","text":"*a*","spans":[{"text":"*a*","tone":"accent"}],"value":0.25},{"kind":"table","rows":[["*a*"]]}],"items":[{"title":"x","detail":[{"kind":"text","text":"a\nb","spans":[{"text":"a\n","underline":true},{"text":"b","tone":"danger"}]}]}]}]}`
-	canonical := func(b []byte) string {
-		var data any
-		require.NoError(t, json.Unmarshal(b, &data))
-		raw, _ := json.Marshal(data)
-		return string(raw)
-	}
-	if canonical(got) != canonical([]byte(want)) {
-		t.Errorf("unexpected panel: %s", got)
-	}
-}
-
-func TestInlinePanelLegacy(t *testing.T) {
-	L := lua.NewState()
-	defer L.Close()
-	obj, err := payloadTable(L, []byte(`{"unknown":{},"empty":[],"x":[true,0.01,"<x>"],"tabs":[{"blocks":[{"kind":"text","text":"**literal**"}],"items":[]}]}`))
-	require.NoError(t, err)
-	want, err := encodePostJSON(obj)
-	require.NoError(t, err)
-	got, err := encodePanel(obj)
-	require.Thatf(t, err == nil && bytes.Equal(got, want), "legacy encoding changed: %s, %v", got, err)
-}
-
-func TestInlinePanelShared(t *testing.T) {
-	L := lua.NewState()
-	defer L.Close()
-	block := inlineTable(t, L, `{kind="text",markdown='**x**\",\"kind\":\"table'}`)
-	root := inlineTable(t, L, `{tabs={{blocks={},items={{detail={}}}}}}`)
-	tab := root.RawGetString("tabs").(*lua.LTable).RawGetInt(1).(*lua.LTable)
-	item := tab.RawGetString("items").(*lua.LTable).RawGetInt(1).(*lua.LTable)
-	tab.RawGetString("blocks").(*lua.LTable).RawSetInt(1, block)
-	item.RawGetString("detail").(*lua.LTable).RawSetInt(1, block)
-	root.RawSetString("other", block)
-	body, err := encodePanel(root)
-	require.Thatf(t, err == nil && bytes.Count(body, []byte(`"markdown":`)) == 1 && bytes.Count(body, []byte(`"bold":true`)) == 2 && bytes.Count(body, []byte(`"kind":"text"`)) == 3 && !bytes.Contains(body, []byte(`"kind":"table"`)), "shared references or injected key: %s, %v", body, err)
-}
-
-func TestInlinePanelReject(t *testing.T) {
-	L := lua.NewState()
-	defer L.Close()
-	for _, block := range []string{
-		`{kind="heading",text="a",markdown="b"}`, `{kind="meter",markdown="x\ny"}`, `{kind="heading",text="x\t"}`,
-		`{kind="text",spans={{text="\027"}}}`, `{kind="table",markdown="x"}`, `{kind="table",spans={{text="x"}}}`, `{kind="table",tone="accent"}`,
-		`{kind="text",markdown="a",Text="b"}`, `{kind="heading",markdown="a",Spans={{text="b"}}}`, `{kind="table",Kind="text",markdown="x"}`,
-		`{kind="heading",markdown=string.rep("a",257)}`, `{kind="meter",text=string.rep("a",257)}`, `{kind="text",markdown=string.rep("a",8193)}`,
-	} {
-		for _, expr := range []string{`{tabs={{blocks={` + block + `}}}}`, `{Tabs={{Items={{Detail={` + block + `}}}}}}`} {
-			if _, err := encodePanel(inlineTable(t, L, expr)); err == nil {
-				t.Errorf("accepted %s", expr)
-			}
-		}
-	}
-	var cyclic lua.LTable
-	cyclic.RawSetString("self", &cyclic)
-	for _, v := range []lua.LValue{&cyclic, lua.LString("x"), inlineTable(t, L, `{ignored=string.rep("a",262144)}`), inlineTable(t, L, `{tabs={[2]={}}}`)} {
-		if _, err := encodePanel(v); err == nil {
-			t.Error("bypassed JSON bounds")
-		}
-	}
+	require.That(t, err == nil && string(before) == string(after) && strings.Contains(got, `"bold":true`) && !strings.Contains(got, "markdown"), got, err)
 }

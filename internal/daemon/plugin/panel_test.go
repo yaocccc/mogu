@@ -11,10 +11,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func panelPlugin(t *testing.T, setup string) *Manager {
+func panelPlugin(t *testing.T, onLoad string) *Manager {
 	t.Helper()
 	m, dir := newTestManager(t)
-	write(t, dir, "demo.lua", `return {id="demo",setup=function(m) `+setup+` end}`)
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m) `+onLoad+` end}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	return m
 }
@@ -35,13 +35,13 @@ func TestResultSettersExpireBeforeRender(t *testing.T) {
 				m.command("ok",function(c) saved=nil; c:notify("fresh") end)
 				m.dashboard.register("card",{title="Card",render=function()
 					if saved then saved:`+setter+`("render") end
-					return {text="open",actions={{text="click",label="Run",action="click"}}}
+					return {{kind="button",label="Run",on={click={action="click"}}}}
 				end})`)
 			card := m.Cards()[0]
 			if got, err := m.Run(t.Context(), "demo.start", ""); err == nil || got != (Result{}) {
 				t.Errorf("retained command write: %+v, %v", got, err)
 			}
-			if got, err := m.Act(t.Context(), card.ID, card.Actions[0].ID); err == nil || got != (Result{}) {
+			if got, err := m.Act(t.Context(), card.ID, cardBlocks(t, card)[0].Action.ID); err == nil || got != (Result{}) {
 				t.Errorf("retained action write: %+v, %v", got, err)
 			}
 			if got, err := m.Run(t.Context(), "demo.next", ""); err == nil || got != (Result{}) {
@@ -65,7 +65,7 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 			assert(c.data.rows[1].ok and c.data.rows[1].n == 2.5 and #c.data.empty == 0)
 			c:notify(c.data.title)
 			c:set_editor(c.args)
-			c:panel({items={c.data.title, c.data.empty}})
+			c:open({kind="modal",title=c.data.title,blocks={{kind="text",text="Body"}}})
 		end, {snapshot=true})`)
 	run(t, m, "demo.old", "legacy", Result{Notify: "legacy"})
 	run(t, m, "demo.show", "", Result{Notify: "no_session"})
@@ -88,7 +88,7 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 		t.Fatalf("invalid command or unwanted read: %v, calls=%d", err, calls)
 	}
 	got, err := m.RunWithSnapshot(t.Context(), "demo.show", "draft", read)
-	want := Result{Notify: "标题", Editor: "draft", Panel: `{"items":["标题",[]]}`}
+	want := Result{Notify: "标题", Editor: "draft", Open: `{"container":"modal","title":"标题","blocks":[{"kind":"text","text":"Body"}]}`, Text: "标题\nBody"}
 	require.Thatf(t, err == nil && got == want && calls == 1, "got %+v, %v, calls=%d", got, err, calls)
 }
 
@@ -190,57 +190,117 @@ func TestPanelCommandOnly(t *testing.T) {
 		`m.command("a",type,{snapshot="context",other=false})`,
 	} {
 		m, dir := newTestManager(t)
-		write(t, dir, "demo.lua", `return {id="demo",setup=function(m) `+registration+` end}`)
+		write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m) `+registration+` end}`)
 		require.Thatf(t, m.Reload([]string{"demo"}) != nil, "accepted %s", registration)
 	}
 	m := panelPlugin(t, `
-		local function click(c) assert(not c.panel and not c.data and not c.unavailable) end
+		local function click(c) assert(not c.panel and c.open and not c.data and not c.unavailable) end
 		m.action("a",click)
 		m.command("cmd",click,{snapshot=true})
 		m.dashboard.register("card",{title="Card",render=function()
-			return {text="Card",actions={{text="a",label="a",action="a"},{text="c",label="c",command="cmd"}}}
+			return {{kind="button",label="a",on={click={action="a"}}},{kind="button",label="c",on={click={command="cmd"}}}}
 		end})`)
 	c := m.Cards()[0]
-	for _, a := range c.Actions {
-		_, err := m.Act(t.Context(), c.ID, a.ID)
+	buttons := cardBlocks(t, c)
+	require.That(t, len(buttons) == 2)
+	for _, b := range buttons {
+		_, err := m.Act(t.Context(), c.ID, b.Action.ID)
 		require.NoError(t, err)
 	}
 }
 
-func TestPanelCannotBeSetDuringRender(t *testing.T) {
+func TestPluginOpenCannotBeSetDuringRender(t *testing.T) {
 	m := panelPlugin(t, `
 		local saved
 		m.command("show",function(c) saved=c end)
 		m.dashboard.register("card",{title="Card",render=function()
-			if saved then saved:panel({title="late"}) end
-			return "ok"
+			if saved then saved:open({kind="modal",title="late",blocks={{kind="line",text="late"}}}) end
+			return {{kind="text",text="ok"}}
 		end})`)
 	got, err := m.Run(t.Context(), "demo.show", "")
-	require.Thatf(t, err != nil && got == (Result{}), "late panel: %+v, %v", got, err)
+	require.Thatf(t, err != nil && got == (Result{}), "late open: %+v, %v", got, err)
 }
 
-func TestPanelBoundedJSON(t *testing.T) {
+func TestPluginOpenValidation(t *testing.T) {
 	m := panelPlugin(t, `m.command("show",function(c)
 		local a=c.args
-		if a=="limit" or a=="over" then
-			local s="x"
-			for i=1,18 do s=s..s end
-			c:panel({x=string.sub(s,1,#s-(a=="limit" and 8 or 7))})
-			return
-		end
+		local leaf={kind="text",text="ok"}
+		local v={kind="modal",title="Test",blocks={leaf}}
 		c:notify("discard")
-		if a=="cycle" then local t={}; t.self=t; c:panel(t)
-		elseif a=="nonfinite" then c:panel({x=0/0})
-		elseif a=="scalar" then c:panel("secret")
-		elseif a=="array" then c:panel({1,2})
-		elseif a=="function" then c:panel({x=type})
-		elseif a=="receiver" then c.panel({}, {}) end
+		if a=="cycle" then v.blocks={v}
+		elseif a=="alias" then v.blocks={leaf,leaf}
+		elseif a=="nonfinite" then v.blocks={{kind="meter",label="x",percent=0/0}}
+		elseif a=="scalar" then v="secret"
+		elseif a=="array" then v={1,2}
+		elseif a=="function" then leaf.text=type
+		elseif a=="receiver" then c.open({},v); return
+		elseif a=="twice" then c:open(v)
+		elseif a=="kind" then v.kind="panel"
+		elseif a=="title" then v.title="x\ny"
+		elseif a=="unknown" then v.extra=true
+		elseif a=="empty" then v.blocks={}
+		elseif a=="action" then leaf.on={click={command="show"}}
+		elseif a=="nested" then v.blocks={{kind="list",rows={{text="x",actions={{command="show",label="Run"}}}}}}
+		elseif a=="over" or a=="escaped" or a=="large" then
+			local s=a=="escaped" and "<" or "x"
+			for i=1,16 do s=s..s end
+			for i=1,(a=="over" and 4 or 3) do v.blocks[i]={kind="text",text=s} end
+		end
+		c:open(v)
 	end)`)
-	for _, a := range []string{"over", "cycle", "nonfinite", "scalar", "array", "function", "receiver"} {
+	for _, a := range []string{"over", "escaped", "cycle", "alias", "nonfinite", "scalar", "array", "function", "receiver", "twice", "kind", "title", "unknown", "empty", "action", "nested"} {
 		if got, err := m.Run(t.Context(), "demo.show", a); err == nil || got != (Result{}) {
-			t.Fatalf("invalid %s: panel bytes=%d, %v", a, len(got.Panel), err)
+			t.Fatalf("invalid %s: open bytes=%d, %v", a, len(got.Open), err)
 		}
 	}
-	got, err := m.Run(t.Context(), "demo.show", "limit")
-	require.Thatf(t, err == nil && len(got.Panel) == 256<<10 && json.Valid([]byte(got.Panel)), "at limit: panel bytes=%d, %v", len(got.Panel), err)
+	got, err := m.Run(t.Context(), "demo.show", "large")
+	require.Thatf(t, err == nil && len(got.Open) > 192<<10 && len(got.Open) <= 256<<10 && json.Valid([]byte(got.Open)), "large: bytes=%d, %v", len(got.Open), err)
+}
+
+func TestPluginBindRegistration(t *testing.T) {
+	for _, spec := range []string{
+		`"unknown",{command="show"}`, `"header.ctx_stat",{command="demo.show"}`,
+		`"header.ctx_stat",{command="missing"}`, `"header.ctx_stat",{command="show",args="x"}`,
+		`"header.ctx_stat",{action="private"}`, `"header.ctx_stat",{}`, `"header.ctx_stat",{command="show"},true`,
+	} {
+		m, dir := newTestManager(t)
+		write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
+			m.command("show",type); m.action("private",type); m.bind(`+spec+`)
+		end}`)
+		require.That(t, m.Reload([]string{"demo"}) != nil, spec)
+	}
+}
+
+func TestPluginBindingSnapshotRace(t *testing.T) {
+	m, dir := newTestManager(t)
+	write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
+		local n=0
+		m.command("show",function(c) n=n+1 end,{snapshot=true})
+		m.command("count",function(c) c:notify(tostring(n)) end)
+		m.bind("header.ctx_stat",{command="show"})
+	end}`)
+	write(t, dir, "a.lua", `return {id="a",description="Test",onLoad=function(m)
+		m.command("show",type)
+		m.bind("header.ctx_stat",{command="show"})
+	end}`)
+	require.NoError(t, m.Reload([]string{"demo"}))
+	for _, replace := range []bool{true, false} {
+		_, bindings := m.Registry()
+		b := bindings["header.ctx_stat"]
+		_, err := m.RunCommand(t.Context(), b.Command, "", "forged", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
+			t.Fatal("forged activation read a snapshot")
+			return nil, ""
+		})
+		require.That(t, err != nil)
+		_, err = m.RunCommand(t.Context(), b.Command, "", b.ID, func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
+			if replace {
+				require.NoError(t, m.ReloadOne("demo"))
+			} else {
+				require.NoError(t, m.SetEnabled("a", true, func() error { return nil }))
+			}
+			return json.RawMessage(`{}`), ""
+		})
+		require.That(t, err != nil, "stale activation")
+		run(t, m, "demo.count", "", Result{Notify: "0"})
+	}
 }

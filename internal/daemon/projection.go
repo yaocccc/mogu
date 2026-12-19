@@ -125,8 +125,6 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 		h.fastSaved(u.FastSaved)
 	}
 	switch {
-	case u.Extension != nil:
-		h.acceptExtension(*u.Extension)
 	case u.Dialog != nil:
 		if !slices.ContainsFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == u.Dialog.ID }) {
 			if h.routes.selected != "" {
@@ -224,8 +222,7 @@ func (h *handle) meta() proto.SessionMeta {
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
 		Working: h.working.View(), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
-		Git:        h.git, // replaced on change, never mutated
-		Extensions: h.extensionViews(),
+		Git: h.git, // replaced on change, never mutated
 	}
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
@@ -282,7 +279,6 @@ func (h *handle) publishAfter(change session.ItemChange) {
 			h.beginRouteSettlement(h.routes.writer, "", true, true, false)
 		}
 	}
-	h.syncExtensions()
 	refresh := h.refreshToolProjection()
 	old := &h.snapshot
 	m := h.meta()

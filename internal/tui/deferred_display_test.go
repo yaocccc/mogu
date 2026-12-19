@@ -1,6 +1,7 @@
 package tui
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func runningCard(role string) (view.Item, view.Item) {
 	full.Text = strings.Repeat("x", historyBytes+1)
 	data, _ := json.Marshal(full)
 	d := resolvedItem().Display
-	d.Detail, d.Blocks[0].Rows[0].Open.Intro = nil, nil
+	d.Detail = nil
 	return view.Item{ID: full.ID, Role: role, ToolName: full.ToolName, ToolID: full.ToolID, Running: true, Display: d, DeferredBytes: len(data)}, full
 }
 
@@ -78,42 +79,14 @@ func TestDeferredDisplayLive(t *testing.T) {
 func TestDeferredDisplayChild(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
 	card, _ := runningCard("tool")
-	card.ToolName = ""
-	card.Display.GenericDetail = true
-	card.Display.Blocks[0].Rows[0].Open.Task = 7
 	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
-	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: childItems(1), Busy: true}))
-	rect := inspectTarget(t, m, true)
-	clickDrain(t, m, rect.x, rect.y)
-	var p proto.WorkerTranscriptParams
-	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-	require.That(t, p.ToolID == card.ToolID && p.Task != nil && *p.Task == 7 && p.BindingEpoch != nil && *p.BindingEpoch == tb.epoch, "wrong child authorization")
+	x, y := taskRowCell(t, m)
+	clickDrain(t, m, x, y)
+	onlyToolView(t, d, tb, card.ID, "target-0")
+	script.then(reply(proto.WorkerTranscript{Ended: true, Items: childItems(1)}))
+	press(t, m, key(tea.KeyF8))
+	onlyRecording(t, d, tb, card.ToolID, 0, 0)
 	mustContain(t, m, "CHILD_REPLY_0")
-	noQueuedRequest(t, d)
-
-	card.Display = resolvedItem().Display
-	card.Display.Detail, card.Display.GenericDetail = nil, true
-	card.Display.Blocks[0].Rows[0].Open = &view.DisplayOpen{Kind: "subsession", Task: 7}
-	card.Display.Blocks[0].Rows[0].Spans[0].Text = "UPDATED_TASK"
-	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1,
-		Items: &proto.ItemsPatch{Items: []view.Item{card}}}))
-	script.then(reply(proto.WorkerTranscript{Revision: 2, Items: childItems(2), Ended: true}))
-	pollPage(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
-	mustContain(t, m, "UPDATED_TASK", "CHILD_REPLY_1")
-	m.closeInspector()
-	card.ToolID = "" // older daemon: never borrow the previous call ID
-	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
-	rect = inspectTarget(t, m, true)
-	clickDrain(t, m, rect.x, rect.y)
-	mustContain(t, m, m.childReasonText(proto.WorkerTranscriptNotRecorded))
-	m.closeInspector()
-	card, _ = runningCard("tool")
-	card.SegmentID = "old"
-	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
-	clickTaskRow(t, m)
-	mustContain(t, m, m.childReasonText(proto.WorkerTranscriptNotLive))
-	noQueuedRequest(t, d)
 }
 
 func TestDeferredDisplayDetails(t *testing.T) {
@@ -128,8 +101,7 @@ func TestDeferredDisplayDetails(t *testing.T) {
 		expect(t, d, proto.MethodSessionItemChunk, &p)
 		require.That(t, p.Revision == tb.snapshot.Revision && p.Offset == off && p.Index == 0, "wrong chunk cursor")
 	}
-	mustContain(t, m, "DetailFold")
-	tapDisplayRole(t, m, "displayRaw")
+	mustNotContain(t, m, "DetailFold")
 	mustContain(t, m, "RAW_ARG")
 	require.That(t, tb.snapshot.Items[0].Text == full.Text, "did not install full running item")
 	// A subsequent projection retires the raw toggle and loaded detail.
@@ -179,7 +151,7 @@ func TestDeferredDisplayBoundaries(t *testing.T) {
 		}
 		tb.snapshot.Items = []view.Item{card}
 		items, _ := m.historyDisplayItems(tb)
-		require.That(t, items[0].Role == "historyMarker" && m.newChildPage(tb, card, "subsession:0") == nil, kind)
+		require.That(t, items[0].Role == "historyMarker" && m.newChildPage(tb, card, &view.DisplayOpen{Kind: "subsession"}) == nil, kind)
 	}
 }
 
@@ -234,5 +206,5 @@ func TestDeferredDisplayRetry(t *testing.T) {
 		expect(t, d, proto.MethodSessionItemChunk, &p)
 		require.That(t, p.Revision == rev && p.Offset == off, "mixed detail revisions")
 	}
-	mustContain(t, m, "DetailFold")
+	mustContain(t, m, "RAW_ARG")
 }

@@ -41,24 +41,24 @@ func runSessionContext(t *testing.T, e edgeFixture, m proto.SessionMeta) proto.P
 		return [2]int{codex, len(edgeRows(t, filepath.Join(e.root, "wire.jsonl")))}
 	}
 	before := calls()
-	cmd := proto.PluginRunParams{Name: "context.context", Session: m.Session, BindingEpoch: &m.BindingEpoch}
+	cmd := proto.PluginRunParams{Name: "context.context", Blocks: true, Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, cmd)
 	after := calls()
 	require.That(t, after == before, "context read changed Codex/Pi journals:", before, after)
 	return r
 }
 
-func sessionContextTabs(t *testing.T, e edgeFixture, m proto.SessionMeta, private ...string) []proto.PluginPanelTab {
+func sessionContextTabs(t *testing.T, e edgeFixture, m proto.SessionMeta, private ...string) []view.DisplayTab {
 	t.Helper()
 	r := runSessionContext(t, e, m)
-	require.That(t, r.Panel != nil && r.Panel.Title == "Context" && len(r.Panel.Tabs) == 3, r)
-	require.That(t, len(r.Panel.Tabs[0].Blocks) >= 4, r.Panel.Tabs[0])
+	require.That(t, r.Panel == nil && r.Open != nil && r.Open.Title == "Context" && len(r.Open.Blocks) == 1 && len(r.Open.Blocks[0].Tabs) == 3, r)
+	require.That(t, len(r.Open.Blocks[0].Tabs[0].Blocks) >= 4, r.Open.Blocks[0].Tabs[0])
 	require.That(t, m.NativeID != "" && m.LogicalID != "", "expected indexed session identities")
 	public := stringify(r)
 	for _, marker := range append(private, m.NativeID, m.LogicalID, e.root) {
-		require.That(t, !strings.Contains(public, marker), "unexpected session data in panel:", marker)
+		require.That(t, !strings.Contains(public, marker), "unexpected session data in view:", marker)
 	}
-	return r.Panel.Tabs
+	return r.Open.Blocks[0].Tabs
 }
 
 func TestPluginSessionCodexWire(t *testing.T) {
@@ -66,7 +66,7 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	cold := discoveredCodex(t, e)
 	blocks := sessionContextTabs(t, e, cold, "CLI input")[0].Blocks
 	require.That(t, strings.HasPrefix(blocks[0].Text, "Last recorded context · codex · cold") && strings.HasPrefix(blocks[1].Text, "Used: unknown"), blocks)
-	rows := blocks[3].Rows
+	rows := blocks[3].Table
 	require.That(t, len(rows) == 3 && len(rows[1]) >= 2 && rows[1][0] == "User" && rows[1][1] == "1", rows)
 	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "turn/start") == 0)
 
@@ -80,15 +80,15 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	}).Meta
 	require.That(t, live.Phase == proto.PhaseLive && live.BindingEpoch != cold.BindingEpoch)
 	stale := runSessionContext(t, e, cold)
-	require.That(t, stale.Panel == nil && strings.Contains(stale.Notify, "unavailable"), stale)
+	require.That(t, stale.Open == nil && strings.Contains(stale.Notify, "unavailable"), stale)
 	tabs := sessionContextTabs(t, e, live, prompt, "CLI input", "fixture action", "progress output", "provisional answer")
 	blocks = tabs[0].Blocks
 	require.That(t, blocks[0].Text == "Session context · codex · live · codex-fixture-mini", blocks)
-	require.That(t, strings.HasPrefix(blocks[3].Text, "Partial"), "unconfirmed stream:", blocks)
+	require.That(t, strings.HasPrefix(blocks[3].Spans[0].Text, "Partial"), "unconfirmed stream:", blocks)
 	meter := blocks[1]
-	require.That(t, meter.Kind == "meter" && meter.Text == "321 / 8,192 tokens" && meter.Value == 321.0/8192, meter)
-	tools := tabs[1].Items
-	require.That(t, len(tools) == 1 && tools[0].Title == "bash" && strings.Contains(stringify(tools[0].Detail), "Running: 1"), tools)
+	require.That(t, meter.Kind == "meter" && meter.Label == "321 / 8,192 tokens" && meter.Percent != nil && *meter.Percent == 32100.0/8192, meter)
+	tools := tabs[1].Blocks[1].Rows
+	require.That(t, len(tools) == 1 && tools[0].Spans[0].Text == "bash" && strings.Contains(stringify(tools[0].Blocks), "Running: 1"), tools)
 
 	q := live.Dialogs[0]
 	e.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: live.Session, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Confirmed: new(true)}, nil)
@@ -105,11 +105,11 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	require.That(t, page.Meta.Phase == proto.PhaseCold && page.ItemBase > 0, "expected only the most recent page", page.ItemBase)
 	tabs = sessionContextTabs(t, e, page.Meta, prompt, "CLI input", "fixture output", "visible summary", "fixture answer")
 	blocks = tabs[0].Blocks
-	require.That(t, strings.HasPrefix(blocks[0].Text, "Last recorded context · codex · cold") && blocks[1].Text == meter.Text, blocks)
+	require.That(t, strings.HasPrefix(blocks[0].Text, "Last recorded context · codex · cold") && blocks[1].Label == meter.Label, blocks)
 	require.That(t, blocks[3].Kind == "table", "confirmed history still marked partial:", blocks)
-	rows = blocks[3].Rows
+	rows = blocks[3].Table
 	require.That(t, len(rows) > 1 && len(rows[1]) >= 2 && rows[1][0] == "User" && rows[1][1] == "2", "missing user block outside client page:", rows)
-	require.That(t, strings.Contains(stringify(tabs[1].Items), "Running: 0"), tabs[1])
+	require.That(t, strings.Contains(stringify(tabs[1].Blocks[1].Rows), "Running: 0"), tabs[1])
 	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "turn/start") == 1)
 }
 
@@ -122,7 +122,7 @@ func TestPluginSessionRecordedPiWire(t *testing.T) {
 		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504
 	}).Meta
 	tabs := sessionContextTabs(t, e, live, prompt, "_PRIVATE", "README.md", "search-main", "Fixture prompt")
-	require.That(t, tabs[0].Blocks[1].Text == "43,520 / 128,000 tokens" && tabs[1].Title == "Tools (3)", tabs)
+	require.That(t, tabs[0].Blocks[1].Label == "43,520 / 128,000 tokens" && tabs[1].Title == "Tools (3)", tabs)
 	checkContextFixtureTabs(t, tabs)
 }
 
@@ -143,9 +143,9 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 		t.Helper()
 		require.That(t, m.Phase == phase && m.Source == "secondary" && m.NativeID == "seed" && m.LogicalID == seed.LogicalID && m.File == "" && m.NativeDelete, m)
 		tabs := sessionContextTabs(t, e, m, "_PRIVATE", "Fixture prompt completed")
-		blocks, tools := tabs[0].Blocks, tabs[1].Items
-		require.That(t, blocks[2].Text == "Recorded context estimates" && len(tools) == 1 && tools[0].Title == "secondary_list", tabs)
-		require.That(t, slices.ContainsFunc(blocks[3].Rows, func(row []string) bool {
+		blocks, tools := tabs[0].Blocks, tabs[1].Blocks[1].Rows
+		require.That(t, blocks[2].Text == "Recorded context estimates" && len(tools) == 1 && tools[0].Spans[0].Text == "secondary_list", tabs)
+		require.That(t, slices.ContainsFunc(blocks[3].Table, func(row []string) bool {
 			return len(row) >= 2 && row[0] == "User" && row[1] == userTokens
 		}), blocks)
 	}
@@ -169,7 +169,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	held := e.w.snapshot(live.Session).Meta
 	require.That(t, held.Busy && held.MessageCount == live.MessageCount, held)
 	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
-	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Text, "Partial"), tabs)
+	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
 
 	// The next verified suffix must reuse the declaration in the original prefix.
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
@@ -188,7 +188,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy }).Meta
 	require.That(t, idle.MessageCount == settled.MessageCount)
 	tabs = sessionContextTabs(t, e, idle, "secondary_list", "Recorded context estimates")
-	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Text, "Partial"), tabs)
+	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
 }
 
 func TestPluginSessionRoutedPiWire(t *testing.T) {
@@ -201,5 +201,5 @@ func TestPluginSessionRoutedPiWire(t *testing.T) {
 	tabs := sessionContextTabs(t, e, live, prompt)
 	blocks := tabs[0].Blocks
 	require.That(t, blocks[2].Text == "Mogu history estimates" && strings.Contains(stringify(tabs[2]), "Unavailable: system prompt"), tabs)
-	require.That(t, blocks[0].Text == "Session context · pi · live · fixture-model" && blocks[1].Text == "200 / 200,000 tokens", blocks)
+	require.That(t, blocks[0].Text == "Session context · pi · live · fixture-model" && blocks[1].Label == "200 / 200,000 tokens", blocks)
 }

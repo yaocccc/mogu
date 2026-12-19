@@ -42,8 +42,12 @@ type layout struct {
 	latest              hitRect               // [↓ Latest] on the status row
 	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
 	activityTip         popupGeom
+
+	pluginTimer, sideTimer bool
+	timersKnown            bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW int
+	contextStat      hitRect
 	model            hitRect // backend, model, thinking and Fastmode in the editor footer
 }
 
@@ -105,12 +109,13 @@ func (m *Model) View() tea.View {
 	v.WindowTitle = title
 	// In pane mode don't render or update the covered editor and transcript.
 	if m.terminalPaneVisible() {
+		m.lay.pluginTimer, m.lay.sideTimer, m.lay.timersKnown = false, false, true
 		rows, cursor := m.terminalPane()
 		v.Cursor = cursor
 		v.SetContent(strings.Join(rows, "\n"))
 		return v
 	}
-	m.lay = layout{}
+	m.lay = layout{timersKnown: true}
 	sideW, full := m.sideWidth(w, h)
 	m.lay.sideW, m.lay.fullSide = sideW, full
 	if full {
@@ -148,6 +153,7 @@ func (m *Model) View() tea.View {
 	}
 	rows, cursor := m.mainView(mainW, h)
 	if inspectFull {
+		m.lay.pluginTimer, m.lay.sideTimer = false, false
 		rows, cursor = m.fullscreenInspector(w, h)
 	} else if detailW > 0 {
 		detail = m.inspectorView()
@@ -176,6 +182,9 @@ func (m *Model) View() tea.View {
 	case m.form != nil && m.top() == nil:
 		v.Cursor = formCursor
 	case m.picker != nil:
+	case m.top() == nil && m.focusedPluginPane() != nil:
+		p := m.inspector.plugin
+		v.Cursor = p.panel.geom.cursor(p, h)
 	case cursor != nil && !m.sideFocus:
 		cursor.X += m.lay.mainX
 		// The terminal paints the hardware cursor after the composed frame.
@@ -363,7 +372,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		// historyDisplayItems already shows authenticated segment sources.
 		items, unchanged := m.historyDisplayItems(t)
 		t.cache.Update(&t.doc, items, m.opts.Theme, render.Options{
-			Width: w, MessageCount: meta.MessageCount,
+			Width: w, MessageCount: meta.MessageCount, ToolViews: t.ready && m.conn != nil && m.toolViewsEnabled(),
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 		}, unchanged)
@@ -388,12 +397,18 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	}
 	docEnd := t.doc.LineCount()
 	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
+	if m.toolFocus.item != "" && !slices.Contains(m.toolCardChoices(t), m.toolFocus) {
+		m.toolFocus = toolCardFocus{}
+	}
 	animate := meta.Busy && t.doc.HasToolAnimation()
 	for i := range rows {
 		if animate {
 			rows[i] = t.doc.AnimateToolRow(t.offset+i, rows[i], m.opts.Theme, m.frame)
 		}
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
+		if m.toolFocus.tab == t.id && m.toolFocus.row == t.offset+i && !m.inspectorOpen() {
+			rows[i] = paint("▶", m.opts.Theme.Accent) + ansi.Cut(rows[i], 1, w)
+		}
 	}
 	// The queue scrolls with the document, but is not part of its cached
 	// rows, selection or message targets. The viewport can start inside it.
@@ -427,6 +442,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 // leave the layout; toasts and popups still draw on top.
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
+	m.lay.contextStat = hitRect{}
 	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
 	m.overlayToast(rows, w, h)
@@ -766,7 +782,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		reserve = max(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
 	}
 	usage := ""
-	if label := render.ContextLabel(meta); label != "" && budget-ansi.StringWidth(label)-3 >= reserve {
+	if label := cmp.Or(render.ContextLabel(meta), m.tr("Context", "上下文")); budget-ansi.StringWidth(label)-3 >= reserve {
 		usage = label
 		budget -= ansi.StringWidth(usage) + 3
 	}
@@ -810,6 +826,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	left += branch
 	x := max(0, width-right)
 	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(left)))
+	m.lay.contextStat = hitRect{x: 2, y: y, w: ansi.StringWidth(usage)}
 	m.lay.model = hitRect{x: 2 + x, y: y, w: right}
 	return left + padding + paint(backend, th.Muted) + paint(model, th.Text) + paint(thinking, cmp.Or(th.Dim, th.Muted)) + paint(fast, th.Warning)
 }

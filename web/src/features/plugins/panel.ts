@@ -1,47 +1,31 @@
 import { oneLine, plainLines } from '@/lib/format'
-import type { PluginPanel, PluginPanelBlock, PluginPanelItem, PluginPanelTab } from '@/protocol/types'
+import type { PluginPanel, PluginPanelBlock } from '@/protocol/types'
 
-const label = (s: unknown) => typeof s === 'string' ? oneLine(s) : ''
-
-function blocks(list?: PluginPanelBlock[]): PluginPanelBlock[] {
-  const out: PluginPanelBlock[] = []
-  if (!Array.isArray(list)) return out
-  for (const block of list) {
-    const kind = block?.kind
-    if (kind === 'table') {
-      const rows = block.rows
-      if (Array.isArray(rows) && rows.every(Array.isArray) && rows[0]?.length) {
-        out.push({ kind, rows: rows.map(row => row.map(label)) })
-      }
-    } else if (kind === 'meter') {
-      const value = Number.isFinite(block.value) ? Math.max(0, Math.min(1, block.value!)) : 0
-      out.push({ kind, text: label(block.text), value, spans: block.spans })
-    } else if (kind === 'heading' || kind === 'text') {
-      const text = kind === 'text' && typeof block.text === 'string' ? plainLines(block.text) : label(block.text)
-      if (text.trim()) out.push({ kind, text, spans: block.spans })
-    }
-  }
-  return out
-}
-
-/** Normalize the one-shot document once, before it reaches any view or accessible label. */
-export function panelDocument(panel: PluginPanel): PluginPanel | undefined {
-  const title = label(panel.title)
-  if (!title || !Array.isArray(panel.tabs)) return
-  const tabs: PluginPanelTab[] = []
-  for (const tab of panel.tabs) {
-    const title = label(tab?.title)
-    if (!title) continue
-    const items: PluginPanelItem[] = []
-    if (Array.isArray(tab.items)) {
-      for (const item of tab.items) {
-        const title = label(item?.title)
-        const detail = blocks(item?.detail)
-        if (title && detail.length) items.push({ title, value: label(item.value), detail })
+// A pre-blocks daemon can still return a panel. Keep the contents readable,
+// but never turn its tabs, items or styling into controls.
+export function legacyText(panel: PluginPanel): string {
+  const lines: string[] = []
+  const label = (s: unknown) => typeof s === 'string' ? oneLine(s) : ''
+  function append(blocks?: PluginPanelBlock[]) {
+    if (!Array.isArray(blocks)) return
+    for (const b of blocks) {
+      if (b?.kind === 'table' && Array.isArray(b.rows)) {
+        for (const row of b.rows) if (Array.isArray(row)) lines.push(row.map(label).join(' · '))
+      } else if (b?.kind === 'meter') {
+        const fraction = Number.isFinite(b.value) ? Math.max(0, Math.min(1, b.value!)) : 0
+        lines.push(`${label(b.text)} ${Math.round(fraction * 100)}%`)
+      } else if ((b?.kind === 'text' || b?.kind === 'heading') && typeof b.text === 'string') {
+        lines.push(plainLines(b.text))
       }
     }
-    const summary = blocks(tab.blocks)
-    if (summary.length || items.length) tabs.push({ title, blocks: summary, items })
   }
-  if (tabs.length) return { title, tabs }
+  if (Array.isArray(panel.tabs)) for (const tab of panel.tabs) {
+    lines.push(label(tab?.title))
+    append(tab?.blocks)
+    if (Array.isArray(tab?.items)) for (const item of tab.items) {
+      lines.push([label(item?.title), label(item?.value)].filter(Boolean).join(' · '))
+      append(item?.detail)
+    }
+  }
+  return lines.join('\n').trim()
 }

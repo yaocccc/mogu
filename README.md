@@ -99,7 +99,8 @@ Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal
 - Multiple clients can follow the same live session.
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Both clients can [follow active sessions on startup](docs/guide.md#follow-on-startup) for each daemon you choose.
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
-- An empty session shows the Dashboard with activity, token and model usage, the Git worktree and plugin cards. Use `/setting dashboard` to move or hide each card independently.
+- An empty session shows the Dashboard with activity, token and model usage, the Git worktree and plugin cards. Use `/setting dashboard` to move or hide each card independently. Plugins can keep summaries on the Dashboard and in the sidebar. Meters are part of the content, not separate cards.
+- With [worker.lua](examples/plugins/worker.lua), select a task in the tool card to load its Inspector with up to five recent activities. Open the full read-only transcript separately when available. The original tool details remain accessible.
 - Open `/setting plugins` → **Todo** to choose whether [Shared Todo](docs/guide.md#shared-todo-list) appears on the Dashboard, in the sidebar or both. The `TODO` card shows the completed count. Click a task to show a green check and dim, struck-through text in place. Click again to reopen it. Hover and click the cross at the end of a row to delete just that task. Use `/todo_clear done` to remove completed tasks or `/todo_clear` to clear the list.
 - Plan quota is built in and off by default. No `quota.lua` is needed. In the TUI, open `/setting quota` (`Ctrl+S` → **Quota**); on the Web, open **Settings → Plan quota**. Enabling quota and choosing sources affect everyone on that daemon. The sidebar footer and Dashboard `QUOTA` card show weekly percentages remaining, with other windows and balances in the details. Hiding the card or changing the UI language (English or Simplified Chinese) affects only this client.
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
@@ -110,6 +111,7 @@ Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal
 - **Keep both state and native history.** Mogu stores its settings, credentials and session index in `~/.config/mogu` by default (override with `MOGU_STATE_DIR`); Pi and Codex keep the conversation history. [Back up both before upgrading or moving data](docs/guide.md#stop-back-up-and-restore). If the index will not open, keep the original files and restore a backup in a separate location. Do not let another daemon or standalone backend write the same session concurrently.
 - **Do not confuse WebSocket encryption with HTTPS.** The daemon listens on loopback by default. Its TCP WebSocket connections use Noise even over `ws://`, with no plaintext fallback. The separately served Web page can still be altered in transit if loaded over `http://`. Use a trusted network or loopback for HTTP; across untrusted networks, use a trusted HTTPS/WSS proxy or an [SSH tunnel](docs/guide.md#ssh-tunnel). See [Private network access](docs/guide.md#private-network) and [Transport encryption](docs/protocol.md#transport-encryption).
 - Third-party clients can subscribe directly with `usage.plans` even when built-in quota is off or sources are hidden. Start `mogud` with `--no-plan-usage` to block all plan quota queries. See [Plan usage and accounts](docs/guide.md#plan-usage-and-accounts-outbound-requests) for outbound requests and credential handling.
+- **Upgrading Lua plugins:** Update the daemon and clients together. Older scripts are incompatible. Back up installed scripts and merge your changes into the current [examples](examples/plugins) before reloading.
 
 ## Bring your own client
 
@@ -174,8 +176,8 @@ Features are grouped by the date of their first commit in this repository, in Be
 
 #### 2026-12-14
 
-- **[Experimental Lua plugins](docs/guide.md#lua-plugins-trial)** support live reload, commands, meters, sidebar content and notifications. Telegram delivery moved into a plugin. Tool results can supply session plans.
-- **TUI and Web** improved Worker previews, tool details, themes and Markdown interactions. Completed plans are hidden when entering a session.
+- **[Experimental Lua plugins](docs/guide.md#lua-plugins-trial)** support live reload, commands, Dashboard and sidebar content, and notifications. Telegram delivery moved into a plugin.
+- **TUI and Web** improved Worker previews, tool details, themes and Markdown interactions.
 
 #### 2026-12-15
 
@@ -198,7 +200,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | Direction | Today | Goal |
 | --- | --- | --- |
 | More clients | The TUI and early Web client share the [public protocol](docs/protocol.md) and store preferences locally | Improve Web and add clients such as Android, keeping third-party clients on equal footing |
-| Plugin system | Trial: explicitly enabled Lua plugins run in mogud and can handle turn events, add slash commands such as `/todo`, persist their own data, offer interactive Dashboard and sidebar cards, reloaded with `/reload`; see the [examples](examples/plugins) ([guide](docs/guide.md#lua-plugins-trial)) | Let users replace integrations or provide dashboard content with plugins |
+| Plugin system | Trial: explicitly enabled Lua plugins run in mogud and can handle turn events, add slash commands such as `/todo`, persist their own data, show interactive summaries and open details on demand. Reload with `/reload`; see the [examples](examples/plugins) ([guide](docs/guide.md#lua-plugins-trial)) | Let users replace integrations or provide dashboard content with plugins |
 | More backends | The daemon adapts Pi and native Codex App Server. Clients never access native files or processes | Explore Claude Code and ACP, neither of which is configurable yet, while keeping the protocol backward compatible |
 | Multi-machine deployment | Clients keep one foreground workspace. Sessions from every daemon used in this run stay in the Active list; selecting one opens it on its own daemon without changing the workspace. Both the TUI and Web support following selected daemons at startup | Add more cross-daemon views |
 | Relay | Direct access works over a trusted private network, an SSH tunnel or a TLS reverse proxy | Relay authenticated WebSocket traffic so clients can reach a daemon without a direct connection |

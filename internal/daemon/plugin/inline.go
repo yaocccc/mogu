@@ -28,7 +28,7 @@ func inlineTone(t *lua.LTable, fallback string) (string, bool) {
 	}
 	tone, _ := raw.(lua.LString)
 	switch tone {
-	case "default", "muted", "accent", "success", "warning", "danger":
+	case "default", "muted", "dim", "accent", "success", "warning", "danger":
 		return string(tone), true
 	}
 	return "", false
@@ -39,16 +39,12 @@ func inlineText(v lua.LValue, limit int, multiline bool) (string, bool) {
 	return string(s), ok && validText(string(s), limit) && (multiline || !strings.ContainsAny(string(s), "\n\t"))
 }
 
-// readInline accepts exactly one source. A detail's row tone belongs to
-// rowStyle, not to the value (which may have its own explicit spans).
-func readInline(t *lua.LTable, key string, limit int, multiline bool) (string, []Span, bool) {
-	plain, md, raw := t.RawGetString(key), t.RawGetString("markdown"), t.RawGetString("spans")
-	var tone string
-	if key == "text" {
-		var ok bool
-		if tone, ok = inlineTone(t, ""); !ok {
-			return "", nil, false
-		}
+// readInline accepts exactly one source.
+func readInline(t *lua.LTable, limit int, multiline bool) (string, []Span, bool) {
+	plain, md, raw := t.RawGetString("text"), t.RawGetString("markdown"), t.RawGetString("spans")
+	tone, ok := inlineTone(t, "")
+	if !ok {
+		return "", nil, false
 	}
 	if plain != lua.LNil {
 		s, ok := inlineText(plain, limit, multiline)

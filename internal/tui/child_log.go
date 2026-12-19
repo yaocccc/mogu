@@ -115,7 +115,7 @@ func (l *childLog) recording(w *childPage, second int64) {
 			role: item.Role, text: item.Text, thought: item.Thinking, name: item.ToolName,
 			hint: item.ToolHint, args: args, details: details, running: item.Running,
 			failed: item.Error, result: item.HasResult, thinking: w.thinking, stopped: item.Running && w.done(),
-			collapseTools: w.row.Open.CollapseTools && (render.IsTool(item.Role) || item.Role == "bash"),
+			collapseTools: w.open.CollapseTools && (render.IsTool(item.Role) || item.Role == "bash"),
 		}
 		if render.HasMessageDetail(item) {
 			key.display = item.Display
@@ -298,7 +298,7 @@ func (m *Model) childLogRows(w *childPage, width int) render.DocumentRows {
 		return w.rows
 	}
 	l := childLog{theme: th, width: width, folds: m.inspector.folds}
-	l.blocks("header", w.row.Open.Header)
+	l.blocks("header", w.open.Header)
 	if w.fallback != "" {
 		l.add(m.childReasonText(w.fallback), th.Warning)
 	}
@@ -311,10 +311,7 @@ func (m *Model) childLogRows(w *childPage, width int) render.DocumentRows {
 			}
 		}
 		if !hasTask {
-			l.blocks("intro", w.row.Open.Intro)
-		}
-		if w.fallback != "" || w.incomplete || w.ended && len(w.items) == 0 {
-			l.blocks("blocks", w.row.Blocks)
+			l.blocks("intro", w.open.Intro)
 		}
 	}
 	if w.omitted > 0 {

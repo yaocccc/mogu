@@ -173,6 +173,13 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.footerKey(t, match, ch, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
+	pane := m.focusedPluginPane()
+	if pane != nil && !pane.hasEdit && ch == "f8" && m.canReadRecording() {
+		return m.openRecording()
+	}
+	if pane != nil && (pane.hasEdit || k.Code == tea.KeyEscape) {
+		return m.pluginPanelKey(pane, k, ch)
+	}
 	// Esc leaves the tool inspector (a nested page first) before any other
 	// use (pi-goui keys.go).
 	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
@@ -204,6 +211,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.sideFocus {
 		return m.sidebarKey(ch)
 	}
+	if pane != nil {
+		return m.pluginPanelKey(pane, k, ch)
+	}
 	// Only the details are visible: never edit or send the hidden draft.
 	if m.inspectorBlocksKey(k, ch, match) {
 		return nil
@@ -228,6 +238,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			t.focusAsk()
 			return nil
 		}
+	}
+	if cmd, ok := m.toolCardKey(t, ch); ok {
+		return cmd
 	}
 	if cmd, ok := m.completionKey(t, ch); ok {
 		return cmd
@@ -365,6 +378,7 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 }
 
 func (m *Model) paste(content string) tea.Cmd {
+	m.toolFocus = toolCardFocus{}
 	m.sel = mouseSelection{} // copied text never replaces a draft
 	content = cleanPasteText(content)
 	if m.top() == nil && m.form != nil {
@@ -374,6 +388,9 @@ func (m *Model) paste(content string) tea.Cmd {
 		return nil
 	}
 	p := m.top()
+	if p == nil {
+		p = m.focusedPluginPane()
+	}
 	if t := m.cur; p == nil && !m.sideFocus && !m.inspectorFullscreen() && t.canAnswer() && t.askFocus {
 		p = t.ask
 	}

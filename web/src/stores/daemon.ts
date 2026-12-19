@@ -168,6 +168,7 @@ export const installDaemonStore = once(() => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
     for (const name of pluginCommands.value.keys()) previousPluginNames.add(name)
     daemon.info.pluginCommands = v?.commands ?? []
+    daemon.info.pluginBindings = v?.bindings
   })
   onEvent(Events.PluginSidebarChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return

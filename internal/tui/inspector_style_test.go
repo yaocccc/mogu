@@ -30,7 +30,8 @@ func TestDisplayHeaderInspect(t *testing.T) {
 	item.Display.Plugin = item.ToolName
 	item.Display.Timer = &view.DisplayTimer{StartedAt: 1000, FinishedAt: 15000}
 	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
-		m, tb := inspectorFixture(t, 160, 40, false, item)
+		m, d, tb, _ := childSession(t, 160, 40)
+		tb.snapshot.Items = []view.Item{item}
 		m.opts.Theme.MessageStyle, tb.dirty = style, true
 		x, y := cellOf(t, m, "fixture CARD")
 		mustNotContain(t, m, "[fixture]")
@@ -41,23 +42,24 @@ func TestDisplayHeaderInspect(t *testing.T) {
 		mustContain(t, m, "[fixture]")
 		mustNotContain(t, m, "ROW")
 		clickDrain(t, m, x, y)
-		clickInspectTarget(t, m, true)
-		mustContain(t, m, "INTRO")
+		r := inspectTarget(t, m, true)
+		clickDrain(t, m, r.x, r.y)
+		onlyToolView(t, d, tb, item.ID, "target-0")
+		mustContain(t, m, "Cards ported")
 		m.closeInspector()
 		clickInspectTarget(t, m, false)
-		mustContain(t, m, "DetailFold", "[fixture]")
+		mustContain(t, m, "RAW_ARG", "ORIGINAL")
 	}
 
 	m, d, _, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: []view.Item{item}, Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	m.inspector.child.toggleTools()
 	x, y := cellOf(t, m, "fixture CARD")
 	for ; x < m.width; x++ {
 		if b, open, _ := m.paneTarget(x, y); open && b.ID == item.ID {
 			clickDrain(t, m, x, y)
-			mustContain(t, m, "DetailFold", "[fixture]")
+			mustContain(t, m, "RAW_ARG", "ORIGINAL")
 			return
 		}
 	}
@@ -96,13 +98,14 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
 
 	// Child tasks keep their own buttons, on the task header row.
-	m2, _ := inspectorFixture(t, w, 40, false, childTool())
+	m2, d, _, _ := childSession(t, w, 40)
 	m2.opts.Theme.MessageStyle = style
 	m2.cur.dirty = true
 	task := inspectTarget(t, m2, true)
 	b, _, _ := m2.toolInspectBlock(task.x, task.y)
 	require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%s/%d: task button %+v for block %+v", style, w, task, b)
-	clickCell(m2, task.x, task.y)
+	clickDrain(t, m2, task.x, task.y)
+	onlyToolView(t, d, m2.cur, "w", "target-0")
 	require.Thatf(t, m2.inspector.itemID != "", "%s/%d: task click did not open the inspector", style, w)
 }
 
@@ -115,9 +118,7 @@ func TestChildPaneInspectorBorderless(t *testing.T) {
 		view.Item{ID: "e1", Role: "tool", ToolName: "edit", MessageIndex: 4, HasResult: true, Text: "Edited file",
 			Arguments: raw(map[string]string{"path": "/tmp/edit.go"}), Details: raw(map[string]string{"diff": "-1 oldValue\n+1 newValue"})})
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Ended: true, Status: "completed"}))
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	screen(m)
 	left, _ := m.inspectorBounds()
 	move(m, left+4, 5)

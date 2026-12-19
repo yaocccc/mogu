@@ -28,12 +28,12 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	// session state on the left and the model on the right.
 	footer := func() string { return ansi.Strip(m.inputFooter(tb, 86, 0)) }
 	for _, c := range []struct {
-		language i18n.Language
-		hint     string
-	}{{i18n.Chinese, "给 pi 发消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Message pi…  /command  @file  ⏎ send  ^J newline"}} {
+		language      i18n.Language
+		context, hint string
+	}{{i18n.Chinese, "上下文", "给 pi 发消息…  /命令  @文件  ⏎ 发送  ^J 换行"}, {i18n.English, "Context", "Message pi…  /command  @file  ⏎ send  ^J newline"}} {
 		m.setLanguage(c.language)
 		f := footer()
-		require.Thatf(t, strings.HasPrefix(f, "main   ") && strings.HasSuffix(f, "   gpt-6-astra high") && !strings.Contains(f, "⏎"), "footer %q", f)
+		require.Thatf(t, strings.HasPrefix(f, c.context+" · main   ") && strings.HasSuffix(f, "   gpt-6-astra high") && !strings.Contains(f, "⏎"), "footer %q", f)
 		tb.editor.SetValue("")
 		require.Thatf(t, strings.Contains(screen(m), c.hint) && tb.editor.Area.Placeholder == c.hint, "empty input lacks %q:\n%s", c.hint, screen(m))
 		tb.editor.SetValue("draft")
@@ -124,9 +124,10 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 
 // A Child task page explains the missing transcript in the UI language.
 func TestChildTaskReasonFollowsLanguage(t *testing.T) {
-	m, _ := inspectorFixture(t, 160, 40, false, childTool())
+	m, d, _, script := childSession(t, 160, 40)
 	m.setLanguage(i18n.English)
-	clickInspectTarget(t, m, true)
+	script.then(unavailable(proto.WorkerTranscriptNotRecorded))
+	clickTaskRow(t, m, d)
 	if !m.inspectorOpen() || !strings.Contains(screen(m), "No session recording was saved") || !strings.Contains(screen(m), "Brief details · Port cards") {
 		t.Fatalf("en task page\n%s", screen(m))
 	}

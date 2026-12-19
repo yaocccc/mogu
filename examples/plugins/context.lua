@@ -1,8 +1,3 @@
--- @name Context
--- @version 0.4.0
--- @description Use /context to inspect window usage, recorded context, tool definitions and history estimates.
--- @descriptionZh 用 /context 查看窗口用量、已记录的上下文、工具定义和历史估算。
-
 local function text(s, tone)
   return { kind = "text", text = s, tone = tone }
 end
@@ -39,7 +34,7 @@ local function reading(data)
   local used, window, pct = data.usedTokens, data.contextWindow, data.contextPercent
   if used and window and window > 0 then
     local label = number(used) .. " / " .. number(window) .. " tokens"
-    if used <= window then return { kind = "meter", value = used / window, text = label } end
+    if used <= window then return { kind = "meter", percent = 100 * used / window, label = label } end
     return text(label .. " · Over window (" .. percent(100 * used / window) .. ")", "warning")
   end
   local label = used and number(used) .. " tokens" or ""
@@ -67,7 +62,7 @@ local function breakdown(groups)
   add("Tools", groups.tool)
   add("Other", groups.other)
   add("Total", { count = count, tokens = total })
-  return { kind = "table", rows = rows }
+  return { kind = "table", table = rows }
 end
 
 local categories = {
@@ -94,7 +89,7 @@ local function recordedTable(recorded)
   end
   if #rows == 1 then return text("No recorded estimates.") end
   add("Total", total)
-  return { kind = "table", rows = rows }
+  return { kind = "table", table = rows }
 end
 
 local function historyTable(blocks, data)
@@ -121,7 +116,7 @@ local function overview(data)
     historyTable(blocks, data)
     blocks[#blocks + 1] = text("Shares compare the estimates shown, not the context window.", "muted")
   end
-  return { title = "Overview", blocks = blocks }
+  return { key = "overview", title = "Overview", blocks = blocks }
 end
 
 local function usage(detail, tool)
@@ -147,7 +142,7 @@ local function tools(data)
       heading("History"),
     }
     usage(detail, observed[def.name])
-    items[#items + 1] = { title = def.name, value = "Def ≈" .. number(def.tokens), detail = detail }
+    items[#items + 1] = { text = def.name, meta = "Def ≈" .. number(def.tokens), blocks = detail }
   end
   for _, tool in ipairs(data.tools) do
     if not declared[tool.name] then
@@ -155,9 +150,9 @@ local function tools(data)
       if data.recorded then detail[1] = text("History only · no matching recorded definition.") end
       usage(detail, tool)
       items[#items + 1] = {
-        title = tool.name or "Unnamed / grouped",
-        value = (data.recorded and "Hist ≈" or "≈") .. number(tool.tokens),
-        detail = detail,
+        text = tool.name or "Unnamed / grouped",
+        meta = (data.recorded and "Hist ≈" or "≈") .. number(tool.tokens),
+        blocks = detail,
       }
     end
   end
@@ -165,10 +160,17 @@ local function tools(data)
   if #items == 0 then
     local empty = data.recorded and "No definitions or history blocks to show." or "No tool blocks to show."
     if partial then empty = "Partial · " .. empty end
-    return { title = "Tools", blocks = { text(empty, partial and "warning" or nil) } }
+    return { key = "tools", title = "Tools", blocks = { text(empty, partial and "warning" or nil) } }
   end
   local label = partial and text("Partial · est. tokens", "warning") or text("Est. tokens", "muted")
-  return { title = "Tools (" .. #items .. ")", blocks = { label }, items = items }
+  -- Up to 64 definitions, 64 distinct history names and one grouped row.
+  local blocks = { label, { kind = "list", rows = items } }
+  local count = #items
+  if count > 128 then
+    blocks[3] = { kind = "list", rows = { items[129] } }
+    items[129] = nil
+  end
+  return { key = "tools", title = "Tools (" .. count .. ")", blocks = blocks }
 end
 
 local function history(data)
@@ -190,14 +192,16 @@ local function history(data)
     if data.cacheWrite then blocks[#blocks + 1] = text("Cache write: " .. number(data.cacheWrite)) end
     blocks[#blocks + 1] = text("May include other branches. Not added to context usage.", "muted")
   end
-  return { title = "History", blocks = blocks }
+  return { key = "history", title = "History", blocks = blocks }
 end
 
 return {
   id = "context",
   name = "Context",
-  version = "0.4.0",
-  setup = function(mogu)
+  version = "0.5.0",
+  description = "Use /context to inspect window usage, recorded context, tool definitions and history estimates.",
+  descriptionZh = "用 /context 查看窗口用量、已记录的上下文、工具定义和历史估算。",
+  onLoad = function(mogu)
     mogu.command("context", function(ctx)
       local data = ctx.data
       if not data then
@@ -205,7 +209,10 @@ return {
           or "Session context unavailable. Retry /context.")
         return
       end
-      ctx:panel({ title = "Context", tabs = { overview(data), tools(data), history(data) } })
+      ctx:open({ kind = "modal", title = "Context", blocks = {
+        { kind = "tabs", tabs = { overview(data), tools(data), history(data) } },
+      } })
     end, { snapshot = "context" })
+    mogu.bind("header.ctx_stat", { command = "context" })
   end,
 }

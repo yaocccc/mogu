@@ -28,12 +28,12 @@ func TestPluginUsageSettings(t *testing.T) {
 	dir := privateStateDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	for id, src := range map[string]string{
-		"live": `return {id="live", setup=function(m)
+		"live": `return {id="live", description="Test", onLoad=function(m)
 			local n = 0
 			m.command("show",function(c) n = n + 1; c:notify(tostring(n)) end)
 		end}`,
 		"other": "-- @usage\nerror('do not run')",
-		"plain": "-- @name No usage",
+		"plain": `return {id="plain", name="No usage", description="Test"}`,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(src), 0600))
 	}
@@ -547,7 +547,7 @@ func TestPluginSettingsReadOnlyQuota(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dir := privateStateDir(t)
 			require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "live.lua"), []byte(`return {id="live", setup=function() end}`), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "live.lua"), []byte(`return {id="live", description="Test", onLoad=function() end}`), 0600))
 			config, path := filepath.Join(dir, proto.DaemonConfigFile), filepath.Join(dir, pluginUsageFile)
 			original := `{"plugins":["planUsage"],"backends":[]}`
 			current := usageSource{"pi", "anthropic", "claude"}

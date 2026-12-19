@@ -26,7 +26,7 @@ const notifierID = "notifier"
 // production independently of the example plugin's Telegram text formatting.
 // Like the example, it builds the URL from its own group and subscribes to
 // event bodies only when configured.
-const notifierFixture = `return {id="notifier", setup=function(m)
+const notifierFixture = `return {id="notifier", description="Test", onLoad=function(m)
 	local c = m.config
 	if not c.tg_token then return end
 	local url = "https://api.telegram.org/bot" .. c.tg_token .. "/sendMessage"

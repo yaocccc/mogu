@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func panelResponses(t *testing.T, root string) []map[string]any {
@@ -46,7 +47,7 @@ func checkPanelBindings(t *testing.T, w, other *wire, cmd proto.PluginRunParams)
 		t.Helper()
 		cmd.BindingEpoch = epoch
 		r := callResult[proto.PluginRunResult](client, proto.MethodPluginsRun, cmd)
-		require.That(t, r.Panel == nil && strings.Contains(r.Notify, "unavailable"), reason, r)
+		require.That(t, r.Open == nil && strings.Contains(r.Notify, "unavailable"), reason, r)
 	}
 	epoch := *cmd.BindingEpoch
 	check(w, nil, "missing epoch")
@@ -69,8 +70,10 @@ func TestPluginPanelOverWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(f.agent, "models.json"), []byte(models), 0600))
 	w, other := f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeaturePluginPanels))
-	cmd := proto.PluginRunParams{Name: "context.context"}
+	require.That(t, slices.Contains(info.Features, proto.FeaturePluginBlocks) && slices.Contains(info.Features, proto.FeaturePluginPanels))
+	b := info.PluginBindings["header.ctx_stat"]
+	require.That(t, b.Command == "context.context" && b.ID != "", b)
+	cmd := proto.PluginRunParams{Name: b.Command, Binding: b.ID, Blocks: true}
 	run := func() proto.PluginRunResult {
 		return callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
 	}
@@ -97,14 +100,16 @@ func TestPluginPanelOverWire(t *testing.T) {
 		cmd.Session, cmd.BindingEpoch = s.Meta.Session, &s.Meta.BindingEpoch
 		checkPanelBindings(t, w, other, cmd)
 		result := run()
-		require.That(t, result.Panel != nil && result.Panel.Title == "Context", result)
-		tabs := result.Panel.Tabs
+		require.That(t, result.Open != nil && result.Open.Container == "modal" && result.Open.Title == "Context" && result.Panel == nil && result.Notify == "", result)
+		legacy := callResult[map[string]string](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: cmd.Name, Session: cmd.Session, BindingEpoch: cmd.BindingEpoch})
+		require.That(t, len(legacy) == 1 && strings.Contains(legacy["notify"], "43,520 / 128,000 tokens") && strings.Contains(legacy["notify"], "Read the contents of a file."), legacy)
+		tabs := result.Open.Blocks[0].Tabs
 		require.That(t, len(tabs) == 3 && tabs[0].Title == "Overview" && tabs[1].Title == "Tools (3)" && tabs[2].Title == "History", tabs)
 		blocks := tabs[0].Blocks
 		require.That(t, blocks[0].Text == title+" · fixture-model", blocks)
-		require.That(t, blocks[1].Kind == "meter" && blocks[1].Text == "43,520 / 128,000 tokens" && blocks[1].Value == 0.34, blocks)
+		require.That(t, blocks[1].Kind == "meter" && blocks[1].Label == "43,520 / 128,000 tokens" && blocks[1].Percent != nil && *blocks[1].Percent == 34, blocks)
 		checkContextFixtureTabs(t, tabs)
-		public := stringify(result)
+		public := stringify(result) + legacy["notify"]
 		for _, private := range []string{prompt, "project layout", "inspect the project", "Fixture prompt",
 			"search-main", "README.md", "src/main.go", "Directory not found", "Run the test", "TODO", "arguments",
 			"SYSTEM_PRIVATE", "INSTRUCTIONS_PRIVATE", "SKILL_PRIVATE", "PATH_PRIVATE", "SCHEMA_PRIVATE",
@@ -122,11 +127,11 @@ func TestPluginPanelOverWire(t *testing.T) {
 	require.That(t, starts(t, f.root) == started, "reading a snapshot must never start Pi")
 }
 
-func checkContextFixtureTabs(t *testing.T, tabs []proto.PluginPanelTab) {
+func checkContextFixtureTabs(t *testing.T, tabs []view.DisplayTab) {
 	t.Helper()
 	blocks := tabs[0].Blocks
 	require.That(t, blocks[2].Text == "Recorded context estimates", blocks)
-	rows := blocks[3].Rows
+	rows := blocks[3].Table
 	require.That(t, slices.EqualFunc(rows, [][]string{
 		{"Category", "Est. tokens", "Share"},
 		{"System prompt", "11", "4%"},
@@ -143,7 +148,7 @@ func checkContextFixtureTabs(t *testing.T, tabs []proto.PluginPanelTab) {
 	// One assistant record projects to text, thinking and three tool blocks.
 	// Each call and result pair counts once. Shares use 69, not the window.
 	require.That(t, tabs[2].Blocks[0].Text == "Mogu history estimates")
-	rows = tabs[2].Blocks[1].Rows
+	rows = tabs[2].Blocks[1].Table
 	require.That(t, slices.EqualFunc(rows, [][]string{
 		{"Category", "Blocks", "Est. tokens", "Share"},
 		{"User", "1", "7", "10.1%"},
@@ -152,7 +157,7 @@ func checkContextFixtureTabs(t *testing.T, tabs []proto.PluginPanelTab) {
 		{"Tools", "3", "41", "59.4%"},
 		{"Total", "7", "69", "100%"},
 	}, slices.Equal), rows)
-	items := tabs[1].Items
+	items := tabs[1].Blocks[1].Rows
 	require.That(t, len(items) == 3, items)
 	for i, want := range []struct{ name, cost, description string }{
 		{"grep", "59", "Search file contents for a pattern and show matching lines."},
@@ -160,21 +165,21 @@ func checkContextFixtureTabs(t *testing.T, tabs []proto.PluginPanelTab) {
 		{"write", "54", "Create a file or replace its contents."},
 	} {
 		item := items[i]
-		require.That(t, item.Title == want.name && item.Value == "Def ≈"+want.cost, item)
-		desc := item.Detail[0]
+		require.That(t, item.Spans[0].Text == want.name && item.Meta[0].Text == "Def ≈"+want.cost, item)
+		desc := item.Blocks[0]
 		require.That(t, desc.Kind == "text" && desc.Text == want.description && desc.Spans == nil, desc)
-		require.That(t, item.Detail[1].Text == "Recorded definition: ≈"+want.cost+" tokens" && item.Detail[2].Text == "History", item)
+		require.That(t, item.Blocks[1].Text == "Recorded definition: ≈"+want.cost+" tokens" && item.Blocks[2].Text == "History", item)
 	}
-	require.That(t, items[0].Detail[3].Text == "Blocks: 2\nEst. tokens: 29" && items[0].Detail[4].Text == "Errors: 1\nRunning: 0", items)
-	require.That(t, items[1].Detail[3].Text == "Blocks: 1\nEst. tokens: 12" && items[1].Detail[4].Text == "Errors: 0\nRunning: 0", items)
-	require.That(t, len(items[2].Detail) == 4 && items[2].Detail[3].Text == "No observed tool blocks.", items)
+	require.That(t, items[0].Blocks[3].Text == "Blocks: 2\nEst. tokens: 29" && items[0].Blocks[4].Text == "Errors: 1\nRunning: 0", items)
+	require.That(t, items[1].Blocks[3].Text == "Blocks: 1\nEst. tokens: 12" && items[1].Blocks[4].Text == "Errors: 0\nRunning: 0", items)
+	require.That(t, len(items[2].Blocks) == 4 && items[2].Blocks[3].Text == "No observed tool blocks.", items)
 	history := stringify(tabs[2])
 	require.That(t, strings.Contains(history, "Cache read: 21,504") && strings.Contains(history, "Cache write: 1,024"), history)
 }
 
 func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_CONTEXT", "1")
-	f := extensionFixture(t, "probe", []byte(`return {id="probe",setup=function(api)
+	f := extensionFixture(t, "probe", []byte(`return {id="probe", description="Test", onLoad=function(api)
 		local function check(ctx)
 			if not ctx.data then ctx:notify("missing"); return end
 			ctx:notify(ctx.data.recorded and "recorded" or "stats")
@@ -198,9 +203,29 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 	require.That(t, slices.Equal(before, panelCommands(t, f.root)))
 }
 
+// Wait for the status patch following the private snapshot slot offer.
+func waitPanelOffer(t *testing.T, w *wire, session string) {
+	t.Helper()
+	for seen := 0; ; seen++ {
+		for seen == len(w.events) {
+			w.read()
+		}
+		e := w.events[seen]
+		require.That(t, e.Event != proto.EventSessionNotify, "slot escaped as a notice")
+		if e.Event != proto.EventSessionPatch {
+			continue
+		}
+		var p proto.Patch
+		require.NoError(t, json.Unmarshal(e.Data, &p))
+		if p.Session == session && p.Meta != nil && p.Meta.Statuses["fence"] == "ready" {
+			return
+		}
+	}
+}
+
 func TestPluginPanelLegacyProvider(t *testing.T) {
 	// Same plugin and command ID, but only this old registration asks Pi.
-	f := extensionFixture(t, "context", []byte(`return {id="context",setup=function(api)
+	f := extensionFixture(t, "context", []byte(`return {id="context", description="Test", onLoad=function(api)
 		api.command("context",function(ctx) ctx:notify(ctx.data and ctx.data.value or ctx.unavailable) end,{snapshot=true})
 	end}`))
 	w, other := f.connect(t), f.connect(t)
@@ -209,7 +234,7 @@ func TestPluginPanelLegacyProvider(t *testing.T) {
 	cmd := proto.PluginRunParams{Name: "context.context", Session: i.Session, BindingEpoch: &epoch}
 	const offer = `{"type":"extension_ui_request","method":"input","id":"fixture-context-1","title":"mogu:plugin-snapshot:v1:context"}`
 	f.control(t, i, offer, `{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"ready"}`)
-	nextExtensionMeta(t, w, i.Session)(func(m proto.SessionMeta) bool { return m.Statuses["fence"] == "ready" })
+	waitPanelOffer(t, w, i.Session)
 	before := panelCommands(t, f.root)
 	checkPanelBindings(t, w, other, cmd)
 	require.That(t, slices.Equal(before, panelCommands(t, f.root)), "invalid binding reached Pi")
@@ -226,7 +251,7 @@ func TestPluginPanelLegacyProvider(t *testing.T) {
 		stringify(map[string]string{"type": "extension_ui_request", "method": "notify", "message": "pi-ui:rpc:v1:" + reply}))
 	var result proto.PluginRunResult
 	w.mustWait(id, &result)
-	require.That(t, result.Notify == "private-data" && result.Panel == nil, result)
+	require.That(t, result.Notify == "private-data" && result.Open == nil && result.Panel == nil, result)
 	after := panelCommands(t, f.root)
 	require.That(t, !slices.Contains(after[len(before):], "prompt") && !slices.Contains(after[len(before):], "get_commands"), after)
 	require.That(t, len(panelResponses(t, f.root)) == 1)
@@ -245,7 +270,7 @@ func TestPluginPanelLegacyProvider(t *testing.T) {
 	cmd.Session = cold.Session.Session
 	epoch = w.snapshot(cmd.Session).Meta.BindingEpoch
 	result = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, result.Panel == nil && result.Notify == "not_live", result)
+	require.That(t, result.Open == nil && result.Panel == nil && result.Notify == "not_live", result)
 	require.That(t, starts(t, f.root) == started)
 }
 
@@ -256,16 +281,16 @@ func TestPluginPanelContextReadings(t *testing.T) {
 	m := plugin.New(dir, nil)
 	t.Cleanup(m.Close)
 	require.NoError(t, m.Reload([]string{"context"}))
-	run := func(fields string) []proto.PluginPanelTab {
+	run := func(fields string) []view.DisplayTab {
 		t.Helper()
 		result, err := m.RunWithSnapshot(t.Context(), "context.context", "", func(_ context.Context, id string, source plugin.SnapshotSource) (json.RawMessage, string) {
 			require.That(t, id == "context" && source == plugin.SnapshotContext)
 			return json.RawMessage(`{"driver":"codex","phase":"cold",` + fields + `}`), ""
 		})
 		require.NoError(t, err)
-		var panel proto.PluginPanel
-		require.NoError(t, json.Unmarshal([]byte(result.Panel), &panel))
-		return panel.Tabs
+		var open view.PluginView
+		require.NoError(t, json.Unmarshal([]byte(result.Open), &open))
+		return open.Blocks[0].Tabs
 	}
 	for _, tc := range []struct{ fields, want string }{
 		{`"partial":false`, "Used: unknown"},
@@ -280,8 +305,13 @@ func TestPluginPanelContextReadings(t *testing.T) {
 	} {
 		tabs := run(`"groups":{},"tools":[],` + tc.fields)
 		b := tabs[0].Blocks[1]
-		require.That(t, b.Kind == "text" && b.Text == tc.want, tc.fields, b)
-		require.That(t, !strings.Contains(stringify(tabs), "Cache") && len(tabs[1].Items) == 0)
+		got := b.Text
+		if len(b.Spans) != 0 {
+			require.That(t, len(b.Spans) == 1 && b.Spans[0].Tone == "warning", b)
+			got = b.Spans[0].Text
+		}
+		require.That(t, b.Kind == "text" && got == tc.want, tc.fields, b)
+		require.That(t, !strings.Contains(stringify(tabs), "Cache") && len(tabs[1].Blocks) == 1 && tabs[1].Blocks[0].Kind == "text")
 	}
 	tabs := run(`"usedTokens":0,"contextWindow":100,"partial":true,"cacheWrite":5,
 		"groups":{"user":{"count":0,"tokens":0},"assistant":{"count":0,"tokens":0},"thinking":{"count":0,"tokens":0},
@@ -289,10 +319,10 @@ func TestPluginPanelContextReadings(t *testing.T) {
 		"tools":[{"count":2,"tokens":7,"running":1,"errors":0}]`)
 	b := tabs[0].Blocks
 	require.That(t, b[0].Text == "Last recorded context · codex · cold")
-	require.That(t, b[1].Kind == "meter" && b[1].Value == 0 && b[1].Text == "0 / 100 tokens")
-	require.That(t, strings.Contains(b[3].Text, "Partial") && len(b[3].Spans) == 1 && b[3].Spans[0].Tone == "warning")
-	item := tabs[1].Items[0]
-	require.That(t, item.Title == "Unnamed / grouped" && strings.Contains(item.Detail[1].Text, "Running: 1"))
+	require.That(t, b[1].Kind == "meter" && b[1].Percent != nil && *b[1].Percent == 0 && b[1].Label == "0 / 100 tokens")
+	require.That(t, strings.Contains(b[3].Spans[0].Text, "Partial") && len(b[3].Spans) == 1 && b[3].Spans[0].Tone == "warning")
+	item := tabs[1].Blocks[1].Rows[0]
+	require.That(t, item.Spans[0].Text == "Unnamed / grouped" && strings.Contains(item.Blocks[1].Text, "Running: 1"))
 	history := stringify(tabs[2])
 	require.That(t, strings.Contains(history, "Cache write: 5") && !strings.Contains(history, "Cache read"))
 	require.That(t, strings.Contains(history, "Unavailable: system prompt") && strings.Contains(history, "tools seen in this history"))
@@ -301,10 +331,10 @@ func TestPluginPanelContextReadings(t *testing.T) {
 	require.That(t, tabs[0].Blocks[3].Text == "No recorded estimates." && tabs[1].Title == "Tools")
 	require.That(t, !strings.Contains(stringify(tabs), "Unavailable: system prompt"))
 	tabs = run(`"groups":{},"tools":[],"recorded":{"categories":{"tools":0},"tools":[{"name":"custom","tokens":0}]}`)
-	require.That(t, slices.Equal(tabs[0].Blocks[3].Rows[2], []string{"Total", "0", "—"}))
-	item = tabs[1].Items[0]
-	require.That(t, item.Title == "custom" && item.Value == "Def ≈0" && item.Detail[0].Text == "No recorded description.", item)
-	require.That(t, item.Detail[3].Text == "No observed tool blocks." && !strings.Contains(stringify(item), "Errors:"))
+	require.That(t, slices.Equal(tabs[0].Blocks[3].Table[2], []string{"Total", "0", "—"}))
+	item = tabs[1].Blocks[1].Rows[0]
+	require.That(t, item.Spans[0].Text == "custom" && item.Meta[0].Text == "Def ≈0" && item.Blocks[0].Text == "No recorded description.", item)
+	require.That(t, item.Blocks[3].Text == "No observed tool blocks." && !strings.Contains(stringify(item), "Errors:"))
 
 	tabs = run(`"groups":{"tool":{"count":1,"tokens":4},"user":{"count":0,"tokens":0},"assistant":{"count":0,"tokens":0},
 			"thinking":{"count":0,"tokens":0},"other":{"count":0,"tokens":0}},
@@ -312,17 +342,17 @@ func TestPluginPanelContextReadings(t *testing.T) {
 		"recorded":{"partial":true,"categories":{"extensions":2,"compacted":3,"other":0},
 		"tools":[{"name":"build","tokens":6,"description":"**Build** <app> [go](run)"}]}`)
 	b = tabs[0].Blocks
-	require.That(t, b[3].Spans[0].Tone == "warning" && strings.Contains(b[3].Text, "Partial"), b)
-	require.That(t, slices.EqualFunc(b[4].Rows[1:], [][]string{
+	require.That(t, b[3].Spans[0].Tone == "warning" && strings.Contains(b[3].Spans[0].Text, "Partial"), b)
+	require.That(t, slices.EqualFunc(b[4].Table[1:], [][]string{
 		{"Extensions", "2", "40%"}, {"Summaries", "3", "60%"}, {"Other", "0", "0%"}, {"Total", "5", "100%"},
 	}, slices.Equal), b)
 	require.That(t, tabs[1].Blocks[0].Spans[0].Tone == "warning" && tabs[2].Blocks[1].Kind == "table")
-	items := tabs[1].Items
-	require.That(t, len(items) == 2 && items[0].Title == "build" && items[1].Title == "Build", items)
-	desc := items[0].Detail[0]
+	items := tabs[1].Blocks[1].Rows
+	require.That(t, len(items) == 2 && items[0].Spans[0].Text == "build" && items[1].Spans[0].Text == "Build", items)
+	desc := items[0].Blocks[0]
 	require.That(t, desc.Text == "**Build** <app> [go](run)" && desc.Kind == "text" && desc.Spans == nil, desc)
-	require.That(t, items[1].Value == "Hist ≈4" && strings.Contains(items[1].Detail[0].Text, "History only") &&
-		strings.Contains(items[1].Detail[2].Text, "Running: 1"), items)
+	require.That(t, items[1].Meta[0].Text == "Hist ≈4" && strings.Contains(items[1].Blocks[0].Text, "History only") &&
+		strings.Contains(items[1].Blocks[2].Text, "Running: 1"), items)
 }
 
 func TestPluginPanelIdentityDrift(t *testing.T) {
@@ -332,7 +362,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 				c.StateDir, c.Plugins = filepath.Join(c.Cwd, "state"), []string{"demo"}
 				dir := filepath.Join(c.StateDir, "plugins")
 				require.NoError(t, os.MkdirAll(dir, 0700))
-				const script = `return {id="demo",setup=function(api)
+				const script = `return {id="demo", description="Test", onLoad=function(api)
 					api.command("read",function(ctx) ctx:notify(ctx.data and ctx.data.value or ctx.unavailable) end,{snapshot=true})
 				end}`
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "demo.lua"), []byte(script), 0600))
@@ -343,7 +373,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 			// Offer a slot with a manually gated reply. The status is a stream barrier.
 			f.control(t, i, `{"type":"extension_ui_request","method":"input","id":"read","title":"mogu:plugin-snapshot:v1:demo"}`,
 				`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"ready"}`)
-			nextExtensionMeta(t, w, i.Session)(func(m proto.SessionMeta) bool { return m.Statuses["fence"] == "ready" })
+			waitPanelOffer(t, w, i.Session)
 			if when == "before" {
 				f.proxy(t, map[string]any{"state": map[string]string{"sessionFile": "/private/other.jsonl"}})
 			}
@@ -360,7 +390,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 			}
 			var result proto.PluginRunResult
 			w.mustWait(id, &result)
-			require.That(t, result.Notify == "unavailable" && result.Panel == nil, result)
+			require.That(t, result.Notify == "unavailable" && result.Open == nil && result.Panel == nil, result)
 			if when == "before" {
 				require.That(t, len(panelResponses(t, f.root)) == 0, "request reached another session")
 			}
@@ -373,12 +403,13 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 }
 
 func TestPluginPanelInvalidAndLocal(t *testing.T) {
-	f := extensionFixture(t, "demo", []byte(`return {id="demo",setup=function(api)
+	f := extensionFixture(t, "demo", []byte(`return {id="demo", description="Test", onLoad=function(api)
 		api.command("open",function(ctx)
 			local n=(api.state.read().n or 0)+1
 			api.state.save({n=n})
-			if ctx.args=="notabs" then ctx:panel({title="Menu"}) return end
-			ctx:panel({title="Menu",tabs={{title="Tab",blocks={{kind=ctx.args,text="Hello"}}}}})
+			if ctx.args=="legacy" then ctx:panel({title="private"}) return end
+			if ctx.args=="empty" then ctx:open({kind="modal",title="Menu",blocks={}}) return end
+			ctx:open({kind="modal",title="Menu",blocks={{kind=ctx.args,text="Hello"}}})
 		end)
 		api.command("count",function(ctx) ctx:notify(tostring(api.state.read().n or 0)) end)
 	end}`))
@@ -389,22 +420,27 @@ func TestPluginPanelInvalidAndLocal(t *testing.T) {
 		require.That(t, r.Notify == want, r)
 	}
 	reload := proto.PluginReloadParams{ID: "demo"}
-	cmd := proto.PluginRunParams{Name: "demo.open", Args: "text"}
+	cmd := proto.PluginRunParams{Name: "demo.open", Args: "text", Blocks: true}
 	r := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, r.Panel != nil && r.Panel.Title == "Menu")
+	require.That(t, r.Open != nil && r.Open.Title == "Menu" && r.Panel == nil)
 	count("1")
-	// An invalid final panel saved the counter first, yet fails before commit.
-	for _, args := range []string{"script", "notabs"} {
+	// An invalid view staged the counter first, yet fails before commit.
+	for _, args := range []string{"script", "empty", "legacy"} {
 		cmd.Args = args
 		e := w.wait(w.send(proto.MethodPluginsRun, cmd), nil)
-		require.That(t, e != nil && e.Code == proto.CodeBackend && e.Message == "invalid plugin panel", args, e)
+		require.That(t, e != nil && e.Code == proto.CodeBackend, args, e)
+		if args == "legacy" {
+			require.That(t, strings.Contains(e.Message, "ctx:panel") && strings.Contains(e.Message, "ctx:open") && !strings.Contains(e.Message, "private"), e)
+		} else {
+			require.That(t, e.Message == "invalid display blocks", e)
+		}
 		count("1")
 		callResult[proto.PluginList](w, proto.MethodPluginsReload, reload)
 		count("1")
 	}
 	cmd.Args = "text"
 	r = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, r.Panel != nil && r.Panel.Title == "Menu")
+	require.That(t, r.Open != nil && r.Open.Title == "Menu" && r.Panel == nil)
 	callResult[proto.PluginList](w, proto.MethodPluginsReload, reload)
 	count("2")
 }

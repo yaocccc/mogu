@@ -23,8 +23,8 @@ func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 // ToolResultRows is the unabridged, display-only inspector view. It deliberately
 // bypasses transcript snippets, tail limits and single-line code truncation.
 func ToolResultRows(item view.Item, theme config.Theme, width int) []string {
-	if item.Display != nil && IsTool(item.Role) {
-		return DisplayDetail(item, theme, width, nil, false).Lines
+	if item.Display != nil && !item.Display.GenericDetail && IsTool(item.Role) {
+		return RawTool(item, theme, width)
 	}
 	return nativeToolRows(item, theme, width)
 }

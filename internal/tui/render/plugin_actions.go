@@ -3,7 +3,9 @@ package render
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -14,12 +16,41 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// PluginButton records the cells of a button or an actionable checklist row.
-// The adjacent scroll gutter is never part of its target.
+// DisplayState is local to a surface; paths include the instance, block and
+// (when supplied) stable row or tab keys. No local key is a wire action.
+type DisplayState struct {
+	ReadOnly bool // local navigation only; no published plugin actions
+	Folds    map[string]bool
+	Tabs     map[string]string
+}
+
+// PluginButton records cells, not escape offsets. Local controls and published
+// actions are disjoint. A trailing icon is only a target while visible.
 type PluginButton struct {
-	CardID, ActionID string
-	X, Y, Width      int
-	DeleteActionID   string // optional trailing control, revealed on hover
+	CardID, ActionID, Label     string
+	Path, Tab                   string
+	Fold, Expanded              bool
+	X, Y, Width                 int
+	DeleteActionID, DeleteLabel string
+	bodyWidth                   int
+	state                       *DisplayState
+	secondary                   bool
+}
+
+func (b PluginButton) Local() bool { return b.Fold || b.Tab != "" }
+
+func (s *DisplayState) Activate(b PluginButton) {
+	if b.Fold {
+		if s.Folds == nil {
+			s.Folds = make(map[string]bool)
+		}
+		s.Folds[b.Path] = !b.Expanded
+	} else if b.Tab != "" {
+		if s.Tabs == nil {
+			s.Tabs = make(map[string]string)
+		}
+		s.Tabs[b.Path] = b.Tab
+	}
 }
 
 func (b PluginButton) Contains(x, y int) bool {
@@ -34,10 +65,14 @@ func (b PluginButton) AppendTargets(dst []PluginButton, hover bool) []PluginButt
 		b.Width -= taskDeletePadding
 		if hover {
 			b.Width--
-			dst = append(dst, PluginButton{CardID: b.CardID, ActionID: b.DeleteActionID, X: b.X + b.Width, Y: b.Y, Width: 1})
+			icon := b
+			icon.ActionID, icon.Label, icon.secondary = b.DeleteActionID, b.DeleteLabel, true
+			icon.X, icon.Width = b.X+b.Width, 1
+			icon.DeleteActionID, icon.DeleteLabel = "", ""
+			dst = append(dst, icon)
 		}
 	}
-	if b.ActionID != "" && b.Width > 0 {
+	if (b.ActionID != "" || b.Local()) && b.Width > 0 {
 		dst = append(dst, b)
 	}
 	return dst
@@ -55,22 +90,28 @@ func (b PluginButton) HoverRow(line string, x int, th config.Theme) string {
 	return rowHighlight(line, b.Width, th)
 }
 
-// InteractiveRows returns only fully actionable, well-formed cards.
-func InteractiveRows(c view.PluginCard, enabled bool) []view.PluginAction {
-	if !enabled || c.ID == "" || len(c.Actions) > 10 {
-		return nil
-	}
-	for _, a := range c.Actions {
-		if a.ID == "" || oneLine(a.Label) == "" || oneLine(a.Text) == "" || (c.Checklist || a.CanUncheck || a.DeleteActionID != "") && a.Checked == nil ||
-			a.DeleteActionID == a.ID || len(a.DeleteActionID) > 64 {
-			return nil
-		}
-	}
-	return c.Actions
+func validAction(a *view.DisplayAction) bool {
+	return a != nil && a.ID != "" && oneLine(a.Label) != ""
 }
 
-func checklist(actions []view.PluginAction) bool {
-	return len(actions) > 0 && !slices.ContainsFunc(actions, func(a view.PluginAction) bool { return a.Checked == nil })
+// Progress comes from checkboxes in the snapshot, never the fallback text.
+func checklistProgress(blocks []view.DisplayBlock) (done, total int, list bool) {
+	for _, b := range blocks {
+		if b.Kind != "list" {
+			continue
+		}
+		list = true
+		for _, r := range b.Rows {
+			if r.Checked == nil {
+				return 0, 0, false
+			}
+			total++
+			if *r.Checked {
+				done++
+			}
+		}
+	}
+	return
 }
 
 // Match the Web checklist even in themes whose success color is blue or gold.
@@ -83,112 +124,187 @@ func taskCheckColor(th config.Theme) string {
 
 // Lay out only the task text. Markers, button labels and hit targets are
 // independent of both span boundaries and terminal escape lengths.
-func pluginTaskRows(a view.PluginAction, width int, th config.Theme, compact bool) []string {
-	text := oneLine(a.Text)
+func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool) []string {
+	marker := ""
+	if len(a.Marker) > 0 {
+		spans := rowMarker(a.Marker, false)
+		text := spanText(spans)
+		marker = PluginInlineRows(text, spans, []string{text}, th, false)[0] + " "
+		if ansi.StringWidth(marker) >= width {
+			return []string{fit(marker, width)}
+		}
+		width -= ansi.StringWidth(marker)
+	}
+	spans := slices.Clip(a.Spans)
+	for _, extra := range [][]view.PluginSpan{a.Hint, a.Meta} {
+		if len(extra) > 0 {
+			spans = append(append(spans, muted("  ")), extra...)
+		}
+	}
+	raw := spanText(spans)
+	text := oneLine(raw)
 	rows := []string{text}
 	if !compact {
 		rows = wrap(text, width)
 	}
 	style := pluginStyle{theme: th, checked: a.Checked != nil && *a.Checked}
-	rows = style.rows(a.Text, a.Spans, rows)
+	rows = style.rows(raw, spans, rows)
 	for i, line := range rows {
-		rows[i] = fit(line, width)
+		rows[i] = marker + fit(line, width)
+		if i == 0 && marker != "" {
+			marker = strings.Repeat(" ", ansi.StringWidth(marker))
+		}
 	}
 	return rows
 }
 
-// Only strike task text. Reset before the gutter, adjacent widget or next row.
-func pluginCheckRows(id string, a view.PluginAction, w int, th config.Theme, compact bool) ([]string, PluginButton) {
+// The sidebar clips tasks; Dashboard wraps. Keep the whole checkbox row
+// clickable but reserve a hover icon's cells before wrapping.
+func pluginActionRows(id string, a view.DisplayRow, w int, th config.Theme, compact bool) ([]string, PluginButton) {
+	btn := PluginButton{Path: id}
+	if validAction(a.Action) && w > 0 {
+		btn.Width, btn.ActionID, btn.Label = w, a.Action.ID, oneLine(a.Action.Label)
+	}
+	if a.Checked == nil {
+		if btn.Width == 0 {
+			return pluginTaskRows(a, w, th, compact), btn
+		}
+		label := "[" + btn.Label + "]"
+		bw := ansi.StringWidth(label)
+		col := w - bw
+		if col < 6 {
+			// Don't put an invisible action on the title. Move its label
+			// below it and keep the hit area on the rendered control.
+			rows := pluginTaskRows(a, w, th, compact)
+			label = fit(label, w)
+			btn.Y, btn.Width = len(rows), ansi.StringWidth(label)
+			return append(rows, paint(label, th.Accent)), btn
+		}
+		rows := pluginTaskRows(a, col-1, th, compact)
+		if len(rows) > 0 {
+			rows[0] += strings.Repeat(" ", col-ansi.StringWidth(rows[0])) + paint(label, th.Accent)
+			btn.X, btn.Width = col, bw
+		}
+		return rows, btn
+	}
 	mark := paint("☐", visualDim(th))
-	checked := *a.Checked
-	if checked {
+	if *a.Checked {
 		mark = paint("✓", taskCheckColor(th))
 	}
-	var button PluginButton
-	if (!checked || a.CanUncheck) && w > 0 {
-		button = PluginButton{CardID: id, ActionID: a.ID, Width: w}
-	}
-	// Reserve " ✗ " before wrapping so hovering never moves rows.
-	if a.DeleteActionID != "" && w >= 6 {
-		button.CardID, button.Width, button.DeleteActionID = id, w, a.DeleteActionID
-		w -= 1 + 2*taskDeletePadding
+	if len(a.Actions) == 1 && w >= 6 {
+		del := &a.Actions[0]
+		if validAction(del) && del.Icon == "delete" && del.ID != btn.ActionID {
+			btn.Width, btn.DeleteActionID, btn.DeleteLabel = w, del.ID, oneLine(del.Label)
+			w -= 1 + 2*taskDeletePadding
+		}
 	}
 	if w <= 2 {
-		return []string{fit(mark, w)}, button
+		return []string{fit(mark, w)}, btn
 	}
 	rows := pluginTaskRows(a, w-2, th, compact)
 	for i, line := range rows {
 		rows[i] = mark + " " + line
 		mark = " "
 	}
-	return rows, button
+	return rows, btn
 }
 
-// The sidebar clips the task to a single line. The wider Dashboard wraps it.
-func pluginActionRows(id string, a view.PluginAction, w int, th config.Theme, compact bool) ([]string, PluginButton) {
-	if a.Checked != nil {
-		return pluginCheckRows(id, a, w, th, compact)
-	}
-	label := "[" + oneLine(a.Label) + "]"
-	bw := ansi.StringWidth(label)
-	col := w - bw
-	if col < 6 {
-		return pluginTaskRows(a, w, th, true), PluginButton{}
-	}
-	rows := pluginTaskRows(a, col-1, th, compact)
-	if len(rows) == 0 {
-		return nil, PluginButton{}
-	}
-	rows[0] += strings.Repeat(" ", col-ansi.StringWidth(rows[0])) + paint(label, th.Accent)
-	return rows, PluginButton{CardID: id, ActionID: a.ID, X: col, Width: bw}
-}
-
-func pluginWidget(c view.PluginCard, enabled bool) dashboardWidget {
-	actions := InteractiveRows(c, enabled)
+func pluginWidget(c view.PluginCard, state *DisplayState) dashboardWidget {
 	icon, scope := "◇ ", ""
-	// The heading and rows always describe the same validated snapshot.
-	if enabled && c.Checklist && len(actions) == len(c.Actions) {
-		done := 0
-		for _, a := range actions {
-			if *a.Checked {
-				done++
-			}
-		}
-		icon, scope = "☑ ", fmt.Sprintf("%d/%d", done, len(actions))
+	if done, total, list := checklistProgress(c.Blocks); state != nil && list {
+		icon, scope = "☑ ", fmt.Sprintf("%d/%d", done, total)
 	}
 	title := icon + oneLine(c.Title)
 	return dashboardWidget{
 		title: title, titleZh: title, scope: scope, scopeZh: scope,
-		body: func(_ Dashboard, w int, t config.Theme) widgetBody {
-			return pluginWidgetBody(c, actions, w, t)
+		body: func(d Dashboard, w int, t config.Theme) widgetBody {
+			now := d.PluginTime
+			if now.IsZero() {
+				now = d.MeterTime
+			}
+			return pluginWidgetBody(c, state, w, t, false, now)
 		},
 	}
 }
 
-func pluginWidgetBody(c view.PluginCard, actions []view.PluginAction, w int, th config.Theme) widgetBody {
-	var b widgetBody
-	if len(actions) > 0 {
-		for _, a := range actions {
-			rows, btn := pluginActionRows(c.ID, a, w, th, false)
-			if btn.Width > 0 {
-				count := 1
-				if a.Checked != nil {
-					count = len(rows)
-				}
-				for i := 0; i < count; i++ {
-					btn.Y = len(b.rows) + i
-					b.buttons = append(b.buttons, btn)
+// Preserve local tabs, disclosures and check marks without drawing a fake
+// button or mutating the shared daemon snapshot. Tool views do not use this path.
+func readOnlyCardBlocks(blocks []view.DisplayBlock) []view.DisplayBlock {
+	out := slices.Clone(blocks)
+	for i := range out {
+		b := &out[i]
+		if b.Kind == "button" {
+			b.Kind, b.Text = "text", b.Label
+			if b.Text == "" && b.Action != nil {
+				b.Text = b.Action.Label
+			}
+		}
+		b.Action = nil
+		b.Blocks = readOnlyCardBlocks(b.Blocks)
+		b.Tabs = slices.Clone(b.Tabs)
+		for j := range b.Tabs {
+			b.Tabs[j].Blocks = readOnlyCardBlocks(b.Tabs[j].Blocks)
+		}
+		b.Rows = slices.Clone(b.Rows)
+		for j := range b.Rows {
+			r := &b.Rows[j]
+			r.Action, r.Actions = nil, nil
+			r.Blocks = readOnlyCardBlocks(r.Blocks)
+		}
+	}
+	return out
+}
+
+func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.Theme, compact bool, now time.Time) widgetBody {
+	if state == nil || len(c.Blocks) == 0 {
+		text := Clean(c.Text)
+		var rows []string
+		if compact {
+			rows = strings.Split(text, "\n")
+		} else {
+			rows = wrap(text, w)
+		}
+		rows = PluginInlineRows(c.Text, c.Spans, rows, th, false)
+		for i, row := range rows {
+			rows[i] = fit(row, w)
+		}
+		return widgetBody{rows: rows}
+	}
+	if state.ReadOnly {
+		c.Blocks = readOnlyCardBlocks(c.Blocks)
+	}
+	page := state.display(c.Blocks, th, w, strconv.Quote(c.ID), compact, now.Truncate(time.Minute), now.Unix())
+	for i := range page.Buttons {
+		page.Buttons[i].CardID = c.ID
+		page.Buttons[i].bodyWidth = w
+		page.Buttons[i].state = state
+	}
+	return widgetBody{rows: page.Lines, buttons: page.Buttons, liveRows: page.LiveRows}
+}
+
+// Re-resolve against the current visible branch. A drawn target can outlive
+// a replacement snapshot, a changed tab, or a folded parent.
+func (b PluginButton) Published(cards []view.PluginCard, state *DisplayState, th config.Theme, side bool) bool {
+	if b.CardID == "" || state == nil || b.state != state || b.bodyWidth <= 0 {
+		return false
+	}
+	for _, c := range cards {
+		if c.ID != b.CardID {
+			continue
+		}
+		body := pluginWidgetBody(c, state, b.bodyWidth, th, side, time.Now())
+		for _, btn := range body.buttons {
+			if btn.Path != b.Path {
+				continue
+			}
+			for _, t := range btn.AppendTargets(nil, true) {
+				if t.ActionID == b.ActionID && t.Label == b.Label && t.secondary == b.secondary && t.Tab == b.Tab && t.Fold == b.Fold && t.Expanded == b.Expanded {
+					return true
 				}
 			}
-			b.rows = append(b.rows, rows...)
 		}
-		return b
 	}
-	b.rows = PluginInlineRows(c.Text, c.Spans, wrap(Clean(c.Text), w), th, false)
-	for i, row := range b.rows {
-		b.rows[i] = fit(row, w)
-	}
-	return b
+	return false
 }
 
 // PluginInline renders literal plugin text, closing all styles on each line.

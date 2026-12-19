@@ -79,23 +79,23 @@ type handle struct {
 	indexReading                              bool          // a request's index read is under way off the actor
 	indexResult                               *indexRead    // its result, while that request repeats
 
-	rev           uint64        // counts applied non-UI events; snapshot queries must not be overtaken
-	startWaiters  []func(error) // requests waiting for PhaseStarting to end
-	refreshSeq    uint64        // last started snapshot refresh
-	refreshing    uint64        // sequence of the refresh in flight, zero when none
-	refreshAgain  bool          // a refresh was requested or overtaken while one was in flight
-	refreshAfter  []refreshWaiter
-	skipEntries   bool // this Pi's get_entries exceeded the stdout frame limit
-	piHistoryGap  bool // displayed history may be incomplete even after this writer stops
-	ctxStats      contextStats
-	extensions    handleExtensions
-	extensionWake chan struct{} // coalesced plugin configuration changes
-	git           *view.GitStatus
-	gitAsked      uint64 // requestGit sequence
-	gitSeen       uint64 // sequence of the applied git status
-	fast          handleFast
-	transcripts   map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
-	childReports  liveChildReports
+	rev          uint64        // counts applied non-UI events; snapshot queries must not be overtaken
+	startWaiters []func(error) // requests waiting for PhaseStarting to end
+	refreshSeq   uint64        // last started snapshot refresh
+	refreshing   uint64        // sequence of the refresh in flight, zero when none
+	refreshAgain bool          // a refresh was requested or overtaken while one was in flight
+	refreshAfter []refreshWaiter
+	skipEntries  bool // this Pi's get_entries exceeded the stdout frame limit
+	piHistoryGap bool // displayed history may be incomplete even after this writer stops
+	ctxStats     contextStats
+	display      toolProjection
+	toolViewWake chan struct{} // coalesced tool view registry changes
+	git          *view.GitStatus
+	gitAsked     uint64 // requestGit sequence
+	gitSeen      uint64 // sequence of the applied git status
+	fast         handleFast
+	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
+	childReports liveChildReports
 }
 
 type refreshWaiter struct {
@@ -105,7 +105,7 @@ type refreshWaiter struct {
 
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
-	h.extensionWake, h.arrived = make(chan struct{}, 1), make(chan struct{}, 1)
+	h.toolViewWake, h.arrived = make(chan struct{}, 1), make(chan struct{}, 1)
 	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
@@ -268,7 +268,7 @@ func (h *handle) loop() {
 			if !h.takeDelivered() {
 				h.turn-- // a request that waits changes nothing that a pending read was based on
 			}
-		case <-h.extensionWake:
+		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
 				h.publish()
 			}
@@ -348,22 +348,14 @@ func (h *handle) saved() bool {
 	return err == nil
 }
 
-// Every way a reader leaves (unsubscribe, disconnect, forced close) drops
-// extension state with the last one, so a new subscriber never receives an
-// old stream's views. emitPatch calls this while publishing, so it must not
-// publish: with nobody left to tell, advance the retained snapshot as an
-// unsent patch would. Earlier snapshot copies are not modified.
+// Drop the projection cache when the last reader leaves, including forced closes.
 func (h *handle) removeSubscriber(p *peer) bool {
 	if _, ok := h.subs[p]; !ok {
 		return false
 	}
 	delete(h.subs, p)
 	if len(h.subs) == 0 {
-		h.syncExtensions()
-		if h.snapshot.Meta.Extensions != nil {
-			h.snapshot.Meta.Extensions = nil
-			h.snapshot.Revision++
-		}
+		h.display = toolProjection{}
 	}
 	return true
 }

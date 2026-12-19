@@ -186,7 +186,9 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay, proto.FeatureUsageSettings}
+	// Older clients use pluginPanelsV1 to decide whether to send the session
+	// and epoch. Keep accepting that scope; results without blocks are text only.
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginBlocks, proto.FeaturePluginReload, proto.FeaturePluginPanels, proto.FeatureToolDisplay, proto.FeatureToolViews, proto.FeatureUsageSettings}
 	if previewSupported {
 		s.info.Features = append(s.info.Features, proto.FeatureFilePreview)
 		s.previewSlots = make(chan struct{}, 4)
@@ -678,15 +680,15 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		s.requestPluginSettings(p, f)
 		return
 	case proto.MethodPluginsRun:
-		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
-			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
-				return s.plugins.manager.RunWithSnapshot(ctx, v.Name, v.Args, s.pluginReader(p, v))
+		if v, ok := pluginRunParams(p, f); ok {
+			s.runPlugin(p, f.ID, v.Blocks, func(ctx context.Context) (plugin.Result, error) {
+				return s.plugins.manager.RunCommand(ctx, v.Name, v.Args, v.Binding, s.pluginReader(p, v))
 			})
 		}
 		return
 	case proto.MethodPluginsAct:
 		if v, ok := requestParams[proto.PluginActParams](p, f); ok {
-			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
+			s.runPlugin(p, f.ID, v.Blocks, func(ctx context.Context) (plugin.Result, error) {
 				return s.plugins.manager.Act(ctx, v.CardID, v.ActionID)
 			})
 		}
@@ -848,6 +850,8 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	switch f.Method {
 	case proto.MethodFSPreview:
 		return s.previewFile(p, f)
+	case proto.MethodSessionToolView:
+		return s.sessionToolView(p, f)
 	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit:
 		if !p.routes.Load() {
 			return logicalUnavailable("negotiation_required")

@@ -211,16 +211,11 @@ func TestUsageSubscriptionsPlans(t *testing.T) {
 	quiet(t, p.q, "after the subscriber disconnected")
 }
 
-func TestUsageSubscriptionsPlugins(t *testing.T) {
+func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	for id, src := range map[string]string{
-		"acct":  `return {id="acct", setup=function(m) m.accounts.subscribe(); m.command("count", function(c) c:notify("n" .. #m.accounts.list()) end) end}`,
-		"quota": `error("legacy quota must not run")`,
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), []byte(src), 0600))
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), []byte(`error("legacy quota must not run")`), 0600))
 	p := setupTwoPi(t, func(c *daemon.Config) { c.StateDir = dir })
 	w := p.connect(t)
 	reload := func(config string) {
@@ -228,30 +223,22 @@ func TestUsageSubscriptionsPlugins(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(config), 0600))
 		require.NoError(t, p.s.Reload())
 	}
-	count := func(cmd string) string {
-		t.Helper()
-		return callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: cmd}).Notify
-	}
-
-	// An account subscription alone feeds accounts and never starts usage.
-	reload(`{"plugins":["acct"]}`)
-	eventually(t, func() bool { return count("acct.count") == "n3" })
-	quiet(t, p.q, "account-only plugin")
-	require.That(t, p.q.total() == 0, "account-only plugin queried plan usage")
+	quiet(t, p.q, "before enabling native quota")
+	require.That(t, p.q.total() == 0, "queried plan usage without demand")
 
 	// The legacy ID starts native polling without executing its Lua source.
-	reload(`{"plugins":["acct","quota"]}`)
+	reload(`{"plugins":["quota"]}`)
 	eventually(t, func() bool {
 		return len(callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil).Sources) != 0
 	})
 	polling(t, p.q)
 
 	// An explicit preference wins over both legacy IDs on reload.
-	reload(`{"plugins":["acct","quota","planUsage"],"planUsage":false}`)
+	reload(`{"plugins":["quota","planUsage"],"planUsage":false}`)
 	quiet(t, p.q, "after disabling usage")
-	reload(`{"plugins":["acct"],"planUsage":true}`)
+	reload(`{"planUsage":true}`)
 	polling(t, p.q)
 	reload(`{}`)
-	quiet(t, p.q, "after unloading every plugin")
-	require.That(t, !eventSince(w, proto.EventUsageChanged, 0) && !eventSince(w, proto.EventAccountsChanged, 0), "plugin subscriptions leaked events to a client")
+	quiet(t, p.q, "after restoring defaults")
+	require.That(t, !eventSince(w, proto.EventUsageChanged, 0) && !eventSince(w, proto.EventAccountsChanged, 0), "local quota polling leaked events to a client")
 }

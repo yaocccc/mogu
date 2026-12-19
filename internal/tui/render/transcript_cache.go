@@ -57,7 +57,7 @@ type transcriptItemKey struct {
 	compaction                                                     view.CompactionMetrics
 	hasCompaction                                                  bool
 	assistantStats                                                 string
-	activityStart                                                  bool
+	activityStart, toolViews                                       bool
 }
 
 func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]transcriptItemKey, bool) {
@@ -84,6 +84,7 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 		}
 		if IsTool(it.Role) {
 			key.display = it.Display
+			key.toolViews = opts.ToolViews
 			if displayLive(it.Display) {
 				key.displaySecond = opts.displaySecond
 			}

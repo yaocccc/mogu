@@ -1,8 +1,8 @@
 // Package toolview compiles one JSON declaration at a time. driver is a
 // nonempty array of pi and/or codex; tool matches the exact name after the
-// last dot. Other keys: when, expanded, card {title,badge,blocks}, detail
-// (blocks), subsession and usage. Specify a card or detail. Unknown fields,
-// duplicate keys, nulls and empty containers are invalid.
+// last dot. Card, usage and transcript declarations have independent winners.
+// Compile takes a card {title,badge,blocks}, optional expanded, when and views.
+// Unknown fields, duplicate keys, nulls and empty containers are invalid.
 //
 // Values: strings, arrays (concatenation), {text}, {path,format}, {path,map,
 // default}, {first:[values]}, {count:path,where:condition}, {elapsed:{from,to}}.
@@ -14,15 +14,21 @@
 //
 // Block kinds: line(spans), field(label,value), heading(text), text/markdown/
 // code(value,max_lines), output(max_lines), section(title,collapsed,blocks),
-// list(each,max_rows,row). Rows take spans, meta, blocks, open. Blocks and rows
-// accept when. Lines and rows omitted by explicit limits are counted. Card and
-// detail JSON exceeding 8/64 KiB, malformed data or exhausted work budgets
-// discard the display. Each native JSON input is capped at 2 MiB/65536 nodes.
+// list(each,max_rows or tail,row). Rows take spans, meta, blocks and a relative
+// key. Blocks and rows accept when. Limits count omitted rows and lines.
 //
-// Pi only: subsession {rpc, intro:blocks} uses a lowercase identifier followed
-// by .transcript. Row open.subsession {ref,index,model,active:condition} uses
-// paths and defaults index to the original position. Usage takes each, index,
-// batch, live {input,output,turns}, final {when,usage,model,at}; batch, usage,
-// model and at accept a path or ordered fallback paths. Children and Usage
-// only receive details, so their guards and paths cannot rely on arguments.
+// Only card buttons (literal key) and top-level list rows can have
+// on.click {view,label}. The named view {title,blocks} must have matching
+// each and key for a row; a button opens a view without either. DisplayFor
+// signs visible actions for a parent ID and Scope. Named resolves the same
+// target on the current card and renders a read-only Inspector on demand.
+// Cards fit 8 KiB; the Inspector with optional transcript entry fits 64 KiB.
+// Each native JSON input is capped at 2 MiB/65536 nodes.
+//
+// CompileTranscript (Pi only) takes each, index, ref, rpc and optional model,
+// active, header, intro, collapseTools and messages. The method is a lowercase
+// identifier followed by .transcript. CompileUsage takes each, index, batch,
+// live {input,output,turns}, final {when,usage,model,at}; batch, usage, model
+// and at accept a path or ordered fallback paths. Children and Usage only
+// receive details, so their guards and paths cannot rely on arguments.
 package toolview

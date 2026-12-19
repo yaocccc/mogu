@@ -1,11 +1,11 @@
 package plugin
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -18,7 +18,7 @@ const budget = 100 * time.Millisecond
 var (
 	errLua     = errors.New("Lua execution failed")
 	errCompile = errors.New("cannot compile plugin")
-	errSetup   = errors.New("setup failed")
+	errOnLoad  = errors.New("onLoad failed")
 )
 
 // maxArrayIndex caps gopher-lua's dense array part. Its default (2^26) pads
@@ -37,29 +37,27 @@ func init() { lua.MaxArrayIndex = maxArrayIndex }
 type vm struct {
 	id       string
 	L        *lua.LState
-	teardown *lua.LFunction
-	accounts []Account // fixed for each setup, command or event and its render
+	onUnload *lua.LFunction
+	mogu     *lua.LTable
 	config   *lua.LTable
 	state    pluginState
 	post     func(string, lua.LValue) bool // scoped to one authorized event callback
 
-	// Frozen at the end of setup, before publication to the manager.
-	registering   bool
-	commands      map[string]*lua.LFunction
-	snapshots     map[string]SnapshotSource // opt-in by command name
-	actions       map[string]*lua.LFunction // private callbacks, never slash commands
-	events        map[string]*lua.LFunction
-	payloads      map[string]bool
-	meta          Info // public metadata from the exact source this VM loaded
-	scriptHash    [sha256.Size]byte
-	groupHash     [sha256.Size]byte
-	renderers     [cardAreas][]renderer
-	place         *lua.LFunction
-	meters        *meterRenderer
-	wantsAccounts bool
-	backend       []BackendSubscription
-	toolViews     []ToolView
-	noToolViews   bool // plugins/config.json group sets "toolViews": false
+	// Frozen at the end of onLoad, before publication to the manager.
+	registering    bool
+	contextCommand string
+	commands       map[string]*lua.LFunction
+	snapshots      map[string]SnapshotSource // opt-in by command name
+	actions        map[string]*lua.LFunction // private callbacks, never slash commands
+	events         map[string]*lua.LFunction
+	payloads       map[string]bool
+	meta           Info // public metadata from the exact source this VM loaded
+	scriptHash     [sha256.Size]byte
+	groupHash      [sha256.Size]byte
+	renderers      [cardAreas][]renderer
+	toolViews      []ToolView
+	badToolView    bool
+	noToolViews    bool // plugins/config.json group sets "toolViews": false
 }
 
 func validEvent(name string) bool {
@@ -70,58 +68,43 @@ func validEvent(name string) bool {
 	return false
 }
 
-func load(dir, id string, accounts []Account, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
+func load(dir, id string, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
 	b, err := source(dir, id)
 	if err != nil {
 		return nil, snapshot{}, err
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	v := &vm{
-		id: id, L: L, accounts: accounts, state: pluginState{dir: dir, id: id},
+		id: id, L: L, state: pluginState{dir: dir, id: id},
 		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
 		snapshots: make(map[string]SnapshotSource), payloads: make(map[string]bool),
 		scriptHash: sha256.Sum256(b), groupHash: configHash(config),
 		noToolViews: config["toolViews"] == false,
 	}
 	var out snapshot
-	v.meta.metadata(b)
 	err = v.execute(context.Background(), func() error {
-		openLibraries(L)
-		chunk, err := L.Load(bytes.NewReader(b), id)
+		onLoad, err := v.readSpec(b)
 		if err != nil {
-			return errCompile
+			return err
 		}
-		if v.call(chunk, 1) != nil {
-			return errLua
-		}
-		spec, ok := L.Get(-1).(*lua.LTable)
-		if !ok || spec.RawGetString("id") != lua.LString(id) {
-			return errors.New("plugin ID mismatch")
-		}
-		// Older plugins may only advertise a version in the returned table.
-		if version, ok := spec.RawGetString("version").(lua.LString); ok && v.meta.Version == "" && validVersion.MatchString(string(version)) {
-			v.meta.Version = string(version)
-		}
-		setup, ok := spec.RawGetString("setup").(*lua.LFunction)
-		if !ok {
-			return errors.New("missing setup function")
-		}
-		if fn := spec.RawGetString("teardown"); fn != lua.LNil {
-			if v.teardown, ok = fn.(*lua.LFunction); !ok {
-				return errors.New("invalid teardown function")
-			}
-		}
+		openLibraries(L)
 		v.config, err = jsonTable(L, config)
 		if err != nil {
 			return errPluginConfig
 		}
-		v.registering = true
-		err = v.call(setup, 0, v.api(validateView))
-		v.registering = false
-		if err != nil {
-			return errSetup
+		v.mogu = v.api(validateView)
+		if onLoad != nil {
+			v.registering = true
+			err = v.call(onLoad, 0, v.mogu)
+			v.registering = false
+			if err != nil && v.badToolView {
+				return fmt.Errorf("%w: invalid tool declaration; tools.view, detail and row.open were removed; use tools.register with views and on.click, tools.usage and tools.transcript", errOnLoad)
+			}
+			if err != nil || v.contextCommand != "" && v.commands[v.contextCommand] == nil {
+				return errOnLoad
+			}
 		}
-		out, err = v.render()
+		out, err = v.render(snapshot{})
 		return err
 	})
 	if err != nil {
@@ -164,7 +147,6 @@ func (v *vm) execute(parent context.Context, fn func() error) (err error) {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer func() {
-		v.accounts = nil
 		v.state.writable = false
 		if recover() != nil {
 			err = errLua
@@ -186,13 +168,12 @@ func (v *vm) call(fn *lua.LFunction, n int, args ...lua.LValue) error {
 	return nil
 }
 
-func (v *vm) handle(j job, accounts []Account) (Result, snapshot, error) {
-	v.accounts = accounts
+func (v *vm) handle(j job, prev snapshot) (Result, snapshot, error) {
 	ctx := cmp.Or(j.ctx, context.Background())
 	var result Result
 	var out snapshot
 	err := v.execute(ctx, func() error {
-		v.state.writable = j.event != "" || j.name != ""
+		v.state.writable = true
 		if j.event != "" {
 			e := v.L.NewTable()
 			for k, value := range j.data {
@@ -202,18 +183,18 @@ func (v *vm) handle(j job, accounts []Account) (Result, snapshot, error) {
 			if v.callEvent(j, e) != nil {
 				return errLua
 			}
-		} else if j.name != "" {
+		} else {
 			fn := v.commands[j.name]
 			if j.private {
 				fn = v.actions[j.name]
 			}
-			if v.callCommand(fn, j, &result) != nil {
-				return errLua
+			if err := v.callCommand(fn, j, &result); err != nil {
+				return err
 			}
 		}
 		v.state.writable = false
 		var err error
-		out, err = v.render()
+		out, err = v.render(prev)
 		return err
 	})
 	if err != nil {
@@ -224,7 +205,7 @@ func (v *vm) handle(j job, accounts []Account) (Result, snapshot, error) {
 
 func (v *vm) shutdown() {
 	defer v.L.Close()
-	if v.teardown != nil {
-		_ = v.execute(context.Background(), func() error { return v.call(v.teardown, 0) })
+	if v.onUnload != nil {
+		_ = v.execute(context.Background(), func() error { return v.call(v.onUnload, 0, v.mogu) })
 	}
 }

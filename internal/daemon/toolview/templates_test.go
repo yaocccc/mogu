@@ -49,39 +49,32 @@ const workerView = `{
         {"kind":"line","when":{"path":".finishedAt","exists":true},"spans":{"elapsed":{"from":".startedAt","to":".finishedAt"}}},
         {"kind":"line","when":{"any":[{"path":"details.snapshotAt","exists":true},{"path":".status","eq":"running"}]},
           "spans":{"elapsed":{"from":".startedAt","to":"details.snapshotAt"}}}],
-      "open":{"subsession":{"ref":".transcript","index":".index","model":".modelId","active":{"path":".status","in":["queued","running","cancelling","retrying"]}}}
+      "key":".index","on":{"click":{"view":"task","label":"Inspect task"}}
     }}]
   },
-  "detail":[{"kind":"field","label":"Batch","value":{"path":"details.batchId","code":true}},
-    {"kind":"list","each":"details.tasks","row":{
-      "spans":[{"path":".status","map":{
-        "completed":{"text":"✓","tone":"success"},"running":{"text":"⋯","tone":"accent"},"queued":{"text":"○","tone":"muted"},
-        "failed":{"text":"✗","tone":"danger"},"blocked":{"text":"!","tone":"warning"},"cancelled":"■","cancelling":"⋯","retrying":"↻"}},
-        " ",{"first":[{"path":".title"},{"path":".objective"}]}],
-      "meta":[{"first":[{"path":".resolvedPreset"},{"path":".requestedPreset"},{"path":".preset"}],"italic":true},
-        "  ",{"path":".usage.turns","default":"–"},{"path":".usage.turns","map":{"1":" turn"},"default":" turns"},
-        "  ↑",{"path":".usage.lastInput","format":"tokens","default":"–"},
-        " ↓",{"path":".usage.output","format":"tokens","default":"–"},"  ",{"path":".usage.totalTokens","format":"tokens"}],
-      "open":{"subsession":{"ref":".transcript","index":".index","model":".modelId","active":{"path":".status","in":["queued","running"]}}},
-      "blocks":[
-        {"kind":"line","when":{"path":".finishedAt","exists":true},"spans":{"elapsed":{"from":".startedAt","to":".finishedAt"}}},
-        {"kind":"line","when":{"any":[{"path":"details.snapshotAt","exists":true},{"path":".status","eq":"running"}]},
-          "spans":{"elapsed":{"from":".startedAt","to":"details.snapshotAt"}}},
+  "views":{"task":{"each":"details.tasks","key":".index","title":{"first":[{"path":".title"},{"path":".objective"}]},
+    "blocks":[{"kind":"field","label":"Batch","value":{"path":"details.batchId","code":true}},
         {"kind":"markdown","value":{"path":".objective"}},
         {"kind":"section","when":{"path":".result.summary","exists":true},"title":"Result","collapsed":true,
           "blocks":[{"kind":"markdown","value":{"path":".result.summary"}},
             {"kind":"list","each":".result.summary","row":{"spans":{"path":"."}}}]}]
-    }}],
-  "subsession":{"rpc":"worker.transcript","intro":[{"kind":"markdown","value":{"path":".objective"}}]},
-  "usage":{"each":"details.tasks","batch":["details.batchId","details.originToolCallId"],"index":".index",
+  }}
+}`
+
+const workerTranscript = `{"driver":["pi"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
+ "each":"details.tasks","ref":".transcript","index":".index","model":".modelId","active":{"path":".status","in":["queued","running","cancelling","retrying"]},
+ "rpc":"worker.transcript","intro":[{"kind":"markdown","value":{"path":".objective"}}]}`
+
+const workerUsage = `{"driver":["pi","codex"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
+  "each":"details.tasks","batch":["details.batchId","details.originToolCallId"],"index":".index",
     "live":{"input":".usage.lastInput","output":".usage.output","turns":".usage.turns"},
     "final":{"when":{"path":".status","in":["completed","failed","blocked","cancelled"]},
       "usage":[".result.execution.usage",".usage"],"model":[".result.execution.actual_model_id",".modelId"],"at":[".finishedAt","details.finishedAt"]}}
-}`
+`
 
 const tasks = `{"kind":"worker-ui","status":"running","startedAt":1700000000000,"batchId":"batch","tasks":[
   {"index":7,"title":"Inspect","objective":"Read **contract**","status":"completed","modelId":"provider/small","preset":"research",
-   "startedAt":1700000000010,"finishedAt":1700000003200,"transcript": {"id":"a","version":1},
+   "startedAt":1700000000010,"finishedAt":1700000003200,"transcript": ` + descriptor + `,
    "usage":{"turns":2,"lastInput":700,"totalTokens":12400,"output":200},
    "result":{"summary":"All good","execution":{"actual_model_id":"provider/family/large","usage":{"turns":3,"input":1000,"cacheRead":123}}}},
   {"index":9,"objective":"Patch","status":"running","startedAt":1700000003300,"modelId":"provider/large","transcript":"invalid","usage":{"turns":1,"input":987,"output":-1}},
@@ -92,23 +85,23 @@ const stepsView = `{
  "when":{"all":[{"path":"details.plan","exists":true},{"any":[{"path":"details.task_status","eq":"active"},{"path":"arguments.reopen","eq":true},{"path":"arguments.plan","exists":true}]}]},
  "card":{"title":"Plan","blocks":[{"kind":"list","each":"details.plan","max_rows":2,"row":{
    "when":{"path":".status","ne":"deleted"},
-   "spans":[{"path":".status","map":{"completed":{"text":"✓","tone":"success"},"in_progress":{"text":"→","tone":"accent"}},"default":{"text":"·","tone":"muted"}}," ",{"path":".goal"}]}}]},
- "detail":[{"kind":"heading","when":{"path":"arguments.progress.verification","exists":true},"text":{"text":"Verification","underline":true}},
+   "spans":[{"path":".status","map":{"completed":{"text":"✓","tone":"success"},"in_progress":{"text":"→","tone":"accent"}},"default":{"text":"·","tone":"muted"}}," ",{"path":".goal"}] }},{"kind":"button","key":"plan","on":{"click":{"view":"all","label":"Plan"}}}]},
+ "views":{"all":{"title":"Plan","blocks":[{"kind":"heading","when":{"path":"arguments.progress.verification","exists":true},"text":{"text":"Verification","underline":true}},
    {"kind":"list","each":"arguments.progress.verification","row":{"spans":{"path":"."}}},
    {"kind":"list","each":"details.plan","row":{
      "when":{"path":".status","ne":"deleted"},
      "spans":[{"path":".status","map":{"completed":{"text":"✓","tone":"success"},"in_progress":{"text":"→","tone":"accent"}},"default":{"text":"·","tone":"muted"}}," ",{"path":".goal"}],
      "blocks":[{"kind":"field","label":"Status","value":{"path":".status","tone":"muted"}}]}},
-   {"kind":"output"}]
+   {"kind":"output"}]}}
 }`
 
 const searchView = `{
  "driver":["pi","codex"],"tool":"web_search",
- "card":{"title":["Results: ",{"path":"details.totalResults","bold":true}]},
- "detail":[{"kind":"field","label":"Search","value":{"path":"arguments.queries","format":"json"}},
+ "card":{"title":["Results: ",{"path":"details.totalResults","bold":true}],"blocks":[{"kind":"button","key":"search","on":{"click":{"view":"all","label":"Sources"}}}]},
+ "views":{"all":{"title":"Sources","blocks":[{"kind":"field","label":"Search","value":{"path":"arguments.queries","format":"json"}},
    {"kind":"section","title":"Sources","blocks":[{"kind":"list","each":"details.queryProviders","row":{
       "spans":{"path":".query"},"blocks":[{"kind":"list","each":".providers","row":{"spans":{"path":".","tone":"accent"}}}]}}]},
-   {"kind":"output","max_lines":2}]
+   {"kind":"output","max_lines":2}]}}
 }`
 
 func TestToolViewWorker(t *testing.T) {
@@ -118,8 +111,8 @@ func TestToolViewWorker(t *testing.T) {
 		t.Fatal(keys)
 	}
 	keys[0] = "pi:other"
-	r := toolview.New(tpl, compile(t, "plans", stepsView), compile(t, "sources", searchView))
-	item := view.Item{Role: "tool", ToolName: "functions.worker", Details: json.RawMessage(tasks)}
+	r := toolview.New(tpl, transcript(t, "reports", workerTranscript), compile(t, "plans", stepsView), compile(t, "sources", searchView))
+	item := view.Item{ID: "worker", Role: "tool", ToolName: "functions.worker", Details: json.RawMessage(tasks)}
 	d := r.Display("pi", item)
 	if d == nil || d.Plugin != "tools" || !d.Expanded || d.Title[1].Text != "1" || d.Title[3].Text != "3" || d.Timer.StartedAt != 1700000000000 || !d.Badge[0].Bold || d.Badge[0].Tone != "accent" {
 		t.Fatalf("header: %+v", d)
@@ -129,29 +122,32 @@ func TestToolViewWorker(t *testing.T) {
 	if list.Omitted != 1 || a.Timer.FinishedAt != 1700000003200 || a.Spans[0].Tone != "success" || !a.Meta[0].Italic || a.Meta[0].Text != "research" || a.Meta[len(a.Meta)-1].Text != "12.4k" || b.Timer.FinishedAt != 0 || b.Spans[2].Text != "Patch" {
 		t.Fatalf("rows: %+v", list)
 	}
-	if a.Open.Task != 7 || a.Open.Kind != "subsession" || a.Open.Intro != nil || d.Detail[1].Rows[0].Open.Intro[0].Text != "Read **contract**" || d.Detail[1].Rows[2].Open.Task != 2 {
-		t.Fatalf("open: %+v", a.Open)
+	blocks, o := inspect(t, r, "pi", item, a.Action)
+	second, other := inspect(t, r, "pi", item, b.Action)
+	if a.Open != nil || len(d.Detail) != 0 || o == nil || o.Task != 7 || o.Kind != "subsession" || o.Intro[0].Text != "Read **contract**" || other != nil {
+		t.Fatalf("open: %+v", o)
 	}
-	result := d.Detail[1].Rows[0].Blocks[1]
-	if !result.Collapsed || result.Label != "Result" || result.Blocks[0].Text != "All good" || !d.Detail[0].Spans[0].Code || len(d.Detail[1].Rows[1].Blocks) != 1 {
-		t.Fatalf("detail: %+v", d.Detail)
+	result := blocks[2]
+	if !result.Collapsed || result.Label != "Result" || result.Blocks[0].Text != "All good" || !blocks[0].Spans[0].Code || len(second) != 2 {
+		t.Fatalf("view: %+v", blocks)
 	}
 	wire, _ := json.Marshal(d)
 	if strings.Contains(string(wire), "transcript") || strings.Contains(string(wire), "version") {
 		t.Fatalf("private descriptor leaked: %s", wire)
 	}
 	rpc, ch := r.Children("pi", item.ToolName, item.Details)
-	if rpc != "worker.transcript" || len(ch) != 3 || ch[0].Index != 7 || ch[0].Active || ch[0].Model != "provider/small" || string(ch[0].Ref) != `{"id":"a","version":1}` || !ch[1].Active || string(ch[1].Ref) != `"invalid"` || ch[2].Index != 2 || ch[2].Ref != nil {
+	if rpc != "worker.transcript" || len(ch) != 2 || ch[0].Index != 7 || ch[0].Active || ch[0].Model != "provider/small" || string(ch[0].Ref) != descriptor || !ch[1].Active || string(ch[1].Ref) != `"invalid"` {
 		t.Fatalf("%q %+v", rpc, ch)
 	}
 	if rpc, ch := r.Children("codex", item.ToolName, item.Details); rpc != "" || len(ch) != 0 {
 		t.Fatalf("unexpected children: %q %+v", rpc, ch)
 	}
-	if c := r.Display("codex", item); c == nil || c.Blocks[0].Rows[0].Open != nil || c.Detail[1].Rows[1].Open != nil {
+	c := r.Display("codex", item)
+	if _, o := inspect(t, r, "codex", item, c.Blocks[0].Rows[0].Action); o != nil || c.Blocks[0].Rows[0].Open != nil {
 		t.Fatal("driver-specific opening")
 	}
 	item.ToolSummary = true
-	if small := r.Display("pi", item); small == nil || small.Detail != nil || small.Blocks[0].Rows[0].Open.Intro != nil {
+	if small := r.Display("pi", item); small == nil || small.Detail != nil || !reflect.DeepEqual(small.Blocks, d.Blocks) {
 		t.Fatal("summary included detail")
 	}
 	if string(item.Details) != tasks {
@@ -161,15 +157,17 @@ func TestToolViewWorker(t *testing.T) {
 
 func TestToolViewStepsAndSearch(t *testing.T) {
 	r := toolview.New(compile(t, "tools", workerView), compile(t, "plans", stepsView), compile(t, "sources", searchView))
-	plan := view.Item{ToolName: "functions.track_steps", Arguments: json.RawMessage(`{"progress":{"verification":["go test"]},"reopen":true}`), Details: json.RawMessage(`{"plan":[{"status":"deleted"},{"goal":"Read","status":"completed"},{"goal":"Patch","status":"next"},{"goal":"Test"}]}`)}
-	search := view.Item{ToolName: "web_search", Arguments: json.RawMessage(`{"queries":["中文", "api"]}`), Details: json.RawMessage(`{"totalResults":5,"queryProviders":[{"query":"中文","providers":["exa","other"]}]}`), Text: "result\nsummary\nmore"}
+	plan := view.Item{ID: "item", ToolName: "functions.track_steps", Arguments: json.RawMessage(`{"progress":{"verification":["go test"]},"reopen":true}`), Details: json.RawMessage(`{"plan":[{"status":"deleted"},{"goal":"Read","status":"completed"},{"goal":"Patch","status":"next"},{"goal":"Test"}]}`)}
+	search := view.Item{ID: "item", ToolName: "web_search", Arguments: json.RawMessage(`{"queries":["中文", "api"]}`), Details: json.RawMessage(`{"totalResults":5,"queryProviders":[{"query":"中文","providers":["exa","other"]}]}`), Text: "result\nsummary\nmore"}
 	for _, driver := range []string{"pi", "codex"} {
 		d := r.Display(driver, plan)
-		if d == nil || d.Plugin != "plans" || d.Blocks[0].Omitted != 1 || d.Blocks[0].Rows[0].Spans[0].Text != "✓" || d.Blocks[0].Rows[1].Spans[0].Tone != "muted" || !d.Detail[0].Spans[0].Underline || d.Detail[1].Rows[0].Spans[0].Text != "go test" {
+		detail, _ := inspect(t, r, driver, plan, d.Blocks[1].Action)
+		if d == nil || d.Plugin != "plans" || d.Blocks[0].Omitted != 1 || d.Blocks[0].Rows[0].Spans[0].Text != "✓" || d.Blocks[0].Rows[1].Spans[0].Tone != "muted" || !detail[0].Spans[0].Underline || detail[1].Rows[0].Spans[0].Text != "go test" {
 			t.Fatalf("plan: %+v", d)
 		}
 		d = r.Display(driver, search)
-		if d == nil || d.Title[1].Text != "5" || d.Detail[0].Spans[0].Text != `["中文","api"]` || d.Detail[1].Blocks[0].Rows[0].Blocks[0].Rows[1].Spans[0].Text != "other" || d.Detail[2].Text != "result\nsummary" || d.Detail[2].Omitted != 1 {
+		detail, _ = inspect(t, r, driver, search, d.Blocks[0].Action)
+		if d == nil || d.Title[1].Text != "5" || detail[0].Spans[0].Text != `["中文","api"]` || detail[1].Blocks[0].Rows[0].Blocks[0].Rows[1].Spans[0].Text != "other" || detail[2].Text != "result\nsummary" || detail[2].Omitted != 1 {
 			t.Fatalf("search: %+v", d)
 		}
 	}
@@ -195,7 +193,7 @@ func TestToolViewWorkerSnapshots(t *testing.T) {
 	  {"index":1,"title":"Verify inspector","objective":"Verify inspector objective","requestedPreset":"fast","status":"completed","startedAt":1001,"finishedAt":6000,
 	   "usage":{"input":15,"lastInput":800,"output":120,"turns":1},"result":{"status":"completed","summary":["WORKER_TASK_TWO_DONE"]}}]}`
 	r := toolview.New(compile(t, "tools", workerView))
-	item := view.Item{ToolName: "worker", Details: json.RawMessage(running)}
+	item := view.Item{ID: "item", ToolName: "worker", Details: json.RawMessage(running)}
 	d := r.Display("pi", item)
 	if d == nil || d.Timer == nil || d.Timer.FinishedAt != 3000 || len(d.Blocks) != 1 || len(d.Blocks[0].Rows) != 2 {
 		t.Fatalf("running: %+v", d)
@@ -210,7 +208,7 @@ func TestToolViewWorkerSnapshots(t *testing.T) {
 	d = r.Display("pi", item)
 	if d == nil || fixtureText(d.Title) != "Worker · 2/2" || fixtureText(d.Badge) != "Completed" || d.Badge[0].Tone != "success" ||
 		d.Timer == nil || d.Timer.StartedAt != 1000 || d.Timer.FinishedAt != 6000 ||
-		len(d.Blocks) != 1 || len(d.Blocks[0].Rows) != 2 || len(d.Detail) != 2 || len(d.Detail[1].Rows) != 2 {
+		len(d.Blocks) != 1 || len(d.Blocks[0].Rows) != 2 || len(d.Detail) != 0 {
 		t.Fatalf("completed: %+v", d)
 	}
 	for i, want := range []struct {
@@ -220,13 +218,12 @@ func TestToolViewWorkerSnapshots(t *testing.T) {
 		{"normal  3 turns  ↑3.0k ↓900", "WORKER_TASK_ONE_DONE", 5000},
 		{"fast  1 turn  ↑800 ↓120", "WORKER_TASK_TWO_DONE", 6000},
 	} {
-		row := d.Detail[1].Rows[i]
 		card := d.Blocks[0].Rows[i]
-		if card.Timer == nil || row.Timer == nil || card.Timer.FinishedAt != want.finishedAt || *row.Timer != *card.Timer ||
-			!reflect.DeepEqual(row.Meta, card.Meta) || fixtureText(row.Meta) != want.meta || len(row.Blocks) != 2 {
-			t.Fatalf("task %d: %+v / %+v", i, card, row)
+		blocks, _ := inspect(t, r, "pi", item, card.Action)
+		if card.Timer == nil || card.Timer.FinishedAt != want.finishedAt || fixtureText(card.Meta) != want.meta || len(blocks) != 3 {
+			t.Fatalf("task %d: %+v / %+v", i, card, blocks)
 		}
-		result := row.Blocks[1]
+		result := blocks[2]
 		if result.Label != "Result" || len(result.Blocks) != 1 || result.Blocks[0].Kind != "list" ||
 			len(result.Blocks[0].Rows) != 1 || fixtureText(result.Blocks[0].Rows[0].Spans) != want.summary {
 			t.Fatalf("task %d summary: %+v", i, result)
@@ -261,9 +258,11 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 	  {"id":"p2","goal":"Port the sidebar renderer and keep every geometry rule identical to the original implementation","status":"in_progress"},
 	  {"id":"p3","goal":"Verify with screenshots","status":"pending"}]}`)
 	r := toolview.New(compile(t, "plans", stepsView))
-	d := r.Display("pi", view.Item{ToolName: "track_steps", Arguments: plan, Details: plan, Text: "Plan updated"})
-	if d == nil || len(d.Blocks) != 1 || len(d.Blocks[0].Rows) != 2 || d.Blocks[0].Omitted != 1 ||
-		len(d.Detail) != 2 || len(d.Detail[0].Rows) != 3 || d.Detail[1].Kind != "output" || d.Detail[1].Text != "Plan updated" {
+	item := view.Item{ID: "i", ToolName: "track_steps", Arguments: plan, Details: plan, Text: "Plan updated"}
+	d := r.Display("pi", item)
+	detail, _ := inspect(t, r, "pi", item, d.Blocks[1].Action)
+	if d == nil || len(d.Blocks) != 2 || len(d.Blocks[0].Rows) != 2 || d.Blocks[0].Omitted != 1 ||
+		len(detail) != 2 || len(detail[0].Rows) != 3 || detail[1].Kind != "output" || detail[1].Text != "Plan updated" {
 		t.Fatalf("plan snapshot: %+v", d)
 	}
 	for i, want := range []struct{ text, status string }{
@@ -271,7 +270,7 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 		{"→ Port the sidebar renderer and keep every geometry rule identical to the original implementation", "in_progress"},
 		{"· Verify with screenshots", "pending"},
 	} {
-		row := d.Detail[0].Rows[i]
+		row := detail[0].Rows[i]
 		if fixtureText(row.Spans) != want.text || len(row.Blocks) != 1 || row.Blocks[0].Label != "Status" || fixtureText(row.Blocks[0].Spans) != want.status ||
 			i < 2 && !reflect.DeepEqual(row.Spans, d.Blocks[0].Rows[i].Spans) {
 			t.Fatalf("plan row %d: %+v", i, row)
@@ -280,7 +279,7 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 }
 
 func TestToolViewUsage(t *testing.T) {
-	r := toolview.New(compile(t, "tools", workerView))
+	r := toolview.New(usage(t, "tools", workerUsage))
 	live, final := r.Usage("pi", "a.worker", "call", json.RawMessage(tasks))
 	want := []toolview.Live{{ID: "batch:7", Input: 700, Output: 200, Turns: 2}, {ID: "batch:9", Turns: 1}, {ID: "batch:0"}}
 	if !reflect.DeepEqual(live, want) || len(final) != 1 || final[0].ID != "batch:7" || final[0].Turns != 3 || final[0].At != 1700000003200 || final[0].Model != "family/large" || string(final[0].Usage) != `{"turns":3,"input":1000,"cacheRead":123}` {

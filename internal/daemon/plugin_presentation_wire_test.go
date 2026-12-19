@@ -15,55 +15,61 @@ import (
 )
 
 func TestPluginPresentationOverWire(t *testing.T) {
-	f := extensionFixture(t, "ui", []byte(`return {id="ui",setup=function(m)
-		m.action("open",function(c) c:notify(c.args) end)
+	f := extensionFixture(t, "ui", []byte(`return {id="ui", description="Test", onLoad=function(m)
+		m.action("open",function(c)
+			c:notify(c.args)
+			c:open({kind="inspector",title="Details",blocks={{kind="text",text="View action"}}})
+		end)
 		m.sidebar.register("item",{title="Item",render=function()
-			return {markdown="**Task**",checklist=true,actions={
-				{spans={{text="Task",underline=true}},label="Done",checked=false,action="open",args="task",deleteAction="open"}
-			}}
+			return {{kind="list",rows={
+				{key="1",spans={{text="Task",underline=true}},checked=false,on={click={label="Done",action="open",args="task"}},
+				 actions={{icon="delete",label="Delete task",action="open",args="secret argument"}}}
+			}}}
 		end})
 		m.dashboard.register("item",{title="Item",render=function()
-			return {text="Launch",tone="accent",actions={{markdown="**Run**",label="Go",action="open",args="button"}}}
+			return {{kind="text",text="Launch",tone="accent"},
+				{kind="button",label="Go",markdown="**Run**",on={click={action="open",args="button"}}},
+				{kind="meter",label="Budget",percent=0,resetAt=12345,on={click={action="open",args="meter"}}}}
 		end})
-		m.dashboard.meters({title="Meters",variant="compact",popover="click",
-			render=function() return {{label="Quota",percent=20}} end,
-			details=function() return {
-				{label="Week",spans={{text="2",tone="success"}},tone="danger"},
-				{label="Day",markdown="**5**",tone="warning",resetAt=42}
-			} end})
-		m.command("panel",function(c) c:panel({title="Panel",tabs={{title="Tab",
-			blocks={{kind="heading",markdown="**Status**"},{kind="meter",text="Load",value=0.5,tone="muted"}},
-			items={{title="Item",detail={{kind="text",spans={{text="X",code=true},{text="Y",strike=true}}}}}}
-		}}}) end)
+		m.command("show",function(c)
+			c:open({kind="modal",title="Summary",blocks={{kind="tabs",tabs={{key="one",title="Tab",
+				blocks={{kind="heading",markdown="**Status**"},{kind="meter",label="Load",percent=50,tone="muted"},
+					{kind="list",rows={{text="Item",blocks={{kind="text",spans={{text="X",code=true},{text="Y",strike=true}}}}}}}}
+			}}}}})
+		end)
 	end}`))
 	w := f.connect(t)
-	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
+	raw := callResult[json.RawMessage](w, proto.MethodDaemonInfo, nil)
+	var info proto.DaemonInfo
+	require.NoError(t, json.Unmarshal(raw, &info))
+	for _, secret := range []string{`"args"`, `"open"`, "secret argument", `"handler"`} {
+		require.That(t, !strings.Contains(string(raw), secret), "leaked action data", secret)
+	}
 	require.That(t, len(info.PluginSidebar) == 1 && info.PluginFooter == nil)
 	card := info.PluginSidebar[0]
-	require.That(t, card.Checklist && card.Text == "Task" && card.Spans[0].Bold && len(card.Actions) == 1)
-	row := card.Actions[0]
-	require.That(t, row.Checked != nil && !*row.Checked && row.Text == "Task" && row.Spans[0].Underline && row.DeleteActionID != "")
+	require.That(t, slices.Contains(info.Features, proto.FeaturePluginBlocks) && !card.Checklist && card.Text == "☐ Task" && len(card.Actions) == 0 && len(card.Blocks) == 1)
+	row := card.Blocks[0].Rows[0]
+	require.That(t, row.Checked != nil && !*row.Checked && row.Key == "1" && row.Spans[0].Text == "Task" && row.Spans[0].Underline && row.Action.Label == "Done" && row.Actions[0].Icon == "delete" && row.Actions[0].ID != "")
 	dash := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	require.That(t, len(dash.PluginCards) == 1 && len(dash.PluginMeters) == 1)
+	require.That(t, len(dash.PluginCards) == 1 && len(dash.PluginMeters) == 0)
 	card = dash.PluginCards[0]
-	require.That(t, card.Text == "Launch" && card.Spans[0].Tone == "accent" && len(card.Actions) == 1)
-	row = card.Actions[0]
-	require.That(t, row.Text == "Run" && row.Spans[0].Bold && row.Checked == nil && row.Label == "Go")
-	result := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, proto.PluginActParams{CardID: card.ID, ActionID: row.ID})
-	require.That(t, result.Notify == "button")
-	group := dash.PluginMeters[0]
-	require.That(t, group.Variant == "compact" && group.Popover == "click" && len(group.Details) == 2)
-	detail := group.Details[1]
-	require.That(t, detail.Label == "Day" && detail.Value == "5" && detail.Spans[0].Bold && detail.Tone == "warning" && detail.ResetAt == 42)
-	detail = group.Details[0]
-	require.That(t, detail.Label == "Week" && detail.Value == "2" && detail.Spans[0].Tone == "success" && detail.Tone == "danger")
-	panel := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.panel"}).Panel
-	require.That(t, panel != nil && len(panel.Tabs) == 1)
-	tab := panel.Tabs[0]
-	require.That(t, len(tab.Blocks) == 2 && tab.Blocks[0].Text == "Status" && tab.Blocks[0].Spans[0].Bold &&
-		tab.Blocks[1].Text == "Load" && tab.Blocks[1].Spans[0].Tone == "muted" && tab.Blocks[1].Value == 0.5)
-	block := tab.Items[0].Detail[0]
-	require.That(t, block.Text == "XY" && slices.Equal(block.Spans, []view.PluginSpan{{Text: "X", Code: true}, {Text: "Y", Strike: true}}))
+	require.That(t, card.Text == "Launch\nRun\nBudget: 0%" && card.Blocks[0].Tone == "accent" && len(card.Actions) == 0)
+	button, meter := card.Blocks[1], card.Blocks[2]
+	require.That(t, button.Spans[0].Text == "Run" && button.Spans[0].Bold && button.Action.Label == "Go")
+	require.That(t, meter.Percent != nil && *meter.Percent == 0 && meter.ResetAt == 12345 && meter.Action.Label == "Budget")
+	for _, target := range []struct{ id, want string }{{button.Action.ID, "button"}, {meter.Action.ID, "meter"}, {row.Action.ID, "task"}} {
+		result := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, map[string]string{"cardId": card.ID, "actionId": target.id, "args": "forged", "command": "show"})
+		require.That(t, result.Notify == target.want+"\nDetails\nView action" && result.Panel == nil && result.Open == nil, result)
+		rich := callResult[proto.PluginRunResult](w, proto.MethodPluginsAct, proto.PluginActParams{CardID: card.ID, ActionID: target.id, Blocks: true})
+		require.That(t, rich.Notify == target.want && rich.Open != nil && rich.Open.Container == "inspector" && rich.Open.Blocks[0].Text == "View action", rich)
+	}
+	open := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "ui.show", Blocks: true}).Open
+	require.That(t, open != nil && open.Container == "modal" && len(open.Blocks) == 1 && len(open.Blocks[0].Tabs) == 1)
+	tab := open.Blocks[0].Tabs[0]
+	require.That(t, len(tab.Blocks) == 3 && tab.Blocks[0].Spans[0].Text == "Status" && tab.Blocks[0].Spans[0].Bold &&
+		tab.Blocks[1].Label == "Load" && tab.Blocks[1].Tone == "muted" && *tab.Blocks[1].Percent == 50)
+	block := tab.Blocks[2].Rows[0].Blocks[0]
+	require.That(t, slices.Equal(block.Spans, []view.PluginSpan{{Text: "X", Code: true}, {Text: "Y", Strike: true}}))
 }
 
 func TestPluginTodoActionsOverWire(t *testing.T) {
@@ -80,37 +86,57 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	}
 	sidebar := sidebarChanges(a)
 	dash := callResult[view.Dashboard](b, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	require.That(t, len(dash.PluginCards) == 1 && dash.PluginCards[0].Title == "TODO" && dash.PluginCards[0].Checklist && len(dash.PluginCards[0].Actions) == 0)
+	const emptyText = "No tasks. Add one with /todo <task>."
+	checkEmpty := func(d view.Dashboard) {
+		t.Helper()
+		require.That(t, len(d.PluginCards) == 1)
+		card := d.PluginCards[0]
+		require.That(t, card.Title == "TODO" && !card.Checklist && len(card.Actions) == 0)
+		require.That(t, card.Text == emptyText && len(card.Blocks) == 2, card)
+		hint, list := card.Blocks[0], card.Blocks[1]
+		require.That(t, hint.Kind == "text" && len(hint.Spans) == 3 && hint.Spans[1].Code && hint.Action == nil, hint)
+		require.That(t, list.Kind == "list" && len(list.Rows) == 0 && list.Action == nil, list)
+	}
+	checkEmpty(dash)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "deploy"}, nil)
 	item := sidebar()[0]
-	update, skip := nextDashboard(b, 0, func(d view.Dashboard) bool { return len(d.PluginCards) == 1 && len(d.PluginCards[0].Actions) == 1 })
+	update, skip := nextDashboard(b, 0, func(d view.Dashboard) bool {
+		return len(d.PluginCards) == 1 && len(d.PluginCards[0].Blocks) == 1 && len(d.PluginCards[0].Blocks[0].Rows) == 1
+	})
 	card := update.PluginCards[0]
-	require.That(t, item.Checklist && card.Checklist && len(item.Actions) == 1 && item.Actions[0].Text == "deploy" && card.Actions[0].Checked != nil && !*card.Actions[0].Checked && card.Text == "☐ deploy")
+	require.That(t, !item.Checklist && !card.Checklist && len(item.Actions) == 0 && len(card.Actions) == 0)
+	require.That(t, len(item.Blocks) == 1 && item.Blocks[0].Kind == "list" && len(item.Blocks[0].Rows) == 1 && item.Blocks[0].Rows[0].Spans[0].Text == "deploy")
+	task := card.Blocks[0].Rows[0]
+	require.That(t, card.Blocks[0].Kind == "list" && task.Checked != nil && !*task.Checked && card.Text == "☐ deploy")
 	data, _ := json.Marshal(card)
 	require.That(t, !strings.Contains(string(data), `"command"`) && !strings.Contains(string(data), `"args"`) &&
-		!strings.Contains(string(data), `"action"`) && !strings.Contains(string(data), `"remove"`) && strings.Contains(string(data), `"deleteActionId"`))
+		!strings.Contains(string(data), `"complete"`) && !strings.Contains(string(data), `"remove"`) && strings.Contains(string(data), `"icon":"delete"`))
 	button := func(c view.PluginCard, n int) proto.PluginActParams {
-		return proto.PluginActParams{CardID: c.ID, ActionID: c.Actions[n].ID}
+		return proto.PluginActParams{CardID: c.ID, ActionID: c.Blocks[0].Rows[n].Action.ID}
 	}
 	remove := func(c view.PluginCard, n int) proto.PluginActParams {
-		require.That(t, c.Actions[n].DeleteActionID != "" && c.Actions[n].DeleteActionID != c.Actions[n].ID)
-		return proto.PluginActParams{CardID: c.ID, ActionID: c.Actions[n].DeleteActionID}
+		row := c.Blocks[0].Rows[n]
+		require.That(t, len(row.Actions) == 1 && row.Actions[0].ID != "" && row.Actions[0].ID != row.Action.ID)
+		return proto.PluginActParams{CardID: c.ID, ActionID: row.Actions[0].ID}
 	}
 	r := callResult[proto.PluginRunResult](a, proto.MethodPluginsAct, button(item, 0))
 	require.That(t, r == (proto.PluginRunResult{}))
 	b.fails(proto.CodeBackend, proto.MethodPluginsAct, button(card, 0))
 	b.fails(proto.CodeBackend, proto.MethodPluginsAct, remove(card, 0))
 	finished := sidebar()[0]
-	require.That(t, finished.Text == "✓ deploy" && finished.Actions[0].Checked != nil && *finished.Actions[0].Checked && finished.Actions[0].CanUncheck)
+	task = finished.Blocks[0].Rows[0]
+	require.That(t, finished.Text == "✓ deploy" && task.Checked != nil && *task.Checked && task.Action.Label == "Mark incomplete")
+	require.That(t, task.Spans[0].Tone == "dim" && !task.Spans[0].Strike)
 	checked, skip := nextPluginCardText(b, skip, "✓ deploy")
 	done := checked.PluginCards[0]
-	require.That(t, done.Checklist && len(done.Actions) == 1 && *done.Actions[0].Checked && done.Actions[0].CanUncheck)
+	task = done.Blocks[0].Rows[0]
+	require.That(t, len(done.Blocks[0].Rows) == 1 && *task.Checked && task.Action.Label == "Mark incomplete" && task.Spans[0].Strike)
 	b.call(proto.MethodPluginsAct, button(done, 0), nil)
 	a.fails(proto.CodeBackend, proto.MethodPluginsAct, button(finished, 0))
 	reopened := sidebar()[0]
-	require.That(t, reopened.Text == "☐ deploy" && !*reopened.Actions[0].Checked && reopened.Actions[0].ID != item.Actions[0].ID)
+	require.That(t, reopened.Text == "☐ deploy" && !*reopened.Blocks[0].Rows[0].Checked && reopened.Blocks[0].Rows[0].Action.ID != item.Blocks[0].Rows[0].Action.ID)
 	open, skip := nextPluginCardText(b, skip, "☐ deploy")
-	require.That(t, !*open.PluginCards[0].Actions[0].Checked)
+	require.That(t, !*open.PluginCards[0].Blocks[0].Rows[0].Checked)
 	a.call(proto.MethodPluginsAct, button(reopened, 0), nil)
 	require.That(t, sidebar()[0].Text == "✓ deploy")
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "again"}, nil)
@@ -120,7 +146,7 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	a.fails(proto.CodeBackend, proto.MethodPluginsAct, button(item, 1))
 	a.fails(proto.CodeBackend, proto.MethodPluginsAct, remove(item, 1))
 	fresh := sidebar()[0]
-	require.That(t, fresh.Text == item.Text && fresh.Actions[1].ID != item.Actions[1].ID)
+	require.That(t, fresh.Text == item.Text && fresh.Blocks[0].Rows[1].Action.ID != item.Blocks[0].Rows[1].Action.ID)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo_clear", Args: "done"}, nil)
 	require.That(t, sidebar()[0].Text == "☐ again")
 	last, skip := nextPluginCardText(b, skip, "☐ again")
@@ -136,9 +162,9 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	require.That(t, len(sidebar()) == 0)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "clear me"}, nil)
 	require.That(t, sidebar()[0].Text == "☐ clear me")
+	_, skip = nextPluginCardText(b, skip, "☐ clear me")
 	b.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo_clear"}, nil)
 	require.That(t, len(sidebar()) == 0 && len(dashboardEvents(a)) == 0)
-	nextDashboard(b, skip, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Checklist && len(d.PluginCards[0].Actions) == 0
-	})
+	cleared, _ := nextPluginCardText(b, skip, emptyText)
+	checkEmpty(cleared)
 }

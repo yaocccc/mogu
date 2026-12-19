@@ -1,49 +1,83 @@
 <script setup lang="ts">
-import { onMounted, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { Methods, type PluginPanel } from '@/protocol/types'
-import { call } from '@/stores/connection'
+import { FeaturePluginBlocks, Methods, type PluginBinding, type PluginView } from '@/protocol/types'
+import { call, connection } from '@/stores/connection'
 import { daemon, pluginCommands } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
 import { activeTab, type Tab } from '@/stores/sessions'
+import { ui } from '@/stores/ui'
 import { Modal, Spinner } from '@/ui'
-import { panelDocument } from '../plugins/panel'
-import PluginPanelModal from '../plugins/PluginPanelModal.vue'
+import { restoreFocus, viewRequest } from '../plugins/views'
+import PluginViewShell from '../plugins/PluginViewShell.vue'
 
-const props = defineProps<{ tab: Tab; detail: string; percent?: number }>()
+const props = defineProps<{
+  tab: Tab; detail: string; percent?: number; scope: string; binding?: PluginBinding; trigger: HTMLElement
+}>()
 const emit = defineEmits<{ close: [] }>()
-const panel = shallowRef<PluginPanel>()
+const view = shallowRef<PluginView>()
 const loading = ref(false)
 const notice = ref('')
+const { tab, scope, trigger } = props
+const binding = props.binding && { ...props.binding }
+const layer = ui.layers.at(-1)?.id
+let disposed = false
+let handedOff = false
+onBeforeUnmount(() => {
+  disposed = true
+  if (!handedOff) restoreFocus(trigger)
+})
 
-// Never display a snapshot for a different session or daemon.
-watch([activeTab, () => bindingKey(props.tab), () => props.tab.logicalId], () => emit('close'), { flush: 'sync' })
+// Resolve only the published, fully-qualified command and echo its opaque
+// generation. The native usage dialog never goes through composer submission.
+function available() {
+  const live = daemon.info?.pluginBindings?.['header.ctx_stat']
+  return !!binding && typeof binding.command === 'string' && typeof binding.id === 'string' && !!binding.id.trim() &&
+    live?.id === binding.id && live.command === binding.command && pluginCommands.value.get(binding.command) === binding.command &&
+    daemon.info?.features?.includes(FeaturePluginBlocks) === true && connection.state === 'open' &&
+    tab.phase === 'ready' && !!tab.session && !!tab.snapshot
+}
+
+watch([activeTab, () => bindingKey(tab), () => tab.logicalId, () => connection.state, () => tab.phase],
+  () => emit('close'), { flush: 'sync' })
 
 onMounted(async () => {
-  const { tab } = props
-  const name = 'context.context'
-  if (activeTab.value !== tab || tab.phase !== 'ready' || !tab.session || !tab.snapshot ||
-      !daemon.info?.features?.includes('pluginPanelsV1') || !pluginCommands.value.has(name)) return
+  if (activeTab.value !== tab || bindingKey(tab) !== scope) return emit('close')
+  if (!layer || !binding || !available()) return
+  const request = viewRequest(available, trigger, layer)
   loading.value = true
+  const unavailable = t('Detailed context is unavailable.', '暂时无法获取上下文明细。')
+  // viewRequest permanently invalidates the reply on binding loss. Keep the
+  // native usage layer in place, but retire an already-open plugin document.
+  watch(available, () => {
+    if (view.value) return emit('close')
+    loading.value = false
+    notice.value = unavailable
+  }, { flush: 'sync', once: true })
   try {
-    // Request only the qualified Context panel. This is not a composer
-    // submission: never read, clear or replace the draft or its attachments.
     const result = await call(Methods.PluginsRun, {
-      name, args: '', session: tab.session, bindingEpoch: tab.snapshot.meta.bindingEpoch ?? 0,
+      name: binding.command, binding: binding.id, blocks: true, args: '',
+      session: tab.session, bindingEpoch: tab.snapshot!.meta.bindingEpoch ?? 0,
     })
-    if (result.panel) panel.value = panelDocument(result.panel)
-    notice.value = oneLine(result.notify)
+    if (disposed || !request.active()) return
+    if (!request.present({ open: result.open }, true, doc => { view.value = doc })) {
+      notice.value = oneLine(result.notify) || unavailable
+    } else if (!view.value) {
+      handedOff = true
+      emit('close')
+    }
   } catch {
-    notice.value = t('Detailed context is unavailable.', '暂时无法获取上下文明细。')
+    if (!disposed && request.active()) notice.value = unavailable
   } finally {
+    request.stop()
     loading.value = false
   }
 })
 </script>
 
 <template>
-  <PluginPanelModal v-if="panel" :panel="panel" @close="emit('close')" />
+  <PluginViewShell v-if="view" :view="view" @close="emit('close')" />
   <Modal v-else :title="t('Context', '上下文')" width="24rem" @close="emit('close')">
     <div class="space-y-3 text-ui" tabindex="-1" autofocus data-testid="header-ctx-detail">
       <p class="whitespace-pre-line font-mono tabular-nums">{{ detail }}</p>

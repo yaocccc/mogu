@@ -338,7 +338,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	if (m.workspace != nil || m.conn != nil) && slices.Contains(ws.info.Features, proto.FeaturePlugins) {
 		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
-		ctx.PluginActions = ctx.Connected && slices.Contains(ws.info.Features, proto.FeaturePluginActions)
+		ctx.PluginState = m.pluginState(true, ws.info.Features)
+		ctx.PluginTime = time.Now().Add(ws.skew)
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
 		if f := m.pluginFooter(); f != nil {
@@ -368,6 +369,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
 		ctx.HistoryStatus = append(ctx.HistoryStatus, e.status)
 	}
+	_, inner := m.sideContent()
+	ctx.LayoutPlugins(inner, h, m.opts.Theme)
 	layout := render.SidebarGeometry(h, ctx)
 	// Keep the keyboard selection visible and highlighted.
 	if m.sideFocus {
@@ -577,8 +580,9 @@ func (m *Model) sidebarView(w, h int) []string {
 	layout := render.SidebarGeometry(h, ctx)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
+	m.lay.sideTimer = ctx.PluginTimerVisible(layout.PluginOffset, layout.PluginCount)
 	start, _ := m.sideContent()
-	if ctx.PluginActions && m.side.pointerKnown && m.pluginPointerActive() {
+	if ctx.PluginState != nil && m.side.pointerKnown && m.pluginPointerActive() {
 		ctx.PluginHoverX, ctx.PluginHoverY = m.side.pointerX-start, m.side.pointerY
 	}
 	rows, buttons := render.SidebarRowsWithButtons(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)

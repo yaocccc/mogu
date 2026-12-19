@@ -18,7 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-const pluginExample = `return {id="example", setup=function(m)
+const pluginExample = `return {id="example", description="View status", onLoad=function(m)
   local last = "ready"
   m.on("turn.completed", function(e)
     for key in pairs(e) do assert(key=="event" or key=="backend" or key=="logicalId") end
@@ -29,8 +29,8 @@ const pluginExample = `return {id="example", setup=function(m)
     ctx:set_editor("draft "..ctx.args)
     last = "called"
   end)
-  m.dashboard.register("status", {title="Status", render=function() return last end})
-  m.sidebar.register("status", {title="Last event", render=function() return last end})
+  m.dashboard.register("status", {title="Status", render=function() return {{kind="text",text=last}} end})
+  m.sidebar.register("status", {title="Last event", render=function() return {{kind="text",text=last}} end})
 end}`
 
 func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
@@ -45,7 +45,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, slices.Contains(info.Features, proto.FeaturePlugins) && slices.Equal(info.PluginCommands, []string{"example.review"}), info)
 	first := subscribeDashboard(w)
-	require.That(t, reflect.DeepEqual(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready"}}), first)
+	require.That(t, reflect.DeepEqual(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready", Blocks: []view.DisplayBlock{{Kind: "text", Text: "ready"}}}}), first)
 	fs.waitStart(t)
 	sidebar := sidebarChanges(e.w)
 	m := openEdgePi(e)
@@ -54,7 +54,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	d, skip := nextPluginCardText(w, 0, want)
 	require.That(t, d.Revision > first.Revision && d.Loading, d)
 	items := sidebar()
-	require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want}}), items)
+	require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want, Blocks: []view.DisplayBlock{{Kind: "text", Text: want}}}}), items)
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review", Args: "x"})
 	require.That(t, r.Notify == want && r.Editor == "draft x", r)
 	next, _ := nextPluginCardText(w, skip, "called")
@@ -163,6 +163,18 @@ func pluginWireDir(t *testing.T) string {
 	return dir
 }
 
+func extensionFixture(t *testing.T, id string, script []byte) fixture {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), script, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(stringify(map[string][]string{"plugins": {id}})), 0600))
+	return setupWith(t, "", func(c *daemon.Config) {
+		c.StateDir, c.Plugins = dir, []string{id}
+	})
+}
+
 // No history source: the plugin alone supplies the dashboard and sidebar.
 func standalonePluginFixture(t *testing.T, dir, id string, code []byte) (fixture, string, string) {
 	t.Helper()
@@ -212,15 +224,15 @@ func pluginSidebarUpdates(w *wire) func() proto.PluginSidebar {
 }
 
 func TestPluginSidebarOverWire(t *testing.T) {
-	const source = `return {id="notes", setup=function(m)
+	const source = `return {id="notes", description="Test", onLoad=function(m)
   local text = "ready"
   m.command("set", function(ctx) text = ctx.args end)
-  m.sidebar.register("note", {title="Note", render=function() return text end})
+  m.sidebar.register("note", {title="Note", render=function() return text=="" and {} or {{kind="text",text=text}} end})
 end}`
 	f, path, config := standalonePluginFixture(t, pluginWireDir(t), "notes", []byte(source))
 	check := func(items []view.PluginCard, text string) {
 		t.Helper()
-		require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "notes.note", Title: "Note", Text: text}}), items)
+		require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "notes.note", Title: "Note", Text: text, Blocks: []view.DisplayBlock{{Kind: "text", Text: text}}}}), items)
 	}
 	info := func(w *wire) []view.PluginCard {
 		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginSidebar
@@ -279,64 +291,12 @@ end}`
 	require.That(t, len(nextB()) == 0 && len(info(b)) == 0, "stale sidebar after unload")
 }
 
-func TestPluginPlanOverWire(t *testing.T) {
-	const id = "place"
-	src := []byte(`local placement = "floating"
-return {id="place", setup=function(m)
-  m.plan.place(function() return placement end)
-  m.command("set", function(ctx) placement = ctx.args end)
-end}`)
-	f, _, config := standalonePluginFixture(t, pluginWireDir(t), id, src)
-	info := func(w *wire) string {
-		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PlanPlacement
-	}
-	// No session or Dashboard subscription. Check the entire payload,
-	// including the explicit empty placement on unload.
-	a, b := f.connect(t), f.connect(t)
-	require.That(t, info(a) == "floating" && info(b) == "floating", "missing initial placement")
-	seen := map[*wire]int{}
-	expect := func(w *wire, want string) {
-		t.Helper()
-		for {
-			if seen[w] == len(w.events) {
-				w.read()
-				continue
-			}
-			ev := w.events[seen[w]]
-			seen[w]++
-			require.That(t, ev.Event != proto.EventPluginSidebarChanged, "unexpected sidebar change")
-			if ev.Event == proto.EventPluginPlanChanged {
-				require.That(t, string(ev.Data) == `{"placement":"`+want+`"}`, string(ev.Data))
-				require.That(t, info(w) == want, "stale daemon.info")
-				return
-			}
-		}
-	}
-	set := func(value string) {
-		a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "place.set", Args: value}, nil)
-	}
-	set("sidebar")
-	expect(a, "sidebar")
-	expect(b, "sidebar")
-	set("sidebar") // No duplicate update.
-	set("floating")
-	c := f.connect(t)
-	if info(c) != "floating" {
-		seen[c] = len(c.events) // only events after the handshake count
-		expect(c, "floating")
-	}
-	expect(b, "floating")
-	require.NoError(t, os.WriteFile(config, []byte(`{}`), 0600))
-	require.NoError(t, f.s.Reload())
-	expect(b, "")
-}
-
 // Command local names may be Unicode; the wire still uses pluginID.command.
 func TestPluginUnicodeCommandOverWire(t *testing.T) {
 	dir := pluginWireDir(t)
 	path := filepath.Join(dir, "plugins", "todo.lua")
 	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, []byte(`return {id="todo", setup=function(m)
+	require.NoError(t, os.WriteFile(path, []byte(`return {id="todo", description="Test", onLoad=function(m)
   m.command("待办", function(ctx) ctx:notify("已记录"); ctx:set_editor("待办："..ctx.args) end)
 end}`), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir; c.Plugins = []string{"todo"} })

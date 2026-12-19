@@ -18,7 +18,9 @@ import (
 type DisplayPage struct {
 	Lines      []string
 	Targets    []Block
+	Buttons    []PluginButton
 	LiveSecond int64
+	LiveRows   []int // plugin row headers, including wrapped lines
 }
 
 // A card records only the first line of each loading row. Its offset includes
@@ -30,12 +32,15 @@ type loadingLayout struct {
 
 type displayLayout struct {
 	DisplayPage
-	theme  config.Theme
-	width  int
-	second int64
-	folds  map[string]bool
-	parent string
-	task   *Block // innermost open row; ordinary sublines inherit its action
+	theme     config.Theme
+	width     int
+	second    int64
+	folds     map[string]bool
+	state     *DisplayState
+	now       time.Time
+	parent    string
+	toolViews bool
+	task      *Block // innermost open row; ordinary sublines inherit its action
 	// compact puts leaf child-session rows of a card on one line.
 	compact bool
 	loading loadingLayout
@@ -44,12 +49,33 @@ type displayLayout struct {
 func liveTimer(t *view.DisplayTimer) bool { return t != nil && t.StartedAt > 0 && t.FinishedAt <= 0 }
 
 func blocksLive(blocks []view.DisplayBlock) bool {
+	return hasLiveRows(blocks, false)
+}
+
+// PluginBlocksLive is a pre-layout hint, including tabs. The rendered page
+// narrows this to rows actually shown after folding, selection and scrolling.
+func PluginBlocksLive(blocks []view.DisplayBlock) bool {
+	return hasLiveRows(blocks, true)
+}
+
+func TimerVisible(rows []int, top, height int) bool {
+	return slices.ContainsFunc(rows, func(y int) bool { return y >= top && y < top+height })
+}
+
+func hasLiveRows(blocks []view.DisplayBlock, tabs bool) bool {
 	for _, b := range blocks {
-		if blocksLive(b.Blocks) {
+		if tabs {
+			for _, tab := range b.Tabs {
+				if PluginBlocksLive(tab.Blocks) {
+					return true
+				}
+			}
+		}
+		if hasLiveRows(b.Blocks, tabs) {
 			return true
 		}
 		for _, r := range b.Rows {
-			if liveTimer(r.Timer) || blocksLive(r.Blocks) {
+			if liveTimer(r.Timer) || hasLiveRows(r.Blocks, tabs) {
 				return true
 			}
 		}
@@ -125,7 +151,7 @@ func (l *displayLayout) mark(start int) {
 func (l *displayLayout) addLines(depth int, heading bool, spans ...view.PluginSpan) {
 	// Clean the concatenation before wrapping: an escape can cross a span
 	// boundary. Apply only trusted style attributes, after row boundaries exist.
-	indent := strings.Repeat(" ", min(depth*2, max(0, l.width-4)))
+	indent := l.indent(depth)
 	text := spanText(spans)
 	rows := visualWrap(Clean(text), l.width-len(indent))
 	for _, row := range PluginInlineRows(text, spans, rows, l.theme, heading) {
@@ -190,7 +216,7 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	if !set {
 		expanded = opts.ExpandTools || !opts.earlierTool && d.Expanded
 	}
-	l := displayLayout{theme: th, width: width, second: opts.displaySecond, folds: opts.Expanded, parent: item.ID, compact: true}
+	l := displayLayout{theme: th, width: width, second: opts.displaySecond, folds: opts.Expanded, parent: item.ID, toolViews: opts.ToolViews, compact: true}
 	heading, name := l.heading(item)
 	marker := toolCallMarker(item, expanded, th)
 	text := spanText(heading)
@@ -232,24 +258,9 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	return append([]string{header}, body...), appendBlocks([]Block{root}, l.Targets, offset)
 }
 
-// DisplayDetail never delegates raw content to a specialized view. Raw is a
-// host action; templates cannot suppress it or select which arguments to show.
-func DisplayDetail(item view.Item, th config.Theme, width int, folds map[string]bool, raw bool) DisplayPage {
-	if item.Display == nil || !IsTool(item.Role) {
-		return DisplayPage{}
-	}
-	// Detail may be only a child index. Never expose it as a second
-	// inspector, even if a previous projection had the raw toggle on.
-	if item.Display.GenericDetail {
-		return DisplayPage{Lines: nativeToolRows(item, th, width)}
-	}
-	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds, parent: item.ID}
-	label := tr(th, "Show raw", "显示原始内容")
-	if raw {
-		label = tr(th, "Show view", "显示视图")
-	}
-	l.add(0, false, accent("↔ "+label))
-	l.Targets = append(l.Targets, Block{Role: "displayRaw", End: len(l.Lines)})
+// RawTool shows the unprojected fields regardless of the plugin's card.
+func RawTool(item view.Item, th config.Theme, width int) []string {
+	l := displayLayout{theme: th, width: width}
 	// Execution status belongs to the host, even on raw or empty projections.
 	status := tr(th, "Done", "完成")
 	switch {
@@ -261,25 +272,16 @@ func DisplayDetail(item view.Item, th config.Theme, width int, folds map[string]
 		status = tr(th, "No result (interrupted)", "没有结果（已中断）")
 	}
 	l.add(0, false, muted(displaySource(item)+" · "+status))
-	if raw {
-		for _, field := range []struct{ label, value string }{
-			{tr(th, "Arguments", "参数"), string(item.Arguments)},
-			{tr(th, "Output", "输出"), item.Text},
-			{tr(th, "Details", "详情"), string(item.Details)},
-		} {
-			l.add(0, true, accent(field.label))
-			l.add(0, false, view.PluginSpan{Text: field.value})
-		}
-	} else {
-		heading, _ := l.heading(item)
-		l.add(0, false, heading...)
-		blocks := item.Display.Detail
-		if len(blocks) == 0 {
-			blocks = item.Display.Blocks
-		}
-		l.blocks(blocks, 0, "detail:"+item.ID)
+
+	for _, field := range []struct{ label, value string }{
+		{tr(th, "Arguments", "参数"), string(item.Arguments)},
+		{tr(th, "Output", "输出"), item.Text},
+		{tr(th, "Details", "详情"), string(item.Details)},
+	} {
+		l.add(0, true, accent(field.label))
+		l.add(0, false, view.PluginSpan{Text: field.value})
 	}
-	return l.DisplayPage
+	return l.Lines
 }
 
 func DisplayIntro(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool) DisplayPage {
@@ -311,28 +313,140 @@ func DisplayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds
 	return l.DisplayPage
 }
 
+// Display shares the tool layout and adds local controls and leaf targets.
+// Containers that only allow reading need not dispatch published actions.
+func (s *DisplayState) Display(blocks []view.DisplayBlock, th config.Theme, width int, path string, compact bool, now time.Time) DisplayPage {
+	return s.display(blocks, th, width, path, compact, now, now.Unix())
+}
+
+// Card meters count down by daemon minute even when a row updates by second.
+func (s *DisplayState) display(blocks []view.DisplayBlock, th config.Theme, width int, path string, compact bool, meterTime time.Time, second int64) DisplayPage {
+	if width < 1 {
+		return DisplayPage{}
+	}
+	l := displayLayout{theme: th, width: width, second: second, now: meterTime, folds: s.Folds, state: s, compact: compact}
+	l.blocks(blocks, 0, path)
+	return l.DisplayPage
+}
+
+func displayKey(i int, key string) string {
+	if key != "" {
+		return strconv.Quote(key)
+	}
+	return strconv.Itoa(i)
+}
+
+// UniqueRowKeys excludes blank and ambiguous keys. Those rows can still
+// use their position locally, but never to identify another snapshot.
+func UniqueRowKeys(rows []view.DisplayRow) map[string]bool {
+	keys := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if strings.TrimSpace(r.Key) != "" {
+			_, seen := keys[r.Key]
+			keys[r.Key] = !seen
+		}
+	}
+	return keys
+}
+
+// StableControls visits declared local controls, including inside closed
+// sections. A positional row can only own state within this response.
+func StableControls(blocks []view.DisplayBlock, path string, visit func(path, tab string)) {
+	for i, b := range blocks {
+		id := path + "/" + displayKey(i, b.Key)
+		switch b.Kind {
+		case "section":
+			visit(id, "")
+			StableControls(b.Blocks, id, visit)
+		case "list":
+			keys := UniqueRowKeys(b.Rows)
+			for _, r := range b.Rows {
+				if !keys[r.Key] {
+					continue
+				}
+				row := id + "/" + strconv.Quote(r.Key)
+				if r.Collapsed && len(r.Blocks) != 0 {
+					visit(row, "")
+				}
+				StableControls(r.Blocks, row, visit)
+			}
+		case "tabs":
+			for j, tab := range b.Tabs {
+				key := displayKey(j, tab.Key)
+				visit(id, key)
+				StableControls(tab.Blocks, id+"/"+key, visit)
+			}
+		}
+	}
+}
+
 func (l *displayLayout) foldTarget(id string, start int, expanded bool) {
+	if l.state != nil {
+		l.target(start, PluginButton{Path: id, Fold: true, Expanded: expanded})
+		return
+	}
 	l.Targets = append(l.Targets, Block{ID: id, Role: "displaySection", InspectorParent: l.parent, Start: start, End: len(l.Lines), Foldable: true, Expanded: expanded})
 }
 
 func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path string) {
 	for i, b := range blocks {
-		id := path + "/" + strconv.Itoa(i)
+		id := path + "/" + displayKey(i, b.Key)
+		start := len(l.Lines)
 		switch b.Kind {
+		case "tabs":
+			l.tabs(b.Tabs, depth, id)
+		case "table":
+			indent := l.indent(depth)
+			for _, line := range DisplayTable(b.Table, l.width-len(indent), l.theme) {
+				l.Lines = append(l.Lines, indent+line)
+			}
+			l.leaf(start, id, b.Action)
+		case "meter":
+			if b.Percent != nil {
+				indent := l.indent(depth)
+				q := PluginMeters([]view.PluginMeter{{Label: b.Label, Percent: *b.Percent, Tone: b.Tone, ResetAt: b.ResetAt}}, l.now)
+				for _, line := range meterRows(q, l.width-len(indent), l.theme) {
+					l.Lines = append(l.Lines, indent+line)
+				}
+				l.leaf(start, id, b.Action)
+			}
+		case "button":
+			if l.parent != "" {
+				parent := l.task
+				l.task = l.toolTarget(id, b.Key, b.Action)
+				label := b.Label
+				if label == "" && b.Action != nil {
+					label = b.Action.Label
+				}
+				if l.task != nil {
+					label = "↗ " + label
+				}
+				l.add(depth, false, accent(label))
+				l.task = parent
+			} else {
+				l.button(depth, id, b.Action, b.Label, nil)
+			}
 		case "section":
 			expanded, set := l.folds[id]
 			if !set {
 				expanded = !b.Collapsed
 			}
-			start := len(l.Lines)
 			l.addLines(depth, true, accent(Variant(expanded, "⌄ ", "› ")+b.Label))
 			l.foldTarget(id, start, expanded)
 			if expanded {
 				l.blocks(b.Blocks, depth+1, id)
 			}
 		case "list":
+			var keys map[string]bool
+			if l.state != nil {
+				keys = UniqueRowKeys(b.Rows)
+			}
 			for j, r := range b.Rows {
-				l.row(r, depth, id+"/"+strconv.Itoa(j))
+				key := r.Key
+				if keys != nil && !keys[key] {
+					key = ""
+				}
+				l.row(r, depth, id+"/"+displayKey(j, key))
 			}
 		case "line", "text", "field", "heading", "code", "output", "markdown":
 			spans := b.Spans
@@ -346,6 +460,7 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 				spans = displayMarkdown(Clean(b.Text))
 			}
 			l.add(depth, b.Kind == "heading", spans...)
+			l.leaf(start, id, b.Action)
 		default:
 			continue
 		}
@@ -378,6 +493,9 @@ func singleLine(spans []view.PluginSpan, limit int) []view.PluginSpan {
 // rowMarker is the row's declared icon or the default task/bullet glyph. An
 // unstyled declared icon uses the accent tone like the default one.
 func rowMarker(marker []view.PluginSpan, open bool) []view.PluginSpan {
+	if spanText(marker) == "[loading]" {
+		return []view.PluginSpan{accent(loadingFrames[0])}
+	}
 	spans := singleLine(marker, 4)
 	if len(spans) == 0 {
 		return []view.PluginSpan{accent(Variant(open, "↗", "•"))}
@@ -392,7 +510,12 @@ func rowMarker(marker []view.PluginSpan, open bool) []view.PluginSpan {
 // DisplayFoldHeader lets a flat log use the same local target and header as
 // a plugin row while retaining its native body layout. No ID means no body.
 func DisplayFoldHeader(row view.DisplayRow, th config.Theme, width int, folds map[string]bool, id string) DisplayPage {
-	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
+	return DisplayFoldHeaderAt(row, th, width, folds, id, time.Now())
+}
+
+// DisplayFoldHeaderAt lets a plugin browser share its daemon clock with the preview.
+func DisplayFoldHeaderAt(row view.DisplayRow, th config.Theme, width int, folds map[string]bool, id string, now time.Time) DisplayPage {
+	l := displayLayout{theme: th, width: width, second: now.Unix(), folds: folds}
 	l.foldHeader(row, 0, id)
 	return l.DisplayPage
 }
@@ -419,7 +542,7 @@ func (l *displayLayout) foldHeader(row view.DisplayRow, depth int, id string) {
 	if expanded {
 		l.addLines(depth, false, spans...)
 	} else {
-		indent := strings.Repeat(" ", min(depth*2, max(0, l.width-4)))
+		indent := l.indent(depth)
 		width := l.width - len(indent)
 		title := paint(prefix, l.theme.Muted) + l.inlineLine(spans[1:])
 		if hint := l.inlineLine(row.Hint); hint != "" && ansi.StringWidth(title)+2 < width {
@@ -427,35 +550,58 @@ func (l *displayLayout) foldHeader(row view.DisplayRow, depth int, id string) {
 		}
 		l.Lines = append(l.Lines, indent+fit(title, width))
 	}
+	l.markLive(row.Timer, start)
 	if id != "" {
 		l.foldTarget(id, start, expanded)
 	}
 }
 
+// Track the header only, not the body of an expanded row. Its timer
+// may wrap below the title and remain visible after scrolling.
+func (l *displayLayout) markLive(t *view.DisplayTimer, start int) {
+	if l.state != nil && liveTimer(t) {
+		for i := start; i < len(l.Lines); i++ {
+			l.LiveRows = append(l.LiveRows, i)
+		}
+	}
+}
+
 func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
+	if l.state != nil && (!row.Collapsed || len(row.Blocks) == 0) && (row.Checked != nil || row.Action != nil) {
+		l.actionRow(row, depth, id)
+		return
+	}
 	if row.Collapsed {
+		// The title discloses the body. A published checkbox belongs to
+		// the separate primary button, never to the disclosure target.
+		primary := l.state != nil && validAction(row.Action)
+		if row.Checked != nil && !primary {
+			row.Spans = append([]view.PluginSpan{muted(Variant(*row.Checked, "✓ ", "☐ "))}, row.Spans...)
+		}
 		l.foldHeader(row, depth, Variant(len(row.Blocks) != 0, id, ""))
+		if l.state != nil {
+			if primary {
+				l.button(depth+1, id, row.Action, "", row.Checked)
+			}
+			l.secondary(row, depth, id)
+		}
 		if len(row.Blocks) != 0 && l.folds[id] {
 			l.blocks(row.Blocks, depth+1, id)
 		}
 		return
 	}
 	parent := l.task
-	open := row.Open != nil && row.Open.Kind == "subsession" && row.Open.Task >= 0 && l.parent != ""
-	if open {
-		l.task = &Block{ID: id, Role: "subsession", InspectorParent: l.parent, InspectorTask: "subsession:" + strconv.Itoa(row.Open.Task), Expanded: true}
+	if row.Action != nil {
+		l.task = l.toolTarget(id, row.Key, row.Action)
 	}
+	open := row.Action != nil && l.task != nil
 	// Prepare the same parts for compact and wrapped rows without modifying
 	// the published slices. Only marker/hint rows opt into the new spacing.
 	rich := len(row.Marker)+len(row.Hint) > 0
-	if spanText(row.Marker) == "[loading]" {
-		row.Marker = []view.PluginSpan{accent(loadingFrames[0])}
-		if doc := l.loading.doc; doc != nil {
-			doc.loadingRows = append(doc.loadingRows, l.loading.offset+len(l.Lines))
-		}
-	} else {
-		row.Marker = rowMarker(row.Marker, open)
+	if doc := l.loading.doc; doc != nil && spanText(row.Marker) == "[loading]" {
+		doc.loadingRows = append(doc.loadingRows, l.loading.offset+len(l.Lines))
 	}
+	row.Marker = rowMarker(row.Marker, open)
 	row.Hint = singleLine(row.Hint, 0)
 	row.Meta = appendTimer(slices.Clip(row.Meta), l.timer(row.Timer), rich)
 	if open && l.compact && len(row.Blocks) == 0 {
@@ -474,7 +620,12 @@ func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
 			spans = append(spans, muted("  "))
 			spans = append(spans, row.Meta...)
 		}
+		start := len(l.Lines)
 		l.add(depth, false, spans...)
+		l.markLive(row.Timer, start)
+		if l.state != nil {
+			l.secondary(row, depth, id)
+		}
 		l.blocks(row.Blocks, depth+1, id)
 	}
 	l.task = parent
@@ -502,7 +653,7 @@ func fitTidy(s string, width int) string {
 // Compact leaf tasks share a right edge. Keep the legacy half-row title
 // budget; marker/hint rows reserve the status before spending space on hint.
 func (l *displayLayout) compactRow(depth int, row view.DisplayRow, rich bool) {
-	indent := strings.Repeat(" ", min(depth*2, max(0, l.width-4)))
+	indent := l.indent(depth)
 	width := l.width - len(indent)
 	marker := l.inlineLine(row.Marker) + " "
 	title, hint := l.inlineLine(row.Spans), l.inlineLine(row.Hint)
@@ -549,52 +700,9 @@ func (l *displayLayout) compactRow(depth int, row view.DisplayRow, rich bool) {
 	l.mark(start)
 }
 
-// DisplayChild resolves only declared read-only rows. A task index is not a
-// recording path or an RPC method. Re-resolve when a summary becomes full.
-func DisplayChild(d *view.ToolDisplay, key string) *view.DisplayOpen {
-	open, _ := DisplayChildTitle(d, key)
-	return open
-}
-
-// DisplayChildTitle also returns the child row's label for the pane title.
-func DisplayChildTitle(d *view.ToolDisplay, key string) (*view.DisplayOpen, string) {
-	row, title := DisplayChildRow(d, key)
-	if row == nil {
-		return nil, ""
-	}
-	return row.Open, title
-}
-
-// DisplayChildRow prefers the full declaration, even when the card has an
-// action for the same task. Only the detail row may carry its introduction.
-func DisplayChildRow(d *view.ToolDisplay, key string) (*view.DisplayRow, string) {
-	if d == nil {
-		return nil, ""
-	}
-	var find func([]view.DisplayBlock) *view.DisplayRow
-	find = func(blocks []view.DisplayBlock) *view.DisplayRow {
-		for _, b := range blocks {
-			for i := range b.Rows {
-				r := &b.Rows[i]
-				if o := r.Open; o != nil && o.Kind == "subsession" && o.Task >= 0 && key == "subsession:"+strconv.Itoa(o.Task) {
-					return r
-				}
-				if o := find(r.Blocks); o != nil {
-					return o
-				}
-			}
-			if o := find(b.Blocks); o != nil {
-				return o
-			}
-		}
+func (l *displayLayout) toolTarget(id, key string, a *view.DisplayAction) *Block {
+	if !l.toolViews || l.parent == "" || strings.TrimSpace(key) == "" || a == nil || strings.TrimSpace(a.ID) == "" {
 		return nil
 	}
-	row := find(d.Detail)
-	if row == nil {
-		row = find(d.Blocks)
-	}
-	if row == nil {
-		return nil, ""
-	}
-	return row, oneLine(spanText(row.Spans))
+	return &Block{ID: id, Role: "toolView", InspectorParent: l.parent, InspectorTask: key, InspectorTarget: a.ID, Expanded: true}
 }

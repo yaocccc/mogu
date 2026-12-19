@@ -78,13 +78,12 @@ func (s *Server) reload() (proto.ReloadResult, error) {
 	return result, nil
 }
 
-// Keep the daemon-wide views and subscriptions in sync after both bulk
+// Keep the daemon-wide views and session projections in sync after both bulk
 // reloads and single-plugin updates. The manager wakes the card watcher.
 func (s *Server) pluginsUpdated() []string {
 	active := s.plugins.manager.IDs()
 	s.plugins.enabled.Store(len(active) != 0)
-	s.refreshBackendSubscriptions()
-	s.refreshPluginSubscriptions()
+	s.wakeToolProjections()
 	s.publishPluginRegistry()
 	return active
 }

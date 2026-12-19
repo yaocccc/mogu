@@ -177,8 +177,18 @@ func (m *Model) dashboardMeterTick() tea.Cmd {
 			return tick(now)
 		}
 	}
-	if d.data != nil && len(d.data.PluginMeters) != 0 && m.dashboardVisible() {
+	if m.lay.sideW > 0 {
+		ws := m.sidebarScope()
+		now := time.Now().Add(ws.skew)
+		if slices.Contains(ws.info.Features, proto.FeaturePluginBlocks) && cardsCounting(m.visibleSidebarCards(ws.info.PluginSidebar), now) {
+			return tick(now)
+		}
+	}
+	if d.data != nil && m.dashboardVisible() {
 		now := time.Now().Add(m.skew)
+		if slices.Contains(m.info.Features, proto.FeaturePluginBlocks) && cardsCounting(m.dashboardCards(d.data.PluginCards), now) {
+			return tick(now)
+		}
 		for _, card := range m.visiblePluginMeters(d.data.PluginMeters) {
 			var details []view.PluginFooterDetail
 			if r := h.target.meter; h.shown && r != nil && r.Card.ID == card.ID {
@@ -190,6 +200,30 @@ func (m *Model) dashboardMeterTick() tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func cardsCounting(cards []view.PluginCard, now time.Time) bool {
+	minute := now.Truncate(time.Minute).UnixMilli()
+	var counting func([]view.DisplayBlock) bool
+	counting = func(blocks []view.DisplayBlock) bool {
+		for _, b := range blocks {
+			if b.Kind == "meter" && b.ResetAt > minute || counting(b.Blocks) {
+				return true
+			}
+			for _, r := range b.Rows {
+				if counting(r.Blocks) {
+					return true
+				}
+			}
+			for _, tab := range b.Tabs {
+				if counting(tab.Blocks) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(cards, func(c view.PluginCard) bool { return counting(c.Blocks) })
 }
 
 type worktreeHint struct {
@@ -286,9 +320,7 @@ func (m *Model) dashboardForget() {
 	m.dash.gitCwd, m.dash.git, m.dash.gitReady = "", nil, false
 }
 
-// dashboardModel maps the client's state to render data. Times are only
-// read at day (heading) and minute (meter countdown) resolution so an
-// unchanged dashboard keeps its laid-out document.
+// dashboardModel maps the client's state to render data.
 func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	key := func(action, preferred, fallback string) string {
 		s := m.compactKey(action, preferred)
@@ -318,10 +350,11 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	var window *render.ActivityWindow
 	if data != nil {
 		d.PluginCards = m.dashboardCards(data.PluginCards)
-		d.PluginActions = connected && slices.Contains(m.info.Features, proto.FeaturePluginActions)
-		if meters := m.visiblePluginMeters(data.PluginMeters); len(meters) != 0 {
-			d.PluginMeters = meters
-			d.MeterTime = time.Now().Add(m.skew).Truncate(time.Minute)
+		d.PluginState = m.pluginState(false, m.info.Features)
+		d.PluginMeters = m.visiblePluginMeters(data.PluginMeters)
+		if len(d.PluginMeters) > 0 || d.PluginState != nil && len(d.PluginCards) > 0 {
+			d.PluginTime = time.Now().Add(m.skew).Truncate(time.Second)
+			d.MeterTime = d.PluginTime.Truncate(time.Minute)
 		}
 		if w, ok := render.WireActivityWindow(data.Window); ok {
 			window = &w
@@ -352,6 +385,10 @@ func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
 	model := m.dashboardModel(t)
 	k := dashKey{w: w, h: h, theme: m.opts.ThemeName}
 	d := &m.dash
+	// Only documents containing a live row depend on the daemon second.
+	if len(d.doc.LiveRows) == 0 {
+		d.model.PluginTime = model.PluginTime
+	}
 	if !d.built || d.docTab != t.id || d.key != k || !reflect.DeepEqual(d.model, model) {
 		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, m.opts.Theme), t.id, k, model, true
 	}
@@ -368,6 +405,7 @@ func (m *Model) dashboardRows(t *tab, w, h int) []string {
 	doc := m.dashboardDoc(t, w, h)
 	t.dashOffset = max(0, min(t.dashOffset, doc.LineCount()-h))
 	end := min(doc.LineCount(), t.dashOffset+h)
+	m.lay.pluginTimer = render.TimerVisible(doc.LiveRows, t.dashOffset, h)
 	rows := slices.Clone(doc.Rows[min(t.dashOffset, end):end])
 	for _, btn := range doc.Buttons {
 		if btn.Y >= t.dashOffset && btn.Y < end {

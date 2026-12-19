@@ -9,13 +9,14 @@ import (
 const maxToolViews = 16
 
 // ToolView is an immutable host-validated declaration. The VM only needs
-// its public driver:tool keys and RPC method, never the evaluator or tool data.
+// its kind, public driver:tool keys and RPC method, never the evaluator or tool data.
 type ToolView interface {
+	Kind() string
 	Keys() []string
 	SubsessionRPC() string
 }
 
-type ToolViewValidator func(id string, raw []byte) (ToolView, error)
+type ToolViewValidator func(id, kind string, raw []byte) (ToolView, error)
 
 // SetToolViewHost binds the compiler and registry before the first load.
 // publish runs under the registry lock and must not call back into Manager.
@@ -23,7 +24,7 @@ func (m *Manager) SetToolViewHost(validate ToolViewValidator, publish func([]Too
 	m.validateView, m.publishViews = validate, publish
 }
 
-func (v *vm) registerToolView(validate ToolViewValidator) lua.LGFunction {
+func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFunction {
 	return func(L *lua.LState) int {
 		if !v.registering || validate == nil || L.GetTop() != 1 || len(v.toolViews) >= maxToolViews {
 			L.RaiseError("invalid tool view registration")
@@ -38,15 +39,27 @@ func (v *vm) registerToolView(validate ToolViewValidator) lua.LGFunction {
 		if err != nil {
 			L.RaiseError("invalid tool view table")
 		}
-		view, err := validate(v.id, raw)
-		if err != nil || view == nil {
+		view, err := validate(v.id, kind, raw)
+		if err != nil || view == nil || view.Kind() != kind {
+			// Give static migration guidance without exposing compiler or Lua data.
+			v.badToolView = true
 			L.RaiseError("invalid tool view")
 		}
-		for _, key := range view.Keys() {
-			if slices.Contains(v.meta.ToolViews, key) {
-				L.RaiseError("duplicate tool view")
+		keys := view.Keys()
+		for _, prev := range v.toolViews {
+			if prev.Kind() != kind {
+				continue
 			}
-			v.meta.ToolViews = append(v.meta.ToolViews, key)
+			for _, key := range prev.Keys() {
+				if slices.Contains(keys, key) {
+					L.RaiseError("duplicate tool view")
+				}
+			}
+		}
+		for _, key := range keys {
+			if !slices.Contains(v.meta.ToolViews, key) {
+				v.meta.ToolViews = append(v.meta.ToolViews, key)
+			}
 		}
 		if rpc := view.SubsessionRPC(); rpc != "" && !slices.Contains(v.meta.ToolViewRPCs, rpc) {
 			v.meta.ToolViewRPCs = append(v.meta.ToolViewRPCs, rpc)

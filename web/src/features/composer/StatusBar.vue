@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { workingParts } from '@/lib/working'
-import { daemonNow } from '@/stores/daemon'
+import { daemon, daemonNow } from '@/stores/daemon'
 import { useClock } from '@/ui/timing'
 import type { Tab } from '@/stores/sessions'
 import { tabMeta } from '@/stores/sessions'
@@ -11,6 +11,7 @@ import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { openLayer, ui } from '@/stores/ui'
 import { Icon, Region, Tooltip } from '@/ui'
+import { bindingKey } from '@/stores/routes'
 import ContextDialog from './ContextDialog.vue'
 import { contextLevel, gitChanges, withLines } from './status'
 import { gitLinesKey, useGitLines } from './useGitLines'
@@ -39,9 +40,12 @@ const ctx = computed(() => {
     detail: t('Context', '上下文') + (pct ? ' ' + pct : '') + '\n' + counts,
   }
 })
-function openContext() {
+function openContext(event: MouseEvent) {
   if (!props.tab || !ctx.value || ui.layers.length) return
-  openLayer(ContextDialog, { tab: props.tab, detail: ctx.value.detail, percent: ctx.value.value })
+  openLayer(ContextDialog, {
+    tab: props.tab, detail: ctx.value.detail, percent: ctx.value.value, trigger: event.currentTarget,
+    scope: bindingKey(props.tab), binding: daemon.info?.pluginBindings?.['header.ctx_stat'],
+  })
 }
 const now = useClock(1000, daemonNow, () => !!props.inline && !!meta.value?.working?.active)
 const run = computed(() => {

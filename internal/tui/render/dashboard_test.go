@@ -342,7 +342,7 @@ func TestDashboardKeycapLabels(t *testing.T) {
 		{"meter", func(w int) []string { return meterRows(quotas, w, theme) }},
 		{"compact", func(w int) []string { return compactMeterRows(quotas, w, theme) }},
 		{"action", func(w int) []string {
-			rows, _ := pluginActionRows("card", view.PluginAction{ID: "open", Label: "Open", Text: label}, w, theme, true)
+			rows, _ := pluginActionRows("card", view.DisplayRow{Action: &view.DisplayAction{ID: "open", Label: "Open"}, Spans: []view.PluginSpan{{Text: label}}}, w, theme, true)
 			return rows
 		}},
 		{"welcome", func(w int) []string { return (Dashboard{Welcome: &label}).Document(w, 24, theme).Rows }},

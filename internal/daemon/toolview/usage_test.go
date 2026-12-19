@@ -10,10 +10,10 @@ import (
 )
 
 func TestUsageCounterBounds(t *testing.T) {
-	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"audit","card":{"title":"Audit"},
-		"usage":{"each":"details.rows","index":".id",
+	r := toolview.New(usage(t, "tools", `{"driver":["pi"],"tool":"audit",
+		"each":"details.rows","index":".id",
 		"live":{"input":".input","output":".output","turns":".turns"},
-		"final":{"when":{"path":".stats","exists":true},"usage":".stats"}}}`))
+		"final":{"when":{"path":".stats","exists":true},"usage":".stats"}}`))
 	rows := `{"rows":[
 		{"id":0,"input":1000000000,"output":1000000000,"turns":1000000,"stats":{"turns":1000000,"cacheRead":1000000000}},
 		{"id":1,"input":1000000001,"output":1e308,"turns":1000001,"stats":{"output":1000000001}},
@@ -34,10 +34,10 @@ func TestUsageCounterBounds(t *testing.T) {
 func TestUsageProjectionBudget(t *testing.T) {
 	// A single root object can be referenced from every row. Charge the
 	// projection, not just the small source document or the distinct values.
-	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"audit","card":{"title":"Audit"},
-		"usage":{"each":"details.rows","index":".",
+	r := toolview.New(usage(t, "tools", `{"driver":["pi"],"tool":"audit",
+		"each":"details.rows","index":".",
 		"live":{"input":"details.input","output":"details.output","turns":"details.turns"},
-		"final":{"when":{"path":"details.stats","exists":true},"usage":"details.stats","model":"details.model"}}}`))
+		"final":{"when":{"path":"details.stats","exists":true},"usage":"details.stats","model":"details.model"}}`))
 	for _, tc := range []struct {
 		name, call, model, extra string
 		rows                     int

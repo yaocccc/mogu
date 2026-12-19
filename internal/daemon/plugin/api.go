@@ -17,10 +17,8 @@ const (
 
 // All contributions are rendered and published together under one budget.
 type snapshot struct {
-	cards     [cardAreas][]Card
-	meters    []MeterCard
-	placement string
-	backend   []BackendSubscription
+	cards    [cardAreas][]Card
+	bindings map[actionKey]string
 }
 
 type renderer struct {
@@ -45,22 +43,20 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	api := L.NewTable()
 	api.RawSetString("dashboard", v.cardAPI(dashboard))
 	api.RawSetString("sidebar", v.cardAPI(sidebar))
-	api.RawSetString("accounts", v.accountsAPI())
-	backend := L.NewTable()
-	backend.RawSetString("subscribe", L.NewFunction(v.subscribeBackend))
-	api.RawSetString("backend", backend)
 	tools := L.NewTable()
-	tools.RawSetString("view", L.NewFunction(v.registerToolView(validateView)))
-	api.RawSetString("tools", tools)
-	plan := L.NewTable()
-	plan.RawSetString("place", L.NewFunction(func(L *lua.LState) int {
-		if !v.registering || v.place != nil || L.GetTop() != 1 {
-			L.RaiseError("invalid plan placement registration")
+	tools.RawSetString("register", L.NewFunction(v.registerToolView("card", validateView)))
+	tools.RawSetString("usage", L.NewFunction(v.registerToolView("usage", validateView)))
+	tools.RawSetString("transcript", L.NewFunction(v.registerToolView("transcript", validateView)))
+	// As with ctx:panel, removed methods stay nil for capability checks.
+	meta := L.NewTable()
+	meta.RawSetString("__index", L.NewFunction(func(L *lua.LState) int {
+		if L.Get(2) == lua.LString("view") {
+			v.badToolView = true
 		}
-		v.place = L.CheckFunction(1)
 		return 0
 	}))
-	api.RawSetString("plan", plan)
+	L.SetMetatable(tools, meta)
+	api.RawSetString("tools", tools)
 	api.RawSetString("on", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		if !validEvent(name) {
@@ -89,6 +85,7 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	http := L.NewTable()
 	http.RawSetString("post", L.NewFunction(v.httpPost))
 	api.RawSetString("http", http)
+	api.RawSetString("bind", L.NewFunction(v.registerBinding))
 	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands, v.snapshots)))
 	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions, nil)))
 	return api
@@ -132,8 +129,6 @@ func (v *vm) cardAPI(area int) *lua.LTable {
 	maxCards, maxTitle := 8, 128
 	if area == sidebar {
 		maxCards, maxTitle = 2, 64
-	} else {
-		api.RawSetString("meters", L.NewFunction(v.registerMeters))
 	}
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
@@ -183,9 +178,6 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	}
 	setter("notify", 1024)
 	setter("set_editor", 8192)
-	if j.actionID != "" {
-		return v.call(fn, 0, ctx)
-	}
 	if j.snapshot != nil {
 		data, err := jsonTable(L, j.snapshot)
 		if err != nil {
@@ -196,65 +188,52 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	} else if j.unavailable != "" {
 		ctx.RawSetString("unavailable", lua.LString(j.unavailable))
 	}
-	ctx.RawSetString("panel", L.NewFunction(func(L *lua.LState) int {
-		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx {
-			L.RaiseError("invalid panel call")
+	var invalid error
+	ctx.RawSetString("open", L.NewFunction(func(L *lua.LState) int {
+		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx || result.Open != "" {
+			L.RaiseError("invalid open call")
 		}
-		b, err := encodePanel(L.Get(2))
-		if err != nil || len(b) == 0 || b[0] != '{' {
-			L.RaiseError("invalid panel")
+		result.Open, result.Text, invalid = parseOpen(L.Get(2))
+		if invalid != nil {
+			L.RaiseError("invalid display blocks")
 		}
-		result.Panel = string(b)
 		return 0
 	}))
-	return v.call(fn, 0, ctx)
+	// Keep the removed method nil for capability checks. If a legacy
+	// invocation fails, report only static guidance, never a Lua traceback.
+	legacy := false
+	meta := L.NewTable()
+	meta.RawSetString("__index", L.NewFunction(func(L *lua.LState) int {
+		if L.Get(2) == lua.LString("panel") {
+			legacy = true
+		}
+		return 0
+	}))
+	L.SetMetatable(ctx, meta)
+	if err := v.call(fn, 0, ctx); err != nil {
+		if invalid != nil {
+			return invalid
+		}
+		if legacy {
+			return errors.New("ctx:panel was removed; use ctx:open with kind, title and blocks")
+		}
+		return err
+	}
+	return nil
 }
 
-func (v *vm) render() (snapshot, error) {
-	var out snapshot
+func (v *vm) render(prev snapshot) (snapshot, error) {
+	out := snapshot{bindings: make(map[actionKey]string)}
 	for area, renderers := range v.renderers {
 		for _, r := range renderers {
-			card, err := v.renderCard(r, area)
+			card, err := v.renderCard(r, area, prev, out)
 			if err != nil {
 				return snapshot{}, err
 			}
-			if area == sidebar && card.Text == "" {
+			if card.Blocks == "" {
 				continue
 			}
 			out.cards[area] = append(out.cards[area], card)
-		}
-	}
-	// Clients already have their own session's plan. Only ask Lua where
-	// to show it, never pass the plugin any plan or session data.
-	if v.place != nil {
-		top := v.L.GetTop()
-		if v.call(v.place, lua.MultRet) != nil || v.L.GetTop() != top+1 {
-			return snapshot{}, errors.New("plan placement failed")
-		}
-		p, ok := v.L.Get(-1).(lua.LString)
-		v.L.Pop(1)
-		if !ok || (p != "sidebar" && p != "floating") {
-			return snapshot{}, errors.New("invalid plan placement")
-		}
-		out.placement = string(p)
-	}
-	if r := v.meters; r != nil {
-		meters, err := renderRows(v, r.fn, 64, readMeter)
-		if err != nil {
-			return snapshot{}, err
-		}
-		var details []MeterDetail
-		if r.details != nil {
-			details, err = renderRows(v, r.details, 64, readMeterDetail)
-			if err != nil {
-				return snapshot{}, err
-			}
-		}
-		if len(meters) != 0 {
-			out.meters = []MeterCard{{
-				ID: v.id, Title: r.title, TitleZh: r.titleZh, Variant: r.variant, Popover: r.popover,
-				Meters: meters, Details: details,
-			}}
 		}
 	}
 	return out, nil

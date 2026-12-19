@@ -16,6 +16,7 @@ type node struct {
 	list   []*node
 	scalar any
 	raw    json.RawMessage
+	hidden bool     // native recording reference, unavailable to display paths
 	path   []string // split once, only on compiled path literals
 }
 

@@ -99,8 +99,10 @@ type Model struct {
 	opts     Options
 	terminal clientTerminal
 	// pluginNames also reserves removed names until the connection changes.
-	pluginNames   map[string]pluginAlias
-	pluginActions map[string]bool // in-flight button IDs
+	pluginNames            map[string]pluginAlias
+	pluginSeq              uint64             // latest one-shot view request, never replayed
+	pluginActions          map[pluginRow]bool // in-flight controls share the row lock
+	pluginHome, pluginSide pluginSurface
 	// language is this client's UI language (language.go); opts.Theme
 	// carries a copy to the renderers.
 	language i18n.Language
@@ -195,6 +197,7 @@ type Model struct {
 	themePreview *themePage
 	// inspector is the open tool details pane.
 	inspector toolInspector
+	toolFocus toolCardFocus
 	childGen  uint64 // last child session page (child_page.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
@@ -258,6 +261,9 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 
 // setInfo records the daemon identity and its clock offset.
 func (m *Model) setInfo(info proto.DaemonInfo) {
+	if contextBinding(m.info) != contextBinding(info) {
+		m.dismissBoundView()
+	}
 	m.info = info
 	m.pluginNames = nil
 	m.setPluginCommands(info.PluginCommands)
@@ -286,7 +292,7 @@ func (m *Model) Init() tea.Cmd {
 	return cmd
 }
 
-type tickMsg struct{}
+type tickMsg struct{ pluginOnly bool }
 
 // frameEvery is pi-goui's animation tick (sweeps assume 80ms frames).
 const frameEvery = 80 * time.Millisecond
@@ -294,6 +300,18 @@ const frameEvery = 80 * time.Millisecond
 // needsTick reports whether anything on screen changes with time. An idle
 // client does not wake up.
 func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
+	_, every := m.nextTick(now)
+	return every > 0, every
+}
+
+func (m *Model) nextTick(now time.Time) (tickMsg, time.Duration) {
+	if ok, every := m.frameTick(now); ok {
+		return tickMsg{}, every
+	}
+	return tickMsg{pluginOnly: true}, m.pluginTimerDelay(now)
+}
+
+func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if m.conn == nil {
 		return true, 250 * time.Millisecond
 	}
@@ -363,15 +381,21 @@ func (m *Model) ensureTick() tea.Cmd {
 	if m.ticking {
 		return nil
 	}
-	ok, every := m.needsTick(time.Now())
-	if !ok {
+	msg, every := m.nextTick(time.Now())
+	if every == 0 {
 		return m.dashboardMeterTick()
 	}
 	m.ticking = true
-	return tea.Tick(every, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Tick(every, func(time.Time) tea.Msg { return msg })
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if tick, ok := msg.(tickMsg); ok && tick.pluginOnly {
+		// A plugin clock changes only the rendered text. In particular it
+		// must not poll the worktree or re-read the active view.
+		m.ticking = false
+		return m, m.ensureTick()
+	}
 	cmd := m.update(msg)
 	// The dashboard subscription follows what is on screen after every
 	// message (dashboard.go); tests drive m.update and reconcile explicitly.
@@ -380,6 +404,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
+	m.lay.timersKnown = false
 	if m.imageVisible() && m.imageInput(msg) {
 		return nil
 	}
@@ -415,6 +440,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.invalidateViews()
 	case terminalUpdate:
 		return m.terminalUpdated(v)
+	case namedRefresh:
+		return m.refreshNamed(v)
 	case childPollMsg:
 		return m.childPoll(v)
 	case dashboardMeterTick:
@@ -432,7 +459,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case pluginActionReply:
 		return m.finishPluginAction(v)
 	case retryMsg:
-		return m.retried(v)
+		return tea.Batch(m.retried(v), m.syncNamedTool())
 	case wireMsg:
 		if v.gen != m.generation {
 			return nil
@@ -440,7 +467,22 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if v.closed {
 			return m.disconnected()
 		}
-		return tea.Batch(m.receive(v.Message), m.next())
+		// Only the active subscription can replace a named view's parent.
+		// History and deferred reads can also do so at the same revision.
+		t := m.cur
+		var revision uint64
+		if t != nil {
+			revision = t.snapshot.Revision
+		}
+		cmd := m.receive(v.Message)
+		if p := m.namedPane(); p != nil && t != nil && t.id == p.tabID {
+			r, _ := v.Tag.(request)
+			if t.snapshot.Revision != revision || !t.ready || r.method == proto.MethodClientEnableFeatures ||
+				r.tab == t.id && (r.method == proto.MethodSessionSubscribe || r.method == proto.MethodSessionHistory || r.method == proto.MethodSessionItemChunk) {
+				cmd = tea.Batch(cmd, m.syncNamedTool())
+			}
+		}
+		return tea.Batch(cmd, m.next())
 	case delayedHistory:
 		if v.gen == m.generation && v.version == m.historyVersion {
 			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume())

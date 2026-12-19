@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,6 +24,35 @@ func TestEmptyPluginToolViews(t *testing.T) {
 		require.That(t, !r.Has("pi", name) && !r.Has("codex", name), name)
 		name = "functions." + name
 		require.That(t, !r.Has("pi", name) && !r.Has("codex", name), name)
+	}
+}
+
+func TestPluginSettingsQuotaDiscoveryBudget(t *testing.T) {
+	dir := privateStateDir(t)
+	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}})
+	require.NoError(t, err)
+	defer s.Close()
+	plugins := filepath.Join(dir, "plugins")
+	require.NoError(t, os.MkdirAll(plugins, 0700))
+	write := func(id string) {
+		t.Helper()
+		src := fmt.Sprintf(`return {id=%q, description="Test"}`, id)
+		require.NoError(t, os.WriteFile(filepath.Join(plugins, id+".lua"), []byte(src), 0600))
+	}
+	// Fill the entire discovery batch with ordinary plugins.
+	const limit = 256
+	for i := range limit {
+		if i == limit/2 {
+			write("quota")
+			write("planUsage")
+		}
+		write(fmt.Sprintf("demo%d", i))
+	}
+	list, err := s.pluginSettings(proto.PluginSetEnabledParams{})
+	require.NoError(t, err)
+	require.Thatf(t, len(list.Plugins) == limit, "discovered %d ordinary plugins", len(list.Plugins))
+	for _, p := range list.Plugins {
+		require.That(t, !legacyQuotaID(p.ID), p.ID)
 	}
 }
 

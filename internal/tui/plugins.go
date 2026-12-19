@@ -97,12 +97,17 @@ func (m *Model) runPlugin(name, args string) tea.Cmd {
 	t.recall = -1
 	r := request{method: proto.MethodPluginsRun, tab: t.id, session: t.session, cwd: t.cwd,
 		logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision(), draft: draft}
-	params := proto.PluginRunParams{Name: name, Args: args}
-	if slices.Contains(m.info.Features, proto.FeaturePluginPanels) {
+	m.pluginSeq++
+	r.pluginSeq = m.pluginSeq
+	params := proto.PluginRunParams{Name: name, Args: args, Blocks: slices.Contains(m.info.Features, proto.FeaturePluginBlocks)}
+	if params.Blocks || slices.Contains(m.info.Features, proto.FeaturePluginPanels) {
 		if t.ready && t.session != "" {
 			params.Session, params.BindingEpoch = t.session, &r.epoch
 		}
 		r.action = "panel"
+		if params.Blocks {
+			r.action = "blocks"
+		}
 	}
 	t.pendingPlugin = &r
 	return m.call(r, params)
@@ -123,7 +128,9 @@ func (t *tab) pluginDraftUnchanged(r request) bool {
 }
 
 func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, error) {
-	panel := t != nil && t.pendingPlugin != nil && t.pendingPlugin.action == "panel"
+	if r.action == contextHost {
+		return m.contextReply(r, t, msg), nil
+	}
 	if !t.finishPlugin(r) {
 		return nil, nil
 	}
@@ -142,8 +149,13 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 			t.editor.ReplaceDraft(render.Clean(v.Editor))
 		}
 		if t == m.cur {
-			if panel && unchanged && v.Panel != nil {
-				m.openPluginPanel(t, v.Panel)
+			if r.pluginSeq == m.pluginSeq && unchanged && !m.sideFocus {
+				switch {
+				case r.action == "blocks":
+					m.openPluginView(t, v.Open, false)
+				case r.action == "panel" && v.Panel != nil:
+					m.openPluginView(t, legacyPanelText(v.Panel), false)
+				}
 			}
 			if v.Editor != "" && !unchanged {
 				m.warn(m.tr("Plugin result not inserted · draft changed", "草稿已修改 · 未填入插件结果"))

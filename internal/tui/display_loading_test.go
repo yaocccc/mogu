@@ -14,7 +14,9 @@ func TestDisplayLoadingViewports(t *testing.T) {
 	item := resolvedItem()
 	row := &item.Display.Blocks[0].Rows[0]
 	row.Marker = []view.PluginSpan{{Text: "[loading]"}}
-	row.Open.Intro[0].Text = "⠋ intro [loading]"
+	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
+		return toolReply("ROW", "Brief", &view.DisplayOpen{Kind: "subsession", Intro: []view.DisplayBlock{{Kind: "text", Text: "⠋ intro [loading]"}}}), nil
+	})
 	tb.snapshot.Items, tb.snapshot.Meta.Busy, tb.dirty = []view.Item{item}, true, true
 	m.frame = 1
 	mustContain(t, m, "⠙ ROW")
@@ -27,8 +29,7 @@ func TestDisplayLoadingViewports(t *testing.T) {
 	tb.snapshot.Meta.Busy, tb.dirty = false, true
 	items := []view.Item{item, {Role: "assistant", ID: "tail", Text: "after"}}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true, Omitted: 2}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	w := m.inspector.child
 	w.toggleTools()
 	mustContain(t, m, "⠋ ROW", "⠋ intro [loading]", "⠹ ROW")

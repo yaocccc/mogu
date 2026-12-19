@@ -1,7 +1,3 @@
--- @name Code review
--- @description Show the review target, verdict and findings from a review tool.
--- @descriptionZh 展示 review 工具的评审目标、结论和问题列表。
--- @version 1.0.0
 --
 -- This adds a view, not a tool. Example call and result for pi or codex:
 -- tool: review
@@ -12,7 +8,11 @@
 
 return {
   id = "review",
-  setup = function(mogu)
+  name = "Code review",
+  version = "2.0.0",
+  description = "Show the review target, verdict and findings from a review tool.",
+  descriptionZh = "展示 review 工具的评审目标、结论和问题列表。",
+  onLoad = function(mogu)
     local target = { path = "arguments.target", code = true }
     local focus = { kind = "field", label = "Focus", value = { path = "arguments.focus" } }
     local finding = {
@@ -25,7 +25,7 @@ return {
       },
       meta = { path = ".location", code = true },
     }
-    mogu.tools.view({
+    mogu.tools.register {
       driver = { "pi", "codex" },
       tool = "review",
       card = {
@@ -38,14 +38,20 @@ return {
           focus,
           { kind = "list", each = "details.findings", max_rows = 3, row = finding },
           { kind = "output", max_lines = 2, when = { path = "details.findings", exists = false } },
+          { kind = "button", key = "report", label = "Open report", on = { click = { view = "report" } } },
         },
       },
-      detail = {
-        { kind = "field", label = "Target", value = target },
-        focus,
-        { kind = "list", each = "details.findings", row = finding },
-        { kind = "output" },
+      views = {
+        report = {
+          title = "Review report",
+          blocks = {
+            { kind = "field", label = "Target", value = target },
+            focus,
+            { kind = "list", each = "details.findings", row = finding },
+            { kind = "output" },
+          },
+        },
       },
-    })
+    }
   end,
 }

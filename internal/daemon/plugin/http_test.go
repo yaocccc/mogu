@@ -13,7 +13,7 @@ import (
 func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "config.json", `{"alpha":{"url":"https://hooks.example.com"},"beta":{"url":"https://hooks.example.com"},"observer":{}}`)
-	write(t, dir, "alpha.lua", `return {id="alpha", setup=function(m)
+	write(t, dir, "alpha.lua", `return {id="alpha", description="Test", onLoad=function(m)
 		local base = m.config.url
 		local seen, sent, saved = 0, 0, nil
 		m.on("turn.completed", function(e)
@@ -44,7 +44,7 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 			ctx:notify(tostring(m.http.post(base .. "/command", {json={x=1}})))
 		end)
 	end}`)
-	write(t, dir, "beta.lua", `return {id="beta", setup=function(m)
+	write(t, dir, "beta.lua", `return {id="beta", description="Test", onLoad=function(m)
 		m.on("turn.completed", function(e)
 			local p = e.payload
 			if not p or p.turn.input ~= "send" then return end
@@ -52,7 +52,7 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 			p.turn.input = "beta"
 		end, {payload=true})
 	end}`)
-	write(t, dir, "observer.lua", `return {id="observer", setup=function(m)
+	write(t, dir, "observer.lua", `return {id="observer", description="Test", onLoad=function(m)
 		local seen = 0
 		m.on("turn.completed", function(e)
 			-- Metadata only: no body, and the shared API cannot post here.
@@ -103,7 +103,7 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 func TestReloadRetargetsOnlyChangedSubscriber(t *testing.T) {
 	dir := t.TempDir()
 	for _, id := range []string{"keep", "moved"} {
-		write(t, dir, id+".lua", `return {id="`+id+`", setup=function(m)
+		write(t, dir, id+".lua", `return {id="`+id+`", description="Test", onLoad=function(m)
 			m.on("turn.completed", function(e)
 				if e.payload then m.http.post(m.config.url, {json={by="`+id+`", input=e.payload.turn.input}}) end
 			end, {payload=true})

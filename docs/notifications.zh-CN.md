@@ -52,7 +52,7 @@ local EVENTS = { "turn.completed" }
 修改 `message(e)` 可调整措辞和字段，也可在 `send` 回调中按条件过滤。默认 HTML 模板显示状态、项目和耗时，省略与输入重复的标题，并将输入放在可展开的引用块中。用模板的 `add` 插入动态文本：它在 UTF-8 边界截断并转义 `<`、`>`、`&`。如需纯文本，同时修改模板并省略 `parse_mode`。Telegram 将 `text` 限制在 4096 个字符内；示例在转义前还应用了更小的字节预算。
 
 - `mogu.on(name, fn, { payload = true })` 订阅带正文的事件，回调中的 `e.payload` 是 v1 [事件数据](#事件格式)（Lua 表）。不带此选项时，通知回调只能看到 `event`、`backend` 和 `logicalId`。
-- `mogu.http.post(url, { json = table })` 只能在有 `e.payload` 且获准投递的回调中提交一次。返回值只表示是否入队，不包含 HTTP 响应，也不代表送达。不能在 `setup`、命令、渲染、`teardown` 或回调结束后发送。仅允许公网 HTTPS 目的地，参见 [Lua 插件手册](guide.zh-CN.md#lua-插件试用)的 **HTTP** 说明。
+- `mogu.http.post(url, { json = table })` 只能在有 `e.payload` 且获准投递的回调中提交一次。返回值只表示是否入队，不包含 HTTP 响应，也不代表送达。不能在 `onLoad`、命令、渲染、`onUnload` 或回调结束后发送。仅允许公网 HTTPS 目的地，参见 [Lua 插件手册](guide.zh-CN.md#lua-插件试用)的 **HTTP** 说明。
 - 插件组装 [`sendMessage`](https://core.telegram.org/bots/api#sendmessage) 请求，包含 `chat_id`、`text` 及 `link_preview_options`、`disable_notification` 等可选字段。保留示例的凭据校验，只安装可信代码，不把 Token 写入日志或发往 Telegram 以外的目的地。若要另装一份副本，将文件名、脚本返回的 `id` 和配置分组改成同一个新 ID。
 
 ### 从旧版本迁移
@@ -60,7 +60,7 @@ local EVENTS = { "turn.completed" }
 - **daemon 的 Webhook：** 从 `mogud.json` 移除 `notify`（包括 `notify.webhook`）。此键现在会导致校验失败。直接配置 `tgNotify` 即可，不再需要 Cloudflare Worker 等中转服务。
 - **旧 Webhook 插件：** 从启用列表移除 `"webhook"`，再删除 `plugins/webhook.lua` 和 `plugins/webhook.json`。JSON 文件可能含有凭据。
 - **旧 `tgNotify` 配置：** 将 `plugins/tgNotify.json` 中的 `tg_token` 和 `tg_chat` 移入 `plugins/config.json` 的 `tgNotify` 分组，保留其他分组。旧文件不再读取；确认投递恢复后再删除。
-- **旧 `tgNotify` 脚本：** `mogu.http.post("sendMessage", ...)` 已不可用。请同时升级 daemon 和脚本。先备份已安装的脚本，再对照当前示例合并自己的改动。不需要重命名 `config.json` 中的分组。
+- **旧 `tgNotify` 脚本：** `mogu.http.post("sendMessage", ...)` 已不可用。请同时升级 daemon 和脚本。当前示例在 `onLoad` 中订阅事件。先备份已安装的脚本，再对照当前示例合并自己的改动。不需要重命名 `config.json` 中的分组。
 
 ## 投递
 

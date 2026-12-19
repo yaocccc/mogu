@@ -10,6 +10,19 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+// Coalesce reloads without waiting on actors. Each handle compares its pinned
+// registry against the latest one when publishing.
+func (s *Server) wakeToolProjections() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.handles {
+		select {
+		case h.toolViewWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Actor-owned, pinned until publication. The canonical snapshot, retained
 // plugin snapshots and the raw item size cache never contain presentations.
 type toolProjection struct {
@@ -24,10 +37,10 @@ func (h *handle) refreshToolProjection() bool {
 		return false
 	}
 	r := h.s.plugins.toolViews()
-	if r == h.extensions.display.registry {
+	if r == h.display.registry {
 		return false
 	}
-	h.extensions.display = toolProjection{registry: r}
+	h.display = toolProjection{registry: r}
 	for _, w := range h.subs {
 		if w != nil && w.toolDisplay && len(h.snapshot.Items) != 0 {
 			return true
@@ -53,15 +66,17 @@ func (h *handle) itemDriver(item view.Item) string {
 	return "pi" // native file-backed session
 }
 
-func (h *handle) toolDisplay(item view.Item, summary bool) *view.ToolDisplay {
-	r := h.extensions.display.registry
+func (h *handle) toolScope() toolview.Scope {
+	return toolview.Scope{Session: h.id}
+}
+
+func (h *handle) toolDisplay(item view.Item) *view.ToolDisplay {
+	r := h.display.registry
 	if r == nil || item.ToolName == "" {
 		return nil
 	}
-	// Evaluate from the complete native payload, including for lazy cards.
-	// Summary evaluation also suppresses nested child introductions.
-	item.ToolSummary = summary
-	return r.Display(h.itemDriver(item), item)
+	// All presentations, including lazy cards, use the complete native item.
+	return r.DisplayFor(h.itemDriver(item), item, h.toolScope())
 }
 
 func toolDisplayBytes(d *view.ToolDisplay) int {
@@ -72,7 +87,7 @@ func toolDisplayBytes(d *view.ToolDisplay) int {
 }
 
 func (h *handle) projectFull(start int, items []view.Item) []view.Item {
-	projection := &h.extensions.display
+	projection := &h.display
 	if projection.registry == nil {
 		return items
 	}
@@ -95,7 +110,7 @@ func (h *handle) projectFull(start int, items []view.Item) []view.Item {
 	out := items
 	cloned := false
 	for i, item := range items {
-		d := h.toolDisplay(item, false)
+		d := h.toolDisplay(item)
 		if d != nil {
 			if !cloned {
 				out, cloned = slices.Clone(items), true
@@ -116,7 +131,7 @@ func (h *handle) projectFull(start int, items []view.Item) []view.Item {
 }
 
 func (h *handle) displayTimelineFits() bool {
-	prefix := h.extensions.display.prefix
+	prefix := h.display.prefix
 	return len(prefix) == 0 || h.timelineFits(prefix[len(prefix)-1])
 }
 
@@ -135,7 +150,7 @@ func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
 		}
 		prev := item
 		prev.Text = strings.TrimSuffix(item.Text, d.Text)
-		if !reflect.DeepEqual(h.toolDisplay(prev, false), h.toolDisplay(item, false)) {
+		if !reflect.DeepEqual(h.toolDisplay(prev), h.toolDisplay(item)) {
 			p.Deltas = p.Deltas[:i]
 			p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
 			break

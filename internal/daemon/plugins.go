@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -20,7 +22,6 @@ import (
 // manager sees neither a handle nor a peer, just bounded values and a wakeup.
 type pluginBridge struct {
 	manager      *plugin.Manager
-	backend      atomic.Pointer[extensionConfig]
 	views        atomic.Pointer[toolview.Registry]
 	enabled      atomic.Bool
 	cardsChanged chan struct{}
@@ -65,20 +66,14 @@ func (s *Server) initPlugins() {
 	b.manager = plugin.New(s.cfg.StateDir, b.wakeCards)
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
 	bindToolViews(b.manager, &b.views)
-	b.manager.SetPanelValidator(func(raw string) error {
-		_, err := decodePanel(raw)
-		return err
-	})
 	ids, _ := splitQuotaIDs(s.cfg.Plugins)
 	if err := b.manager.Reload(ids); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
-	s.refreshBackendSubscriptions()
-	s.info.PluginCommands = b.manager.Commands()
+	s.info.PluginCommands, s.info.PluginBindings = b.registry()
 	s.info.PluginWidgets = s.widgets()
 	s.info.PluginSidebar = pluginCards(b.manager.Sidebar())
-	s.info.PlanPlacement = b.manager.PlanPlacement()
 }
 
 func (b *pluginBridge) wakeCards() {
@@ -88,51 +83,11 @@ func (b *pluginBridge) wakeCards() {
 	}
 }
 
-func (b *pluginBridge) setAccounts(src []view.Account) {
-	accounts := make([]plugin.Account, len(src))
-	for i, a := range src {
-		accounts[i] = plugin.Account{InstanceID: a.InstanceID, Driver: a.Driver, Provider: a.Provider, Type: a.Type, Username: a.Username}
-	}
-	b.manager.SetAccounts(accounts)
-}
-
-func pluginSpans(src []plugin.Span) []view.PluginSpan {
-	var spans []view.PluginSpan
-	for _, s := range src {
-		spans = append(spans, view.PluginSpan(s))
-	}
-	return spans
-}
-
-func pluginDetails(src []plugin.MeterDetail) []view.PluginFooterDetail {
-	var details []view.PluginFooterDetail
-	for _, d := range src {
-		details = append(details, view.PluginFooterDetail{
-			Label: d.Label, Value: d.Value, Spans: pluginSpans(d.Spans), Tone: d.Tone, ResetAt: d.ResetAt,
-		})
-	}
-	return details
-}
-
-func pluginMeters(src []plugin.Meter) []view.PluginMeter {
-	meters := make([]view.PluginMeter, len(src))
-	for i, m := range src {
-		meters[i] = view.PluginMeter(m)
-	}
-	return meters
-}
-
 func (s *Server) dashboardCards() ([]view.PluginCard, []view.PluginMeterCard) {
-	cards, groups := s.plugins.manager.DashboardSnapshot()
+	cards := s.plugins.manager.Cards()
 	var meters []view.PluginMeterCard
 	if _, quota := s.quotaSnapshot(); quota != nil {
 		meters = append(meters, *quota)
-	}
-	for _, group := range groups {
-		meters = append(meters, view.PluginMeterCard{
-			ID: group.ID, Title: group.Title, TitleZh: group.TitleZh, Variant: group.Variant, Popover: group.Popover,
-			Meters: pluginMeters(group.Meters), Details: pluginDetails(group.Details),
-		})
 	}
 	return pluginCards(cards), meters
 }
@@ -149,14 +104,23 @@ func (s *Server) widgets() []proto.PluginWidget {
 	return out
 }
 
+func (b *pluginBridge) registry() ([]string, map[string]proto.PluginBinding) {
+	names, bindings := b.manager.Registry()
+	out := make(map[string]proto.PluginBinding, len(bindings))
+	for host, b := range bindings {
+		out[host] = proto.PluginBinding(b)
+	}
+	return names, out
+}
+
 func (s *Server) publishPluginRegistry() {
-	names := s.plugins.manager.Commands()
+	names, bindings := s.plugins.registry()
 	widgets := s.widgets()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.Equal(s.info.PluginCommands, names) {
-		s.info.PluginCommands = names
-		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names)}))
+	if !slices.Equal(s.info.PluginCommands, names) || !maps.Equal(s.info.PluginBindings, bindings) {
+		s.info.PluginCommands, s.info.PluginBindings = names, bindings
+		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names), Bindings: bindings}))
 	}
 	var changed proto.PluginsChanged
 	if !slices.Equal(s.info.PluginWidgets, widgets) {
@@ -189,21 +153,18 @@ func (b *pluginBridge) notificationSubscribed(generation uint64, event string) b
 func pluginCards(src []plugin.Card) []view.PluginCard {
 	cards := make([]view.PluginCard, len(src)) // empty replacements must encode as []
 	for i, c := range src {
-		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text, Spans: pluginSpans(c.Spans), Checklist: c.Checklist}
-		for _, a := range c.Actions {
-			row := view.PluginAction{ID: a.ID, Text: a.Text, Spans: pluginSpans(a.Spans), Label: a.Label}
-			if a.Checkable {
-				row.Checked = new(a.Checked)
-				row.CanUncheck = a.CanUncheck
-				row.DeleteActionID = a.DeleteActionID
-			}
-			cards[i].Actions = append(cards[i].Actions, row)
+		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text}
+		// Decode into a fresh view tree at the package boundary. A schema
+		// mismatch can only lose rich display, never the plain fallback.
+		var blocks []view.DisplayBlock
+		if json.Unmarshal([]byte(c.Blocks), &blocks) == nil {
+			cards[i].Blocks = blocks
 		}
 	}
 	return cards
 }
 
-// Dashboard updates are subscriber-only. The sidebar and plan placement
+// Dashboard updates are subscriber-only. The sidebar and quota footer
 // go to all peers, so coalesce bursts: recheck the latest snapshot after
 // the cooldown expires, even if no further wakeup arrives.
 func (s *Server) watchPluginCards() {
@@ -223,28 +184,36 @@ func (s *Server) watchPluginCards() {
 
 		items := pluginCards(s.plugins.manager.Sidebar())
 		footer, _ := s.quotaSnapshot()
-		placement := s.plugins.manager.PlanPlacement()
 		s.mu.Lock()
 		// daemon.info always returns the last published state. A peer that
 		// connects during a burst receives the pending update after it.
 		sidebarChanged := !reflect.DeepEqual(s.info.PluginSidebar, items) || !reflect.DeepEqual(s.info.PluginFooter, footer)
-		planChanged := s.info.PlanPlacement != placement
 		if sidebarChanged {
 			s.info.PluginSidebar, s.info.PluginFooter = items, footer
 			s.broadcastLocked(event(proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: items, Footer: footer}))
 		}
-		if planChanged {
-			s.info.PlanPlacement = placement
-			s.broadcastLocked(event(proto.EventPluginPlanChanged, proto.PluginPlan{Placement: placement}))
-		}
 		s.mu.Unlock()
-		if sidebarChanged || planChanged {
+		if sidebarChanged {
 			cooldown = time.After(200 * time.Millisecond)
 		}
 	}
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
+// Only an omitted binding means a slash command. Decoding a JSON null
+// straight into a string would silently turn a bad activation into one.
+func pluginRunParams(p *peer, f proto.Frame) (proto.PluginRunParams, bool) {
+	v, ok := requestParams[struct {
+		proto.PluginRunParams
+		RawBinding json.RawMessage `json:"binding"`
+	}](p, f)
+	if ok && v.RawBinding != nil && (json.Unmarshal(v.RawBinding, &v.Binding) != nil || v.Binding == "") {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid plugin binding"))
+		return proto.PluginRunParams{}, false
+	}
+	return v.PluginRunParams, ok
+}
+
+func (s *Server) runPlugin(p *peer, id uint64, blocks bool, run func(context.Context) (plugin.Result, error)) {
 	select {
 	case s.plugins.slots <- struct{}{}:
 	default:
@@ -257,10 +226,15 @@ func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin
 		defer cancel()
 		r, err := run(ctx)
 		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
-		// The manager already rejected an invalid final panel before saving
-		// state; decoding the same text here only projects the public fields.
-		if err == nil && r.Panel != "" {
-			out.Panel, err = decodePanel(r.Panel)
+		if err == nil && r.Open != "" {
+			if blocks {
+				err = json.Unmarshal([]byte(r.Open), &out.Open)
+			} else {
+				if out.Notify != "" {
+					out.Notify += "\n"
+				}
+				out.Notify += r.Text
+			}
 		}
 		p.reply(id, out, err)
 	})

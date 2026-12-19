@@ -18,11 +18,11 @@ import (
 
 func usageTemplate(t *testing.T, name string) *toolview.Template {
 	t.Helper()
-	raw := fmt.Sprintf(`{"driver":["pi"],"tool":%q,"card":{"title":"Run"},"usage":{
+	raw := fmt.Sprintf(`{"driver":["pi"],"tool":%q,
 		"each":"details.jobs","index":".id","batch":"details.group",
 		"live":{"input":".context","output":".produced","turns":".round"},
-		"final":{"when":{"path":".done","eq":true},"usage":".stats","at":".ended","model":".engine"}}}`, name)
-	tpl, err := toolview.Compile("accounting", []byte(raw))
+		"final":{"when":{"path":".done","eq":true},"usage":".stats","at":".ended","model":".engine"}}`, name)
+	tpl, err := toolview.CompileUsage("accounting", []byte(raw))
 	require.NoError(t, err)
 	return tpl
 }

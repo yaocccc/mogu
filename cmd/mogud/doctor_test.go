@@ -116,9 +116,16 @@ func TestDoctorPluginsWithoutExecution(t *testing.T) {
 	source := filepath.Join(plugins, "demo.lua")
 	require.NoError(t, os.WriteFile(source, []byte("DO_NOT_PRINT [invalid"), 0600))
 	check("compile")
-	require.NoError(t, os.WriteFile(source, []byte("-- @version 1.4.1\nerror('DO_NOT_PRINT')"), 0600))
-	r := doctorJSON(t, true)
-	require.That(t, r.Plugins[0].Version == "1.4.1")
+	// Neither comments nor executing the return table can supply a version.
+	for _, code := range []string{
+		`error('DO_NOT_PRINT')`,
+		`-- @version 1.4.1
+		return {id="demo", description="Test", version="2.0", onLoad=function() error('DO_NOT_PRINT') end}`,
+	} {
+		require.NoError(t, os.WriteFile(source, []byte(code), 0600))
+		r := doctorJSON(t, true)
+		require.That(t, len(r.Plugins) == 1 && r.Plugins[0].Version == "" && r.Plugins[0].Problem == "", r)
+	}
 	data := filepath.Join(dir, "plugin-data")
 	_, err := os.Stat(data)
 	require.That(t, os.IsNotExist(err))

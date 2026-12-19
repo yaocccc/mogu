@@ -17,6 +17,8 @@ export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
 
+export const FeaturePluginBlocks = 'pluginBlocksV1'
+export const FeatureToolViews = 'toolViewsV1'
 export const FeatureUsageSettings = 'usageSettingsV1'
 
 export const Methods = {
@@ -88,6 +90,7 @@ export const Methods = {
   SessionSetThinking: 'session.setThinking',
   SessionCommands: 'session.commands',
   SessionDialog: 'session.dialog',
+  SessionToolView: 'session.toolView',
   SessionWorkerTranscript: 'session.workerTranscript',
   SessionFork: 'session.fork',
 } as const
@@ -223,7 +226,14 @@ export interface LogicalRef {
   logicalId: string
 }
 
+export interface PluginBinding {
+  command: string
+  /** Opaque generation ID. */
+  id: string
+}
+
 export interface PluginCommands {
+  bindings?: Record<string, PluginBinding>
   commands: string[]
 }
 
@@ -292,12 +302,15 @@ export interface PluginMeter {
   resetAt?: number
 }
 
-/** plugins.planChanged: replaces the placement; an empty string resets it. */
+/** Legacy plugins.planChanged: replaces the placement; an empty string resets it. */
 export interface PluginPlan {
   placement: string
 }
 
 export interface PluginRunParams {
+  blocks?: boolean
+  /** Echo PluginBinding.id only for host activation. */
+  binding?: string
   name: string
   args?: string
   session?: string
@@ -305,11 +318,13 @@ export interface PluginRunParams {
 }
 
 export interface PluginActParams {
+  blocks?: boolean
   cardId: string
   actionId: string
 }
 
 export interface PluginRunResult {
+  open?: PluginView
   notify?: string
   editor?: string
   panel?: PluginPanel
@@ -403,6 +418,7 @@ export interface ReloadResult {
 export interface DaemonInfo {
   features?: string[]
   pluginCommands?: string[]
+  pluginBindings?: Record<string, PluginBinding>
   pluginWidgets?: PluginWidget[]
   /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
   pluginSidebar?: PluginCard[]
@@ -462,6 +478,7 @@ export interface QueuedPreview {
   imageCount?: number
 }
 
+/** Legacy read-only backend stream. */
 export interface ExtensionView {
   key: string
   renderer: string
@@ -877,6 +894,17 @@ export interface ThinkingLevelsResult {
   current: string
 }
 
+export interface ToolViewParams extends SessionHandle {
+  bindingEpoch: number
+  item: string
+  target: string
+}
+
+export interface ToolViewResult {
+  open: PluginView
+  transcript?: DisplayOpen
+}
+
 export interface WorkerTranscriptParams extends SessionHandle {
   id?: string
   toolId?: string
@@ -1069,7 +1097,16 @@ export interface ToolDisplay {
 }
 
 export interface DisplayBlock {
-  kind: 'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section'
+  kind: 'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section' | 'meter' | 'table' | 'tabs' | 'button'
+  key?: string
+  tone?: string
+  /** Meter value, 0–100. */
+  percent?: number
+  /** Unix milliseconds on the daemon's clock. */
+  resetAt?: number
+  table?: string[][]
+  tabs?: DisplayTab[]
+  action?: DisplayAction
   label?: string
   text?: string
   spans?: PluginSpan[]
@@ -1079,7 +1116,32 @@ export interface DisplayBlock {
   omitted?: number
 }
 
+export interface DisplayTab {
+  key: string
+  title: string
+  blocks: DisplayBlock[]
+}
+
+export interface DisplayAction {
+  /** Opaque ID from the published snapshot. */
+  id: string
+  /** Accessible name, including for icon-only buttons. */
+  label: string
+  icon?: string
+}
+
+export interface PluginView {
+  container: 'modal' | 'inspector'
+  title: string
+  blocks: DisplayBlock[]
+}
+
 export interface DisplayRow {
+  key?: string
+  checked?: boolean
+  action?: DisplayAction
+  /** Secondary actions. */
+  actions?: DisplayAction[]
   /** Show the title and hint on one line; expand the row's blocks on demand. */
   collapsed?: boolean
   spans?: PluginSpan[]
@@ -1161,6 +1223,8 @@ export interface DashboardSubscribeParams {
 }
 
 export interface PluginCard {
+  /** With blocks, text remains the fallback and legacy actions are omitted. */
+  blocks?: DisplayBlock[]
   spans?: PluginSpan[]
   id: string
   title: string
@@ -1315,6 +1379,7 @@ interface Calls {
   [Methods.SessionSetThinking]: [SetThinkingParams]
   [Methods.SessionCommands]: [SessionRef, CommandsResult]
   [Methods.SessionDialog]: [DialogResponse]
+  [Methods.SessionToolView]: [ToolViewParams, ToolViewResult]
   [Methods.SessionWorkerTranscript]: [WorkerTranscriptParams, WorkerTranscript]
   [Methods.SessionFork]: [SessionForkParams, SessionForked]
 }

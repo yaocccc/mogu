@@ -14,18 +14,22 @@ import (
 )
 
 func TestToolDisplaySubscriptionOverWire(t *testing.T) {
-	const script = `return {id='demo',setup=function(m)
-		m.tools.view({driver={'pi'}, tool='update_plan', card={title='Steps'}, detail={{kind='output'}}})
+	const script = `return {id='demo', description="Test", onLoad=function(m)
+		m.tools.register{driver={'pi'}, tool='update_plan',
+			card={title='Steps',blocks={{kind='button',key='plan',label='Details',on={click={view='plan'}}}}},
+			views={plan={title='Plan',blocks={{kind='output'}}}}}
 	end}`
 	f := extensionFixture(t, "demo", []byte(script))
 	legacy, full, lazy := f.connect(t), f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](full, proto.MethodDaemonInfo, nil)
-	require.That(t, slices.Contains(info.Features, proto.FeatureToolDisplay))
+	require.That(t, slices.Contains(info.Features, proto.FeatureToolDisplay) && slices.Contains(info.Features, proto.FeatureToolViews))
 	i := legacy.create()
 	legacy.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-plan"}, nil)
 	legacy.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Plan ready"
 	})
+	require.That(t, commands(t, f.root, "prompt") == 1, "tool views sent an extra prompt")
+	started := starts(t, f.root)
 	legacy.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	sid := callResult[proto.SessionOpened](legacy, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}).Session.Session
 	raw := legacy.snapshot(sid)
@@ -33,7 +37,11 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 	require.That(t, index >= 0 && raw.Items[index].Display == nil)
 	complete := callResult[proto.Snapshot](full, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, ToolDisplay: true})
 	item := complete.Items[index]
-	require.That(t, item.Display != nil && item.Display.Plugin == "demo" && len(item.Display.Detail) == 1)
+	require.That(t, item.Display != nil && item.Display.Plugin == "demo" && item.Display.Detail == nil && item.Display.Blocks[0].Action != nil)
+	req := proto.ToolViewParams{Session: sid, BindingEpoch: &complete.Meta.BindingEpoch, Item: item.ID, Target: item.Display.Blocks[0].Action.ID}
+	report := callResult[proto.ToolViewResult](full, proto.MethodSessionToolView, req)
+	require.That(t, report.Open.Title == "Plan" && report.Open.Blocks[0].Text == item.Text && report.Transcript == nil)
+	legacy.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	require.That(t, len(item.Details) > 0 && string(item.Details) == string(raw.Items[index].Details) && item.Text == raw.Items[index].Text)
 	full.fails(proto.CodeBadRequest, proto.MethodSessionHistory, proto.SessionHistoryParams{Session: sid, Revision: complete.Revision, Before: index + 1})
 
@@ -43,20 +51,26 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 		for _, v := range []view.Item{s.Items[index], page.Items[index-page.ItemBase]} {
 			require.That(t, v.ToolSummary && len(v.Details) == 0 && (v.Display != nil) == enabled)
 			if enabled {
-				require.That(t, len(v.Display.Title) == 1 && len(v.Display.Detail) == 0)
+				require.That(t, len(v.Display.Title) == 1 && v.Display.Detail == nil && v.Display.Blocks[0].Action.ID == req.Target)
 			}
+		}
+		if enabled {
+			got := callResult[proto.ToolViewResult](lazy, proto.MethodSessionToolView, req)
+			require.That(t, got.Open.Blocks[0].Text == item.Text)
+		} else {
+			lazy.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 		}
 		chunk := callResult[proto.SessionItemChunk](lazy, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{Session: sid, Revision: s.Revision, Index: index})
 		var v view.Item
 		require.NoError(t, json.Unmarshal(chunk.Data, &v))
 		require.That(t, chunk.Done && !v.ToolSummary && (v.Display != nil) == enabled && string(v.Details) == string(item.Details))
 		if enabled {
-			require.That(t, len(v.Display.Detail) == 1)
+			require.That(t, v.Display.Detail == nil && v.Display.Blocks[0].Action.ID == req.Target)
 		}
 	}
 
-	// No backend subscriptions change here. The existing full reader must
-	// receive removal and restoration without a native event or resubscribe.
+	// The existing full reader must receive removal and restoration
+	// without a native event or resubscribe.
 	seen := 0
 	for _, enabled := range []bool{false, true} {
 		legacy.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
@@ -84,7 +98,15 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 		}
 		v := complete.Items[index]
 		require.That(t, string(v.Details) == string(item.Details) && v.Text == item.Text && string(v.Arguments) == string(item.Arguments), "tool record changed", enabled)
-		require.That(t, !enabled || len(v.Display.Detail) > 0, "missing detail after reload")
+		full.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
+		if enabled {
+			require.That(t, v.Display.Detail == nil && v.Display.Blocks[0].Action.ID != req.Target, "target not rotated")
+			req.Target = v.Display.Blocks[0].Action.ID
+			got := callResult[proto.ToolViewResult](full, proto.MethodSessionToolView, req)
+			require.That(t, got.Open.Blocks[0].Text == item.Text)
+		}
 	}
+	require.That(t, starts(t, f.root) == started && commands(t, f.root, "prompt") == 1, "cold tool view refresh started or prompted Pi")
 	require.That(t, full.snapshot(sid).Items[index].Display == nil, "resubscribe retained prior opt-in")
+	full.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 }

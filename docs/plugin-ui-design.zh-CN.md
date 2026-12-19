@@ -1,6 +1,46 @@
 # 插件 UI 设计：默认看摘要，按需取详情，客户端原生渲染
 
-状态：**目标架构与实施交接稿，不是已发布的 API 参考。** 下文的职责、行为边界和验收条件是设计要求；Lua 语法、组件名、消息形状和分阶段方案为建议。现行用法见[使用手册](guide.zh-CN.md)、[工具视图参考](tool-views.zh-CN.md)和[公开协议](protocol.zh-CN.md)。
+状态：**四阶段已实现并通过隔离回归。** 文首实施记录是最终决策，第 1–8 节保留设计演进和验收方法。正式接口见[使用手册](guide.zh-CN.md)、[工具视图参考](tool-views.zh-CN.md)和[公开协议](protocol.zh-CN.md)。
+
+## 实施记录
+
+基线 `3a7d65c`（已包含内置额度与原生记录布局），在独立 worktree `.worktrees/plugin-ui`、分支 `refactor/plugin-ui` 实施。验证使用隔离状态和假 Pi / Codex，未连接真实后端、读取个人会话、更改用户配置或重启现用 daemon。
+
+- **绑定在 daemon，布局在客户端。** 线上只有求值后的、有字节和条数上限的标准块，不下发模板库或表达式。自有数据由 Lua 回调生成，工具卡片、命名视图、用量在注册时编译，历史和实时路径均不回调 Lua。无通用响应式层、组件树 Diff 或续传层。
+- **Lua 不兼容，公开协议只增不改。** 顶层 `id`、`description`，可选 `name`、`version`、`descriptionZh`、`onLoad`、`onUnload`。列表在不开放宿主 API 的隔离 VM 读返回表，不运行生命周期，不依赖注释。删除独立仪表注册与插件悬停浮层、`plan.place`、`backend.subscribe`、`accounts.*`。额度底栏和设置仍是宿主功能。跨版本只承诺可读文本与宿主原始入口，不保留双套渲染器。
+- **统一组件和容器。** 仅 Dashboard、Sidebar 正文可常驻；仪表作为块，详情由点击打开。`ctx:open` 可打开 Modal 或 Inspector；`header.ctx_stat` 作为首个语义绑定，冲突按插件 ID 字典序，失败回退宿主用量。无客户端插件名特判。
+- **工具只定义卡片和按需命名视图。** 保留宿主原始工具详情。按父项与稳定键读取选中任务，活动仅取最近五项，已有正文可本地折叠；没有独立活动读取能力，不模拟单条 RPC。另设显式原生完整记录入口，保留已有请求/报告格式化、原文、增量与重连，不引入记录专属组件。用量投影独立注册。
+
+| 阶段 | 进度与验证 |
+| --- | --- |
+| 基线 | `3a7d65c` 构建、相关 vet 和插件包测试通过。首次全量 `TestCodexBurstBeforeReceipt/steer_and_interrupt` 读帧 EOF，单用例连续 20 次通过。 |
+| p1 | 已完成。六个示例使用返回表和生命周期钩子。列表隔离读取，`doctor` 只编译。Dashboard 与 Sidebar 共用有界块、文本回退和快照操作。Todo 验证跨连接单发、完成/重开/删除、重载失效、空清单 `0/0` 和桌面/移动布局。 |
+| p2 | 已完成。`ctx:open`、Context 示例和 `header.ctx_stat` 绑定覆盖 Pi、Codex、注册冲突、回滚及换代。旧 `ctx:panel` 给迁移错误；旧端仅收文本，保留 `pluginPanelsV1` 协商会话和代次。两端验证原生用量回退、表格、焦点和未发送草稿。 |
+| p3 | 已完成。工具卡片、用量、记录独立编译和决胜。Review / Worker 用会话范围的 `Registry.DisplayFor`、`Registry.Named` 和 `session.toolView`。真实 WebSocket 验证双连接、跨会话/父项隔离、冷历史、代次 0→激活、读取预算和无额外请求。 |
+| p4 | 已完成。只有用户明确打开才读取完整记录；保留原生消息、原文、增量和重连。覆盖弱网、撤销授权、滚动和焦点恢复。清理旧投影、订阅和渲染器；同步中英文手册、协议、工具参考、通知及入口。 |
+
+### 最终验证
+
+- **Go**：隔离环境下 `gofmt -l .`、`go build ./...`、`go vet ./...`、`bash tests/first-run.sh` 均通过。`make test` 和 `make test-race` 在默认分片和 `JOBS=1` 下各完整通过一次。
+- **Web 与文档**：Node 22.22.2 下 `npm test` 61 个文件、990 项通过；`npm run build` 含类型检查。Playwright 浏览器 23 套、108 项全部通过，无跳过。文档链接、双语镜像、示例与协议索引由 `python3 tests/check-docs.py` 检查。
+- **发现与修复**：首次浏览器全量 103/107；三项 Sidebar 用例仍注入旧清单，Context 用例误等已回退的原生用量自动关闭。迁移后重验桌面、手机和读取中撤销绑定。Go 的 Todo 清空测试改为先确认最后一条任务再验空列表，避免误匹配更早的删除。首轮记录测试允许合法的同版本 `unchanged`，仍核对实际桥读取两次、原始请求一次。
+- **时序**：高负载竞态插桩下两条内容测试触及 100 ms 墙钟上限。用 `testing/synctest` 隔离 `TestTodoEscapedLegacyState` 和 `TestTGNotifyHTML` 的调度时间，保留真实时钟的超时和示例测试；生产预算不变。并行回归还曾出现进程回收身份未确认（定向 5 次及整包通过）、交接目标 `Source` 暂缺（定向 20 次通过）及基线的 Codex EOF（再定向 10 次通过）。后两项见[已有波动记录](design/session-state-machine.zh-CN.md)。没有修改无关的进程回收或跨实例交接逻辑，不将复测通过当作消除波动。
+
+### 已固定的实现接口
+
+- `internal/view` 复用 `DisplayBlock` / `DisplayRow`；卡片新增 `blocks`，始终提供 `text`，不再填旧 `actions`。`meter` 保留 0%，`checked` 区分未勾选和非清单。`tabs` 仅容器，`table` 不放侧栏。`action` 为主目标，行 `actions` 为次目标；只有已发布的卡片快照签发不透明 ID，Lua 回调名和参数不出 daemon。
+- `pluginBlocksV1`：`plugins.run` / `plugins.act` 可声明 `blocks: true` 接收 `open`（`modal` 或 `inspector`），老端接收文本。`daemon.info.pluginBindings` 与 `plugins.commandsChanged.bindings` 按语义 ID 替换；内置入口调用带不透明 `binding`，服务器核对当前注册。只读的一次性容器不另建操作表。
+- Lua 宿主不导入 `view` 或 `proto`：私有回调和参数留在 VM，用受限输入生成标准块 JSON，经根 daemon 转成 `view` 纯数据。相同 VM、区域、卡片、稳定行、内容和目标可复用操作 ID；已发生变化的操作不可重放。卡片返回空数组隐藏。`section`、`list` 可嵌套，`table` 用字符串矩阵；`meter` 的 `percent` 是 0–100。
+- **工具契约（p3）**：`mogu.tools.register{driver={...}, tool=..., when=..., card=..., views={task={each="details.tasks", key=".index", title=..., blocks=...}}}`。列表 `row.key` 为相对值路径（如 `.index`），`row.on.click={view="task",label="…"}`；不分行的命名页面可由 `button` 块的稳定 `key` 和 `on.click` 打开。命名页面只读。`mogu.tools.usage{…}` 与 `mogu.tools.transcript{…}` 各自注册、校验与决胜，不随卡片覆盖而消失。记录的 `each/index/ref/active/model` 与 RPC、消息布局留在记录声明。保留既有投影、消息和预算的有效部分，不保留 `tools.view` 适配或预生成的 `detail`。任务用来源的 `.index`（不是数组下标），活动用 `.id`（旧数据缺失时不跨快照继承折叠态），用 `tail=5` 取最新五项。
+- **命名读取**：`toolViewsV1`，`session.toolView{session,bindingEpoch,item,target}`，`item` 是父 `view.Item.ID`，`target` 是该卡片的 `action.id`，绑定注册代次、会话、父项、命名页面与稳定键。`bindingEpoch` 是每次读取的独立必填校验（含 0），必须与当前订阅的写者代次一致；不把写者代次固化进历史卡片的目标。首次启动写者只发元数据变更，把代次写死会导致已有卡片失效，或迫使大历史整窗刷新。服务端无须保存操作表，重新核对读取权限和当前卡片。响应 `{open:PluginView, transcript?:DisplayOpen}`（整个结果不超过 64 KiB），`transcript` 仅供宿主显示显式记录入口，不携带原生引用或消息。沿用当前订阅、历史读取校验和 `session.workerTranscript`；新建记录读取必须再次明确点击。页面打开时合并父项更新，重连后确认同一逻辑会话、插件、父项和行键，从当前卡片拿新 target 重读。缺键、重复、过期、无授权不按位置猜测，也不自动运行命令。宿主原始详情独立保留。
+- **卡片预算与兼容。** Lua 源输入仍为 Dashboard 16 KiB、Sidebar 8 KiB；含自动回退文字、操作 ID 与 JSON 转义的卡片分别限 24/16 KiB。8 条各 180 个 `&` 的合法旧待办若按原预算会导致加载失败，已用真实 v1 状态验证重载和逐项切换。嵌套按钮随父行内容失效；缺少 `pluginActionsV1` 时两端只读。废弃的额度脚本在扫描计数及元数据求值前排除。上下文绑定在读取期间被撤销时回退宿主用量。
+- **大输入验证。** `TestToolViewWorkerSnapshotLimits` 用 50 条活动（949 B 原生输入）得到 564 B 卡片，按需返回 852 B，只含末 5 条。全快照并非只扫描 5 项：10 万条紧凑记录（1,800,049 B）触及 65,536 节点上限，单项 5 MiB 触及 2 MiB 输入上限。二者都保留 645 B 原生摘要和原始入口，拒绝旧目标；不调用 Lua 或记录桥。不可用记录不参与命名页预算，分段历史中可完整返回 40 KiB 正文。
+- **刷新与撤销。** 两端在命名页刷新时仅按有效稳定键保留折叠。行的本地折叠、主操作和次操作独立，带操作的行仍保留标记和计时。TUI 刷新保留可验证的筛选、选择及详情，动画不扫描历史。Web 目标换代暂停记录轮询，验证原任务后才恢复；入口撤销连同下层详情一起退回。两端接受有记录入口但正文为空的页面。
+- **首轮实时记录。** PTY 首次检查时，空历史 Pi 已投影 Worker，运行中按 `F8` 却得 `identity_pending`，任务结束后正常。已用 `TestToolViewLiveWorkerOnFirstSubmit` 复现，修正为通过 `routeMember` 核对已预留逻辑 ID 的创建者和启动文件身份，不提前发布；订阅、写者代次、实时上报和延迟回复复核均保留。更名、替换、未订阅、非创建者和旧代次拒绝用例及竞态通过。真实 PTY `122×38` 和 `40×24` 均在运行中用 `F7`、`Enter`、`F8` 观察到读取中 → 完成 → `Esc` 返回任务报告；另测任务结束后才打开。运行中行计时按各自 daemon 时钟按秒更新，隐藏和已结束计时不持续唤醒。
+
+## 原始设计草图（非实现契约）
+
+以下是决策前的备选方案，保留用于解释取舍。示例中的通用 `Schema` / `Source`、插件转换器和按条活动读取不是已发布的 API。可运行写法见 [Worker 示例](../examples/plugins/worker.lua)和[工具视图参考](tool-views.zh-CN.md)。
 
 **先减少数据需求。** 用户通常只想知道任务在做什么、结果如何。默认订阅小型摘要快照；需要过程时只显示最近 N 条，用户明确点击后才读取对应详情。不要为了画几行摘要，先把全部记录转成 Lua table、传到客户端或藏在折叠区里。
 
@@ -222,7 +262,7 @@ return {
 ### 现有代码接入点（不是目标能力清单）
 
 - **TUI / Go**：从 [receive.go](../internal/tui/receive.go) 的事件分派和 [plugin_widgets.go](../internal/tui/plugin_widgets.go) 的可见性管理接入；参考 [tool_display.go](../internal/tui/render/tool_display.go) 的排版、[display_actions.go](../internal/tui/display_actions.go) 的命中与分派、[plugin_panel.go](../internal/tui/plugin_panel.go) 的弹窗。按终端单元格宽度测量，在模型更新时合批，重绘同步更新坐标。用 [tool_display_test.go](../internal/tui/tool_display_test.go) 和 [child_page_test.go](../internal/tui/child_page_test.go) 扩测键鼠、缩放、返回及过期回复。
-- **Web / Vue**：从 [daemon.ts](../web/src/stores/daemon.ts) 和 [pluginWidgets.ts](../web/src/stores/pluginWidgets.ts) 接入；复用 [DisplayBlocks.vue](../web/src/features/plugins/DisplayBlocks.vue) 的块展示、[display.ts](../web/src/features/plugins/display.ts) 的导航和 [PluginPanelModal.vue](../web/src/features/plugins/PluginPanelModal.vue) 的焦点处理。按行键隔离响应式更新，用 `ResizeObserver` 回填像素高度，按动画帧补偿滚动。在 [tool-display.test.ts](../web/tests/tool-display.test.ts) 扩测绑定和事件，在 [worker.spec.mjs](../web/e2e/worker.spec.mjs) 扩测手机滚动、选区和焦点。
+- **Web / Vue**：从 [daemon.ts](../web/src/stores/daemon.ts) 和 [pluginWidgets.ts](../web/src/stores/pluginWidgets.ts) 接入；复用 [DisplayBlocks.vue](../web/src/features/plugins/DisplayBlocks.vue) 的块展示、[display.ts](../web/src/features/plugins/display.ts) 的导航和 [PluginViewShell.vue](../web/src/features/plugins/PluginViewShell.vue) 的焦点处理。按行键隔离响应式更新，用 `ResizeObserver` 回填像素高度，按动画帧补偿滚动。在 [tool-display.test.ts](../web/tests/tool-display.test.ts) 扩测绑定和事件，在 [worker.spec.mjs](../web/e2e/worker.spec.mjs) 扩测手机滚动、选区和焦点。
 - [TUI 子页](../internal/tui/child_page.go)和 [Web 轮询器](../web/src/features/subsession/poller.ts) 是现有只读记录路径，不是摘要页的依赖。不要为显示最近几条活动而挂载[整页记录](../web/src/features/subsession/SubsessionPage.vue)。
 
 ## 7. 迁移与验收
@@ -249,7 +289,7 @@ return {
 
 实施阶段依 [AGENTS.md](../AGENTS.md) 在隔离环境先复现再修改。用公开协议断言完整请求序列，结合 Go 竞态测试、Web 单测与真实浏览器验证。已有增量路径照常做回归；大规模通用增量、虚拟化和续传压测只在引入相应优化时要求，不作为本轮启动条件。本文不是已实现或已通过测试的声明。
 
-### 仍待定稿
+### 草图阶段的待定项（结论见实施记录）
 
 - 固定字段名、模板语法、允许的组件组合、能力协商、内置 ID 清单和绑定冲突规则；是否另开不拦截的监听接口。
 - 实测确定卡片任务数、最近活动数、字段与整包字节预算。逐来源确认是否有稳定身份、廉价计数和单项读取能力；没有时采用上述退化路径。

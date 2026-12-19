@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,11 +12,11 @@ import (
 
 func TestPluginSidebar(t *testing.T) {
 	dir := t.TempDir()
-	const src = `return {id="demo", setup=function(m)
+	const src = `return {id="demo", description="Test", onLoad=function(m)
     local text, detail = "", ""
-    m.dashboard.register("status", {title="Dashboard", render=function() return detail end})
-    m.sidebar.register("status", {title="Side", render=function() return text end})
-    m.sidebar.register("fixed", {title="Fixed", render=function() return "one" end})
+    m.dashboard.register("status", {title="Dashboard", render=function() return detail=="" and {} or {{kind="text",text=detail}} end})
+    m.sidebar.register("status", {title="Side", render=function() return text=="" and {} or {{kind="text",text=text}} end})
+    m.sidebar.register("fixed", {title="Fixed", render=function() return {{kind="text",text="one"}} end})
     m.command("set", function(ctx) text=ctx.args; detail=ctx.args; ctx:notify("updated") end)
     m.command("sync", function() end)
     m.on("turn.completed", function(e) text=e.backend end)
@@ -29,17 +30,26 @@ end}`
 		t.Helper()
 		require.NoError(t, m.Reload(ids))
 	}
-	fixed := Card{ID: "demo.fixed", Title: "Fixed", Text: "one"}
+	expected := func(id, title, text string) Card {
+		b, err := json.Marshal([]block{{Kind: "text", Text: text}})
+		require.NoError(t, err)
+		return Card{ID: id, Title: title, Text: text, Blocks: string(b)}
+	}
+	fixed := expected("demo.fixed", "Fixed", "one")
 	check := func(text, detail string, count int32) {
 		t.Helper()
 		want := []Card{fixed}
 		if text != "" {
-			want = append(want, Card{ID: "demo.status", Title: "Side", Text: text})
+			want = append(want, expected("demo.status", "Side", text))
 		}
 		got := m.Sidebar()
-		require.Thatf(t, slices.EqualFunc(got, want, Card.equal), "sidebar: %+v, want %+v", got, want)
+		require.Thatf(t, slices.Equal(got, want), "sidebar: %+v, want %+v", got, want)
 		got = m.Cards()
-		require.Thatf(t, slices.EqualFunc(got, []Card{{ID: "demo.status", Title: "Dashboard", Text: detail}}, Card.equal), "dashboard: %+v", got)
+		want = nil
+		if detail != "" {
+			want = []Card{expected("demo.status", "Dashboard", detail)}
+		}
+		require.Thatf(t, slices.Equal(got, want), "dashboard: %+v", got)
 		if got := changes.Load(); got != count {
 			t.Fatalf("changes: %d, want %d", got, count)
 		}
@@ -72,7 +82,7 @@ end}`
 		}
 		check("pi", "", 4)
 	}
-	write(t, dir, "demo.lua", strings.Replace(src, `return "one"`, `error("secret")`, 1))
+	write(t, dir, "demo.lua", strings.Replace(src, `return {{kind="text",text="one"}}`, `error("secret")`, 1))
 	err = m.Reload(ids)
 	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), "expected safe reload error", err)
 	check("pi", "", 4)
@@ -86,9 +96,9 @@ func TestSidebarRegistration(t *testing.T) {
 	m := New(dir, func() { changes.Add(1) })
 	defer m.Close()
 	load := func(body string) error {
-		write(t, dir, "demo.lua", `return {id="demo",setup=function(m)
+		write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
     local function add(name,title,body)
-        m.sidebar.register(name,{title=title,render=function() return body end})
+        m.sidebar.register(name,{title=title,render=function() return {{kind="text",text=body}} end})
     end
     `+body+` end}`)
 		return m.Reload([]string{"demo"})

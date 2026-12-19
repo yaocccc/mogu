@@ -164,15 +164,12 @@ func (s *Server) pluginSettings(change proto.PluginSetEnabledParams) (proto.Plug
 		}
 		ids = cfg.Plugins
 	}
-	entries, err := s.plugins.manager.List(ids)
+	entries, err := s.plugins.manager.ListExcept(ids, legacyQuotaID)
 	if err != nil {
 		return result, errors.New("could not list plugins")
 	}
 	result.Plugins = make([]proto.PluginInfo, 0, len(entries))
 	for _, entry := range entries {
-		if legacyQuotaID(entry.ID) {
-			continue
-		}
 		result.Plugins = append(result.Plugins, proto.PluginInfo(entry))
 	}
 	return result, nil

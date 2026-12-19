@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
+
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -26,7 +26,7 @@ func writeTool() view.Item {
 
 func childTool() view.Item {
 	row := func(index int, title, summary string) view.DisplayRow {
-		return view.DisplayRow{Spans: []view.PluginSpan{{Text: title}}, Open: &view.DisplayOpen{Kind: "subsession", Task: index, Intro: []view.DisplayBlock{{Kind: "text", Text: summary}}}}
+		return view.DisplayRow{Spans: []view.PluginSpan{{Text: title}}, Key: itoa(index), Action: &view.DisplayAction{ID: "target-" + itoa(index), Label: summary}}
 	}
 	return view.Item{ID: "w", Role: "tool", ToolName: "review", HasResult: true, Text: "{}", Display: &view.ToolDisplay{
 		Plugin: "example", Title: []view.PluginSpan{{Text: "Review"}}, Expanded: true,
@@ -256,17 +256,18 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 
 // The parent keeps its own inspector button alongside declared child rows.
 func TestToolInspectorDisplayChild(t *testing.T) {
-	m, tb := inspectorFixture(t, 160, 40, false, childTool())
+	m, d, tb, _ := childSession(t, 160, 40)
 	s := screen(m)
 	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "child card not rendered by the tool views:\n%s", s)
 	inspectTarget(t, m, false)
 	rect := inspectTarget(t, m, true)
 	move(m, rect.x, rect.y)
 	require.That(t, strings.Contains(screen(m), m.toolInspectButton()), "task button not drawn")
-	clickCell(m, rect.x, rect.y)
+	clickDrain(t, m, rect.x, rect.y)
+	onlyToolView(t, d, tb, "w", "target-0")
 	require.Thatf(t, m.inspectorOpen() && m.inspector.itemID == "w" && m.inspector.task != "", "task not inspected: %+v", m.inspector)
 	s = screen(m)
-	require.Thatf(t, strings.Contains(s, m.childReasonText(proto.WorkerTranscriptNotRecorded)) && strings.Contains(s, "Port cards"), "task summary:\n%s", s)
+	require.Thatf(t, strings.Contains(s, "Cards ported") && strings.Contains(s, "Port cards"), "task summary:\n%s", s)
 	// The task vanishes with a reloaded batch: the pane closes.
 	tb.snapshot.Items = []view.Item{writeTool()}
 	tb.dirty = true

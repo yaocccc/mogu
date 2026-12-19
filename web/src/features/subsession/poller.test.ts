@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { MoguError, LocalCodes } from '@/protocol/errors'
-import type { WorkerTranscript, WorkerTranscriptParams } from '@/protocol/types'
+import { WorkerTranscriptReasons, type WorkerTranscript, type WorkerTranscriptParams } from '@/protocol/types'
 import { language } from '@/lib/i18n'
-import { NESTED, NOT_LISTED, OLD_DAEMON, STALE, TranscriptPoller, incompleteNote, reasonText } from './poller'
+import { NOT_LISTED, OLD_DAEMON, STALE, TranscriptPoller, incompleteNote, reasonText } from './poller'
 
 afterEach(() => {
   language.value = 'en'
@@ -152,7 +152,7 @@ describe('polling', () => {
 
   test('a fallback is final', () => {
     const { p, calls } = harness()
-    p.fallBack(NESTED)
+    p.fallBack(WorkerTranscriptReasons.NotLive)
     p.start()
     expect(calls).toHaveLength(0)
   })

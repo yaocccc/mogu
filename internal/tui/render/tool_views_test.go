@@ -39,8 +39,7 @@ func TestAskQuestionRendersLikeUnknownTool(t *testing.T) {
 	}
 }
 
-// With no daemon view, JSON stays data. With one, only the projected blocks
-// control the inspector, independently of the compact transcript card.
+// Projection affects the card only. The raw inspector always preserves native fields.
 func TestProjectedDetailsAndRawFallback(t *testing.T) {
 	for _, name := range []string{"ask_question", "update_plan", "web_search", "fetch_content", "source_check", "get_search_content", "web_enable", "obs_recall", "review"} {
 		t.Run(name, func(t *testing.T) {
@@ -53,8 +52,8 @@ func TestProjectedDetailsAndRawFallback(t *testing.T) {
 			after := Transcript([]view.Item{item}, testTheme(), opts)
 			require.That(t, before.FullText() == after.FullText(), "detail-only display replaced compact card")
 			projected := ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 80), "\n"))
-			require.That(t, strings.Contains(projected, "Projected") && strings.Contains(projected, "body") && !strings.Contains(projected, "original"), projected)
-			raw := strings.Join(DisplayDetail(item, testTheme(), 80, nil, true).Lines, "\n")
+			require.That(t, !strings.Contains(projected, "Projected") && !strings.Contains(projected, "body"), projected)
+			raw := projected
 			require.That(t, strings.Contains(raw, "Pick one") && strings.Contains(raw, "original") && strings.Contains(raw, "native result"), raw)
 		})
 	}

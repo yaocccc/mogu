@@ -1,15 +1,14 @@
-import { markRaw, watch } from 'vue'
-import { panelDocument } from '@/features/plugins/panel'
-import PluginPanelModal from '@/features/plugins/PluginPanelModal.vue'
+import { watch } from 'vue'
+import { viewRequest } from '@/features/plugins/views'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
-import { Methods } from '@/protocol/types'
+import { FeaturePluginBlocks, Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { daemon, pluginCommands, wasPluginCommand } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
 import { activeTab, getTab, setDraft, type Tab } from '@/stores/sessions'
-import { closeLayer, openLayer, toast, ui } from '@/stores/ui'
+import { toast, ui } from '@/stores/ui'
 import { attachmentsOf, composer } from './state'
 import type { SlashSource } from './completion'
 
@@ -33,8 +32,6 @@ export function pluginSources(query: string, builtins: Set<string>): SlashSource
   return out
 }
 
-let latestRun = 0
-
 export async function runPlugin(tab: Tab, text: string, command: string): Promise<void> {
   const full = command.startsWith(pluginPrefix)
   const name = full ? command.slice(pluginPrefix.length) : pluginCommands.value.get(command)
@@ -53,16 +50,14 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   const { cwd, logicalId } = tab
   const key = bindingKey(tab)
   const sameTab = () => getTab(tab.id) === tab && bindingKey(tab) === key && tab.cwd === cwd && tab.logicalId === logicalId
-  const run = ++latestRun
-  const current = () => activeTab.value === tab && sameTab() && connection.state === 'open' &&
-    daemon.info?.features?.includes('pluginPanelsV1') === true
-  const scope = current() && tab.phase === 'ready' && tab.session && tab.snapshot
+  const blocks = daemon.info?.features?.includes(FeaturePluginBlocks) === true
+  const current = () => sameTab() && connection.state === 'open' && pluginCommands.value.has(name) &&
+    !composer.panelTab && (!blocks || daemon.info?.features?.includes(FeaturePluginBlocks) === true)
+  const request = viewRequest(current)
+  // Older panel-capable daemons also use session scope for slash commands.
+  const scoped = blocks || daemon.info?.features?.includes('pluginPanelsV1')
+  const scope = scoped && tab.phase === 'ready' && tab.session && tab.snapshot
     ? { session: tab.session, bindingEpoch: tab.snapshot.meta.bindingEpoch ?? 0 } : undefined
-  // Switching away and back, or opening another dialog during the request,
-  // permanently retires this opportunity to present a panel.
-  const available = () => current() && !composer.panelTab && !ui.layers.length
-  let pending = available()
-  const retire = pending && watch(available, () => { pending = false }, { flush: 'sync', once: true })
   setDraft(tab.id, '')
   // Even if the user erases their next draft (or runs another command), the
   // old reply no longer owns the empty editor.
@@ -71,7 +66,7 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   const stop = watch(() => tab.draft, () => { edited = true }, { flush: 'sync', once: true })
   try {
     const args = text.trim().slice(command.length + 1).trim()
-    const result = await call(Methods.PluginsRun, { name, args, ...scope })
+    const result = await call(Methods.PluginsRun, { name, args, ...scope, ...(blocks && { blocks }) })
     if (activeTab.value !== tab || !sameTab() || !pluginCommands.value.has(name)) return
     const editor = plainLines(result.editor)
     const draftAvailable = canInsert()
@@ -82,16 +77,8 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
     const message = oneLine(result.notify)
     if (message) toast('info', message, { title: name })
     if (editor) setDraft(tab.id, editor)
-    if (result.panel && draftAvailable && pending && run === latestRun && available()) {
-      const panel = panelDocument(result.panel)
-      if (panel) {
-        const id = openLayer(PluginPanelModal, { panel: markRaw(panel) })
-        // Stop tracking on dismissal; never close a different layer.
-        watch(() => current() && !composer.panelTab && ui.layers.length === 1 && ui.layers[0].id === id,
-          () => closeLayer(id), { flush: 'sync', once: true })
-      }
-    }
-    if (editor && !ui.layers.length) ui.inputFocus++
+    const opened = draftAvailable && request.present(result, blocks)
+    if (editor && !opened && !ui.layers.length) ui.inputFocus++
   } catch (e) {
     // A transport loss rejects the request after leaving the open state.
     // Only restore the original text; never repeat a possibly executed command.
@@ -101,7 +88,7 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
       ? t('Plugin command outcome unknown; not retried', '插件命令结果未知，未重试')
       : t('Plugin command failed; not retried', '插件命令执行失败，未重试'))
   } finally {
-    if (retire) retire()
+    request.stop()
     stop()
   }
 }

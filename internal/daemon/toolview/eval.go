@@ -2,6 +2,7 @@ package toolview
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,29 +15,32 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Registry selects one declaration per driver and unqualified tool name.
+// Registry selects one declaration per kind, driver and tool.
 type Registry struct {
-	templates       map[string]*Template
+	templates       map[string]map[string]*Template
+	secret          [32]byte
 	piUsageRevision string
 }
 
 func New(templates ...*Template) *Registry {
-	r := &Registry{templates: make(map[string]*Template)}
+	r := &Registry{templates: map[string]map[string]*Template{"card": {}, "usage": {}, "transcript": {}}}
+	rand.Read(r.secret[:])
 	for _, t := range templates {
 		if t == nil {
 			continue
 		}
+		byKey := r.templates[t.kind]
 		for _, key := range t.keys {
-			if old := r.templates[key]; old == nil || old.plugin > t.plugin {
-				r.templates[key] = t
+			if old := byKey[key]; old == nil || old.plugin > t.plugin {
+				byKey[key] = t
 			}
 		}
 	}
-	r.piUsageRevision = piUsageRevision(r.templates)
+	r.piUsageRevision = piUsageRevision(r.templates["usage"])
 	return r
 }
 
-func (r *Registry) lookup(driver, name string) *Template {
+func (r *Registry) lookup(kind, driver, name string) *Template {
 	if r == nil || len(r.templates) == 0 || len(name) > 4096 || len(driver) > 5 {
 		return nil
 	}
@@ -44,9 +48,9 @@ func (r *Registry) lookup(driver, name string) *Template {
 	if driver != "codex" || !strings.Contains(name, "/") {
 		name = name[strings.LastIndexByte(name, '.')+1:]
 	}
-	return r.templates[driver+":"+name]
+	return r.templates[kind][driver+":"+name]
 }
-func (r *Registry) Has(driver, name string) bool { return r.lookup(driver, name) != nil }
+func (r *Registry) Has(driver, name string) bool { return r.lookup("card", driver, name) != nil }
 
 // Bound work independently of the final wire size. For example a nested count
 // can rescan the same root array per row without producing much output.
@@ -99,8 +103,14 @@ func (e *evaluation) lookup(path, row *node) *node {
 	case "details":
 		n = e.details
 	}
+	if n != nil && n.hidden {
+		return nil
+	}
 	for _, key := range path.path[1:] {
 		n = n.get(key)
+		if n != nil && n.hidden {
+			return nil
+		}
 	}
 	if n == nil || n.scalar == nil && n.obj == nil && n.list == nil {
 		return nil
@@ -205,6 +215,9 @@ func (e *evaluation) format(n *node, format string) string {
 		// A title-sized excerpt, without formatting an entire report as JSON.
 		if len(n.list) > 0 {
 			n = n.list[0]
+			if n.hidden {
+				return ""
+			}
 		}
 		line, _, more := strings.Cut(strings.TrimSpace(clean(n.str())), "\n")
 		count := 0
@@ -270,6 +283,9 @@ func (e *evaluation) format(n *node, format string) string {
 
 // Keep structured values intact without recursively expanding nested arrays.
 func lineValue(n *node) string {
+	if n.hidden {
+		return ""
+	}
 	if s, ok := n.scalar.(string); ok {
 		s = clean(s)
 		if strings.TrimSpace(s) == "" {

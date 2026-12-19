@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-const sample = `return {id="demo", setup=function(m)
+const sample = `return {id="demo", description="Test", onLoad=function(m)
     assert(not os and not io and not package and not require and not debug)
     assert(not print and not dofile and not loadfile and not loadstring and not load)
     assert(not string.rep and not ("foo").rep)
@@ -30,7 +30,7 @@ const sample = `return {id="demo", setup=function(m)
         ctx:set_editor("draft "..ctx.args)
     end)
     m.command("add", function(ctx) count=count+1 end)
-    m.dashboard.register("stats", {title="Stats",render=function() return "Count:\n"..count end})
+    m.dashboard.register("stats", {title="Stats",render=function() return {{kind="text",text="Count:\n"..count}} end})
 end}`
 
 func write(t *testing.T, dir, path, code string) string {
@@ -62,7 +62,7 @@ func TestPluginLifecycle(t *testing.T) {
 	names := m.Commands()
 	require.That(t, slices.Equal(names, []string{"abc.add", "abc.show", "demo.add", "demo.show"}), names)
 	cards := m.Cards()
-	require.That(t, len(cards) == 2 && cards[0].equal(Card{ID: "abc.stats", Title: "Stats", Text: "Count:\n0"}) && cards[1].ID == "demo.stats", cards)
+	require.That(t, len(cards) == 2 && cards[0] == (Card{ID: "abc.stats", Title: "Stats", Text: "Count:\n0", Blocks: `[{"kind":"text","text":"Count:\n0"}]`}) && cards[1].ID == "demo.stats", cards)
 	cards[1].Text = "not cached"
 	require.That(t, m.Cards()[1].Text == "Count:\n0", "cache not protected")
 	show := func(want string) {
@@ -82,7 +82,7 @@ func TestPluginLifecycle(t *testing.T) {
 	if n.Load() != 4 {
 		t.Fatalf("change count = %d", n.Load())
 	}
-	write(t, dir, "demo.lua", `error("secret")`)
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function() error("secret") end}`)
 	err = m.Reload([]string{"demo"})
 	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), err)
 	show("2")
@@ -93,6 +93,45 @@ func TestPluginLifecycle(t *testing.T) {
 	show("0")
 	err = m.Reload(nil)
 	require.That(t, err == nil && len(m.Commands())+len(m.Cards()) == 0, "did not unload", err)
+}
+
+func TestPluginOptionalLifecycle(t *testing.T) {
+	m, dir := newTestManager(t)
+	for _, hooks := range []string{"", `onUnload=function(m) m.config.done = true end`, `
+		onLoad=function(m) m.config.loaded = m end,
+		onUnload=function(m) m.config.done = (m.config.loaded == m) end`,
+	} {
+		write(t, dir, "demo.lua", `return {id="demo", description="Test", `+hooks+`}`)
+		require.NoError(t, m.Reload([]string{"demo"}))
+		config := m.active["demo"].config
+		require.NoError(t, m.Reload(nil))
+		if hooks != "" {
+			require.That(t, config.RawGetString("done") == lua.LTrue, "onUnload did not receive the plugin API")
+		}
+	}
+}
+
+func TestPluginSpecErrors(t *testing.T) {
+	m, dir := newTestManager(t)
+	write(t, dir, "demo.lua", sample)
+	require.NoError(t, m.ReloadOne("demo"))
+	for _, fields := range []string{
+		`id="demo"`, `description="Test"`, `id="other", description="Test"`,
+		`id="demo", description=1`, `id="demo", description="Test", version=2`,
+		`id="demo", description="Test", name={}`, `id="demo", description="Test", descriptionZh=false`,
+		`id="demo", description="Test", onLoad=true`, `id="demo", description="Test", onUnload="SECRET"`,
+	} {
+		write(t, dir, "demo.lua", `return {`+fields+`}`)
+		err := m.ReloadOne("demo")
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "SECRET"), "invalid spec %q: %v", fields, err)
+	}
+	for old, replacement := range map[string]string{"setup": "onLoad", "teardown": "onUnload"} {
+		// Check migration guidance even for scripts missing the new description.
+		write(t, dir, "demo.lua", `return {id="demo", `+old+`=function() error("SECRET") end, onLoad=function() end}`)
+		err := m.ReloadOne("demo")
+		require.That(t, err != nil && strings.Contains(err.Error(), old) && strings.Contains(err.Error(), replacement) && !strings.Contains(err.Error(), "SECRET"), err)
+	}
+	run(t, m, "demo.show", "", Result{Notify: "0", Editor: "draft "})
 }
 
 func TestInvalidConfigurationAndSource(t *testing.T) {
@@ -107,16 +146,16 @@ func TestInvalidConfigurationAndSource(t *testing.T) {
 		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret") && len(m.Commands()) == 0, "unsafe plugin not rejected: %v", err)
 	}
 	for _, code := range []string{
-		`not lua secret`, `return {id="secret"}`, `return {id="demo",setup=function(m) error("secret") end}`,
-		`return {id="demo",setup=function(m) m.on("bad",function() end) end}`,
-		`return {id="demo",setup=function(m) m.command("a",type);m.command("a",type) end}`,
-		`return {id="demo",setup=function(m) m.command("a.b",type) end}`,
-		`return {id="demo",setup=function(m) m.command("a b",type) end}`,
-		`return {id="demo",setup=function(m) m.command("a:b",type) end}`,
-		`return {id="demo",setup=function(m) m.command("a/b",type) end}`,
-		`return {id="demo",setup=function(m) m.command("",type) end}`,
-		`return {id="demo",setup=function(m) m.command("a\tb",type) end}`,
-		`return {id="demo",setup=function(m) m.command("` + strings.Repeat("待", 33) + `",type) end}`,
+		`not lua secret`, `return {id="secret", description="Test"}`, `return {id="demo", description="Test", onLoad=function(m) error("secret") end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.on("bad",function() end) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a",type);m.command("a",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a.b",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a b",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a:b",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a/b",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("a\tb",type) end}`,
+		`return {id="demo", description="Test", onLoad=function(m) m.command("` + strings.Repeat("待", 33) + `",type) end}`,
 		strings.Repeat(" ", maxSource) + sample,
 	} {
 		write(t, dir, "demo.lua", code)
@@ -138,11 +177,11 @@ func TestInvalidConfigurationAndSource(t *testing.T) {
 func TestUnicodeCommandNames(t *testing.T) {
 	m, dir := newTestManager(t)
 	long := strings.Repeat("待", 32)
-	write(t, dir, "demo.lua", `return {id="demo",setup=function(m)
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
     m.command("待办", function(c) c:notify("todo "..c.args) end)
     m.command("Review_2-x", function(c) c:notify("ok") end)
     m.command("`+long+`", function(c) c:notify("long") end)
-    m.dashboard.register("stats", {title="S",render=function() return "" end})
+    m.dashboard.register("stats", {title="S",render=function() return {} end})
 end}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	got := m.Commands()
@@ -160,16 +199,16 @@ end}`)
 		}
 	}
 	// Card names keep the strict ASCII rule.
-	write(t, dir, "demo.lua", `return {id="demo",setup=function(m)
-    m.dashboard.register("统计", {title="S",render=function() return "" end})
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
+    m.dashboard.register("统计", {title="S",render=function() return {} end})
 end}`)
 	require.That(t, m.Reload([]string{"demo"}) != nil, "unicode card name accepted")
 }
 
 func TestBoundedCallbacksAndErrors(t *testing.T) {
 	m, dir := newTestManager(t)
-	write(t, dir, "slow.lua", `while true do end`)
-	write(t, dir, "demo.lua", `return {id="demo",setup=function(m)
+	write(t, dir, "slow.lua", `return {id="slow", description="Test", onLoad=function() while true do end end}`)
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
     m.command("bad",function(c) c:notify("secret");error("secret") end)
     m.command("late",function(c) m.command("oops", type) end)
     m.command("spin",function(c) while true do end end)
@@ -177,9 +216,9 @@ func TestBoundedCallbacksAndErrors(t *testing.T) {
     m.command("big",function(c) c:notify(c.args) end)
     m.command("ok",function(c) c:notify("ok") end)
     m.on("input.required",function(e) while true do end end)
-end, teardown=function() while true do end end}`)
+end, onUnload=function() while true do end end}`)
 	err := m.Reload([]string{"slow", "demo"})
-	require.That(t, err != nil && strings.Contains(err.Error(), "slow"), "missing timeout", err)
+	require.That(t, err != nil && strings.Contains(err.Error(), "slow") && strings.Contains(err.Error(), "timed out"), "missing timeout", err)
 	for _, name := range []string{"bad", "late", "spin", "escape", "big", "oops"} {
 		r, err := m.Run(t.Context(), "demo."+name, strings.Repeat("x", 1025))
 		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret") && r == (Result{}), "%s: %+v, %v", name, r, err)
@@ -204,7 +243,7 @@ func TestSparseIntegerKeysUseHash(t *testing.T) {
 	// Check the cap first: without it the plugin below would allocate ~300 MiB.
 	require.Thatf(t, lua.MaxArrayIndex == maxArrayIndex, "MaxArrayIndex = %d", lua.MaxArrayIndex)
 	m, dir := newTestManager(t)
-	write(t, dir, "demo.lua", `return {id="demo",setup=function(m)
+	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
     local counts = {}
     m.command("count",function(c)
         counts[20260101] = (counts[20260101] or 0) + 1

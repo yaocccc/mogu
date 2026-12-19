@@ -1,6 +1,6 @@
 import { parseJSON } from '@/lib/values'
 import { MoguError, LocalCodes, localError } from './errors'
-import { Codes, Events, FeatureUsageSettings, Methods, PROTOCOL_VERSION } from './types'
+import { Codes, Events, FeaturePluginBlocks, FeatureToolViews, FeatureUsageSettings, Methods, PROTOCOL_VERSION } from './types'
 import { isAllowedDaemonURL, isDeviceCredential } from './auth'
 import { secureSocket } from './secure.mjs'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginPlan, PluginSidebar } from './types'
@@ -304,7 +304,7 @@ export class MoguClient {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
             // These capabilities are advertised without additional negotiation.
-            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginReloadV1', 'pluginPanelsV1', 'toolDisplayV1', FeatureUsageSettings]) if (info.features?.includes(f)) features.push(f)
+            for (const f of ['nativeHandoff', 'filePreviewV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', FeaturePluginBlocks, 'pluginReloadV1', 'pluginPanelsV1', 'toolDisplayV1', FeatureToolViews, FeatureUsageSettings]) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
             this.abandon(socket, 'feature negotiation failed')
@@ -435,7 +435,11 @@ export class MoguClient {
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
       if (this.openingInfo?.features?.includes('pluginsV1')) {
-        if (f.event === Events.PluginCommandsChanged) this.openingInfo.pluginCommands = (f.data as PluginCommands)?.commands ?? []
+        if (f.event === Events.PluginCommandsChanged) {
+          const change = f.data as PluginCommands
+          this.openingInfo.pluginCommands = change?.commands ?? []
+          this.openingInfo.pluginBindings = change?.bindings
+        }
         if (f.event === Events.PluginsChanged) {
           const widgets = (f.data as EventPayloads['plugins.changed'])?.widgets
           if (Array.isArray(widgets)) this.openingInfo.pluginWidgets = widgets

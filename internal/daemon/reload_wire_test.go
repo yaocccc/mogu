@@ -45,7 +45,7 @@ func TestDaemonReloadOverWire(t *testing.T) {
 	// A failed replacement keeps the previous VM. A new commandless plugin
 	// succeeds and a missing one remains absent from the active list.
 	write(path, `error("private lua")`)
-	write(filepath.Join(dir, "plugins", "abc.lua"), `return {id="abc", setup=function() end}`)
+	write(filepath.Join(dir, "plugins", "abc.lua"), `return {id="abc", description="Test", onLoad=function() end}`)
 	write(file, `{"plugins":["example","missing","abc"]}`)
 	errs := reload(nil, "abc", "example")
 	joined := strings.Join(errs, " ")

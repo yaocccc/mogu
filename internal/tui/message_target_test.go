@@ -331,12 +331,11 @@ func TestCopyModeAndSetting(t *testing.T) {
 }
 
 func TestChildConversationTargets(t *testing.T) {
-	m, _, _, script := childSession(t, 160, 40)
+	m, d, _, script := childSession(t, 160, 40)
 	m.opts.LinkClick = config.LinkClickCopy
 	items := append(childItems(1), view.Item{ID: "a9", Role: "assistant", Text: "Child wrote pkg/child.go here", MessageIndex: 9})
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Model: "test/fixture-child", Ended: true}))
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
+	clickTaskRow(t, m, d)
 	screen(m)
 	left, _ := m.inspectorBounds()
 	var cx, cy int

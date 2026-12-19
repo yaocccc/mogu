@@ -25,15 +25,12 @@ func loadDefaults() *Registry {
 		if err != nil {
 			panic(entry.Name() + ": " + err.Error())
 		}
-		if t.root.get("subsession") != nil || t.root.get("usage") != nil {
-			panic(entry.Name() + ": host templates must be display-only")
-		}
 		t.plugin = "@host" // outside the plugin ID grammar
 		for _, key := range t.keys {
-			if r.templates[key] != nil {
+			if r.templates["card"][key] != nil {
 				panic("duplicate host tool view: " + key)
 			}
-			r.templates[key] = t
+			r.templates["card"][key] = t
 		}
 	}
 	return r
@@ -43,12 +40,12 @@ func loadDefaults() *Registry {
 func Defaults() *Registry { return defaults }
 
 // WithDefaults resolves plugin conflicts first. A winning plugin replaces the
-// whole declaration, even when its guard later fails or omits a card or detail.
+// host card, even when its guard later fails.
 func WithDefaults(templates ...*Template) *Registry {
 	r := New(templates...)
-	for key, t := range defaults.templates {
-		if r.templates[key] == nil {
-			r.templates[key] = t
+	for key, t := range defaults.templates["card"] {
+		if r.templates["card"][key] == nil {
+			r.templates["card"][key] = t
 		}
 	}
 	return r

@@ -104,7 +104,7 @@ func (s *Server) initUsage() {
 		func(rows []view.PlanQuota) any { return proto.UsagePlans{Plans: rows} }, s.projectQuotaLocked)
 	s.usage.onRows = s.usageRowsLocked
 	s.accounts = newUsageFeed(s.ctx, len(instances), proto.EventAccountsChanged,
-		func(rows []view.Account) any { return proto.Accounts{Accounts: rows} }, s.plugins.setAccounts)
+		func(rows []view.Account) any { return proto.Accounts{Accounts: rows} }, nil)
 	for i := range s.usageGroups {
 		s.wg.Go(func() { s.usage.poll(i, s.usageGroups[i].readPlans) })
 	}
@@ -118,7 +118,6 @@ func (s *Server) initUsage() {
 		}
 	}
 	s.refreshQuota()
-	s.refreshPluginSubscriptions()
 }
 
 // A failed read clears only this group's values. Login-scoped fallback
@@ -236,10 +235,6 @@ func (s *Server) quotaSnapshot() (*view.PluginFooter, *view.PluginMeterCard) {
 	return s.quotaFooter, s.quotaCard
 }
 
-func (s *Server) refreshPluginSubscriptions() {
-	s.accounts.setPlugin(s.plugins.manager.WantsAccounts())
-}
-
 type usageFeed[T any] struct {
 	ctx      context.Context
 	interval time.Duration
@@ -255,7 +250,7 @@ type usageFeed[T any] struct {
 }
 
 type usagePart[T any] struct {
-	local  bool          // native plan usage or a plugin account subscription
+	local  bool          // native quota display demand
 	ready  chan struct{} // closed while at least one consumer is interested
 	active context.Context
 	cancel context.CancelFunc
@@ -286,15 +281,6 @@ func (f *usageFeed[T]) leave(p *peer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.peers, p)
-	f.updateLocked()
-}
-
-func (f *usageFeed[T]) setPlugin(enabled bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i := range f.parts {
-		f.parts[i].local = enabled
-	}
 	f.updateLocked()
 }
 
@@ -367,7 +353,9 @@ func (f *usageFeed[T]) publish(active context.Context, index int, rows []T) func
 		for _, part := range f.parts {
 			f.snapshot = append(f.snapshot, part.rows...)
 		}
-		f.notify(f.snapshot)
+		if f.notify != nil {
+			f.notify(f.snapshot)
+		}
 		if len(f.peers) != 0 {
 			msg := event(f.name, f.wrap(f.snapshot))
 			for p := range f.peers {

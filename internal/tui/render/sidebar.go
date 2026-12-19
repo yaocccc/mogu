@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -58,7 +59,9 @@ type SidebarContext struct {
 	HistoryTabs                map[int]int
 	OpenCount, OpenOffset      int
 	Plugins                    []view.PluginCard
-	PluginActions              bool
+	PluginState                *DisplayState
+	PluginTime                 time.Time
+	pluginBody                 *widgetBody
 	PluginHoverX, PluginHoverY int // content-relative column and screen row
 	PluginScroll               int
 	Frame                      int    // Shared working-message animation frame.
@@ -95,13 +98,10 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	divider := Variant(usageRow >= 0, 1, 0)
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
 	pluginTotal := 0
-	for _, card := range context.Plugins {
-		if actions := InteractiveRows(card, context.PluginActions); len(actions) > 0 {
-			pluginTotal += len(actions)
-			if len(context.Plugins) != 1 || !checklist(actions) {
-				pluginTotal++
-			}
-		} else {
+	if context.pluginBody != nil {
+		pluginTotal = len(context.pluginBody.rows)
+	} else {
+		for _, card := range context.Plugins {
 			pluginTotal += 2 + strings.Count(stripCommands(card.Text), "\n")
 		}
 	}
@@ -191,6 +191,9 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 	}
 	ctx.OpenCount = len(sessions)
 	start, inner := SidebarContentBounds(width, ctx.OnLeft)
+	if ctx.pluginBody == nil {
+		ctx.LayoutPlugins(inner, height, theme)
+	}
 	padding := start - Variant(ctx.OnLeft, 0, 1) // The divider is added after layout.
 	v := sidebarView{ctx: ctx, theme: theme, layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: padding, rows: make([]string, 0, height)}
 	v.project()
@@ -291,6 +294,55 @@ func (v *sidebarView) open(sessions []SessionRow) {
 	}
 }
 
+// LayoutPlugins measures the same compact document used for drawing and
+// scrolling. Only reflow if we actually need the two-cell scroll gutter.
+func (c *SidebarContext) LayoutPlugins(inner, height int, th config.Theme) {
+	if len(c.Plugins) == 0 {
+		return
+	}
+	c.pluginBody = c.pluginRows(inner, th)
+	l := SidebarGeometry(height, *c)
+	if l.PluginTotal > l.PluginCount && l.PluginCount > 0 && inner >= 2 {
+		c.pluginBody = c.pluginRows(inner-2, th)
+	}
+}
+
+func (c SidebarContext) pluginRows(width int, th config.Theme) *widgetBody {
+	out := &widgetBody{}
+	for _, card := range c.Plugins {
+		_, _, list := checklistProgress(card.Blocks)
+		list = list && c.PluginState != nil
+		inset := Variant(list && width > 5, 1, 0)
+		body := pluginWidgetBody(card, c.PluginState, width-inset, th, true, c.PluginTime)
+		if len(body.rows) == 0 {
+			continue
+		}
+		if len(c.Plugins) != 1 || !list {
+			out.rows = append(out.rows, paint(fit(oneLine(card.Title), width), th.Accent))
+		}
+		for _, y := range body.liveRows {
+			out.liveRows = append(out.liveRows, len(out.rows)+y)
+		}
+		for _, btn := range body.buttons {
+			if btn.X == 0 && btn.Width == width-inset {
+				btn.Width += inset
+			} else {
+				btn.X += inset
+			}
+			btn.Y += len(out.rows)
+			out.buttons = append(out.buttons, btn)
+		}
+		for _, line := range body.rows {
+			out.rows = append(out.rows, strings.Repeat(" ", inset)+line)
+		}
+	}
+	return out
+}
+
+func (c SidebarContext) PluginTimerVisible(offset, count int) bool {
+	return c.pluginBody != nil && TimerVisible(c.pluginBody.liveRows, offset, count)
+}
+
 func (v *sidebarView) plugins() {
 	l := v.layout
 	if l.PluginCount == 0 {
@@ -299,56 +351,28 @@ func (v *sidebarView) plugins() {
 	v.padTo(l.PluginRow)
 	v.rows = append(v.rows, v.separator())
 	width, scroll := v.listWidth(l.PluginTotal, l.PluginCount)
-	row := -l.PluginOffset
-	add := func(line string) {
-		if row >= 0 && row < l.PluginCount {
-			if scroll {
-				line = sidebarListScroll(line, width, row, l.PluginOffset, l.PluginCount, l.PluginTotal)
+	body := v.ctx.pluginBody
+	buttons := body.buttons
+	for row := range l.PluginCount {
+		i := row + l.PluginOffset
+		line := body.rows[i]
+		for len(buttons) > 0 && buttons[0].Y <= i {
+			btn := buttons[0]
+			buttons = buttons[1:]
+			if btn.Y != i {
+				continue
 			}
-			v.rows = append(v.rows, v.cell(line))
-		}
-		row++
-	}
-	for _, card := range v.ctx.Plugins {
-		actions := InteractiveRows(card, v.ctx.PluginActions)
-		list := checklist(actions)
-		if len(v.ctx.Plugins) != 1 || !list {
-			add(paint(fit(oneLine(card.Title), width), v.theme.Accent))
-		}
-		// Inset only the checklist content. Keep the full row interactive
-		// and drop the inset before clipping a wide character and ellipsis.
-		indent := ""
-		if (list || card.Checklist) && width > 5 {
-			indent = " "
-		}
-		bodyWidth := width - len(indent)
-		if len(actions) > 0 {
-			for _, a := range actions {
-				if row < 0 || row >= l.PluginCount {
-					row++
-					continue
-				}
-				lines, btn := pluginActionRows(card.ID, a, bodyWidth, v.theme, true)
-				line := indent + at(lines, 0)
-				if btn.Width > 0 {
-					btn.Width += len(indent)
-					btn.Y = l.PluginStart + row
-					hover := a.Checked != nil && btn.Contains(v.ctx.PluginHoverX, v.ctx.PluginHoverY)
-					if hover {
-						line = btn.HoverRow(line, v.ctx.PluginHoverX, v.theme)
-					}
-					v.buttons = btn.AppendTargets(v.buttons, hover)
-				}
-				add(line)
+			btn.Y = l.PluginStart + row
+			hover := btn.Contains(v.ctx.PluginHoverX, v.ctx.PluginHoverY)
+			if hover && btn.Width == width {
+				line = btn.HoverRow(line, v.ctx.PluginHoverX, v.theme)
 			}
-		} else {
-			for line := range strings.SplitSeq(PluginInline(card.Text, card.Spans, v.theme), "\n") {
-				add(indent + fit(line, bodyWidth))
-			}
+			v.buttons = btn.AppendTargets(v.buttons, hover)
 		}
-		if row >= l.PluginCount {
-			break
+		if scroll {
+			line = sidebarListScroll(line, width, row, l.PluginOffset, l.PluginCount, l.PluginTotal)
 		}
+		v.rows = append(v.rows, v.cell(line))
 	}
 }
 

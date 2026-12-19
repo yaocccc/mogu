@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import type { ActivityWindow, PluginCard, PluginMeterCard } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemon, daemonNow } from '@/stores/daemon'
-import { checklistProgress } from '../plugins/cards'
+import { cardContent } from '../plugins/cards'
 import { isBuiltin, visibleWidgets, type BuiltinId } from './layout'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -57,7 +57,7 @@ export const displayWidgets = computed(() => {
   if (Array.isArray(cards)) for (const card of cards) {
     if (!card || typeof card.id !== 'string' || typeof card.title !== 'string' || typeof card.text !== 'string') continue
     const id = `card:${card.id}` as const
-    const progress = checklistProgress(card, daemon.info?.features?.includes('pluginActionsV1') === true)
+    const progress = cardContent(card, daemon.info)?.progress
     byId.set(id, { kind: 'card', id, card, progress })
   }
   for (const card of meterCards.value) {

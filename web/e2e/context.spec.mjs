@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, pairPage, send, shot, pageErrors, installPlugins } from './helpers.mjs'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { browserFixture, pairPage, send, shot, pageErrors, installPlugins, waitBeforeDeadline, Wire } from './helpers.mjs'
 
 // Pi itself has no context extension here: tests/fake_rpc.py replays this turn.
 const prompt = 'Review the current project'
@@ -44,7 +46,8 @@ for (const mobile of [false, true]) {
     await submit(prompt)
     await page.getByText('Fixture prompt completed').first().waitFor()
     await page.getByTestId('stop').waitFor({ state: 'hidden' })
-    const panel = page.getByTestId('plugin-panel')
+    const panel = page.getByTestId('plugin-panel').getByRole('dialog', { name: 'Context', exact: true })
+    const focused = locator => locator.evaluate(el => el === document.activeElement)
     const header = page.getByTestId('header-ctx')
     await header.waitFor()
     assert.equal(await header.evaluate(el => getComputedStyle(el).cursor), 'pointer')
@@ -53,17 +56,19 @@ for (const mobile of [false, true]) {
     await activate(header)
     await panel.getByRole('tab', { name: 'Overview', selected: true }).waitFor()
     await panel.getByText('43,520 / 128,000 tokens').waitFor()
-    await activate(panel.locator('[data-close]'))
+    const headerOverview = await panel.innerText()
+    await activate(panel.getByRole('button', { name: 'Close' }))
     await panel.waitFor({ state: 'detached' })
+    assert.ok(await focused(header), 'close returns focus to the usage button')
     assert.equal(await draft.inputValue(), 'Unsent draft')
     await submit('/context')
 
     const list = panel.getByRole('tabpanel')
     const search = list.getByRole('searchbox', { name: 'Search items' })
     const clear = list.getByRole('button', { name: 'Clear search' })
-    const detail = panel.getByTestId('plugin-panel-detail')
-    const items = panel.getByTestId('plugin-panel-item')
-    const focused = locator => locator.evaluate(el => el === document.activeElement)
+    const detail = panel.getByRole('article')
+    const items = list.getByRole('list').getByRole('button')
+    const back = panel.getByRole('button', { name: 'Back', exact: true })
     const shows = async (locator, text) => assert.equal(await locator.getByText(text, { exact: true }).count(), 1, text)
     const prefix = mobile ? 'context-mobile' : 'context'
     const unavailable = page.getByText(/Select a session to inspect|Session context unavailable/)
@@ -73,7 +78,11 @@ for (const mobile of [false, true]) {
     assert.deepEqual(tabs.map(s => s.trim()), ['Overview', toolsTab, 'History'])
     await panel.getByRole('tab', { name: 'Overview', selected: true }).waitFor()
     await list.getByText('43,520 / 128,000 tokens').waitFor()
-    assert.equal(await list.getByRole('meter', { name: '43,520 / 128,000 tokens' }).getAttribute('aria-valuenow'), '0.34')
+    assert.equal(await panel.innerText(), headerOverview, 'header and slash command open the same view')
+    const meter = list.getByRole('meter', { name: '43,520 / 128,000 tokens' })
+    assert.equal(await meter.getAttribute('aria-valuemin'), '0')
+    assert.equal(await meter.getAttribute('aria-valuemax'), '100')
+    assert.equal(await meter.getAttribute('aria-valuenow'), '34')
     assert.deepEqual(await list.getByRole('heading').allInnerTexts(),
       ['Session context · pi · live · fixture-model', 'Recorded context estimates'])
     const table = () => list.getByRole('table').locator('tr').evaluateAll(rows => rows.map(row => Array.from(row.cells, cell => cell.innerText)))
@@ -162,7 +171,7 @@ for (const mobile of [false, true]) {
     assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
     await shot(page, prefix + '-tool-detail')
 
-    if (mobile) await activate(panel.getByTestId('plugin-panel-back'))
+    if (mobile) await activate(back)
     else await page.keyboard.press('Escape')
     await list.waitFor()
     assert.ok(await focused(items.first()))
@@ -197,7 +206,7 @@ for (const mobile of [false, true]) {
       assert.ok(await focused(detail))
     }
     await shows(detail, tool.errors)
-    if (mobile) await panel.getByTestId('plugin-panel-back').tap()
+    if (mobile) await back.tap()
     else await page.keyboard.press('Escape')
     assert.ok(await focused(items.first()))
     assert.equal(await search.inputValue(), 'errors: 1')
@@ -225,7 +234,7 @@ for (const mobile of [false, true]) {
     assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
     await shot(page, prefix + '-search-description')
     if (mobile) {
-      await panel.getByTestId('plugin-panel-back').tap()
+      await back.tap()
       await list.waitFor()
       await clear.tap()
     } else {
@@ -258,6 +267,116 @@ for (const mobile of [false, true]) {
     for (const secret of [...secrets, process.env.MOGU_E2E]) {
       assert.ok(seen.every(text => !text.includes(secret)), secret)
     }
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+    assert.ok(await focused(composer), 'closing the slash command returns focus to the composer')
     assert.deepEqual(errors, [])
   })
 }
+
+test('header.ctx_stat follows a different binding once, then falls back on failure and removal', async t => {
+  const id = 'usageProbe'
+  const long = 'unbroken'.repeat(48)
+  await writeFile(join(process.env.MOGU_STATE_DIR, 'plugins', id + '.lua'), `return {
+    id="${id}", description="Usage probe", onLoad=function(m)
+      local calls = 0
+      m.command("inspect", function(ctx)
+        calls = calls + 1
+        if calls > 1 then error("fixture failure") end
+        ctx:open({kind="modal", title="Usage probe", blocks={
+          {kind="table", table={{"Source", "Reading"}, {"Window", "${long}"}}}
+        }})
+      end)
+      m.bind("header.ctx_stat", {command="inspect"})
+    end
+  }`, { flag: 'wx', mode: 0o600 })
+  const wire = new Wire()
+  await wire.connect()
+  t.after(() => wire.close())
+  await wire.call('plugins.setEnabled', { id: 'context', enabled: false })
+  await wire.call('plugins.setEnabled', { id, enabled: true })
+  const binding = (await wire.call('daemon.info', {})).pluginBindings['header.ctx_stat']
+  assert.equal(binding.command, id + '.inspect')
+  const requests = []
+  let published = binding
+  const gate = Promise.withResolvers()
+  let held = false
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, {
+    routeRPC: () => ({
+      request({ method, params }) {
+        if (method === 'plugins.run') requests.push([params.name, params.binding, params.blocks])
+        if (method === 'session.new' || method === 'session.prompt') requests.push(method)
+      },
+      response(frame) {
+        if (frame.event === 'plugins.commandsChanged') published = frame.data.bindings?.['header.ctx_stat']
+        if (!held && frame.result?.open?.title === 'Usage probe') {
+          held = true
+          return gate.promise
+        }
+      },
+    }),
+  })
+  t.after(() => context.close())
+  page.setDefaultTimeout(10000)
+  await send(page, prompt)
+  await page.getByText('Fixture prompt completed').first().waitFor()
+  await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  requests.length = 0
+  const draft = page.getByTestId('composer-input')
+  await draft.fill('Unsent draft')
+  const header = page.getByTestId('header-ctx')
+  const probe = page.getByRole('dialog', { name: 'Usage probe' })
+  const usage = page.getByTestId('header-ctx-detail')
+  const unavailable = usage.getByText('Detailed context is unavailable.')
+  async function closeUsage() {
+    assert.match(await usage.innerText(), /43,520 \/ 128,000 tokens/)
+    await page.keyboard.press('Escape')
+    await usage.waitFor({ state: 'detached' })
+    assert.ok(await header.evaluate(el => el === document.activeElement), 'close returns focus to the usage button')
+    assert.equal(await draft.inputValue(), 'Unsent draft')
+  }
+
+  // Revoke while the real modal reply is in transit. Fallback must not wait for it.
+  const firstRun = [binding.command, binding.id, true]
+  try {
+    await header.click()
+    await waitBeforeDeadline(() => held, 5000, 'usage probe reply')
+    assert.equal(await unavailable.count(), 0)
+    await wire.call('plugins.setEnabled', { id, enabled: false })
+    await unavailable.waitFor()
+    assert.equal(published, undefined)
+  } finally {
+    gate.resolve()
+  }
+  await wire.call('plugins.setEnabled', { id, enabled: true })
+  await waitBeforeDeadline(() => published?.command === binding.command, 5000, 'replacement binding')
+  assert.equal(await probe.count(), 0, 'late reply cannot replace native usage')
+  assert.ok(await unavailable.isVisible())
+  assert.deepEqual(requests, [firstRun])
+  await closeUsage()
+
+  // Deliver both activations before Vue paints the blocking overlay.
+  await header.evaluate(el => { el.click(); el.click() })
+  const cell = probe.getByRole('cell', { name: long, exact: true })
+  await cell.waitFor()
+  assert.ok(await cell.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  assert.ok(await probe.evaluate(el => el.scrollWidth <= el.clientWidth))
+  const run = [published.command, published.id, true]
+  assert.deepEqual(requests, [firstRun, run])
+  await page.keyboard.press('Escape')
+  await probe.waitFor({ state: 'detached' })
+  await header.click()
+  await unavailable.waitFor()
+  assert.match(await usage.innerText(), /43,520 \/ 128,000 tokens/)
+  await wire.call('plugins.setEnabled', { id, enabled: false })
+  await waitBeforeDeadline(() => !published, 5000, 'header binding removal')
+  assert.ok(await unavailable.isVisible(), 'removing a failed plugin leaves native usage readable')
+  assert.deepEqual(requests, [firstRun, run, run])
+  await closeUsage()
+  await header.click()
+  await usage.waitFor()
+  assert.equal(await unavailable.count(), 0)
+  await closeUsage()
+  assert.deepEqual(requests, [firstRun, run, run])
+  assert.deepEqual(errors, [])
+})

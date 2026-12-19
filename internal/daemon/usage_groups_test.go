@@ -233,17 +233,18 @@ func TestUsagePollDemandAndRateLimit(t *testing.T) {
 			}
 		}
 		check(0)
-		feed.setPlugin(true)
+		p := &peer{ctx: ctx, out: make(chan outgoing, 8)}
+		feed.subscribe(p, 1)
 		check(1, "second") // the slow instance does not delay the other
 		// Cancel the blocked read and immediately restore demand. Neither a
 		// stale result nor an early retry may escape the cancelled round.
-		feed.setPlugin(false)
-		feed.setPlugin(true)
+		feed.leave(p)
+		feed.subscribe(p, 2)
 		time.Sleep(59 * time.Second)
 		check(1)
 		time.Sleep(time.Second)
 		check(2, "first", "second")
-		feed.setPlugin(false)
+		feed.leave(p)
 		time.Sleep(2 * time.Minute)
 		check(2)
 	})

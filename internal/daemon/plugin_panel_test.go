@@ -1,46 +1,59 @@
 package daemon
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/plugin"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPluginPanelBounds(t *testing.T) {
-	block := func(b string) string {
-		return `{"title":"x","tabs":[{"title":"y","blocks":[` + b + `]}]}`
+func TestPluginOpenBounds(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
+	const script = `return {id="demo",description="Test",onLoad=function(m)
+		m.command("show",function(c)
+			local function repeated(n, make)
+				local items={}
+				for i=1,n do items[i]=make() end
+				return items
+			end
+			local function span() return {text="a",tone="accent",bold=true} end
+			local function line() return {kind="text",text="界\n\ttext"} end
+			local a=c.args
+			local b={kind="text",spans=repeated(64,span)}
+			local blocks={b,line()}
+			if a=="spans" then b.spans[65]=span()
+			elseif a=="mixed" then b.text="abc"
+			elseif a=="tone" then b.spans[1].tone="blue"
+			elseif a=="empty" then b.spans[1].text=""
+			elseif a=="extra" then b.rows={}
+			elseif a=="escape" then blocks[1]={kind="heading",text="\027[31m"}
+			elseif a=="meter" then blocks[1]={kind="meter",label="usage",percent=101}
+			elseif a=="table" then blocks[1]={kind="table",table={{"a","b"},{"a"}}}
+			elseif a=="columns" then blocks[1]={kind="table",table={repeated(33,function() return "a" end)}}
+			elseif a=="blocks" then blocks=repeated(129,line)
+			elseif a=="tabs" then blocks[1]={kind="tabs",tabs={{key="x",title="Tab",blocks={line()}},{key="x",title="Again",blocks={line()}}}}
+			end
+			c:open({kind="modal",title="Test",blocks=blocks})
+		end)
+	end}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "demo.lua"), []byte(script), 0600))
+	m := plugin.New(dir, nil)
+	t.Cleanup(m.Close)
+	require.NoError(t, m.Reload([]string{"demo"}))
+	for _, bad := range []string{"spans", "mixed", "tone", "empty", "extra", "escape", "meter", "table", "columns", "blocks", "tabs"} {
+		r, err := m.Run(t.Context(), "demo.show", bad)
+		require.That(t, err != nil && r == (plugin.Result{}), bad, err)
 	}
-	spans := func(n int) string {
-		return block(`{"kind":"text","text":"` + strings.Repeat("a", n) + `","spans":[` +
-			strings.Repeat(`{"text":"a","tone":"accent"},`, n-1) + `{"text":"a","bold":true}]}`)
-	}
-	if _, err := decodePanel(spans(64)); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{
-		spans(65),
-		block(`{"kind":"text","text":"abc","spans":[{"text":"ab"}]}`),
-		block(`{"kind":"heading","text":"abc","spans":[{"text":"xyz"}]}`),
-		block(`{"kind":"meter","text":"a","spans":[{"text":"a","tone":"blue"}]}`),
-		block(`{"kind":"text","text":"a","spans":[{"text":""},{"text":"a"}]}`),
-		block(`{"kind":"table","spans":[{"text":"a"}],"rows":[["a"]]}`),
-		// Six legal text blocks fit on input but exceed 256 KiB after JSON escaping.
-		block(strings.Repeat(`{"kind":"text","text":"`+strings.Repeat("<", 8192)+`"},`, 6) + `{"kind":"text"}`),
-		`{}`, `{"title":"x","tabs":[{"title":"y"}]}`,
-		`{"title":"x","tabs":[{"title":"y","items":[{"title":"empty"}]}]}`,
-		block(`{"kind":"heading","text":"\u001b[31m"}`),
-		block(`{"kind":"text","text":"` + strings.Repeat("界", 2731) + `"}`),
-		block(`{"kind":"meter","text":"usage","value":1.01}`),
-		block(`{"kind":"table","rows":[["one","two"],["one"]]}`),
-		block(`{"kind":"table","rows":[["1","2","3","4","5","6","7"]]}`),
-		block(strings.Repeat(`{"kind":"text"},`, 64) + `{"kind":"text"}`),
-		block(`{"kind":"heading","text":"` + strings.Repeat("x", 257) + `"}`),
-		block(`{"kind":"text","text":"ok","rows":[["not a table"]]}`),
-	} {
-		if _, err := decodePanel(bad); err == nil {
-			t.Fatalf("accepted bad panel: %.160s", bad)
-		}
-	}
-	if _, err := decodePanel(block(`{"kind":"text","text":"界\n\ttext","extra":"ignored"}`)); err != nil {
-		t.Fatal(err)
-	}
+	r, err := m.Run(t.Context(), "demo.show", "")
+	require.NoError(t, err)
+	var open view.PluginView
+	require.NoError(t, json.Unmarshal([]byte(r.Open), &open))
+	require.That(t, len(open.Blocks[0].Spans) == 64 && open.Blocks[0].Spans[0].Bold && open.Blocks[1].Text == "界\n\ttext")
+	require.That(t, r.Text == "Test\n"+strings.Repeat("a", 64)+"\n界\n\ttext")
 }

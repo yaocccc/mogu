@@ -25,7 +25,7 @@ func TestPluginSIGHUP(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
 	require.NoError(t, os.MkdirAll(filepath.Join(state, "plugins"), 0700))
-	code := `return {id="demo",setup=function(m) m.command("hello",function(ctx) end) end}`
+	code := `return {id="demo", description="Test", onLoad=function(m) m.command("hello",function(ctx) end) end}`
 	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "demo.lua"), []byte(code), 0600))
 	file := filepath.Join(state, proto.DaemonConfigFile)
 	require.NoError(t, os.WriteFile(file, []byte(`{"plugins":["demo","planUsage"]}`), 0600))

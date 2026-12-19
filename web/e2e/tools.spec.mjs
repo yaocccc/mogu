@@ -53,8 +53,10 @@ function rowLayout(row) {
     const title = el.querySelector('[data-display-title]')
     const style = getComputedStyle(title)
     const timer = el.querySelector('.tabular-nums')
+    const oneLine = [title, el.querySelector('[data-display-meta]'), timer]
+      .every(n => n && n.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(n).lineHeight)))
     const dim = [el.querySelector('[data-display-meta]'), timer, ...dots].every((n) => n?.classList.contains('text-dim'))
-    return { over: el.scrollWidth - el.clientWidth, height: el.offsetHeight, row: el.offsetWidth,
+    return { over: el.scrollWidth - el.clientWidth, height: el.offsetHeight, oneLine, row: el.offsetWidth,
       title: title.offsetWidth, space: title.parentElement.offsetWidth, natural: title.scrollWidth,
       cut: style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap',
       hint: width('[data-display-hint]'), meta: width('[data-display-meta]'),
@@ -88,7 +90,13 @@ function markerSpin(row) {
 }
 
 test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async () => {
-  const { context, page, errors } = await site.open()
+  const reads = []
+  const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
+    ws.on('framesent', ({ payload }) => {
+      const { method } = JSON.parse(payload)
+      if (['session.toolView', 'session.workerTranscript', 'session.itemChunk'].includes(method)) reads.push(method)
+    })
+  } })
   const shots = []
   await page.getByTestId('home').waitFor()
   await sendSettled(page, 'hi')
@@ -109,7 +117,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   assert.equal((await card.getByTestId('tool-summary').innerText()).trim(), '2 implement')
   // Each task is one clickable line: status marker, title, latest activity,
   // then preset, turns, latest context input ↑, cumulative output ↓, timer and opener.
-  const row = card.locator('button[data-subsession-task="0"]')
+  const row = card.locator('button[data-tool-view-key="0"]')
   assert.equal(await row.getAttribute('data-display-row'), 'line')
   assert.match(await row.innerText(), /Port worker cards/)
   await poll(async () => /normal · 2 turns? · ↑2K ↓1K/.test(await row.innerText())
@@ -213,27 +221,37 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   await page.waitForTimeout(200)
   for (const line of await lines.all()) {
     const m = await rowLayout(line)
-    assert.ok(m.over <= 1 && m.height < 40 && m.cut && m.space >= m.row * 0.35 && m.title <= m.space + 1
+    // Named task buttons have a 44px touch target, still only one line of text.
+    assert.ok(m.over <= 1 && m.height === 44 && m.oneLine && m.cut && m.space >= m.row * 0.35 && m.title <= m.space + 1
       && m.title + 1 >= Math.min(m.natural, m.space) && m.orphans === 0 && /\d/.test(m.timer),
       'phone task row: ' + JSON.stringify(m))
   }
   shots.push(await shot(page, 'tools-worker-open-phone'))
   await page.setViewportSize(wide)
 
+  assert.deepEqual(reads, [], 'opening and folding the card must not load tasks, recordings or raw items')
   // The batch opens the generic tool details: raw output, arguments and
   // details as indented JSON, with no custom batch report.
   await card.getByTestId('tool-view').click()
   const detail = page.getByTestId('inspector').getByTestId('tool-detail')
   await detail.waitFor({ timeout: 10000 })
   assert.equal((await detail.getByTestId('tool-detail-output').innerText()).trim(), 'WORKER_BATCH_DONE')
-  assert.equal(await detail.locator('[data-display-row], [data-display-raw], [data-subsession-task]').count(), 0, 'a custom batch report')
+  assert.equal(await detail.locator('[data-display-row], [data-display-raw], [data-tool-view-key], [data-testid="tool-transcript"]').count(), 0, 'a custom batch report')
   assert.doesNotMatch(await detail.innerText(), /^(Activity|Usage|活动|用量)$/m)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
+  const copy = async (section, expected) => {
+    await page.evaluate(() => navigator.clipboard.writeText('before copy'))
+    await section.getByRole('button', { name: /^(Copy|复制)$/i }).click()
+    await poll(async () => await page.evaluate(() => navigator.clipboard.readText()) === expected, 3000, 'raw tool copy mismatch')
+  }
+  await copy(detail.locator('section').filter({ has: page.getByTestId('tool-detail-output') }), 'WORKER_BATCH_DONE')
   const raw = {}
   for (const [key, name] of [['args', /^(Arguments|参数)$/i], ['details', /^(Details|详情)$/i]]) {
     const section = detail.locator('section').filter({ has: page.getByRole('button', { name }) })
     await section.getByRole('button', { name }).click()
     const text = await section.locator('pre').innerText()
     assert.match(text, /^\{\n  "/, key + ' is not indented JSON: ' + text.slice(0, 80))
+    if (key === 'args') await copy(section, text)
     raw[key] = JSON.parse(text)
   }
   assert.deepEqual(raw.args.tasks.map((t) => t.title), ['Port worker cards', 'Verify inspector'])
@@ -261,7 +279,7 @@ test('a narrow grouped Worker aligns its header and task with adjacent tools', a
         blocks: [{ kind: 'list', rows: [{
           spans: [{ text: '复审最终槽位顺序与旧草稿兼容性' }], marker: [{ text: '[loading]' }],
           hint: [{ text: 'read prefs.ts' }], meta: [{ text: 'deep · 9 turns · ↑7K ↓1K' }],
-          timer, open: { kind: 'subsession', task: 0 },
+          timer, key: '0', action: { id: 'review-target', label: '打开任务' },
         }] }],
       } },
     ]
@@ -269,7 +287,7 @@ test('a narrow grouped Worker aligns its header and task with adjacent tools', a
   } }))
   await page.reload()
   const card = page.locator(workerCard)
-  const row = card.locator('[data-display-row="line"]')
+  const row = card.locator('button[data-display-row="line"][data-tool-view-key="0"]')
   await row.waitFor({ timeout: 10000 })
   const head = card.getByTestId('tool-head')
   const tool = page.locator('[data-tool="codemode"]').getByTestId('tool-head')

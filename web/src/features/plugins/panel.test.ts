@@ -1,36 +1,36 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { nextTick, type Ref } from 'vue'
-import { Methods, type PluginPanel } from '@/protocol/types'
+import { Methods, type PluginView } from '@/protocol/types'
 import { bootTestPage, snapshot } from '../../../tests/helpers'
-import { panelDocument } from './panel'
+import { legacyText } from './panel'
 
-const panel: PluginPanel = {
-  title: '\x1b[1mOverview\x1b[0m',
-  tabs: [
+const view: PluginView = {
+  title: '\x1b[1mOverview\x1b[0m', container: 'modal',
+  blocks: [{ kind: 'tabs', tabs: [
     {
-      title: 'Fi\x1b[31mrst',
+      key: 'first', title: 'Fi\x1b[31mrst',
       blocks: [
         { kind: 'heading', text: 'Summary\u202e' },
         { kind: 'text', text: 'Line\n<img src=x>\x1b]0;hidden\x07' },
-        { kind: 'meter', text: 'Rate\x1b[0m', value: 0.375 },
-        { kind: 'meter', text: 'Empty' },
-      ],
-      items: [
-        { title: 'One', detail: [{ kind: 'text', text: 'Other' }] },
-        { title: 'Tw\x1b[0mo', value: '4\x1b[0m', detail: [
-          { kind: 'table', rows: [['Label\x1b[0m', 'Value'], ['<b>literal</b>', 'A\x00B']] },
-          { kind: 'text', text: '[link](https://example.org)' },
+        { kind: 'meter', label: 'Rate\x1b[0m', percent: 38 },
+        { kind: 'meter', label: 'Empty', percent: 0 },
+        { kind: 'list', rows: [
+          { key: 'a', spans: [{ text: 'One' }], blocks: [{ kind: 'text', text: 'Other' }] },
+          { key: 'b', spans: [{ text: 'Tw\x1b[0mo' }], meta: [{ text: '4\x1b[0m' }], collapsed: true, blocks: [
+            { kind: 'table', table: [['Label\x1b[0m', 'Value'], ['<b>literal</b>', 'A\x00B']] },
+            { kind: 'text', text: '[link](https://example.org)' },
+          ] },
         ] },
       ],
     },
-    { title: 'Second', blocks: [{ kind: 'meter', text: 'Full', value: 1 }] },
-  ],
+    { key: 'second', title: 'Second', blocks: [{ kind: 'meter', label: 'Full', percent: 100 }] },
+  ] }],
 }
 
-async function setup(enabled = true) {
+async function setup(enabled = true, legacyPanels = false) {
   const { connection, sessions, reply } = await bootTestPage({
-    features: ['logicalSessionsV1', 'pluginsV1', ...(enabled ? ['pluginPanelsV1'] : [])], pluginCommands: ['demo.show'],
+    features: ['logicalSessionsV1', 'pluginsV1', ...(enabled ? ['pluginBlocksV1'] : legacyPanels ? ['pluginPanelsV1'] : [])], pluginCommands: ['demo.show'],
   })
   const layers = await import('@/stores/ui')
   const { runPlugin } = await import('../composer/plugins')
@@ -39,8 +39,8 @@ async function setup(enabled = true) {
   await reply(Methods.SessionSubscribe, snapshot('s1', 1, []))
   sessions.activate(tab.id)
   const run = () => runPlugin(sessions.activeTab.value!, '/demo.show args', 'demo.show')
-  const respond = (extra: { editor?: string; notify?: string } = {}) => reply(Methods.PluginsRun, { panel, ...extra })
-  return { connection, sessions, layers, draft, tab, run, respond, stack: layers.ui.layers }
+  const respond = (extra: { editor?: string; notify?: string; open?: PluginView } = {}) => reply(Methods.PluginsRun, { open: view, ...extra })
+  return { connection, sessions, reply, layers, draft, tab, run, respond, stack: layers.ui.layers }
 }
 
 const root = '[data-testid="plugin-panel"]'
@@ -49,11 +49,11 @@ const detail = '[data-testid="plugin-panel-detail"]'
 const back = '[data-testid="plugin-panel-back"]'
 
 /** Mounts the modal for body, then unmounts it and restores the wide layout. */
-async function withPanel(body: (w: VueWrapper, narrow: Ref<boolean>) => Promise<void>, doc = panelDocument(panel)!, startNarrow = false) {
-  const { default: Panel } = await import('./PluginPanelModal.vue')
+async function withPanel(body: (w: VueWrapper, narrow: Ref<boolean>) => Promise<void>, doc = view, startNarrow = false) {
+  const { default: Panel } = await import('./PluginViewShell.vue')
   const { narrow } = await import('@/lib/media')
   narrow.value = startNarrow
-  const w = mount(Panel, { props: { panel: doc }, attachTo: document.body })
+  const w = mount(Panel, { props: { view: doc }, attachTo: document.body })
   try {
     await body(w, narrow)
   } finally {
@@ -64,14 +64,14 @@ async function withPanel(body: (w: VueWrapper, narrow: Ref<boolean>) => Promise<
 
 describe('plugin panels', () => {
   it('styles heading, text and meter without changing search or accessible names', async () => {
-    const doc = panelDocument({ title: 'Title', tabs: [{ title: 'Main', items: [
-      { title: 'One', detail: [{ kind: 'text', text: 'Other' }] },
-      { title: 'Two', detail: [
+    const doc: PluginView = { container: 'modal', title: 'Title', blocks: [{ kind: 'list', rows: [
+      { spans: [{ text: 'One' }], blocks: [{ kind: 'text', text: 'Other' }] },
+      { spans: [{ text: 'Two' }], blocks: [
         { kind: 'heading', text: 'Count', spans: [{ text: 'Count', bold: true, tone: 'accent' }] },
         { kind: 'text', text: 'Look here', spans: [{ text: 'Look ', underline: true }, { text: 'here', strike: true }] },
-        { kind: 'meter', text: 'Live', value: 0.5, spans: [{ text: 'Live', tone: 'warning' }] },
+        { kind: 'meter', label: 'Live', percent: 50, spans: [{ text: 'Live', tone: 'warning' }] },
       ] },
-    ] }] })!
+    ] }] }
     await withPanel(async w => {
       await w.get('input').setValue('ok he')
       expect(w.findAll(item)).toHaveLength(1)
@@ -84,15 +84,46 @@ describe('plugin panels', () => {
     }, doc)
   })
 
-  it('ignores unusable documents and unsupported blocks, and bounds meter fractions', () => {
-    expect(panelDocument({ title: 'Empty', tabs: [] })).toBeUndefined()
-    const input = { title: 'Mixed', tabs: [{ title: 'Data', blocks: [
+  it('flattens legacy results as sanitized text only, skipping unusable blocks and bounding meter fractions', async () => {
+    expect(legacyText({ title: 'Empty', tabs: [] })).toBe('')
+    const panel = { title: 'Mixed', tabs: [{ title: 'Data', blocks: [
       null, { kind: 'html', text: '<img>' }, { kind: 'table', rows: [null] },
       { kind: 'meter', text: 'Low', value: -1 }, { kind: 'meter', text: 'High', value: 5 },
-    ] }] }
-    expect(panelDocument(input as PluginPanel)?.tabs[0].blocks).toEqual([
-      { kind: 'meter', text: 'Low', value: 0 }, { kind: 'meter', text: 'High', value: 1 },
-    ])
+    ], items: [{ title: 'Entry', value: '7', detail: [{ kind: 'table', rows: [['Label', 'Value'], ['a', 'b\x1b[0m']] }] }] }] }
+    const env = await setup(false, true)
+    const done = env.run()
+    expect((await env.reply(Methods.PluginsRun, { panel })).params)
+      .toEqual({ name: 'demo.show', args: 'args', session: 's1', bindingEpoch: 0 })
+    await done
+    const layer = env.stack[0]
+    const w = mount(layer.component, { props: layer.props })
+    expect(w.find('img, table, [role="tab"], [role="meter"]').exists()).toBe(false)
+    expect(w.text()).toMatch(/Mixed.*Data.*Low.*0%.*High.*100%.*Entry.*7.*Label.*Value.*a.*b/s)
+    expect(w.text()).not.toMatch(/<img>|\x1b/)
+    w.unmount()
+    env.layers.closeLayer()
+  })
+
+  it('opens a read-only inspector over the current page, drops it on an epoch change', async () => {
+    const env = await setup()
+    env.layers.pushInspector({ key: 'prior', title: 'Prior', component: {} })
+    const done = env.run()
+    await env.respond({ open: { ...view, container: 'inspector' } })
+    await done
+    expect(env.stack).toHaveLength(0)
+    const pages = env.layers.ui.inspector
+    expect(pages.map(p => p.title)).toEqual(['Prior', 'Overview'])
+    const w = mount(pages[1].component, { props: pages[1].props, attachTo: document.body })
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    await w.get('input').setValue('literal')
+    expect(w.findAll(item)).toHaveLength(1)
+    await w.get(item).trigger('click')
+    expect(w.get(detail).text()).toContain('A B')
+    await w.get(detail).trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(w.get(item).element)
+    env.tab.snapshot = snapshot('s1', 2, [], { bindingEpoch: 3 })
+    expect(pages.map(p => p.key)).toEqual(['prior'])
+    w.unmount()
   })
 
   it('omits both fields on drafts and legacy daemons; a local panel does not need a session', async () => {
@@ -100,7 +131,7 @@ describe('plugin panels', () => {
       const env = await setup(enabled)
       if (enabled) env.sessions.activate(env.draft.id)
       const done = env.run()
-      expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args' })
+      expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', ...(enabled && { blocks: true }) })
       await done
       expect(env.stack).toHaveLength(enabled ? 1 : 0)
     }
@@ -208,6 +239,46 @@ describe('plugin panels', () => {
     })
   })
 
+  it('indexes all sections of the active page and mounts only the selected breakdown', async () => {
+    const rows = Array.from({ length: 120 }, (_, i) => ({
+      key: String(i), spans: [{ text: 'Row ' + i }], hint: [{ text: 'hint-' + i }], meta: [{ text: 'meta-' + i }],
+      blocks: [{ kind: 'section' as const, collapsed: true, label: 'Breakdown', blocks: [
+        { kind: 'field' as const, label: 'Estimate', text: 'nested-' + i },
+      ] }],
+    }))
+    const doc: PluginView = { title: 'Title', container: 'modal', blocks: [{ kind: 'tabs', tabs: [
+      { key: 'items', title: 'Entries', blocks: [
+        { kind: 'list', rows: rows.slice(0, 60) },
+        { kind: 'section', label: 'More', collapsed: true, blocks: [{ kind: 'list', rows: rows.slice(60) }] },
+      ] },
+      { key: 'other', title: 'Other', blocks: [{ kind: 'list', rows: [rows[119]] }] },
+    ] }] }
+    await withPanel(async w => {
+      expect(w.findAll(item)).toHaveLength(120)
+      expect(w.findAll('article details')).toHaveLength(1)
+      const last = w.findAll(item).at(-1)!
+      await w.findAll(item)[0].trigger('keydown', { key: 'End' })
+      expect(document.activeElement).toBe(last.element)
+      expect(w.get(detail).text()).toContain('nested-119')
+      await last.trigger('keydown', { key: '/' })
+      const input = w.get('input')
+      for (const text of ['hint-119', 'meta-119', 'nested-119']) {
+        await input.setValue(text)
+        expect(w.get('[role=status]').text()).toBe('1 / 120')
+        expect(w.get(item).element).toBe(last.element)
+        expect((w.get('section details').element as HTMLDetailsElement).open).toBe(true)
+      }
+      await input.trigger('keydown', { key: 'Enter' })
+      const fold = w.get('article details').element as HTMLDetailsElement
+      expect(fold.open).toBe(false)
+      fold.open = true
+      await w.get(detail).trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).toBe(last.element)
+      await w.get('[data-close]').trigger('keydown', { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(w.get('article summary').element)
+    }, doc)
+  })
+
   it('respects text editing and IME, then escapes from filtered detail to results, search and close', async () => {
     await withPanel(async w => {
       const tab = w.get('[role="tab"]')
@@ -290,7 +361,7 @@ describe('plugin panels', () => {
   it('sends epoch zero and drills into a plain-text document inside one narrow modal', async () => {
     const env = await setup()
     const done = env.run()
-    expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', session: 's1', bindingEpoch: 0 })
+    expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', blocks: true, session: 's1', bindingEpoch: 0 })
     await done
     expect(env.stack).toHaveLength(1)
     const layer = env.stack[0]
@@ -305,7 +376,7 @@ describe('plugin panels', () => {
       expect(w.get('p').text()).toBe('Line\n<img src=x>')
       expect(w.find('img').exists()).toBe(false)
       expect(w.text().indexOf('Summary')).toBeLessThan(w.text().indexOf('One'))
-      expect(w.findAll('[role="meter"]').map(el => el.attributes('aria-valuenow'))).toEqual(['0.375', '0'])
+      expect(w.findAll('[role="meter"]').map(el => el.attributes('aria-valuenow'))).toEqual(['38', '0'])
       expect(w.text()).toContain('Rate38%')
       expect(w.text()).toContain('Empty0%')
       const tabs = w.findAll('[role="tab"]')

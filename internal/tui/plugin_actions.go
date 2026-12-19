@@ -13,9 +13,41 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+// A workspace can use a different connection from the Dashboard. A new
+// connection gets a new state, even if it publishes identical keys.
+type pluginSurface struct {
+	conn  *client.Client
+	state *render.DisplayState
+}
+
+func (m *Model) pluginState(side bool, features []string) *render.DisplayState {
+	surface := &m.pluginHome
+	if side {
+		surface = &m.pluginSide
+	}
+	c := m.pluginConnection(side)
+	if c == nil || !slices.Contains(features, proto.FeaturePluginBlocks) {
+		*surface = pluginSurface{}
+		return nil
+	}
+	readOnly := !slices.Contains(features, proto.FeaturePluginActions)
+	if c != surface.conn || surface.state.ReadOnly != readOnly {
+		*surface = pluginSurface{c, &render.DisplayState{ReadOnly: readOnly}}
+		if !side {
+			m.dash.built = false
+		}
+	}
+	return surface.state
+}
+
+type pluginRow struct {
+	state *render.DisplayState
+	path  string
+}
+
 type pluginActionReply struct {
 	conn    *client.Client
-	rowID   string
+	rowID   pluginRow
 	sidebar bool
 	binding request
 	result  proto.PluginRunResult
@@ -61,25 +93,6 @@ func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 	return render.PluginButton{}, false
 }
 
-// Both controls share the row's pending state. The last drawn layout may
-// briefly outlive the snapshot, so resolve the target again before sending.
-func pluginActionRow(cards []view.PluginCard, b render.PluginButton) string {
-	for _, card := range cards {
-		if card.ID != b.CardID {
-			continue
-		}
-		for _, a := range render.InteractiveRows(card, true) {
-			if a.ID == b.ActionID && (a.Checked == nil || !*a.Checked || a.CanUncheck) {
-				return a.ID
-			}
-			if a.Checked != nil && a.DeleteActionID != "" && a.DeleteActionID == b.ActionID {
-				return a.ID
-			}
-		}
-	}
-	return ""
-}
-
 func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	side := m.inSide(b.X)
 	c := m.pluginConnection(side)
@@ -94,17 +107,32 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	} else if m.showDashboard(m.cur) && m.dash.data != nil && m.opts.Dashboard.Enabled(config.CardPrefix+b.CardID) && m.registeredWidget("card", b.CardID) {
 		cards = m.dash.data.PluginCards
 	}
-	rowID := pluginActionRow(cards, b)
-	if rowID == "" || m.pluginActions[rowID] || !slices.Contains(features, proto.FeaturePluginActions) {
+	state := m.pluginState(side, features)
+	if !b.Published(cards, state, m.opts.Theme, side) {
+		return nil
+	}
+	if b.Local() {
+		state.Activate(b)
+		if !side {
+			m.dash.built = false
+		}
+		return nil
+	}
+	if state.ReadOnly {
+		return nil
+	}
+	rowID := pluginRow{state, b.Path}
+	if m.pluginActions[rowID] {
 		return nil
 	}
 	if m.pluginActions == nil {
-		m.pluginActions = map[string]bool{}
+		m.pluginActions = map[pluginRow]bool{}
 	}
 	m.pluginActions[rowID] = true
 	t := m.cur
-	r := request{tab: t.id, session: t.session, cwd: t.cwd, logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision()}
-	q := proto.PluginActParams{CardID: b.CardID, ActionID: b.ActionID}
+	m.pluginSeq++
+	r := request{pluginSeq: m.pluginSeq, tab: t.id, session: t.session, cwd: t.cwd, logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision()}
+	q := proto.PluginActParams{CardID: b.CardID, ActionID: b.ActionID, Blocks: true}
 	life := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 5*time.Second)
@@ -124,6 +152,10 @@ func (m *Model) finishPluginAction(v pluginActionReply) tea.Cmd {
 		return m.warn(m.tr("Plugin action failed or expired · not retried", "插件操作失败或已失效 · 未重试"))
 	}
 	r, t := v.binding, m.cur
+	if v.result.Open != nil && r.pluginSeq == m.pluginSeq && t.id == r.tab && t.epoch == r.epoch && t.session == r.session &&
+		t.cwd == r.cwd && t.logicalID == r.logicalID && t.editor.Revision() == r.version {
+		m.openPluginView(t, v.result.Open, false)
+	}
 	if v.result.Editor != "" {
 		// A button never clears a draft or inserts into another host's editor.
 		if m.conn != v.conn || t.id != r.tab || t.epoch != r.epoch || t.session != r.session || t.cwd != r.cwd || t.logicalID != r.logicalID ||

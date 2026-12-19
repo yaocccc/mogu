@@ -34,7 +34,7 @@ type Dashboard struct {
 	Layout          config.DashboardLayout
 	Date            time.Time // the heading date; zero hides it
 	PluginCards     []view.PluginCard
-	PluginActions   bool
+	PluginState     *DisplayState
 	Activity        *ActivityWindow
 	ActivityLoading bool // heatmap skeleton only
 	StatsLoading    bool
@@ -44,7 +44,8 @@ type Dashboard struct {
 	GitCached       bool
 	Shortcuts       []DashboardShortcut
 	PluginMeters    []view.PluginMeterCard
-	MeterTime       time.Time // daemon time for plugin countdowns
+	MeterTime       time.Time // daemon minute for quota countdowns
+	PluginTime      time.Time // daemon second for live rows
 }
 
 type DashboardShortcut struct{ Key, Label string }
@@ -53,6 +54,7 @@ type DashboardShortcut struct{ Key, Label string }
 // geometry for hover and the loading pulse.
 type DashboardDoc struct {
 	Rows     []string
+	LiveRows []int
 	Buttons  []PluginButton
 	Meters   []DashboardMeter
 	activity *dashboardActivity
@@ -102,6 +104,7 @@ func (d DashboardDoc) Loading() bool { return d.activity != nil && d.activity.lo
 
 type widgetBody struct {
 	rows     []string
+	liveRows []int
 	buttons  []PluginButton
 	meter    *view.PluginMeterCard
 	activity *dashboardActivity // optional hit geometry relative to this widget's body
@@ -186,7 +189,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	for _, card := range d.PluginCards {
 		id := config.CardPrefix + card.ID
 		ids = append(ids, id)
-		byID[id] = pluginWidget(card, d.PluginActions)
+		byID[id] = pluginWidget(card, d.PluginState)
 	}
 	var widgets []dashboardWidget
 	for _, pref := range d.Layout.WithPlugins(ids) {
@@ -225,6 +228,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	gridMargin := strings.Repeat(" ", gridLeft)
 	var activity *dashboardActivity
 	var buttons []PluginButton
+	var liveRows []int
 	var targets []DashboardMeter
 	for first := 0; first < len(widgets); first += cols {
 		bandCols := min(cols, len(widgets)-first)
@@ -257,6 +261,9 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 			body := widgets[first+col].body(d, w, theme)
 			if c := body.meter; c != nil && (c.Popover == "hover" || c.Popover == "click") {
 				targets = append(targets, DashboardMeter{*c, left, len(rows), w, headerHeight + len(body.rows)})
+			}
+			for _, y := range body.liveRows {
+				liveRows = append(liveRows, len(rows)+headerHeight+y)
 			}
 			for _, btn := range body.buttons {
 				btn.X += left
@@ -297,6 +304,9 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		padded := make([]string, len(rows)+2*pad)
 		copy(padded[pad:], rows)
 		rows = padded
+		for i := range liveRows {
+			liveRows[i] += pad
+		}
 		for i := range targets {
 			targets[i].Y += pad
 		}
@@ -307,7 +317,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 			activity.gridRow += pad
 		}
 	}
-	return DashboardDoc{Rows: rows, Buttons: buttons, Meters: targets, activity: activity}
+	return DashboardDoc{Rows: rows, LiveRows: liveRows, Buttons: buttons, Meters: targets, activity: activity}
 }
 
 func (widget dashboardWidget) header(w int, t config.Theme) []string {

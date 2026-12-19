@@ -16,8 +16,7 @@ import (
 )
 
 // Read-only child recordings, adapted from pi-goui's hostui inspector.
-// Only a resolved action can start a read. Generic-detail views expose
-// a flat log; older projections retain their interactive transcript.
+// Only the explicit recording control of a named view can start a read.
 
 const (
 	actChild       = "child"
@@ -26,13 +25,12 @@ const (
 	// Fallback reasons besides the proto.WorkerTranscript* values.
 	childOldDaemon = "old_daemon"
 	childUnknown   = "not_found" // the daemon does not know this task's recording
-	childNested    = "nested"
 )
 
 type childPollMsg struct{ gen uint64 }
 
 type childPage struct {
-	row     *view.DisplayRow
+	open    *view.DisplayOpen
 	intro   render.DisplayPage
 	gen     uint64 // unique per Model; tags requests and poll ticks
 	tab     int
@@ -81,22 +79,19 @@ func (w *childPage) done() bool { return w.ended || w.fallback != "" || w.halted
 // conversation: the page shows the recording, not the brief fallback.
 func (w *childPage) conversation() bool { return w != nil && w.fallback == "" }
 
-func (m *Model) newChildPage(t *tab, item view.Item, key string) *childPage {
-	if !render.IsTool(item.Role) || item.DeferredBytes > 0 && !deferredCard(&item) {
+func (m *Model) newChildPage(t *tab, item view.Item, open *view.DisplayOpen) *childPage {
+	if t.session == "" || !render.IsTool(item.Role) || item.ToolID == "" || item.DeferredBytes > 0 && !deferredCard(&item) {
 		return nil
 	}
-	row, _ := render.DisplayChildRow(item.Display, key)
-	if row == nil {
+	if open == nil || open.Kind != "subsession" || open.Task < 0 {
 		return nil
 	}
 	m.childGen++
-	w := &childPage{row: row, gen: m.childGen, tab: t.id, session: t.session, toolID: item.ToolID, connGen: m.generation, epoch: t.epoch,
-		flat: item.Display.GenericDetail || row.Open.CollapseTools, thinking: item.Display.GenericDetail || t.thinking,
+	w := &childPage{open: open, gen: m.childGen, tab: t.id, session: t.session, toolID: item.ToolID, connGen: m.generation, epoch: t.epoch,
+		flat: open.CollapseTools, thinking: open.CollapseTools || t.thinking,
 		folds: map[string]bool{}, follow: true, dirty: true}
-	switch {
-	case item.ToolID == "":
-		w.fallback = proto.WorkerTranscriptNotRecorded
-	case t.session == "" || item.SegmentID != "" || item.Source != "" && item.Source != t.meta().Source:
+	// An explicit archive entry can still show its saved brief locally.
+	if item.SegmentID != "" || item.Source != "" && item.Source != t.meta().Source {
 		w.fallback = proto.WorkerTranscriptNotLive
 	}
 	return w
@@ -137,7 +132,10 @@ func (m *Model) pollingPage() *childPage {
 // childCurrent fences both outbound polls and late replies to the original writer.
 func (m *Model) childCurrent(w *childPage) bool {
 	t := m.byID(w.tab)
-	if t == nil || t.session != w.session || t.epoch != w.epoch || m.generation != w.connGen {
+	p := m.namedPane()
+	if t == nil || !t.ready || t.session != w.session || t.epoch != w.epoch || m.generation != w.connGen ||
+		p == nil || !m.authorizedRecording(p) || p.named.recording.Task != w.open.Task ||
+		p.named.segment != "" || p.named.source != "" && p.named.source != t.meta().Source {
 		w.halted, w.dirty = true, true
 		return false
 	}
@@ -150,7 +148,7 @@ func (m *Model) requestChild(w *childPage) tea.Cmd {
 		return nil
 	}
 	w.pending = true
-	task := w.row.Open.Task
+	task := w.open.Task
 	return m.call(request{method: proto.MethodSessionWorkerTranscript, session: w.session, tab: w.tab, action: actChild, version: w.gen},
 		proto.WorkerTranscriptParams{Session: w.session, ToolID: w.toolID, Task: &task, Revision: w.revision, BindingEpoch: &w.epoch})
 }
@@ -175,11 +173,24 @@ func (m *Model) childPoll(v childPollMsg) tea.Cmd {
 	return m.requestChild(w)
 }
 
-// childDisconnected: replies of the old connection never arrive.
-func (m *Model) childDisconnected() {
+// Retire the request and the scheduled tick together. A delayed tick
+// must not become valid again once the new grant resumes this same page.
+func (m *Model) pauseChildReads() {
 	for w := range m.childPages {
-		w.pending = false
+		m.childGen++
+		w.gen = m.childGen
+		w.pending, w.ticking, w.halted, w.dirty = false, false, true, true
 	}
+}
+
+func (m *Model) childDisconnected() {
+	m.toolFocus = toolCardFocus{}
+	if p := m.namedPane(); p != nil {
+		n := p.named
+		n.pending, n.timer, n.reconnect = 0, 0, true
+		n.display, n.recording, n.target = nil, nil, ""
+	}
+	m.pauseChildReads()
 }
 
 // Only the pending read of the original page and writer may settle.
@@ -256,7 +267,6 @@ var childReasons = map[string]text{
 	proto.WorkerTranscriptInvalid:     {"The recording is invalid", "会话记录格式无效"},
 	childOldDaemon:                    {"This daemon cannot read session recordings", "当前 daemon 不支持读取会话记录"},
 	childUnknown:                      {"The session no longer lists this recording", "会话中找不到该记录"},
-	childNested:                       {"Nested recordings are unavailable", "嵌套会话的记录不可用"},
 }
 
 // childReasonText explains a reason code in the UI language.
@@ -292,10 +302,7 @@ func childModelTitle(model string) string {
 // A missing or partial recording needs the full task brief. DisplayIntro
 // keeps its sections interactive without enabling further child requests.
 func (w *childPage) introBlocks() []view.DisplayBlock {
-	open := w.row.Open
-	if w.incomplete || w.fallback != "" {
-		return slices.Concat(open.Header, open.Intro, w.row.Blocks)
-	}
+	open := w.open
 	if len(open.Header) == 0 {
 		return open.Intro
 	}

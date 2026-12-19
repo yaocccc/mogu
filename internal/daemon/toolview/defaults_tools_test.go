@@ -47,7 +47,7 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 			`{"id":"obs_abc","offset":0,"nextOffset":9,"bytes":9,"lines":3,"eof":true}`, "[obs_recall id=obs_abc offset=0]\n中文😀"},
 	}
 	for _, tc := range tools {
-		plugin := compile(t, "custom", `{"driver":["pi","codex"],"tool":"`+tc.name+`","card":{"title":"Custom"},"detail":[{"kind":"output"}]}`)
+		plugin := compile(t, "custom", `{"driver":["pi","codex"],"tool":"`+tc.name+`","card":{"title":"Custom"}}`)
 		for _, driver := range []string{"pi", "codex"} {
 			for _, name := range []string{tc.name, "functions." + tc.name} {
 				for _, running := range []bool{true, false} {
@@ -63,7 +63,7 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 							t.Fatalf("%s %s: raw tool record changed: %+v", driver, name, item)
 						}
 						d := toolview.WithDefaults(plugin).Display(driver, item)
-						if d == nil || d.Plugin != "custom" || fixtureText(d.Title) != "Custom" || (len(d.Detail) > 0) == summary {
+						if d == nil || d.Plugin != "custom" || fixtureText(d.Title) != "Custom" || len(d.Detail) != 0 || !d.GenericDetail {
 							t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
 						}
 					}
@@ -80,7 +80,7 @@ func TestToolDefaultsPlanIsGeneric(t *testing.T) {
 	const args = `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`
 	const details = `{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
 	const text = "<sol-pi-plan task_status=\"active\">{}</sol-pi-plan>\nAdvice retained"
-	plugin := compile(t, "steps", `{"driver":["pi","codex"],"tool":"update_plan","card":{"title":"Steps"},"detail":[{"kind":"output"}]}`)
+	plugin := compile(t, "steps", `{"driver":["pi","codex"],"tool":"update_plan","card":{"title":"Steps"}}`)
 	for _, driver := range []string{"pi", "codex"} {
 		for _, name := range []string{"update_plan", "functions.update_plan"} {
 			for _, summary := range []bool{false, true} {
@@ -95,7 +95,7 @@ func TestToolDefaultsPlanIsGeneric(t *testing.T) {
 					t.Fatalf("raw tool record changed: %+v", item)
 				}
 				d := toolview.WithDefaults(plugin).Display(driver, item)
-				if d == nil || d.Plugin != "steps" || fixtureText(d.Title) != "Steps" || (len(d.Detail) > 0) == summary {
+				if d == nil || d.Plugin != "steps" || fixtureText(d.Title) != "Steps" || len(d.Detail) != 0 || !d.GenericDetail {
 					t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
 				}
 			}
@@ -107,7 +107,7 @@ func TestToolDefaultsCollab(t *testing.T) {
 	r := toolview.Defaults()
 	// Codex native.CollabFields.CollabDisplay uses the tool action as the
 	// argument title and preserves the last known agent state in task titles.
-	item := view.Item{ToolName: "worker", Arguments: json.RawMessage(`{"title":"wait"}`), Details: json.RawMessage(`{"kind":"worker-ui","tasks":[
+	item := view.Item{ID: "collab", ToolName: "worker", Arguments: json.RawMessage(`{"title":"wait"}`), Details: json.RawMessage(`{"kind":"worker-ui","tasks":[
 		{"index":0,"taskId":"thread-a","mode":"wait","title":"wait · thread-a","status":"completed","modelId":"m1","thinking":"high","objective":"Review changes","result":{"summary":["report\nline two"]}},
 		{"index":1,"taskId":"thread-b","mode":"wait","title":"wait · running · thread-b","status":"unknown"}
 	]}`)}
@@ -116,10 +116,15 @@ func TestToolDefaultsCollab(t *testing.T) {
 		t.Fatalf("missing collaboration card: %+v", d)
 	}
 	rows := d.Blocks[0].Rows
-	if rows[0].Open != nil || rows[1].Open != nil || fixtureText(rows[0].Meta) != "✓ Completed" || fixtureText(rows[1].Meta) != "? Unknown" {
+	if rows[0].Key != "0" || rows[1].Key != "1" || rows[0].Open != nil || rows[1].Open != nil || fixtureText(rows[0].Meta) != "✓ Completed" || fixtureText(rows[1].Meta) != "? Unknown" {
 		t.Fatal("wrong state or unexpected navigation", rows)
 	}
-	got := defaultBlocksText(d.Detail)
+	first, _ := inspect(t, r, "codex", item, rows[0].Action)
+	second, _ := inspect(t, r, "codex", item, rows[1].Action)
+	if strings.Contains(defaultBlocksText(first), "thread-b") || len(d.Detail) != 0 {
+		t.Fatal("mixed tasks")
+	}
+	got := defaultBlocksText(first) + defaultBlocksText(second) + fixtureText(rows[1].Spans)
 	for _, s := range []string{"Thread\nthread-a", "m1", "high", "Review changes", "report\nline two", "wait · running · thread-b", "unknown"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("missing %q in %s", s, got)

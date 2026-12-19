@@ -99,7 +99,8 @@ npm run dev
 - 多个客户端可以同时查看同一会话，共享实时更新。
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。两端均可按主机单独开启[启动时关注](docs/guide.zh-CN.md#启动时关注)。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
-- 空会话的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。
+- 空会话的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。插件摘要可常驻首页和侧栏。仪表是内容块，不是独立卡片。
+- 使用 [worker.lua](examples/plugins/worker.lua) 时，选择工具卡片中的任务，按需加载 Inspector，查看最近最多五条活动。如有完整记录，需另行打开只读记录。原始工具详情仍可查看。
 - 在 `/setting plugins` → **Todo** 中分别设置[共享清单](docs/guide.zh-CN.md#共享待办-todo)在首页和侧栏的显隐。`TODO` 卡片显示已完成数和总数。勾选后任务留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。悬停后点击行尾叉号可单独删除该任务。用 `/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
 - 套餐额度已内置，默认关闭，无需安装 `quota.lua`。TUI 打开 `/setting quota`（`Ctrl+S` → 额度），Web 打开「设置 → 套餐额度」。启用和选择来源会影响该 daemon 的所有客户端。侧栏底栏和首页 `QUOTA` 卡片显示每周剩余百分比，详情中可查看其他周期和余额。首页卡片显隐和界面语言只影响当前客户端。
 - 同一实例内发送会继续当前会话。跨实例发送会新建独立会话，切回也会新建。新会话的首条消息包含公开对话的 Markdown 节选和本次请求。切换前请确认[目标后端能收到哪些内容](docs/guide.zh-CN.md#选择后端)。
@@ -110,6 +111,7 @@ npm run dev
 - **同时保护 Mogu 状态和原生历史。** Mogu 默认将配置、凭据和会话索引保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），会话正文由 Pi 和 Codex 保存。[升级或迁移前应备份两者](docs/guide.zh-CN.md#停写备份与恢复)。如果索引打不开，保留原文件，在另一处恢复备份。不要让另一个 daemon 或独立运行的后端同时写入同一会话。
 - **WebSocket 加密不等于 HTTPS。** daemon 默认监听回环地址。它的 TCP WebSocket 即使走 `ws://` 也使用 Noise，不会回退到明文。但单独提供的网页若通过 `http://` 加载，仍可能在传输中被篡改。只在回环地址或可信网络使用 HTTP；跨不可信网络请用可信 HTTPS/WSS 代理或 [SSH 隧道](docs/guide.zh-CN.md#ssh-隧道)。参阅[私网直连](docs/guide.zh-CN.md#私网直连)和[传输加密](docs/protocol.zh-CN.md#传输加密)。
 - 即使关闭内置额度或隐藏来源，第三方客户端仍可通过 `usage.plans` 直接订阅。启动 `mogud` 时加 `--no-plan-usage` 可禁用所有套餐额度查询。对外请求和凭据处理见[套餐额度与账号](docs/guide.zh-CN.md#套餐额度与账号对外请求)。
+- **升级 Lua 插件：** 请同步更新 daemon 和客户端。旧脚本不兼容，请先备份已安装的脚本，将自定义改动合并到当前[示例](examples/plugins)后再重载。
 
 ## 自己写客户端
 
@@ -174,8 +176,8 @@ npm run dev
 
 #### 2026-12-14
 
-- **[Lua 插件试用](docs/guide.zh-CN.md#lua-插件试用)** 支持热重载、命令、仪表、侧栏内容和通知。Telegram 投递迁入插件，工具结果可以提供会话计划视图。
-- **TUI 和 Web** 改进 Worker 预览、工具详情、主题和 Markdown 交互。已完成的计划在进入会话时自动隐藏。
+- **[Lua 插件试用](docs/guide.zh-CN.md#lua-插件试用)** 支持热重载、命令、首页与侧栏内容和通知。Telegram 投递迁入插件。
+- **TUI 和 Web** 改进 Worker 预览、工具详情、主题和 Markdown 交互。
 
 #### 2026-12-15
 
@@ -198,7 +200,7 @@ npm run dev
 | 方向 | 已有基础 | 计划 |
 | --- | --- | --- |
 | 更多客户端 | TUI 和早期 Web 客户端共用[公开协议](docs/protocol.zh-CN.md)，显示偏好由各客户端保存 | 完善 Web 客户端，提供 Android 等客户端，保持第三方客户端同等访问能力 |
-| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加 `/todo` 等斜杠命令，保存插件数据，在 Dashboard 和侧栏提供可点击的卡片，可用 `/reload` 重载，见[示例](examples/plugins)（[使用说明](docs/guide.zh-CN.md#lua-插件试用)） | 让用户通过插件替换集成或提供 Dashboard 内容 |
+| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加 `/todo` 等斜杠命令，保存插件数据，展示交互式摘要并按需打开详情，可用 `/reload` 重载，见[示例](examples/plugins)（[使用说明](docs/guide.zh-CN.md#lua-插件试用)） | 让用户通过插件替换集成或提供 Dashboard 内容 |
 | 更多后端 | daemon 已适配 Pi 与原生 Codex App Server，客户端不接触原生文件和进程 | 后续评估 Claude Code 和 ACP（目前均不可配置），保持协议向后兼容 |
 | 多机部署 | 客户端保留一个前台工作区；本次连过的多台 daemon 的会话一起留在「活跃」列表中，选中即在所属 daemon 上打开，不切换工作区。TUI 和 Web 均可按主机选择启动时关注活跃会话 | 增加跨 daemon 视图 |
 | 中继 | 目前可通过可信私网、SSH 隧道或 TLS 反向代理直连 | 通过中继转发经过认证的 WebSocket 通信，让客户端与 daemon 无需直连 |

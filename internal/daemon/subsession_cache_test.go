@@ -49,16 +49,15 @@ func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 }
 
 func TestSubsessionMessageLayouts(t *testing.T) {
-	tpl, err := toolview.Compile("reviews", []byte(`{"driver":["pi"],"tool":"audit",
-		"subsession":{"rpc":"audit.transcript","messages":{
+	tpl, err := toolview.CompileTranscript("reviews", []byte(`{"driver":["pi"],"tool":"audit",
+		"each":"details.jobs","index":".slot","ref":".ref","rpc":"audit.transcript","messages":{
 			"user":{"source":"json_line","when":{"path":".request","exists":true},
 				"blocks":[{"kind":"heading","text":{"path":".request"}}]},
 			"assistant":{"source":"json","when":{"path":".ok","eq":true},
-				"blocks":[{"kind":"code","value":{"path":".files","format":"lines"}}]}}},
-		"detail":[{"kind":"list","each":"details.jobs","row":{"open":{"subsession":{"ref":".ref"}}}}]}`))
+				"blocks":[{"kind":"code","value":{"path":".files","format":"lines"}}]}}}`))
 	require.NoError(t, err)
-	plainView, err := toolview.Compile("reviews", []byte(`{"driver":["pi"],"tool":"other",
-		"subsession":{"rpc":"audit.transcript"},"detail":[{"kind":"heading","text":"Job"}]}`))
+	plainView, err := toolview.CompileTranscript("reviews", []byte(`{"driver":["pi"],"tool":"other",
+		"each":"details.jobs","index":".slot","ref":".ref","rpc":"audit.transcript"}`))
 	require.NoError(t, err)
 	registry := toolview.New(tpl, plainView)
 	defer runtime.KeepAlive(registry)

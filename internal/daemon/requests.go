@@ -51,17 +51,16 @@ func (h *handle) request(p *peer, f sessionCall) {
 				ref(problem(proto.CodeBadRequest, "invalid subscription budget"))
 				return
 			}
-			// A subscribe can race ahead of a pending plugin-change wakeup.
-			if len(h.subs) > 0 && (h.extensions.config != h.s.plugins.backend.Load() || h.extensions.display.registry != h.s.plugins.toolViews()) {
+			// A subscribe can race ahead of a pending tool view wakeup.
+			if len(h.subs) > 0 && h.display.registry != h.s.plugins.toolViews() {
 				h.publish()
 			}
 			if opts.MaxBytes == 0 && h.segmented() && !h.fullTimelineFits() {
 				ref(logicalUnavailable("history_too_large"))
 				return
 			}
-			first := len(h.subs) == 0 // publishing may have detached an oversized reader
-			if first {
-				h.extensions.display = toolProjection{registry: h.s.plugins.toolViews()}
+			if len(h.subs) == 0 { // publishing may have detached an oversized reader
+				h.display = toolProjection{registry: h.s.plugins.toolViews()}
 			}
 			snap := h.snapshot
 			snap.Meta = h.subscriptionMeta(p)
@@ -77,18 +76,6 @@ func (h *handle) request(p *peer, f sessionCall) {
 				}
 			}
 			h.subs[p] = w
-			h.syncExtensions()
-			// Mirror last-detach cleanup: no previous readers need a patch.
-			// Project from full history even if this reader requested a window.
-			if first {
-				if views := h.extensionViews(); len(views) > 0 {
-					h.snapshot.Meta.Extensions = views
-					h.snapshot.Revision++
-					// A metadata-only revision leaves both item sizes unchanged.
-					h.advanceItemSizes(proto.Patch{Revision: h.snapshot.Revision}, len(h.snapshot.Items), h.snapshot.Items)
-					snap.Meta.Extensions, snap.Revision = views, h.snapshot.Revision
-				}
-			}
 			p.reply(f.ID, snap, nil)
 			h.requestGit()
 		}

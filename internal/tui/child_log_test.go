@@ -13,20 +13,12 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func logTool() view.Item {
+func logTool(d *fakeDaemon) view.Item {
 	item := taskDetailFixture()
 	item.Display.GenericDetail = true
 	item.Display.Blocks[0].Rows[0].Blocks = nil
-	row := &item.Display.Detail[0].Blocks[0].Rows[1]
-	row.Open.Intro = append(row.Open.Intro, view.DisplayBlock{Kind: "field", Label: "Context", Text: "LONG_CONTEXT"})
-	row.Blocks[0].Collapsed = true
-	row.Blocks = append(row.Blocks, view.DisplayBlock{Kind: "field", Label: "Activity", Spans: []view.PluginSpan{{Text: `{"step":"check"}`}}})
-	return item
-}
-
-func foldedLogTool() view.Item {
-	item := logTool()
-	item.Display.Detail[0].Blocks[0].Rows[1].Open.CollapseTools = true
+	open := &view.DisplayOpen{Kind: "subsession", CollapseTools: true, Intro: []view.DisplayBlock{{Kind: "field", Label: "Objective", Text: "TASK_GOAL"}, {Kind: "field", Label: "Context", Text: "LONG_CONTEXT"}}}
+	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("Full title", "CHANGED_FILE", open), nil })
 	return item
 }
 
@@ -76,44 +68,46 @@ func paneRowOf(m *Model, text string) int {
 func TestGenericDetailLazyInspectorAndChild(t *testing.T) {
 	for _, task := range []bool{false, true} {
 		m, d, tb, script := childSession(t, 160, 40)
-		summary := logTool()
-		summary.ToolSummary, summary.ID, summary.Display.Detail = true, "", nil
+		summary := logTool(d)
+		summary.ToolSummary = true
 		summary.Arguments, summary.Details, summary.Text = nil, nil, "PREVIEW"
 		tb.snapshot.Items, tb.dirty = []view.Item{summary}, true
 		// Only the enclosing group is explicitly expanded; the card is
 		// visible by default and must not fetch on hover.
-		tb.expanded, tb.folds = false, map[string]bool{"tool-group:" + markerID(0): true}
-		full := logTool()
+		tb.expanded, tb.folds = false, map[string]bool{"tool-group:" + summary.ID: true}
+		full := logTool(d)
 		serveToolDetails(d, full)
 		mustContain(t, m, "CARD", "ROW")
 		if task {
 			script.then(reply(proto.WorkerTranscript{Ended: true, Items: childItems(1)}))
-			clickTaskRow(t, m)
+			clickTaskRow(t, m, d)
 		} else {
 			rect := inspectTarget(t, m, false)
 			drain(t, m, m.update(tea.MouseMotionMsg{X: rect.x, Y: rect.y}))
 			noQueuedRequest(t, d)
 			clickDrain(t, m, rect.x, rect.y)
 		}
-		expect(t, d, proto.MethodSessionItemChunk, nil)
 		if task {
-			expect(t, d, proto.MethodSessionWorkerTranscript, nil)
 			mustContain(t, m, "Full title", "CHILD_PROMPT", "CHILD_REPLY_0")
 			mustNotContain(t, m, "LONG_CONTEXT", "TASK_GOAL", "WRONG_INTRO", "CHANGED_FILE")
 		} else {
+			fs := queued(d)
+			require.That(t, len(fs) == 1 && fs[0].Method == proto.MethodSessionItemChunk, "expected only a raw item read")
 			mustContain(t, m, "参数", "RAW_ARG", "输出", "ORIGINAL", "详情", "RAW_DETAILS")
 			_, width := m.inspectorContentBounds()
 			plain := full
 			plain.Display = nil
+			mustNotContain(t, m, "PREVIEW")
+
 			want := strings.Join(render.ToolResultRows(plain, m.opts.Theme, width), "\n")
 			require.That(t, m.inspectorRows().FullText() == want, "not the native inspector")
 			x, _ := m.inspectorContentBounds()
 			require.That(t, !m.inspectorPointer(x, 1), "hidden toggle hit")
 			clickDrain(t, m, x, 1)
-			require.That(t, !m.inspector.raw && m.inspectorRows().FullText() == want, "click toggled the template")
+			require.That(t, m.inspectorRows().FullText() == want, "click toggled the template")
 		}
 		require.That(t, len(m.inspector.targets) == 0, "hidden template targets")
-		mustNotContain(t, m, "显示原始内容", "显示视图", "PREVIEW", "VALIDATION_RESULT")
+		mustNotContain(t, m, "显示原始内容", "显示视图", "VALIDATION_RESULT")
 		noQueuedRequest(t, d)
 	}
 }
@@ -123,15 +117,15 @@ func TestChildLogHeader(t *testing.T) {
 		name, first string
 	}{
 		{"missing", "TASK_GOAL"},
-		{"partial", "CHANGED_FILE"},
+		{"partial", "CHILD_PROMPT"},
 		{"complete", "CHILD_PROMPT"},
 		{"nonflat", "TASK_GOAL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d, tb, script := childSession(t, 160, 40)
-			item := logTool()
-			item.Display.GenericDetail = tc.name != "nonflat"
-			open := item.Display.Detail[0].Blocks[0].Rows[1].Open
+			item := taskDetailFixture()
+			open := &view.DisplayOpen{Kind: "subsession", CollapseTools: tc.name != "nonflat", Intro: []view.DisplayBlock{{Kind: "field", Label: "Objective", Text: "TASK_GOAL"}}}
+			d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("Full title", "CHANGED_FILE", open), nil })
 			if err := json.Unmarshal([]byte(`{"header":[{"kind":"field","label":"Model","text":"PLUGIN_MODEL"},{"kind":"text","text":"PLUGIN_LEVEL"}]}`), open); err != nil {
 				t.Fatal(err)
 			}
@@ -141,8 +135,7 @@ func TestChildLogHeader(t *testing.T) {
 			} else {
 				script.then(reply(proto.WorkerTranscript{Ended: true, Incomplete: tc.name == "partial", Items: childItems(1)}))
 			}
-			clickTaskRow(t, m)
-			expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+			clickTaskRow(t, m, d)
 			model, level := paneRowOf(m, "PLUGIN_MODEL"), paneRowOf(m, "PLUGIN_LEVEL")
 			require.That(t, model > 0 && model < level && level < paneRowOf(m, tc.first), screen(m))
 			text := ansi.Strip(m.inspectorRows().FullText())
@@ -157,7 +150,7 @@ func TestChildLogHeader(t *testing.T) {
 
 func TestChildLogOrderedLiveAndReadOnly(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 25)
-	tb.snapshot.Items, tb.dirty, tb.thinking = []view.Item{logTool()}, true, false
+	tb.snapshot.Items, tb.dirty, tb.thinking = []view.Item{logTool(d)}, true, false
 	items := []view.Item{
 		{Role: "user", Text: `{"objective":"TASK_GOAL","n":9007199254740993}`},
 		{Role: "thinking", Text: "first thought"},
@@ -168,10 +161,12 @@ func TestChildLogOrderedLiveAndReadOnly(t *testing.T) {
 		{Role: "assistant", Text: strings.Repeat("长", 700) + "TAIL"},
 	}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true, Model: "provider/HIDDEN_MODEL"}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "Full title", "TAIL")
 	mustNotContain(t, m, "只读 ·", "滚轮 · esc", "HIDDEN_MODEL")
+	for _, name := range []string{"check", "bash", "result"} {
+		clickLog(t, m, name)
+	}
 	rows := m.inspectorRows()
 	text := ansi.Strip(rows.FullText())
 	require.That(t, rows == m.inspectorRows() && strings.Count(text, "TASK_GOAL") == 1 && strings.Count(text, "长") == 700, text)
@@ -179,7 +174,7 @@ func TestChildLogOrderedLiveAndReadOnly(t *testing.T) {
 		require.That(t, !strings.Contains(text, unwanted), unwanted)
 	}
 	require.That(t, !strings.Contains(rows.FullText(), "\x1b[2J"), "terminal escape leaked")
-	require.That(t, !strings.Contains(text, "›") && !strings.Contains(text, "⌄"), text)
+	require.That(t, strings.Count(text, "⌄") == 3 && !strings.Contains(text, "›"), text)
 	_, width := m.inspectorContentBounds()
 	for i := range rows.LineCount() {
 		require.That(t, ansi.StringWidth(rows.Line(i)) <= width, rows.Line(i))
@@ -191,6 +186,7 @@ func TestChildLogOrderedLiveAndReadOnly(t *testing.T) {
 	}
 	x, _ := m.inspectorContentBounds()
 	move(m, x+3, 5)
+	press(t, m, key(tea.KeyEnd, tea.ModCtrl))
 	wheelAt(m, x+3, 5, false)
 	before := m.inspector.offset
 	require.That(t, before > 0 && !m.inspector.child.follow)
@@ -216,7 +212,7 @@ func TestChildLogOrderedLiveAndReadOnly(t *testing.T) {
 
 func TestChildLogProjectedMessages(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
-	tb.snapshot.Items, tb.dirty = []view.Item{logTool()}, true
+	tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
 	project := func(text string) *view.ToolDisplay {
 		return &view.ToolDisplay{Plugin: "example", Detail: []view.DisplayBlock{{Kind: "text", Text: text}}}
 	}
@@ -226,8 +222,7 @@ func TestChildLogProjectedMessages(t *testing.T) {
 		{Role: "assistant", Text: "UNMATCHED", Display: &view.ToolDisplay{Plugin: "example"}},
 	}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "REQUEST_VIEW", "RESULT_VIEW", "THOUGHT", "失败", "UNMATCHED")
 	mustNotContain(t, m, "RAW_REQUEST", "RAW_RESULT")
 	clickLog(t, m, "› 原文")
@@ -258,8 +253,7 @@ func TestChildLogPluginProjectionWithoutToolFolds(t *testing.T) {
 		{ID: "check-1", Role: "toolResult", ToolName: "check", HasResult: true, Text: "VISIBLE_OUTPUT"},
 	}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "PROMPT_VIEW", "› Summary", "› 原文")
 	mustNotContain(t, m, "ORIGINAL_PROMPT", "RESULT_DETAIL", "ORIGINAL_MESSAGE", "VISIBLE_OUTPUT", "› ✓ check")
 	left, _ := m.inspectorContentBounds()
@@ -283,12 +277,11 @@ func TestChildLogPluginProjectionWithoutToolFolds(t *testing.T) {
 
 func TestChildLogLiveMessage(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
-	tb.snapshot.Items, tb.dirty = []view.Item{logTool()}, true
+	tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
 	row := view.DisplayRow{Spans: []view.PluginSpan{{Text: "Live"}}, Timer: &view.DisplayTimer{StartedAt: 1000}}
 	items := []view.Item{{Role: "assistant", Display: &view.ToolDisplay{Detail: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}}}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "Live")
 	w := m.inspector.child
 	second := w.log[0].page.LiveSecond
@@ -301,13 +294,12 @@ func TestChildLogLiveMessage(t *testing.T) {
 
 func TestChildLogBoundedToolPreview(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
-	tb.snapshot.Items, tb.dirty = []view.Item{foldedLogTool()}, true
+	tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
 	args := `{"padding":"` + strings.Repeat("x", 16<<10) + `","command":"LATE_COMMAND"}`
 	items := []view.Item{{Role: "tool", ToolName: "check", Arguments: []byte(args), HasResult: true,
 		Text: "\x1b[31mFIRST\x1b[m\nSECOND", Details: []byte(`"FULL_DETAILS"`)}}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "› ✓ check  FIRST")
 	mustNotContain(t, m, "SECOND", "LATE_COMMAND", "FULL_DETAILS")
 	clickLog(t, m, "› ✓ check")
@@ -319,15 +311,14 @@ func TestChildLogBoundedToolPreview(t *testing.T) {
 
 func TestChildLogFoldIdentityAndDeclaration(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
-	tb.snapshot.Items, tb.dirty = []view.Item{foldedLogTool()}, true
+	tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
 	items := []view.Item{
 		{Role: "user", Text: "GOAL"},
 		{Role: "tool", ToolName: "run", Arguments: []byte(`{"command":"go test"}`), Text: "RUN_RESULT", HasResult: true},
 		{Role: "tool", ToolName: "read", Arguments: []byte(`{"path":"main.go"}`), Text: "READ_RESULT", HasResult: true},
 	}
 	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, "› ✓ run  go test", "› ✓ read  main.go")
 	mustNotContain(t, m, "RUN_RESULT", "READ_RESULT")
 	left, width := m.inspectorContentBounds()
@@ -347,17 +338,19 @@ func TestChildLogFoldIdentityAndDeclaration(t *testing.T) {
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
 	mustContain(t, m, "⌄ ✓ run", "RUN_RESULT", "› ✓ read")
 	mustNotContain(t, m, "READ_RESULT")
-	tb.snapshot.Items, tb.dirty = []view.Item{logTool()}, true
-	mustContain(t, m, "RUN_RESULT", "READ_RESULT")
-	mustNotContain(t, m, "⌄ ✓ run", "› ✓ read")
-	noQueuedRequest(t, d)
+	// Updating the card must not reset the open log's per-entry folds.
+	tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
+	drain(t, m, m.syncNamedTool())
+	onlyToolView(t, d, tb, "t", "target-0")
+	mustContain(t, m, "⌄ ✓ run", "RUN_RESULT", "› ✓ read")
+	mustNotContain(t, m, "READ_RESULT")
 }
 
 func TestChildLogFoldRows(t *testing.T) {
 	for _, width := range []int{160, 50} {
 		t.Run(itoa(width), func(t *testing.T) {
 			m, d, tb, script := childSession(t, width, 20)
-			tb.snapshot.Items, tb.dirty = []view.Item{foldedLogTool()}, true
+			tb.snapshot.Items, tb.dirty = []view.Item{logTool(d)}, true
 			long := strings.Repeat("x", 200) + "HINT_END"
 			items := []view.Item{
 				{ID: "u", Role: "user", Text: "GOAL"},
@@ -368,8 +361,7 @@ func TestChildLogFoldRows(t *testing.T) {
 				{ID: "a", Role: "assistant", Text: "REPLY"},
 			}
 			script.then(reply(proto.WorkerTranscript{Revision: 1, Items: items, Busy: true}))
-			clickTaskRow(t, m)
-			expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+			clickTaskRow(t, m, d)
 			mustContain(t, m, "› ○ ask_question  等待输出…", "  ✓ read", "› ✗ bash  go test xxx", "REPLY")
 			rows := m.inspectorRows()
 			text := ansi.Strip(rows.FullText())
@@ -421,13 +413,17 @@ func TestChildLogFallbackAndIncomplete(t *testing.T) {
 	for _, tc := range []string{"sealed", "missing", "empty", "partial", "stopped"} {
 		t.Run(tc, func(t *testing.T) {
 			m, d, tb, script := childSession(t, 160, 40)
-			item := foldedLogTool()
-			row := &item.Display.Detail[0].Blocks[0].Rows[1]
+			item := logTool(d)
+			row := &view.DisplayRow{Blocks: []view.DisplayBlock{{Kind: "text", Text: "CHANGED_FILE\nVALIDATION_RESULT\n\"step\": \"check\""}}}
 			row.Blocks = append(row.Blocks, view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{
 				{Collapsed: true, Spans: []view.PluginSpan{{Text: "✓ "}, {Text: "read"}}, Hint: []view.PluginSpan{{Text: "PREVIEW"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "  ACT_ONE\nACT_TWO"}}},
 				{Collapsed: true, Spans: []view.PluginSpan{{Text: "• "}, {Text: "idle"}}},
 				{Spans: []view.PluginSpan{{Text: "Ordinary"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "PLAIN_BODY"}}},
 			}})
+			if tc != "stopped" {
+				open := &view.DisplayOpen{Kind: "subsession", CollapseTools: true, Header: row.Blocks, Intro: []view.DisplayBlock{{Kind: "text", Text: "TASK_GOAL"}}}
+				d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("Full title", "Report", open), nil })
+			}
 			switch tc {
 			case "sealed":
 				item.SegmentID = "archive"
@@ -442,9 +438,12 @@ func TestChildLogFallbackAndIncomplete(t *testing.T) {
 					then(reply(proto.WorkerTranscript{Revision: 1, Unchanged: true, Ended: true}))
 			}
 			tb.snapshot.Items, tb.dirty = []view.Item{item}, true
-			clickTaskRow(t, m)
+			x, y := taskRowCell(t, m)
+			clickDrain(t, m, x, y)
+			onlyToolView(t, d, tb, item.ID, "target-0")
+			press(t, m, key(tea.KeyF8))
 			if tc != "sealed" {
-				expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+				onlyRecording(t, d, tb, item.ToolID, 0, 0)
 			}
 			if tc == "stopped" {
 				require.That(t, paneRowOf(m, "› ○ tool  等待输出…") > 0 && paneRowOf(m, "运行中") < 0, screen(m))

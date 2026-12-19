@@ -24,6 +24,9 @@ type Event struct {
 	ToolReport                                          *ToolReport
 }
 
+// MaxToolDetails bounds the Pi tool data decoded for a projected view.
+const MaxToolDetails = 64 << 10
+
 // ToolReport identifies a top-level live occurrence, not a nested tool or a
 // persisted message. Selection of any recording reader belongs to the actor.
 type ToolReport struct {
@@ -154,7 +157,6 @@ type UIUpdate struct {
 	Dialog       *proto.Dialog
 	Status       *Status
 	Widget       *proto.Widget // nil Lines means delete
-	Extension    *ExtensionState
 	Notice       *proto.Notify
 	Editor       *proto.EditorText
 	FastSaved    json.RawMessage
@@ -189,12 +191,6 @@ func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
 		var code string
 		var params *view.NoticeParams
 		if ev, ok := protocol.DecodeEvent(msg); ok {
-			if ev.Name == "extension.state.changed" {
-				if state, valid := decodeExtensionState(ev.Data); valid {
-					out.Extension = &state
-				}
-				return
-			}
 			if ev.Name == "codex.settings-saved" {
 				out.FastSaved = ev.Data
 				out.HasFastSaved = true

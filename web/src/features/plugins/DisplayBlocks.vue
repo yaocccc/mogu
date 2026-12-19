@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { logText, plainLines } from '@/lib/format'
+import { computed, onBeforeUnmount, type ButtonHTMLAttributes } from 'vue'
+import { logText, oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import type { DisplayBlock, DisplayRow } from '@/protocol/types'
-import { displayText, inlineMarkdown } from './display'
+import type { DisplayAction, DisplayBlock, DisplayRow } from '@/protocol/types'
+import { displayCell, displayText, inlineMarkdown } from './display'
+import type { DisplayControls } from './cards'
+import type { ToolLinks } from './toolView'
+import DisplayActionRow from './DisplayActionRow.vue'
+import DisplayMeter from './DisplayMeter.vue'
+import DisplayTabs from './DisplayTabs.vue'
 import DisplayMarker from './DisplayMarker.vue'
 import DisplayTimer from './DisplayTimer.vue'
 import PluginSpans from './PluginSpans.vue'
@@ -15,15 +20,18 @@ import ActivityRow, { provideActivityFolds } from './ActivityRow.vue'
 // line: truncate the hint before the title, keep stats and opener at the end.
 // Nested blocks and recording pages pass their own path within the parent scope.
 const props = defineProps<{
-  blocks?: DisplayBlock[]; openRow?: (row: DisplayRow) => void; compact?: boolean; log?: boolean; path?: string
+  controls?: DisplayControls
+  /** A one-shot view can preview a selected row instead of inlining its body. */
+  browse?: (row: DisplayRow) => ButtonHTMLAttributes
+  blocks?: DisplayBlock[]; links?: ToolLinks; compact?: boolean; log?: boolean; path?: string
 }>()
 if (props.path === undefined) provideActivityFolds()
 const content = (text: string) => props.log ? logText(text) : text
 
-const opens = (row: DisplayRow) => !!props.openRow && row.open?.kind === 'subsession'
+const opens = (node: DisplayRow | DisplayBlock) => !!(node.key && node.action && props.links?.targets.get(node.key) === node.action.id)
 const oneRow = (row: DisplayRow) => props.compact && opens(row) && !row.blocks?.length
 // A list of one-line rows only: no dividers, the buttons carry the hover.
-const lineLists = computed(() => props.blocks?.map(b => !!b.rows?.length && b.rows.every(oneRow)) ?? [])
+const lineLists = computed(() => props.blocks?.map(b => b.kind === 'list' && !!b.rows?.length && b.rows.every(oneRow)) ?? [])
 
 // Optional marker (an icon left of the title, its label read out instead of
 // shown) and hint (faint text a gap after the title). Without them a row
@@ -32,35 +40,77 @@ const hint = (row: DisplayRow) => displayText(row.hint).trim() ? displayText(row
 const marked = (row: DisplayRow) => !!displayText(row.marker).trim()
 const splitTimer = (row: DisplayRow) => (marked(row) || !!hint(row)) && !!row.meta?.length && !!row.timer
 
-const rowKey = (row: DisplayRow, j: number) => row.open ? 'task:' + row.open.task : j
-const rowPath = (i: number, row: DisplayRow, j: number) => (props.path ?? '') + i + '.' + rowKey(row, j)
+const rowKey = (row: DisplayRow, j: number) => row.key ?? j
+const blockPath = (b: DisplayBlock, i: number) => (props.path ?? '') + JSON.stringify(b.key ?? i)
+const rowPath = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
+  blockPath(b, i) + '.' + JSON.stringify(rowKey(row, j))
+// A pinned message's fixed projection belongs to that log entry. In a
+// changing activity list only a declared row key survives a new snapshot.
+const foldKey = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
+  row.key || props.path?.startsWith('message:') ? rowPath(b, i, row, j) : row
+const actionRow = (row: DisplayRow) => row.checked !== undefined || !!(props.controls && (row.action || row.actions?.length))
+const actionKey = (row: DisplayRow) => JSON.stringify([row.action?.id, row.actions?.map(a => a.id)])
+// A view's browse index excludes checkboxes; their bodies stay inline.
+const inlineBody = (row: DisplayRow) => !props.browse || row.checked !== undefined
+const checklist = (b: DisplayBlock) => b.rows?.some(row => row.checked !== undefined)
+
+// Folding unmounts the body without changing the published card snapshot.
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+function leafClick(controls: DisplayControls, action: DisplayAction) {
+  return (event: MouseEvent) => {
+    event.stopPropagation()
+    if (!disposed) controls.activate(action, event)
+  }
+}
 
 // Keep a native button for keyboard activation. Delegate the rest of the
 // row too, but leave disclosure controls and nested actions to themselves.
 function openTask(event: MouseEvent, row: DisplayRow) {
-  if (!props.openRow || row.open?.kind !== 'subsession') return
+  if (!opens(row)) return
+  const trigger = (event.currentTarget as HTMLElement).firstElementChild
+  if (!(trigger instanceof HTMLButtonElement)) return
   const control = (event.target as Element).closest('button, summary, a, input, select, textarea')
-  if (control && control !== (event.currentTarget as Element).firstElementChild) return
+  if (control && control !== trigger) return
   event.stopPropagation()
-  props.openRow(row)
+  props.links!.open(row, trigger)
 }
 </script>
 
 <template>
   <div class="min-w-0 space-y-2 [overflow-wrap:anywhere]">
-    <template v-for="(b, i) in blocks" :key="i">
+    <template v-for="(b, i) in blocks" :key="b.key ?? i">
       <details v-if="b.kind === 'section'" :open="!b.collapsed">
         <summary class="cursor-pointer font-medium hover:text-accent">{{ plainLines(b.label) }}</summary>
         <DisplayBlocks
-          class="mt-1 border-l border-line pl-3" :blocks="b.blocks" :open-row="openRow" :compact="compact" :log="log"
-          :path="(path ?? '') + i + '/'"
+          class="mt-1 border-l border-line pl-3" :blocks="b.blocks" :links="links" :compact="compact" :log="log"
+          :controls="controls" :browse="browse" :path="blockPath(b, i) + '/'"
         />
       </details>
-      <ul v-else-if="b.kind === 'list'" :class="lineLists[i] ? '-mx-1.5 space-y-0.5' : 'divide-y divide-line'">
-        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!lineLists[i] && row.collapsed !== true && [
+      <DisplayTabs v-else-if="b.kind === 'tabs' && b.tabs?.length" :tabs="b.tabs" :label="oneLine(b.label)" v-slot="{ tab }">
+        <DisplayBlocks :blocks="tab.blocks" :links="links" :compact="compact" :log="log" :controls="controls"
+          :path="blockPath(b, i) + ':' + JSON.stringify(tab.key) + '/'" />
+      </DisplayTabs>
+      <div v-else-if="b.kind === 'table' && b.table?.length" class="max-w-full overflow-x-auto">
+        <table class="w-full text-left text-meta tabular-nums">
+          <caption v-if="b.label" class="text-left font-medium">{{ plainLines(b.label) }}</caption>
+          <thead><tr><th v-for="(cell, j) in b.table[0]" :key="j" scope="col" class="px-2 py-1 font-medium">{{ displayCell(cell) }}</th></tr></thead>
+          <tbody>
+            <tr v-for="(cells, j) in b.table.slice(1)" :key="j" class="border-t border-line">
+              <td v-for="(cell, k) in cells" :key="k" class="whitespace-pre-wrap px-2 py-1">{{ displayCell(cell) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <ul v-else-if="b.kind === 'list' && b.rows?.length" :aria-label="oneLine(b.label) || undefined"
+        :data-testid="controls && 'plugin-actions'"
+        :class="checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5 space-y-0.5' : 'divide-y divide-line'">
+        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!browse && !actionRow(row) && !lineLists[i] && row.collapsed !== true && [
           oneRow(row) ? 'py-0.5' : 'py-1', opens(row) && 'cursor-pointer rounded-control hover:bg-hover']"
           @click="openTask($event, row)">
-          <ActivityRow v-if="row.collapsed === true" :fold-key="rowPath(i, row, j)" :expandable="!!row.blocks?.length" :preview="hint(row)" @click.stop>
+          <ActivityRow v-if="inlineBody(row) && row.collapsed && (!actionRow(row) || row.blocks?.length)"
+            :fold-key="foldKey(b, i, row, j)" :expandable="!!row.blocks?.length" :preview="hint(row)"
+            :disclosure-label="actionRow(row) ? t('Details', '详情') + ' · ' + oneLine(displayText(row.spans)) : undefined" @click.stop>
             <template #marker><DisplayMarker v-if="marked(row)" class="max-w-[20%] overflow-hidden" :row="row" /></template>
             <PluginSpans :text="content(displayText(row.spans))" :spans="row.spans" />
             <template #preview><PluginSpans :text="hint(row)" :spans="row.hint" /></template>
@@ -72,20 +122,23 @@ function openTask(event: MouseEvent, row: DisplayRow) {
               <DisplayTimer v-if="row.timer" :timer="row.timer" />
             </template>
             <template #action>
-              <button v-if="opens(row)" type="button" :data-subsession-task="row.open!.task" class="shrink-0 p-1 text-accent"
-                :aria-label="t('Open sub-session', '打开子会话') + ': ' + displayText(row.spans)" @click="openRow!(row)">
+              <DisplayActionRow v-if="actionRow(row)" :key="actionKey(row)" class="flex-1" :row="row" :controls="controls" />
+              <button v-else-if="opens(row)" type="button" :data-tool-view-key="row.key" class="shrink-0 p-1 max-md:p-3 text-accent"
+                :aria-label="oneLine(row.action!.label) + ': ' + displayText(row.spans)" @click="links!.open(row, $event.currentTarget as HTMLElement)">
                 <Icon name="external" :size="12" />
               </button>
             </template>
             <template #body>
-              <DisplayBlocks :blocks="row.blocks" :open-row="openRow" :compact="compact" :log="log" :path="rowPath(i, row, j) + '/'" />
+              <DisplayBlocks :blocks="row.blocks" :links="links" :compact="compact" :log="log" :controls="controls" :path="rowPath(b, i, row, j) + '/'" />
             </template>
           </ActivityRow>
+          <DisplayActionRow v-else-if="actionRow(row)" :key="actionKey(row)" :row="row" :controls="controls" />
           <!-- A one-line row and a wrapping row share their parts; only the title, hint and meta layout differ. -->
           <component v-else
-            :is="opens(row) ? 'button' : 'div'" :type="opens(row) ? 'button' : undefined"
-            :data-subsession-task="opens(row) ? row.open!.task : undefined" :data-display-row="oneRow(row) ? 'line' : undefined"
-            class="flex w-full min-w-0 gap-x-2 text-left"
+            :is="browse || opens(row) ? 'button' : 'div'" :type="browse || opens(row) ? 'button' : undefined"
+            v-bind="browse?.(row)"
+            :data-tool-view-key="opens(row) ? row.key : undefined" :data-display-row="oneRow(row) ? 'line' : undefined"
+            class="flex w-full min-w-0 gap-x-2 text-left data-[tool-view-key]:max-md:min-h-11"
             :class="oneRow(row) ? ['@container items-center', lineLists[i] && 'min-h-7 rounded-control px-1.5 hover:bg-hover focus-visible:-outline-offset-2']
               : 'flex-wrap items-baseline'"
           >
@@ -104,15 +157,34 @@ function openTask(event: MouseEvent, row: DisplayRow) {
             ><PluginSpans :text="content(displayText(row.meta))" :spans="row.meta" /></span>
             <span v-if="splitTimer(row)" aria-hidden="true" class="-mx-1 shrink-0 text-caption text-dim">·</span>
             <DisplayTimer v-if="row.timer" :timer="row.timer" />
-            <Icon v-if="opens(row)" name="external" :size="12" class="shrink-0 text-accent" :class="oneRow(row) && 'mr-0.5'" :title="t('Open sub-session', '打开子会话')" />
-            <span v-if="oneRow(row)" class="sr-only">{{ t('Open sub-session', '打开子会话') }}</span>
+            <Icon v-if="browse && row.blocks?.length" name="chevron-right" :size="15" class="shrink-0 self-center text-dim" />
+            <Icon v-if="opens(row)" name="external" :size="12" class="shrink-0 text-accent" :class="oneRow(row) && 'mr-0.5'" :title="oneLine(row.action!.label)" />
+            <span v-if="oneRow(row)" class="sr-only">{{ oneLine(row.action!.label) }}</span>
           </component>
           <DisplayBlocks
-            v-if="row.collapsed !== true && row.blocks?.length" class="mt-1 pl-3" :blocks="row.blocks" :open-row="openRow" :compact="compact" :log="log"
-            :path="rowPath(i, row, j) + '/'"
+            v-if="inlineBody(row) && !row.collapsed && row.blocks?.length" class="mt-1 pl-3" :blocks="row.blocks" :links="links" :compact="compact" :log="log"
+            :controls="controls" :path="rowPath(b, i, row, j) + '/'"
           />
         </li>
       </ul>
+      <button v-else-if="b.kind === 'button' && opens(b)" type="button" :data-tool-view-key="b.key"
+        class="min-h-8 w-full rounded-control border border-line px-2 py-1 font-medium text-accent hover:bg-hover max-md:min-h-11"
+        :aria-label="oneLine(b.action!.label)" @click.stop="links!.open(b, $event.currentTarget as HTMLElement)">
+        {{ oneLine(b.label) || oneLine(b.action!.label) }}
+      </button>
+      <p v-else-if="b.kind === 'button' && !controls">{{ oneLine(b.label) || oneLine(b.action?.label) }}</p>
+      <button v-else-if="controls && b.action" :key="b.action.id" type="button" :aria-label="oneLine(b.action.label)"
+        class="block min-h-7 w-full min-w-0 touch-manipulation rounded-control text-left hover:bg-hover disabled:opacity-50 max-md:min-h-11"
+        :class="b.kind === 'button' && 'border border-line px-2 py-1 text-center font-medium text-accent'"
+        :aria-busy="controls.pending.has(b.action.id)" :disabled="controls.disabled || controls.pending.has(b.action.id)"
+        :onClick="leafClick(controls, b.action)">
+        <DisplayMeter v-if="b.kind === 'meter'" :block="b" />
+        <template v-else>
+          <span v-if="b.kind === 'field'" class="mr-2 text-muted">{{ plainLines(b.label) }}</span>
+          <PluginSpans :text="displayText(b.spans, b.text) || oneLine(b.label) || oneLine(b.action.label)" :spans="b.spans" />
+        </template>
+      </button>
+      <DisplayMeter v-else-if="b.kind === 'meter'" :block="b" />
       <pre v-else-if="b.kind === 'code' || b.kind === 'output'" class="whitespace-pre-wrap rounded-control bg-code p-2 font-mono text-meta" :class="!log && 'overflow-auto'">{{ log ? logText(b.text) : plainLines(b.text) }}</pre>
       <p v-else-if="b.kind === 'markdown'" class="whitespace-pre-wrap"><PluginSpans v-bind="inlineMarkdown(content(b.text ?? ''))" /></p>
       <component

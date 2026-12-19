@@ -12,8 +12,6 @@ export const POLL_MS = 500
 export const OLD_DAEMON = 'old_daemon'
 /** The daemon does not know this recording (not_found). */
 export const NOT_LISTED = 'not_found'
-/** A sub-session inside a recording. */
-export const NESTED = 'nested'
 /** The page's connection or binding is gone; a new page must read again. */
 export const STALE = 'stale_page'
 
@@ -203,7 +201,6 @@ const reasonLabel = messages({
   [R.Invalid]: ['The recording is invalid', '会话记录格式无效'],
   [OLD_DAEMON]: ['This daemon cannot read sub-sessions', '当前 daemon 不支持读取子会话'],
   [NOT_LISTED]: ['The session no longer lists this recording', '会话中找不到该记录'],
-  [NESTED]: ['Nested recordings are not available', '嵌套会话记录不可用'],
   [STALE]: ['The connection or session changed; open the sub-session again to read it', '连接或会话已变化，请重新打开该子会话以读取'],
 })
 

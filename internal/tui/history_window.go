@@ -118,7 +118,7 @@ func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
 // inspector needs its full payload, never a child recording or a fold.
 func (m *Model) loadInspectorDetails(t *tab) tea.Cmd {
 	p := &m.inspector
-	if p.parent != nil || t != m.cur || !t.ready || m.conn == nil {
+	if p.parent != nil || p.named != nil || t != m.cur || !t.ready || m.conn == nil {
 		return nil
 	}
 	i, ok := t.toolIndex(p.itemID)
@@ -140,8 +140,13 @@ func (m *Model) readHistoryItem(t *tab, i int) tea.Cmd {
 	return m.startDeferred(t)
 }
 
+// A projected card already contains everything needed for local expansion.
+func (t *tab) projectedCard(id string) bool {
+	i, ok := t.toolIndex(id)
+	return ok && render.HasToolCard(&t.snapshot.Items[i])
+}
+
 // Ctrl+O opens all groups, but it must not download an entire conversation.
-// Only a visible, explicitly expanded child (or an open pane) needs data.
 func (m *Model) openToolSummary(t *tab) (string, bool) {
 	pending := func(id string) bool {
 		i, ok := t.toolIndex(id)
@@ -153,7 +158,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 		it := &t.snapshot.Items[i]
 		return it.Display == nil || !m.freezing(selTranscript, t.id)
 	}
-	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID != "" && pending(p.itemID) {
+	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.named == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
 	}
 	if t.needsLayout() || !t.expanded && len(t.folds) == 0 {
@@ -166,9 +171,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 	blocks := t.doc.Blocks
 	for i := max(0, blockAtOrBefore(blocks, top)); i < len(blocks) && blocks[i].Start < top+height; i++ {
 		b := blocks[i]
-		// A declared default can expose the compact card, but only an
-		// explicit expansion or inspector action should read the full payload.
-		if b.End > top && b.Expanded && render.IsTool(b.Role) && t.toolExpanded(b.ID) && pending(b.ID) {
+		if b.End > top && b.Expanded && render.IsTool(b.Role) && t.toolExpanded(b.ID) && pending(b.ID) && !t.projectedCard(b.ID) {
 			return b.ID, true
 		}
 	}
@@ -272,10 +275,8 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 	if d != nil && (d.summary || d.card) {
 		id := summaryID(d.id, d.index)
 		p := &m.inspector
-		needed := p.tabID == t.id && p.itemID == id
-		if d.card {
-			needed = needed && p.child == nil && p.parent == nil
-		} else {
+		needed := p.tabID == t.id && p.itemID == id && p.named == nil && p.parent == nil && p.child == nil
+		if d.summary && !t.projectedCard(id) {
 			needed = needed || t.toolExpanded(id)
 		}
 		if !needed {
@@ -436,9 +437,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		if d.card && item.Display == nil {
 			// The detail projection may itself exceed its budget. Keep this
 			// revision's card, but inspect the actual native payload.
-			card := *placeholder.Display
-			card.GenericDetail = true
-			item.Display = &card
+			item.Display = placeholder.Display
 		}
 		item.Freeze()
 		t.captureHistoryAnchor()
@@ -460,17 +459,6 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		}
 		t.snapshot.Items[i] = item
 		t.settleEcho()
-		// A compact card may carry a child action but not its intro or full
-		// call ID. Only start reading once the full item confirms the action.
-		if p := &m.inspector; p.tabID == t.id && p.itemID == item.ID && p.task != "" && p.child == nil && p.parent == nil {
-			t.deferred, t.dirty = nil, true
-			p.child = m.newChildPage(t, item, p.task)
-			if p.child == nil {
-				p.task = ""
-				return nil
-			}
-			return m.requestChild(p.child)
-		}
 	}
 	t.deferred, t.dirty = nil, true
 	return nil

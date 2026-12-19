@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -29,10 +32,9 @@ func childFixture(t *testing.T) (*handle, proto.WorkerTranscriptParams) {
 
 func childRegistry(t *testing.T, method string) *toolview.Registry {
 	t.Helper()
-	tmpl, err := toolview.Compile("example", []byte(`{"driver":["pi"],"tool":"audit",
-		"detail":[{"kind":"list","each":"details.jobs","row":{"open":{"subsession":{
-			"ref":".record","index":".slot","model":".engine","active":{"path":".busy","eq":true}
-		}}}}],"subsession":{"rpc":"`+method+`"}}`))
+	tmpl, err := toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"audit",
+		"each":"details.jobs","ref":".record","index":".slot","model":".engine",
+		"active":{"path":".busy","eq":true},"rpc":"`+method+`"}`))
 	require.NoError(t, err)
 	return toolview.New(tmpl)
 }
@@ -222,11 +224,11 @@ func TestChildTranscriptReaderSelection(t *testing.T) {
 	require.That(t, r.HasChildren("pi", "ns.audit") && !r.HasChildren("pi", "other"))
 	var empty *toolview.Registry
 	require.That(t, !empty.HasChildren("pi", "worker") && !empty.HasChildren("pi", "ns.worker"))
-	for _, extra := range []string{"", `,"subsession":{"rpc":"worker.transcript"}`} {
-		tmpl, err := toolview.Compile("example", []byte(`{"driver":["pi"],"tool":"worker","card":{"title":"only"}`+extra+`}`))
-		require.NoError(t, err)
-		require.That(t, !toolview.New(tmpl).HasChildren("pi", "worker"), "display-only declaration exposed a reader")
-	}
+	tmpl, err := toolview.Compile("example", []byte(`{"driver":["pi"],"tool":"worker","card":{"title":"only"}}`))
+	require.NoError(t, err)
+	require.That(t, !toolview.New(tmpl).HasChildren("pi", "worker"), "display-only declaration exposed a reader")
+	_, err = toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"worker","rpc":"worker.transcript"}`))
+	require.That(t, err != nil, "RPC alone must not authorize a reader")
 }
 
 func TestChildTranscriptAmbiguousReport(t *testing.T) {
@@ -261,9 +263,8 @@ func TestChildTranscriptRequiresCurrentDeclaration(t *testing.T) {
 	h.s.plugins.views.Store(nil)
 	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 	check(false)
-	tmpl, err := toolview.Compile("example", []byte(`{"driver":["pi"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
-		"subsession":{"rpc":"worker.transcript"},
-		"detail":[{"kind":"list","each":"details.tasks","row":{"open":{"subsession":{"ref":".transcript","index":".index"}}}}]}`))
+	tmpl, err := toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
+		"rpc":"worker.transcript","each":"details.tasks","ref":".transcript","index":".index"}`))
 	require.NoError(t, err)
 	h.s.plugins.views.Store(toolview.New(tmpl))
 	check(false) // reports before opt-in cannot authorize access
@@ -275,6 +276,70 @@ func TestChildTranscriptRequiresCurrentDeclaration(t *testing.T) {
 	item.Details = details
 	h.s.plugins.views.Store(nil)
 	check(false)
+}
+
+func TestChildTranscriptDraftAccess(t *testing.T) {
+	agent := t.TempDir()
+	d, err := pi.New(pi.Config{AgentDir: agent})
+	require.NoError(t, err)
+	h, q := childFixture(t)
+	creator, observer := &peer{}, &peer{}
+	h.subs = map[*peer]*transcriptWindow{creator: nil, observer: nil}
+	for p := range h.subs {
+		p.ctx, p.out = t.Context(), make(chan outgoing, 1)
+		p.routes.Store(true)
+	}
+	h.phase, h.state.ID = proto.PhaseLive, "native"
+	h.routes.epoch = 1
+	q.BindingEpoch = new(h.routes.epoch)
+	h.creation = &piCreation{creator: creator, reader: d, rel: "draft.jsonl", cwd: agent}
+	h.file = filepath.Join(agent, "sessions", h.creation.rel)
+	require.NoError(t, os.Mkdir(filepath.Dir(h.file), 0700))
+	require.NoError(t, os.WriteFile(h.file, nil, 0600))
+	h.selected, err = os.Stat(h.file)
+	require.NoError(t, err)
+
+	denied := func(p *peer, code, reason string) {
+		t.Helper()
+		require.That(t, len(p.out) == 1, "expected immediate rejection")
+		var frame proto.Frame
+		require.NoError(t, json.Unmarshal((<-p.out).data, &frame))
+		require.That(t, len(frame.Result) == 0 && frame.Error != nil && frame.Error.Code == code && frame.Error.Reason == reason &&
+			!strings.Contains(frame.Error.Message, h.creation.rel), frame)
+	}
+	h.subsessionTranscript(creator, 1, marshal(q))
+	denied(creator, proto.CodeUnavailable, "identity_pending") // no logical ID
+	h.logicalID = "reserved"
+	// Even the creator cannot use an item from history without a live grant.
+	h.subsessionTranscript(creator, 2, marshal(q))
+	denied(creator, proto.CodeNotFound, "")
+	item := h.state.Items[0]
+	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
+	m, problem := h.subsessionTask(q)
+	require.That(t, problem == nil, problem)
+	e := &transcriptEntry{transcriptBinding: m.binding(h.routes.epoch), reading: true, used: time.Now()}
+	h.transcripts = map[string]*transcriptEntry{childID: e}
+	h.subsessionTranscript(observer, 3, marshal(q))
+	denied(observer, proto.CodeUnavailable, "identity_pending")
+	delete(h.subs, creator)
+	h.subsessionTranscript(creator, 4, marshal(q))
+	denied(creator, proto.CodeUnavailable, "binding_changed")
+	h.subs[creator] = nil
+	h.subsessionTranscript(creator, 5, marshal(q))
+	require.That(t, len(e.waiters) == 1 && len(creator.out) == 0)
+
+	// The header can be mid-append when the bridge returns. Neither the
+	// delayed reply nor a subsequent cache hit may bypass the inode check.
+	require.NoError(t, os.WriteFile(h.file, []byte(`{"type":`), 0600))
+	e.reading, e.shown, e.readAt = false, true, time.Now()
+	e.waiters[0]()
+	denied(creator, proto.CodeUnavailable, "identity_pending")
+	require.NoError(t, os.Rename(h.file, h.file+".moved"))
+	h.subsessionTranscript(creator, 6, marshal(q))
+	denied(creator, proto.CodeUnavailable, "binding_changed")
+	require.NoError(t, os.WriteFile(h.file, nil, 0600))
+	h.subsessionTranscript(creator, 7, marshal(q))
+	denied(creator, proto.CodeUnavailable, "binding_changed")
 }
 
 func TestChildTranscriptRechecksBinding(t *testing.T) {

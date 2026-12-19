@@ -1,10 +1,10 @@
 package toolview
 
 import (
-	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -17,51 +17,48 @@ const (
 type displayEval struct {
 	*evaluation
 	output  string
-	summary bool
-	sub     *node
-	// In extraction mode traverse the same guarded list rows without rendering.
-	collect  bool
-	children []Child
-	seen     map[int]childSlot
-	detail   bool
+	named   bool
+	actions *actions
 }
 
-type childSlot struct {
-	pos    int  // position in children
-	detail bool // the detail includes an action for this index
-}
-
-// Display never mutates the native item. The detail budget is independent
-// of the card: a large report must not remove access to its recording.
+// Display is the unscoped counterpart of DisplayFor.
 func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
-	t := r.lookup(driver, item.ToolName)
+	return r.DisplayFor(driver, item, Scope{})
+}
+
+// DisplayFor renders only the card, regardless of the native item's summary flag.
+func (r *Registry) DisplayFor(driver string, item view.Item, binding Scope) *view.ToolDisplay {
+	d, _ := r.card(driver, item, binding, "")
+	return d
+}
+
+func (r *Registry) card(driver string, item view.Item, binding Scope, target string) (*view.ToolDisplay, *displayEval) {
+	t := r.lookup("card", driver, item.ToolName)
 	if t == nil || item.Role != "" && item.Role != "tool" && item.Role != "toolResult" {
-		return nil
+		return nil, nil
 	}
-	e := displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text, summary: item.ToolSummary}
+	e := &displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text}
 	if e.evaluation == nil {
-		return nil
+		return nil, nil
+	}
+	if tr := r.lookup("transcript", driver, item.ToolName); tr != nil {
+		e.hideRefs(tr.root)
+	}
+	if t.root.get("views") != nil && item.ID != "" {
+		e.actions = r.actions(driver, item, binding, t, target)
 	}
 	e.remaining = cardLimit
-	if driver == "pi" && t.hasChildren {
-		e.indexChildren(t)
-	}
 	card := t.root.get("card")
-	d := &view.ToolDisplay{
-		Plugin:        t.plugin,
-		Expanded:      t.root.flag("expanded"),
-		GenericDetail: t.root.flag("genericDetail"),
-	}
+	d := &view.ToolDisplay{Plugin: t.plugin, Expanded: t.root.flag("expanded"), GenericDetail: true}
 	s := scope{timer: &d.Timer}
 	d.Title = e.emit(e.spans(card.get("title"), s))
 	d.Badge = e.emit(e.spans(card.get("badge"), s))
 	d.Blocks = e.blocks(card.get("blocks"), s)
-	if !e.fits(d, cardLimit) {
-		if !d.GenericDetail || !e.ok() {
-			return nil
-		}
-		// These cards can be the only entry point to their children. Try
-		// sharing repeated style metadata without dropping any text or rows.
+	if !e.ok() || len(d.Title)+len(d.Badge)+len(d.Blocks) == 0 && d.Timer == nil {
+		return nil, nil
+	}
+	if !fits(d, cardLimit) {
+		// Share repeated style metadata without dropping text or rows.
 		for _, block := range d.Blocks {
 			for i := range block.Rows {
 				row := &block.Rows[i]
@@ -69,34 +66,29 @@ func (r *Registry) Display(driver string, item view.Item) *view.ToolDisplay {
 				row.Hint = compactUniform(row.Hint)
 			}
 		}
-		if !e.fits(d, cardLimit) {
-			return nil
+		// An actionable summary may be the only way to reach a task.
+		if e.actions != nil {
+			for limit := 256; limit >= 16 && !fits(d, cardLimit); limit /= 2 {
+				clipSpans(d.Title, limit)
+				clipSpans(d.Badge, limit)
+				clipBlocks(d.Blocks, limit)
+			}
+		}
+		if !fits(d, cardLimit) {
+			return nil, nil
 		}
 	}
-	if !item.ToolSummary {
-		e.remaining = detailLimit
-		e.detail = true
-		d.Detail = e.blocks(t.root.get("detail"), scope{})
-		if !e.ok() {
-			d.Detail = nil // never expose a partially evaluated list
-		} else {
-			d.Detail = fitDetail(d.Detail)
-		}
-	}
-	if len(d.Title)+len(d.Badge)+len(d.Blocks)+len(d.Detail) == 0 && d.Timer == nil {
-		return nil
-	}
-	return d
+	return d, e
 }
 
 // ProjectMessages decorates only the retained replay, newest first. Share a
 // work budget across the batch and never evict native text for a layout.
 func (r *Registry) ProjectMessages(name string, items []view.Item, budget int) []view.Item {
-	t := r.lookup("pi", name)
+	t := r.lookup("transcript", "pi", name)
 	if t == nil {
 		return items
 	}
-	messages := t.root.get("subsession").get("messages")
+	messages := t.root.get("messages")
 	if messages == nil {
 		return items
 	}
@@ -168,83 +160,29 @@ func (e *evaluation) messageObject(m *node, text string) *node {
 // Stop before marshalling a huge escaped string. Only charge text left after
 // max_lines; fits still checks the exact encoded size including metadata.
 func (e *displayEval) emit(spans []view.PluginSpan) []view.PluginSpan {
-	left := e.remaining
-	for _, span := range spans {
-		left -= len(span.Text)
-		if left < 0 && e.detail {
-			// Leave room for later rows instead of stopping the traversal.
-			return []view.PluginSpan{{Text: "…"}}
+	for i, span := range spans {
+		if (e.named || e.actions != nil) && len(span.Text) > e.remaining {
+			// Keep an excerpt, leaving room for following fields and activities.
+			spans[i].Text = excerpt(span.Text, min(8192, e.remaining/2))
+			e.remaining = max(0, e.remaining-len(spans[i].Text))
+			return spans[:i+1]
 		}
+		e.remaining -= len(span.Text)
 	}
-	e.remaining = left
 	return spans
 }
 
-// Escaping and framing can put otherwise small reports over the wire limit.
-// Keep the action index (including guards and task numbers) intact and replace
-// the largest optional blocks first. Only the overflow path walks it twice.
-func fitDetail(blocks []view.DisplayBlock) []view.DisplayBlock {
-	if len(blocks) == 0 {
-		return nil
+func excerpt(text string, n int) string {
+	if len(text) <= n {
+		return text
 	}
-	data, err := json.Marshal(blocks)
-	if err != nil {
-		return nil
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
 	}
-	excess := len(data) - detailLimit
-	if excess <= 0 {
-		return blocks
-	}
-	type part struct {
-		block *view.DisplayBlock
-		size  int
-	}
-	var parts []part
-	var visit func([]view.DisplayBlock) bool
-	visit = func(list []view.DisplayBlock) bool {
-		index := false
-		for i := range list {
-			b := &list[i]
-			start := len(parts)
-			keep := visit(b.Blocks)
-			for _, row := range b.Rows {
-				if row.Open != nil {
-					keep = true
-					visit(row.Open.Header)
-					visit(row.Open.Intro)
-				}
-				keep = visit(row.Blocks) || keep
-			}
-			if keep {
-				index = true
-				continue
-			}
-			raw, _ := json.Marshal(b)
-			parts = append(parts[:start], part{b, len(raw)})
-		}
-		return index
-	}
-	visit(blocks)
-	slices.SortStableFunc(parts, func(a, b part) int { return b.size - a.size })
-	omitted := view.DisplayBlock{Kind: "text", Spans: []view.PluginSpan{{Text: "…"}}}
-	raw, _ := json.Marshal(omitted)
-	for _, p := range parts {
-		if p.size <= len(raw) {
-			break
-		}
-		*p.block = omitted
-		excess -= p.size - len(raw)
-		if excess <= 0 {
-			return blocks
-		}
-	}
-	return nil // the index itself cannot fit; the card remains usable
+	return text[:n] + "…"
 }
 
-func (e *displayEval) fits(v any, limit int) bool {
-	if !e.ok() {
-		return false
-	}
+func fits(v any, limit int) bool {
 	data, err := json.Marshal(v)
 	return err == nil && len(data) <= limit
 }
@@ -323,6 +261,16 @@ func (e *displayEval) blocks(list *node, s scope) []view.DisplayBlock {
 		}
 		block := view.DisplayBlock{Kind: b.get("kind").str()}
 		switch block.Kind {
+		case "button":
+			block.Key = b.get("key").str()
+			block.Action = e.actions.issue(b.get("on"), block.Key, nil)
+			if block.Action == nil {
+				continue
+			}
+			block.Label = b.get("label").str()
+			if block.Label == "" {
+				block.Label = block.Action.Label
+			}
 		case "section":
 			block.Blocks = e.blocks(b.get("blocks"), s)
 			if len(block.Blocks) == 0 {
@@ -336,9 +284,6 @@ func (e *displayEval) blocks(list *node, s scope) []view.DisplayBlock {
 				continue
 			}
 		default:
-			if e.collect {
-				continue
-			}
 			var spans []view.PluginSpan
 			switch block.Kind {
 			case "field":
@@ -374,145 +319,83 @@ func (e *displayEval) blocks(list *node, s scope) []view.DisplayBlock {
 }
 
 func (e *displayEval) rows(b, parent *node) ([]view.DisplayRow, int) {
-	var rows []view.DisplayRow
 	limit, _ := b.get("max_rows").integer()
+	tail, _ := b.get("tail").integer()
+	if tail > 0 {
+		limit = tail
+	}
 	if limit == 0 {
 		limit = maxRows
 	}
 	row := b.get("row")
 	when := row.get("when")
 	items := e.lookup(b.get("each"), parent).items()
-	count := 0
-	for i, item := range items {
-		if count >= int(limit) && when == nil {
-			count += len(items) - i
-			break
+	key := row.get("key")
+	// Check identity over the complete source, including filtered/omitted
+	// duplicates. Never render the bodies of rows outside the requested window.
+	var unique map[string]*node
+	if key != nil {
+		unique = make(map[string]*node)
+		for _, item := range items {
+			k, _ := e.rowKey(key, item)
+			if !e.ok() {
+				return nil, 0
+			}
+			if k != "" {
+				if _, exists := unique[k]; exists {
+					unique[k] = nil
+				} else {
+					unique[k] = item
+				}
+			}
 		}
+	}
+	count := len(items)
+	if when != nil {
+		var matching []*node
+		for _, item := range items {
+			if !e.ok() {
+				return nil, 0
+			}
+			if e.matches(when, item) {
+				matching = append(matching, item)
+			}
+		}
+		items = matching
+		count = len(items)
+	}
+	omitted := max(0, count-int(limit))
+	if tail > 0 {
+		items = items[omitted:]
+	} else {
+		items = items[:count-omitted]
+	}
+	var rows []view.DisplayRow
+	for _, item := range items {
 		if !e.spend(0) {
 			break
 		}
-		if !e.matches(when, item) {
-			continue
-		}
-		count++
-		if count > int(limit) {
-			continue
-		}
 		var r view.DisplayRow
 		s := scope{item, &r.Timer}
-		if !e.collect {
-			r.Collapsed = row.flag("collapsed")
-			r.Spans = e.emit(e.spans(row.get("spans"), s))
-			r.Meta = e.emit(e.spans(row.get("meta"), s))
-			// Presentation-only fields never claim the row timer.
-			ps := scope{row: item}
-			r.Marker = visible(e.emit(e.spans(row.get("marker"), ps)))
-			if r.Marker != nil {
-				r.MarkerLabel = strings.TrimSpace(plain(e.emit(e.spans(row.get("markerLabel"), ps))))
+		if key != nil {
+			k, identity := e.rowKey(key, item)
+			if unique[k] == item {
+				r.Key = k
+				r.Action = e.actions.issue(row.get("on"), identity, item)
 			}
-			r.Hint = visible(e.emit(e.spans(row.get("hint"), ps)))
 		}
-		if sub := row.get("open").get("subsession"); sub != nil && e.sub != nil {
-			r.Open = e.open(sub, item, i)
+		r.Collapsed = row.flag("collapsed")
+		r.Spans = e.emit(e.spans(row.get("spans"), s))
+		r.Meta = e.emit(e.spans(row.get("meta"), s))
+		// Presentation-only fields never claim the row timer.
+		ps := scope{row: item}
+		r.Marker = visible(e.emit(e.spans(row.get("marker"), ps)))
+		if r.Marker != nil {
+			r.MarkerLabel = strings.TrimSpace(plain(e.emit(e.spans(row.get("markerLabel"), ps))))
 		}
+		r.Hint = visible(e.emit(e.spans(row.get("hint"), ps)))
 		r.Blocks = e.blocks(row.get("blocks"), s)
-		if !e.collect {
-			rows = append(rows, r)
-		}
+		rows = append(rows, r)
 	}
-	return rows, max(0, count-int(limit))
-}
-
-// Child is a row address and the native descriptor, not an authorization to
-// open it. The driver checks descriptor validity and session binding.
-type Child struct {
-	Index  int
-	Active bool
-	Model  string
-	Ref    json.RawMessage
-}
-
-// HasChildren checks for a declared child reader without inspecting a tool payload.
-func (r *Registry) HasChildren(driver, name string) bool {
-	t := r.lookup(driver, name)
-	return driver == "pi" && t != nil && t.hasChildren
-}
-
-func (r *Registry) Children(driver, name string, details json.RawMessage) (rpc string, children []Child) {
-	t := r.lookup(driver, name)
-	if t == nil || driver != "pi" || !t.hasChildren {
-		return "", nil
-	}
-	e := displayEval{evaluation: t.start(nil, details)}
-	if e.evaluation == nil {
-		return "", nil
-	}
-	e.indexChildren(t)
-	if !e.ok() {
-		return "", nil
-	}
-	return t.SubsessionRPC(), slices.DeleteFunc(e.children, func(c Child) bool { return c.Index < 0 })
-}
-
-// Index both surfaces before rendering either. Even a lazy card must suppress
-// ambiguous actions, and the full item should only carry a shared header and intro once.
-func (e *displayEval) indexChildren(t *Template) {
-	e.sub = t.root.get("subsession")
-	e.seen = make(map[int]childSlot)
-	e.collect = true
-	e.blocks(t.root.get("card").get("blocks"), scope{})
-	e.detail = true
-	e.blocks(t.root.get("detail"), scope{})
-	e.detail, e.collect = false, false
-}
-
-func (e *displayEval) open(sub, item *node, index int) *view.DisplayOpen {
-	if n := e.lookup(sub.get("index"), item); n != nil {
-		i, ok := n.integer()
-		if !ok || i < 0 || int64(int(i)) != i {
-			return nil
-		}
-		index = int(i)
-	}
-	slot, seen := e.seen[index]
-	if e.collect {
-		var ref json.RawMessage
-		if n := e.lookup(sub.get("ref"), item); n != nil && e.spend(len(n.raw)) {
-			ref = n.raw
-		}
-		if seen {
-			pos := slot.pos
-			if e.detail {
-				slot.detail = true
-				e.seen[index] = slot
-			}
-			// Card and detail can repeat a recording. A conflicting address
-			// stays invalid even if a later row repeats the original ref.
-			if !bytes.Equal(e.children[pos].Ref, ref) {
-				e.children[pos].Index = -1
-			}
-			return nil
-		}
-		e.seen[index] = childSlot{pos: len(e.children), detail: e.detail}
-		c := Child{Index: index, Ref: bytes.Clone(ref)}
-		if cond := sub.get("active"); cond != nil {
-			c.Active = e.matches(cond, item)
-		}
-		model := e.lookup(sub.get("model"), item).str()
-		if e.spend(len(model)) {
-			c.Model = clean(model)
-		}
-		e.children = append(e.children, c)
-		return nil
-	}
-	if !seen || e.children[slot.pos].Index < 0 {
-		return nil
-	}
-	o := &view.DisplayOpen{Kind: "subsession", Task: index, CollapseTools: e.sub.flag("collapseTools")}
-	if !e.summary && (e.detail || !slot.detail) {
-		s := scope{row: item}
-		o.Header = e.blocks(e.sub.get("header"), s)
-		o.Intro = e.blocks(e.sub.get("intro"), s)
-	}
-	return o
+	return rows, omitted
 }

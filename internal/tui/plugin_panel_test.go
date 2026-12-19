@@ -12,34 +12,62 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func samplePluginPanel() *proto.PluginPanel {
-	return &proto.PluginPanel{Title: "Report", Tabs: []proto.PluginPanelTab{
-		{Title: "Overview", Blocks: []proto.PluginPanelBlock{
+func reportRow(title, value string, detail []view.DisplayBlock) view.DisplayRow {
+	return view.DisplayRow{Collapsed: true, Key: title, Spans: []view.PluginSpan{{Text: title}}, Meta: []view.PluginSpan{{Text: value}}, Blocks: detail}
+}
+
+func samplePluginView() *view.PluginView {
+	percent := 37.5
+	return &view.PluginView{Container: "modal", Title: "Report", Blocks: []view.DisplayBlock{{Kind: "tabs", Tabs: []view.DisplayTab{
+		{Title: "Overview", Blocks: []view.DisplayBlock{
 			{Kind: "heading", Text: "Summary"},
 			{Kind: "text", Text: "Plain **text**"},
-			{Kind: "meter", Text: "Progress", Value: 0.375},
-			{Kind: "table", Rows: [][]string{{"Name", "Value"}, {"测试", "42"}}},
-		}, Items: []proto.PluginPanelItem{{Title: "First", Value: "123", Detail: []proto.PluginPanelBlock{{Kind: "text", Text: "Details"}}}}},
-		{Title: "More", Blocks: []proto.PluginPanelBlock{{Kind: "text", Text: "Other page"}}},
+			{Kind: "meter", Label: "Progress", Percent: &percent},
+			{Kind: "table", Table: [][]string{{"Name", "Value"}, {"测试", "42"}}},
+			{Kind: "list", Rows: []view.DisplayRow{reportRow("First", "123", []view.DisplayBlock{{Kind: "text", Text: "Details"}})}},
+		}},
+		{Title: "More", Blocks: []view.DisplayBlock{{Kind: "text", Text: "Other page"}, {Kind: "list"}}},
+	}}}}
+}
+
+func TestPluginPanelContextBeforeActivity(t *testing.T) {
+	m, d := modelFixture(t)
+	row := reportRow("Activity", "", []view.DisplayBlock{{Kind: "text", Text: "ACTIVITY_BODY"}})
+	doc := &view.PluginView{Container: "inspector", Title: "Task", Blocks: []view.DisplayBlock{
+		{Kind: "section", Label: "Context and constraints", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: "CONTEXT_BODY"}}},
+		{Kind: "list", Rows: []view.DisplayRow{row}},
 	}}
+	m.openPluginView(m.cur, doc, false)
+	mustContain(t, m, "Context and constraints", "Activity")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "CONTEXT_BODY")
+	mustNotContain(t, m, "ACTIVITY_BODY")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	mustContain(t, m, "CONTEXT_BODY", "ACTIVITY_BODY")
+	typeText(t, m, "/activity")
+	mustContain(t, m, "1/1")
+	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "CONTEXT_BODY", "ACTIVITY_BODY")
+	noQueuedRequest(t, d)
 }
 
 func TestPluginPanelRendering(t *testing.T) {
 	m, _ := modelFixture(t)
-	doc := samplePluginPanel()
+	doc := samplePluginView()
 	const unsafe = "\x1b]52;c;EVIL\x07\x1b[2J\u202e\x00"
 	doc.Title += unsafe
-	tab := &doc.Tabs[0]
+	tab := &doc.Blocks[0].Tabs[0]
 	tab.Title += unsafe
 	for i := range tab.Blocks {
 		tab.Blocks[i].Text += unsafe
 	}
-	tab.Blocks[3].Rows[0][0] += unsafe
-	tab.Blocks[3].Rows[1][1] += unsafe
-	tab.Items[0].Title += unsafe
-	tab.Items[0].Value += unsafe
-	tab.Items[0].Detail[0].Text += unsafe
-	m.openPluginPanel(m.cur, doc)
+	tab.Blocks[2].Label += unsafe
+	tab.Blocks[3].Table[0][0] += unsafe
+	tab.Blocks[3].Table[1][1] += unsafe
+	tab.Blocks[4].Rows[0].Spans[0].Text += unsafe
+	tab.Blocks[4].Rows[0].Meta[0].Text += unsafe
+	tab.Blocks[4].Rows[0].Blocks[0].Text += unsafe
+	m.openPluginView(m.cur, doc, false)
 	check := func() {
 		t.Helper()
 		box, g := m.renderPopup(m.top(), 68, 24)
@@ -66,42 +94,32 @@ func TestPluginPanelRendering(t *testing.T) {
 func TestPluginPanelInlineStylesAndSearch(t *testing.T) {
 	m, _ := modelFixture(t)
 	th := m.opts.Theme
-	blocks := []proto.PluginPanelBlock{
-		{Kind: "heading", Text: "进度", Spans: []view.PluginSpan{{Text: "进度", Tone: "success"}}},
-		{Kind: "text", Text: "one two 中文测试", Spans: []view.PluginSpan{{Text: "one two ", Tone: "warning"}, {Text: "中文测试", Tone: "danger"}}},
-		{Kind: "meter", Text: "用量", Value: 0.5, Spans: []view.PluginSpan{{Text: "用量", Tone: "muted"}}},
+	doc := samplePluginView()
+	blocks := doc.Blocks[0].Tabs[0].Blocks
+	blocks[0].Spans = []view.PluginSpan{{Text: "进度", Tone: "success"}}
+	blocks[1].Spans = []view.PluginSpan{{Text: "one two ", Tone: "warning"}, {Text: "中文测试", Tone: "danger"}}
+	blocks[4].Rows[0].Blocks = blocks[:2:2]
+	m.openPluginView(m.cur, doc, false)
+	raw := m.View().Content
+	for _, s := range []string{bold("进度", th.Success), paint("one two ", th.Warning), paint("中文测试", th.Error)} {
+		require.That(t, strings.Contains(raw, s), s)
 	}
-	rows := m.panelBlocks(blocks, 5)
-	want := []string{bold("进度", th.Success), paint("one", th.Warning), paint("two", th.Warning), paint("中文", th.Error), paint("测试", th.Error), paint("用量", th.Muted)}
-	require.That(t, len(rows) == len(want)+1, rows)
-	for i, line := range want {
-		require.That(t, rows[i] == line, i, rows[i], line)
-	}
-	for _, row := range rows {
-		require.That(t, ansi.StringWidth(row) <= 5, row)
-	}
-	meter := m.panelBlocks(blocks[2:], 24)[0]
-	require.That(t, strings.HasPrefix(meter, paint("用量", th.Muted)+" ") && strings.HasSuffix(ansi.Strip(meter), " 50%") && ansi.StringWidth(meter) == 24, meter)
-	blocks[1].Spans[0].Text = "injected"
-	item := proto.PluginPanelItem{Detail: blocks}
-	require.That(t, panelItemMatches(item, "two 中文") && !panelItemMatches(item, "injected"))
-	plain := m.panelBlocks(blocks[1:2], 32)
-	require.That(t, len(plain) == 1 && plain[0] == paint(blocks[1].Text, th.Text), plain)
+	typeText(t, m, "/two 中文")
+	mustContain(t, m, "1/1", "First", "中文测试")
+	press(t, m, key(tea.KeyEscape))
+	typeText(t, m, "/Plain")
+	mustContain(t, m, "0/1")
 }
 
 func TestPluginPanelSplitNavigation(t *testing.T) {
 	m, d := modelFixture(t)
-	doc := samplePluginPanel()
-	tab := &doc.Tabs[1]
+	doc := samplePluginView()
+	tab := &doc.Blocks[0].Tabs[1]
 	for i := range 40 {
-		tab.Items = append(tab.Items, proto.PluginPanelItem{
-			Title:  fmt.Sprintf("Item%02d", i),
-			Detail: []proto.PluginPanelBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d\n", i) + strings.Repeat("中文\n", 50) + "END"}},
-		})
+		tab.Blocks[1].Rows = append(tab.Blocks[1].Rows, reportRow(fmt.Sprintf("Item%02d", i), "", []view.DisplayBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d\n", i) + strings.Repeat("中文\n", 50) + "END"}}))
 	}
-	doc.Tabs[0].Items = nil
-	doc.Tabs[0].Blocks = []proto.PluginPanelBlock{{Kind: "text", Text: strings.Repeat("A", 60)}}
-	m.openPluginPanel(m.cur, doc)
+	doc.Blocks[0].Tabs[0].Blocks = []view.DisplayBlock{{Kind: "text", Text: strings.Repeat("A", 60)}}
+	m.openPluginView(m.cur, doc, false)
 	checkGeometry(t, m, 110, 34)
 	mustContain(t, m, strings.Repeat("A", 60))
 	press(t, m, key(tea.KeyTab))
@@ -161,13 +179,13 @@ func TestPluginPanelSplitNavigation(t *testing.T) {
 
 func TestPluginPanelPreviewTable(t *testing.T) {
 	m, _ := modelFixture(t)
-	doc := samplePluginPanel()
-	doc.Tabs[1].Title = "Tools"
-	doc.Tabs[1].Items = []proto.PluginPanelItem{{Title: "grep", Value: "368", Detail: []proto.PluginPanelBlock{
+	doc := samplePluginView()
+	doc.Blocks[0].Tabs[1].Title = "Tools"
+	doc.Blocks[0].Tabs[1].Blocks[1].Rows = []view.DisplayRow{reportRow("grep", "368", []view.DisplayBlock{
 		{Kind: "text", Text: "Search file contents " + strings.Repeat("description ", 16)},
-		{Kind: "table", Rows: [][]string{{"Parameter", "Type", "Required"}, {"pattern"}, {"path"}, {"glob"}, {"ignoreCase", "boolean", "No"}}},
-	}}}
-	m.openPluginPanel(m.cur, doc)
+		{Kind: "table", Table: [][]string{{"Parameter", "Type", "Required"}, {"pattern"}, {"path"}, {"glob"}, {"ignoreCase", "boolean", "No"}}},
+	})}
+	m.openPluginView(m.cur, doc, false)
 	checkGeometry(t, m, 110, 34)
 	press(t, m, key(tea.KeyTab))
 	mustContain(t, m, "▎ grep", "Search file contents")
@@ -179,15 +197,15 @@ func TestPluginPanelSearch(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage("en")
 	m.cur.editor.SetValue("keep this draft")
-	doc := samplePluginPanel()
-	tab := &doc.Tabs[0]
-	tab.Items = append(tab.Items,
-		proto.PluginPanelItem{Title: "Second", Value: "Label", Detail: []proto.PluginPanelBlock{
-			{Kind: "table", Rows: [][]string{{"Parameter", "Type"}, {"ignoreCase", "Boolean"}}},
-		}},
-		proto.PluginPanelItem{Title: "Third", Detail: []proto.PluginPanelBlock{{Kind: "text", Text: "A 中文 [x]. description"}}},
+	doc := samplePluginView()
+	tab := &doc.Blocks[0].Tabs[0]
+	tab.Blocks[4].Rows = append(tab.Blocks[4].Rows,
+		reportRow("Second", "Label", []view.DisplayBlock{
+			{Kind: "table", Table: [][]string{{"Parameter", "Type"}, {"ignoreCase", "Boolean"}}},
+		}),
+		reportRow("Third", "", []view.DisplayBlock{{Kind: "text", Text: "A 中文 [x]. description"}}),
 	)
-	m.openPluginPanel(m.cur, doc)
+	m.openPluginView(m.cur, doc, false)
 	checkGeometry(t, m, 110, 34)
 	mustContain(t, m, "/ search", "▎ First", "Details")
 	typeText(t, m, "/iGnOrEcAsE")
@@ -238,15 +256,12 @@ func TestPluginPanelSearch(t *testing.T) {
 func TestPluginPanelSearchNavigation(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage("zh")
-	doc := samplePluginPanel()
-	tab := &doc.Tabs[0]
+	doc := samplePluginView()
+	tab := &doc.Blocks[0].Tabs[0]
 	for i := range 40 {
-		tab.Items = append(tab.Items, proto.PluginPanelItem{
-			Title:  fmt.Sprintf("Record%02d", i),
-			Detail: []proto.PluginPanelBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d", i)}},
-		})
+		tab.Blocks[4].Rows = append(tab.Blocks[4].Rows, reportRow(fmt.Sprintf("Record%02d", i), "", []view.DisplayBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d", i)}}))
 	}
-	m.openPluginPanel(m.cur, doc)
+	m.openPluginView(m.cur, doc, false)
 	checkGeometry(t, m, 48, 18)
 	press(t, m, key(tea.KeyEnd), key(tea.KeyUp))
 	mustContain(t, m, "▎ Record38")
@@ -291,14 +306,11 @@ func TestPluginPanelSearchNavigation(t *testing.T) {
 func TestPluginPanelNarrowNavigation(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 58, Height: 30})
-	doc := samplePluginPanel()
+	doc := samplePluginView()
 	for i := range 40 {
-		doc.Tabs[0].Items = append(doc.Tabs[0].Items, proto.PluginPanelItem{
-			Title: fmt.Sprintf("Record%02d", i), Value: "long trailing label",
-			Detail: []proto.PluginPanelBlock{{Kind: "text", Text: strings.Repeat("中文", 800) + "END"}},
-		})
+		doc.Blocks[0].Tabs[0].Blocks[4].Rows = append(doc.Blocks[0].Tabs[0].Blocks[4].Rows, reportRow(fmt.Sprintf("Record%02d", i), "long trailing label", []view.DisplayBlock{{Kind: "text", Text: strings.Repeat("中文", 800) + "END"}}))
 	}
-	m.openPluginPanel(m.cur, doc)
+	m.openPluginView(m.cur, doc, false)
 	mustContain(t, m, "▎ First")
 	for range 24 {
 		press(t, m, key(tea.KeyDown))
@@ -339,10 +351,10 @@ func TestPluginPanelNarrowNavigation(t *testing.T) {
 
 func TestPluginPanelNarrowScroll(t *testing.T) {
 	m, _ := modelFixture(t)
-	doc := samplePluginPanel()
+	doc := samplePluginView()
 	doc.Title = strings.Repeat("报告", 20)
-	doc.Tabs[0].Blocks[3].Rows = [][]string{{"One", "Two", "Three"}, {"A", strings.Repeat("你好", 80), "Tail"}}
-	m.openPluginPanel(m.cur, doc)
+	doc.Blocks[0].Tabs[0].Blocks[3].Table = [][]string{{"One", "Two", "Three"}, {"A", strings.Repeat("你好", 80), "Tail"}}
+	m.openPluginView(m.cur, doc, false)
 	for _, w := range []int{60, 32, 19, 10, 23} {
 		checkGeometry(t, m, w, 12)
 	}
@@ -383,20 +395,27 @@ func TestPluginsRunPanelNegotiation(t *testing.T) {
 			}
 			m.setInfo(info)
 			d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-				return proto.PluginRunResult{Panel: samplePluginPanel(), Editor: "draft", Notify: "done"}, nil
+				doc := &proto.PluginPanel{Title: "Old", Tabs: []proto.PluginPanelTab{{
+					Title: "Legacy", Blocks: []proto.PluginPanelBlock{{Kind: "text", Text: "Summary"}},
+					Items: []proto.PluginPanelItem{{Title: "Row", Value: "123", Detail: []proto.PluginPanelBlock{
+						{Kind: "table", Rows: [][]string{{"X", "Y"}}},
+					}}},
+				}}}
+				return proto.PluginRunResult{Panel: doc, Editor: "draft", Notify: "done"}, nil
 			})
 			m.cur.editor.SetValue("/show arg")
 			press(t, m, key(tea.KeyEnter))
 			var params proto.PluginRunParams
 			f := expect(t, d, proto.MethodPluginsRun, &params)
-			require.That(t, params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
+			require.That(t, !params.Blocks && params.Binding == "" && params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
 			if tc.live && tc.feature {
 				require.That(t, params.Session == "a" && params.BindingEpoch != nil && *params.BindingEpoch == tc.epoch, string(f.Params))
 			} else {
 				require.That(t, !strings.Contains(string(f.Params), "session") && !strings.Contains(string(f.Params), "bindingEpoch"), string(f.Params))
 			}
 			if tc.feature {
-				mustContain(t, m, "Summary")
+				mustContain(t, m, "Summary", "Row 123", "X | Y")
+				mustNotContain(t, m, "▎ Row", "/ search", "/ 搜索")
 			} else {
 				require.That(t, m.top() == nil)
 			}
@@ -408,9 +427,9 @@ func TestPluginsRunPanelOwnership(t *testing.T) {
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "a")
 	other := m.addTab("/other")
-	m.info.Features = append(m.info.Features, proto.FeaturePluginPanels)
+	m.info.Features = append(m.info.Features, proto.FeaturePluginBlocks)
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-		return proto.PluginRunResult{Panel: samplePluginPanel()}, nil
+		return proto.PluginRunResult{Open: samplePluginView()}, nil
 	})
 	run := func() tea.Cmd {
 		origin.editor.SetValue("/example.show")

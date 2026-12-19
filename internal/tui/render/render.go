@@ -18,6 +18,7 @@ import (
 )
 
 type Options struct {
+	ToolViews        bool
 	ProjectMessages  bool // Render child recording message details in their own bubbles.
 	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
@@ -55,12 +56,12 @@ type Document struct {
 // Start is inclusive and End exclusive, in zero-based terminal lines of Text.
 // Tool blocks inside an assistant bubble have their own non-overlapping ranges.
 type Block struct {
-	ID, Role                       string
-	InspectorParent, InspectorTask string
-	MessageIndex                   int
-	Start, End                     int
-	Foldable, Expanded             bool
-	InspectHeader                  bool // No separate source row for the root inspector button.
+	ID, Role                                        string
+	InspectorParent, InspectorTask, InspectorTarget string
+	MessageIndex                                    int
+	Start, End                                      int
+	Foldable, Expanded                              bool
+	InspectHeader                                   bool // No separate source row for the root inspector button.
 }
 
 // Clean removes all terminal commands and control characters from untrusted

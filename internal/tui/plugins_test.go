@@ -520,7 +520,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 		{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
 	}
 	side := actionCard("s", 1)
-	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginActions}, PluginWidgets: widgets, PluginSidebar: []view.PluginCard{side}})
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins, proto.FeaturePluginBlocks, proto.FeaturePluginActions}, PluginWidgets: widgets, PluginSidebar: []view.PluginCard{side}})
 	hideAllDashboardWidgets(m)
 	m.dash.data = &view.Dashboard{
 		PluginCards: []view.PluginCard{actionCard("d", 1), {ID: "todo.stats", Title: "Stats", Text: "One"}},
@@ -561,7 +561,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 	left, right := drawnAction(t, m, "s1"), drawnAction(t, m, "d1")
 	require.NoError(t, m.togglePluginWidget(widgets[4], nil))
 	require.That(t, m.clickPluginButton(left) == nil && m.clickPluginButton(right) != nil)
-	delete(m.pluginActions, right.ActionID) // do not run the returned command
+	delete(m.pluginActions, pluginRow{m.pluginHome.state, right.Path}) // do not run the returned command
 	require.NoError(t, m.togglePluginWidget(widgets[0], nil))
 	require.That(t, m.clickPluginButton(right) == nil)
 	mustNotContain(t, m, "[Done]")

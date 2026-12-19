@@ -37,7 +37,7 @@ func TestPluginHTTPProxyCarriesPluginPosts(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "plugins"), 0700))
 	// The reserved .invalid name never resolves, so a direct request cannot
 	// leave this host either.
-	src := `return {id="relay", setup=function(m)
+	src := `return {id="relay", description="Test", onLoad=function(m)
 		m.on("turn.completed", function(e)
 			if e.payload then m.http.post("https://hook.invalid/notify", {json={ok=true}}) end
 		end, {payload=true})

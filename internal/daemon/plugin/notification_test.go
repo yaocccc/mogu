@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -146,6 +147,12 @@ func TestTGNotifyExample(t *testing.T) {
 }
 
 func TestTGNotifyHTML(t *testing.T) {
+	// Check escaping and size limits, not speed. TestBoundedCallbacksAndErrors
+	// and TestTGNotifyExample exercise real deadlines.
+	synctest.Test(t, testTGNotifyHTML)
+}
+
+func testTGNotifyHTML(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "config.json", tgConfig(tgTarget))
@@ -216,12 +223,12 @@ func TestTGNotifyHTML(t *testing.T) {
 	require.Thatf(t, n >= 3000 && n <= 4096 && strings.HasSuffix(got, "…"), "question budget: %d characters", n)
 }
 
-// The script validates its own group; a bad group fails only its setup,
+// The script validates its own group; a bad group fails only its onLoad,
 // never leaks the token and never starts delivery.
 func TestTGNotifyConfig(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
-	write(t, dir, "other.lua", `return {id="other", setup=function(m) m.command("ping", function(c) c:notify("pong") end) end}`)
+	write(t, dir, "other.lua", `return {id="other", description="Test", onLoad=function(m) m.command("ping", function(c) c:notify("pong") end) end}`)
 	m, tg := tgManager(t, dir)
 	ids := []string{"other", TGNotifyID}
 	reload := func(raw string, valid bool) {

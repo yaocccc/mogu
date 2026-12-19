@@ -1,25 +1,14 @@
-import { regionComponents, type ToolCardProps } from '@/ext'
-import { oneLine, plainLines, truncate } from '@/lib/format'
-import { t } from '@/lib/i18n'
-import type { DisplayRow, PluginSpan } from '@/protocol/types'
-import { openInspector, pushInspector } from '@/stores/ui'
+import { oneLine, plainLines } from '@/lib/format'
+import type { PluginSpan } from '@/protocol/types'
 
 export function displayText(spans?: PluginSpan[], fallback?: string) {
   return plainLines(fallback ?? (Array.isArray(spans) ? spans.map(s => s?.text).join('') : ''))
 }
 
-let opened = 0
-export function openSubsession(props: ToolCardProps, row: DisplayRow, fromDetail = false) {
-  const page = regionComponents('tool.subsession').at(-1)
-  const action = row.open
-  if (!page || action?.kind !== 'subsession' || !Number.isSafeInteger(action.task) || action.task < 0) return
-  const show = fromDetail || props.readonly ? pushInspector : openInspector
-  show({
-    key: 'subsession:' + ++opened,
-    title: truncate(oneLine(displayText(row.spans)), 80) || t('Sub-session', '子会话'),
-    component: page,
-    props: { item: props.item, tab: props.tab, session: props.session, task: action.task, nested: props.readonly },
-  })
+// Preserve intentional line breaks. In compact cells, control characters
+// separate words rather than silently joining them.
+export function displayCell(value: string) {
+  return value.includes('\n') ? plainLines(value) : oneLine(value)
 }
 
 // Mirror the plugin inline subset. Pair only matching delimiters, not HTML,

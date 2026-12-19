@@ -17,14 +17,12 @@ import (
 
 type Card struct {
 	ID, Title, Text string
-	Spans           []Span
-	Checklist       bool
-	Actions         []Action
+	Blocks          string // Immutable, validated display JSON. No Lua values or handlers.
 }
 type Widget struct{ Kind, ID, Title, TitleZh string }
 type Result struct {
 	Notify, Editor string
-	Panel          string // JSON object checked by the panel validator, or empty
+	Open, Text     string // validated view JSON and its plain-text fallback
 }
 
 var (
@@ -61,23 +59,20 @@ type Manager struct {
 	// worker can abandon a queued save on stop, before replace joins it.
 	lifecycle    chan struct{}
 	notices      notificationHost
-	panel        func(string) error // set before the first load, read by workers
+	bindings     map[string]HostBinding // replaced with active under mu
 	validateView ToolViewValidator
 	publishViews func([]ToolView)
 	mu           sync.RWMutex
-	active       map[string]*instance  // nil after Close
-	failures     map[string]string     // sanitized load categories, replaced with active
-	backend      []BackendSubscription // effective declarations, replaced along with active
-	accounts     []Account             // immutable, shared by subscribed VMs
+	active       map[string]*instance // nil after Close
+	failures     map[string]string    // sanitized load categories, replaced with active
 }
 
 type instance struct {
 	*vm
-	view    snapshot // immutable snapshots, published under Manager.mu
-	jobs    chan job
-	refresh chan struct{} // coalesced account changes, nil if not subscribed
-	stop    chan struct{}
-	done    chan struct{}
+	view snapshot // immutable snapshots, published under Manager.mu
+	jobs chan job
+	stop chan struct{}
+	done chan struct{}
 }
 
 type job struct {
@@ -87,6 +82,7 @@ type job struct {
 
 	ctx              context.Context
 	cardID, actionID string
+	bindingID        string
 	private          bool
 	name             string
 	args             string
@@ -106,23 +102,13 @@ func New(dir string, changed func()) *Manager {
 	return &Manager{dir: dir, changed: changed, active: make(map[string]*instance), lifecycle: make(chan struct{}, 1)}
 }
 
-// SetPanelValidator binds the host's panel rules before the first plugin load.
-// A command with a rejected final panel fails without saving or publishing.
-func (m *Manager) SetPanelValidator(validate func(string) error) {
-	m.panel = validate
-}
-
 // stage sets up a private VM. The worker starts only after publication.
-func (m *Manager) stage(id string, accounts []Account, config map[string]any) (*instance, error) {
-	v, view, err := load(m.dir, id, accounts, config, m.validateView)
+func (m *Manager) stage(id string, config map[string]any) (*instance, error) {
+	v, view, err := load(m.dir, id, config, m.validateView)
 	if err != nil {
 		return nil, err
 	}
-	view.bindActions(snapshot{})
 	p := &instance{vm: v, view: view, jobs: make(chan job, 32), stop: make(chan struct{}), done: make(chan struct{})}
-	if v.wantsAccounts {
-		p.refresh = make(chan struct{}, 1)
-	}
 	return p, nil
 }
 
@@ -155,7 +141,6 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		return errClosed
 	}
 	prev := m.active[id]
-	accounts := m.currentAccounts()
 	failures := maps.Clone(m.failures)
 	if failures == nil {
 		failures = make(map[string]string)
@@ -170,20 +155,20 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 			m.notices.current.Swap(nil).stopExcept(nil)
 			if reload {
 				failures[id] = loadProblem(err)
-				m.replace(m.active, accounts, nil, failures)
+				m.replace(m.active, nil, failures)
 			}
 			return err
 		}
-		// A revoked subscription must pass setup again, even when the
+		// A revoked subscription must pass onLoad again, even when the
 		// original configuration has since been restored.
 		if reload || prev == nil || prev.groupHash != configHash(cfg[id]) ||
 			(len(prev.payloads) != 0 && m.notices.ctx != nil && m.notices.current.Load().get(id) == nil) {
-			staged, err = m.stage(id, accounts, cfg[id])
+			staged, err = m.stage(id, cfg[id])
 			if err != nil {
 				if prev != nil || reload {
 					failures[id] = loadProblem(err)
 					revoke := prev != nil && prev.groupHash != configHash(cfg[id])
-					m.replace(m.active, accounts, map[string]bool{id: revoke}, failures)
+					m.replace(m.active, map[string]bool{id: revoke}, failures)
 				}
 				return err
 			}
@@ -203,7 +188,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		} else {
 			delete(next, id)
 		}
-		changed = m.replace(next, accounts, nil, failures)
+		changed = m.replace(next, nil, failures)
 	}
 	return nil
 }
@@ -219,7 +204,6 @@ func (m *Manager) Reload(ids []string) error {
 		<-m.lifecycle
 		return errClosed
 	}
-	accounts := m.currentAccounts()
 	next := make(map[string]*instance, len(ids))
 	failures := make(map[string]string)
 	var errs []error
@@ -236,7 +220,7 @@ func (m *Manager) Reload(ids []string) error {
 		// A bad snapshot retains only the requested VMs and no delivery.
 		p := m.active[id]
 		if configErr == nil {
-			staged, err := m.stage(id, accounts, cfg[id])
+			staged, err := m.stage(id, cfg[id])
 			if err != nil {
 				errs = append(errs, fmt.Errorf("plugin %s: %w", id, err))
 				failures[id] = loadProblem(err)
@@ -254,7 +238,7 @@ func (m *Manager) Reload(ids []string) error {
 			}
 		}
 	}
-	changed := m.replace(next, accounts, revoke, failures)
+	changed := m.replace(next, revoke, failures)
 	<-m.lifecycle
 	if changed && m.changed != nil {
 		m.changed()
@@ -265,26 +249,21 @@ func (m *Manager) Reload(ids []string) error {
 func (m *Manager) Close() {
 	m.lifecycle <- struct{}{}
 	defer func() { <-m.lifecycle }()
-	m.replace(nil, nil, nil, nil)
+	m.replace(nil, nil, nil)
 }
 
 // Publish the registry and its HTTP capability together, never waiting for
 // Lua or the network under mu. Emitters must not bind a new target to an old VM.
-func (m *Manager) replace(next map[string]*instance, staged []Account, revoke map[string]bool, failures map[string]string) bool {
+func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, failures map[string]string) bool {
 	delivery := m.prepareNotifications(next, revoke)
 	m.mu.Lock()
 	before := m.snapshot()
 	old := m.active
+	m.bindings = hostBindings(old, next, m.bindings)
 	m.active = next
 	m.failures = failures
-	m.backend = backendSubscriptions(next)
 	viewsChanged := m.replaceToolViews(old, next)
 	previous := m.notices.current.Swap(delivery)
-	// An update during setup only woke the old VMs. Catch up the new
-	// registry without waiting for the next provider poll.
-	if !slices.Equal(m.accounts, staged) {
-		m.signalAccounts()
-	}
 	changed := viewsChanged || !before.equal(m.snapshot())
 	m.mu.Unlock()
 	previous.stopExcept(delivery)
@@ -308,38 +287,13 @@ func (m *Manager) replace(next map[string]*instance, staged []Account, revoke ma
 
 func (m *Manager) snapshot() snapshot {
 	return snapshot{
-		cards:     [cardAreas][]Card{dashboard: m.cards(dashboard), sidebar: m.cards(sidebar)},
-		placement: m.planPlacement(),
-		backend:   m.backend,
-		meters:    m.meterCards(),
+		cards: [cardAreas][]Card{dashboard: m.cards(dashboard), sidebar: m.cards(sidebar)},
 	}
 }
 
 func (s snapshot) equal(other snapshot) bool {
-	return s.placement == other.placement &&
-		slices.EqualFunc(s.backend, other.backend, BackendSubscription.Equal) &&
-		slices.EqualFunc(s.meters, other.meters, MeterCard.equal) &&
-		slices.EqualFunc(s.cards[dashboard], other.cards[dashboard], Card.equal) &&
-		slices.EqualFunc(s.cards[sidebar], other.cards[sidebar], Card.equal)
-}
-
-// PlanPlacement returns the placement declared by the lexicographically
-// first plugin ID with a placement, or "" when none does (clients then
-// hide the plan).
-func (m *Manager) PlanPlacement() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.planPlacement()
-}
-
-func (m *Manager) planPlacement() string {
-	var first, placement string
-	for id, p := range m.active {
-		if p.view.placement != "" && (first == "" || id < first) {
-			first, placement = id, p.view.placement
-		}
-	}
-	return placement
+	return slices.Equal(s.cards[dashboard], other.cards[dashboard]) &&
+		slices.Equal(s.cards[sidebar], other.cards[sidebar])
 }
 
 // Cards returns the current Dashboard cards, sorted by qualified ID.
@@ -349,27 +303,6 @@ func (m *Manager) Cards() []Card {
 	return m.cards(dashboard)
 }
 
-// DashboardSnapshot returns text and meter cards from the same publication.
-func (m *Manager) DashboardSnapshot() ([]Card, []MeterCard) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	meters := m.meterCards()
-	for i := range meters {
-		meters[i].Meters = slices.Clone(meters[i].Meters)
-		meters[i].Details = cloneDetails(meters[i].Details)
-	}
-	return m.cards(dashboard), meters
-}
-
-func (m *Manager) meterCards() []MeterCard {
-	var cards []MeterCard
-	for _, p := range m.active {
-		cards = append(cards, p.view.meters...)
-	}
-	slices.SortFunc(cards, func(a, b MeterCard) int { return strings.Compare(a.ID, b.ID) })
-	return cards
-}
-
 // Sidebar returns visible sidebar cards, sorted by qualified ID.
 func (m *Manager) Sidebar() []Card {
 	m.mu.RLock()
@@ -377,62 +310,10 @@ func (m *Manager) Sidebar() []Card {
 	return m.cards(sidebar)
 }
 
-func cloneDetails(details []MeterDetail) []MeterDetail {
-	out := slices.Clone(details)
-	for i := range out {
-		out[i].Spans = slices.Clone(out[i].Spans)
-	}
-	return out
-}
-
-// WantsAccounts reports demand from successfully loaded plugins only.
-func (m *Manager) WantsAccounts() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, p := range m.active {
-		if p.wantsAccounts {
-			return true
-		}
-	}
-	return false
-}
-
-// SetAccounts replaces the immutable snapshot without waiting for Lua.
-func (m *Manager) SetAccounts(accounts []Account) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !slices.Equal(m.accounts, accounts) {
-		m.accounts = slices.Clone(accounts)
-		m.signalAccounts()
-	}
-}
-
-func (m *Manager) signalAccounts() {
-	for _, p := range m.active {
-		select {
-		case p.refresh <- struct{}{}: // nil for unsubscribed plugins
-		default:
-		}
-	}
-}
-
-func (m *Manager) currentAccounts() []Account {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.accounts
-}
-
 func (m *Manager) cards(area int) []Card {
 	var cards []Card
 	for _, p := range m.active {
-		for _, c := range p.view.cards[area] {
-			c.Spans = slices.Clone(c.Spans)
-			c.Actions = slices.Clone(c.Actions)
-			for i := range c.Actions {
-				c.Actions[i].Spans = slices.Clone(c.Actions[i].Spans)
-			}
-			cards = append(cards, c)
-		}
+		cards = append(cards, p.view.cards[area]...)
 	}
 	slices.SortFunc(cards, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
 	return cards
@@ -450,18 +331,15 @@ func (m *Manager) IDs() []string {
 	return ids
 }
 
-// Widgets reads only metadata frozen in setup. A registration stays
+// Widgets reads only metadata frozen in onLoad. A registration stays
 // discoverable even while its renderer returns no rows.
 func (m *Manager) Widgets() []Widget {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var widgets []Widget
-	for id, p := range m.active {
+	for _, p := range m.active {
 		for _, r := range p.renderers[dashboard] {
 			widgets = append(widgets, Widget{Kind: "card", ID: r.id, Title: r.title})
-		}
-		if r := p.meters; r != nil {
-			widgets = append(widgets, Widget{Kind: "meter", ID: id, Title: r.title, TitleZh: r.titleZh})
 		}
 		for _, r := range p.renderers[sidebar] {
 			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
@@ -474,6 +352,12 @@ func (m *Manager) Widgets() []Widget {
 }
 
 func (m *Manager) Commands() []string {
+	names, _ := m.Registry()
+	return names
+}
+
+// Registry snapshots qualified commands and their current host activations together.
+func (m *Manager) Registry() ([]string, map[string]HostBinding) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var names []string
@@ -483,7 +367,7 @@ func (m *Manager) Commands() []string {
 		}
 	}
 	slices.Sort(names)
-	return names
+	return names, maps.Clone(m.bindings)
 }
 
 // Emit only takes read-only event metadata, not prompts or results. The
@@ -531,17 +415,27 @@ type SnapshotReader func(context.Context, string, SnapshotSource) (json.RawMessa
 // The reader runs synchronously under the caller's deadline, outside manager
 // locks and the VM. Keep the selected instance even if a reload races the read.
 func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read SnapshotReader) (Result, error) {
+	return m.RunCommand(ctx, name, args, "", read)
+}
+
+// RunCommand checks host activations before any snapshot lookup. An ordinary
+// slash command carries no binding and follows the same instance-pinned path.
+func (m *Manager) RunCommand(ctx context.Context, name, args, bindingID string, read SnapshotReader) (Result, error) {
 	id, local, ok := strings.Cut(name, ".")
 	if !ok || !validID.MatchString(id) || !validCommand.MatchString(local) || !validText(args, 4096) {
 		return Result{}, errors.New("invalid plugin command or arguments")
 	}
 	m.mu.RLock()
 	p := m.active[id]
+	b := m.bindings[contextHost]
 	m.mu.RUnlock()
+	if bindingID != "" && (b.ID != bindingID || b.Command != name || args != "") {
+		return Result{}, errHostBinding
+	}
 	if p == nil || p.commands[local] == nil {
 		return Result{}, errors.New("unknown plugin command")
 	}
-	j := job{ctx: ctx, name: local, args: args}
+	j := job{ctx: ctx, name: local, args: args, bindingID: bindingID}
 	if source, ok := p.snapshots[local]; ok {
 		j.unavailable = "no_session"
 		if read != nil {
@@ -592,7 +486,7 @@ func (p *instance) submit(j job) (Result, error) {
 	}
 }
 
-// loop is the sole VM owner after setup. Publish before replying, so
+// loop is the sole VM owner after onLoad. Publish before replying, so
 // a subsequent read observes the effects of the completed command.
 func (p *instance) loop(m *Manager) {
 	defer close(p.done)
@@ -603,7 +497,6 @@ func (p *instance) loop(m *Manager) {
 		case <-p.stop:
 			return
 		case j = <-p.jobs:
-		case <-p.refresh: // render only
 		}
 		select {
 		case <-p.stop:
@@ -613,12 +506,7 @@ func (p *instance) loop(m *Manager) {
 		if j.ctx != nil && j.ctx.Err() != nil {
 			continue
 		}
-		var accounts []Account
-		if p.wantsAccounts {
-			accounts = m.currentAccounts()
-		}
-		result, view, err := p.runJob(m, j, accounts)
-		view.bindActions(p.view)
+		result, view, err := p.runJob(m, j)
 		if err == nil && !view.equal(p.view) {
 			m.mu.Lock()
 			active := m.active[p.id] == p
@@ -636,7 +524,7 @@ func (p *instance) loop(m *Manager) {
 	}
 }
 
-func (p *instance) runJob(m *Manager, j job, accounts []Account) (Result, snapshot, error) {
+func (p *instance) runJob(m *Manager, j job) (Result, snapshot, error) {
 	if j.actionID != "" {
 		a, ok := p.view.action(j.cardID, j.actionID)
 		if !ok {
@@ -644,13 +532,19 @@ func (p *instance) runJob(m *Manager, j job, accounts []Account) (Result, snapsh
 		}
 		j.name, j.args, j.private = a.handler, a.args, a.private
 	}
-	result, view, err := p.handle(j, accounts)
-	if err == nil && result.Panel != "" && m.panel != nil {
-		err = m.panel(result.Panel)
+	// An activation can lose ownership while reading a snapshot or waiting
+	// in the queue, even when this VM survives. Serialize the final check
+	// and the callback (including any save) with registry replacement.
+	if j.bindingID != "" {
+		if err := p.acquire(m, j.ctx); err != nil {
+			return Result{}, snapshot{}, err
+		}
+		defer func() { <-m.lifecycle }()
+		if m.active[p.id] != p || m.bindings[contextHost].ID != j.bindingID {
+			return Result{}, snapshot{}, errHostBinding
+		}
 	}
-	if err != nil {
-		result, view = Result{}, snapshot{}
-	}
+	result, view, err := p.handle(j, p.view)
 	if p.state.pending == nil {
 		return result, view, err
 	}
@@ -659,12 +553,10 @@ func (p *instance) runJob(m *Manager, j job, accounts []Account) (Result, snapsh
 		return Result{}, snapshot{}, err
 	}
 	ctx := cmp.Or(j.ctx, context.Background())
-	select {
-	case <-p.stop:
-		return Result{}, snapshot{}, errClosed
-	case <-ctx.Done():
-		return Result{}, snapshot{}, ctx.Err()
-	case m.lifecycle <- struct{}{}:
+	if j.bindingID == "" {
+		if err := p.acquire(m, ctx); err != nil {
+			return Result{}, snapshot{}, err
+		}
 		defer func() { <-m.lifecycle }()
 	}
 	if m.active[p.id] != p {
@@ -674,4 +566,15 @@ func (p *instance) runJob(m *Manager, j job, accounts []Account) (Result, snapsh
 		return Result{}, snapshot{}, err
 	}
 	return result, view, nil
+}
+
+func (p *instance) acquire(m *Manager, ctx context.Context) error {
+	select {
+	case <-p.stop:
+		return errClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	case m.lifecycle <- struct{}{}:
+		return nil
+	}
 }

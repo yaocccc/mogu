@@ -18,6 +18,7 @@ func (g popupGeom) inOptionColumn(x int) bool {
 // click follows pi-goui's precedence: tooltip, popup, sidebar, toast, footer
 // and status targets, completion, then transcript folds.
 func (m *Model) click(v tea.Mouse) tea.Cmd {
+	m.toolFocus = toolCardFocus{}
 	if v.Button != tea.MouseLeft {
 		return nil
 	}
@@ -62,6 +63,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if cmd, ok := m.inspectorClick(v); ok {
 		return cmd
 	}
+	if p := m.inspector.plugin; p != nil {
+		p.panel.focused = false
+	}
 	m.sideFocus = false
 	t := m.current()
 	switch {
@@ -71,6 +75,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
+	case l.contextStat.contains(x, y):
+		return m.activateContext(t)
 	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):
 		return m.openFooter(t)
 	case l.pending.contains(x, y) && l.pendingKind == m.pendingAction(t):
@@ -123,7 +129,7 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 	}
 	if b, ok := m.transcriptFold(y); ok {
 		t.folds[b.ID], t.dirty = !b.Expanded, true
-		if !b.Expanded && render.IsTool(b.Role) {
+		if !b.Expanded && render.IsTool(b.Role) && !t.projectedCard(b.ID) {
 			return m.loadToolDetails(t, b.ID)
 		}
 	}
@@ -165,6 +171,7 @@ func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
 }
 
 func (m *Model) wheel(v tea.Mouse) tea.Cmd {
+	m.toolFocus = toolCardFocus{}
 	delta := render.Variant(v.Button == tea.MouseWheelUp, -3, 3)
 	m.side.tooltip = nil
 	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y

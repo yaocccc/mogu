@@ -12,16 +12,22 @@ export function provideActivityFolds() {
 </script>
 
 <script setup lang="ts">
-import { computed, inject } from 'vue'
+import { computed, inject, shallowRef } from 'vue'
 import Icon from '@/ui/Icon.vue'
 
-const props = defineProps<{ foldKey: string; expandable: boolean; preview?: string }>()
+const props = defineProps<{ foldKey: string | object; expandable: boolean; preview?: string; disclosureLabel?: string }>()
 const folds = inject(foldsKey, () => reactive(new Set<string>()), true)
-const open = computed(() => props.expandable && folds.has(props.foldKey))
+// Only stable paths belong in the page's fold set. An anonymous row can
+// expand locally, but a new snapshot at the same position is a different row.
+const anonymous = shallowRef<object>()
+const open = computed(() => props.expandable && (typeof props.foldKey === 'string'
+  ? folds.has(props.foldKey) : anonymous.value === props.foldKey))
 function toggle() {
   if (!props.expandable) return
-  if (open.value) folds.delete(props.foldKey)
-  else folds.add(props.foldKey)
+  const key = props.foldKey
+  if (typeof key !== 'string') anonymous.value = open.value ? undefined : key
+  else if (open.value) folds.delete(key)
+  else folds.add(key)
 }
 </script>
 
@@ -29,7 +35,14 @@ function toggle() {
   <div class="min-w-0">
     <!-- The optional action and the selectable body are outside the disclosure button. -->
     <div class="flex min-w-0 items-center gap-1">
-      <component
+      <button
+        v-if="disclosureLabel" type="button" data-activity-head :aria-expanded="open" :aria-label="disclosureLabel"
+        class="flex size-7 shrink-0 touch-manipulation items-center justify-center rounded-control text-dim hover:bg-hover max-md:size-11"
+        @click="toggle"
+      >
+        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" />
+      </button>
+      <component v-else
         :is="expandable ? 'button' : 'div'" :type="expandable ? 'button' : undefined" :aria-expanded="expandable ? open : undefined"
         class="flex min-w-0 flex-1 items-baseline gap-x-2 rounded-control py-0.5 text-left"
         :class="[open ? 'flex-wrap' : 'whitespace-nowrap', expandable && 'hover:bg-hover focus-visible:-outline-offset-2']"

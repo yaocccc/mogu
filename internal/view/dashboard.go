@@ -25,9 +25,10 @@ type PluginSpan struct {
 	Code      bool   `json:"code,omitempty"`
 }
 
-// PluginCard always has a plain-text fallback. With pluginActionsV1,
-// non-empty Actions replace Text with buttons or checklist rows.
+// PluginCard always has a plain-text fallback. Cards with Blocks omit
+// legacy Actions, which replace Text with buttons or checklist rows.
 type PluginCard struct {
+	Blocks    []DisplayBlock `json:"blocks,omitempty"`
 	ID        string         `json:"id"`
 	Title     string         `json:"title"`
 	Text      string         `json:"text"`

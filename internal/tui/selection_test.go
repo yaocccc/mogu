@@ -270,10 +270,9 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 }
 
 func TestChildPageDragSkipsFrames(t *testing.T) {
-	m, _, _, script := childSession(t, 160, 40)
+	m, d, _, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(2), Model: "test/fixture-child", Ended: true}))
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
+	clickTaskRow(t, m, d)
 	screen(m)
 	left, _ := m.inspectorBounds()
 	sx, sy := selectionCellIn(t, m, "CHILD_REPLY_0", 0, left)

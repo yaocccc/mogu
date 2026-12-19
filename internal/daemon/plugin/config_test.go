@@ -11,7 +11,7 @@ import (
 // its own config group in Lua, builds the URL itself and subscribes to event
 // bodies only when configured. The host knows nothing about these fields.
 func relayScript(id string) string {
-	return `return {id="` + id + `", setup=function(m)
+	return `return {id="` + id + `", description="Test", onLoad=function(m)
 		local c = m.config
 		assert(c.one == nil and c.label == nil and c.secret == nil)
 		m.command("chat", function(ctx) ctx:notify(tostring(c.tg_chat)) end)
@@ -27,7 +27,7 @@ func relayScript(id string) string {
 
 func TestSharedPluginConfig(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, "one.lua", `return {id="one", setup=function(m)
+	write(t, dir, "one.lua", `return {id="one", description="Test", onLoad=function(m)
 		local c = m.config
 		assert(c.two == nil and c.secret == nil and c.tgNotify == nil and c.tg_token == nil and c.notifier == nil)
 		if c.items then
@@ -35,7 +35,7 @@ func TestSharedPluginConfig(t *testing.T) {
 		end
 		m.command("show", function(ctx) ctx:notify(c.label or "default") end)
 	end}`)
-	write(t, dir, "two.lua", `return {id="two", setup=function(m)
+	write(t, dir, "two.lua", `return {id="two", description="Test", onLoad=function(m)
 		assert(m.config.label == nil and m.config.one == nil and m.config.tgNotify == nil)
 		m.command("show", function(ctx) ctx:notify(m.config.secret or "empty") end)
 	end}`)

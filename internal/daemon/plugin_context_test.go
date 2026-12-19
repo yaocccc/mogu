@@ -317,24 +317,14 @@ func TestPluginSessionContextSize(t *testing.T) {
 	require.That(t, got.Partial && len(got.Tools) == 65 && got.Recorded != nil && !got.Recorded.Partial && len(got.Recorded.Tools) == 64)
 	require.That(t, reflect.DeepEqual(got.Recorded, h.state.RecordedContext()))
 	require.That(t, strings.HasSuffix(got.Recorded.Tools[0].Description, "…"))
-	// The public panel still escapes HTML. Include each description once.
-	tab := proto.PluginPanelTab{Title: "Tools"}
 	for _, d := range got.Recorded.Tools {
 		require.That(t, len(d.Name) == 128 && len(d.Description) == 512)
-		tab.Items = append(tab.Items, proto.PluginPanelItem{Title: d.Name, Detail: []proto.PluginPanelBlock{{Kind: "text", Text: d.Description}}})
 	}
-	for _, u := range got.Tools {
-		tab.Items = append(tab.Items, proto.PluginPanelItem{Title: "Usage: " + u.Name, Detail: []proto.PluginPanelBlock{{Kind: "text", Text: "Calls: 1"}}})
-	}
-	panel, err := json.Marshal(proto.PluginPanel{Title: "Context", Tabs: []proto.PluginPanelTab{tab}})
-	require.NoError(t, err)
-	_, err = decodePanel(string(panel))
-	require.NoError(t, err)
 }
 
-func TestPluginPanelContextLimits(t *testing.T) {
+func TestPluginOpenContextLimits(t *testing.T) {
 	// Exercise both encoders: Lua receives unescaped descriptions, but the
-	// final wire panel pays for every HTML escape, including repeated spans.
+	// final wire view pays for every HTML escape, including repeated spans.
 	h, read := pluginContextFixture(t)
 	defs := loadContextLimitTools(t, h, false)
 	h.snapshot.Items = nil
@@ -356,12 +346,16 @@ func TestPluginPanelContextLimits(t *testing.T) {
 		return raw, ""
 	})
 	require.NoError(t, err)
-	panel, err := decodePanel(string(result.Panel))
-	require.NoError(t, err)
-	items := panel.Tabs[1].Items
-	require.That(t, len(items) == 129 && items[128].Title == "Unnamed / grouped", len(items))
+	var open view.PluginView
+	require.NoError(t, json.Unmarshal([]byte(result.Open), &open))
+	require.That(t, len(result.Open) <= 256<<10, len(result.Open))
+	var items []view.DisplayRow
+	for _, b := range open.Blocks[0].Tabs[1].Blocks {
+		items = append(items, b.Rows...)
+	}
+	require.That(t, len(items) == 129 && items[128].Spans[0].Text == "Unnamed / grouped", len(items))
 	for i, def := range defs {
-		desc := items[i].Detail[0]
-		require.That(t, items[i].Title == def.Name && desc.Text == def.Description && desc.Spans == nil, i)
+		desc := items[i].Blocks[0]
+		require.That(t, items[i].Spans[0].Text == def.Name && desc.Text == def.Description && desc.Spans == nil, i)
 	}
 }

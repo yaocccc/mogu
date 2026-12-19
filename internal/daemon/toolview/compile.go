@@ -18,19 +18,36 @@ var (
 
 // Template is a validated, immutable declaration. No plugin code runs during evaluation.
 type Template struct {
-	plugin      string
-	keys        []string
-	root        *node
-	hasChildren bool
+	plugin string
+	keys   []string
+	root   *node
+	kind   string
 }
 
 func (t *Template) Keys() []string { return slices.Clone(t.keys) }
 
+// Kind disambiguates identical Keys across independent declarations.
+func (t *Template) Kind() string { return t.kind }
+
 // SubsessionRPC is the read-only child-session method, or empty.
-func (t *Template) SubsessionRPC() string { return t.root.get("subsession").get("rpc").str() }
+func (t *Template) SubsessionRPC() string { return t.root.get("rpc").str() }
 
 // Compile validates one declaration, including branches that might never render.
 func Compile(plugin string, raw []byte) (*Template, error) {
+	return compile(plugin, raw, "card")
+}
+
+// CompileUsage validates an independent live and/or final usage projection.
+func CompileUsage(plugin string, raw []byte) (*Template, error) {
+	return compile(plugin, raw, "usage")
+}
+
+// CompileTranscript validates a Pi child reader and its optional replay layouts.
+func CompileTranscript(plugin string, raw []byte) (*Template, error) {
+	return compile(plugin, raw, "transcript")
+}
+
+func compile(plugin string, raw []byte, kind string) (*Template, error) {
 	if !identifier.MatchString(plugin) {
 		return nil, errors.New("invalid tool view plugin id")
 	}
@@ -39,9 +56,17 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 		return nil, err
 	}
 	c := compiler{}
-	messages := n.get("subsession").get("messages")
+	var messages *node
+	required, optional := "card", "expanded views"
+	switch kind {
+	case "usage":
+		required, optional = "each index", "batch live final"
+	case "transcript":
+		required, optional = "each index ref rpc", "active model header intro collapseTools messages"
+		messages = n.get("messages")
+	}
 	c.checkTree(n, messages)
-	if !c.fields(n, "driver tool", "when expanded genericDetail card detail subsession usage") {
+	if !c.fields(n, "driver tool "+required, "when "+optional) {
 		return nil, c.err
 	}
 	name := n.get("tool").str()
@@ -49,7 +74,7 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 	if !identifier.MatchString(server) || qualified && !identifier.MatchString(tool) {
 		return nil, errors.New("invalid tool view tool name")
 	}
-	t := &Template{plugin: plugin, root: n}
+	t := &Template{plugin: plugin, root: n, kind: kind}
 	for _, d := range n.get("driver").items() {
 		driver := d.str()
 		if qualified && driver != "codex" {
@@ -64,42 +89,96 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 	if len(t.keys) == 0 {
 		return nil, errors.New("tool view needs a driver array")
 	}
-	if sub := n.get("subsession"); sub != nil && c.fields(sub, "rpc", "header intro collapseTools messages") {
-		rpc := sub.get("rpc").str()
-		if !slices.Contains(t.keys, "pi:"+name) || len(rpc) > 128 || !method.MatchString(rpc) {
-			return nil, errors.New("invalid tool view subsession RPC or driver")
+	c.condition(n.get("when"), 0)
+	switch kind {
+	case "card":
+		c.card(n)
+	case "usage":
+		c.usage(n)
+		c.detailsOnly(n)
+	case "transcript":
+		rpc := t.SubsessionRPC()
+		if len(t.keys) != 1 || t.keys[0] != "pi:"+name || len(rpc) > 128 || !method.MatchString(rpc) {
+			return nil, errors.New("invalid tool view transcript RPC or driver")
 		}
+		c.path(n.get("each"), 0)
+		c.relative(n.get("index"))
+		c.relative(n.get("ref"))
+		c.path(n.get("model"), 1)
+		c.condition(n.get("active"), 1)
+		c.detailsOnly(n)
 		if messages != nil {
 			if err := compileMessages(messages); err != nil {
 				return nil, err
 			}
 		}
-		c.blocks(sub.get("header"), 1)
-		c.blocks(sub.get("intro"), 1)
-		c.allowOpen = true
-	}
-	c.condition(n.get("when"), 0)
-	card := n.get("card")
-	if card == nil && n.get("detail") == nil {
-		return nil, errors.New("tool view needs card or detail")
-	}
-	if card != nil && c.fields(card, "", "title badge blocks") {
-		c.value(card.get("title"), 0)
-		c.value(card.get("badge"), 0)
-		c.blocks(card.get("blocks"), 0)
-	}
-	c.blocks(n.get("detail"), 0)
-	usage := n.get("usage")
-	c.usage(usage)
-	t.hasChildren = c.opens > 0
-	if usage != nil || t.hasChildren {
-		c.detailsOnly(n.get("when"))
-		c.detailsOnly(usage)
+		c.blocks(n.get("header"), 1)
+		c.blocks(n.get("intro"), 1)
 	}
 	if c.err != nil {
 		return nil, c.err
 	}
 	return t, nil
+}
+
+func (c *compiler) relative(n *node) {
+	c.path(n, 1)
+	if c.err == nil && n.path[0] != "" {
+		c.fail("expected relative path")
+	}
+}
+
+func (c *compiler) card(n *node) {
+	views := n.get("views")
+	if views != nil {
+		if views.obj == nil {
+			c.fail("expected named views")
+			return
+		}
+		for name, v := range views.obj {
+			if !identifier.MatchString(name) || !c.fields(v, "title blocks", "each key") {
+				c.fail("invalid named view")
+				return
+			}
+			depth := 0
+			if v.get("each") != nil || v.get("key") != nil {
+				if v.get("each") == nil || v.get("key") == nil {
+					c.fail("each and key must be paired")
+					return
+				}
+				c.path(v.get("each"), 0)
+				c.relative(v.get("key"))
+				depth = 1
+			}
+			c.value(v.get("title"), depth)
+			c.blocks(v.get("blocks"), depth)
+		}
+		c.views = views
+	}
+	card := n.get("card")
+	if c.fields(card, "", "title badge blocks") {
+		c.value(card.get("title"), 0)
+		c.value(card.get("badge"), 0)
+		c.blocks(card.get("blocks"), 0)
+	}
+}
+
+// Only the card can link to a view. Matching the source and key at compile
+// time lets Named use the exact row that produced the visible action.
+func (c *compiler) link(on, each, key *node, depth int) {
+	if c.views == nil || depth != 0 {
+		c.fail("actions require a top-level card source")
+		return
+	}
+	click := on.get("click")
+	if !c.fields(on, "click", "") || !c.fields(click, "view label", "") {
+		return
+	}
+	label := click.get("label").str()
+	v := c.views.get(click.get("view").str())
+	if strings.TrimSpace(label) == "" || len(label) > 256 || v == nil || v.get("each").str() != each.str() || v.get("key").str() != key.str() {
+		c.fail("invalid click label or mismatched view source")
+	}
 }
 
 // Replay layouts have a separate 256-node budget (including literal map
@@ -124,11 +203,11 @@ func compileMessages(messages *node) error {
 }
 
 type compiler struct {
-	message   bool
-	err       error
-	nodes     int
-	allowOpen bool
-	opens     int
+	message bool
+	err     error
+	nodes   int
+	views   *node
+	buttons map[string]bool
 }
 
 func (c *compiler) fail(msg string) {
@@ -197,7 +276,7 @@ func (c *compiler) fields(n *node, required, optional string) bool {
 			return false
 		}
 		switch k {
-		case "bold", "italic", "strike", "underline", "code", "expanded", "genericDetail", "collapsed", "collapseTools", "exists":
+		case "bold", "italic", "strike", "underline", "code", "expanded", "collapsed", "collapseTools", "exists":
 			if _, ok := v.scalar.(bool); !ok {
 				c.fail(k + " must be boolean")
 			}
@@ -205,9 +284,9 @@ func (c *compiler) fields(n *node, required, optional string) bool {
 			if !oneOf(v.str(), "default muted dim accent success warning danger") {
 				c.fail("invalid tone")
 			}
-		case "max_lines", "max_rows":
+		case "max_lines", "max_rows", "tail":
 			x, ok := v.integer()
-			if !ok || x < 1 || x > 65536 || k == "max_rows" && x > maxRows {
+			if !ok || x < 1 || x > 65536 || k != "max_lines" && x > maxRows {
 				c.fail("invalid " + k)
 			}
 		}
@@ -241,7 +320,7 @@ func (c *compiler) detailsOnly(n *node) {
 		return
 	}
 	if len(n.path) > 0 && n.path[0] == "arguments" {
-		c.fail("usage and subsession extraction cannot depend on arguments")
+		c.fail("usage and transcript extraction cannot depend on arguments")
 	}
 	for _, child := range n.obj {
 		c.detailsOnly(child)
@@ -399,9 +478,33 @@ func (c *compiler) blocks(blocks *node, depth int) {
 		if c.err != nil {
 			return
 		}
-		before := c.opens
 		c.condition(b.get("when"), depth)
 		switch b.get("kind").str() {
+		case "button":
+			if !c.fields(b, "kind key on", "when label") {
+				return
+			}
+			key := b.get("key").str()
+			if !identifier.MatchString(key) || c.buttons[key] {
+				c.fail("invalid or duplicate button key")
+				return
+			}
+			if c.buttons == nil {
+				c.buttons = make(map[string]bool)
+			}
+			c.buttons[key] = true
+			if label := b.get("label"); label != nil {
+				if strings.TrimSpace(label.str()) == "" || len(label.str()) > 256 {
+					c.fail("invalid button label")
+					return
+				}
+				// A visible button label is also its accessible name by default.
+				click := b.get("on").get("click")
+				if click != nil && click.obj != nil && click.get("label") == nil {
+					click.obj["label"] = label
+				}
+			}
+			c.link(b.get("on"), nil, nil, depth)
 		case "line":
 			if c.fields(b, "kind spans", "when") {
 				c.value(b.get("spans"), depth)
@@ -431,16 +534,20 @@ func (c *compiler) blocks(blocks *node, depth int) {
 				c.fail("more than two list levels")
 				return
 			}
-			if !c.fields(b, "kind each row", "when max_rows") {
+			if !c.fields(b, "kind each row", "when max_rows tail") {
+				return
+			}
+			if b.get("tail") != nil && b.get("max_rows") != nil {
+				c.fail("choose tail or max_rows")
 				return
 			}
 			c.path(b.get("each"), depth)
 			row := b.get("row")
-			if !c.fields(row, "", "spans meta marker markerLabel hint blocks when open collapsed") {
+			if !c.fields(row, "", "spans meta marker markerLabel hint blocks when key on collapsed") {
 				return
 			}
-			if row.flag("collapsed") && (row.get("spans") == nil || row.get("open") != nil) {
-				c.fail("collapsed row requires spans and cannot open a subsession")
+			if row.flag("collapsed") && (row.get("spans") == nil || row.get("on") != nil) {
+				c.fail("collapsed row requires spans and cannot have a click action")
 				return
 			}
 			c.condition(row.get("when"), depth+1)
@@ -448,31 +555,14 @@ func (c *compiler) blocks(blocks *node, depth int) {
 				c.value(row.get(k), depth+1)
 			}
 			c.blocks(row.get("blocks"), depth+1)
-			if open := row.get("open"); open != nil && c.fields(open, "subsession", "") {
-				if !c.allowOpen {
-					c.fail("open requires subsession and cannot appear in header, intro or messages")
-					return
-				}
-				sub := open.get("subsession")
-				if !c.fields(sub, "ref", "index model active") {
-					return
-				}
-				for _, k := range []string{"ref", "index", "model"} {
-					c.path(sub.get(k), depth+1)
-				}
-				c.condition(sub.get("active"), depth+1)
-				c.detailsOnly(sub)
-				c.opens++
+			if key := row.get("key"); key != nil {
+				c.relative(key)
+			}
+			if on := row.get("on"); on != nil {
+				c.link(on, b.get("each"), row.get("key"), depth)
 			}
 		default:
 			c.fail("invalid block kind")
-		}
-		// An open anywhere below this block depends on its guards and row source,
-		// but not its presentation or any display-only siblings.
-		if c.opens != before {
-			c.detailsOnly(b.get("when"))
-			c.detailsOnly(b.get("each"))
-			c.detailsOnly(b.get("row").get("when"))
 		}
 	}
 }

@@ -22,10 +22,14 @@ func piUsageRevision(templates map[string]*Template) string {
 		if !strings.HasPrefix(key, "pi:") {
 			continue
 		}
-		u := t.root.get("usage")
+		u := t.root
 		if u.get("final") != nil {
 			// Live and final share evaluation and output limits.
-			rules[key] = [2]any{revisionValue(t.root.get("when")), revisionValue(u)}
+			projection := revisionValue(u).(map[string]any)
+			for _, k := range []string{"driver", "tool", "when"} {
+				delete(projection, k)
+			}
+			rules[key] = [2]any{revisionValue(t.root.get("when")), projection}
 		}
 	}
 	if len(rules) == 0 {

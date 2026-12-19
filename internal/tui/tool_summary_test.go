@@ -185,6 +185,7 @@ func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
 func TestToolSummaryChildRestoresTasks(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
+	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
 	full := childTool()
 	tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, ToolName: full.ToolName, ToolSummary: true, ToolHint: "2 tasks", Text: "done"}}
 	tb.folds["tool-group:"+full.ID] = true

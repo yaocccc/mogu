@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-const withState = `return {id="memo", setup=function(m)
+const withState = `return {id="memo", description="Test", onLoad=function(m)
 	local function read() return m.state.read().text or "-" end
 	m.command("put", function(c)
 		local draft = {text=c.args, list={1,true,{key="value"}}}
@@ -32,7 +31,7 @@ const withState = `return {id="memo", setup=function(m)
 	m.on("turn.completed",function(e) m.state.save({text=e.backend}) end)
 	m.dashboard.register("note", {title="Note",render=function()
 		if read()=="render" then m.state.save({}) end
-		return read()
+		return {{kind="text",text=read()}}
 	end})
 end}`
 
@@ -44,7 +43,7 @@ func TestPluginStateCommit(t *testing.T) {
 	require.NoError(t, m.Reload(ids))
 	path := filepath.Join(dir, stateDirectory, "memo.json")
 	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
-		t.Fatal("setup wrote state")
+		t.Fatal("onLoad wrote state")
 	}
 	run(t, m, "memo.put", "中文", Result{Notify: "saved"})
 	run(t, m, "other.read", "", Result{Notify: "-"})
@@ -82,7 +81,7 @@ func TestPluginStateCommit(t *testing.T) {
 
 func TestPluginStateLimits(t *testing.T) {
 	dir := t.TempDir()
-	src := `return {id="memo",setup=function(m)
+	src := `return {id="memo", description="Test", onLoad=function(m)
 	m.command("bad",function(c)
 		local v = {}
 		if c.args=="cycle" then v.self=v
@@ -105,7 +104,7 @@ end}`
 		_, err := m.Run(t.Context(), "memo.bad", key)
 		require.That(t, err != nil, key)
 	}
-	write(t, dir, "memo.lua", `return {id="memo",setup=function(m) m.state.save({}) end}`)
+	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m) m.state.save({}) end}`)
 	require.That(t, m.Reload([]string{"memo"}) != nil)
 	_, err := os.Stat(filepath.Join(dir, stateDirectory))
 	require.That(t, os.IsNotExist(err))
@@ -144,7 +143,7 @@ func TestPluginStateUnsafe(t *testing.T) {
 
 func TestPluginStateReloadRace(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, "memo.lua", `return {id="memo",setup=function(m)
+	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m)
 		m.command("add",function(c)
 			local n=(m.state.read().n or 0)+1
 			m.state.save({n=n})
@@ -182,38 +181,44 @@ func TestPluginStateReloadRace(t *testing.T) {
 	require.That(t, err == nil && n >= ok && n <= 40, n, ok)
 }
 
-// The host checks only the final panel, before the save or the card can land.
-func TestPluginStateRejectedPanel(t *testing.T) {
+func TestPluginStateRejectedOpen(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, "memo.lua", `return {id="memo",setup=function(m)
+	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m)
 		m.command("put",function(c)
 			local n=(m.state.read().n or 0)+1
 			m.state.save({n=n})
-			if c.args=="bad-last" then c:panel({title="ok"}) end
-			c:panel({title=(c.args=="bad" or c.args=="bad-last") and "bad" or "ok"})
-			if c.args=="good-last" then c:panel({title="ok"}) end
+			c:notify("discard")
+			if c.args=="legacy" then c:panel({title="private"}) end
+			local view={kind="modal",title="ok",blocks={{kind="text",text="body"}}}
+			if c.args=="bad-last" then c:open(view) end
+			if c.args~="" then view.kind="bad" end
+			c:open(view)
 		end)
+		m.bind("header.ctx_stat",{command="put"})
 		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
-		m.dashboard.register("n",{title="N",render=function() return tostring(m.state.read().n or 0) end})
+		m.dashboard.register("n",{title="N",render=function() return {{kind="line",text=tostring(m.state.read().n or 0)}} end})
 	end}`)
-	errBad := errors.New("invalid plugin panel")
 	newManager := func() *Manager {
 		m := New(dir, nil)
-		m.SetPanelValidator(func(raw string) error {
-			if strings.Contains(raw, `"bad"`) {
-				return errBad
-			}
-			return nil
-		})
 		require.NoError(t, m.Reload([]string{"memo"}))
 		return m
 	}
 	m := newManager()
 	defer m.Close()
-	run(t, m, "memo.put", "good-last", Result{Panel: `{"title":"ok"}`})
-	for _, args := range []string{"bad", "bad-last"} {
+	put := func(m *Manager) {
+		t.Helper()
+		_, bindings := m.Registry()
+		b := bindings["header.ctx_stat"]
+		r, err := m.RunCommand(t.Context(), b.Command, "", b.ID, nil)
+		require.That(t, err == nil && r.Open != "" && r.Notify == "discard", r, err)
+	}
+	put(m)
+	for _, args := range []string{"bad", "bad-last", "legacy"} {
 		r, err := m.Run(t.Context(), "memo.put", args)
-		require.That(t, errors.Is(err, errBad) && r == (Result{}), args, r, err)
+		require.That(t, err != nil && r == (Result{}), args, r, err)
+		if args == "legacy" {
+			require.That(t, strings.Contains(err.Error(), "ctx:panel") && strings.Contains(err.Error(), "ctx:open") && !strings.Contains(err.Error(), "private"), err)
+		}
 		run(t, m, "memo.show", "", Result{Notify: "1"})
 		require.That(t, card(t, m) == "1", args)
 	}
@@ -221,7 +226,7 @@ func TestPluginStateRejectedPanel(t *testing.T) {
 	again := newManager()
 	defer again.Close()
 	run(t, again, "memo.show", "", Result{Notify: "1"})
-	run(t, again, "memo.put", "", Result{Panel: `{"title":"ok"}`})
+	put(again)
 	run(t, again, "memo.show", "", Result{Notify: "2"})
 	require.That(t, card(t, again) == "2")
 }

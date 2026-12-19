@@ -1,0 +1,174 @@
+package daemon
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/toolview"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func workerViewReader(t *testing.T) (*handle, *peer) {
+	t.Helper()
+	// Copy only the compiled example. The reader has no Lua manager or backend.
+	s := &Server{}
+	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
+	h := newHandle(s, "", "/fixture")
+	h.display.registry = s.plugins.toolViews()
+	p := &peer{ctx: t.Context()}
+	h.subs[p] = &transcriptWindow{toolDisplay: true}
+	return h, p
+}
+
+func TestToolViewWorkerRecordingBudget(t *testing.T) {
+	h, p := workerViewReader(t)
+	// The Worker brief fits alone, but not twice with the recording intro.
+	objective := strings.Repeat("x", 40<<10)
+	item := view.Item{ID: "parent", Role: "tool", ToolName: "worker", ToolID: "call", Source: "first",
+		Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"objective":"` + objective + `","transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}`)}
+	h.snapshot.Items = []view.Item{item}
+	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.toolDisplay(item).Blocks[0].Rows[0].Action.ID}
+	read := func(recording bool) {
+		t.Helper()
+		data, err := h.readToolView(p, req)
+		require.NoError(t, err)
+		t.Logf("recording=%t result=%d", recording, len(data))
+		require.That(t, len(data) <= 64<<10, len(data))
+		var result proto.ToolViewResult
+		require.NoError(t, json.Unmarshal(data, &result))
+		require.That(t, (result.Transcript != nil) == recording)
+		if !recording {
+			got := workerExampleText(workerExampleBlock(t, &result.Open, "Task").Spans)
+			require.Thatf(t, got == objective, "objective: got %d bytes, want %d", len(got), len(objective))
+		}
+	}
+	read(true)
+	h.timelineMembers = []catalog.Member{{Instance: item.Source, Key: driver.NativeKey{Kind: "pi"}}}
+	read(false)
+	h.timelineMembers = nil
+	h.snapshot.Items[0].SegmentID = "sealed"
+	read(false)
+	h.snapshot.Items[0].SegmentID = ""
+	h.snapshot.Items[0].ToolID = ""
+	read(false)
+}
+
+func TestToolViewWorkerSnapshotLimits(t *testing.T) {
+	h, p := workerViewReader(t)
+	item := view.Item{ID: "parent", Role: "toolResult", ToolName: "worker", ToolID: "call"}
+	window := func(activities string) view.Item {
+		t.Helper()
+		item.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"activities":[` + activities + `]}]}`)
+		require.That(t, json.Valid(item.Details))
+		h.snapshot = proto.Snapshot{Revision: h.snapshot.Revision + 1, Items: []view.Item{item}}
+		snap := h.snapshot
+		h.subs[p] = h.subscribeWindow(&snap, proto.SessionRef{ToolDisplay: true, LazyToolDetails: true, MaxBytes: 64 << 10})
+		require.That(t, len(snap.Items) == 1)
+		got := snap.Items[0]
+		wire := marshal(snap)
+		t.Logf("details=%d snapshot=%d", len(item.Details), len(wire))
+		require.That(t, wire != nil && len(wire) <= 64<<10 && !strings.Contains(string(wire), `"PAST"`))
+		require.That(t, got.ToolSummary && got.ID == item.ID && got.ToolID == item.ToolID && got.ToolName == item.ToolName)
+		require.That(t, got.DeferredBytes == 0 && got.Details == nil && h.subs[p].chunk == nil)
+		return got
+	}
+	const tail = `{"id":"a46"},{"id":"a47"},{"id":"a48"},{"id":"a49"},{"id":"a50","label":"latest"}`
+	history := func(n int) string { return strings.Repeat(`{"detail":"PAST"},`, n-5) + tail }
+	card := window(history(50)).Display
+	require.That(t, card != nil && len(marshal(card)) <= 8<<10 && card.Detail == nil)
+	row := card.Blocks[0].Rows[0]
+	require.That(t, row.Action != nil && strings.TrimSpace(workerExampleText(row.Hint)) == "latest")
+	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: row.Action.ID}
+	data, err := h.readToolView(p, req)
+	require.NoError(t, err)
+	t.Logf("card=%d request_params=%d result=%d", len(marshal(card)), len(marshal(req)), len(data))
+	require.That(t, len(data) <= 64<<10 && !strings.Contains(string(data), `"PAST"`) && h.subs[p].chunk == nil)
+	var result proto.ToolViewResult
+	require.NoError(t, json.Unmarshal(data, &result))
+	list := workerExampleBlock(t, &result.Open, "")
+	require.That(t, list.Omitted == 45 && len(list.Rows) == 5)
+	for i, key := range []string{"a46", "a47", "a48", "a49", "a50"} {
+		require.That(t, list.Rows[i].Key == key, i)
+	}
+
+	// 100k compact rows fit in 2 MiB but exceed the node cap. A single
+	// 5 MiB detail exceeds the byte cap before the JSON parser runs.
+	// Keep the lazy raw entry, and never replay the previous task action.
+	for _, activities := range []string{history(100_000), `{"detail":"` + strings.Repeat("x", 5<<20) + `"}`} {
+		require.That(t, window(activities).Display == nil)
+		data, err := h.readToolView(p, req)
+		failure, ok := err.(*proto.Error)
+		require.That(t, ok && failure.Code == proto.CodeNotFound && data == nil && h.subs[p].chunk == nil, err)
+	}
+}
+
+func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
+	s := workerUsageServer(t)
+	h := newHandle(s, "", "/fixture")
+	s.handles = map[string]*handle{h.id: h}
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
+	w := &transcriptWindow{toolDisplay: true}
+	h.subs[p] = w
+	item := view.Item{ID: "parent", Role: "tool", ToolName: "worker", ToolID: "call", Source: "first", Details: json.RawMessage(workerExampleLive)}
+	h.snapshot = proto.Snapshot{Revision: 3, Items: []view.Item{item}}
+	h.refreshToolProjection()
+	last := h.last
+	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID}
+	read := func(code string) proto.ToolViewResult {
+		t.Helper()
+		require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 1, Method: proto.MethodSessionToolView, Params: marshal(req)}))
+		require.That(t, h.takeDelivered() && len(p.out) == 1)
+		var reply proto.Frame
+		require.NoError(t, json.Unmarshal((<-p.out).data, &reply))
+		require.That(t, h.last == last && h.snapshot.Revision == 3 && h.snapshot.Items[0].Display == nil && h.subs[p] == w)
+		var r proto.ToolViewResult
+		if code != "" {
+			require.That(t, reply.Error != nil && reply.Error.Code == code && reply.Result == nil, reply.Error)
+		} else {
+			require.That(t, reply.Error == nil, reply.Error)
+			require.NoError(t, json.Unmarshal(reply.Result, &r))
+		}
+		return r
+	}
+	h.snapshot.Items = append(h.snapshot.Items, view.Item{ID: item.ID, Role: "assistant"})
+	read(proto.CodeNotFound)
+	h.snapshot.Items = h.snapshot.Items[:1]
+	h.snapshot.Items[0].Role = "assistant"
+	read(proto.CodeNotFound)
+	h.snapshot.Items[0] = item
+	h.routes.transition.Store(true)
+	read(proto.CodeNotFound)
+	h.routes.transition.Store(false)
+	h.routes.cleanupFenced = true
+	read(proto.CodeNotFound)
+	h.routes.cleanupFenced = false
+	h.logicalOnly = true // unnegotiated controller history
+	read(proto.CodeNotFound)
+	h.logicalOnly = false
+	h.timelineMembers = []catalog.Member{{Instance: item.Source, Key: driver.NativeKey{Kind: "pi"}}}
+	r := read("")
+	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
+	h.timelineMembers[0].Key.Kind = "codex"
+	read(proto.CodeNotFound)
+	piTarget := req.Target
+	req.Target = h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Rows[0].Action.ID
+	r = read("")
+	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
+	req.Target = piTarget
+	h.timelineMembers = nil
+	s.plugins.views.Store(displayRegistry(t)) // before the actor gets the reload wakeup
+	read(proto.CodeNotFound)
+
+	card, err := toolview.Compile("budget", []byte(`{"driver":["pi"],"tool":"report","card":{"blocks":[{"kind":"button","key":"open","label":"Read","on":{"click":{"view":"report"}}}]},"views":{"report":{"title":"Report","blocks":[{"kind":"output"}]}}}`))
+	require.NoError(t, err)
+	s.plugins.views.Store(toolview.New(card))
+	h.snapshot.Items[0] = view.Item{ID: item.ID, Role: "toolResult", ToolName: "report", Text: strings.Repeat("x", 5<<20)}
+	h.refreshToolProjection()
+	req.Target = h.projectFull(0, h.snapshot.Items)[0].Display.Blocks[0].Action.ID
+	read(proto.CodeUnavailable)
+}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -21,12 +22,14 @@ func TestPluginToolViews(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", file), []byte(code), 0600))
 	}
-	write("review.lua", `return {id="review", setup=function(m)
-		m.tools.view({driver={"pi","codex"}, tool="review", card={title="Both"}})
+	write("review.lua", `return {id="review", description="Test", onLoad=function(m)
+		m.tools.register{driver={"pi","codex"}, tool="review", card={title="Both"}}
+		m.tools.usage{driver={"pi"}, tool="review", each="details.jobs", index=".slot", live={input=".count",output=".output",turns=".turns"}}
+		m.tools.transcript{driver={"pi"}, tool="review", each="details.jobs", index=".slot", ref=".record", rpc="review.transcript"}
 	end}`)
-	write("alpha.lua", `return {id="alpha", setup=function(m)
+	write("alpha.lua", `return {id="alpha", description="Test", onLoad=function(m)
 		local card={title="Original"}
-		m.tools.view({driver={"pi"}, tool="review", card=card})
+		m.tools.register{driver={"pi"}, tool="review", card=card}
 		card.title="Changed"
 	end}`)
 	m := plugin.New(dir, nil)
@@ -44,6 +47,11 @@ func TestPluginToolViews(t *testing.T) {
 	}
 	check(old, "pi", "alpha", "Original")
 	check(old, "codex", "review", "Both") // collision only applies to pi
+	// Winning the card doesn't override another plugin's independently registered projections.
+	details := []byte(`{"jobs":[{"slot":7,"count":81}]}`)
+	live, _ := old.Usage("pi", "review", "call", details)
+	rpc, children := old.Children("pi", "review", details)
+	require.That(t, len(live) == 1 && live[0].Input == 81 && rpc == "review.transcript" && len(children) == 1 && children[0].Index == 7, live, children)
 	list := func() []plugin.Info {
 		t.Helper()
 		got, err := m.List(m.IDs())
@@ -54,20 +62,35 @@ func TestPluginToolViews(t *testing.T) {
 	entries := list()
 	require.That(t, slices.Equal(entries[0].ToolViews, []string{"pi:review"}) && slices.Equal(entries[1].ToolViews, []string{"pi:review", "codex:review"}), entries)
 	entries[0].ToolViews[0] = "changed"
-	for _, bad := range []string{
-		`m.tools.view({driver={"pi"}, tool="other", card={title={path="private.secret"}}})`,
-		`m.tools.view({driver={"pi"}, tool="other", card={title="X"}, unknown=true})`,
-		`m.tools.view({driver={"pi","codex"}, tool="other", card={title="X"}}); m.tools.view({driver={"codex"}, tool="other", card={title="Y"}})`,
-	} {
-		write("alpha.lua", `return {id="alpha",setup=function(m) `+bad+` end}`)
-		require.That(t, m.ReloadOne("alpha") != nil && views.Load() == old, "failed reload replaced registry")
+	legacy := []string{
+		`m.tools.view{driver={"pi"}, tool="other", card={title="old"}}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, detail={}}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, genericDetail=true}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, usage={}}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, subsession={}}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={blocks={{kind="list",each="details.jobs",row={open={subsession={ref=".ref"}}}}}}}`,
+	}
+	for _, bad := range append(legacy,
+		`m.tools.usage{driver={"pi"}, tool="other", each="arguments.jobs", index=".id", live={input=".count",output=".output",turns=".turns"}}`,
+		`m.tools.transcript{driver={"codex"}, tool="other", each="details.jobs", index=".id", ref=".ref", rpc="other.transcript"}`,
+		`m.tools.transcript{driver={"pi"}, tool="other", each="details.jobs", index=".id", ref=".ref", rpc="other.command"}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title={path="private.secret"}}}`,
+		`m.tools.register{driver={"pi"}, tool="other", card={title="X"}, unknown=true}`,
+		`m.tools.register{driver={"pi","codex"}, tool="other", card={title="X"}}; m.tools.register{driver={"codex"}, tool="other", card={title="Y"}}`,
+	) {
+		write("alpha.lua", `return {id="alpha", description="Test", onLoad=function(m) `+bad+` end}`)
+		err := m.ReloadOne("alpha")
+		require.That(t, err != nil && views.Load() == old, "failed reload replaced registry")
+		if slices.Contains(legacy, bad) {
+			require.That(t, strings.Contains(err.Error(), "tools.register") && strings.Contains(err.Error(), "tools.usage") && strings.Contains(err.Error(), "tools.transcript"), err)
+		}
 		info := proto.PluginInfo(list()[0])
 		require.That(t, info.Active && info.LoadError == "setup" && slices.Equal(info.ToolViews, []string{"pi:review"}), info)
 	}
 	require.That(t, m.Reload(ids) != nil, "expected partial reload")
 	check(views.Load(), "pi", "alpha", "Original")
-	write("alpha.lua", `return {id="alpha",setup=function(m)
-		m.tools.view({driver={"pi"}, tool="review", card={title="Replacement"}})
+	write("alpha.lua", `return {id="alpha", description="Test", onLoad=function(m)
+		m.tools.register{driver={"pi"}, tool="review", card={title="Replacement"}}
 	end}`)
 	require.NoError(t, m.ReloadOne("alpha"))
 	check(views.Load(), "pi", "alpha", "Replacement")
@@ -88,11 +111,12 @@ func TestPluginToolViewsConfigSwitch(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", file), []byte(code), 0600))
 	}
-	write("worker.lua", `return {id="worker", setup=function(m)
-		local open={subsession={ref=".record", index=".slot"}}
+	write("worker.lua", `return {id="worker", description="Test", onLoad=function(m)
 		for _, tool in ipairs({"worker", "audit"}) do
-			m.tools.view({driver={"pi"}, tool=tool, subsession={rpc="worker.transcript"},
-				detail={{kind="list", each="details.jobs", row={open=open}}}})
+			m.tools.register{driver={"pi"}, tool=tool, card={title=tool}}
+			m.tools.usage{driver={"pi"}, tool=tool, each="details.jobs", index=".slot", live={input=".count",output=".output",turns=".turns"}}
+			m.tools.transcript{driver={"pi"}, tool=tool, rpc="worker.transcript",
+				each="details.jobs", index=".slot", ref=".record"}
 		end
 		m.command("ping", function() return "pong" end)
 	end}`)

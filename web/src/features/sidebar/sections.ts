@@ -8,7 +8,7 @@ import { readJSON, writeJSON } from '@/lib/storage'
 import { browsing, pinned } from '@/stores/workspace'
 import { connection } from '@/stores/connection'
 import { RECENT_PREVIEW } from './history'
-import { checklistProgress } from '../plugins/cards'
+import { cardContent } from '../plugins/cards'
 
 export const foldedSections = usePref('sidebar.folded', { recent: false, active: false }, v =>
   !!v && typeof v === 'object' && 'active' in v && typeof v.active === 'boolean' && 'recent' in v && typeof v.recent === 'boolean')
@@ -17,11 +17,10 @@ export const foldedChecklists = usePref<string[]>('sidebar.foldedChecklists', []
 // Keep the same validated display data for the list and the legacy registry.
 export const sidebarCards = computed(() => {
   const info = browsing.value.info
-  const actions = info?.features?.includes('pluginActionsV1') === true
   return pluginSidebarOf(info).map(card => ({
     card, id: card.id, title: oneLine(card.title), lines: plainLines(card.text).split('\n').slice(0, 4),
-    progress: checklistProgress(card, actions),
-  })).filter(c => c.lines.some(line => line.trim()))
+    content: cardContent(card, info),
+  })).filter(c => !c.content?.emptyChecklist && c.lines.some(line => line.trim()))
 })
 
 const labels = computed(() => {
@@ -37,7 +36,7 @@ const labels = computed(() => {
   }
   for (const c of sidebarCards.value) {
     const key = 'sidebar:' + c.id
-    if (!names.has(key)) names.set(key, c.id === 'todo.tasks' ? t('Todo', '待办事项') : c.title || c.id)
+    if (!names.has(key)) names.set(key, c.title || c.id)
   }
   return names
 })
@@ -101,8 +100,8 @@ export function rememberSidebarShape(activeCount: () => number) {
     return {
       active: Math.min(10, activeCount()),
       cards: sidebarCards.value.map(c => ({
-        id: c.id, checklist: c.progress !== undefined,
-        rows: Math.min(10, c.card.actions?.length || c.lines.length),
+        id: c.id, checklist: c.content?.progress !== undefined,
+        rows: Math.min(10, c.content?.rows || c.lines.length),
       })),
     }
   }], ([url, shape], [previousURL, previous]) => {

@@ -192,6 +192,8 @@ const (
 	MethodSessionSetThinking    = "session.setThinking"    // SetThinkingParams -> -
 	MethodSessionCommands       = "session.commands"       // SessionRef -> CommandsResult
 	MethodSessionDialog         = "session.dialog"         // DialogResponse -> -
+	// Read a named view from the current tool card.
+	MethodSessionToolView = "session.toolView" // ToolViewParams -> ToolViewResult
 	// Read-only child conversation of one Worker task; never starts Pi.
 	MethodSessionWorkerTranscript = "session.workerTranscript" // WorkerTranscriptParams -> WorkerTranscript
 	// Copy the conversation up to the end of one turn into a new session
@@ -208,7 +210,7 @@ const (
 	// EventProjectsChanged replaces the client's project list.
 	EventProjectsChanged = "projects.changed"
 
-	// EventPluginCommandsChanged replaces daemon.info's plugin command list.
+	// EventPluginCommandsChanged replaces daemon.info's plugin commands and bindings.
 	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
 	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
 	// Sent to every connection; it needs no dashboard.subscribe.
@@ -254,6 +256,9 @@ const FeaturePlugins = "pluginsV1"
 // It requires no negotiation. Older clients continue to display card text.
 const FeaturePluginActions = "pluginActionsV1"
 
+// FeaturePluginBlocks adds structured cards, native views and host bindings.
+const FeaturePluginBlocks = "pluginBlocksV1"
+
 // FeaturePluginSettings is advertised in daemon.info.features and needs no
 // client.enableFeatures. It adds plugins.list, plugins.setEnabled,
 // plugins.setUsageSource and plugins.changed.
@@ -271,6 +276,9 @@ const FeaturePluginPanels = "pluginPanelsV1"
 // FeatureToolDisplay advertises resolved view.Item.Display on opt-in subscriptions.
 const FeatureToolDisplay = "toolDisplayV1"
 
+// FeatureToolViews advertises session.toolView for named tool card views.
+const FeatureToolViews = "toolViewsV1"
+
 // FeatureFilePreview advertises fs.preview; no client.enableFeatures required.
 const FeatureFilePreview = "filePreviewV1"
 
@@ -282,8 +290,15 @@ type ReloadResult struct {
 	Errors  []string `json:"errors"`  // one safe diagnostic per failed plugin; [] on full success
 }
 
+// PluginBinding maps a host semantic ID to a published command generation.
+type PluginBinding struct {
+	Command string `json:"command"` // pluginID.command
+	ID      string `json:"id"`      // opaque generation ID
+}
+
 type PluginCommands struct {
-	Commands []string `json:"commands"` // qualified names, [] when empty
+	Bindings map[string]PluginBinding `json:"bindings,omitempty"`
+	Commands []string                 `json:"commands"` // qualified names, [] when empty
 }
 
 // PluginWidget describes a registration, even when it currently has no
@@ -311,16 +326,15 @@ type PluginSidebar struct {
 	Footer *view.PluginFooter `json:"footer,omitempty"`
 }
 
-// PluginPlan replaces the placement of legacy SessionMeta.Plan only.
+// PluginPlan retains the legacy placement event for SessionMeta.Plan only.
 // An empty placement hides that plan. Extension views are independent.
 type PluginPlan struct {
 	Placement string `json:"placement"`
 }
 
-// PluginInfo describes one plugin without executing it. Name and descriptions
-// come from optional @name, @description and @descriptionZh header
-// comments of the active VM when running, otherwise from disk. Name falls
-// back to the ID. Enabled means listed in mogud.json,
+// PluginInfo uses metadata from the active VM or the source's returned table.
+// Reading metadata from disk executes top-level code without host APIs or
+// lifecycle callbacks. Name defaults to ID. Enabled means listed in mogud.json,
 // Active means a VM is running, Available means a safe readable source
 // exists (which does not guarantee it loads).
 type PluginInfo struct {
@@ -380,26 +394,29 @@ type PluginSetEnabledParams struct {
 }
 
 type PluginRunParams struct {
-	Name string `json:"name"` // pluginID.command
-	Args string `json:"args,omitempty"`
+	Blocks  bool   `json:"blocks,omitempty"`  // request native Open instead of fallback
+	Binding string `json:"binding,omitempty"` // echo PluginBinding.ID only for host activation
+	Name    string `json:"name"`              // pluginID.command
+	Args    string `json:"args,omitempty"`
 	// Only for an already subscribed session. Omit both fields on drafts.
 	Session      string  `json:"session,omitempty"`
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"` // as displayed, including zero
 }
 
-// PluginActParams identifies a button in a current Dashboard or sidebar
-// card on this daemon. The daemon owns its binding. Never replay a click.
+// PluginActParams identifies an action in a published snapshot. Never replay a click.
 type PluginActParams struct {
-	CardID   string `json:"cardId"`   // pluginID.card
-	ActionID string `json:"actionId"` // opaque, valid only while advertised
+	Blocks   bool   `json:"blocks,omitempty"` // request native Open instead of fallback
+	CardID   string `json:"cardId"`           // pluginID.card
+	ActionID string `json:"actionId"`         // opaque, valid only while advertised
 }
 
 // PluginRunResult applies only to the requesting client. Editor is an
 // unsent draft, never a prompt or an instruction to execute another command.
 type PluginRunResult struct {
-	Notify string       `json:"notify,omitempty"`
-	Editor string       `json:"editor,omitempty"`
-	Panel  *PluginPanel `json:"panel,omitempty"` // plugins.run only
+	Open   *view.PluginView `json:"open,omitempty"`
+	Notify string           `json:"notify,omitempty"`
+	Editor string           `json:"editor,omitempty"`
+	Panel  *PluginPanel     `json:"panel,omitempty"` // plugins.run only
 }
 
 // PluginPanel is a one-shot, plain-text document. Navigation, selection and
@@ -467,9 +484,10 @@ type DaemonInfo struct {
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
 
-	PluginCommands []string       `json:"pluginCommands,omitempty"` // sorted qualified names
-	PluginWidgets  []PluginWidget `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty, absent on older daemons
-	// PluginSidebar (pluginsV1) lists plain-text sidebar items sorted by ID;
+	PluginBindings map[string]PluginBinding `json:"pluginBindings,omitempty"`
+	PluginCommands []string                 `json:"pluginCommands,omitempty"` // sorted qualified names
+	PluginWidgets  []PluginWidget           `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty, absent on older daemons
+	// PluginSidebar (pluginsV1) lists sidebar cards sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
 	// PluginFooter (pluginsV1) is the built-in quota footer, also replaced
@@ -547,7 +565,7 @@ type SessionInfo struct {
 	WorkingStartedAt int64 `json:"workingStartedAt,omitempty"`
 }
 
-// ExtensionView is a plugin-selected, read-only view from the live backend.
+// ExtensionView retains the legacy read-only backend stream format.
 // Key identifies the stream. Revision is monotonic within that live stream,
 // not a Patch revision. Renderer is chosen by configuration, never by Data.
 // Unknown renderers and malformed payloads must be ignored by clients.
@@ -1041,6 +1059,19 @@ type SetModelParams struct {
 type ThinkingLevelsResult struct {
 	Levels  []string `json:"levels"`
 	Current string   `json:"current"`
+}
+
+// ToolViewParams identifies an action on a parent tool item.
+type ToolViewParams struct {
+	Session      string  `json:"session"`
+	BindingEpoch *uint64 `json:"bindingEpoch"` // required as displayed, including zero
+	Item         string  `json:"item"`         // parent view.Item.ID
+	Target       string  `json:"target"`       // current view.DisplayAction.ID
+}
+
+type ToolViewResult struct {
+	Open       view.PluginView   `json:"open"`
+	Transcript *view.DisplayOpen `json:"transcript,omitempty"` // offer a separate, explicit recording read
 }
 
 // WorkerTranscriptParams addresses one Worker task recording of a running

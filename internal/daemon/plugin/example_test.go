@@ -48,8 +48,6 @@ func TestMigratedExamples(t *testing.T) {
 	for _, info := range list {
 		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
 	}
-	got := m.BackendSubscriptions()
-	require.Thatf(t, len(got) == 0, "subscriptions %+v", got)
 	for _, old := range []string{"quota", "plan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
 		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
 			t.Fatalf("%s.lua still present: %v", old, err)
@@ -76,16 +74,16 @@ func TestExamplesLoadTogether(t *testing.T) {
 func TestExampleTodoPlugin(t *testing.T) {
 	m := loadExamples(t, "todo")
 	run(t, m, "todo.todo_clear", "", Result{Notify: "List is empty"})
-	run(t, m, "todo.todo", "", Result{Notify: "Usage: /todo <task>"})
-	run(t, m, "todo.todo", "  buy milk ", Result{Notify: "Task added"})
-	run(t, m, "todo.todo", "买牛奶", Result{Notify: "Task added"})
+	run(t, m, "todo.todo", "", Result{Notify: "Usage: /todo <task>", Editor: "/todo "})
+	run(t, m, "todo.todo", "  buy milk ", Result{Notify: "Task added", Editor: "/todo "})
+	run(t, m, "todo.todo", "买牛奶", Result{Notify: "Task added", Editor: "/todo "})
 
 	// Rejected input changes nothing and comes back as a draft.
 	run(t, m, "todo.todo", "a\nb", Result{Notify: "A task must be a single line", Editor: "/todo a\nb"})
 	long := strings.Repeat("中", 61) // 183 bytes
 	run(t, m, "todo.todo", long, Result{Notify: "Task too long (max 180 bytes)", Editor: "/todo " + long})
 	for i := 3; i <= 8; i++ {
-		run(t, m, "todo.todo", "t", Result{Notify: "Task added"})
+		run(t, m, "todo.todo", "t", Result{Notify: "Task added", Editor: "/todo "})
 	}
 	run(t, m, "todo.todo", "over", Result{
 		Notify: "List is full (8 tasks). Use /todo_clear done or /todo_clear", Editor: "/todo over"})

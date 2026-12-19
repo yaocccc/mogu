@@ -537,11 +537,6 @@ try:
             mode = os.getenv('MOGU_TEST_BRIDGE')
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
-            elif mode == 'state' and request.get('method') == 'extension.state.get':
-                if request.get('params') == {'key': 'demo.progress'}:
-                    reply = {'result': {'key': 'demo.progress', 'revision': 1, 'data': {'value': 'initial'}}}
-                else:
-                    reply = {'error': {'code': 'unavailable', 'message': 'unknown extension state'}}
             elif request.get('method') == 'worker.transcript':
                 reply = transcript_reply(request.get('params'))
                 if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:

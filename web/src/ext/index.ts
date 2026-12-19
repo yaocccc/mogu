@@ -69,10 +69,7 @@ export function registerToolCard(name: string, spec: ToolCardSpec): Unregister {
 export function resolveToolCard(item: Item): ToolCardSpec | undefined {
   if (item.display?.plugin && (item.role === 'tool' || item.role === 'toolResult')) {
     const card = regionComponents('tool.display.card').at(-1)
-    if (card) {
-      const detail = item.display.genericDetail ? 'tool.generic.detail' : 'tool.display.detail'
-      return { card, detail: regionComponents(detail).at(-1) }
-    }
+    if (card) return { card, detail: regionComponents('tool.generic.detail').at(-1) }
   }
   const named = ordered(toolCards.filter((e) => e.name === item.toolName || e.name === '*'))
   const withMatch = named.filter((e) => e.match && e.name !== '*')

@@ -83,7 +83,7 @@ func TestReloadSettingsAndCancelPluginPosts(t *testing.T) {
 	transport := heldTelegramRequests{make(chan struct{}, 3), make(chan struct{}, 3)}
 	dir := filepath.Join(t.TempDir(), "state")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "plugins"), 0700))
-	src := `return {id="relay", setup=function(m)
+	src := `return {id="relay", description="Test", onLoad=function(m)
 		local sent, c = 0, m.config
 		local function send(e)
 			if not e.payload then return end
@@ -156,7 +156,7 @@ func relaySource(events ...string) string {
 		on += `m.on("` + e + `", function() end, {payload=true})
 `
 	}
-	return `return {id="relay", setup=function(m)
+	return `return {id="relay", description="Test", onLoad=function(m)
 		local t = m.config.tg_token
 		if t == nil then return end
 		assert(type(t) == "string" and t:byte(1) >= 48 and t:byte(1) <= 57, "invalid token")
@@ -205,7 +205,7 @@ func TestReloadNotificationSubscriptions(t *testing.T) {
 
 	// An unrelated toggle neither restarts delivery nor reapplies settings.
 	require.NoError(t, os.WriteFile(file, marshal(map[string]any{"plugins": []string{relayID}}), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "other.lua"), []byte(`return {id="other", setup=function() end}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "other.lua"), []byte(`return {id="other", description="Test", onLoad=function() end}`), 0600))
 	require.NoError(t, set("other", true))
 	require.That(t, m.NotificationSubscribed(second, "turn.completed") && s.settings.Load().handoffLimit == 1, "unrelated toggle restarted delivery or reapplied settings")
 

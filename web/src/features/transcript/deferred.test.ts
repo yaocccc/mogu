@@ -5,7 +5,8 @@ import { install as plugins } from '@/features/plugins'
 import { Methods, type Item } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
-import { snapshot } from '../../../tests/helpers'
+import { info, snapshot } from '../../../tests/helpers'
+import { daemon } from '@/stores/daemon'
 import TranscriptView from './TranscriptView.vue'
 
 const prefix: Item = { id: 'first', role: 'tool', toolName: 'read', hasResult: true }
@@ -13,7 +14,7 @@ const live = { id: 'work', role: 'tool', running: true }
 const batch = (title: string): Item => ({
   ...live, toolName: 'review', toolId: 'w', text: 'x'.repeat(70 * 1024),
   display: { plugin: 'demo', expanded: true, blocks: [
-    { kind: 'list', rows: [{ spans: [{ text: title }], open: { kind: 'subsession', task: 0 } }] },
+    { kind: 'list', rows: [{ spans: [{ text: title }], key: '0', action: { id: 'grant', label: 'Inspect' } }] },
   ] },
 })
 const stub = (title: string) => ({ ...live, deferredBytes: JSON.stringify(batch(title)).length })
@@ -25,6 +26,7 @@ let wrapper: VueWrapper
 beforeAll(() => plugins())
 afterEach(() => {
   wrapper?.unmount()
+  daemon.info = null
   sessions.tabs = []
   transport.connection.state = 'idle'
   vi.restoreAllMocks()
@@ -33,6 +35,7 @@ afterEach(() => {
 
 function show(item = batch('initial')) {
   vi.useFakeTimers()
+  daemon.info = info({ features: ['toolViewsV1'] })
   const call = vi.spyOn(transport, 'call')
   transport.connection.state = 'open'
   sessions.tabs = [{ id: 't', phase: 'ready', session: 's', snapshot: windowOf(1, item) } as Tab]
@@ -70,7 +73,7 @@ it.each([true, false])('keeps manual group and earlier choices when older calls 
 it('renders the current compact card on first load and every reset without waiting for a quiet tail', async () => {
   const compact = (title: string) => ({ ...stub(title), toolName: 'review', toolId: 'w', display: batch(title).display })
   const { tab, call } = show(compact('initial card'))
-  const task = wrapper.get('[data-subsession-task="0"]').element
+  const task = wrapper.get('[data-tool-view-key="0"]').element
   expect(task.textContent).toContain('initial card')
   tab.snapshot = windowOf(2, batch('older full item'))
   await nextTick()
@@ -88,7 +91,7 @@ it('renders the current compact card on first load and every reset without waiti
 
 it('keeps the running tail in its group across resets and refreshes the real stub in chunks', async () => {
   const { tab, call } = show()
-  const task = wrapper.get('[data-subsession-task="0"]').element
+  const task = wrapper.get('[data-tool-view-key="0"]').element
   for (const revision of [2, 3]) {
     const title = `progress ${revision}`
     const json = JSON.stringify(batch(title))
@@ -102,7 +105,7 @@ it('keeps the running tail in its group across resets and refreshes the real stu
     tab.phase = 'ready'
     await nextTick()
     expect(wrapper.get('[data-testid="tool-group"]').attributes('data-count')).toBe('2')
-    expect(wrapper.get('[data-subsession-task="0"]').element).toBe(task)
+    expect(wrapper.get('[data-tool-view-key="0"]').element).toBe(task)
     expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(false)
     expect(tab.snapshot.items[1].deferredBytes).toBe(json.length)
     await vi.advanceTimersByTimeAsync(500)
@@ -133,11 +136,11 @@ it('exposes the normal retry on failure and replaces the preview with the retrie
   tab.snapshot = windowOf(2, stub('retried'))
   await nextTick()
   await vi.advanceTimersByTimeAsync(500)
-  expect(wrapper.find('[data-subsession-task="0"]').exists()).toBe(false)
+  expect(wrapper.find('[data-tool-view-key="0"]').exists()).toBe(false)
   call.mockResolvedValueOnce({ revision: 2, data: btoa(json), next: json.length, done: true })
   await wrapper.get('[data-testid="history-deferred"] button').trigger('click')
   await vi.advanceTimersByTimeAsync(10)
-  expect(wrapper.get('[data-subsession-task="0"]').text()).toContain('retried')
+  expect(wrapper.get('[data-tool-view-key="0"]').text()).toContain('retried')
 })
 
 it('never borrows a tail across identities, completion, or reconnects', async () => {
@@ -179,5 +182,5 @@ it('expires stale progress if revisions keep interrupting the quiet period', asy
   }
   expect(call).not.toHaveBeenCalled()
   expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(true)
-  expect(wrapper.find('[data-subsession-task="0"]').exists()).toBe(false)
+  expect(wrapper.find('[data-tool-view-key="0"]').exists()).toBe(false)
 })

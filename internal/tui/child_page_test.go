@@ -71,6 +71,10 @@ func childSession(t *testing.T, w, h int) (*Model, *fakeDaemon, *tab, *transcrip
 	m, d := modelFixture(t)
 	script := &transcriptScript{}
 	script.install(d)
+	m.info.Features = append(m.info.Features, proto.FeatureToolViews)
+	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
+		return toolReply("Port cards", "Cards ported", &view.DisplayOpen{Kind: "subsession", Task: 0, Intro: []view.DisplayBlock{{Kind: "text", Text: "Cards ported"}}}), nil
+	})
 	m.update(tea.WindowSizeMsg{Width: w, Height: h})
 	tb := focusLive(t, m, d, "a")
 	item := childTool()
@@ -87,7 +91,7 @@ func taskRowCell(t *testing.T, m *Model) (int, int) {
 	screen(m)
 	for y := 0; y < m.height; y++ {
 		x := m.lay.mainX + 4
-		if b, ok := m.taskRowAt(x, y); ok && strings.Contains(b.InspectorTask, ":0") {
+		if b, ok := m.taskRowAt(x, y); ok && b.InspectorTask == "0" {
 			return x, y
 		}
 	}
@@ -102,10 +106,18 @@ func clickDrain(t *testing.T, m *Model, x, y int) {
 	drain(t, m, m.update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y}))
 }
 
-func clickTaskRow(t *testing.T, m *Model) {
+func clickTaskRow(t *testing.T, m *Model, d *fakeDaemon) {
 	t.Helper()
 	x, y := taskRowCell(t, m)
+	b, ok := m.taskRowAt(x, y)
+	require.That(t, ok)
+	tb := m.cur
+	item := namedParent(tb, b.InspectorParent)
+	require.That(t, item != nil)
 	clickDrain(t, m, x, y)
+	onlyToolView(t, d, tb, item.ID, "target-0")
+	press(t, m, key(tea.KeyF8))
+	onlyRecording(t, d, tb, item.ToolID, 0, 0)
 }
 
 func pollPage(t *testing.T, m *Model) {
@@ -120,8 +132,7 @@ func TestChildReadDeadlineKeepsConnection(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true})).
 		then(reply(proto.WorkerTranscript{ID: "rec", Revision: 2, Items: childItems(2), Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	w, conn := m.inspector.child, m.conn
 	req := request{method: proto.MethodSessionWorkerTranscript, session: tb.session, tab: tb.id, action: actChild, version: w.gen}
 	w.pending = true
@@ -147,15 +158,9 @@ func TestChildPageBindingFence(t *testing.T) {
 	m, d, tb, s := childSession(t, 160, 40)
 	tb.epoch = 7
 	s.then(reply(proto.WorkerTranscript{Revision: 1, Busy: true}))
-	clickTaskRow(t, m)
-	for i := 0; i < 2; i++ {
-		if i > 0 {
-			pollPage(t, m)
-		}
-		var p proto.WorkerTranscriptParams
-		expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-		require.Thatf(t, p.BindingEpoch != nil && *p.BindingEpoch == 7, "poll epoch: %+v", p)
-	}
+	clickTaskRow(t, m, d)
+	pollPage(t, m)
+	onlyRecording(t, d, tb, "call-w", 0, 1)
 	w := m.inspector.child
 	w.pending = true
 	tb.epoch++
@@ -172,9 +177,10 @@ func TestChildPageLiveFollowAndBack(t *testing.T) {
 	x, y := taskRowCell(t, m)
 	require.That(t, m.pointerShapeAt(x, y) == pointerHand, "task row is not a pointer target")
 	clickDrain(t, m, x, y)
+	onlyToolView(t, d, tb, "w", "target-0")
+	press(t, m, key(tea.KeyF8))
+	onlyRecording(t, d, tb, "call-w", 0, 0)
 	var p proto.WorkerTranscriptParams
-	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-	require.Thatf(t, p.Session == "a" && p.ToolID == "call-w" && p.Task != nil && *p.Task == 0 && p.Revision == 0 && p.ID == "", "params %+v", p)
 	mustContain(t, m, "只读 · Port cards", "CHILD_PROMPT", "CHILD_REPLY_0", "fixture-child")
 	mustNotContain(t, m, "简要详情", "实时 · 只读")
 	replyX, _ := cellOf(t, m, "CHILD_REPLY_0")
@@ -203,6 +209,8 @@ func TestChildPageLiveFollowAndBack(t *testing.T) {
 	require.Thatf(t, p.Revision == 3 && len(m.inspector.child.items) == 32, "unchanged: %+v %d", p, len(m.inspector.child.items))
 	// Esc goes back to the main session as it was.
 	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "Cards ported")
+	press(t, m, key(tea.KeyEscape))
 	require.Thatf(t, !m.inspectorOpen() && tb.editor.Value() == "main draft" && tb.offset == mainOffset, "back: open=%v draft=%q offset=%d", m.inspectorOpen(), tb.editor.Value(), tb.offset)
 	mustContain(t, m, "MAIN_PROMPT")
 	// A closed page stops polling and drops its late reply.
@@ -212,15 +220,13 @@ func TestChildPageLiveFollowAndBack(t *testing.T) {
 func TestChildPageEndedStopsAndDropsLateReplies(t *testing.T) {
 	m, d, _, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true}))
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	first := m.inspector.child
 	// A reply for an older page (reopened since) is dropped.
 	press(t, m, key(tea.KeyEscape))
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 5, Items: childItems(2), Busy: false, Ended: true, Status: "completed"}))
-	clickDrain(t, m, x, y)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	press(t, m, key(tea.KeyF8))
+	onlyRecording(t, d, m.cur, "call-w", 0, 0)
 	require.That(t, m.inspector.child != first, "page not replaced")
 	stale := client.Message{Frame: proto.Frame{Result: raw(proto.WorkerTranscript{ID: "rec", Revision: 9, Items: []view.Item{{ID: "x", Role: "assistant", Text: "STALE"}}})},
 		Tag: request{method: proto.MethodSessionWorkerTranscript, session: "a", tab: m.cur.id, action: actChild, version: first.gen}}
@@ -257,8 +263,7 @@ func TestChildPageFallbackReasons(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, d, tb, script := childSession(t, 160, 40)
 			script.then(c.answer)
-			clickTaskRow(t, m)
-			expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+			clickTaskRow(t, m, d)
 			mustContain(t, m, "简要详情 · Port cards", c.zh, "Cards ported")
 			m.setLanguage(i18n.English)
 			mustContain(t, m, "Brief details · Port cards", c.en)
@@ -273,8 +278,7 @@ func TestChildPageIncompleteAndOmitted(t *testing.T) {
 	m, d, _, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Omitted: 12, Ended: true,
 		Status: "failed", Incomplete: true, Error: "WORKER_CHILD_CRASHED"}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	wheelAt(m, m.lay.detailX+4, 10, false)
 	wheelAt(m, m.lay.detailX+4, 10, false)
 	mustContain(t, m, "已省略较早的 12 项内容", "记录不完整 · failed", "WORKER_CHILD_CRASHED")
@@ -284,8 +288,7 @@ func TestChildPageIncompleteAndOmitted(t *testing.T) {
 	// A failed read after content keeps what was shown.
 	m2, d2, _, script2 := childSession(t, 160, 40)
 	script2.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true})).then(unavailable(proto.WorkerTranscriptFailed))
-	clickTaskRow(t, m2)
-	expect(t, d2, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m2, d2)
 	pollPage(t, m2)
 	expect(t, d2, proto.MethodSessionWorkerTranscript, nil)
 	mustContain(t, m2, "CHILD_REPLY_0", "会话记录读取失败 · 保留已读取内容")
@@ -314,8 +317,7 @@ func TestChildPageTogglesAndNested(t *testing.T) {
 	items := append(childItems(1), view.Item{ID: "w1", Role: "tool", ToolName: "write", MessageIndex: 3, HasResult: true, Text: "Wrote file",
 		Arguments: raw(map[string]string{"path": "/tmp/child.go", "content": "package child\n"})})
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Ended: true, Status: "completed"}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	w := m.inspector.child
 	mainExpanded, mainThinking, pageThinking := tb.expanded, tb.thinking, w.thinking
 	screen(m)
@@ -337,6 +339,8 @@ func TestChildPageTogglesAndNested(t *testing.T) {
 	clickCell(m, backX, 0)
 	mustContain(t, m, "只读 · Port cards")
 	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "Cards ported")
+	press(t, m, key(tea.KeyEscape))
 	require.That(t, !m.inspectorOpen(), "still open")
 }
 
@@ -345,8 +349,7 @@ func TestChildPageTogglesAndNested(t *testing.T) {
 func TestChildPageFullscreenNeverSends(t *testing.T) {
 	m, d, tb, script := childSession(t, 160, 40)
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	m.update(tea.WindowSizeMsg{Width: 50, Height: 24})
 	require.That(t, m.inspectorFullscreen(), "not full screen")
 	mustContain(t, m, "CHILD_PROMPT")
@@ -364,11 +367,8 @@ func TestChildPagePerModel(t *testing.T) {
 	m2, d2, _, s2 := childSession(t, 160, 40)
 	s1.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(1), Busy: true}))
 	s2.then(unavailable(proto.WorkerTranscriptMissing))
-	x, y := taskRowCell(t, m1)
-	clickDrain(t, m1, x, y)
-	expect(t, d1, proto.MethodSessionWorkerTranscript, nil)
-	clickDrain(t, m2, x, y)
-	expect(t, d2, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m1, d1)
+	clickTaskRow(t, m2, d2)
 	mustContain(t, m1, "CHILD_PROMPT")
 	mustNotContain(t, m1, "简要详情")
 	mustContain(t, m2, "简要详情")
@@ -385,8 +385,7 @@ func TestChildPageKeepsPlainMessages(t *testing.T) {
 		{ID: "a1", Role: "assistant", Text: `{"status":"completed","summary":["done"],"risks":["risk"]}`, MessageIndex: 2}}
 
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Ended: true}))
-	clickTaskRow(t, m)
-	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
+	clickTaskRow(t, m, d)
 	mustContain(t, m, `"objective"`, `"allowedPaths"`, `"summary"`, `"risks"`)
 	mustNotContain(t, m, "› 任务契约", "Task contract")
 	require.That(t, m.inspector.child.items[0].Text == items[0].Text && m.inspector.child.items[1].Text == items[1].Text, "recording rewritten")

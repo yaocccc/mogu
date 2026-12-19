@@ -54,6 +54,9 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return m.recentReady(r, l), nil
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
+	case proto.MethodSessionToolView:
+		v, _ := decode[proto.ToolViewResult](res)
+		return m.namedReady(r, v), nil
 	case proto.MethodSessionWorkerTranscript:
 		return updateJSON(res, func(v proto.WorkerTranscript) { m.childReady(r, v) })
 	case proto.MethodSessionsDirs:
@@ -350,6 +353,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.method == proto.MethodOperationsAcknowledge && t != nil && t.creationID == r.op:
 		return m.notifyCreation(t, levelError, m.tr("Acknowledgement failed · ", "确认知悉失败 · ")+m.creationUnconfirmed())
+	case r.method == proto.MethodSessionToolView:
+		return m.namedReady(r, proto.ToolViewResult{})
 	case r.action == actChild:
 		// The page explains it; not_found is about the recording, not the tab.
 		m.childFailed(r, e)

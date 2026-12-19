@@ -52,9 +52,9 @@ func TestDashboardToolViewReload(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(state, "plugins"), 0700))
 	write := func(title, field string) {
 		t.Helper()
-		code := fmt.Sprintf(`return {id="run",setup=function(m)
-			m.tools.view({driver={"pi"},tool="run",card={title=%q},
-				usage={each="details.jobs",index=".id",final={when={path=".done",eq=true},usage=%q}}})
+		code := fmt.Sprintf(`return {id="run", description="Test", onLoad=function(m)
+			m.tools.register{driver={"pi"},tool="run",card={title=%q}}
+			m.tools.usage{driver={"pi"},tool="run",each="details.jobs",index=".id",final={when={path=".done",eq=true},usage=%q}}
 		end}`, title, field)
 		require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "run.lua"), []byte(code), 0600))
 	}

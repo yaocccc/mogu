@@ -17,17 +17,68 @@ import (
 
 func displayRegistry(t *testing.T) *toolview.Registry {
 	t.Helper()
-	pi, err := toolview.Compile("one", []byte(`{"driver":["pi"],"tool":"inspect","card":{"title":{"path":"details.title"}},"detail":[{"kind":"output"}]}`))
+	pi, err := toolview.Compile("one", []byte(`{"driver":["pi"],"tool":"inspect","card":{"title":{"path":"details.title","default":"Inspect"},"blocks":[{"kind":"output","when":{"path":"details.echo","exists":true}}]}}`))
 	require.NoError(t, err)
 	other, err := toolview.Compile("two", []byte(`{"driver":["codex"],"tool":"inspect","card":{"title":"Other"}}`))
 	require.NoError(t, err)
 	return toolview.New(pi, other)
 }
 
+func TestToolDisplayCoalescedReload(t *testing.T) {
+	s := &Server{ctx: t.Context(), handles: make(map[string]*handle)}
+	for _, id := range []string{"one", "two"} {
+		h := newHandle(s, id, "/fixture")
+		h.subs[&peer{}] = &transcriptWindow{toolDisplay: true}
+		h.snapshot.Items = []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Details: json.RawMessage(`{"title":"Latest"}`)}}
+		s.handles[id] = h
+	}
+	s.wakeToolProjections()
+	s.plugins.views.Store(displayRegistry(t))
+	s.wakeToolProjections()
+	for id, h := range s.handles {
+		require.That(t, len(h.toolViewWake) == 1, id)
+		<-h.toolViewWake
+		require.That(t, h.refreshToolProjection(), id)
+		d := h.projectFull(0, h.snapshot.Items)[0].Display
+		require.That(t, d != nil && d.Plugin == "one" && !h.refreshToolProjection(), id)
+	}
+}
+
+func TestToolDisplayForcedDetach(t *testing.T) {
+	h := newHandle(&Server{ctx: t.Context()}, "", "/fixture")
+	h.display.registry = displayRegistry(t)
+	h.timelineMembers = []catalog.Member{{Instance: "fixture"}}
+	full, windowed := &peer{ctx: t.Context(), out: make(chan outgoing, 4)}, &peer{ctx: t.Context(), out: make(chan outgoing, 4)}
+	h.subs[full], h.subs[windowed] = nil, &transcriptWindow{budget: minHistoryBytes}
+	item := view.Item{ID: "block", Role: "assistant", Text: strings.Repeat("<", (8<<20)/6+1)}
+	h.snapshot = proto.Snapshot{Revision: 2, Items: []view.Item{item}}
+	emit := func() {
+		h.emitPatch(proto.Patch{Session: h.id, Revision: h.snapshot.Revision, Items: &proto.ItemsPatch{Items: h.snapshot.Items}})
+	}
+
+	emit()
+	_, kept := h.subs[windowed]
+	require.That(t, len(h.subs) == 1 && kept && h.display.registry != nil, "dropping one reader cleared the shared projection")
+
+	h.subs[windowed] = nil // now it cannot take the full timeline either
+	emit()
+	require.That(t, len(h.subs) == 0 && h.display.registry == nil && h.display.prefix == nil, "last forced removal kept the projection")
+	require.That(t, h.snapshot.Revision == 2, "detach changed the canonical snapshot")
+	for _, p := range []*peer{full, windowed} {
+		var closed bool
+		for len(p.out) > 0 {
+			var f proto.Frame
+			require.NoError(t, json.Unmarshal((<-p.out).data, &f))
+			closed = closed || f.Event == proto.EventSessionClosed
+		}
+		require.That(t, closed, "reader was not told it was closed")
+	}
+}
+
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.extensions.display.registry = displayRegistry(t)
-	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview"}`), Text: "start"}}}
+	h.display.registry = displayRegistry(t)
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview","echo":true}`), Text: "start"}}}
 	for _, budget := range []int{0, defaultHistoryBytes} {
 		for _, enabled := range []bool{true, false} {
 			for range 2 {
@@ -47,7 +98,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 		if step == 0 {
 			next[0].Text += " <&>"
 		} else {
-			next[0].Details = json.RawMessage(`{"title":"Updated"}`)
+			next[0].Details = json.RawMessage(`{"title":"Updated","echo":true}`)
 		}
 		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
 		diffItems(&patch, h.snapshot.Items, next, nil)
@@ -63,7 +114,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 			item := got.Items.Items[0]
 			require.That(t, (item.Display != nil) == enabled && item.Text == next[0].Text)
 			if enabled {
-				require.That(t, item.Display.Detail[0].Text == item.Text && item.Display.Title[0].Text == []string{"Preview", "Updated"}[step])
+				require.That(t, item.Display.Detail == nil && item.Display.Blocks[0].Text == item.Text && item.Display.Title[0].Text == []string{"Preview", "Updated"}[step])
 			}
 		}
 		require.That(t, next[0].Display == nil && h.itemSize(0) == len(marshal(next[0])))
@@ -73,7 +124,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 
 func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.extensions.display.registry = displayRegistry(t)
+	h.display.registry = displayRegistry(t)
 	v := view.Item{ID: "tool", ToolName: "inspect", Role: "tool", Details: json.RawMessage(`{"title":"a <&>"}`), Text: strings.Repeat("x", 40000)}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
 	for _, enabled := range []bool{true, false} {
@@ -107,7 +158,7 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 // card and the original item ID take precedence over tool identifiers.
 func TestToolDisplayDeferredIdentity(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.extensions.display.registry = displayRegistry(t)
+	h.display.registry = displayRegistry(t)
 	big := strings.Repeat("i", 2*minHistoryBytes)
 	mid := strings.Repeat("m", 450)
 	for _, tc := range []struct {
@@ -130,14 +181,13 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 			w := &transcriptWindow{budget: minHistoryBytes, toolDisplay: tc.enabled}
 			full := v
 			if tc.enabled {
-				full.Display = h.toolDisplay(v, false)
+				full.Display = h.toolDisplay(v)
 			}
 			marker, n := h.windowItem(0, w.budget, w)
 			require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == len(marshal(full)), tc.wantID, len(text))
 			require.That(t, (marker.ID == v.ID) == tc.wantID && (marker.ID == "" || marker.ID == v.ID), "ID")
-			wantDisplay := tc.wantDisplay && (tc.running || full.Display != nil)
-			require.That(t, (marker.Display != nil) == wantDisplay && (marker.Display == nil || marker.Display.Detail == nil), "display", tc.running, len(text))
-			if wantDisplay {
+			require.That(t, (marker.Display != nil) == tc.wantDisplay && (marker.Display == nil || marker.Display.Detail == nil), "display", tc.running, len(text))
+			if tc.wantDisplay {
 				require.That(t, marker.ToolName == v.ToolName && (marker.ToolID == v.ToolID) == tc.wantTool && (marker.ToolID == "" || marker.ToolID == v.ToolID), "tool identity")
 			} else {
 				require.That(t, marker.ToolName == "" && marker.ToolID == "", "unexpected identity")
@@ -158,7 +208,7 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 
 func TestToolDisplayTimelineDriverAndSize(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.extensions.display.registry = displayRegistry(t)
+	h.display.registry = displayRegistry(t)
 	h.timelineMembers = []catalog.Member{{Instance: "first", Key: driver.NativeKey{Kind: "pi"}}, {Instance: "second", Key: driver.NativeKey{Kind: "codex"}}}
 	items := []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}, {Role: "tool", Source: "second", ToolName: "inspect"}}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: items}
@@ -167,7 +217,7 @@ func TestToolDisplayTimelineDriverAndSize(t *testing.T) {
 	require.That(t, full[0].Display.Plugin == "one" && full[1].Display.Plugin == "two" && items[0].Display == nil && items[1].Display == nil)
 	checkSize := func() {
 		t.Helper()
-		prefix := h.extensions.display.prefix
+		prefix := h.display.prefix
 		require.That(t, h.encodedItems+prefix[len(prefix)-1] == len(marshal(full))-len(full)-1)
 	}
 	checkSize()

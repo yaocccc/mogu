@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -131,99 +129,4 @@ func (h *handle) pluginBinding(ctx context.Context, p *peer, epoch uint64) plugi
 		return pluginBinding{reader: w}
 	}
 	return pluginBinding{reason: "not_live"}
-}
-
-const maxPanelBytes = 256 << 10
-
-var errInvalidPanel = errors.New("invalid plugin panel")
-
-// Decode only the public fields. Do not pass raw Lua JSON (including unknown
-// fields) through to a client. Control characters are never display content.
-func decodePanel(raw string) (*proto.PluginPanel, error) {
-	var panel proto.PluginPanel
-	if len(raw) > maxPanelBytes || json.Unmarshal([]byte(raw), &panel) != nil || !panelLabel(panel.Title) ||
-		len(panel.Tabs) == 0 || len(panel.Tabs) > 8 {
-		return nil, errInvalidPanel
-	}
-	for _, tab := range panel.Tabs {
-		if !panelLabel(tab.Title) || len(tab.Items) > 200 || len(tab.Blocks)+len(tab.Items) == 0 || !panelBlocks(tab.Blocks) {
-			return nil, errInvalidPanel
-		}
-		for _, item := range tab.Items {
-			if !panelLabel(item.Title) || item.Value != "" && !panelLabel(item.Value) || len(item.Detail) == 0 || !panelBlocks(item.Detail) {
-				return nil, errInvalidPanel
-			}
-		}
-	}
-	// Encoding the public fields can expand the input, e.g. HTML escapes.
-	if encoded, err := json.Marshal(panel); err != nil || len(encoded) > maxPanelBytes {
-		return nil, errInvalidPanel
-	}
-	return &panel, nil
-}
-
-func panelLabel(s string) bool {
-	return len(s) <= 256 && strings.TrimSpace(s) != "" && strings.IndexFunc(s, unicode.IsControl) < 0
-}
-
-func panelSpans(b proto.PluginPanelBlock) bool {
-	if b.Spans == nil {
-		return true
-	}
-	if b.Kind == "table" || len(b.Spans) == 0 || len(b.Spans) > 64 {
-		return false
-	}
-	rest := b.Text
-	for _, span := range b.Spans {
-		switch span.Tone {
-		case "", "default", "muted", "accent", "success", "warning", "danger":
-		default:
-			return false
-		}
-		var ok bool
-		if rest, ok = strings.CutPrefix(rest, span.Text); !ok || span.Text == "" {
-			return false
-		}
-	}
-	return rest == ""
-}
-
-func panelBlocks(blocks []proto.PluginPanelBlock) bool {
-	if len(blocks) > 64 {
-		return false
-	}
-	for _, b := range blocks {
-		if !panelSpans(b) || b.Kind != "table" && len(b.Rows) != 0 || b.Kind != "meter" && b.Value != 0 {
-			return false
-		}
-		switch b.Kind {
-		case "heading", "meter":
-			if !panelLabel(b.Text) || b.Value < 0 || b.Value > 1 {
-				return false
-			}
-		case "text":
-			if len(b.Text) > 8192 || strings.IndexFunc(b.Text, func(r rune) bool {
-				return unicode.IsControl(r) && r != '\n' && r != '\t'
-			}) >= 0 {
-				return false
-			}
-		case "table":
-			if b.Text != "" || len(b.Rows) == 0 || len(b.Rows) > 64 || len(b.Rows[0]) == 0 || len(b.Rows[0]) > 6 {
-				return false
-			}
-			for _, row := range b.Rows {
-				if len(row) != len(b.Rows[0]) {
-					return false
-				}
-				for _, cell := range row {
-					if len(cell) > 1024 || strings.IndexFunc(cell, unicode.IsControl) >= 0 {
-						return false
-					}
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
 }

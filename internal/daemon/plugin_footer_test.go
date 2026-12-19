@@ -250,10 +250,9 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
 	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
-	const source = `return {id="example", setup=function(m)
-		m.dashboard.register("one",{title="First",render=function() return "body" end})
-		m.dashboard.meters({title="Load",render=function() return {{label="Load",percent=50}} end})
-		m.sidebar.register("one",{title="Sidebar",render=function() return "item" end})
+	const source = `return {id="example", description="Test", onLoad=function(m)
+		m.dashboard.register("one",{title="First",render=function() return {{kind="text",text="body"}} end})
+		m.sidebar.register("one",{title="Sidebar",render=function() return {{kind="text",text="item"}} end})
 	end}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte(source), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
@@ -290,10 +289,14 @@ func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
 	require.NoError(t, f.s.Reload())
 	eventually(t, func() bool {
 		info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-		return len(info.PluginWidgets) == 4 && len(info.PluginSidebar) == 1 && reflect.DeepEqual(info.PluginFooter, codexQuotaFooter())
+		return slices.Equal(info.PluginWidgets, []proto.PluginWidget{
+			{Kind: "card", ID: "example.one", Title: "First"},
+			{Kind: "sidebar", ID: "example.one", Title: "Sidebar"},
+			{Kind: "meter", ID: "quota", Title: "QUOTA"},
+		}) && len(info.PluginSidebar) == 1 && reflect.DeepEqual(info.PluginFooter, codexQuotaFooter())
 	})
 	d := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	require.That(t, len(d.PluginCards) == 1 && len(d.PluginMeters) == 2 && d.PluginMeters[0].ID == "quota" && d.PluginMeters[1].ID == "example", d)
+	require.That(t, len(d.PluginCards) == 1 && d.PluginCards[0].ID == "example.one" && len(d.PluginMeters) == 1 && d.PluginMeters[0].ID == "quota", d)
 	// A rejected config edit must not clear live demand, widgets or the
 	// last published footer, nor overwrite the operator's invalid edit.
 	before, err := os.ReadFile(path)
@@ -310,6 +313,6 @@ func TestNativeQuotaLegacyConfigAndWidgets(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, before, 0600))
 	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{}, nil)
 	check(false)
-	d, _ = nextDashboard(w, 0, func(next view.Dashboard) bool { return next.Revision > d.Revision && len(next.PluginMeters) == 1 })
-	require.That(t, d.PluginMeters[0].ID == "example" && len(d.PluginCards) == 1, d)
+	d, _ = nextDashboard(w, 0, func(next view.Dashboard) bool { return next.Revision > d.Revision && len(next.PluginMeters) == 0 })
+	require.That(t, len(d.PluginCards) == 1 && d.PluginCards[0].ID == "example.one", d)
 }

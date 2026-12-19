@@ -180,19 +180,14 @@ func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.Sess
 // The full-size cache belongs to the original items, never their summaries.
 func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, int) {
 	item := h.snapshot.Items[index]
-	summary := w.lazyToolDetails && summarizeTool(item)
 	if w.toolDisplay {
-		item.Display = h.toolDisplay(item, summary)
+		item.Display = h.toolDisplay(item)
 	}
-	if summary {
+	if w.lazyToolDetails && summarizeTool(item) {
 		return toolSummary(item, budget)
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
 	if n+2 > budget {
-		// A running tool's card can fit even when its complete view did not.
-		if item.Display != nil || w.toolDisplay && item.Running && (item.Role == "tool" || item.Role == "toolResult") {
-			item.Display = h.toolDisplay(item, true)
-		}
 		item = deferredItem(item, n, budget)
 		n = len(marshal(item))
 	}
@@ -258,7 +253,7 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 	if w.chunk == nil || w.chunkIndex != opts.Index {
 		item := h.snapshot.Items[opts.Index]
 		if w.toolDisplay {
-			item.Display = h.toolDisplay(item, false)
+			item.Display = h.toolDisplay(item)
 		}
 		var err error
 		w.chunk, err = json.Marshal(item)
@@ -344,7 +339,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	var withDisplay, fullDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
-		display := w != nil && w.toolDisplay && (refresh || h.extensions.display.registry != nil)
+		display := w != nil && w.toolDisplay && (refresh || h.display.registry != nil)
 		windowed := w != nil && w.budget > 0
 		if display {
 			if !projected {
@@ -426,7 +421,7 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		if !fits && !summary {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
-				n += toolDisplayBytes(h.toolDisplay(item, false))
+				n += toolDisplayBytes(h.toolDisplay(item))
 			}
 			fits = n+2 <= budget
 		}

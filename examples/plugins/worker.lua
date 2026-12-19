@@ -1,7 +1,3 @@
--- @name Worker
--- @description Show Pi Worker batches, task recordings, reports and usage.
--- @descriptionZh 展示 Pi Worker 批次、任务记录、报告和用量。
--- @version 1.0.4
 --
 -- Adapted from Mogu's Worker views, originally ported from pi-goui
 -- internal/extensions/toolrender and hostui (MIT, Copyright (c) 2026 cavaldos).
@@ -10,7 +6,11 @@
 
 return {
   id = "worker",
-  setup = function(mogu)
+  name = "Worker",
+  version = "2.0.0",
+  description = "Show Pi Worker batches, task recordings, reports and usage.",
+  descriptionZh = "展示 Pi Worker 批次、任务记录、报告和用量。",
+  onLoad = function(mogu)
     local function field(label, value)
       return { kind = "field", label = label, value = value }
     end
@@ -68,16 +68,14 @@ return {
       path = ".result.execution.usage.output", format = "tokens_k", default = "—",
     } }
     local status = value(".result.status", value(".status"))
-    local open = { subsession = {
-      ref = ".transcript", index = ".index", model = ".modelId",
-      active = { path = ".status", ["in"] = { "queued", "running", "cancelling", "retrying" } },
-    } }
+    local snapshot = { path = "details.kind", eq = "worker-ui" }
     local errors = { kind = "list", each = "details.controlErrors", row = {
       spans = { path = ".message", tone = "danger" },
     } }
 
     -- Plain-text logs keep spans but not row markers or colors.
-    local activities = { kind = "list", each = ".activities", row = {
+    local activities = { kind = "list", each = ".activities", tail = 5, row = {
+      key = ".id",
       collapsed = true, hint = { path = ".detail", format = "preview", tone = "dim" },
       spans = {
         { path = ".status", tone = "muted", default = "• ", map = {
@@ -126,9 +124,8 @@ return {
         field("Next steps", lines(prefix .. ".recommended_next_action", lines(prefix .. ".failure.next_action")))
     end
 
-    mogu.tools.view({
-      driver = { "pi" }, tool = "worker", when = { path = "details.kind", eq = "worker-ui" },
-      expanded = true, genericDetail = true,
+    mogu.tools.register {
+      driver = { "pi" }, tool = "worker", when = snapshot, expanded = true,
       card = {
         -- The host adds the tool name, elapsed time, source and actions.
         title = { countBy = "details.tasks", key = ".mode", missing = "task" },
@@ -138,7 +135,8 @@ return {
           errors,
           { kind = "list", each = "details.tasks", max_rows = 12, row = {
             -- The card is the entry point for every task in a batch.
-            when = hasTask, spans = title, open = open,
+            when = hasTask, spans = title, key = ".index",
+            on = { click = { view = "task", label = "Open task" } },
             marker = marker, markerLabel = status,
             hint = {
               { last = ".activities", select = ".label", format = "preview", tone = "dim" }, { text = " ", tone = "dim" },
@@ -152,49 +150,58 @@ return {
           } },
         },
       },
-      detail = {
-        -- Only a task index for the client, not a second batch inspector.
-        -- Missing or partial recordings can use the saved activity and report.
-        { kind = "list", each = "details.tasks", row = {
-          when = hasTask, spans = title, open = open,
+      views = {
+        task = {
+          each = "details.tasks", key = ".index", title = title,
           blocks = {
+            field("Task", lines(".objective")), field("Status", status),
+            field("Model", value(".modelId")), field("Thinking", value(".thinking")),
+            field("Usage", { turns, " turns · ↑", up, " ↓", down }),
+            { kind = "section", title = "Context and constraints", collapsed = true,
+              blocks = { context, constraints() } },
             field("Activity", { countBy = ".activities", key = ".status", missing = "unknown" }),
             activities, report(".result"),
           },
-        } },
-      },
-      subsession = {
-        rpc = "worker.transcript", collapseTools = true,
-        header = { field("Model", value(".modelId")), field("Thinking", value(".thinking")) },
-        intro = { objective, context, constraints() },
-        messages = {
-          user = {
-            source = "json_line",
-            when = { all = {
-              { path = ".objective", exists = true }, { path = ".objective", ne = "" },
-              { path = ".mode", ["in"] = { "scout", "executor", "review", "advisor" } },
-            } },
-            blocks = {
-              objective, context, field("Mode", value(".mode")), field("Session mode", value(".sessionMode")),
-              constraints(),
-            },
-          },
-          assistant = {
-            source = "json",
-            when = { path = ".status", ["in"] = { "completed", "blocked", "failed" } },
-            blocks = { field("Status", value(".status")), report("") },
-          },
         },
       },
-      usage = {
-        each = "details.tasks", index = ".index", batch = { "details.batchId", "details.originToolCallId" },
-        live = { input = ".usage.lastInput", output = ".usage.output", turns = ".usage.turns" },
-        final = {
-          when = { path = ".status", ["in"] = { "completed", "failed", "blocked", "cancelled" } },
-          usage = { ".result.execution.usage", ".usage" }, model = { ".result.execution.actual_model_id", ".modelId" },
-          at = { ".finishedAt", "details.finishedAt" },
+    }
+
+    mogu.tools.transcript {
+      driver = { "pi" }, tool = "worker", when = snapshot,
+      each = "details.tasks", ref = ".transcript", index = ".index", model = ".modelId",
+      active = { path = ".status", ["in"] = { "queued", "running", "cancelling", "retrying" } },
+      rpc = "worker.transcript", collapseTools = true,
+      header = { field("Model", value(".modelId")), field("Thinking", value(".thinking")) },
+      intro = { objective, context, constraints() },
+      messages = {
+        user = {
+          source = "json_line",
+          when = { all = {
+            { path = ".objective", exists = true }, { path = ".objective", ne = "" },
+            { path = ".mode", ["in"] = { "scout", "executor", "review", "advisor" } },
+          } },
+          blocks = {
+            objective, context, field("Mode", value(".mode")), field("Session mode", value(".sessionMode")),
+            constraints(),
+          },
+        },
+        assistant = {
+          source = "json",
+          when = { path = ".status", ["in"] = { "completed", "blocked", "failed" } },
+          blocks = { field("Status", value(".status")), report("") },
         },
       },
-    })
+    }
+
+    mogu.tools.usage {
+      driver = { "pi" }, tool = "worker", when = snapshot,
+      each = "details.tasks", index = ".index", batch = { "details.batchId", "details.originToolCallId" },
+      live = { input = ".usage.lastInput", output = ".usage.output", turns = ".usage.turns" },
+      final = {
+        when = { path = ".status", ["in"] = { "completed", "failed", "blocked", "cancelled" } },
+        usage = { ".result.execution.usage", ".usage" }, model = { ".result.execution.actual_model_id", ".modelId" },
+        at = { ".finishedAt", "details.finishedAt" },
+      },
+    }
   end,
 }

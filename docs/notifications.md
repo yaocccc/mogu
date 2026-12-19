@@ -52,7 +52,7 @@ local EVENTS = { "turn.completed" }
 Change `message(e)` to adjust the wording or fields, or filter in the `send` callback. The default HTML template shows status, project and elapsed time, omits a title that repeats the input, and puts the input in an expandable quote. Use its `add` helper for dynamic text: it clips at a UTF-8 boundary and escapes `<`, `>` and `&`. For plain text, change the template and omit `parse_mode`. Telegram limits `text` to 4096 characters; the example applies a smaller byte budget before escaping.
 
 - `mogu.on(name, fn, { payload = true })` requests the v1 [event payload](#event-format) as a Lua table in `e.payload`. Without it, the notification callback sees only `event`, `backend` and `logicalId`.
-- `mogu.http.post(url, { json = table })` can queue one request within an eligible callback with `e.payload`. It returns whether the request was queued, not the response or delivery status. It cannot send from `setup`, commands, rendering, `teardown` or after the callback. Only public HTTPS destinations are allowed; see **HTTP** in the [Lua plugin guide](guide.md#lua-plugins-trial).
+- `mogu.http.post(url, { json = table })` can queue one request within an eligible callback with `e.payload`. It returns whether the request was queued, not the response or delivery status. It cannot send from `onLoad`, commands, rendering, `onUnload` or after the callback. Only public HTTPS destinations are allowed; see **HTTP** in the [Lua plugin guide](guide.md#lua-plugins-trial).
 - The plugin builds the [`sendMessage`](https://core.telegram.org/bots/api#sendmessage) request, including `chat_id`, `text`, and optional fields such as `link_preview_options` or `disable_notification`. Keep the example's credential validation. Only install trusted code; do not log the token or send it anywhere but Telegram. To use a separate copy, change the filename, returned `id` and configuration group to the same new ID.
 
 ### Migrating from earlier versions
@@ -60,7 +60,7 @@ Change `message(e)` to adjust the wording or fields, or filter in the `send` cal
 - **Daemon webhook:** remove `notify` (including `notify.webhook`) from `mogud.json`. That key now fails validation. Set up `tgNotify` directly; a relay such as Cloudflare Worker is not required.
 - **Old webhook plugin:** remove `"webhook"` from the enabled list, then remove `plugins/webhook.lua` and `plugins/webhook.json`. The JSON file may contain credentials.
 - **Old `tgNotify` settings:** move `tg_token` and `tg_chat` from `plugins/tgNotify.json` into the `tgNotify` group in `plugins/config.json`. Preserve other groups. The old file is no longer read; remove it after you verify delivery.
-- **Old `tgNotify` source:** `mogu.http.post("sendMessage", ...)` no longer works. Upgrade the daemon and script together. Back up your installed script, then compare it with the current example and merge any customizations. This change does not require renaming the `config.json` group.
+- **Old `tgNotify` source:** `mogu.http.post("sendMessage", ...)` no longer works. Upgrade the daemon and script together. The current example subscribes to events in `onLoad`. Back up your installed script, then compare it with the current example and merge any customizations. This change does not require renaming the `config.json` group.
 
 ## Delivery
 

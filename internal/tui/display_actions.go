@@ -23,7 +23,7 @@ func (m *Model) displayTarget(x, y int) (render.Block, bool) {
 	}
 	// A replacement may have retired the last frame's template targets
 	// between a mouse press and release, including while details load.
-	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || item.Display == nil || item.Display.GenericDetail && !flat {
+	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || p.child == nil {
 		return render.Block{}, false
 	}
 	left, width := m.inspectorContentBounds()
@@ -40,23 +40,11 @@ func (m *Model) displayTarget(x, y int) (render.Block, bool) {
 
 func (m *Model) tapDisplay(b render.Block) tea.Cmd {
 	p := &m.inspector
-	switch b.Role {
-	case "displayRaw":
-		p.raw, p.offset = !p.raw, 0
-	case "displaySection":
+	if b.Role == "displaySection" {
 		maputil.Put(&p.folds, b.ID, !b.Expanded)
 		if w := p.child; w != nil && (w.flat || w.conversation()) {
 			w.dirty, w.follow = true, false
 		}
-	case "subsession":
-		if p.parent != nil {
-			m.openNested(b) // introduction only, no nested recording request
-			return nil
-		}
-		previous := *p
-		cmd := m.openInspector(m.cur, b)
-		m.inspector.parent = &previous
-		return cmd
 	}
 	// Update schedules ticks before View has laid out newly revealed timers.
 	p.liveSecond = -1

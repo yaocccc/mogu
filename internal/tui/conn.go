@@ -40,6 +40,7 @@ type request struct {
 	method, session, draft   string
 	tab                      int // local tab the request belongs to, if any
 	version                  uint64
+	pluginSeq                uint64
 	action                   string // follow-up behaviour, e.g. "picker", "cycle"
 	file, cwd, logicalID, op string
 	epoch                    uint64
@@ -202,6 +203,7 @@ func (m *Model) dropConnection() {
 	}
 	m.conn = nil
 	m.recentPages.cancel()
+	m.info.PluginBindings = nil
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
@@ -258,6 +260,13 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		return m.connectFailed(v.err)
 	}
 	restarted := m.info.PID != 0 && (v.info.StartedAt != m.info.StartedAt || v.info.PID != m.info.PID)
+	// Transcript revisions are local to one daemon lifetime. An unknown
+	// lifetime cannot justify an unchanged response from a new connection.
+	if restarted || m.info.PID == 0 || m.info.StartedAt == 0 {
+		for w := range m.childPages {
+			w.revision = 0
+		}
+	}
 	m.conn, m.retry, m.attempts = v.c, 250*time.Millisecond, 0
 	m.setInfo(v.info)
 	m.rememberDaemon(v.c)

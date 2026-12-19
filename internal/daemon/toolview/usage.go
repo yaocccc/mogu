@@ -8,9 +8,6 @@ import (
 )
 
 func (c *compiler) usage(u *node) {
-	if u == nil || !c.fields(u, "each index", "batch live final") {
-		return
-	}
 	c.path(u.get("each"), 0)
 	c.path(u.get("index"), 1)
 	for _, p := range choices(u.get("batch")) {
@@ -88,14 +85,11 @@ func (e *evaluation) firstString(paths, row *node) string {
 // Usage projects snapshots, not deltas. Ordering, deduplication, and converting
 // native usage into session totals are the caller's responsibility.
 func (r *Registry) Usage(driver, name, callID string, details json.RawMessage) (live []Live, final []Final) {
-	t := r.lookup(driver, name)
+	t := r.lookup("usage", driver, name)
 	if t == nil {
 		return nil, nil
 	}
-	u := t.root.get("usage")
-	if u == nil {
-		return nil, nil
-	}
+	u := t.root
 	e := t.start(nil, details)
 	if e == nil {
 		return nil, nil

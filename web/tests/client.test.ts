@@ -36,10 +36,11 @@ describe('MoguClient', () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'usageSettingsV1'], pluginCommands: ['demo.old'] })
+    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginBlocksV1', 'usageSettingsV1'], pluginCommands: ['demo.old'] })
     const req = s.request(Methods.ClientEnableFeatures)!
     expect(req.params).toEqual({ features: ['logicalSessionsV1'] })
-    s.event('plugins.commandsChanged', { commands: ['demo.new'] })
+    const bindings = { 'header.ctx_stat': { command: 'demo.new', id: 'opaque' } }
+    s.event('plugins.commandsChanged', { commands: ['demo.new'], bindings })
     const widgets = [{ kind: 'card', id: 'demo.first', title: 'First' }]
     s.event('plugins.changed', { widgets })
     s.event('plugins.changed', {})
@@ -47,7 +48,7 @@ describe('MoguClient', () => {
     s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
     s.reply(req.id!, { features: ['logicalSessionsV1'] })
     await expect(ready).resolves.toMatchObject({
-      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'usageSettingsV1'], pluginCommands: ['demo.new'],
+      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1', 'pluginBlocksV1', 'usageSettingsV1'], pluginCommands: ['demo.new'], pluginBindings: bindings,
       pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
       pluginWidgets: widgets,
       planPlacement: 'floating',
@@ -56,6 +57,7 @@ describe('MoguClient', () => {
     await vi.advanceTimersByTimeAsync(500)
     await opened(c, sockets[1])
     expect(c.info?.pluginCommands).toBeUndefined()
+    expect(c.info?.pluginBindings).toBeUndefined()
     expect(c.info?.pluginWidgets).toBeUndefined()
     expect(c.info?.pluginSidebar).toBeUndefined()
     expect(c.info?.planPlacement).toBeUndefined()

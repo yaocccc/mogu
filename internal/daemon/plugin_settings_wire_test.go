@@ -20,7 +20,7 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	writeExamplePlugin(t, dir)
 	source := filepath.Join(dir, "plugins", "example.lua")
-	require.NoError(t, os.WriteFile(source, []byte("-- @name Review\n-- @description View status\n"+pluginExample), 0600))
+	require.NoError(t, os.WriteFile(source, []byte(strings.Replace(pluginExample, `id="example"`, `id="example", name="Review"`, 1)), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
 	const initial = `{"PLUGINS":["missing"],"trustedDirectories":["/work"],"backends":[],"listen":"127.0.0.1:8765"}`
 	require.NoError(t, os.WriteFile(path, []byte(initial), 0600))
@@ -92,11 +92,10 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	writeExamplePlugin(t, dir)
 	path := filepath.Join(dir, "plugins", "example.lua")
-	const source = `return {id="example", setup=function(m)
-		m.dashboard.register("one",{title="First",render=function() return "private card body" end})
-		m.dashboard.register("two",{title="Second",render=function() return "private card body" end})
-		m.dashboard.meters({title="Quota",titleZh="额度",render=function() return {} end})
-		m.sidebar.register("one",{title="Sidebar",render=function() return "" end})
+	const source = `return {id="example", description="Test", onLoad=function(m)
+		m.dashboard.register("one",{title="First",render=function() return {{kind="text",text="private card body"}} end})
+		m.dashboard.register("two",{title="Second",render=function() return {{kind="text",text="private card body"}} end})
+		m.sidebar.register("one",{title="Sidebar",render=function() return {} end})
 	end}`
 	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
@@ -126,7 +125,6 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 	want := []proto.PluginWidget{
 		{Kind: "card", ID: "example.one", Title: "First"},
 		{Kind: "card", ID: "example.two", Title: "Second"},
-		{Kind: "meter", ID: "example", Title: "Quota", TitleZh: "额度"},
 		{Kind: "sidebar", ID: "example.one", Title: "Sidebar"},
 	}
 	a.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: true}, nil)
@@ -188,9 +186,10 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(config, []byte(cfg), 0600))
 	install := func(version, text string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte("-- @version "+version+"\n-- @name Demo "+version+"\n"+text), 0600))
+		text = strings.Replace(text, `id="example"`, `id="example", version="`+version+`", name="Demo `+version+`"`, 1)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte(text), 0600))
 	}
-	withView := strings.Replace(pluginExample, "local last", `m.tools.view({driver={"pi","codex"},tool="review",card={title="Review"}})
+	withView := strings.Replace(pluginExample, "local last", `m.tools.register{driver={"pi","codex"},tool="review",card={title="Review"}}
   local last`, 1)
 	install("1.0", withView)
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
@@ -203,7 +202,7 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 		return callResult[proto.PluginList](b, proto.MethodPluginsList, nil).Plugins[0]
 	}
 	params := proto.PluginReloadParams{ID: "example"}
-	install("2.0", `return {id="example",setup=function() error("DO_NOT_SEND") end}`)
+	install("2.0", `return {id="example", description="Test", onLoad=function() error("DO_NOT_SEND") end}`)
 	require.That(t, get().SourceChanged)
 	a.fails(proto.CodeBackend, proto.MethodPluginsReload, params)
 	old := get()

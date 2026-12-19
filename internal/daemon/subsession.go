@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -86,10 +87,21 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 		return logicalUnavailable("binding_changed")
 	case h.client == nil || h.phase != proto.PhaseLive:
 		return transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no running Pi")
-	case h.logicalID == "" || h.creation != nil || h.selected == nil:
+	case h.logicalID == "" || h.selected == nil:
 		return logicalUnavailable("identity_pending")
 	}
 	m, err := h.routeMember(p)
+	if h.creation != nil {
+		// A reservation has no catalog key yet. routeMember verifies the
+		// creator and startup inode; never expose native path errors.
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return logicalUnavailable("identity_pending")
+		}
+		if err != nil {
+			return logicalUnavailable("binding_changed")
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}

@@ -679,18 +679,32 @@ test('dark theme and the phone drawer', async () => {
   await context.close()
 })
 
-/** Plugin footer fixture; no native plan data is supplied. */
-const FOOTER = () => ({
-  title: 'Plan usage',
-  titleZh: '套餐用量',
+// daemon.info.pluginFooter from quotaDisplay: weekly windows are rings,
+// balances only appear in the details. Neither requires a client subscription.
+const quotaFooter = () => ({
+  title: 'QUOTA',
   meters: [
     { label: 'Codex', short: 'Cx', percent: 62, resetAt: Date.now() + 2 * 86_400_000 + 5 * 3_600_000 },
     { label: 'Claude', short: 'Cl', percent: 18, tone: 'warning', resetAt: Date.now() + 5 * 3_600_000 + 12 * 60_000 },
     { label: 'Opus', short: 'Op', percent: 7, tone: 'danger' },
   ],
+  details: [{ label: 'Credits', value: '42' }],
 })
 
-async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true, beforeInfo) {
+function todoCard() {
+  const rows = ['Check layout', 'Test keyboard focus', 'Compare screenshots'].map((text, i) => ({
+    key: 'task' + i, spans: [{ text }], checked: i === 0,
+    action: { id: 'toggle' + i, label: i === 0 ? 'Mark incomplete' : 'Mark complete' },
+    actions: [{ id: 'remove' + i, icon: 'delete', label: 'Delete task' }],
+  }))
+  return {
+    id: 'todo.tasks', title: 'TODO',
+    text: rows.map(r => (r.checked ? '✓ ' : '☐ ') + r.spans[0].text).concat('Progress: 33.33%').join('\n'),
+    blocks: [{ kind: 'list', key: 'tasks', rows }, { kind: 'meter', label: 'Progress', percent: 100 / 3 }],
+  }
+}
+
+async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFooter(), modules = false, beforeInfo } = {}) {
   const context = await site.browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US', hasTouch: viewport.width < 768 })
   if (sidebarWidth) await context.addInitScript(widthInit(sidebarWidth), sidebarWidth)
   const errors = []
@@ -698,28 +712,26 @@ async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true, bef
     let infoId = -1
     return {
       request(f) {
-        if (f.method === 'usage.plans') errors.push('unexpected direct usage subscription')
+        if (['usage.plans', 'usage.unsubscribe', 'usage.setEnabled', 'usage.setSource', 'plugins.act'].includes(f.method)) {
+          errors.push('unexpected RPC in read-only sidebar: ' + f.method)
+        }
         if (f.method === 'daemon.info') {
           infoId = f.id
           return beforeInfo?.()
         }
       },
       response(f) {
-        if (plugin && f.id === infoId && f.result) {
-          f.result.features = [...new Set([...(f.result.features ?? []), 'pluginsV1', 'pluginActionsV1'])]
-          f.result.pluginFooter = FOOTER()
-          f.result.pluginSidebar = [{
-            id: 'todo.tasks', title: 'TODO', checklist: true, text: 'Review',
-            actions: ['Check layout', 'Test keyboard focus', 'Compare screenshots'].map((text, i) => ({
-              id: 'toggle' + i, label: 'Toggle', text, checked: !i, canUncheck: true, deleteActionId: 'remove' + i,
-            })),
-          }]
-          if (plugin === 'modules') {
-            f.result.pluginWidgets = [
-              { id: 'todo.tasks', kind: 'sidebar', title: 'Todo' },
-              { id: 'notes.build', kind: 'sidebar', title: 'Build' },
-            ]
-            f.result.pluginSidebar.push({ id: 'notes.build', title: 'Build', text: 'Ready' })
+        if (f.id === infoId && f.result) {
+          // Keep the sandbox daemon's real pluginBlocksV1/pluginActionsV1 negotiation.
+          f.result.pluginSidebar = [todoCard()]
+          f.result.pluginWidgets = [{ id: 'todo.tasks', kind: 'sidebar', title: 'Todo' }]
+          if (quota) {
+            f.result.pluginWidgets.push({ id: 'quota', kind: 'meter', title: 'QUOTA' })
+            f.result.pluginFooter = quota
+          }
+          if (modules) {
+            f.result.pluginWidgets.push({ id: 'notes.build', kind: 'sidebar', title: 'Build' })
+            f.result.pluginSidebar.push({ id: 'notes.build', title: 'Build', text: 'Ready', blocks: [{ kind: 'text', text: 'Ready' }] })
           }
           return f
         }
@@ -750,6 +762,7 @@ async function checkProjectAlignment(page) {
   const phone = page.viewportSize().width < 768
   assert.equal(left.x - sidebar.x, phone ? 20 : 16, 'the shared sidebar content inset')
   assert.ok(Math.abs(right.x + right.width / 2 - plus.x - plus.width / 2) <= 1, 'New aligns with section chevrons')
+  await page.getByTestId('plugin-todo.tasks-label').waitFor({ timeout: 5000 })
   const footer = await page.getByTestId('sidebar').evaluate(side => {
     const box = selector => side.querySelector(selector).getBoundingClientRect()
     const dot = box('[data-testid="daemon-dot"]')
@@ -776,7 +789,9 @@ async function checkProjectAlignment(page) {
 
 test('Settings → Sidebar moves modules and the divider, keeping the layout on reload', async t => {
   let gate
-  const { context, page, errors } = await usagePage({ width: 1280, height: 800 }, 'light', 220, 'modules', () => gate?.promise)
+  const { context, page, errors } = await usagePage({ width: 1280, height: 800 }, 'light', {
+    sidebarWidth: 220, modules: true, beforeInfo: () => gate?.promise,
+  })
   t.after(() => context.close())
   const list = page.getByTestId('sidebar-list')
   const panel = page.getByTestId('sidebar-order-panel')
@@ -854,7 +869,7 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
 test('sidebar widths: narrow, default and wide stay aligned', async () => {
   const shots = []
   for (const [width, scheme] of [[220, 'light'], [288, 'dark'], [420, 'light']]) {
-    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, width)
+    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, { sidebarWidth: width })
     await page.getByTestId('sidebar').waitFor()
     await page.getByTestId('plugin-footer').waitFor({ timeout: 10000 })
     await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
@@ -875,14 +890,31 @@ test('sidebar widths: narrow, default and wide stay aligned', async () => {
   console.log('screenshots', ...shots)
 })
 
-test('without a footer plugin the sidebar shows no plan usage', async () => {
-  const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', undefined, false)
+test('without a daemon quota snapshot sidebar cards do not trigger a plan subscription', async () => {
+  const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota: null })
   await page.getByTestId('sidebar-footer').waitFor()
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
+  await page.getByRole('checkbox', { name: /Check layout/, checked: true }).waitFor()
   await page.waitForTimeout(500)
   assert.equal(await page.getByTestId('plugin-footer').count(), 0)
   assert.deepEqual(errors, [])
   await context.close()
+})
+
+test('a balance-only quota has its own details entry without a weekly ring', async t => {
+  const quota = { title: 'QUOTA', meters: [], details: [{ label: 'Credits', value: '42' }] }
+  const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota })
+  t.after(() => context.close())
+  const footer = page.getByTestId('plugin-footer')
+  await footer.getByTestId('plugin-footer-details-entry').waitFor()
+  assert.equal(await footer.getByTestId('plugin-meter').count(), 0)
+  await checkSeparateQuota(page)
+  await footer.getByRole('button', { name: 'QUOTA: Credits 42' }).click()
+  const detail = page.getByRole('region', { name: 'QUOTA' })
+  assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'detached', timeout: 3000 })
+  assert.deepEqual(errors, [])
 })
 
 async function checkSeparateQuota(page) {
@@ -901,13 +933,14 @@ async function checkSeparateQuota(page) {
   assert.deepEqual(info.backgrounds, Array(4).fill('rgba(0, 0, 0, 0)'))
 }
 
-test('plugin footer rings and their details', async () => {
+test('daemon quota rings and independent details on desktop and phone', async () => {
   const shots = []
   for (const scheme of ['light', 'dark']) {
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme)
     const usage = page.getByTestId('plugin-footer')
     await usage.waitFor({ timeout: 10000 })
-    const rings = page.getByTestId('plugin-meter')
+    const trigger = usage.getByRole('button', { name: /^QUOTA:/ })
+    const rings = trigger.getByTestId('plugin-meter')
     assert.deepEqual(await rings.allInnerTexts(), ['Cx', 'Cl', 'Op'])
     // One ring per plan, its short name inside it; no text outside the rings.
     const inside = await rings.evaluateAll((els) =>
@@ -918,7 +951,7 @@ test('plugin footer rings and their details', async () => {
       }),
     )
     assert.deepEqual(inside, [true, true, true])
-    assert.equal((await usage.locator('button').innerText()).replace(/\s+/g, ''), 'CxClOp')
+    assert.equal((await trigger.innerText()).replace(/\s+/g, ''), 'CxClOp')
     // The daemon is at the left of the footer, the rings and settings at its right.
     const order = await page.getByTestId('sidebar-footer').evaluate((f) =>
       ['daemon-info', 'plugin-footer', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
@@ -936,29 +969,40 @@ test('plugin footer rings and their details', async () => {
     await page.getByTestId('active-entry').first().waitFor()
     await page.mouse.move(600, 250)
     const headings = page.getByTestId('sidebar-list').getByRole('heading')
-    assert.deepEqual(await headings.evaluateAll(nodes => nodes.map(h => h.querySelector('[data-testid$="-label"]').textContent)), ['Active', 'Recent', 'TODO'])
+    assert.equal(await headings.count(), 3)
+    assert.deepEqual(await headings.getByTestId(/-label$/).allTextContents(), ['Active', 'Recent', 'TODO'])
     shots.push(await shot(page, 'sidebar-usage-rings-' + scheme))
-    await usage.hover()
-    const detail = page.getByTestId('plugin-footer-detail')
+    const detail = page.getByRole('region', { name: 'QUOTA' })
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+    await trigger.click()
     await detail.waitFor({ timeout: 3000 })
     await checkSeparateQuota(page)
     const text = await detail.innerText()
-    assert.match(text, /plan usage/i)
+    assert.match(text, /QUOTA/)
+    assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
     for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%']) assert.ok(text.includes(s), 'detail lacks ' + s)
     assert.ok(!text.includes('Sonnet') && !text.includes('—'), 'unknown plans stay hidden')
     assert.match(text, /2d[45]h/)
     assert.match(text, /[45]h\d+m/)
     assert.equal((text.match(/Resets in/g) ?? []).length, 2, 'no countdown without a reset time')
     shots.push(await shot(page, 'sidebar-usage-detail-' + scheme))
-    await page.getByTestId('new-session').hover()
+    await page.keyboard.press('Escape')
     await detail.waitFor({ state: 'detached', timeout: 3000 })
+    await trigger.press('Enter')
+    await detail.waitFor({ timeout: 3000 })
+    assert.ok(await detail.evaluate(el => el === document.activeElement), 'keyboard opens the scrollable details')
+    await page.keyboard.press('Escape')
+    await detail.waitFor({ state: 'detached', timeout: 3000 })
+    assert.ok(await trigger.evaluate(el => el === document.activeElement), 'focus returns to quota')
     assert.deepEqual(errors, [])
     await context.close()
   }
 
   // Phone: the drawer shows the rings; a tap opens the details.
   const { context, page, errors } = await usagePage({ width: 390, height: 844 }, 'light')
-  await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 30 } })
+  await page.getByTestId('show-sidebar').tap()
   await page.getByTestId('new-session').waitFor()
   const usage = page.getByTestId('plugin-footer')
   await usage.waitFor({ timeout: 10000 })
@@ -971,6 +1015,8 @@ test('plugin footer rings and their details', async () => {
     await noOverflow(page, width + 'px drawer')
     const drawer = await page.getByTestId('sidebar').boundingBox()
     assert.ok(Math.abs(drawer.width - Math.min(width * 0.8, 320)) < 1, 'drawer width at ' + width)
+    const footer = await page.getByTestId('sidebar-footer').boundingBox()
+    assert.equal(footer.y + footer.height, 844 - 30, 'footer above the bottom safe area at ' + width)
     await checkProjectAlignment(page)
     assert.equal(await page.getByTestId('plugin-todo.tasks-count').innerText(), '1/3')
     // RECENTS keeps the relative time on phones, right of the title and inside the row.
@@ -994,7 +1040,7 @@ test('plugin footer rings and their details', async () => {
     await checkSeparateQuota(page)
     // A folded section sits midway between its line and the footer's line.
     await page.getByTestId('plugin-todo.tasks-fold').tap()
-    await page.locator('[data-testid="plugin-todo.tasks-heading"] + div').waitFor({ state: 'hidden' })
+    await page.getByTestId('plugin-check').first().waitFor({ state: 'hidden' })
     const middle = await page.getByTestId('sidebar').evaluate(side => {
       const box = selector => side.querySelector(selector).getBoundingClientRect()
       const centre = r => r.top + r.height / 2
@@ -1019,7 +1065,6 @@ test('plugin footer rings and their details', async () => {
   const panel = page.getByTestId('sidebar-order-panel')
   await panel.waitFor({ timeout: 3000 })
   await shot(page, 'settings-sidebar-phone')
-  const cdp = await context.newCDPSession(page)
   for (const direction of [-1, 1]) {
     const rect = await panel.locator('[data-sidebar-order="recent"]').getByTestId('sidebar-grip').boundingBox()
     const x = rect.x + rect.width - 16, y = rect.y + rect.height / 2
@@ -1030,7 +1075,6 @@ test('plugin footer rings and their details', async () => {
     const first = direction === -1 ? 'recent' : 'active'
     assert.equal(await panel.getByRole('slider').first().getAttribute('data-sidebar-order'), first)
   }
-  await cdp.detach()
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'detached', timeout: 3000 })
   const recent = page.getByTestId('session-entry').first()
@@ -1041,14 +1085,17 @@ test('plugin footer rings and their details', async () => {
   assert.ok(await recent.isVisible(), 'long press does not open the session')
   shots.push(await shot(page, 'sidebar-hold-recent'))
   await page.keyboard.press('Escape')
-  await usage.locator('button').first().tap()
-  await page.getByTestId('plugin-footer-detail').waitFor({ timeout: 3000 })
-  const box = await page.getByTestId('plugin-footer-detail').evaluate((e) => {
+  await usage.getByRole('button', { name: /^QUOTA:/ }).tap()
+  const detail = page.getByRole('region', { name: 'QUOTA' })
+  await detail.waitFor({ timeout: 3000 })
+  assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
+  const box = await detail.evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
-    return { left: r.left, right: r.right }
+    return r.toJSON()
   })
-  assert.ok(box.left >= 0 && box.right <= 320, 'the details fit the phone screen')
+  assert.ok(box.left >= 0 && box.right <= 320 && box.top >= 24 && box.bottom <= 844 - 30, 'the details fit the phone safe area')
   shots.push(await shot(page, 'sidebar-mobile-usage-detail'))
+  await cdp.detach()
   assert.deepEqual(errors, [])
   console.log('screenshots', ...shots)
   await context.close()
