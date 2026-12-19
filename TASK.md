@@ -91,7 +91,7 @@
 | --- | --- | --- | --- |
 | 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
 | 2 | 已合并 | phase-2/protocol | 3d62a0b |
-| 3 | 第 1 项进行中 | phase-3/parity | — |
+| 3 | 第 1 项已完成，待复核；其余未开始 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
 
@@ -106,7 +106,11 @@
 - 11:02:05 启动顺序验证：每次单独 `. tests/e2e-env.sh` 并检查沙箱 HOME，GOMAXPROCS=4，umask 0022。差分执行 `GORACE=atexit_sleep_ms=0 go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestPiParity$'`；再执行 `go test -count=1 -timeout=600s -v ./internal/daemon`。不跑合并门槛。日志目录 `/tmp/mogu-parity.WVibsZ1t`。
 
 - 11:04:12 普通差分完成，20/20 通过，300 对、600 次路径执行，包计时 127.120 秒，直连累计 54.564 秒、controller 72.376 秒。随后启动同一份代码的竞态差分。非 TASK 改动的 `git diff --binary 4da8ae0 -- . ':!TASK.md' | git hash-object --stdin` 为 e68989105579e39da25643e0fdf2854a2225a884。
-- 11:05:13 补查故障对照：4da8ae0 独立临时工作树无本清单或双路径检查，分别放入上述少一项和多一项的清单，旧 TestFastStartupDefaultAndSharedLevel、TestFastChosenWithoutWriterIsSavedByNextWriter 各次都通过；移走清单，使用相同标题故障 overlay，旧 TestMultiBackendNativeDialogsWire、TestMultiBackendHandoffDialogBeforeAck、TestPiHandoffDialogBeforeAck、TestPiDialogEOFAndTimeoutNeverApprove、TestPiStagedTurnRevokesDialogAndProbesHistory 均通过。只说明这些定向旧用例未拦截。对照使用隔离环境、GOMAXPROCS=2、-count=1，日志 old-{minus,plus,overlay}，临时文件和工作树已移除。
+- 11:07:07 竞态差分完成，20/20 通过，300 对、600 次路径执行，包计时 172.214 秒，直连累计 78.586 秒、controller 92.773 秒。普通和竞态两组均完整执行 15 个场景 × 2 条路径 × 20 轮，退出码 0，没有跳过或豁免。随后启动 daemon 整包普通测试。
+- 11:13 确认首次整包命令中断：daemon.log 最后为 11:07:59 TestMultiBackendPiLateReceipt 的 RUN，无 FAIL、包结论和退出码，进程已不存在；未当作通过或该用例失败。保留日志，在独立沙箱对同一代码同步重跑整包，结果另记为 daemon-sync。11:13:03 开始的 daemon-sync 在执行工具收到取消时中断，日志止于 TestNativeDeleteByOwningPiRoot 的 RUN，没有 FAIL 或退出码，同样不作成功或失败结论。11:14 的 daemon-final 也因工具取消而中断（止于 TestPluginSessionReadsDuringCatalogWrite 的 RUN，未报告失败、无退出码）。11:17:55 恢复任务，保留三份中断记录，另以 daemon-complete 在同一测试代码上补验。
+- 11:20:32 完成整包普通检查（daemon-complete.log、.exit）：515 个顶层用例全部通过，退出码 0，156.669 秒，无跳过或豁免；其中 TestPiParity 直连 2.411 秒、controller 3.333 秒。已核实普通/竞态两组各 600 次路径执行均通过，测试代码与清单在整包补验时未变。三次反证及旧用例对照结果见上述日志目录。文档检查 26 份、909 链接、115 示例、86 协议值；变更 Go 文件 gofmt -l 无输出、git diff --check 通过。
+- 11:20:57 交接：f6d1620 为复核流程与阶段 2 回填，fc50868 取消原最后阶段，40bbef3 为第 1 项测试与清单。本次收尾只改 TASK.md 工作区。主会话截至此记录累计输入/输出/缓存读 2303653/265842/93657391，自 10:31:43 起增量 552228/59894/13053591 token（不含子代理，墙钟约 49 分钟，含等待）。当前只提交到 review/phase-3 供复核，不合并，未执行第 2–6 项或阶段 4、5。没有需要豁免的测试或待决定项。
+- 对照补充（11:05:13）：4da8ae0 独立临时工作树无本清单或双路径检查，分别放入上述少一项和多一项的清单，旧 TestFastStartupDefaultAndSharedLevel、TestFastChosenWithoutWriterIsSavedByNextWriter 各次都通过；移走清单，使用相同标题故障 overlay，旧 TestMultiBackendNativeDialogsWire、TestMultiBackendHandoffDialogBeforeAck、TestPiHandoffDialogBeforeAck、TestPiDialogEOFAndTimeoutNeverApprove、TestPiStagedTurnRevokesDialogAndProbesHistory 均通过。只说明这些定向旧用例未拦截。对照使用隔离环境、GOMAXPROCS=2、-count=1，日志 old-{minus,plus,overlay}，临时文件和工作树已移除。
 
 - 10:52 UTC：按维护者追加指令把总范围改为 1–5，删去原最后阶段正文和进度行，不涉及认证实现（fc50868）。已跑通 15 组、30 个独立路径子测试；测试建立期用空清单运行，实际差异导致失败（不是编译错误）。最初夹具曾误假设主实例新草稿已有 source、审批拒绝原因为 binding_changed、草稿能立刻发布 intents；改为记录原始答复、明确观察草稿与持久化状态。控制消息须与落盘 timestamp 相同，避免夹具造成重复条目。拟继续核查差分稳定性与逐项分类。
 
@@ -200,6 +204,8 @@
 无。
 
 ## 其他问题
+
+- 2026-12-19 11:06 UTC 阶段 3 第 1 项验证期间，另一路工作将 refactor/worker-leaves 合入 main（reflog 11:06:06，3e3f19add67e45a0b2d101712ebeaaf8ee8b54f6），origin/main 于 11:06:14 更新；已对照 git ls-remote。相对起点 4da8ae0 另改 11 个文件，涉及 Worker 投影，与本项 8 个改动路径无重合。不能说 main 自开工以来没变。本工作只保留获准起点上的 review 分支，未更新、回退或合并 main；验证仅属于该分支，不代表新主线或合并结果。后续整合最新主线时应重测，尤其检查 Workers 场景，不沿用此处结果。
 
 - 阶段 2 最终提交环境归因：为保护临时日志而设置的 umask 077 误传给测试，TestPluginStateUnsafe/perms（internal/daemon/plugin/state_test.go:139 “perms”）和 TestDevicesFileFailsClosed（internal/daemon/pairing_test.go:544 “public daemon started”）预设公开 0644 的夹具实际变成 0600，普通、race 均失败。按两侧对照归入基线可复现的环境问题，不是生产回归。分支 3d62a0b 与起点 44955bd 均在 tests/e2e-env.sh 沙箱，执行 umask 077 或默认 0022，然后 GOMAXPROCS=2 go test [-race] -count=20 -timeout=600s ./internal/daemon/plugin -run '^TestPluginStateUnsafe$' 和 ./internal/daemon -run '^TestDevicesFileFailsClosed$'。077 下每一项每一侧普通和 race 都失败 20/20，0022 下都失败 0/20。只恢复测试进程原有环境，不修改凭据或文件权限规则。
 
