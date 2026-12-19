@@ -91,13 +91,19 @@
 | --- | --- | --- | --- |
 | 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
 | 2 | 已合并 | phase-2/protocol | 3d62a0b |
-| 3 | 第 1 项已发布；第 2 项提交复核，验收见下 | phase-3/parity | — |
+| 3 | 第 2 项实现可供复核；完整验收未通过 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
 
 ## 当前阶段
 
-### 当前授权：第 2 项标准事件（2026-12-19，UTC）
+### 第 2 项标准事件：仅供复核，完整验收未通过（2026-12-19，UTC）
+
+- 15:10:30 恢复授权仅限提交交接测试修正和工作区记录，将未折叠历史快进发布到 `origin/review/phase-3`。受限修正已通过定向验证：普通与竞态各 20/20，身份发布延迟 75 ms 时 3/3 通过，错误来源及错误正文均被检出。
+- 已完成的三轮完整门槛及各用例失败次数全部保留，不重置计数，未运行第四轮。Web 末行跟随故障和此前的连接/订阅计数异常分开记录，均未解决、未豁免。阶段 3 未验收通过，未合并；发布后停止，进一步实施、验收均须另行授权。
+- 清单仍有 58 行 / 214 处差异。明确保留归于第 2 项的 12 行 / 42 处：创建与身份绑定 5 行 / 33 处，followUp 准入及关联审批 6 行 / 8 处，原生诊断保护 1 行 / 1 处。本次未改动差异表。
+
+#### 第 2 项实施范围与起点
 
 - 第 1 项已发布 f1eb661，编排者核验后授权从该点继续第 2 项及第 6 项相关清单维护，不合并/变基 main，不实施第 3–5 项；仅允许正常快进推送 review/phase-3。未解决项保留原值与分类并列证据。基准 128 行/442 处，其中第 2 项 82 行/259 处。
 - 11:30:07 恢复，主会话输入/输出/缓存读 2356295/268379/94263481。保守扣除首段全部墙钟 49 分 36 秒（10:31:43–11:21:19），剩余 5:10:24，本段无新增等待时最迟 16:40:31 停。沙箱日志 /tmp/mogu-event.FPo3GE5b；main 与远端 main 为 3e3f19a，远端 review/phase-3 为 f1eb661。
@@ -235,9 +241,35 @@
 
 ## 待我决定
 
-无。
+**2026-12-19 14:46:58 UTC，阶段 3 第 2 项，触发固定区停止条件 3.b。** `web/e2e/codex-live.spec.mjs` 的 `Codex stays live after event burst` 在三个完整门槛均失败。头两次是 :100 订阅 6 对 2，第三次是 :82 未跟随 progress 2199。断言不同，但用例相同；即使起点也复现过末行问题，仍须停止。不继续归因、修复、运行门槛或发布。未合并，未推送。待复核本地 phase-3/parity，HEAD 5419ee7dc7fa34ff4b8d32d28fcf8e99353d4e72，tree 4c10c720b1badfbe6ec394fde61b6dd467f1d692，远端复核分支仍为 f1eb661，main 未移动。
+
+- 最终候选差分：14:38:32–14:43:22，在独立 tests/e2e-env.sh 沙箱 GOMAXPROCS=4、GORACE=atexit_sleep_ms=0 下执行 `go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestPiParity$'`。final3-normal 普通 20/20（113.190 s，直连 47.672、对端 65.407），final3-race 竞态 20/20（176.270 s，直连 78.093、对端 97.420）；每种各 300 对、600 次路径执行，均退出 0。格式与候选 diff 检查通过。
+- 完整门槛 3：14:43:27–14:46:58，`MOGU_CPUS=8 make verify` 退出 2，/tmp/mogu-verify-zl1navl8，外层 gates3 及差分日志在 /tmp/mogu-event.FPo3GE5b。文档 26/909/115/86、Web 61 文件 984/984、Go 竞态 50 执行单元通过。浏览器 MOGU_CPUS=2，107/108，退出 1；long output、large tools 此轮通过。Go 普通退出 2，唯一失败 TestCodexToPiSystemSettingsWire（transfer_pi_wire_test.go:26，目标会话属性和两条交接内容的组合断言，日志仅打印条目），新故障尚未归因，未豁免。上轮 TestRoutedPiFork 已通过。未改 Web 或 Codex 测试。
+- 决策选项：① 保持暂停，在本地先复核候选和失败日志，不耗剩余实施预算但不交付复核分支。② 明确授权越过本次 3.b 停止点，限于上述两例先诊断再决定修复和重新验收；有额外耗时和触及第 2 项以外代码的风险，不改变断言、超时或其他门槛，未通过不发布。③ 分开处理基线滚动问题和本分支转接失败，需明确后续责任和恢复条件，当前仍不发布。
+- 14:47:09 UTC 停下记录时，本段约 3:17:02，计入第一段后约 4:06:38，六小时预算剩约 1:53:22（不计后续确认等待）；主会话输入/输出/缓存读 3163739/328847/116006608，本段增加 807444/60468/21743127，不含 Worker。
+
+### 受限恢复：仅修正交接用例，完成后继续暂停（2026-12-19 UTC）
+
+- 维护者先授权 14:50:43–14:58:15 只诊断两例，后于 15:03:40 恢复时仅授权修正 `TestCodexToPiSystemSettingsWire` 和定向验证。上方停点记录及三轮完整门槛的原始结果、失败次数不变；未运行第四轮，Web 未豁免，复核分支未发布。下一次完整门槛及发布均须另行授权。
+- 第三轮普通 Go 故障：5419ee7 与阶段起点 4da8ae0 原用例在普通/竞态各 20 次均通过；隔离副本在已结算草稿查询完成至投回 actor 之间暂扣 75 ms，两版各 3/3 复现。只有首次快照的 Source 条件为假，稍后同一目标变为 available、Source=pi，正文和权限未变。原门槛仅打印条目，未记录当时 Source。诊断证据见 /tmp/mogu-event.FPo3GE5b/diag3-transfer-*。
+- completed 不保证首次快照已经发布身份。仅修改 internal/daemon/transfer_pi_wire_test.go 中该测试：在原 3 秒内等 available 和至少两条消息，随后对同一快照核对目标 LogicalID、Source、ReadOnly、恰好两条、角色和内容。后续提交使用该快照的 SelectionVersion。保留原目标约束、重启后四条及内容、两次输入各一次检查。用具体不匹配项和非敏感元数据代替输出整份回执或正文。未改生产、投递、历史、超时或重试。
+- 定向验证：每次独立 `. tests/e2e-env.sh` 并校验沙箱 HOME，GOPROXY=off、GOMAXPROCS=4、GORACE=atexit_sleep_ms=0，`go test [-race] -count=N -timeout=600s -v ./internal/daemon -run '^TestCodexToPiSystemSettingsWire$'`。15:04:11–15:06:07，日志 /tmp/mogu-phase3-transfer.hQWW0V1A/，各前缀含 .cmd、.log、.exit、.start、.end。下表为 Go 包耗时及命令墙钟（秒），负控仅在临时 git archive 中执行，未入库。
+
+| 前缀 | N | 结果 | 退出码 | 包 / 墙钟 |
+| --- | ---: | --- | ---: | ---: |
+| delay-before | 3 | 旧测试，同一 75 ms 延迟，3 次均在原 :26 失败 | 1 | 0.851 / 4.913 |
+| delay-after | 3 | 新测试，同一延迟，3/3 通过 | 0 | 1.266 / 5.023 |
+| wrong-source | 1 | 单独篡改已确认快照来源为 wrong-instance，命中来源断言 | 1 | 0.234 / 4.441 |
+| wrong-body | 1 | 单独篡改已确认快照助手正文，命中正文断言 | 1 | 0.234 / 4.000 |
+| normal | 20 | 无注入，20/20 | 0 | 7.007 / 8.551 |
+| race | 20 | 无注入，-race 20/20 | 0 | 10.615 / 13.791 |
+
+15:07:05 UTC，gofmt、git diff --check、固定区逐字核对及 `python3 tests/check-docs.py` 通过（docs.exit=0）。按前次 4:06:38 加诊断 0:07:32、本次 0:03:25，累计 4:17:35，剩约 1:42:25，不计确认等待。主会话输入/输出/缓存读 3206183/343062/119852506（不含 Worker）。
 
 ## 其他问题
+
+- **Web 独立问题：重连后失去末行跟随（未解决、未豁免）。** 第三轮 `codex-live.spec.mjs:82` 的 event burst 未跟随 progress 2199。诊断时使用 `MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/codex-live.spec.mjs`，4da8ae0 与 5419ee7 各 5 轮均在第 5 轮失败（各 1/5），另两例均 0/5。证据 /tmp/mogu-event.FPo3GE5b/diag3-browser-*。临时副本只读观测另跑各 4 次，起点 0/4、候选 1/4；diag3-scroll-5419ee7-4.log:253–318 显示重连替换快照时距底 28px，不满足 TranscriptView.vue:422 的 <24px，following 由 true 变为 false。末行已渲染，最终 top 约 2055px，视口底部 802px。未确定临时高度差的具体来源。交由独立任务处理，未修改 Web 或夹具。
+- **另案：连接和订阅计数异常。** 第一、二轮的 :102、:100 是计数断言，不是上述视口检查；双侧单文件复测未重现相同计数，详细结果见下。无证据证明与滚动问题同源，未解决、未豁免。
 
 - 第 2 项候选 7652095：final2 普通 20/20（115.755 s）、竞态 20/20（176.212 s）。完整门槛 2，14:28:53–14:32:26，`MOGU_CPUS=8 make verify` 退出 2，/tmp/mogu-verify-rlolrrx7；竞态 50 个执行单元、文档、Web 单测通过。上轮 Go 故障全部通过，普通测试本轮仅 TestRoutedPiFork :148 报 identity_pending，浏览器 105/108。
   - fork2-*：7652095 与 4da8ae0 各单跑 `go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestRoutedPiFork$'`，两端两组均失败 0/20。按回归处理。操作完成和出现用户消息并不证明分叉所需身份已确认。隔离副本将首次提示后的 get_entries 应答异步暂扣 500 ms，forkfix2-red2 复现 identity_pending，原 8 秒预算内追加公开 availability=available 前提后 forkfix2-green2 通过；未改协议、生产、超时或重试，两个 fork 测试普通/竞态回验通过。
