@@ -338,10 +338,10 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
     forgetDeleted(target)
     deleted++
   }
-  if (generation !== connection.generation) return
+  if (generation !== connection.generation) return false
   if (deleted === targets.length) {
     toast('success', t(`Deleted ${deleted} archived sessions.`, `已删除 ${deleted} 个归档会话。`))
-    return
+    return true
   }
   const pending = targets.length - deleted - skipped - refused - partial - unknown
   const counts = [t(`Confirmed deletion of ${deleted} of ${targets.length} archived sessions`, `共 ${targets.length} 个归档会话，已确认删除 ${deleted} 个`)]
@@ -354,6 +354,7 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
     hint ||= t('Check the daemon connection and archive support.', '请检查 daemon 连接及归档支持。')
   }
   toast('warning', counts.join(t('; ', '；')) + t('. ', '。') + hint)
+  return false
 }
 
 export function openResume(): void {

@@ -69,7 +69,7 @@ type Preferences struct {
 		SidebarPosition, LinkClick, MessageStyle                    preferenceValue[*string]
 		TerminalMode                                                preferenceValue[*string]
 		TerminalWidth, TerminalHeight                               preferenceValue[*int]
-		HiddenPluginMeters, HiddenPluginSidebar                     preferenceValue[[]string]
+		HiddenPluginSidebar                                         preferenceValue[[]string]
 		DaemonFollowAtStartup                                       preferenceValue[[]string]
 		Dashboard, DashboardWelcome, DaemonBookmarks, DaemonAliases json.RawMessage
 	}

@@ -234,7 +234,7 @@ func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer) te
 	if key != old {
 		m.stopWatch(key)
 		// --session and --continue were for the daemon the client started on.
-		m.opts.LogicalID, m.opts.Continue = "", false
+		m.opts.File, m.opts.Continue = "", false
 		if s := m.parked[key]; s != nil {
 			delete(m.parked, key)
 			m.loadScope(s)

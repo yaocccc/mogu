@@ -270,14 +270,17 @@ func (m *Model) releasePrevious(t *tab) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionUnsubscribe, session: old}, proto.SessionRef{Session: old})
 }
 
+// Only --session and a new direct Pi fork import a file. Keep the path
+// even on failure: this tab is not an empty draft and must not start a session.
+func (m *Model) importFile(t *tab, file string) tea.Cmd {
+	t.file, t.explicit, t.opening = file, true, true
+	t.order = m.newOrder()
+	m.resetView(t)
+	return tea.Batch(m.activate(t), m.call(request{method: proto.MethodSessionOpen, tab: t.id, file: file}, proto.SessionOpenParams{File: file}))
+}
+
 // Reopen by durable identity, never by a saved file path or native ID.
 func (m *Model) reopen(t *tab) tea.Cmd {
-	if !t.opening && t.session == "" && t.logicalID == "" && t.file != "" {
-		// On restart a handle-only session becomes a draft, even if its
-		// snapshot included a display path.
-		t.file = ""
-		m.resetView(t)
-	}
 	return m.reopenFor(t, "")
 }
 

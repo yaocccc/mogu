@@ -253,6 +253,33 @@ func TestLogicalRecentIgnoresStaleHandle(t *testing.T) {
 	require.That(t, m.cur != other && m.cur.ready && m.cur.session == "stable" && m.cur.logicalID == "stable")
 }
 
+func TestStartupSessionImportsFileOnce(t *testing.T) {
+	m, d := modelFixture(t)
+	const path = "/sessions/selected.jsonl"
+	m.opts.File = path
+	draft := m.cur
+	draft.editor.SetValue("keep my draft")
+	info := proto.SessionInfo{Session: "handle", LogicalID: "stable", File: path, Cwd: "/project", Phase: proto.PhaseCold}
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: info}, nil))
+	drain(t, m, m.bootstrap())
+	var first proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &first)
+	require.That(t, first.File == path && first.LogicalID == "", first)
+	require.That(t, !m.startup && m.cur != draft && m.cur.ready && m.cur.session == info.Session && m.cur.logicalID == info.LogicalID && m.cur.file == path)
+	require.That(t, draft.draftOnly() && draft.editor.Value() == "keep my draft")
+	drain(t, m, m.lost(m.cur))
+	var reopened proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &reopened)
+	require.That(t, reopened.LogicalID == info.LogicalID && reopened.File == "" && m.cur.ready, reopened)
+	// Failure to reopen the logical session must not retry the original path.
+	d.on(proto.MethodSessionOpen, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+	drain(t, m, m.lost(m.cur))
+	var unavailable proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &unavailable)
+	require.That(t, unavailable.LogicalID == info.LogicalID && unavailable.File == "" && !m.cur.ready && !m.cur.draftOnly(), unavailable)
+	noQueuedRequest(t, d)
+}
+
 func TestFileAloneDoesNotReopenSession(t *testing.T) {
 	m, d := modelFixture(t)
 	const file = "/sessions/handle.jsonl"

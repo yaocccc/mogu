@@ -92,6 +92,8 @@ export interface Tab {
   session: string
   /** Session file; empty until the session is saved. */
   file: string
+  /** Only an explicit file selection can retry its first open by path. Never persisted. */
+  importingFile?: boolean
   cwd: string
   phase: TabPhase
   /** Latest snapshot (immutable, not deeply reactive). */
@@ -171,8 +173,12 @@ export function isBusy(tab: Tab | null | undefined): boolean {
   return !!m && (m.busy || m.compacting)
 }
 
+function canOpen(tab: Tab): boolean {
+  return !!tab.logicalId || !!tab.importingFile
+}
+
 export function isDraft(tab: Tab | null | undefined): boolean {
-  return !!tab && !tab.session && !identity(tab) && !tab.summary
+  return !!tab && !tab.session && !canOpen(tab) && !tab.summary
 }
 
 /** A tab without any message: drafts and empty sessions (shows the Dashboard). */
@@ -219,7 +225,7 @@ async function refreshTabTitles(current: () => boolean) {
       const result = await call(Methods.SessionsList, { logicalIds, indexed: true })
       if (!current()) return
       if (!Array.isArray(result.sessions)) continue
-      // Older daemons may ignore logicalIds and return an ordinary history page.
+      // Only a complete, correctly scoped result can establish that a row is gone.
       const complete = !result.next && result.sessions.every(s => s.logicalId && logicalIds.includes(s.logicalId))
       const rows = new Map(result.sessions.map(s => [s.logicalId, s]))
       for (const id of logicalIds) {
@@ -395,11 +401,12 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   if (!target.session && !target.logicalId && !target.file) return null
   const tab = addTab({
     logicalId: target.logicalId, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
+    importingFile: !target.session && !target.logicalId,
   }, takeSaved(stash.drafts, identity(target)))
   if (background) follow(tab)
   else activate(tab.id)
   if (tab.session) void resubscribe(tab)
-  else void reopen(tab, undefined, target.logicalId ? undefined : target.file)
+  else void reopen(tab)
   return tab
 }
 
@@ -437,7 +444,7 @@ function replaceRow(other: Tab, tab: Tab) {
   removeTab(other.id)
 }
 
-/** wake reloads a parked view by logical ID. */
+/** wake resumes a parked view, including an interrupted first import. */
 function wake(tab: Tab): void {
   if (tab.summary) {
     dismissedWork.delete(workKey(tab.summary))
@@ -447,7 +454,7 @@ function wake(tab: Tab): void {
     void resubscribe(tab)
     return
   }
-  if (!identity(tab)) return
+  if (!canOpen(tab)) return
   tab.phase = 'opening'
   if (isOpen()) void reopen(tab)
 }
@@ -591,7 +598,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   for (const tab of activeTabs.value) {
     const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
     const meta = tabMeta(tab)
-    if (isDraft(tab) || meta?.hidden || live?.hidden) continue
+    if (isDraft(tab) || tab.importingFile || meta?.hidden || live?.hidden) continue
     const row = {
       logicalId: tab.logicalId, session: tab.summary?.session || tab.session, file: meta?.file || tab.file,
       at: tabTime(tab), live: !identity(tab) ? live ?? tab.summary : undefined,
@@ -825,9 +832,8 @@ export async function resubscribe(tab: Tab): Promise<void> {
   }
 }
 
-async function reopen(tab: Tab, recoveringCreation?: string, forkFile?: string): Promise<void> {
-  // Only a new Pi fork needs a file on first open. Recovery always uses logicalId.
-  if ((!tab.logicalId && !forkFile) || !isOpen()) return
+async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
+  if (!canOpen(tab) || !isOpen() || getTab(tab.id) !== tab) return
   const key = identity(tab)
   const r = rt(tab)
   const token = ++r.openToken
@@ -835,7 +841,7 @@ async function reopen(tab: Tab, recoveringCreation?: string, forkFile?: string):
   tab.phase = 'opening'
   tab.session = ''
   try {
-    const v = await call(Methods.SessionOpen, forkFile ? { file: forkFile } : { logicalId: tab.logicalId })
+    const v = await call(Methods.SessionOpen, tab.logicalId ? { logicalId: tab.logicalId } : { file: tab.file })
     if (!v.session.logicalId || (tab.logicalId && v.session.logicalId !== tab.logicalId)) throw new Error('logical identity mismatch')
     const cur = getTab(tab.id)
     if (!cur || r.openToken !== token || identity(cur) !== key || cur.session) return
@@ -860,9 +866,9 @@ async function reopen(tab: Tab, recoveringCreation?: string, forkFile?: string):
       return
     }
     cur.session = handle
-    cur.logicalId = v.session.logicalId || cur.logicalId
-    cur.at = activity(v.session) || cur.at
     cur.logicalId = v.session.logicalId
+    cur.importingFile = false
+    cur.at = activity(v.session) || cur.at
     cur.file = v.session.file || ''
     if (v.session.cwd) cur.cwd = v.session.cwd
     await resubscribe(cur)
@@ -1016,7 +1022,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (!tab.session && tab.creationId && !tab.creationReleased && !tab.receipt) {
     return refuse(t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
   }
-  if (!tab.session && identity(tab)) return refuse(t('Opening the session, please wait', '正在打开会话，请稍候'))
+  if (!tab.session && canOpen(tab)) return refuse(t('Opening the session, please wait', '正在打开会话，请稍候'))
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tabMeta(tab)
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
@@ -1286,7 +1292,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
   return e.code === Codes.Unavailable && (knownReason || [
     'binding_closing','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
-    'history_unavailable','history_checkpoint_unverified','negotiation_required','not_primary_pi','unverified_identity','cwd_changed',
+    'history_unavailable','history_checkpoint_unverified','not_primary_pi','unverified_identity','cwd_changed',
   ].includes(e.reason))
 }
 
@@ -1602,7 +1608,7 @@ export const installSessionStore = once(() => {
   // A handle may acquire its stable ID in a snapshot or a creation reply.
   watch(() => activeTabs.value.map(tab => tab.snapshot?.meta.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
 
-  // Wait for negotiated handles and restored drafts. Follow later transitions
+  // Wait for the initial live handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
   watch(() => daemon.info && initialLive.value && daemon.live, (list) => {
     if (!list || !isOpen() || !cache) return
@@ -1680,15 +1686,14 @@ export const installSessionStore = once(() => {
     for (const tab of [...sessions.tabs]) {
       const viewed = tab.id === sessions.activeId
       if (tab.receipt) void queryReceipt(tab)
-      if (viewed && tab.logicalId) { void reopen(tab); continue }
+      if (viewed && canOpen(tab)) { void reopen(tab); continue }
       if (tab.phase === 'parked' && !tab.session) continue
       if (tab.session && !restarted) {
         void resubscribe(tab)
       } else if (tab.session && !identity(tab)) {
         if (tab.draft.trim() || tab.pending) gone++
         lost(tab, true)
-
-      } else if (identity(tab)) {
+      } else if (canOpen(tab)) {
         release(tab, true)
       }
     }

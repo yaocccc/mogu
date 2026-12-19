@@ -150,6 +150,45 @@ export class Wire {
   }
 }
 
+// A second client of the sandbox daemon, for driving the session directly.
+export class RoutedWire extends Wire {
+  async connect() {
+    await super.connect((f) => {
+      if (f.event === 'session.operationChanged' && f.data.state === 'completed')
+        this.onCompleted?.(f.data.operationId)
+    })
+  }
+  async bind(session) {
+    const { meta } = await this.call('session.subscribe', { session, maxBytes: 64 * 1024, toolDisplay: true })
+    assert.ok(meta.logicalId && meta.selectedRoute, 'browser writer has no selected logical route')
+    this.target = { session, routeId: meta.selectedRoute, expectedSelectionVersion: meta.selectionVersion ?? 0 }
+  }
+  async submit(text, images) {
+    const operationId = crypto.randomUUID()
+    const op = await this.call('session.submit', { ...this.target, operationId, intent: 'next', text, images })
+    assert.equal(op.operationId, operationId)
+    // Don't fill the bounded next queue: a native ACK is not a terminal event.
+    const deadline = Date.now() + 10000
+    for (;;) {
+      const saved = await this.call('operations.get', { operationId })
+      assert.ok(['registered','queued','send_attempting','accepted','completed'].includes(saved.state), saved.state)
+      if (saved.state === 'completed') return
+      assert.ok(Date.now() < deadline, 'timed out: settlement of ' + operationId)
+      // Wake the serial sender as soon as the event arrives. Always check the
+      // receipt and keep polling if the event raced the previous query.
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 50)
+        this.onCompleted = id => {
+          if (id !== operationId) return
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      this.onCompleted = undefined
+    }
+  }
+}
+
 /**
  * control calls the daemon's host-only pairing control on its private Unix
  * socket (what `mogud --pair` does on the daemon host).

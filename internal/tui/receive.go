@@ -413,9 +413,13 @@ const maxBackground = 8
 
 func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.requestGit(), m.requestPreview(m.opts.Cwd)}
-	if m.startup && m.opts.LogicalID != "" {
+	if m.startup && m.opts.File != "" {
 		m.startup = false
-		cmds = append(cmds, m.openRecent(recentTarget{logicalID: m.opts.LogicalID, cwd: m.opts.Cwd}))
+		t := m.cur
+		if !t.empty() {
+			t = m.addTab(m.opts.Cwd)
+		}
+		cmds = append(cmds, m.importFile(t, m.opts.File))
 	}
 	return tea.Batch(cmds...)
 }

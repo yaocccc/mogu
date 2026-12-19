@@ -136,7 +136,7 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 	}
 	switch {
 	case fresh && app == 0 && version == 0:
-		if err := s.createSchema(ctx, version); err != nil {
+		if err := s.createSchema(ctx, path, version); err != nil {
 			return err
 		}
 	case app != appID:
@@ -207,7 +207,7 @@ func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (ret
 	if version < 1 || version >= schemaVersion {
 		return errors.New("backup saved; unknown format, cannot safely rebuild from native history")
 	}
-	return s.createSchema(ctx, version)
+	return s.createSchema(ctx, path, version)
 }
 
 func (s *Store) checkpoint(ctx context.Context) error {
@@ -221,13 +221,13 @@ func (s *Store) checkpoint(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) createSchema(ctx context.Context, version int) error {
+func (s *Store) createSchema(ctx context.Context, path string, version int) error {
 	return s.write(ctx, func(tx *writeTx) error {
 		if readOne(tx, scalar[int], `PRAGMA user_version`) != version {
 			return errors.New("index changed during open")
 		}
 		if version != 0 {
-			if err := tx.dropEmptyIndex(version); err != nil {
+			if err := tx.dropEmptyIndex(path, version); err != nil {
 				return err
 			}
 		}
@@ -252,13 +252,14 @@ func (s *Store) createSchema(ctx context.Context, version int) error {
 // Even a discovered session has a random logical ID. Native history cannot
 // recover that ID, aliases, root pins or receipts. Require every data table
 // to be empty; don't try to enumerate the kinds of irreplaceable rows.
-func (tx *writeTx) dropEmptyIndex(version int) error {
+func (tx *writeTx) dropEmptyIndex(path string, version int) error {
 	tables, empty, err := indexTables(tx.ctx, tx.raw, version)
 	if err != nil {
 		return err
 	}
 	if !empty {
-		return errors.New("backup saved; index has data not recoverable from native history; refusing to rebuild; run mogud --reset-index to discard it")
+		stateDir := filepath.Dir(filepath.Dir(path))
+		return fmt.Errorf("backup saved; index has data not recoverable from native history; refusing to rebuild; run mogud --reset-index --state-dir '%s' to discard it", strings.ReplaceAll(stateDir, "'", `'\''`))
 	}
 	for _, name := range tables {
 		tx.exec(`DROP TABLE "` + name + `"`)

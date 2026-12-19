@@ -17,7 +17,7 @@ import (
 )
 
 func TestResetIndex(t *testing.T) {
-	state := filepath.Join(t.TempDir(), "state")
+	state := filepath.Join(t.TempDir(), "custom state")
 	index, err := catalog.Open(state)
 	require.NoError(t, err)
 	require.NoError(t, index.Close())
@@ -48,7 +48,7 @@ func TestResetIndex(t *testing.T) {
 		return run(ctx, []string{"--state-dir", state, "--listen", "127.0.0.1:0", "--auto-backends=false", "--no-plan-usage"}, io.Discard, io.Discard)
 	}
 	err = start()
-	require.That(t, err != nil && strings.Contains(err.Error(), "mogud --reset-index"), err)
+	require.That(t, err != nil && strings.Contains(err.Error(), "mogud --reset-index --state-dir '"+state+"'"), err)
 	require.That(t, len(backups()) == 1, backups())
 	first := backups()[0]
 	reset := func(input string) (string, error) {

@@ -267,7 +267,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
   assert.deepEqual([...unexpected, ...desktop.errors, ...phone.errors], [])
 })
 
-test('plugin meters are card blocks: click or tap for details, plain text without pluginBlocksV1', { timeout: 30000 }, async t => {
+test('plugin meters are interactive card blocks on desktop and phone', { timeout: 30000 }, async t => {
   const id = 'meterDemo'
   const literal = '<svg onload="window.meterRan=1"></svg>**raw**'
   await writeFile(join(process.env.MOGU_STATE_DIR, 'plugins', id + '.lua'), `return {id="${id}", description="Build capacity", onLoad=function(m)
@@ -293,24 +293,14 @@ test('plugin meters are card blocks: click or tap for details, plain text withou
   const dashboard = page => page.getByTestId('widget-card:meterDemo.capacity')
   const sidebar = page => page.locator('[data-id="meterDemo.capacity"]')
   const inspect = card => card.getByRole('button', { name: 'Inspect workers', exact: true })
-  const open = async (mobile, legacy = false) => {
+  const open = async mobile => {
     const client = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
       isMobile: mobile, hasTouch: mobile,
-      routeRPC() {
-        let info
-        return {
-          request(f) {
-            if (f.method === 'daemon.info') info = f.id
-            if (f.method.startsWith('usage.') || f.method === 'plugins.act') calls.push(f.method)
-          },
-          response(f) {
-            if (!legacy || f.id !== info || !f.result) return
-            // Keep the real card text and blocks. No advertised capability means no controls.
-            f.result.features = f.result.features.filter(v => !['pluginBlocksV1', 'usageSettingsV1'].includes(v))
-            return f
-          },
-        }
-      },
+      routeRPC: () => ({
+        request(f) {
+          if (f.method.startsWith('usage.') || f.method === 'plugins.act') calls.push(f.method)
+        },
+      }),
     })
     t.after(() => client.context.close())
     client.page.setDefaultTimeout(6000)
@@ -347,18 +337,21 @@ test('plugin meters are card blocks: click or tap for details, plain text withou
     assert.deepEqual(errors, [])
   }
 
-  const { page, errors } = await open(false, true)
+  const { page, errors } = await open(false)
   for (const card of [dashboard(page), sidebar(page)]) {
-    await card.getByText(/Workers: 42%/).waitFor()
+    await inspect(card).getByText('42%', { exact: true }).waitFor()
+    assert.equal(await inspect(card).getByRole('meter', { name: 'Workers' }).getAttribute('aria-valuenow'), '42')
     assert.ok((await card.innerText()).includes(literal))
     assert.match(await card.innerText(), /Warm <v2>/)
-    assert.equal(await card.locator('button, [role="meter"], code, svg[onload]').count(), 0)
+    assert.equal(await card.locator('code').innerText(), '<v2>')
+    assert.equal(await card.locator('svg[onload]').count(), 0)
   }
   await send(page, '/setting')
   await page.getByTestId('settings-tab-usage').click()
-  assert.match(await page.getByTestId('settings-usage').innerText(), /Plugins/)
+  await page.getByTestId('settings-usage').locator('[data-usage-unavailable]').filter({ hasText: '--no-plan-usage' }).waitFor()
+  assert.ok(await page.locator('[data-usage-toggle]').isDisabled())
   await closeSettings(page)
-  assert.deepEqual(calls, ['plugins.act', 'plugins.act'])
+  assert.deepEqual(calls, ['plugins.act', 'plugins.act', 'usage.settings'])
   assert.deepEqual(errors, [])
 })
 
@@ -497,7 +490,7 @@ test('Todo on a slow link sends exactly one check, reopen and delete across desk
     assert.equal(calls.length, expected)
     const { actionId, ...request } = calls.at(-1)
     assert.ok(typeof actionId === 'string' && actionId && !['complete', 'reopen', 'remove'].includes(actionId))
-    assert.deepEqual(request, { mobile: client === phone, cardId: 'todo.tasks', blocks: true })
+    assert.deepEqual(request, { mobile: client === phone, cardId: 'todo.tasks' })
   }
   await once(desktop, 'complete', 1)
   await once(phone, 'reopen', 2)
@@ -513,7 +506,7 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
     onSocket: ws => ws.on('framesent', ({ payload }) => {
       const { method, params } = JSON.parse(payload)
       if (method === 'plugins.run') sends.push([method, params.name, params.args])
-      else if (method === 'session.submit' || method === 'session.prompt') sends.push([method])
+      else if (method === 'session.submit') sends.push([method])
     }),
   })
   t.after(() => context.close())

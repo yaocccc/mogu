@@ -37,7 +37,6 @@ var dashboardDefaults = [...]struct{ id, name string }{
 const (
 	CardPrefix    = "card:"
 	MeterPrefix   = "meter:"
-	legacyMeters  = "plugin-meters"
 	QuotaPluginID = "quota"
 )
 
@@ -61,7 +60,7 @@ func (l DashboardLayout) Normalized() DashboardLayout {
 	out := make(DashboardLayout, 0, len(dashboardDefaults))
 	seen := make(map[string]bool, len(dashboardDefaults))
 	for _, widget := range l {
-		if !seen[widget.ID] && (DashboardWidgetName(widget.ID) != "" || IsPluginWidget(widget.ID) || widget.ID == legacyMeters) {
+		if !seen[widget.ID] && (DashboardWidgetName(widget.ID) != "" || IsPluginWidget(widget.ID)) {
 			out = append(out, widget)
 			seen[widget.ID] = true
 		}
@@ -75,52 +74,31 @@ func (l DashboardLayout) Normalized() DashboardLayout {
 }
 
 // WithPlugins adds new registrations without dropping saved positions for
-// currently unloaded plugins or other daemons. An old aggregate preference
-// seeds the individual meters once. It is never a selectable widget.
+// currently unloaded plugins or other daemons.
 func (l DashboardLayout) WithPlugins(ids []string) DashboardLayout {
-	return l.withPlugins(ids, false)
-}
-
-func (l DashboardLayout) withPlugins(ids []string, importingHidden bool) DashboardLayout {
 	out := l.Normalized()
 	if len(ids) == 0 {
 		return out
 	}
 	seen := make(map[string]bool, len(out))
-	pos, legacy := len(out), -1
+	pos := len(out)
 	for i, w := range out {
 		seen[w.ID] = true
-		switch w.ID {
-		case "keyboard-shortcuts":
+		if w.ID == "keyboard-shortcuts" {
 			pos = i
-		case legacyMeters:
-			legacy = i
 		}
 	}
 	var meters DashboardLayout
-	hasMeter := false
 	for _, id := range ids {
-		if !IsPluginWidget(id) {
-			continue
-		}
-		meter := strings.HasPrefix(id, MeterPrefix)
-		hasMeter = hasMeter || meter
-		if seen[id] {
+		if !IsPluginWidget(id) || seen[id] {
 			continue
 		}
 		seen[id] = true
-		if meter {
-			meters = append(meters, DashboardWidget{ID: id, Hidden: importingHidden || legacy >= 0 && out[legacy].Hidden})
+		if strings.HasPrefix(id, MeterPrefix) {
+			meters = append(meters, DashboardWidget{ID: id})
 		} else {
 			out = append(out, DashboardWidget{ID: id})
 		}
-	}
-	if importingHidden && legacy >= 0 {
-		// Leave the slot for the other meters until registrations arrive.
-		return slices.Insert(out, legacy, meters...)
-	}
-	if hasMeter && legacy >= 0 {
-		return slices.Replace(out, legacy, legacy+1, meters...)
 	}
 	return slices.Insert(out, pos, meters...)
 }
@@ -131,16 +109,12 @@ func (l DashboardLayout) Enabled(id string) bool {
 	if DashboardWidgetName(id) == "" && !IsPluginWidget(id) {
 		return false
 	}
-	enabled := true
 	for _, widget := range l {
 		if widget.ID == id {
 			return !widget.Hidden
 		}
-		if widget.ID == legacyMeters && strings.HasPrefix(id, MeterPrefix) {
-			enabled = !widget.Hidden
-		}
 	}
-	return enabled
+	return true
 }
 
 // DashboardPrefs reads the layout and the welcome message from tui.json. A
@@ -156,26 +130,19 @@ func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
 	if err != nil {
 		welcome = nil
 	}
-	// A saved individual entry takes precedence over legacy hidden IDs.
-	var hidden []string
-	if a.raw.HiddenPluginMeters.err == nil {
-		for _, id := range a.raw.HiddenPluginMeters.value {
-			hidden = append(hidden, MeterPrefix+id)
-		}
-	}
-	return layout.withPlugins(hidden, true), welcome
+	return layout.Normalized(), welcome
 }
 
 // SaveDashboardPrefs commits both draft preferences in one file replacement.
 // A nil welcome keeps the language-dependent default rather than its translation.
 func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
-	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome, "hiddenPluginMeters": nil})
+	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome})
 }
 
 // SaveDashboardLayout records the layout in tui.json, preserving every other
 // preference. Pass nil to restore the default order with all widgets on.
 func SaveDashboardLayout(layout DashboardLayout) error {
-	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "hiddenPluginMeters": nil})
+	return savePref("dashboard", layout.Normalized())
 }
 
 // HiddenPluginSidebar holds qualified sidebar card IDs for this client.

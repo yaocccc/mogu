@@ -40,8 +40,8 @@ import (
 )
 
 type Options struct {
-	Cwd, LogicalID string
-	Continue       bool
+	Cwd, File string
+	Continue  bool
 	// Theme.Language is the UI language (config.LoadLanguage); an unset or
 	// invalid value means English.
 	Theme     config.Theme

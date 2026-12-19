@@ -253,8 +253,15 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	var cmds []tea.Cmd
 	lostDrafts := false
 	for _, t := range m.tabs {
+		if restarted && t.session != "" && t.logicalID == "" {
+			// Only a lost handle, not a pending or failed file import, becomes a draft.
+			lostDrafts = true
+			if t.file != "" {
+				t.file = ""
+				m.resetView(t)
+			}
+		}
 		if restarted || t.logicalID != "" {
-			lostDrafts = lostDrafts || restarted && t.session != "" && t.logicalID == ""
 			t.session, t.ready = "", false
 		}
 		cmds = append(cmds, m.attachTab(t), m.queryOperations(t, false))

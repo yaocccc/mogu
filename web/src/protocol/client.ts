@@ -157,8 +157,7 @@ export class MoguClient {
   /** Increments each time a connection becomes open. */
   generation = 0
   info: DaemonInfo | null = null
-  // A plugin update can arrive between daemon.info and the
-  // client.enableFeatures acknowledgement, before stores see onReady.
+  // Buffer updates received with daemon.info until stores see onReady.
   private openingInfo?: DaemonInfo
   /** Last failure, without secrets. */
   error: MoguError | null = null

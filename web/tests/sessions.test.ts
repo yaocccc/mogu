@@ -949,7 +949,7 @@ describe('routed operation recovery', () => {
     expect(sock().methods()).not.toContain(Methods.SessionResumePending)
   })
 
-  it.each(['binding_closing','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','negotiation_required'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
+  it.each(['binding_closing','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','not_primary_pi','unverified_identity'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
     const {tab,store,fail,count,pending} = await routeSetup()
     const images = [{mimeType:'image/png',data:'AAAA'}]
     const sent = store.send(tab.id,'my message',{images})
@@ -2504,6 +2504,53 @@ describe('session store', () => {
     store.activate(other.id)
     await flush()
     expect(s2.sent.filter((f) => f.method === Methods.SessionOpen).map((f) => f.params)).toContainEqual({ logicalId: 'B' })
+  })
+
+  it.each(['opening', 'sync-failed'])('keeps input on a file-only fork instead of starting a session while %s', async phase => {
+    const { store, sock, fail } = await setup()
+    const tab = store.openSession({ file: '/s/fork.jsonl', cwd: '/p' })!
+    if (phase === 'sync-failed') await fail(Methods.SessionOpen, 'unavailable')
+    expect(tab.phase).toBe(phase)
+    store.setDraft(tab.id, 'for the fork')
+    const before = sock().sent.length
+    const sent = store.send(tab.id, tab.draft)
+    await flush()
+    expect(sock().methods().slice(before)).toEqual([])
+    expect(await sent).toBe(false)
+    expect(store.isDraft(tab)).toBe(false)
+    expect(tab.draft).toBe('for the fork')
+  })
+
+  it.each(['retry', 'reconnect'])('resumes a file-only fork on %s until it has a logical ID', async mode => {
+    vi.useFakeTimers()
+    const { store, sock, reply, fail, pending } = await setup()
+    const file = '/s/fork.jsonl'
+    const tab = store.openSession({ file, cwd: '/p' })!
+    store.setDraft(tab.id, 'unsent')
+    await fail(Methods.SessionOpen, mode === 'retry' ? 'unavailable' : 'unknown')
+    expect(tab.phase).toBe('sync-failed')
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    if (mode === 'retry') void store.resubscribe(tab)
+    else {
+      sock().drop()
+      await vi.advanceTimersByTimeAsync(300)
+      sock().open()
+      await reply(Methods.DaemonInfo, info())
+    }
+    expect(pending(Methods.SessionOpen)?.params).toEqual({ file })
+    await reply(Methods.SessionOpen, { session: { session: 'h', logicalId: 'fork', file, cwd: '/p' } })
+    expect(pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'h' })
+    expect([tab.logicalId, tab.draft]).toEqual(['fork', 'unsent'])
+  })
+
+  it('does not retry a file-only fork on a different daemon', async () => {
+    const { store, sock, connection, fail } = await setup()
+    const tab = store.openSession({ file: '/s/fork.jsonl' })!
+    await fail(Methods.SessionOpen, 'unavailable')
+    await startTestDaemon(connection, sock, {}, 'ws://127.0.0.1:8766/ws')
+    void store.resubscribe(tab)
+    await flush()
+    expect(sock().methods()).not.toContain(Methods.SessionOpen)
   })
 
   it('reopens a file selection by logical ID when the handle is gone', async () => {

@@ -80,7 +80,7 @@ func respond(t *testing.T, mode string, echo func(*secureConn)) *httptest.Server
 func dialTest(t *testing.T, srv *httptest.Server) (*secureConn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{subprotocol, "mogu.rpc.v2"}})
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{Subprotocols: []string{subprotocol, rpcProtocol}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +136,6 @@ func TestUntrustedTerminalOutput(t *testing.T) {
 		t.Setenv("MOGU_URL", "ws"+strings.TrimPrefix(srv.URL, "http"))
 		t.Setenv("MOGU_TOKEN", testCredential)
 		t.Setenv("MOGU_OPERATION_ID", "")
-		t.Setenv("MOGU_PROMPT", "")
-		t.Setenv("MOGU_ROUTE_ID", "")
 		r, w, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)

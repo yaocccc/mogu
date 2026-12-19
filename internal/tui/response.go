@@ -199,7 +199,9 @@ func (m *Model) openReply(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	if e != nil {
 		return nil, e
 	}
-	if t == nil || t.session != "" || (r.logicalID != "" && (t.logicalID != r.logicalID || v.Session.LogicalID != r.logicalID)) || (r.logicalID == "" && (r.action != actFork || !sameFile(t.file, r.file))) {
+	if t == nil || t.session != "" || t.logicalID != r.logicalID ||
+		(r.logicalID != "" && v.Session.LogicalID != r.logicalID) ||
+		(r.logicalID == "" && !sameFile(t.file, r.file)) {
 		return nil, nil // closed or rebound meanwhile
 	}
 	if other := m.byHandle(v.Session.Session); other != nil {
@@ -308,7 +310,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.action == actChild:
 		// The page explains it; not_found is about the recording, not the tab.
 		m.childFailed(r, e)
-	case r.action == actFork:
+	case r.method == proto.MethodSessionFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)
 	case r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionNew ||

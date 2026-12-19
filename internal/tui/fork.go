@@ -22,8 +22,6 @@ import (
 // copies it. /fork and app.session.fork (unbound by default) offer the same
 // through a list of turns.
 
-const actFork = "fork"
-
 func (m *Model) forkButton() string { return m.tr("[Fork from here]", "[从此轮fork]") }
 
 // forkTarget returns the user item ID whose header button is revealed while
@@ -140,7 +138,7 @@ func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	}
 	m.forkVersion++
 	t.forking, t.forkVersion = true, m.forkVersion
-	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, action: actFork, logicalID: parent},
+	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, logicalID: parent},
 		proto.SessionForkParams{Session: t.session, Entry: entry})
 }
 
@@ -191,17 +189,14 @@ func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
 	}
 	cwd := cmp.Or(v.Cwd, source.cwd)
 	nt := m.addTab(cwd)
-	nt.file, nt.logicalID, nt.explicit = v.File, v.LogicalID, true
+	if v.LogicalID == "" {
+		return m.importFile(nt, v.File)
+	}
+	nt.logicalID, nt.explicit = v.LogicalID, true
 	nt.order = m.newOrder()
 	m.saveTab(nt, 0)
 	m.resetView(nt)
-	if v.LogicalID != "" {
-		return tea.Batch(m.activate(nt), m.reopen(nt))
-	}
-	// The direct Pi fork returns a new file, not an existing logical ID.
-	// Import it once. Only its daemon-assigned logical ID can be reopened.
-	nt.opening = true
-	return tea.Batch(m.activate(nt), m.call(request{method: proto.MethodSessionOpen, tab: nt.id, file: v.File, action: actFork}, proto.SessionOpenParams{File: v.File}))
+	return tea.Batch(m.activate(nt), m.reopen(nt))
 }
 
 // forkFailed explains a refused fork in the UI language. It never treats

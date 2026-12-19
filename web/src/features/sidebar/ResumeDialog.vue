@@ -140,11 +140,13 @@ const unfiltered = computed(() => {
 })
 const rows = unfiltered
 
-// The search can have no matches even when other archived rows are deletable.
+// No matches are not proof of an empty archive. Only a successful deletion
+// of the complete selection can establish that, until history changes.
+const clearedVersion = ref<number>()
 const needSnapshot = computed(() => serverSearch.value || !!next.value || (total.value != null && all.value.length !== total.value))
 const canClear = computed(() => archived.value && !loading.value && !error.value && !busy.value &&
   !restoring.value && !clearing.value && !preparing.value &&
-  (needSnapshot.value || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true)))))
+  ((needSnapshot.value && clearedVersion.value !== daemon.historyVersion) || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true)))))
 
 async function askClear() {
   if (!canClear.value) return
@@ -182,7 +184,7 @@ async function askClear() {
       if (closed || clearing.value || generation !== connection.generation) return
       clearing.value = true
       try {
-        await clearArchive(targets, generation)
+        if (await clearArchive(targets, generation)) clearedVersion.value = daemon.historyVersion
       } finally {
         clearing.value = false
       }

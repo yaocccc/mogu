@@ -211,8 +211,23 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	models := callResult[proto.ModelsResult](a, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	require.That(t, len(models.Routes) == 2 && models.Current.ID == "fixture-model", models)
 	f.codex(t, map[string]any{"mode": "normal"})
-	a.turn(i, "retried")
+	op = a.turn(i, "retried")
 	require.That(t, promptSent(t, f, "retried") && a.snapshot(i.Session).Meta.Fast == "normal", "preparation not retried before the prompt")
+
+	// Direct commands require a confirmed route. Reopen the settled session
+	// with restore broken again so only fast preparation can block them.
+	a.waitCompleted(t, &op, op.OperationID, 5*time.Second, "retried turn settled")
+	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	gone(t, pidOf(t, i))
+	f.codex(t, map[string]any{"mode": "noapply"})
+	i = callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}).Session
+	before := countCalls(codexCalls(t, f, proto.SessionInfo{}), "apply normal")
+	commands := callResult[proto.CommandsResult](a, proto.MethodSessionCommands, proto.SessionRef{Session: i.Session})
+	require.That(t, len(commands.Commands) == 1 && commands.Commands[0].Name == "pi-ui-rpc", commands)
+	calls = codexCalls(t, f, proto.SessionInfo{})
+	require.That(t, countCalls(calls, "apply normal") > before, "missing restore attempt on reopen", calls)
+	s = a.snapshot(i.Session)
+	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Fast == "", "reopened writer: %+v", s.Meta)
 }
 
 // A failed save does not block the writer: it runs at the chosen level and

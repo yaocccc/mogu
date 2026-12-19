@@ -45,7 +45,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   const prompts = []
   const { context, page, errors } = await phone(390, 'en-US', 844, socket => socket.on('framesent', ({ payload }) => {
     const f = JSON.parse(payload)
-    if (f.method === 'session.submit' || f.method === 'session.prompt') prompts.push(f.params)
+    if (f.method === 'session.submit') prompts.push(f.params)
   }))
   const shots = []
   const input = page.getByTestId('composer-input')
@@ -112,8 +112,10 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
   await page.getByTestId('send').tap()
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '', null, { timeout: 5000 })
-  const steer = prompts.find(p => p.text === 'steer from phone')
-  assert.equal(steer?.intent ?? steer?.behavior, 'steer', JSON.stringify(steer))
+  const steering = prompts.filter(p => p.text === 'steer from phone')
+  assert.equal(steering.length, 1)
+  assert.equal(steering[0].intent, 'steer', JSON.stringify(steering[0]))
+  assert.ok(steering[0].operationId)
   assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
   // Send kept the editor focused; one tap on the model still opens its panel.
   assert.ok(await input.evaluate(el => el === document.activeElement))

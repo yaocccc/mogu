@@ -89,7 +89,7 @@ export class ActiveCache {
     if (!ids.length) return []
     let result: SessionsListResult
     try { result = await query(ids) } catch { return [] }
-    // Legacy daemons may ignore the filter and return a history page.
+    // Reject an incomplete or incorrectly scoped response.
     if (!current() || result?.next || !Array.isArray(result?.sessions) ||
         (result.total != null && result.total > result.sessions.length) ||
         result.sessions.some(s => !s?.logicalId || !this.initial.has(s.logicalId))) return []

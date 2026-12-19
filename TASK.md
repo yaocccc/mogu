@@ -107,7 +107,7 @@
 
 ## 当前阶段
 
-本次仅做阶段 2，合并后结束，不推送、不部署、不开始阶段 3；保留本文。6 小时未达标或触发停问时写入“待我决定”并报告后结束。只动必要测试，逐文件列出。
+本次仅做阶段 2，不部署、不开始阶段 3；保留本文。09:08 UTC 维护者另行明确授权本次提交后整理历史，覆盖之前不推送、禁止改写 main 和中文标题的约定（固定区原文不动）：以 e5a9a2e 的父提交 2c3df0d 为底，含中间合并，整理为 MCP、阶段 0+1、阶段 2 三条英文提交。保留本地备份，核对最终文件树一致，以 44955bd 的完整 ID 作显式 --force-with-lease 更新 origin/main，远端前进即停。6 小时未达标或触发停问时写入“待我决定”并报告后结束。只动必要测试，逐文件列出。
 阶段 0 f64e818（文档），阶段 1 44955bd（移除旧数据路径和死状态），已合并并推送，历史详见相应提交。阶段 1：handle 67→63 行，routeState 62→48 行，非测试 Go legacy 354→274（含同期 MCP 后 277）。索引仅支持 v10；回执、结算、原生历史和备份保留。
 阶段 2：2026-12-19 07:30:01 UTC，主会话累计输入/输出/缓存读 737742/69287/21988849 token（不含子代理），截止 13:30:01 UTC，main 与 origin/main 起点均为 44955bd。维护者于 2026-12-19 07:29 UTC 本次指令仅授权固定区三处追加：文档例外、阶段 2 第 6 条显式重置、第 3 条 Web todo。首提交 30e992e 仅补记阶段 1 CHANGELOG；git diff --check、文档检查通过。
 - 正在核对实际方法、能力和 P10 标识符，安装工作树 Web 锁定依赖。实际示例目录 examples/minimal-client。
@@ -121,6 +121,9 @@
 - 08:46 UTC：上述失败定向通过。后续包测另见 5 项：模型预览增加路由并需要已发现的文件；归档删除与原生出队不再拒绝未协商端；创建含设置后统计采样基准变化；旧 worker 立即关闭与结算竞跑。改用冷开、异端验证、相对启动查询计数、等待真实完成回执，5 项定向通过。复测 daemon、TUI 与命令行包。
 - 定向：daemon 普通整包 514 项通过；TUI、pirpc、proto 与 multi-backend 包通过；cmd/mogu Unix mock 补 RPC 版本、doctor 按普通插件 ID 核查原迁移名后，对应两项通过；Web 61 文件 976/976、typecheck、协议字段检查通过。文档 26 份/917 链接/115 示例/86 协议值。下一步审计剩余旧协议面、核验测试没有弱化、更新 E2E 必需夹具和 CHANGELOG。
 - 核对发现：协议原有 --session 显式指定文件仍是受支持的首次打开，不是旧 daemon 重开回退；不能改成只收 ID。旧 fs.files 子串降级、daemon_watch 零版本、TUI 仪表盘旧设置、旧分段及旧卡片动作 DTO 继续核实。识别仍用于真实原生格式、权限、备份和配对安全的路径，不按单词批删。
+- 08:58 UTC 复核 e566e8b：恢复示例只读边界、--session 首次显式文件打开和普通直连命令的保护断言；修复 Web/TUI 分叉首次打开失败处理，补测打开前不可误发。自定义状态目录拒启指引需注明原目录。下一步按 P6 核对并去掉已无生产者的分段展示和旧动作字段；真实原生历史不受影响。
+- 复核阶段 2 首批 E2E：按新版路由及有限窗口改写真实客户端夹具后，sidebar.spec.mjs:600 搜索中清空归档后按钮仍可用；其他定向文件通过。保持该断言，按新版服务端搜索处理空归档状态。分叉首次打开保护、示例只读、重置目录提示与命令准入补强已完成。
+- 09:09 UTC 按维护者要求精简验证：先批量静态核对，红测后只验证对应失败；各处不再重复跑整包或整文件，代码与主线稳定后一次性执行完整门槛。没有取消或降低任何规定门槛。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
 
@@ -129,6 +132,8 @@
 无。
 
 ## 其他问题
+
+- 阶段 2 静态复核发现起点已有的潜在问题（未复现）：直接 Pi fork 若带有类型错误的无关 SessionRef 字段，通用解码可能失败而未走尾检查，随后仍解析 fork 专用参数。见起点 server.go:877–891、fork.go。未改投递账本或在本阶段另行修复。
 
 - 门槛 4：`MOGU_CPUS=6 make test-race JOBS=3` 唯一失败 TestPluginOpenContextLimits（plugin_context_test.go:343，plugin interrupted or timed out）。两端沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^TestPluginOpenContextLimits$' -count=20`，各普通、竞态均 0/20。起点 f64e818 额外 8 个独立沙箱共享一核，各 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^TestPluginOpenContextLimits$ -count=4'`，同一断言 :348 超时 9/32；属于基线不稳定，未改它。
 - 门槛 3：`MOGU_CPUS=6 make test-race` 出现 TestCodexLiveSteerAfterLongOutput（EOF）与 TestWorkerExampleModeHeader、TestWorkerExampleDeferredRunningCard（Lua 注册超时）；沙箱 `GOMAXPROCS=6 go test [-race] ./internal/daemon -run '^用例名$' -count=20` 逐项分别在 f64e818 和 9f9d5a9 普通、竞态均 0/20。起点另做并发归因：5 个独立沙箱限在同一核（每个 `MOGU_CPUS=1 bash tests/local-cpu.sh bash -c '. tests/e2e-env.sh; GOMAXPROCS=2 go test -race ./internal/daemon -run ^用例名$ -count=次数'`，Codex 一份 8 次，两个 Worker 各两份 100 次）；依次复现相同 EOF 2/8、插件超时 12/200、5/200，均归基线不稳定，不改代码、用例或超时。codex-live.spec.mjs 按下列单文件命令重验：event burst:82 两端各 1/5 未跟随 progress 2199，另两例各 0/5。

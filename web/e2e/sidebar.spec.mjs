@@ -532,15 +532,17 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
         deleted.push(params)
         return { id, result: {} }
       }
-      // Simulate an older daemon that understands logical sessions but
-      // omits total and ignores source/query. Filtering stays local.
       if (method !== 'sessions.list' || params.limit !== 20 || !params.indexed) return
-      if (params.hidden) return { id, result: { sessions: archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)) } }
+      if (params.hidden) {
+        const sessions = archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)
+          && (!params.query || s.name.includes(params.query)))
+        return { id, result: { sessions, total: sessions.length } }
+      }
       if (!params.cwd) await slow
       const sessions = params.cwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
         logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
-      }))
-      return { id, result: { sessions, discovery } }
+      })).filter(s => !params.source || s.source === params.source)
+      return { id, result: { sessions, discovery, total: sessions.length } }
     },
   }))
   try {
@@ -566,6 +568,7 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
     const scopes = dialog.getByTestId('resume-scopes')
     const longTab = scopes.getByTitle(longBackend)
     await longTab.click()
+    await list.getByText('Session 0', { exact: true }).waitFor()
     assert.equal(await list.getByRole('option').count(), 1)
     assert.deepEqual(await dialog.boundingBox(), bounds)
     await page.getByTestId('resume-current').click()
@@ -587,6 +590,7 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
     await page.getByTestId('resume-archived').click()
     await page.getByTestId('resume-filter').fill('Alpha')
     await list.getByText('Alpha').waitFor()
+    assert.equal(await list.getByRole('option').count(), 1, 'search hides Beta but clear still covers the full archive')
     assert.deepEqual(await dialog.boundingBox(), bounds)
     await page.getByTestId('resume-clear').click()
     await page.getByTestId('confirm-yes').click()
@@ -722,7 +726,6 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
       },
       response(f) {
         if (f.id === infoId && f.result) {
-          // Keep the sandbox daemon's real pluginBlocksV1/pluginActionsV1 negotiation.
           f.result.pluginSidebar = [todoCard()]
           f.result.pluginWidgets = [{ id: 'todo.tasks', kind: 'sidebar', title: 'Todo' }]
           if (quota) {
