@@ -256,7 +256,8 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 					return
 				}
 			}
-			if e == nil && h.routes.writer == w {
+			if e == nil && h.routes.writer == w && h.routes.epoch == epoch {
+				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				h.routes.writer = nil
 				h.phase = proto.PhaseCold

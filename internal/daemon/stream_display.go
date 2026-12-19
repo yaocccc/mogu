@@ -241,10 +241,13 @@ func (h *handle) finishDisplay(ev driver.Event) {
 		case driver.TurnEnded:
 			if ev.TurnID == s.turn {
 				s.ended = true
+				h.stopLiveDisplay(false)
+				s.live.current().interrupted = ev.Outcome == driver.TurnInterrupted
 			}
 		case driver.HistoryStable:
-			if ev.TurnID == s.live.displayTurn {
+			if s.ended && ev.TurnID == s.live.displayTurn {
 				s.through = ev.ItemID
+				s.live.current().through = ev.ItemID
 			}
 		}
 		return

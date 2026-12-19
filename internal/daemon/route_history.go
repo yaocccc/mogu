@@ -146,36 +146,55 @@ func (h *handle) readRouteThrough(through string) {
 	})
 }
 
-// Compare complete ordered display blocks, not plaintext history or a single
-// repeated prompt. Never infer a native cursor or an operation from a match.
-func livePrefix(f *driver.LiveFrame, data session.ProjectedSpan) bool {
-	if f == nil || data.MessageCount == 0 || data.MessageCount > f.MessageCount || len(data.Items) == 0 || len(data.Items) > len(f.Items) {
-		return false
+// Compare complete ordered blocks in the retained window. Eviction leaves
+// an absolute ordinal gap, not a new origin for the next history read.
+func (l *routeLive) livePrefix(data session.ProjectedSpan, stable int) (int, bool) {
+	f := l.frame
+	if data.MessageCount > f.MessageCount {
+		return 0, false
 	}
-	for i, item := range data.Items {
+	gap := max(0, l.parts[0].base-stable)
+	for _, v := range f.Items {
+		if v.MessageIndex > 0 {
+			gap = max(gap, v.MessageIndex-1)
+			break
+		}
+	}
+	first := 0
+	for first < len(data.Items) && data.Items[first].MessageIndex > 0 && data.Items[first].MessageIndex <= gap {
+		first++
+	}
+	n := len(data.Items) - first
+	if n == 0 {
+		return first, data.MessageCount <= gap
+	}
+	if n > len(f.Items) {
+		return 0, false
+	}
+	for i, item := range data.Items[first:] {
 		v := f.Items[i]
 		if item.MessageIndex <= 0 || item.MessageIndex > data.MessageCount || item.Text != v.Text || item.Thinking != v.Thinking {
-			return false
+			return 0, false
 		}
 		v.ID, v.Running = item.ID, item.Running
 		if !sameNonText(&v, &item) {
-			return false
+			return 0, false
 		}
 	}
-	for _, v := range f.Items[len(data.Items):] {
+	for _, v := range f.Items[n:] {
 		if v.MessageIndex > 0 && v.MessageIndex <= data.MessageCount {
-			return false
+			return 0, false
 		}
 	}
-	return true
+	return first, true
 }
 
-// Reserve native IDs before adopting any aliases. An alias granted on an
-// earlier append may have to yield to a newly observed native cursor.
+// Reserve native IDs before adopting aliases. An earlier alias must yield
+// even when the colliding native cursor arrives in a later read.
 func (l *routeLive) reserveNative(prefix, native []session.Item) {
 	for _, item := range native {
 		id := item.ID
-		if original := l.ids[id].native; original != "" {
+		if original := l.native[id]; original != "" {
 			for i := range prefix {
 				if prefix[i].ID == id {
 					prefix[i].ID = original
@@ -183,63 +202,98 @@ func (l *routeLive) reserveNative(prefix, native []session.Item) {
 				}
 			}
 		}
-		l.ids[id] = liveBlock{tool: item.ToolID}
+		l.native[id] = ""
+		if item.ToolID != "" {
+			l.tools[item.ToolID] = true
+		}
 	}
 }
 
-func (h *handle) reconcileLive(data session.ProjectedSpan, items []session.Item, native map[string]bool) {
-	r := &h.routes
-	l := r.stream.live
+// A matching settled leaf covers through that execution, including transient
+// retry fragments, but never a later run. An interrupted reply may have only
+// persisted its user message; leave the stopped remainder on display.
+func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []session.Item) {
 	if data.MessageCount == 0 {
 		return
 	}
-	frame := r.live.frame
-	if !l.shown {
-		frame = joinLive(l.prior, l.frame)
-	}
-	if frame == nil {
+	if l.frame == nil {
+		// A read can finish between the start and its first frame. It
+		// precedes this frame; it has not confirmed any of its messages.
+		if len(l.parts) != 0 {
+			l.current().base += data.MessageCount
+		}
 		return
 	}
-	count := data.MessageCount
-	if livePrefix(frame, data) {
-		// Keep published reply identities only. User cursors can be sent
-		// to fork verbatim and tool IDs are owned by the driver.
-		for i, item := range items {
-			if r.live.frame == nil || i >= len(r.live.frame.Items) {
-				break
-			}
-			id := r.live.frame.Items[i].ID
-			if item.Role == "assistant" && item.ToolID == "" && id != "" && !native[id] {
-				l.ids[id] = liveBlock{native: item.ID}
-				items[i].ID = id
+	f := l.frame
+	count := 0
+	if first, match := l.livePrefix(data, stable); match {
+		count = data.MessageCount
+		// Only published, completely matched replies may retain an alias.
+		// Fork cursors and tool identities always belong to history.
+		for i := first; i < len(items); i++ {
+			item := &items[i]
+			id := f.Items[i-first].ID
+			if _, reserved := l.native[id]; !reserved && item.Role == "assistant" && item.ToolID == "" && id != "" {
+				l.native[id] = item.ID
+				item.ID = id
 			}
 		}
-	} else if l.prior != nil && l.priorThrough != "" && data.History.Through == l.priorThrough && count >= l.prior.MessageCount {
-		count = l.prior.MessageCount
-	} else if r.stream.through == data.History.Through && r.stream.through != "" && count >= frame.MessageCount {
-		// A terminal read can include corrections or additional blocks.
-		count = frame.MessageCount
-	} else {
-		// Unrelated history may still have claimed an active display ID.
-		count = 0
 	}
-	if l.prior != nil {
-		n := min(count, l.prior.MessageCount)
-		l.prior = liveSuffix(l.prior, n)
-		count -= n
+	for i, p := range l.parts {
+		if p.through == "" || p.through != data.History.Through {
+			continue
+		}
+		end := f.MessageCount
+		if i+1 < len(l.parts) {
+			end = max(0, l.parts[i+1].base-stable)
+		}
+		if !p.interrupted || data.MessageCount >= end {
+			count = end
+		}
+		break
 	}
-	l.confirmed += count
-	l.frame = liveSuffix(l.frame, count)
+	// Rebase the remaining absolute ranges when a terminal correction was
+	// shorter/longer than the preview, or unrelated history was inserted.
+	out := &driver.LiveFrame{MessageCount: f.MessageCount - count}
+	clear(l.ids)
+	rows := f.Items
+	for i := range l.parts {
+		p := &l.parts[i]
+		p.base += data.MessageCount - count
+		part := rows[:p.rows]
+		rows = rows[p.rows:]
+		p.rows, p.bytes = 0, len(p.title)+len(p.turn)
+		for _, v := range part {
+			l.appendItem(out, p, v, -count)
+		}
+		if p.rows == 0 {
+			p.title, p.bytes = "", len(p.turn)
+		}
+	}
+	l.limit(out)
+}
+
+func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []session.Item) {
+	r := &h.routes
+	l := r.stream.live
+	if l == nil {
+		l = &r.live
+	}
+	l.reserveNative(prefix, items)
 	if l.shown {
-		r.live.frame = joinLive(l.prior, l.scopedFrame())
+		l.reconcile(data, h.state.MessageCount, items)
+		r.live = *l
 	} else {
-		r.live.frame = l.prior
+		// The pending projection is not evidence that an ID was published.
+		r.live.reconcile(data, h.state.MessageCount, items)
+		l.reconcile(data, h.state.MessageCount, nil)
 	}
 }
 
 func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	n := h.routes.stableN
-	if n > len(h.state.Items) || h.routes.stream.live != nil && data.History.Through != "" && data.History.Through == h.routes.tail {
+	live := h.routes.stream.live != nil || h.routes.live.native != nil
+	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail {
 		return
 	}
 	items := make([]session.Item, 0, len(h.state.Items)+len(data.Items))
@@ -255,9 +309,8 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		}
 		items = append(items, v)
 	}
-	if l := h.routes.stream.live; rich && l != nil {
-		l.reserveNative(items[:n], items[n:])
-		h.reconcileLive(data, items[n:], confirmed)
+	if rich && live {
+		h.reconcileLive(data, items[:n], items[n:])
 	}
 	h.routes.stableN = len(items)
 	if !rich && h.routes.live.frame == nil {

@@ -65,7 +65,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.ops.Go(func() {
 		for ev := range w.Events() {
 			if !h.post(func() {
-				if h.routes.writer != w || h.routes.releasing == w || ev.Source != w.Source() {
+				if h.routes.writer != w || h.routes.releasing == w || ev.Source != w.Source() || ev.Source.Epoch != h.routes.epoch {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
@@ -142,6 +142,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.publishStreamItem(i, v)
 					}
 				case driver.BindingExited, driver.BindingError:
+					h.stopLiveDisplay(true)
 					h.dropRouteDialogs(w)
 					h.interruptRouteOperations()
 					h.routes.paused = true
@@ -152,7 +153,8 @@ func (h *handle) watchRoute(w *execution.Session) {
 			}
 		}
 		h.post(func() {
-			if h.routes.writer == w && h.routes.releasing != w {
+			if h.routes.writer == w && h.routes.releasing != w && w.Source().Epoch == h.routes.epoch {
+				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				_ = h.interruptRouteOperations()
 				h.routes.paused = true
