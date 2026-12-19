@@ -133,7 +133,15 @@ func (s *Service) verify(_ context.Context, token string, r *http.Request) (*aut
 
 func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	info := auth.TokenInfoFromContext(r.Context())
-	g := info.Extra["grant"].(*grant)
+	if info == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	g, ok := info.Extra["grant"].(*grant)
+	if !ok || g == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	info.Extra = map[string]any{"request": ctx}
@@ -199,7 +207,14 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 func cancelOnDisconnect(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		if method == "tools/call" {
-			post := req.GetExtra().TokenInfo.Extra["request"].(context.Context)
+			extra := req.GetExtra()
+			if extra == nil || extra.TokenInfo == nil {
+				return nil, auth.ErrInvalidToken
+			}
+			post, ok := extra.TokenInfo.Extra["request"].(context.Context)
+			if !ok || post == nil {
+				return nil, auth.ErrInvalidToken
+			}
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithCancel(ctx)
 			defer cancel()

@@ -32,8 +32,57 @@ func client(t *testing.T, session string, tool mcp.Tool) *sdk.ClientSession {
 	return cs
 }
 
+func checkMessage(t *testing.T, got string, parts ...string) {
+	t.Helper()
+	if strings.Contains(got, "private") {
+		t.Error("leaked private data")
+		return
+	}
+	checkParts(t, got, parts...)
+}
+
+func checkParts(t *testing.T, got string, parts ...string) {
+	t.Helper()
+	for _, p := range parts {
+		if !strings.Contains(got, p) {
+			t.Errorf("missing %q in %.200q", p, got)
+			break
+		}
+	}
+}
+
+func TestToolContract(t *testing.T) {
+	cs := client(t, "active", Tool(func(string) Host {
+		return func(context.Context, string, []Question) (Response, error) { return Response{}, nil }
+	}))
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil || len(list.Tools) != 1 {
+		t.Fatalf("list tools: %+v, %v", list, err)
+	}
+	tool := list.Tools[0]
+	checkParts(t, tool.Description, "decision", "clarification", "reply", "blocks", "decline", "free text", "order",
+		"all questions", "one call", "parallel", "same session", "rejected",
+		"4096", "1024", "16384", "8192", "65536", "UTF-8 bytes", "normalized compact JSON", "HTML")
+	type object = map[string]any
+	qs := tool.InputSchema.(object)["properties"].(object)["questions"].(object)
+	fields := qs["items"].(object)["properties"].(object)
+	checkString := func(name string, field object, parts ...string) {
+		t.Helper()
+		if _, ok := field["maxLength"]; ok {
+			t.Errorf("%s: maxLength counts code points, not UTF-8 bytes", name)
+		}
+		desc, _ := field["description"].(string)
+		checkParts(t, desc, parts...)
+	}
+	checkString("question", fields["question"].(object), "4096 UTF-8 bytes", "multiple lines")
+	checkString("options[]", fields["options"].(object)["items"].(object), "1024 UTF-8 bytes", "control characters", "tab", "CR", "LF", "bidi")
+}
+
 func TestQuestionnaire(t *testing.T) {
-	questions := []Question{{Text: "Color?", Options: []string{"Green", "Red"}}, {Text: "Why?"}}
+	const text = "👩‍💻 می\u200cروم soft\u00adhyphen"
+	questions := []Question{{Text: text + "\nColor?", Options: []string{text, "Red"}}, {Text: "Why?"}}
+	answers := []string{"x\x00", "\u202a\xff" + text + "\r\n\t\u2069end"}
+	original := slices.Clone(answers)
 	tool := Tool(func(session string) Host {
 		if session != "active" {
 			return nil
@@ -42,7 +91,7 @@ func TestQuestionnaire(t *testing.T) {
 			if id != session || !reflect.DeepEqual(qs, questions) {
 				t.Errorf("unexpected host request: %s %v", id, qs)
 			}
-			return Response{Answers: []string{"Blue", "The sea"}}, nil
+			return Response{Answers: answers}, nil
 		}
 	})
 	ctx := t.Context()
@@ -54,14 +103,17 @@ func TestQuestionnaire(t *testing.T) {
 	if err != nil || res.IsError || len(res.Content) != 1 {
 		t.Fatalf("call failed: %+v, %v", res, err)
 	}
-	want := map[string]any{"cancelled": false, "answers": []any{"Blue", "The sea"}}
-	if got := res.Content[0].(*sdk.TextContent).Text; got != "1. Blue\n2. The sea" || !reflect.DeepEqual(res.StructuredContent, want) {
+	if !slices.Equal(answers, original) {
+		t.Error("modified host answers")
+	}
+	want := map[string]any{"cancelled": false, "answers": []any{"x", text + "\r\n\tend"}}
+	if got := res.Content[0].(*sdk.TextContent).Text; got != "1. x\n2. "+text+"\r\n\tend" || !reflect.DeepEqual(res.StructuredContent, want) {
 		t.Errorf("answers: %q, %+v", got, res.StructuredContent)
 	}
 }
 
 func TestFormLimits(t *testing.T) {
-	cs := client(t, "active", Tool(func(string) Host {
+	cs := client(t, "private-session", Tool(func(string) Host {
 		return func(_ context.Context, _ string, qs []Question) (Response, error) {
 			if len(qs) != 16 || len(qs[0].Options) != 16 {
 				t.Errorf("invalid form reached host: %d questions", len(qs))
@@ -87,42 +139,73 @@ func TestFormLimits(t *testing.T) {
 		t.Errorf("declining should be a normal result with no partial answers: %+v", res)
 	}
 	for name, args := range map[string]any{
-		"extra":        json.RawMessage(`{"questions":[{"question":"Q"}],"session":"other"}`),
-		"extra field":  json.RawMessage(`{"questions":[{"question":"Q","id":1}]}`),
-		"empty":        input{[]Question{}},
-		"count":        input{append(many, Question{Text: "Q"})},
-		"text":         input{[]Question{{Text: " \t"}}},
-		"text bytes":   input{[]Question{{Text: strings.Repeat("界", 1366)}}},
-		"control":      input{[]Question{{Text: "\x1b[0m"}}},
-		"options":      input{[]Question{{Text: "Q", Options: slices.Repeat([]string{"a"}, 17)}}},
-		"blank option": input{[]Question{{Text: "Q", Options: []string{" "}}}},
-		"option bytes": input{[]Question{{Text: "Q", Options: []string{strings.Repeat("界", 342)}}}},
-		"total":        input{slices.Repeat([]Question{{Text: strings.Repeat("a", 4096)}}, 4)},
+		"extra":       json.RawMessage(`{"questions":[{"question":"Q"}],"session":"other"}`),
+		"extra field": json.RawMessage(`{"questions":[{"question":"Q","id":1}]}`),
+		"empty":       input{[]Question{}},
+		"count":       input{append(many, Question{Text: "Q"})},
+		"options":     input{[]Question{{Text: "Q", Options: slices.Repeat([]string{"a"}, 17)}}},
 	} {
 		if !call(args).IsError {
 			t.Errorf("accepted invalid input: %s", name)
 		}
 	}
+	reject := func(qs []Question, want ...string) {
+		t.Helper()
+		r := call(input{qs})
+		if !r.IsError || len(r.Content) != 1 || r.StructuredContent != nil {
+			t.Errorf("expected only a tool error for %v", want)
+			return
+		}
+		checkMessage(t, r.Content[0].(*sdk.TextContent).Text, want...)
+	}
+	reject([]Question{{Text: " \t"}}, "questions[0].question", "blank")
+	reject([]Question{{Text: "private"}, {}}, "questions[1].question", "blank")
+	reject([]Question{{Text: "private\x1b[0m"}}, "questions[0].question", "U+001B")
+	reject([]Question{{Text: "private\u202e"}}, "questions[0].question", "U+202E")
+	reject([]Question{{Text: strings.Repeat("界", 1366)}}, "question", "4098 UTF-8 bytes", "4096", "over by 2")
+	reject([]Question{{Text: "private" + strings.Repeat("a", 4090)}}, "question", "4097 UTF-8 bytes", "4096", "over by 1")
+	option := func(s string) []Question { return []Question{{Text: "private", Options: []string{"A", s}}} }
+	reject(option(" "), "questions[0].options[1]", "blank")
+	reject(option(""), "options[1]", "blank")
+	reject(option("private\n"), "options[1]", "U+000A")
+	reject(option("private\u2066"), "options[1]", "U+2066")
+	reject(option(strings.Repeat("界", 342)), "options[1]", "1026 UTF-8 bytes", "1024", "over by 2")
+	reject(option(strings.Repeat("a", 1025)), "options[1]", "1025 UTF-8 bytes", "1024", "over by 1")
+	reject(slices.Repeat([]Question{{Text: strings.Repeat("a", 4096)}}, 4), "questions", "16463 UTF-8 bytes", "16384", "over by 79")
 }
 
 func TestAnswerLimits(t *testing.T) {
-	full := strings.Repeat("b", 8192)
+	full := "private" + strings.Repeat("b", 8192-len("private"))
 	for _, tc := range []struct {
 		n       int
 		answers []string
 		failure error
+		want    []string
 	}{
-		{2, []string{"A"}, nil}, {1, []string{"A", "B"}, nil}, {1, []string{" "}, nil},
-		{1, []string{full + "a"}, nil}, {8, slices.Repeat([]string{full}, 8), nil},
-		{1, []string{"x\x00"}, nil}, {1, nil, errors.New("private detail")},
+		{2, []string{"private"}, nil, []string{"answer", "expected 2", "received 1"}},
+		{1, []string{"A", "B"}, nil, []string{"answer", "expected 1", "received 2"}},
+		{1, []string{" "}, nil, []string{"answers[0]", "blank"}},
+		{2, []string{"private", "\x00\u202e\u2066"}, nil, []string{"answers[1]", "blank"}},
+		{1, []string{full + "\x00a"}, nil, []string{"answers[0]", "8193 UTF-8 bytes", "8192", "over by 1"}},
+		{8, slices.Repeat([]string{full}, 8), nil, []string{"answers", "65591 UTF-8 bytes", "65536", "over by 55"}},
+		{1, []string{"private"}, errors.New("private detail"), []string{"answer"}},
 	} {
 		ask := handler(&sync.Map{}, func(context.Context, string, []Question) (Response, error) {
 			return Response{Answers: tc.answers}, tc.failure
 		})
 		res, err := ask(t.Context(), mcp.Call{}, input{slices.Repeat([]Question{{Text: "Q"}}, tc.n)})
-		if err == nil || strings.Contains(err.Error(), "private") || res.Structured != nil || res.Text != "" {
+		if err == nil || res.Structured != nil || res.Text != "" {
 			t.Errorf("unsafe handling of host response: %d answers for %d questions, err=%v", len(tc.answers), tc.n, err)
+			continue
 		}
+		checkMessage(t, err.Error(), tc.want...)
+	}
+
+	// Eight answers add 55 bytes of JSON framing. Both limits apply after cleaning.
+	answers := slices.Repeat([]string{full + "\x00"}, 8)
+	answers[7] = full[:8192-55]
+	if _, err := (Response{Answers: answers}).result(8); err != nil {
+		t.Errorf("rejected cleaned answers at the byte limits: %v", err)
 	}
 }
 
@@ -173,6 +256,8 @@ func TestRebindDuringWithdrawal(t *testing.T) {
 		a := client(t, "A", tool)
 		if r, err := a.CallTool(t.Context(), params()); err != nil || !r.IsError {
 			t.Errorf("expected busy result on rebind: %+v, %v", r, err)
+		} else {
+			checkMessage(t, r.Content[0].(*sdk.TextContent).Text, "all questions", "one call", "parallel")
 		}
 		if r, err := client(t, "B", tool).CallTool(t.Context(), params()); err != nil || r.IsError {
 			t.Errorf("blocked other session: %+v, %v", r, err)
