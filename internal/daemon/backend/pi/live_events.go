@@ -3,7 +3,6 @@ package pi
 import (
 	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +25,6 @@ type liveRun struct {
 	working       session.WorkingState
 	title         string
 	bytes, deltas int
-	generation    int
 	messageBase   int
 }
 
@@ -47,7 +45,7 @@ func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
 // rather than trimming Items while keeping an unbounded backing history.
 func (l *liveRun) admit(record session.ActorRecord) bool {
 	m := record.Decoded
-	n := len(record.Raw)
+	n, deltas := len(record.Raw), l.deltas
 	if m.Type == "message_update" && (len(m.Message) == 0 || string(m.Message) == "null") {
 		u := m.AssistantMessageEvent
 		if u.ContentIndex < 0 || u.ContentIndex >= maxLiveRows {
@@ -56,27 +54,29 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 		switch u.Type {
 		case "text_delta", "thinking_delta", "toolcall_delta":
 			n = len(u.Delta)
-			if n > maxLiveBytes-l.deltas {
+			if n > maxLiveBytes-deltas {
 				return false
 			}
-			l.deltas += n
+			deltas += n
 		case "text_start", "text_end", "thinking_start", "thinking_end", "toolcall_start", "toolcall_end", "done", "error":
 		default:
 			return false
 		}
-	} else if m.Type == "message_end" {
-		l.deltas = 0
 	}
 	if n > maxLiveBytes {
 		return false
 	}
 	if l.bytes+n > 2*maxLiveBytes || l.state.MessageCount >= maxLiveRows || len(l.state.Items) >= maxLiveRows {
-		// The new projection restarts both local IDs and message ordinals.
-		l.generation++
-		l.messageBase += l.state.MessageCount
-		l.state = session.State{Busy: true}
-		l.bytes = 0
+		// Local IDs keep their serial across windows. Offset only the
+		// completed prefix, never the in-flight message or a replay.
+		next, used, continues := l.state.NextLiveWindow(m)
+		if used+n > 2*maxLiveBytes || !continues && max(next.MessageCount, len(next.Items)) >= maxLiveRows {
+			return false
+		}
+		l.messageBase += l.state.MessageCount - next.MessageCount
+		l.state, l.bytes = next, used
 	}
+	l.deltas = deltas
 	l.bytes += n
 	return true
 }
@@ -86,10 +86,6 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 	// strings and the session's immutable payloads are shared across frames.
 	items := l.state.Items
 	items = items[max(0, len(items)-maxLiveRows):]
-	var prefix string
-	if l.generation > 0 {
-		prefix = "window-" + strconv.Itoa(l.generation) + ":"
-	}
 	out := make([]view.Item, 0, len(items))
 	for _, item := range items {
 		// The session projection adds errorMessage as a separate diagnostic.
@@ -99,9 +95,6 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 		}
 		if item.MessageIndex > 0 {
 			item.MessageIndex += l.messageBase
-		}
-		if item.Role != "tool" && item.ToolID == "" && item.ID != "" {
-			item.ID = prefix + item.ID
 		}
 		if len(item.Details) > pirpc.MaxToolDetails {
 			item.Details = nil
@@ -148,6 +141,9 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		return driver.Event{}, false
 	}
 	r.apply(record, &e)
+	if e.Kind == driver.MessageUpdated && e.Display.Finished {
+		r.live.deltas = 0
+	}
 	e.Live = r.live.frame(m.ParentToolCallID)
 	if e.Kind == driver.ToolUpdated && e.Display != nil && e.Display.Finished && !e.Display.Failed &&
 		!m.Aborted && m.Result != nil && (m.Result.ToolCallID == "" || m.Result.ToolCallID == e.ItemID) {

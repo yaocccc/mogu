@@ -60,6 +60,74 @@ func TestPiLiveWindowBytes(t *testing.T) {
 	require.That(t, last.Live.MessageCount == 3 && item.MessageIndex == 3 && item.ID != first.Live.Items[0].ID && item.ID != next.Live.Items[0].ID, last.Live)
 }
 
+func TestPiLiveWindowActive(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		start bool
+	}{
+		{"rows", maxLiveRows, false},
+		{"empty_start", maxLiveRows, true},
+		{"bytes", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r runEvents
+			translated(t, &r, `{"type":"agent_start"}`)
+			for i := 1; i < tc.count; i++ {
+				translated(t, &r, fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":"m%d"}}`, i))
+			}
+			if tc.start {
+				start := translated(t, &r, `{"type":"message_start","message":{"role":"assistant","content":[]}}`)
+				require.That(t, start.Live.MessageCount == tc.count, start.Live.MessageCount)
+			}
+			if tc.name == "bytes" {
+				r.live.bytes = 2*maxLiveBytes - 2
+			}
+			const end = `{"type":"message_end","message":{"role":"assistant","content":"abcd"}}`
+			first := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ab"}}`)
+			a := first.Live.Items[len(first.Live.Items)-1]
+			require.That(t, first.Live.MessageCount == tc.count && a.MessageIndex == tc.count && a.Text == "ab" && a.Running, a)
+			for _, raw := range []string{
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"cd"}}`,
+				end, end,
+			} {
+				if tc.name == "bytes" && raw == end {
+					// Both the final snapshot and its replay trigger a rollover.
+					r.live.bytes = 2 * maxLiveBytes
+				}
+				e := translated(t, &r, raw)
+				b := e.Live.Items[len(e.Live.Items)-1]
+				require.That(t, e.Live.MessageCount == tc.count && b.MessageIndex == tc.count && b.ID == a.ID && b.Text == "abcd" && b.Running == (raw != end), b)
+				require.That(t, r.live.bytes <= 2*maxLiveBytes && len(e.Live.Items) <= maxLiveRows, r.live.bytes)
+			}
+			next := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"next"}}`)
+			b := next.Live.Items[len(next.Live.Items)-1]
+			require.That(t, next.Live.MessageCount == tc.count+1 && b.MessageIndex == tc.count+1 && b.ID != a.ID && b.Text == "next", b)
+			require.That(t, first.Live.Items[len(first.Live.Items)-1].Text == "ab", a)
+		})
+	}
+}
+
+func TestPiLiveWindowToolTail(t *testing.T) {
+	var r runEvents
+	translated(t, &r, `{"type":"agent_start"}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt"}}`)
+	first := translated(t, &r, `{"type":"message_start","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"t"},{"type":"text","text":"a"}]}}`)
+	r.live.bytes = 2 * maxLiveBytes
+	translated(t, &r, `{"type":"tool_execution_start","toolName":"read","toolCallId":"t"}`)
+	r.live.bytes = 2 * maxLiveBytes
+	r.live.deltas = maxLiveBytes - 1
+	const delta = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"b"}}`
+	e := translated(t, &r, delta)
+	require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 2, e.Live)
+	tool, reply := e.Live.Items[0], e.Live.Items[1]
+	require.That(t, tool.ID == first.Live.Items[1].ID && tool.MessageIndex == 2 && tool.Running, tool)
+	require.That(t, reply.ID == first.Live.Items[2].ID && reply.MessageIndex == 2 && reply.Text == "ab", reply)
+	require.That(t, r.live.bytes > len("b") && r.live.bytes <= 2*maxLiveBytes, r.live.bytes)
+	_, ok := r.translate([]byte(delta))
+	require.That(t, !ok, "window reset the cumulative delta limit")
+}
+
 func TestPiLiveRetryWorking(t *testing.T) {
 	var r runEvents
 	var runs int
