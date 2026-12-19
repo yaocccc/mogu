@@ -30,9 +30,16 @@ type liveRun struct {
 	messageBase   int
 }
 
-func (l *liveRun) apply(record session.ActorRecord, update *driver.StateUpdate) {
-	l.state.ApplyActorRecords([]session.ActorRecord{record}, &l.working, time.Now(), l.state.Items)
-	update.Working = new(l.working.View())
+func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
+	l := &r.live
+	working := &l.working
+	if _, registered := r.background[e.ItemID]; registered && e.Kind == driver.ToolUpdated && e.Display == nil {
+		// A replayed toolResult still contributes its message ordinal, but
+		// its receipt must not roll the observer back after a snapshot.
+		working = nil
+	}
+	l.state.ApplyActorRecords([]session.ActorRecord{record}, working, time.Now(), l.state.Items)
+	e.State.Working = new(l.working.View())
 }
 
 // Charge the private records too, not just the visible text: partial arguments,
@@ -116,6 +123,12 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		}
 		e.Kind, e.ItemID = driver.ToolUpdated, m.ToolCallID
 		if m.ParentToolCallID == "" {
+			if m.Type == "tool_execution_start" {
+				delete(r.background, m.ToolCallID)
+			} else if _, ok := r.background[m.ToolCallID]; ok {
+				// After a receipt only versioned snapshots can advance this call.
+				return driver.Event{}, false
+			}
 			e.Display = toolDisplay(m)
 		} else if !slices.ContainsFunc(r.live.state.Items, func(i view.Item) bool {
 			return i.Role == "tool" && i.ToolID == m.ParentToolCallID
@@ -134,8 +147,12 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		}
 		return driver.Event{}, false
 	}
-	r.live.apply(record, e.State)
+	r.apply(record, &e)
 	e.Live = r.live.frame(m.ParentToolCallID)
+	if e.Kind == driver.ToolUpdated && e.Display != nil && e.Display.Finished && !e.Display.Failed &&
+		!m.Aborted && m.Result != nil && (m.Result.ToolCallID == "" || m.Result.ToolCallID == e.ItemID) {
+		r.registerBackground(&e)
+	}
 	if e.Kind == driver.MessageUpdated && !e.Display.Finished {
 		// Reuse the projected text instead of retaining a second delta buffer.
 		var text []string

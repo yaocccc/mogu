@@ -320,6 +320,7 @@ type runEvents struct {
 	outcome        driver.TurnOutcome
 	run, item      uint64
 	live           liveRun
+	background     map[string]backgroundCall
 	pumping        bool
 	stagedBytes    int
 	initialName    string
@@ -374,11 +375,14 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 			return driver.Event{}, false
 		}
 	case "extension_ui_request":
-		d := pirpc.DecodeUI(data, time.Now()).Dialog
-		if d == nil {
+		ui := pirpc.DecodeUI(data, time.Now())
+		if ui.Snapshot != nil {
+			return run.toolSnapshot(ui.Snapshot)
+		}
+		if ui.Dialog == nil {
 			return driver.Event{}, false
 		}
-		return dialogRequest(d, run.displayTurn()), true
+		return dialogRequest(ui.Dialog, run.displayTurn()), true
 	}
 	native, record, ok := pirpc.DecodeActorEvent(data)
 	if !ok {
@@ -458,7 +462,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	default:
 		return driver.Event{}, false
 	}
-	run.live.apply(record, e.State)
+	run.apply(record, &e)
 	if e.Kind == driver.TurnEnded {
 		// Idle metadata still carries the last completed usage snapshot.
 		run.live = liveRun{working: run.live.working}

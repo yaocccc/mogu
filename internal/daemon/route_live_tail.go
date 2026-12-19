@@ -38,6 +38,10 @@ func (l *routeLive) start(prefix []session.Item, stable int, private bool) {
 		// A rejected send must not have mutated the visible buffer or its
 		// temporary identities. Only verified history is shared.
 		l.ids = maps.Clone(l.ids)
+		l.snapshots = maps.Clone(l.snapshots)
+		for id, t := range l.snapshots {
+			l.snapshots[id] = new(*t)
+		}
 		l.parts = slices.Clone(l.parts)
 		if l.frame != nil {
 			f := *l.frame
