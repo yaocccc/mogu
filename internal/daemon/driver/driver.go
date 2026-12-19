@@ -131,6 +131,7 @@ const (
 	UserUpdated       EventKind = "userUpdated"
 	MessageUpdated    EventKind = "messageUpdated"
 	ToolUpdated       EventKind = "toolUpdated"
+	StateUpdated      EventKind = "stateUpdated" // State carries display state changes
 	ApprovalRequested EventKind = "approvalRequested"
 	ApprovalEnded     EventKind = "approvalEnded"
 	StatsUpdated      EventKind = "statsUpdated"
@@ -169,6 +170,10 @@ type Event struct {
 	HistoryFingerprint   string      // optional verified prefix for HistoryStable
 	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
 	Display              *DisplayUpdate
+	// Live and State are display snapshots, never delivery receipts or
+	// evidence of native acceptance. Nil leaves the snapshot unchanged.
+	Live  *LiveFrame
+	State *StateUpdate
 }
 
 // WriteBarrier is an optional Binding capability. SendWritten closes a non-nil
