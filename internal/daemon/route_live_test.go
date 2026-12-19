@@ -106,6 +106,26 @@ func TestRouteLiveFastEndAndPatch(t *testing.T) {
 	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Text == "!" && client.Meta.Working.Output == 5, patch)
 }
 
+func TestRouteLiveFailurePreview(t *testing.T) {
+	h := liveDisplayHandle(t)
+	w := h.routes.writer
+	e := driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "display",
+		Live: &driver.LiveFrame{}, Display: &driver.DisplayUpdate{Failed: true}, State: &driver.StateUpdate{Failed: true}}
+	h.displayUpdate(w, e)
+	h.routes.sending = nil
+	h.trackAccepted(catalog.Operation{ID: "one"}, "")
+	h.publish()
+	require.That(t, !h.routes.paused && !h.snapshot.Meta.QueuePaused, "ACK replay promoted a diagnostic to a pause")
+
+	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.StateUpdated, State: &driver.StateUpdate{Failed: true}})
+	require.That(t, !h.routes.paused && !h.snapshot.Meta.QueuePaused, "state snapshot paused delivery")
+	e.Display = &driver.DisplayUpdate{Finished: true, Failed: true}
+	h.displayUpdate(w, e)
+	require.That(t, h.snapshot.Meta.QueuePaused && !h.routes.paused, "confirmed message failure should preview the pause only")
+	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.TurnStarted, State: &driver.StateUpdate{}})
+	require.That(t, !h.snapshot.Meta.QueuePaused && !h.routes.paused, "retry inherited the failure preview")
+}
+
 func TestRouteLiveStateSnapshots(t *testing.T) {
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
@@ -123,4 +143,10 @@ func TestRouteLiveStateSnapshots(t *testing.T) {
 	h.displayUpdate(w, e)
 	m = h.snapshot.Meta
 	require.That(t, !m.Compacting && !m.Working.Active && m.Working.Present && m.QueuePaused && len(m.Steering)+len(m.FollowUp) == 0 && m.Stats.Output == 4 && len(h.routes.turns[""]) == 1, m)
+	require.That(t, !h.routes.paused, "display must leave failure handling to settlement")
+	h.routes.paused = true
+	h.publish()
+	h.routes.paused = false
+	h.publish()
+	require.That(t, !h.snapshot.Meta.QueuePaused, "failure preview outlived the actual pause")
 }

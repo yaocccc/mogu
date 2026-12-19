@@ -13,9 +13,10 @@ import (
 // copy contributes to metadata. In particular, the writer's display queues
 // are not the native queues used by admission, idle checks or settlement.
 type routeLive struct {
-	displayTurn string
-	frame       *driver.LiveFrame
-	state       driver.StateUpdate
+	displayTurn  string
+	frame        *driver.LiveFrame
+	state        driver.StateUpdate
+	pausePreview bool
 
 	// A new run can start before the previous tail has a durable cursor.
 	// Keep it provisional; neither it nor an ACK can advance stableN.
@@ -139,6 +140,11 @@ func (l *routeLive) project(m *proto.SessionMeta) {
 	if l.frame != nil {
 		m.MessageCount += l.frame.MessageCount
 	}
+	// Once settlement takes over, a later resume must not revive the preview.
+	if m.QueuePaused || !m.Busy {
+		l.pausePreview = false
+	}
+	m.QueuePaused = m.QueuePaused || l.pausePreview
 	s := &l.state
 	if q := s.Queue; q != nil {
 		m.Steering, m.FollowUp = slices.Clone(q.Steering), slices.Clone(q.FollowUp)
@@ -210,8 +216,12 @@ func (h *handle) liveUpdate(e driver.Event) {
 		s.live.displayTurn, s.live.frame = e.TurnID, liveSuffix(e.Live, s.live.confirmed)
 	}
 	s.live.update(e.State)
-	if e.State != nil && e.State.Failed {
-		s.live.state.Failed = true
+	// Diagnostics can be retried. Only a finished reply or turn can preview
+	// a pause; settlement alone decides what happens to waiting inputs.
+	if e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished {
+		s.live.pausePreview = e.Display.Failed
+	} else if e.Kind == driver.TurnEnded {
+		s.live.pausePreview = e.State != nil && e.State.Failed
 	}
 	if h.canDisplay() {
 		h.showLive(true)
@@ -221,14 +231,10 @@ func (h *handle) liveUpdate(e driver.Event) {
 func (h *handle) showLive(publish bool) {
 	r := &h.routes
 	l := r.stream.live
-	if l.state.Failed {
-		r.paused = true
-		l.state.Failed = false
-	}
 	l.shown = true
 	frame := joinLive(l.prior, l.scopedFrame())
 	changed := r.live.frame != frame
-	r.live = routeLive{state: l.state, frame: frame, ids: l.ids}
+	r.live = routeLive{state: l.state, frame: frame, ids: l.ids, pausePreview: l.pausePreview}
 	if changed {
 		h.replaceLiveTail(publish)
 	} else if publish {
