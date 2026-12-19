@@ -108,6 +108,62 @@ func TestCoreSessionBinding(t *testing.T) {
 	}
 }
 
+func TestCoreHandlerPanic(t *testing.T) {
+	type input struct {
+		Fail bool `json:"fail"`
+	}
+	tool := NewTool("run", "Run", nil, func(string) Handler[input] {
+		return func(_ context.Context, _ Call, in input) (Result, error) {
+			if in.Fail {
+				panic(&jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "fake handler detail"})
+			}
+			return Result{Text: "done"}, nil
+		}
+	})
+	cs := coreClient(t, NewServer("one", tool), "2026-07-28", nil)
+	params := &sdk.CallToolParams{Name: "run", Arguments: input{Fail: true}}
+	res, err := cs.CallTool(t.Context(), params)
+	if err != nil || !res.IsError || len(res.Content) != 1 || res.StructuredContent != nil {
+		t.Fatalf("expected a tool error, got %+v, err = %v", res, err)
+	}
+	if msg, ok := res.Content[0].(*sdk.TextContent); !ok || msg.Text != "tool execution failed" {
+		t.Fatalf("unexpected error content: %+v", res.Content)
+	}
+	params.Arguments = input{}
+	res, err = cs.CallTool(t.Context(), params)
+	if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].(*sdk.TextContent).Text != "done" {
+		t.Fatalf("call after panic = %+v, err = %v", res, err)
+	}
+}
+
+func TestCoreProgressPanic(t *testing.T) {
+	tool := NewTool("notify", "Report progress", nil, func(string) Handler[struct{}] {
+		return func(_ context.Context, call Call, _ struct{}) (Result, error) {
+			reported := make(chan error, 1)
+			go func() { reported <- call.Progress(1, "started") }()
+			if err := <-reported; err == nil || err.Error() != "tool execution failed" {
+				return Result{}, errors.New("expected safe progress error")
+			}
+			return Result{Text: "answer"}, nil
+		}
+	})
+	server := NewServer("one", tool)
+	server.AddSendingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
+		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+			if method == "notifications/progress" {
+				panic("fake progress detail")
+			}
+			return next(ctx, method, req)
+		}
+	})
+	cs := coreClient(t, server, "2026-07-28", nil)
+	params := &sdk.CallToolParams{Name: "notify", Meta: sdk.Meta{"progressToken": "job"}}
+	res, err := cs.CallTool(t.Context(), params)
+	if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].(*sdk.TextContent).Text != "answer" {
+		t.Fatalf("call after progress failure = %+v, err = %v", res, err)
+	}
+}
+
 func TestCoreProgress(t *testing.T) {
 	tool := NewTool("notify", "Report progress", nil, func(string) Handler[struct{}] {
 		return func(_ context.Context, call Call, _ struct{}) (Result, error) {

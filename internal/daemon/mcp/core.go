@@ -7,6 +7,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -35,6 +36,13 @@ type Result struct {
 // is sent to the caller as a tool failure, not an internal diagnostic.
 type Handler[In any] func(context.Context, Call, In) (Result, error)
 
+// Use a plain error so the SDK reports a tool failure, not a protocol error.
+func recoverToolPanic(err *error) {
+	if recover() != nil {
+		*err = errors.New("tool execution failed")
+	}
+}
+
 // NewTool binds a handler and its captured host capability to each session.
 // Returning nil from bind omits the tool entirely. The input schema must describe
 // a JSON object; pass nil to infer it from In. Invalid schemas panic at registration.
@@ -45,11 +53,13 @@ func NewTool[In any](name, description string, inputSchema any, bind func(sessio
 			return
 		}
 		def := &sdk.Tool{Name: name, Description: description, InputSchema: inputSchema}
-		sdk.AddTool(server, def, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
+		sdk.AddTool(server, def, func(ctx context.Context, req *sdk.CallToolRequest, in In) (_ *sdk.CallToolResult, _ any, err error) {
+			defer recoverToolPanic(&err)
 			call := Call{Session: session}
 			switch token := req.Params.GetProgressToken().(type) {
 			case string, float64, json.Number:
-				call.Progress = func(value float64, message string) error {
+				call.Progress = func(value float64, message string) (err error) {
+					defer recoverToolPanic(&err)
 					return req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{
 						ProgressToken: token, Progress: value, Message: message,
 					})

@@ -1,13 +1,64 @@
 package httpmcp
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestCancelOnDisconnectRejectsUnauthenticated(t *testing.T) {
+	for name, extra := range map[string]*sdk.RequestExtra{
+		"noExtra":    nil,
+		"noToken":    {},
+		"noRequest":  {TokenInfo: &auth.TokenInfo{}},
+		"badRequest": {TokenInfo: &auth.TokenInfo{Extra: map[string]any{"request": "invalid"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := cancelOnDisconnect(func(context.Context, string, sdk.Request) (sdk.Result, error) {
+				t.Fatal("unauthenticated tool call reached next")
+				return nil, nil
+			})
+			res, err := handler(t.Context(), "tools/call", &sdk.CallToolRequest{Extra: extra})
+			if res != nil || err != auth.ErrInvalidToken {
+				t.Fatalf("call = %+v, err = %v", res, err)
+			}
+		})
+	}
+}
+
+func TestServeRejectsUnauthenticated(t *testing.T) {
+	s := new(Service)
+	for name, info := range map[string]*auth.TokenInfo{
+		"noInfo":   nil,
+		"noGrant":  {},
+		"badGrant": {Extra: map[string]any{"grant": "invalid"}},
+		"nilGrant": {Extra: map[string]any{"grant": (*grant)(nil)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var h http.Handler = http.HandlerFunc(s.serve)
+			r := httptest.NewRequest("POST", "/mcp", nil)
+			if info != nil {
+				verify := func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
+					return info, nil
+				}
+				h = auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+				r.Header.Set("Authorization", "Bearer test")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", w.Code)
+			}
+		})
+	}
+}
 
 // A pipe has no socket buffers: the client can stall either direction exactly
 // one byte into the request or response, with real connection deadlines.
