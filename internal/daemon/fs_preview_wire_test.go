@@ -11,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -85,11 +83,7 @@ func TestFSPreviewPiMembership(t *testing.T) {
 	routed.call(proto.MethodFSPreview, v, nil)
 
 	// The subscription and epoch still match, but the Pi alias no longer does.
-	index, err := catalog.Open(filepath.Join(f.root, "state"))
-	require.NoError(t, err)
-	defer index.Close()
-	key := driver.NativeKey{Kind: "fake", Namespace: "other", ID: "x", Discriminator: "x"}
-	require.NoError(t, index.Claim(t.Context(), i.LogicalID, "other", driver.Metadata{Key: key, CWD: f.root}))
+	reassignPiOwner(t, f, i.LogicalID)
 	old.fails(proto.CodeNotFound, proto.MethodFSPreview, v)
 	routed.fails(proto.CodeNotFound, proto.MethodFSPreview, v)
 }

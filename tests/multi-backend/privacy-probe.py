@@ -84,6 +84,7 @@ def audit():
     d=root/'state/sessions'; db=sqlite3.connect((d/'index.sqlite').as_uri()+'?mode=ro',uri=True)
     db.execute('pragma query_only=on'); db.execute('begin')
     tables=[r[0] for r in db.execute("select name from sqlite_schema where type='table'")]; cells=0
+    assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
     for name in tables:
         for row in db.execute('select * from "'+name.replace('"','""')+'"'):
             for v in row:
@@ -118,8 +119,6 @@ def audit():
             native=list(db.execute('select logical_id,driver,native_id from native_sessions where logical_id=?',(logical,)))
             assert len(native)==1
             refs.extend(native)
-            for table in ('segments','transfers'):
-                assert db.execute('select count(*) from '+table+' where logical_id=?',(logical,)).fetchone()[0]==0
         ds=['pi','codex','pi'] if direction=='p' else ['codex','pi','codex']
         assert [r[1] for r in refs]==ds and len({r[2] for r in refs})==3
         expected=state['texts'][direction]

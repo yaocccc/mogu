@@ -81,10 +81,9 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 	e.await(t, "next", "completed")
 }
 
-// Holds the legacy writer before segment commit. For current in-flight
-// admission see TestNativeHandoffAbortDuringDispatch.
+// Hold the destination ACK; the source may still enqueue, but not steer.
 func TestHandoffAdmission(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	h := m.Session
 	wait, allow := make(chan struct{}), make(chan struct{})
@@ -109,7 +108,7 @@ func TestHandoffAdmission(t *testing.T) {
 	j := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: "next", RouteID: e.cx, OperationID: "transfer", Text: "change", ExpectedSelectionVersion: &v})
 	waitRouteSignal(t, wait, 4*time.Second, "handoff not reached")
 	m = e.w.snapshot(h).Meta
-	require.That(t, m.SwitchState == "transferring" && slices.Equal(m.Intents, []string{"next"}), m)
+	require.That(t, m.SwitchState == "preparing" && slices.Equal(m.Intents, []string{"next"}), m)
 	v = e.pick(h, e.cx, v)
 	for _, intent := range []string{"steer", "followUp"} {
 		er := e.w.wait(e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: intent, RouteID: e.cx, OperationID: intent, Text: "no", ExpectedSelectionVersion: &v}), nil)
@@ -119,6 +118,7 @@ func TestHandoffAdmission(t *testing.T) {
 	close(allow)
 	released = true
 	e.w.mustWait(j, nil)
-	e.await(t, "transfer", "completed")
-	e.await(t, "queued", "completed")
+	first := e.await(t, "transfer", "completed")
+	second := e.await(t, "queued", "completed")
+	require.That(t, first.TargetLogicalID != "" && first.TargetLogicalID == second.TargetLogicalID && e.cxCount(t, "turn/start") == 2, first, second)
 }

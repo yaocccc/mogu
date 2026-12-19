@@ -109,7 +109,7 @@ func TestToolUsageExampleHistoryBackfillAndReplay(t *testing.T) {
 	write(fork, fmt.Sprintf(`{"type":"session","id":"fork","cwd":"/fork","parentSession":%q}`, file)+"\n"+strings.Join(entries, "\n"))
 	scan := func(registry *toolview.Registry, day time.Time) session.ActivityWindow {
 		t.Helper()
-		w, _, err := (session.ActivityCache{ToolActivity: toolActivity(registry), ToolActivityRevision: registry.PiUsageRevision()}).RefreshDashboard(context.Background(), root, ledger, day, nil, nil)
+		w, _, err := (session.ActivityCache{ToolActivity: toolActivity(registry), ToolActivityRevision: registry.PiUsageRevision()}).RefreshDashboard(context.Background(), root, ledger, day, nil)
 		require.NoError(t, err)
 		return w
 	}

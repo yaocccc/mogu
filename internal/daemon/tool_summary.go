@@ -73,8 +73,8 @@ func toolHint(args json.RawMessage) string {
 
 func toolSummary(v view.Item, budget int) (view.Item, int) {
 	s := view.Item{
-		Source: v.Source, SegmentID: v.SegmentID, HistoryGap: v.HistoryGap,
-		ID: v.ID, Role: v.Role, ToolID: v.ToolID, ToolName: v.ToolName,
+		Source: v.Source,
+		ID:     v.ID, Role: v.Role, ToolID: v.ToolID, ToolName: v.ToolName,
 		MessageIndex: v.MessageIndex, EstimatedTokens: v.EstimatedTokens,
 		HasResult: v.HasResult, Error: v.Error, ToolSummary: true, Display: v.Display,
 		ToolHint: toolHint(v.Arguments), Text: previewPrefix(v.Text, 256),

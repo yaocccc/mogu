@@ -206,7 +206,7 @@ func (s *Server) piPreview(v proto.ModelsPreviewParams, routed bool) (proto.Mode
 				return empty, e
 			}
 			if len(ms) != 1 || ms[0].Key != m.Key {
-				return empty, logicalUnavailable("mixed_history")
+				return empty, logicalUnavailable("binding_changed")
 			}
 		} else if err := s.checkFileAccess(s.ctx, v.File); err != nil {
 			return empty, err

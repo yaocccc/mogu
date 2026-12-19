@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"cmp"
-	"context"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -20,13 +19,13 @@ type compactRequest struct {
 func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) error {
 	r := &h.routes
 	switch {
-	case r.bindingClosing() || r.transferCleaning || r.transition.Load():
+	case r.bindingClosing() || r.transition.Load():
 		return logicalUnavailable("binding_closing")
-	case r.hasDebt() || r.unresolved() || r.checkpoint != nil:
+	case r.hasDebt() || r.unresolved():
 		return catalog.ErrUnresolved
 	case r.hasWork() || r.settle != nil || r.legacySetting || h.busy() || len(r.questions) != 0:
 		return driver.ErrBusy
-	case r.historyGap || h.availability != "available":
+	case h.availability != "available":
 		return logicalUnavailable("history_unavailable")
 	case !validExecutionCWD(h.state.Cwd):
 		return logicalUnavailable("unlocated_cwd")
@@ -84,7 +83,6 @@ func (h *handle) runCompact(m catalog.Member) {
 		h.finishCompact(logicalUnavailable("binding_changed"))
 		return
 	}
-	segmented := h.segmented()
 	h.publish()
 	h.ops.Go(func() {
 		// A disconnected requester must not cancel or replay an admitted turn.
@@ -98,27 +96,12 @@ func (h *handle) runCompact(m catalog.Member) {
 		if err == nil {
 			err = w.Compact(h.s.ctx)
 		}
-		// Only legacy mixed histories have an open segment to checkpoint.
-		var g catalog.Segment
-		var b catalog.Boundary
-		var end uint64
-		var progressErr error
-		if err == nil && segmented {
-			ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-			g, b, end, progressErr = h.s.currentProgress(ctx, id, w)
-			cancel()
-		}
 		h.post(func() {
 			switch {
 			case errors.Is(err, driver.ErrDeliveryUnknown):
 				err = logicalUnavailable("delivery_unknown")
 			case r.writer != w || r.epoch != epoch || h.logicalID != id || r.bindingClosing():
 				err = logicalUnavailable("binding_changed")
-			case err == nil && segmented:
-				if progressErr != nil || h.s.ledger.Checkpoint(h.s.ctx, g, b, end) != nil {
-					r.checkpoint = &checkpointBarrier{w: w, epoch: epoch}
-					err = logicalUnavailable("history_checkpoint_unverified")
-				}
 			}
 			h.finishCompact(err)
 		})

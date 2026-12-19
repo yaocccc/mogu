@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// LookupClientCreate distinguishes a new ID (sql.ErrNoRows) from a legacy ID
+// LookupClientCreate distinguishes a new ID (sql.ErrNoRows) from an ID
 // without proof of the original client request (ErrConflict).
 func (s *Store) LookupClientCreate(ctx context.Context, id string, request []byte) (v CreateDecision, err error) {
 	err = checkClientCreate(ctx, s.rd, id, s.Digest(request), &v)
@@ -39,7 +39,7 @@ func (s *Store) FinishClientCreate(ctx context.Context, id string, request []byt
 }
 
 func (s *Store) CheckTail(ctx context.Context, logicalID string) error {
-	return noUnresolved(ctx, s.rd, logicalID)
+	return s.CheckDelivery(ctx, logicalID)
 }
 
 // Acknowledgement ends business waiting. It cannot release a create reservation,

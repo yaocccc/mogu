@@ -109,9 +109,8 @@ func TestPiColdDisplaySettings(t *testing.T) {
 	require.That(t, rows[1].Thinking == "" && rows[1].Name == "", "sealed range inherited later settings")
 }
 
-func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
+func TestPiNativeSettingsHistory(t *testing.T) {
 	header := Header{Type: "session", ID: "pi", Cwd: "/fixture"}
-	root := RootFingerprint(header)
 	project := func(lines ...string) driver.History {
 		t.Helper()
 		rows, err := (SnapshotPreparation{}).PrepareSpans(t.Context(), header, "", strings.NewReader(strings.Join(lines, "\n")), []driver.Span{{}}, SpanOptions{Verify: func(string, []byte) error { return nil }})
@@ -121,36 +120,20 @@ func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
 	const model = `{"type":"model_change","id":"model","provider":"fixture","modelId":"new"}`
 	const level = `{"type":"thinking_level_change","id":"level","parentId":"model","thinkingLevel":"high"}`
 	const user = `{"type":"message","id":"u","parentId":"level","message":{"role":"user","content":"first"}}`
-	require.That(t, project(model, level).AtStart("", root) && project(model, level, user).FirstUserAt("", root), "valid settings prefix was lost")
+	check := func(first string) {
+		t.Helper()
+		settings := project(first, level)
+		h := project(first, level, user)
+		require.That(t, settings.Through == "level" && len(settings.Records) == 0 && settings.Fingerprint != RootFingerprint(header), "missing native settings history")
+		require.That(t, len(h.Records) == 1 && h.Records[0].Role == "user" && h.Records[0].Parent == "level", "lost native parent")
+	}
+	check(model)
 	for _, patch := range []string{
 		`"sections":{"identity":"Fixture agent"}`,
 		`"toolsAdded":[{"name":"read","parameters":{"type":"object"}}]`,
 		`"toolsRemoved":[{"name":"read"}]`,
 	} {
 		system := `{"type":"message","id":"model","message":{"role":"system","content":"","timestamp":1,` + patch + `}}`
-		h := project(system, level, user)
-		require.That(t, project(system, level).AtStart("", root) && h.FirstUserAt("", root) && !(h.FirstUserAt("", "wrong")) && h.Records[0].Parent == "level", "invalid system settings boundary", patch)
+		check(system)
 	}
-	for _, other := range []string{
-		`{"type":"message","id":"model","message":{"role":"system","content":""}}`,
-		`{"type":"message","id":"model","message":{"role":"system","sections":{"identity":"x"}}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":null,"sections":{"identity":"x"}}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"hidden","sections":{"identity":"x"}}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":[{"type":"toolCall"}],"sections":{"identity":"x"}}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"","sections":{}}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"","toolsAdded":[{}]}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"","toolsRemoved":true}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"","sections":{"identity":"x"},"customType":"other"}}`,
-		`{"type":"message","id":"model","message":{"role":"system","content":"","sections":{"identity":"x"},"toolCallId":"call-1"}}`,
-		`{"type":"message","id":"model","data":{},"message":{"role":"system","content":"","sections":{"identity":"x"}}}`,
-		`{"type":"message","id":"model","message":{"role":"toolResult","content":"output"}}`,
-		`{"type":"message","id":"model","message":{"role":"assistant","content":"existing"}}`,
-		`{"type":"custom","id":"model","customType":"other"}`,
-		`{"type":"compaction","id":"model","summary":"other"}`,
-		`{"type":"model_change","id":"model","provider":"fixture"}`,
-		`{"type":"model_change","id":"model","provider":"fixture","modelId":"new","message":{"role":"user","content":"hidden"}}`,
-	} {
-		require.That(t, !(project(other, level).AtStart("", root)) && !(project(other, level, user).FirstUserAt("", root)), "non-setting entry treated as transparent", other)
-	}
-	require.That(t, !(project(`{"type":"message","id":"sibling","message":{"role":"user","content":"other branch"}}`, model, level).AtStart("", root)), "accepted a branched target as fresh")
 }

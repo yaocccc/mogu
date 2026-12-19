@@ -45,7 +45,8 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 	var s proto.Snapshot
 	require.NoError(t, json.Unmarshal([]byte(stringify(tr.Initial)), &s))
 	gap := len(tr.Patches) / 2
-	require.That(t, len(tr.Patches) >= 4 && tr.Final.Meta.BindingEpoch > s.Meta.BindingEpoch && tr.Final.Meta.Source != s.Meta.Source, "trace has no binding transition")
+	require.That(t, s.Meta.Source == "cx" && s.Meta.LogicalID != "" && s.Meta.NativeID != "", "missing native target")
+	require.That(t, len(tr.Patches) >= 4 && tr.Final.Meta.BindingEpoch > s.Meta.BindingEpoch, "trace has no binding transition")
 	rich := false
 	for i, p := range tr.Patches {
 		require.That(t, p.Session == s.Meta.Session, "patch for another session")
@@ -55,8 +56,10 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 			require.That(t, errors.Is(err, proto.ErrResync) && stringify(s) == before, "gap mutated the snapshot or didn't request resync")
 		}
 		require.NoError(t, s.Apply(p))
+		require.That(t, s.Meta.Source == "cx" && s.Meta.Session == tr.Initial.Meta.Session &&
+			s.Meta.LogicalID == tr.Initial.Meta.LogicalID && s.Meta.NativeID == tr.Initial.Meta.NativeID, "patch changed the native target")
 		if p.Items != nil {
-			rich = rich || slices.ContainsFunc(p.Items.Items, func(it view.Item) bool { return it.Role == "tool" && it.HasResult && it.Source == "cx" })
+			rich = rich || slices.ContainsFunc(p.Items.Items, func(it view.Item) bool { return it.Role == "tool" && it.HasResult })
 		}
 	}
 	if !rich || stringify(s) != stringify(tr.Final) {
@@ -64,9 +67,9 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 	}
 }
 
-// Capture client patches from the legacy writer's single-session round trip.
+// Capture real patches through a target approval, close and native resume.
 func TestMultiBackendClientTrace(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+	e := queueEdgeFixture(t)
 	w := e.w
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": e.root, "routeId": e.pi, "creationId": "trace-create"})
@@ -76,19 +79,24 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	e.await(t, "trace-a", "completed")
 	v = e.pick(h, e.cx, v)
 	e.submit(h, e.cx, "trace-b", "second task", v, "accepted")
+	target := e.handoffTarget(t, o.Session.LogicalID, "trace-b")
+	h, v = target.Session, target.SelectionVersion
 	s := w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-		return len(s.Meta.Dialogs) == 1 && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "second task" && i.Source == "cx" })
+		return len(s.Meta.Dialogs) == 1 && slices.ContainsFunc(s.Items, func(i view.Item) bool {
+			return strings.HasSuffix(i.Text, "second task") && strings.Contains(i.Text, "first task")
+		})
 	})
 	observer := recoveryPeer(t, e.fixture)
 	tr := clientTrace{Initial: observer.snapshot(h)}
 	observer.events = nil
 	edgeAnswer(w, h, s.Meta.Dialogs[0])
 	e.await(t, "trace-b", "completed")
-	v = e.pick(h, e.pi, v)
-	e.submit(h, e.pi, "trace-c", "third task", v, "accepted")
+	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+	e.submit(h, e.cx, "trace-c", "third task", v, "accepted")
 	e.await(t, "trace-c", "completed")
 	w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.Source == "pi" && it.Text == "third task" }) && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "assistant"
+		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool { return s.Meta.Source == "cx" && it.Text == "third task" }) && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "assistant"
 	})
 	tr.Final = observer.snapshot(h)
 	tr.Patches = decodedWireEvents[proto.Patch](t, observer.events, proto.EventSessionPatch)
@@ -134,8 +142,11 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 			case "started", "ended":
 				v, err := time.Parse(time.RFC3339Nano, a)
 				require.NoError(t, err)
+				if v.IsZero() {
+					return a
+				}
 				return time.Unix(0, 0).UTC().Add(v.Sub(tr.Initial.Meta.Working.Started)).Format(time.RFC3339Nano)
-			case "session", "logicalId", "segmentId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt":
+			case "session", "logicalId", "targetLogicalId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt", "deleteAll":
 				if ids[a] == "" {
 					ids[a] = fmt.Sprintf("ref-%03d", len(ids)+1)
 				}
@@ -144,7 +155,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 			return strings.ReplaceAll(a, root, "/fixture")
 		case float64:
 			switch k {
-			case "modified", "created", "timestamp", "startedAt":
+			case "modified", "created", "timestamp", "startedAt", "workingStartedAt":
 				if clocks[a] == 0 {
 					clocks[a] = float64(len(clocks) + 1)
 				}

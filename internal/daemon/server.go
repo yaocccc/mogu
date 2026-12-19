@@ -35,8 +35,7 @@ import (
 const Version = version.Version
 
 type Config struct {
-	legacyDispatch           func(*handle, *routeInput) // populated only by pre-v8 test fixtures
-	notificationTransport    http.RoundTripper          // nil uses the plugin host default
+	notificationTransport    http.RoundTripper // nil uses the plugin host default
 	Token, AgentDir, Cwd, Pi string
 	PiArgs                   []string
 	// An explicit registry or instance list is never augmented.
@@ -812,9 +811,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	p.reply(f.ID, result, err)
 }
 
-// A session call carries the same decoded reference through actor dispatch,
-// model lookup and checkpoint verification. Large submissions release the
-// original JSON before they join the actor queue.
+// A session call carries the same decoded reference through actor dispatch
+// and model lookup. Large submissions release the original JSON before
+// they join the actor queue.
 type sessionCall struct {
 	proto.Frame
 	ref    proto.SessionRef

@@ -23,8 +23,7 @@ type piBranchProof interface {
 	CWD() string
 }
 
-// Caller owns reserveLogicalOpen. Resolve against the current open segment,
-// not a file alias or the first-discovered member. Neither path starts a writer.
+// Caller owns reserveLogicalOpen. Check native evidence without starting a writer.
 func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os.FileInfo) {
 	if file != "" {
 		s.mu.Lock()
@@ -39,11 +38,10 @@ func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os
 }
 
 type idleTurnEvidence struct {
-	proof         driver.IdleProof
-	seg, progress catalog.Segment
-	owner         string
-	ops           []catalog.Operation
-	outcomes      map[string]driver.TurnOutcome
+	proof    driver.IdleProof
+	key      driver.NativeKey
+	ops      []catalog.Operation
+	outcomes map[string]driver.TurnOutcome
 }
 
 // Read outside the actor. Do not expose partial observations on any failed
@@ -53,21 +51,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	if err != nil || (m.Key.Kind != "pi" && m.Key.Kind != "codex") || m.Availability != "available" {
 		return nil
 	}
-	members, err := s.index.Members(ctx, id)
-	if err != nil {
-		return nil
-	}
-	seg := catalog.Segment{Key: m.Key}
-	var ops []catalog.Operation
-	if len(members) == 1 {
-		ops, err = s.index.TurnCandidates(ctx, id)
-	} else {
-		seg, err = s.index.OpenSegment(ctx, id)
-		if err != nil || seg.Key != m.Key {
-			return nil
-		}
-		ops, err = s.index.SegmentTurnCandidates(ctx, seg)
-	}
+	ops, err := s.index.TurnCandidates(ctx, id)
 	if err != nil || len(ops) == 0 {
 		return nil
 	}
@@ -88,27 +72,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	if err != nil || proof == nil {
 		return nil
 	}
-	ev := &idleTurnEvidence{proof: proof, owner: m.Instance, seg: seg, progress: seg, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
-	if seg.Ordinal > 0 {
-		// The confirmed checkpoint must still be on the readable active branch.
-		spans := []driver.Span{{After: seg.After}}
-		if seg.Tail.Cursor != "" {
-			spans = append(spans, driver.Span{After: seg.After, Through: seg.Tail.Cursor, Fingerprint: seg.Tail.Fingerprint}, driver.Span{After: seg.Tail.Cursor})
-		}
-		rows, err := driver.ReadSpans(ctx, i.Driver, m.Key, spans)
-		if err != nil || len(rows) == 0 || rows[0].Through == "" || len(rows) == 3 && (uint64(len(rows[1].Records)) != seg.SeqEnd-seg.SeqStart || rows[2].Through != rows[0].Through || rows[2].Fingerprint != rows[0].Fingerprint || len(rows[1].Records)+len(rows[2].Records) != len(rows[0].Records)) {
-			proof.Close()
-			return nil
-		}
-		arrival, err := s.index.SegmentArrival(ctx, seg)
-		target, ok := i.Driver.(driver.PrefixTarget)
-		if err != nil || !ok || len(rows[0].Records) == 0 || rows[0].Records[0].ID != arrival.MessageID || arrival.TargetStart.Cursor != seg.After || arrival.TargetStart.Branch != seg.Tail.Branch || !s.verifyPrefix(ctx, target, arrival.TransferPlan, arrival.Receipt, driver.Receipt{State: driver.Accepted, AckID: arrival.Receipt, TurnID: arrival.Receipt, MessageID: arrival.MessageID}) {
-			proof.Close()
-			return nil
-		}
-		ev.progress.Tail = catalog.Boundary{Branch: seg.Tail.Branch, Cursor: rows[0].Through, Fingerprint: rows[0].Fingerprint}
-		ev.progress.SeqEnd = seg.SeqStart + uint64(len(rows[0].Records))
-	}
+	ev := &idleTurnEvidence{proof: proof, key: m.Key, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
 	if m.Key.Kind == "pi" {
 		p, ok := proof.(piBranchProof)
 		row, err := s.index.Get(ctx, id)
@@ -164,7 +128,7 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 	var changed []catalog.Operation
 	for _, op := range ev.ops {
 		out := ev.outcomes[op.Receipt]
-		if ev.seg.Key.Kind == "pi" {
+		if ev.key.Kind == "pi" {
 			out = ev.outcomes[op.ID]
 		}
 		if op.State == "accepted" && out == driver.NoTurnEvidence {
@@ -173,15 +137,8 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 		if ev.proof.Check() != nil {
 			break
 		}
-		var n catalog.Operation
-		var err error
-		if ev.seg.ID == "" {
-			n, err = s.index.ResolveTurn(ctx, ev.seg.Key, op, out)
-		} else {
-			n, err = s.index.ResolveSegmentTurn(ctx, ev.owner, ev.seg, ev.progress, op, out)
-		}
+		n, err := s.index.ResolveTurn(ctx, ev.key, op, out)
 		if err == nil {
-			ev.seg = ev.progress
 			changed = append(changed, n)
 		}
 	}

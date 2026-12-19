@@ -44,11 +44,15 @@ tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screensh
 - `examples/**` imports no package of this module: the [minimal client](examples/minimal-client/main.go) uses only the public protocol.
 - `driver`, `execution` and `catalog` stay independent of the native adapters. Keep SQLite in `internal/daemon/catalog`. The protocol, display model, drivers and clients have no SQLite dependency.
 
+All backends are peers. They implement the same required core interface and declare optional capabilities. The mogud core (`internal/daemon` outside `backend/`), TUI and Web determine feature support only from those declarations. Keep all backend- and model-provider-specific code in `internal/daemon/backend`.
+
 The native backend stores conversations; the catalog tracks identities, aliases and operation receipts. A cross-instance send creates a separate session. Read [handoff disclosure](docs/protocol.md#handoff-disclosure) before changing dispatch.
 
 On Linux each Pi session writer has its own child subreaper, started from the same executable through `/proc/self/exe`. Pi still exchanges RPC directly with the daemon. The helper waits for all its descendants, including tools that detach during shutdown. An unconfirmed cleanup must block writer handoff. Sessionless probes run directly.
 
-Keep additions to the public protocol backward compatible. Clients ignore unknown fields and events. Bump `proto.Version` only for incompatible changes. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change.
+Before 1.0, do not preserve old data formats, old protocol behavior or fallbacks for older clients. Do not write migrations. Keep the delivery ledger (receipts and settlement) that prevents duplicate prompt delivery, support for reading native Pi and Codex history files, and backups before destructive changes.
+
+Bump `proto.Version` for incompatible protocol changes and reject version mismatches during the handshake. Within a version, receivers ignore unknown fields and events. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change. Exception for this phased task: do not write design documents (`TASK.md` is a working file). Limit user documentation changes to removing passages about deleted behavior and making updates required by `tests/check-docs.py`.
 
 ## Build
 
@@ -184,7 +188,7 @@ Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](in
 
 ## Source release checklist
 
-Record each user-visible change under **Unreleased** in the [changelog](CHANGELOG.md). Release manually using SemVer tags (`vMAJOR.MINOR.PATCH`). While on `0.x`, bump the minor version for breaking changes and document how to migrate. From `v2` onward, follow Go's major-version module path rules (for example, a `/v2` suffix).
+Record each user-visible change under **Unreleased** in the [changelog](CHANGELOG.md). Release manually using SemVer tags (`vMAJOR.MINOR.PATCH`). While on `0.x`, bump the minor version for breaking changes and document the impact and backup requirements. From `v2` onward, follow Go's major-version module path rules (for example, a `/v2` suffix).
 
 Before tagging or publishing a source archive:
 

@@ -70,6 +70,11 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			} else {
 				require.That(t, got.State == "failed" && got.Reason == "active_route_mismatch" && f.Counts().NativeSends == 0, got, f.Counts())
 			}
+			if mode == "settling" {
+				require.That(t, r.settle.retryChan() != nil, "missing idle retry while the steer was pending")
+				h.clearRouteSettlement()
+				require.That(t, r.settle.retryChan() == nil, "old writer left a retry behind")
+			}
 		})
 	}
 }

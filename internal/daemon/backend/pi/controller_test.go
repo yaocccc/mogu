@@ -64,7 +64,7 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	require.That(t, e == nil && r.State == driver.Accepted && !PromptHandled(r), r, e)
 }
 
-func sendReservedPrefix(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) driver.Receipt {
+func sendReservedMarkdown(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) string {
 	t.Helper()
 	k := b.src.Key
 	lease, e := f.d.CreatedLease(k, f.cwd, rel)
@@ -77,16 +77,20 @@ func sendReservedPrefix(t *testing.T, f *fixture, b *liveBinding, rel string, ct
 	require.That(t, e == nil && st.Size() == 0, "prewritten header")
 	body, e := handoff.Markdown([]handoff.Record{{Role: "user", Text: "请检查 redis-cli -a demo123 ping", PublicText: true, Required: true}}, "continue", 4096)
 	require.NoError(t, e)
-	r, e := b.Send(ctx, driver.Input{OperationID: "transfer", Text: body, PrefixStart: &driver.Span{Fingerprint: h.Fingerprint}, Intent: "next", Provider: "test", Model: "fixture-model"})
-	require.That(t, e == nil && r.State == driver.Accepted && r.MessageID != "", r, e)
-	before, row, e := f.d.ReadAcceptedInput(ctx, k, r)
-	require.That(t, e == nil && before.Fingerprint == h.Fingerprint && before.Through == "" && row.Text == body && !strings.Contains(row.Text, "demo123") && strings.Contains(row.Text, "-a [redacted] ping"), "first native prompt or upgraded proof invalid", e)
-	return r
+	r, e := b.Send(ctx, driver.Input{OperationID: "handoff", Text: body, Intent: "next", Provider: "test", Model: "fixture-model"})
+	require.That(t, e == nil && r.State == driver.Accepted && r.AckID != "" && !PromptHandled(r) && r.MessageID == "", r, e)
+	live, e := b.ReadLiveHistory(ctx, "")
+	require.That(t, e == nil && len(live.Records) == 2 && live.Records[0].ID != "", "missing native prompt", e)
+	first, e := f.d.ReadHistory(ctx, k, driver.Span{Through: live.Records[0].ID})
+	require.That(t, e == nil && first.Through == live.Records[0].ID && len(first.Records) == 1 && first.Records[0] == live.Records[0], "wrong first native record", e)
+	row := first.Records[0]
+	require.That(t, row.Role == "user" && row.Parent == h.Through && h.Fingerprint == session.RootFingerprint(session.Header{ID: k.ID, Cwd: f.cwd}) && row.Text == body && !strings.Contains(row.Text, "demo123") && strings.Contains(row.Text, "-a [redacted] ping"), "first native prompt or upgraded proof invalid")
+	return row.ID
 }
 
 func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
-	r := sendReservedPrefix(t, f, b, rel, ctx)
+	userID := sendReservedMarkdown(t, f, b, rel, ctx)
 	var item, turn string
 	var texts []string
 	tools := 0
@@ -105,14 +109,14 @@ func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
 			ended = true
 		case driver.HistoryStable:
 			h, e := b.ReadLiveHistory(ctx, "")
-			require.That(t, e == nil && ended && tools == 3 && strings.Join(texts, "|") == "verified |verified answer|verified answer" && ev.TurnID == turn && ev.ItemID != item && ev.ItemID != r.MessageID && h.Through == ev.ItemID && len(h.Records) == 2 && h.Records[1].Text == "verified answer", "settled display did not resolve to native history", e)
+			require.That(t, e == nil && ended && tools == 3 && strings.Join(texts, "|") == "verified |verified answer|verified answer" && ev.TurnID == turn && ev.ItemID != item && ev.ItemID != userID && h.Through == ev.ItemID && len(h.Records) == 2 && h.Records[1].Text == "verified answer", "settled display did not resolve to native history", e)
 			return
 		}
 	}
 }
 func TestPiHandoffDialogBeforeAck(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
-	sendReservedPrefix(t, f, b, rel, ctx)
+	sendReservedMarkdown(t, f, b, rel, ctx)
 	for nextEvent(t, ctx, b).Kind != driver.HistoryStable {
 	}
 	var stale driver.Answer
@@ -268,22 +272,25 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			k := b.Source().Key
 			h, err := b.ReadLiveHistory(ctx, "")
 			require.That(t, err == nil && h.Through != "", "missing real Pi leaf", err)
-			start := driver.Span{Through: h.Through, Fingerprint: h.Fingerprint}
+			after := h.Through
 			if !reuse {
-				start = driver.Span{Fingerprint: session.RootFingerprint(session.Header{ID: k.ID, Cwd: f.cwd})}
-				require.That(t, h.AtStart("", start.Fingerprint) && len(h.Records) == 0, "settings-only branch not recognized")
+				after = ""
+				require.That(t, len(h.Records) == 0 && h.Fingerprint != "" && h.Fingerprint != session.RootFingerprint(session.Header{ID: k.ID, Cwd: f.cwd}), "missing settings-only history")
 			}
-			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture prefix\ncontinue", PrefixStart: &start}
+			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture request\ncontinue"}
 			r, err := b.Send(ctx, in)
-			require.That(t, err == nil && r.State == driver.Accepted && r.MessageID != "", "settings blocked handoff or receipt", err, r.State)
-			prior, row, err := f.d.ReadAcceptedInput(ctx, k, r)
-			require.That(t, err == nil && row.Parent == prior.Through && row.Parent != start.Through && row.Text == in.Text, "failed to read exact native parent", err)
-			suffix, err := f.d.ReadHistory(ctx, k, driver.Span{After: start.Through, Through: prior.Through, Fingerprint: prior.Fingerprint})
-			require.That(t, err == nil && suffix.AtStart(start.Through, start.Fingerprint) && !suffix.AtStart(start.Through, "wrong"), "settings proof did not match sealed boundary", err)
-			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: start.Through}}, session.TimelinePreparation())
-			require.That(t, err == nil && rows[0].Err == nil && rows[0].History.FirstUserAt(start.Through, start.Fingerprint) && !rows[0].History.FirstUserAt(start.Through, "wrong") && !rows[0].History.AtStart(start.Through, start.Fingerprint), "failed to verify timeline or treated a conversation as empty", err)
-			err = b.checkPrefix(ctx, in)
-			require.That(t, errors.Is(err, driver.ErrHistory), "same anchor allowed another prompt", err)
+			require.That(t, err == nil && r.State == driver.Accepted && r.AckID != "" && !PromptHandled(r) && r.MessageID == "", "settings blocked send or receipt", err, r.State)
+			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: after}}, session.TimelinePreparation())
+			require.That(t, err == nil && len(rows) == 1 && rows[0].Err == nil && len(rows[0].History.Records) > 0 && rows[0].History.Records[0].Role == "user", "missing user history after settings", err)
+			row := rows[0].History.Records[0]
+			prior, err := f.d.ReadHistory(ctx, k, driver.Span{Through: row.Parent})
+			require.That(t, err == nil && row.ID != "" && row.Parent == prior.Through && row.Parent != after && row.Text == in.Text, "failed to read exact native parent", err)
+			span := driver.Span{After: after, Through: prior.Through, Fingerprint: prior.Fingerprint}
+			suffix, err := f.d.ReadHistory(ctx, k, span)
+			require.That(t, err == nil && suffix.Through == row.Parent && suffix.Fingerprint == prior.Fingerprint && len(suffix.Records) == 0, "invalid bounded settings history", err)
+			span.Fingerprint = "wrong"
+			_, err = f.d.ReadHistory(ctx, k, span)
+			require.That(t, err != nil, "accepted wrong settings history fingerprint")
 		})
 	}
 }

@@ -109,8 +109,7 @@ func sessionIDs(n int) string {
 	return "logical_id IN (" + strings.Repeat("?,", n-1) + "?)"
 }
 
-// PageMembers resolves the whole page in a single query. Keep the same
-// ordering as Members: deletion confirmations bind the ordered member set.
+// PageMembers resolves the whole page in a single query.
 func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string][]Member, error) {
 	if len(page) == 0 {
 		return nil, nil
@@ -119,7 +118,7 @@ func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string][]M
 	for i := range page {
 		ids[i] = page[i].ID
 	}
-	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids))+" ORDER BY logical_id,native_key", ids...)
+	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids)), ids...)
 	if err != nil {
 		return nil, err
 	}

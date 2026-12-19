@@ -81,10 +81,10 @@ func TestReadDeadlineEndsWaitForConnection(t *testing.T) {
 	}
 }
 
-// An upgrade publishes its backup before the schema commit. A daemon that
+// A rebuild publishes its backup before the schema commit. A daemon that
 // crashes in between verifies that pair with readers that ignore a
 // write-ahead log, so the index file alone must then hold what was backed up.
-func TestUpgradeBackupOfIndexBehindItsLog(t *testing.T) {
+func TestBackupOfIndexBehindItsLog(t *testing.T) {
 	ctx := t.Context()
 	dirs := func(name string) (state, sessions string) {
 		state = filepath.Join(t.TempDir(), name)
@@ -103,7 +103,7 @@ func TestUpgradeBackupOfIndexBehindItsLog(t *testing.T) {
 	_, live := dirs("live")
 	s := testStore(t, filepath.Dir(live))
 	row := observe(t, s, "a", native("n", "keep", "/cwd"))
-	_, err := s.db.Exec(dropListClock + `PRAGMA user_version=5`)
+	_, err := s.db.Exec(`PRAGMA user_version=5`)
 	require.NoError(t, err)
 	crashed, sessions := dirs("crashed")
 	for _, name := range []string{"index.sqlite", "index.sqlite-wal"} {
@@ -116,15 +116,27 @@ func TestUpgradeBackupOfIndexBehindItsLog(t *testing.T) {
 	require.That(t, err == nil && known == 0, "fixture: the index file already holds the logged session", known, err)
 	require.NoError(t, file.Close())
 
-	upgraded := testStore(t, crashed)
-	kept, err := upgraded.Get(ctx, row.ID)
-	require.That(t, err == nil && kept.ID == row.ID, "upgrade lost the logged session", kept, err)
+	refuse := func(state string) {
+		t.Helper()
+		if opened, err := Open(state); err == nil {
+			opened.Close()
+			t.Fatal("lost a session committed in WAL")
+		}
+	}
+	refuse(crashed)
 	backups, err := filepath.Glob(filepath.Join(sessions, "backup-v5-*.sqlite"))
 	require.That(t, err == nil && len(backups) == 1, backups, err)
 
-	// The same upgrade, had it stopped right after publishing: the log was
-	// empty, and the unpublished name still linked to the backup. The schema
-	// commit above is in the log, so the index file is as it was then.
+	checkSession := func(path string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+		require.NoError(t, err)
+		defer db.Close()
+		kept, err := get(ctx, db, row.ID)
+		require.That(t, err == nil && kept == row, "lost WAL commit", kept, err)
+	}
+	checkSession(backups[0])
+	// Crash after linking the backup, before unlinking its temporary name.
 	interrupted, sessions := dirs("interrupted")
 	clone(filepath.Join(crashed, "sessions", "index.sqlite"), filepath.Join(sessions, "index.sqlite"))
 	published := filepath.Join(sessions, filepath.Base(backups[0]))
@@ -132,9 +144,9 @@ func TestUpgradeBackupOfIndexBehindItsLog(t *testing.T) {
 	unpublished := filepath.Join(sessions, "."+filepath.Base(backups[0][:len(backups[0])-len(".sqlite")]))
 	require.NoError(t, os.Link(published, unpublished))
 
-	resumed := testStore(t, interrupted)
-	kept, err = resumed.Get(ctx, row.ID)
-	require.That(t, err == nil && kept.ID == row.ID, "resumed upgrade lost the session", kept, err)
+	refuse(interrupted)
+	checkSession(published)
+	checkSession(filepath.Join(sessions, "index.sqlite"))
 	_, err = os.Lstat(unpublished)
 	require.That(t, os.IsNotExist(err), "publication not completed", err)
 }

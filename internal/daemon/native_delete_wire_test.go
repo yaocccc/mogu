@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,13 +267,16 @@ func TestArchivedCodexDeleteNotLoaded(t *testing.T) {
 	}
 }
 
-func TestDeleteAllMixed(t *testing.T) {
-	t.Run("complete", func(t *testing.T) { deleteMixed(t, false) })
-	t.Run("interrupted", func(t *testing.T) { deleteMixed(t, true) })
+func TestDeleteHandoffSource(t *testing.T) {
+	for _, mode := range []string{"live", "restart", "concurrent_target_append"} {
+		t.Run(mode, func(t *testing.T) {
+			deleteHandoffSource(t, mode)
+		})
+	}
 }
 
-func deleteMixed(t *testing.T, partial bool) {
-	e := legacyQueueEdgeFixture(t)
+func deleteHandoffSource(t *testing.T, mode string) {
+	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.cx, "create-cx")
 	h := info.Session
 	e.submitCompleted(t, h, e.cx, "first", "hello", info.SelectionVersion)
@@ -280,13 +284,17 @@ func deleteMixed(t *testing.T, partial bool) {
 	require.That(t, m.DeleteAll != "", "no Codex confirmation")
 	v := e.pick(h, e.pi, m.SelectionVersion)
 	e.submitCompleted(t, h, e.pi, "second", "world", v)
-	del := proto.SessionsDeleteParams{LogicalID: m.LogicalID, DeleteAll: m.DeleteAll}
+	target := e.handoffTarget(t, m.LogicalID, "second")
+	require.That(t, target.File != "" && target.DeleteAll == "", target)
+	if mode == "restart" {
+		e.stop()
+		restartEdge(t, &e)
+	}
+	del := proto.SessionsDeleteParams{LogicalID: m.LogicalID}
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
-	m = e.w.snapshot(h).Meta
-	require.That(t, m.DeleteAll != "" && m.DeleteAll != del.DeleteAll && m.File == "", "mixed confirmation", m.SessionInfo)
 	del.DeleteAll = m.DeleteAll
 	rows := discoveryList(e.w).Sessions
-	require.That(t, len(rows) == 1 && rows[0].DeleteAll == del.DeleteAll, rows)
+	require.That(t, len(rows) == 2 && slices.ContainsFunc(rows, func(r proto.SessionSummary) bool { return r.LogicalID == del.LogicalID && r.DeleteAll == del.DeleteAll }), rows)
 	files := edgeFileSet(t, filepath.Join(e.agent, "sessions"))
 	require.That(t, len(files) == 1, files)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"unavailable": []string{"thread/delete"}})
@@ -295,73 +303,28 @@ func deleteMixed(t *testing.T, partial bool) {
 		t.Fatal(err)
 	}
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
-	release := daemon.HoldWriterCleanup(t, e.s, "pi")
+	release := daemon.HoldWriterCleanup(t, e.s, "cx")
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
 	require.That(t, e.cxCount(t, "thread/delete") == 0, "partial deletion before preflight")
 	release()
-	if partial {
+	if mode == "concurrent_target_append" {
 		gate := filepath.Join(e.cxHome, "hold-delete")
 		writeJSON(t, gate, true)
 		request := e.w.send(proto.MethodSessionsDelete, del)
 		waitFor(t, 3*time.Second, "Codex delete in flight", func() bool { return e.cxCount(t, "thread/delete") == 1 })
-		// Simulate an independent Pi writing after preflight. The digest
-		// check must preserve this file even after the Codex reply.
 		appendNativeFixture(t, files[0], `{"type":"custom","id":"late"}`+"\n")
 		require.NoError(t, os.Remove(gate))
-		if err := e.w.wait(request, nil); err == nil || err.Reason != "delete_partial" {
-			t.Fatal(err)
-		}
-		rows = discoveryList(e.w).Sessions
-		require.That(t, len(rows) == 1 && rows[0].DeleteAll != "" && rows[0].DeleteAll != del.DeleteAll, rows)
-		e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
-		del.DeleteAll = rows[0].DeleteAll
+		e.w.mustWait(request, nil)
+	} else {
+		e.w.call(proto.MethodSessionsDelete, del, nil)
 	}
-	e.w.call(proto.MethodSessionsDelete, del, nil)
+	rows = discoveryList(e.w).Sessions
+	require.That(t, len(rows) == 1 && rows[0].LogicalID == target.LogicalID && e.cxCount(t, "thread/delete") == 1 && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == 0, rows)
+	data, err := os.ReadFile(files[0])
+	require.That(t, err == nil && (mode != "concurrent_target_append" || strings.Contains(string(data), `"late"`)), "target changed by source deletion", err)
+	e.w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: target.LogicalID}, nil)
 	requireMemberDeleted(t, files[0])
-	require.That(t, e.cxCount(t, "thread/delete") == 1 && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == 0 && len(discoveryList(e.w).Sessions) == 0, "incomplete mixed deletion")
-}
-
-func TestDeleteAllUnverifiedHandoff(t *testing.T) {
-	for _, mode := range []string{"live", "restart", "checkpoint_failure"} {
-		t.Run(mode, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_PI_SYSTEM", "unverified")
-			e := legacyQueueEdgeFixture(t)
-			arm := daemon.InstallCheckpointFailure(e.s)
-			info := e.newEdgeSession(e.cx, "create-cx")
-			h := info.Session
-			e.submitCompleted(t, h, e.cx, "first", "hello", info.SelectionVersion)
-			v := e.pick(h, e.pi, info.SelectionVersion)
-			if mode == "checkpoint_failure" {
-				arm()
-			}
-			e.submitCompleted(t, h, e.pi, "second", "world", v)
-			m := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-				for _, item := range s.Items {
-					if item.HistoryGap == "handoff_unverified" {
-						return s.Meta.ReadOnly && s.Meta.DeleteAll != ""
-					}
-				}
-				return false
-			}).Meta
-			if mode == "restart" {
-				e.stop()
-				restartEdge(t, &e)
-			}
-			del := proto.SessionsDeleteParams{LogicalID: m.LogicalID}
-			e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
-			files := edgeFileSet(t, filepath.Join(e.agent, "sessions"))
-			require.That(t, len(files) == 1 && e.cxCount(t, "thread/delete") == 0, "unconfirmed deletion")
-			del.DeleteAll = m.DeleteAll
-			if mode == "checkpoint_failure" {
-				err := e.w.wait(e.w.send(proto.MethodSessionsDelete, del), nil)
-				require.That(t, err != nil && err.Reason == "writer_busy" && e.cxCount(t, "thread/delete") == 0, "unrelated checkpoint failure must still block deletion", err)
-				return
-			}
-			e.w.call(proto.MethodSessionsDelete, del, nil)
-			_, err := os.Stat(files[0])
-			require.That(t, os.IsNotExist(err) && e.cxCount(t, "thread/delete") == 1 && len(discoveryList(e.w).Sessions) == 0, "incomplete deletion", err)
-		})
-	}
+	require.That(t, len(discoveryList(e.w).Sessions) == 0 && e.cxCount(t, "thread/delete") == 1)
 }
 
 func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
@@ -383,9 +346,9 @@ func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
 	require.That(t, e.cxCount(t, "thread/delete") == 1 && len(discoveryList(e.w).Sessions) == 1, "retried or hid unconfirmed deletion")
 }
 
-func TestDeleteAllMixedReusedMember(t *testing.T) {
+func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
 	cfg := richJourneyConfig(t, "pi")
-	f, _ := legacyRecoveryDaemon(t, cfg)
+	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}
 	models := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
@@ -394,15 +357,27 @@ func TestDeleteAllMixedReusedMember(t *testing.T) {
 	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 	h := o.Session.Session
 	v := o.Session.SelectionVersion
-	for _, step := range []struct{ id, route string }{{"to-codex", e.cx}, {"back-to-pi", e.pi}, {"reuse-codex", e.cx}} {
+	source := row.LogicalID
+	var targets []proto.SessionMeta
+	for _, step := range []struct{ id, route string }{{"to-codex", e.cx}, {"back-to-pi", e.pi}, {"another-codex", e.cx}} {
 		v = e.pick(h, step.route, v)
 		e.submitCompleted(t, h, step.route, step.id, "new user message", v)
+		target := e.handoffTarget(t, source, step.id)
+		targets = append(targets, target)
+		source, h, v = target.LogicalID, target.Session, target.SelectionVersion
 	}
 	meta := w.snapshot(h).Meta
 	require.That(t, meta.File == "" && meta.DeleteAll != "", meta.SessionInfo)
-	w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: row.LogicalID, DeleteAll: meta.DeleteAll}, nil)
+	require.That(t, targets[0].DeleteAll != "" && targets[0].DeleteAll != meta.DeleteAll && len(discoveryList(w).Sessions) == 4)
+	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: targets[0].LogicalID, DeleteAll: meta.DeleteAll})
+	require.That(t, e.cxCount(t, "thread/delete") == 0)
+	w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: row.LogicalID}, nil)
 	requireMemberDeleted(t, row.File)
-	require.That(t, e.cxCount(t, "thread/delete") == 1 && len(discoveryList(w).Sessions) == 0, "expected one delete per member")
+	for i, target := range targets {
+		w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: target.LogicalID, DeleteAll: target.DeleteAll}, nil)
+		require.That(t, len(discoveryList(w).Sessions) == len(targets)-1-i)
+	}
+	require.That(t, e.cxCount(t, "thread/delete") == 2 && len(discoveryList(w).Sessions) == 0, "expected one delete per session")
 	w.fails(proto.CodeNotFound, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 	w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: row.LogicalID})
 }

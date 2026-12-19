@@ -9,28 +9,16 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Bind the confirmation to the exact member set, including the progress of a
-// partial deletion. Never let an old Pi confirmation expand to a new member.
+// Bind confirmation to the exact native owner. Pi uses its file mutation path.
 func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) string {
-	if s.index == nil || s.backends == nil || len(ms) == 0 || len(ms) == 1 && ms[0].Key.Kind == "pi" {
+	if s.index == nil || s.backends == nil || len(ms) != 1 {
 		return ""
 	}
-	remaining := false
-	for _, m := range ms {
-		if m.Availability == "deleted" {
-			continue
-		}
-		missingArchive := hidden && len(ms) == 1 && m.Key.Kind == "codex" && m.Availability == "missing"
-		if m.Availability != "available" && !missingArchive || !s.nativePiOwner(m) && s.codexDeleteOwner(m) == nil {
-			return ""
-		}
-		remaining = true
-	}
-	if !remaining {
+	m := ms[0]
+	if m.Availability != "available" && !(hidden && m.Availability == "missing") || s.codexDeleteOwner(m) == nil {
 		return ""
 	}
 	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, ms})))
@@ -50,39 +38,6 @@ func deletionIncomplete(err error) bool {
 	return errors.As(err, &e) && (e.Reason == "delete_partial" || e.Reason == "delete_unknown")
 }
 
-type nativeRemoval struct {
-	key    driver.NativeKey
-	remove func() error
-}
-
-// Reaching run means every remaining member has passed its native identity
-// and idle checks, or the sole archived thread was confirmed absent.
-// Members are ordered by native key (Codex before Pi), so an older App Server
-// can reject deletion before we unlink any Pi history.
-func (s *Server) withRemovals(ctx context.Context, row catalog.Logical, members []catalog.Member, mode codex.DeletionMode, ready []nativeRemoval, run func([]nativeRemoval) error) error {
-	if len(members) == 0 {
-		return run(ready)
-	}
-	m := members[0]
-	if m.Availability == "deleted" {
-		return s.withRemovals(ctx, row, members[1:], mode, ready, run)
-	}
-	if s.blockedRouteWriter(m.Instance, m.Key) {
-		return logicalUnavailable("cleanup_pending")
-	}
-	next := func(remove func() error) error {
-		return s.withRemovals(ctx, row, members[1:], mode, append(ready, nativeRemoval{m.Key, remove}), run)
-	}
-	if m.Key.Kind == "pi" {
-		return s.withPiMutation(ctx, row, m, func(f *session.MutationFile) error { return next(f.Delete) })
-	}
-	d := s.codexDeleteOwner(m)
-	if d == nil {
-		return logicalUnavailable("native_owner_unavailable")
-	}
-	return d.WithDeletion(ctx, m.Key, row.CWD, mode, next)
-}
-
 func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalog.Member, confirmation string) error {
 	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, ms) != confirmation {
 		return logicalUnavailable("delete_changed")
@@ -96,36 +51,42 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 		if check(ctx) != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
-		// Use the full confirmed set, never the remainder of a partial deletion.
+		m := ms[0]
+		if s.blockedRouteWriter(m.Instance, m.Key) {
+			return logicalUnavailable("cleanup_pending")
+		}
+		d := s.codexDeleteOwner(m)
+		if d == nil {
+			return logicalUnavailable("native_owner_unavailable")
+		}
 		mode := codex.DeleteExisting
-		if row.Hidden && len(ms) == 1 {
+		if row.Hidden {
 			mode = codex.DeleteOrConfirmMissing
-			if ms[0].Availability == "missing" {
+			if m.Availability == "missing" {
 				mode = codex.ConfirmMissingOnly
 			}
 		}
-		removed := 0
-		err := s.withRemovals(ctx, row, ms, mode, nil, func(ready []nativeRemoval) error {
+		// Native deletion can succeed even if releasing the process fails.
+		removed := false
+		err := d.WithDeletion(ctx, m.Key, row.CWD, mode, func(remove func() error) error {
 			if check(ctx) != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
-			for _, r := range ready {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err := r.remove(); err != nil {
-					return err
-				}
-				removed++
-				if err := commit(func() error {
-					return s.index.RecordMemberDeletion(s.ctx, row.ID, r.key, len(ms))
-				}); err != nil {
-					return driver.ErrDeliveryUnknown
-				}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := remove(); err != nil {
+				return err
+			}
+			removed = true
+			if err := commit(func() error {
+				return s.index.RecordMemberDeletion(s.ctx, row.ID, m.Key, 1)
+			}); err != nil {
+				return driver.ErrDeliveryUnknown
 			}
 			return nil
 		})
-		if removed > 0 || errors.Is(err, driver.ErrDeliveryUnknown) {
+		if removed || errors.Is(err, driver.ErrDeliveryUnknown) {
 			s.changed()
 		}
 		switch {
@@ -133,7 +94,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 			return nil
 		case errors.Is(err, driver.ErrDeliveryUnknown):
 			return logicalUnavailable("delete_unknown")
-		case removed > 0:
+		case removed:
 			return logicalUnavailable("delete_partial")
 		case errors.Is(err, codex.ErrThreadReferenced):
 			return logicalUnavailable("delete_referenced")

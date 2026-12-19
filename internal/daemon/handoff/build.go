@@ -1,5 +1,4 @@
 // Package handoff formats disclosure-approved text from a native conversation.
-// Markdown is stateless. Strip verifies prefixes from the old segmented format.
 package handoff
 
 import "errors"

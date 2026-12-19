@@ -21,7 +21,7 @@ import (
 // the pre-send snapshot is overtaken without anything being written.
 func refreshNoiseFixture(t *testing.T) edgeFixture {
 	bin := fixtureScript(t, fakeRPCScript)
-	return edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+	return edgeBackendFixture(t, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
 }
 
 func warmRefreshFixture(t *testing.T) (edgeFixture, string, uint64) {

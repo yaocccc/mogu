@@ -249,7 +249,6 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	current := b.active == turn
-	prefixed := b.prefixedTurn
 	b.mu.Unlock()
 	if !current {
 		return true
@@ -316,11 +315,6 @@ func (b *binding) event(ev rpc.Event) bool {
 			}
 			return true
 		case "userMessage":
-			// A handoff input contains a private history prefix. Its verified
-			// timeline projection is the only source of user-visible text.
-			if prefixed {
-				return true
-			}
 			v, err := native.LiveUser(p.Item.Content)
 			if err != nil {
 				return true

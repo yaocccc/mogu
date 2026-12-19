@@ -9,12 +9,10 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// The grant belongs to the displayed native owner, never a selected route,
-// transfer, or a segment which happens to start at the root.
+// The grant belongs to the displayed native owner, never a selected route.
 func (h *handle) wholePiRoute(key driver.NativeKey) bool {
-	return key.Kind == "pi" && h.logicalOnly && h.usesController() && !h.segmented() &&
-		h.coldMember.Key == key && h.availability == "available" && !h.routes.historyGap && !h.piHistoryGap &&
-		!h.routes.transition.Load() && h.routes.displaySegment == ""
+	return key.Kind == "pi" && h.logicalOnly && h.coldMember.Key == key &&
+		h.availability == "available" && !h.piHistoryGap && !h.routes.transition.Load()
 }
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
@@ -24,17 +22,28 @@ func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparat
 	return session.TimelinePreparation()
 }
 
+type projectedReader interface {
+	ReadProjectedSpans(context.Context, driver.NativeKey, []driver.Span, session.SnapshotPreparation) ([]session.ProjectedSpan, error)
+}
+
 // Prefer a driver's display projection; Record.Text is a disclosure-safe subset,
 // not a transcript (it deliberately excludes tool output, reasoning and images).
 func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
-	if _, ok := d.(projectedReader); ok {
-		rows, err := projectNative(ctx, d, key, []driver.Span{span}, prep)
+	if r, ok := d.(projectedReader); ok {
+		rows, err := r.ReadProjectedSpans(ctx, key, []driver.Span{span}, prep)
 		if err != nil {
 			return session.ProjectedSpan{}, err
 		}
+		if len(rows) != 1 {
+			return session.ProjectedSpan{}, driver.ErrHistory
+		}
 		row := rows[0]
+		if row.Err != nil || len(row.ItemEntries) != len(row.Items) || row.History.Fingerprint == "" ||
+			span.Through != "" && row.History.Through != span.Through || span.Fingerprint != "" && row.History.Fingerprint != span.Fingerprint {
+			return session.ProjectedSpan{}, driver.ErrHistory
+		}
 		row.RouteContext = row.RoutePrefix()
-		return row, row.Err
+		return row, nil
 	}
 	hist, err := d.ReadHistory(ctx, key, span)
 	p := session.ProjectedSpan{History: hist, MessageCount: len(hist.Records)}
@@ -65,7 +74,7 @@ func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, 
 // prefix for verification, but fence out reads queued before this event.
 func (h *handle) observePiRouteHistory(ev driver.Event) {
 	r := &h.routes
-	if ev.Source.Key.Kind != "pi" || ev.Source.Key != h.coldMember.Key || h.segmented() {
+	if ev.Source.Key.Kind != "pi" || ev.Source.Key != h.coldMember.Key {
 		return
 	}
 	if ev.Kind == driver.TurnDiagnostic && !r.unkeyedStarted && len(r.turns[""]) == 0 {
@@ -79,13 +88,8 @@ func (h *handle) observePiRouteHistory(ev driver.Event) {
 // A turn ACK may arrive before persistence. Never manufacture a transcript
 // row from an input or an ACK: show the bounded native range only if it can be
 // read back. An explicit history-stable notification may retry a missed read.
-// This path is only for one native member; sealed prefixes belong to P4.
 func (h *handle) readRouteThrough(through string) {
 	if h.routes.transition.Load() {
-		return
-	}
-	if h.segmented() {
-		h.reloadTransferTimeline()
 		return
 	}
 	w := h.routes.writer
@@ -121,7 +125,7 @@ func (h *handle) readRouteThrough(through string) {
 		h.post(func() {
 			h.routes.reading = false
 			current := h.piRoutePending == pending
-			if current && !h.segmented() && h.routes.writer == w && h.routes.tail == after && e == nil && data.History.Through == through {
+			if current && h.routes.writer == w && h.routes.tail == after && e == nil && data.History.Through == through {
 				records := data.History.Records
 				publicTip := len(records) > 0 && records[len(records)-1].ID == through
 				// Pi can persist an extension or checkpoint after the reply.

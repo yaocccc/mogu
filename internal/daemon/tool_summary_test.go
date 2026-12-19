@@ -28,7 +28,7 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		{ID: "question", Role: "user", Text: "question"},
 		{ID: "a", Role: "tool", ToolID: "call", ToolName: "bash", Arguments: marshal(map[string]string{"command": "pwd"}),
 			HasResult: true, Text: large + "hidden output", Thinking: "hidden thinking", Details: marshal("hidden details"),
-			Images: []view.Image{{Data: "hidden attachment", MimeType: "image/png"}}, MessageIndex: 2, EstimatedTokens: 10000, Error: true, Source: "codex", SegmentID: "seg"},
+			Images: []view.Image{{Data: "hidden attachment", MimeType: "image/png"}}, MessageIndex: 2, EstimatedTokens: 10000, Error: true, Source: "codex"},
 		{ID: "b", Role: "tool", ToolName: "fileChange", Arguments: json.RawMessage(`[{"path":"src/main.go","diff":"` + large + `"}]`), HasResult: true},
 		{ID: "c", Role: "toolResult", ToolName: "worker", Arguments: json.RawMessage(`{"tasks":[{"name":"hidden task"}]}`), Details: marshal(large), HasResult: true},
 		{ID: "answer", Role: "assistant", Text: "answer"},
@@ -47,7 +47,7 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		_, ok := h.itemSizes[i+1]
 		require.That(t, !ok, "summary paged using full encoded size")
 	}
-	if v := snap.Items[1]; !v.Error || !v.HasResult || v.MessageIndex != 2 || v.EstimatedTokens != 10000 || v.ToolID != "call" || v.Source != "codex" || v.SegmentID != "seg" || !strings.HasPrefix(v.Text, "中") || len(v.Text) > 260 {
+	if v := snap.Items[1]; !v.Error || !v.HasResult || v.MessageIndex != 2 || v.EstimatedTokens != 10000 || v.ToolID != "call" || v.Source != "codex" || v.ID != "a" || !strings.HasPrefix(v.Text, "中") || len(v.Text) > 260 {
 		t.Fatal("lost status, identity or output preview")
 	}
 	var page proto.SessionHistoryPage

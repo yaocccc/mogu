@@ -151,31 +151,27 @@ func TestCodexContextBeforeHistoryReadback(t *testing.T) {
 	require.That(t, !v.Active && v.Input == 298 && v.Output == 23, v)
 }
 
-func TestCodexContextBeforeSegment(t *testing.T) {
+func TestCodexContextBeforeReadback(t *testing.T) {
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
-	h.timelineMembers = []catalog.Member{{Key: w.Source().Key}}
 	used := 321
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used}})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, ItemID: "answer"})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "other", Kind: driver.TurnEnded})
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"fast": {{ID: "op"}}}
-	h.replayDisplay()
-	require.That(t, h.state.Stats.ContextTokens == nil, "usage before segment grant")
-	item := session.Item{ID: timelineID("seg", "item", "answer"), SegmentID: "seg"}
-	h.routes.displayKey, h.routes.displaySegment = w.Source().Key, "seg"
+	item := session.Item{ID: "answer"}
 	h.state.Items = []session.Item{item}
 	h.replayDisplay()
 	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "missing replay")
 	require.That(t, !h.routes.stream.ended, "unrelated terminal ended the stream")
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
 	require.That(t, h.routes.stream.turn == "fast", "provisional item confirmed history")
-	h.installTimeline(timelineProjection{activeKey: w.Source().Key, activeSegment: "seg"})
-	require.That(t, h.routes.stream.turn == "fast", "empty segment confirmed history")
+	h.applyRouteHistory(session.ProjectedSpan{}, true)
+	require.That(t, h.routes.stream.turn == "fast", "empty readback confirmed history")
 	item.MessageIndex = 1
-	h.installTimeline(timelineProjection{activeKey: w.Source().Key, activeSegment: "seg", items: []session.Item{item}})
-	require.That(t, h.routes.stream.turn == "", "verified segment still marked partial")
+	h.applyRouteHistory(session.ProjectedSpan{History: driver.History{Through: item.ID}, Items: []session.Item{item}}, true)
+	require.That(t, h.routes.stream.turn == "", "verified history still marked partial")
 }
 
 func acceptedCodexDisplay(t *testing.T) *handle {
@@ -189,17 +185,15 @@ func acceptedCodexDisplay(t *testing.T) *handle {
 func TestStreamScopedItemBoundaries(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	src := h.routes.writer.Source()
-	h.timelineMembers = []catalog.Member{{Key: src.Key}}
-	h.routes.displayKey, h.routes.displaySegment = src.Key, "seg"
 	e := driver.Event{Source: src, TurnID: "t", Kind: driver.ToolUpdated, ItemID: "call", Display: &driver.DisplayUpdate{ToolName: "bash", Command: "ls"}}
-	h.routes.prefix = &sealedProjection{items: []session.Item{{ID: "sealed"}}}
+	h.routes.transition.Store(true)
 	h.displayUpdate(h.routes.writer, e)
-	require.That(t, len(h.state.Items) == 0, "stream filled an incomplete sealed prefix")
-	h.routes.prefix = nil
+	require.That(t, len(h.state.Items) == 0, "stream published during mutation")
+	h.routes.transition.Store(false)
 	h.replayDisplay()
 	require.That(t, len(h.state.Items) == 1, h.state.Items)
 	v := h.state.Items[0]
-	require.That(t, v.ID == timelineID("seg", "item", "call") && v.ToolID == timelineID("seg", "tool", "call") &&
+	require.That(t, v.ID == "call" && v.ToolID == "call" &&
 		string(v.Arguments) == `{"command":"ls"}`, v)
 	e.Kind, e.Display = driver.UserUpdated, &driver.DisplayUpdate{Images: []driver.Image{{MIMEType: "image/png", Data: "data"}}}
 	i, _ := h.streamItem(e)
@@ -478,8 +472,6 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
-	h.timelineMembers = []catalog.Member{{Key: w.Source().Key}}
-	h.routes.displayKey, h.routes.displaySegment = w.Source().Key, "seg"
 	send := func(id, text string) {
 		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.MessageUpdated, ItemID: id, Text: text, Display: &driver.DisplayUpdate{}})
 	}
@@ -491,7 +483,7 @@ func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
 	send("e", "latest")
 	for range 2 {
 		items := h.state.Items
-		require.That(t, len(items) == 4 && items[0].ID == timelineID("seg", "item", "b") && items[2].Text == payload+"!" && items[3].Text == "latest")
+		require.That(t, len(items) == 4 && items[0].ID == "b" && items[2].Text == payload+"!" && items[3].Text == "latest")
 		require.That(t, h.routes.stream.bytes == 3*len(payload)+1+len("latest"))
 		h.replayDisplay()
 	}

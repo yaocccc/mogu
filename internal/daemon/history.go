@@ -78,31 +78,17 @@ func addedStringBytes(field, current, delta string) int {
 }
 
 func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
-	h.sizeTracked = h.sizeTracked && h.sizeRevision+1 == p.Revision
-	if h.sizeTracked {
-		h.sizeRevision = p.Revision
-	} else if len(h.itemSizes) == 0 {
+	if len(h.itemSizes) == 0 {
 		return
 	}
 	if a := p.Items; a != nil {
 		// For sparse window caches, invalidate only the cached indices.
-		// Full timeline tracking also needs the byte count of the old suffix.
-		if h.sizeTracked || oldLen-a.Start < len(h.itemSizes) {
+		if oldLen-a.Start < len(h.itemSizes) {
 			for i := a.Start; i < oldLen; i++ {
-				if h.sizeTracked {
-					h.encodedItems -= h.itemSizes[i]
-				}
 				delete(h.itemSizes, i)
 			}
 		} else {
 			maps.DeleteFunc(h.itemSizes, func(i, _ int) bool { return i >= a.Start })
-		}
-		if h.sizeTracked {
-			for i := a.Start; i < len(next); i++ {
-				n := len(marshal(next[i]))
-				h.itemSizes[i] = n
-				h.encodedItems += n
-			}
 		}
 	}
 	for _, d := range p.Deltas {
@@ -110,9 +96,6 @@ func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
 			item := &next[d.Index]
 			growth := addedStringBytes("text", item.Text, d.Text) + addedStringBytes("thinking", item.Thinking, d.Thinking)
 			h.itemSizes[d.Index] = n + growth
-			if h.sizeTracked {
-				h.encodedItems += growth
-			}
 		}
 	}
 }
@@ -120,7 +103,7 @@ func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
 // Ordinarily preserve identity. The original item is addressable by absolute
 // index and revision even if an unusually large ID or role itself cannot fit.
 func deferredItem(item view.Item, n, budget int) view.Item {
-	v := view.Item{Source: item.Source, SegmentID: item.SegmentID, HistoryGap: item.HistoryGap, DeferredBytes: n, ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Running: item.Running, HasResult: item.HasResult, Error: item.Error}
+	v := view.Item{Source: item.Source, DeferredBytes: n, ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Running: item.Running, HasResult: item.HasResult, Error: item.Error}
 	if len(v.Role) > 64 {
 		v.Role = ""
 	}
@@ -149,24 +132,6 @@ func deferredItem(item view.Item, n, budget int) view.Item {
 		}
 	}
 	return v
-}
-
-// Leave room for metadata and the wire envelope. Size the sanitized projection,
-// never a copy of the raw native transcript.
-func (h *handle) fullTimelineFits() bool {
-	if !h.sizeTracked || h.sizeRevision != h.snapshot.Revision {
-		h.itemSizes = make(map[int]int, len(h.snapshot.Items))
-		h.encodedItems = 0
-		for i := range h.snapshot.Items {
-			h.encodedItems += h.itemSize(i)
-		}
-		h.sizeRevision, h.sizeTracked = h.snapshot.Revision, true
-	}
-	return h.timelineFits(0)
-}
-
-func (h *handle) timelineFits(extra int) bool {
-	return 2+h.encodedItems+extra+len(h.snapshot.Items) <= 8<<20
 }
 
 func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.SessionHistoryPage {
@@ -335,7 +300,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	}
 	var frames, displayFrames [metaVariants]outgoing
 	var reset outgoing
-	var checkedFull, tooLarge, projected, projectedFull bool
+	var projected, projectedFull bool
 	var withDisplay, fullDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
@@ -355,25 +320,12 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 		if display {
 			frame = &displayFrames[v]
 		}
-		if !windowed && (p.Items != nil || len(p.Deltas) != 0) {
-			if !checkedFull {
-				tooLarge = h.segmented() && !h.fullTimelineFits()
-				checkedFull = true
+		if !windowed && display && p.Items != nil {
+			if !projectedFull {
+				fullDisplay, projectedFull = p, true
+				fullDisplay.Items = &proto.ItemsPatch{Start: p.Items.Start, Items: h.projectFull(p.Items.Items)}
 			}
-			if display && !tooLarge {
-				if !projectedFull {
-					fullDisplay, projectedFull = p, true
-					if a := p.Items; a != nil {
-						fullDisplay.Items = &proto.ItemsPatch{Start: a.Start, Items: h.projectFull(a.Start, a.Items)}
-					}
-				}
-				p = fullDisplay
-			}
-			if tooLarge || display && h.segmented() && !h.displayTimelineFits() {
-				h.removeSubscriber(peer)
-				peer.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "history_too_large"}))
-				continue
-			}
+			p = fullDisplay
 		}
 		var key windowKey
 		if windowed {

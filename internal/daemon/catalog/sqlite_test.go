@@ -5,20 +5,39 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
-	"time"
 )
 
 // A caller may cancel and abandon the result without ever calling Next. The
 // pool must recover its sole connection and another Store must be able to write.
 func TestMultiBackendCancelledIndexRead(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testCancelledIndexRead(t, false) })
+	t.Run("single connection", func(t *testing.T) { testCancelledIndexRead(t, true) })
+}
+
+func testCancelledIndexRead(t *testing.T, fallback bool) {
 	path := filepath.Join(t.TempDir(), "state")
 	a, b := testStore(t, path), testStore(t, path)
+	if fallback {
+		// Unlike WAL, a rollback journal makes an abandoned read block b's commit.
+		if a.rd != a.db {
+			require.NoError(t, a.rd.Close())
+			a.rd = a.db
+		}
+		b.db.SetMaxIdleConns(0)
+		var mode string
+		require.NoError(t, a.db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode))
+		require.That(t, mode == "delete", mode)
+	}
+	// Get must wait for database/sql to process cancellation and return this
+	// very connection, even when reads use a separate pool.
+	a.rd.SetMaxOpenConns(1)
 	l := observe(t, a, "test", native("n", "id", "/project"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	rows, err := a.db.QueryContext(ctx, `SELECT logical_id FROM logical_sessions`)
+	rows, err := a.rd.QueryContext(ctx, `SELECT logical_id FROM logical_sessions`)
 	require.NoError(t, err)
 	defer rows.Close()
 	cancel()

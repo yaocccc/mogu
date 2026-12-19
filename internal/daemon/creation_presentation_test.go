@@ -20,7 +20,7 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// Unlike fake_rpc.py's demo history, this Pi has no conversation:
 			// its native identity won't be published until the first turn.
-			e := edgeBackendFixture(t, false)
+			e := queueEdgeFixture(t)
 			route := e.pi
 			if name == "codex" {
 				route = e.cx
@@ -43,7 +43,7 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 }
 
 func TestPiDraftObserverWire(t *testing.T) {
-	e := edgeBackendFixture(t, false)
+	e := queueEdgeFixture(t)
 	a, b := e.w, recoveryPeer(t, e.fixture)
 	v := proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "shared-draft"}
 	owner := callResult[proto.SessionOpened](a, proto.MethodSessionNew, v).Session

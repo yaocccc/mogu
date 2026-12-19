@@ -153,7 +153,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 #### 2026-12-12
 
 - **Native Codex App Server support** added local discovery, explicit configuration of multiple Pi and Codex instances, project-based history, model and thinking choices, Codex speed controls, approvals and asynchronous questions.
-- **Cross-instance sends** now create independent sessions. The first message carries a public history excerpt and the current request. Sending to the same instance continues the current session. The SQLite index stores identities and receipts for reopening by ID, hiding, restoring, deleting and checking unresolved input. Legacy mixed histories remain readable.
+- **Cross-instance sends** now create independent sessions. The first message carries a public history excerpt and the current request. Sending to the same instance continues the current session. The SQLite index stores identities and receipts for reopening by ID, hiding, restoring, deleting and checking unresolved input.
 - **Pi queue withdrawal** updates operation receipts. Tool details load on demand. Clients display Codex collaboration calls, agent states and context usage in live and reopened conversations.
 - **[Telegram notifications](docs/notifications.md)** for completion, failure, cancellation, input and approval requests, through the `tgNotify` Lua plugin; configure only a bot token and a chat ID.
 - **Fuzzy `@` file completion** gained ranking and caching in both clients. The TUI keeps focus when opening live tabs in the background and shows backend names when tabs use different instances. Web preserves drafts and unresolved input during restore and improves running indicators and mobile project switching.

@@ -18,7 +18,6 @@ var displayItemType = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 // reasoning, hook prompts, opaque MCP metadata or unknown future variants.
 type wireItem struct {
 	CollabFields
-	singleText                                  bool // exact user input shape, independent of the display projection
 	ID, Type, Name, Status, Tool, Server, Query string
 	Text, Command, AggregatedOutput             *string
 	Content, Arguments, Changes, Output         json.RawMessage
@@ -56,7 +55,6 @@ func imageURL(url string) (session.Image, bool) {
 }
 
 // LiveUser uses the same display whitelist as the durable projection.
-// The caller must exclude handoff turns before forwarding any native input.
 func LiveUser(content json.RawMessage) (session.Item, error) {
 	v, _, _, err := project(wireItem{Type: "userMessage", Content: content}, "")
 	return v, err
@@ -109,7 +107,6 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 				display = append(display, "[unsupported input]")
 			}
 		}
-		i.singleText = len(blocks) == 1 && blocks[0].Type == "text"
 		v.Role = "user"
 		v.Text = strings.Join(display, "\n")
 		role = "user"

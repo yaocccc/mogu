@@ -353,7 +353,7 @@ func (h *handle) scopedMutationBusy(forceFile bool) bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
 		h.client != nil && h.phase != proto.PhaseLive || r.writer != nil || r.transition.Load() ||
-		r.checkpoint != nil || r.bindingClosing() || r.legacySetting || r.hasDebt() || r.hasWork() ||
+		r.bindingClosing() || r.legacySetting || r.hasDebt() || r.hasWork() ||
 		!forceFile && h.busy()
 }
 

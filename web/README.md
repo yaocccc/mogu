@@ -63,7 +63,7 @@ Only a click requests the file from the daemon; the browser never reads the host
 
 Open `/resume` and choose **Archived** to find archived sessions across all projects. On supported daemons, separate backend groups list sessions by their original backend, not their current model choice. Tab / Shift+Tab switches groups without clearing the filter. Select an archived row to restore and open it, or use **⋯** (Shift+F10) to restore without opening. The menu also offers Archive, Rename and Delete where supported.
 
-Archiving retains native history and the draft. Permanent deletion clears native history and the saved draft for that daemon, including one saved by another page in the same browser. For Codex and legacy mixed sessions a confirmation covers all native members and Codex-created descendant threads. Only file-based deletion can offer Force delete. If the backend cannot delete natively, the app separately asks before archiving instead. After a partial or unknown result, check remaining members and native history before retrying. **Clear** in Archived permanently deletes supported archived sessions across all projects after confirmation, including rows outside the search filter; restored sessions are skipped.
+Archiving retains native history and the draft. Permanent deletion clears native history and the saved draft for that daemon, including one saved by another page in the same browser. For Codex sessions a confirmation covers all native members and Codex-created descendant threads. Only file-based deletion can offer Force delete. If the backend cannot delete natively, the app separately asks before archiving instead. After a partial or unknown result, check remaining members and native history before retrying. **Clear** in Archived permanently deletes supported archived sessions across all projects after confirmation, including rows outside the search filter; restored sessions are skipped.
 
 ### Adjust the page
 
@@ -179,7 +179,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 用 `/resume` 打开恢复列表，在「已归档」中跨项目查看。支持按实例分组时，以会话创建时的后端为准，不看当前模型；Tab / Shift+Tab 切换分组时保留搜索。选择归档行会恢复并打开，或用 **⋯**（Shift+F10）仅恢复。菜单还可归档、改名或删除（取决于后端能力）。
 
-归档保留原生历史和草稿。永久删除会清除原生历史和该 daemon 对应的草稿，包括同一浏览器内其他页面已保存的草稿。删除 Codex 或旧版混合会话的确认涵盖全部原生成员和 Codex 派生子线程。只有按文件删除才可强制删除。不支持永久删除时，浏览器会另外询问是否改为归档。部分删除或结果不明时，先核对剩余成员和历史。「已归档」中的「清空」会在确认后永久删除所有项目中受支持的归档会话，包括搜索未匹配的会话；已恢复的会话会跳过。
+归档保留原生历史和草稿。永久删除会清除原生历史和该 daemon 对应的草稿，包括同一浏览器内其他页面已保存的草稿。删除 Codex 会话的确认涵盖全部原生成员和 Codex 派生子线程。只有按文件删除才可强制删除。不支持永久删除时，浏览器会另外询问是否改为归档。部分删除或结果不明时，先核对剩余成员和历史。「已归档」中的「清空」会在确认后永久删除所有项目中受支持的归档会话，包括搜索未匹配的会话；已恢复的会话会跳过。
 
 ### 阅读与设置
 

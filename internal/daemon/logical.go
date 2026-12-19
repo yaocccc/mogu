@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -352,20 +351,6 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		}
 		a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, ms)
 		var titleMember catalog.Member
-		if len(ms) > 1 {
-			plan, e := s.timelineEvidence(ctx, v.ID)
-			if e != nil {
-				return e
-			}
-			if len(plan.segments) > 0 {
-				a.Availability = "available"
-				// Only the original source can supply an unnamed mixed row's
-				// summary. A destination may begin with a synthetic handoff.
-				if i := slices.IndexFunc(ms, func(m catalog.Member) bool { return m.Key == plan.segments[0].Key }); i >= 0 {
-					titleMember = ms[i]
-				}
-			}
-		}
 		if len(ms) == 1 {
 			titleMember = ms[0]
 			a.NativeID = ms[0].Key.ID
@@ -382,7 +367,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		if h := s.logicalHandleLocked(v.ID, a.File); h != nil {
 			l := h.listed
 			single := len(ms) == 1 && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
-			if (single || len(ms) > 1 && l.LogicalID == v.ID) && running(l.Phase) {
+			if single && running(l.Phase) {
 				a.Session, a.Status = l.Session, l.Status
 			}
 			if single && a.Name == "" {
@@ -394,15 +379,9 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		}
 		s.mu.Unlock()
 		if titleMember.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-			instance, state := a.Source, a.Availability
-			if len(ms) > 1 {
-				instance, state = s.describe([]catalog.Member{titleMember})
-			}
-			if state == "available" {
-				key := titleMember.Key
-				titles[instance] = append(titles[instance], driver.TitleRequest{Key: key, CWD: a.Cwd, Modified: a.Modified})
-				positions[key] = len(r.Sessions)
-			}
+			key := titleMember.Key
+			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: key, CWD: a.Cwd, Modified: a.Modified})
+			positions[key] = len(r.Sessions)
 		}
 		r.Sessions = append(r.Sessions, a)
 	}
@@ -430,7 +409,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 
 func (s *Server) describe(ms []catalog.Member) (string, string) {
 	if len(ms) != 1 {
-		return "mixed", "segments_unavailable"
+		return "", "history_unavailable"
 	}
 	m := ms[0]
 	i, ok := s.backends.Lookup(m.Instance)
@@ -510,30 +489,15 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 		return logicalUnavailable("identity_pending")
 	}
-	if !slices.ContainsFunc(ms, func(m catalog.Member) bool { return m.Availability != "deleted" }) {
+	if len(ms) != 1 {
+		return logicalUnavailable("binding_changed")
+	}
+	if ms[0].Availability == "deleted" {
 		return problem(proto.CodeNotFound, "session deleted")
 	}
 	source, availability := s.describe(ms)
-	var plan timelineEvidence
-	reconciled := false
-	if len(ms) > 1 && p.logical.Load() {
-		s.reconcilePrefixes(p.ctx, row.ID, ms)
-		// A successful idle observation can advance the active checkpoint.
-		// Project the new checkpoint, not the pre-recovery history gap.
-		if s.recoveryHandle(row.ID) == nil {
-			s.reconcileOpen(p.ctx, row.ID, "", nil)
-			reconciled = true
-		}
-		plan, err = s.timelineEvidence(p.ctx, row.ID)
-		if err != nil {
-			return err
-		}
-		if len(plan.segments) > 0 {
-			availability = "available"
-		}
-	}
 	var file string
-	if len(ms) == 1 && availability == "available" {
+	if availability == "available" {
 		file = s.legacyPath(ms[0])
 	}
 	if !p.logical.Load() && (file == "" || !s.legacyVisible(row, ms)) {
@@ -582,47 +546,10 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				return err
 			}
 		}
-		var reload timelineProjection
-		// A handle that owns a writer (or is already reloading) maintains its own
-		// projection: never replace it with this older cold read, and do not read
-		// sealed history again while it streams. Only a resting reader is
-		// refreshed, from fresh native evidence rather than its cached prefix.
-		var version, epoch uint64
-		resting := false
-		if len(plan.segments) > 0 {
-			var ok bool
-			resting, ok = askActor(p.ctx, h, func() bool {
-				r := &h.routes
-				version, epoch = r.timelineVersion, r.epoch
-				return r.writer == nil && !r.timelineLoading && !r.transition.Load()
-			})
-			if !ok {
-				if err := p.ctx.Err(); err != nil {
-					return err
-				}
-				continue
-			}
-			if resting {
-				reload, err = s.loadTimeline(p.ctx, row.ID, ms, plan)
-				if err != nil {
-					return err
-				}
-			}
-		}
 		if h.post(func() {
-			if h.routes.transition.Load() || len(plan.segments) > 0 && !h.sameColdMember(ms) {
+			if h.routes.transition.Load() {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
-			}
-			r := &h.routes
-			if resting && r.writer == nil && !r.timelineLoading && r.timelineVersion == version && r.epoch == epoch {
-				fresh, e := s.timelineEvidence(p.ctx, row.ID)
-				if e != nil || !reflect.DeepEqual(fresh, plan) {
-					p.reply(request, nil, logicalUnavailable("binding_changed"))
-					return
-				}
-				h.installTimeline(reload)
-				h.publish()
 			}
 			if !p.logical.Load() && !s.legacyVisible(row, ms) {
 				p.reply(request, nil, logicalUnavailable("logical_session_required"))
@@ -658,7 +585,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.setSelection(row)
 	h.logicalOnly = file == ""
-	if h.logicalOnly && len(ms) == 1 {
+	if h.logicalOnly {
 		h.coldMember = ms[0]
 	}
 	h.modified = row.Activity
@@ -678,14 +605,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("unverified_identity")
 		}
 		h.state.Cwd = checked.CWD
-	} else if len(plan.segments) > 0 {
-		t, e := s.loadTimeline(p.ctx, row.ID, ms, plan)
-		if e != nil {
-			return e
-		}
-		h.timelineMembers = slices.Clone(ms)
-		h.installTimeline(t)
-	} else if len(ms) == 1 && availability == "available" {
+	} else if availability == "available" {
 		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
 		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{}, h.routePreparation(ms[0].Key))
 		if err != nil {
@@ -701,9 +621,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			h.state.ID = ms[0].Key.ID
 		}
 	}
-	if !reconciled {
-		s.reconcileOpen(p.ctx, row.ID, file, h.selected)
-	}
+	s.reconcileOpen(p.ctx, row.ID, file, h.selected)
 	pending, e := s.index.PendingOperations(p.ctx, row.ID)
 	if e != nil {
 		return e
@@ -713,11 +631,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		if op.State == "unknown" || op.Reason == "terminal_unknown" {
 			h.routes.paused = true
 		}
-	}
-	if slices.ContainsFunc(plan.transfers, func(t catalog.Transfer) bool {
-		return t.State == "attempting" || t.State == "unknown" || t.State == "accepted"
-	}) {
-		h.routes.paused = true
 	}
 	current, err := s.index.Get(p.ctx, row.ID)
 	if err != nil {

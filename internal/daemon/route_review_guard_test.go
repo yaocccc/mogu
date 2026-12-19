@@ -86,10 +86,10 @@ func TestAbortFenceWhileTurnEnds(t *testing.T) {
 	require.That(t, h.routeAdmissionBusy() && !r.paused, "next escaped the temporary stop fence")
 	reviewGuardPost(t, h) // stale guard
 	require.That(t, h.routeAdmissionBusy(), "released before StopChecked left the writer")
-	r.paused, r.unverifiedTurn = true, "verification" // an independent pause while stop is in flight
+	r.paused = true // an independent pause while stop is in flight
 	reviewGuardPost(t, h)
 	h.ops.Wait()
-	require.That(t, !h.routeAdmissionBusy() && r.paused && r.unverifiedTurn == "verification" && d.Counts().Stops == 0, "stale abort changed another pause")
+	require.That(t, !h.routeAdmissionBusy() && r.paused && d.Counts().Stops == 0, "stale abort changed another pause")
 }
 
 func TestAbortAdmissionTimeout(t *testing.T) {

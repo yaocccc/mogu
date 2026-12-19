@@ -30,10 +30,10 @@ func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 	for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 		cached, err := h.subsessionTask(query)
 		require.That(t, err == nil && cached.Transcript == first.Transcript, "reparsed unchanged report")
-		item.SegmentID = "history"
+		h.coldMember.Key.Kind = "codex"
 		_, err = h.subsessionTask(query)
 		require.That(t, err != nil && err.Code == proto.CodeNotFound)
-		item.SegmentID = ""
+		h.coldMember.Key.Kind = ""
 		h.observeToolReports(item.ToolName, item.ToolID, replacement)
 		_, err = h.subsessionTask(query)
 		require.That(t, err != nil && err.Code == proto.CodeNotFound)

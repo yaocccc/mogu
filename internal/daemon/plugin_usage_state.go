@@ -29,45 +29,11 @@ type disabledUsage struct {
 type pluginUsageState struct {
 	Disabled []disabledUsage `json:"disabled"`
 	Items    []usageItem     `json:"items"`
-
-	legacyPlanOnly bool // from mogud.json, never persisted here
-}
-
-func (state pluginUsageState) hasLegacyFilters() bool {
-	return slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "planUsage" })
-}
-
-// A manual config edit can change which exclusions win before reload.
-// Once migrated, the old precedence no longer matters.
-func (state pluginUsageState) filtersCurrent(cfg FileConfig) bool {
-	return state.legacyPlanOnly == cfg.legacyPlanOnly || !state.hasLegacyFilters()
-}
-
-// Explicit quota filters win, except when only planUsage was running:
-// then retain its exclusions as well, even if stale quota keys exist.
-func (state pluginUsageState) forEdit() []disabledUsage {
-	explicit := make(map[usageSource]bool)
-	for _, key := range state.Disabled {
-		if key.ID == "quota" {
-			explicit[key.usageSource] = true
-		}
-	}
-	out := make([]disabledUsage, 0, len(state.Disabled))
-	for _, key := range state.Disabled {
-		if key.ID == "planUsage" {
-			if explicit[key.usageSource] || (!state.legacyPlanOnly && len(explicit) != 0) {
-				continue
-			}
-			key.ID = "quota"
-		}
-		out = append(out, key)
-	}
-	return out
 }
 
 func (state pluginUsageState) filters() map[usageSource]bool {
 	off := make(map[usageSource]bool)
-	for _, key := range state.forEdit() {
+	for _, key := range state.Disabled {
 		if key.ID == "quota" {
 			off[key.usageSource] = true
 		}
@@ -120,7 +86,6 @@ func (s *Server) restorePluginUsage() {
 	if !ok {
 		return
 	}
-	state.legacyPlanOnly = cfg.legacyPlanOnly
 	s.pluginUsage = state
 	s.restoreUsageItems(state.Items)
 	s.quotaAvailable = err == nil && s.canSaveQuota()
@@ -181,20 +146,6 @@ func (s *Server) savePluginUsage(disabled []disabledUsage, items []usageItem) bo
 	}
 	s.pluginUsage = next
 	return true
-}
-
-// Normalize before replacing the plugin list with an explicit switch.
-// If the config write fails, both the old and new configs still see the
-// same filters. Never migrate on a read, a catalog refresh or a no-op.
-func (s *Server) migrateUsageFilters(cfg FileConfig) bool {
-	if !s.quotaAvailable || !s.canSaveQuota() || (cfg.legacyPlugins != nil && !s.usageStateCurrent()) {
-		return false
-	}
-	if !s.pluginUsage.hasLegacyFilters() {
-		return true
-	}
-	return cfg.legacyPlanOnly == s.pluginUsage.legacyPlanOnly &&
-		s.savePluginUsage(s.pluginUsage.forEdit(), s.pluginUsage.Items)
 }
 
 // Called after releasing usage.mu. A catalog refresh is best effort; the

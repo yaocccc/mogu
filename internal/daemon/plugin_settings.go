@@ -216,14 +216,13 @@ func (s *Server) setPluginEnabled(change proto.PluginSetEnabledParams) ([]string
 			return s.ctx.Err()
 		}
 		changes := map[string]any{"plugins": ids}
-		if s.migrateUsageFilters(cfg) {
-			if cfg.PlanUsage != nil {
-				changes["planUsage"] = *cfg.PlanUsage
+		if cfg.legacyPlugins != nil {
+			if s.quotaAvailable && s.canSaveQuota() && s.usageStateCurrent() {
+				changes["planUsage"] = cfg.quotaEnabled()
+			} else {
+				// Leave read-only quota settings alone when editing other plugins.
+				changes["plugins"] = update(cfg.legacyPlugins)
 			}
-		} else if cfg.legacyPlugins != nil {
-			// A read-only quota must not block other plugins. Keep the
-			// original IDs and switch so restart uses the same filters.
-			changes["plugins"] = update(cfg.legacyPlugins)
 		}
 		return writeConfigFields(path, data, changes, func(check FileConfig) bool {
 			return s.ctx.Err() == nil && slices.Equal(check.Plugins, ids) && cfg.quotaEnabled() == check.quotaEnabled()

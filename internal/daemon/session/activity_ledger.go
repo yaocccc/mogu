@@ -44,8 +44,6 @@ type activityShard struct {
 	// Further migrated copies waiting for the same parent. Optional: a reader
 	// that drops it only loses the late merge of those copies.
 	AwaitingMore map[string][]string `json:"awaitingMore,omitempty"`
-	// Minimum prompt count from a legacy heatmap, on its original local date.
-	Legacy int `json:"legacy,omitempty"`
 	// Turn ownership survives source receipts, removal and further forks.
 	CodexTurns map[string]bool `json:"codexTurns,omitempty"`
 }
@@ -95,7 +93,7 @@ func readLedgerJSON(path string, value any) (bool, error) {
 func loadShard(path string) (activityShard, bool, error) {
 	var s activityShard
 	ok, err := readLedgerJSON(path, &s)
-	if ok && (s.Events == nil || s.Legacy < 0) {
+	if ok && s.Events == nil {
 		ok, err = false, fmt.Errorf("invalid activity shard")
 	}
 	if !ok {
@@ -256,13 +254,12 @@ func (s *activityShard) merge(o observation) bool {
 	return dirty
 }
 
-// DashboardSource owns one ledger and any pre-ledger snapshot. Exactly one
-// of AgentDir (Pi) or CodexHome (a checked native store) selects the reader.
+// DashboardSource owns one ledger. Exactly one of AgentDir (Pi) or
+// CodexHome (a checked native store) selects the reader.
 type DashboardSource struct {
 	AgentDir  string
 	CodexHome func(context.Context) (string, error)
 	Ledger    string
-	Legacy    *ActivityWindow
 }
 
 type dashboardScan struct {
@@ -272,8 +269,8 @@ type dashboardScan struct {
 	obs      map[int][]observation
 }
 
-func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, now time.Time, legacy *ActivityWindow, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
-	source := DashboardSource{AgentDir: root, Ledger: dir, Legacy: legacy}
+func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, now time.Time, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
+	source := DashboardSource{AgentDir: root, Ledger: dir}
 	return c.RefreshSources(ctx, []DashboardSource{source}, now, publish)
 }
 
@@ -343,18 +340,14 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 }
 
 func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zone *time.Location) error {
-	dir, legacy := scan.source.Ledger, scan.source.Legacy
+	dir := scan.source.Ledger
 	obs, receipts := scan.obs, scan.receipts
 	entries, e := os.ReadDir(dir)
 	if e != nil {
 		return e
 	}
-	// Historical floors describe one store only, never the aggregate.
-	w := stats.window
-	before := w.Counts
 	scope := activityFingerprint(dir) + ":"
-	// Include one extra UTC day at each boundary for timezone offsets. Legacy
-	// floors use local calendar ordinal filenames in the same retained interval.
+	// Include one extra UTC day at each boundary for timezone offsets.
 	days := map[int]bool{}
 	for day := range obs {
 		days[day] = true
@@ -373,25 +366,6 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 			days[day] = true
 		}
 	}
-	floors := map[int]int{}
-	if legacy != nil {
-		for i, n := range legacy.Counts {
-			day := activityDay(legacy.Start) + i
-			if day >= stats.firstDay && day <= stats.today && n > 0 {
-				days[day] = true
-				floors[day] = n
-			}
-		}
-	}
-	// Legacy snapshots held counts but not identities. Seed the unattributed
-	// excess only on first migration, not on every restart or late replay.
-	marker := filepath.Join(dir, "seeded")
-	_, err := os.Lstat(marker)
-	seed := errors.Is(err, os.ErrNotExist)
-	if err != nil && !seed {
-		return err
-	}
-	var minimum [ActivityDays]int
 	turns := map[string]bool{}
 	for _, day := range slices.Sorted(maps.Keys(days)) {
 		if e = ctx.Err(); e != nil {
@@ -442,37 +416,10 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 				stats.addMessage(f, "", m)
 			}
 		}
-		if day >= stats.firstDay && day <= stats.today {
-			minimum[day-stats.firstDay] = s.Legacy
-		}
 		if dirty {
 			if e = saveLedgerJSON(path, s); e != nil {
 				return e
 			}
-		}
-	}
-	for i, n := range minimum {
-		w.Counts[i] = max(w.Counts[i], before[i]+n)
-	}
-	if seed {
-		for day, n := range floors {
-			i := day - stats.firstDay
-			if w.Counts[i]-before[i] >= n {
-				continue
-			}
-			path := filepath.Join(dir, strconv.Itoa(day)+".json")
-			s, _, e := loadShard(path)
-			if e != nil {
-				return e
-			}
-			s.Legacy = n
-			if e = saveLedgerJSON(path, s); e != nil {
-				return e
-			}
-			w.Counts[i] = before[i] + n
-		}
-		if e = os.WriteFile(marker, nil, 0600); e != nil {
-			return e
 		}
 	}
 	if e = ctx.Err(); e != nil {

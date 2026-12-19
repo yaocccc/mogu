@@ -65,7 +65,7 @@ func dashboardSources(s *Server) (string, []session.DashboardSource) {
 type storedActivity struct {
 	Day           string                  `json:"day"`
 	Counts        []int                   `json:"counts"`
-	AsOf          time.Time               `json:"asOf,omitzero"`
+	AsOf          time.Time               `json:"asOf"`
 	Zone          string                  `json:"zone,omitempty"`
 	Stats         *session.DashboardStats `json:"stats,omitempty"`
 	TokenCoverage bool                    `json:"tokenCoverage,omitempty"`
@@ -78,6 +78,9 @@ type storedActivity struct {
 func loadActivityWindow(path string, now time.Time) *session.ActivityWindow {
 	var s storedActivity
 	if statefile.ReadJSON(path, dashboardCacheLimit, nil, &s) != nil || len(s.Counts) != session.ActivityDays {
+		return nil
+	}
+	if s.AsOf.IsZero() || s.AsOf.After(now) || s.Day != s.AsOf.Format(time.DateOnly) {
 		return nil
 	}
 	date, err := time.ParseInLocation(time.DateOnly, s.Day, now.Location())
@@ -93,23 +96,18 @@ func loadActivityWindow(path string, now time.Time) *session.ActivityWindow {
 		total += n
 		window.Counts[i] = n
 	}
-	if !s.AsOf.IsZero() {
-		if s.AsOf.After(now) || s.Day != s.AsOf.Format(time.DateOnly) {
-			return nil
+	window.AsOf = s.AsOf.In(now.Location())
+	_, offset := s.AsOf.Zone()
+	_, localOffset := window.AsOf.Zone()
+	if s.Zone == now.Location().String() && offset == localOffset && sameActivityDate(window.AsOf, now) && s.TokenDays == session.TokenUsageDays && s.Stats != nil && validActivityStats(s.Stats) {
+		if s.ModelDays != session.TokenUsageDays {
+			s.Stats.Models = nil
 		}
-		window.AsOf = s.AsOf.In(now.Location())
-		_, offset := s.AsOf.Zone()
-		_, localOffset := window.AsOf.Zone()
-		if s.Zone == now.Location().String() && offset == localOffset && sameActivityDate(window.AsOf, now) && s.TokenDays == session.TokenUsageDays && s.Stats != nil && validActivityStats(s.Stats) {
-			if s.ModelDays != session.TokenUsageDays {
-				s.Stats.Models = nil
-			}
-			if !s.TokenCoverage {
-				s.Stats.Input, s.Stats.Output, s.Stats.CacheRead, s.Stats.CacheWrite = 0, 0, 0, 0
-				s.Stats.TokenKnown, s.Stats.UsageRecorded, s.Stats.CacheHit = 0, false, nil
-			}
-			window.Stats = s.Stats
+		if !s.TokenCoverage {
+			s.Stats.Input, s.Stats.Output, s.Stats.CacheRead, s.Stats.CacheWrite = 0, 0, 0, 0
+			s.Stats.TokenKnown, s.Stats.UsageRecorded, s.Stats.CacheHit = 0, false, nil
 		}
+		window.Stats = s.Stats
 	}
 	return &window
 }

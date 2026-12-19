@@ -17,13 +17,13 @@ import (
 func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error {
 	r, m := &h.routes, h.coldMember
 	switch {
-	case !v.AllowLogical || !p.logical.Load() || !p.routes.Load() || h.segmented() || m.Key.Kind != "codex":
+	case !v.AllowLogical || !p.logical.Load() || !p.routes.Load() || m.Key.Kind != "codex":
 		return logicalUnavailable("unsupported_fork")
-	case r.unresolved() || r.hasDebt() || r.checkpoint != nil:
+	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")
-	case r.transition.Load() || r.transferCleaning || r.bindingClosing() || r.compact != nil || r.sending != nil:
+	case r.transition.Load() || r.bindingClosing() || r.compact != nil || r.sending != nil:
 		return forkProblem(proto.ForkChanged, "the session is changing; choose the turn again")
-	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || r.historyGap || h.availability != "available" || m.Availability != "available":
+	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
 		return logicalUnavailable("unsupported_fork")
 	}
 	if !slices.ContainsFunc(h.state.Items, func(it session.Item) bool { return it.Role == "user" && it.ID == v.Entry }) {

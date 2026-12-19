@@ -132,7 +132,6 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		h.post(func() {
 			r.stopping = false
 			if r.writer == w && r.epoch == epoch && !errors.Is(e, errStaleOperation) {
-				r.unverifiedTurn = ""
 				r.paused = true
 			}
 			h.pumpRoute()
@@ -171,8 +170,6 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 	r := &h.routes
 	if !force {
 		switch {
-		case r.checkpoint != nil:
-			return logicalUnavailable("history_checkpoint_unverified")
 		case r.hasDebt():
 			return catalog.ErrUnresolved
 		case h.client != nil || r.writer != nil:

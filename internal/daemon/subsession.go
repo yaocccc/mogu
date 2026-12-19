@@ -79,7 +79,7 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 	}
 	_, subscribed := h.subs[p]
 	switch {
-	case h.routes.transition.Load() || h.segmented() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch):
+	case h.routes.transition.Load() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch):
 		return logicalUnavailable("binding_changed")
 	case !p.routes.Load():
 		return nil // compatible pure Pi only, checked above
@@ -135,7 +135,7 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 	items := h.state.Items
 	for i := len(items) - 1; i >= 0; i-- {
 		it := &items[i]
-		if it.ToolID == "" || (!byID && it.ToolID != v.ToolID) || h.itemDriver(*it) != "pi" {
+		if it.ToolID == "" || (!byID && it.ToolID != v.ToolID) || h.itemDriver() != "pi" {
 			continue
 		}
 		// A UUID may contain JSON Unicode escapes. Let the descriptor
@@ -162,7 +162,7 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 			if h.client == nil {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no running Pi")
 			}
-			if it.SegmentID == "" && h.childReports.current(h) && h.childReports.grants[it.ToolID][t.Index] == parent.grant(*t.Transcript) {
+			if h.childReports.current(h) && h.childReports.grants[it.ToolID][t.Index] == parent.grant(*t.Transcript) {
 				return subsessionMatch{t, parent, it.ToolID}, nil
 			}
 		}

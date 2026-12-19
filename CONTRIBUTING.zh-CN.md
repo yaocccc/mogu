@@ -44,11 +44,15 @@ tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截�
 - `examples/**` 不导入本模块任何包：[最小客户端](examples/minimal-client/main.go)只依赖公开协议。
 - `driver`、`execution` 和 `catalog` 不依赖原生适配器。只有 `internal/daemon/catalog` 使用 SQLite，协议、展示模型、driver 和客户端不引入 SQLite。
 
+所有后端同级，共用必选核心接口，各自声明可选能力。mogud 核心（`internal/daemon` 中 `backend/` 以外的部分）、TUI 和 Web 只按能力声明判断支持的功能。后端或模型提供方特有的代码只放在 `internal/daemon/backend`。
+
 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前，先读[交接摘要](docs/protocol.zh-CN.md#交接摘要)。
 
 Linux 上，每个 Pi 会话写者都有一个独立的托管进程（child subreaper），通过 `/proc/self/exe` 启动同一可执行文件。Pi 仍与 daemon 直接通信。托管进程等待整条进程树退出，包括关闭期间脱离进程组的工具。无法确认清理完成时必须阻止写者交接。无会话探测仍直接启动。
 
-公开协议只增不改。新增方法、事件和字段必须向后兼容，客户端忽略未知字段与事件。只有不兼容变更才提升 `proto.Version`。修改协议时，同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。
+1.0 前不保证向后兼容：不保留旧数据格式、旧协议行为或旧客户端回退，不写迁移代码。必须保留防止提示词重复发送的投递账本（回执与结算）、对 Pi 和 Codex 原生历史文件的读取，以及破坏性变更前的备份。
+
+协议不兼容时提升 `proto.Version`，握手时拒绝版本不符的连接。同版本内接收方忽略未知字段和事件。修改协议时同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。本次分阶段任务例外：不写设计文档（`TASK.md` 是工作文档）。用户文档只删除描述已删行为的段落，并做通过 `tests/check-docs.py` 所需的同步。
 
 ## 构建
 
@@ -184,7 +188,7 @@ CI 运行 `python3 tests/check-docs.py`，检查仓内链接、锚点、示例�
 
 ## 源码发布检查单
 
-每项用户可见的改动都应记录在[变更记录](CHANGELOG.md)的 **Unreleased** 下。手动发布，使用语义化版本标签（`vMAJOR.MINOR.PATCH`）。在 `0.x` 阶段，破坏性变更需提升次版本号并说明迁移方法。从 `v2` 起，遵循 Go 模块的主版本路径规则（例如 `/v2` 后缀）。
+每项用户可见的改动都应记录在[变更记录](CHANGELOG.md)的 **Unreleased** 下。手动发布，使用语义化版本标签（`vMAJOR.MINOR.PATCH`）。在 `0.x` 阶段，破坏性变更需提升次版本号并说明影响及备份要求。从 `v2` 起，遵循 Go 模块的主版本路径规则（例如 `/v2` 后缀）。
 
 打标签或发布源码包之前：
 

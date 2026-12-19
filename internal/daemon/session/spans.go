@@ -164,63 +164,6 @@ func RootFingerprint(h Header) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Pi 1.10 can prepend prompt-section and tool patches to a user turn.
-// Only inspect the extra fields on leading system messages, not on every
-// message (which may contain large tool outputs or images).
-func systemSetup(raw json.RawMessage) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || string(fields["content"]) != `""` {
-		return false
-	}
-	patch := false
-	for key, value := range fields {
-		switch key {
-		case "role", "content", "timestamp":
-		case "sections":
-			var sections map[string]json.RawMessage
-			if json.Unmarshal(value, &sections) != nil || len(sections) == 0 {
-				return false
-			}
-			patch = true
-		case "toolsAdded", "toolsRemoved":
-			var tools []struct{ Name string }
-			if json.Unmarshal(value, &tools) != nil || len(tools) == 0 {
-				return false
-			}
-			for _, tool := range tools {
-				if strings.TrimSpace(tool.Name) == "" {
-					return false
-				}
-			}
-			patch = true
-		default:
-			return false
-		}
-	}
-	return patch
-}
-
-// A tool result, custom entry or compaction can also produce zero Records.
-func setupEntry(e entry, role string) bool {
-	if e.Data != nil || e.Summary != "" || e.CustomType != "" {
-		return false
-	}
-	if e.Message != nil {
-		return e.Type == "message" && role == "system" && systemSetup(e.Message)
-	}
-	nonempty := func(raw json.RawMessage) bool {
-		var s string
-		return json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != ""
-	}
-	switch e.Type {
-	case "model_change":
-		return nonempty(e.Provider) && nonempty(e.ModelID)
-	case "thinking_level_change":
-		return nonempty(e.ThinkingLevel)
-	}
-	return false
-}
-
 // PrepareSpans consumes header-stripped native JSONL once. The caller owns
 // authentication of its open descriptor/header and a final version check.
 // Verify, if supplied, authenticates individual raw entries against live RPC.
@@ -306,23 +249,10 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		hash := sha256.New()
 		hash.Write(headerSum[:])
 		include := span.After == ""
-		// A live, supposedly fresh target must not hide a second branch.
-		// Bounded cold reads may legitimately have later entries on disk.
-		leading := span.After != "" || opt.Verify == nil || len(tree.path) == len(entries)
 		suffixEnd := len(tree.path)
 		for i, e := range slices.Backward(tree.path) {
 			if err := ctx.Err(); err != nil {
 				return ProjectedSpan{}, err
-			}
-			if include && leading {
-				leading = setupEntry(entries[idx[e.ID]], tree.messages[e.ID].message.Role)
-				if leading {
-					s := &result.History.Settings
-					if s.Last == "" {
-						s.After, s.BaseFingerprint = span.After, hex.EncodeToString(hash.Sum(nil))
-					}
-					s.Last = e.ID
-				}
 			}
 			if e.Type == "compaction" {
 				result.History.Compacted = true

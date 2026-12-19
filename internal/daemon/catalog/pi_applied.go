@@ -8,10 +8,10 @@ import (
 
 // A route selection alone is never proof about a Pi process. Version -1 is
 // a durable fence: settings may have changed, but no live read confirmed them.
-const purePiMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver='pi' AND n.availability='available') AND (SELECT count(*) FROM native_sessions n WHERE n.logical_id=l.logical_id)=1`
+const availablePiMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver='pi' AND n.availability='available')`
 
 func compatiblePi(ctx context.Context, q reader, id string, k driver.NativeKey) (bool, error) {
-	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN pi_applied a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
+	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN pi_applied a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+availablePiMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
 }
 func (s *Store) CompatiblePi(ctx context.Context, id string, k driver.NativeKey) bool {
 	ok, err := compatiblePi(ctx, s.rd, id, k)
@@ -41,7 +41,7 @@ func (s *Store) FencePiSettings(ctx context.Context, id string, k driver.NativeK
 				return ErrSelectionConflict
 			}
 		}
-		tx.update(`INSERT INTO pi_applied(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
+		tx.update(`INSERT INTO pi_applied(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+availablePiMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
 		return tx.err
 	})
 }
@@ -65,7 +65,7 @@ func (s *Store) ConfirmPi(ctx context.Context, id string, k driver.NativeKey, ro
 				return ErrSelectionConflict
 			}
 		}
-		tx.update(`UPDATE pi_applied SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=pi_applied.logical_id AND `+purePiMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
+		tx.update(`UPDATE pi_applied SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=pi_applied.logical_id AND `+availablePiMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
 		return tx.err
 	})
 	return out, err

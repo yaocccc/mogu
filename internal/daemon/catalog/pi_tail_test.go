@@ -36,7 +36,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	require.That(t, err == nil && fresh, fresh, err)
 }
 func TestResolvePiTail(t *testing.T) {
-	for _, mode := range []string{"completed", "turn_failed", "interrupted", "multi", "transfer", "wrong_key"} {
+	for _, mode := range []string{"completed", "turn_failed", "interrupted", "unavailable", "wrong_key"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			s := testStore(t, "")
@@ -53,13 +53,10 @@ func TestResolvePiTail(t *testing.T) {
 				terminal, reason, out = "failed", mode, driver.TurnFailed
 			case "interrupted":
 				terminal, reason, out = "failed", mode, driver.TurnInterrupted
-			case "multi":
+			case "unavailable":
 				eligible = false
-				require.NoError(t, s.Claim(ctx, l.ID, "other", native("elsewhere", "second", "/project")))
-			case "transfer":
-				eligible = false
-				_, err := s.db.Exec(`INSERT INTO transfers VALUES('transfer',?,'tail',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(key))
-				require.NoError(t, err)
+				m.CWD = "/elsewhere"
+				observe(t, s, "p", m)
 			case "wrong_key":
 				eligible = false
 				key.ID = "wrong"

@@ -27,7 +27,6 @@ type binding struct {
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
 	compact                      *compactTurn
-	prefixedTurn                 bool // only verified history may show a transfer input
 	active, ended, model, effort string
 	candidate                    string // observed start, retained through completion until the ACK
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
@@ -262,7 +261,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	}
 	// A direct Driver caller may ask for the native default. Never repair a
 	// partially specified route or substitute a missing catalog model.
-	if in.Intent == "" && in.Model == "" && in.Thinking == "" && in.Provider == "" && in.PrefixStart == nil {
+	if in.Intent == "" && in.Model == "" && in.Thinking == "" && in.Provider == "" {
 		in.Intent, in.Provider, in.Model = "next", provider, b.defaultModel
 	}
 	if in.Intent != "next" && in.Intent != "steer" || in.Provider != provider {
@@ -286,11 +285,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			return pre(driver.ErrUnavailable)
 		}
 		parts = append(parts, map[string]any{"type": "image", "url": "data:" + im.MIMEType + ";base64," + im.Data})
-	}
-	if in.PrefixStart != nil {
-		if e := b.checkPrefix(ctx, in); e != nil {
-			return pre(e)
-		}
 	}
 	h, e := b.owned(ctx)
 	if e != nil {
@@ -321,7 +315,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			p["effort"] = in.Thinking
 		}
 		b.model, b.effort = in.Model, in.Thinking
-		b.prefixedTurn = in.PrefixStart != nil
 	}
 	b.operation, b.endedBeforeSend = in.OperationID, b.ended
 	b.sending, b.candidate = true, active
@@ -385,7 +378,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
 		provider := b.titleProvider
 		b.titleProvider = ""
-		if in.PrefixStart == nil && h.Name == "" {
+		if h.Name == "" {
 			b.startTitleLocked(provider, in.Model, in.Text)
 		}
 	}
@@ -394,21 +387,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	stopAck()
 	b.signal()
 	b.mu.Unlock()
-	if r.State == driver.Accepted && in.PrefixStart != nil {
-		// Wait only for the accepted turn to become readable. The ACK
-		// remains accepted if readback fails; it is never a fresh send.
-		_ = driver.AwaitReadback(ctx, func() error {
-			s, err := b.d.load(ctx, b.c, b.src.Key, b.cwd)
-			if err != nil {
-				return err
-			}
-			if s.header.SessionID != b.sessionID {
-				return driver.ErrHistory
-			}
-			r.MessageID, err = s.projection.FirstUser(r.TurnID)
-			return err
-		})
-	}
 	return r, e
 }
 func (b *binding) Stop(ctx context.Context) error { return b.StopOperation(ctx, "", "") }

@@ -215,7 +215,7 @@ func (h *handle) meta() proto.SessionMeta {
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: titleOf(s), Phase: h.phase, Status: status,
-			Modified: h.modified, ReadOnly: h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Error: h.failure,
+			Modified: h.modified, ReadOnly: h.usesController() && (!h.presentationWriterAvailable() || h.availability != "available"), Error: h.failure,
 		},
 		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || h.routes.compact != nil,
 		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking, Fast: h.fastEffective(),
@@ -227,9 +227,6 @@ func (h *handle) meta() proto.SessionMeta {
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
 	}
-	if h.segmented() {
-		m.File = ""
-	}
 	for _, q := range h.routes.questions {
 		m.Dialogs = append(m.Dialogs, q.view)
 	}
@@ -239,7 +236,7 @@ func (h *handle) meta() proto.SessionMeta {
 func sameNonText(a, b *view.Item) bool {
 	return a.DeferredBytes == b.DeferredBytes && a.ToolSummary == b.ToolSummary && a.ToolHint == b.ToolHint &&
 		(a.Display == b.Display || reflect.DeepEqual(a.Display, b.Display)) &&
-		a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
+		a.Source == b.Source && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
 		a.Running == b.Running && a.HasResult == b.HasResult && a.Error == b.Error &&
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&
@@ -276,7 +273,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 			h.checkPiSettlement()
 		}
 		if h.routes.writer != nil && h.routes.settle == nil {
-			h.beginRouteSettlement(h.routes.writer, "", true, true, false)
+			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
 	}
 	refresh := h.refreshToolProjection()
