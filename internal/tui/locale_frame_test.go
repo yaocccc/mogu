@@ -29,7 +29,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 		for _, draft := range []string{"", "draft"} {
 			tb.editor.SetValue(draft)
 			rows := rowsOf(m)
-			require.That(t, strings.Contains(rows[0], " "+c.context+"    main"), rows[0])
+			require.That(t, strings.Contains(rows[0], " "+c.context+"  main"), rows[0])
 			require.That(t, tb.editor.Area.Placeholder == c.placeholder && strings.Contains(strings.Join(rows, "\n"), c.placeholder) == (draft == ""), rows)
 			footer := ansi.Cut(rows[len(rows)-2], m.lay.mainX+2, m.lay.mainX+m.lay.mainW-2)
 			require.Thatf(t, strings.HasPrefix(footer, c.hint+"   ") && strings.HasSuffix(footer, "   gpt-6-astra high"), "footer %q", footer)

@@ -82,6 +82,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 			m.choice = m.activeChoice()
 		}
 		return nil
+	case l.sessionActions.contains(x, y):
+		return m.openSessionActions(t)
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
 	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):

@@ -200,7 +200,7 @@ func TestEditorFooterAndMessageHeader(t *testing.T) {
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
 	header := rowsOf(m)[0]
-	require.Thatf(t, strings.Contains(header, " 12.4% 124.2K/1M    main"), "header: %q", header)
+	require.Thatf(t, strings.Contains(header, " 12.4% 124.2K/1M  main"), "header: %q", header)
 	require.Thatf(t, strings.HasSuffix(wide, "   gpt-6-astra high"), "wide footer: %q", wide)
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "12.4%", "main"} {
 		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)

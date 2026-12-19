@@ -48,6 +48,7 @@ type layout struct {
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW        int
 	sideToggle, contextStat hitRect
+	sessionActions, gitStat hitRect
 	model                   hitRect // backend, model, thinking and Fastmode in the editor footer
 }
 
@@ -325,13 +326,21 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if p.panel != nil && avail < 8 {
 		avail = h
 	}
-	box, g := m.renderPopup(p, w, max(1, avail))
+	// The session menu opens just below the title.
+	popupW := w
+	if p.tag == "sessionActions" {
+		popupW, avail = min(w, 30), h-1
+	}
+	box, g := m.renderPopup(p, popupW, max(1, avail))
 	if len(box) == 0 {
 		return rows, nil
 	}
 	g.x = max(0, (w-g.w)/2)
 	g.y = max(0, avail-g.h)
-	if p.tag == "setting" || p.panel != nil {
+	if p.tag == "sessionActions" {
+		g.x = max(0, min(m.lay.sessionActions.x, w-g.w))
+		g.y = min(1, h-g.h)
+	} else if p.tag == "setting" || p.panel != nil {
 		g.y /= 2 // center the panel above the editor
 	}
 	if len(g.filters) > 0 {
@@ -457,7 +466,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 // leave the layout; toasts and popups still draw on top.
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
-	m.lay.sideToggle, m.lay.contextStat = hitRect{}, hitRect{}
+	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
+	m.lay.contextStat, m.lay.gitStat = hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
 	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
