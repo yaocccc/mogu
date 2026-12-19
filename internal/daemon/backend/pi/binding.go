@@ -188,7 +188,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			return false
 		}
 	}
-	if !emit(driver.Event{Kind: driver.IdentityReady}) {
+	if !emit(driver.Event{Kind: driver.IdentityReady, Text: events.initialName}) {
 		return
 	}
 	publish := func(e driver.Event, received time.Time, settled bool) bool {
@@ -260,7 +260,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	}()
 	for {
 		if b.refresh != nil && refreshed == nil && events.request != nil {
-			reading = events.request
+			reading = events.startRead()
 			refreshed = make(chan driver.StateUpdate, 1)
 			go func() { refreshed <- b.refresh(ctx, reading, stats) }()
 		}
@@ -268,20 +268,13 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		case <-b.done:
 			return
 		case settings := <-b.settings:
+			events.window = settings.Model.ContextWindow
 			if !emit(driver.Event{Kind: driver.StateUpdated, State: settings}) {
 				return
 			}
 		case update := <-refreshed:
 			refreshed = nil
-			if reading != events.request {
-				continue
-			}
-			events.request = nil
-			if reading.queue != events.queue {
-				update.Queue = nil
-			} else if update.Queue != nil {
-				events.queue = update.Queue
-			}
+			events.finishRead(reading, &update)
 			if update.Stats != nil {
 				stats = *update.Stats
 			}
@@ -329,8 +322,12 @@ type runEvents struct {
 	live           liveRun
 	pumping        bool
 	stagedBytes    int
+	initialName    string
+	window         int
 	request        *stateRead
+	needFull       bool
 	queue          *driver.QueueSnapshot
+	checkQueue     *driver.QueueSnapshot
 }
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
@@ -390,8 +387,14 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	if native.InvalidateStats {
 		run.request = nil
 	}
+	if native.RunStarted {
+		run.needFull, run.checkQueue = false, nil
+	}
+	if native.Settled {
+		run.needFull, run.checkQueue = true, run.queue
+	}
 	if native.RequestStats || native.Settled {
-		run.request = &stateRead{full: native.Settled, queue: run.queue}
+		run.request = &stateRead{}
 	}
 	e := driver.Event{TurnID: envelope.TurnID, ItemID: envelope.ItemID, State: &driver.StateUpdate{}}
 	switch envelope.Type {

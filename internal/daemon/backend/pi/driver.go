@@ -261,10 +261,16 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
-	// Identity-only responses have no model display state to enrich.
-	var actual runState
-	if json.Unmarshal(data, &actual) == nil && actual.Model.ID != "" && actual.Model.Provider != "" {
-		b.initial = actual.display()
+	b.initial, events.initialName = initialDisplay(data)
+	if b.initial != nil && events.queue == nil {
+		// A staged queue event takes precedence over the startup snapshot.
+		events.queue = b.initial.Queue
+		if events.needFull {
+			events.checkQueue = events.queue
+		}
+	}
+	if b.initial != nil && b.initial.Model != nil {
+		events.window = b.initial.Model.ContextWindow
 		b.refresh = live.refreshState
 		var raw json.RawMessage
 		raw, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
@@ -277,7 +283,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil {
 			return fail(err)
 		}
-		b.initial.Stats = fullStats(raw)
+		b.initial.Stats = fullStats(raw, events.window)
 	}
 	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
 	b.history = live.ReadLiveHistory
