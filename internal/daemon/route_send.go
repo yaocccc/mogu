@@ -319,14 +319,22 @@ func (h *handle) pumpRoute() {
 	}
 	h.sendRoute(h.popRoute(0))
 }
-func (h *handle) sendRoute(j *routeInput) {
-	clear(h.routes.earlyEnd) // early evidence belongs only to this in-flight send
-	// A rejected send can leave a start without an end. Its buffered
-	// display must not borrow the next unkeyed ACK. Keep settled frames
-	// for their history handoff, and active ones when steering.
-	if s := &h.routes.stream; s.live != nil && !s.ended && len(h.routes.turns) == 0 {
+
+// A rejected start must not let a late frame borrow the next ACK.
+// Steers share the accepted run; published settled frames await history.
+func (r *routeState) discardUnacceptedDisplay() {
+	if len(r.turns) != 0 || r.acceptedFor(r.writer, "") {
+		return
+	}
+	r.unkeyedStarted = false
+	if s := &r.stream; s.live != nil && (!s.ended || !s.live.shown) {
 		*s = routeStream{}
 	}
+}
+
+func (h *handle) sendRoute(j *routeInput) {
+	clear(h.routes.earlyEnd) // early evidence belongs only to this in-flight send
+	h.routes.discardUnacceptedDisplay()
 	h.routes.sending = j
 	h.touch()
 	h.publish()

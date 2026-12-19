@@ -139,7 +139,7 @@ queue_approved = threading.Event()
 
 
 def controls():
-    global BUSY, held_turn
+    global BUSY, held_turn, pending_prompt
     path = ROOT / f'control-{PID}.jsonl'
     path.touch()
     with path.open() as source:
@@ -155,6 +155,10 @@ def controls():
                     print(r'{"type":"extension_ui_request","id":"bad","method":"confirm","title":"demo-token\ invalid"}',
                           file=sys.__stdout__, flush=True)
                 continue
+            if action.get('type') == 'fixture_prompt_response':
+                assert pending_prompt
+                action.update(type='response', command='prompt', id=pending_prompt)
+                pending_prompt = None
             if action.get('type') == 'fixture_drain_followup':
                 assert held_turn and native_followup and queue_approved.wait(timeout=5)
                 text = native_followup.pop(0)
@@ -632,6 +636,12 @@ try:
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'] == '/reject-steer':
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
+            continue
+        elif typ == 'prompt' and c['message'] == '/controller-before-ack':
+            pending_prompt = c['id']
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': 'draft'}})
+            emit({'type': 'session_info_changed', 'name': 'draft sent'})
             continue
         elif typ == 'prompt' and c['message'] == '/controller-late-start':
             # The test releases agent_start and agent_settled after observing the ACK.

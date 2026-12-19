@@ -105,6 +105,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	h.routes.sending = nil
 	if r.State != driver.Accepted || pi.PromptHandled(r) {
+		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)
 	}
 	state := "unknown"
@@ -283,6 +284,7 @@ func (h *handle) checkPiSettlement() {
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
+	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
 	h.routes.piQueued = nil
 	h.clearRouteSettlement()
