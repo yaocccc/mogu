@@ -35,12 +35,22 @@ func decodeToolSnapshot(id, name string, details json.RawMessage) *driver.ToolSn
 }
 
 func (r *runEvents) registerBackground(e *driver.Event) {
-	if len(r.background) >= maxLiveRows {
-		return
-	}
 	s := decodeToolSnapshot(e.ItemID, e.Display.ToolName, e.Display.Details)
 	if s == nil || !s.MatchesReceipt(e.Live) {
 		return
+	}
+	if len(r.background) >= maxLiveRows {
+		// Keep even finished calls fenced while a replayed receipt could
+		// overwrite this run's usage. Never evict a pending subscription.
+		for id, c := range r.background {
+			if c.finished && c.started != r.live.working.Started {
+				delete(r.background, id)
+				break
+			}
+		}
+		if len(r.background) >= maxLiveRows {
+			return
+		}
 	}
 	maputil.Put(&r.background, s.ToolID, backgroundCall{
 		name: s.ToolName, batch: s.BatchID, revision: s.Revision, started: r.live.working.Started,

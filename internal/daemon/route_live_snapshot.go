@@ -22,10 +22,18 @@ func (l *routeLive) registerSnapshot(e driver.Event) {
 
 func (h *handle) liveSnapshot(e driver.Event) {
 	r := &h.routes
-	l := r.stream.live
-	if l == nil {
-		l = &r.live
+	if l := r.stream.live; l != nil {
+		h.applyLiveSnapshot(l, e)
+		if l.shown {
+			return // The stream already shares the published registrations.
+		}
 	}
+	// A private stream may be discarded. Independently validate the update
+	// against the published receipts so only earlier calls advance there.
+	h.applyLiveSnapshot(&r.live, e)
+}
+
+func (h *handle) applyLiveSnapshot(l *routeLive, e driver.Event) {
 	s := e.State.Snapshot
 	t := l.snapshots[s.ToolID]
 	if e.Kind != driver.StateUpdated || t == nil || t.epoch != e.Source.Epoch || t.name != s.ToolName ||
@@ -40,7 +48,7 @@ func (h *handle) liveSnapshot(e driver.Event) {
 		l.state.Working = &updated
 	}
 	if l.shown {
-		r.live.state.Working = l.state.Working
+		h.routes.live.state.Working = l.state.Working
 		// The previous details were already verified. Patch that exact slot
 		// without decoding the plugin payload again. A changed history row
 		// instead needs the normal receipt reconciliation.
