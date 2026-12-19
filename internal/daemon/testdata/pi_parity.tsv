@@ -27,18 +27,16 @@ Queues.queues-submitted	view.meta.pendingOperations	[{"intent":"next","logicalId
 Queues.session.dialog	reply	{"result":{}}	{"error":{"code":"not_found","message":"dialog no longer pending"}}	功能缺失	2 原生排队审批事件：可答复的对话
 Compact.session.compact,Compact.session.compact#2	reply	{"result":{}}	{"error":{"code":"unavailable","message":"session unavailable: read_only","reason":"read_only"}}	功能缺失	3 普通及带指令压缩能力
 History.session.history	reply.result.items[0].id	"live-1/0"	"e0/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-History.session.subscribe	reply.result.items[0].id	"live-2/0"	"e1/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 History.session.subscribe	reply.result.items[1].id	"live-3/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-History.session.subscribe	reply.result.items[2].id	"live-4/0"	"e3/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-Abort.abort-settled,Compact.before,Compact.compressed,Dialogs.dialogs-settled,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.queues-settled,Reopen.before,Reopen.closed,Speed.fast,Stream.persisted-tool-results,Workers.worker-task-recorded	view.items[0].id	"live-1/0"	"e0/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-Compact.before,Compact.compressed,Dialogs.dialogs-settled,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.queues-settled,Reopen.before,Reopen.closed,Speed.fast,Stream.persisted-tool-results	view.items[1].id	"live-2/0"	"e1/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+History.session.subscribe	reply.result.items[2].id	"live-4/0"	"pi:display:2:live-2/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标
+Abort.abort-settled,Compact.before,Compact.compressed,Compact.compressing,Dialogs.dialogs-settled,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.queues-settled,Reopen.before,Reopen.closed,Speed.fast,Stream.persisted-tool-results,Workers.worker-task-recorded	view.items[0].id	"live-1/0"	"e0/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Failure.failure-settled,Stream.persisted-tool-results	view.items[1].id	"live-2/0"	"e1/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 Reopen.after	view.items[2].id	"live-1/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 Stream.persisted-tool-results	view.items[2].id	"live-2/1"	"e1/1"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 Failure.failure-settled	view.items[2].id	"live-2/error"	"e1/error"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 Compact.compressed,History.newer	view.items[2].id	"live-3/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 Workers.worker-task-recorded	view.items[2].id	"live-3/0"	"e3/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-Reopen.after	view.items[3].id	"live-2/0"	"e3/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
-Compact.compressed,History.newer	view.items[3].id	"live-4/0"	"e3/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Compact.compressed,Compact.compressing,History.newer	view.items[3].id	"live-4/0"	"pi:display:2:live-2/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标
 Stream.persisted-tool-results	view.items[5].id	"live-3/0"	"e4/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
 History.session.subscribe	reply.result.meta.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
 Abort.session.new,Commands.session.new,Compact.session.new,Dialogs.session.new,Failure.session.new,Fork.session.new,History.session.new,Idle.session.new,Model.session.new,NewSend.session.new,Queues.session.new,Reopen.session.new,Reopen.session.open,Speed.session.new,Stream.session.new,Workers.session.new	reply.result.session.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
@@ -56,6 +54,6 @@ NewSend.draft	snapshot.meta.availability	—	"available"	功能缺失	2 草稿�
 NewSend.draft	snapshot.meta.source	—	"@instance"	功能缺失	2 草稿绑定与可用性事件：首次发布身份的时机
 NewSend.draft	snapshot.meta.readOnly	true	—	功能缺失	2 草稿订阅权限事件：非创建者看到的只读状态
 Failure.failure-reported	view.items	[{"id":"live-1/0","messageIndex":1,"role":"user","text":"/controller-hold"},{"error":true,"id":"live-2/0","messageIndex":2,"role":"assistant","text":"Partial reply"},{"error":true,"id":"live-2/error","messageIndex":2,"role":"assistant","text":"fixture failure"}]	[{"id":"live-1/0","messageIndex":1,"role":"user","text":"/controller-hold"},{"error":true,"id":"live-2/0","messageIndex":2,"role":"assistant","text":"Partial reply"}]	功能缺失	2 失败事件：均有实时部分正文和错误标记；controller 不在实时帧转发原生错误诊断，结算后另核对历史
-Compact.compressing	view.items	[{"id":"live-1/0","messageIndex":1,"role":"user","text":"to compact"},{"id":"live-2/0","messageIndex":2,"role":"assistant","text":"Fixture prompt completed"},{"id":"live-3/0","messageIndex":3,"role":"user","text":"/controller-hold"},{"id":"live-4/0","messageIndex":4,"role":"assistant","running":true,"text":"compressing"}]	[{"id":"e0/0","messageIndex":1,"role":"user","text":"to compact"},{"id":"e1/0","messageIndex":2,"role":"assistant","text":"Fixture prompt completed"},{"id":"pi:display:2:1","role":"assistant","text":"compressing"}]	功能缺失	2 消息起止与用户消息事件：实时行、顺序、索引及运行态
+Compact.compressing	view.items[2].id	"live-3/0"	"pi:display:2:live-1/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标
 Queues.queues-submitted	view.meta.followUp	["native follow-up"]	—	功能缺失	2 原生排队事件：插话与后续队列内容
 Queues.native-dequeue	view.meta.steering	—	["native interruption"]	功能缺失	3 原生撤回能力：controller 拒绝撤回，未收到队列清空事件，插话仍在
