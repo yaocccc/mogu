@@ -3,6 +3,7 @@ package pi
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,8 @@ type liveRun struct {
 	working       session.WorkingState
 	title         string
 	bytes, deltas int
+	generation    int
+	messageBase   int
 }
 
 func (l *liveRun) apply(record session.ActorRecord, update *driver.StateUpdate) {
@@ -61,6 +64,9 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 		return false
 	}
 	if l.bytes+n > 2*maxLiveBytes || l.state.MessageCount >= maxLiveRows || len(l.state.Items) >= maxLiveRows {
+		// The new projection restarts both local IDs and message ordinals.
+		l.generation++
+		l.messageBase += l.state.MessageCount
 		l.state = session.State{Busy: true}
 		l.bytes = 0
 	}
@@ -73,12 +79,22 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 	// strings and the session's immutable payloads are shared across frames.
 	items := l.state.Items
 	items = items[max(0, len(items)-maxLiveRows):]
+	var prefix string
+	if l.generation > 0 {
+		prefix = "window-" + strconv.Itoa(l.generation) + ":"
+	}
 	out := make([]view.Item, 0, len(items))
 	for _, item := range items {
 		// The session projection adds errorMessage as a separate diagnostic.
 		// Filter it on every snapshot, not the legitimate failed reply blocks.
 		if item.Role == "assistant" && strings.HasSuffix(item.ID, "/error") {
 			continue
+		}
+		if item.MessageIndex > 0 {
+			item.MessageIndex += l.messageBase
+		}
+		if item.Role != "tool" && item.ToolID == "" && item.ID != "" {
+			item.ID = prefix + item.ID
 		}
 		if len(item.Details) > pirpc.MaxToolDetails {
 			item.Details = nil
@@ -88,7 +104,7 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 		}
 		out = append(out, item)
 	}
-	return &driver.LiveFrame{Items: out, MessageCount: l.state.MessageCount, Title: l.title, ParentToolID: parent}
+	return &driver.LiveFrame{Items: out, MessageCount: l.messageBase + l.state.MessageCount, Title: l.title, ParentToolID: parent}
 }
 
 func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool) {

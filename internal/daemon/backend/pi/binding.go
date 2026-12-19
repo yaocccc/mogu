@@ -405,7 +405,9 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.outcome = driver.NoTurnEvidence
 		run.run++
 		run.item = 1
-		run.live = liveRun{}
+		// Retries start a new display turn. WorkingState resets itself only
+		// after settlement and keeps its extension factory across runs.
+		run.live = liveRun{working: run.live.working}
 		e.Kind = driver.TurnStarted
 	case "auto_retry_start":
 		run.failed, run.outcome = false, driver.NoTurnEvidence
