@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,7 +69,7 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "state")
 			s := testStore(t, p)
 			idx := filepath.Join(p, "sessions", "index.sqlite")
-			sqlText := map[string]string{"future": "PRAGMA user_version=1234", "other_app": "PRAGMA application_id=16", "missing_constraint": "DROP INDEX one_open", "foreign_key": `PRAGMA foreign_keys=OFF;INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) VALUES('bad','wrong',0,'none','open')`}[name]
+			sqlText := map[string]string{"future": "PRAGMA user_version=1234", "other_app": "PRAGMA application_id=16", "missing_constraint": "DROP INDEX logical_page", "foreign_key": `PRAGMA foreign_keys=OFF;INSERT INTO tail_fences VALUES('wrong','missing')`}[name]
 			if sqlText != "" {
 				if _, e := s.db.Exec(sqlText); e != nil {
 					t.Fatal(e)
@@ -95,15 +94,17 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 		})
 	}
 }
-func TestInvalidStateRefusedBeforeMigration(t *testing.T) {
-	const v8 = restoreV8 + `PRAGMA user_version=8;`
+func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
+	const mismatch = `PRAGMA user_version=9;`
 	for name, sqlText := range map[string]string{
-		"missingInstallationV5": dropListClock + `PRAGMA user_version=5; DELETE FROM installation`,
-		"missingInstallationV8": v8 + `DELETE FROM installation`,
-		"textKey":               v8 + `UPDATE installation SET digest_key=printf('%032d',1)`,
-		"missingClock":          v8 + `DELETE FROM list_clock`,
-		"zeroClock":             v8 + `UPDATE list_clock SET generation=0`,
-		"fractionalClock":       v8 + `UPDATE list_clock SET generation=1.5`,
+		"missingInstallationCurrent":      `DELETE FROM installation`,
+		"missingInstallationIncompatible": mismatch + `DELETE FROM installation`,
+		"textKey":                         mismatch + `UPDATE installation SET digest_key=printf('%032d',1)`,
+		"missingClock":                    mismatch + `DELETE FROM list_clock`,
+		"zeroClock":                       mismatch + `UPDATE list_clock SET generation=0`,
+		"fractionalClock":                 mismatch + `UPDATE list_clock SET generation=1.5`,
+		"checkViolation":                  mismatch + `PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)`,
+		"foreignKey":                      mismatch + `PRAGMA foreign_keys=OFF; INSERT INTO tail_fences VALUES('wrong','missing')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
@@ -115,17 +116,35 @@ func TestInvalidStateRefusedBeforeMigration(t *testing.T) {
 			path := filepath.Join(state, "sessions", "index.sqlite")
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
-			if opened, err := Open(state); err == nil {
+			opened, openErr := Open(state)
+			if openErr == nil {
 				opened.Close()
-				t.Error("accepted invalid index")
+				t.Fatal("accepted invalid index")
 			}
+			reason := "invalid index installation or list generation"
+			switch name {
+			case "checkViolation":
+				reason = "damaged index"
+			case "foreignKey":
+				reason = "inconsistent index ownership"
+			}
+			require.That(t, strings.Contains(openErr.Error(), reason), openErr)
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			if !bytes.Equal(before, after) {
 				t.Error("invalid index changed before rejection")
 			}
 			backups, err := filepath.Glob(filepath.Join(filepath.Dir(path), "backup-v*.sqlite"))
-			require.That(t, err == nil && len(backups) == 0, "invalid source published as a backup", err)
+			require.NoError(t, err)
+			if name == "missingInstallationCurrent" {
+				require.That(t, len(backups) == 0, "unexpected backup of current version", backups)
+				return
+			}
+			require.That(t, len(backups) == 1 && strings.HasPrefix(filepath.Base(backups[0]), "backup-v9-"), "missing incompatible index snapshot", backups)
+			require.NoError(t, privateFile(backups[0]))
+			snapshot, err := os.ReadFile(backups[0])
+			require.That(t, err == nil && bytes.Equal(snapshot, before), "snapshot differs from invalid source", err)
+			require.That(t, strings.Contains(openErr.Error(), "backup saved for preservation only"), openErr)
 		})
 	}
 }
@@ -134,53 +153,44 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	ctx := t.Context()
 	p := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, p)
-	l := observe(t, s, "a", native("n", "keep", "/cwd"))
-	if _, e := s.db.Exec(dropListClock + `DROP INDEX logical_transfers;DROP TABLE pi_applied;DROP TABLE tail_fences;DROP TABLE client_creates;DROP INDEX cwd_page;DROP INDEX logical_page;PRAGMA user_version=1`); e != nil {
-		t.Fatal(e)
-	}
-	// Cap this connection at one additional page. The first new index fits,
-	// the second hits SQLITE_FULL. Both DDL statements must roll back.
-	if _, e := s.db.Exec(`VACUUM`); e != nil {
-		t.Fatal(e)
-	}
-	var pages int
-	require.NoError(t, s.db.QueryRow(`PRAGMA page_count`).Scan(&pages))
-	if _, e := s.db.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, pages+1)); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.initialize(ctx, filepath.Join(p, "sessions", "index.sqlite"), false); e == nil || !strings.Contains(e.Error(), "full") {
-		t.Fatalf("expected SQLITE_FULL during upgrade: %v", e)
-	}
+	idx := filepath.Join(p, "sessions", "index.sqlite")
+	_, err := s.db.Exec(`PRAGMA user_version=9`)
+	require.NoError(t, err)
+	// A backup failure must prevent even an empty index from being reset.
+	err = s.initialize(ctx, filepath.Dir(idx), false) // a directory cannot supply a snapshot
+	require.That(t, err != nil && strings.Contains(err.Error(), "backup failed"), err)
+	var v int
+	require.NoError(t, s.db.QueryRow("PRAGMA user_version").Scan(&v))
+	require.That(t, v == 9, v)
+
+	// Force failure after some DDL has run. A temporary view shadows the
+	// table only on this writer; DROP TABLE must fail and roll everything back.
+	_, err = s.db.Exec(`CREATE TEMP VIEW list_clock AS SELECT 1 AS singleton,1 AS generation`)
+	require.NoError(t, err)
+	err = s.initialize(ctx, idx, false)
+	require.That(t, err != nil && strings.Contains(err.Error(), "view"), err)
 	require.NoError(t, s.Close())
-	db, e := sql.Open("sqlite", filepath.Join(p, "sessions", "index.sqlite"))
-	require.NoError(t, e)
-	var v, n int
-	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e != nil || v != 1 {
-		t.Fatal(v, e)
-	}
-	if e = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='logical_page'`).Scan(&n); e != nil || n != 0 {
-		t.Fatal("partial migration", n, e)
-	}
+	db, err := sql.Open("sqlite", idx)
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&v))
+	require.That(t, v == 9, v)
+	require.NoError(t, checkSchema(ctx, db, v))
 	require.NoError(t, db.Close())
 	s = testStore(t, p)
-	found, e := s.Get(ctx, l.ID)
-	require.That(t, e == nil && found.ID == l.ID, found, e)
-	backups, e := filepath.Glob(filepath.Join(p, "sessions", "backup-v1-*.sqlite"))
-	require.That(t, e == nil && len(backups) == 2, backups, e)
+	require.NoError(t, s.Close())
+	backups, err := filepath.Glob(filepath.Join(p, "sessions", "backup-v9-*.sqlite"))
+	require.That(t, err == nil && len(backups) == 2, backups, err)
 	for _, f := range backups {
 		require.NoError(t, privateFile(f))
-		b, e := sql.Open("sqlite", "file:"+f+"?mode=ro")
-		require.NoError(t, e)
-		if e = b.QueryRow(`PRAGMA user_version`).Scan(&v); e != nil || v != 1 {
-			t.Fatal(v, e)
-		}
-		var id string
-		if e = b.QueryRow(`SELECT logical_id FROM logical_sessions`).Scan(&id); e != nil || id != l.ID {
-			t.Fatal(id, e)
-		}
+		b, err := sql.Open("sqlite", "file:"+f+"?mode=ro&immutable=1")
+		require.NoError(t, err)
+		require.NoError(t, b.QueryRow("PRAGMA user_version").Scan(&v))
+		require.That(t, v == 9, v)
+		require.NoError(t, checkSchema(ctx, b, v))
 		require.NoError(t, b.Close())
 	}
 }
+
 func TestMultiBackendStorePermissions(t *testing.T) {
 	s := testStore(t, "")
 	for _, p := range []string{s.temp, filepath.Join(s.temp, "sessions")} {

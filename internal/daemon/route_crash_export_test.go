@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -11,6 +12,28 @@ import (
 
 // Only linked into daemon.test. Install before exposing the handler.
 func InstallCrashBarrier(s *Server, hit func(string)) { s.ledger = crashLedger{s.index, hit} }
+
+// Queue a job on the source before the target's CreatedLease returns. CommitCreate
+// and publication can finish independently, but the source cannot process
+// the subsequent Redirect until this job returns.
+func HoldCrashRedirect(s *Server, id string, key driver.NativeKey, hit func()) {
+	op, err := s.index.Operation(s.ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	src := s.recoveryHandle(op.LogicalID)
+	if src == nil || !src.post(func() {
+		for s.ctx.Err() == nil {
+			if dst, err := s.index.Resolve(s.ctx, key); err == nil && s.index.CheckDelivery(s.ctx, dst.ID) == nil {
+				hit()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}) {
+		panic("missing crash source")
+	}
+}
 
 type crashLedger struct {
 	*catalog.Store
@@ -25,38 +48,26 @@ func (l crashLedger) RegisterOperation(ctx context.Context, o catalog.Operation,
 	}
 	return o, fresh, e
 }
-func (l crashLedger) BeginCreate(ctx context.Context, i catalog.Intent) (catalog.CreateDecision, error) {
-	d, e := l.Store.BeginCreate(ctx, i)
-	if e == nil && d.Dispatch {
-		l.hit("creation_reserved")
+
+func (l crashLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+	switch to {
+	case "send_attempting":
+		l.hit("before_permit")
+	case "accepted":
+		l.hit("ack_before_commit")
+	case "completed":
+		l.hit("terminal_before_commit")
 	}
-	return d, e
-}
-func (l crashLedger) CommitCreate(ctx context.Context, id, instance string, m driver.Metadata) (catalog.Logical, error) {
-	l.hit("identity_before_bind")
-	v, e := l.Store.CommitCreate(ctx, id, instance, m)
-	if e == nil {
-		l.hit("bound")
+	o, err := l.Store.AdvanceOperation(ctx, id, from, to, receipt, reason)
+	if err == nil {
+		switch to {
+		case "send_attempting":
+			l.hit("permitted")
+		case "accepted":
+			l.hit("committed")
+		case "completed":
+			l.hit("completed")
+		}
 	}
-	return v, e
-}
-func (l crashLedger) BeginTransfer(ctx context.Context, p catalog.TransferPlan) error {
-	l.hit("before_permit")
-	e := l.Store.BeginTransfer(ctx, p)
-	if e == nil {
-		l.hit("permitted")
-	}
-	return e
-}
-func (l crashLedger) CommitHandoff(ctx context.Context, id string, k driver.NativeKey, r, m string) error {
-	l.hit("ack_before_commit")
-	e := l.Store.CommitHandoff(ctx, id, k, r, m)
-	if e == nil {
-		l.hit("committed")
-	}
-	return e
-}
-func (l crashLedger) Checkpoint(ctx context.Context, g catalog.Segment, b catalog.Boundary, end uint64) error {
-	l.hit("terminal_before_checkpoint")
-	return l.Store.Checkpoint(ctx, g, b, end)
+	return o, err
 }

@@ -199,9 +199,6 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 			h.routes.paused = true
 		}
 	}
-	if h.segmented() {
-		h.reloadTransferTimeline()
-	}
 	h.publish()
 	h.pumpRoute()
 }
@@ -302,9 +299,8 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	// Only writeBound sets admitted, after send_attempting. A Codex result is
 	// still due: fence release-time reconciliation without retaining the input.
-	// Transfers commit their segment and receipt separately from this path.
 	j, w := h.routes.sending, h.routes.writer
-	if j != nil && j.admitted != nil && !j.redirected && !h.routes.transition.Load() &&
+	if j != nil && j.admitted != nil && !j.redirected &&
 		w != nil && w.Source().Key.Kind == "codex" && w.Source().Epoch == h.routes.epoch {
 		h.routes.sending = nil
 		e := h.advance(j, "unknown", "", "writer_closed")
@@ -322,24 +318,12 @@ func (h *handle) interruptRouteOperations() error {
 		if j.op.State == "send_attempting" {
 			to = "unknown"
 		}
-		var e error
-		if h.routes.transition.Load() && j.op.State == "send_attempting" {
-			e = h.s.index.FailTransfer(h.s.ctx, j.op.ID, false, "writer_closed")
-			if e == nil {
-				j.op, e = h.s.index.Operation(h.s.ctx, j.op.ID)
-				if e == nil {
-					h.notifyOperation(j.op)
-				}
-			}
-		} else {
-			e = h.advance(j, to, "", "writer_closed")
-		}
+		e := h.advance(j, to, "", "writer_closed")
 		j.respond(statusOf(j.op), e)
 		if e != nil {
 			return e
 		}
 		h.routes.sending = nil
-		h.routes.transition.Store(false)
 	}
 	return nil
 }

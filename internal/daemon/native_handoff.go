@@ -15,8 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// A new destination needs only a model budget. No injection, prefix
-// readback, branch mapping or persistent relationship is required.
+// The destination receives Markdown as ordinary first input in a new session.
 type historyBudget interface {
 	PrefixBudget(context.Context, string, driver.Input) (int, error)
 }
@@ -82,10 +81,6 @@ func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *
 }
 
 func (h *handle) startTransfer(j *routeInput) {
-	if legacy := h.s.cfg.legacyDispatch; legacy != nil {
-		legacy(h, j)
-		return
-	}
 	w, c := h.routes.writer, h.client
 	if h.creation != nil || j.op.Intent != "next" || !h.canTransfer(j) || h.busy() || len(h.routes.turns) > 0 || w != nil && w.Source().Key != j.member.Key {
 		h.transferFailed(j, "handoff_unavailable")

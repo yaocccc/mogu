@@ -30,8 +30,7 @@ type edgeFixture struct {
 	stop           func()
 }
 
-func queueEdgeFixture(t *testing.T) edgeFixture       { return edgeBackendFixture(t, false) }
-func legacyQueueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t, true) }
+func queueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t) }
 
 // Keep native peer paths short, including any Unix sockets.
 func wireTestRoot(t *testing.T) string {
@@ -65,26 +64,21 @@ func handoffPeerScripts(t *testing.T) (string, string) {
 func edgeBackendConfig(t *testing.T) daemon.Config {
 	t.Helper()
 	root, agent, cx := mixedBackendDirs(t, "agent")
-	bin := fixtureScript(t, "testdata/queue_edge_peer.py")
+	piBin, cxBin := handoffPeerScripts(t)
 	writeTransferModels(t, agent, 200000)
 	return daemon.Config{
 		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi",
 		BackendConfigs: []daemon.BackendConfig{
-			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: bin},
-			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: bin},
+			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: piBin},
+			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: cxBin},
 		},
 	}
 }
 
-func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Config)) edgeFixture {
+func edgeBackendFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFixture {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
 	root, cx := cfg.Cwd, cfg.BackendConfigs[1].Root
-	if !legacy {
-		cfg.BackendConfigs[0].Bin, cfg.BackendConfigs[1].Bin = handoffPeerScripts(t)
-	} else {
-		cfg = daemon.LegacyTransfers(cfg)
-	}
 	for _, setup := range configure {
 		setup(&cfg)
 	}
@@ -125,6 +119,12 @@ func (e edgeFixture) submitCompleted(t *testing.T, h, route, id, text string, ve
 	t.Helper()
 	e.submit(h, route, id, text, version, "accepted")
 	e.await(t, id, "completed")
+}
+func (e edgeFixture) handoffTarget(t *testing.T, source, id string) proto.SessionMeta {
+	t.Helper()
+	op := e.op(id)
+	require.That(t, op.LogicalID == source && op.TargetLogicalID != "" && op.TargetLogicalID != source, op)
+	return coldEdge(t, e, op.TargetLogicalID)
 }
 func (e edgeFixture) op(id string) proto.OperationStatus {
 	return callResult[proto.OperationStatus](e.w, "operations.get", proto.OperationRef{OperationID: id})
@@ -233,10 +233,8 @@ func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
-// Queued switches resume one mixed session with the legacy writer.
-// TestNativeHandoffQueue checks current queue routing.
 func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
-	e := legacyQueueEdgeFixture(t)
+	e := queueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	old := e.connect(t)
 	original := old.create()
@@ -262,38 +260,42 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}), initial)
 	v := e.pick(h, e.cx, s.Meta.SelectionVersion)
 	e.submit(h, e.cx, "m1", "message one", v, "queued")
-	v = e.pick(h, e.pi, v)
-	e.submit(h, e.pi, "m2", "message two", v, "queued")
+	e.submit(h, e.cx, "next", "queued behind approval", v, "queued")
 	checkHeld := func() {
 		t.Helper()
 		_, got := e.piCalls(t)
-		require.That(t, slices.Equal(initial, got) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && e.op("m1").State == "queued" && e.op("m2").State == "queued", "queue escaped native barrier", got)
+		require.That(t, slices.Equal(initial, got) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && e.op("m1").State == "queued" && e.op("next").State == "queued", "queue escaped native barrier", got)
 	}
 	checkHeld()
 	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.FollowUp) == 1 })
 	checkHeld()
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(srcPID)}, `{"type":"fixture_drain_followup"}`)
-	e.await(t, "m1", "accepted")
-	s = e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
-	require.That(t, e.op("m2").State == "queued" && !alive(srcPID) && starts(t, e.root) == 1 && e.cxCount(t, "turn/start") == 1, "handoff before source exit or overtaken")
-	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
+	op := e.await(t, "m1", "accepted")
+	require.That(t, op.TargetLogicalID != "" && op.TargetLogicalID != opened.Session.LogicalID, op)
+	target := coldEdge(t, e, op.TargetLogicalID)
+	d := e.w.singleRouteDialog(target.Session, 5*time.Second)
+	require.That(t, len(e.w.snapshot(h).Meta.Dialogs) == 0 && e.op("next").State == "queued" && alive(srcPID) && starts(t, e.root) == 1 && e.cxCount(t, "turn/start") == 1, "approval leaked, source retired or queue overtaken")
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+	edgeAnswer(e.w, target.Session, d)
 	e.await(t, "m1", "completed")
-	e.await(t, "m2", "completed")
+	require.That(t, e.await(t, "next", "completed").TargetLogicalID == target.LogicalID)
+	v = e.pick(target.Session, e.pi, target.SelectionVersion)
+	e.submitCompleted(t, target.Session, e.pi, "m2", "message two", v)
+	back := e.handoffTarget(t, target.LogicalID, "m2")
+	require.That(t, back.LogicalID != opened.Session.LogicalID && back.Source == "pi", back)
 	piDir, cxDir := filepath.Join(e.agent, "sessions"), filepath.Join(e.cxHome, "fixture-threads")
 	before, files := edgeFileSet(t, piDir), edgeFileSet(t, cxDir)
-	require.That(t, slices.Equal(before, []string{original.File}) && len(files) == 1, before, files)
+	require.That(t, len(before) == 2 && slices.Contains(before, original.File) && len(files) == 1, before, files)
 	old.forkFails(proto.CodeUnavailable, "logical_session_required", h, prior)
 	require.That(t, slices.Equal(before, edgeFileSet(t, piDir)) && slices.Equal(files, edgeFileSet(t, cxDir)) && starts(t, e.root) == 2, "stale fork wrote a file or started Pi")
 	raw, err := os.ReadFile(files[0])
 	require.NoError(t, err)
-	require.That(t, strings.Contains(string(raw), "late native followup answer") && strings.Contains(string(raw), "message one") && !strings.Contains(string(raw), "message two"), "wrong frozen input or missing final source response")
+	require.That(t, strings.Contains(string(raw), "late native followup answer") && strings.Contains(string(raw), "message one") && strings.Contains(string(raw), "queued behind approval") && !strings.Contains(string(raw), "message two"), "wrong frozen input or missing final source response")
 	_, got := e.piCalls(t)
-	require.That(t, len(got) == 4 && strings.HasSuffix(got[3], "message two") && strings.Contains(got[3], "fixture answer") && e.cxCount(t, "turn/start") == 1 && starts(t, e.root) == 2, "wrong return delta or extra native dispatch", got)
-	writers, err := os.ReadFile(filepath.Join(e.root, "writers"))
-	require.Thatf(t, err == nil && slices.Equal(strings.Fields(string(writers)), []string{"pi", "codex", "pi"}), "native writer intervals: %q (%v)", writers, err)
-	// The resumed Pi uses the neutral binding rather than the original Pi
-	// actor. Its unkeyed agent_settled must not erase a native failure.
+	require.That(t, len(got) == 4 && strings.HasSuffix(got[3], "message two") && strings.Contains(got[3], "fixture answer") && e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "create") == 1 && starts(t, e.root) == 2, "wrong return delta or extra native dispatch", got)
+	// A native failure must survive unkeyed agent_settled on the return writer.
+	h, v = back.Session, back.SelectionVersion
 	e.submit(h, e.pi, "resumed", "/fixture-hold", v, "accepted")
 	v = e.pick(h, e.cx, v)
 	e.submit(h, e.cx, "tail", "dependent on resumed writer", v, "queued")
@@ -301,7 +303,7 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	e.await(t, "resumed", "failed")
 	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "resumed Pi failed to pause dependent work")
 	e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "tail"}, nil)
-	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 1, "resumed writer dispatched after failure")
+	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 2, "resumed writer dispatched after failure")
 }
 
 func TestPiAbortSettledBeforeAck(t *testing.T) {

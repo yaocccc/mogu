@@ -15,16 +15,20 @@ function inputTrace(): Trace {
 }
 const trace = inputTrace()
 
-it('applies exactly the real mixed-session revisions replayed by Go', () => {
+it('replays the same target approval and native resume revisions as Go', () => {
   let s = trace.initial
+  expect(s.meta.source).toBe('cx')
   for (const p of trace.patches) {
     const next = applyPatch(s, p)
     expect(next.ok).toBe(true)
     if (!next.ok) throw Error(next.reason)
     s = next.snapshot
+    expect(s.meta.source).toBe('cx')
+    expect(s.meta.logicalId).toBe(trace.initial.meta.logicalId)
+    expect(s.meta.nativeId).toBe(trace.initial.meta.nativeId)
   }
   expect(s).toEqual(trace.final)
-  expect(s.items.some(i => i.role === 'tool' && i.hasResult && i.source === 'cx')).toBe(true)
+  expect(s.items.some(i => i.role === 'tool' && i.hasResult)).toBe(true)
   expect(s.meta.bindingEpoch).toBeGreaterThan(trace.initial.meta.bindingEpoch!)
 })
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 type routeLedger interface {
 	AdvanceOperation(context.Context, string, string, string, string, string) (catalog.Operation, error)
 	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
-	Checkpoint(context.Context, catalog.Segment, catalog.Boundary, uint64) error
 	CheckTail(context.Context, string) error
 }
 
@@ -73,40 +71,6 @@ func (h *handle) retryTerminal() {
 
 func terminalOperation(state string) bool {
 	return state == "completed" || state == "failed" || state == "cancelled" || state == "acknowledged"
-}
-
-type checkpointBarrier struct {
-	w                 *execution.Session
-	epoch             uint64
-	probing           bool
-	unverifiedHandoff bool
-}
-
-func (h *handle) verifyCheckpoint(p *peer, f sessionCall) {
-	b := h.routes.checkpoint
-	fail := func() { p.reply(f.ID, nil, logicalUnavailable("history_checkpoint_unverified")) }
-	if b.probing || h.routes.inFlight() || h.routes.settle != nil || h.busy() || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.closing != nil {
-		fail()
-		return
-	}
-	b.probing = true
-	id, activity := h.logicalID, h.routes.activity
-	h.goWithTimeout(p.ctx, startTimeout, func(ctx context.Context) {
-		g, bound, end, e := h.s.currentProgress(ctx, id, b.w)
-		h.post(func() {
-			b.probing = false
-			if h.routes.checkpoint != b || h.logicalID != id || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.activity != activity || h.routes.closing != nil || e != nil || h.s.ledger.Checkpoint(p.ctx, g, bound, end) != nil {
-				fail()
-				return
-			}
-			h.routes.checkpoint = nil
-			if h.failure == "history_checkpoint_unverified" {
-				h.failure = ""
-			}
-			h.publish()
-			h.routeRequestReady(p, f)
-		})
-	})
 }
 
 // Retain metadata only. A failed SQL write is not a negative native ACK.
@@ -216,42 +180,40 @@ func (h *handle) operationTurn(id string) (string, bool) {
 // Pi has unkeyed terminal notifications. Require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
-	unkeyed := turn == "" && w != nil && w.Source().Key.Kind == "pi"
-	segmented := h.segmented()
-	if w == nil || !unkeyed && !segmented {
+	if turn != "" || w == nil || w.Source().Key.Kind != "pi" {
 		h.finishTurn(turn, ok)
 		return
 	}
-	h.beginRouteSettlement(w, turn, ok, unkeyed, segmented)
+	h.beginRouteSettlement(w, turn, ok)
 }
 
 // A settled notification describes only the operations admitted at that edge.
 // Rechecking idle must not consume a newer operation on an unkeyed Pi writer.
 type routeSettlement struct {
-	next                            *routeSettlement // ordered by terminal notification, owned by the actor
-	w                               *execution.Session
-	epoch                           uint64
-	turn                            string
-	ids                             map[string]bool
-	ok, unkeyed, segmented, probing bool
-	delay                           time.Duration
+	next        *routeSettlement // ordered by terminal notification, owned by the actor
+	w           *execution.Session
+	epoch       uint64
+	turn        string
+	ids         map[string]bool
+	ok, probing bool
+	delay       time.Duration
 }
 
 func (h *handle) clearRouteSettlement() {
 	h.routes.settle = nil
 	h.routes.settleRetry = nil
 }
-func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unkeyed, segmented bool) {
-	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok, unkeyed: unkeyed, segmented: segmented}
+func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
+	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
 	for _, op := range h.routes.turns[turn] {
 		p.ids[op.ID] = true
 	}
-	if j := h.routes.sending; unkeyed && j != nil && j.op.State == "send_attempting" {
+	if j := h.routes.sending; j != nil && j.op.State == "send_attempting" {
 		p.ids[j.op.ID] = true
 	}
 	// An unkeyed terminal edge also covers inputs already ACKed by this
 	// writer but not yet recorded. The probe waits for the ledger retry.
-	if unkeyed && h.routes.acceptedFor(w, turn) {
+	if h.routes.acceptedFor(w, turn) {
 		p.ids[h.routes.acceptedDebt.op.ID] = true
 	}
 	// Discard IDs covered by earlier terminal events, including any
@@ -290,18 +252,9 @@ func (h *handle) probeRouteSettlement() {
 		return
 	}
 	p.probing = true
-	id, activity := h.logicalID, h.routes.activity
+	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		var idleErr, err error
-		var g catalog.Segment
-		var b catalog.Boundary
-		var end uint64
-		if p.unkeyed {
-			idleErr = checkWriterIdle(ctx, p.w)
-		}
-		if idleErr == nil && p.segmented {
-			g, b, end, err = h.s.currentProgress(ctx, id, p.w)
-		}
+		idleErr := checkWriterIdle(ctx, p.w)
 		h.post(func() {
 			if h.routes.settle != p || h.routes.writer != p.w || h.routes.epoch != p.epoch {
 				return
@@ -328,20 +281,6 @@ func (h *handle) probeRouteSettlement() {
 					h.pumpRoute()
 				}
 				return
-			}
-			if p.segmented {
-				unverified := false
-				if err == nil && len(other) == 0 && len(h.routes.turns) == 1 {
-					err = h.s.ledger.Checkpoint(h.s.ctx, g, b, end)
-					// Keep native read failures and other checkpoint errors distinct
-					// from a ledger fence on this specific unverified handoff.
-					unverified = p.ids[h.routes.unverifiedTurn] && errors.Is(err, catalog.ErrUnresolved)
-				}
-				if err != nil {
-					h.routes.checkpoint = &checkpointBarrier{w: p.w, epoch: p.epoch, unverifiedHandoff: unverified}
-					h.routes.paused = len(h.routes.queue) > 0 || h.routes.paused
-					h.failure = "history_checkpoint_unverified"
-				}
 			}
 			h.finishRouteOps(p.turn, p.ok, done, other)
 		})

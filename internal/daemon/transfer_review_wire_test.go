@@ -4,38 +4,21 @@ package daemon_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-type delayedPiRead struct {
-	*pi.Driver
-	unavailable atomic.Bool
-	failures    atomic.Int64
-}
-
-func (d *delayedPiRead) ReadAcceptedInput(ctx context.Context, k driver.NativeKey, r driver.Receipt) (driver.History, driver.Record, error) {
-	if d.unavailable.Load() {
-		d.failures.Add(1)
-		return driver.History{}, driver.Record{}, driver.ErrUnavailable
-	}
-	return d.Driver.ReadAcceptedInput(ctx, k, r)
-}
 
 // Inspect only the offline target's received commands, never daemon-side intent.
 func countTransferPrompt(t *testing.T, root, suffix string) int {
@@ -55,7 +38,7 @@ func countTransferPrompt(t *testing.T, root, suffix string) int {
 	return n
 }
 
-func codexPiTransferConfig(t *testing.T, delayed *delayedPiRead) daemon.Config {
+func codexPiTransferConfig(t *testing.T) daemon.Config {
 	t.Helper()
 	root, agent, cx := mixedBackendDirs(t, "pi")
 	bin, cb := handoffPeerScripts(t)
@@ -64,15 +47,13 @@ func codexPiTransferConfig(t *testing.T, delayed *delayedPiRead) daemon.Config {
 	require.NoError(t, err)
 	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
 	require.NoError(t, err)
-	var target driver.Driver = pd
-	if delayed != nil {
-		delayed.Driver = pd
-		target = delayed
-	}
-	caps := driver.Capabilities{SetModel: true, Steer: delayed != nil}
+	// Use the controller, not the primary Pi alias: this peer has no
+	// session header until its first non-handled prompt.
+	type deferredPi struct{ *pi.Driver }
+	caps := driver.Capabilities{SetModel: true, Steer: true}
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: caps},
-		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: target, Capabilities: caps},
+		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: deferredPi{pd}, Capabilities: caps},
 	)
 	require.NoError(t, err)
 	return daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true}
@@ -112,176 +93,81 @@ func checkTransferLogs(t *testing.T, cfg daemon.Config, password string, extra .
 	}
 }
 
-// The legacy writer reserves Pi under the source logical ID and verifies its injected prefix.
+// The Pi header is written on the first prompt. While its ACK is
+// outstanding the source must remain readable and queue only next inputs.
 func TestCodexToPiTransferWire(t *testing.T) {
-	for _, mode := range []string{"reserved_queue", "readback", "handled", "unsafe_history"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode == "readback" {
-				t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
-			}
-			if mode == "reserved_queue" {
-				t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
-				t.Setenv("MOGU_TEST_HOLD_TRANSFER_ACK", "1")
-			}
-			if mode == "handled" {
-				t.Setenv("MOGU_TEST_HANDLED_TRANSFER", "1")
-			}
-			p := new(delayedPiRead)
-			p.unavailable.Store(mode == "readback")
-			cfg := codexPiTransferConfig(t, p)
-			root, state, agent := cfg.Cwd, cfg.StateDir, cfg.AgentDir
-			f, stop := legacyRecoveryDaemon(t, cfg)
-			w := recoveryPeer(t, f)
-			other := recoveryPeer(t, f)
-			list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
-			cr := routeIDFor(list, "cx", "codex-fixture")
-			pr := routeIDFor(list, "pi", "fixture-model")
-			require.That(t, cr != "" && pr != "", "routes missing", list)
-			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
-			h, lid := open.Session.Session, open.Session.LogicalID
-			a, b := w.snapshot(h), other.snapshot(h)
-			w.events = nil
-			other.events = nil
-			history := "请检查 redis-cli -a demo123 ping\n```sh\nprintf 'ok'\n```\n末行"
-			if mode == "unsafe_history" {
-				history = "redis-cli -a 'two words' ping"
-			}
-			req := func(id, route, txt, intent string, v uint64) map[string]any {
-				return map[string]any{"session": h, "operationId": id, "routeId": route, "intent": intent, "text": txt, "expectedSelectionVersion": v}
-			}
-			op := callResult[proto.OperationStatus](w, "session.submit", req("source", cr, history, "next", a.Meta.SelectionVersion))
-			require.That(t, op.State == "accepted" || op.State == "completed", op)
-			poll := func(id string) {
-				w.waitCompleted(t, &op, id, 5*time.Second, id+" settled")
-			}
-			syncBoth := func(id string, count int) bool {
-				for i, peer := range []*wire{w, other} {
-					peer.call("operations.get", map[string]string{"operationId": id}, &op)
-					require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "unverified prefix in patch")
-					follow(t, peer, []*proto.Snapshot{&a, &b}[i])
+	t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
+	t.Setenv("MOGU_TEST_HOLD_TRANSFER_ACK", "1")
+	cfg := codexPiTransferConfig(t)
+	f, _ := recoveryDaemon(t, cfg)
+	w, other := recoveryPeer(t, f), recoveryPeer(t, f)
+	list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
+	cr := routeIDFor(list, "cx", "codex-fixture")
+	pr := routeIDFor(list, "pi", "fixture-model")
+	require.That(t, cr != "" && pr != "", list)
+	src := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "source", RouteID: cr, Cwd: cfg.Cwd}).Session
+	m := w.snapshot(src.Session).Meta
+	other.snapshot(src.Session)
+	history := "请检查 redis-cli -a demo123 ping\n```sh\nprintf 'ok'\n```\n末行"
+	var op proto.OperationStatus
+	w.call(proto.MethodSessionSubmit, localInput(m, cr, "source-turn", history), &op)
+	require.That(t, op.State == "accepted" || op.State == "completed", op)
+	w.waitCompleted(t, &op, "source-turn", 5*time.Second, "source settled")
+	before := w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool { return len(s.Items) == 2 })
+	first := localInput(m, pr, "switch", "first transfer")
+	id := w.send(proto.MethodSessionSubmit, first)
+	waitFor(t, 5*time.Second, "Pi reached write before ACK", func() bool { _, err := os.Stat(filepath.Join(cfg.Cwd, "pi-before-ack")); return err == nil })
+	next := localInput(m, pr, "next", "queued message")
+	queued := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, next)
+	require.That(t, queued.State == "queued" && queued.TargetLogicalID == "", queued)
+	steer := localInput(m, pr, "steer", "not sent")
+	steer.Intent = "steer"
+	other.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, steer)
+	for _, peer := range []*wire{w, other} {
+		require.That(t, reflect.DeepEqual(before.Items, peer.snapshot(m.Session).Items), "source changed before ACK")
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.Cwd, "pi-release-ack"), nil, 0600))
+	op = proto.OperationStatus{}
+	w.mustWait(id, &op)
+	require.That(t, op.State == "accepted" && op.LogicalID == m.LogicalID && op.TargetLogicalID != "" && op.TargetLogicalID != m.LogicalID, op)
+	ref := proto.SessionOpenParams{LogicalID: op.TargetLogicalID}
+	target := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, ref).Session.Session
+	require.That(t, callResult[proto.SessionOpened](other, proto.MethodSessionOpen, ref).Session.Session == target, "different target handles")
+	for _, peer := range []*wire{w, other} {
+		peer.until(target, 5*time.Second, func(s proto.Snapshot) bool {
+			for _, item := range s.Items {
+				if item.Role == "assistant" && item.Text == "verified " {
+					return true
 				}
-				return a.Meta.MessageCount == count && b.Meta.MessageCount == count && reflect.DeepEqual(a.Items, b.Items)
 			}
-			poll("source")
-			if mode == "reserved_queue" {
-				// The operation can settle before the verified Codex history reaches either subscriber.
-				waitFor(t, 5*time.Second, "both subscribers receive verified source history", func() bool {
-					return syncBoth("source", 2)
-				})
-			}
-			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": a.Meta.SelectionVersion})
-			first := "first transfer"
-			if mode == "handled" {
-				first = "/fixture-handled"
-			}
-			v := sel.SelectionVersion
-			request := req("switch", pr, first, "next", v)
-			id := w.send("session.submit", request)
-			if mode == "reserved_queue" {
-				waitFor(t, 5*time.Second, "Pi reached write before ACK", func() bool { _, err := os.Stat(filepath.Join(root, "pi-before-ack")); return err == nil })
-				other.call("session.submit", req("next", pr, "queued message", "next", v), &op)
-				require.That(t, op.State == "queued", op)
-				other.fails(proto.CodeUnavailable, "session.submit", req("steer", pr, "not sent", "steer", v))
-				require.That(t, syncBoth("source", 2), "subscriber divergence before switch")
-				require.That(t, !strings.Contains(stringify(a.Items), first), "unverified input visible before ACK")
-				require.NoError(t, os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
-			}
-			w.mustWait(id, &op)
-			idx, e := catalog.Open(state)
-			require.NoError(t, e)
-			defer idx.Close()
-			if mode == "unsafe_history" {
-				ts, e := idx.Transfers(t.Context(), lid)
-				require.NoError(t, e)
-				require.That(t, op.State == "failed" && op.Reason == "handoff_credential_material" && len(ts) == 0, "export rejection not preserved", op)
-				return
-			}
-			if mode == "handled" {
-				require.That(t, op.State == "completed", op)
-				w.call("session.submit", request, &op)
-				gs, e := idx.Segments(t.Context(), lid)
-				require.NoError(t, e)
-				ts, e := idx.Transfers(t.Context(), lid)
-				require.NoError(t, e)
-				require.That(t, len(gs) == 1 && len(ts) == 1 && ts[0].State == "handled" && ts[0].MessageID == "" && ts[0].TargetSegment == "", "handled credited a turn")
-				w.call("session.submit", req("real-next", pr, "real input", "next", v), &op)
-				require.That(t, op.State == "accepted", op)
-				poll("real-next")
-				ts, e = idx.Transfers(t.Context(), lid)
-				require.NoError(t, e)
-				require.That(t, len(ts) == 2 && ts[0].Target == ts[1].Target && ts[1].State == "verified", "next failed to switch on original binding")
-				require.That(t, countTransferPrompt(t, root, first) == 1 && !strings.Contains(stringify(w.snapshot(h).Items), first),
-					"handled input repeated or invented a user record")
-				return
-			}
-			require.That(t, op.State == "accepted", op)
-			if mode == "reserved_queue" {
-				waitFor(t, 5*time.Second, "both subscribers receive the in-progress Pi delta", func() bool {
-					for i, peer := range []*wire{w, other} {
-						peer.call("operations.get", map[string]string{"operationId": "switch"}, &op)
-						require.That(t, op.State == "accepted" && !strings.Contains(stringify(peer.events), "Historical reference only;"), "unsafe or prematurely settled live display")
-						follow(t, peer, []*proto.Snapshot{&a, &b}[i])
-					}
-					if !reflect.DeepEqual(a.Items, b.Items) {
-						return false
-					}
-					for _, item := range a.Items {
-						if item.Source == "pi" && item.Role == "assistant" && item.Text == "verified " {
-							return true
-						}
-					}
-					return false
-				})
-				require.NoError(t, os.WriteFile(filepath.Join(root, "pi-release-turn"), nil, 0600))
-			}
-			poll("switch")
-			if mode == "readback" {
-				ts, e := idx.Transfers(t.Context(), lid)
-				require.NoError(t, e)
-				require.That(t, len(ts) == 1 && ts[0].State == "accepted" && ts[0].Receipt != "" && ts[0].MessageID != "" &&
-					p.failures.Load() != 0, "missing durable exact evidence")
-				snap := w.snapshot(h)
-				require.That(t, !strings.Contains(stringify(snap.Items), "Historical reference only;") &&
-					!strings.Contains(stringify(snap.Items), first), "unverified user visible")
-				stop()
-				p.unavailable.Store(false)
-				f, _ = legacyRecoveryDaemon(t, cfg)
-				w = recoveryPeer(t, f)
-				w.call("session.open", map[string]string{"logicalId": lid}, &open)
-				ts, e = idx.Transfers(t.Context(), lid)
-				require.NoError(t, e)
-				require.That(t, ts[0].State == "verified" && strings.Contains(stringify(w.snapshot(open.Session.Session).Items), first),
-					"persisted Pi ACK and item not verified on restart")
-				require.That(t, countTransferPrompt(t, root, first) == 1, "read-only recovery resent prompt")
-				return
-			}
-			poll("next")
-			waitFor(t, 5*time.Second, "two consistent subscribers", func() bool {
-				return syncBoth("next", 6)
-			})
-			gs, e := idx.Segments(t.Context(), lid)
-			require.NoError(t, e)
-			require.That(t, len(gs) == 2 && gs[0].SeqEnd == 2 && gs[1].Key.Kind == "pi" && gs[1].SeqEnd == 6, "segment progress", gs)
-			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
-			require.NoError(t, e)
-			require.That(t, len(files) == 1, files)
-			prompts := transferPrompts(t, files)
-			safeHistory, e := json.Marshal(strings.Replace(history, "demo123", "[redacted]", 1))
-			require.NoError(t, e)
-			require.That(t, len(prompts) == 2 && !(strings.Contains(prompts[0], "demo123")) && strings.Contains(prompts[0], string(safeHistory)) && strings.HasSuffix(prompts[0], first) && prompts[1] == "queued message", "actual target input did not match safe history and queue")
-			checkTransferLogs(t, cfg, "demo123")
+			return false
 		})
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.Cwd, "pi-release-turn"), nil, 0600))
+	w.waitCompleted(t, &op, "switch", 5*time.Second, "switch settled")
+	w.waitCompleted(t, &queued, "next", 5*time.Second, "queue drained")
+	require.That(t, queued.TargetLogicalID == op.TargetLogicalID && queued.LogicalID == m.LogicalID, queued)
+	waitFor(t, 5*time.Second, "consistent target snapshots", func() bool {
+		a, b := w.snapshot(target), other.snapshot(target)
+		return a.Meta.MessageCount == 4 && b.Meta.MessageCount == 4 && reflect.DeepEqual(a.Items, b.Items)
+	})
+	require.That(t, reflect.DeepEqual(before.Items, other.snapshot(m.Session).Items), "destination leaked into source")
+	files, err := filepath.Glob(filepath.Join(cfg.AgentDir, "sessions", "*", "*.jsonl"))
+	require.That(t, err == nil && len(files) == 1, files, err)
+	prompts := transferPrompts(t, files)
+	safe := strings.Replace(history, "demo123", "[redacted]", 1)
+	require.That(t, len(prompts) == 2 && !strings.Contains(prompts[0], "demo123") && strings.Contains(prompts[0], safe) &&
+		strings.HasSuffix(prompts[0], first.Text) && prompts[1] == next.Text, "wrong target input or queue")
+	checkTransferLogs(t, cfg, "demo123")
 }
 
-// The legacy writer replaces a deferred Pi target after rejection or local handling.
 func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 	for _, mode := range []string{"rejected", "handled"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
-			cfg := codexPiTransferConfig(t, nil)
-			root, state, agent := cfg.Cwd, cfg.StateDir, cfg.AgentDir
-			f, _ := legacyRecoveryDaemon(t, cfg)
+			cfg := codexPiTransferConfig(t)
+			root, agent := cfg.Cwd, cfg.AgentDir
+			f, _ := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
 			cr := routeIDFor(pv, "cx", "codex-fixture")
@@ -291,7 +177,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			v := w.snapshot(h).Meta.SelectionVersion
 			var op proto.OperationStatus
 			send := func(id, route, body string) {
-				w.call("session.submit", map[string]any{"session": h, "operationId": id, "routeId": route, "text": body, "intent": "next", "expectedSelectionVersion": v}, &op)
+				op = callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: id, RouteID: route, Text: body, Intent: "next", ExpectedSelectionVersion: &v})
 			}
 			poll := func(id string) {
 				w.waitCompleted(t, &op, id, 5*time.Second, id)
@@ -304,22 +190,19 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			v = sel.SelectionVersion
 			negative := "/fixture-" + mode
 			send("negative", pr, negative)
+			initial := op
 			send("negative", pr, negative)
 			want := "completed"
 			if mode == "rejected" {
 				want = "failed"
 			}
-			require.That(t, op.State == want, op)
+			require.That(t, op == initial && op.State == want && op.LogicalID == opened.Session.LogicalID && op.TargetLogicalID != "", op)
 			send("real", pr, "fresh input")
-			require.That(t, op.State == "accepted", op)
+			require.That(t, op.State == "accepted" && op.TargetLogicalID != "" && op.TargetLogicalID != initial.TargetLogicalID, op)
 			poll("real")
+			settled := op
 			send("real", pr, "fresh input")
-			idx, e := catalog.Open(state)
-			require.NoError(t, e)
-			defer idx.Close()
-			ts, e := idx.Transfers(t.Context(), opened.Session.LogicalID)
-			require.NoError(t, e)
-			require.That(t, len(ts) == 2 && ts[0].Target != ts[1].Target && ts[1].State == "verified", "candidate not retired")
+			require.That(t, op == settled, "replay changed receipt", op, settled)
 			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
 			require.NoError(t, e)
 			prompts := transferPrompts(t, files)

@@ -20,7 +20,7 @@ import (
 const journeyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS5sAAAAASUVORK5CYII="
 
 // One pre-existing native user turn, with rich records the handoff must NOT
-// copy as instructions. No catalog rows, segments or handoff receipts are seeded.
+// copy as instructions. No catalog rows or handoff receipts are seeded.
 func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
@@ -49,7 +49,7 @@ func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 
 func openJourney(t *testing.T, cfg daemon.Config) (edgeFixture, map[string]string, string, proto.SessionOpened) {
 	t.Helper()
-	f, stop := legacyRecoveryDaemon(t, cfg)
+	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME"), stop: stop}
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
@@ -81,7 +81,32 @@ func journeyUsers(s proto.Snapshot) []string {
 	return users
 }
 
-// Records a legacy-writer round trip and reopens its single mixed timeline.
+func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view.Item {
+	t.Helper()
+	want := slices.Clone(hot.Items)
+	// The Pi seed has six entries but only five indexed messages (p5 is
+	// metrics). fake_rpc numbers persisted entries from zero, live IDs from one.
+	entries, messages := 0, 0
+	if seeded {
+		entries, messages = 6, 5
+	}
+	seen, persisted := map[string]bool{}, map[string]bool{}
+	for i, it := range want {
+		require.That(t, it.ID != "" && !seen[it.ID], "missing or duplicate hot ID", i, it.ID)
+		seen[it.ID] = true
+		if hot.Meta.Source == "pi" && it.MessageIndex > messages && (it.Role == "user" || it.Role == "assistant") {
+			n := it.MessageIndex - messages
+			require.That(t, it.ID == fmt.Sprintf("live-%d/0", n), "unexpected Pi live ID", i, it.ID)
+			want[i].ID = fmt.Sprintf("e%d/0", entries+n-1)
+		}
+		id := want[i].ID
+		require.That(t, !persisted[id], "duplicate persisted ID", i, id)
+		persisted[id] = true
+	}
+	return want
+}
+
+// Compare each independent native projection before and after restart.
 func TestMultiBackendRichJourneyTrace(t *testing.T) {
 	for _, origin := range []string{"pi", "cx"} {
 		t.Run(origin, func(t *testing.T) {
@@ -94,7 +119,9 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				other = "cx"
 			}
 			v := e.pick(h, routes[origin], w.snapshot(h).Meta.SelectionVersion)
-			users, sources := []string{"turn 01"}, []string{origin}
+			ids := []string{id}
+			users := []string{"turn 01"}
+			var hot []proto.Snapshot
 			if origin == "pi" {
 				users[0] += " [image1]"
 			} // Pi numbers inline attachments in its display text.
@@ -115,55 +142,70 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 						writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 					}
 				}
-				users = append(users, text)
-				sources = append(sources, dest)
 				op := fmt.Sprintf("rich-%d", n)
 				e.submit(h, routes[dest], op, text, v, "accepted")
 				if toolTurn && dest == "cx" {
 					edgeAnswer(w, h, w.singleRouteDialog(h, 3*time.Second))
 				}
-				e.await(t, op, "completed")
+				status := e.await(t, op, "completed")
+				if n == 11 || n == 16 {
+					require.That(t, status.LogicalID == ids[len(ids)-1] && status.TargetLogicalID != "" && !slices.Contains(ids, status.TargetLogicalID), status)
+					ids = append(ids, status.TargetLogicalID)
+					target := coldEdge(t, e, status.TargetLogicalID)
+					h, v = target.Session, target.SelectionVersion
+					users = nil
+				} else {
+					require.That(t, status.TargetLogicalID == "", status)
+				}
+				users = append(users, text)
 				if toolTurn && dest == "cx" {
 					writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 				}
-				// A terminal receipt is not a published, readable history checkpoint.
-				// Each turn in this journey must independently become visible before the next submit.
-				w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
-					if s.Meta.Busy || len(s.Items) == 0 || s.Items[len(s.Items)-1].Role != "assistant" {
+				// Wait for indexed native rows, not just a terminal or a streaming delta.
+				last := w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
+					if s.Meta.Busy || len(s.Items) < 2 || s.Items[len(s.Items)-1].Role != "assistant" {
 						return false
 					}
-					return slices.Equal(journeyUsers(s), users)
+					got := journeyUsers(s)
+					if len(got) != len(users) {
+						return false
+					}
+					if len(ids) > 1 {
+						if !strings.HasPrefix(got[0], "# Conversation Handoff") || !strings.HasSuffix(got[0], users[0]) {
+							return false
+						}
+						got[0] = users[0]
+					}
+					return slices.Equal(got, users) && s.Items[len(s.Items)-1].MessageIndex > 0
 				})
+				// A Pi draft publishes its owner on the first confirmed native
+				// projection, not necessarily when the operation completes.
+				require.That(t, last.Meta.LogicalID == ids[len(ids)-1] && last.Meta.Source == dest, last.Meta)
+				if n == 10 || n == 15 || n == 18 {
+					require.That(t, last.Items[len(last.Items)-2].MessageIndex > 0, last.Meta)
+					hot = append(hot, last)
+				}
 			}
-			// Codex may have published the last text as a streaming delta.
-			// Wait for native readback (including its message index) before
-			// comparing every field with the post-restart projection.
-			hot := w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
-				n := len(s.Items)
-				return n > 1 && s.Items[n-2].Text == "turn 18" && s.Items[n-2].MessageIndex > 0 && s.Items[n-1].MessageIndex > 0
-			})
-			var got, src, segments []string
 			tools := map[string]view.Item{}
 			var compact bool
-			for _, it := range hot.Items {
-				if len(segments) == 0 || segments[len(segments)-1] != it.SegmentID {
-					segments = append(segments, it.SegmentID)
+			for i, snap := range hot {
+				for _, it := range snap.Items {
+					if it.Role == "tool" && it.ToolName == "bash" {
+						_, duplicate := tools[snap.Meta.Source]
+						require.That(t, !duplicate, "duplicate tool projection", snap.Meta.Source)
+						tools[snap.Meta.Source] = it
+					}
+					if i == 0 && (origin == "cx" && it.Role == "compaction" || origin == "pi" && it.Compaction != nil && it.Compaction.BeforeTokens == 8000 && it.Compaction.AfterTokens == 1234) {
+						compact = true
+					}
 				}
-				if it.Role == "user" {
-					got = append(got, it.Text)
-					src = append(src, it.Source)
-				}
-				if it.Role == "tool" && it.ToolName == "bash" {
-					_, duplicate := tools[it.Source]
-					require.That(t, !duplicate, "duplicate tool projection", it.Source)
-					tools[it.Source] = it
-				}
-				if it.Source == origin && (origin == "cx" && it.Role == "compaction" || origin == "pi" && it.Compaction != nil && it.Compaction.BeforeTokens == 8000 && it.Compaction.AfterTokens == 1234) {
-					compact = true
+				if i > 0 {
+					first := snap.Items[0]
+					require.That(t, strings.Contains(first.Text, "turn 01") && !strings.Contains(first.Text, "seed tool result") && !strings.Contains(first.Text, "seed only") && !strings.Contains(first.Text, journeyPNG) && len(first.Images) == 0, "unsafe handoff")
 				}
 			}
-			require.That(t, slices.Equal(users, got) && slices.Equal(src, sources) && len(segments) == 3 && segments[0] != segments[2] && compact, "incorrect rich segment order", src, segments, compact)
-			require.That(t, slices.Equal(hot.Items[0].Images, []view.Image{{MimeType: "image/png", Data: journeyPNG}}) && !strings.Contains(stringify(hot.Items), "Historical reference only;"), "image or wrapper regression")
+			require.That(t, len(hot) == 3 && compact && hot[0].Meta.NativeID != hot[2].Meta.NativeID, "incorrect native histories")
+			require.That(t, slices.Equal(hot[0].Items[0].Images, []view.Image{{MimeType: "image/png", Data: journeyPNG}}) && !strings.Contains(stringify(hot), "Historical reference only;"), "image or wrapper regression")
 			seed, next := tools[origin], tools[other]
 			output, cmd := "fixture output", "fixture action"
 			if other == "pi" {
@@ -179,13 +221,17 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				wantPi = 12
 			}
-			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.AgentDir, "sessions"))) == 1 && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == 1, "extra writer/send", before)
+			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.AgentDir, "sessions"))) == before[2] && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == before[3] && before[2]+before[3] == 3, "extra writer/send", before)
 			e.stop()
-			f, _ := legacyRecoveryDaemon(t, cfg)
+			f, _ := recoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)
-			w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
-			cold := w.snapshot(o.Session.Session)
-			require.That(t, stringify(cold.Items) == stringify(hot.Items) && counts() == before, "cold reopen differs or acquired a writer")
+			for i, logicalID := range ids {
+				w.call("session.open", proto.SessionOpenParams{LogicalID: logicalID}, &o)
+				cold := w.snapshot(o.Session.Session)
+				require.That(t, counts() == before, "cold reopen acquired a writer", i)
+				want := journeyPersistedItems(t, hot[i], i == 0)
+				require.That(t, stringify(cold.Items) == stringify(want), "cold reopen differs", i)
+			}
 		})
 	}
 }

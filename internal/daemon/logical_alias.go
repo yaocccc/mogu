@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -166,22 +165,8 @@ func (s *Server) checkFileAccess(ctx context.Context, file string) error {
 	return err
 }
 
-// Membership published by the live writer supersedes the original cold snapshot.
-func (h *handle) timelineMembership() []catalog.Member {
-	if now := h.routes.membership.Load(); now != nil {
-		return *now
-	}
-	return h.timelineMembers
-}
-
 func (h *handle) sameColdMember(ms []catalog.Member) bool {
-	if current := h.timelineMembership(); current != nil {
-		return slices.Equal(current, ms)
-	}
-	if len(ms) != 1 {
-		return h.coldMember == (catalog.Member{})
-	}
-	return h.coldMember == ms[0]
+	return len(ms) == 1 && h.coldMember == ms[0]
 }
 
 func readsHistory(method string) bool {

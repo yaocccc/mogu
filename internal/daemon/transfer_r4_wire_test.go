@@ -3,151 +3,46 @@
 package daemon_test
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
-	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Model a full authenticated old thread, independently from the capacity
-// advertised for a new one. The large original task is mandatory on a fresh target.
-type fullR4Target struct {
-	*captureRouteFake
-	limited bool
-}
-
-func (f fullR4Target) PrefixBudget(ctx context.Context, cwd string, in driver.Input) (int, error) {
-	if f.limited {
-		return 500, nil
+// A second subscriber must join the live destination, not replace a
+// provisional delta with cold history or cause a reread of the source.
+func TestNativeHandoffStreamReopen(t *testing.T) {
+	cwd := t.TempDir()
+	mk := transferFakes([]string{"first task"}, nil, 1)
+	a, b := mk("a"), mk("b")
+	f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
+	w := recoveryPeer(t, f)
+	routes := w.routesByBackend(cwd)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create", RouteID: routes["a"], Cwd: cwd})
+	m := w.snapshot(opened.Session.Session).Meta
+	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, routes["a"], "first", "first task"))
+	source := <-a.opened
+	require.That(t, first.State == "accepted", first)
+	require.NoError(t, a.Emit(source, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
+	w.waitCompleted(t, &first, "first", 3*time.Second, "source complete")
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, routes["b"], "middle", "middle task"))
+	require.That(t, op.State == "accepted" && op.TargetLogicalID != "" && op.TargetLogicalID != m.LogicalID, op)
+	target := <-b.opened
+	ref := proto.SessionOpenParams{LogicalID: op.TargetLogicalID}
+	h := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, ref).Session.Session
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "middle task") })
+	reads := a.HistoryReads(source.Source().Key)
+	for _, body := range []string{"stream delta one", "stream delta two"} {
+		require.NoError(t, b.Emit(target, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "in-flight", Text: body, Display: &driver.DisplayUpdate{}}))
+		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), body) })
 	}
-	return f.Fake.PrefixBudget(ctx, cwd, in)
-}
-func (fullR4Target) CheckTransferCapacity(context.Context, driver.NativeKey, string, driver.Input) error {
-	return handoff.ErrBudget
-}
-
-// Legacy segmented writer: source sealing and reuse of a prior target, not independent destination creation.
-func TestR4TransferBoundaries(t *testing.T) {
-	for _, mode := range []string{"source_flush", "second_unknown", "reuse_full", "both_full", "stream"} {
-		t.Run(mode, func(t *testing.T) {
-			cwd := t.TempDir()
-			task := strings.Repeat("initial task ", 50)
-			g := new(drivertest.WriterGauge)
-			mk := transferFakes([]string{task, "middle task", "external flush"}, g, 4)
-			a, b, c := mk("a"), mk("b"), mk("c")
-			slow := newDelayedRelease(a)
-			var ad driver.Driver = a
-			switch mode {
-			case "source_flush":
-				ad = slow
-			case "both_full", "reuse_full":
-				ad = fullR4Target{a, mode == "both_full"}
-			}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: ad}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b}, driver.Instance{ID: "c", Kind: "fake", Health: driver.Ready, Driver: c})
-			require.NoError(t, err)
-			cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
-			f, stop := legacyRecoveryDaemon(t, cfg)
-			peer := recoveryPeer(t, f)
-			defer slow.unblock()
-			routes := peer.routesByBackend(cwd)
-			opened := callResult[proto.SessionOpened](peer, "session.new", map[string]string{"creationId": "r4-create", "routeId": routes["a"], "cwd": cwd})
-			h := opened.Session.Session
-			v := peer.snapshot(h).Meta.SelectionVersion
-			req := func(id, route, text string) map[string]any {
-				return map[string]any{"session": h, "operationId": id, "routeId": routes[route], "expectedSelectionVersion": v, "text": text, "intent": "next"}
-			}
-			selectRoute := func(route string) {
-				sel := callResult[proto.SelectionResult](peer, "session.selectRoute", map[string]any{"session": h, "routeId": routes[route], "expectedSelectionVersion": v})
-				v = sel.SelectionVersion
-			}
-			var op proto.OperationStatus
-			settle := func(adapter *captureRouteFake, binding driver.Binding, id string) {
-				require.That(t, op.State == "accepted", op)
-				require.NoError(t, adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-				peer.waitCompleted(t, &op, id, 3*time.Second, id)
-			}
-			appendOutside := func(adapter *captureRouteFake, key driver.NativeKey, body string) {
-				hist, err := adapter.ReadHistory(t.Context(), key, driver.Span{})
-				require.NoError(t, err)
-				adapter.Seed(key.ID, cwd, "outside", append(hist.Records, driver.Record{ID: "outside", Parent: hist.Through, Role: "assistant", Text: body}))
-			}
-			peer.call("session.submit", req("first", "a", task), &op)
-			source := <-a.opened
-			settle(a, source, "first")
-			selectRoute("b")
-			middle := req("middle", "b", "middle task")
-			if mode == "source_flush" {
-				id := peer.send("session.submit", middle)
-				select {
-				case <-slow.entered:
-				case <-time.After(3 * time.Second):
-					t.Fatal("source not closing")
-				}
-				appendOutside(a, source.Source().Key, "external flush")
-				slow.unblock()
-				peer.mustWait(id, &op)
-				peer.call("session.submit", middle, &op)
-				if op.State != "failed" || op.Reason != "source_tail_unverified" || b.Counts().NativeSends != 0 {
-					t.Fatal(op, b.Counts())
-				}
-				peer.call("session.submit", req("new-id", "b", "middle task"), &op)
-				require.That(t, op.State == "accepted" && len(b.Dispatches()) == 1 && strings.Contains(b.Dispatches()[0].Text, "external flush"), "new ID did not rebuild", op)
-				return
-			}
-			peer.call("session.submit", middle, &op)
-			bb := <-b.opened
-			if mode == "stream" {
-				waitFor(t, 3*time.Second, "verified middle segment", func() bool { return strings.Contains(stringify(peer.snapshot(h).Items), "middle task") })
-				reads := a.HistoryReads(source.Source().Key)
-				for _, body := range []string{"stream delta one", "stream delta two"} {
-					require.NoError(t, b.Emit(bb, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "in-flight", Text: body, Display: &driver.DisplayUpdate{}}))
-					waitFor(t, 3*time.Second, "actual streamed projection", func() bool { return strings.Contains(stringify(peer.snapshot(h).Items), body) })
-				}
-				// A second client reopening the running session joins the handle's
-				// live projection: no older cold read replaces it, no sealed rescan.
-				other := recoveryPeer(t, f)
-				again := callResult[proto.SessionOpened](other, "session.open", map[string]string{"logicalId": opened.Session.LogicalID})
-				require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
-				delta := a.HistoryReads(source.Source().Key) - reads
-				require.That(t, delta == 0, "sealed native reads during stream", delta)
-				settle(b, bb, "middle")
-				return
-			}
-			settle(b, bb, "middle")
-			if mode == "second_unknown" {
-				selectRoute("c")
-				c.Plan("third", drivertest.Script{AfterAccept: drivertest.Gate{Err: errors.New("lost ACK")}})
-				peer.call("session.submit", req("third", "c", "third task"), &op)
-				require.That(t, op.State == "unknown", op)
-				appendOutside(b, bb.Source().Key, "external suffix after lost ACK")
-				stop()
-				f, _ = legacyRecoveryDaemon(t, cfg)
-				peer = recoveryPeer(t, f)
-				peer.call("session.open", map[string]string{"logicalId": opened.Session.LogicalID}, &opened)
-				raw := stringify(peer.snapshot(opened.Session.Session).Items)
-				require.That(t, strings.Contains(raw, "middle task") && !strings.Contains(raw, "third task") &&
-					!strings.Contains(raw, "external suffix after lost ACK") && c.Counts().NativeSends == 1, "cold timeline not pinned")
-				return
-			}
-			selectRoute("a")
-			peer.call("session.submit", req("return", "a", "third task"), &op)
-			if mode == "both_full" {
-				if op.State != "failed" || op.Reason != "handoff_budget" || a.Counts().Created != 1 || a.Counts().NativeSends != 1 {
-					t.Fatal(op, a.Counts())
-				}
-			} else if op.State != "accepted" || a.Counts().Created != 2 || len(a.Dispatches()) != 2 || !strings.Contains(a.Dispatches()[1].Text, task) || strings.Count(a.Dispatches()[1].Text, "Historical reference only;") != 1 {
-				t.Fatal("not a full fresh plan", op, a.Counts())
-			}
-			_, peak := g.Counts()
-			require.That(t, peak == 1, "concurrent writers", peak)
-		})
-	}
+	other := recoveryPeer(t, f)
+	again := callResult[proto.SessionOpened](other, proto.MethodSessionOpen, ref)
+	require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
+	require.That(t, a.HistoryReads(source.Source().Key) == reads && b.Counts().NativeSends == 1, "reopening the target touched native history or resent input")
+	require.NoError(t, b.Emit(target, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+	w.waitCompleted(t, &op, "middle", 3*time.Second, "destination complete")
 }

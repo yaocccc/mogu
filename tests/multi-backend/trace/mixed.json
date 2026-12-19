@@ -5,129 +5,64 @@
         "id": "ref-001",
         "messageIndex": 1,
         "role": "user",
-        "segmentId": "ref-002",
-        "source": "pi",
-        "text": "first task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. "
-      },
-      {
-        "id": "ref-003",
-        "messageIndex": 2,
-        "role": "assistant",
-        "segmentId": "ref-002",
-        "source": "pi",
-        "text": "Fixture prompt completed"
-      },
-      {
-        "details": {
-          "handoff": {
-            "included": {
-              "ranges": [
-                [
-                  1,
-                  2
-                ]
-              ],
-              "records": 2
-            },
-            "status": "complete",
-            "target": "first"
-          }
-        },
-        "id": "ref-004",
-        "messageIndex": 3,
-        "role": "user",
-        "segmentId": "ref-005",
-        "source": "cx",
-        "text": "second task"
+        "text": "# Conversation Handoff\n\nYou are continuing a conversation from another coding agent.\nPrevious tasks may already be completed.\nUse the current workspace as the source of truth.\nFocus on the latest user request.\n\n## Previous Conversation\n\n### User\n\nfirst task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. \n\n### Assistant\n\nFixture prompt completed\n\n## Current Request\n\nsecond task"
       },
       {
         "arguments": {
           "command": "fixture action"
         },
         "hasResult": true,
-        "id": "ref-006",
-        "messageIndex": 4,
+        "id": "ref-002",
+        "messageIndex": 2,
         "role": "tool",
-        "segmentId": "ref-005",
-        "source": "cx",
         "text": "fixture output",
-        "toolId": "ref-007",
+        "toolId": "ref-002",
         "toolName": "bash"
       },
       {
-        "id": "ref-008",
-        "messageIndex": 5,
+        "id": "ref-003",
+        "messageIndex": 3,
         "role": "assistant",
-        "segmentId": "ref-005",
-        "source": "cx",
         "text": "fixture answer"
       },
       {
-        "details": {
-          "handoff": {
-            "included": {
-              "ranges": [
-                [
-                  3,
-                  3
-                ],
-                [
-                  5,
-                  5
-                ]
-              ],
-              "records": 2
-            },
-            "omitted": {
-              "ranges": [
-                [
-                  4,
-                  4
-                ]
-              ],
-              "records": 1
-            },
-            "status": "excerpted",
-            "target": "reused"
-          }
-        },
-        "id": "ref-009",
-        "messageIndex": 6,
+        "id": "ref-004",
+        "messageIndex": 4,
         "role": "user",
-        "segmentId": "ref-010",
-        "source": "pi",
         "text": "third task"
       },
       {
-        "id": "ref-011",
-        "messageIndex": 7,
+        "id": "ref-005",
+        "messageIndex": 5,
         "role": "assistant",
-        "segmentId": "ref-010",
-        "source": "pi",
-        "text": "Fixture prompt completed"
+        "text": "fixture answer"
       }
     ],
     "meta": {
-      "activeRoute": "ref-012",
+      "activeRoute": "ref-006",
       "availability": "available",
-      "bindingEpoch": 3,
+      "bindingEpoch": 2,
       "busy": false,
       "compacting": false,
       "cwd": "/fixture",
+      "deleteAll": "ref-007",
       "file": "",
-      "logicalId": "ref-013",
-      "messageCount": 7,
+      "intents": [
+        "next"
+      ],
+      "logicalId": "ref-008",
+      "messageCount": 5,
       "model": {
         "id": ""
       },
       "modified": 1,
       "name": "",
-      "nativeId": "ref-014",
+      "nativeId": "ref-009",
       "phase": "live",
-      "selectedRoute": "ref-012",
-      "selectionVersion": 3,
-      "session": "ref-015",
-      "source": "pi",
+      "selectedRoute": "ref-006",
+      "selectionVersion": 1,
+      "session": "ref-010",
+      "source": "cx",
       "stats": {
         "assistantMessages": 0,
         "cacheRead": 0,
@@ -145,116 +80,83 @@
       },
       "status": "idle",
       "thinking": "",
-      "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+      "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
       "working": {
         "active": false,
-        "ended": "1970-01-01T00:00:00.091623642Z",
+        "ended": "1970-01-01T00:00:00.064947216Z",
         "input": 0,
-        "output": 6,
+        "output": 4,
         "present": true,
-        "started": "1970-01-01T00:00:00Z",
+        "started": "1970-01-01T00:00:00.064432592Z",
         "turn": 1
       }
     },
-    "revision": 35
+    "revision": 29
   },
   "initial": {
     "items": [
       {
         "id": "ref-001",
-        "messageIndex": 1,
         "role": "user",
-        "segmentId": "ref-002",
-        "source": "pi",
-        "text": "first task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. "
-      },
-      {
-        "id": "ref-003",
-        "messageIndex": 2,
-        "role": "assistant",
-        "segmentId": "ref-002",
-        "source": "pi",
-        "text": "Fixture prompt completed"
-      },
-      {
-        "details": {
-          "handoff": {
-            "included": {
-              "ranges": [
-                [
-                  1,
-                  2
-                ]
-              ],
-              "records": 2
-            },
-            "status": "complete",
-            "target": "first"
-          }
-        },
-        "id": "ref-004",
-        "messageIndex": 3,
-        "role": "user",
-        "segmentId": "ref-005",
-        "source": "cx",
-        "text": "second task"
+        "text": "# Conversation Handoff\n\nYou are continuing a conversation from another coding agent.\nPrevious tasks may already be completed.\nUse the current workspace as the source of truth.\nFocus on the latest user request.\n\n## Previous Conversation\n\n### User\n\nfirst task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. \n\n### Assistant\n\nFixture prompt completed\n\n## Current Request\n\nsecond task"
       },
       {
         "arguments": {
           "command": "fixture action"
         },
-        "id": "ref-006",
-        "messageIndex": 4,
+        "id": "ref-002",
         "role": "tool",
         "running": true,
-        "segmentId": "ref-005",
-        "source": "cx",
-        "toolId": "ref-007",
+        "toolId": "ref-002",
         "toolName": "bash"
       }
     ],
     "meta": {
-      "activeRoute": "ref-016",
+      "activeRoute": "ref-006",
       "availability": "available",
-      "bindingEpoch": 2,
+      "bindingEpoch": 1,
       "busy": true,
       "compacting": false,
       "cwd": "/fixture",
+      "deleteAll": "ref-007",
       "dialogs": [
         {
-          "bindingEpoch": 2,
+          "bindingEpoch": 1,
           "created": 2,
-          "id": "ref-017",
+          "id": "ref-011",
           "message": "/fixture\nfixture action",
           "method": "confirm",
           "timeoutMs": 300000,
-          "title": "Run command once"
+          "title": "Run command once",
+          "trustDirectory": "/fixture"
         }
       ],
       "file": "",
-      "logicalId": "ref-013",
-      "messageCount": 4,
+      "logicalId": "ref-008",
+      "messageCount": 0,
       "model": {
         "id": ""
       },
       "modified": 1,
       "name": "",
-      "nativeId": "ref-018",
+      "nativeId": "ref-009",
       "pendingOperations": [
         {
           "intent": "next",
-          "logicalId": "ref-013",
-          "nativeReceipt": "ref-019",
+          "logicalId": "ref-012",
+          "nativeReceipt": "ref-013",
           "operationId": "trace-b",
-          "routeId": "ref-016",
+          "routeId": "ref-006",
           "selectionVersion": 2,
-          "state": "accepted"
+          "seq": 5,
+          "state": "accepted",
+          "targetLogicalId": "ref-008"
         }
       ],
       "phase": "live",
-      "selectedRoute": "ref-016",
-      "selectionVersion": 2,
-      "session": "ref-015",
+      "selectedRoute": "ref-006",
+      "selectionVersion": 1,
+      "session": "ref-010",
       "source": "cx",
       "stats": {
         "assistantMessages": 0,
@@ -273,52 +175,56 @@
       },
       "status": "waiting",
       "thinking": "",
-      "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+      "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
       "working": {
-        "active": false,
-        "ended": "1970-01-01T00:00:00.091623642Z",
+        "active": true,
+        "ended": "0001-01-01T00:00:00Z",
         "input": 0,
-        "output": 6,
+        "output": 0,
         "present": true,
         "started": "1970-01-01T00:00:00Z",
         "turn": 1
-      }
+      },
+      "workingStartedAt": 2
     },
-    "revision": 23
+    "revision": 10
   },
   "patches": [
     {
       "meta": {
-        "activeRoute": "ref-016",
+        "activeRoute": "ref-006",
         "availability": "available",
-        "bindingEpoch": 2,
+        "bindingEpoch": 1,
         "busy": true,
         "compacting": false,
         "cwd": "/fixture",
+        "deleteAll": "ref-007",
         "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
+        "logicalId": "ref-008",
+        "messageCount": 0,
         "model": {
           "id": ""
         },
         "modified": 1,
         "name": "",
-        "nativeId": "ref-018",
+        "nativeId": "ref-009",
         "pendingOperations": [
           {
             "intent": "next",
-            "logicalId": "ref-013",
-            "nativeReceipt": "ref-019",
+            "logicalId": "ref-012",
+            "nativeReceipt": "ref-013",
             "operationId": "trace-b",
-            "routeId": "ref-016",
+            "routeId": "ref-006",
             "selectionVersion": 2,
-            "state": "accepted"
+            "seq": 5,
+            "state": "accepted",
+            "targetLogicalId": "ref-008"
           }
         ],
         "phase": "live",
-        "selectedRoute": "ref-016",
-        "selectionVersion": 2,
-        "session": "ref-015",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
         "source": "cx",
         "stats": {
           "assistantMessages": 0,
@@ -337,30 +243,31 @@
         },
         "status": "working",
         "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
         "working": {
-          "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
+          "active": true,
+          "ended": "0001-01-01T00:00:00Z",
           "input": 0,
-          "output": 6,
+          "output": 0,
           "present": true,
           "started": "1970-01-01T00:00:00Z",
           "turn": 1
-        }
+        },
+        "workingStartedAt": 2
       },
-      "revision": 24,
-      "session": "ref-015"
+      "revision": 11,
+      "session": "ref-010"
     },
     {
       "deltas": [
         {
-          "id": "ref-006",
-          "index": 3,
+          "id": "ref-002",
+          "index": 1,
           "text": "fixture output"
         }
       ],
-      "revision": 25,
-      "session": "ref-015"
+      "revision": 12,
+      "session": "ref-010"
     },
     {
       "items": {
@@ -370,195 +277,583 @@
               "command": "fixture action"
             },
             "hasResult": true,
-            "id": "ref-006",
-            "messageIndex": 4,
+            "id": "ref-002",
             "role": "tool",
-            "segmentId": "ref-005",
-            "source": "cx",
             "text": "fixture output",
-            "toolId": "ref-007",
+            "toolId": "ref-002",
             "toolName": "bash"
           }
         ],
-        "start": 3
+        "start": 1
       },
-      "revision": 26,
-      "session": "ref-015"
+      "revision": 13,
+      "session": "ref-010"
     },
     {
       "items": {
         "items": [
           {
-            "id": "ref-008",
-            "role": "assistant",
-            "segmentId": "ref-005",
-            "source": "cx"
+            "id": "ref-003",
+            "role": "assistant"
           }
         ],
-        "start": 4
+        "start": 2
       },
-      "revision": 27,
-      "session": "ref-015"
+      "revision": 14,
+      "session": "ref-010"
     },
     {
       "deltas": [
         {
-          "id": "ref-008",
-          "index": 4,
-          "text": "fixture "
+          "id": "ref-003",
+          "index": 2,
+          "text": "fixture answer"
         }
       ],
-      "revision": 28,
-      "session": "ref-015"
-    },
-    {
-      "deltas": [
-        {
-          "id": "ref-008",
-          "index": 4,
-          "text": "answer"
-        }
-      ],
-      "revision": 29,
-      "session": "ref-015"
-    },
-    {
       "meta": {
-        "activeRoute": "ref-016",
+        "activeRoute": "ref-006",
         "availability": "available",
-        "bindingEpoch": 2,
-        "busy": false,
-        "compacting": false,
-        "cwd": "/fixture",
-        "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
-        "model": {
-          "id": ""
-        },
-        "modified": 1,
-        "name": "",
-        "nativeId": "ref-018",
-        "phase": "live",
-        "selectedRoute": "ref-016",
-        "selectionVersion": 2,
-        "session": "ref-015",
-        "source": "cx",
-        "stats": {
-          "assistantMessages": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "contextWindow": 0,
-          "cost": 0,
-          "hasCost": false,
-          "input": 0,
-          "output": 0,
-          "toolCalls": 0,
-          "toolResults": 0,
-          "total": 0,
-          "totalMessages": 0,
-          "userMessages": 0
-        },
-        "status": "idle",
-        "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
-        "working": {
-          "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
-          "input": 0,
-          "output": 6,
-          "present": true,
-          "started": "1970-01-01T00:00:00Z",
-          "turn": 1
-        }
-      },
-      "revision": 30,
-      "session": "ref-015"
-    },
-    {
-      "meta": {
-        "activeRoute": "ref-016",
-        "availability": "available",
-        "bindingEpoch": 2,
-        "busy": false,
-        "compacting": false,
-        "cwd": "/fixture",
-        "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
-        "model": {
-          "id": ""
-        },
-        "modified": 1,
-        "name": "",
-        "nativeId": "ref-018",
-        "phase": "live",
-        "selectedRoute": "ref-012",
-        "selectionVersion": 3,
-        "session": "ref-015",
-        "source": "cx",
-        "stats": {
-          "assistantMessages": 0,
-          "cacheRead": 0,
-          "cacheWrite": 0,
-          "contextWindow": 0,
-          "cost": 0,
-          "hasCost": false,
-          "input": 0,
-          "output": 0,
-          "toolCalls": 0,
-          "toolResults": 0,
-          "total": 0,
-          "totalMessages": 0,
-          "userMessages": 0
-        },
-        "status": "idle",
-        "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
-        "working": {
-          "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
-          "input": 0,
-          "output": 6,
-          "present": true,
-          "started": "1970-01-01T00:00:00Z",
-          "turn": 1
-        }
-      },
-      "revision": 31,
-      "session": "ref-015"
-    },
-    {
-      "meta": {
-        "activeRoute": "ref-016",
-        "availability": "available",
-        "bindingEpoch": 3,
+        "bindingEpoch": 1,
         "busy": true,
         "compacting": false,
         "cwd": "/fixture",
+        "deleteAll": "ref-007",
         "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
+        "logicalId": "ref-008",
+        "messageCount": 0,
         "model": {
           "id": ""
         },
         "modified": 1,
         "name": "",
-        "nativeId": "ref-018",
+        "nativeId": "ref-009",
         "pendingOperations": [
           {
             "intent": "next",
-            "logicalId": "ref-013",
+            "logicalId": "ref-012",
+            "nativeReceipt": "ref-013",
+            "operationId": "trace-b",
+            "routeId": "ref-006",
+            "selectionVersion": 2,
+            "seq": 5,
+            "state": "accepted",
+            "targetLogicalId": "ref-008"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": true,
+          "ended": "0001-01-01T00:00:00Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        },
+        "workingStartedAt": 2
+      },
+      "revision": 15,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 1,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "logicalId": "ref-008",
+        "messageCount": 0,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 16,
+      "session": "ref-010"
+    },
+    {
+      "items": {
+        "items": [
+          {
+            "id": "ref-001",
+            "messageIndex": 1,
+            "role": "user",
+            "text": "# Conversation Handoff\n\nYou are continuing a conversation from another coding agent.\nPrevious tasks may already be completed.\nUse the current workspace as the source of truth.\nFocus on the latest user request.\n\n## Previous Conversation\n\n### User\n\nfirst task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. \n\n### Assistant\n\nFixture prompt completed\n\n## Current Request\n\nsecond task"
+          },
+          {
+            "arguments": {
+              "command": "fixture action"
+            },
+            "hasResult": true,
+            "id": "ref-002",
+            "messageIndex": 2,
+            "role": "tool",
+            "text": "fixture output",
+            "toolId": "ref-002",
+            "toolName": "bash"
+          },
+          {
+            "id": "ref-003",
+            "messageIndex": 3,
+            "role": "assistant",
+            "text": "fixture answer"
+          }
+        ],
+        "start": 0
+      },
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 1,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 17,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 1,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "switchState": "blocked",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 18,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 1,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "cold",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 19,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 1,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "intents": [
+          "next"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "cold",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "switchState": "preparing",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 20,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-008",
             "operationId": "trace-c",
-            "routeId": "ref-012",
-            "selectionVersion": 3,
+            "routeId": "ref-006",
+            "selectionVersion": 1,
+            "seq": 3,
             "state": "send_attempting"
           }
         ],
         "phase": "live",
-        "selectedRoute": "ref-012",
-        "selectionVersion": 3,
-        "session": "ref-015",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "switchState": "dispatching",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 21,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "intents": [
+          "next"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-008",
+            "operationId": "trace-c",
+            "routeId": "ref-006",
+            "selectionVersion": 1,
+            "seq": 3,
+            "state": "send_attempting"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "switchState": "dispatching",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.003261086Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 22,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "intents": [
+          "next",
+          "steer"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-008",
+            "nativeReceipt": "ref-014",
+            "operationId": "trace-c",
+            "routeId": "ref-006",
+            "selectionVersion": 1,
+            "seq": 5,
+            "state": "accepted"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
         "source": "cx",
         "stats": {
           "assistantMessages": 0,
@@ -577,53 +872,94 @@
         },
         "status": "working",
         "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
         "working": {
-          "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
+          "active": true,
+          "ended": "0001-01-01T00:00:00Z",
           "input": 0,
-          "output": 6,
+          "output": 0,
           "present": true,
-          "started": "1970-01-01T00:00:00Z",
+          "started": "1970-01-01T00:00:00.064432592Z",
           "turn": 1
-        }
+        },
+        "workingStartedAt": 3
       },
-      "revision": 32,
-      "session": "ref-015"
+      "revision": 23,
+      "session": "ref-010"
     },
     {
+      "items": {
+        "items": [
+          {
+            "id": "ref-004",
+            "role": "user",
+            "text": "third task"
+          }
+        ],
+        "start": 3
+      },
+      "revision": 24,
+      "session": "ref-010"
+    },
+    {
+      "items": {
+        "items": [
+          {
+            "id": "ref-005",
+            "role": "assistant"
+          }
+        ],
+        "start": 4
+      },
+      "revision": 25,
+      "session": "ref-010"
+    },
+    {
+      "deltas": [
+        {
+          "id": "ref-005",
+          "index": 4,
+          "text": "fixture "
+        }
+      ],
       "meta": {
-        "activeRoute": "ref-012",
+        "activeRoute": "ref-006",
         "availability": "available",
-        "bindingEpoch": 3,
+        "bindingEpoch": 2,
         "busy": true,
         "compacting": false,
         "cwd": "/fixture",
+        "deleteAll": "ref-007",
         "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
+        "intents": [
+          "next",
+          "steer"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
         "model": {
           "id": ""
         },
         "modified": 1,
         "name": "",
-        "nativeId": "ref-014",
+        "nativeId": "ref-009",
         "pendingOperations": [
           {
             "intent": "next",
-            "logicalId": "ref-013",
-            "nativeReceipt": "ref-020",
+            "logicalId": "ref-008",
+            "nativeReceipt": "ref-014",
             "operationId": "trace-c",
-            "routeId": "ref-012",
-            "selectionVersion": 3,
+            "routeId": "ref-006",
+            "selectionVersion": 1,
+            "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
-        "selectedRoute": "ref-012",
-        "selectionVersion": 3,
-        "session": "ref-015",
-        "source": "pi",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
         "stats": {
           "assistantMessages": 0,
           "cacheRead": 0,
@@ -641,42 +977,125 @@
         },
         "status": "working",
         "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
         "working": {
-          "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
+          "active": true,
+          "ended": "0001-01-01T00:00:00Z",
           "input": 0,
-          "output": 6,
+          "output": 2,
           "present": true,
-          "started": "1970-01-01T00:00:00Z",
+          "started": "1970-01-01T00:00:00.064432592Z",
           "turn": 1
-        }
+        },
+        "workingStartedAt": 3
       },
-      "revision": 33,
-      "session": "ref-015"
+      "revision": 26,
+      "session": "ref-010"
     },
     {
+      "deltas": [
+        {
+          "id": "ref-005",
+          "index": 4,
+          "text": "answer"
+        }
+      ],
       "meta": {
-        "activeRoute": "ref-012",
+        "activeRoute": "ref-006",
         "availability": "available",
-        "bindingEpoch": 3,
-        "busy": false,
+        "bindingEpoch": 2,
+        "busy": true,
         "compacting": false,
         "cwd": "/fixture",
+        "deleteAll": "ref-007",
         "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 4,
+        "intents": [
+          "next",
+          "steer"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
         "model": {
           "id": ""
         },
         "modified": 1,
         "name": "",
-        "nativeId": "ref-014",
+        "nativeId": "ref-009",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-008",
+            "nativeReceipt": "ref-014",
+            "operationId": "trace-c",
+            "routeId": "ref-006",
+            "selectionVersion": 1,
+            "seq": 5,
+            "state": "accepted"
+          }
+        ],
         "phase": "live",
-        "selectedRoute": "ref-012",
-        "selectionVersion": 3,
-        "session": "ref-015",
-        "source": "pi",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "thinking": "",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
+        "working": {
+          "active": true,
+          "ended": "0001-01-01T00:00:00Z",
+          "input": 0,
+          "output": 4,
+          "present": true,
+          "started": "1970-01-01T00:00:00.064432592Z",
+          "turn": 1
+        },
+        "workingStartedAt": 3
+      },
+      "revision": 27,
+      "session": "ref-010"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-006",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "deleteAll": "ref-007",
+        "file": "",
+        "intents": [
+          "next"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 3,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-009",
+        "phase": "live",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
         "stats": {
           "assistantMessages": 0,
           "cacheRead": 0,
@@ -694,99 +1113,63 @@
         },
         "status": "idle",
         "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
         "working": {
           "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
+          "ended": "1970-01-01T00:00:00.064947216Z",
           "input": 0,
-          "output": 6,
+          "output": 4,
           "present": true,
-          "started": "1970-01-01T00:00:00Z",
+          "started": "1970-01-01T00:00:00.064432592Z",
           "turn": 1
         }
       },
-      "revision": 34,
-      "session": "ref-015"
+      "revision": 28,
+      "session": "ref-010"
     },
     {
       "items": {
         "items": [
           {
-            "id": "ref-008",
-            "messageIndex": 5,
-            "role": "assistant",
-            "segmentId": "ref-005",
-            "source": "cx",
-            "text": "fixture answer"
-          },
-          {
-            "details": {
-              "handoff": {
-                "included": {
-                  "ranges": [
-                    [
-                      3,
-                      3
-                    ],
-                    [
-                      5,
-                      5
-                    ]
-                  ],
-                  "records": 2
-                },
-                "omitted": {
-                  "ranges": [
-                    [
-                      4,
-                      4
-                    ]
-                  ],
-                  "records": 1
-                },
-                "status": "excerpted",
-                "target": "reused"
-              }
-            },
-            "id": "ref-009",
-            "messageIndex": 6,
+            "id": "ref-004",
+            "messageIndex": 4,
             "role": "user",
-            "segmentId": "ref-010",
-            "source": "pi",
             "text": "third task"
           },
           {
-            "id": "ref-011",
-            "messageIndex": 7,
+            "id": "ref-005",
+            "messageIndex": 5,
             "role": "assistant",
-            "segmentId": "ref-010",
-            "source": "pi",
-            "text": "Fixture prompt completed"
+            "text": "fixture answer"
           }
         ],
-        "start": 4
+        "start": 3
       },
       "meta": {
-        "activeRoute": "ref-012",
+        "activeRoute": "ref-006",
         "availability": "available",
-        "bindingEpoch": 3,
+        "bindingEpoch": 2,
         "busy": false,
         "compacting": false,
         "cwd": "/fixture",
+        "deleteAll": "ref-007",
         "file": "",
-        "logicalId": "ref-013",
-        "messageCount": 7,
+        "intents": [
+          "next"
+        ],
+        "logicalId": "ref-008",
+        "messageCount": 5,
         "model": {
           "id": ""
         },
         "modified": 1,
         "name": "",
-        "nativeId": "ref-014",
+        "nativeId": "ref-009",
         "phase": "live",
-        "selectedRoute": "ref-012",
-        "selectionVersion": 3,
-        "session": "ref-015",
-        "source": "pi",
+        "selectedRoute": "ref-006",
+        "selectionVersion": 1,
+        "session": "ref-010",
+        "source": "cx",
         "stats": {
           "assistantMessages": 0,
           "cacheRead": 0,
@@ -804,19 +1187,19 @@
         },
         "status": "idle",
         "thinking": "",
-        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "title": "# Conversation Handoff You are continuing a conversation from another coding agent. Previous tasks …",
         "working": {
           "active": false,
-          "ended": "1970-01-01T00:00:00.091623642Z",
+          "ended": "1970-01-01T00:00:00.064947216Z",
           "input": 0,
-          "output": 6,
+          "output": 4,
           "present": true,
-          "started": "1970-01-01T00:00:00Z",
+          "started": "1970-01-01T00:00:00.064432592Z",
           "turn": 1
         }
       },
-      "revision": 35,
-      "session": "ref-015"
+      "revision": 29,
+      "session": "ref-010"
     }
   ]
 }

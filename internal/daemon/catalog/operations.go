@@ -19,13 +19,13 @@ var (
 
 // Operation contains routing metadata only. Receipt is a native identifier,
 // never a response envelope. Kind and Intent are encoded together in the SQL
-// kind column; creation records retain their original schema and stages.
+// kind column; creation records have their own stages.
 type Operation struct {
 	OriginID                                                             string // Set only when dispatched to an independent destination.
 	LocalRoute                                                           bool   // Registration option. The canonical fingerprint includes it.
 	ID, LogicalID, Kind, Route, Thinking, Intent, State, Receipt, Reason string
 	Version                                                              uint64
-	EvidenceAfter                                                        int64 // native terminal must be later than dispatch (registration for older rows)
+	EvidenceAfter                                                        int64 // Native terminal evidence must postdate dispatch; registration until dispatched.
 }
 
 func metadataToken(s string, max int) bool {
@@ -59,7 +59,7 @@ func (tx *writeTx) setSelection(l *Logical, id, route, thinking string, expected
 	return tx.err
 }
 
-const opSelect = `SELECT operation_id,logical_id,coalesce((SELECT origin_id FROM native_dispatch WHERE operation_id=operations.operation_id),''),kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),(SELECT x.dispatched FROM turn_targets x WHERE x.operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
+const opSelect = `SELECT operation_id,logical_id,coalesce((SELECT origin_id FROM native_dispatch WHERE operation_id=operations.operation_id),''),kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
 const unconfirmedCreate = `EXISTS(SELECT 1 FROM client_creates c WHERE c.operation_id=operations.operation_id AND c.result<>'opened')`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
 const submitKinds = `('submit:next','submit:steer','submit:followUp')`
@@ -166,16 +166,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		if !op.LocalRoute && (l.SelectionVersion != op.Version || l.SelectedRoute != op.Route || l.Thinking != op.Thinking) {
 			return ErrSelectionConflict
 		}
-		// Enqueuing next is not a dispatch permit. Preserve normal in-flight
-		// queueing during a handoff, but never admit new work past known
-		// delivery uncertainty or a persistent tail fence.
-		if op.State == "queued" {
-			if tx.err == nil {
-				tx.err = noUncertainDelivery(ctx, tx.raw, op.LogicalID)
-			}
-		} else {
-			tx.requireResolved(op.LogicalID)
-		}
+		tx.requireResolved(op.LogicalID)
 		now := time.Now().UnixMilli()
 		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,expected_version,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.Version, op.State, digest, now, now)
 		op.EvidenceAfter = now
@@ -190,15 +181,8 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 
 func (tx *writeTx) requireResolved(id string) {
 	if tx.err == nil {
-		tx.err = noUnresolved(tx.ctx, tx.raw, id)
+		tx.err = noUncertainDelivery(tx.ctx, tx.raw, id)
 	}
-}
-
-func noUnresolved(ctx context.Context, q reader, id string) error {
-	if err := noUncertainDelivery(ctx, q, id); err != nil {
-		return err
-	}
-	return transferBlocked(ctx, q, id)
 }
 
 func (s *Store) CheckDelivery(ctx context.Context, id string) error {
@@ -254,12 +238,6 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		if o.State != from || !validTransition(o, to, reason) {
 			return ErrConflict
 		}
-		// A handoff acceptance must publish its segment and receipt atomically.
-		if (from == "send_attempting" || from == "unknown") && to != "acknowledged" {
-			if readOne(tx, scalar[string], `SELECT coalesce((SELECT result FROM transfers WHERE transfer_id=?),'')`, id) != "" {
-				return ErrConflict
-			}
-		}
 		if to == "acknowledged" {
 			tx.fenceTail(o)
 		}
@@ -267,7 +245,6 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 			tx.requireResolved(o.LogicalID)
 			now := time.Now().UnixMilli()
 			tx.exec(`INSERT INTO native_dispatch(operation_id,dispatched) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET dispatched=excluded.dispatched`, o.ID, now)
-			tx.exec(`INSERT INTO turn_targets SELECT ?,segment_id,? FROM segments WHERE logical_id=? AND state='open' AND ordinal>0`, o.ID, now, o.LogicalID)
 		}
 		if receipt != "" {
 			// No native receipt can be minted before dispatch or by a human acknowledgement.
@@ -290,12 +267,16 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 	return committedValue(saved, err)
 }
 
+func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {
+	tx.update(`UPDATE operations SET stage=?,native_receipt=?,error_category=?,updated=? WHERE operation_id=? AND stage=?`, to, receipt, reason, time.Now().UnixMilli(), o.ID, o.State)
+	return tx.err
+}
+
 // RecoverOperations is run once by the exclusive daemon owner before serving
 // requests. An acknowledged send is never downgraded to unacknowledged. A
 // missing terminal event is not proof of native success or non-delivery.
 func (s *Store) RecoverOperations(ctx context.Context) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.exec(`UPDATE transfers SET result='unknown' WHERE result='attempting'`)
 		tx.exec(`UPDATE client_creates SET result='unconfirmed' WHERE result='pending'`)
 		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
 		return tx.err

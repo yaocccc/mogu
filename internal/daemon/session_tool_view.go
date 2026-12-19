@@ -47,11 +47,11 @@ func (h *handle) readToolView(p *peer, v proto.ToolViewParams) (json.RawMessage,
 	if parent == nil {
 		return nil, toolViewNotFound()
 	}
-	driver := h.itemDriver(*parent)
+	driver := h.itemDriver()
 	// Don't charge an unavailable recording against the inspector budget.
 	// The separate recording RPC still checks the live grant.
 	scope := h.toolScope()
-	scope.SkipRecording = driver != "pi" || h.segmented() || h.usesController() || parent.SegmentID != "" || parent.ToolID == ""
+	scope.SkipRecording = driver != "pi" || h.usesController() || parent.ToolID == ""
 	open, transcript, err := r.Named(driver, *parent, scope, v.Target)
 	// A reload can swap the registry before this actor receives its wakeup,
 	// including while we were checking access or evaluating the card.

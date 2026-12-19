@@ -296,12 +296,7 @@ func (d *Driver) readOwnedBranch(q context.Context, c *rpc.Client, k driver.Nati
 		chain[id] = sum
 		id = e.parent
 	}
-	h, err := d.readHistory(q, k, driver.Span{After: after, Through: tree.LeafID}, chain)
-	if after == "" && len(entries) != 0 && len(h.Records) == 0 {
-		// A sibling in the live tree rules out a settings-only new target.
-		h.Settings = driver.SettingsPrefix{}
-	}
-	return h, err
+	return d.readHistory(q, k, driver.Span{After: after, Through: tree.LeafID}, chain)
 }
 
 // RPC and JSONL need not serialize object members in the same order. Compare

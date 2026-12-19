@@ -7,69 +7,72 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Separate timeline reads from native receipt/terminal/live-branch evidence.
-// The first projection sees an unreadable interval (as when Pi detects an
-// append during its descriptor check). Hold its replacement across submit.
+// Hold the authoritative history read for the next handoff. A completed
+// receipt is neither a history proof nor permission to resend an operation.
 type settlementReader struct {
 	*captureRouteFake
-	reads        atomic.Int32
-	release      chan struct{}
-	stillMissing bool
+	entered, release chan struct{}
+	stillMissing     bool
 }
 
-func (d *settlementReader) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span, _ session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	if d.reads.Add(1) == 1 {
-		return nil, driver.ErrHistory
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-d.release:
-	}
-	if d.stillMissing {
-		return nil, driver.ErrHistory
-	}
-	histories, err := d.ReadSpans(ctx, k, spans)
+type settlementBinding struct {
+	driver.Binding
+	driver.LiveCatalog
+	reader *settlementReader
+}
+
+func (d *settlementReader) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.captureRouteFake.Open(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]session.ProjectedSpan, len(histories))
-	for i, h := range histories {
-		p := &out[i]
-		p.History = h
-		for _, r := range h.Records {
-			p.MessageCount++
-			p.Items = append(p.Items, session.Item{ID: r.ID, Role: r.Role, Text: r.Text, MessageIndex: p.MessageCount})
-			p.ItemEntries = append(p.ItemEntries, r.ID)
-		}
-	}
-	return out, nil
+	return &settlementBinding{b, b.(driver.LiveCatalog), d}, nil
 }
 
-// The legacy writer must not lose a submit while the mixed timeline is being re-read.
+func (b *settlementBinding) ConfirmIdle(ctx context.Context) (bool, error) {
+	return b.Binding.(interface {
+		ConfirmIdle(context.Context) (bool, error)
+	}).ConfirmIdle(ctx)
+}
+
+func (b *settlementBinding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+	select {
+	case b.reader.entered <- struct{}{}:
+	case <-ctx.Done():
+		return driver.History{}, ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return driver.History{}, ctx.Err()
+	case <-b.reader.release:
+	}
+	if b.reader.stillMissing {
+		return driver.History{}, driver.ErrHistory
+	}
+	return b.Binding.(driver.LiveHistoryReader).ReadLiveHistory(ctx, after)
+}
+
 func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantReason string
 		missing, abort   bool
-	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: "history_unavailable"}, {name: "abort_during_read", abort: true, wantReason: "dispatch_paused"}} {
+	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: "handoff_unverified"}, {name: "abort_during_read", abort: true, wantReason: "handoff_unverified"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
 			mk := transferFakes([]string{"first", "answer"}, nil, 2)
 			a := mk("a")
-			b := &settlementReader{captureRouteFake: mk("b"), release: make(chan struct{}), stillMissing: tc.missing}
-			f, _ := legacyRecoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
+			b := &settlementReader{captureRouteFake: mk("b"), entered: make(chan struct{}, 1), release: make(chan struct{}), stillMissing: tc.missing}
+			f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
 			release := sync.OnceFunc(func() { close(b.release) })
 			defer release()
 			w := recoveryPeer(t, f)
@@ -90,21 +93,16 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			v = e.pick(h, routes["b"], v)
 			e.submit(h, routes["b"], "second", "second", v, "accepted")
 			x := <-b.opened
-			w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
-				return slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.HistoryGap != "" })
-			})
+			target := e.handoffTarget(t, o.Session.LogicalID, "second")
+			h = target.Session
+			v = e.pick(h, routes["a"], target.SelectionVersion)
 			finish(b.captureRouteFake, x, "second")
 			// No snapshot, idle poll or wait for history between completed and submit.
-			params := proto.SubmitParams{Session: h, RouteID: routes["b"], ExpectedSelectionVersion: &v, OperationID: "third", Text: "third", Intent: "next"}
+			params := proto.SubmitParams{Session: h, RouteID: routes["a"], ExpectedSelectionVersion: &v, OperationID: "third", Text: "third", Intent: "next"}
 			request := w.send("session.submit", params)
-			// operations.get may overtake the actor; only inspect an admitted ID.
-			var before proto.OperationStatus
-			waitFor(t, 2*time.Second, "third registration", func() bool {
-				er := w.wait(w.send("operations.get", proto.OperationRef{OperationID: "third"}), &before)
-				require.That(t, er == nil || er.Code == proto.CodeNotFound, er)
-				return er == nil
-			})
-			if before.State != "registered" || before.NativeReceipt != "" || b.Counts().NativeSends != 1 {
+			waitRouteSignal(t, b.entered, 2*time.Second, "third handoff did not read native history")
+			before := e.op("third")
+			if before.State != "registered" || before.NativeReceipt != "" || a.Counts().NativeSends != 1 || b.Counts().NativeSends != 1 {
 				t.Fatalf("before history readback: %+v; sends=%d", before, b.Counts().NativeSends)
 			}
 			if tc.abort {
@@ -116,31 +114,31 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			wantFinal := "completed"
 			if tc.wantReason != "" {
 				wantFinal = "failed"
-				if got.State != "failed" || got.Reason != tc.wantReason || got.NativeReceipt != "" || b.Counts().NativeSends != 1 {
+				if got.State != "failed" || got.Reason != tc.wantReason || got.NativeReceipt != "" || a.Counts().NativeSends != 1 || b.Counts().NativeSends != 1 {
 					t.Fatal(got, b.Counts())
 				}
 			} else {
-				if got.State != "accepted" || got.NativeReceipt == "" || b.Counts().NativeSends != 2 {
+				if got.State != "accepted" || got.NativeReceipt == "" || got.TargetLogicalID == "" || b.Counts().NativeSends != 1 || a.Counts().NativeSends != 2 {
 					t.Fatal(got, b.Counts())
 				}
-				finish(b.captureRouteFake, x, "third")
+				finish(a, <-a.opened, "third")
 			}
-			beforeReplay := b.Counts().NativeSends
+			beforeReplay := a.Counts().NativeSends
 			w.call("session.submit", params, &got)
-			if b.Counts().NativeSends != beforeReplay || got.State != wantFinal {
+			if a.Counts().NativeSends != beforeReplay || b.Counts().NativeSends != 1 || got.State != wantFinal {
 				t.Fatal("replay", got, b.Counts())
 			}
 		})
 	}
 }
 
-// Check the legacy writer against both native send journals without
-// using visibility of the mixed timeline as an admission barrier.
+// Submit again immediately after completion without polling the history.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	e, routes, _, opened := openJourney(t, richJourneyConfig(t, "pi"))
 	w := e.w
 	h := opened.Session.Session
 	dest, other := "pi", "cx"
+	ids := []string{opened.Session.LogicalID}
 	v := e.pick(h, routes[dest], w.snapshot(h).Meta.SelectionVersion)
 	for n := 2; n <= 18; n++ {
 		if n == 11 || n == 16 {
@@ -156,7 +154,15 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 			s := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 			edgeAnswer(w, h, s.Meta.Dialogs[0])
 		}
-		e.await(t, id, "completed")
+		op := e.await(t, id, "completed")
+		if n == 11 || n == 16 {
+			require.That(t, op.TargetLogicalID != "" && !slices.Contains(ids, op.TargetLogicalID), op)
+			ids = append(ids, op.TargetLogicalID)
+			o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.TargetLogicalID})
+			h, v = o.Session.Session, o.Session.SelectionVersion
+		} else {
+			require.That(t, op.TargetLogicalID == "", op)
+		}
 		if n == 12 {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 		}
@@ -165,16 +171,31 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	if len(pis) != 12 || e.cxCount(t, "turn/start") != 5 {
 		t.Fatalf("unexpected writes: Pi %d Codex %d", len(pis), e.cxCount(t, "turn/start"))
 	}
-	w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
-		users := journeyUsers(s)
-		if len(users) != 18 {
-			return false
-		}
-		for i := 1; i < 18; i++ {
-			if users[i] != fmt.Sprintf("immediate-%02d", i+1) {
+	for i, bounds := range [][2]int{{1, 10}, {11, 15}, {16, 18}} {
+		m := coldEdge(t, e, ids[i])
+		w.until(m.Session, 4*time.Second, func(s proto.Snapshot) bool {
+			users := journeyUsers(s)
+			if len(users) != bounds[1]-bounds[0]+1 {
 				return false
 			}
-		}
-		return s.Items[len(s.Items)-1].Role == "assistant"
-	})
+			for j, text := range users {
+				n := bounds[0] + j
+				if n == 1 {
+					if text != "turn 01 [image1]" {
+						return false
+					}
+					continue
+				}
+				want := fmt.Sprintf("immediate-%02d", n)
+				if j == 0 {
+					if !strings.HasPrefix(text, "# Conversation Handoff") || !strings.HasSuffix(text, want) {
+						return false
+					}
+				} else if text != want {
+					return false
+				}
+			}
+			return s.Items[len(s.Items)-1].Role == "assistant"
+		})
+	}
 }

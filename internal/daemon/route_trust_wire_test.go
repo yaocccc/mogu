@@ -145,7 +145,7 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	path := filepath.Join(state, proto.DaemonConfigFile)
 	fb := newDialogBackendKind("test", "codex")
 	cfg := routeWireConfig(t, root, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
-	f, stop := legacyRecoveryDaemon(t, cfg)
+	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	request := func(cwd, id string) string {
 		t.Helper()
@@ -169,7 +169,7 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 	require.That(t, w.wait(id, nil) == nil, "failed to persist")
 	approved("pending")
 	stop()
-	f, _ = legacyRecoveryDaemon(t, cfg)
+	f, _ = recoveryDaemon(t, cfg)
 	w = recoveryPeer(t, f)
 	request(root, "restarted")
 	approved("restarted")

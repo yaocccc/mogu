@@ -42,7 +42,7 @@ type Store struct {
 }
 type Logical struct {
 	ID, RawCWD, CWD, Name, ParentID, SelectedRoute, Thinking string
-	SelectionVersion, HistorySeq                             uint64
+	SelectionVersion                                         uint64
 	Hidden                                                   bool
 	Created, Activity                                        int64
 }
@@ -91,7 +91,7 @@ const readers = 4
 // readers use their own connections and see the last commit meanwhile. There
 // is still one writer, and synchronous=FULL still syncs every commit before
 // it returns. The journal mode persists in the file, so it is changed only
-// after initialize recognized and upgraded the index. A filesystem that
+// after initialize validated the index. A filesystem that
 // cannot share the log's memory map keeps the previous single connection.
 func (s *Store) openReaders(u url.URL) {
 	var mode string
@@ -208,7 +208,7 @@ func validate(instance string, m driver.Metadata) error {
 	return nil
 }
 
-const logicalFields = `logical_id,raw_cwd,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,history_seq,hidden,created,activity`
+const logicalFields = `logical_id,raw_cwd,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -253,7 +253,7 @@ func scanMember(r row) (m Member, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity}
 }
 
 // Reuse scan destinations within one query. Logical has only scalar fields,
@@ -332,12 +332,12 @@ func (s *Store) Rename(ctx context.Context, id, name string) error {
 
 // RecordPiName mirrors a confirmed native rename only while the exact Pi
 // member is still the sole visible owner. A late native result must not
-// replace the display name of a mixed or hidden conversation.
+// replace the display name of a different or hidden conversation.
 func (s *Store) RecordPiName(ctx context.Context, id string, k driver.NativeKey, name string) error {
 	if !valid(name, 4096) {
 		return errors.New("invalid logical name")
 	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember, name, id, keyID(k)))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+availablePiMember, name, id, keyID(k)))
 }
 
 // RecordPiDeletion records a confirmed unlink, not a restorable archive.
@@ -351,15 +351,17 @@ func (s *Store) RecordPiDeletion(ctx context.Context, id string, k driver.Native
 
 // A permanent native deletion retains ownership and receipts but cannot
 // be undone by restoring a hidden row.
-const restorable = `(EXISTS(SELECT 1 FROM native_sessions n
-	WHERE n.logical_id=logical_sessions.logical_id AND n.availability<>'deleted')
-	OR NOT EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=logical_sessions.logical_id))`
+const restorable = `NOT EXISTS(SELECT 1 FROM native_sessions n
+	WHERE n.logical_id=logical_sessions.logical_id AND n.availability='deleted')`
 
 func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
 }
 func (s *Store) Members(ctx context.Context, id string) ([]Member, error) {
-	return collect(ctx, s.rd, []Member{}, scanMember, memberSelect+` WHERE logical_id=? ORDER BY native_key`, id)
+	return collect(ctx, s.rd, []Member{}, scanMember, memberSelect+` WHERE logical_id=?`, id)
+}
+func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
+	return scanMember(s.rd.QueryRowContext(ctx, memberSelect+` WHERE logical_id=?`, id))
 }
 func (tx *writeTx) create(cwd, state string) string {
 	if tx.err != nil {
@@ -401,13 +403,13 @@ func (s *Store) Resolve(ctx context.Context, k driver.NativeKey) (Logical, error
 func (tx *writeTx) rememberAlias(key, instance string) {
 	tx.exec(`INSERT INTO member_instances VALUES(?,?) ON CONFLICT DO NOTHING`, key, instance)
 }
-func (tx *writeTx) attach(id, instance string, m driver.Metadata, source string) error {
+func (tx *writeTx) attach(id, instance string, m driver.Metadata) error {
 	key := keyID(m.Key)
 	if current, found := tx.findOwner(key); !found {
 		if tx.logical(id).CWD != canon(m.CWD) {
 			return errors.New("native cwd differs from logical session")
 		}
-		tx.exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance,source) VALUES(?,?,?,?,?,?,?,?)`, key, id, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance, source)
+		tx.exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance) VALUES(?,?,?,?,?,?,?)`, key, id, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance)
 		tx.exec(`UPDATE logical_sessions SET state='visible' WHERE logical_id=?`, id)
 	} else if current != id {
 		return ErrOwnership
@@ -466,7 +468,7 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 				return tx.err
 			}
 			id = tx.create(m.CWD, "visible")
-			if err := tx.attach(id, instance, m, "discovery"); err != nil {
+			if err := tx.attach(id, instance, m); err != nil {
 				return err
 			}
 			changed, created = true, true
@@ -493,28 +495,4 @@ func observedAvailability(v Logical, m driver.Metadata) string {
 		return "cwd_changed"
 	}
 	return "available"
-}
-
-// Claim is only used to construct legacy mixed-session fixtures. New sessions
-// are always observed or committed under a separate index ID.
-// Claim explicitly attaches an authenticated native key. It cannot steal a
-// published reference, steal an intent, or add a new timeline interval when
-// merely registering another member of an existing logical history.
-func (s *Store) Claim(ctx context.Context, id, instance string, m driver.Metadata) error {
-	if err := validate(instance, m); err != nil {
-		return err
-	}
-	return s.write(ctx, func(tx *writeTx) error {
-		b, err := blocked(ctx, tx.raw, m)
-		if err != nil {
-			return err
-		}
-		if b {
-			return ErrPending
-		}
-		tx.exec(`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state)
-			SELECT ?,logical_id,0,native_key,'open' FROM native_sessions WHERE logical_id=?
-			AND NOT EXISTS(SELECT 1 FROM segments WHERE logical_id=?)`, rand.Text(), id, id)
-		return tx.attach(id, instance, m, "claimed")
-	})
 }

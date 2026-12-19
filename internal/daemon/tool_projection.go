@@ -27,9 +27,6 @@ func (s *Server) wakeToolProjections() {
 // plugin snapshots and the raw item size cache never contain presentations.
 type toolProjection struct {
 	registry *toolview.Registry
-	// Extra cumulative JSON bytes for full segmented readers only. A suffix
-	// replacement can resume at its first index without revisiting history.
-	prefix []int
 }
 
 func (h *handle) refreshToolProjection() bool {
@@ -49,17 +46,7 @@ func (h *handle) refreshToolProjection() bool {
 	return false
 }
 
-// Source identifies a backend instance, not a driver. In a timeline even
-// sealed segments must use their own driver rather than the active writer's.
-func (h *handle) itemDriver(item view.Item) string {
-	if h.segmented() {
-		for _, m := range h.timelineMembership() {
-			if m.Instance == item.Source {
-				return m.Key.Kind
-			}
-		}
-		return ""
-	}
+func (h *handle) itemDriver() string {
 	if kind := h.coldMember.Key.Kind; kind != "" {
 		return kind
 	}
@@ -76,7 +63,7 @@ func (h *handle) toolDisplay(item view.Item) *view.ToolDisplay {
 		return nil
 	}
 	// All presentations, including lazy cards, use the complete native item.
-	return r.DisplayFor(h.itemDriver(item), item, h.toolScope())
+	return r.DisplayFor(h.itemDriver(), item, h.toolScope())
 }
 
 func toolDisplayBytes(d *view.ToolDisplay) int {
@@ -86,26 +73,9 @@ func toolDisplayBytes(d *view.ToolDisplay) int {
 	return len(`,"display":`) + len(marshal(d))
 }
 
-func (h *handle) projectFull(start int, items []view.Item) []view.Item {
-	projection := &h.display
-	if projection.registry == nil {
+func (h *handle) projectFull(items []view.Item) []view.Item {
+	if h.display.registry == nil {
 		return items
-	}
-	track := h.segmented()
-	extra := 0
-	if track {
-		if start > len(projection.prefix) {
-			// A previously single-backend reader became segmented.
-			all := h.projectFull(0, h.snapshot.Items)
-			if all == nil {
-				return nil
-			}
-			return all[start:]
-		}
-		projection.prefix = projection.prefix[:start]
-		if start > 0 {
-			extra = projection.prefix[start-1]
-		}
 	}
 	out := items
 	cloned := false
@@ -117,22 +87,8 @@ func (h *handle) projectFull(start int, items []view.Item) []view.Item {
 			}
 			out[i].Display = d
 		}
-		if track {
-			extra += toolDisplayBytes(d)
-			projection.prefix = append(projection.prefix, extra)
-			if !h.timelineFits(extra) {
-				// Keep the over-limit total for displayTimelineFits, but do not
-				// build the remainder of a replacement that cannot be sent.
-				return nil
-			}
-		}
 	}
 	return out
-}
-
-func (h *handle) displayTimelineFits() bool {
-	prefix := h.display.prefix
-	return len(prefix) == 0 || h.timelineFits(prefix[len(prefix)-1])
 }
 
 // Output blocks may depend on text even if all other native fields are

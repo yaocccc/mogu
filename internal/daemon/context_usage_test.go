@@ -40,13 +40,13 @@ func TestCodexContextCache(t *testing.T) {
 	require.That(t, err == nil && info.Mode().Perm() == 0600, "incorrect cache mode", err)
 	s := &Server{}
 	s.contexts.load(dir)
-	h := &handle{s: s}
-	h.installTimeline(timelineProjection{activeKey: k, activeSegment: "now", activeFingerprint: "private-history"})
-	v := h.state.Stats
+	var v session.Stats
+	s.contexts.restore(&v, k, "private-history")
 	require.That(t, v.ContextPercent != nil && *v.ContextPercent == 75 && *v.ContextTokens == 75 && v.ContextWindow == 100, v)
 	for _, fp := range []string{"old", "other", ""} {
-		h.installTimeline(timelineProjection{activeKey: k, activeSegment: "now", activeFingerprint: fp})
-		require.That(t, h.state.Stats.ContextTokens == nil, "stale context", fp)
+		var st session.Stats
+		s.contexts.restore(&st, k, fp)
+		require.That(t, st.ContextTokens == nil, "stale context", fp)
 	}
 	k.Namespace = "different-store"
 	var st session.Stats

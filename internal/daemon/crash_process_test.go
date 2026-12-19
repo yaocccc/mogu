@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -44,6 +45,34 @@ func sameFile(a, b string) bool {
 	return e == nil && f == nil && os.SameFile(x, y)
 }
 
+const crashSubmitID = "crash"
+
+// Use the controller path for the independent Pi writer. Only the unwrapped
+// *pi.Driver registers the daemon's direct Pi store in an injected registry.
+type crashControllerPi struct {
+	*pi.Driver
+	hit        func(string)
+	beforeBind func(driver.NativeKey)
+}
+
+func (d *crashControllerPi) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
+	if r.Resume == nil {
+		d.hit("creation_reserved")
+	}
+	return d.Driver.Open(ctx, r)
+}
+
+func (d *crashControllerPi) CreatedLease(k driver.NativeKey, cwd, path string) (string, error) {
+	tag, err := d.Driver.CreatedLease(k, cwd, path)
+	if err == nil {
+		d.hit("identity_before_bind")
+		if d.beforeBind != nil {
+			d.beforeBind(k)
+		}
+	}
+	return tag, err
+}
+
 // This is the actual daemon.New + WS serving loop in a separate address space.
 // No debug method, failpoint environment variable or kill path exists in mogud.
 func TestCrashMatrixDaemon(t *testing.T) {
@@ -69,31 +98,35 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	defer unix.Close(fd)
 	require.NoError(t, unix.PidfdSendSignal(fd, 0, nil, 0))
 	src := drivertest.New(drivertest.Config{Namespace: "source", Models: []driver.Model{{Provider: "local", ID: "A"}}, ContextBytes: 65536, PublicHistory: []string{"known source task"}})
-	records := []driver.Record{{ID: "u", Role: "user", Text: "known source task"}}
-	if _, err := os.Stat(filepath.Join(root, "outside-append")); err == nil {
-		records = append(records, driver.Record{ID: "outside", Parent: "u", Role: "user", Text: "outside source append"})
-	}
-	src.Seed("stable", root, records[len(records)-1].ID, records)
+	src.Seed("stable", root, "u", []driver.Record{{ID: "u", Role: "user", Text: "known source task"}})
 	bin := filepath.Join(root, "pi")
 	pd, e := pi.New(pi.Config{Bin: bin, AgentDir: agent})
 	require.NoError(t, e)
-	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd})
-	require.NoError(t, e)
-	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true}
-	if os.Getenv("NATIVE_HANDOFF") != "1" {
-		cfg = daemon.LegacyTransfers(cfg)
-	}
-	s, e := daemon.New(cfg)
-	require.NoError(t, e)
 	point := os.Getenv("CRASH_POINT")
-	daemon.InstallCrashBarrier(s, func(p string) {
+	hit := func(p string) {
 		if point == p {
 			if e := os.WriteFile(filepath.Join(root, "reached"), []byte(p), 0600); e != nil {
 				panic(e)
 			}
 			select {}
 		}
-	})
+	}
+	target := driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd}
+	controller := &crashControllerPi{Driver: pd, hit: hit}
+	if os.Getenv("CRASH_CONTROLLER") == "true" {
+		target.Driver = controller
+	}
+	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, target)
+	require.NoError(t, e)
+	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true}
+	s, e := daemon.New(cfg)
+	require.NoError(t, e)
+	daemon.InstallCrashBarrier(s, hit)
+	if point == "bound" {
+		controller.beforeBind = func(k driver.NativeKey) {
+			daemon.HoldCrashRedirect(s, crashSubmitID, k, func() { hit("bound") })
+		}
+	}
 	srv := httptest.NewServer(s.LocalHandler())
 	crashFile(t, filepath.Join(root, "address-"+point), []byte("ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath), 0600)
 	command, _ := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -120,20 +153,13 @@ type crashProcess struct {
 	log  string
 }
 
-func startCrashProcess(t *testing.T, root, point string) (*crashProcess, *wire) {
-	t.Helper()
-	return startCrashServer(t, root, point, false)
-}
-func startCrashServer(t *testing.T, root, point string, native bool) (*crashProcess, *wire) {
+func startCrashProcess(t *testing.T, root, point string, controller bool) (*crashProcess, *wire) {
 	t.Helper()
 	bin, e := os.Executable()
 	require.NoError(t, e)
 	cmd := exec.Command(bin, "-test.run=^TestCrashMatrixDaemon$")
 	cmd.Dir = root
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root + "/home", "XDG_CONFIG_HOME=" + root + "/home/config", "XDG_DATA_HOME=" + root + "/home/data", "XDG_CACHE_HOME=" + root + "/home/cache", "XDG_STATE_HOME=" + root + "/home/state", "XDG_RUNTIME_DIR=" + root + "/run", "MOGU_TEST_DIR=" + root, "PI_CODING_AGENT_DIR=" + root + "/agent", "MOGU_STATE_DIR=" + root + "/state", "CODEX_HOME=" + root + "/codex", "TMPDIR=" + root + "/tmp", "CRASH_MATRIX_HELPER=1", "CRASH_POINT=" + point, fmt.Sprintf("CRASH_PARENT=%d", os.Getpid()), "GORACE=atexit_sleep_ms=0"}
-	if native {
-		cmd.Env = append(cmd.Env, "NATIVE_HANDOFF=1")
-	}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root + "/home", "XDG_CONFIG_HOME=" + root + "/home/config", "XDG_DATA_HOME=" + root + "/home/data", "XDG_CACHE_HOME=" + root + "/home/cache", "XDG_STATE_HOME=" + root + "/home/state", "XDG_RUNTIME_DIR=" + root + "/run", "MOGU_TEST_DIR=" + root, "PI_CODING_AGENT_DIR=" + root + "/agent", "MOGU_STATE_DIR=" + root + "/state", "CODEX_HOME=" + root + "/codex", "TMPDIR=" + root + "/tmp", "CRASH_MATRIX_HELPER=1", "CRASH_POINT=" + point, "CRASH_CONTROLLER=" + strconv.FormatBool(controller), fmt.Sprintf("CRASH_PARENT=%d", os.Getpid()), "GORACE=atexit_sleep_ms=0"}
 	p := &crashProcess{done: make(chan struct{}), log: filepath.Join(root, "daemon-"+point+".log")}
 	log, e := os.OpenFile(p.log, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	require.NoError(t, e)
@@ -194,7 +220,7 @@ func (p *crashProcess) stop(t *testing.T, crash bool) {
 func TestMultiBackendCreationCrashReplay(t *testing.T) {
 	root := crashRoot(t)
 	const point = "created_before_identity"
-	p, w := startCrashProcess(t, root, point)
+	p, w := startCrashProcess(t, root, point, false)
 	route := crashPiRoute(t, w, root)
 	const id = "client-first-create"
 	params := map[string]string{"creationId": id, "cwd": root, "routeId": route}
@@ -205,7 +231,7 @@ func TestMultiBackendCreationCrashReplay(t *testing.T) {
 	waitFor(t, 5*time.Second, "native pipe exit", func() bool { return journal(t, root).exits == 1 })
 	orig := journal(t, root)
 	require.That(t, orig.native != "" && orig.creates == 1 && orig.effects == 0, orig)
-	q, ws := startCrashProcess(t, root, "recovery")
+	q, ws := startCrashProcess(t, root, "recovery", false)
 	var status, again proto.OperationStatus
 	ref := proto.OperationRef{OperationID: id}
 	ws.call("operations.get", ref, &status)

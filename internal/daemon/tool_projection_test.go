@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -39,40 +37,20 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 		require.That(t, len(h.toolViewWake) == 1, id)
 		<-h.toolViewWake
 		require.That(t, h.refreshToolProjection(), id)
-		d := h.projectFull(0, h.snapshot.Items)[0].Display
+		d := h.projectFull(h.snapshot.Items)[0].Display
 		require.That(t, d != nil && d.Plugin == "one" && !h.refreshToolProjection(), id)
 	}
 }
 
-func TestToolDisplayForcedDetach(t *testing.T) {
+func TestToolDisplayLastSubscriber(t *testing.T) {
 	h := newHandle(&Server{ctx: t.Context()}, "", "/fixture")
 	h.display.registry = displayRegistry(t)
-	h.timelineMembers = []catalog.Member{{Instance: "fixture"}}
-	full, windowed := &peer{ctx: t.Context(), out: make(chan outgoing, 4)}, &peer{ctx: t.Context(), out: make(chan outgoing, 4)}
+	full, windowed := &peer{}, &peer{}
 	h.subs[full], h.subs[windowed] = nil, &transcriptWindow{budget: minHistoryBytes}
-	item := view.Item{ID: "block", Role: "assistant", Text: strings.Repeat("<", (8<<20)/6+1)}
-	h.snapshot = proto.Snapshot{Revision: 2, Items: []view.Item{item}}
-	emit := func() {
-		h.emitPatch(proto.Patch{Session: h.id, Revision: h.snapshot.Revision, Items: &proto.ItemsPatch{Items: h.snapshot.Items}})
-	}
-
-	emit()
-	_, kept := h.subs[windowed]
-	require.That(t, len(h.subs) == 1 && kept && h.display.registry != nil, "dropping one reader cleared the shared projection")
-
-	h.subs[windowed] = nil // now it cannot take the full timeline either
-	emit()
-	require.That(t, len(h.subs) == 0 && h.display.registry == nil && h.display.prefix == nil, "last forced removal kept the projection")
+	h.snapshot.Revision = 2
+	require.That(t, h.removeSubscriber(full) && h.display.registry != nil, "detaching one reader dropped the shared projection")
+	require.That(t, h.removeSubscriber(windowed) && h.display.registry == nil, "last removal kept the projection")
 	require.That(t, h.snapshot.Revision == 2, "detach changed the canonical snapshot")
-	for _, p := range []*peer{full, windowed} {
-		var closed bool
-		for len(p.out) > 0 {
-			var f proto.Frame
-			require.NoError(t, json.Unmarshal((<-p.out).data, &f))
-			closed = closed || f.Event == proto.EventSessionClosed
-		}
-		require.That(t, closed, "reader was not told it was closed")
-	}
 }
 
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
@@ -206,29 +184,13 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 	}
 }
 
-func TestToolDisplayTimelineDriverAndSize(t *testing.T) {
+func TestToolDisplayNativeDriver(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.display.registry = displayRegistry(t)
-	h.timelineMembers = []catalog.Member{{Instance: "first", Key: driver.NativeKey{Kind: "pi"}}, {Instance: "second", Key: driver.NativeKey{Kind: "codex"}}}
-	items := []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}, {Role: "tool", Source: "second", ToolName: "inspect"}}
-	h.snapshot = proto.Snapshot{Revision: 1, Items: items}
-	require.That(t, h.fullTimelineFits())
-	full := h.projectFull(0, items)
-	require.That(t, full[0].Display.Plugin == "one" && full[1].Display.Plugin == "two" && items[0].Display == nil && items[1].Display == nil)
-	checkSize := func() {
-		t.Helper()
-		prefix := h.display.prefix
-		require.That(t, h.encodedItems+prefix[len(prefix)-1] == len(marshal(full))-len(full)-1)
+	items := []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}
+	for kind, plugin := range map[string]string{"pi": "one", "codex": "two"} {
+		h.coldMember.Key.Kind = kind
+		full := h.projectFull(items)
+		require.That(t, full[0].Display.Plugin == plugin && items[0].Display == nil)
 	}
-	checkSize()
-	next := slices.Clone(items)
-	next[1].Source = "first"
-	next[1].Text = "new <&>"
-	patch := proto.Patch{Revision: 2, Items: &proto.ItemsPatch{Start: 1, Items: next[1:]}}
-	h.advanceItemSizes(patch, len(items), next)
-	h.snapshot = proto.Snapshot{Revision: 2, Items: next}
-	full[1] = h.projectFull(1, next[1:])[0]
-	checkSize()
-	h.encodedItems = (8 << 20) - 2 - len(items)
-	require.That(t, h.fullTimelineFits() && !h.displayTimelineFits())
 }

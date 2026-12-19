@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -44,8 +43,8 @@ func TestStableScanIsReadOnly(t *testing.T) {
 	require.That(t, err == nil && c.ParentID == p.ID && c.Activity == at, c, p, err)
 	aliases, err := s.Aliases(ctx, child.Key)
 	require.That(t, err == nil && len(aliases) == 2 && aliases[1] == "b", aliases, err)
-	before, err := s.SegmentScans(ctx, c.ID)
-	require.NoError(t, err)
+	generation := func(id string) int64 { return s.scans[scanScope{id, "ns"}].published }
+	beforeA, beforeB := generation("a"), generation("b")
 	changes := func() (n int64) {
 		require.NoError(t, s.db.QueryRow("SELECT total_changes()").Scan(&n))
 		return
@@ -61,8 +60,7 @@ func TestStableScanIsReadOnly(t *testing.T) {
 	_, err = s.db.Exec("PRAGMA query_only=OFF")
 	require.NoError(t, err)
 	require.That(t, changes() == initial, "steady scan wrote to SQLite")
-	after, err := s.SegmentScans(ctx, c.ID)
-	require.That(t, err == nil && len(after) == 2 && len(before) == 2 && after[0].Generation == before[0].Generation+2 && after[1].Generation == before[1].Generation+2, before, after, err)
+	require.That(t, generation("a") == beforeA+2 && generation("b") == beforeB+2, "scan generations not published")
 
 	at++
 	child.CWD = "/other"
@@ -116,23 +114,19 @@ func TestScanSnapshotExcludesNewSessionsAndRechecksProbe(t *testing.T) {
 	require.That(t, err == nil && ms[0].Availability == "available" && len(listing(t, s, "", false)) == 2, ms, err)
 }
 
-func TestScanUpgradeV8KeepsRootAndOwner(t *testing.T) {
+func TestScanRestartKeepsRootAndOwner(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
 	m := native("ns", "id", "/project")
 	owner := observe(t, s, "a", m)
-	_, err := s.db.Exec(restoreV8 + `
-		UPDATE native_sessions SET discovery_batch=12;
-		INSERT INTO discovery_state VALUES('a','ns',12,0,'storage_changed','pin'),('other','ns',5,1,'available','');
-		PRAGMA user_version=8`)
+	_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('a','ns','pin',1)`)
 	require.NoError(t, err)
-	require.NoError(t, checkSchema(ctx, s.db, 8))
 	require.NoError(t, s.Close())
 
 	for range 2 {
 		s = testStore(t, dir)
-		require.NoError(t, checkSchema(ctx, s.db, 9))
+		require.NoError(t, checkSchema(ctx, s.db, schemaVersion))
 		got, err := s.Resolve(ctx, m.Key)
 		require.That(t, err == nil && got == owner, got, err)
 		var count int
@@ -146,13 +140,4 @@ func TestScanUpgradeV8KeepsRootAndOwner(t *testing.T) {
 		require.That(t, errors.Is(err, driver.ErrHistory), err)
 		require.NoError(t, s.Close())
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "sessions", "backup-v8-*.sqlite"))
-	require.That(t, err == nil && len(files) == 1, files, err)
-	b, err := sql.Open("sqlite", "file:"+files[0]+"?mode=ro")
-	require.NoError(t, err)
-	defer b.Close()
-	require.NoError(t, checkSchema(ctx, b, 8))
-	var batch int
-	require.NoError(t, b.QueryRow(`SELECT discovery_batch FROM native_sessions WHERE logical_id=?`, owner.ID).Scan(&batch))
-	require.That(t, batch == 12, batch)
 }

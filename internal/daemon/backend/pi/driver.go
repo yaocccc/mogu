@@ -259,7 +259,6 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
-	b.beforePrefix, b.prefixMessage = live.checkPrefix, live.prefixID
 	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
 	b.history = live.ReadLiveHistory
 	if _, loaded := d.active.LoadOrStore(key, live); loaded {

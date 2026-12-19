@@ -118,6 +118,12 @@
 
 I15 先红（84a9bf5，未改生产）：`internal/daemon/route_receipt_late_test.go` 扩展原生一对一夹具。在 `withLogicalMutation` 空闲探测回投前执行跨实例 `Redirect` 和目标 `sendRoute`，原生已接受、回执尚未回投就中断写者。沙箱内 `GOMAXPROCS=2 go test -race ./internal/daemon -run '^TestCodexReceiptAfterWriterExit$/^handoff_during_mutation$' -count=3` 失败 3/3：应落 `unknown/writer_closed`，实为 `send_attempting`、`sql: no rows in result set`。`interruptRouteOperations` 因变更标志跳过迟到回执处理并调用 `FailTransfer`，但首发只登记了 `native_dispatch`。临时仅将探测回投提至中断前，同命令通过 3/3（来源及目标、迟到回执结算、原生仅发一次）；恢复窗口后复现上述失败。该组其余 7 例 `-race -count=1` 通过。待移除两个误判后重跑；此为受控 actor 时序，不是端到端概率复现。
 
+阶段 1 第 2 项根包、5A：移除旧转移入口、分段读写/续写、时间线成员与大小跟踪、混合删除和专用错误。单原生投影校验移到 `route_history.go`；保留投递账本、CheckTail、TurnCandidates/ResolveTurn、无回合 ID 的 Pi 空闲确认和迟到回执。`handoff.maxBytes` 仍限制新会话 Markdown 首条，`publicInput` 仍隔离通知与交接正文；单原生删除后进程清理失败仍可能返回 `delete_partial`。核实 transferCleaning 在非测试代码无赋值，unverifiedTurn 仅清空；已删除 logicalTransition 和写者退出时的转移误判，变更栅栏只由 withLogicalMutation 设置/清除。
+
+第 2–3 项集成：I15 夹具先修正一个选择版本指针的编译错误（transfer_metadata_r5_test.go），重跑上述 I15 -race -count=3 通过。backend、driver、handoff 去掉旧前缀注入与回读，保留 Markdown、纯原生回执与历史；catalog 使用单一 v10 DDL，旧 v9 仅有识别空库的指纹，不迁移；存在逻辑身份、回执等无法重建的数据拒启。混合夹具改用独立目标、目标 ID、重启与许可前后故障，保留原生重放/隔离检查。定向集成 `go test -count=1 ./internal/daemon ./internal/daemon/catalog`：catalog 通过；根包 PluginSessionLimits、DeleteHandoffConfirmationBoundToOwner、NativeHandoffIndependentHistory、NativeHandoffCrashReplay、ReviewHandoffSessionList、MultiBackendRichJourneyTrace 首次未通过。下一步逐一核实，非完整门槛（计数 0）。已核实：插件夹具仍查旧 history_gap；删除与列表用例混淆目标句柄/原生身份；另三个用例误将展示来源当实例、假定 Pi 草稿崩溃前已有成员、或把 Pi 临时 live ID 当持久 ID。按实际原生身份修正，保留身份隔离、次数、状态、回执和内容断言。继续补核新旧崩溃边界、三表引用脚本、跨客户端录制、旧前缀证据、版本不符时的备份先后顺序。真实 v9 空库、带回执库和损坏记录已用临时基线夹具验证；非已核实布局（包括更早版本）即使空也不假定可安全重建。独立身份和崩溃矩阵定向 10 轮及 -race 3 轮通过（直连 11、控制器 14 个点）。三表缺失检查覆盖 4 个脚本；合成后端 rollback、原生脚本与测试轨迹导出、TUI/Web 静态/实时回放通过。修正异版本可读库先备份再校验，去除旧前缀证据。修正富消息热冷 ID，直连 Pi 在确认原生投影后才发布身份：把过早的 Source 断言移到每一轮原生快照，同时核对逻辑 ID。相关集成 6 例 -race -count=6、最终富消息 -race -count=6 通过。main 新增 MCP 合并 b87ec58，按要求在首轮门槛后并入。
+
+第 4、5B、6 项：接下来 P7 删除旧配对位置、活动热图旧下限、旧过滤器迁移；项目重复条目的拒绝歧义保护保留，Pi 自有 fast 文件不改。第 2 阶段处理插件 ID 与协议别名。B 按状态机实际表格为四个重试定时器配对，不能改变债务、终结、结算或退出语义；核对必要文档。
+
 阶段 1 定点授权（优先于先改规则）：首个独立提交仅修 TestMultiBackendCancelledIndexRead。先在未改的 main 上提高 -count，配合 -race 和不同并发度，确认失败断言及原因。若确为数据库取消与读取不同步，只改测试，确定地等待取消，保留三项行为断言，判断独立只读池下的覆盖并按需覆盖单连接回退。若为生产问题，不修，写入“待我决定”后停止。其余基线问题无修复授权。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。

@@ -40,9 +40,9 @@ func TestReviewDefaultRouteWire(t *testing.T) {
 	}
 }
 
-func TestReviewMixedSessionList(t *testing.T) {
+func TestReviewHandoffSessionList(t *testing.T) {
 	cfg := richJourneyConfig(t, "pi")
-	f, _ := legacyRecoveryDaemon(t, cfg)
+	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
@@ -58,11 +58,21 @@ func TestReviewMixedSessionList(t *testing.T) {
 	h := o.Session.Session
 	v := e.pick(h, cx, w.snapshot(h).Meta.SelectionVersion)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	e.submit(h, cx, "mixed-list", "native target input", v, "accepted")
-	w.until(h, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+	e.submit(h, cx, "list", "native target input", v, "accepted")
+	target := e.handoffTarget(t, id, "list")
+	w.until(target.Session, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+	require.That(t, len(w.snapshot(h).Meta.Dialogs) == 0, "target approval on source")
 	rows := discoveryList(w).Sessions
-	require.That(t, len(rows) == 1 && rows[0].LogicalID == id && rows[0].Session == h && rows[0].Status != "" && rows[0].Source == "mixed" && strings.Contains(rows[0].FirstMessage, "turn 01") && !strings.Contains(rows[0].FirstMessage, "Historical reference only;"), rows)
-	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, map[string]any{"logicalId": id, "force": true})
+	require.That(t, len(rows) == 2 && rows[0].LogicalID != rows[1].LogicalID, rows)
+	for _, row := range rows {
+		require.That(t, !strings.Contains(row.FirstMessage, "Historical reference only;"), row)
+		if row.LogicalID == id {
+			require.That(t, row.Session == "" && row.Status == "" && row.NativeID == o.Session.NativeID && row.Source == "pi" && strings.Contains(row.FirstMessage, "turn 01"), row)
+		} else {
+			require.That(t, row.LogicalID == target.LogicalID && row.Session == target.Session && row.Status != "" && row.Source == "cx", row)
+		}
+	}
+	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: target.LogicalID, DeleteAll: target.DeleteAll, Force: true})
 }
 
 func reviewTwoPi(t *testing.T) (daemon.Config, [2]string) {

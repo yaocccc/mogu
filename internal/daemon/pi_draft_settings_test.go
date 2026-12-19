@@ -15,7 +15,7 @@ import (
 func piProxyFixture(t *testing.T) edgeFixture {
 	t.Helper()
 	bin := fixtureScript(t, fakeProxyScript)
-	return edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+	return edgeBackendFixture(t, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
 }
 
 func piDraftParams(t *testing.T, e edgeFixture) proto.SessionNewParams {

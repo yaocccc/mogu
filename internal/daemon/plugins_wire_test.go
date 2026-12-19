@@ -37,7 +37,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	fs := newFakeScan()
 	fs.gate = make(chan struct{}) // plugin updates must not wait for a scan
 	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
-	e := edgeBackendFixture(t, false, func(cfg *daemon.Config) {
+	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Plugins = []string{"missing", "example"} // isolate startup failures
 		writeExamplePlugin(t, cfg.StateDir)
 	})

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
@@ -261,7 +260,7 @@ func TestPluginSessionContextFences(t *testing.T) {
 	require.That(t, side.Recorded != nil && side.Recorded.Categories["system"] > 0 && len(side.Recorded.Tools) == 0)
 	read(plugin.SnapshotContext, "unavailable", func() { h.state.ID = "other" })
 
-	for _, change := range []string{"file", "anonymous", "gap", "segmented", "no system"} {
+	for _, change := range []string{"file", "anonymous", "gap", "no system"} {
 		t.Run(change, func(t *testing.T) {
 			h, read := pluginContextFixture(t)
 			switch change {
@@ -271,10 +270,6 @@ func TestPluginSessionContextFences(t *testing.T) {
 				h.state.ID, h.snapshot.Meta.NativeID = "", ""
 			case "gap":
 				h.piHistoryGap = true
-			case "segmented":
-				h.timelineMembers = []catalog.Member{}
-				h.routes.displayKey, h.routes.displaySegment = driver.NativeKey{Kind: "pi", ID: h.state.ID}, "seg"
-				h.snapshot.Items = []view.Item{{Role: "user", SegmentID: "seg"}}
 			case "no system":
 				require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"type":"message","id":"u","message":{"role":"user","content":"text"}}]}`)))
 				h.snapshot.Items = h.state.Items

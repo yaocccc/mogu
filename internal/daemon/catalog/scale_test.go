@@ -149,9 +149,9 @@ func BenchmarkRootMembership(b *testing.B) {
 				INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden)
 				SELECT printf('%08d',i),'/project','/project',i,0,'visible',1 FROM n`, rows)
 			require.NoError(b, err)
-			_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance,source)
+			_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance)
 				SELECT logical_id,logical_id,'test',CASE WHEN created%?=0 THEN 'ns' ELSE 'root'||(created%?) END,
-				logical_id,'','instance'||(created%?),'discovery' FROM logical_sessions`, roots, roots, roots)
+				logical_id,'','instance'||(created%?) FROM logical_sessions`, roots, roots, roots)
 			require.NoError(b, err)
 			_, err = s.db.Exec(`INSERT INTO member_instances SELECT native_key,instance FROM native_sessions`)
 			require.NoError(b, err)

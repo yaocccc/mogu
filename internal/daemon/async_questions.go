@@ -88,7 +88,7 @@ func (h *handle) answerAsync(p *peer, id uint64, v proto.DialogResponse, index i
 		return
 	}
 	// Never deliver a response to another model, thread or newly started run.
-	if r.active == "" || r.selected != r.active || r.thinking != r.activeThinking || r.transition.Load() || r.sending != nil || len(r.queue) > 0 || r.checkpoint != nil || len(r.dialogs) > 0 {
+	if r.active == "" || r.selected != r.active || r.thinking != r.activeThinking || r.transition.Load() || r.sending != nil || len(r.queue) > 0 || len(r.dialogs) > 0 {
 		reply(logicalUnavailable("active_route_mismatch"))
 		return
 	}

@@ -16,10 +16,6 @@ func cloneRows(rows []driver.RouteModel) []driver.RouteModel {
 }
 func cloneInput(in driver.Input) driver.Input {
 	in.Images = slices.Clone(in.Images)
-	if in.PrefixStart != nil {
-		s := *in.PrefixStart
-		in.PrefixStart = &s
-	}
 	return in
 }
 func (f *Fake) RouteScope() string { return f.cfg.Namespace }

@@ -26,7 +26,7 @@ func recoverTestFences(t *testing.T, s *Store, m driver.Metadata, instance, kind
 	require.NoError(t, s.RecoverOperations(ctx))
 	ack, err := s.AcknowledgeOperation(ctx, "ack")
 	require.NoError(t, err)
-	// Include an old schema's create fence: it has no submit-tail semantics.
+	// Include a create fence: it has no submit-tail semantics.
 	_, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID)
 	require.NoError(t, err)
 	return l, ack
@@ -42,7 +42,7 @@ func requireTestFence(t *testing.T, s *Store, id string, want bool) {
 // Only an acknowledged submit fence can be discharged without a matching
 // turn. Unknown operations and create fences remain business barriers.
 func TestReconcileIdleTurnFences(t *testing.T) {
-	for _, mode := range []string{"single", "multi", "transfer"} {
+	for _, mode := range []string{"single", "wrong_key", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			s := testStore(t, "")
@@ -51,12 +51,12 @@ func TestReconcileIdleTurnFences(t *testing.T) {
 			l, ack := recoverTestFences(t, s, m, "cx", "", []testTurn{
 				{"ack", ""}, {"unknown", ""}, {"found", "found-turn"}, {"missing", "missing-turn"},
 			})
-			if mode == "multi" {
-				require.NoError(t, s.Claim(ctx, l.ID, "other", native("scope2", "other", m.CWD)))
+			if mode == "wrong_key" {
+				m.Key.ID = "other"
 			}
-			if mode == "transfer" {
-				_, err := s.db.Exec(`INSERT INTO transfers VALUES('x',?,'found',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(m.Key))
-				require.NoError(t, err)
+			if mode == "unavailable" {
+				m.CWD = "/elsewhere"
+				observe(t, s, "cx", m)
 			}
 			ops, err := s.TurnCandidates(ctx, l.ID)
 			require.That(t, err == nil && len(ops) == 3, ops, err)

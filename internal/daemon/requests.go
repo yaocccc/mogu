@@ -55,11 +55,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 			if len(h.subs) > 0 && h.display.registry != h.s.plugins.toolViews() {
 				h.publish()
 			}
-			if opts.MaxBytes == 0 && h.segmented() && !h.fullTimelineFits() {
-				ref(logicalUnavailable("history_too_large"))
-				return
-			}
-			if len(h.subs) == 0 { // publishing may have detached an oversized reader
+			if len(h.subs) == 0 {
 				h.display = toolProjection{registry: h.s.plugins.toolViews()}
 			}
 			snap := h.snapshot
@@ -69,11 +65,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 				w = h.subscribeWindow(&snap, opts)
 			} else if opts.ToolDisplay {
 				w = &transcriptWindow{toolDisplay: true}
-				snap.Items = h.projectFull(0, snap.Items)
-				if h.segmented() && !h.displayTimelineFits() {
-					ref(logicalUnavailable("history_too_large"))
-					return
-				}
+				snap.Items = h.projectFull(snap.Items)
 			}
 			h.subs[p] = w
 			p.reply(f.ID, snap, nil)

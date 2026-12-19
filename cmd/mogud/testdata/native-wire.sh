@@ -34,8 +34,8 @@ python3 - "$MOGU_STATE_DIR/sessions/index.sqlite" <<'PYSQL'
 import pathlib, sqlite3, sys
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
     assert db.execute('select count(*), count(distinct logical_id) from native_sessions').fetchone() == (6,6)
-    for table in ('segments','transfers','turn_targets'):
-        assert db.execute(f'select count(*) from {table}').fetchone() == (0,), table
+    tables = {r[0] for r in db.execute("select name from sqlite_schema where type='table'")}
+    assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
     assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone() == (4,)
 PYSQL
 printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" > "$MOGU_STATE_DIR/mogud.json"

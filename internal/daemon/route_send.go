@@ -23,19 +23,11 @@ import (
 type routeState struct {
 	first                                      string // first operation reserved while publishing a new destination
 	questions                                  []asyncQuestion
-	transferCleaning, cleanupFenced            bool
-	membership                                 atomic.Pointer[[]catalog.Member] // immutable snapshots for concurrent opens
+	cleanupFenced                              bool
 	transition                                 atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job
-	timelineLoading, timelineAgain             bool
-	checkHistoryFor                            *routeInput // resume only this not-yet-dispatched input after a fresh read
-	prefix                                     *sealedProjection
-	displayKey                                 driver.NativeKey
-	displaySegment                             string
 	stream                                     routeStream
-	historyGap                                 bool
-	timelineVersion                            uint64
-	activity                                   uint64                  // event fence for an in-progress live seal
+	activity                                   uint64                  // event fence for idle probes and handoff history reads
 	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
 	trustDir                                   trustDirectory
 	trustPending                               int // explicit approvals still in flight
@@ -49,7 +41,6 @@ type routeState struct {
 	piExit                                     *piExit // set together with piClosing
 	terminalDebt                               map[string]terminalWrite
 	terminalRetry                              <-chan time.Time
-	checkpoint                                 *checkpointBarrier
 	acceptedDebt                               *acceptedDebt
 	acceptedRetry                              <-chan time.Time
 	settle                                     *routeSettlement
@@ -81,7 +72,6 @@ type routeState struct {
 	turns                                      map[string][]catalog.Operation
 	earlyEnd                                   map[string]bool
 	unkeyedStarted                             bool
-	unverifiedTurn                             string // verification pause does not negate a genuine terminal event
 	queueBytes                                 int64
 }
 
@@ -99,7 +89,7 @@ type routeInput struct {
 	member      catalog.Member
 	route       proto.ModelRoute
 	v           proto.SubmitParams
-	publicInput string // original input before any handoff prefix
+	publicInput string // notification text excludes the history sent to a new destination
 	bytes       int64
 	piBackoff   time.Duration
 	reply       func(any, error)
@@ -183,9 +173,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return catalog.ErrUnresolved
 	case h.routes.bindingClosing():
 		return logicalUnavailable("binding_closing")
-	case h.routes.checkpoint != nil:
-		h.verifyCheckpoint(p, f)
-		return nil
 	case h.routes.compact != nil:
 		return driver.ErrBusy
 	case h.routes.legacySetting:
@@ -202,15 +189,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("unlocated_cwd")
 	}
 	var e error
-	transition := h.logicalTransition()
-	if transition {
-		if v.Intent != "next" {
-			return logicalUnavailable("active_route_mismatch")
-		}
-		j.member = h.routes.sending.member
-	} else {
-		j.member, e = h.routeMember(p)
-	}
+	j.member, e = h.routeMember(p)
 	if e != nil {
 		return e
 	}
@@ -218,7 +197,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	if e != nil {
 		return e
 	}
-	if !transition && j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil && !h.routeAdmissionBusy() || !h.canTransfer(j)) {
+	if j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil && !h.routeAdmissionBusy() || !h.canTransfer(j)) {
 		return logicalUnavailable("handoff_required")
 	}
 	if v.Speed != "" && (v.Intent != "next" || !slices.Contains(j.route.Speeds, v.Speed)) {
@@ -228,7 +207,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("unsupported_images")
 	}
 	inst, e := h.s.backends.Writer(j.member.Instance)
-	if e != nil && !transition {
+	if e != nil {
 		return e
 	}
 	if v.Intent != "next" {
@@ -339,7 +318,7 @@ func (h *handle) cancelRoute(id string) (any, error) {
 }
 func (h *handle) pumpRoute() {
 	r := &h.routes
-	if r.transferCleaning || r.cleanupFenced || r.checkpoint != nil || r.hasDebt() || r.settle != nil ||
+	if r.cleanupFenced || r.hasDebt() || r.settle != nil ||
 		r.closing != nil || r.paused || r.inFlight() || len(r.queue) == 0 || h.busy() {
 		return
 	}
@@ -356,22 +335,9 @@ func (h *handle) sendRoute(j *routeInput) {
 		return
 	}
 	if h.creation == nil {
-		ms, me := h.s.index.Members(h.s.ctx, h.logicalID)
 		m, e := h.s.index.CurrentMember(h.s.ctx, h.logicalID)
-		if e != nil || me != nil || m.Availability != "available" || len(ms) != 1 && (!h.segmented() || !h.sameColdMember(ms)) {
+		if e != nil || m.Availability != "available" {
 			h.routeNotWritten(j, "binding_changed")
-			return
-		}
-		if h.segmented() && h.routes.historyGap {
-			// A projection taken during an append can contain a temporary gap
-			// even after a correlated terminal event. It is neither evidence
-			// of an ownership change nor permission to send past the gap.
-			if j.v.Intent != "next" {
-				h.routeNotWritten(j, "history_unavailable")
-				return
-			}
-			h.routes.checkHistoryFor = j
-			h.reloadTransferTimeline()
 			return
 		}
 		// A draft may have acquired its permanent native ID since admission.
@@ -379,9 +345,6 @@ func (h *handle) sendRoute(j *routeInput) {
 	}
 	if r.BackendID != j.member.Instance {
 		h.startTransfer(j)
-		if h.routes.transition.Load() {
-			h.publish()
-		}
 		return
 	}
 	// Publish same-instance settings only at dispatch, after queueing. A

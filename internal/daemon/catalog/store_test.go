@@ -53,21 +53,19 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	e := native("one", "5", "relative/path")
 	members := []driver.Metadata{a, b, c, d, e}
 	l := observe(t, s, "inst", a)
-	require.That(t, l.CWD == "/work/repo" && l.RawCWD == a.CWD && l.HistorySeq == 0, l)
-	for _, m := range []driver.Metadata{b, c} {
-		require.NoError(t, s.Claim(ctx, l.ID, "inst", m))
-	}
+	require.That(t, l.CWD == "/work/repo" && l.RawCWD == a.CWD, l)
 	for _, m := range members {
 		observe(t, s, "inst", m)
 	}
 	before := listing(t, s, "", false)
-	require.That(t, len(before) == 3 && len(listing(t, s, "/work/repo", false)) == 1, before)
+	require.That(t, len(before) == 5 && len(listing(t, s, "/work/repo", false)) == 3, before)
 	dirs, err := s.Dirs(ctx)
 	require.That(t, err == nil && reflect.DeepEqual(dirs, []string{"", "/tree/repo", "/work/repo"}), dirs, err)
 	found, err := s.Members(ctx, l.ID)
-	require.That(t, err == nil && len(found) == 3, found, err)
-	other := observe(t, s, "inst", d)
-	err = s.Claim(ctx, other.ID, "alias", c)
+	require.That(t, err == nil && len(found) == 1 && found[0].Key == a.Key, found, err)
+	current, err := s.CurrentMember(ctx, l.ID)
+	require.That(t, err == nil && current == found[0], current, err)
+	_, err = s.BeginCreate(ctx, Intent{OperationID: "duplicate", Instance: "alias", Kind: c.Key.Kind, Namespace: c.Key.Namespace, CWD: c.CWD, Reserved: &c.Key})
 	require.That(t, errors.Is(err, ErrOwnership), err)
 	require.NoError(t, s.Rename(ctx, l.ID, "edited"))
 	require.NoError(t, s.Hide(ctx, l.ID, true))
@@ -80,7 +78,7 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	aliases, err := s.Aliases(ctx, a.Key)
 	require.That(t, err == nil && reflect.DeepEqual(aliases, []string{"alias", "inst"}), aliases, err)
 	hidden := listing(t, s, "", true)
-	require.That(t, len(hidden) == 1 && hidden[0].ID == l.ID && hidden[0].Name == "edited" && len(listing(t, s, "", false)) == 2, hidden)
+	require.That(t, len(hidden) == 1 && hidden[0].ID == l.ID && hidden[0].Name == "edited" && len(listing(t, s, "", false)) == 4, hidden)
 	require.NoError(t, s.Hide(ctx, l.ID, false))
 	after := listing(t, s, "", false)
 	for i, x := range before {
@@ -88,14 +86,9 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 		page, err := s.List(ctx, "", false, i, 1)
 		require.That(t, err == nil && len(page) == 1 && page[0].ID == x.ID, page, err)
 	}
-	// Database constraints, independent of the Go claim path.
-	for _, q := range []struct {
-		q    string
-		args []any
-	}{{`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) VALUES('wrong',?,2,?,'sealed')`, []any{other.ID, keyID(a.Key)}}, {`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) VALUES('extra',?,2,?,'open')`, []any{l.ID, keyID(b.Key)}}} {
-		_, err := s.db.Exec(q.q, q.args...)
-		require.That(t, err != nil, "invalid segment accepted")
-	}
+	// Independent of Go, a second native session cannot join this owner.
+	_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance) VALUES('new',?,'test','other','new','','inst')`, l.ID)
+	require.That(t, err != nil, "second native member accepted")
 }
 func TestMultiBackendStoreConcurrent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
@@ -135,7 +128,9 @@ func TestMultiBackendStoreCreateFence(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 	got := observe(t, s, "alias", m)
 	require.That(t, got.ID == "" && len(listing(t, s, "", false)) == 0, "provisional record leaked")
-	err = s.Claim(ctx, l.ID, "a", m)
+	competing := i
+	competing.OperationID = "competing"
+	_, err = s.BeginCreate(ctx, competing)
 	require.That(t, errors.Is(err, ErrPending), err)
 	require.NoError(t, s.Close())
 	s = testStore(t, path)
@@ -184,6 +179,9 @@ func TestMultiBackendStoreCreateFence(t *testing.T) {
 	i.OperationID = "reserved"
 	i.Reserved = &wrong.Key
 	i.LogicalID = l.ID
+	_, err = s.BeginCreate(ctx, i)
+	require.That(t, err != nil, "creation may not attach to an existing session")
+	i.LogicalID = ""
 	_, err = s.BeginCreate(ctx, i)
 	require.NoError(t, err)
 	got = observe(t, s, "alias", wrong)

@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 type Config struct {
@@ -71,7 +70,6 @@ type nativeSession struct {
 	provider, model, thinking string
 	reads                     int
 	records                   []driver.Record
-	receipts                  map[string]string // native turn -> accepted user entry
 	outcomes                  map[string]driver.TurnOutcome
 	writer                    *binding
 	idle                      *idleProof
@@ -362,21 +360,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		f.mu.Unlock()
 		return noWrite, driver.ErrClosed
 	}
-	if p := in.PrefixStart; p != nil {
-		by := make(map[string]driver.Record, len(b.s.records))
-		for _, r := range b.s.records {
-			if _, dup := by[r.ID]; dup {
-				f.mu.Unlock()
-				return noWrite, driver.ErrHistory
-			}
-			by[r.ID] = r
-		}
-		h, e := fakeSpan(by, b.s.leaf, driver.Span{})
-		if e != nil || b.uncertain || len(b.active)+len(b.approvals) > 0 || p.Fingerprint != h.Fingerprint || p.Through != h.Through {
-			f.mu.Unlock()
-			return noWrite, driver.ErrHistory
-		}
-	}
 	if err := b.validateRoute(in); err != nil {
 		f.mu.Unlock()
 		return noWrite, err
@@ -415,7 +398,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.s.records = append(b.s.records, driver.Record{ID: id, Parent: b.s.leaf, Role: "user", Text: in.Text})
 	b.s.leaf = id
 	b.active[turn] = true
-	maputil.Put(&b.s.receipts, turn, id)
 	f.counts.AcceptedTurns++
 	b.emit(driver.Event{Kind: driver.TurnStarted, TurnID: turn, ItemID: id})
 	f.mu.Unlock()

@@ -41,8 +41,8 @@ with sqlite3.connect(src.as_uri()+'?mode=ro', uri=True) as s,sqlite3.connect(dst
  s.backup(t); assert t.execute('pragma integrity_check').fetchone()==('ok',) and not t.execute('pragma foreign_key_check').fetchall()
  assert t.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(6,6)
  assert t.execute('select count(*) from logical_sessions where parent_logical_id is null').fetchone()==(6,)
- for table in ('segments','transfers','turn_targets'):
-  assert t.execute(f'select count(*) from {table}').fetchone()==(0,),table
+ tables = {r[0] for r in t.execute("select name from sqlite_schema where type='table'")}
+ assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
  assert t.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(4,)
 assert dst.stat().st_mode & 0o777 == 0o600
 PY
@@ -65,8 +65,20 @@ if sys.argv[2]=='future':
 else:
  with open(sys.argv[1],'r+b') as f:f.write(b'not a SQLite db!')
 PY
- before=$(sha256sum "$S/sessions/index.sqlite"); if [[ $damage == corrupt ]]; then reason='open logical index'; else reason='unsupported index (schema 999)'; fi
- refuses "$damage" "$reason"; [[ $(sha256sum "$S/sessions/index.sqlite") == "$before" ]]; mv "$S" "$R/$damage-state"
+ index="$S/sessions/index.sqlite"
+ before=$(sha256sum "$index")
+ if [[ $damage == corrupt ]]; then
+  refuses corrupt 'open logical index'
+ else
+  refuses future 'incompatible index schema 999'
+  grep -Fq 'backup saved' "$R/future.err"
+  backups=("$S"/sessions/backup-v999-*.sqlite)
+  [[ ${#backups[@]} == 1 && -f ${backups[0]} && ! -L ${backups[0]} ]]
+  [[ $(stat -c %a "${backups[0]}") == 600 ]]
+  cmp "$index" "${backups[0]}"
+ fi
+ [[ $(sha256sum "$index") == "$before" ]]
+ mv "$S" "$R/$damage-state"
 done
 # Keep native histories and index OUT of the old binary's scope; old readers cannot enforce its ownership.
 cp -a "$R/backup/pure-pi" "$R/revert-agent"; export PI_CODING_AGENT_DIR="$R/revert-agent" CODEX_HOME="$R/revert-codex"; mkdir "$CODEX_HOME" "$S"

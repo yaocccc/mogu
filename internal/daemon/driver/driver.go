@@ -67,9 +67,6 @@ type Record struct{ ID, Parent, Role, Text string }
 type History struct {
 	Records              []Record
 	Through, Fingerprint string
-	// Settings describes consecutive native model/thinking changes at
-	// the start of this span. They still contribute to the fingerprint.
-	Settings SettingsPrefix
 	// Native context may have discarded part of this prefix despite readable history.
 	Compacted bool
 }
@@ -103,8 +100,6 @@ type Input struct {
 	Speed                                                string
 	OperationID, Text, Model, Provider, Thinking, Intent string
 	Images                                               []Image
-	// PrefixStart is the authenticated pre-write anchor, not a lookup hint.
-	PrefixStart *Span
 }
 
 // Delivery is the strength of the adapter's evidence, not an instruction to

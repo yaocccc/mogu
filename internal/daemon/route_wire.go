@@ -210,7 +210,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 		_, _, err := c.reader.CreatedMetadata(p.ctx, c.rel, h.state.ID, c.cwd, h.selected)
 		return catalog.Member{Instance: c.instance}, err
 	}
-	if h.usesController() && h.routes.writer == nil && (h.routes.historyGap || !h.presentationWriterAvailable() || h.availability != "available") {
+	if h.usesController() && h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
 		return catalog.Member{}, logicalUnavailable("history_unavailable")
 	}
 	ms, e := h.s.index.Members(p.ctx, h.logicalID)
@@ -219,9 +219,6 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	}
 	if h.routes.transition.Load() {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
-	}
-	if len(ms) > 1 && h.segmented() && h.sameColdMember(ms) {
-		return h.s.index.CurrentMember(p.ctx, h.logicalID)
 	}
 	if len(ms) != 1 || ms[0].Availability != "available" {
 		return catalog.Member{}, logicalUnavailable("handoff_required")
@@ -341,8 +338,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	case h.routes.first != "" && f.Method != proto.MethodSessionModels:
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
-	case h.routes.bindingClosing() && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending),
-		h.routes.transferCleaning && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
+	case h.routes.bindingClosing() && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending):
 		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
 		return
 	case h.creation != nil && h.creation.creator != p:
@@ -409,10 +405,6 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			result, err = h.cancelRoute(v.OperationID)
 		}
 	case proto.MethodSessionResumePending:
-		if h.routes.checkpoint != nil {
-			h.verifyCheckpoint(p, f)
-			return
-		}
 		err = h.resumeQueue(tail)
 	case proto.MethodSessionAbort:
 		if err = h.checkStopTarget(f.ref); err != nil {
@@ -431,7 +423,6 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			h.abortRouteWriter(p, f)
 			return
 		}
-		h.routes.unverifiedTurn = ""
 		h.routes.paused = true
 		if pending {
 			err = logicalUnavailable("dispatch_pending")
@@ -498,15 +489,10 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 	case !validExecutionCWD(h.state.Cwd):
 		return nil, logicalUnavailable("unlocated_cwd")
 	}
-	var err error
 	if h.routes.transition.Load() {
-		if !h.logicalTransition() || h.routes.acceptedDebt != nil {
-			return nil, catalog.ErrUnresolved
-		}
-		err = h.s.index.CheckDelivery(p.ctx, h.logicalID)
-	} else {
-		_, err = h.routeMember(p)
+		return nil, catalog.ErrUnresolved
 	}
+	_, err := h.routeMember(p)
 	if err == nil {
 		_, err = findInRoutes(h.routes.catalog, v.RouteID, v.Thinking)
 	}
@@ -518,10 +504,6 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 		return nil, err
 	}
 	h.setSelection(row)
-	if h.timelineMembers != nil && !h.routes.historyGap && !h.routes.paused {
-		ms := slices.Clone(h.timelineMembers)
-		h.routes.membership.Store(&ms)
-	}
 	h.detachLegacyRouteReaders()
 	h.s.mu.Lock()
 	h.s.legacyBlocked[h.id] = true

@@ -42,31 +42,30 @@ func codexStreamSource() *captureRouteFake {
 	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 }
 
-// Only mixed and unverified switch backends, using the legacy segmented writer.
 // The native peer withholds assistant/tool deltas from thread/read until the
 // client answers its second request. A terminal-only implementation cannot pass.
 func TestMultiBackendCodexStreamWire(t *testing.T) {
-	for _, mode := range []string{"single", "mixed", "unverified"} {
+	for _, mode := range []string{"single", "handoff"} {
 		t.Run(mode, func(t *testing.T) {
-			mixed, unverified := mode != "single", mode == "unverified"
+			handoff := mode == "handoff"
 			cfg, cx, d := codexStreamConfig(t, "../../tests/fake_codex_app_server.py")
-			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"requests": []string{"input", "command"}, "streamWhilePending": true, "mismatchedStreamInput": unverified})
+			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"requests": []string{"input", "command"}, "streamWhilePending": true})
 			src := codexStreamSource()
 			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true, Approval: true, SetModel: true}}}
-			if mixed {
+			if handoff {
 				instances = append(instances, driver.Instance{ID: "source", Kind: "fake", Driver: src, Health: driver.Ready})
 			}
 			reg, e := driver.NewRegistry(instances...)
 			require.NoError(t, e)
 			cfg.Backends = reg
-			f, stop := legacyRecoveryDaemon(t, cfg)
+			f, stop := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			preview := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
 			from := routeIDFor(preview, "source", "")
 			route := routeIDFor(preview, "cx", "codex-fixture")
-			require.That(t, route != "" && (!mixed || from != ""), preview)
+			require.That(t, route != "" && (!handoff || from != ""), preview)
 			first := route
-			if mixed {
+			if handoff {
 				first = from
 			}
 			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": first})
@@ -75,7 +74,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			id := snap.Meta.LogicalID
 			version := snap.Meta.SelectionVersion
 			var op proto.OperationStatus
-			if mixed {
+			if handoff {
 				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from, ExpectedSelectionVersion: &version, Intent: "next"}, &op)
 				b := <-src.opened
 				require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
@@ -85,11 +84,29 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				version = p.SelectionVersion
 			}
 			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: "on cx", RouteID: route, ExpectedSelectionVersion: &version, Intent: "next"}
-			if !mixed {
+			if !handoff {
 				input.Images = []view.Image{{Data: journeyPNG, MimeType: "image/png"}}
 			}
 			w.call("session.submit", input, &op)
 			require.That(t, op.State == "accepted", op)
+			if handoff {
+				require.That(t, op.LogicalID == id && op.TargetLogicalID != "" && op.TargetLogicalID != id && len(w.snapshot(h).Meta.Dialogs) == 0, op)
+				// follow consumes patches from a single subscription. Keep the
+				// source reader attached separately to check approval isolation.
+				source, sourceSession := w, h
+				w = recoveryPeer(t, f)
+				id = op.TargetLogicalID
+				w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
+				h = o.Session.Session
+				snap = w.snapshot(h)
+				require.That(t, snap.Meta.Source == "cx" && len(source.snapshot(sourceSession).Meta.Dialogs) == 0, snap.Meta)
+			}
+			userInput := func(text string) bool {
+				if !handoff {
+					return text == input.Text
+				}
+				return strings.HasPrefix(text, "# Conversation Handoff") && strings.Contains(text, "source question") && strings.Contains(text, "source answer") && strings.HasSuffix(text, input.Text)
+			}
 			has := func(role, body string) bool {
 				return slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == role && i.Text == body })
 			}
@@ -99,14 +116,12 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 					data := string(ev.Data)
 					require.That(t, !strings.Contains(data, "UNATTRIBUTED_STREAM_SENTINEL") && !strings.Contains(data, "Historical reference only;") &&
 						!strings.Contains(data, "PRIVATE_REASONING_SENTINEL"), "unsafe native content on WS", ev.Event)
-					require.That(t, !unverified || !strings.Contains(data, "UNVERIFIED_INPUT_SENTINEL") && !strings.Contains(data, "provisional answer") &&
-						!strings.Contains(data, "progress output"), "unverified segment leaked native presentation", ev.Event)
 				}
 				follow(t, w, &snap)
 			}
-			waitFor(t, 6*time.Second, "first dialog and authenticated segment", func() bool {
+			waitFor(t, 6*time.Second, "first dialog and native input", func() bool {
 				tick()
-				return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "input" && (has("user", "on cx") || unverified && has("history_gap", "handoff_unverified"))
+				return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "input" && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && userInput(i.Text) })
 			})
 			reads := src.Counts().HistoryReads
 			resp := func(v *string, confirm *bool) {
@@ -115,20 +130,12 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			}
 			value := "continue"
 			resp(&value, nil)
-			if unverified {
-				waitFor(t, 5*time.Second, "command with withheld projection", func() bool { tick(); return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "confirm" })
-				yes := true
-				resp(nil, &yes)
-				waitFor(t, 5*time.Second, "terminal not a readback proof", func() bool { tick(); return op.State == "completed" && has("history_gap", "handoff_unverified") })
-				require.That(t, snap.Meta.Model.ID == "" && snap.Meta.Stats.ContextTokens == nil, "unverified segment supplied model/usage")
-				return
-			}
 			waitFor(t, 6*time.Second, "typed patch before native terminal", func() bool {
 				tick()
 				return has("assistant", "provisional answer") && has("assistant", "ephemeral progress") && has("tool", "progress output") && snap.Meta.Stats.ContextTokens != nil && *snap.Meta.Stats.ContextTokens == 321 && snap.Meta.Stats.ContextWindow == 8192 && snap.Meta.Model.ID == "codex-fixture-mini" && len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "confirm"
 			})
 			if op.State != "accepted" || src.Counts().HistoryReads != reads {
-				t.Fatal("stream required terminal or reread sealed source", op, reads, src.Counts())
+				t.Fatal("stream required terminal or reread source", op, reads, src.Counts())
 			}
 			checkContext := func(stats view.Stats) {
 				t.Helper()
@@ -140,8 +147,8 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			require.That(t, work.Active && work.Present && work.Turn == 1 && !work.Started.IsZero() && work.Input == 298 && work.Output == 23, "missing live native usage", work)
 			var userID string
 			for _, it := range snap.Items {
-				if it.Role == "user" && it.Text == input.Text {
-					require.That(t, userID == "" && (mixed || reflect.DeepEqual(it.Images, input.Images)), "duplicate user message or lost live attachment")
+				if it.Role == "user" && userInput(it.Text) {
+					require.That(t, userID == "" && reflect.DeepEqual(it.Images, input.Images), "duplicate user message or lost live attachment")
 					userID = it.ID
 				}
 			}
@@ -149,7 +156,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			for _, it := range snap.Items {
 				if it.Role == "tool" && it.Text == "progress output" {
 					liveID = it.ID
-					require.That(t, it.ToolName == "bash" && it.Running && strings.Contains(string(it.Arguments), "fixture action") && (!mixed || it.Source == "cx" && it.SegmentID != ""), it)
+					require.That(t, it.ToolName == "bash" && it.Running && strings.Contains(string(it.Arguments), "fixture action") && snap.Meta.Source == "cx", it)
 				}
 			}
 			yes := true
@@ -160,8 +167,8 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			})
 			require.That(t, !has("assistant", "ephemeral progress"), "unpersisted progress became settled history")
 			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.ID == liveID && i.HasResult && !i.Running }), "native tool identity changed on settlement")
-			require.That(t, mixed || slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && reflect.DeepEqual(i.Images, input.Images) }), "missing native attachment")
-			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && i.ID == userID && i.Text == input.Text }), "user item changed identity")
+			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && reflect.DeepEqual(i.Images, input.Images) }), "missing native attachment")
+			require.That(t, slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && i.ID == userID && userInput(i.Text) }), "user item changed identity")
 			settled := snap.Meta.Working
 			require.That(t, !settled.Active && settled.Ended.After(work.Started) && settled.Output == work.Output, "missing settled metrics", settled)
 			checkContext(snap.Meta.Stats)
@@ -181,7 +188,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				t.Fatalf("patch replay differs from fresh subscription: %s / %s", stringify(final), stringify(fresh.Items))
 			}
 			stop()
-			f, _ = legacyRecoveryDaemon(t, cfg)
+			f, _ = recoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)
 			w.call("session.open", map[string]string{"logicalId": id}, &o)
 			cold := w.snapshot(o.Session.Session)
