@@ -5,6 +5,7 @@ package daemon_test
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -21,7 +22,7 @@ func (p *parityRun) queues() {
 	p.hold()
 	steer, err := p.submit("steer", "steer", "native interruption")
 	require.That(p.t, err == nil && steer.State == "accepted", err, steer)
-	p.submit("followUp", "followUp", "native follow-up")
+	followUp, followErr := p.submit("followUp", "followUp", "native follow-up")
 	p.submit("later", "next", "daemon next")
 
 	// The fixture emits queue_update and any approval before the prompt ACK.
@@ -51,6 +52,24 @@ func (p *parityRun) queues() {
 	p.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}, nil)
 	p.emit(`{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
+
+	// The run and its inputs settle in separate writes. Probe admitted inputs
+	// without recording intermediate replies or prescribing the outcome.
+	waitTerminal := func(id string) {
+		waitFor(p.t, 5*time.Second, id+" terminal", func() bool {
+			op := callResult[proto.OperationStatus](p.w, proto.MethodOperationsGet, proto.OperationRef{OperationID: id})
+			if op.State == "completed" || op.State == "failed" {
+				return true
+			}
+			require.That(p.t, op.State == "accepted" && op.Reason == "", id, op)
+			return false
+		})
+	}
+	waitTerminal("steer")
+	if followErr == nil && followUp.State == "accepted" {
+		waitTerminal("followUp")
+	}
+
 	// A withdrawn input, an input settled with the run and an unregistered
 	// operation have different public outcomes. Query all of them unconditionally.
 	for _, id := range []string{"steer", "followUp"} {
