@@ -14,7 +14,7 @@ import (
 )
 
 type runState struct {
-	Model                     driver.Model
+	Model                     view.ModelInfo
 	ThinkingLevel             string
 	IsStreaming, IsCompacting *bool
 	PendingMessageCount       *int
@@ -187,5 +187,19 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if actual.Model.ID != in.Model || actual.Model.Provider != in.Provider || in.Thinking != "" && actual.ThinkingLevel != in.Thinking {
 		return errors.New("Pi effective settings differ from requested route")
 	}
-	return actual.canDispatch(in)
+	if err := actual.canDispatch(in); err != nil {
+		return err
+	}
+	// Sequence the readback before the prompt, not after its (possibly
+	// turn-long) acknowledgement. Only the pump assigns event numbers.
+	select {
+	case b.settings <- actual.display():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.done:
+		return driver.ErrClosed
+	case <-b.joined:
+		return driver.ErrClosed
+	}
 }

@@ -49,6 +49,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 		h.state.Items = h.state.Items[:n:n]
 	}
 	h.routes.live = routeLive{}
+	h.routes.live.update(w.InitialState())
 	h.routes.questions = nil
 	// Do not display the outgoing writer's actual model or context usage as
 	// evidence about the replacement. Selection is carried separately.

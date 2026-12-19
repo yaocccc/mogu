@@ -28,10 +28,15 @@ type binding struct {
 	history func(context.Context, string) (driver.History, error)
 	dialogs dialogSet
 	ended   chan driver.Event
+
+	initial  *driver.StateUpdate
+	settings chan *driver.StateUpdate
+	refresh  func(context.Context, *stateRead, view.Stats) driver.StateUpdate
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
 	b := &binding{c: c, src: src, verify: verify, events: make(chan driver.Event, 16), done: make(chan struct{}), joined: make(chan struct{}), ended: make(chan driver.Event, 16)}
+	b.settings = make(chan *driver.StateUpdate)
 	return b
 }
 func (b *binding) Source() driver.Source       { return b.src }
@@ -240,11 +245,49 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	proven := make(chan driver.Event, 1)
 	joined := make(chan struct{})
 	go func() { defer close(joined); b.proveLeaves(ctx, probes, proven) }()
-	defer func() { cancel(); <-joined }()
+	var stats view.Stats
+	if b.initial != nil && b.initial.Stats != nil {
+		stats = *b.initial.Stats
+	}
+	var reading *stateRead
+	var refreshed chan driver.StateUpdate
+	defer func() {
+		cancel()
+		<-joined
+		if refreshed != nil {
+			<-refreshed
+		}
+	}()
 	for {
+		if b.refresh != nil && refreshed == nil && events.request != nil {
+			reading = events.request
+			refreshed = make(chan driver.StateUpdate, 1)
+			go func() { refreshed <- b.refresh(ctx, reading, stats) }()
+		}
 		select {
 		case <-b.done:
 			return
+		case settings := <-b.settings:
+			if !emit(driver.Event{Kind: driver.StateUpdated, State: settings}) {
+				return
+			}
+		case update := <-refreshed:
+			refreshed = nil
+			if reading != events.request {
+				continue
+			}
+			events.request = nil
+			if reading.queue != events.queue {
+				update.Queue = nil
+			} else if update.Queue != nil {
+				events.queue = update.Queue
+			}
+			if update.Stats != nil {
+				stats = *update.Stats
+			}
+			if (update.Stats != nil || update.Queue != nil) && !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
+				return
+			}
 		case ev := <-proven:
 			if !events.active && ev.TurnID == events.displayTurn() && !emit(ev) {
 				return
@@ -286,6 +329,8 @@ type runEvents struct {
 	live           liveRun
 	pumping        bool
 	stagedBytes    int
+	request        *stateRead
+	queue          *driver.QueueSnapshot
 }
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
@@ -301,7 +346,7 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 	}
 	e, ok := run.translate(raw.Data)
 	if ok && !run.pumping {
-		// initialState budgets the input and legacy text. Include cumulative
+		// Budget input and legacy text across both startup reads. Include cumulative
 		// frames too: even tiny deltas can retain many projected rows.
 		run.stagedBytes += len(raw.Data) + len(e.Text)
 		if e.Live != nil {
@@ -342,6 +387,12 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	if !ok {
 		return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
 	}
+	if native.InvalidateStats {
+		run.request = nil
+	}
+	if native.RequestStats || native.Settled {
+		run.request = &stateRead{full: native.Settled, queue: run.queue}
+	}
 	e := driver.Event{TurnID: envelope.TurnID, ItemID: envelope.ItemID, State: &driver.StateUpdate{}}
 	switch envelope.Type {
 	// Several model turns can belong to one unkeyed run. Display IDs must
@@ -374,6 +425,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		}
 		e.Kind = driver.StateUpdated
 		e.State.Queue = &driver.QueueSnapshot{Steering: record.Decoded.Steering, FollowUp: record.Decoded.FollowUp}
+		run.queue = e.State.Queue
 	case "compaction_start", "compaction_end":
 		e.Kind = driver.StateUpdated
 		e.State.Compacting = new(envelope.Type == "compaction_start")

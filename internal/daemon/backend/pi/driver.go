@@ -194,7 +194,9 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var events runEvents
-	data, initial, err := initialState(q, c, &events)
+	data, initial, err := startupRead(q, c, &events, nil, func(ctx context.Context) (json.RawMessage, error) {
+		return pirpc.State(ctx, c)
+	})
 	if err != nil {
 		return fail(err)
 	}
@@ -259,6 +261,24 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
+	// Identity-only responses have no model display state to enrich.
+	var actual runState
+	if json.Unmarshal(data, &actual) == nil && actual.Model.ID != "" && actual.Model.Provider != "" {
+		b.initial = actual.display()
+		b.refresh = live.refreshState
+		var raw json.RawMessage
+		raw, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
+			// Statistics are optional; failure to read them is not a failed binding.
+			ctx, cancel := context.WithTimeout(ctx, statsTimeout)
+			defer cancel()
+			data, _ := pirpc.Stats(ctx, c)
+			return data, nil
+		})
+		if err != nil {
+			return fail(err)
+		}
+		b.initial.Stats = fullStats(raw)
+	}
 	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
 	b.history = live.ReadLiveHistory
 	if _, loaded := d.active.LoadOrStore(key, live); loaded {
@@ -268,7 +288,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	return live, nil
 }
 
-// A subprocess may publish events before answering get_state. Drain that
+// A subprocess may publish events before either startup reply. Drain that
 // stream concurrently or a full pipe could prevent the identity reply itself.
 // Before identity is authenticated nothing can leave this adapter. If that
 // bounded staging area fills, fail the startup instead of dropping events.
@@ -277,7 +297,7 @@ type stagedEvent struct {
 	received time.Time
 }
 
-func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.RawMessage, []stagedEvent, error) {
+func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged []stagedEvent, read func(context.Context) (json.RawMessage, error)) (json.RawMessage, []stagedEvent, error) {
 	q, cancel := context.WithCancel(ctx)
 	type result struct {
 		data json.RawMessage
@@ -287,12 +307,10 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 	joined := make(chan struct{})
 	go func() {
 		defer close(joined)
-		data, err := pirpc.State(q, c)
+		data, err := read(q)
 		ready <- result{data, err}
 	}()
 	defer func() { cancel(); <-joined }()
-	var staged []stagedEvent
-	var size int
 	for {
 		select {
 		case <-q.Done():
@@ -310,8 +328,7 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 			if !ok {
 				continue
 			}
-			size += len(raw.Data) + len(e.Text)
-			if len(staged) >= 256 || size > 1<<20 {
+			if len(staged) >= 256 {
 				return nil, nil, errors.New("Pi startup event buffer exhausted")
 			}
 			staged = append(staged, stagedEvent{e, time.Now()})

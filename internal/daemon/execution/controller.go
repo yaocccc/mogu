@@ -206,6 +206,16 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	defer s.ops.Done()
 	return r.Answer(ctx, a)
 }
+
+// InitialState is an immutable display snapshot captured by Open. It never
+// waits for backend I/O and belongs only to this writer generation.
+func (s *Session) InitialState() *driver.StateUpdate {
+	if b, ok := s.binding.(interface{ InitialState() *driver.StateUpdate }); ok {
+		return b.InitialState()
+	}
+	return nil
+}
+
 func (s *Session) Source() driver.Source       { return s.source }
 func (s *Session) Events() <-chan driver.Event { return s.events }
 
