@@ -125,7 +125,8 @@ func (h *handle) readRouteThrough(through string) {
 		h.post(func() {
 			h.routes.reading = false
 			current := h.piRoutePending == pending
-			if current && h.routes.writer == w && h.routes.tail == after && e == nil && data.History.Through == through {
+			if current && h.routes.writer == w && h.routes.releasing != w && !h.routes.transition.Load() &&
+				h.routes.epoch == w.Source().Epoch && h.routes.tail == after && e == nil && data.History.Through == through {
 				records := data.History.Records
 				publicTip := len(records) > 0 && records[len(records)-1].ID == through
 				// Pi can persist an extension or checkpoint after the reply.
@@ -163,7 +164,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		items = append(items, v)
 	}
 	h.routes.stableN = len(items)
-	if !rich {
+	if !rich && h.routes.live.frame == nil {
 		for _, item := range h.state.Items[n:] {
 			if !confirmed[item.ID] {
 				items = append(items, item)
@@ -179,7 +180,13 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	}
 	h.state.Items = items
 	h.state.MessageCount += data.MessageCount
-	if rich {
+	s := &h.routes.stream
+	if s.live != nil && s.through != "" && s.through == h.routes.tail {
+		s.live.frame = nil
+		h.routes.live.frame = nil
+	} else if h.routes.live.frame != nil {
+		h.replaceLiveTail(false)
+	} else if rich {
 		h.replayDisplay()
 	}
 	h.publish()

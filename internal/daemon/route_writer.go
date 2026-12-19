@@ -44,6 +44,11 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
 	h.routes.stream = routeStream{}
+	if h.routes.live.frame != nil {
+		n := h.routes.stableN
+		h.state.Items = h.state.Items[:n:n]
+	}
+	h.routes.live = routeLive{}
 	h.routes.questions = nil
 	// Do not display the outgoing writer's actual model or context usage as
 	// evidence about the replacement. Selection is carried separately.
@@ -63,8 +68,14 @@ func (h *handle) watchRoute(w *execution.Session) {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
-					if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() {
+					changed := (ev.Text != "" || ev.Kind == driver.NameUpdated) && ev.Text != h.state.Name && !h.routes.aliased.Load()
+					if changed {
 						h.state.Name = ev.Text
+					}
+					if ev.State != nil {
+						h.displayUpdate(w, ev)
+					}
+					if changed {
 						h.publish()
 						h.s.broadcast(proto.EventSessionsChanged, struct{}{})
 					}
@@ -74,12 +85,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if n := h.routes.notice; n != nil {
 					n.observe(ev)
 				}
-				if ev.Display != nil {
-					h.displayUpdate(w, ev)
-					return
-				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic {
 					h.observePiRouteHistory(ev)
+				}
+				display := ev.Live != nil || ev.State != nil || ev.Display != nil
+				if display && ev.Kind != driver.TurnStarted {
+					h.displayUpdate(w, ev)
 				}
 				switch ev.Kind {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
@@ -88,6 +99,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 					if ev.TurnID == "" && ev.Source.Key.Kind == "pi" &&
 						(h.routes.sending != nil || len(h.routes.turns[""]) > 0 || h.routes.acceptedFor(w, "")) {
 						h.routes.unkeyedStarted = true
+					}
+					if display {
+						h.displayUpdate(w, ev)
 					}
 				case driver.TurnEnded:
 					h.finishDisplay(ev)
@@ -111,7 +125,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.finishDisplay(ev)
 					h.readRouteThrough(ev.ItemID)
 				case driver.MessageUpdated:
-					if h.routes.transition.Load() {
+					if ev.Display != nil || ev.Live != nil || h.routes.transition.Load() {
 						return
 					}
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {

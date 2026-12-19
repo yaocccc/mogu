@@ -27,6 +27,7 @@ type routeState struct {
 	transition                                 atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job
 	stream                                     routeStream
+	live                                       routeLive
 	activity                                   uint64                  // event fence for idle probes and handoff history reads
 	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
 	trustDir                                   trustDirectory
@@ -320,6 +321,12 @@ func (h *handle) pumpRoute() {
 }
 func (h *handle) sendRoute(j *routeInput) {
 	clear(h.routes.earlyEnd) // early evidence belongs only to this in-flight send
+	// A rejected send can leave a start without an end. Its buffered
+	// display must not borrow the next unkeyed ACK. Keep settled frames
+	// for their history handoff, and active ones when steering.
+	if s := &h.routes.stream; s.live != nil && !s.ended && len(h.routes.turns) == 0 {
+		*s = routeStream{}
+	}
 	h.routes.sending = j
 	h.touch()
 	h.publish()

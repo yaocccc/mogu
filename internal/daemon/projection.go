@@ -167,10 +167,14 @@ func titleOf(s *session.State) string {
 	if strings.TrimSpace(s.Name) != "" {
 		return s.Name
 	}
+	return defaultTitle(session.DisplayName(*s))
+}
+
+func defaultTitle(text string) string {
 	var chars [100]rune
 	n := 0
 	space := false
-	for _, r := range session.DisplayName(*s) {
+	for _, r := range text {
 		if unicode.IsSpace(r) {
 			space = n > 0
 			continue
@@ -223,6 +227,14 @@ func (h *handle) meta() proto.SessionMeta {
 		Working: h.working.View(), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
 		Git: h.git, // replaced on change, never mutated
+	}
+	h.routes.live.project(&m)
+	if f := h.routes.live.frame; f != nil && f.Title != "" && strings.TrimSpace(s.Name) == "" {
+		prefix := *s
+		prefix.Items = s.Items[:h.routes.stableN]
+		if session.DisplayName(prefix) == "" {
+			m.Title = defaultTitle(f.Title)
+		}
 	}
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
