@@ -116,6 +116,8 @@
 
 第 2–6 项起点：按结构体内非空非注释字段行计，handle 67、routeState 62（非调查文档所说 72）；git grep -i -o legacy -- '*.go' ':!*_test.go' 共 354 次、327 行（区分大小写 285 次）。先核 I15 写者退出窗口与混合夹具替代覆盖，再并行按包删 P1/P2、重置 schema；最后 P7、A/B 和文档复核。新会话已有 native_dispatch、operations、tail_fences 和创建意图等独立账本，不移除任何含回执的记录。版本不符先做一致备份，无法证明可由原生历史重建（包括任何回执或仅存索引的用户数据）一律明确拒启，不迁移；保留原生发现和冷读。
 
+I15 先红（84a9bf5，未改生产）：`internal/daemon/route_receipt_late_test.go` 扩展原生一对一夹具。在 `withLogicalMutation` 空闲探测回投前执行跨实例 `Redirect` 和目标 `sendRoute`，原生已接受、回执尚未回投就中断写者。沙箱内 `GOMAXPROCS=2 go test -race ./internal/daemon -run '^TestCodexReceiptAfterWriterExit$/^handoff_during_mutation$' -count=3` 失败 3/3：应落 `unknown/writer_closed`，实为 `send_attempting`、`sql: no rows in result set`。`interruptRouteOperations` 因变更标志跳过迟到回执处理并调用 `FailTransfer`，但首发只登记了 `native_dispatch`。临时仅将探测回投提至中断前，同命令通过 3/3（来源及目标、迟到回执结算、原生仅发一次）；恢复窗口后复现上述失败。该组其余 7 例 `-race -count=1` 通过。待移除两个误判后重跑；此为受控 actor 时序，不是端到端概率复现。
+
 阶段 1 定点授权（优先于先改规则）：首个独立提交仅修 TestMultiBackendCancelledIndexRead。先在未改的 main 上提高 -count，配合 -race 和不同并发度，确认失败断言及原因。若确为数据库取消与读取不同步，只改测试，确定地等待取消，保留三项行为断言，判断独立只读池下的覆盖并按需覆盖单连接回退。若为生产问题，不修，写入“待我决定”后停止。其余基线问题无修复授权。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
