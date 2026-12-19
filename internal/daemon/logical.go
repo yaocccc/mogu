@@ -579,6 +579,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			h.routes.stableN = len(span.Items)
 			h.routes.tail = span.History.Through
 			h.routeContext = span.RouteContext
+			h.state.Stats = span.Stats
 			s.contexts.restore(&h.state.Stats, ms[0].Key, span.History.Fingerprint)
 			h.state.MessageCount = span.MessageCount
 			h.state.ID = ms[0].Key.ID
