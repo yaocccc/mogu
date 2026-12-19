@@ -19,7 +19,7 @@ type piLocator interface {
 	ProbeMetadata(context.Context, driver.NativeKey) error
 }
 
-func (s *Server) legacyInstance() (driver.Instance, piLocator, bool) {
+func (s *Server) primaryPiInstance() (driver.Instance, piLocator, bool) {
 	for _, i := range s.backends.Instances() {
 		l, ok := i.Driver.(piLocator)
 		if i.Kind == "pi" && ok && l.DiscoveryNamespace() == filepath.Join(s.cfg.AgentDir, "sessions") {
@@ -42,9 +42,9 @@ func logicalUnavailable(reason string) error {
 func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (catalog.Logical, catalog.Member, error) {
 	var v catalog.Logical
 	var m catalog.Member
-	i, l, ok := s.legacyInstance()
+	i, l, ok := s.primaryPiInstance()
 	if !ok {
-		return v, m, logicalUnavailable("not_legacy_pi")
+		return v, m, logicalUnavailable("not_primary_pi")
 	}
 	path, err := s.sessionPath(file, false)
 	if err != nil {
@@ -115,10 +115,10 @@ func (h *handle) matchesPiFile(key driver.NativeKey) bool {
 	return h.state.ID == key.ID && h.selected != nil && pi.InodeTag(h.selected) == tag
 }
 
-// legacyPath returns a candidate only for the configured Pi store. The open
+// primaryPiPath returns a candidate only for the configured Pi store. The open
 // and mutation paths revalidate it under the existing Pi ownership checks.
-func (s *Server) legacyPath(m catalog.Member) string {
-	i, l, ok := s.legacyInstance()
+func (s *Server) primaryPiPath(m catalog.Member) string {
+	i, l, ok := s.primaryPiInstance()
 	if !ok || i.ID != m.Instance || m.Key.Kind != "pi" || m.Key.Namespace != l.DiscoveryNamespace() {
 		return ""
 	}
@@ -129,7 +129,7 @@ func (s *Server) legacyPath(m catalog.Member) string {
 	return filepath.Join(m.Key.Namespace, rel)
 }
 func (s *Server) hasPiAlias(v catalog.Logical, ms []catalog.Member) bool {
-	return len(ms) == 1 && !v.Hidden && s.legacyPath(ms[0]) != ""
+	return len(ms) == 1 && !v.Hidden && s.primaryPiPath(ms[0]) != ""
 }
 func (s *Server) legacyVisible(v catalog.Logical, ms []catalog.Member) bool {
 	return s.legacyVisibleContext(s.ctx, v, ms)

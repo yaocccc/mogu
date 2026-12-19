@@ -46,7 +46,7 @@ func (h *handle) compatRequest(p *peer, f sessionCall) {
 			if !ok {
 				return
 			}
-			if len(pure) == 1 && h.s.legacyPath(pure[0]) == h.file {
+			if len(pure) == 1 && h.s.primaryPiPath(pure[0]) == h.file {
 				if f.Method == proto.MethodSessionSubscribe {
 					h.request(p, f)
 					return
@@ -76,7 +76,7 @@ func (h *handle) legacyRestricted() bool {
 		return h.routes.selected != ""
 	}
 	ms, e := h.s.index.Members(h.s.ctx, h.logicalID)
-	return e != nil || len(ms) != 1 || h.s.legacyPath(ms[0]) == "" || !h.s.index.CompatiblePi(h.s.ctx, h.logicalID, ms[0].Key)
+	return e != nil || len(ms) != 1 || h.s.primaryPiPath(ms[0]) == "" || !h.s.index.CompatiblePi(h.s.ctx, h.logicalID, ms[0].Key)
 }
 func (h *handle) updateLegacyView() {
 	blocked := h.legacyRestricted()
@@ -99,7 +99,7 @@ type piObservation struct {
 }
 
 func (h *handle) actualPiRoute(provider, model string) string {
-	i, _, ok := h.s.legacyInstance()
+	i, _, ok := h.s.primaryPiInstance()
 	if !ok {
 		return ""
 	}

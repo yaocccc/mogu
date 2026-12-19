@@ -61,7 +61,7 @@ func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
 	logical := p.logical.Load()
 	legacy := false
 	if !logical {
-		_, _, legacy = s.legacyInstance()
+		_, _, legacy = s.primaryPiInstance()
 	}
 	if f.Method == proto.MethodSessionsDirs {
 		if !logical && !legacy {
@@ -300,7 +300,7 @@ func (s *Server) piMutationTarget(ctx context.Context, file, expected string, sc
 		if err != nil {
 			return piMutationTarget{}, err
 		}
-		if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.legacyPath(ms[0]) != file {
+		if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryPiPath(ms[0]) != file {
 			return piMutationTarget{}, logicalUnavailable("unverified_identity")
 		}
 		if err := s.index.CheckPiMutation(ctx, row.ID, member.Key); err != nil {

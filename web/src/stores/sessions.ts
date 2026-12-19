@@ -1392,7 +1392,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
   return e.code === Codes.Unavailable && (knownReason || [
     'binding_closing','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
-    'history_unavailable','history_checkpoint_unverified','negotiation_required','not_legacy_pi','unverified_identity','cwd_changed',
+    'history_unavailable','history_checkpoint_unverified','negotiation_required','not_primary_pi','unverified_identity','cwd_changed',
   ].includes(e.reason))
 }
 

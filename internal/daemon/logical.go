@@ -137,7 +137,7 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				break
 			}
 			if len(ms) == 1 && ms[0].Key.Kind == "pi" {
-				if file := s.legacyPath(ms[0]); file != "" && !row.Hidden {
+				if file := s.primaryPiPath(ms[0]); file != "" && !row.Hidden {
 					// A logical delete is never a forced file-only mutation.
 					v.File, v.LogicalID, v.Force = file, row.ID, false
 					s.mutate(p, f.ID, v)
@@ -357,7 +357,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			// A missing file's old path could now identify another session.
 			// Have clients delete the indexed owner by logical ID instead.
 			if ms[0].Availability != "missing" {
-				a.File = s.legacyPath(ms[0])
+				a.File = s.primaryPiPath(ms[0])
 			}
 			a.NativeDelete = a.File == "" && s.nativePiOwner(ms[0])
 		}
@@ -498,7 +498,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	source, availability := s.describe(ms)
 	var file string
 	if availability == "available" {
-		file = s.legacyPath(ms[0])
+		file = s.primaryPiPath(ms[0])
 	}
 	if !p.logical.Load() && (file == "" || !s.legacyVisible(row, ms)) {
 		return logicalUnavailable("logical_session_required")

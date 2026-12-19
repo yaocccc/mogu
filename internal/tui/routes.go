@@ -223,7 +223,7 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 		} // A legacy provider/model pair cannot authenticate an instance.
 		if id == "" {
 			// A partial preview can contain only a different instance.
-			// Current is a legacy Pi hint, not authority to replace a default.
+			// Current is a primary Pi hint, not authority to replace a default.
 			if pv := m.previews[t.cwd]; pv != nil {
 				id = pv.DefaultRoute
 			}
@@ -509,7 +509,7 @@ func inputRejectedBeforeWrite(e *proto.Error) bool {
 	if e.Code == proto.CodeUnavailable {
 		switch e.Reason {
 		case "history_checkpoint_unverified", "logical_session_required", "negotiation_required",
-			"unverified_identity", "not_legacy_pi", "cwd_changed", "read_only":
+			"unverified_identity", "not_primary_pi", "cwd_changed", "read_only":
 			return true
 		}
 	}

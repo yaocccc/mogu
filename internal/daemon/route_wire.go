@@ -77,8 +77,8 @@ func (s *Server) startNew(p *peer, id uint64, v proto.SessionNewParams) error {
 		if v.RouteID != "" || v.CreationID != "" {
 			return logicalUnavailable("negotiation_required")
 		}
-		if _, _, ok := s.legacyInstance(); !ok {
-			return logicalUnavailable("not_legacy_pi")
+		if _, _, ok := s.primaryPiInstance(); !ok {
+			return logicalUnavailable("not_primary_pi")
 		}
 		s.createLegacyPi(p, id, v)
 		return nil

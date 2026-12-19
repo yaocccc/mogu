@@ -105,7 +105,7 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 	if err != nil {
 		return err
 	}
-	if !h.matchesPiFile(m.Key) || h.s.legacyPath(m) != h.file {
+	if !h.matchesPiFile(m.Key) || h.s.primaryPiPath(m) != h.file {
 		return logicalUnavailable("binding_changed")
 	}
 	return nil

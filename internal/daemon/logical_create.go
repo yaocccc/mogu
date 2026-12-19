@@ -107,7 +107,7 @@ func (s *Server) createLegacyPi(p *peer, id uint64, v proto.SessionNewParams) {
 }
 
 // Routed creation must complete the actual Pi start/settings result before
-// releasing the per-creationId slot. The legacy actor
+// releasing the per-creationId slot. The direct Pi actor
 // remains the writer. Do not hold the filesystem mutex across native RPC.
 func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string) (opened proto.SessionOpened, resultErr error) {
 	cmds, err := draftSettings(v)
@@ -178,9 +178,9 @@ func (s *Server) reservePiDraft(p *peer, v proto.SessionNewParams, first string)
 
 // Reserve before publishing the handle or passing its path to a subprocess.
 func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
-	i, l, ok := h.s.legacyInstance()
+	i, l, ok := h.s.primaryPiInstance()
 	if !ok {
-		return logicalUnavailable("not_legacy_pi")
+		return logicalUnavailable("not_primary_pi")
 	}
 	r, ok := l.(createdReader)
 	if !ok {

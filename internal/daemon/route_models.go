@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Read-only calls against the already owned legacy writer. The route picker
+// Read-only calls against the already owned direct Pi writer. The route picker
 // must not open a second Pi to learn which models this Pi currently supports.
 type piOwnedCatalog struct {
 	c        *rpc.Client
@@ -91,7 +91,7 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 	var live driver.LiveCatalog
 	var owned *piOwnedCatalog
 	if c != nil {
-		if i, _, ok := h.s.legacyInstance(); ok {
+		if i, _, ok := h.s.primaryPiInstance(); ok {
 			instance = i.ID
 		}
 		owned = &piOwnedCatalog{c: c, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
@@ -164,10 +164,10 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	routed := p.routes.Load()
 	var out proto.ModelsPreviewResult
 	var err error
-	if _, _, legacy := s.legacyInstance(); legacy {
+	if _, _, primary := s.primaryPiInstance(); primary {
 		out, err = s.piPreview(v, routed)
 	} else if !routed || v.File != "" {
-		err = logicalUnavailable("not_legacy_pi")
+		err = logicalUnavailable("not_primary_pi")
 	}
 	if !routed {
 		p.reply(f.ID, out, err)
