@@ -19,6 +19,7 @@ if os.getenv('MOGU_TEST_CONTEXT') == '1':
     CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
 THINKING = 'medium'
+FAST_LEVEL = 'normal'
 thinking_events = 0
 BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
@@ -173,7 +174,9 @@ def controls():
                 if message['role'] == 'assistant':
                     message.setdefault('stopReason', 'stop')
                 action['message'] = message
-                entry(message['role'], message['content'], **{key: value for key, value in message.items() if key not in ('role', 'content')})
+                item = entry(message['role'], message['content'], **{key: value for key, value in message.items() if key not in ('role', 'content')})
+                if os.getenv('MOGU_TEST_NATIVE_EVENTS') == '1':
+                    action['message'] = item['message']
             emit(action)
 
 
@@ -537,6 +540,10 @@ try:
             mode = os.getenv('MOGU_TEST_BRIDGE')
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
+            elif os.getenv('MOGU_TEST_FAST') == '1' and request.get('method') in ('codex-fast.get', 'codex-fast.apply', 'codex-fast.set'):
+                if request['method'] != 'codex-fast.get':
+                    FAST_LEVEL = request['params']['level']
+                reply = {'result': {'level': FAST_LEVEL, 'levels': ['normal', 'fast', 'ultrafast']}}
             elif request.get('method') == 'worker.transcript':
                 reply = transcript_reply(request.get('params'))
                 if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
@@ -702,7 +709,8 @@ try:
                     continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
-            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
+            speed = {'fast': FAST_LEVEL} if os.getenv('MOGU_TEST_FAST') == '1' else {}
+            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING, **speed)
             BUSY = True
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
             user = entry('user', content)

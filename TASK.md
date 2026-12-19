@@ -99,12 +99,58 @@
 
 本次仅阶段 3 第 1 项：同脚本双路径差分门槛与已知差异，不改生产，不合并，不动 main；完成后推送 review/phase-3 即停。
 
+### 差分门槛与复核（2026-12-19，UTC）
+
+- 11:01 已建立门槛。空表实测失败，逐项核对后写入 128 行、展开 442 个（场景、检查点、表面、字段、直连值、controller 值）差异；有意重复的场景明确逐个列举，没有通配符。两侧相同的部分不抄成快照基准。实测新增、原条目消失、任一侧取值变化、观测缺失、重复或未知场景都失败。清单不是豁免；功能补齐时需删除相应项。
+- 11:01:48–11:01:58 三次独立反证均因目标断言失败，退出码 1。按下方环境用 `go test -count=1 -timeout=600s -v ./internal/daemon -run '^TestPiParity$/^Speed$'`：删掉 Speed.fast/native → unexpected，实测 "fast"/"normal"；恢复后增加 Speed.fast/view.meta.nonexistent → missing，实测无此差异。恢复清单，用 `go test -overlay=… -count=1 -timeout=600s -v ./internal/daemon -run '^TestPiParity$/^Dialogs$'` 临时替换 backend/pi/dialog.go 的 dialogRequest，给 controller 标题加 INJECTED 前缀 → 确认和输入各在 view.meta.dialogs[0].title 与 patch 的 title 报 unexpected（4 处）。逐次恢复比对，临时 overlay 及源文件删除，无故障代码入库。
+- 11:02:05 启动顺序验证：每次单独 `. tests/e2e-env.sh` 并检查沙箱 HOME，GOMAXPROCS=4，umask 0022。差分执行 `GORACE=atexit_sleep_ms=0 go test [-race] -count=20 -timeout=600s -v ./internal/daemon -run '^TestPiParity$'`；再执行 `go test -count=1 -timeout=600s -v ./internal/daemon`。不跑合并门槛。日志目录 `/tmp/mogu-parity.WVibsZ1t`。
+
+- 11:04:12 普通差分完成，20/20 通过，300 对、600 次路径执行，包计时 127.120 秒，直连累计 54.564 秒、controller 72.376 秒。随后启动同一份代码的竞态差分。非 TASK 改动的 `git diff --binary 4da8ae0 -- . ':!TASK.md' | git hash-object --stdin` 为 e68989105579e39da25643e0fdf2854a2225a884。
+- 11:05:13 补查故障对照：4da8ae0 独立临时工作树无本清单或双路径检查，分别放入上述少一项和多一项的清单，旧 TestFastStartupDefaultAndSharedLevel、TestFastChosenWithoutWriterIsSavedByNextWriter 各次都通过；移走清单，使用相同标题故障 overlay，旧 TestMultiBackendNativeDialogsWire、TestMultiBackendHandoffDialogBeforeAck、TestPiHandoffDialogBeforeAck、TestPiDialogEOFAndTimeoutNeverApprove、TestPiStagedTurnRevokesDialogAndProbesHistory 均通过。只说明这些定向旧用例未拦截。对照使用隔离环境、GOMAXPROCS=2、-count=1，日志 old-{minus,plus,overlay}，临时文件和工作树已移除。
+
+- 10:52 UTC：按维护者追加指令把总范围改为 1–5，删去原最后阶段正文和进度行，不涉及认证实现（fc50868）。已跑通 15 组、30 个独立路径子测试；测试建立期用空清单运行，实际差异导致失败（不是编译错误）。最初夹具曾误假设主实例新草稿已有 source、审批拒绝原因为 binding_changed、草稿能立刻发布 intents；改为记录原始答复、明确观察草稿与持久化状态。控制消息须与落盘 timestamp 相同，避免夹具造成重复条目。拟继续核查差分稳定性与逐项分类。
+
 ### 第 1 项实施记录
 
 - 10:45 UTC 核验：main 只有分路径测试，未找到以同一录制和清单双向比较的门槛。配置两个同驱动、同假脚本不同根目录的实例，依 models.preview 的实例 ID 与模型选路；每个场景两侧独立状态，使用真实公开 WS 请求、独立持续订阅者和按事件推进的假进程。拟先以空清单跑红，核对实际结果再分类；不以背景预判填表。
 
 - 2026-12-19 10:31:43 UTC 开始，主会话累计输入/输出/缓存读 1751425/205948/80603800（不含子代理）。最长 6 小时，无等待时截至 16:31:43 UTC。
 - git fetch origin 后 main、origin/main 同为 4da8ae0，工作区干净。按本次“当前就视为最新”指令，从 3d62a0b 后的验证流程提交 4da8ae0 建独立工作树 .worktrees/phase-3。已原样推送 backup/pre-squash-phase2-121ac0c 为 origin/review/phase-2 并核对 121ac0c5294297e8300b4a5c9bfc93c37f530425。
+
+### 复核入口：TestPiParity
+
+两边均用已有 testdata/handoff_pi.py → tests/fake_rpc.py；在两份隔离沙箱分别按 models.preview 返回的实例 ID 取首实例或第二实例的路由。模型目录、假程序、命令与事件脚本相同。NewSend 另查假进程 --session 是否位于所选根目录、仅发送一次。每条检查点同时校验持续订阅者按 revision、绝对下标及 ID 应用推送后与请求方的独立快照一致；对外比较使用原始 JSON，未发布草稿单独记录非创建者视角。只按可见协议事件和有限轮询推进，不以固定睡眠判断发生过某件事。各场景的普通/竞态耗时以 path= 日志为准，包含各自环境建立及清理。
+
+| 场景（TestPiParity/…） | 比较点与实测结论 | 展开数 |
+| --- | --- | ---: |
+| NewSend | 新建、草稿、首次发送、结算；两边都收到正文，身份发布时机和草稿权限不同 | 20 |
+| Stream | 正文两次追加、思考、未闭合 write 参数到完整调用、工具进度、写成功与读失败；controller 有增量及结果/错误标记，缺实时思考、参数和结果正文，持久化后可见 | 88 |
+| Workers | 嵌套 read 不能成为顶层孤项；controller 缺实时任务详情，终态保留任务，子转录为 read_only，直连有子工具输出 | 37 |
+| Dialogs | confirm、input 及原生答复 true/Ada；均能答，controller 另发一次性句柄、无增强 raw 数据 | 42 |
+| Queues | steer 均接收，followUp 对端 unsupported_intent，关联审批/收据缺失；原生 dequeue 直连返回两队并以 dequeued 结算，对端 read_only、插话随运行完成。单独验证 daemon next 与 cancelPending | 48 |
+| Abort | 运行中排 next 后中断；均能中断，运行失败、待发保留暂停；实时投影有差异 | 21 |
+| Compact | 两种草稿压缩均核对实参，直连成功、对端 read_only；发送后两边分别以 logical_session_required、read_only 拒绝；另注入压缩起止检查状态推送 | 38 |
+| Fork | 用各自首条用户条目 ID 分叉；直连返回新分支及父路径，对端 unsupported_fork | 13 |
+| Commands | 直连返回 pi-ui-rpc，另一侧 read_only | 5 |
+| Model | 切换至 fixture-second/low 并发送，双方真实假进程均生效，controller 的当前模型和思考级别未回显 | 12 |
+| Speed | fast.get/set/get 均见 normal→fast，直连发送实际 fast、另一路 normal 且未回显 | 14 |
+| Reopen | 关闭、双退订、按 logicalId 取不同句柄、核对旧轮再发送；对端冷读统计缺失 | 33 |
+| Idle | 持有观察连接，两订阅连接断开后不早于空闲时限收到移出事件，再查实时列表为空 | 14 |
+| Failure | 部分输出与错误后结算；对端实时诊断和暂停提示滞后，双方最终均失败、保留错误 | 25 |
+| History | 两轮长消息、小窗口订阅、按相同 revision 前翻和完整拼接；顺序和内容一致，编号、元信息不同 | 32 |
+
+完整清单是 `internal/daemon/testdata/pi_parity.tsv`。逗号分隔明确的“场景.检查点”，不省略同值的其他检查点；#2/#3 表示同方法的第几次调用。reply 是应答，snapshot 是草稿，view 是独立快照与补丁重放共同核验的视图（thought/preview/progress/result 另列具体可见内容），patch 是单独的正文追加原帧或按序发生的对话、压缩元数据变化，native 是发送瞬间的假进程记录。— 表示字段不存在，区别于 JSON 的 null、空串、空数组和 false。比较全部对应字段；推送按检查点重放，不以不确定的合帧次数作为行为。功能缺失 96 行/284 处：第 2 项标准事件 82/259、第 3 项声明式能力 12/23、第 5 项速度 2/2；表现形式差异 32/158，包含编号、原生路径与删除提示、已拒绝的压缩原因差别。无仅凭公开差异归为第 4 项的条目，不能据此认为内部 AckID 已统一。这些是重复观察的字段数，不是独立缺陷数。
+
+归一化仅改已出现的值（parity_diff_test.go 同步说明）：
+
+- session 是进程分配的句柄（重开另标），logicalId 与 nativeId 是各自索引及原生随机身份，分叉另标。cwd 是各自临时根目录，file、parentFile 为实际分配的原生路径，空路径仍为空。
+- source 为选中实例，selectedRoute、activeRoute、routeId 为实例生成的不透明键；分别保留两个模型的引用及切换。只替换已知分配值，不为缺失字段补默认值。
+- modified、workingStartedAt、working.started、working.ended、dialogs[].created 是各进程独立时钟，保留零值；dialogs[].id 仅将随机一次性句柄逐一映射，固定的原生 ID 不变。
+- 快照、补丁、历史页的 revision 是本次订阅序号，先逐侧验证连续性与分页匹配；子转录 revision 由进程级 transcriptRevisions 分配，重复运行仍递增，正序号才替换。条目和工具 ID、操作 ID、seq、bindingEpoch、selectionVersion、拒绝原因、内容、顺序及能力不归一。
+
+本项文件（只增加测试和清单，另改共享假脚本与本文）：`internal/daemon/parity_wire_test.go`（双实例、应答、重放、基础操作）、`internal/daemon/parity_diff_test.go`（归一与双向清单校验）、`internal/daemon/parity_stream_test.go`（流、工具、子代理）、`internal/daemon/parity_control_test.go`（审批、排队、中断、失败）、`internal/daemon/parity_reopen_test.go`（恢复、回收、分页）、`internal/daemon/testdata/pi_parity.tsv`（已知差异数据）、`tests/fake_rpc.py`（仅开关启用时同步实时/原生消息时间戳、模拟速度并记录发送时档位）、`TASK.md`。未改生产或既有测试的断言、跳过条件、超时。
+
+与背景审查不同：controller 不仅支持工具起止；backend/pi/binding.go 已处理 tool_execution_update、失败标记及部分结果详情。现有逐路径测试并非双向门槛。测试建立期 10:52:43 的空清单探测用 -race -count=3 -timeout=120s，未设仓库惯用的 GORACE=atexit_sleep_ms=0，假子进程退出额外约 1 秒/侧；第 3 次 History/direct 时总命令超时（前两次已按空表报差异），不算通过。核对 transcriptRevisions 为 1、2、3 后限定序号归一，并按 tests/go-test.sh 的竞态环境重新验证；无单例等待或既有测试超时改动。
 
 ### 阶段 2 交接（历史记录）
 
