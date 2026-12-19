@@ -87,6 +87,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
+	reset := flags.Bool("reset-index", false, "back up and reset an incompatible session index offline (requires confirmation)")
 	showVersion := flags.Bool("version", false, "show project version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
@@ -95,6 +96,15 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 			return nil
 		}
 		return err
+	}
+	explicit := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if *reset {
+		delete(explicit, "reset-index")
+		delete(explicit, "state-dir")
+		if flags.NArg() != 0 || len(args) != len(own) || len(explicit) != 0 {
+			return errors.New("--reset-index accepts only --state-dir")
+		}
 	}
 	if *showVersion {
 		fmt.Fprintln(out, "mogud", version.Build())
@@ -106,8 +116,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments (use -- for Pi options)")
 	}
-	explicit := map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	listenSet := explicit["listen"]
 	var addrs []string
 	if listenSet {
@@ -130,6 +138,11 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	}
 	if _, err := prepareStateDir(dir); err != nil {
 		return err
+	}
+	if *reset {
+		// Restore the default signal action while waiting for confirmation.
+		cancel()
+		return runResetIndex(dir, os.Stdin, out)
 	}
 	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
