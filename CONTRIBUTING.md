@@ -78,7 +78,10 @@ make test PKG=./internal/daemon RUN=Compact  # Filter by package and test name r
 make test PKG=./internal/tui/...            # Run a package subtree
 make test                                   # All Go tests
 make test-race                              # All race tests; also accepts PKG and RUN
+make verify                                 # All five checks, ignoring PKG and RUN
 ```
+
+`make verify` checks the docs and Web unit tests first, then runs Go tests followed by race tests alongside browser E2E on two reserved CPUs. It runs serially if the CPU budget or affinity support is insufficient. A failure does not stop the remaining checks, but makes the command fail. Each run prints a private temporary directory containing full logs (`.log`) and exit codes (`.exit`) for each check.
 
 **Incremental checks.** `test-changed` compares the working tree with `HEAD`, including staged, unstaged and non-ignored untracked files. Both incremental targets skip `*.md`, `docs/` and root-level `LICENSE*` paths. Check documentation separately with `python3 tests/check-docs.py`. By default only directly changed Go packages run. Changes to `go.mod`, `go.sum` or non-skipped files under `tests/`, or removing a whole Go package, select all Go packages. `RACE=1` switches Go tests to race mode. Install Web dependencies first with `npm ci` in `web/`.
 

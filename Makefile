@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web test test-race test-changed test-fast
+.PHONY: all build dev mogud tui web test test-race test-changed test-fast verify
 
 local_cpu := bash tests/local-cpu.sh
 
@@ -32,6 +32,9 @@ test-changed test-fast: override export RACE := $(value RACE)
 test test-race test-changed test-fast: override export JOBS := $(value JOBS)
 test test-race:
 	@$(local_cpu) bash tests/go-test.sh $@
+
+verify:
+	@$(local_cpu) python3 -u tests/verify.py
 
 # Directly changed Go packages and Web unit tests only; see the script.
 test-changed:

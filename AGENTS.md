@@ -81,9 +81,11 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 
 ## 验证
 
-日常小改动先用 `make test-fast`（同名 Go 测试文件、相关 Web 单测，无法定位时扩大范围）。并发相关改动直接用 `make test-fast RACE=1`，不必先跑同范围普通测试。若工作区有其他任务或改动了共享夹具，优先精确指定本任务的包和用例，例如 `make test PKG=./internal/daemon RUN=Compact`，竞态检查用 `make test-race` 加相同筛选。不要把筛选结果当成全量通过。
+日常小改动先跑相关用例，例如 `make test PKG=./internal/daemon RUN=Compact`，并发相关改动直接用 `make test-race` 加相同筛选。无法定位用例时用 `make test-fast`（同名 Go 测试文件、相关 Web 单测，无法定位时扩大范围），并发相关改动加 `RACE=1`。不必先跑同范围普通测试。不要把筛选结果当成全量通过。
 
-功能完成可用 `make test-changed` 或 `make test-changed RACE=1` 检查直接修改的整包；两个增量入口都不追踪反向依赖，不跑浏览器。跨模块或发布前用 `make test` 和 `make test-race` 做全量回归。避免多个任务并发跑重型检查或每次编辑重复跑全量。优先使用带 CPU 预算和沙箱的 Make 入口；用户还有其他重负载时可加 `MOGU_CPUS=4`。排查测试顺序问题用 `JOBS=1` 关闭分片。
+一轮检查先收齐失败，再批量修复，回验只跑相关项。Worker 只做自己范围内的定向检查；主会话核对命令和结果，确认相关代码和环境一致后，才可省去重复检查。长检查要私密、可靠地保存完整日志和实际退出码，不改变测试进程的 `umask`；先看摘要，按需查日志。
+
+功能完成可用 `make test-changed` 或 `make test-changed RACE=1` 检查直接修改的整包；两个增量入口都不追踪反向依赖，不跑浏览器。候选版本稳定后，跨模块或发布前用 `make test` 和 `make test-race` 做 Go 全量回归；需要五项完整门槛时只跑一次 `make verify`（已包含上述两项、文档检查、Web 单测和浏览器 E2E）。它会打印临时日志目录，每项保留 `.log` 和 `.exit`。不要同时另开重型检查或每次编辑重复跑全量。优先使用带 CPU 预算和沙箱的 Make 入口；用户还有其他重负载时可加 `MOGU_CPUS=4`。排查测试顺序问题用 `JOBS=1` 关闭分片。
 
 需要复现 CI 的完整检查时，在仓库根目录运行（同一个 shell）：
 

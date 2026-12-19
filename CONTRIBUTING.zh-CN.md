@@ -78,7 +78,10 @@ make test PKG=./internal/daemon RUN=Compact  # 按包和测试名正则筛选
 make test PKG=./internal/tui/...            # 运行一个目录下的所有包
 make test                                   # 全量 Go 测试
 make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
+make verify                                 # 五项全量检查，不按 PKG 或 RUN 筛选
 ```
+
+`make verify` 先检查文档和 Web 单测，再依次跑 Go 普通和竞态测试，同时为浏览器 E2E 留出两个 CPU；预算不足或无法分核时串行。失败不中止其他检查，任一失败则命令失败。每次打印独立的私有临时目录，内有各项的完整日志（`.log`）和退出码（`.exit`）。
 
 **增量检查。** `test-changed` 比较工作区与 `HEAD`，包括暂存、未暂存和未忽略的新文件。两个增量入口都跳过 `*.md`、`docs/` 和根目录的 `LICENSE*`，文档请另跑 `python3 tests/check-docs.py`。默认只测直接改动的 Go 包，不追踪反向依赖。修改 `go.mod`、`go.sum`、`tests/` 下未被跳过的文件，或删除整个 Go 包时，扩大到全部 Go 包。`RACE=1` 将 Go 测试切换到竞态模式。Web 单测需要事先在 `web/` 运行 `npm ci`。
 
