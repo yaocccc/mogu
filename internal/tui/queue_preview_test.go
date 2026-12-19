@@ -25,7 +25,7 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 		return slices.IndexFunc(rowsOf(m), func(s string) bool { return strings.Contains(s, "queued preview") })
 	}
 	y := queueRow()
-	require.That(t, y > 0 && y < body && m.lay.bodyHeight == body && body == m.lay.editorTop-1)
+	require.That(t, y >= m.lay.bodyTop && y < m.lay.bodyTop+body && m.lay.bodyHeight == body && m.lay.bodyTop+body == m.lay.editorTop-1)
 	require.That(t, tb.doc.DocumentRows == doc && tb.offset == bottom+tb.queueHeight && tb.follow)
 	x := m.lay.mainX + m.lay.mainW*3/4
 	_, _, hit := m.transcriptCell(x, y, false)
@@ -94,7 +94,7 @@ func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		rows := rowsOf(m)
 		start := len(queue) - m.lay.bodyHeight - i
-		require.That(t, start >= 0 && content(rows[0]) == content(queue[start]), rows[0], start)
+		require.That(t, start >= 0 && content(rows[m.lay.bodyTop]) == content(queue[start]), rows[m.lay.bodyTop], start)
 		m.scroll(-1)
 	}
 	checkGeometry(t, m, 70, 24)

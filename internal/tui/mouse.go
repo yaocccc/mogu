@@ -75,6 +75,13 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
+	case l.sideToggle.contains(x, y):
+		m.sideHidden = l.sideW > 0
+		if width, _ := m.sideWidth(m.width, m.height); !m.sideHidden && width == 0 {
+			m.sideFocus = true
+			m.choice = m.activeChoice()
+		}
+		return nil
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
 	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):

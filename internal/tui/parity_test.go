@@ -58,7 +58,7 @@ func TestSidebarIsOnTheLeftByDefaultAndRightOnRequest(t *testing.T) {
 	require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(last), " "), "┘"), "editor frame not at the right edge: %q", last)
 	m.opts.SidebarRight = true
 	rows = strings.Split(screen(m), "\n")
-	if c := strings.Index(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) < 90 {
+	if c := strings.LastIndex(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) < 90 {
 		t.Fatalf("project header not in a right sidebar: %q", rows[0])
 	}
 	require.Thatf(t, strings.Contains(rows[len(rows)-1], "┘") && strings.Index(rows[len(rows)-1], "└") == 0, "editor frame not at the left edge: %q", rows[len(rows)-1])
@@ -187,7 +187,7 @@ func focusAstra(t *testing.T, m *Model, d *fakeDaemon) *tab {
 	return focusLive(t, m, d, "a")
 }
 
-func TestEditorFooterMatchesPiGoui(t *testing.T) {
+func TestEditorFooterAndMessageHeader(t *testing.T) {
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	tokens, percent := 124200, 12.4
@@ -199,25 +199,24 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
-	require.Thatf(t, strings.HasPrefix(wide, "12.4% 124.2K/1M · main   ") && strings.HasSuffix(wide, "   gpt-6-astra high"), "wide footer: %q", wide)
-	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "发送", "换行"} {
+	header := rowsOf(m)[0]
+	require.Thatf(t, strings.Contains(header, " 12.4% 124.2K/1M    main"), "header: %q", header)
+	require.Thatf(t, strings.HasSuffix(wide, "   gpt-6-astra high"), "wide footer: %q", wide)
+	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "12.4%", "main"} {
 		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)
 	}
-	// Narrowing keeps pi-goui's budget rules over the whole row: usage needs
-	// room for itself plus 20 cells, the branch for the model, and the model
-	// is truncated last.
+	// The model is still truncated last.
 	for w := 86; w >= 10; w-- {
 		if f := footer(w); ansi.StringWidth(f) > w {
 			t.Fatalf("width %d overflow: %q", w, f)
 		}
 	}
 	for _, c := range []struct {
-		width         int
-		usage, branch bool
-		model         string
-	}{{86, true, true, "gpt-6-astra high"}, {40, true, false, "gpt-6-astra high"}, {30, false, true, "gpt-6-astra high"}, {20, false, false, "gpt-6-astra high"}, {10, false, false, "gpt-6… hi…"}} {
+		width int
+		model string
+	}{{86, "gpt-6-astra high"}, {40, "gpt-6-astra high"}, {30, "gpt-6-astra high"}, {20, "gpt-6-astra high"}, {10, "gpt-6… hi…"}} {
 		f := footer(c.width)
-		require.Thatf(t, strings.Contains(f, "12.4%") == c.usage && strings.Contains(f, "main") == c.branch && strings.Contains(f, c.model), "width %d: %q", c.width, f)
+		require.Thatf(t, strings.Contains(f, c.model), "width %d: %q", c.width, f)
 	}
 	// The model area opens the model picker.
 	screen(m)
@@ -399,7 +398,7 @@ func testPointerRules(t *testing.T, right bool) {
 	// Main pane: transcript blank space and the editor are text, the footer
 	// model is a target.
 	mx := m.lay.mainX
-	wantShape(t, m, mx+5, 1, pointerText, "transcript")
+	wantShape(t, m, mx+5, m.lay.bodyTop+1, pointerText, "transcript")
 	wantShape(t, m, mx+5, m.lay.editorTop+1, pointerText, "editor")
 	if r := m.lay.model; r.w > 0 {
 		wantShape(t, m, mx+r.x, r.y, pointerHand, "footer model")
@@ -458,33 +457,33 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	onGit(d)
 	tab := focusLive(t, m, d, "a")
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
-	footer := func() string { return ansi.Strip(m.inputFooter(tab, 86, 0)) }
+	header := func() string { return ansi.Strip(m.messageHeader(tab, 86)) }
 	syncDashboard(t, m)
 	var query proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &query)
 	require.That(t, query.Cwd == tab.cwd && query.WithLines, query)
-	require.That(t, strings.Contains(footer(), "main +12 −3 "), footer())
+	require.That(t, strings.Contains(header(), "main +12 −3"), header())
 	require.That(t, !tab.snapshot.Meta.Git.LinesKnown, "modified session metadata")
 	syncDashboard(t, m)
 	noRequest(t, d)
 
 	// A new branch must not borrow totals for the previous checkout.
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "topic", Staged: 1}
-	require.That(t, !strings.Contains(footer(), "+12"), footer())
+	require.That(t, !strings.Contains(header(), "+12"), header())
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, &query)
-	require.That(t, !strings.Contains(footer(), "+12"), "mismatched branch", footer())
+	require.That(t, !strings.Contains(header(), "+12"), "mismatched branch", header())
 
 	// The session may be outside the selected project.
 	tab.cwd, tab.snapshot.Meta.Cwd = "/other", "/other"
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch", Modified: 1}
-	require.That(t, !strings.Contains(footer(), "+12"), "wrong cwd", footer())
+	require.That(t, !strings.Contains(header(), "+12"), "wrong cwd", header())
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, &query)
-	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(footer(), "other-branch +12 −3"), query, footer())
+	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(header(), "other-branch +12 −3"), query, header())
 
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch"}
-	require.That(t, !strings.Contains(footer(), "+12"), "clean worktree kept old counts", footer())
+	require.That(t, !strings.Contains(header(), "+12"), "clean worktree kept old counts", header())
 	syncDashboard(t, m)
 	noRequest(t, d)
 }
@@ -501,14 +500,15 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		{0, 1000, true, "main −1000"}, {0, 0, true, "main"}, {12, 3, false, "main"},
 	} {
 		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
-		full := m.inputFooter(tab, 86, 9)
-		// Session state sits on the left, apart from the model on the right.
-		plain := ansi.Strip(full)
-		require.That(t, strings.Contains(plain, tc.want+"   ") && strings.HasSuffix(plain, "   fixture medium"), full)
+		full := m.messageHeader(tab, 86)
+		require.That(t, strings.HasSuffix(ansi.Strip(full), " "+tc.want), full)
+		require.That(t, strings.HasSuffix(ansi.Strip(m.inputFooter(tab, 86, 9)), "   fixture medium"), "model missing")
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("−3", m.opts.Theme.Error)), full)
 		}
 		for width := 10; width < 110; width++ {
+			header := m.messageHeader(tab, width)
+			require.Thatf(t, ansi.StringWidth(header) == width, "width %d: %q", width, header)
 			footer := m.inputFooter(tab, width, 9)
 			require.Thatf(t, ansi.StringWidth(footer) == width, "width %d: %q", width, footer)
 			r := m.lay.model
@@ -525,32 +525,32 @@ func TestBranchLineCountsShareDashboardRead(t *testing.T) {
 	expect(t, d, proto.MethodFSGit, &query)
 	require.That(t, query.WithLines, "plain and detailed queries were not merged")
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	footer := ansi.Strip(m.inputFooter(m.cur, 86, 0))
-	require.That(t, strings.Contains(footer, "main +12 −3"), footer)
+	header := ansi.Strip(m.messageHeader(m.cur, 86))
+	require.That(t, strings.Contains(header, "main +12 −3"), header)
 	syncDashboard(t, m)
 	noRequest(t, d)
 
 	// The same daemon can change branches while we are disconnected.
 	m.generation++
 	cmd := m.ensureDashboard()
-	require.That(t, m.footerGit(m.cur) == nil, "old worktree after reconnect")
+	require.That(t, m.headerGit(m.cur) == nil, "old worktree after reconnect")
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodFSGit, nil)
-	require.That(t, m.footerGit(m.cur).AddedLines == 12)
+	require.That(t, m.headerGit(m.cur).AddedLines == 12)
 }
 
 func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
 	m, d := wideFixture(t)
 	onGit(d)
 	syncDashboard(t, m)
-	require.That(t, m.footerGit(m.cur).AddedLines == 12)
+	require.That(t, m.headerGit(m.cur).AddedLines == 12)
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
 		return proto.FSGitResult{Git: &view.GitStatus{Branch: "topic"}}, nil
 	})
 	drain(t, m, m.setProject("/other"))
 	drain(t, m, m.setProject("/project"))
-	g := m.footerGit(m.cur)
+	g := m.headerGit(m.cur)
 	require.That(t, g != nil && g.Branch == "topic" && g.AddedLines == 0, g)
 }
 
@@ -580,11 +580,11 @@ func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
 	tab := focusLive(t, m, d, "a")
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
 	tab.snapshot.Meta.Busy = true
-	footer := func() string { return ansi.Strip(m.inputFooter(tab, 86, 0)) }
+	header := func() string { return ansi.Strip(m.messageHeader(tab, 86)) }
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, nil)
 	baseline := queries.Load()
-	require.That(t, strings.Contains(footer(), "main +12 −3"), footer())
+	require.That(t, strings.Contains(header(), "main +12 −3"), header())
 
 	// The run ended before the query throttle expired. Only one wake is
 	// needed, even when more changes arrive before the follow-up read.
@@ -602,7 +602,7 @@ func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
 	_, cmd := m.Update(msg)
 	drain(t, m, cmd)
 	require.Thatf(t, queries.Load() == baseline+1, "got %d Git queries, want %d", queries.Load(), baseline+1)
-	got := footer()
+	got := header()
 	require.That(t, strings.Contains(got, "main +40 −7") && !strings.Contains(got, "+12"), got)
 	require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
 	syncDashboard(t, m)

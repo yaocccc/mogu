@@ -13,10 +13,17 @@ import (
 
 // ContextLabel includes the used count even if the backend omits its limit.
 func ContextLabel(state proto.SessionMeta) string {
+	_, label, detail := ContextParts(state)
+	return strings.TrimSpace(label + " " + detail)
+}
+
+// ContextParts keeps the raw percentage (-1 if unknown) separate from the
+// rounded label and optional token counts for responsive, styled displays.
+func ContextParts(state proto.SessionMeta) (percent float64, label, detail string) {
 	st := state.Stats
 	window := Variant(st.ContextWindow > 0, st.ContextWindow, state.Model.ContextWindow)
 	known := st.ContextTokens != nil && *st.ContextTokens >= 0
-	percent := -1.0
+	percent = -1.0
 	if st.ContextPercent != nil {
 		percent = *st.ContextPercent
 	} else if known && window > 0 {
@@ -24,15 +31,14 @@ func ContextLabel(state proto.SessionMeta) string {
 	}
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 {
 		if known {
-			return number(*st.ContextTokens) + " tokens"
+			return -1, "", number(*st.ContextTokens) + " tokens"
 		}
-		return ""
+		return -1, "", ""
 	}
-	label := fmt.Sprintf("%.1f%%", percent)
 	if known && window > 0 {
-		label += " " + number(*st.ContextTokens) + "/" + number(window)
+		detail = number(*st.ContextTokens) + "/" + number(window)
 	}
-	return label
+	return percent, fmt.Sprintf("%.1f%%", percent), detail
 }
 
 func number(n int) string {

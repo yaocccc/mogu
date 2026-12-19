@@ -55,7 +55,7 @@ func TestNativeHandoffHintAboveWorkingLine(t *testing.T) {
 		require.That(t, m.lay.compY+m.lay.compRows == top-2 && strings.Contains(rows[top-3], "/model"), "completion covered the handoff hint")
 	}
 	rows, cursor := m.mainView(50, 6)
-	require.That(t, strings.HasPrefix(ansi.Strip(rows[0]), " 下次发送 → cx") && strings.HasPrefix(ansi.Strip(rows[1]), " 运行中") && cursor != nil && cursor.Y == 2, "compact layout displaced the editor", rows, cursor)
+	require.That(t, strings.Contains(rows[0], "◫") && strings.HasPrefix(ansi.Strip(rows[1]), " 下次发送 → cx") && strings.HasPrefix(ansi.Strip(rows[2]), " 运行中") && cursor != nil && cursor.Y == 3, "compact layout displaced the editor", rows, cursor)
 	m.chooseRoute(x, "B", "")
 	require.That(t, m.handoffHint(x) == "", "hint survived switching back")
 	m.chooseRoute(x, "A", "")

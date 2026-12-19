@@ -18,9 +18,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The main pane follows pi-goui's internal/core/ui/view.go: the transcript
-// starts at row zero (no header) and includes queued messages. Widgets,
-// completions, the working/status row and the editor follow.
+// The main pane follows pi-goui's internal/core/ui/view.go, with a fixed
+// header above the scrolling transcript and queued messages.
+// Widgets, completions, the working/status row and the editor follow.
 // Coordinates below are relative to the main pane unless noted.
 
 // layout is the geometry of the last frame, used by mouse hit tests.
@@ -46,9 +46,9 @@ type layout struct {
 	pluginTimer, sideTimer bool
 	timersKnown            bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
-	detailX, detailW int
-	contextStat      hitRect
-	model            hitRect // backend, model, thinking and Fastmode in the editor footer
+	detailX, detailW        int
+	sideToggle, contextStat hitRect
+	model                   hitRect // backend, model, thinking and Fastmode in the editor footer
 }
 
 const (
@@ -165,6 +165,10 @@ func (m *Model) View() tea.View {
 			rows[i] = rowAt(left, i) + before + line + after + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
+	// On wide panes the toggle lives in the gutter outside the centered column.
+	if r := m.lay.sideToggle; r.w > 0 && (r.x < 0 || r.x >= mainW) {
+		overlay(rows, []string{m.sidebarButton()}, m.lay.mainX+r.x, 0, w)
+	}
 	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip
 	if sideW > 0 {
@@ -208,8 +212,7 @@ func (m *Model) editorStyles() textarea.Styles {
 	return s
 }
 
-// editorPlaceholder is the initial input hint; mainView localizes it and
-// appends the send and newline keys on every render.
+// editorPlaceholder is localized in mainView.
 const editorPlaceholder = "Message…  /command  @file"
 
 // mainView renders the conversation pane of width w and height h.
@@ -217,7 +220,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
 	t.editor.Area.SetStyles(m.editorStyles())
 	t.editor.Area.Placeholder = m.tr(editorPlaceholder, "输入消息…  /命令  @文件")
-	t.editor.Area.Placeholder += "  " + m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	var hint []string
 	if text := m.handoffHint(t); text != "" {
 		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
@@ -231,12 +233,16 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 			status = m.tr("? Pending question", "? 待答提问")
 		}
 		rows := append(hint, " "+status)
+		if len(rows)+len(body) < h {
+			rows = append([]string{m.headerRow(t, w)}, rows...)
+		}
+		drop := max(0, len(rows)+len(body)-h)
+		editorTop := len(rows) - drop
 		rows = append(rows, body...)
-		drop := max(0, len(rows)-h)
 		rows = fitRows(rows[drop:], w, h)
 		var cursor *tea.Cursor
 		if c := t.editor.Area.Cursor(); c != nil && m.top() == nil {
-			c.Y += len(hint) + 1 - drop
+			c.Y += editorTop
 			if c.Y >= 0 && c.Y < h && c.X < w {
 				cursor = c
 			}
@@ -261,9 +267,18 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	}
 	comp := m.completionRows(t, w)
 	aboveHint := editorTop - 1 - len(hint)
-	body := max(1, aboveHint-len(extras)-len(comp))
-	m.lay.bodyTop, m.lay.bodyHeight = 0, body
-	rows := m.transcript(t, w, body)
+	top := 1
+	if h >= 24 {
+		top++
+	}
+	available := aboveHint - top
+	body := min(available, max(1, available-len(extras)-len(comp)))
+	m.lay.bodyTop, m.lay.bodyHeight = top, body
+	rows := make([]string, top, h)
+	rows[0] = m.headerRow(t, w)
+	rows = append(rows, m.transcript(t, w, body)...)
+	// The transcript positions the card locally; all input uses screen rows.
+	m.lay.ask.y += top
 	rows = append(rows, extras...)
 	m.lay.pending.y = len(rows) - 1
 	if m.lay.pending.y >= aboveHint {
@@ -281,12 +296,16 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	rows = fitRows(rows, w, h)
 	m.overlayFooter(t, rows, w)
 
-	m.overlayToast(rows, w, min(body, editorTop-1))
+	m.overlayToast(rows, w, body)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, editorTop)
 	}
 	if t.canAnswer() && t.askFocus {
-		return rows, m.lay.ask.cursor(t.ask, body)
+		c := m.lay.ask.cursor(t.ask, top+body)
+		if c != nil && c.Y < top {
+			c = nil
+		}
+		return rows, c
 	}
 	var cursor *tea.Cursor
 	if c := t.editor.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
@@ -438,7 +457,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 // leave the layout; toasts and popups still draw on top.
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
-	m.lay.contextStat = hitRect{}
+	m.lay.sideToggle, m.lay.contextStat = hitRect{}, hitRect{}
+	m.lay.bodyTop = 0
 	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
 	m.overlayToast(rows, w, h)
@@ -638,7 +658,8 @@ func (m *Model) scrollProgress(t *tab) string {
 // statusLine is the working row, with the Latest button when scrolled.
 func (m *Model) statusLine(t *tab, w, y int) string {
 	status := m.workingLine(t)
-	if t.canAnswer() && !t.askFocus && (m.lay.ask.y >= m.lay.bodyHeight || m.lay.ask.y+m.lay.ask.h <= 0) {
+	l := &m.lay
+	if t.canAnswer() && !t.askFocus && (l.ask.y >= l.bodyTop+l.bodyHeight || l.ask.y+l.ask.h <= l.bodyTop) {
 		status = paint(m.tr("? Pending question", "? 待答提问")+" · "+m.askHint(t), "#ddbe70")
 	}
 	label, rect, visible := m.latestButton(t, w, y)
@@ -755,25 +776,10 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	}
 	model = line(model)
 	thinking := line(m.displayThinking(t, level))
-	// Session state sits on the left and the model on the right. Each left
-	// item also reserves three cells: its separator or the gap to the model.
 	budget := max(1, width)
 	backend := m.footerBackend(t)
-	reserve := 20
 	if backend != "" {
 		backend += " · "
-		// Drop secondary metadata before squeezing the backend and model.
-		reserve = max(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
-	}
-	usage := ""
-	if label := cmp.Or(render.ContextLabel(meta), m.tr("Context", "上下文")); budget-ansi.StringWidth(label)-3 >= reserve {
-		usage = label
-		budget -= ansi.StringWidth(usage) + 3
-	}
-	need := min(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
-	branch := m.branchLabel(t, budget, need)
-	if branch != "" {
-		budget -= ansi.StringWidth(branch) + 3
 	}
 	// The model stands out; its backend, thinking level and Fastmode
 	// multiplier each recede or warn in their own colour.
@@ -803,14 +809,17 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		model = render.Truncate(model, budget, "…")
 	}
 	right := ansi.StringWidth(backend + model + thinking + fast)
-	left := paint(usage, th.Muted)
-	if usage != "" && branch != "" {
-		left += paint(" · ", th.Muted)
-	}
-	left += branch
 	x := max(0, width-right)
-	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(left)))
-	m.lay.contextStat = hitRect{x: 2, y: y, w: ansi.StringWidth(usage)}
+	submit := m.keyLabel("tui.input.submit")
+	if submit == "⏎" {
+		submit = "↵"
+	}
+	hint := submit + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
+	if ansi.StringWidth(hint)+3 > x {
+		hint = ""
+	}
+	left := paint(hint, cmp.Or(th.Dim, th.Muted))
+	padding := strings.Repeat(" ", x-ansi.StringWidth(left))
 	m.lay.model = hitRect{x: 2 + x, y: y, w: right}
 	return left + padding + paint(backend, th.Muted) + paint(model, th.Text) + paint(thinking, cmp.Or(th.Dim, th.Muted)) + paint(fast, th.Warning)
 }

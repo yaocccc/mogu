@@ -56,8 +56,8 @@ func (m *Model) toastActive(now time.Time) bool {
 func (m *Model) overlayToast(rows []string, w, h int) {
 	if box := m.toastBox(w, h); len(box) > 0 && len(m.modals) == 0 {
 		bw := ansi.StringWidth(box[0])
-		m.lay.toast = popupGeom{x: w - bw - 1, w: bw, h: len(box), active: true}
-		overlay(rows, box, m.lay.toast.x, 0, w)
+		m.lay.toast = popupGeom{x: w - bw - 1, y: m.lay.bodyTop, w: bw, h: len(box), active: true}
+		overlay(rows, box, m.lay.toast.x, m.lay.toast.y, w)
 	}
 }
 
