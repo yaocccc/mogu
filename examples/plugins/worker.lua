@@ -98,7 +98,7 @@ return {
         field("Allowed paths", lines(".allowedPaths")), field("Forbidden paths", lines(".forbiddenPaths")),
         field("Relevant files", lines(".relevantFiles")), field("Acceptance criteria", lines(".acceptanceCriteria")),
         field("Verification commands", lines(".verificationCommands")), field("Output requirements", lines(".outputRequirements")),
-        field("Existing changes", lines(".preExistingUserChanges")), field("Allow delegation", value(".allowDelegation"))
+        field("Existing changes", lines(".preExistingUserChanges"))
     end
 
     -- Whitelist report fields. Never serialize the whole result: execution
@@ -177,8 +177,8 @@ return {
         user = {
           source = "json_line",
           when = { all = {
-            { path = ".objective", exists = true }, { path = ".objective", ne = "" },
-            { path = ".mode", ["in"] = { "scout", "executor", "review", "advisor" } },
+            { path = ".objective", nonBlank = true },
+            { path = ".mode", nonBlank = true },
           } },
           blocks = {
             objective, context, field("Mode", value(".mode")), field("Session mode", value(".sessionMode")),
