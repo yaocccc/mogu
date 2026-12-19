@@ -21,7 +21,7 @@ type toolUsage struct {
 
 type toolUsageKey struct{ name, id string }
 
-func newToolUsage(views *toolview.Registry) session.WorkingUsageObserver {
+func newToolUsage(views *toolview.Registry) *toolUsage {
 	return &toolUsage{views: views}
 }
 

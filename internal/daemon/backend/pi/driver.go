@@ -194,6 +194,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var events runEvents
+	events.setToolUsageFactory(r.NewToolUsage)
 	data, initial, err := startupRead(q, c, &events, nil, func(ctx context.Context) (json.RawMessage, error) {
 		return pirpc.State(ctx, c)
 	})

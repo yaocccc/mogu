@@ -139,6 +139,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, driver.OpenRequest{
 		CWD: v.Cwd, Epoch: 1, CreatePath: path,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
+		NewToolUsage: s.plugins.newToolUsage,
 	})
 	if e != nil {
 		s.recordFailedOpen(v.CreationID, w, e)

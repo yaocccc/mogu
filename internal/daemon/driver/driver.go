@@ -90,7 +90,16 @@ type OpenRequest struct {
 	// is safe to poll while generating; a manual rename supersedes the job.
 	AutoTitle bool
 	HasAlias  func() bool
+	// NewToolUsage optionally creates an in-process observer per run.
+	NewToolUsage func() ToolUsageObserver
 }
+
+// ToolUsageObserver consumes named tool details, not native event envelopes.
+type ToolUsageObserver interface {
+	ApplyToolDetails(name, callID string, details json.RawMessage)
+	Totals() (input, output float64)
+}
+
 type Source struct {
 	Key   NativeKey
 	Epoch uint64
