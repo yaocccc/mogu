@@ -54,6 +54,7 @@ type vm struct {
 	scriptHash     [sha256.Size]byte
 	groupHash      [sha256.Size]byte
 	renderers      [cardAreas][]renderer
+	summaries      []summaryRegistration
 	toolViews      []ToolView
 	noToolViews    bool // plugins/config.json group sets "toolViews": false
 }

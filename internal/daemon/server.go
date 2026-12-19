@@ -200,6 +200,7 @@ func New(cfg Config) (*Server, error) {
 	s.initUsage() // A warm dashboard cache can publish quota cards immediately.
 	s.dashboard = newDashboard(s)
 	s.wg.Go(s.watchPluginCards)
+	s.wg.Go(s.watchPluginSummaries)
 	return s, nil
 }
 func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
@@ -835,6 +836,8 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		return s.previewFile(p, f)
 	case proto.MethodSessionToolView:
 		return s.sessionToolView(p, f)
+	case proto.MethodSessionSummary:
+		return s.sessionSummary(p, f)
 	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit,
 		proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
 		routed = true

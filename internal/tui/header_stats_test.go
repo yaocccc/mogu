@@ -13,16 +13,15 @@ func TestHeaderContextThresholds(t *testing.T) {
 	for _, tc := range []struct {
 		tokens int
 		label  string
-		detail string
 		color  string
 	}{
-		{101700, " 10.2%", "101.7K/1M", th.Dim},
-		{500000, " 50.0%", "500K/1M", th.Warning},
-		{799999, " 80.0%", "800K/1M", th.Warning},
-		{800000, " 80.0%", "800K/1M", th.Error},
+		{101700, " 10.2%", th.Dim},
+		{500000, " 50.0%", th.Warning},
+		{799999, " 80.0%", th.Warning},
+		{800000, " 80.0%", th.Error},
 	} {
 		tb.snapshot.Meta.Stats.ContextTokens = &tc.tokens
-		compact, detail := m.headerContext(tb)
-		require.That(t, compact == paint(tc.label, tc.color) && detail == paint(tc.detail, th.Dim), tc.tokens, compact, detail)
+		got := m.headerContext(tb)
+		require.That(t, got == paint(tc.label, tc.color), tc.tokens, got)
 	}
 }

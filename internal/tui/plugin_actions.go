@@ -80,7 +80,7 @@ func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 		if _, _, top, ok := m.usagePopup(); ok && y >= top {
 			return render.PluginButton{}, false
 		}
-	} else if l.toast.contains(x-l.mainX, y) || l.activityTip.contains(x-l.mainX, y) || !m.showDashboard(m.cur) {
+	} else if l.dashboardCovered(x-l.mainX, y) || !m.showDashboard(m.cur) {
 		return render.PluginButton{}, false
 	}
 	for _, b := range l.pluginButtons {

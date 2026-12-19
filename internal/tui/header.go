@@ -35,56 +35,77 @@ func (m *Model) headerRow(t *tab, w int) string {
 		l.sideToggle.x = w - l.sideToggle.w
 		return content + button
 	}
-	l.sessionActions.x += l.sideToggle.w
-	l.contextStat.x += l.sideToggle.w
-	l.gitStat.x += l.sideToggle.w
+	for _, r := range []*hitRect{&l.sessionActions, &l.contextStat, &l.gitStat, &l.summaryStat} {
+		if r.w > 0 {
+			r.x += l.sideToggle.w
+		}
+	}
 	return button + content
 }
 
-// messageHeader fits the title and stats into one row. Keep the compact
-// context and branch; sacrifice the path, then counts, then title cells.
+// Reserve context and summary first. Git counts only fit as a group.
 func (m *Model) messageHeader(t *tab, w int) string {
 	if w <= 0 {
 		return ""
 	}
 	th := m.opts.Theme
-	title := line(m.tabName(t))
-	path := line(m.displayPath(t.cwd))
-	context, detail := m.headerContext(t)
+	const sep = "  "
+	summary := ""
+	if t.session != "" && t.ready && m.conn != nil && m.hasSummary() {
+		summary = paint("", th.Text)
+		if w <= 3 {
+			m.lay.summaryStat = hitRect{w: w}
+			if w > 1 {
+				summary = " " + summary
+			}
+			return fit(summary, w)
+		}
+		summary = sep + summary
+		w -= ansi.StringWidth(summary)
+	}
+	context := m.headerContext(t)
+	contextWidth := ansi.StringWidth(context)
+	if contextWidth > w {
+		context, contextWidth = ansi.Cut(context, 0, 1), 1
+	}
 	// Reserve the menu trigger and two cells between the title and stats.
 	menu := !t.unlisted()
 	gap := 2
 	if menu {
 		gap += 2 // " ›"
 	}
-	branch := m.branchLabel(t, w-ansi.StringWidth(context)-1-gap-2)
+	branch := m.branchLabel(t, w-contextWidth-len(sep)-gap-2)
+	// Borrow the last separator cell and pad on the right only after
+	// budgeting context and Git, so neither loses detail at a breakpoint.
+	if summary != "" {
+		if w > contextWidth {
+			summary += " "
+			w--
+		}
+		m.lay.summaryStat = hitRect{x: w + 1, w: ansi.StringWidth(summary) - 1}
+	}
 	if branch != "" {
 		width := ansi.StringWidth(branch)
-		m.lay.gitStat = hitRect{x: w - width, w: width}
-		branch = " " + branch
+		w -= width
+		m.lay.gitStat = hitRect{x: w, w: width}
+		branch = sep + branch
+		w -= len(sep)
 	}
-	titleWidth := ansi.StringWidth(title)
-	if detail != "" {
-		if titleWidth+gap+ansi.StringWidth(context+" "+detail+branch) <= w {
-			context += " " + detail
-		} else {
-			path = ""
-		}
-	}
-	context = render.Truncate(context, w, "…")
-	right := context + branch
-	x := w - ansi.StringWidth(right)
-	m.lay.contextStat = hitRect{x: x, w: ansi.StringWidth(context)}
+	x := w - contextWidth
+	m.lay.contextStat = hitRect{x: x, w: contextWidth}
+
+	title := line(m.tabName(t))
+	path := line(m.displayPath(t.cwd))
 	dim := cmp.Or(th.Dim, th.Muted)
 	left := paint(render.Truncate(title, x-gap, "…"), th.Text)
-	if path != "" && titleWidth+1+ansi.StringWidth(path)+gap <= x {
+	if path != "" && ansi.StringWidth(title)+1+ansi.StringWidth(path)+gap <= x {
 		left += " " + paint(path, dim)
 	}
 	if menu && x > gap {
 		left += paint(" ›", dim)
 		m.lay.sessionActions = hitRect{w: ansi.StringWidth(left)}
 	}
-	return fit(left, x) + right
+	return fit(left, x) + context + branch + summary
 }
 
 func (m *Model) openSessionActions(t *tab) tea.Cmd {

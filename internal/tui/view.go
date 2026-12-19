@@ -34,7 +34,7 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
-	popup, ask          popupGeom
+	popup, ask, summary popupGeom
 	compY, compRows     int
 	compFirst           int
 	pending             hitRect // explicit queue or receipt action
@@ -46,10 +46,10 @@ type layout struct {
 	pluginTimer, sideTimer bool
 	timersKnown            bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
-	detailX, detailW        int
-	sideToggle, contextStat hitRect
-	sessionActions, gitStat hitRect
-	model                   hitRect // backend, model, thinking and Fastmode in the editor footer
+	detailX, detailW                  int
+	sideToggle, sessionActions        hitRect
+	contextStat, gitStat, summaryStat hitRect
+	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
 }
 
 const (
@@ -63,6 +63,11 @@ func mainColumnWidth(paneW int) int {
 		return paneW
 	}
 	return min(maxMainWidth, mainFullWidth+(paneW-mainFullWidth)*4/5)
+}
+
+// Dashboard controls and meters share the same main-pane occlusion mask.
+func (l *layout) dashboardCovered(x, y int) bool {
+	return l.summary.contains(x, y) || l.toast.contains(x, y) || l.activityTip.contains(x, y)
 }
 
 // hitRect is a one-row target in main-pane coordinates.
@@ -295,6 +300,16 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
 	rows = fitRows(rows, w, h)
+	m.overlaySummary(rows, w)
+	// Validate and paint against this frame's summary geometry.
+	if f := m.toolFocus; f.item != "" {
+		if slices.Contains(m.toolCardChoices(t), f) {
+			y := top + f.row - t.offset
+			rows[y] = paint("▶", m.opts.Theme.Accent) + ansi.Cut(rows[y], 1, w)
+		} else {
+			m.toolFocus = toolCardFocus{}
+		}
+	}
 	m.overlayFooter(t, rows, w)
 
 	m.overlayToast(rows, w, body)
@@ -421,18 +436,12 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	}
 	docEnd := t.doc.LineCount()
 	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
-	if m.toolFocus.item != "" && !slices.Contains(m.toolCardChoices(t), m.toolFocus) {
-		m.toolFocus = toolCardFocus{}
-	}
 	animate := meta.Busy && t.doc.HasToolAnimation()
 	for i := range rows {
 		if animate {
 			rows[i] = t.doc.AnimateToolRow(t.offset+i, rows[i], m.opts.Theme, m.frame)
 		}
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
-		if m.toolFocus.tab == t.id && m.toolFocus.row == t.offset+i && !m.inspectorOpen() {
-			rows[i] = paint("▶", m.opts.Theme.Accent) + ansi.Cut(rows[i], 1, w)
-		}
 	}
 	// The queue scrolls with the document, but is not part of its cached
 	// rows, selection or message targets. The viewport can start inside it.
@@ -467,7 +476,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
 	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
-	m.lay.contextStat, m.lay.gitStat = hitRect{}, hitRect{}
+	m.lay.contextStat, m.lay.gitStat, m.lay.summaryStat = hitRect{}, hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
 	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0

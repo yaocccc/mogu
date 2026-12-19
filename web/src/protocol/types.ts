@@ -67,6 +67,7 @@ export const Methods = {
   SessionOpen: 'session.open',
   SessionClose: 'session.close',
   SessionSubscribe: 'session.subscribe',
+  SessionSummary: 'session.summary',
   SessionHistory: 'session.history',
   SessionItemChunk: 'session.itemChunk',
   SessionUnsubscribe: 'session.unsubscribe',
@@ -103,6 +104,7 @@ export const Events = {
   PluginSidebarChanged: 'plugins.sidebarChanged',
 
   PluginsChanged: 'plugins.changed',
+  PluginsSummaryChanged: 'plugins.summaryChanged',
   SessionsChanged: 'sessions.changed',
   SessionOperationChanged: 'session.operationChanged',
   SessionPatch: 'session.patch',
@@ -229,7 +231,7 @@ export interface PluginCommands {
 
 /** Identity and public titles only, including currently empty registrations. */
 export interface PluginWidget {
-  kind: 'card' | 'meter' | 'sidebar'
+  kind: 'card' | 'meter' | 'sidebar' | 'summary'
   id: string
   title: string
   titleZh?: string
@@ -472,6 +474,15 @@ export interface SessionRef extends SessionHandle {
   toolDisplay?: boolean // subscribe only
   bindingEpoch?: number // abort only: observed writer generation
   operation?: string // abort only: observed running operation
+}
+
+export interface SessionSummaryParams extends SessionHandle {
+  bindingEpoch: number
+}
+
+export interface SessionSummaryResult {
+  revision: number
+  cards: PluginCard[]
 }
 
 export interface SessionHistoryParams extends SessionHandle {
@@ -1234,6 +1245,7 @@ interface Calls {
   [Methods.SessionOpen]: [SessionOpenParams, SessionOpened]
   [Methods.SessionClose]: [SessionCloseParams]
   [Methods.SessionSubscribe]: [SessionRef, Snapshot]
+  [Methods.SessionSummary]: [SessionSummaryParams, SessionSummaryResult]
   [Methods.SessionHistory]: [SessionHistoryParams, SessionHistoryPage]
   [Methods.SessionItemChunk]: [SessionItemChunkParams, SessionItemChunk]
   [Methods.SessionUnsubscribe]: [SessionRef]
@@ -1275,6 +1287,7 @@ export interface EventPayloads {
   'plugins.sidebarChanged': PluginSidebar
 
   'plugins.changed': PluginsChanged
+  'plugins.summaryChanged': Record<string, never>
   'sessions.changed': Record<string, never>
   'session.operationChanged': OperationStatus
   'session.patch': Patch

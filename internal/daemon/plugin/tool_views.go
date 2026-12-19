@@ -24,6 +24,24 @@ func (m *Manager) SetToolViewHost(validate ToolViewValidator, publish func([]Too
 	m.validateView, m.publishViews = validate, publish
 }
 
+// Freeze the whole graph now, including optional and unused branches.
+func (v *vm) compileToolView(kind string, table *lua.LTable, validate ToolViewValidator) ToolView {
+	raw, err := encodePostJSON(table)
+	if err != nil || validate == nil {
+		v.L.RaiseError("invalid tool view table")
+	}
+	view, err := validate(v.id, kind, raw)
+	if err != nil || view == nil || view.Kind() != kind {
+		v.L.RaiseError("invalid tool view")
+	}
+	for _, key := range view.Keys() {
+		if !slices.Contains(v.meta.ToolViews, key) {
+			v.meta.ToolViews = append(v.meta.ToolViews, key)
+		}
+	}
+	return view
+}
+
 func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFunction {
 	return func(L *lua.LState) int {
 		if !v.registering || validate == nil || L.GetTop() != 1 || len(v.toolViews) >= maxToolViews {
@@ -34,15 +52,7 @@ func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFun
 		if v.noToolViews {
 			return 0
 		}
-		// Freeze the whole graph now, including optional and unused branches.
-		raw, err := encodePostJSON(table)
-		if err != nil {
-			L.RaiseError("invalid tool view table")
-		}
-		view, err := validate(v.id, kind, raw)
-		if err != nil || view == nil || view.Kind() != kind {
-			L.RaiseError("invalid tool view")
-		}
+		view := v.compileToolView(kind, table, validate)
 		keys := view.Keys()
 		for _, prev := range v.toolViews {
 			if prev.Kind() != kind {
@@ -52,11 +62,6 @@ func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFun
 				if slices.Contains(keys, key) {
 					L.RaiseError("duplicate tool view")
 				}
-			}
-		}
-		for _, key := range keys {
-			if !slices.Contains(v.meta.ToolViews, key) {
-				v.meta.ToolViews = append(v.meta.ToolViews, key)
 			}
 		}
 		if rpc := view.SubsessionRPC(); rpc != "" && !slices.Contains(v.meta.ToolViewRPCs, rpc) {

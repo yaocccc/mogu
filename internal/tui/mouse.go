@@ -72,6 +72,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.toast.contains(x, y):
 		m.toast = toast{}
 		return nil
+	case m.summary != nil && l.summary.contains(x, y):
+		return m.popupClick(m.summary.popup, l.summary, x, y)
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
@@ -86,6 +88,12 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.openSessionActions(t)
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
+	case l.summaryStat.contains(x, y):
+		if m.summary != nil {
+			m.summary = nil
+			return nil
+		}
+		return m.openSummary()
 	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):
 		return m.openFooter(t)
 	case l.pending.contains(x, y) && l.pendingKind == m.pendingAction(t):
@@ -172,7 +180,7 @@ func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
 	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || m.showDashboard(t) {
 		return 0, 0, false
 	}
-	if card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {
+	if l.summary.contains(col, y) || card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {
 		return 0, 0, false
 	}
 	row := t.offset + y - l.bodyTop
@@ -219,6 +227,12 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 			p.moveTo(m, p.selected+delta/3)
 		}
 		return m.resumeScrolled(p, delta/3)
+	}
+	if g, x := m.lay.summary, v.X-m.lay.mainX; m.summary != nil && g.contains(x, v.Y) {
+		if !m.lay.toast.contains(x, v.Y) {
+			m.summary.popup.panelWheel(g, x-g.x, v.Y-g.y, delta)
+		}
+		return nil
 	}
 	if m.inspectorWheel(v.X, v.Y, delta) {
 		return nil

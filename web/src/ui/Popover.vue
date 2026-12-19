@@ -5,9 +5,9 @@ defineOptions({ inheritAttrs: false })
 
 /**
  * A floating panel anchored to its trigger slot. v-model:open controls it;
- * outside presses and Esc close it.
+ * outside presses and Esc close it by default.
  *
- * The panel is teleported to <body> with fixed positioning, so scrolling or
+ * By default the panel is fixed and teleported to <body>, so scrolling or
  * overflow-hidden parents never clip it. It opens on the preferred side
  * (placement) and flips when there is no room, and it is always clamped
  * inside the window (8px margin). Attributes (class, data-*) go to the
@@ -22,6 +22,9 @@ const props = withDefaults(
     panelClass?: string
     /** Close on Esc here; false when the content handles Esc itself. */
     escape?: boolean
+    /** Stay in the trigger’s stacking and tab order, ignoring outside presses
+     * and leaving Escape to editors and overlays first. */
+    pinned?: boolean
     /** Distance between trigger and panel, in px. */
     gap?: number
   }>(),
@@ -38,7 +41,7 @@ const MARGIN = 8
 function place() {
   const r = root.value?.getBoundingClientRect()
   if (!r) return
-  // The panel lives outside #app; use its safe, keyboard-adjusted bounds.
+  // Use the safe, keyboard-adjusted bounds even when outside #app.
   const app = document.getElementById('app')?.getBoundingClientRect()
   const x = app?.left ?? 0
   const y = app?.top ?? 0
@@ -69,15 +72,18 @@ function onDown(e: Event) {
 }
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && props.escape) {
+    if (props.pinned && (e.defaultPrevented || e.isComposing || e.keyCode === 229)) return
     e.stopPropagation()
     emit('update:open', false)
   }
 }
-function listen(on: boolean) {
+function listen(on: boolean, pinned: boolean) {
   const fn = on ? 'addEventListener' : 'removeEventListener'
-  document[fn]('mousedown', onDown, true)
-  document[fn]('touchstart', onDown, true)
-  window[fn]('keydown', onKey as EventListener, true)
+  if (!pinned) {
+    document[fn]('mousedown', onDown, true)
+    document[fn]('touchstart', onDown, true)
+  }
+  window[fn]('keydown', onKey as EventListener, !pinned)
   window[fn]('resize', place)
   window.visualViewport?.[fn]('resize', place)
   window.visualViewport?.[fn]('scroll', place)
@@ -94,10 +100,10 @@ watch(panel, (el, _, cleanup) => {
   cleanup(() => observer.disconnect())
 })
 
-watch(() => props.open, (open, _, cleanup) => {
+watch([() => props.open, () => props.pinned], ([open, pinned], _, cleanup) => {
   if (!open) return
-  listen(true)
-  cleanup(() => listen(false))
+  listen(true, pinned)
+  cleanup(() => listen(false, pinned))
   place()
   void nextTick(place)
 }, { immediate: true })
@@ -109,7 +115,7 @@ defineExpose({ panel, place })
   <div ref="root" class="relative" v-bind="$attrs">
     <slot name="trigger" />
   </div>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="pinned">
     <div
       v-if="open"
       ref="panel"

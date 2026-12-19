@@ -1,0 +1,556 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func summaryWidgets() []proto.PluginWidget {
+	return []proto.PluginWidget{{Kind: "summary", ID: "example.notes", Title: "Session notes"}}
+}
+
+func summaryResult(rev uint64, body string) proto.SessionSummaryResult {
+	return proto.SessionSummaryResult{Revision: rev, Cards: []view.PluginCard{{
+		ID: "example.notes", Title: "Notes", Blocks: []view.DisplayBlock{
+			{Kind: "field", Label: "Status", Text: "active"}, {Kind: "text", Text: body},
+		},
+	}}}
+}
+
+func summaryRequest(t *testing.T, d *fakeDaemon, session string, epoch uint64) {
+	t.Helper()
+	var q proto.SessionSummaryParams
+	viewRequest(t, d, proto.MethodSessionSummary, &q)
+	require.That(t, q.Session == session && q.BindingEpoch != nil && *q.BindingEpoch == epoch, q)
+}
+
+func TestSessionSummaryAvailability(t *testing.T) {
+	m, d := modelFixture(t)
+	open := func() {
+		typeText(t, m, "/summary")
+		press(t, m, key(tea.KeyEnter))
+	}
+	open()
+	mustContain(t, m, "暂无摘要插件")
+	noQueuedRequest(t, d)
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	open()
+	mustContain(t, m, "请先发送一条消息")
+	require.That(t, len(m.dashboardWidgetIDs()) == 0 && len(m.pluginWidgetOptions(proto.PluginInfo{ID: "example"})) == 0)
+	noQueuedRequest(t, d)
+	focusLive(t, m, d, "live")
+	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionSummary, fixedReply(proto.SessionSummaryResult{Revision: 3}, nil))
+	open()
+	summaryRequest(t, d, "live", 0)
+	mustContain(t, m, "当前会话暂无摘要")
+	mustNotContain(t, m, "会话摘要")
+	press(t, m, key(tea.KeyEsc))
+	mustNotContain(t, m, "当前会话暂无摘要")
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+	open()
+	mustContain(t, m, "暂无摘要插件")
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryRoutes(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"code.summary"}})
+	check := func(active bool) {
+		t.Helper()
+		items := m.cur.comp.items
+		require.That(t, strings.Contains(m.helpText(), "/summary") == active)
+		require.That(t, len(items) > 0 && items[0].label == "/summary" && strings.Contains(items[0].detail, "查看当前会话摘要") == active, items)
+		if active {
+			require.That(t, len(items) == 2 && items[1].label == "/code.summary", items)
+		}
+	}
+	change := func(w []proto.PluginWidget) {
+		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: w}))
+	}
+	runPlugin := func() {
+		t.Helper()
+		press(t, m, key(tea.KeyEnter))
+		var p proto.PluginRunParams
+		viewRequest(t, d, proto.MethodPluginsRun, &p)
+		require.That(t, p.Name == "code.summary", p)
+	}
+	typeText(t, m, "/summary")
+	check(false)
+	runPlugin()
+	typeText(t, m, "/summary")
+	change(summaryWidgets())
+	check(true)
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "请先发送一条消息")
+	noQueuedRequest(t, d)
+	typeText(t, m, "/code.summary")
+	runPlugin()
+	typeText(t, m, "/summary")
+	change([]proto.PluginWidget{})
+	check(false)
+	runPlugin()
+	typeText(t, m, "/summary")
+	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{}))
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "暂无摘要插件")
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryNative(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "summary", Description: "native"}}}, nil))
+	focusLive(t, m, d, "live")
+	typeText(t, m, "/summary")
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "registered"), nil))
+	press(t, m, key(tea.KeyEnter))
+	summaryRequest(t, d, "live", 0)
+	mustContain(t, m, "registered")
+	press(t, m, key(tea.KeyEsc))
+	typeText(t, m, "/summary")
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+	items := m.cur.comp.items
+	require.That(t, len(items) == 1 && items[0].detail == "native", items)
+	press(t, m, key(tea.KeyEnter))
+	var p proto.SubmitParams
+	viewRequest(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Text == "/summary" && p.Session == "live", p)
+}
+
+func TestSessionSummaryUnregistered(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "summary", ID: "bad", Title: "Invalid"}}, PluginCommands: []string{"code.summaryExtra"}})
+	focusLive(t, m, d, "live")
+	typeText(t, m, "/summary")
+	require.That(t, !strings.Contains(m.helpText(), "/summary"))
+	for _, item := range m.cur.comp.items {
+		require.That(t, item.label != "/summary", item)
+	}
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "暂无摘要插件")
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryLifecycle(t *testing.T) {
+	for _, reason := range []string{"switch", "epoch", "logical", "disconnect", "resubscribe", "unload", "reopen"} {
+		t.Run(reason, func(t *testing.T) {
+			m, d := modelFixture(t)
+			m.info.PluginWidgets = summaryWidgets()
+			tb := focusLive(t, m, d, "live")
+			d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "obsolete"), nil))
+			typeText(t, m, "/summary")
+			cmd := m.update(key(tea.KeyEnter))
+			require.That(t, cmd != nil && cmd() == nil)
+			summaryRequest(t, d, "live", 0)
+			late := wireMsg{gen: m.generation}
+			select {
+			case late.Message = <-m.conn.Events():
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing summary reply")
+			}
+			switch reason {
+			case "switch":
+				drain(t, m, m.newDraft())
+				drain(t, m, m.activate(tb))
+			case "epoch":
+				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 9 })
+				expectPanelModels(t, d, "live")
+			case "logical":
+				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.LogicalID = "other" })
+				require.That(t, m.summary == nil)
+			case "disconnect":
+				m.dropConnection()
+			case "resubscribe":
+				resync := event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: 7})
+				typeText(t, m, "/summary")
+				press(t, m, key(tea.KeyEnter))
+				mustContain(t, m, "正在同步会话")
+				noQueuedRequest(t, d)
+				drain(t, m, resync)
+				viewRequest(t, d, proto.MethodSessionSubscribe, nil)
+			case "unload":
+				drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+				mustContain(t, m, "暂无摘要插件")
+			case "reopen":
+				press(t, m, key(tea.KeyEsc))
+				d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "fresh"), nil))
+				typeText(t, m, "/summary")
+				press(t, m, key(tea.KeyEnter))
+				summaryRequest(t, d, "live", 0)
+			}
+			drain(t, m, m.update(late))
+			mustNotContain(t, m, "obsolete", "加载中")
+			if reason == "reopen" {
+				mustContain(t, m, "fresh")
+			} else {
+				require.That(t, m.summary == nil)
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestSessionSummaryReload(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	focusLive(t, m, d, "live")
+	m.setLanguage("en")
+	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 9 })
+	expectPanelModels(t, d, "live")
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, "original"), nil))
+	typeText(t, m, "/summary")
+	viewRequest(t, d, proto.MethodSessionCommands, nil)
+	press(t, m, key(tea.KeyEnter))
+	summaryRequest(t, d, "live", 9)
+	mustContain(t, m, "Notes", "original")
+	mustNotContain(t, m, "Session summary")
+
+	// Reload may publish {} when the renderer changed but its ID didn't.
+	reload := event(m, proto.EventPluginsChanged, proto.PluginsChanged{})
+	mustNotContain(t, m, "original")
+	mustContain(t, m, "Loading")
+	d.on(proto.MethodSessionSummary, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Message: "failure"}))
+	drain(t, m, reload)
+	summaryRequest(t, d, "live", 9)
+	mustContain(t, m, "Summary unavailable", "/summary")
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, "recovered"), nil))
+	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
+	summaryRequest(t, d, "live", 9)
+	mustContain(t, m, "recovered")
+	press(t, m, key(tea.KeyEsc))
+
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, "retired"), nil))
+	typeText(t, m, "/summary")
+	cmd := m.update(key(tea.KeyEnter))
+	require.That(t, cmd != nil && cmd() == nil)
+	summaryRequest(t, d, "live", 9)
+	registered := append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
+	for _, widgets := range [][]proto.PluginWidget{nil, registered} {
+		require.That(t, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}) == nil)
+	}
+	refresh := nextToolReply(t, m)
+	mustNotContain(t, m, "retired")
+	mustContain(t, m, "Loading")
+	result := summaryResult(4, "replacement\x1b]52;c;ZXZpbA==\a")
+	result.Cards = append(result.Cards, view.PluginCard{ID: "example.more", Title: "More", Blocks: []view.DisplayBlock{
+		{Kind: "table", Table: [][]string{{"Key", "Value"}, {"Units", "23"}}},
+	}})
+	result.Cards = append(result.Cards, view.PluginCard{ID: "example.unknown", Title: "Unregistered", Text: "hidden"})
+	d.on(proto.MethodSessionSummary, fixedReply(result, nil))
+	drain(t, m, refresh)
+	summaryRequest(t, d, "live", 9)
+	mustContain(t, m, "replacement", "More", "Units", "23")
+	mustNotContain(t, m, "Unregistered", "hidden")
+	require.That(t, !strings.Contains(m.View().Content, "ZXZpbA=="))
+}
+
+func TestSessionSummaryInput(t *testing.T) {
+	m, d := wideFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	tb := focusAstra(t, m, d)
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(10, "正文"), nil))
+	typeText(t, m, "draft")
+	x, y := cellOf(t, m, "")
+	clickAt(t, m, x, y)
+	summaryRequest(t, d, "a", 0)
+	mustContain(t, m, "正文")
+	c := m.View().Cursor
+	require.That(t, c != nil && c.Y > m.lay.editorTop)
+	press(t, m, key(tea.KeyHome))
+	typeText(t, m, "my ")
+	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
+	summaryRequest(t, d, "a", 0)
+	press(t, m, key(tea.KeyEnd), key('!'))
+	require.That(t, tb.editor.Value() == "my draft!" && m.View().Cursor != nil, tb.editor.Value())
+
+	x, y = cellOf(t, m, "Title a")
+	clickAt(t, m, x, y)
+	mustContain(t, m, "重命名")
+	press(t, m, key(tea.KeyEsc))
+	mustContain(t, m, "正文")
+	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
+	press(t, m, key(tea.KeyEnter))
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Text == "my draft!" && p.Session == "a", p)
+	mustContain(t, m, "正文")
+	typeText(t, m, "/sum")
+	require.That(t, tb.comp.visible())
+	press(t, m, key(tea.KeyEsc))
+	require.That(t, !tb.comp.visible())
+	mustContain(t, m, "正文")
+	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Proceed?"})
+	mustContain(t, m, "Proceed?")
+	// A nonempty draft keeps focus until the user switches to the question.
+	press(t, m, key(tea.KeyF6), key(tea.KeyEsc))
+	var r proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &r)
+	require.That(t, r.Cancelled)
+	mustContain(t, m, "正文")
+	press(t, m, key(tea.KeyEsc))
+	mustNotContain(t, m, "正文")
+	require.That(t, tb.editor.Value() == "/sum", tb.editor.Value())
+}
+
+func TestSessionSummaryPaging(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	tb := focusLive(t, m, d, "live")
+	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"}}
+	tb.dirty, tb.follow = true, true
+	body := strings.Repeat("first\n", 15) + "middle step\n" + strings.Repeat("later\n", 15) + "tail"
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, body), nil))
+	typeText(t, m, "/summary")
+	press(t, m, key(tea.KeyEnter))
+	summaryRequest(t, d, "live", 0)
+	typeText(t, m, "draft")
+	mustContain(t, m, "Notes", "first", "last")
+	mustNotContain(t, m, "middle step", "tail")
+	before := tb.offset
+	up, down := key(tea.KeyPgUp, tea.ModAlt), key(tea.KeyPgDown, tea.ModAlt)
+	press(t, m, down)
+	mustContain(t, m, "middle step")
+	mustNotContain(t, m, "Notes", "tail")
+	press(t, m, down)
+	mustContain(t, m, "tail")
+	press(t, m, up)
+	mustContain(t, m, "middle step")
+	require.That(t, tb.offset == before && tb.follow && tb.editor.Value() == "draft")
+	press(t, m, key(tea.KeyPgUp))
+	mustContain(t, m, "middle step")
+	require.That(t, tb.offset < before && !tb.follow)
+	press(t, m, key(tea.KeyPgDown), key('!'))
+	mustContain(t, m, "middle step", "last")
+	require.That(t, tb.offset == before && tb.editor.Value() == "draft!")
+}
+
+func TestSessionSummaryChecklist(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
+	tb := focusLive(t, m, d, "live")
+	tb.snapshot.Meta.Busy = true
+	m.opts.Theme.Dim = "#667788"
+	list := view.DisplayBlock{Kind: "list"}
+	for i, marker := range []string{"✓", "✓", "[loading]", "☐", "☐"} {
+		list.Rows = append(list.Rows, view.DisplayRow{
+			Marker: []view.PluginSpan{{Text: marker}},
+			Spans:  []view.PluginSpan{{Text: "STEP" + itoa(i+1)}},
+		})
+	}
+	result := proto.SessionSummaryResult{Revision: 3, Cards: []view.PluginCard{
+		{ID: "example.notes", Title: "PLAN", Blocks: []view.DisplayBlock{list}},
+		{ID: "example.more", Title: "Other", Blocks: []view.DisplayBlock{{Kind: "text", Text: "detail"}}},
+	}}
+	d.on(proto.MethodSessionSummary, fixedReply(result, nil))
+	drain(t, m, m.openSummary())
+	summaryRequest(t, d, "live", 0)
+	m.frame = 1
+	rows := rowsOf(m)
+	for i, want := range []string{
+		"╭" + strings.Repeat("─", 34) + "╮",
+		"│ PLAN 2/5" + strings.Repeat(" ", 23) + "⌄ │",
+		"│ ✓ STEP1", "│ ✓ STEP2", "│ ⠙ STEP3", "│ ☐ STEP4", "│ ☐ STEP5",
+		"│ Other" + strings.Repeat(" ", 26) + "⌄ │", "│ detail",
+		"╰" + strings.Repeat("─", 34) + "╯",
+	} {
+		require.That(t, strings.Contains(rows[i+1], want), rows[i+1], want)
+	}
+	raw := m.View().Content
+	for _, edge := range []string{"╭" + strings.Repeat("─", 34) + "╮", "│", "╰" + strings.Repeat("─", 34) + "╯"} {
+		require.That(t, strings.Contains(raw, paint(edge, "#667788")), edge)
+	}
+	cache := &m.summary.popup.panel.blocks[0]
+	m.frame++
+	mustContain(t, m, "⠹ STEP3")
+	require.That(t, &m.summary.popup.panel.blocks[0] == cache)
+	x, y := cellOf(t, m, "STEP1")
+	wantShape(t, m, x, y, pointerText, "read-only task")
+	clickAt(t, m, x, y)
+	noQueuedRequest(t, d)
+	x, y = cellOf(t, m, "Other")
+	clickAt(t, m, x+31, y)
+	mustNotContain(t, m, "detail")
+	x, y = cellOf(t, m, "PLAN")
+	clickAt(t, m, x+6, y)
+	mustNotContain(t, m, "STEP")
+	result.Cards[0].Title = "进度"
+	list.Rows[2].Marker = []view.PluginSpan{{Text: "✓"}}
+	d.on(proto.MethodSessionSummary, fixedReply(result, nil))
+	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
+	summaryRequest(t, d, "live", 0)
+	mustContain(t, m, "进度 3/5", "Other")
+	mustNotContain(t, m, "detail", "STEP")
+	x, y = cellOf(t, m, "进度")
+	clickAt(t, m, x+31, y)
+	mustContain(t, m, "STEP1", "✓ STEP3")
+	mustNotContain(t, m, "detail")
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryPointer(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	tb := focusLive(t, m, d, "live")
+	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"}}
+	tb.dirty, tb.follow = true, true
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, strings.Repeat("进度\n", 50)+"tail"), nil))
+	typeText(t, m, "/summary")
+	mustContain(t, m, "last")
+	press(t, m, key(tea.KeyEnter))
+	summaryRequest(t, d, "live", 0)
+	mustContain(t, m, "Notes", "进度", "last")
+	rows := rowsOf(m)
+	require.That(t, strings.HasSuffix(rows[m.height/2], "╯") && m.height/2 < m.lay.editorTop)
+	x, y := cellOf(t, m, "Notes")
+	before := tb.offset
+	right := x + 31
+	wantShape(t, m, right, y, pointerHand, "summary arrow")
+	wantShape(t, m, x+4, y, pointerHand, "last title cell")
+	wantShape(t, m, x+5, y, pointerHand, "title row")
+	clickAt(t, m, right, y)
+	mustNotContain(t, m, "进度")
+	mustContain(t, m, "Notes"+strings.Repeat(" ", 26)+"›")
+	clickAt(t, m, x+4, y)
+	mustContain(t, m, "进度")
+	for _, col := range []int{x - 2, x - 1, right + 1, right + 2} {
+		wantShape(t, m, col, y, pointerText, "border or padding")
+		clickAt(t, m, col, y)
+		mustContain(t, m, "进度")
+		require.That(t, !m.sel.active())
+	}
+	wantShape(t, m, x, y, pointerHand, "summary section")
+	clickAt(t, m, x, y)
+	mustNotContain(t, m, "进度")
+	clickAt(t, m, x, y)
+	mustContain(t, m, "进度")
+	wheelAt(m, x, y, true)
+	mustNotContain(t, m, "Notes")
+	wheelAt(m, x, y, false)
+	mustContain(t, m, "Notes")
+	require.That(t, tb.offset == before && tb.follow)
+	wheelAt(m, m.lay.mainX+1, y+1, false)
+	mustContain(t, m, "Notes")
+	require.That(t, tb.offset < before && !tb.follow)
+	before = tb.offset
+	x, y = cellOf(t, m, "进度")
+	clickAt(t, m, x, y)
+	require.That(t, !m.sel.active())
+	wheelAt(m, x, y, true)
+	mustNotContain(t, m, "Notes")
+	require.That(t, tb.offset == before)
+	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "进度")
+	checkGeometry(t, m, 12, 8)
+	checkGeometry(t, m, 2, 5)
+	press(t, m, key(tea.KeyEsc))
+	checkGeometry(t, m, 100, 30)
+	mustNotContain(t, m, "会话摘要", "进度")
+}
+
+func TestSessionSummaryCoversDashboard(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "live")
+	tb.snapshot.Items, tb.snapshot.Meta.Busy = nil, false
+	hideAllDashboardWidgets(m)
+	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "card", ID: "todo.tasks", Title: "Todo"},
+		proto.PluginWidget{Kind: "meter", ID: "batch", Title: "Queue"})
+	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("dash", 28)}, PluginMeters: []view.PluginMeterCard{
+		{ID: "batch", Title: "Queue", Popover: "click", Meters: []view.PluginMeter{{Label: "Jobs", Percent: 41}},
+			Details: []view.PluginFooterDetail{{Label: "Waiting", Value: "five"}}},
+	}}
+	checkGeometry(t, m, 36, 36)
+	b := drawnAction(t, m, "dash1")
+	mx, my := cellOf(t, m, "Jobs")
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, strings.Repeat("line\n", 40)), nil))
+	x, y := cellOf(t, m, "")
+	clickAt(t, m, x, y)
+	summaryRequest(t, d, "live", 0)
+	mustNotContain(t, m, "#1 中文", "Jobs")
+	clickAt(t, m, mx, my)
+	mustNotContain(t, m, "Waiting")
+	clickAt(t, m, b.X, b.Y)
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyEsc))
+	mustContain(t, m, "#1 中文", "Jobs")
+	clickAt(t, m, mx, my)
+	mustContain(t, m, "Waiting")
+}
+
+func TestSessionSummaryTimer(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	focusLive(t, m, d, "live")
+	card := timerCard(time.Date(2000, 1, 1, 0, 0, 25, 0, time.UTC))
+	card.ID = "example.notes"
+	d.on(proto.MethodSessionSummary, fixedReply(proto.SessionSummaryResult{Revision: 3, Cards: []view.PluginCard{card}}, nil))
+	x, y := cellOf(t, m, "")
+	clickAt(t, m, x, y)
+	summaryRequest(t, d, "live", 0)
+	synctest.Test(t, func(t *testing.T) {
+		m.skew = 37 * time.Second
+		// Update must arm the clock before the first View of a new reply.
+		delay := m.pluginTimerDelay(time.Now())
+		require.That(t, delay == time.Second, delay)
+		mustContain(t, m, "plain  12s")
+		time.Sleep(delay)
+		mustContain(t, m, "plain  13s")
+		press(t, m, key(tea.KeyEsc))
+		require.That(t, m.pluginTimerDelay(time.Now()) == 0)
+	})
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryStream(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{PluginWidgets: summaryWidgets()})
+	focusLive(t, m, d, "other")
+	tb := focusLive(t, m, d, "live")
+	patch := func() tea.Cmd {
+		return event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: tb.snapshot.Revision + 1})
+	}
+	drain(t, m, patch()) // no background reads
+	long := strings.Repeat("middle\n", 80)
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, long+"first tail"), nil))
+	typeText(t, m, "/summary")
+	started := time.Now()
+	cmd := m.update(key(tea.KeyEnter))
+	mustContain(t, m, "加载中")
+	require.That(t, cmd != nil && cmd() == nil)
+	summaryRequest(t, d, "live", 0)
+	for range 10 {
+		require.That(t, patch() == nil, "parallel read")
+	}
+	refresh := nextToolReply(t, m)
+	mustContain(t, m, "Notes", "Status", "active", "middle")
+	mustNotContain(t, m, "first tail")
+	press(t, m, key(tea.KeyEnd))
+	mustContain(t, m, "first tail")
+	for range 10 {
+		require.That(t, patch() == nil && event(m, proto.EventPluginsSummaryChanged, struct{}{}) == nil, "more than one trailing read")
+	}
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, long+"second tail"), nil))
+	drain(t, m, refresh)
+	summaryRequest(t, d, "live", 0)
+	require.That(t, time.Since(started) >= 250*time.Millisecond, "trailing request was not throttled")
+	mustContain(t, m, "second tail")
+	mustNotContain(t, m, "first tail")
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "other", Revision: 4}))
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyHome))
+	mustContain(t, m, "Notes")
+	refresh = patch()
+	press(t, m, key(tea.KeyEsc))
+	drain(t, m, refresh)
+	drain(t, m, patch())
+	mustNotContain(t, m, "会话摘要", "Notes")
+	noQueuedRequest(t, d)
+}

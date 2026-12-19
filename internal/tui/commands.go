@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -66,6 +67,22 @@ func init() {
 	}
 }
 
+var summaryCommand = command{"summary", text{}, text{"Show the current session summary", "查看当前会话摘要"}, func(m *Model, _ string) tea.Cmd { return m.openSummary() }}
+
+func (m *Model) builtinCommands() []command {
+	if m.hasSummary() {
+		return append(slices.Clip(builtins), summaryCommand)
+	}
+	return builtins
+}
+
+func (m *Model) findBuiltin(name string) (command, bool) {
+	if name == summaryCommand.name && m.hasSummary() {
+		return summaryCommand, true
+	}
+	return findBuiltin(name)
+}
+
 func findBuiltin(name string) (command, bool) {
 	for _, c := range builtins {
 		if c.name == name {
@@ -85,8 +102,17 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	name, arg, _ := strings.Cut(text, " ")
-	c, ok := findBuiltin(name)
-	if !ok {
+	c, ok := m.findBuiltin(name)
+	if !ok && name == summaryCommand.name {
+		// Older daemons may already expose /summary through Pi. Otherwise
+		// consume the explicit command locally rather than sending a prompt.
+		for _, cmd := range m.cur.offlineCommands() {
+			if cmd.Name == name {
+				return nil, false
+			}
+		}
+		c = summaryCommand
+	} else if !ok {
 		return nil, false
 	}
 	// The command text is not a draft: clear it first, so a command that

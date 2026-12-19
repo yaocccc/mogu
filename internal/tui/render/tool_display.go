@@ -16,11 +16,12 @@ import (
 // DisplayPage is the same read-only layout for card bodies, details and child
 // introductions. Targets use document rows, never terminal escape sequences.
 type DisplayPage struct {
-	Lines      []string
-	Targets    []Block
-	Buttons    []PluginButton
-	LiveSecond int64
-	LiveRows   []int // plugin row headers, including wrapped lines
+	Lines       []string
+	Targets     []Block
+	Buttons     []PluginButton
+	LiveSecond  int64
+	LiveRows    []int // plugin row headers, including wrapped lines
+	LoadingRows []int // first lines of declared loading markers
 }
 
 // A card records only the first line of each loading row. Its offset includes
@@ -329,6 +330,40 @@ func (s *DisplayState) display(blocks []view.DisplayBlock, th config.Theme, widt
 	return l.DisplayPage
 }
 
+// Summary renders the panel's synthetic card sections. Only these headers
+// span the content width; nested sections keep their usual layout and paths.
+func (s *DisplayState) Summary(cards []view.DisplayBlock, th config.Theme, width int, path string, now time.Time) DisplayPage {
+	if width < 1 || len(cards) == 0 || cards[0].Kind != "section" {
+		return s.Display(cards, th, width, path, false, now)
+	}
+	l := displayLayout{theme: th, width: width, second: now.Unix(), now: now, folds: s.Folds, state: s}
+	for i, card := range cards {
+		id := path + "/" + displayKey(i, card.Key)
+		expanded, set := s.Folds[id]
+		expanded = !set || expanded
+		progress := ""
+		if len(card.Blocks) == 1 && card.Blocks[0].Omitted == 0 {
+			if done, ok := readOnlyChecklist(card.Blocks[0]); ok {
+				progress = fmt.Sprintf(" %d/%d", done, len(card.Blocks[0].Rows))
+			}
+		}
+		// Clip the label first, but never leave a partial fraction.
+		if width-2 <= len(progress) {
+			progress = ""
+		}
+		title := fit(oneLine(card.Label), width-2-len(progress)) + progress
+		label := pluginStyle{theme: th, heading: true}.paint(title, view.PluginSpan{})
+		arrow := paint(Variant(expanded, "⌄", "›"), th.Accent)
+		start := len(l.Lines)
+		l.Lines = append(l.Lines, label+strings.Repeat(" ", width-1-ansi.StringWidth(title))+arrow)
+		l.foldTarget(id, start, expanded)
+		if expanded {
+			l.blocks(card.Blocks, 0, id)
+		}
+	}
+	return l.DisplayPage
+}
+
 func displayKey(i int, key string) string {
 	if key != "" {
 		return strconv.Quote(key)
@@ -437,6 +472,10 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 				l.blocks(b.Blocks, depth+1, id)
 			}
 		case "list":
+			if _, ok := readOnlyChecklist(b); ok {
+				l.checklist(b.Rows, depth)
+				break
+			}
 			var keys map[string]bool
 			if l.state != nil {
 				keys = UniqueRowKeys(b.Rows)
@@ -467,6 +506,61 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 		if b.Omitted > 0 {
 			l.add(depth, false, muted(fmt.Sprintf(tr(l.theme, "… %d more", "… 还有 %d 项"), b.Omitted)))
 		}
+	}
+}
+
+// A marker is presentation, not a checkbox or an action. Never reinterpret
+// individual rows of a mixed list, even if one marker happens to match.
+func readOnlyChecklist(b view.DisplayBlock) (int, bool) {
+	if b.Kind != "list" || len(b.Rows) == 0 || b.Action != nil {
+		return 0, false
+	}
+	done := 0
+	for _, r := range b.Rows {
+		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 || r.Open != nil ||
+			r.Collapsed || len(r.Blocks) != 0 || r.Timer != nil || len(r.Meta)+len(r.Hint) != 0 ||
+			len(r.Marker) == 0 || strings.TrimSpace(spanText(r.Spans)) == "" {
+			return 0, false
+		}
+		switch spanText(r.Marker) {
+		case "✓":
+			done++
+		case "☐", "[loading]":
+		default:
+			return 0, false
+		}
+	}
+	return done, true
+}
+
+func (l *displayLayout) checklist(rows []view.DisplayRow, depth int) {
+	start := len(l.Lines)
+	indent := l.indent(depth)
+	width := l.width - len(indent)
+	for _, r := range rows {
+		marker := spanText(r.Marker)
+		checked := marker == "✓"
+		mark := taskMark(checked, l.theme)
+		if marker == "[loading]" {
+			l.markLoading()
+			mark = paint(loadingFrames[0], l.theme.Accent)
+		}
+		if width <= 2 {
+			l.Lines = append(l.Lines, indent+fit(mark, width))
+			continue
+		}
+		for _, line := range taskTextRows(r, mark+" ", checked, width, l.theme, false) {
+			l.Lines = append(l.Lines, indent+line)
+		}
+	}
+	l.mark(start)
+}
+
+func (l *displayLayout) markLoading() {
+	if doc := l.loading.doc; doc != nil {
+		doc.loadingRows = append(doc.loadingRows, l.loading.offset+len(l.Lines))
+	} else if l.state != nil {
+		l.LoadingRows = append(l.LoadingRows, len(l.Lines))
 	}
 }
 
@@ -598,8 +692,8 @@ func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
 	// Prepare the same parts for compact and wrapped rows without modifying
 	// the published slices. Only marker/hint rows opt into the new spacing.
 	rich := len(row.Marker)+len(row.Hint) > 0
-	if doc := l.loading.doc; doc != nil && spanText(row.Marker) == "[loading]" {
-		doc.loadingRows = append(doc.loadingRows, l.loading.offset+len(l.Lines))
+	if spanText(row.Marker) == "[loading]" {
+		l.markLoading()
 	}
 	row.Marker = rowMarker(row.Marker, open)
 	row.Hint = singleLine(row.Hint, 0)

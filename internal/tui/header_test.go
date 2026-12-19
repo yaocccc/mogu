@@ -23,20 +23,21 @@ func TestMessageHeaderResponsive(t *testing.T) {
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
 	for _, tc := range []struct {
-		width                   int
-		path, detail, fullTitle bool
+		width           int
+		path, fullTitle bool
 	}{
-		{80, true, true, true},
-		{51, false, true, true},
-		{44, false, false, true},
-		{30, false, false, false},
+		{80, true, true},
+		{51, true, true},
+		{44, true, true},
+		{42, false, true},
+		{30, false, false},
 	} {
 		m.update(tea.WindowSizeMsg{Width: tc.width, Height: 24})
 		rowsFit(t, m)
 		rows := rowsOf(m)
 		header := rows[0]
-		require.That(t, strings.HasPrefix(strings.TrimSpace(header), "◫") && strings.Contains(header, "项目") && strings.Contains(header, " 10.2%") && strings.HasSuffix(strings.TrimSpace(header), " main"), header)
-		require.That(t, strings.Contains(header, "/p") == tc.path && strings.Contains(header, "101.7K/1M") == tc.detail && strings.Contains(header, title) == tc.fullTitle, header)
+		require.That(t, strings.HasPrefix(strings.TrimSpace(header), "◫") && strings.Contains(header, "项目") && strings.HasSuffix(strings.TrimSpace(header), " 10.2%   main"), header)
+		require.That(t, strings.Contains(header, "/p") == tc.path && !strings.Contains(header, "101.7K") && strings.Contains(header, title) == tc.fullTitle, header)
 		require.That(t, strings.TrimSpace(rows[1]) == "" && strings.TrimSpace(rows[2]) != "", rows[:3])
 		if tc.path {
 			require.That(t, strings.Contains(header, title+" /p ›"), header)
@@ -44,10 +45,8 @@ func TestMessageHeaderResponsive(t *testing.T) {
 		x, y := cellOf(t, m, "›")
 		require.That(t, y == 0, header)
 		wantShape(t, m, x, y, pointerHand, "session actions")
-		if tc.detail {
-			x, y := cellOf(t, m, "101.7K")
-			wantShape(t, m, x, y, pointerHand, "context counts")
-		}
+		x, y = cellOf(t, m, "10.2%")
+		wantShape(t, m, x, y, pointerHand, "context percentage")
 		x, y = cellOf(t, m, " main")
 		wantShape(t, m, x-1, y, pointerText, "separator")
 		wantShape(t, m, x, y, pointerHand, "branch icon")
@@ -59,6 +58,168 @@ func TestMessageHeaderResponsive(t *testing.T) {
 	clickAt(t, m, 1, 0)
 	rowsFit(t, m)
 	require.That(t, m.lay.fullSide, "compact sidebar did not open")
+}
+
+func TestHeaderSessionSummary(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, d := wideFixture(t)
+		m.opts.SidebarRight = right
+		tb := focusAstra(t, m, d)
+		tb.editor.SetValue("draft")
+		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+			meta.Stats.ContextTokens = new(101700)
+			meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
+		})
+		d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "header notes"), nil))
+		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+		for _, width := range []int{120, 300, 34} {
+			m.update(tea.WindowSizeMsg{Width: width, Height: 36})
+			rowsFit(t, m)
+			row := rowsOf(m)[0]
+			col := ansi.Cut(row, m.lay.mainX, m.lay.mainX+m.lay.mainW)
+			want := " 10.2%   main +10-12   "
+			if right && width != 300 {
+				want += " ◫ "
+			}
+			require.Thatf(t, strings.HasSuffix(col, want), "width %d: %q", width, col)
+			git, _ := cellOf(t, m, " main")
+			x, y := cellOf(t, m, "")
+			for _, gap := range []int{git - 2, git - 1, x - 2} {
+				wantShape(t, m, gap, y, pointerText, "stats gap")
+				clickAt(t, m, gap, y)
+				require.That(t, m.top() == nil)
+			}
+			wantShape(t, m, git-3, y, pointerHand, "context percent")
+			wantShape(t, m, x-3, y, pointerHand, "Git counts")
+			clickAt(t, m, x-3, y)
+			clickAt(t, m, x, y+1)
+			require.That(t, m.top() == nil)
+			clickAt(t, m, git-3, y)
+			mustContain(t, m, "上下文用量")
+			press(t, m, key(tea.KeyEsc))
+			noQueuedRequest(t, d)
+			before := m.lay
+			for _, col := range []int{x - 1, x, x + 1} {
+				wantShape(t, m, col, y, pointerHand, "summary")
+				clickAt(t, m, col, y)
+				summaryRequest(t, d, "a", 0)
+				mustContain(t, m, "Notes", "header notes")
+				mustNotContain(t, m, "会话摘要")
+				rows := rowsOf(m)
+				l := m.lay
+				require.That(t, rows[0] == row && l.mainX == before.mainX && l.mainW == before.mainW &&
+					l.sideW == before.sideW && l.bodyHeight == before.bodyHeight && l.editorTop == before.editorTop)
+				end := l.mainX + l.mainW
+				top := ansi.Cut(rows[1], l.mainX, end)
+				_, edge, ok := strings.Cut(top, "╭")
+				w := ansi.StringWidth(edge) + 1
+				require.That(t, ok && w == min(36, l.mainW) && edge == strings.Repeat("─", w-2)+"╮", top)
+				require.That(t, strings.Contains(rows[2], "Notes") && strings.Contains(rows[4], "header notes") &&
+					ansi.Cut(rows[5], end-1, end) == "╯", rows[1:6])
+				if col == x {
+					press(t, m, key(tea.KeyEsc))
+				} else {
+					clickAt(t, m, col, y)
+				}
+				mustNotContain(t, m, "会话摘要", "header notes")
+				require.That(t, m.top() == nil && tb.editor.Value() == "draft")
+				noQueuedRequest(t, d)
+			}
+			if right && width == 34 {
+				clickAt(t, m, x+2, y)
+				screen(m)
+				require.That(t, m.lay.fullSide && m.top() == nil)
+				noQueuedRequest(t, d)
+			}
+		}
+	})
+}
+
+func TestHeaderSummaryAvailability(t *testing.T) {
+	m, d := wideFixture(t)
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	mustNotContain(t, m, "")
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Meta.Stats.ContextTokens = new(1234)
+	tb.snapshot.Meta.Model.ContextWindow = 0
+	header := rowsOf(m)[0]
+	require.That(t, strings.HasSuffix(header, " 上下文   "), header)
+	x, y := cellOf(t, m, "")
+	wantShape(t, m, x-2, y, pointerText, "no Git")
+	clickAt(t, m, x-2, y)
+	require.That(t, m.top() == nil)
+	wantShape(t, m, x-1, y, pointerHand, "summary padding")
+	hidden := func() {
+		t.Helper()
+		header := rowsOf(m)[0]
+		require.That(t, strings.HasSuffix(header, " 上下文") && !strings.Contains(header, "") && m.lay.summaryStat == (hitRect{}), header)
+	}
+	tb.ready = false
+	hidden()
+	tb.ready = true
+	for _, widgets := range [][]proto.PluginWidget{{{Kind: "summary", ID: "bad id", Title: "Invalid"}}, {}} {
+		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
+		hidden()
+	}
+	// Context now occupies all three former summary cells.
+	for _, col := range []int{x - 1, x, x + 1} {
+		clickAt(t, m, col, y)
+		mustContain(t, m, "上下文用量", "1234")
+		press(t, m, key(tea.KeyEsc))
+	}
+	noQueuedRequest(t, d)
+}
+
+func TestHeaderSummaryCompact(t *testing.T) {
+	m, d := wideFixture(t)
+	tb := focusAstra(t, m, d)
+	tb.snapshot.Meta.Stats.ContextTokens = new(101700)
+	tb.snapshot.Meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "notes"), nil))
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{33, " 10.2%   main   "},
+		{26, " 10.2%   ma…   "},
+		{14, " 10.2%   "},
+		{13, " 10.2%  "},
+		{7, "◫   "},
+		{6, "◫   "},
+		{5, "◫  "},
+		{4, "◫ "},
+	} {
+		m.update(tea.WindowSizeMsg{Width: tc.width, Height: 24})
+		header := rowsOf(m)[0]
+		require.That(t, ansi.StringWidth(header) == tc.width && strings.HasSuffix(header, tc.want), header)
+		wantShape(t, m, tc.width-1, 0, pointerHand, "summary edge")
+		clickAt(t, m, tc.width-1, 0)
+		summaryRequest(t, d, "a", 0)
+		checkGeometry(t, m, tc.width, 24)
+		rows := rowsOf(m)
+		require.That(t, rows[0] == header && strings.Contains(rows[1], "╭"), rows[:2])
+		press(t, m, key(tea.KeyEsc))
+		require.That(t, m.top() == nil && !strings.Contains(rowsOf(m)[1], "╭"))
+		noQueuedRequest(t, d)
+	}
+}
+
+func TestHeaderSummaryFullscreenInspector(t *testing.T) {
+	m, d := wideFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Items = []view.Item{writeTool()}
+	tb.expanded, tb.dirty = true, true
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	m.update(tea.WindowSizeMsg{Width: 55, Height: 24})
+	mustContain(t, m, "")
+	rect := inspectTarget(t, m, false)
+	move(m, rect.x, rect.y)
+	clickAt(t, m, rect.x, rect.y)
+	mustNotContain(t, m, "")
+	require.That(t, m.inspectorFullscreen() && m.lay.summaryStat == (hitRect{}))
+	press(t, m, key(tea.KeyEsc))
+	mustContain(t, m, "")
 }
 
 func TestMessageHeaderActions(t *testing.T) {

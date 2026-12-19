@@ -99,13 +99,13 @@ func (m *Model) branchLabel(t *tab, budget int) string {
 	if g.LinesKnown && g.Conflicts == 0 {
 		var counts string
 		if g.AddedLines > 0 {
-			counts += " " + paint("+"+strconv.Itoa(g.AddedLines), m.opts.Theme.Success)
+			counts = paint("+"+strconv.Itoa(g.AddedLines), m.opts.Theme.Success)
 		}
 		if g.DeletedLines > 0 {
-			counts += " " + paint("−"+strconv.Itoa(g.DeletedLines), m.opts.Theme.Error)
+			counts += paint("-"+strconv.Itoa(g.DeletedLines), m.opts.Theme.Error)
 		}
-		if ansi.StringWidth(counts) <= room {
-			label += counts
+		if counts != "" && 1+ansi.StringWidth(counts) <= room {
+			label += " " + counts
 		}
 	}
 	return label

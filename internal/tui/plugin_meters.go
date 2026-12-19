@@ -61,7 +61,7 @@ func (m *Model) usageAt(x, y int) (usageTarget, bool) {
 	}
 	x -= l.mainX
 	if !d.built || len(d.doc.Meters) == 0 || d.data == nil || d.docTab != m.cur.id || !m.showDashboard(m.cur) ||
-		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-m.cur.askHeight || l.toast.contains(x, y) || l.activityTip.contains(x, y) {
+		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-m.cur.askHeight || l.dashboardCovered(x, y) {
 		return usageTarget{}, false
 	}
 	target.offset = m.cur.dashOffset

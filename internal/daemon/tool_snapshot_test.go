@@ -55,9 +55,11 @@ func TestWorkerBackgroundToolSnapshots(t *testing.T) {
 	check(true)
 	card := func() {
 		t.Helper()
-		items := h.projectFull(h.snapshot.Items)
-		require.That(t, len(items) == 1 && !items[0].Running && items[0].Text == "receipt" && items[0].Display != nil, "wrong tool state")
-		row := items[0].Display.Blocks[0].Rows[0]
+		items := h.snapshot.Items
+		require.That(t, len(items) == 1 && !items[0].Running && items[0].Text == "receipt", "wrong tool state")
+		display := h.toolDisplay(items[0])
+		require.That(t, display != nil, "missing worker display")
+		row := display.Blocks[0].Rows[0]
 		workerExampleMarker(t, row, "[loading]", "accent", "running")
 		require.That(t, workerExampleText(row.Hint) == "edit cards.go", row)
 	}
@@ -95,9 +97,10 @@ func TestWorkerBackgroundToolSnapshots(t *testing.T) {
 	require.That(t, e == nil && m.Active && m.binding(h.routes.epoch) == binding, "collection replaced the live recording", e, m)
 	_, denied := h.subsessionTask(proto.WorkerTranscriptParams{ToolID: "collect", Task: new(7)})
 	require.That(t, denied != nil && denied.Code == proto.CodeNotFound, denied)
-	items := h.projectFull(h.snapshot.Items)
-	require.That(t, len(items) == 2 && items[1].ToolID == "collect" && items[1].Display != nil, items)
-	ack := items[1].Display
+	items := h.snapshot.Items
+	require.That(t, len(items) == 2 && items[1].ToolID == "collect", items)
+	ack := h.toolDisplay(items[1])
+	require.That(t, ack != nil, items)
 	require.That(t, workerExampleText(ack.Title) == "Collected" && ack.Timer == nil, ack)
 	require.That(t, len(ack.Blocks) == 1 && ack.Blocks[0].Kind == "line", ack)
 	require.That(t, workerExampleText(ack.Blocks[0].Spans) == "fixture-batch · completed" && !strings.Contains(string(marshal(ack)), "private"), ack)
@@ -109,7 +112,7 @@ func TestWorkerBackgroundToolSnapshots(t *testing.T) {
 	finished := h.snapshot.Revision
 	h.apply([]rpc.Event{notice, snapshotEvent("call", "worker", strings.Replace(live, `"revision":2`, `"revision":7`, 1))})
 	require.That(t, h.snapshot.Revision == finished && !h.snapshot.Items[0].Running, "late snapshot revived a finished task")
-	workerExampleContains(t, h.projectFull(h.snapshot.Items)[0].Display, "completed")
+	workerExampleContains(t, h.toolDisplay(h.snapshot.Items[0]), "completed")
 	h.s.fast = &fastMode{}
 	h.resetLive()
 	h.client = &rpc.Client{}

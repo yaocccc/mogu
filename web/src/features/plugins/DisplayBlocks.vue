@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, type ButtonHTMLAttributes } from 'vue'
 import { logText, oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { DisplayAction, DisplayBlock, DisplayRow } from '@/protocol/types'
-import { displayCell, displayText, inlineMarkdown } from './display'
+import { displayCell, displayText, inlineMarkdown, readOnlyChecklist } from './display'
 import type { DisplayControls } from './cards'
 import type { ToolLinks } from './toolView'
 import DisplayActionRow from './DisplayActionRow.vue'
@@ -52,6 +52,7 @@ const actionRow = (row: DisplayRow) => row.checked !== undefined || !!(props.con
 const actionKey = (row: DisplayRow) => JSON.stringify([row.action?.id, row.actions?.map(a => a.id)])
 // A view's browse index excludes checkboxes; their bodies stay inline.
 const inlineBody = (row: DisplayRow) => !props.browse || row.checked !== undefined
+const readOnlyLists = computed(() => !props.controls && !props.browse ? props.blocks?.map(readOnlyChecklist) : undefined)
 const checklist = (b: DisplayBlock) => b.rows?.some(row => row.checked !== undefined)
 
 // Folding unmounts the body without changing the published card snapshot.
@@ -104,8 +105,8 @@ function openTask(event: MouseEvent, row: DisplayRow) {
       </div>
       <ul v-else-if="b.kind === 'list' && b.rows?.length" :aria-label="oneLine(b.label) || undefined"
         :data-testid="controls && 'plugin-actions'"
-        :class="checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5 space-y-0.5' : 'divide-y divide-line'">
-        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!browse && !actionRow(row) && !lineLists[i] && row.collapsed !== true && [
+        :class="readOnlyLists?.[i] || checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5 space-y-0.5' : 'divide-y divide-line'">
+        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!readOnlyLists?.[i] && !browse && !actionRow(row) && !lineLists[i] && row.collapsed !== true && [
           oneRow(row) ? 'py-0.5' : 'py-1', opens(row) && 'cursor-pointer rounded-control hover:bg-hover']"
           @click="openTask($event, row)">
           <ActivityRow v-if="inlineBody(row) && row.collapsed && (!actionRow(row) || row.blocks?.length)"
@@ -132,6 +133,7 @@ function openTask(event: MouseEvent, row: DisplayRow) {
               <DisplayBlocks :blocks="row.blocks" :links="links" :compact="compact" :log="log" :controls="controls" :path="rowPath(b, i, row, j) + '/'" />
             </template>
           </ActivityRow>
+          <DisplayActionRow v-else-if="readOnlyLists?.[i]" :row="row" checklist />
           <DisplayActionRow v-else-if="actionRow(row)" :key="actionKey(row)" :row="row" :controls="controls" />
           <!-- A one-line row and a wrapping row share their parts; only the title, hint and meta layout differ. -->
           <component v-else

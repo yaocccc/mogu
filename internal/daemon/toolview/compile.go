@@ -42,6 +42,11 @@ func CompileUsage(plugin string, raw []byte) (*Template, error) {
 	return compile(plugin, raw, "usage")
 }
 
+// CompileSummary validates a standalone, read-only session summary source.
+func CompileSummary(plugin string, raw []byte) (*Template, error) {
+	return compile(plugin, raw, "summary")
+}
+
 // CompileTranscript validates a Pi child reader and its optional replay layouts.
 func CompileTranscript(plugin string, raw []byte) (*Template, error) {
 	return compile(plugin, raw, "transcript")
@@ -55,10 +60,12 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := compiler{}
+	c := compiler{summary: kind == "summary"}
 	var messages *node
 	required, optional := "card", "expanded views"
 	switch kind {
+	case "summary":
+		optional = ""
 	case "usage":
 		required, optional = "each index", "batch live final"
 	case "transcript":
@@ -93,6 +100,10 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 	switch kind {
 	case "card":
 		c.card(n)
+	case "summary":
+		if card := n.get("card"); c.fields(card, "blocks", "") {
+			c.blocks(card.get("blocks"), 0)
+		}
 	case "usage":
 		c.usage(n)
 		c.detailsOnly(n)
@@ -203,6 +214,7 @@ func compileMessages(messages *node) error {
 }
 
 type compiler struct {
+	summary bool
 	message bool
 	err     error
 	nodes   int
@@ -420,9 +432,10 @@ func (c *compiler) value(v *node, depth int) {
 		}
 	case v.get("countBy") != nil:
 		// Group list items by a relative short key; see evaluation.countBy.
-		if !c.fields(v, "countBy key", styles+" missing") {
+		if !c.fields(v, "countBy key", styles+" missing when") {
 			return
 		}
+		c.condition(v.get("when"), depth)
 		c.path(v.get("countBy"), depth)
 		c.path(v.get("key"), depth+1)
 		if p := v.get("key").path; c.err == nil && p[0] != "" {
@@ -450,6 +463,9 @@ func (c *compiler) value(v *node, depth int) {
 		}
 		c.value(v.get("first"), depth)
 	case v.get("elapsed") != nil:
+		if c.summary && depth == 0 {
+			c.fail("summary timers require a row")
+		}
 		e := v.get("elapsed")
 		if c.fields(v, "elapsed", "") && c.fields(e, "from", "to") {
 			c.path(e.get("from"), depth)
@@ -525,6 +541,9 @@ func (c *compiler) blocks(blocks *node, depth int) {
 		case "output":
 			c.fields(b, "kind", "when max_lines")
 		case "section":
+			if c.summary && b.get("collapsed") != nil {
+				c.fail("summary sections cannot be collapsible")
+			}
 			if c.fields(b, "kind title blocks", "when collapsed") {
 				c.value(b.get("title"), depth)
 				c.blocks(b.get("blocks"), depth)
@@ -543,6 +562,9 @@ func (c *compiler) blocks(blocks *node, depth int) {
 			}
 			c.path(b.get("each"), depth)
 			row := b.get("row")
+			if c.summary && (row.get("key") != nil || row.get("collapsed") != nil) {
+				c.fail("summary rows cannot be interactive")
+			}
 			if !c.fields(row, "", "spans meta marker markerLabel hint blocks when key on collapsed") {
 				return
 			}

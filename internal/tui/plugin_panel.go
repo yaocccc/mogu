@@ -38,6 +38,7 @@ type pluginPanel struct {
 
 	blocksSecond, previewSecond int64
 	blocksLive, previewLive     []int
+	blocksLoading               []int
 
 	// nil shows the original group, including its summary. A non-nil
 	// slice holds just the matches, in document order (possibly none).
@@ -429,9 +430,9 @@ func (p *popup) panelClick(g popupGeom, x, y int) {
 		return
 	}
 	if y == 1 {
-		x -= g.optionLeft
+		tabX := x - g.optionLeft
 		for _, hit := range d.hits {
-			if x >= hit.x && x < hit.x+hit.width {
+			if tabX >= hit.x && tabX < hit.x+hit.width {
 				i, _ := strconv.Atoi(hit.id)
 				p.switchPanelGroup(i)
 				return
@@ -477,6 +478,23 @@ func (p *popup) panelWheel(g popupGeom, x, y, delta int) {
 	}
 }
 
+func (m *Model) layoutPanelBlocks(d *pluginPanel, width int, now time.Time, summary bool) {
+	if d.width != width {
+		d.width, d.preview, d.blocks = width, nil, nil
+	}
+	if d.filtered == nil && (d.blocks == nil || d.blocksSecond != 0 && d.blocksSecond != now.Unix()) {
+		var page render.DisplayPage
+		if summary {
+			page = d.state.Summary(d.summary, m.opts.Theme, d.listWidth(), d.path, now)
+		} else {
+			page = d.state.Display(d.summary, m.opts.Theme, d.listWidth(), d.path, false, now)
+		}
+		d.blocksLoading = page.LoadingRows
+		d.blocksSecond, d.blocksLive = page.LiveSecond, page.LiveRows
+		d.blocks, d.controls = localControls(page)
+	}
+}
+
 func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) {
 	d, th := p.panel, m.opts.Theme
 	bw, height := min(100, w), min(24, avail)
@@ -519,15 +537,8 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	}
 	g.optionY, g.rows = len(rows), height-2*len(rows)
 	d.height = g.rows
-	if d.width != width {
-		d.width, d.preview, d.blocks = width, nil, nil
-	}
 	now := time.Now().Add(m.skew)
-	if d.filtered == nil && (d.blocks == nil || d.blocksSecond != 0 && d.blocksSecond != now.Unix()) {
-		page := d.state.Display(d.summary, th, d.listWidth(), d.path, false, now)
-		d.blocksSecond, d.blocksLive = page.LiveSecond, page.LiveRows
-		d.blocks, d.controls = localControls(page)
-	}
+	m.layoutPanelBlocks(d, width, now, false)
 	g.optionRight = g.optionLeft + d.listWidth()
 	items := d.items()
 	// A resize can reflow the summary above the selected item. At the

@@ -200,7 +200,7 @@ func TestEditorFooterAndMessageHeader(t *testing.T) {
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
 	header := rowsOf(m)[0]
-	require.Thatf(t, strings.Contains(header, " 12.4% 124.2K/1M  main"), "header: %q", header)
+	require.Thatf(t, strings.Contains(header, " 12.4%   main"), "header: %q", header)
 	require.Thatf(t, strings.HasSuffix(wide, "   gpt-6-astra high"), "wide footer: %q", wide)
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●", "12.4%", "main"} {
 		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)
@@ -462,7 +462,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	var query proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &query)
 	require.That(t, query.Cwd == tab.cwd && query.WithLines, query)
-	require.That(t, strings.Contains(header(), "main +12 −3"), header())
+	require.That(t, strings.Contains(header(), "main +12-3"), header())
 	require.That(t, !tab.snapshot.Meta.Git.LinesKnown, "modified session metadata")
 	syncDashboard(t, m)
 	noRequest(t, d)
@@ -480,7 +480,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	require.That(t, !strings.Contains(header(), "+12"), "wrong cwd", header())
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, &query)
-	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(header(), "other-branch +12 −3"), query, header())
+	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(header(), "other-branch +12-3"), query, header())
 
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch"}
 	require.That(t, !strings.Contains(header(), "+12"), "clean worktree kept old counts", header())
@@ -496,15 +496,15 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		known          bool
 		want           string
 	}{
-		{12, 3, true, "main +12 −3"}, {1, 0, true, "main +1"},
-		{0, 1000, true, "main −1000"}, {0, 0, true, "main"}, {12, 3, false, "main"},
+		{12, 3, true, "main +12-3"}, {1, 0, true, "main +1"},
+		{0, 1000, true, "main -1000"}, {0, 0, true, "main"}, {12, 3, false, "main"},
 	} {
 		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
 		full := m.messageHeader(tab, 86)
 		require.That(t, strings.HasSuffix(ansi.Strip(full), " "+tc.want), full)
 		require.That(t, strings.HasSuffix(ansi.Strip(m.inputFooter(tab, 86, 9)), "   fixture medium"), "model missing")
 		if tc.added == 12 && tc.known {
-			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("−3", m.opts.Theme.Error)), full)
+			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("-3", m.opts.Theme.Error)), full)
 		}
 		for width := 10; width < 110; width++ {
 			header := m.messageHeader(tab, width)
@@ -512,7 +512,7 @@ func TestBranchLineCountsLayout(t *testing.T) {
 			footer := m.inputFooter(tab, width, 9)
 			require.Thatf(t, ansi.StringWidth(footer) == width, "width %d: %q", width, footer)
 			r := m.lay.model
-			require.That(t, r.x-2+r.w == width && !strings.Contains(ansi.Cut(footer, r.x-2, width), "−"), "Git overlaps model", width)
+			require.That(t, r.x-2+r.w == width && !strings.Contains(ansi.Cut(footer, r.x-2, width), "-"), "Git overlaps model", width)
 		}
 	}
 }
@@ -526,7 +526,7 @@ func TestBranchLineCountsShareDashboardRead(t *testing.T) {
 	require.That(t, query.WithLines, "plain and detailed queries were not merged")
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	header := ansi.Strip(m.messageHeader(m.cur, 86))
-	require.That(t, strings.Contains(header, "main +12 −3"), header)
+	require.That(t, strings.Contains(header, "main +12-3"), header)
 	syncDashboard(t, m)
 	noRequest(t, d)
 
@@ -584,7 +584,7 @@ func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, nil)
 	baseline := queries.Load()
-	require.That(t, strings.Contains(header(), "main +12 −3"), header())
+	require.That(t, strings.Contains(header(), "main +12-3"), header())
 
 	// The run ended before the query throttle expired. Only one wake is
 	// needed, even when more changes arrive before the follow-up read.
@@ -603,7 +603,7 @@ func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
 	drain(t, m, cmd)
 	require.Thatf(t, queries.Load() == baseline+1, "got %d Git queries, want %d", queries.Load(), baseline+1)
 	got := header()
-	require.That(t, strings.Contains(got, "main +40 −7") && !strings.Contains(got, "+12"), got)
+	require.That(t, strings.Contains(got, "main +40-7") && !strings.Contains(got, "+12"), got)
 	require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
 	syncDashboard(t, m)
 	require.Thatf(t, queries.Load() == baseline+1, "extra Git query after refresh: %d", queries.Load())

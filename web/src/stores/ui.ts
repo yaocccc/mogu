@@ -73,6 +73,7 @@ export const ui = reactive({
   inspectorWidth: 440,
   /** Narrow screens: the sidebar drawer is open. */
   drawerOpen: false,
+  summaryVisible: false,
   toasts: [] as Toast[],
   layers: [] as Layer[],
   /** Stack of inspector pages; the last one is shown. */

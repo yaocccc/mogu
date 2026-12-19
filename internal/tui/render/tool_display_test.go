@@ -3,12 +3,99 @@ package render
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func TestDisplayReadOnlyChecklist(t *testing.T) {
+	th := testTheme()
+	th.Dim = "#667788"
+	rows := []view.DisplayRow{
+		{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "done", Tone: "dim", Strike: true}}},
+		{Marker: []view.PluginSpan{{Text: "[load"}, {Text: "ing]"}}, Spans: []view.PluginSpan{{Text: "busy ⠋"}}},
+		{Marker: []view.PluginSpan{{Text: "☐"}}, Spans: []view.PluginSpan{{Text: "todo"}}},
+	}
+	item := displayFixture()
+	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: rows}}
+	want := paint("✓", "#6fcf94") + " \x1b[9m" + paint("done", th.Dim) + "\x1b[29m"
+	page := DisplayBlocks(item.Display.Blocks, th, 25, nil, "read")
+	require.That(t, len(page.Lines) == 3 && page.Lines[0] == want && len(page.Buttons)+len(page.Targets) == 0, page)
+	require.That(t, page.Lines[2] == paint("☐", th.Dim)+" "+paint("todo", th.Text), page.Lines[2])
+	var doc Document
+	var live LiveTranscript
+	live.Update(&doc, []view.Item{item}, th, Options{ToolViews: true, Width: 84, ExpandTools: true}, 0)
+	require.That(t, strings.Contains(doc.FullText(), want) && strings.Contains(ansi.Strip(doc.FullText()), "Review"), doc.FullText())
+	require.That(t, len(doc.loadingRows) == 1)
+	start := doc.loadingRows[0]
+	require.That(t, strings.Contains(ansi.Strip(doc.AnimateToolRow(start, doc.Line(start), th, 1)), "⠙ busy ⠋"))
+	for _, b := range doc.Blocks {
+		require.That(t, b.InspectorTask == "", b)
+	}
+	require.That(t, rows[0].Checked == nil && spanText(rows[1].Marker) == "[loading]")
+}
+
+func TestSummaryChecklistProgress(t *testing.T) {
+	th := testTheme()
+	row := view.DisplayRow{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "done"}}}
+	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
+	partial := list
+	partial.Omitted = 3
+	nested := view.DisplayBlock{Kind: "section", Label: "Inner", Blocks: []view.DisplayBlock{{Kind: "text", Text: "child"}}}
+	var state DisplayState
+	now := time.Now()
+	for _, tc := range []struct {
+		body []view.DisplayBlock
+		want string
+	}{
+		{[]view.DisplayBlock{list}, "进度清… 1/1  ⌄"},
+		{[]view.DisplayBlock{partial}, "进度清单列表 ⌄"},
+		{[]view.DisplayBlock{list, nested}, "进度清单列表 ⌄"},
+		{[]view.DisplayBlock{{Kind: "list"}}, "进度清单列表 ⌄"},
+	} {
+		cards := []view.DisplayBlock{{Kind: "section", Label: "进度清单列表", Blocks: tc.body}}
+		page := state.Summary(cards, th, 14, "panel", now)
+		require.That(t, ansi.Strip(page.Lines[0]) == tc.want, page)
+		require.That(t, len(page.Buttons) > 0 && page.Buttons[0].Fold && page.Buttons[0].Width == 14)
+	}
+	page := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "Outer", Blocks: []view.DisplayBlock{nested}}}, th, 14, "panel", now)
+	require.That(t, len(page.Lines) == 3 && ansi.Strip(page.Lines[1]) == "⌄ Inner" && ansi.Strip(page.Lines[2]) == "  child", page)
+	for width := 1; width <= 7; width++ {
+		tiny := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "标题", Blocks: []view.DisplayBlock{list}}}, th, width, "panel", now)
+		require.That(t, len(tiny.Buttons) == 1 && tiny.Buttons[0].Width == width && tiny.Buttons[0].X == 0, width, tiny)
+		require.That(t, ansi.StringWidth(tiny.Lines[0]) == width && strings.HasSuffix(ansi.Strip(tiny.Lines[0]), "⌄"), width, tiny)
+	}
+	ordinary := state.Display([]view.DisplayBlock{nested}, th, 14, "panel", false, now)
+	require.That(t, ansi.Strip(ordinary.Lines[0]) == "⌄ Inner" && ordinary.Buttons[0].Width == 7, ordinary)
+}
+
+func TestDisplayChecklistBoundaries(t *testing.T) {
+	th := testTheme()
+	first := view.DisplayRow{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "plain"}}}
+	for _, change := range []func(*view.DisplayRow){
+		func(r *view.DisplayRow) { r.Marker = []view.PluginSpan{{Text: "•"}} },
+		func(r *view.DisplayRow) { r.Marker = []view.PluginSpan{{Text: "[loading] "}} },
+		func(r *view.DisplayRow) { r.Spans = nil },
+		func(r *view.DisplayRow) { r.Spans = []view.PluginSpan{{Text: "　 "}} },
+		func(r *view.DisplayRow) { r.Checked = new(false) },
+		func(r *view.DisplayRow) { r.Action = &view.DisplayAction{ID: "a", Label: "open"} },
+		func(r *view.DisplayRow) { r.Actions = []view.DisplayAction{{ID: "a", Label: "open"}} },
+		func(r *view.DisplayRow) { r.Open = &view.DisplayOpen{Kind: "subsession"} },
+		func(r *view.DisplayRow) { r.Collapsed = true },
+		func(r *view.DisplayRow) { r.Blocks = []view.DisplayBlock{{Kind: "text", Text: "child"}} },
+		func(r *view.DisplayRow) { r.Timer = &view.DisplayTimer{StartedAt: 1000} },
+		func(r *view.DisplayRow) { r.Hint = first.Spans },
+		func(r *view.DisplayRow) { r.Meta = first.Spans },
+	} {
+		second := first
+		change(&second)
+		page := DisplayBlocks([]view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{first, second}}}, th, 24, nil, "")
+		require.That(t, ansi.Strip(page.Lines[0]) == "✓ plain" && !strings.Contains(page.Lines[0], "\x1b[9m"), second, page)
+	}
+}
 
 func displayFixture() view.Item {
 	return view.Item{ID: "abc", Role: "toolResult", ToolName: "sample", HasResult: true, Text: "ORIGINAL", Display: &view.ToolDisplay{
@@ -161,6 +248,22 @@ func TestDisplayHeaderLoading(t *testing.T) {
 	item.ToolName = "other"
 	lines, _ = displayCard(item, th, Options{ToolViews: true}, 80)
 	require.That(t, strings.Contains(ansi.Strip(lines[1]), "other · [fixture]"), lines)
+}
+
+func TestToolDisplayChecklistParentTarget(t *testing.T) {
+	item := displayFixture()
+	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{{
+		Spans: []view.PluginSpan{{Text: "Parent"}}, Key: "42", Action: &view.DisplayAction{ID: "id42", Label: "Open"},
+		Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
+			{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "Read"}}},
+			{Marker: []view.PluginSpan{{Text: "☐"}}, Spans: []view.PluginSpan{{Text: "Verify"}}},
+		}}},
+	}}}}
+	lines, blocks := displayCard(item, testTheme(), Options{ToolViews: true}, 80)
+	require.That(t, len(blocks) == 2 && blocks[1].InspectorTask == "42", blocks)
+	target := blocks[1]
+	require.That(t, target.End == target.Start+3 && strings.Contains(lines[target.Start], "Parent") &&
+		strings.Contains(lines[target.End-1], "Verify"), target, lines)
 }
 
 func TestToolDisplayFlatCardsAndChildTargets(t *testing.T) {

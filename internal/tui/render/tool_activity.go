@@ -124,7 +124,12 @@ func (doc *Document) AnimateToolRow(row int, line string, theme config.Theme, fr
 	if slices.Contains(doc.ActivityRows, row) {
 		return AnimateToolActivity(line, theme, frame)
 	}
-	if _, ok := slices.BinarySearch(doc.loadingRows, row); ok {
+	return AnimateLoadingRow(doc.loadingRows, row, line, frame)
+}
+
+// AnimateLoadingRow changes only a declared marker on its first visible line.
+func AnimateLoadingRow(rows []int, row int, line string, frame int) string {
+	if _, ok := slices.BinarySearch(rows, row); ok {
 		// Only frame decoration and indentation precede the marker. Leave
 		// identical glyphs in the label, hint and metadata untouched.
 		return strings.Replace(line, loadingFrames[0], loadingFrames[frame%len(loadingFrames)], 1)

@@ -330,13 +330,22 @@ func (m *Model) toolCardChoices(t *tab) []toolCardFocus {
 		if seen[key] {
 			continue
 		}
+		// The focus marker occupies column zero. A right-side summary can
+		// leave it visible, as can the lower rows of a wrapped task.
+		row, end := max(t.offset, b.Start), min(t.offset+m.lay.bodyHeight, b.End)
+		for row < end && m.lay.summary.contains(0, m.lay.bodyTop+row-t.offset) {
+			row++
+		}
+		if row >= end {
+			continue
+		}
 		it := m.toolControl(t, b)
 		if it == nil {
 			continue
 		}
 		seen[key] = true
 		choices = append(choices, toolCardFocus{
-			tab: t.id, row: max(t.offset, b.Start), item: it.ID, key: b.InspectorTask, target: b.InspectorTarget,
+			tab: t.id, row: row, item: it.ID, key: b.InspectorTask, target: b.InspectorTarget,
 			session: t.session, logicalID: t.logicalID, epoch: t.epoch, origin: originOf(it),
 		})
 	}

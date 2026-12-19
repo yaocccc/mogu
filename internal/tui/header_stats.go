@@ -6,10 +6,10 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-func (m *Model) headerContext(t *tab) (compact, detail string) {
+func (m *Model) headerContext(t *tab) string {
 	th := m.opts.Theme
 	dim := cmp.Or(th.Dim, th.Muted)
-	percent, label, detail := render.ContextParts(t.meta())
+	percent, label, _ := render.ContextParts(t.meta())
 	color := dim
 	switch {
 	case percent >= 80:
@@ -18,5 +18,5 @@ func (m *Model) headerContext(t *tab) (compact, detail string) {
 		color = th.Warning
 	}
 	label = cmp.Or(label, m.tr("Context", "上下文"))
-	return paint(" "+label, color), paint(detail, dim)
+	return paint(" "+label, color)
 }

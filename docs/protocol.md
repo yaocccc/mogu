@@ -511,7 +511,7 @@ These do not need a session:
 - If several plugins register the same short name, keep the draft, send nothing and ask for `/id.name`.
 - Names removed by a reload stay reserved for the current connection only. After reconnecting, an unknown slash command may go to Pi as before. Always intercept the legacy `/plugin:id.name` form, even for unknown commands, so its arguments never become a prompt.
 
-**Discover widgets.** `daemon.info.pluginWidgets` lists registrations from running plugins and the built-in `quota` meter when tracking is available and enabled, even without visible data. See `proto.PluginWidget`. Identify each widget by `(kind, id)`. Dashboard cards (`card`) and sidebar items (`sidebar`) use `pluginId.name`. Dashboard meters (`meter`) use `quota`. Ignore unknown kinds and sanitize titles as plain text. The registry carries no card bodies, meter readings or actions.
+**Discover widgets.** `daemon.info.pluginWidgets` lists registrations from running plugins and the built-in `quota` meter when tracking is available and enabled, even without visible data. See `proto.PluginWidget`. Identify each widget by `(kind, id)`. Dashboard cards (`card`), sidebar items (`sidebar`) and session summaries (`summary`) use `pluginId.name`. Dashboard meters (`meter`) use `quota`. Ignore unknown kinds and sanitize titles as plain text. The registry carries no card bodies, meter readings or actions.
 
 **Render Dashboard cards.** Both kinds of content arrive only through Dashboard subscriptions. Clients can keep separate order and visibility preferences for each card.
 
@@ -553,6 +553,14 @@ On a Dashboard or sidebar block card, `action` is the block’s or row’s prima
 The daemon resolves the command or private callback and arguments from its published snapshot at execution time. It rejects stale, mismatched or read-only targets with `backend`. Callback names and arguments stay on the daemon. Unchanged controls can retain IDs; replace the whole card on each update. Never recover a click by row number, label or old ID after removal, reload or restart. Disable duplicate activation while pending and wait for the next snapshot to change the check mark or count.
 
 The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the original tab on the same daemon if the draft remains empty and unchanged. Never send automatically or replay on disconnection, timeout or failure. Shared updates keep the usual `dashboard.changed` and `plugins.sidebarChanged` scopes. The protocol does not expose private state files.
+
+### Session summaries
+
+Offer the panel only if `daemon.info.pluginWidgets` contains `kind:"summary"`. Apply full registry replacements from `plugins.changed.widgets`. Without a registration, skip the request. Older clients can ignore the new kind and event without a protocol version change.
+
+`session.summary` is a read, not a new subscription. Send the displayed `{session, bindingEpoch}`, including epoch zero. Missing fields give `bad_request`; no current subscription on this connection, no history access or a stale binding gives `not_found`. The result `{revision, cards}` identifies the snapshot actually read and replaces all read-only `PluginCard` entries (`id`, `title`, `blocks`; `text` may be empty). The result is capped at 256 KiB. With no data or no remaining registrations, `cards:[]` clears prior cards.
+
+`plugins.summaryChanged` sends `{}` to all authenticated connections. It only signals possibly stale plugin state and carries no session data. Read on open, then coalesce this event and session updates into on-demand refreshes while open. Discard replies for a previous session, binding or registry.
 
 ### Plugin sidebar and footer
 

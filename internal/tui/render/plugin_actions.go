@@ -121,6 +121,13 @@ func taskCheckColor(th config.Theme) string {
 	return "#6fcf94"
 }
 
+func taskMark(checked bool, th config.Theme) string {
+	if checked {
+		return paint("✓", taskCheckColor(th))
+	}
+	return paint("☐", visualDim(th))
+}
+
 // Lay out only the task text. Markers, button labels and hit targets are
 // independent of both span boundaries and terminal escape lengths.
 func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool) []string {
@@ -129,6 +136,12 @@ func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool)
 		spans := rowMarker(a.Marker, false)
 		text := spanText(spans)
 		marker = PluginInlineRows(text, spans, []string{text}, th, false)[0] + " "
+	}
+	return taskTextRows(a, marker, a.Checked != nil && *a.Checked, width, th, compact)
+}
+
+func taskTextRows(a view.DisplayRow, marker string, checked bool, width int, th config.Theme, compact bool) []string {
+	if marker != "" {
 		if ansi.StringWidth(marker) >= width {
 			return []string{fit(marker, width)}
 		}
@@ -146,7 +159,7 @@ func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool)
 	if !compact {
 		rows = wrap(text, width)
 	}
-	style := pluginStyle{theme: th, checked: a.Checked != nil && *a.Checked}
+	style := pluginStyle{theme: th, checked: checked}
 	rows = style.rows(raw, spans, rows)
 	for i, line := range rows {
 		rows[i] = marker + fit(line, width)
@@ -186,10 +199,7 @@ func pluginActionRows(id string, a view.DisplayRow, w int, th config.Theme, comp
 		}
 		return rows, btn
 	}
-	mark := paint("☐", visualDim(th))
-	if *a.Checked {
-		mark = paint("✓", taskCheckColor(th))
-	}
+	mark := taskMark(*a.Checked, th)
 	if len(a.Actions) == 1 && w >= 6 {
 		del := &a.Actions[0]
 		if validAction(del) && del.Icon == "delete" && del.ID != btn.ActionID {
