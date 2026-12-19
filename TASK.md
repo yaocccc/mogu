@@ -20,7 +20,7 @@
   - 例外：失败用例所在的包，或它直接测试的代码，被本阶段修改过，而又无法证明起点上也会失败的，按回归处理。
 - 合并条件：该阶段的验收项全部满足；最终提交上没有未修复的回归；每个失败过的用例都已归因并记录；最近一次完整门槛运行中，除了已归为基线不稳定或无法复现、并且在本分支单独重跑全部通过的用例以外，其余全部通过。
 - 对基线不稳定和无法复现的用例：可以为归因而重跑和阅读代码，每个用例的排查不超过 30 分钟；不得在本任务内修复，不得跳过、禁用、删除，不得放宽断言或超时。有明确授权的除外。
-- 合并提交标题写成"阶段 N：<内容>"。不要强推或改写 main 的历史。是否推送远端按 CONTRIBUTING；没有约定就不推送。
+- 每个阶段在 main 上是一条英文提交，标题概括该阶段的结果。合并前把未折叠的阶段分支推送到 origin 的 review/phase-N 供复核，再折叠为一条提交、快进合并并推送 origin/main；维护者确认复核完成后才删除 review/phase-N。完整门槛在折叠后的最终提交上运行，或在文件树与之完全相同的提交上运行并记录两者的 tree 哈希。不要强推或改写 main 上已有的提交。
 - 一个阶段合并之后才能开始下一个。合并条件不满足时停下并报告，不要带着失败进入下一阶段，也不要为了通过而删除或放宽测试。
 - 下文的事实和数字来自对提交 2c3df0d 的只读审查，审查者没有编译或运行过代码。以当前 main 为准，不一致之处记进工作区。
 - 范围只限这六个阶段，途中发现的其他问题记进工作区，不要顺手修。
@@ -101,15 +101,24 @@
 | 阶段 | 状态 | 分支 | 合并提交 |
 | --- | --- | --- | --- |
 | 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
-| 2 | 已验收 | phase-2/protocol | 2c3df0d 后第 3 条英文提交（本提交） |
-| 3 | 未开始 | phase-3/parity | — |
+| 2 | 已合并 | phase-2/protocol | 3d62a0b |
+| 3 | 第 1 项进行中 | phase-3/parity | — |
 | 4 | 未开始 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
 | 6 | 未开始 | phase-6/device-keys | — |
 
 ## 当前阶段
 
-本次止于阶段 2，不部署、不开始阶段 3；保留本文。阶段 0、1、2 的原提交号保留用于追溯和归因，重排后主线为 2c3df0d → MCP 6d90363 → 阶段 0+1 57f8ee2 → 阶段 2。最终哈希见交接附件，下阶段再回填。
+本次仅阶段 3 第 1 项：同脚本双路径差分门槛与已知差异，不改生产，不合并，不动 main；完成后推送 review/phase-3 即停。
+
+- 2026-12-19 10:31:43 UTC 开始，主会话累计输入/输出/缓存读 1751425/205948/80603800（不含子代理）。最长 6 小时，无等待时截至 16:31:43 UTC。
+- git fetch origin 后 main、origin/main 同为 4da8ae0，工作区干净。按本次“当前就视为最新”指令，从 3d62a0b 后的验证流程提交 4da8ae0 建独立工作树 .worktrees/phase-3。已原样推送 backup/pre-squash-phase2-121ac0c 为 origin/review/phase-2 并核对 121ac0c5294297e8300b4a5c9bfc93c37f530425。
+
+### 阶段 2 交接（历史记录）
+
+- 阶段 2 于 09:49 UTC 合并且推送，main、origin/main 与远端 refs/heads/main 核实为 3d62a0b7dae12ed912d1a910da152d46ab1c6677。仅此阶段完成，不部署，不启动真实服务，不开始阶段 3。阶段 2 2026-12-19 07:30:01 至 09:49:39 UTC（约 2 小时 20 分）。截至交接整理，主会话累计输入/输出/缓存读 1485512/180799/77389719 token，阶段增量 747770/111512/55400870（不含子代理）。
+- 3d62a0b 最终门槛：MOGU_CPUS=6 make test JOBS=3、MOGU_CPUS=6 make test-race JOBS=3 均 50 个执行单元通过；python3 tests/check-docs.py 检查 26 份文档、909 个链接、115 个示例和 86 个协议值通过；npm --prefix web test 为 61 个文件、984/984；MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm --prefix web run e2e 为 108/108，无跳过、取消或豁免。Go 与浏览器分别限于 0–5 与 6–7 核。Go 初次运行受下述环境问题影响，恢复继承的默认掩码后在同一干净提交补验两项，未改代码、测试、超时或断言。git diff --check、变更 Go 文件 gofmt -l、Web 类型检查通过。
+
 09:08 UTC 维护者另行明确授权本次提交后整理历史，覆盖之前不推送、禁止改写 main 和中文标题的约定（固定区原文不动）：以 e5a9a2e 的父提交 2c3df0d 为底，含中间合并，整理为 MCP、阶段 0+1、阶段 2 三条英文提交。保留本地备份，核对最终文件树一致，以 44955bd 的完整 ID 作显式 --force-with-lease 更新 origin/main，远端前进即停。6 小时未达标或触发停问时写入“待我决定”并报告后结束。只动必要测试，逐文件列出。
 阶段 0 f64e818（文档），阶段 1 44955bd（移除旧数据路径和死状态），已合并并推送，历史详见相应提交。阶段 1：handle 67→63 行，routeState 62→48 行，非测试 Go legacy 354→274（含同期 MCP 后 277）。索引仅支持 v10；回执、结算、原生历史和备份保留。
 阶段 2：2026-12-19 07:30:01 UTC，主会话累计输入/输出/缓存读 737742/69287/21988849 token（不含子代理），截止 13:30:01 UTC，main 与 origin/main 起点均为 44955bd。维护者于 2026-12-19 07:29 UTC 本次指令仅授权固定区三处追加：文档例外、阶段 2 第 6 条显式重置、第 3 条 Web todo。首提交 30e992e 仅补记阶段 1 CHANGELOG；git diff --check、文档检查通过。
@@ -153,6 +162,8 @@
 无。
 
 ## 其他问题
+
+- 阶段 2 最终提交环境归因：为保护临时日志而设置的 umask 077 误传给测试，TestPluginStateUnsafe/perms（internal/daemon/plugin/state_test.go:139 “perms”）和 TestDevicesFileFailsClosed（internal/daemon/pairing_test.go:544 “public daemon started”）预设公开 0644 的夹具实际变成 0600，普通、race 均失败。按两侧对照归入基线可复现的环境问题，不是生产回归。分支 3d62a0b 与起点 44955bd 均在 tests/e2e-env.sh 沙箱，执行 umask 077 或默认 0022，然后 GOMAXPROCS=2 go test [-race] -count=20 -timeout=600s ./internal/daemon/plugin -run '^TestPluginStateUnsafe$' 和 ./internal/daemon -run '^TestDevicesFileFailsClosed$'。077 下每一项每一侧普通和 race 都失败 20/20，0022 下都失败 0/20。只恢复测试进程原有环境，不修改凭据或文件权限规则。
 
 - 阶段 2 门槛 1 a01c427 对原起点 44955bd，Go 均在 tests/e2e-env.sh 内单独执行 `GOMAXPROCS=2 go test [-race] -count=20 -timeout=600s ./internal/daemon -run '^用例名$'`，以下为失败次数（普通、race）。
   - TestCodexToPiSystemSettingsWire：第 26 行暂态快照断言（两条内容已出现，live-1/0、live-2/0）；分支 0/20、0/20，起点 1/20、0/20，同一断言。已证实基线不稳定，不改、不跳。
