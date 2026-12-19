@@ -106,25 +106,18 @@
 
 ## 当前阶段
 
-本次运行（维护者追加指示）：阶段 2 合并后结束，保留本文，不开始阶段 3。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
+本次运行（维护者最新指示，2026-12-19 06:18 UTC）：阶段 1 合并并推送 origin/main 后结束，暂不部署，保留本文，不开始阶段 2。各阶段开始记录 UTC 时间及主会话累计用量（输入/输出/缓存读，token，不含子代理）；6 小时内未达标即停。触发停问时先记入“待我决定”，报告选项与代价后结束，不等待续跑。只动必要测试，逐文件简报，达标即合并。
 
 阶段 0：2026-12-19 03:18:19 UTC，起点 0/0/0；main 2c3df0d。固定区于 2026-12-19 03:42 UTC 由维护者授权修改了两处条款（合并条件与停问第 3 条）。固定区、git diff --check 和文档检查通过，已合并 f64e818，无测试改动，未推送。
 
-阶段 1：2026-12-19 03:43:11 UTC，起点 99581/16321/1027835，截止 09:43:11 UTC，基线 f64e818。清单：定点复现（已确认测试同步问题）与单文件修复；单独改规则；核实并去除混合历史、旧索引升级路径、旧磁盘支持、死状态；逐项核对测试及替代覆盖，记录三表和字段、legacy 计数，定向验证后交主会话。internal/daemon/catalog/sqlite_test.go：查询与 Get 同用限为一条连接的读池，另测单连接回退（DELETE 日志使未释放的读锁能阻止写提交）。两种情况均保留连接回收、context.Canceled、另一 Store 可写三项断言及 3 秒期限。同参数复测（见其他问题）四组各失败 0/100。已单独提交 bbdcb51。主会话也在 main 复核 GOMAXPROCS=1 普通失败 20/20、修正后分支 -race 失败 0/20。
-
-阶段 1 第 1 项：已按固定区统一 AGENTS.md 与中英文 CONTRIBUTING 的兼容、后端边界和文档规则，保留同版本未知字段和事件处理、投递账本、原生历史读取与破坏性变更前备份。`python3 tests/check-docs.py` 通过。已单独提交 be9b61d。
-
-第 2–6 项起点：按结构体内非空非注释字段行计，handle 67、routeState 62（非调查文档所说 72）；git grep -i -o legacy -- '*.go' ':!*_test.go' 共 354 次、327 行（区分大小写 285 次）。先核 I15 写者退出窗口与混合夹具替代覆盖，再并行按包删 P1/P2、重置 schema；最后 P7、A/B 和文档复核。新会话已有 native_dispatch、operations、tail_fences 和创建意图等独立账本，不移除任何含回执的记录。版本不符先做一致备份，无法证明可由原生历史重建（包括任何回执或仅存索引的用户数据）一律明确拒启，不迁移；保留原生发现和冷读。
-
-I15 先红（84a9bf5，未改生产）：`internal/daemon/route_receipt_late_test.go` 扩展原生一对一夹具。在 `withLogicalMutation` 空闲探测回投前执行跨实例 `Redirect` 和目标 `sendRoute`，原生已接受、回执尚未回投就中断写者。沙箱内 `GOMAXPROCS=2 go test -race ./internal/daemon -run '^TestCodexReceiptAfterWriterExit$/^handoff_during_mutation$' -count=3` 失败 3/3：应落 `unknown/writer_closed`，实为 `send_attempting`、`sql: no rows in result set`。`interruptRouteOperations` 因变更标志跳过迟到回执处理并调用 `FailTransfer`，但首发只登记了 `native_dispatch`。临时仅将探测回投提至中断前，同命令通过 3/3（来源及目标、迟到回执结算、原生仅发一次）；恢复窗口后复现上述失败。该组其余 7 例 `-race -count=1` 通过。待移除两个误判后重跑；此为受控 actor 时序，不是端到端概率复现。
-
-阶段 1 第 2 项根包、5A：移除旧转移入口、分段读写/续写、时间线成员与大小跟踪、混合删除和专用错误。单原生投影校验移到 `route_history.go`；保留投递账本、CheckTail、TurnCandidates/ResolveTurn、无回合 ID 的 Pi 空闲确认和迟到回执。`handoff.maxBytes` 仍限制新会话 Markdown 首条，`publicInput` 仍隔离通知与交接正文；单原生删除后进程清理失败仍可能返回 `delete_partial`。核实 transferCleaning 在非测试代码无赋值，unverifiedTurn 仅清空；已删除 logicalTransition 和写者退出时的转移误判，变更栅栏只由 withLogicalMutation 设置/清除。
-
-第 2–3 项集成：I15 夹具先修正一个选择版本指针的编译错误（transfer_metadata_r5_test.go），重跑上述 I15 -race -count=3 通过。backend、driver、handoff 去掉旧前缀注入与回读，保留 Markdown、纯原生回执与历史；catalog 使用单一 v10 DDL，旧 v9 仅有识别空库的指纹，不迁移；存在逻辑身份、回执等无法重建的数据拒启。混合夹具改用独立目标、目标 ID、重启与许可前后故障，保留原生重放/隔离检查。定向集成 `go test -count=1 ./internal/daemon ./internal/daemon/catalog`：catalog 通过；根包 PluginSessionLimits、DeleteHandoffConfirmationBoundToOwner、NativeHandoffIndependentHistory、NativeHandoffCrashReplay、ReviewHandoffSessionList、MultiBackendRichJourneyTrace 首次未通过。下一步逐一核实，非完整门槛（计数 0）。已核实：插件夹具仍查旧 history_gap；删除与列表用例混淆目标句柄/原生身份；另三个用例误将展示来源当实例、假定 Pi 草稿崩溃前已有成员、或把 Pi 临时 live ID 当持久 ID。按实际原生身份修正，保留身份隔离、次数、状态、回执和内容断言。继续补核新旧崩溃边界、三表引用脚本、跨客户端录制、旧前缀证据、版本不符时的备份先后顺序。真实 v9 空库、带回执库和损坏记录已用临时基线夹具验证；非已核实布局（包括更早版本）即使空也不假定可安全重建。独立身份和崩溃矩阵定向 10 轮及 -race 3 轮通过（直连 11、控制器 14 个点）。三表缺失检查覆盖 4 个脚本；合成后端 rollback、原生脚本与测试轨迹导出、TUI/Web 静态/实时回放通过。修正异版本可读库先备份再校验，去除旧前缀证据。修正富消息热冷 ID，直连 Pi 在确认原生投影后才发布身份：把过早的 Source 断言移到每一轮原生快照，同时核对逻辑 ID。相关集成 6 例 -race -count=6、最终富消息 -race -count=6 通过。main 新增 MCP 合并 b87ec58，按要求在首轮门槛后并入。
-
-第 4、5B、6 项：接下来 P7 删除旧配对位置、活动热图旧下限、旧过滤器迁移；项目重复条目的拒绝歧义保护保留，Pi 自有 fast 文件不改。第 2 阶段处理插件 ID 与协议别名。B 按状态机实际表格为四个重试定时器配对，不能改变债务、终结、结算或退出语义；核对必要文档。
-
-阶段 1 定点授权（优先于先改规则）：首个独立提交仅修 TestMultiBackendCancelledIndexRead。先在未改的 main 上提高 -count，配合 -race 和不同并发度，确认失败断言及原因。若确为数据库取消与读取不同步，只改测试，确定地等待取消，保留三项行为断言，判断独立只读池下的覆盖并按需覆盖单连接回退。若为生产问题，不修，写入“待我决定”后停止。其余基线问题无修复授权。
+阶段 1：2026-12-19 03:43:11 UTC，起点 99581/16321/1027835，截止 09:43:11 UTC，基线 f64e818。
+- [x] 先按授权仅改 TestMultiBackendCancelledIndexRead（bbdcb51），再独立更新三份规则（be9b61d）。查询和 Get 同用限为一条连接的读池，单连接回退另用 DELETE 日志。保留连接回收、context.Canceled、另一 Store 可写和 3 秒期限。四组各 100 次均通过，主会话另验 main 普通失败 20/20、修正后 -race 失败 0/20。
+- [x] 5fceba4 去除混合写者、分段读写、时间线成员、旧前缀和 A 步死状态。保留原生历史、跨实例独立会话、native_dispatch、操作回执、尾栅栏、恢复和结算。I15 在 dab0197 用 Redirect 与变更探测回投交错复现：写者退出时误走 FailTransfer，send_attempting 未落 unknown（-race 3/3 失败），修正后 3/3 通过，迟到回执仍结算且仅发一次。
+- [x] 单一 v10 建表；测试查询 sqlite_schema 确认 segments、transfers、turn_targets 均不存在。版本不符先持久化一致备份；只对可核实的空库重建，保留 v9 布局指纹用于验证，未知布局或含随机逻辑 ID、回执、别名、根绑定等不能由原生历史恢复的记录均明确拒启。临时真实 v9 夹具核对空库重建、已结算回执拒启和损坏记录拒启。catalog 普通及竞态测试通过。
+- [x] 5b6c364 移除配对位置迁移、旧热图下限与 planUsage 磁盘过滤迁移；重复项目引用拒绝整份列表，不重写文件。Pi 自有 codex-fast.json 和原生历史格式不改。插件 ID 处理留阶段 2。260374e 对应状态机文档第 6 节 B：四个重试通道归入实际债务和结算对象，5 种故障注入验证、31 例竞态、8 例各 5 轮通过。f9c56eb 删除用户文档中过时说明。
+- [x] 旧夹具以独立目标、原生身份和重放替换。定向集成初见插件、删除、成员、崩溃、列表及热冷快照六项失败，修正夹具与身份断言；直连 Pi 在原生投影确认后核对来源及逻辑 ID。原生交接、重启、迟到回执、权限及活动统计等定向竞态通过。崩溃覆盖直连 11 和控制器 14 个点；四个脚本验证三表缺失；共享轨迹重新脱敏录制，TUI/Web 回放通过。
+- [x] 字段行（结构体直接非空非注释行）：handle 67→63，routeState 62→48（审查文档的 72 与起点不符）。非测试 Go：`git grep -i -o legacy -- '*.go' ':!*_test.go'` 354→274 次，327→262 行；区分大小写 285→230 次。
+- [ ] 下一步：第 1 轮完整门槛（Go 普通、竞态、文档、Web 单测及 MOGU_CPUS=2 浏览器）。之后并入最新 main（期间已新增 MCP），在待合并提交重跑。
 
 维护约定：开始或恢复、切换清单项、大块删除前、范围不明或偏离、合并前、上下文压缩后，重读固定区“维护者的决定”和本阶段；核对合并历史。完成一项、做选择、核实事实、遇阻或长命令前即时更新本区，随阶段分支提交，不改固定区。合并后在下一分支核填提交、压缩结果，最后随总报告附本区并删除文件。
 
