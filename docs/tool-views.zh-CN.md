@@ -14,7 +14,7 @@
 
 ## 试用 worker.lua
 
-按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。各项声明都检查 `details.kind == "worker-ui"`。会话摘要中的 **WORKERS** 显示最新批次里正在运行的任务标题和预设，最多 12 项；没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
+按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。各项声明都检查 `details.kind == "worker-ui"`。会话摘要中的 **WORKERS** 显示最新批次中正在运行的任务，最多 12 项。每项占两行：第一行显示加载图标和任务标题；第二行用淡色显示预设和角色，有计时数据时在右侧显示耗时。没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
 
 1. **批次卡片。** 按模式统计任务数，显示控制错误和最多 12 个任务。每行显示状态标记、标题、最后一条活动预览，以及预设、轮次、最新输入（`↑`，`.usage.lastInput`）、累计输出（`↓`）和耗时。预览可能是结果或其他活动，不一定是参数。计时优先使用保存的结束时间或快照时间。
 2. **选择任务。** Inspector 按保存的 `.index` 定位，不用它在 `details.tasks` 中的位置。按快照已有内容显示目标、状态、模型、思考级别、用量、约束、活动统计、最近五条活动及选定的报告字段。活动用 `.id` 标识。即使没有记录，活动正文也可在本地展开。

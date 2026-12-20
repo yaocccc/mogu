@@ -21,6 +21,8 @@ import ActivityRow, { provideActivityFolds } from './ActivityRow.vue'
 // Nested blocks and recording pages pass their own path within the parent scope.
 const props = defineProps<{
   controls?: DisplayControls
+  /** Only the summary's root lists, not nested blocks. */
+  summary?: boolean
   /** A one-shot view can preview a selected row instead of inlining its body. */
   browse?: (row: DisplayRow) => ButtonHTMLAttributes
   blocks?: DisplayBlock[]; links?: ToolLinks; compact?: boolean; log?: boolean; path?: string
@@ -39,6 +41,9 @@ const lineLists = computed(() => props.blocks?.map(b => b.kind === 'list' && !!b
 const hint = (row: DisplayRow) => displayText(row.hint).trim() ? displayText(row.hint) : ''
 const marked = (row: DisplayRow) => !!displayText(row.marker).trim()
 const splitTimer = (row: DisplayRow) => (marked(row) || !!hint(row)) && !!row.meta?.length && !!row.timer
+
+const summaryRow = (row: DisplayRow) => props.summary && marked(row) && displayText(row.spans).trim() &&
+  (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.open && !row.action && !row.actions?.length
 
 const rowKey = (row: DisplayRow, j: number) => row.key ?? j
 const blockPath = (b: DisplayBlock, i: number) => (props.path ?? '') + JSON.stringify(b.key ?? i)
@@ -135,6 +140,18 @@ function openTask(event: MouseEvent, row: DisplayRow) {
           </ActivityRow>
           <DisplayActionRow v-else-if="readOnlyLists?.[i]" :row="row" checklist />
           <DisplayActionRow v-else-if="actionRow(row)" :key="actionKey(row)" :row="row" :controls="controls" />
+          <div v-else-if="summaryRow(row)" class="grid grid-cols-[fit-content(20%)_minmax(0,1fr)] items-center gap-x-2">
+            <DisplayMarker class="overflow-hidden" :row="row" />
+            <span data-display-title class="truncate" :title="displayText(row.spans)">
+              <PluginSpans :text="displayText(row.spans)" :spans="row.spans" />
+            </span>
+            <div class="col-start-2 flex items-center gap-2 text-caption text-dim">
+              <span v-if="row.meta?.length" data-display-meta class="min-w-0 truncate" :title="displayText(row.meta)">
+                <PluginSpans :text="displayText(row.meta)" :spans="row.meta" />
+              </span>
+              <DisplayTimer v-if="row.timer" class="ml-auto" :timer="row.timer" />
+            </div>
+          </div>
           <!-- A one-line row and a wrapping row share their parts; only the title, hint and meta layout differ. -->
           <component v-else
             :is="browse || opens(row) ? 'button' : 'div'" :type="browse || opens(row) ? 'button' : undefined"

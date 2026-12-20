@@ -7,6 +7,51 @@ import { browserFixture, installPlugins, send, Wire } from './helpers.mjs'
 const site = browserFixture()
 const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
 
+const marker = [{ text: '[loading]' }]
+const timer = { startedAt: 1000, finishedAt: 753000 }
+const title = 'Review the layout '.repeat(12).trim()
+const meta = 'deep · executor'
+const rows = [
+  { marker, spans: [{ text: title }], meta: [{ text: meta, tone: 'dim' }], timer },
+  { marker: [{ text: '◆' }], spans: [{ text: 'Checking' }], timer },
+  { marker, spans: [{ text: 'Waiting' }], meta: [{ text: 'Long detail '.repeat(20) }] },
+]
+
+async function checkSummaryRows(panel) {
+  const list = panel.getByRole('list').filter({ hasText: meta })
+  const row = list.getByRole('listitem').first()
+  const box = await row.boundingBox()
+  const icon = await row.locator('[data-display-loading]').boundingBox()
+  const label = row.getByText(title, { exact: true })
+  const text = await label.boundingBox()
+  const detail = row.getByText(meta, { exact: true })
+  const elapsed = row.getByText('12m32s', { exact: true })
+  const left = await detail.boundingBox()
+  const right = await elapsed.boundingBox()
+  assert.ok(Math.abs(text.y + text.height / 2 - icon.y - icon.height / 2) < 2, 'marker and long title share one line')
+  assert.ok(await label.evaluate(el => {
+    const clip = el.parentElement
+    return clip.scrollWidth > clip.clientWidth && getComputedStyle(clip).textOverflow === 'ellipsis'
+  }))
+  assert.ok(left.y >= text.y + text.height && left.x === text.x && left.x > icon.x, 'metadata starts under the title')
+  assert.ok(Math.abs(left.y + left.height / 2 - right.y - right.height / 2) < 2)
+  assert.ok(left.x + left.width < right.x && Math.abs(right.x + right.width - box.x - box.width) < 1)
+  assert.equal((await row.textContent()).split('·').length, 2, 'no separator before the timer')
+  const color = el => getComputedStyle(el).color
+  assert.equal(await label.evaluate(color), await panel.evaluate(color))
+  assert.equal(await label.evaluate(el => getComputedStyle(el).fontWeight), '400')
+  const dim = await detail.evaluate(color) // Explicit tone in the fixture.
+  assert.notEqual(dim, await label.evaluate(color))
+  assert.equal(await elapsed.evaluate(color), dim)
+  const checking = await list.getByText('Checking').boundingBox()
+  const alone = await list.getByRole('listitem').nth(1).getByText('12m32s').boundingBox()
+  assert.ok(alone.y >= checking.y + checking.height && Math.abs(alone.x + alone.width - box.x - box.width) < 1)
+  const extra = list.getByText(/Long detail/)
+  const long = await extra.boundingBox()
+  assert.ok(long.x === (await list.getByText('Waiting').boundingBox()).x && long.height === left.height, 'metadata alone stays aligned under its title')
+  assert.equal(await extra.evaluate(color), dim)
+}
+
 // Keep the real session, subscription, transcript and header. Only the
 // registration and summary are fixtures so we can force long content.
 for (const phone of [false, true]) {
@@ -23,7 +68,7 @@ for (const phone of [false, true]) {
             if (f.method === 'daemon.info') info = f.id
             if (f.method !== 'session.summary') return
             reads.push(f.params)
-            const blocks = [{ kind: 'text', text: `${update}\n` + 'Port the sidebar renderer\n'.repeat(100) }]
+            const blocks = [{ kind: 'list', rows }, { kind: 'text', text: `${update}\n` + 'Port the sidebar renderer\n'.repeat(100) }]
             const cards = [{ id: widget.id, title: widget.title, text: '', blocks }]
             if (phone) cards.push({ id: long.id, title: long.title, text: '', blocks: [{ kind: 'list', rows: [
               { marker: [{ text: '☐' }], spans: [{ text: 'LongTask'.repeat(10) }] },
@@ -123,6 +168,7 @@ for (const phone of [false, true]) {
     assert.ok(reads[0].session && Number.isInteger(reads[0].bindingEpoch))
     assert.deepEqual(await transcript.boundingBox(), before)
     await checkPanel()
+    await checkSummaryRows(panel)
     await page.keyboard.press('Escape')
     assert.ok(await panel.isVisible())
     await activate(input)

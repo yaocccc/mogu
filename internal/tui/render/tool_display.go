@@ -479,6 +479,10 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 				keys = UniqueRowKeys(b.Rows)
 			}
 			for j, r := range b.Rows {
+				if l.summary && depth == 0 && b.Action == nil && summaryStatsRow(r) {
+					l.summaryRow(r)
+					continue
+				}
 				key := r.Key
 				if keys != nil && !keys[key] {
 					key = ""
@@ -729,6 +733,48 @@ func fitTidy(s string, width int) string {
 		width = ansi.StringWidth(strings.TrimRight(cut, " ·")) + 1
 	}
 	return fit(s, width)
+}
+
+func summaryStatsRow(r view.DisplayRow) bool {
+	return len(r.Marker) > 0 && len(r.Spans) > 0 && (len(r.Meta) > 0 || r.Timer != nil) &&
+		len(r.Hint) == 0 && len(r.Blocks) == 0 && !r.Collapsed && r.Checked == nil &&
+		r.Action == nil && len(r.Actions) == 0 && r.Open == nil
+}
+
+func (l *displayLayout) summaryRow(row view.DisplayRow) {
+	marker := l.inlineLine(rowMarker(row.Marker, false))
+	indent := ansi.StringWidth(marker) + 1
+	title := fitTidy(l.inlineLine(row.Spans), l.width-indent)
+	head := fit(marker, l.width)
+	if title != "" {
+		head += " " + title
+	}
+	l.Lines = append(l.Lines, head)
+
+	meta := slices.Clone(row.Meta)
+	for i := range meta {
+		meta[i].Tone = cmp.Or(meta[i].Tone, "dim")
+	}
+	// Align metadata with the title, but keep the clock even if it must stand alone.
+	elapsed := l.timer(row.Timer)
+	if len(elapsed) > l.width {
+		elapsed = ""
+	}
+	available := l.width - indent
+	if elapsed != "" {
+		available -= len(elapsed) + 1
+	}
+	left := fitTidy(l.inlineLine(meta), available)
+	if left != "" {
+		left = strings.Repeat(" ", indent) + left
+	}
+	if elapsed == "" {
+		l.Lines = append(l.Lines, left)
+		return
+	}
+	gap := strings.Repeat(" ", l.width-len(elapsed)-ansi.StringWidth(left))
+	l.Lines = append(l.Lines, left+gap+paint(elapsed, visualDim(l.theme)))
+	l.markLive(row.Timer, len(l.Lines)-1)
 }
 
 // Compact leaf tasks share a right edge. Keep the legacy half-row title

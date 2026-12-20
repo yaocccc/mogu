@@ -241,7 +241,7 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
             />
           </div>
           <DisplayBlocks
-            v-if="!folded.has(section.id)" :blocks="section.blocks"
+            v-if="!folded.has(section.id)" :blocks="section.blocks" summary
             class="mt-1 [&_.mg-sidebar-entry]:min-h-7 [&_.mg-sidebar-entry]:px-0 [&_.mg-sidebar-entry]:py-0.5"
           />
         </section>

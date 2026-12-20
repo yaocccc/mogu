@@ -144,20 +144,29 @@ func TestWorkerExampleRunningSummary(t *testing.T) {
 	require.That(t, len(blocks) == 1 && blocks[0].Kind == "list" && len(blocks[0].Rows) == 1, blocks)
 	row := blocks[0].Rows[0]
 	workerExampleMarker(t, row, "[loading]", "accent", "running")
-	require.That(t, workerExampleText(row.Spans) == "Port worker cards" && workerExampleText(row.Meta) == "normal", row)
-	require.That(t, row.Action == nil && row.Open == nil && len(row.Blocks) == 0 && len(row.Hint) == 0, row)
+	workerExampleSingleLine(t, blocks[0].Rows)
+	require.That(t, workerExampleText(row.Spans) == "Port worker cards" && workerExampleText(row.Meta) == "normal · implement", row)
+	require.That(t, row.Timer != nil && row.Timer.StartedAt == 1000 && row.Timer.FinishedAt == 3000, row.Timer)
+	require.That(t, row.Action == nil && row.Open == nil && len(row.Hint) == 0, row)
 	require.That(t, r.Summary(source, "codex", []view.Item{live}) == nil)
 
 	// Background tasks can still be running after the tool call returned.
 	latest := view.Item{Role: "toolResult", ToolName: "worker", HasResult: true, Details: json.RawMessage(`{
-		"kind":"worker-ui","background":true,"tasks":[
-			{"title":"Build","status":"running"},{"title":"Done","status":"completed"},
+		"kind":"worker-ui","background":true,"startedAt":1000,"tasks":[
+			{"title":"Build","status":"running","startedAt":2000,"mode":"executor","resolvedPreset":"deep","requestedPreset":"fast"},
+			{"title":"Done","status":"completed"},
 			{"title":"Stopped","status":"running","result":{"status":"failed"}},
-			{"mode":"reviewer","status":"running"}]}`)}
+			{"mode":"reviewer","status":"running"},
+			{"preset":"fast","status":"running","startedAt":3000,"finishedAt":4000}]}`)}
 	blocks = r.Summary(source, "pi", []view.Item{live, latest})
-	require.That(t, len(blocks) == 1 && len(blocks[0].Rows) == 2, blocks)
+	require.That(t, len(blocks) == 1 && len(blocks[0].Rows) == 3, blocks)
 	rows := blocks[0].Rows
-	require.That(t, workerExampleText(rows[0].Spans) == "Build" && workerExampleText(rows[1].Spans) == "reviewer", rows)
+	workerExampleSingleLine(t, rows)
+	require.That(t, workerExampleText(rows[0].Spans) == "Build" && workerExampleText(rows[0].Meta) == "deep · executor", rows[0])
+	require.That(t, rows[0].Timer != nil && rows[0].Timer.StartedAt == 2000 && rows[0].Timer.FinishedAt == 0, rows[0])
+	require.That(t, workerExampleText(rows[1].Spans) == "reviewer" && workerExampleText(rows[1].Meta) == "— · reviewer" && rows[1].Timer == nil, rows[1])
+	require.That(t, workerExampleText(rows[2].Spans) == "Task" && workerExampleText(rows[2].Meta) == "fast · —", rows[2])
+	require.That(t, rows[2].Timer != nil && rows[2].Timer.StartedAt == 3000 && rows[2].Timer.FinishedAt == 4000, rows[2])
 	latest.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[{"status":"completed"},{"status":"queued"}]}`)
 	require.That(t, r.Summary(source, "pi", []view.Item{live, latest}) == nil, "revived an earlier batch")
 	latest.Details = json.RawMessage(`{"kind":"other","tasks":[{"status":"running"}]}`)

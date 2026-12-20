@@ -89,6 +89,67 @@ func TestSummaryTaskStatus(t *testing.T) {
 	require.That(t, ansi.Strip(page.Lines[2]) == "☐ running", page.Lines)
 }
 
+func TestSummaryRowStats(t *testing.T) {
+	th := testTheme()
+	th.Dim = "#667788"
+	now := time.Unix(753, 0)
+	timer := &view.DisplayTimer{StartedAt: 1000}
+	row := view.DisplayRow{
+		Marker: []view.PluginSpan{{Text: "[loading]"}}, Spans: []view.PluginSpan{{Text: "Review"}},
+		Meta: []view.PluginSpan{{Text: "deep · executor"}}, Timer: timer,
+	}
+	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
+	cards := []view.DisplayBlock{{Kind: "section", Label: "Tasks", Blocks: []view.DisplayBlock{list}}}
+	var state DisplayState
+	page := state.Summary(cards, nil, th, 24, "panel", now)
+	require.That(t, len(page.Lines) == 3 && page.Lines[1] == paint(loadingGlyph, th.Accent)+" "+paint("Review", th.Text), page)
+	stats := "  " + paint("deep · executor", th.Dim) + " " + paint("12m32s", th.Dim)
+	require.That(t, page.Lines[2] == stats, page.Lines)
+	require.That(t, page.LiveSecond == now.Unix() && len(page.LiveRows) == 1 && page.LiveRows[0] == 2, page)
+	timer.FinishedAt = now.UnixMilli()
+	page = state.Summary(cards, nil, th, 24, "panel", now.Add(time.Minute))
+	require.That(t, page.Lines[2] == stats && page.LiveSecond == 0 && len(page.LiveRows) == 0, page)
+	ordinary := state.Display([]view.DisplayBlock{list}, th, 48, "panel", false, now)
+	want := " Review  deep · executor · 12m32s"
+	require.That(t, ansi.Strip(strings.Join(ordinary.Lines, "\n")) == want, ordinary)
+	nested := []view.DisplayBlock{{Kind: "section", Label: "Outer", Blocks: cards}}
+	page = state.Summary(nested, nil, th, 48, "panel", now)
+	require.That(t, len(page.Lines) == 3 && strings.TrimSpace(ansi.Strip(page.Lines[2])) == want, page)
+
+	metaOnly, timerOnly := row, row
+	metaOnly.Timer, timerOnly.Meta = nil, nil
+	metaOnly.Marker = []view.PluginSpan{{Text: "审"}}
+	metaOnly.Meta = []view.PluginSpan{{Text: "ready", Tone: "success"}}
+	cards[0].Blocks[0].Rows = []view.DisplayRow{metaOnly, timerOnly}
+	page = state.Summary(cards, nil, th, 10, "panel", now)
+	require.That(t, len(page.Lines) == 5 && page.Lines[2] == "   "+paint("ready", th.Success) && ansi.Strip(page.Lines[4]) == "    12m32s", page)
+}
+
+func TestSummaryRowWidths(t *testing.T) {
+	row := view.DisplayRow{
+		Marker: []view.PluginSpan{{Text: "→"}}, Spans: []view.PluginSpan{{Text: "标题 👩‍💻 more text"}},
+		Meta: []view.PluginSpan{{Text: "中文 · details"}}, Timer: &view.DisplayTimer{StartedAt: 1000},
+	}
+	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
+	cards := []view.DisplayBlock{{Kind: "section", Label: "Tasks", Blocks: []view.DisplayBlock{list}}}
+	var state DisplayState
+	for width := 1; width <= 13; width++ {
+		page := state.Summary(cards, nil, testTheme(), width, "panel", time.Unix(753, 0))
+		require.That(t, len(page.Lines) == 3, width, page)
+		for _, line := range page.Lines {
+			require.That(t, ansi.StringWidth(line) <= width, width, line)
+		}
+		stats := ansi.Strip(page.Lines[2])
+		require.That(t, TimerVisible(page.LiveRows, 2, 1) == (width >= 6), width, page.LiveRows)
+		if width >= 6 {
+			require.That(t, strings.HasSuffix(stats, "12m32s") && ansi.StringWidth(stats) == width, width, stats)
+		}
+		if width == 13 {
+			require.That(t, ansi.Strip(page.Lines[1]) == "→ 标题 👩‍💻 mo…" && stats == "  中…  12m32s", page)
+		}
+	}
+}
+
 func TestSummaryChecklistProgress(t *testing.T) {
 	th := testTheme()
 	row := view.DisplayRow{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "done"}}}
