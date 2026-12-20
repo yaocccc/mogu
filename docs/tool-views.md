@@ -12,24 +12,6 @@ A tool view describes an **existing tool call**. It does not install a tool, run
 
 **Migration.** Replace `setup` and `mogu.tools.view` with `onLoad` and `mogu.tools.register`. Move prebuilt `detail` content into named `views` and replace `row.open` with `row.on.click`. Remove `genericDetail`: the host always keeps its native tool details. Register embedded `usage` and `subsession` separately with `mogu.tools.usage` and `mogu.tools.transcript`. There is no compatibility adapter.
 
-## Try review.lua
-
-[Install](guide.md#install-and-enable-plugins) [review.lua](../examples/plugins/review.lua) as `<state-dir>/plugins/review.lua`, enable `review` on the daemon, and open a Pi or Codex conversation containing a matching tool. For example, these are fields of a tool item, **not** a command to send:
-
-```json
-{
-  "toolName": "review",
-  "arguments": {"target":"src/parser.go","focus":"Empty input"},
-  "details": {
-    "verdict":"changes_requested",
-    "findings":[{"severity":"error","location":"src/parser.go:12","message":"Check length before indexing."}]
-  },
-  "text": "One issue found."
-}
-```
-
-The card shows **Review · src/parser.go**, a warning badge, the focus and up to three findings with locations. If `details.findings` is absent, it previews two lines of output instead. Select **Open report** to load the target, focus, longer list and output in the Inspector. Use the separate native tool details to check the original. The devFlow `/review` prompt alone does not produce this tool.
-
 ## Try worker.lua
 
 [Install](guide.md#install-and-enable-plugins) [worker.lua](../examples/plugins/worker.lua) as `<state-dir>/plugins/worker.lua` and enable `worker` (**Worker**); see the [exact commands](guide.md#pi-worker-example). Settings list `pi:worker` and `worker.transcript`. Each declaration checks `details.kind == "worker-ui"`. The **WORKERS** summary lists up to 12 running tasks from the latest batch, with their titles and presets. If none are running, it shows **WORKERS 0** and `No running worker`. The Pi extension defines the snapshot fields, not Mogu.
@@ -120,7 +102,7 @@ Each plugin can register **16 declarations in total**. Within a plugin, repeatin
 
 The only built-in template is [Codex collaboration](../internal/daemon/toolview/defaults/collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage or recordings. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Native rendering such as diffs, images and the `ask_question` dialog remains available.
 
-Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"review":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
+Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"worker":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
 
 **Session summary sources.** [updatePlan.lua](../examples/plugins/updatePlan.lua) uses `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` instead of a Lua renderer in `mogu.summary.register`. A top-level `when` is optional. Sources count against the separate summary limit and do not compete for the keys above. `toolViews:false` disables sources but not Lua summaries.
 

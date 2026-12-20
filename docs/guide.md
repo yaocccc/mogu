@@ -557,7 +557,6 @@ The repository ships independent examples; enable any subset:
 | [todo.lua](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared tasks and progress on the Dashboard and sidebar. Complete, reopen or delete individual tasks. |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/handoff [next]` | Prompt templates for reviewing changes, debugging and handoff notes |
 | [context.lua](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) | Compare the session’s context reading with estimates of recorded context, tool definitions and history in a read-only panel |
-| [review.lua](../examples/plugins/review.lua) | — | [Tool view](tool-views.md) for an existing Pi or Codex `review` tool. Not the `/review` prompt from devFlow. |
 | [worker.lua](../examples/plugins/worker.lua) | — | [Pi Worker](#pi-worker-example) batch card, task pages, optional recordings and task usage. |
 | [tgNotify.lua](../examples/plugins/tgNotify.lua) | — | Sends events to Telegram when configured. Review [data sent and setup](notifications.md) first. |
 
@@ -585,7 +584,6 @@ Example commands never send messages for you.
 **Try the examples.** Use the same steps with each example's own source and ID:
 
 - **`todo`** manages a [shared Todo list](#shared-todo-list).
-- **`review`.** Enable **Code review** and check for `pi:review` and `codex:review` in plugin settings. For an existing `review` call the card shows the target, verdict and up to three findings, or previews output if the findings field is absent. Click **Open report** for the read-only findings and output page. The plugin installs no tool. See [sample data and Lua API](tool-views.md).
 - **`worker`.** See [Pi Worker example](#pi-worker-example).
 
 #### Pi Worker example
@@ -817,7 +815,7 @@ return {
 
 ### Session views and accounts
 
-- **Cards and pages.** In `onLoad`, use [`mogu.tools.register`](tool-views.md) for a summary `card` and named, read-only `views`. Use `on.click` with a view name on a keyed button ([Review](../examples/plugins/review.lua)) or keyed list row ([Worker](../examples/plugins/worker.lua)). Match the task by its source `.index`, not its array position. Worker uses `.id` for activity rows and `tail = 5` for the newest five.
+- **Cards and pages.** In `onLoad`, use [`mogu.tools.register`](tool-views.md) for a summary `card` and named, read-only `views`. Use `on.click` with a view name on a keyed button or keyed list row ([Worker](../examples/plugins/worker.lua)). Match the task by its source `.index`, not its array position. Worker uses `.id` for activity rows and `tail = 5` for the newest five.
 - **Usage and recordings.** Register `mogu.tools.usage` for working totals and Dashboard history and `mogu.tools.transcript` for native recordings separately. The daemon resolves conflicts independently for each kind; overriding a card does not replace usage or recording rules. Set `"toolViews": false` in the plugin’s configuration group and reload to skip all three without disabling its other features.
 - **Session data and accounts.** Use [command snapshots](#command-panels-and-snapshots) for session statistics. Lua has no replacement for `mogu.accounts.subscribe()` or `mogu.accounts.list()`. Manage [built-in plan quota](#plan-usage-and-accounts-outbound-requests) separately.
 

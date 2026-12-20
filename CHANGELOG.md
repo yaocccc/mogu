@@ -31,7 +31,7 @@
 ### English
 
 - **Pi Worker moves to a plugin.** Batch cards, read-only task recordings and task usage now come from [worker.lua](examples/plugins/worker.lua) 1.0.4 instead of being built in. Restart the updated mogud first, then copy the plugin to `<state-dir>/plugins/worker.lua` and enable **Worker** in `/setting plugins` (see the [Pi Worker example](docs/guide.md#pi-worker-example)). Without it, Pi Worker calls show as generic tool cards. Native Codex collaboration cards still work without the plugin.
-- **Tool views.** Plugins can declare cards, details, read-only subsession recordings and usage for a tool with [`mogu.tools.view`](docs/tool-views.md); the TUI and Web share them. The new [review.lua](examples/plugins/review.lua) example shows a `review` tool's target, verdict and findings. Set `"toolViews": false` under the plugin's ID in `plugins/config.json` to turn off its views.
+- **Tool views.** Plugins can declare cards, details, read-only subsession recordings and usage for a tool with [`mogu.tools.view`](docs/tool-views.md); the TUI and Web share them. The new `review.lua` example shows a `review` tool's target, verdict and findings. Set `"toolViews": false` under the plugin's ID in `plugins/config.json` to turn off its views.
 - **Plan panel removed.** Official clients no longer show a session plan, and `examples/plugins/plan.lua` is gone. Turn off and remove old `plan` and `planTodos` copies if you no longer need them. `ask_question` history uses the generic card and details; the questionnaire itself works as before.
 - **Large items.** While a large tool item, such as a running Worker batch, waits to load, the TUI shows the compact card sent with it instead of an older card.
 - **Long sessions and queues.** Long Codex sessions keep their live preview updating, and the Web resubscribes after gaps or resets. Queued inputs keep their order when dispatch fails, and uncertain receipts recover after reconnects and handoffs.
@@ -42,7 +42,7 @@
 ### 简体中文
 
 - **Pi Worker 改为插件。** 批次卡片、只读任务记录和任务用量改由 [worker.lua](examples/plugins/worker.lua) 1.0.4 提供，不再内置。请先升级并重启 mogud，再把插件复制到 `<state-dir>/plugins/worker.lua`，在 `/setting plugins` 中启用 **Worker**（见 [Pi Worker 示例](docs/guide.zh-CN.md#pi-worker-示例)）。未安装时，Pi Worker 调用显示为通用工具卡片。Codex 原生协作卡片无需该插件，仍照常显示。
-- **工具视图。** 插件可用 [`mogu.tools.view`](docs/tool-views.zh-CN.md) 为工具声明卡片、详情、只读子会话记录和用量，TUI 与 Web 共用。新增 [review.lua](examples/plugins/review.lua) 示例，显示 `review` 工具的目标、结论和发现。在 `plugins/config.json` 中对应的插件 ID 下设置 `"toolViews": false` 可关闭单个插件的工具视图。
+- **工具视图。** 插件可用 [`mogu.tools.view`](docs/tool-views.zh-CN.md) 为工具声明卡片、详情、只读子会话记录和用量，TUI 与 Web 共用。新增 `review.lua` 示例，显示 `review` 工具的目标、结论和发现。在 `plugins/config.json` 中对应的插件 ID 下设置 `"toolViews": false` 可关闭单个插件的工具视图。
 - **移除计划面板。** 官方客户端不再显示会话计划，`examples/plugins/plan.lua` 已删除。如不再需要，请关闭并删除旧的 `plan` 和 `planTodos` 副本。`ask_question` 的历史记录改用通用卡片和详情，问答流程不变。
 - **大条目。** 大型工具条目（如运行中的 Worker 批次）等待加载时，TUI 显示随占位下发的紧凑卡片，而非旧卡片。
 - **长会话与队列。** 长时间运行的 Codex 会话实时预览持续更新，Web 在断档或重置后会重新订阅。派发失败时队列保持原有顺序，结果不确定的回执在重连和交接后可恢复。

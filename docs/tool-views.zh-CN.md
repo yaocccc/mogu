@@ -12,24 +12,6 @@
 
 **迁移。** 将 `setup`、`mogu.tools.view` 改为 `onLoad`、`mogu.tools.register`。将原先预构建的 `detail` 内容移到命名 `views` 中，用 `row.on.click` 取代 `row.open`。删除 `genericDetail`：宿主始终保留原生工具详情。原来内嵌的 `usage` 和 `subsession` 分别改用 `mogu.tools.usage` 和 `mogu.tools.transcript` 独立注册。没有旧接口适配层。
 
-## 试用 review.lua
-
-按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [review.lua](../examples/plugins/review.lua) 放到 `<state-dir>/plugins/review.lua`，在 daemon 上启用 `review`，再打开包含匹配工具的 Pi 或 Codex 对话。以下是工具项字段示例，**不是**要发送的命令：
-
-```json
-{
-  "toolName": "review",
-  "arguments": {"target":"src/parser.go","focus":"Empty input"},
-  "details": {
-    "verdict":"changes_requested",
-    "findings":[{"severity":"error","location":"src/parser.go:12","message":"Check length before indexing."}]
-  },
-  "text": "One issue found."
-}
-```
-
-卡片显示 **Review · src/parser.go**、警告色徽标、关注点和最多三条带位置的问题。缺少 `details.findings` 时改为预览两行输出。选择 **Open report**，才在 Inspector 中加载目标、关注点、更长的问题列表和输出。核对原文请用独立的原生工具详情入口。仅使用 devFlow 的 `/review` 提示词不会产生这个工具。
-
 ## 试用 worker.lua
 
 按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。各项声明都检查 `details.kind == "worker-ui"`。会话摘要中的 **WORKERS** 显示最新批次里正在运行的任务标题和预设，最多 12 项；没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
@@ -120,7 +102,7 @@ return {
 
 唯一的内置模板是 [Codex 协作](../internal/daemon/toolview/defaults/collab.json)：`codex:worker` 且 `details.kind` 为 `worker-ui`。它提供卡片和命名任务视图，不提供用量或记录。其来源 `@host` 为保留值，不是可配置的插件。胜出的插件卡片整体替换内置模板，即使条件不满足也一样。其他工具（包括 `pi:worker`）均无内置模板。diff、图片和 `ask_question` 问答弹窗等仍由客户端原生渲染。
 
-设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"review":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
+设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"worker":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
 
 **会话摘要来源。** [updatePlan.lua](../examples/plugins/updatePlan.lua) 在 `mogu.summary.register` 中用 `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` 替代 Lua 渲染函数。可加顶层 `when`。来源单独计入摘要限额，不参与上述键竞争；`toolViews:false` 禁用来源，不影响 Lua 摘要。
 

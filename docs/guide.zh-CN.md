@@ -557,7 +557,6 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 | [todo.lua](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 首页和侧栏共享的待办与进度，可逐项勾选、恢复或删除。 |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/handoff [下一步]` | 评审改动、排障与交接的提示词模板 |
 | [context.lua](../examples/plugins/context.lua) | [`/context`](#命令面板与快照) | 在只读面板对照会话上下文读数与已记录上下文、工具定义和历史的估算 |
-| [review.lua](../examples/plugins/review.lua) | — | 为已有的 Pi 或 Codex `review` 工具提供[工具视图](tool-views.zh-CN.md)，与 devFlow 的 `/review` 提示词无关。 |
 | [worker.lua](../examples/plugins/worker.lua) | — | [Pi Worker](#pi-worker-示例) 批次卡片、任务页、可选记录和任务用量。 |
 | [tgNotify.lua](../examples/plugins/tgNotify.lua) | — | 配置后向 Telegram 发送事件。请先查看[发送内容及配置](notifications.zh-CN.md)。 |
 
@@ -585,7 +584,6 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 **试用示例。** 其他示例使用同一套步骤，替换为各自的源码和 ID：
 
 - **`todo`** 使用[共享待办](#共享待办-todo)管理任务。
-- **`review`。** 启用 **Code review**，在插件设置中确认 `pi:review` 和 `codex:review`。已有的 `review` 调用卡片展示目标、结论和最多三条问题；缺少问题列表字段时预览输出。点击 **Open report** 按需打开问题和输出的只读报告页。插件不安装工具。见[示例数据与 Lua API](tool-views.zh-CN.md)。
 - **`worker`。** 见 [Pi Worker 示例](#pi-worker-示例)。
 
 #### Pi Worker 示例
@@ -815,7 +813,7 @@ return {
 
 ### 会话视图与账号
 
-- **卡片与页面。** 在 `onLoad` 中用 [`mogu.tools.register`](tool-views.zh-CN.md) 声明摘要卡片 `card` 和只读命名页 `views`。在带稳定键的按钮（[Review](../examples/plugins/review.lua)）或列表行（[Worker](../examples/plugins/worker.lua)）上用 `on.click` 指定页面名。任务按来源的 `.index` 匹配，不用数组位置。Worker 用 `.id` 标识活动行，用 `tail = 5` 取最新五项。
+- **卡片与页面。** 在 `onLoad` 中用 [`mogu.tools.register`](tool-views.zh-CN.md) 声明摘要卡片 `card` 和只读命名页 `views`。在带稳定键的按钮或列表行（[Worker](../examples/plugins/worker.lua)）上用 `on.click` 指定页面名。任务按来源的 `.index` 匹配，不用数组位置。Worker 用 `.id` 标识活动行，用 `tail = 5` 取最新五项。
 - **用量与记录。** 分别用 `mogu.tools.usage` 注册运行统计和首页历史用量，用 `mogu.tools.transcript` 注册原生记录。daemon 分类别独立处理冲突，覆盖卡片不会替换用量或记录规则。在插件配置分组中设 `"toolViews": false` 并重载，可跳过三类声明，不影响插件其他功能。
 - **会话数据与账号。** 用[命令快照](#命令面板与快照)读取会话统计。Lua 不再提供 `mogu.accounts.subscribe()` 或 `mogu.accounts.list()` 的替代接口。[内置套餐额度](#套餐额度与账号对外请求)单独管理。
 
