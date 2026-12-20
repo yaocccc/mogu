@@ -353,8 +353,8 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab && sessionAction(props.tab, 'dequeue')) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
   else if (e.key === 'Escape' && busy.value) {
-    // Leave Escape unhandled for the shell and pinned Summary on window bubble.
-    if (e.defaultPrevented || ui.summaryVisible || (narrow.value && ui.drawerOpen)) return
+    // Leave Escape to the shell while the mobile drawer is open.
+    if (e.defaultPrevented || (narrow.value && ui.drawerOpen)) return
     stop()
   } else return
   e.preventDefault()

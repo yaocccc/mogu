@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -24,58 +25,107 @@ type summaryState struct {
 	dirty, discard bool // one trailing read; a reload also rejects the pending result
 }
 
-func (m *Model) hasSummary() bool {
-	return m.summaryRegistered("")
+func (m *Model) summaryWidget(w proto.PluginWidget) bool {
+	return w.Kind == "summary" && config.IsPluginWidget(config.CardPrefix+w.ID) && m.widgetTitle(w) != ""
 }
 
-// An empty ID checks availability rather than a particular card.
-func (m *Model) summaryRegistered(id string) bool {
-	return slices.ContainsFunc(m.info.PluginWidgets, func(w proto.PluginWidget) bool {
-		return w.Kind == "summary" && (id == "" || id == w.ID) &&
-			config.IsPluginWidget(config.CardPrefix+w.ID) && m.widgetTitle(w) != ""
-	})
+func (m *Model) hasSummary() bool {
+	return slices.ContainsFunc(m.info.PluginWidgets, m.summaryWidget)
+}
+
+func (m *Model) summaryReady() bool {
+	return m.cur != nil && m.cur.ready && m.cur.session != "" && m.conn != nil
+}
+
+// A pin follows the active tab. An unbound popup (pinned or not) starts
+// reading only once its own tab has finished subscribing.
+func (m *Model) ensureSummary() tea.Cmd {
+	if s := m.currentSummary(); s != nil {
+		if s.owner.session == "" && m.summaryReady() {
+			return m.refreshSummary(false)
+		}
+	} else if m.opts.SummaryPinned && m.cur != nil && m.hasSummary() {
+		return m.openSummary()
+	}
+	return nil
+}
+
+func (m *Model) toggleSummaryPin() tea.Cmd {
+	m.opts.SummaryPinned = !m.opts.SummaryPinned
+	if err := config.SaveSummaryPinned(m.opts.SummaryPinned); err != nil {
+		return m.fail(m.tr("Could not save summary pin: ", "保存摘要固定设置失败：") + err.Error())
+	}
+	return nil
 }
 
 func (m *Model) openSummary() tea.Cmd {
 	if !m.hasSummary() {
 		return m.notice(m.tr("No summary plugins", "暂无摘要插件"))
 	}
-	if !m.requireSession() {
+	if m.cur == nil {
 		return nil
 	}
-	t := m.cur
-	if !t.ready || m.conn == nil {
-		return m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
+	if m.currentSummary() == nil {
+		m.pluginSeq++
+		m.summary = &summaryState{owner: request{method: proto.MethodSessionSummary, pluginSeq: m.pluginSeq, tab: m.cur.id}}
 	}
-	if m.currentSummary() != nil {
-		return m.refreshSummary(false)
-	}
-	m.pluginSeq++
-	m.summary = &summaryState{
-		popup: m.summaryPopup(nil, m.tr("Loading…", "加载中…")),
-		owner: request{method: proto.MethodSessionSummary, pluginSeq: m.pluginSeq,
-			tab: t.id, session: t.session, epoch: t.epoch, logicalID: t.logicalID},
-	}
-	return m.readSummary(m.summary)
+	return m.refreshSummary(false)
 }
 
-func (m *Model) summaryPopup(cards []view.PluginCard, message string) *popup {
-	var doc view.PluginView
+func (m *Model) summaryMessage(message string) *popup {
+	doc := view.PluginView{Blocks: []view.DisplayBlock{{Kind: "text", Text: message}}}
+	return m.pluginViewPopup(m.cur, &doc, false)
+}
+
+// Only local previews and successful reads can supply empty sections.
+func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
+	byID := make(map[string]view.PluginCard, len(cards))
 	for _, card := range cards {
+		byID[card.ID] = card
+	}
+	var doc view.PluginView
+	counts := make(map[string]int)
+	for _, w := range m.info.PluginWidgets {
+		if !m.summaryWidget(w) {
+			continue
+		}
+		card, live := byID[w.ID]
+		if !live {
+			if w.EmptyText == "" {
+				continue
+			}
+			card = view.PluginCard{Title: m.widgetTitle(w), Text: w.EmptyText}
+			if w.CountRows {
+				counts[w.ID] = 0
+			}
+		} else if w.CountRows && len(card.Blocks) == 1 && card.Blocks[0].Kind == "list" {
+			list := card.Blocks[0]
+			counts[w.ID] = len(list.Rows) + list.Omitted
+		}
 		blocks := card.Blocks
 		if len(blocks) == 0 && card.Text != "" {
 			blocks = []view.DisplayBlock{{Kind: "text", Text: card.Text}}
 		}
-		doc.Blocks = append(doc.Blocks, view.DisplayBlock{Kind: "section", Key: card.ID, Label: line(card.Title), Blocks: blocks})
+		doc.Blocks = append(doc.Blocks, view.DisplayBlock{Kind: "section", Key: w.ID, Label: line(card.Title), Blocks: blocks})
 	}
 	if len(doc.Blocks) == 0 {
-		doc.Blocks = []view.DisplayBlock{{Kind: "text", Text: message}}
+		s.popup = m.summaryMessage(m.tr("No summary for this session", "当前会话暂无摘要"))
+		return
 	}
-	return m.pluginViewPopup(m.cur, &doc, false)
+	next := m.pluginViewPopup(m.cur, &doc, false)
+	next.panel.summaryCounts = counts
+	if s.popup != nil {
+		next.restorePanel(s.popup)
+	}
+	s.popup = next
 }
 
 func (m *Model) clearSummary(t *tab) {
-	if m.summary != nil && m.summary.owner.tab == t.id {
+	if s := m.summary; s != nil && s.owner.tab == t.id {
+		// A draft's first handle and epoch don't invalidate local sections.
+		if s.owner.session == "" && t.session != "" {
+			return
+		}
 		m.summary = nil
 	}
 }
@@ -83,7 +133,8 @@ func (m *Model) clearSummary(t *tab) {
 func (m *Model) currentSummary() *summaryState {
 	if s := m.summary; s != nil {
 		r, t := s.owner, m.cur
-		if t == nil || m.requestTab(r) != t || !t.ready || t.epoch != r.epoch || t.logicalID != r.logicalID || m.conn == nil {
+		if t == nil || m.requestTab(r) != t ||
+			r.session != "" && (!m.summaryReady() || t.epoch != r.epoch || t.logicalID != r.logicalID) {
 			m.summary = nil
 		}
 	}
@@ -119,6 +170,7 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	if render.TimerVisible(d.blocksLive, d.top, d.height) {
 		l.pluginTimer = true
 	}
+	w = max(w, l.paneX+l.paneW-l.mainX)
 	g := popupGeom{x: w - width, y: 1, w: width, h: d.height + 2, active: true,
 		optionLeft: inset, optionRight: width - inset, optionY: 1, rows: d.height}
 	l.summary = g
@@ -126,12 +178,20 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	dim := m.opts.Theme.Dim
 	rule, edge := strings.Repeat("─", width-2), paint("│", dim)
 	box[0], box[g.h-1] = paint("╭"+rule+"╮", dim), paint("╰"+rule+"╯", dim)
-	for i := range d.height {
-		line := rowAt(d.blocks, d.top+i)
-		if m.cur.snapshot.Meta.Busy {
-			line = render.AnimateLoadingRow(d.blocksLoading, d.top+i, line, m.frame)
+	if m.side.pointerKnown && m.pointerInteractive() && g.contains(m.side.pointerX-l.mainX, m.side.pointerY) {
+		label := render.Variant(m.opts.SummaryPinned, "unpin", "pin")
+		if ansi.StringWidth(label)+4 > width {
+			label = render.Variant(m.opts.SummaryPinned, "−", "+")
 		}
-		box[i+1] = edge + pad + fit(line, d.width) + pad + edge
+		if width >= 5 {
+			label = " " + label + " "
+		}
+		n := ansi.StringWidth(label)
+		l.summaryPin = hitRect{x: w - n - 1, y: g.y, w: n}
+		box[0] = paint("╭"+strings.Repeat("─", width-2-n), dim) + paint(label, m.opts.Theme.Accent) + paint("╮", dim)
+	}
+	for i := range d.height {
+		box[i+1] = edge + pad + fit(rowAt(d.blocks, d.top+i), d.width) + pad + edge
 	}
 	overlay(rows, box, g.x, g.y, w)
 }
@@ -143,12 +203,24 @@ func (m *Model) refreshSummary(reload bool) tea.Cmd {
 	if s == nil {
 		return nil
 	}
-	if reload {
-		if !m.hasSummary() {
-			m.summary = nil
-			return m.notice(m.tr("No summary plugins", "暂无摘要插件"))
+	if reload && !m.hasSummary() {
+		m.summary = nil
+		return m.notice(m.tr("No summary plugins", "暂无摘要插件"))
+	}
+	if !m.summaryReady() {
+		if s.popup == nil || reload {
+			m.showSummary(s, nil)
 		}
-		s.popup = m.summaryPopup(nil, m.tr("Loading…", "加载中…"))
+		return nil
+	}
+	if reload || s.owner.session == "" {
+		t := m.cur
+		s.owner.session, s.owner.epoch, s.owner.logicalID = t.session, t.epoch, t.logicalID
+		loading := m.summaryMessage(m.tr("Loading…", "加载中…"))
+		if s.popup != nil {
+			loading.panel.state.Folds = s.popup.panel.state.Folds
+		}
+		s.popup = loading
 		s.discard = s.pending
 	}
 	if s.pending {
@@ -184,19 +256,11 @@ func (m *Model) summaryReply(r request, msg client.Message) tea.Cmd {
 		// Compare against the revision at dispatch, not the moving stream
 		// head. Patches during this read already guarantee one trailing read.
 		result, err := decode[proto.SessionSummaryResult](msg.Result)
-		message := m.tr("No summary for this session", "当前会话暂无摘要")
 		if msg.Error != nil || err != nil || result.Revision < r.version {
-			result.Cards = nil
-			message = m.tr("Summary unavailable\nReopen /summary to retry", "摘要加载失败\n重新打开 /summary 重试")
+			s.popup = m.summaryMessage(m.tr("Summary unavailable\nReopen /summary to retry", "摘要加载失败\n重新打开 /summary 重试"))
+		} else {
+			m.showSummary(s, result.Cards)
 		}
-		result.Cards = slices.DeleteFunc(result.Cards, func(card view.PluginCard) bool {
-			return card.ID == "" || !m.summaryRegistered(card.ID)
-		})
-		next := m.summaryPopup(result.Cards, message)
-		if len(result.Cards) != 0 {
-			next.restorePanel(s.popup)
-		}
-		s.popup = next
 	}
 	if s.dirty {
 		return m.refreshSummary(false)

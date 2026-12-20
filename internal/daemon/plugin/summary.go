@@ -20,7 +20,9 @@ type Summary struct {
 
 type summaryRegistration struct {
 	Summary
-	render *lua.LFunction
+	render    *lua.LFunction
+	emptyText string
+	countRows bool
 }
 
 func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
@@ -32,9 +34,22 @@ func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
 			!ok || strings.TrimSpace(title) == "" || strings.ContainsAny(title, "\u2028\u2029") {
 			L.RaiseError("invalid summary registration")
 		}
-		spec.ForEach(func(k, _ lua.LValue) {
+		var registration summaryRegistration
+		spec.ForEach(func(k, value lua.LValue) {
 			switch k {
 			case lua.LString("title"), lua.LString("render"), lua.LString("source"):
+			case lua.LString("emptyText"):
+				text, ok := inlineText(value, 128, false)
+				if !ok || strings.TrimSpace(text) == "" || strings.ContainsAny(text, "\u2028\u2029") {
+					L.RaiseError("invalid summary emptyText")
+				}
+				registration.emptyText = text
+			case lua.LString("countRows"):
+				count, ok := value.(lua.LBool)
+				if !ok {
+					L.RaiseError("invalid summary countRows")
+				}
+				registration.countRows = bool(count)
 			default:
 				L.RaiseError("invalid summary option")
 			}
@@ -57,11 +72,12 @@ func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
 				L.RaiseError("duplicate summary")
 			}
 		}
-		s := Summary{Card: Card{ID: id, Title: title}}
+		registration.Card = Card{ID: id, Title: title}
+		registration.render = fn
 		if table != nil {
-			s.Source = v.compileToolView("summary", table, validate)
+			registration.Source = v.compileToolView("summary", table, validate)
 		}
-		v.summaries = append(v.summaries, summaryRegistration{s, fn})
+		v.summaries = append(v.summaries, registration)
 		return 0
 	}
 }

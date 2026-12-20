@@ -117,7 +117,10 @@ func overlayAtWidth(rows, box []string, x, y, w, width int) {
 		if bw == 0 {
 			bw = ansi.StringWidth(b)
 		}
-		rows[r] = backdrop(rows[r], 0, x) + b + backdrop(rows[r], x+bw, w)
+		// A summary can extend into the right margin of the reading column.
+		// Preserve that margin when a narrower popup covers part of it.
+		right := max(w, ansi.StringWidth(rows[r]))
+		rows[r] = backdrop(rows[r], 0, x) + b + backdrop(rows[r], x+bw, right)
 	}
 }
 

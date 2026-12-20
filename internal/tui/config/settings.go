@@ -67,6 +67,7 @@ type Preferences struct {
 		Theme                                                       preferenceValue[string]
 		Keybindings                                                 preferenceValue[map[string]json.RawMessage]
 		SidebarPosition, LinkClick, MessageStyle                    preferenceValue[*string]
+		SummaryPinned                                               preferenceValue[bool]
 		TerminalMode                                                preferenceValue[*string]
 		TerminalWidth, TerminalHeight                               preferenceValue[*int]
 		HiddenPluginSidebar                                         preferenceValue[[]string]
@@ -205,6 +206,16 @@ func (a Preferences) SidebarPosition() (string, error) {
 }
 func (a Preferences) LinkClick() (string, error)    { return a.choice(link, a.raw.LinkClick) }
 func (a Preferences) MessageStyle() (string, error) { return a.choice(style, a.raw.MessageStyle) }
+
+func (a Preferences) SummaryPinned() (bool, error) {
+	p := a.raw.SummaryPinned
+	if err := cmp.Or(a.err, p.err); err != nil {
+		return false, prefError(err)
+	}
+	return p.value, nil
+}
+
+func SaveSummaryPinned(pinned bool) error { return savePref("summaryPinned", pinned) }
 
 func MessageStyles() []string                { return slices.Clone(style.values) }
 func SaveSidebarPosition(value string) error { return sidebar.save(value) }

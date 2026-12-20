@@ -24,7 +24,7 @@ type Options struct {
 	activityGroup    string
 	earlierTool      bool // Only the last call can use a card's default expansion.
 	displaySecond    int64
-	loading          loadingLayout
+	liveSecond       *int64 // Records a visible tool timer in the current document.
 	Width            int
 	MessageCount     int
 	// AssistantTitle is the current model's display name (or ID).
@@ -45,7 +45,6 @@ type ContentSpan struct {
 type Document struct {
 	LiveSecond     int64 // Unix second of live tool timers in this layout, or zero.
 	messageTargets []messageTarget
-	loadingRows    []int // Sorted first lines of declared loading markers.
 	ActivityRows   []int // Heading rows animated by the UI without rebuilding the transcript.
 	ImageLinks     []ImageLink
 	DocumentRows
@@ -685,7 +684,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if !expanded {
 				continue
 			}
-			opts.loading = loadingLayout{doc: doc, offset: len(body) + top}
+			opts.liveSecond = &doc.LiveSecond
 			rows, blocks := toolRun(run, theme, opts, inner, activity)
 			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
 			for _, r := range rows {

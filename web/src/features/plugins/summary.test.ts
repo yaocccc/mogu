@@ -8,6 +8,21 @@ const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
 const method = 'session.summary'
 const button = '[data-testid="session-summary"]'
 const panel = () => document.querySelector<HTMLElement>('[data-testid="summary-panel"]')
+function pinButton(label: 'pin' | 'unpin') {
+  const pin = document.querySelector<HTMLButtonElement>('[data-testid="main-header"] button[data-testid="summary-pin"]')
+  expect(pin).not.toBeNull()
+  expect(panel()!.contains(pin)).toBe(false)
+  expect(pin!.getAttribute('aria-controls')).toBe(panel()!.id)
+  expect(pin!.getAttribute('aria-label')).toBe(label)
+  expect(pin!.title).toBe(label)
+  expect(pin!.getAttribute('aria-pressed')).toBe(String(label === 'unpin'))
+  expect(pin!.textContent?.trim()).toBe('')
+  return pin!
+}
+async function outsidePress() {
+  document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await nextTick()
+}
 const card = (text: string) => ({ id: widget.id, title: 'Plan', text: '', blocks: [{ kind: 'text', text }] })
 const result = (text: string, revision = 1) => ({ revision, cards: [card(text)] })
 let header: VueWrapper | undefined
@@ -27,9 +42,10 @@ async function setup(pluginWidgets: unknown = [widget]) {
   const tab = env.sessions.openSession({ session: 'h1' })!
   await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, items('first')))
   const Header = (await import('@/shell/MainHeader.vue')).default
-  const w = header = mount(Header, { attachTo: document.body, global: {
+  const mountHeader = () => header = mount(Header, { attachTo: document.body, global: {
     stubs: { HeaderMenu: { template: '<div><slot /></div>' }, Region: true },
   } })
+  const w = mountHeader()
   const socket = env.sock()
   const count = () => socket.methods().filter(m => m === method).length
   const toggle = () => w.get(button).trigger('click')
@@ -37,12 +53,12 @@ async function setup(pluginWidgets: unknown = [widget]) {
     session: 'h1', revision, meta: meta('h1', { bindingEpoch }),
   })
   const invalidate = () => socket.event('plugins.summaryChanged', {})
-  return { ...env, w, tab, socket, count, toggle, patch, invalidate }
+  return { ...env, w, mountHeader, tab, socket, count, toggle, patch, invalidate }
 }
 
 describe('session Summary', () => {
-  it('requires a registered summary, not a legacy daemon, malformed id, dashboard or draft', async () => {
-    const { w, socket, count, sessions, tab, invalidate } = await setup(null)
+  it('requires only a valid registered summary, including on drafts and empty dashboards', async () => {
+    const { w, socket, count, sessions, tab, invalidate, toggle } = await setup(null)
     expect(w.find(button).exists()).toBe(false)
     socket.event(Events.PluginsChanged, { widgets: [null, { ...widget, kind: 'card' },
       { ...widget, id: 'bad' }, { ...widget, id: 'a.Bad' }, { ...widget, title: ' ' }] })
@@ -55,15 +71,83 @@ describe('session Summary', () => {
     expect((await import('@/stores/pluginWidgets')).pluginWidgets.value.size).toBe(0)
     sessions.newDraft()
     await nextTick()
-    expect(w.find(button).exists()).toBe(false)
+    expect(w.find(button).exists()).toBe(true)
     sessions.activate(tab.id)
     tab.snapshot = snapshot('h1', 2, [])
     await nextTick()
-    expect(w.find(button).exists()).toBe(false)
+    expect(w.find(button).exists()).toBe(true)
+    tab.actionVersions = null // Retained ready snapshot, subscription not yet replaced.
+    await toggle()
+    expect(panel()?.textContent).toContain('No summary for this session')
     expect(count()).toBe(0)
   })
 
-  it('reads only on open, sends zero, renders registered blocks without actions, stays open outside until Esc or toggle', async () => {
+  it('renders a draft locally and starts reading when that tab subscribes, even without messages', async () => {
+    const queue = { kind: 'summary', id: 'garden.queue', title: '  Seeds\n', emptyText: ' **No <img>** ', countRows: true }
+    const { sessions, socket, toggle, count, invalidate, reply, pending } = await setup([
+      queue, { ...queue, title: 'Duplicate' }, { ...widget, emptyText: 123 },
+      { ...widget, id: 'garden.info', title: 'Info', emptyText: 'None', countRows: 'true' },
+    ])
+    const draft = sessions.newDraft('/garden')
+    await nextTick()
+    const before = socket.methods()
+    await toggle()
+    invalidate()
+    await flush()
+    expect(socket.methods()).toEqual(before)
+    expect(draft.session).toBeFalsy()
+    expect(Array.from(panel()!.querySelectorAll('h3'), el => el.textContent)).toEqual(['Seeds0', 'Info'])
+    expect(panel()!.querySelector('p')?.textContent).toBe('**No <img>**')
+    expect(panel()!.querySelector('img')).toBeNull()
+    draft.logicalId = 'garden'
+    draft.session = 'h2'
+    void sessions.resubscribe(draft)
+    await nextTick()
+    expect(panel()?.textContent).toContain('None')
+    expect(count()).toBe(0)
+    await reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { logicalId: 'garden', bindingEpoch: 3 }))
+    expect(pending(method)?.params).toEqual({ session: 'h2', bindingEpoch: 3 })
+    expect(panel()?.textContent).toContain('Loading')
+    expect(panel()?.textContent).not.toContain('None')
+    await reply(method, { revision: 1, cards: [] })
+    expect(panel()?.textContent).toContain('None')
+    expect(count()).toBe(1)
+  })
+
+  it('merges by registration order and keeps the same fold when a placeholder becomes a counted list', async () => {
+    const queue = { kind: 'summary', id: 'garden.queue', title: 'Seeds', emptyText: 'Nothing here', countRows: true }
+    const notes = { ...queue, id: 'garden.notes', title: 'Notes', emptyText: 'Blank', countRows: false }
+    const { toggle, reply, invalidate } = await setup([queue, widget, notes, { ...widget, id: 'other.hidden' }])
+    vi.useFakeTimers()
+    await toggle()
+    const titles = () => Array.from(panel()!.querySelectorAll('h3'), el => el.textContent)
+    const fold = () => panel()!.querySelector<HTMLButtonElement>('section button[aria-expanded]')!
+    const cards = [{ ...card('ready'), id: notes.id, title: 'Journal' }, card('next')]
+    await reply(method, { revision: 1, cards: [...cards, { id: queue.id, title: 'Invalid', blocks: [] }] })
+    expect(titles()).toEqual(['Seeds0', 'Plan', 'Journal'])
+    expect(panel()?.textContent).toContain('Nothing here')
+    expect(panel()?.textContent).not.toContain('Blank')
+    fold().click()
+    await nextTick()
+    expect(panel()?.textContent).not.toContain('Nothing here')
+    expect(panel()?.textContent).toContain('ready')
+    for (const omitted of [0, 3]) {
+      invalidate()
+      await vi.advanceTimersByTimeAsync(500)
+      const rows = [{ marker: [{ text: '✓' }], spans: [{ text: 'Bean' }] }]
+      await reply(method, { revision: 1, cards: [...cards, {
+        id: queue.id, title: 'Sown', blocks: [{ kind: 'list', rows, omitted }],
+      }] })
+      expect(titles()).toEqual(['Sown' + (1 + omitted), 'Plan', 'Journal'])
+      expect(fold().getAttribute('aria-expanded')).toBe('false')
+      expect(panel()?.textContent).not.toContain('Bean')
+    }
+    fold().click()
+    await nextTick()
+    expect(panel()?.textContent).toContain('Bean')
+  })
+
+  it('reads only on open, sends zero, renders inert blocks and closes on outside press or toggle, not leave or Escape', async () => {
     const notes = { kind: 'summary', id: 'notes.current', title: 'Notes' }
     const { w, reply, pending, count, toggle, invalidate, patch } = await setup([widget, notes])
     expect(count()).toBe(0)
@@ -91,22 +175,93 @@ describe('session Summary', () => {
     expect(panel()?.textContent).toContain('next steps')
     expect(panel()?.textContent).toContain('step <img>')
     expect(panel()?.textContent).not.toContain('unknown')
-    expect(panel()?.querySelector('img,button')).toBeNull()
+    expect(panel()!.querySelector('img,button:not([aria-expanded])')).toBeNull()
+    expect(panel()!.querySelectorAll('button[aria-expanded=true]')).toHaveLength(2)
     expect(document.activeElement).toBe(panel())
+    panel()!.dispatchEvent(new MouseEvent('mouseleave'))
+    await nextTick()
+    expect(panel()).not.toBeNull()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
+    expect(panel()).not.toBeNull()
+    expect(document.activeElement).toBe(panel())
+    await outsidePress()
     expect(panel()).toBeNull()
     expect(document.activeElement).toBe(w.get(button).element)
     await toggle()
     expect(panel()?.textContent).not.toContain('step')
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    await nextTick()
-    expect(panel()).not.toBeNull()
     await toggle()
+    expect(panel()).toBeNull()
     await reply(method, result('late'))
     patch(2)
     invalidate()
     await flush()
+    expect(panel()).toBeNull()
+    expect(count()).toBe(2)
+  })
+
+  it('follows drafts and sessions while pinned, discards stale replies and stops following after unpin', async () => {
+    const { sessions, tab, toggle, reply, count, pending, w } = await setup([{ ...widget, emptyText: 'Not started' }])
+    vi.useFakeTimers()
+    await toggle()
+    await reply(method, result('first summary'))
+    pinButton('pin').click()
+    await nextTick()
+    pinButton('unpin')
+    await outsidePress()
+    expect(panel()?.textContent).toContain('first summary')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(count()).toBe(1)
+
+    sessions.newDraft('/other')
+    await nextTick()
+    expect(panel()?.textContent).toContain('Not started')
+    expect(panel()?.textContent).not.toContain('first summary')
+    pinButton('unpin')
+    const other = sessions.openSession({ session: 'h2' })!
+    await nextTick()
+    expect(w.find(button).exists()).toBe(true)
+    expect(panel()?.textContent).toContain('Not started')
+    expect(count()).toBe(1)
+    await reply(Methods.SessionSubscribe, snapshot('h2', 1, items('second'), { bindingEpoch: 7 }))
+    expect(pending(method)?.params).toEqual({ session: 'h2', bindingEpoch: 7 })
+    expect(panel()?.textContent).toContain('Loading')
+    sessions.activate(tab.id)
+    await nextTick()
+    expect(count()).toBe(3)
+    await reply(method, result('stale second summary'))
+    expect(panel()?.textContent).toContain('Loading')
+    expect(panel()?.textContent).not.toContain('stale second summary')
+    const fresh = await reply(method, result('fresh first summary'))
+    expect(fresh.params).toEqual({ session: 'h1', bindingEpoch: 0 })
+    pinButton('unpin').click()
+    await nextTick()
+    expect(panel()?.textContent).toContain('fresh first summary')
+    sessions.activate(other.id)
+    await nextTick()
+    expect(panel()).toBeNull()
+    expect(count()).toBe(3)
+  })
+
+  it('restores the global pin on remount and leaves the panel open until an outside press after unpin', async () => {
+    const { w, mountHeader, toggle, reply, count } = await setup()
+    const { loadPref } = await import('@/stores/prefs')
+    await toggle()
+    await reply(method, result('original'))
+    pinButton('pin').click()
+    await nextTick()
+    expect(loadPref('summaryPinned', false)).toBe(true)
+    w.unmount()
+    mountHeader()
+    await flush()
+    expect(count()).toBe(2)
+    await reply(method, result('restored'))
+    pinButton('unpin').click()
+    await nextTick()
+    expect(loadPref('summaryPinned', true)).toBe(false)
+    expect(panel()?.textContent).toContain('restored')
+    pinButton('pin')
+    await outsidePress()
     expect(panel()).toBeNull()
     expect(count()).toBe(2)
   })
@@ -125,14 +280,17 @@ describe('session Summary', () => {
     await toggle()
     await reply(method, checklist(1, 'Review', '[loading]'))
     const fold = () => panel()!.querySelector<HTMLButtonElement>('section button[aria-expanded]')!
-    expect(fold()?.textContent).toBe('Review1/3')
+    const heading = () => panel()!.querySelector('section :is(h2,h3)')!
+    expect(heading().textContent).toBe('Review1/3')
+    expect(fold().getAttribute('aria-label')).toContain('Review')
+    expect(fold().textContent).toBe('')
     expect(fold().getAttribute('aria-expanded')).toBe('true')
     expect(panel()!.querySelectorAll('li')).toHaveLength(3)
     expect(panel()!.querySelector('li button, input, [role=checkbox]')).toBeNull()
     patch(2)
     await vi.advanceTimersByTimeAsync(500)
     await reply(method, checklist(2, 'Updated', '✓'))
-    expect(fold().textContent).toBe('Updated2/3')
+    expect(heading().textContent).toBe('Updated2/3')
     expect(panel()!.querySelector('[data-display-loading]')).toBeNull()
     const before = socket.methods()
     panel()!.querySelector('li')!.click()
@@ -144,7 +302,7 @@ describe('session Summary', () => {
     await vi.advanceTimersByTimeAsync(500)
     const refreshed = checklist(3, 'Revised', '☐')
     await reply(method, refreshed)
-    expect(fold().textContent).toBe('Revised1/3')
+    expect(heading().textContent).toBe('Revised1/3')
     expect(fold().getAttribute('aria-expanded')).toBe('false')
     expect(panel()!.querySelector('li')).toBeNull()
     await toggle()
@@ -161,17 +319,13 @@ describe('session Summary', () => {
       await toggle()
       await reply(method, { revision: 1, cards: [{ ...card(''), blocks }] })
       expect(panel()!.querySelector('section :is(h2,h3)')?.textContent).toBe('Plan')
-      if ('omitted' in blocks[0]) {
-        expect(panel()!.querySelector('section button[aria-expanded=true]')).not.toBeNull()
-        expect(panel()!.textContent).toContain('3 omitted')
-      } else {
-        expect(panel()!.querySelector('section button')).toBeNull()
-      }
+      expect(panel()!.querySelector('section button[aria-expanded=true]')).not.toBeNull()
+      if ('omitted' in blocks[0]) expect(panel()!.textContent).toContain('3 omitted')
       await toggle()
     }
   })
 
-  it('uses composer Escape for completion, then Summary, then the busy run', async () => {
+  it('uses composer Escape for completion then the busy run without dismissing Summary', async () => {
     const { tab, toggle, reply, socket } = await setup()
     tab.snapshot = snapshot('h1', 2, items('first'), { busy: true, status: 'working' })
     const Composer = (await import('@/features/composer/Composer.vue')).default
@@ -193,12 +347,9 @@ describe('session Summary', () => {
       expect(requests()).toEqual([])
       await input.trigger('keydown', { key: 'Escape' })
       await flush()
-      expect(requests()).toEqual([])
-      expect(panel()).toBeNull()
+      expect.soft(requests()).toEqual([{ method: Methods.SessionAbort, params: { session: 'h1' } }])
+      expect(panel()).not.toBeNull()
       expect(document.activeElement).toBe(input.element)
-      await input.trigger('keydown', { key: 'Escape' })
-      await flush()
-      expect(requests()).toEqual([{ method: Methods.SessionAbort, params: { session: 'h1' } }])
     } finally {
       composer.unmount()
     }
@@ -211,11 +362,12 @@ describe('session Summary', () => {
     await toggle()
     await fail(method, 'internal', undefined, 'private details')
     expect(panel()?.textContent).not.toContain('private details')
-    const retry = panel()!.querySelector('button')!
+    const retry = panel()!.querySelector<HTMLButtonElement>('[role=alert] button')!
     expect(retry.textContent).toContain('重试')
     retry.click()
     await reply(method, { revision: 1, cards: [] })
     expect(panel()?.textContent).toContain('当前会话暂无摘要')
+    pinButton('pin')
   })
 
   it('coalesces patches and invalidations into one trailing read without starving a stream', async () => {
@@ -320,7 +472,7 @@ describe('session Summary', () => {
   })
 
   it('isolates rapid reopen, rebinding, switching, resubscription and disconnect', async () => {
-    const { sessions, toggle, reply, patch, pending, tab, count, socket, w } = await setup()
+    const { sessions, toggle, reply, patch, pending, tab, count, socket, w, connection } = await setup()
     await toggle()
     await toggle()
     await toggle()
@@ -345,6 +497,14 @@ describe('session Summary', () => {
     await toggle()
     await reply(method, result('before disconnect', 2))
     socket.drop()
+    await nextTick()
+    expect(panel()).toBeNull()
+    // The cached registry survives a transient drop, not a daemon reset.
+    const reads = count()
+    await toggle()
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(count()).toBe(reads)
+    connection.disconnect()
     await nextTick()
     expect(panel()).toBeNull()
     expect(w.find(button).exists()).toBe(false)

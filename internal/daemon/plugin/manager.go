@@ -19,7 +19,11 @@ type Card struct {
 	ID, Title, Text string
 	Blocks          string // Immutable, validated display JSON. No Lua values or handlers.
 }
-type Widget struct{ Kind, ID, Title, TitleZh string }
+type Widget struct {
+	Kind, ID, Title, TitleZh string
+	EmptyText                string
+	CountRows                bool
+}
 type Result struct {
 	Notify, Editor string
 	Open           string // validated view JSON
@@ -375,7 +379,7 @@ func (m *Manager) Widgets() []Widget {
 			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
 		}
 		for _, r := range p.summaries {
-			widgets = append(widgets, Widget{Kind: "summary", ID: r.ID, Title: r.Title})
+			widgets = append(widgets, Widget{Kind: "summary", ID: r.ID, Title: r.Title, EmptyText: r.emptyText, CountRows: r.countRows})
 		}
 	}
 	slices.SortFunc(widgets, func(a, b Widget) int {

@@ -559,7 +559,9 @@ The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the 
 
 ### Session summaries
 
-Offer the panel only if `daemon.info.pluginWidgets` contains `kind:"summary"`. Apply full registry replacements from `plugins.changed.widgets`. Without a registration, skip the request. Older clients can ignore the new kind and event without a protocol version change.
+Offer the panel whenever `daemon.info.pluginWidgets` contains `kind:"summary"`, including on drafts. Apply full registry replacements from `plugins.changed.widgets`. Only request data for a subscribed session with a registration.
+
+Merge cards by ID in registry order. On drafts and for cards absent from a successful read, use the optional registration `emptyText` as plain text with the registered title; otherwise omit that section. Do not substitute placeholders for request errors. Optional `countRows:true` shows a single list's row count (including omitted rows) instead of progress, or zero for its placeholder.
 
 `session.summary` is a read, not a new subscription. Send the displayed `{session, bindingEpoch}`, including epoch zero. Missing fields give `bad_request`; no current subscription on this connection, no history access or a stale binding gives `not_found`. The result `{revision, cards}` identifies the snapshot actually read and replaces all read-only `PluginCard` entries (`id`, `title`, `blocks`; `text` may be empty). The result is capped at 256 KiB. With no data or no remaining registrations, `cards:[]` clears prior cards.
 

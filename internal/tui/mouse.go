@@ -24,6 +24,13 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	}
 	m.sel = mouseSelection{} // every press starts a new gesture
 	l := m.lay
+	x, y := v.X-l.mainX, v.Y
+	// Dismiss without consuming the click. Remember the old state so a
+	// click on the header icon doesn't immediately reopen the panel.
+	summaryOpen := m.summary != nil
+	if summaryOpen && !m.opts.SummaryPinned && !l.summary.contains(x, y) {
+		m.summary = nil
+	}
 	if m.top() == nil && m.form != nil {
 		return m.formClick(v.X, v.Y)
 	}
@@ -56,7 +63,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		m.modals = nil
 		return m.sidebarClick(v.X, v.Y)
 	}
-	x, y := v.X-l.mainX, v.Y
 	if p := m.top(); p != nil {
 		return m.popupClick(p, l.popup, x, y)
 	}
@@ -72,6 +78,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.toast.contains(x, y):
 		m.toast = toast{}
 		return nil
+	case m.summary != nil && l.summaryPin.contains(x, y):
+		return m.toggleSummaryPin()
 	case m.summary != nil && l.summary.contains(x, y):
 		return m.popupClick(m.summary.popup, l.summary, x, y)
 	case m.askHit(x, y):
@@ -89,8 +97,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
 	case l.summaryStat.contains(x, y):
-		if m.summary != nil {
-			m.summary = nil
+		if summaryOpen {
 			return nil
 		}
 		return m.openSummary()

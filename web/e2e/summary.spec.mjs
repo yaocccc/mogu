@@ -44,7 +44,8 @@ for (const phone of [false, true]) {
     const trigger = header.getByRole('button', { name: phone ? '摘要' : 'Summary', exact: true })
     const panel = page.getByTestId('summary-panel')
     await page.getByTestId('home').waitFor()
-    assert.equal(await trigger.count(), 0)
+    await trigger.waitFor()
+    assert.equal(reads.length, 0)
     if (phone) {
       await page.getByTestId('composer-input').fill('/mogu-plan')
       await page.getByTestId('send').tap()
@@ -67,7 +68,7 @@ for (const phone of [false, true]) {
       assert.ok(button.x + edge.x < icon.x)
       const otherButtons = await header.getByRole('button').all()
       for (const other of otherButtons) {
-        if (await other.getAttribute('data-testid') === 'session-summary') continue
+        if (await other.evaluate(el => el.matches('[data-testid="session-summary"], [data-testid="summary-pin"]') || el.closest('[data-testid="summary-panel"]') !== null)) continue
         const box = await other.boundingBox()
         assert.ok(box.x + box.width <= button.x)
       }
@@ -82,6 +83,17 @@ for (const phone of [false, true]) {
     const input = page.getByTestId('composer-input')
     const composer = page.getByTestId('under-transcript')
     const focused = el => el === document.activeElement
+    const pin = header.getByTestId('summary-pin')
+    const activate = locator => phone ? locator.tap() : locator.click()
+    async function checkPin(label) {
+      assert.equal(await pin.getAttribute('aria-label'), label)
+      assert.equal(await pin.getAttribute('title'), label)
+      assert.equal(await pin.locator('svg').evaluate(el => getComputedStyle(el).fill !== 'none'), label === 'unpin')
+    }
+    async function revealPin() {
+      if (phone) await panel.tap()
+      else await panel.hover()
+    }
     async function checkPanel() {
       // Measure after the layout change and its ResizeObserver callbacks.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -90,14 +102,19 @@ for (const phone of [false, true]) {
       const area = await transcript.boundingBox()
       const bottom = await composer.boundingBox()
       const { width, height } = page.viewportSize()
+      const section = await panel.locator('section').first().boundingBox()
+      const left = section.x - bounds.x
+      const top = section.y - bounds.y + await panel.evaluate(el => el.scrollTop)
+      assert.ok(left >= 12 && left <= 14 && Math.abs(top - left) <= 2, `Summary insets: ${left}, ${top}`)
       assert.ok(bounds && bounds.x >= area.x && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height)
       assert.ok(phone ? bounds.width <= width - 48 : Math.abs(bounds.width - 320) <= 3, `Summary width: ${bounds.width}`)
       assert.ok(Math.abs(bounds.x + bounds.width - button.x - button.width) <= 2)
       const gap = bounds.y - button.y - button.height
-      assert.ok(gap >= 0 && gap <= 10, `Summary gap: ${gap}`)
+      assert.ok(gap >= 0 && gap <= (phone ? 21 : 17), `Summary gap: ${gap}`)
       assert.ok(bounds.height > 40 && bounds.y + bounds.height < bottom.y, `Summary bottom ${bounds.y + bounds.height}, composer ${bottom.y}`)
     }
     const edge = await checkRightmost('left')
+    assert.equal(await pin.count(), 0)
     const before = await transcript.boundingBox()
     if (phone) await trigger.tap({ position: edge })
     else await trigger.press('Enter')
@@ -106,20 +123,54 @@ for (const phone of [false, true]) {
     assert.ok(reads[0].session && Number.isInteger(reads[0].bindingEpoch))
     assert.deepEqual(await transcript.boundingBox(), before)
     await checkPanel()
+    await page.keyboard.press('Escape')
+    assert.ok(await panel.isVisible())
+    await activate(input)
+    await panel.waitFor({ state: 'detached' })
+    assert.equal(await pin.count(), 0)
+    assert.ok(await input.evaluate(focused))
+    await activate(trigger)
+    await panel.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
+    await checkPin('pin')
+    assert.ok(await pin.evaluate(el => el instanceof HTMLButtonElement && !el.textContent.trim()))
+    const icon = pin.locator('svg')
+    const painted = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    if (!phone) {
+      assert.equal(await icon.evaluate(painted), false, 'pin hidden until hover')
+      await panel.hover()
+    }
+    assert.ok(await icon.evaluate(painted))
+    const pinBox = await pin.boundingBox()
+    const bounds = await panel.boundingBox()
+    const summaryBox = await trigger.boundingBox()
+    assert.ok(Math.abs(pinBox.y + pinBox.height / 2 - bounds.y) <= 2, 'pin straddles the top border')
+    const corner = bounds.x + bounds.width
+    assert.ok(pinBox.x < corner && pinBox.x + pinBox.width >= corner, 'pin sits on the upper-right corner')
+    assert.ok(pinBox.x + pinBox.width <= page.viewportSize().width - 2, 'pin and focus ring fit inside the viewport')
+    assert.ok(pinBox.y >= summaryBox.y + summaryBox.height + 4, 'separate pin and trigger targets')
+    await activate(pin)
+    await checkPin('unpin')
+    await input.focus()
+    if (!phone) await input.hover()
+    assert.ok(await panel.isVisible())
+    assert.equal(await icon.evaluate(painted), false, 'pin also hides when pinned')
+    await revealPin()
+    assert.ok(await icon.evaluate(painted))
     assert.ok(await panel.evaluate(el => {
       el.scrollTop = el.scrollHeight
       return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth
     }))
+    assert.deepEqual(await pin.boundingBox(), pinBox, 'pin stays on the border when the panel scrolls')
     if (phone) {
       for (const value of [long.title, 'LongTask'.repeat(10)]) {
         assert.ok(await panel.getByText(value, { exact: true }).evaluate(el => {
           const text = el.getBoundingClientRect()
-          const row = el.closest('button,li').getBoundingClientRect()
+          const row = el.closest('h3,li').getBoundingClientRect()
           return text.height > 44 && text.top >= row.top && text.bottom <= row.bottom
         }))
       }
     }
-    // Outside presses, a menu's Escape and editing (including completion)
+    // While pinned, outside presses, a menu's Escape and editing (including completion)
     // must leave the same panel open, without pulling focus back on refresh.
     const area = await transcript.boundingBox()
     if (phone) await page.touchscreen.tap(area.x + 12, area.y + 120)
@@ -161,44 +212,64 @@ for (const phone of [false, true]) {
     await panel.getByText(update).waitFor()
     assert.ok(await input.evaluate(focused))
     await checkPanel()
-    if (phone) await trigger.tap()
-    else await trigger.click()
+    await revealPin()
+    await activate(pin)
+    await checkPin('pin')
+    await activate(trigger)
     await panel.waitFor({ state: 'detached' })
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
     await trigger.press('Enter')
     await panel.waitFor()
     assert.ok(await panel.evaluate(focused))
+    assert.equal(await panel.evaluate(el => getComputedStyle(el).outlineStyle), 'none', 'focusing Summary should not frame the whole panel')
+    await page.keyboard.press('Shift+Tab')
+    assert.ok(await pin.evaluate(focused))
+    await page.waitForFunction(painted, await icon.elementHandle())
+    await page.keyboard.press('Escape')
+    assert.ok(await pin.evaluate(focused))
     await page.keyboard.press('Shift+Tab')
     assert.ok(await trigger.evaluate(focused))
     await page.keyboard.press('Tab')
+    assert.ok(await pin.evaluate(focused))
+    await page.keyboard.press('Tab')
     assert.ok(await panel.evaluate(focused))
-    await page.keyboard.press('Escape')
+    await trigger.press('Space')
     await panel.waitFor({ state: 'detached' })
     assert.ok(await trigger.evaluate(focused))
     await trigger.press('Space')
     await panel.waitFor()
     await input.press('Escape')
-    await panel.waitFor({ state: 'detached' })
+    assert.ok(await panel.isVisible())
     assert.ok(await input.evaluate(focused))
+    await revealPin()
+    await activate(pin)
+    await checkPin('unpin')
     await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:sidebarSide', '"right"'))
     await page.reload()
     // The phone's drawer toggle stays on the left even for a right drawer.
-    const position = await checkRightmost(phone ? 'left' : 'right')
-    if (phone) await trigger.tap({ position })
-    else await trigger.click({ position })
     await panel.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
+    await checkRightmost(phone ? 'left' : 'right')
     await checkPanel()
+    await checkPin('unpin')
     if (phone) await checkDrawer()
     else {
       await header.getByTestId('hide-sidebar').click()
       await header.getByTestId('show-sidebar').waitFor()
       await checkPanel()
     }
+    await revealPin()
+    await activate(pin)
+    await checkPin('pin')
+    await page.keyboard.press('Escape')
+    assert.ok(await panel.isVisible())
+    await activate(menu)
+    await page.getByRole('menu').waitFor()
+    await panel.waitFor({ state: 'detached' })
     assert.deepEqual(errors, [])
   })
 }
 
-test('updatePlan renders the session plan in the transcript and Summary', { timeout: 30000 }, async t => {
+test('updatePlan renders a standard checklist in Summary and keeps the native tool record', { timeout: 30000 }, async t => {
   const { page, context, errors } = await site.open()
   t.after(() => context.close())
   page.setDefaultTimeout(8000)
@@ -209,65 +280,119 @@ test('updatePlan renders the session plan in the transcript and Summary', { time
   const wire = new Wire()
   await wire.connect()
   t.after(() => wire.close())
-  await installPlugins(['updatePlan'])
-  // Finished-first cards stay folded. Observe the live list before allowing
-  // the fixture to finish, even when mogud batches adjacent native events.
+  assert.equal(await trigger.count(), 0)
+  await installPlugins(['updatePlan', 'worker'])
+  await trigger.click()
+  const workers = panel.getByRole('heading', { name: /^WORKERS\s*0$/ })
+  await workers.waitFor()
+  await panel.getByText('No running worker', { exact: true }).waitFor()
+  await panel.getByText('Empty', { exact: true }).waitFor()
+  const draft = await panel.boundingBox()
+  const first = await panel.getByText('PLAN', { exact: true }).boundingBox()
+  const last = await panel.getByText('No running worker', { exact: true }).boundingBox()
+  const top = first.y - draft.y
+  const bottom = draft.y + draft.height - last.y - last.height
+  assert.ok(Math.abs(top - bottom) <= 2, `Unbalanced heading and last line: ${top}, ${bottom}`)
+  for (const label of ['Empty', 'WORKERS', 'No running worker']) {
+    const { x } = await panel.getByText(label, { exact: true }).boundingBox()
+    assert.equal(x, first.x, `${label} should line up with the first heading`)
+  }
+  const emptyFold = panel.getByRole('button', { name: /PLAN/ })
+  await emptyFold.click()
+  await panel.getByText('Empty', { exact: true }).waitFor({ state: 'detached' })
+  await workers.waitFor()
+  await trigger.click()
+  // Verify both the live and the finished projection, even if events are batched.
   const hold = join(process.env.MOGU_TEST_DIR, 'hold-plan-result')
   await writeFile(hold, '', { flag: 'wx' })
   try {
     await send(page, '/mogu-plan')
     const running = transcript.locator('[data-tool="update_plan"][data-status="running"]')
-    await running.getByText('Read the fixture files', { exact: true }).waitFor()
-    assert.equal(await running.locator('[data-display-marker]').count(), 3)
+    await running.waitFor()
+    assert.equal(await running.locator('[data-display-marker]').count(), 0)
   } finally {
     await unlink(hold)
   }
   await transcript.getByText('Plan ready', { exact: true }).waitFor()
+  const native = transcript.locator('[data-testid="tool-card"][data-tool="update_plan"]')
+  await native.waitFor()
+  assert.equal(await native.locator('[data-display-source]').count(), 0)
   await trigger.click()
+  await workers.waitFor()
+  await panel.getByText('No running worker', { exact: true }).waitFor()
   const heading = panel.getByRole('heading', { name: /^PLAN\s*1\/3$/ })
-  const fold = heading.getByRole('button')
-  await fold.getByText('PLAN', { exact: true }).waitFor()
-  await fold.getByText('1/3', { exact: true }).waitFor()
+  const fold = panel.getByRole('button', { name: /PLAN/ })
+  await heading.getByText('PLAN', { exact: true }).waitFor()
+  await heading.getByText('1/3', { exact: true }).waitFor()
   assert.equal(await fold.getAttribute('aria-expanded'), 'true')
-  for (const view of [transcript, panel]) {
-    await view.getByText('Read the fixture files', { exact: true }).waitFor()
-    await view.getByText('Verify with screenshots', { exact: true }).waitFor()
-    const list = view.locator('ul').filter({ hasText: 'Read the fixture files' })
-    assert.equal(await list.locator('button,input,[role=checkbox]').count(), 0)
-    assert.equal(await list.locator('[data-display-marker]').count(), 3)
-    assert.equal(await list.locator('svg,[data-display-loading]').count(), 0)
-    for (const name of ['in_progress', 'pending']) {
-      const marker = list.getByRole('img', { name, exact: true })
-      assert.ok(await marker.evaluate(el => {
-        const box = el.firstElementChild
-        return el.childElementCount === 1 && el.parentElement.childElementCount === 2 &&
-          !box.childElementCount && !box.textContent && getComputedStyle(box).borderTopWidth !== '0px'
-      }))
-    }
-    assert.ok(await list.evaluate(el => {
-      const [done, , pending] = el.querySelectorAll('[data-display-marker]')
-      const text = getComputedStyle(done.nextElementSibling)
-      const rows = [...el.children]
-      return text.textDecorationLine.includes('line-through') && text.color === getComputedStyle(pending.firstElementChild).color &&
-        getComputedStyle(done.firstElementChild.firstElementChild).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-        !pending.firstElementChild.childElementCount && rows.every((row, i) => {
-          const style = getComputedStyle(row)
-          return style.borderTopWidth === '0px' && style.borderBottomWidth === '0px' &&
-            (!i || row.getBoundingClientRect().top - rows[i - 1].getBoundingClientRect().bottom === 1)
-        })
-    }))
-  }
+  await panel.getByText('Read the fixture files', { exact: true }).waitFor()
+  await panel.getByText('Verify with screenshots', { exact: true }).waitFor()
+  const list = panel.locator('ul').filter({ hasText: 'Read the fixture files' })
+  assert.equal(await list.locator('button,input,[role=checkbox]').count(), 0)
+  assert.equal(await list.locator('[data-display-marker]').count(), 3)
+  assert.equal(await list.locator('[data-display-loading]').count(), 1)
+  const spinner = list.getByRole('img', { name: 'in_progress', exact: true }).locator('svg')
+  assert.ok(await spinner.evaluate(el => el.getAnimations().some(animation => animation.playState === 'running')))
+  const pending = list.getByRole('img', { name: 'pending', exact: true })
+  assert.ok(await pending.evaluate(el => {
+    const box = el.firstElementChild
+    return el.childElementCount === 1 && el.parentElement.childElementCount === 2 &&
+      !box.childElementCount && !box.textContent && getComputedStyle(box).borderTopWidth !== '0px'
+  }))
+  assert.ok(await list.evaluate(el => {
+    const [done, , pending] = el.querySelectorAll('[data-display-marker]')
+    const text = getComputedStyle(done.nextElementSibling)
+    const rows = [...el.children]
+    return text.textDecorationLine.includes('line-through') && text.color === getComputedStyle(pending.firstElementChild).color &&
+      done.querySelector('svg path')?.getTotalLength() > 0 &&
+      !pending.firstElementChild.childElementCount && rows.every((row, i) => {
+        const style = getComputedStyle(row)
+        return style.borderTopWidth === '0px' && style.borderBottomWidth === '0px' &&
+          (!i || row.getBoundingClientRect().top - rows[i - 1].getBoundingClientRect().bottom === 1)
+      })
+  }))
+  const box = await panel.boundingBox()
+  const title = await heading.getByText('PLAN', { exact: true }).boundingBox()
+  const marker = await panel.getByRole('img', { name: 'completed' }).boundingBox()
+  assert.equal(title.x - box.x, first.x - draft.x, 'use the same inset for live and empty headings')
+  assert.equal(marker.x, title.x, 'checklist aligns with heading')
+  const arrow = fold.locator('svg')
+  const chevron = await arrow.boundingBox()
+  const task = panel.locator('li [dir="auto"]').filter({ hasText: 'Port the sidebar renderer' })
+  const text = await task.boundingBox()
+  const right = box.x + box.width
+  assert.ok(right - (chevron.x + chevron.width) <= 14, 'chevron stays at the right edge')
+  assert.equal(right - (text.x + text.width), title.x - box.x, 'task text uses the same inset on both sides')
+  await panel.hover()
+  const pin = page.getByTestId('summary-pin')
+  assert.equal(await panel.getByTestId('summary-pin').count(), 0)
+  const target = await pin.boundingBox()
+  const disclosure = await fold.boundingBox()
+  assert.ok(target.y < box.y && target.y + target.height > box.y, 'pin sits on the panel border')
+  assert.ok(target.y + target.height <= disclosure.y, 'pin and fold hit areas do not overlap')
+  assert.ok(disclosure.width >= 24 && disclosure.height >= 24, 'fold remains easy to click')
+  await heading.click()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(await arrow.boundingBox(), chevron)
+  assert.deepEqual(await task.boundingBox(), text)
+  await pin.click()
+  assert.equal(await pin.getAttribute('aria-label'), 'unpin')
+  assert.deepEqual(await pin.boundingBox(), target, 'pin target stays put when toggled')
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
   const input = page.getByTestId('composer-input')
   await input.focus()
-  await fold.click()
+  await arrow.click()
   await panel.getByText('Read the fixture files', { exact: true }).waitFor({ state: 'detached' })
   assert.equal(await fold.getAttribute('aria-expanded'), 'false')
   assert.ok(await input.evaluate(el => el === document.activeElement))
-  assert.ok(await transcript.getByText('Read the fixture files', { exact: true }).isVisible())
+  assert.ok(await native.isVisible())
   await fold.click()
   await panel.getByText('Read the fixture files', { exact: true }).waitFor()
   assert.ok(await input.evaluate(el => el === document.activeElement))
   await wire.call('plugins.setEnabled', { id: 'updatePlan', enabled: false })
+  await heading.waitFor({ state: 'detached' })
+  await workers.waitFor()
+  await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
   await panel.waitFor({ state: 'detached' })
   await trigger.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])

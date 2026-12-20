@@ -59,9 +59,7 @@ function clickBody(event: MouseEvent) {
       @click="clickBody"
     >
       <DisplayCheck v-if="checkbox" :checked="row.checked" />
-      <DisplayMarker v-if="marked" class="max-w-[20%] overflow-hidden" :row="row" :checklist="checklist">
-        <template v-if="checklist" #default><DisplayCheck :checked="completed" /></template>
-      </DisplayMarker>
+      <DisplayMarker v-if="marked" class="max-w-[20%] overflow-hidden" :row="row" :checklist="checklist" />
       <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'truncate', completed ? 'text-dim line-through' : 'text-fg']" dir="auto">
         <PluginSpans :text="text" :spans="row.spans" :completed="completed" />
         <span v-if="row.hint?.length" class="ml-2 text-muted"><PluginSpans :text="displayText(row.hint)" :spans="row.hint" /></span>

@@ -32,7 +32,7 @@
 
 ## 试用 worker.lua
 
-按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。三份声明各自检查 `details.kind == "worker-ui"`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
+按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。各项声明都检查 `details.kind == "worker-ui"`。会话摘要中的 **WORKERS** 显示最新批次里正在运行的任务标题和预设，最多 12 项；没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
 
 1. **批次卡片。** 按模式统计任务数，显示控制错误和最多 12 个任务。每行显示状态标记、标题、最后一条活动预览，以及预设、轮次、最新输入（`↑`，`.usage.lastInput`）、累计输出（`↓`）和耗时。预览可能是结果或其他活动，不一定是参数。计时优先使用保存的结束时间或快照时间。
 2. **选择任务。** Inspector 按保存的 `.index` 定位，不用它在 `details.tasks` 中的位置。按快照已有内容显示目标、状态、模型、思考级别、用量、约束、活动统计、最近五条活动及选定的报告字段。活动用 `.id` 标识。即使没有记录，活动正文也可在本地展开。
@@ -174,7 +174,7 @@ return {
 列表先按 `row.when` 过滤。`max_rows` 取前几条匹配项（默认 64 条）；`tail=5` 取最后五条匹配项，**保持源顺序**，不按时间排序。两种限制均为 1–64。列表最多两层。单行视图、记录页首和介绍已占用一层。
 
 - `spans` 提供行标题，`meta` 提供辅助文字，`marker` 是前置图标，`hint` 是简短预览，均使用值表达式。`markerLabel` 求值为纯文本，用作标记的悬停和读屏标签。只有 `marker` 的文本精确为 `[loading]` 时才请求加载指示，其他位置按字面显示。
-- 只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。Web 可折叠仅含一个只读清单的卡片，即使内容已截断。TUI 可折叠所有摘要卡片。
+- 只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。两端都可折叠任意摘要卡片。
 - `row.key` 标识行。用 `row.on.click` 打开命名视图，或用 `row.collapsed=true` 配合必填的 `spans` 折叠已有 `blocks`，两者不可并用。展开活动只展示已加载的数据，没有逐条读取活动的接口。
 
 ## 只读子会话

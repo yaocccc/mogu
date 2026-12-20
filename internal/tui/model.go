@@ -49,7 +49,8 @@ type Options struct {
 	Keys      config.Bindings
 	// SidebarRight puts the sidebar on the right; Mogu's default (zero
 	// value) is the left, see tui.json "sidebarPosition".
-	SidebarRight bool
+	SidebarRight  bool
+	SummaryPinned bool
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
 	// Dashboard and DashboardWelcome are the empty-session page's widget
@@ -262,6 +263,7 @@ func (m *Model) setInfo(info proto.DaemonInfo) {
 		m.dismissBoundView()
 	}
 	m.info = info
+	m.summary = nil // Rebuild even pinned drafts from the new connection's registry.
 	m.pluginNames = nil
 	m.setPluginCommands(info.PluginCommands)
 	m.skew = daemonSkew(info)
@@ -425,7 +427,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
+	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
@@ -438,7 +440,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case terminalUpdate:
 		return m.terminalUpdated(v)
 	case summaryRefresh:
-		if s := m.currentSummary(); s != nil && s.owner.pluginSeq == uint64(v) {
+		if s := m.currentSummary(); s != nil && s.timer && s.owner.pluginSeq == uint64(v) {
 			return m.readSummary(s)
 		}
 	case namedRefresh:

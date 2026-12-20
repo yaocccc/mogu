@@ -263,12 +263,18 @@ type PluginCommands struct {
 
 // PluginWidget describes a registration, even when it currently has no
 // visible rows. Kind and ID together identify a widget across reloads.
-// Only titles are advertised here. Clients fetch summary content on demand.
+// Only static presentation metadata is advertised. Session data is fetched on demand.
 type PluginWidget struct {
 	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), sidebar, or summary
 	ID      string `json:"id"`   // pluginId.name for cards, sidebar and summary; pluginId or quota for meters
 	Title   string `json:"title"`
 	TitleZh string `json:"titleZh,omitempty"`
+
+	// Summary only: optional placeholder on drafts or when the card is absent
+	// from a successful read. CountRows shows the size of a single list
+	// (including omitted rows) instead of checklist progress, or 0 on the placeholder.
+	EmptyText string `json:"emptyText,omitempty"`
+	CountRows bool   `json:"countRows,omitempty"`
 }
 
 // SessionSummaryParams requests an optional, side-effect-free read of the

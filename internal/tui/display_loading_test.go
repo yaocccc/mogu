@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -19,10 +20,10 @@ func TestDisplayLoadingViewports(t *testing.T) {
 	})
 	tb.snapshot.Items, tb.snapshot.Meta.Busy, tb.dirty = []view.Item{item}, true, true
 	m.frame = 1
-	mustContain(t, m, "⠙ ROW")
+	mustContain(t, m, " ROW")
 	cached := tb.doc.DocumentRows
 	m.frame++
-	mustContain(t, m, "⠹ ROW")
+	mustContain(t, m, " ROW")
 	require.That(t, cached == tb.doc.DocumentRows, "frame rebuilt the transcript")
 
 	// A busy child with trailing prose has no activity header to drive ticks.
@@ -32,18 +33,19 @@ func TestDisplayLoadingViewports(t *testing.T) {
 	clickTaskRow(t, m, d)
 	w := m.inspector.child
 	w.toggleTools()
-	mustContain(t, m, "⠋ ROW", "⠋ intro [loading]", "⠹ ROW")
+	mustContain(t, m, "⠋ intro [loading]")
+	require.That(t, strings.Count(screen(m), " ROW") == 2, "parent and child must use the same marker")
 	now := time.Now().Add(time.Minute)
 	ok, every := m.needsTick(now)
-	require.That(t, len(w.doc.ActivityRows) == 0 && ok && every == frameEvery, "missing child animation tick")
+	require.That(t, len(w.doc.ActivityRows) == 0 && (!ok || every != frameEvery), "static marker triggered animation ticks")
 	cached = w.doc.DocumentRows
 	m.frame++
-	mustContain(t, m, "⠸ ROW")
+	require.That(t, strings.Count(screen(m), " ROW") == 2)
 	require.That(t, cached == w.doc.DocumentRows, "frame rebuilt the child transcript")
 	script.then(reply(proto.WorkerTranscript{Revision: 2, Unchanged: true, Ended: true}))
 	pollPage(t, m)
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
-	mustNotContain(t, m, "⠸ ROW")
+	require.That(t, strings.Count(screen(m), " ROW") == 2, "ending the run must preserve declared markers")
 	ok, _ = m.needsTick(now)
 	require.That(t, !ok, "idle markers kept the clock running")
 }

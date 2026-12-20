@@ -22,8 +22,9 @@ const props = withDefaults(
     panelClass?: string
     /** Close on Esc here; false when the content handles Esc itself. */
     escape?: boolean
-    /** Stay in the trigger’s stacking and tab order, ignoring outside presses
-     * and leaving Escape to editors and overlays first. */
+    /** Keep the panel in the trigger's stacking and tab order even when unpinned. */
+    inline?: boolean
+    /** Ignore outside presses and leave Escape to editors and overlays first. */
     pinned?: boolean
     /** Distance between trigger and panel, in px. */
     gap?: number
@@ -115,7 +116,7 @@ defineExpose({ panel, place })
   <div ref="root" class="relative" v-bind="$attrs">
     <slot name="trigger" />
   </div>
-  <Teleport to="body" :disabled="pinned">
+  <Teleport to="body" :disabled="inline || pinned">
     <div
       v-if="open"
       ref="panel"

@@ -94,15 +94,14 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 			continue
 		}
 		child := opts
-		child.loading.offset += len(rows)
 		child.earlierTool = i != len(items)-1
 		if active && !child.earlierTool && toolActivityDefaultExpanded(it) {
 			child.ExpandTools = true
 		}
 		// Only visible calls need JSON layout or a ticking display timer.
 		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, width)
-		if doc := child.loading.doc; doc != nil && displayLive(it.Display) {
-			doc.LiveSecond = opts.displaySecond
+		if opts.liveSecond != nil && displayLive(it.Display) {
+			*opts.liveSecond = opts.displaySecond
 		}
 		blocks = appendBlocks(blocks, children, len(rows))
 		for _, line := range lines {
@@ -112,27 +111,15 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 	return rows, blocks
 }
 
-var loadingFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
 // HasToolAnimation is only a reason to tick while the session is busy.
 func (doc *Document) HasToolAnimation() bool {
-	return len(doc.ActivityRows)+len(doc.loadingRows) > 0
+	return len(doc.ActivityRows) > 0
 }
 
 // AnimateToolRow paints one viewport line without changing the cached document.
 func (doc *Document) AnimateToolRow(row int, line string, theme config.Theme, frame int) string {
 	if slices.Contains(doc.ActivityRows, row) {
 		return AnimateToolActivity(line, theme, frame)
-	}
-	return AnimateLoadingRow(doc.loadingRows, row, line, frame)
-}
-
-// AnimateLoadingRow changes only a declared marker on its first visible line.
-func AnimateLoadingRow(rows []int, row int, line string, frame int) string {
-	if _, ok := slices.BinarySearch(rows, row); ok {
-		// Only frame decoration and indentation precede the marker. Leave
-		// identical glyphs in the label, hint and metadata untouched.
-		return strings.Replace(line, loadingFrames[0], loadingFrames[frame%len(loadingFrames)], 1)
 	}
 	return line
 }

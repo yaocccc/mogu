@@ -12,35 +12,37 @@ func (m *Model) sidebarButton() string {
 	return paint("◫", m.opts.Theme.Text)
 }
 
-// Keep the toggle by the divider, borrowing space from the header only
-// when the gutter is too narrow. Its hit box is relative to the column.
-func (m *Model) headerRow(t *tab, w int) string {
+// Draw across the pane, but keep hit boxes and the overlay surface relative
+// to the centered column, just like the rest of mainView.
+func (m *Model) headerRow(t *tab, column int) string {
 	l := &m.lay
+	w := max(column, l.paneW)
 	pad := l.mainX - l.paneX
-	if pad >= 3 {
-		x := 1 - pad
-		if !m.sideLeft() {
-			x = l.paneW - pad - 2
-		}
-		l.sideToggle = hitRect{x: x, w: 1}
-		return m.messageHeader(t, w)
-	}
-	l.sideToggle = hitRect{w: min(3, w)}
+	l.sideToggle = hitRect{x: -pad, w: min(3, w)}
 	if w == 1 {
 		return m.sidebarButton()
 	}
 	button := fit(" "+m.sidebarButton()+" ", l.sideToggle.w)
 	content := m.messageHeader(t, w-l.sideToggle.w)
-	if !m.sideLeft() {
-		l.sideToggle.x = w - l.sideToggle.w
-		return content + button
+	x := -pad
+	if m.sideLeft() {
+		x += l.sideToggle.w
+		content = button + content
+	} else {
+		l.sideToggle.x += w - l.sideToggle.w
+		content += button
 	}
 	for _, r := range []*hitRect{&l.sessionActions, &l.contextStat, &l.gitStat, &l.summaryStat} {
 		if r.w > 0 {
-			r.x += l.sideToggle.w
+			r.x += x
 		}
 	}
-	return button + content
+	if w == column {
+		return content
+	}
+	l.paneHeader = content
+	l.columnHeader = backdrop(content, pad, pad+column)
+	return l.columnHeader
 }
 
 // Reserve context and summary first. Git counts only fit as a group.
@@ -51,7 +53,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	th := m.opts.Theme
 	const sep = "  "
 	summary := ""
-	if t.session != "" && t.ready && m.conn != nil && m.hasSummary() {
+	if m.hasSummary() {
 		summary = paint("", th.Text)
 		if w <= 3 {
 			m.lay.summaryStat = hitRect{w: w}

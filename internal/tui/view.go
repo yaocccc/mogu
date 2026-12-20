@@ -35,6 +35,7 @@ type layout struct {
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
 	popup, ask, summary popupGeom
+	summaryPin          hitRect
 	compY, compRows     int
 	compFirst           int
 	pending             hitRect // explicit queue or receipt action
@@ -47,6 +48,7 @@ type layout struct {
 	timersKnown            bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW                  int
+	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
@@ -168,12 +170,21 @@ func (m *Model) View() tea.View {
 	if !inspectFull && mainW != w {
 		before, after := strings.Repeat(" ", pad), strings.Repeat(" ", paneW-pad-mainW)
 		for i, line := range rows {
-			rows[i] = rowAt(left, i) + before + line + after + rowAt(detail, i) + rowAt(right, i)
+			if i == 0 && m.lay.paneHeader != "" {
+				// Keep wide glyphs intact unless an overlay replaced the center.
+				header := m.lay.paneHeader
+				if line != m.lay.columnHeader {
+					header = backdrop(header, 0, pad) + line + backdrop(header, pad+mainW, paneW)
+				}
+				line = header
+			} else if g := m.lay.summary; g.active && i >= g.y && i < g.y+g.h {
+				// Summary rows already span the right margin.
+				line = before + line
+			} else {
+				line = before + line + after
+			}
+			rows[i] = rowAt(left, i) + line + rowAt(detail, i) + rowAt(right, i)
 		}
-	}
-	// On wide panes the toggle lives in the gutter outside the centered column.
-	if r := m.lay.sideToggle; r.w > 0 && (r.x < 0 || r.x >= mainW) {
-		overlay(rows, []string{m.sidebarButton()}, m.lay.mainX+r.x, 0, w)
 	}
 	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip

@@ -476,7 +476,7 @@ describe('resolved tool displays', () => {
     expect(card.findAll('li').map(row => row.text())).toEqual(['Read', 'Build', 'Verify'])
     const markers = card.findAll('li [role=img]')
     expect(markers.map(m => m.attributes('aria-label'))).toEqual(['Reviewed', 'Busy', 'Queued'])
-    expect(markers[0].get('span').find('span').exists()).toBe(true)
+    expect(markers[0].find('svg path').exists()).toBe(true)
     expect(markers[2].get('span').find('span').exists()).toBe(false)
     expect(markers[1].element.childElementCount).toBe(1)
     expect(markers[1].get('svg').attributes('aria-hidden')).toBe('true')
@@ -497,7 +497,21 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it('shows the themed spinner only for an exact [loading] marker and replaces it on completion', async () => {
+  it('uses the checklist marker, not the status label, to start and stop the spinner', async () => {
+    const task = (markerLabel: string, text = '☐') => ({ marker: [{ text }], markerLabel, spans: [{ text: 'Build' }] })
+    const list = (...rows: ReturnType<typeof task>[]): DisplayBlock[] => [{ kind: 'list', rows }]
+    const card = mount(DisplayBlocks, { props: { blocks: list(task('running', '[loading]'), task('in_progress', '[loading]'), task('pending')) } })
+    expect(card.findAll('[data-display-loading]').map(m => m.attributes('aria-label'))).toEqual(['running', 'in_progress'])
+    expect(card.find('[aria-label="pending"] svg').exists()).toBe(false)
+    await card.setProps({ blocks: list(task('running'), task('in_progress')) })
+    expect(card.find('[data-display-loading]').exists()).toBe(false)
+    await card.setProps({ blocks: list(task('completed', '✓')) })
+    expect(card.find('[data-display-loading]').exists()).toBe(false)
+    expect(card.find('[aria-label="completed"] svg path').exists()).toBe(true)
+    card.unmount()
+  })
+
+  it('shows the themed spinner only for an exact [loading] marker on interactive rows and replaces it on completion', async () => {
     const loading = [{ text: '[load', tone: 'accent' as const }, { text: 'ing]' }]
     const row = (task: number, extra: object) => ({ markerLabel: 'running', spans: [{ text: 'Task ' + task }], ...link(task), ...extra })
     const display = (rows: object[]) => ({ plugin, expanded: true, title: [{ text: 'tasks' }], blocks: [{ kind: 'list', rows }] }) as ToolDisplay

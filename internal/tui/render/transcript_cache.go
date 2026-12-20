@@ -301,9 +301,6 @@ func (out *Document) appendMetadata(doc Document, lines int) {
 	for _, row := range doc.ActivityRows {
 		out.ActivityRows = append(out.ActivityRows, row+lines)
 	}
-	for _, row := range doc.loadingRows {
-		out.loadingRows = append(out.loadingRows, row+lines)
-	}
 	for _, link := range doc.ImageLinks {
 		link.Row += lines
 		out.ImageLinks = append(out.ImageLinks, link)

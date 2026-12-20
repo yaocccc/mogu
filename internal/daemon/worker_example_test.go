@@ -129,6 +129,41 @@ func TestWorkerExampleModeHeader(t *testing.T) {
 	require.That(t, lazy != nil && lazy.GenericDetail && lazy.Detail == nil && workerExampleText(lazy.Title) == "3 executor 1 review", lazy)
 }
 
+func TestWorkerExampleRunningSummary(t *testing.T) {
+	s := workerUsageServer(t)
+	widgets := s.widgets()
+	require.That(t, len(widgets) == 1 && widgets[0].EmptyText == "No running worker" && widgets[0].CountRows, widgets)
+	summaries, err := s.plugins.manager.Summaries(t.Context(), "session", nil)
+	require.NoError(t, err)
+	require.That(t, len(summaries) == 1 && summaries[0].ID == "worker.running" && summaries[0].Title == "WORKERS", summaries)
+	source, ok := summaries[0].Source.(*toolview.Template)
+	require.That(t, ok && source.Kind() == "summary")
+	r := s.plugins.toolViews()
+	live := view.Item{Role: "tool", ToolName: "functions.worker", Running: true, Details: json.RawMessage(workerExampleLive)}
+	blocks := r.Summary(source, "pi", []view.Item{live})
+	require.That(t, len(blocks) == 1 && blocks[0].Kind == "list" && len(blocks[0].Rows) == 1, blocks)
+	row := blocks[0].Rows[0]
+	workerExampleMarker(t, row, "[loading]", "accent", "running")
+	require.That(t, workerExampleText(row.Spans) == "Port worker cards" && workerExampleText(row.Meta) == "normal", row)
+	require.That(t, row.Action == nil && row.Open == nil && len(row.Blocks) == 0 && len(row.Hint) == 0, row)
+	require.That(t, r.Summary(source, "codex", []view.Item{live}) == nil)
+
+	// Background tasks can still be running after the tool call returned.
+	latest := view.Item{Role: "toolResult", ToolName: "worker", HasResult: true, Details: json.RawMessage(`{
+		"kind":"worker-ui","background":true,"tasks":[
+			{"title":"Build","status":"running"},{"title":"Done","status":"completed"},
+			{"title":"Stopped","status":"running","result":{"status":"failed"}},
+			{"mode":"reviewer","status":"running"}]}`)}
+	blocks = r.Summary(source, "pi", []view.Item{live, latest})
+	require.That(t, len(blocks) == 1 && len(blocks[0].Rows) == 2, blocks)
+	rows := blocks[0].Rows
+	require.That(t, workerExampleText(rows[0].Spans) == "Build" && workerExampleText(rows[1].Spans) == "reviewer", rows)
+	latest.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[{"status":"completed"},{"status":"queued"}]}`)
+	require.That(t, r.Summary(source, "pi", []view.Item{live, latest}) == nil, "revived an earlier batch")
+	latest.Details = json.RawMessage(`{"kind":"other","tasks":[{"status":"running"}]}`)
+	require.That(t, r.Summary(source, "pi", []view.Item{latest}) == nil)
+}
+
 func TestWorkerExampleProjection(t *testing.T) {
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "functions.worker", Role: "tool", Running: true,

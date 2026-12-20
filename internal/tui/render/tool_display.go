@@ -16,20 +16,14 @@ import (
 // DisplayPage is the same read-only layout for card bodies, details and child
 // introductions. Targets use document rows, never terminal escape sequences.
 type DisplayPage struct {
-	Lines       []string
-	Targets     []Block
-	Buttons     []PluginButton
-	LiveSecond  int64
-	LiveRows    []int // plugin row headers, including wrapped lines
-	LoadingRows []int // first lines of declared loading markers
+	Lines      []string
+	Targets    []Block
+	Buttons    []PluginButton
+	LiveSecond int64
+	LiveRows   []int // plugin row headers, including wrapped lines
 }
 
-// A card records only the first line of each loading row. Its offset includes
-// the assistant heading, preceding tools and the card's own frame.
-type loadingLayout struct {
-	doc    *Document
-	offset int
-}
+const loadingGlyph = ""
 
 type displayLayout struct {
 	DisplayPage
@@ -41,10 +35,10 @@ type displayLayout struct {
 	now       time.Time
 	parent    string
 	toolViews bool
+	summary   bool
 	task      *Block // innermost open row; ordinary sublines inherit its action
 	// compact puts leaf child-session rows of a card on one line.
 	compact bool
-	loading loadingLayout
 }
 
 func liveTimer(t *view.DisplayTimer) bool { return t != nil && t.StartedAt > 0 && t.FinishedAt <= 0 }
@@ -155,7 +149,8 @@ func (l *displayLayout) addLines(depth int, heading bool, spans ...view.PluginSp
 	indent := l.indent(depth)
 	text := spanText(spans)
 	rows := visualWrap(Clean(text), l.width-len(indent))
-	for _, row := range PluginInlineRows(text, spans, rows, l.theme, heading) {
+	style := pluginStyle{theme: l.theme, heading: heading, summary: l.summary}
+	for _, row := range style.rows(text, spans, rows) {
 		l.Lines = append(l.Lines, indent+row)
 	}
 }
@@ -248,8 +243,6 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	if width >= 8 && !minimalStyle(th) && !toolGutter(th) {
 		offset++
 	}
-	l.loading = opts.loading
-	l.loading.offset += offset
 	l.blocks(d.Blocks, 0, "card:"+item.ID)
 	body := l.Lines
 	if width >= 8 && len(body) > 0 {
@@ -332,28 +325,30 @@ func (s *DisplayState) display(blocks []view.DisplayBlock, th config.Theme, widt
 
 // Summary renders the panel's synthetic card sections. Only these headers
 // span the content width; nested sections keep their usual layout and paths.
-func (s *DisplayState) Summary(cards []view.DisplayBlock, th config.Theme, width int, path string, now time.Time) DisplayPage {
+func (s *DisplayState) Summary(cards []view.DisplayBlock, counts map[string]int, th config.Theme, width int, path string, now time.Time) DisplayPage {
 	if width < 1 || len(cards) == 0 || cards[0].Kind != "section" {
 		return s.Display(cards, th, width, path, false, now)
 	}
-	l := displayLayout{theme: th, width: width, second: now.Unix(), now: now, folds: s.Folds, state: s}
+	l := displayLayout{theme: th, width: width, second: now.Unix(), now: now, folds: s.Folds, state: s, summary: true}
 	for i, card := range cards {
 		id := path + "/" + displayKey(i, card.Key)
 		expanded, set := s.Folds[id]
 		expanded = !set || expanded
 		progress := ""
-		if len(card.Blocks) == 1 && card.Blocks[0].Omitted == 0 {
+		if count, ok := counts[card.Key]; ok {
+			progress = " " + strconv.Itoa(count)
+		} else if len(card.Blocks) == 1 && card.Blocks[0].Omitted == 0 {
 			if done, ok := readOnlyChecklist(card.Blocks[0]); ok {
 				progress = fmt.Sprintf(" %d/%d", done, len(card.Blocks[0].Rows))
 			}
 		}
-		// Clip the label first, but never leave a partial fraction.
+		// Clip the label first, but never leave a partial count or fraction.
 		if width-2 <= len(progress) {
 			progress = ""
 		}
 		title := fit(oneLine(card.Label), width-2-len(progress)) + progress
-		label := pluginStyle{theme: th, heading: true}.paint(title, view.PluginSpan{})
-		arrow := paint(Variant(expanded, "⌄", "›"), th.Accent)
+		label := pluginStyle{theme: th, heading: true, summary: true}.paint(title, view.PluginSpan{})
+		arrow := paint(Variant(expanded, "⌄", "›"), th.Text)
 		start := len(l.Lines)
 		l.Lines = append(l.Lines, label+strings.Repeat(" ", width-1-ansi.StringWidth(title))+arrow)
 		l.foldTarget(id, start, expanded)
@@ -466,7 +461,7 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 			if !set {
 				expanded = !b.Collapsed
 			}
-			l.addLines(depth, true, accent(Variant(expanded, "⌄ ", "› ")+b.Label))
+			l.addLines(depth, true, view.PluginSpan{Text: Variant(expanded, "⌄ ", "› ") + b.Label})
 			l.foldTarget(id, start, expanded)
 			if expanded {
 				l.blocks(b.Blocks, depth+1, id)
@@ -542,26 +537,18 @@ func (l *displayLayout) checklist(rows []view.DisplayRow, depth int) {
 		checked := marker == "✓"
 		mark := taskMark(checked, l.theme)
 		if marker == "[loading]" {
-			l.markLoading()
-			mark = paint(loadingFrames[0], l.theme.Accent)
+			mark = paint(loadingGlyph, l.theme.Accent)
 		}
 		if width <= 2 {
 			l.Lines = append(l.Lines, indent+fit(mark, width))
 			continue
 		}
-		for _, line := range taskTextRows(r, mark+" ", checked, width, l.theme, false) {
+		style := pluginStyle{theme: l.theme, checked: checked, summary: l.summary}
+		for _, line := range taskTextRows(r, mark+" ", width, style, false) {
 			l.Lines = append(l.Lines, indent+line)
 		}
 	}
 	l.mark(start)
-}
-
-func (l *displayLayout) markLoading() {
-	if doc := l.loading.doc; doc != nil {
-		doc.loadingRows = append(doc.loadingRows, l.loading.offset+len(l.Lines))
-	} else if l.state != nil {
-		l.LoadingRows = append(l.LoadingRows, len(l.Lines))
-	}
 }
 
 // singleLine flattens declared spans to one cleaned line. Spans that are
@@ -588,7 +575,7 @@ func singleLine(spans []view.PluginSpan, limit int) []view.PluginSpan {
 // unstyled declared icon uses the accent tone like the default one.
 func rowMarker(marker []view.PluginSpan, open bool) []view.PluginSpan {
 	if spanText(marker) == "[loading]" {
-		return []view.PluginSpan{accent(loadingFrames[0])}
+		return []view.PluginSpan{accent(loadingGlyph)}
 	}
 	spans := singleLine(marker, 4)
 	if len(spans) == 0 {
@@ -692,9 +679,6 @@ func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
 	// Prepare the same parts for compact and wrapped rows without modifying
 	// the published slices. Only marker/hint rows opt into the new spacing.
 	rich := len(row.Marker)+len(row.Hint) > 0
-	if spanText(row.Marker) == "[loading]" {
-		l.markLoading()
-	}
 	row.Marker = rowMarker(row.Marker, open)
 	row.Hint = singleLine(row.Hint, 0)
 	row.Meta = appendTimer(slices.Clip(row.Meta), l.timer(row.Timer), rich)

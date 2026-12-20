@@ -559,7 +559,9 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 ### 会话摘要
 
-仅当 `daemon.info.pluginWidgets` 有 `kind:"summary"` 时提供入口；按 `plugins.changed.widgets` 整体替换注册表。无注册时不请求。旧客户端可忽略新类型和事件，无需升级协议版本。
+只要 `daemon.info.pluginWidgets` 有 `kind:"summary"` 就提供入口，草稿页也不例外。按 `plugins.changed.widgets` 整体替换注册表。仅在有注册且会话已订阅时请求数据。
+
+按注册顺序和 ID 匹配卡片。草稿页或成功读取后缺少对应卡片时，使用注册标题和可选的纯文本 `emptyText`，未指定则略过该项。请求出错时不展示占位内容。可选的 `countRows:true` 让单列表标题显示总行数（含省略行）而非完成进度，占位时显示零。
 
 `session.summary` 是一次只读请求，不建立新订阅。发送当前的 `{session, bindingEpoch}`（零也必传）。缺参返回 `bad_request`；本连接未订阅该会话、无历史读取权限或绑定过期时返回 `not_found`。结果 `{revision, cards}` 标明实际读取的快照版本，整组替换只读 `PluginCard`（`id`、`title`、`blocks`，`text` 可为空）。结果最多 256 KiB。无数据或已无注册时 `cards:[]` 清空旧卡片。
 

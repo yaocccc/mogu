@@ -229,12 +229,14 @@ export interface PluginCommands {
   commands: string[]
 }
 
-/** Identity and public titles only, including currently empty registrations. */
+/** Static presentation metadata, including currently empty registrations. */
 export interface PluginWidget {
   kind: 'card' | 'meter' | 'sidebar' | 'summary'
   id: string
   title: string
   titleZh?: string
+  emptyText?: string
+  countRows?: boolean
 }
 
 export interface PluginsChanged {

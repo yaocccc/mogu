@@ -66,10 +66,10 @@ func TestSessionSummaryWire(t *testing.T) {
 }
 
 func TestSessionSummaryRefreshWire(t *testing.T) {
-	e := summaryFixture(t, `m.summary.register("state",{title="State",render=function() return {} end})`)
+	e := summaryFixture(t, `m.summary.register("state",{title="State",emptyText="No jobs",countRows=true,render=function() return {} end})`)
 	other := e.connect(t)
 	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
-	want := proto.PluginWidget{Kind: "summary", ID: "demo.state", Title: "State"}
+	want := proto.PluginWidget{Kind: "summary", ID: "demo.state", Title: "State", EmptyText: "No jobs", CountRows: true}
 	require.That(t, len(info.PluginWidgets) == 1 && info.PluginWidgets[0] == want && len(info.PluginSidebar) == 0, info.PluginWidgets)
 	m := discoveredCodex(t, e)
 	q := proto.SessionSummaryParams{Session: m.Session, BindingEpoch: &m.BindingEpoch}

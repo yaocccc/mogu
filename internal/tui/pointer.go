@@ -93,6 +93,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return targetPointer(m.inspectorPointer(x, y))
 	}
 	if g := l.summary; m.summary != nil && g.contains(mx, y) && !l.toast.contains(mx, y) {
+		if l.summaryPin.contains(mx, y) {
+			return pointerHand
+		}
 		_, _, ok := m.summary.popup.panel.controlAt(g, mx-g.x, y-g.y)
 		return targetPointer(ok)
 	}
