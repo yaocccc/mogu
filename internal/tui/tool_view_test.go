@@ -79,6 +79,7 @@ func TestToolViewReconnect(t *testing.T) {
 			noQueuedRequest(t, d)
 			snap := snapshot("new")
 			snap.Meta.LogicalID, snap.Meta.BindingEpoch = "L", 5
+			snap.Meta.Actions.WorkerTranscript = true
 			card.Display.Blocks[0].Rows[0].Action.ID = "fresh"
 			snap.Items = []view.Item{card}
 			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: snap.Meta.SessionInfo}, nil))

@@ -45,6 +45,7 @@ type request struct {
 	file, cwd, logicalID, op string
 	epoch                    uint64
 	model                    string // selected route
+	speedBackend             string // owner of a speed.set request
 	step                     int
 	force, deleteAll         bool
 }
@@ -108,7 +109,7 @@ func (m *Model) bootRequests() tea.Cmd {
 		m.afterConnect = nil
 		action = ready()
 	}
-	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestFast(), action)
+	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestSpeeds(), action)
 }
 
 // requestDirs refreshes the recent project directories (project count).
@@ -178,7 +179,7 @@ func (m *Model) dropConnection() {
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
-	m.fastSetting = false
+	m.speeds, m.speedSetting = nil, nil
 	m.childDisconnected()
 	uncertain, forking, plugin := false, false, false
 	for _, t := range m.tabs {
@@ -189,14 +190,14 @@ func (m *Model) dropConnection() {
 			}
 		}
 		forking = forking || t.forking
-		t.forking = false // its reply never arrives; not resent
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
 		t.deferred, t.historyAnchor = nil, nil
 		uncertain = uncertain || t.sending
 		t.ready = false
+		m.syncOwner(t)
 		t.oldSession = ""
-		t.subscribing, t.opening, t.commandsLoading = false, false, false
+		t.subscribing, t.opening = false, false
 		if t.comp.kind == '@' {
 			t.comp = completion{}
 		}
@@ -298,6 +299,7 @@ func (m *Model) lostQuiet(t *tab) tea.Cmd {
 	t.inlineDialog = inlineDialog{}
 	m.detachInput(t)
 	t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
+	m.syncOwner(t)
 	if t.logicalID != "" {
 		return m.reopen(t)
 	}

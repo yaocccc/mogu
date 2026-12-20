@@ -24,6 +24,9 @@ type Config struct {
 	Bin, Cwd, AgentDir, SessionFile string
 	NoSession                       bool
 	Args                            []string
+	// CreateSession requires exclusive creation at the reserved absolute path.
+	// It receives the open descriptor's identity before launch, instead of resuming.
+	CreateSession func(selected os.FileInfo) error
 	// ResumeThinking reads session-local metadata before Pi starts.
 	ResumeThinking func(path string) (string, error)
 }
@@ -110,7 +113,7 @@ func Start(cfg Config) (client *Client, err error) {
 	if cfg.NoSession {
 		return startDirect(cfg)
 	}
-	selected, created, err := prepareSessionFile(cfg.SessionFile)
+	selected, created, err := prepareSessionFile(cfg.SessionFile, cfg.CreateSession)
 	if created && selected != nil {
 		defer func() {
 			if err == nil {
@@ -124,7 +127,7 @@ func Start(cfg Config) (client *Client, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.ResumeThinking != nil {
+	if cfg.CreateSession == nil && cfg.ResumeThinking != nil {
 		level, err := cfg.ResumeThinking(cfg.SessionFile)
 		if err != nil {
 			return nil, err
@@ -506,28 +509,51 @@ func (c *Client) failWrite(err error) {
 	c.kill()
 }
 
+var errMalformedReply = errors.New("malformed pi acknowledgement")
+
+// ReplyScalar decodes one non-null item of acknowledgement evidence. Use it
+// by value so null and case aliases cannot clear or overwrite an earlier field.
+type ReplyScalar[T ~string | bool] struct {
+	Value T
+	set   bool
+}
+
+func (f *ReplyScalar[T]) UnmarshalJSON(raw []byte) error {
+	if f.set || bytes.Equal(raw, []byte("null")) {
+		return errMalformedReply
+	}
+	f.set = true
+	return json.Unmarshal(raw, &f.Value)
+}
+
+// Keep data opaque: it may be a whole history. Even null counts as present.
+type replyData struct{ json.RawMessage }
+
+func (d *replyData) UnmarshalJSON(raw []byte) error {
+	if d.RawMessage != nil {
+		return errMalformedReply
+	}
+	return d.RawMessage.UnmarshalJSON(raw)
+}
+
 // A matching ID alone is not a receipt. Only a well-formed explicit negative
 // acknowledgement to this command is a ResponseError (safe native rejection).
 func decodeReply(raw []byte, expected string) reply {
 	var v struct {
-		Command json.RawMessage
-		Success *bool
-		Data    json.RawMessage
-		Error   string
+		Type, ID, Command, Error ReplyScalar[string]
+		Success                  ReplyScalar[bool]
+		Data                     replyData
 	}
-	if json.Unmarshal(raw, &v) != nil || v.Success == nil {
-		return reply{err: errors.New("malformed pi acknowledgement")}
+	if json.Unmarshal(raw, &v) != nil || v.Type.Value != "response" || v.ID.Value == "" || !v.Success.set {
+		return reply{err: errMalformedReply}
 	}
-	if v.Command != nil {
-		var cmd *string
-		if json.Unmarshal(v.Command, &cmd) != nil || cmd == nil || *cmd != expected {
-			return reply{err: errors.New("pi acknowledgement command mismatch")}
-		}
+	if v.Command.set && v.Command.Value != expected {
+		return reply{err: errors.New("pi acknowledgement command mismatch")}
 	}
-	if !*v.Success {
-		return reply{err: &ResponseError{Command: expected, Message: v.Error}}
+	if !v.Success.Value {
+		return reply{err: &ResponseError{Command: expected, Message: v.Error.Value}}
 	}
-	return reply{data: v.Data}
+	return reply{data: v.Data.RawMessage}
 }
 
 func (c *Client) handleFrame(raw []byte) {

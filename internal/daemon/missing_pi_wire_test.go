@@ -180,7 +180,6 @@ func TestMissingPiDeletePreservesPendingTurn(t *testing.T) {
 	require.NoError(t, os.Remove(m.File))
 	refuseMissingPiDelete(t, e.w, proto.SessionsDeleteParams{File: m.File})
 	require.That(t, e.w.snapshot(m.Session).Meta.Busy, "delete interrupted the writer")
-	// Force aborts only a busy writer of an existing file, never a missing one.
 	refuseMissingPiDelete(t, e.w, proto.SessionsDeleteParams{File: m.File, Force: true})
 	require.That(t, e.w.snapshot(m.Session).Meta.Busy, "forced delete interrupted the writer")
 

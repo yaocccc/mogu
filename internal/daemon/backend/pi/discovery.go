@@ -124,6 +124,12 @@ func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, s
 	if !SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
 		return driver.Metadata{}, false, driver.ErrHistory
 	}
+	if v.info.Size() == 0 {
+		// get_state and the selected empty inode identify this writer, not
+		// a publishable history. Retain that response across the first write.
+		k, err := d.key(rel, liveID, v.info)
+		return driver.Metadata{Key: k, CWD: cwd}, false, err
+	}
 	return v.meta, !v.shell, nil
 }
 

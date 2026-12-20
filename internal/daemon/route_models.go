@@ -22,6 +22,7 @@ type piOwnedCatalog struct {
 	c        *rpc.Client
 	current  view.ModelInfo
 	patterns []string
+	speed    *pi.SpeedWriter
 	result   chan proto.ModelsResult
 }
 
@@ -61,7 +62,7 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 		if m.ID == l.current.ID && m.Provider == l.current.Provider {
 			levels = currentLevels
 		}
-		rows = append(rows, driver.RouteModel{Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: levels, Images: slices.Contains(m.Input, "image")})
+		rows = append(rows, driver.RouteModel{SpeedTiers: pi.ModelSpeeds(m.Provider, l.speed), SharedSpeed: true, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: levels, Images: slices.Contains(m.Input, "image")})
 	}
 	if len(l.patterns) > 0 {
 		out.Scoped = pi.ConfiguredModels(out.Models, l.patterns)
@@ -96,7 +97,7 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 		if i, _, ok := h.s.primaryPiInstance(); ok {
 			instance = i.ID
 		}
-		owned = &piOwnedCatalog{c: c, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
+		owned = &piOwnedCatalog{c: c, speed: h.speed, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
 		live = owned
 	} else if w != nil {
 		instance = cmp.Or(h.routes.writerInstance, instance)

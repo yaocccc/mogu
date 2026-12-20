@@ -29,7 +29,7 @@ const review = (over: Partial<Item> = {}, tasks = [0]): Item => ({
   ...over,
 })
 
-const snap = (epoch: number, list: Item[]) => markRaw(snapshot('s', 3, list, { bindingEpoch: epoch }))
+const snap = (epoch: number, list: Item[]) => markRaw(snapshot('s', 3, list, { bindingEpoch: epoch, actions: { workerTranscript: true } }))
 
 const recordingProps = { linkKey: '0', transcript: { kind: 'subsession' as const, task: 0 } }
 
@@ -69,6 +69,18 @@ async function reconnect(tab: Tab) {
 }
 
 describe('Sub-session page across a reconnect', () => {
+  it.each([{ actions: undefined }, { readOnly: true }, { bindingEpoch: undefined }])('stops polling on permission or epoch loss: %j', async loss => {
+    const { page, call, pending, tab } = setup()
+    expect(call).toHaveBeenCalledTimes(1)
+    tab.snapshot = markRaw(snapshot('s', 4, [review()], { bindingEpoch: 1, actions: { workerTranscript: true }, ...loss }))
+    pending[0].resolve(recording(2, 'private'))
+    await flush(10)
+    expect(shown(page)).not.toContain('private')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(call).toHaveBeenCalledTimes(1)
+    page.unmount()
+  })
+
   it('reads again from the start once the same session and binding are subscribed again', async () => {
     const { page, call, pending, tab } = setup()
     expect(call).toHaveBeenCalledTimes(1)
@@ -184,7 +196,7 @@ describe('Sub-session page across a reconnect', () => {
     const { page, call, tab } = setup()
     await reconnect(tab)
     tab.logicalId = 'other'
-    await resubscribed(tab, snapshot('s', 3, [review()], { bindingEpoch: 1, logicalId: 'other' }))
+    await resubscribed(tab, snapshot('s', 3, [review()], { bindingEpoch: 1, logicalId: 'other', actions: { workerTranscript: true } }))
     expect(call).toHaveBeenCalledTimes(1)
     expect(page.get('[data-testid="subsession-reason"]').text()).toContain('open the sub-session again')
     page.unmount()
@@ -295,7 +307,7 @@ describe('Sub-session page across a reconnect', () => {
     await connectTestDaemon(connection, sock, {})
     const { pending, reply } = trackRequests(sock)
     const tab = store.openSession({ session: 's', logicalId: 'L' })!
-    const sub = () => reply(Methods.SessionSubscribe, snapshot('s', 1, [review()], { logicalId: 'L', bindingEpoch: 1 }))
+    const sub = () => reply(Methods.SessionSubscribe, snapshot('s', 1, [review()], { logicalId: 'L', bindingEpoch: 1, actions: { workerTranscript: true } }))
     await sub()
     const page = mount(Page, { props: { item: review(), session: 's', ...recordingProps } })
     try {

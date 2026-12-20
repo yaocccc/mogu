@@ -10,47 +10,44 @@ import (
 )
 
 type compactRequest struct {
-	peer *peer
-	id   uint64
+	peer    *peer
+	id      uint64
+	params  proto.CompactParams
+	inPlace bool
 }
 
-// Compact the native owner, never the tab's prospective model route. Reserve
-// the actor's write slot across both cold resume and the entire native turn.
+// Reserve the write slot across cold resume and the entire native operation.
+// Only writers with ordered command semantics may accept a pipeline; every
+// queued request is rechecked against the same owner before it executes.
 func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) error {
 	r := &h.routes
-	switch {
-	case r.bindingClosing() || r.transition.Load():
-		return logicalUnavailable("binding_closing")
-	case r.hasDebt() || r.unresolved():
-		return catalog.ErrUnresolved
-	case r.hasWork() || r.settle != nil || r.nativeMutationPending || h.busy() || len(r.questions) != 0:
+	caps := h.ownerCapabilities()
+	if r.compact != nil && caps.CompactInPlace && r.writer != nil {
+		if err := checkCompact(caps, v); err != nil {
+			return err
+		}
+		total := len(v.Instructions)
+		for _, c := range r.compactions {
+			total += len(c.params.Instructions)
+		}
+		if len(r.compactions) >= maxParkedCalls || total > rpcReadLimit {
+			return driver.ErrBusy
+		}
+		v.Target = &proto.ActionTarget{Phase: h.phase, BindingEpoch: r.epoch, SelectionVersion: r.version}
+		r.compactions = append(r.compactions, compactRequest{p, request, v, caps.CompactInPlace})
+		return nil
+	}
+	if h.compactBusy() {
 		return driver.ErrBusy
-	case h.availability != "available":
-		return logicalUnavailable("history_unavailable")
-	case !validExecutionCWD(h.state.Cwd):
-		return logicalUnavailable("unlocated_cwd")
 	}
-	m, err := h.routeMember(p)
+	if err := checkCompact(caps, v); err != nil {
+		return err
+	}
+	m, err := h.explicitOwner(p)
 	if err != nil {
 		return err
 	}
-	if m.Key.Kind != "codex" || m.Availability != "available" {
-		return logicalUnavailable("read_only")
-	}
-	if v.Instructions != "" {
-		return problem(proto.CodeBadRequest, "Codex does not support custom compaction instructions; use /compact without arguments")
-	}
-	inst, err := h.s.backends.Writer(m.Instance)
-	if err != nil {
-		return err
-	}
-	if !inst.Capabilities.Compact {
-		return logicalUnavailable("unsupported_compaction")
-	}
-	if h.s.blockedRouteWriter(m.Instance, m.Key) {
-		return logicalUnavailable("cleanup_pending")
-	}
-	r.compact = &compactRequest{peer: p, id: request}
+	r.compact = &compactRequest{p, request, v, caps.CompactInPlace}
 	if r.writer == nil {
 		h.openRouteWriter(m, func(err error) {
 			if err != nil {
@@ -70,8 +67,27 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 }
 
 func (h *handle) finishCompact(err error) {
-	c := h.routes.compact
-	h.routes.compact = nil
+	r := &h.routes
+	c := r.compact
+	r.compact = nil
+	if err == nil && len(r.compactions) != 0 {
+		next := r.compactions[0]
+		r.compactions[0] = compactRequest{}
+		r.compactions = r.compactions[1:]
+		e := h.checkActionTarget(next.params.Target)
+		if e == nil {
+			e = h.compactRoute(next.peer, next.id, next.params)
+		}
+		if e != nil {
+			next.peer.reply(next.id, nil, routeError(e))
+		}
+	}
+	if r.compact == nil {
+		for _, pending := range r.compactions {
+			pending.peer.reply(pending.id, nil, logicalUnavailable("binding_changed"))
+		}
+		r.compactions = nil
+	}
 	h.publish()
 	c.peer.reply(c.id, nil, routeError(err))
 }
@@ -79,22 +95,42 @@ func (h *handle) finishCompact(err error) {
 func (h *handle) runCompact(m catalog.Member) {
 	r := &h.routes
 	w, epoch, id := r.writer, r.epoch, h.logicalID
-	if w.Source().Key != m.Key || cmp.Or(r.writerInstance, h.source) != m.Instance {
+	caps, request := h.ownerCapabilities(), r.compact
+	if w.Source().Key != m.Key || w.Source().Epoch != epoch || cmp.Or(r.writerInstance, h.source) != m.Instance {
 		h.finishCompact(logicalUnavailable("binding_changed"))
 		return
 	}
+	if err := checkCompact(caps, request.params); err != nil {
+		h.finishCompact(err)
+		return
+	}
+	draft := h.creation != nil
 	h.publish()
 	h.ops.Go(func() {
 		// A disconnected requester must not cancel or replay an admitted turn.
-		current, err := h.s.index.CurrentMember(h.s.ctx, id)
-		if err == nil && current != m {
-			err = logicalUnavailable("binding_changed")
+		ctx := h.s.ctx
+		var err error
+		if draft {
+			var d catalog.Intent
+			d, err = h.s.index.DraftReceipt(ctx, id)
+			if err == nil && (d.Received == nil || *d.Received != m.Key || d.Instance != m.Instance) {
+				err = logicalUnavailable("binding_changed")
+			}
+		} else {
+			var current catalog.Member
+			current, err = h.s.index.CurrentMember(ctx, id)
+			if err == nil && current != m {
+				err = logicalUnavailable("binding_changed")
+			}
+			if err == nil && caps.RequireAppliedSelection && !h.s.index.SelectionApplied(ctx, id, m.Key) {
+				err = logicalUnavailable("logical_session_required")
+			}
 		}
 		if err == nil {
-			err = h.s.index.CheckTail(h.s.ctx, id)
+			err = h.s.index.CheckTail(ctx, id)
 		}
 		if err == nil {
-			err = w.Compact(h.s.ctx)
+			err = w.Compact(ctx, request.params.Instructions)
 		}
 		h.post(func() {
 			switch {

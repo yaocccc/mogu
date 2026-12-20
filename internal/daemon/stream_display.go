@@ -15,6 +15,7 @@ import (
 // Latest bounded typed updates, never raw envelopes or a durable transcript.
 // Notifications can run ahead of the correlated ACK.
 type routeStream struct {
+	live           *routeLive
 	questions      []driver.Questions
 	fingerprint    string
 	through        string
@@ -114,7 +115,14 @@ func displayBytes(e driver.Event) int {
 }
 
 func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
-	if e.TurnID == "" || w.Source() != e.Source || h.routes.writer != w {
+	if w.Source() != e.Source || h.routes.writer != w {
+		return
+	}
+	if e.Live != nil || e.State != nil {
+		h.liveUpdate(e)
+		return
+	}
+	if e.TurnID == "" {
 		return
 	}
 	if !h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil {
@@ -220,7 +228,7 @@ func (h *handle) canDisplay() bool {
 }
 func (h *handle) ownsDisplay() bool {
 	s := &h.routes.stream
-	return s.turn != "" && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
+	return (s.turn != "" || s.live != nil) && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
 		s.source.Epoch == h.routes.epoch && !h.routes.transition.Load()
 }
 
@@ -228,6 +236,22 @@ func (h *handle) ownsDisplay() bool {
 // immediately, but retain counters until the source and turn pass replayDisplay's gate.
 func (h *handle) finishDisplay(ev driver.Event) {
 	s := &h.routes.stream
+	if s.live != nil && s.source == ev.Source {
+		switch ev.Kind {
+		case driver.TurnEnded:
+			if ev.TurnID == s.turn {
+				s.ended = true
+				h.stopLiveDisplay(false)
+				s.live.current().interrupted = ev.Outcome == driver.TurnInterrupted
+			}
+		case driver.HistoryStable:
+			if s.ended && ev.TurnID == s.live.displayTurn {
+				s.through = ev.ItemID
+				s.live.current().through = ev.ItemID
+			}
+		}
+		return
+	}
 	if s.turn != ev.TurnID || s.source != ev.Source {
 		return
 	}
@@ -256,6 +280,15 @@ func (h *handle) replayDisplay() {
 		return
 	}
 	s := &h.routes.stream
+	if s.live != nil {
+		// An unkeyed end closes the start gate even if acceptance is
+		// still pending. Only that send's saved end can reopen it.
+		_, early := h.routes.earlyEnd[s.turn]
+		if h.canDisplay() || s.ended && early && len(h.routes.turns[s.turn]) > 0 {
+			h.showLive(false)
+		}
+		return
+	}
 	if h.hasDisplayTurn(s.source, s.turn) {
 		h.flushQuestions()
 		h.streamStats()

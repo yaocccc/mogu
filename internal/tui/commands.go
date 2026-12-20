@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -48,10 +49,12 @@ func init() {
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
-			if !m.requireSession() {
-				return nil
+			t := m.cur
+			r := request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, version: t.owner.compact}
+			if arg != "" {
+				r.action, r.version = "instructions", t.owner.customCompact
 			}
-			return m.call(request{method: proto.MethodSessionCompact, session: m.sid()}, proto.CompactParams{Session: m.sid(), Instructions: arg})
+			return m.call(r, proto.CompactParams{Session: t.session, Target: t.actionTarget(), Instructions: arg})
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
@@ -68,6 +71,17 @@ func init() {
 }
 
 var summaryCommand = command{"summary", text{}, text{"Show the current session summary", "查看当前会话摘要"}, func(m *Model, _ string) tea.Cmd { return m.openSummary() }}
+
+// listing applies the same grants to Help and slash completion.
+func (c command) listing(a proto.SessionActions) (command, bool) {
+	if c.name == "fork" && !a.Fork || c.name == "compact" && !a.Compact {
+		return c, false
+	}
+	if c.name == "compact" && !a.CompactInstructions {
+		c.args = text{}
+	}
+	return c, true
+}
 
 func (m *Model) builtinCommands() []command {
 	if m.hasSummary() {
@@ -92,6 +106,10 @@ func findBuiltin(name string) (command, bool) {
 	return command{}, false
 }
 
+func (t *tab) hasNativeCommand(name string) bool {
+	return slices.ContainsFunc(t.offlineCommands(), func(c proto.Command) bool { return c.Name == name })
+}
+
 // slash runs a client or daemon command; ok is false for text that goes to Pi.
 func (m *Model) slash(text string) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
@@ -102,23 +120,42 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	name, arg, _ := strings.Cut(text, " ")
+	// Reserved owner actions must never fall through to an ordinary input,
+	// including pasted instructions separated by a tab or newline.
+	token := name
+	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+		token = text[:i]
+		if token == "compact" || token == "fork" {
+			name, arg = token, text[i:]
+		}
+	}
 	c, ok := m.findBuiltin(name)
 	if !ok && name == summaryCommand.name {
 		// Older daemons may already expose /summary through Pi. Otherwise
 		// consume the explicit command locally rather than sending a prompt.
-		for _, cmd := range m.cur.offlineCommands() {
-			if cmd.Name == name {
-				return nil, false
-			}
+		if m.cur.hasNativeCommand(name) {
+			return nil, false
 		}
 		c = summaryCommand
 	} else if !ok {
+		if token != "" && m.cur.owner.retiredCommands[token] && !m.cur.hasNativeCommand(token) {
+			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
+		}
 		return nil, false
+	}
+	arg = strings.TrimSpace(arg)
+	a := m.cur.actions()
+	switch {
+	case name == "compact" && (!a.Compact || arg != "" && !a.CompactInstructions):
+		return m.warn(m.tr("Compaction unavailable with these options · draft kept", "当前不支持此压缩操作 · 草稿已保留")), true
+	case name == "fork" && !a.Fork:
+		return m.openForkPicker(), true // explain the refusal without clearing the editor
 	}
 	// The command text is not a draft: clear it first, so a command that
 	// looks at the input (/close asks before discarding one) sees it empty.
+	m.cur.pendingPlugin = nil
 	m.cur.setDraft("")
-	return c.run(m, strings.TrimSpace(arg)), true
+	return c.run(m, arg), true
 }
 
 func (m *Model) abort() tea.Cmd {

@@ -13,8 +13,10 @@ const (
 )
 
 type ModelRoute struct {
-	// Speeds lists optional per-turn speed overrides supported by this route.
+	// Speeds lists permitted next-turn overrides. SharedSpeed also permits
+	// changing this instance’s default via speed.set instead of a local override.
 	Speeds      []string `json:"speeds,omitempty"`
+	SharedSpeed bool     `json:"sharedSpeed,omitempty"`
 	RouteID     string   `json:"routeId"`
 	BackendID   string   `json:"backendId"`
 	BackendName string   `json:"backendName"`

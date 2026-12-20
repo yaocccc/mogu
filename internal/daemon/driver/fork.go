@@ -16,11 +16,20 @@ type ForkRequest struct {
 	Key   NativeKey
 	CWD   string
 	Entry string
+	// For an authenticated projected history, Entry is the native user
+	// cursor behind the displayed item. Displayed pins the branch prefix
+	// seen by the caller, even when newer turns have since been appended.
+	Displayed Span
+	Name      string
+	// Validate checks the actor's cursor and writer immediately before
+	// committing the child. latest means there is no subsequent user turn.
+	Validate func(ctx context.Context, latest bool) error
 }
 
 type ForkResult struct {
 	Metadata Metadata // independent, persisted child; no live binding
 	Turn     int      // 1-based user message number in the source
+	Name     string   // verified child display name when set by the adapter
 }
 
 // Forker is optional on cold drivers and live bindings. Do not fall back to

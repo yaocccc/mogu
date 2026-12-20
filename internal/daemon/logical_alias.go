@@ -153,6 +153,18 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		return nil
 	}
 	reading := readsHistory(method)
+	s.mu.Lock()
+	id, creation := h.logicalID, h.creation
+	s.mu.Unlock()
+	if creation != nil {
+		// An unbound reservation isn't an alias or a general-purpose handle.
+		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionOpen || method == proto.MethodSessionFork {
+			return logicalUnavailable("identity_pending")
+		}
+		if !h.usesController() || reading {
+			return nil
+		}
+	}
 	if h.usesController() {
 		switch {
 		case reading:
@@ -167,7 +179,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 				return logicalUnavailable("binding_changed")
 			}
 			return nil
-		case method == proto.MethodSessionDialog:
+		case method == proto.MethodSessionDialog || method == proto.MethodSessionWorkerTranscript:
 			return nil // actor checks subscription, live occurrence and binding epoch
 		case method == proto.MethodSessionClose:
 			return nil
@@ -175,16 +187,6 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 			return nil // actor checks ownership and the selected cursor
 		}
 		return logicalUnavailable("read_only")
-	}
-	s.mu.Lock()
-	id, creation := h.logicalID, h.creation
-	s.mu.Unlock()
-	if creation != nil {
-		// An unbound reservation isn't an alias or a general-purpose handle.
-		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionOpen || method == proto.MethodSessionFork {
-			return logicalUnavailable("identity_pending")
-		}
-		return nil
 	}
 	if id != "" {
 		v, err := s.index.Get(ctx, id)
@@ -201,7 +203,20 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if e != nil {
 			return e
 		}
-		if !s.hasPiAlias(v, ms) || !aliasOnly && !s.index.CompatiblePi(ctx, v.ID, ms[0].Key) {
+		// Hiding keeps the existing writer's approvals, not a general Pi alias.
+		// Until the actor sees the hide it cannot apply the extra live
+		// identity check. Never let the catalog alone bypass that check.
+		if method == proto.MethodSessionDialog && v.Hidden && h.hidden && h.client != nil && len(ms) == 1 &&
+			ms[0].Availability == "available" && h.file != "" && s.primaryPiPath(ms[0]) == h.file && h.matchesPiFile(ms[0].Key) {
+			if _, _, err := s.verifyFileMember(ctx, h.file, id, ms[0].Key); err != nil {
+				return err
+			}
+			if _, err := h.selectedIdentity(session.SelectedMutationIdentity(h.file, h.selected)); err != nil {
+				return logicalUnavailable("unverified_identity")
+			}
+			return nil
+		}
+		if !s.hasPiAlias(v, ms) || !aliasOnly && !s.index.SelectionApplied(ctx, v.ID, ms[0].Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

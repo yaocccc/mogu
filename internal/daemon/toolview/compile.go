@@ -16,6 +16,12 @@ var (
 	method     = regexp.MustCompile(`^[a-z][a-z0-9_]*\.transcript$`)
 )
 
+// ValidRecordingMethod restricts a host-resolved reader to the same
+// namespace as the declaration. A descriptor cannot choose an operation.
+func ValidRecordingMethod(name string) bool {
+	return len(name) <= 128 && method.MatchString(name)
+}
+
 // Template is a validated, immutable declaration. No plugin code runs during evaluation.
 type Template struct {
 	plugin string
@@ -109,7 +115,7 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 		c.detailsOnly(n)
 	case "transcript":
 		rpc := t.SubsessionRPC()
-		if len(t.keys) != 1 || t.keys[0] != "pi:"+name || len(rpc) > 128 || !method.MatchString(rpc) {
+		if len(t.keys) != 1 || t.keys[0] != "pi:"+name || !ValidRecordingMethod(rpc) {
 			return nil, errors.New("invalid tool view transcript RPC or driver")
 		}
 		c.path(n.get("each"), 0)

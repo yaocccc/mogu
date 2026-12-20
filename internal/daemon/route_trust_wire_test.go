@@ -202,7 +202,11 @@ func TestPiRejectsDirectoryTrust(t *testing.T) {
 	w.call(proto.MethodSessionDialog, v, nil)
 	var op proto.OperationStatus
 	w.mustWait(id, &op)
-	require.That(t, op.OperationID == q.OperationID && op.State == "accepted", op)
+	// The fixture handles /ask without starting a turn. Only the plain
+	// confirmation may reach the native request, exactly once.
+	require.That(t, op.OperationID == q.OperationID && op.State == "completed" && op.Seq == 8, op)
+	replies := panelResponses(t, f.root)
+	require.That(t, len(replies) == 1 && replies[0]["id"] == "fixture-dialog" && replies[0]["confirmed"] == true, replies)
 }
 
 // A controlled responder lets native withdrawal and the next request arrive

@@ -82,7 +82,7 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
 		Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
-		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(),
+		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(), Raw: slices.Clone(d.Display),
 	}}
 	maputil.Put(&h.routes.dialogs, r.view.ID, r)
 	if ev.Kind == driver.ApprovalRequested && ev.Source.Key.Kind == "codex" && d.CanApproveOnce && (d.Method == "confirm" || d.Method == "select") {

@@ -31,6 +31,37 @@ func assertFreshProjection(t *testing.T, s *State) {
 	require.Thatf(t, fresh.MessageCount == s.MessageCount && reflect.DeepEqual(fresh.Items, s.Items), "cached projection differs from fresh projection\ncached=%+v\nfresh=%+v", s.Items, fresh.Items)
 }
 
+func TestAssistantDiagnosticRequiresTerminalEvidence(t *testing.T) {
+	const failed = `{"role":"assistant","content":"transient","stopReason":"error"}`
+	for _, update := range []string{
+		`{"type":"message_update","assistantMessageEvent":{"type":"error","error":` + failed + `}}`,
+		`{"type":"message_update","message":` + failed + `}`,
+	} {
+		var s State
+		apply(&s, update)
+		require.That(t, len(s.Items) == 1 && s.Items[0].Text == "transient" && s.Items[0].Error, s.Items)
+		id := s.Items[0].ID
+		apply(&s, `{"type":"message_end","message":`+failed+`}`)
+		require.That(t, len(s.Items) == 2 && s.Items[0].ID == id && s.Items[1].Error &&
+			s.Items[1].Text == "Assistant response failed. The reply may be incomplete.", s.Items)
+	}
+}
+
+func TestAssistantFailureProjection(t *testing.T) {
+	var s State
+	require.NoError(t, s.LoadMessages([]byte(`{"messages":[
+		{"role":"assistant","content":"done","stopReason":"stop","errorMessage":"not failure evidence"},
+		{"role":"assistant","content":"partial","stopReason":"error","errorMessage":{"message":"private"}},
+		{"role":"assistant","content":[],"stopReason":"error"}
+	]}`)))
+	require.That(t, len(s.Items) == 4 && s.Items[0].Text == "done" && !s.Items[0].Error &&
+		s.Items[1].Text == "partial" && s.Items[1].Error, "optional diagnostic changed transcript content")
+	for i, item := range s.Items[2:] {
+		require.That(t, item.Role == "assistant" && item.MessageIndex == i+2 && item.Error &&
+			item.Text == "Assistant response failed. The reply may be incomplete.", "expected a diagnostic from stopReason alone")
+	}
+}
+
 func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 	rng := rand.New(rand.NewPCG(19, 83))
 	const update = `{"type":"tool_execution_update","toolCallId":"x",`

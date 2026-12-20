@@ -152,14 +152,17 @@ func (d *Driver) inspect(rel string) (session.Header, os.FileInfo, error) {
 const pageSize = 200
 
 type message struct {
-	Role    string
-	Content json.RawMessage
+	Role, ParentToolCallID string
+	Content                json.RawMessage
 }
 
 // AssistantText extracts only text blocks from a live assistant message_end.
 func AssistantText(raw json.RawMessage) string {
-	var e struct{ Message message }
-	if json.Unmarshal(raw, &e) != nil || e.Message.Role != "assistant" {
+	var e struct {
+		ParentToolCallID string
+		Message          message
+	}
+	if json.Unmarshal(raw, &e) != nil || e.ParentToolCallID != "" || e.Message.Role != "assistant" {
 		return ""
 	}
 	return visible(e.Message)
@@ -168,7 +171,7 @@ func AssistantText(raw json.RawMessage) string {
 // Only native user / assistant text is returned to generic consumers. Other
 // records still authenticate the chain but never become handoff plaintext.
 func visible(m message) string {
-	if m.Role != "user" && m.Role != "assistant" {
+	if m.ParentToolCallID != "" || m.Role != "user" && m.Role != "assistant" {
 		return ""
 	}
 	var s string

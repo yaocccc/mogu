@@ -89,8 +89,8 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 		snap.Meta.Statuses["fixture"] == "ready" && len(snap.Meta.Widgets) == 1 && stringify(snap) == stringify(a.snapshot(i.Session)),
 		"extension metadata did not survive resubscription")
 	wrong := "C"
-	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Value: &wrong})
-	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Cancelled: true}, nil)
+	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Value: &wrong})
+	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Cancelled: true}, nil)
 	require.That(t, len(a.snapshot(i.Session).Meta.Dialogs) == 0, "cancel did not clear dialog")
 }
 

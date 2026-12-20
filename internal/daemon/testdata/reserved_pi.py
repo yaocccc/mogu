@@ -58,7 +58,7 @@ for line in sys.stdin:
     q = json.loads(line)
     typ = q['type']
     if typ == 'get_state':
-        ack(q, sessionFile=str(path), sessionId=sid, cwd=os.getcwd(), model=model,
+        ack(q, sessionFile=str(path), sessionId=sid, cwd=os.getcwd(), model=model, thinkingLevel="",
             pendingMessageCount=0, isStreaming=streaming.is_set(), isCompacting=False)
     elif typ == 'get_commands':
         ack(q, commands=[])

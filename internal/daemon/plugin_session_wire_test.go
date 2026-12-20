@@ -126,7 +126,30 @@ func TestPluginSessionRecordedPiWire(t *testing.T) {
 	checkContextFixtureTabs(t, tabs)
 }
 
+// Stats and history are read independently after settlement. A stats reply
+// identical to the previous one need not publish a patch. Wait for the fixture
+// to journal both replies before measuring all traffic across plugins.run.
+func contextRefreshReplies(t *testing.T, e edgeFixture, wantEntries int) bool {
+	t.Helper()
+	stats, entries := false, 0
+	for _, row := range slices.Backward(edgeRows(t, filepath.Join(e.root, "wire.jsonl"))) {
+		ev, _ := row["event"].(map[string]any)
+		if ev["type"] == "agent_start" {
+			return stats && entries >= wantEntries
+		}
+		switch ev["command"] {
+		case "get_session_stats":
+			stats = true
+		case "get_entries":
+			entries++
+		}
+	}
+	return false
+}
+
 func TestPluginSessionSecondaryPiWire(t *testing.T) {
+	// Persist both holds and start the runs, without a live user block.
+	t.Setenv("MOGU_TEST_SILENT_CONTROLLER_HOLD", "1")
 	e, seed := controllerPi(t)
 	e.stop()
 	// Only the secondary native file declares this tool, after its first user entry.
@@ -155,7 +178,8 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 
 	e.submitCompleted(t, cold.Session, e.pi, "next", "LIVE_PRIVATE", cold.SelectionVersion)
 	live := e.w.until(cold.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2
+		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2 &&
+			e.s.SessionRefreshIdle(cold.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	check(live, proto.PhaseLive, "4")
 
@@ -175,7 +199,8 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
 	e.await(t, "held", "completed")
 	settled := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.MessageCount == live.MessageCount+2
+		return !s.Meta.Busy && s.Meta.MessageCount == live.MessageCount+2 &&
+			e.s.SessionRefreshIdle(live.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	check(settled, proto.PhaseLive, "8")
 
@@ -185,7 +210,10 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	appendNativeFixture(t, path, `{"type":"message"`)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")
-	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy }).Meta
+	// The failed proof retries once; no verified history will be published.
+	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && contextRefreshReplies(t, e, 2)
+	}).Meta
 	require.That(t, idle.MessageCount == settled.MessageCount)
 	tabs = sessionContextTabs(t, e, idle, "secondary_list", "Recorded context estimates")
 	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
@@ -196,7 +224,8 @@ func TestPluginSessionRoutedPiWire(t *testing.T) {
 	const prompt = "indexed Pi prompt"
 	m := e.warmPi(t, "first", prompt)
 	live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Stats.ContextTokens != nil
+		return !s.Meta.Busy && s.Meta.Stats.ContextTokens != nil &&
+			e.s.SessionRefreshIdle(m.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	tabs := sessionContextTabs(t, e, live, prompt)
 	blocks := tabs[0].Blocks

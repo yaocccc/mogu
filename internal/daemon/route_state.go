@@ -4,18 +4,19 @@ import (
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
 func (r *routeState) inFlight() bool {
-	return r.stopping || r.compact != nil || r.sending != nil || len(r.turns) > 0
+	return r.stopping || r.withdrawal != nil || r.compact != nil || r.openingCommands || r.sending != nil || len(r.turns) > 0
 }
-func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
-func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || r.terminalDebt != nil }
-func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
+func (r *routeState) hasWork() bool { return r.inFlight() || len(r.queue) > 0 }
+func (r *routeState) hasDebt() bool { return r.acceptedDebt != nil || r.terminalDebt != nil }
+func (r *routeState) awaitingReceipt() bool {
+	return r.sending != nil || r.acceptedDebt != nil || r.withdrawal != nil
+}
 func (r *routeState) bindingClosing() bool {
 	return r.closing != nil || r.piClosing != nil || r.cleanupFenced
 }
@@ -33,10 +34,14 @@ func (h *handle) routeAdmissionBusy() bool {
 // when more steers join it. A terminal run stays in turns until idle is proven.
 func (r *routeState) piSteerTarget() string {
 	ops := r.turns[""]
-	if len(ops) == 0 || r.settle != nil || r.stopping || r.bindingClosing() {
-		return ""
+	if !r.stopping && !r.bindingClosing() {
+		for _, op := range ops {
+			if !r.endedOperation(op.ID) {
+				return op.ID
+			}
+		}
 	}
-	return ops[0].ID
+	return ""
 }
 
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
@@ -44,18 +49,9 @@ func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	if r.writer != nil && r.writer.Source().Key.Kind == "pi" && r.piSteerTarget() == "" {
 		return false
 	}
-	return !r.stopping && !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	return r.withdrawal == nil && !r.stopping && !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
 }
 
-func (h *handle) routeCapabilities(i driver.Instance) driver.Capabilities {
-	caps := i.Capabilities
-	// Pi can retain a follow-up after abort. Only the primary Pi alias
-	// can withdraw it with clear_queue and reconcile the queued receipt.
-	if h.usesController() && i.Kind == "pi" {
-		caps.FollowUp = false
-	}
-	return caps
-}
 func (h *handle) routePresentation() (string, []string) {
 	r := &h.routes
 	if h.logicalID == "" {
@@ -80,7 +76,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || h.usesController() && h.availability != "available" {
+	if r.compact != nil || r.openingCommands || r.withdrawal != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || h.usesController() && !h.ownerAvailable() {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
@@ -120,7 +116,7 @@ func (h *handle) routePresentation() (string, []string) {
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {
 		if i, e := h.s.backends.Writer(source); e == nil {
-			caps := h.routeCapabilities(i)
+			caps := i.Capabilities
 			if caps.Steer {
 				intents = append(intents, "steer")
 			}
@@ -141,7 +137,28 @@ type presentationKey struct {
 type presentationCache struct {
 	key                   presentationKey
 	ready, loading, cwdOK bool
+	applied               bool
 	reads                 uint64
+}
+
+func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blocked, applied bool) {
+	ok = validExecutionCWD(k.cwd)
+	blocked = s.index.CheckDelivery(s.ctx, k.id) != nil
+	if requireProof && !blocked {
+		member, err := s.index.CurrentMember(s.ctx, k.id)
+		applied = err == nil && s.index.SelectionApplied(s.ctx, k.id, member.Key)
+	}
+	return
+}
+
+// A cold open already runs outside the actor. Deliver its initial actions
+// with the first revision, not in the middle of a windowed transcript read.
+func (h *handle) primePresentation() {
+	r := &h.routes
+	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
+	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireAppliedSelection)
+	r.deliveryChecked, r.deliveryBlocked = true, blocked
+	r.presentation = presentationCache{key: k, ready: true, cwdOK: ok, applied: applied, reads: 1}
 }
 
 func (h *handle) presentationEvidence() *presentationCache {
@@ -157,10 +174,13 @@ func (h *handle) presentationEvidence() *presentationCache {
 		r.deliveryChecked = true
 		c.loading = true
 		c.reads++
+		requireProof := h.creation == nil && h.ownerCapabilities().RequireAppliedSelection
 		h.ops.Go(func() {
-			ok := validExecutionCWD(k.cwd)
-			blocked := h.s.index.CheckDelivery(h.s.ctx, k.id) != nil
+			ok, blocked, applied := h.s.readPresentation(k, requireProof)
 			h.post(func() {
+				if c.key == k && r.deliveryChecked {
+					c.applied = applied
+				}
 				h.loadedEvidence(k, ok, blocked)
 				h.publish()
 			})
@@ -185,6 +205,12 @@ func (h *handle) loadedEvidence(k presentationKey, ok, blocked bool) {
 func (h *handle) invalidateDelivery() {
 	h.routes.deliveryChecked = false
 	h.routes.presentation.ready = false
+}
+
+// Private drafts have a verified writer, but no published member yet.
+// The subscription projection restricts those actions to the creator.
+func (h *handle) ownerAvailable() bool {
+	return h.availability == "available" || h.creation != nil && h.routes.writer != nil && h.phase == proto.PhaseLive
 }
 
 func (h *handle) presentationWriterAvailable() bool {

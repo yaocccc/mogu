@@ -108,7 +108,6 @@ type Server struct {
 	savedUsage   []usageItem      // startup only, consumed by initUsage
 	pluginUsage  pluginUsageState // last committed preferences and directory, under reloadMu
 	accounts     *usageFeed[view.Account]
-	fast         *fastMode
 	dashboard    *dashboardFeed
 	plugins      pluginBridge
 	pairing      *pairing   // paired devices and the host-opened pairing window
@@ -193,7 +192,7 @@ func New(cfg Config) (*Server, error) {
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
 	s.startIndexedTitles()
-	s.fast = newFastMode(s)
+	s.watchSpeeds()
 	s.restorePluginUsage()
 	s.initPlugins()
 	s.applySettings(cfg.HandoffBytes, cfg.autoHandoff)
@@ -699,7 +698,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodSessionsLive:
 		s.mu.Lock()
-		p.reply(f.ID, s.liveForLocked(), nil)
+		p.reply(f.ID, s.liveForLocked(p), nil)
 		s.mu.Unlock()
 		return
 	case proto.MethodClientEnableFeatures:
@@ -752,22 +751,13 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	case proto.MethodDashboardUnsubscribe:
 		s.dashboard.unsubscribe(p, f.ID)
 		return
-	case proto.MethodFastGet:
-		s.fast.reply(p, f.ID)
-		return
-	case proto.MethodFastSet:
-		if s.cfg.AgentDir == "" {
-			err = logicalUnavailable("no_pi_instance")
-			break
-		}
-		var v proto.FastSetParams
+	case proto.MethodSpeedList:
+		result = s.speeds()
+	case proto.MethodSpeedSet:
+		var v proto.SpeedSetParams
 		if err = decode(f.Params, &v); err == nil {
-			if !slices.Contains(codexFastLevels, v.Level) {
-				err = problem(proto.CodeBadRequest, "unknown Codex mode")
-			} else {
-				s.fast.set(p, f.ID, v.Level)
-				return
-			}
+			s.setSpeed(p, f.ID, v)
+			return
 		}
 	case proto.MethodSessionNew:
 		v, ok := requestParams[proto.SessionNewParams](p, f)
@@ -783,12 +773,13 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		if !ok {
 			return
 		}
-		lookup := s.index.Operation
+		var op catalog.Operation
 		if f.Method == proto.MethodOperationsAcknowledge {
-			lookup = s.acknowledge
+			op, err = s.acknowledge(p, v.OperationID)
+		} else {
+			op, err = s.index.Operation(p.ctx, v.OperationID)
 		}
-		op, e := lookup(p.ctx, v.OperationID)
-		result, err = statusOf(op), routeError(e)
+		result, err = statusOf(op), routeError(err)
 	default:
 		if err = s.dispatchSession(p, f); err == nil {
 			return
@@ -883,8 +874,14 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	}
 	call.gone = gone
 	if h != nil && h.deliver(p, call.ID, len(call.Params), gone, func() {
+		if checkTail {
+			if err := h.checkActionTarget(call.ref.Target); err != nil {
+				p.reply(call.ID, nil, err)
+				return
+			}
+		}
 		switch {
-		case routed, call.Method == proto.MethodSessionCompact && h.usesController():
+		case routed, h.usesController() && (call.Method == proto.MethodSessionCompact || call.Method == proto.MethodSessionCommands || call.Method == proto.MethodSessionDequeue):
 			h.routeRequest(p, call)
 		case call.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.

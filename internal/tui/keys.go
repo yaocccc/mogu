@@ -71,7 +71,11 @@ func (m *Model) helpText() string {
 		width = max(width, ansi.StringWidth(label))
 	}
 	scope := ""
+	a := m.cur.actions()
 	for _, k := range keymap {
+		if k.action == "app.session.fork" && !a.Fork {
+			continue
+		}
 		if name := m.say(k.scope); name != scope {
 			scope = name
 			add("", fmt.Sprintf(m.tr("[%s]", "【%s】"), scope))
@@ -87,7 +91,9 @@ func (m *Model) helpText() string {
 	}
 	add("", m.tr("[Slash commands]", "【斜杠命令】"))
 	for _, c := range m.builtinCommands() {
-		add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
+		if c, ok := c.listing(a); ok {
+			add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
+		}
 	}
 	var b strings.Builder
 	for i, row := range entries {
@@ -306,10 +312,14 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case match("mogu.session.pending") && m.pendingAction(t) != "":
 		return m.runPendingAction(t)
 	case match("app.message.dequeue") && t.ready && t.session != "":
-		if t.hasQueuedNext() || t.meta().File == "" {
+		if t.hasQueuedNext() {
 			return m.cancelNext(t)
 		}
-		return m.call(request{method: proto.MethodSessionDequeue, session: t.session}, proto.SessionRef{Session: t.session})
+		if !t.actions().Dequeue {
+			return nil
+		}
+		return m.call(request{method: proto.MethodSessionDequeue, session: t.session, tab: t.id, version: t.owner.dequeue},
+			proto.SessionRef{Session: t.session, Target: t.actionTarget()})
 	case match("app.model.cycleForward"):
 		return m.cycleRoute(t, 1)
 	case match("app.model.cycleBackward"):
@@ -461,7 +471,6 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	if cmd, ok := m.slash(text); ok {
 		// A recovery command can populate the editor with its own images.
 		if t.editor.Value() == "" {
@@ -514,6 +523,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 			return m.warn(m.tr("Requested input intent unavailable · draft kept", "当前不支持此输入意图 · 草稿已保留"))
 		}
 	}
+	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	t.sending = true
 	t.echo = &echo{text: text, draft: draft, from: -1, images: images}
 	t.setDraft("")

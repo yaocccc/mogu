@@ -23,6 +23,7 @@ type snapshotCache struct {
 	pathIDs  map[string]bool
 	messages map[string]cachedMessage
 	context  *driver.ContextBreakdown
+	explicit bool // a unique leafId in a complete entries response, not a display fallback
 	gap      bool // a readable prefix, not the full native history
 	replayOK bool // the entire path fits the context budget, including any prefix
 }
@@ -36,15 +37,36 @@ type cachedMessage struct {
 	measured   bool
 }
 
+// Preserve the last value for display, but never trust a repeated cursor.
+type snapshotLeaf struct {
+	raw      json.RawMessage
+	repeated bool
+}
+
+func (l *snapshotLeaf) UnmarshalJSON(raw []byte) error {
+	l.repeated = l.raw != nil
+	return l.raw.UnmarshalJSON(raw)
+}
+
+// ExplicitLeaf returns the selection from the last loaded entries response.
+// Callers must also check freshness: metadata-only updates retain history.
+func (s *State) ExplicitLeaf() string {
+	c := s.entriesCache
+	if c == nil || !c.explicit || c.id != s.ID || c.file != s.File || c.leaf != s.leaf {
+		return ""
+	}
+	return c.leaf
+}
+
 func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 	digest := sha256.Sum256(raw) // Includes leafId, metadata and every entry body.
 	if c := s.entriesCache; c != nil && c.digest == digest && c.id == s.ID && c.file == s.File {
 		return c, nil
 	}
 	var v struct {
-		Entries    *[]entry        `json:"entries"`
-		LeafID     json.RawMessage `json:"leafId"`
-		Incomplete bool            `json:"moguIncomplete"`
+		Entries    *[]entry     `json:"entries"`
+		LeafID     snapshotLeaf `json:"leafId"`
+		Incomplete bool         `json:"moguIncomplete"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
@@ -56,8 +78,8 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 	}
 	entries := *v.Entries
 	var leaf string
-	if len(v.LeafID) != 0 {
-		if err := json.Unmarshal(v.LeafID, &leaf); err != nil {
+	if len(v.LeafID.raw) != 0 {
+		if err := json.Unmarshal(v.LeafID.raw, &leaf); err != nil {
 			return nil, err
 		}
 	}
@@ -86,7 +108,7 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 			last, selected = e.ID, selected || e.ID == leaf
 		}
 	}
-	if len(v.LeafID) == 0 {
+	if len(v.LeafID.raw) == 0 {
 		leaf = last
 	}
 	c, err := s.snapshotFromEntries(entries, leaf, true)
@@ -96,6 +118,7 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 		if v.Incomplete {
 			c.disableReplay()
 		}
+		c.explicit = selected && !v.LeafID.repeated && !v.Incomplete
 		c.id, c.gap, c.digest = owner, v.Incomplete, digest
 	}
 	return c, err

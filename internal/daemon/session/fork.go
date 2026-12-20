@@ -92,7 +92,7 @@ func sameForkMessage(a, b message) bool {
 func forkMessageKey(m message) string {
 	// LoadEntries can enrich a persisted tool result with live UI details.
 	// Those details are not evidence that the persisted history changed.
-	if m.Role == "toolResult" {
+	if m.topLevelResult() {
 		m.Details = nil
 	}
 	return keyOf(m)
@@ -160,6 +160,7 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 	type entry struct {
 		ID, Type, Timestamp, Summary string
 		ParentID                     *string
+		ParentToolCallID             string
 		Message                      message
 		raw                          json.RawMessage
 	}
@@ -172,6 +173,7 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 		if _, dup := entries[e.ID]; e.ID == "" || e.Type == "session" || dup {
 			return out, errors.New("invalid fork snapshot entry")
 		}
+		e.Message.inheritOwner(e.ParentToolCallID)
 		e.raw = r
 		entries[e.ID] = e
 	}
@@ -192,14 +194,14 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 	slices.Reverse(branch)
 	out.branchIDs, out.snapshotLeaf = seen, data.LeafID
 	index := slices.Index(branch, selected)
-	if index < 0 || entries[selected].Type != "message" || entries[selected].Message.Role != "user" {
+	if index < 0 || entries[selected].Type != "message" || !entries[selected].Message.topLevelUser() {
 		return out, errors.New("selected user message is no longer on the active branch")
 	}
 	out.Text, out.Timestamp = userText(entries[selected].Message.Content), entries[selected].Timestamp
 	end := len(branch)
 	for i, id := range branch {
 		e := entries[id]
-		if e.Type == "message" && e.Message.Role == "user" {
+		if e.Type == "message" && e.Message.topLevelUser() {
 			if i <= index {
 				out.Turn++
 			} else {
@@ -225,7 +227,9 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 		case "branch_summary":
 			out.history = append(out.history, record{id: id, summary: "Branch summary\n" + e.Summary})
 		}
-		if i <= index || e.Type != "message" {
+		// Child messages remain in the native prefix and checkpoint history,
+		// but cannot supply a reply or resolve a parent's pending tool.
+		if i <= index || e.Type != "message" || e.Message.ParentToolCallID != "" {
 			continue
 		}
 		switch m := e.Message; m.Role {

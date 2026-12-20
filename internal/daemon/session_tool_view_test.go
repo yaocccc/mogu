@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -61,8 +62,14 @@ func TestToolViewWorkerRecordingBudget(t *testing.T) {
 			require.Thatf(t, got == objective, "objective: got %d bytes, want %d", len(got), len(objective))
 		}
 	}
+	read(false) // A recording descriptor in history alone is not an action.
+	h.phase, h.client, h.source, h.availability = proto.PhaseLive, &rpc.Client{}, "instance", "available"
+	h.state.Items = h.snapshot.Items
+	read(false) // A writer without an occurrence grant cannot expose it either.
+	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 	read(true)
 	direct := h.logicalID
+	h.phase, h.client = proto.PhaseCold, nil
 	controllerToolReader(t, h, "pi")
 	read(false)
 	h.logicalOnly, h.logicalID, h.coldMember = false, direct, catalog.Member{}

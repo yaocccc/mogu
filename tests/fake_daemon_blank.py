@@ -91,7 +91,7 @@ for line in sys.stdin:
                                                     'provider': MODEL['provider'], 'model': MODEL['id'], 'stopReason': 'stop', 'timestamp': 2}})
         emit({'type': 'message_end', 'message': reply['message']})
         emit({'type': 'agent_settled'})
-        data = {'disposition': 'handled'}
+        data = {'disposition': 'started'}
     elif typ in ('abort', 'clear_queue'):
         data = {'steering': [], 'followUp': []} if typ == 'clear_queue' else {}
     else:

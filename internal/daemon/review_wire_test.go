@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,7 +114,23 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	before, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: row.LogicalID})
-	w.forkFails(proto.CodeUnavailable, "unsupported_fork", o.Session.Session, "p1")
+	// The instances have duplicate native IDs. A declared fork must stay
+	// in the selected root and expose only a logical handle for the child.
+	child := w.forked(o.Session.Session, "p1")
+	require.That(t, child.File == "" && child.ParentFile == "" && child.LogicalID != "" &&
+		child.LogicalID != row.LogicalID && child.ParentLogicalID == row.LogicalID && child.Turn == 1, child)
+	children := func(source string) []string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(filepath.Dir(source), "*.jsonl"))
+		require.NoError(t, err)
+		return slices.DeleteFunc(paths, func(path string) bool { return path == source })
+	}
+	require.That(t, len(children(files[0])) == 0, "fork wrote to the first instance")
+	paths := children(files[1])
+	require.That(t, len(paths) == 1, paths)
+	head, _ := readFork(t, paths[0])
+	require.That(t, head.ID == child.NativeID && head.ParentSession == files[1] &&
+		head.Fork.SourceID == o.Session.NativeID && head.Fork.UserEntryID == "p1", head, child)
 	p := proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "second root"}
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])

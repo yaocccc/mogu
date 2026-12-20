@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -16,10 +17,28 @@ func (s *Server) recoverCreates(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The current intent format stores a reservation, not a durable native
-	// response. Preserve ownership uncertainty; let unrelated directories
-	// publish even if the crashed process never reported the allocated ID.
+	// Recovery never allocates a writer, and discovery cannot supply a
+	// missing create response. A saved turn may precede its stream and ACK.
 	for _, i := range pending {
+		if i.Received != nil {
+			instance, _ := s.backends.Lookup(i.Instance)
+			if store, ok := instance.Driver.(driver.DraftStore); ok {
+				m, ready, err := store.InspectDraft(ctx, *i.Received, i.CWD)
+				if err == nil && m.Key == *i.Received {
+					if ready {
+						_, err = s.index.CommitCreate(ctx, i.OperationID, i.Instance, m)
+					} else {
+						_, err = s.bindDraftTail(ctx, i.OperationID, i.Instance, m)
+					}
+					if err == nil {
+						continue
+					}
+					if !errors.Is(err, catalog.ErrConflict) && !errors.Is(err, catalog.ErrOwnership) && !errors.Is(err, catalog.ErrUnresolved) {
+						return err
+					}
+				}
+			}
+		}
 		if err := s.index.MarkCreateUnknown(ctx, i.OperationID); err != nil {
 			return err
 		}
@@ -97,6 +116,7 @@ func (h *handle) adoptDraft(p *peer) {
 	next.creator = p
 	h.s.mu.Lock()
 	h.creation = &next
+	h.s.broadcastLiveLocked()
 	h.s.mu.Unlock()
 	if _, subscribed := h.subs[p]; subscribed {
 		// The shared metadata hasn't changed, but this subscriber's view has.
@@ -117,11 +137,11 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 	if d.Stage == "bound" {
 		return true, s.openLogical(p, req, d.Logical)
 	}
-	if d.Stage != "creating" {
-		// The receipt remains queryable. There is no verified native handle to return.
+	h := s.recoveryHandle(d.ID)
+	if d.Stage != "creating" && (d.Stage != "create_unknown" || h == nil) {
+		// A durable receipt without a verified actor isn't an open handle.
 		return true, logicalUnavailable(d.Stage)
 	}
-	h := s.recoveryHandle(d.ID)
 	type draftResult struct {
 		info      proto.SessionInfo
 		err       error
@@ -135,17 +155,22 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 			ready <- draftResult{published: true}
 			return
 		}
-		if c.op != v.CreationID || h.phase != proto.PhaseLive || h.client == nil {
+		if c.op != v.CreationID || h.routes.bindingClosing() || h.retired {
 			ready <- draftResult{err: logicalUnavailable("identity_pending")}
 			return
 		}
-		if _, _, e := c.reader.CreatedMetadata(p.ctx, c.rel, h.state.ID, c.cwd, h.selected); e != nil {
-			ready <- draftResult{err: logicalUnavailable("unverified_identity")}
+		reconnect := c.creator.ctx.Err() != nil && c.creator.device == p.device
+		switch {
+		case d.Stage == "creating" && h.phase == proto.PhaseLive:
+			if _, e := h.draftMetadata(p.ctx); e != nil {
+				ready <- draftResult{err: logicalUnavailable("unverified_identity")}
+				return
+			}
+		case d.Stage != "create_unknown" || (p != c.creator && !reconnect) || !h.canReclaimStoppedDraft(p.ctx):
+			ready <- draftResult{err: logicalUnavailable("identity_pending")}
 			return
 		}
-		if c.creator.ctx.Err() != nil && c.creator.device == p.device {
-			// Reconnect with the original request may adopt its still-live draft.
-			// Never evict an active creator or write to the native process here.
+		if reconnect {
 			h.adoptDraft(p)
 		}
 		h.touch()
@@ -174,7 +199,24 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 	return true, logicalUnavailable("identity_pending")
 }
 
-func (s *Server) acknowledge(ctx context.Context, id string) (catalog.Operation, error) {
+// Reclaim only the right to address the pending receipt. This never opens
+// a writer or promotes a create; acknowledgement must prove the tail anew.
+func (h *handle) canReclaimStoppedDraft(ctx context.Context) bool {
+	c, r := h.creation, &h.routes
+	if h.phase != proto.PhaseCold || h.client != nil || r.writer != nil || r.hasDebt() || r.transition.Load() ||
+		!r.unresolved() || c.handoff || c.store == nil || c.key.ID == "" {
+		return false
+	}
+	i, err := h.s.index.DraftReceipt(ctx, h.logicalID)
+	if err != nil || i.OperationID != c.op || i.Received == nil || *i.Received != c.key {
+		return false
+	}
+	m, _, err := c.store.InspectDraft(ctx, c.key, c.cwd)
+	return err == nil && m.Key == c.key
+}
+
+func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
+	ctx := p.ctx
 	op, err := s.index.Operation(ctx, id)
 	if err != nil {
 		return op, err
@@ -186,19 +228,59 @@ func (s *Server) acknowledge(ctx context.Context, id string) (catalog.Operation,
 		return catalog.Operation{}, err
 	}
 	defer release()
+
+	// A concurrent acknowledgement may have won the reservation. A replay
+	// is a read, not another queue change or reconciliation trigger.
+	current, err := s.index.Operation(ctx, id)
+	if err != nil || current.State == "acknowledged" {
+		return current, err
+	}
+	// Unsent operations can still move to a different actor via Redirect.
+	if current.LogicalID != op.LogicalID || current.State == "registered" || current.State == "queued" {
+		return catalog.Operation{}, catalog.ErrConflict
+	}
+	if h := s.recoveryHandle(op.LogicalID); h != nil {
+		// Adoption and publication run on this actor. Keep the permission
+		// check and the durable transition in the same job, even on disconnect.
+		var ack catalog.Operation
+		err, ok := askActor(context.Background(), h, func() error {
+			if h.retired || h.logicalID != op.LogicalID || s.lookupHandle(h.id) != h || s.recoveryHandle(op.LogicalID) != h {
+				return logicalUnavailable("binding_changed")
+			}
+			if c := h.creation; c != nil && !c.handoff && c.creator != p {
+				return logicalUnavailable("identity_pending")
+			}
+			var err error
+			ack, err = s.index.AcknowledgeOperation(ctx, id)
+			if err != nil {
+				return err
+			}
+			h.routes.paused = len(h.routes.queue) > 0
+			h.notifyOperation(ack)
+			if ack.Kind == "submit" && h.creation != nil && h.phase == proto.PhaseCold {
+				h.finishPrivateDraft()
+			}
+			h.reconcilePiTail()
+			h.publish()
+			return nil
+		})
+		if !ok {
+			return catalog.Operation{}, logicalUnavailable("writer_closed")
+		}
+		return ack, err
+	}
 	op, err = s.index.AcknowledgeOperation(ctx, id)
 	if err != nil {
 		return catalog.Operation{}, err
 	}
-	if h := s.recoveryHandle(op.LogicalID); h != nil {
-		h.post(func() {
-			h.routes.paused = len(h.routes.queue) > 0
-			h.notifyOperation(op)
-			h.reconcilePiTail()
-			h.publish()
-		})
-	} else if ms, e := s.index.Members(ctx, op.LogicalID); e == nil && len(ms) != 0 {
-		s.reconcileOpen(ctx, op.LogicalID, "", nil)
+	if op.Kind == "submit" {
+		if i, err := s.index.DraftReceipt(ctx, op.LogicalID); err == nil && i.Received != nil {
+			m := driver.Metadata{Key: *i.Received, CWD: i.CWD}
+			if _, err := s.bindDraftTail(ctx, i.OperationID, i.Instance, m); err == nil {
+				s.changed()
+			}
+		}
 	}
+	s.reconcileOpen(ctx, op.LogicalID, "", nil)
 	return op, nil
 }

@@ -30,9 +30,19 @@ watch(
   { immediate: true },
 )
 
-const fast = computed(() => nativeSpeedRow(props.tab) ?? fastRow(selected.value, daemon.fast))
 const routes = computed(() => preview.value?.routes ?? [])
 const selected = computed(() => selectedModelRoute(props.tab))
+const fast = computed(() => {
+  const route = selected.value
+  if (!route?.sharedSpeed) return nativeSpeedRow(props.tab, route)
+  const m = meta.value
+  const owner = routes.value.find(r => r.routeId === m?.activeRoute)?.backendId ?? m?.source
+  // A live owner may not have confirmed the desired level yet.
+  const value = m?.phase === 'live' && owner === route.backendId
+    ? m.speed
+    : daemon.speeds.get(route.backendId)?.level
+  return fastRow(route, value)
+})
 const next = computed(() => nextRoute(props.tab))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)

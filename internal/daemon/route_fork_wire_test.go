@@ -137,7 +137,9 @@ func routedPiForkSource(t *testing.T) (edgeFixture, string, uint64, string) {
 	h := e.newEdgeSession(e.pi, "source").Session
 	v := e.w.snapshot(h).Meta.SelectionVersion
 	e.submitCompleted(t, h, e.pi, "first", "first question", v)
-	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
+	})[0]
 	return e, h, v, first
 }
 

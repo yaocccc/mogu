@@ -25,6 +25,7 @@ func forkFixture(t *testing.T, right bool, lang i18n.Language) (*Model, *fakeDae
 		_ = json.Unmarshal(f.Params, &ref)
 		s := snapshot(ref.Session)
 		s.Meta.Busy, s.Meta.Status = false, proto.StatusIdle
+		s.Meta.Actions.Fork = true
 		s.Items = []view.Item{
 			{ID: "u1/0", Role: "user", Text: "first question"},
 			{ID: "a1", Role: "assistant", Text: "first answer"},

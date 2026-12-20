@@ -85,21 +85,28 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
 		}
+		ms, e := s.index.Members(p.ctx, v.LogicalID)
+		if e != nil {
+			err = e
+			break
+		}
+		if len(ms) == 0 {
+			if _, err = s.index.Get(p.ctx, v.LogicalID); err == nil {
+				err = logicalUnavailable("identity_pending")
+			}
+			break
+		}
 		if editFile {
 			if v.rename && strings.TrimSpace(v.Name) == "" {
 				err = problem(proto.CodeBadRequest, "empty session name")
 				break
 			}
 			var row catalog.Logical
-			var ms []catalog.Member
 			if row, err = s.index.Get(p.ctx, v.LogicalID); err != nil {
 				break
 			}
 			if archived && !row.Hidden {
 				err = logicalUnavailable("delete_changed")
-				break
-			}
-			if ms, err = s.index.Members(p.ctx, row.ID); err != nil {
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" {
@@ -108,12 +115,11 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			}
 			if len(ms) == 1 && ms[0].Key.Kind == "pi" {
 				if file := s.primaryPiPath(ms[0]); file != "" && !row.Hidden {
-					// A logical delete is never a forced file-only mutation.
-					v.File, v.LogicalID, v.Force = file, row.ID, false
+					v.File, v.LogicalID = file, row.ID
 					s.mutate(p, f.ID, v)
 					return
 				}
-				err = s.mutateLogicalPi(p.ctx, row, ms[0], v.rename, v.Name)
+				err = s.mutateLogicalPi(p.ctx, row, ms[0], v.rename, v.Name, nil)
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete {
@@ -131,7 +137,7 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = s.index.Hide(p.ctx, v.LogicalID, f.Method == proto.MethodSessionsHide)
 		}
 		if err == nil {
-			s.refreshLogicalName(p.ctx, v.LogicalID)
+			s.publishLogicalEdit(v.LogicalID, f.Method)
 			s.changed()
 		}
 	}
@@ -178,25 +184,45 @@ func (s *Server) logicalHandleLocked(id, file string) *handle {
 	return s.files[file]
 }
 
-func (s *Server) refreshLogicalName(ctx context.Context, id string) {
-	row, err := s.index.Get(ctx, id)
-	if err != nil {
-		return
+// Once committed, publication belongs to the daemon. Keep the open
+// reservation until the actor has applied the visibility change, even
+// when the requesting peer disconnected before receiving its reply.
+func (s *Server) publishLogicalEdit(id, method string) {
+	var name string
+	if method == proto.MethodSessionsRename {
+		row, err := s.index.Get(s.ctx, id)
+		if err != nil {
+			return
+		}
+		name = row.Name
 	}
 	s.mu.Lock()
 	h := s.byLogical[id]
 	s.mu.Unlock()
 	if h != nil {
-		askActor(ctx, h, func() struct{} {
-			if h.usesController() && row.Name != "" {
-				h.routes.aliased.Store(true)
-				h.state.Name = row.Name
+		askActor(s.ctx, h, func() struct{} {
+			switch method {
+			case proto.MethodSessionsRename:
+				if h.usesController() && name != "" {
+					h.routes.aliased.Store(true)
+					h.state.Name = name
+				}
+			case proto.MethodSessionsHide, proto.MethodSessionsRestore:
+				h.setHidden(method == proto.MethodSessionsHide)
 			}
-			h.hidden = row.Hidden
 			h.publish()
 			return struct{}{}
 		})
 	}
+}
+
+func (h *handle) setHidden(hidden bool) {
+	// A settings check made while hidden cannot certify the restored
+	// session. Drop even an in-flight read of that state.
+	if h.hidden && !hidden && h.ownerCapabilities().RequireAppliedSelection {
+		h.invalidateDelivery()
+	}
+	h.hidden = hidden
 }
 
 // Resolve page membership in a snapshot; only then consult live/native display metadata.
@@ -509,9 +535,13 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("binding_changed")
 		}
 		if file != "" {
-			if _, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key); err != nil {
+			current, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
+			if err != nil {
 				return err
 			}
+			// The initial lookup can precede a hide or restore. Use the
+			// visibility verified under the logical open reservation.
+			row.Hidden = current.Hidden
 		}
 		if h.post(func() {
 			if h.routes.transition.Load() {
@@ -528,7 +558,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				s.byLogical[row.ID] = h
 				s.mu.Unlock()
 				h.parentID, h.source, h.availability = row.ParentID, source, availability
-				h.hidden = row.Hidden
+				h.setHidden(row.Hidden)
 				if row.SelectionVersion > h.routes.version {
 					h.setSelection(row)
 				}
@@ -569,6 +599,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 		h.state.Cwd = checked.CWD
 	} else if availability == "available" {
+		h.refreshSelectedFile()
 		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
 		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{}, h.routePreparation(ms[0].Key))
 		if err != nil {
@@ -577,8 +608,10 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			h.state.Items = span.Items
 			h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 			h.routes.stableN = len(span.Items)
+			h.routes.recordForkCursors(span)
 			h.routes.tail = span.History.Through
 			h.routeContext = span.RouteContext
+			h.state.Stats = span.Stats
 			s.contexts.restore(&h.state.Stats, ms[0].Key, span.History.Fingerprint)
 			h.state.MessageCount = span.MessageCount
 			h.state.ID = ms[0].Key.ID
@@ -606,6 +639,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
 		return logicalUnavailable("binding_changed")
 	}
+	h.primePresentation()
 	h.hidden = current.Hidden
 	if current.Name != "" {
 		h.routes.aliased.Store(true)

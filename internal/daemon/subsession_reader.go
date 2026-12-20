@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"weak"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -23,13 +24,14 @@ type childReader struct {
 // but neither can cross a Pi writer or be recovered from session history.
 type liveChildReports struct {
 	client *rpc.Client
+	writer *execution.Session
 	epoch  uint64
 	names  map[string]string
-	grants map[string]map[int]childGrant
+	grants map[string]map[int]*childGrant
 }
 
 func (r *liveChildReports) current(h *handle) bool {
-	return r.client == h.client && r.epoch == h.routes.epoch
+	return r.client == h.client && r.writer == h.routes.writer && r.epoch == h.routes.epoch
 }
 
 type childGrant struct {
@@ -58,7 +60,7 @@ type subsessionParent struct {
 }
 
 func (h *handle) subsessionParent(r *toolview.Registry, name string, details json.RawMessage) subsessionParent {
-	if len(details) == 0 || !r.HasChildren("pi", name) {
+	if len(details) == 0 || !r.HasChildren(h.itemDriver(), name) {
 		return subsessionParent{}
 	}
 	generation := weak.Make(r)
@@ -70,7 +72,7 @@ func (h *handle) subsessionParent(r *toolview.Registry, name string, details jso
 	}
 	p := subsessionParent{data: weak.Make(&details[0]), size: len(details)}
 	p.name, p.registry = name, generation
-	method, children := r.Children("pi", name, details)
+	method, children := r.Children(h.itemDriver(), name, details)
 	if method != "" {
 		p.method = method
 		for _, c := range children {
@@ -82,14 +84,17 @@ func (h *handle) subsessionParent(r *toolview.Registry, name string, details jso
 
 // Only the confirmed name can carry over to another event. Replace the
 // entire set of grants from the current payload, including on missing details.
-func (h *handle) observeChildCall(r *pirpc.ToolReport) {
+func (h *handle) observeChildCall(r *driver.ToolReport) {
+	h.observeReport(&h.childReports, r)
+}
+
+func (h *handle) observeReport(live *liveChildReports, r *driver.ToolReport) {
 	id, name := r.ToolID, r.ToolName
-	if id == "" || h.client == nil {
+	if id == "" || h.client == nil && h.routes.writer == nil {
 		return
 	}
-	live := &h.childReports
 	if !live.current(h) {
-		*live = liveChildReports{client: h.client, epoch: h.routes.epoch}
+		*live = liveChildReports{client: h.client, writer: h.routes.writer, epoch: h.routes.epoch}
 	}
 	views := h.childViews()
 	if !r.Start && name == "" {
@@ -100,19 +105,25 @@ func (h *handle) observeChildCall(r *pirpc.ToolReport) {
 	} else if r.Start || r.ToolName != "" {
 		delete(live.names, id)
 		// Bound even a stream of starts with no corresponding ends.
-		if len(live.names) < 1024 && len(id) <= 4096 && views.HasChildren("pi", name) {
+		if len(live.names) < 1024 && len(id) <= 4096 && views.HasChildren(h.itemDriver(), name) {
 			maputil.Put(&live.names, id, name)
 		}
 	}
+	previous := live.grants[id]
 	delete(live.grants, id)
 	if r.Start || name == "" {
 		return
 	}
 	parent := h.subsessionParent(views, name, r.Details)
-	var reported map[int]childGrant
+	var reported map[int]*childGrant
 	for _, t := range parent.tasks {
 		if t.Transcript != nil {
-			maputil.Put(&reported, t.Index, parent.grant(*t.Transcript))
+			value := parent.grant(*t.Transcript)
+			grant := previous[t.Index]
+			if grant == nil || *grant != value {
+				grant = &value
+			}
+			maputil.Put(&reported, t.Index, grant)
 		}
 	}
 	if len(reported) != 0 {

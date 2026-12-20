@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { getTab } from '@/stores/sessions'
+import { computed, ref, watch } from 'vue'
+import { getTab, sessionAction } from '@/stores/sessions'
 import { oneLine, truncate } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ListBox, Modal } from '@/ui'
 import { forkChoices, requestFork, type ForkChoice } from './fork'
 
 /** /fork: the session's turns, newest first; choosing one forks it into a new tab. */
-const props = defineProps<{ tabId: string; session: string }>()
+const props = defineProps<{ tabId: string; session: string; actionKey: string }>()
 const emit = defineEmits<{ close: [] }>()
 const filter = ref('')
 const list = ref<{ onKey: (e: KeyboardEvent) => boolean } | null>(null)
-const tab = computed(() => getTab(props.tabId))
+const tab = computed(() => {
+  const current = getTab(props.tabId)
+  return current && sessionAction(current, 'fork')?.key === props.actionKey ? current : undefined
+})
+watch(tab, cur => { if (!cur) emit('close') }, { immediate: true })
 const all = computed(() => forkChoices(tab.value?.snapshot?.items ?? []))
 const choices = computed(() => {
   const q = filter.value.trim().toLowerCase()

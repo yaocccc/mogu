@@ -285,10 +285,8 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	}
 	e := proto.Error{Code: proto.CodeBusy}
 	m.failed(request{method: proto.MethodSessionsDelete, session: "s", file: "/project/session.jsonl"}, nil, &e)
-	c := m.top()
-	require.Thatf(t, c != nil && c.title == "Session is running" && c.message == "Deleting stops the running task first. Force delete?", "busy delete %+v", c)
-	noHan(t, "busy delete", popupText(c)...)
-	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.top() == nil && m.toast.text == "Session busy. Wait for it to finish or stop it separately, then retry deletion.", m.toast.text)
+	noHan(t, "busy delete", m.toast.text)
 
 	m.setLanguage(i18n.Chinese)
 	e = proto.Error{Code: "internal", Message: "boom"}

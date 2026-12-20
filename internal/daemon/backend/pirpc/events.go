@@ -21,20 +21,12 @@ type Event struct {
 	ErrorMessage                                        string
 	AssistantEnded, RetryStarted                        bool
 	Outcome                                             driver.TurnOutcome
-	ToolReport                                          *ToolReport
+	ToolReport                                          *driver.ToolReport
+	ToolResultID                                        string // message_end, not a live execution report
 }
 
 // MaxToolDetails bounds the Pi tool data decoded for a projected view.
 const MaxToolDetails = 64 << 10
-
-// ToolReport identifies a top-level live occurrence, not a nested tool or a
-// persisted message. Selection of any recording reader belongs to the actor.
-type ToolReport struct {
-	ToolName   string
-	ToolID     string
-	Details    json.RawMessage
-	Start, End bool
-}
 
 // AssistantOutcome only recognizes terminal assistant messages. A tool
 // request or an unknown stop reason is not a confirmed final reply.
@@ -106,20 +98,31 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 		if header.ParentToolCallID != "" {
 			break
 		}
-		r := &ToolReport{ToolName: header.ToolName, Start: header.Type == "tool_execution_start", End: header.Type == "tool_execution_end"}
-		if live != nil {
+		r := &driver.ToolReport{ToolName: header.ToolName, Start: header.Type == "tool_execution_start", End: header.Type == "tool_execution_end"}
+		// An invalid end must still close the live call and revoke prior
+		// grants. Withhold only the report payload, not the display record.
+		if r.End {
+			if live == nil {
+				live = new(session.LiveEvent)
+				if json.Unmarshal(raw, live) != nil {
+					live.Result = nil
+				}
+			}
+			r.ToolID = live.ToolCallID
+			if result := live.Result; result != nil && !live.Aborted &&
+				(live.IsError == nil || !*live.IsError) && (result.IsError == nil || !*result.IsError) &&
+				(result.ToolCallID == "" || result.ToolCallID == r.ToolID) {
+				r.Details = result.Details
+			}
+		} else if live != nil {
 			r.ToolID, r.Details = live.ToolCallID, live.ToolDetails()
 		} else {
 			var t struct {
-				ToolCallID            string
-				PartialResult, Result struct{ Details json.RawMessage }
+				ToolCallID    string
+				PartialResult struct{ Details json.RawMessage }
 			}
-			// A malformed result still revokes grants for a decodable call ID.
 			if json.Unmarshal(raw, &t) == nil {
 				r.Details = t.PartialResult.Details
-				if r.End {
-					r.Details = t.Result.Details
-				}
 			}
 			r.ToolID = t.ToolCallID
 		}
@@ -135,14 +138,32 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 		e.RequestStats = true
 	case "message_end":
 		var m struct {
-			Message struct{ Role, StopReason, ErrorMessage string }
+			ToolCallID json.RawMessage
+			Message    struct {
+				Role, StopReason, ParentToolCallID string
+				ErrorMessage, ToolCallID           json.RawMessage
+			}
 		}
-		if json.Unmarshal(raw, &m) == nil && m.Message.Role == "assistant" {
+		if header.ParentToolCallID != "" || json.Unmarshal(raw, &m) != nil || m.Message.ParentToolCallID != "" {
+			break
+		}
+		if m.Message.Role == "toolResult" {
+			// Match WorkingState's fallback without making assistant outcomes
+			// depend on the type of a tool-only field.
+			_ = json.Unmarshal(m.Message.ToolCallID, &e.ToolResultID)
+			if e.ToolResultID == "" {
+				_ = json.Unmarshal(m.ToolCallID, &e.ToolResultID)
+			}
+		}
+		if m.Message.Role == "assistant" {
 			e.AssistantEnded = true
 			e.Outcome = AssistantOutcome(m.Message.StopReason)
 			switch m.Message.StopReason {
 			case "error":
-				e.ErrorMessage = m.Message.ErrorMessage
+				var diagnostic string
+				if json.Unmarshal(m.Message.ErrorMessage, &diagnostic) == nil && diagnostic != "" {
+					e.ErrorMessage = session.AssistantFailureText
+				}
 				fallthrough
 			case "aborted":
 				e.RunFailed = true
@@ -215,6 +236,8 @@ func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
 			if c, p, ok := protocol.Structured(ev); ok {
 				code, params = c, &p
 			}
+		} else if e.NotifyType == "error" {
+			msg = "A Pi extension reported an error."
 		}
 		level := e.NotifyType
 		if level != "warning" && level != "error" {

@@ -81,6 +81,8 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 		res = proto.OperationStatus{OperationID: p.OperationID, LogicalID: info.LogicalID, RouteID: p.RouteID, State: "completed"}
 	case f.Method == proto.MethodSessionModels:
 		res = proto.ModelsResult{Routes: []proto.ModelRoute{fixtureRoute()}}
+	case f.Method == proto.MethodSpeedList:
+		res = []proto.SpeedState{}
 	case f.Method == proto.MethodSessionsLive:
 		res = proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", LogicalID: "a", Title: "Alpha", File: "/sessions/a.jsonl"}, {Session: "b", LogicalID: "b", Title: "Beta", File: "/sessions/b.jsonl"}}}
 	case f.Method == proto.MethodProjectsList:

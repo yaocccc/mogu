@@ -13,7 +13,10 @@ func Queued(messages []string, hint string, width, maxRows int, theme config.The
 	if len(messages) == 0 {
 		return nil
 	}
-	return queuedBubble(messages, nil, hint+" · "+tr(theme, "edit", "编辑"), width, maxRows, theme)
+	if hint != "" {
+		hint += " · " + tr(theme, "edit", "编辑")
+	}
+	return queuedBubble(messages, nil, hint, width, maxRows, theme)
 }
 
 // QueueEntry keeps input text separate from its frozen route label.

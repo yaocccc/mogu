@@ -47,6 +47,7 @@ type identityGuard struct {
 	path, id, cwd string
 	disk          func() error
 	drift         atomic.Bool
+	selected      atomic.Value // last verified os.FileInfo, also readable during release
 }
 
 func (g *identityGuard) check(ctx context.Context) error { _, err := g.state(ctx); return err }
@@ -83,6 +84,24 @@ type liveBinding struct {
 	cwd      string
 	guard    *identityGuard
 	reserved bool
+}
+
+// HistorySelection pins a lower bound for edits of a watched history.
+// While a writer is present only use its authenticated observations.
+func (d *Driver) HistorySelection(k driver.NativeKey) os.FileInfo {
+	if v, ok := d.active.Load(k); ok {
+		st, _ := v.(*liveBinding).guard.selected.Load().(os.FileInfo)
+		return st
+	}
+	_, rel, err := d.locator(k)
+	if err != nil || d.check(rel, false) != nil {
+		return nil
+	}
+	st, err := os.Lstat(filepath.Join(d.root, rel))
+	if err != nil || !st.Mode().IsRegular() || !d.matches(k, rel, k.ID, st) {
+		return nil
+	}
+	return st
 }
 
 func (b *liveBinding) Close() error {
@@ -128,6 +147,9 @@ func (b *liveBinding) PluginSnapshot(ctx context.Context, pluginID string) (json
 // ConfirmIdle requires native activity evidence, independently of history.
 // The controller must serialize this point-in-time check with new dispatch.
 func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {
+	if b.speed != nil && b.speed.Busy() {
+		return false, nil
+	}
 	if err := b.check(ctx); err != nil {
 		return false, err
 	}
@@ -144,7 +166,11 @@ func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {
 	if err := b.check(ctx); err != nil {
 		return false, err
 	}
-	return true, nil
+	// A native idle report doesn't settle withdrawn approvals.
+	b.dialogs.Lock()
+	unresolved := len(b.dialogs.ambiguous) != 0
+	b.dialogs.Unlock()
+	return !unresolved && (b.speed == nil || !b.speed.Busy()), nil
 }
 
 // ReadLiveHistory authenticates (after, current native leaf] before sealing.
@@ -261,42 +287,50 @@ func (d *Driver) readOwnedBranch(q context.Context, c *rpc.Client, k driver.Nati
 		}
 		return h, nil
 	}
+	chain, err := branchDigests(q, tree.LeafID, tree.Entries)
+	if err != nil {
+		return zero, err
+	}
+	return d.readHistory(q, k, driver.Span{After: after, Through: tree.LeafID}, chain)
+}
+
+func branchDigests(q context.Context, leaf string, records []json.RawMessage) (map[string][sha256.Size]byte, error) {
 	type entry struct {
 		raw    json.RawMessage
 		parent string
 	}
-	entries := make(map[string]entry, len(tree.Entries))
-	for _, raw := range tree.Entries {
+	entries := make(map[string]entry, len(records))
+	for _, raw := range records {
 		if err := q.Err(); err != nil {
-			return zero, err
+			return nil, err
 		}
 		var e struct{ ID, ParentID string }
 		if json.Unmarshal(raw, &e) != nil || e.ID == "" {
-			return zero, driver.ErrHistory
+			return nil, driver.ErrHistory
 		}
 		if _, dup := entries[e.ID]; dup {
-			return zero, driver.ErrHistory
+			return nil, driver.ErrHistory
 		}
 		entries[e.ID] = entry{raw, e.ParentID}
 	}
 	chain := map[string][sha256.Size]byte{}
-	for id := tree.LeafID; id != ""; {
+	for id := leaf; id != ""; {
 		if err := q.Err(); err != nil {
-			return zero, err
+			return nil, err
 		}
 		e, ok := entries[id]
 		if !ok {
-			return zero, driver.ErrHistory
+			return nil, driver.ErrHistory
 		}
 		delete(entries, id) // cycles fail the same proof as a missing parent
 		sum, err := entryDigest(e.raw)
 		if err != nil {
-			return zero, err
+			return nil, err
 		}
 		chain[id] = sum
 		id = e.parent
 	}
-	return d.readHistory(q, k, driver.Span{After: after, Through: tree.LeafID}, chain)
+	return chain, nil
 }
 
 // RPC and JSONL need not serialize object members in the same order. Compare

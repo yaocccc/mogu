@@ -46,11 +46,48 @@ func TestPiSettledEvidence(t *testing.T) {
 	}
 }
 
+func TestPiTerminalEvidenceIndependentOfDisplay(t *testing.T) {
+	const failed = `{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}`
+	const completed = `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":"done"}}`
+	const badDisplay = `"assistantMessageEvent":{"contentIndex":"invalid"}`
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   driver.TurnOutcome
+	}{
+		{"error", []string{`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"private"},` + badDisplay + `}`}, driver.TurnFailed},
+		{"aborted", []string{`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"},` + badDisplay + `}`}, driver.TurnInterrupted},
+		{"no retry", []string{failed, completed}, driver.TurnFailed},
+		{"invalid diagnostic", []string{`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":{"message":"private"}}}`}, driver.TurnFailed},
+		{"child", []string{completed, `{"type":"message_end","message":{"parentToolCallId":"p","role":"assistant","stopReason":"error"},` + badDisplay + `}`}, driver.TurnCompleted},
+		{"nested update", []string{`{"type":"message_update","assistantMessageEvent":{"type":"error","error":{"role":"assistant","stopReason":"error"}}}`, completed}, driver.TurnCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var run runEvents
+			run.translate([]byte(`{"type":"agent_start"}`))
+			for _, frame := range tc.frames {
+				ev, _ := run.translate([]byte(frame))
+				require.That(t, ev.Kind != driver.TurnEnded && ev.Text != "private", ev)
+			}
+			ev, ok := run.translate([]byte(`{"type":"agent_settled"}`))
+			failed := tc.want != driver.TurnCompleted
+			require.That(t, ok && ev.Kind == driver.TurnEnded && ev.Outcome == tc.want &&
+				ev.State != nil && ev.State.Failed == failed && (ev.Text == "turn_failed") == failed, ev)
+		})
+	}
+}
+
 func TestPiAssistantText(t *testing.T) {
 	msg := []byte(`{"message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"toolCall","text":"args"},{"type":"text","text":"answer"}]}}`)
 	got := AssistantText(msg)
 	require.That(t, got == "answer", got)
 	require.That(t, AssistantText([]byte(`{"message":{"role":"toolResult","content":"secret"}}`)) == "", "tool output emitted")
+	for _, child := range []string{
+		`{"parentToolCallId":"p","message":{"role":"assistant","content":"child"}}`,
+		`{"message":{"role":"assistant","parentToolCallId":"p","content":"child"}}`,
+	} {
+		require.That(t, AssistantText([]byte(child)) == "", "child output emitted")
+	}
 }
 
 func TestLargeFrameIsNotTerminalEvidence(t *testing.T) {

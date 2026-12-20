@@ -257,7 +257,7 @@ func (h *handle) metaVisibility(p *peer) metaVisibility {
 func (h *handle) projectMeta(m proto.SessionMeta, v metaVisibility) proto.SessionMeta {
 	if v == readOnlyDraft {
 		// Missing intents alone would still let the client default to next.
-		m.ReadOnly, m.Intents = true, nil
+		m.ReadOnly, m.Intents, m.Actions = true, nil, proto.SessionActions{}
 	}
 	return m
 }
@@ -370,7 +370,11 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		// Rolling a live stream replaces most of its rows at once. The
 		// initial page count would force a reset on every trim even when
 		// the entire replacement fits the subscriber's byte budget.
-		if len(a.Items) > max(maxHistoryItems, len(h.routes.stream.rows)) {
+		limit := max(maxHistoryItems, len(h.routes.stream.rows))
+		if f := h.routes.live.frame; f != nil {
+			limit = max(limit, len(f.Items))
+		}
+		if len(a.Items) > limit {
 			return false
 		}
 		for i := range a.Items {

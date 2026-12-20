@@ -10,7 +10,6 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -84,7 +83,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		if b.key.Kind == "pi" && r.writer != nil {
 			b.partial = b.partial || r.unkeyedStarted || len(r.turns[""]) > 0 ||
 				r.sending != nil && r.sending.op.State == "send_attempting" ||
-				r.acceptedDebt != nil && !pi.PromptHandled(r.acceptedDebt.receipt)
+				r.acceptedDebt != nil && r.acceptedDebt.receipt.Disposition != driver.Handled
 		}
 		if !b.partial && len(s.Items) == r.stableN && h.client == nil && h.wholePiRoute(b.key) {
 			b.recorded = h.routeContext.RecordedContext(b.key, r.tail)

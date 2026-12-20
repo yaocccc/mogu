@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -12,13 +13,53 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// Only verified native history contributes cursors. Stream aliases, message
+// ordinals and matching text are not evidence of a user entry.
+func (r *routeState) recordForkCursors(data session.ProjectedSpan) {
+	if len(data.ItemEntries) != len(data.Items) || data.History.Fingerprint == "" ||
+		r.tail != "" && (r.forkPrefix.Through != r.tail || data.AfterFingerprint != r.forkPrefix.Fingerprint) {
+		r.forkEntries, r.forkPrefix = nil, driver.Span{}
+		return
+	}
+	r.forkPrefix = driver.Span{Through: data.History.Through, Fingerprint: data.History.Fingerprint}
+	for i, v := range data.Items {
+		if v.Role != "user" || v.ID == "" || data.ItemEntries[i] == "" {
+			continue
+		}
+		if r.forkEntries == nil {
+			r.forkEntries = make(map[string]string)
+		}
+		if _, duplicate := r.forkEntries[v.ID]; duplicate {
+			r.forkEntries[v.ID] = ""
+			continue
+		}
+		r.forkEntries[v.ID] = data.ItemEntries[i]
+	}
+}
+
+// A short ID is only a display alias. Resolve it uniquely, then use the
+// full item's authenticated cursor, never the prefix itself, for the fork.
+func (h *handle) forkDisplayUser(entry string) (id string, stable bool) {
+	for i, item := range h.state.Items {
+		short, _, _ := strings.Cut(item.ID, "/")
+		if item.ID != entry && short != entry {
+			continue
+		}
+		if item.Role != "user" || id != "" {
+			return "", false
+		}
+		id, stable = item.ID, i < h.routes.stableN
+	}
+	return id, stable
+}
+
 // Fork the displayed native history, never the prospective model route. The
 // actor captures the source; the driver verifies the cursor in a fresh read.
 func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error {
 	r, m := &h.routes, h.coldMember
 	switch {
-	case m.Key.Kind != "codex":
-		return logicalUnavailable("unsupported_fork")
+	case h.hidden:
+		return logicalUnavailable("logical_session_required")
 	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")
 	case r.transition.Load() || r.bindingClosing() || r.compact != nil || r.sending != nil:
@@ -26,15 +67,20 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
 		return logicalUnavailable("unsupported_fork")
 	}
-	if !slices.ContainsFunc(h.state.Items, func(it session.Item) bool { return it.Role == "user" && it.ID == v.Entry }) {
+	display, stable := h.forkDisplayUser(v.Entry)
+	if display == "" {
 		return forkProblem(proto.ForkNoTurn, "the entry is not a user message of this session")
 	}
 	// Live user items can already be visible before native history catches up.
-	if h.canDisplay() && slices.ContainsFunc(r.stream.rows, func(e driver.Event) bool { return e.Kind == driver.UserUpdated && e.ItemID == v.Entry }) {
+	if !stable || h.canDisplay() && slices.ContainsFunc(r.stream.rows, func(e driver.Event) bool { return e.Kind == driver.UserUpdated && e.ItemID == display }) {
 		return forkProblem(proto.ForkBusyTurn, "that turn is still running")
 	}
+	entry := r.forkEntries[display]
+	if entry == "" || r.forkPrefix.Through == "" {
+		return forkProblem(proto.ForkChanged, "the source history changed")
+	}
 	inst, err := h.s.backends.Writer(m.Instance)
-	if err != nil || inst.Kind != m.Key.Kind || h.s.blockedRouteWriter(m.Instance, m.Key) {
+	if err != nil || !inst.Capabilities.Fork || inst.Kind != m.Key.Kind || h.s.blockedRouteWriter(m.Instance, m.Key) {
 		return logicalUnavailable("unsupported_fork")
 	}
 	var f driver.Forker
@@ -51,9 +97,32 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		}
 	}
 	s, parent := h.s, h.logicalID
-	req := driver.ForkRequest{Key: m.Key, CWD: h.state.Cwd, Entry: v.Entry}
+	writer, epoch, prefix := r.writer, r.epoch, r.forkPrefix
+	req := driver.ForkRequest{Key: m.Key, CWD: h.state.Cwd, Entry: entry, Displayed: prefix, Name: session.DisplayName(h.state)}
+	req.Validate = func(ctx context.Context, latest bool) error {
+		if !s.visibleForkSource(ctx, parent, m) || s.index.CheckTail(ctx, parent) != nil || s.blockedRouteWriter(m.Instance, m.Key) {
+			return driver.ErrHistory
+		}
+		err, ok := askActor(ctx, h, func() error {
+			current, stable := h.forkDisplayUser(v.Entry)
+			if h.retired || h.hidden || h.logicalID != parent || h.coldMember != m || h.source != m.Instance ||
+				r.writer != writer || r.epoch != epoch || !stable || current != display || r.forkEntries[display] != entry ||
+				r.bindingClosing() || r.transition.Load() || r.releasing != nil || r.hasDebt() || r.unresolved() ||
+				r.compact != nil || r.nativeMutationPending || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
+				return driver.ErrHistory
+			}
+			if latest && (h.routeAdmissionBusy() || r.forkPrefix != prefix) {
+				return driver.ErrForkBusyTurn
+			}
+			return nil
+		})
+		if !ok {
+			return driver.ErrClosed
+		}
+		return err
+	}
 	h.goWithTimeout(s.ctx, forkTimeout, func(ctx context.Context) {
-		if !s.singleForkMember(ctx, parent, m) || !validExecutionCWD(req.CWD) {
+		if !s.visibleForkSource(ctx, parent, m) || !validExecutionCWD(req.CWD) {
 			p.reply(id, nil, forkProblem(proto.ForkChanged, "the source history changed"))
 			return
 		}
@@ -80,6 +149,13 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		p.reply(id, nil, nativeForkError(err))
 	})
 	return nil
+}
+
+// A fork creates an independently visible child. Check the catalog as well
+// as the actor: a hide may have committed before its update was published.
+func (s *Server) visibleForkSource(ctx context.Context, id string, want catalog.Member) bool {
+	row, err := s.index.Get(ctx, id)
+	return err == nil && !row.Hidden && s.singleForkMember(ctx, id, want)
 }
 
 func (s *Server) singleForkMember(ctx context.Context, id string, want catalog.Member) bool {
@@ -110,7 +186,7 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Memb
 	if err != nil || row.ID != child.ID || row.ParentID != parent {
 		return none, false
 	}
-	return proto.SessionForked{LogicalID: row.ID, ParentLogicalID: row.ParentID, NativeID: m.Key.ID, Name: row.Name, Cwd: row.CWD, Turn: result.Turn}, true
+	return proto.SessionForked{LogicalID: row.ID, ParentLogicalID: row.ParentID, NativeID: m.Key.ID, Name: cmp.Or(result.Name, row.Name), Cwd: row.CWD, Turn: result.Turn}, true
 }
 
 func nativeForkError(err error) error {

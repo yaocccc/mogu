@@ -221,6 +221,9 @@ func (h *Thread) Project(span driver.Span) (session.ProjectedSpan, error) {
 		return bad()
 	}
 	p := session.ProjectedSpan{History: driver.History{Fingerprint: h.root}, MessageCount: b - a}
+	if a > 0 {
+		p.AfterFingerprint = h.rows[a-1].fingerprint
+	}
 	if b > 0 {
 		last := h.rows[b-1]
 		p.History.Through, p.History.Fingerprint, p.History.Compacted = last.record.ID, last.fingerprint, last.compacted

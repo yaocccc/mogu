@@ -10,6 +10,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -54,17 +55,21 @@ func Prompt(text string, images []view.Image, intent string) Command {
 	return c
 }
 
-func PromptStarted(raw json.RawMessage) bool {
-	return Disposition(raw) == "started"
-}
-func PromptHandled(raw json.RawMessage) bool { return Disposition(raw) == "handled" }
-func Disposition(raw json.RawMessage) string {
-	var ack struct{ Disposition string }
-	if json.Unmarshal(raw, &ack) != nil {
-		return ""
+// PromptReceipt decodes a correlated success. An unknown disposition
+// cannot establish acceptance or authorize a retry.
+func PromptReceipt(raw json.RawMessage, id string) driver.Receipt {
+	var ack struct {
+		Disposition rpc.ReplyScalar[driver.Disposition]
 	}
-	return ack.Disposition
+	if json.Unmarshal(raw, &ack) == nil {
+		switch disposition := ack.Disposition.Value; disposition {
+		case driver.Started, driver.Queued, driver.Handled:
+			return driver.Receipt{State: driver.Accepted, Disposition: disposition, AckID: id}
+		}
+	}
+	return driver.Receipt{State: driver.Unknown, AckID: id}
 }
+
 func Abort() Command   { return simple("abort") }
 func Dequeue() Command { return simple("clear_queue") }
 func Compact(instructions string) Command {

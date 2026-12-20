@@ -417,7 +417,7 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 func checkStartupRead(t *testing.T, method string) {
 	t.Helper()
 	switch method {
-	case proto.MethodSessionsLive, proto.MethodProjectsList, proto.MethodFastGet,
+	case proto.MethodSessionsLive, proto.MethodProjectsList, proto.MethodSpeedList,
 		proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSGit, proto.MethodModelsPreview:
 	default:
 		t.Fatalf("unexpected startup request %s", method)

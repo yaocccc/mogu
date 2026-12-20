@@ -50,7 +50,7 @@ function show(id: string, display: ToolDisplay | undefined, summary = false, too
     hasResult: true, toolSummary: summary,
     ...(summary ? {} : { text: '<script>raw output</script>', arguments: { secret: 'original' }, details: { other: 42 } }),
   }
-  const snap = markRaw(snapshot('s', 3, [item], { bindingEpoch: 5 }))
+  const snap = markRaw(snapshot('s', 3, [item], { bindingEpoch: 5, actions: { workerTranscript: true } }))
   sessions.tabs = [{ id: 't', phase: 'ready', session: 's', snapshot: snap } as Tab]
   sessions.activeId = 't'
   const tab = activeTab.value!
@@ -262,7 +262,7 @@ describe('resolved tool displays', () => {
       ...item, display: undefined, arguments: { question: 'native question' }, text: 'native output',
       details: name === 'worker' ? { kind: 'worker-ui', tasks: [{ title: 'native task', status: 'completed' }] } : undefined,
     }
-    tab.snapshot = markRaw(snapshot('s', 4, [updated], { bindingEpoch: 5 }))
+    tab.snapshot = markRaw(snapshot('s', 4, [updated], { bindingEpoch: 5, actions: { workerTranscript: true } }))
     await flush()
     expect(pane.text()).not.toContain('custom view')
     expect(pane.get('[data-testid="tool-detail-output"]').text()).toBe('native output')
@@ -854,7 +854,7 @@ describe('resolved tool displays', () => {
     expect(card.text()).toContain('Body 1')
     expect(ui.inspector).toHaveLength(0)
     const next = { ...item, display: display([2, 1]) }
-    tab.snapshot = markRaw(snapshot('s', 4, [next], { bindingEpoch: 5 }))
+    tab.snapshot = markRaw(snapshot('s', 4, [next], { bindingEpoch: 5, actions: { workerTranscript: true } }))
     await card.setProps({ item: next })
     expect(card.text()).toContain('Body 1')
     expect(card.text()).not.toContain('Body 2')
@@ -1093,7 +1093,7 @@ describe('resolved tool displays', () => {
 
     // The final tool result may arrive after the recording has stopped.
     call.mockResolvedValueOnce(named('Task', [], metadata('Final')))
-    tab.snapshot = markRaw(snapshot('s', 4, [{ ...item, toolSummary: true }], { bindingEpoch: 5 }))
+    tab.snapshot = markRaw(snapshot('s', 4, [{ ...item, toolSummary: true }], { bindingEpoch: 5, actions: { workerTranscript: true } }))
     await vi.advanceTimersByTimeAsync(1000)
     expect(call.mock.calls).toEqual([viewRead(item.id), childRead, viewRead(item.id)])
     expect(pane.get('[data-recording]').text()).toBe(formatted)
@@ -1159,13 +1159,13 @@ describe('resolved tool displays', () => {
     expect(pane.get('[data-recording]').text()).toBe('hello')
     const log = pane.get('[data-recording]').element
     expect(pane.find('summary').exists()).toBe(false)
-    tab.snapshot = markRaw(snapshot('s', 4, [{ ...item }], { bindingEpoch: 5 }))
+    tab.snapshot = markRaw(snapshot('s', 4, [{ ...item }], { bindingEpoch: 5, actions: { workerTranscript: true } }))
     await vi.advanceTimersByTimeAsync(500)
     expect(pane.get('[data-recording]').element).toBe(log)
     expect(pane.get('[data-testid="subsession-intro"] .font-bold').text()).toBe('Updated intro')
     expect(call.mock.calls).toEqual([viewRead('child'), childRead, viewRead('child'),
       [Methods.SessionWorkerTranscript, { session: 's', bindingEpoch: 5, id: 'child-id', revision: 4 }]])
-    tab.snapshot = markRaw(snapshot('s', 5, [{ ...item, display: undefined }], { bindingEpoch: 5 }))
+    tab.snapshot = markRaw(snapshot('s', 5, [{ ...item, display: undefined }], { bindingEpoch: 5, actions: { workerTranscript: true } }))
     await vi.advanceTimersByTimeAsync(1000)
     expect(call).toHaveBeenCalledTimes(4)
     expect(ui.inspector).toHaveLength(0)

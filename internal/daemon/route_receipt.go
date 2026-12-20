@@ -2,15 +2,17 @@ package daemon
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"errors"
 	"slices"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -76,9 +78,13 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
-func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt) {
+func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {
 	if h.routes.sending == j && h.routes.writer == w && h.routes.epoch == w.Source().Epoch {
-		h.finishRoute(j, r, "")
+		reason := ""
+		if r.State == driver.NotWritten && errors.Is(err, driver.ErrPreparation) {
+			reason = "preparation_failed"
+		}
+		h.finishRoute(j, r, reason)
 		return
 	}
 	d := h.routes.acceptedDebt
@@ -104,7 +110,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		return
 	}
 	h.routes.sending = nil
-	if r.State != driver.Accepted || pi.PromptHandled(r) {
+	handled := r.State == driver.Accepted && r.Disposition == driver.Handled
+	if r.State != driver.Accepted || handled {
+		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)
 	}
 	state := "unknown"
@@ -113,6 +121,12 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		state = "failed"
 		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
+		if r.TurnID == "" && r.Disposition == driver.Started && j.op.Intent != "next" {
+			h.routes.startedAck(j.op.ID)
+		}
+		if r.Disposition == driver.Queued && j.op.Intent != "next" {
+			maputil.Put(&h.routes.piQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
+		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
 	}
@@ -131,7 +145,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	if e != nil || state != "accepted" {
 		h.routes.paused = true
-	} else if h.usesController() && pi.PromptHandled(r) {
+	} else if handled {
 		e = h.writeTerminal(j, "completed", "", "")
 		if e == nil {
 			h.pumpRoute()
@@ -189,11 +203,19 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 		h.routes.turns[turn] = remaining
 	}
 	to := "completed"
-	if reason != "" {
+	switch reason {
+	case "":
+	case "terminal_unknown":
+		to = "accepted"
+		h.routes.paused = true
+	default:
 		to = "failed"
 	}
 	for _, o := range ops {
 		delete(h.routes.piQueued, o.ID)
+		if h.routes.startedInput == o.ID {
+			h.routes.startedInput = ""
+		}
 		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
 			h.routes.paused = true
 		}
@@ -273,6 +295,10 @@ func (h *handle) checkPiSettlement() {
 			}
 			h.clearPiSettlement()
 			if !p.queueOnly {
+				for prior := h.routes.settle; prior != nil && prior.w == nil; prior = prior.next {
+					h.routes.settle = prior.next
+					h.finishSettlement(prior)
+				}
 				h.finishTurn("", !p.failed)
 			}
 			h.pumpRoute()
@@ -283,8 +309,10 @@ func (h *handle) checkPiSettlement() {
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
+	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
 	h.routes.piQueued = nil
+	h.routes.withdrawal = nil
 	h.clearRouteSettlement()
 	if d := h.routes.acceptedDebt; d != nil && !d.waiting {
 		d.lost = true

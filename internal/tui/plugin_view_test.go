@@ -121,7 +121,7 @@ func TestPluginViewSectionsAndSelection(t *testing.T) {
 
 func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
 	m, d := modelFixture(t)
-	focusLive(t, m, d, "live")
+	focusCommands(t, m, d, "live")
 	m.setLanguage("en")
 	m.setInfo(viewInfo())
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) {

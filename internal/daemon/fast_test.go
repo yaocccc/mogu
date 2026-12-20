@@ -91,17 +91,19 @@ func savedLevel(t *testing.T, f fixture) string {
 	return v.Level
 }
 
-func (w *wire) fastState() proto.FastState {
+func (w *wire) fastState() proto.SpeedState {
 	w.t.Helper()
-	return callResult[proto.FastState](w, proto.MethodFastGet, nil)
+	states := callResult[[]proto.SpeedState](w, proto.MethodSpeedList, nil)
+	require.That(w.t, len(states) == 1 && states[0].BackendID == "pi", states)
+	return states[0]
 }
 
 func (w *wire) fastChanged(level string) {
 	w.t.Helper()
 	for {
 		for _, e := range w.events {
-			var st proto.FastState
-			if e.Event == proto.EventFastChanged && json.Unmarshal(e.Data, &st) == nil && st.Level == level {
+			var st proto.SpeedState
+			if e.Event == proto.EventSpeedChanged && json.Unmarshal(e.Data, &st) == nil && st.Level == level {
 				return
 			}
 		}
@@ -110,7 +112,7 @@ func (w *wire) fastChanged(level string) {
 }
 
 func fastIs(level string) func(proto.Snapshot) bool {
-	return func(s proto.Snapshot) bool { return s.Meta.Fast == level }
+	return func(s proto.Snapshot) bool { return s.Meta.Speed == level }
 }
 
 func (w *wire) createFastWriter() proto.SessionInfo {
@@ -126,7 +128,7 @@ func TestFastStartupDefaultAndSharedLevel(t *testing.T) {
 	f = f.restart(t)                                                                      // read at daemon start
 	a, b := f.connect(t), f.connect(t)
 	initial := b.fastState()
-	require.Thatf(t, initial.Level == "fast" && slices.Equal(initial.Levels, []string{"normal", "fast", "ultrafast"}), "startup default: %+v", initial)
+	require.Thatf(t, initial.Level == "fast" && initial.BackendID == "pi" && initial.Revision > 0, "startup default: %+v", initial)
 	i, j := a.create(), a.create()
 	for _, s := range []proto.SessionInfo{i, j} {
 		a.until(s.Session, 2*time.Second, fastIs("fast"))
@@ -134,7 +136,7 @@ func TestFastStartupDefaultAndSharedLevel(t *testing.T) {
 		calls := codexCalls(t, f, s)
 		require.Thatf(t, slices.Equal(calls, []string{"get ", "apply fast"}), "start calls: %v", calls)
 	}
-	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
+	st := callResult[proto.SpeedState](a, proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "ultrafast"})
 	require.Thatf(t, st.Level == "ultrafast" && savedLevel(t, f) == "ultrafast", "set: %+v or unexpected saved level", st)
 	b.fastChanged("ultrafast")
 	for _, s := range []proto.SessionInfo{i, j} {
@@ -143,7 +145,7 @@ func TestFastStartupDefaultAndSharedLevel(t *testing.T) {
 	// One writer saves, the other restores the level in memory only.
 	all := append(codexCalls(t, f, i), codexCalls(t, f, j)...)
 	require.Thatf(t, countCalls(all, "set ultrafast") == 1 && slices.Contains(all, "apply ultrafast"), "set/apply split: %v", all)
-	a.fails(proto.CodeBadRequest, proto.MethodFastSet, proto.FastSetParams{Level: "warp"})
+	a.fails(proto.CodeBadRequest, proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "warp"})
 	a.turn(i, "fixture")
 }
 
@@ -153,7 +155,7 @@ func TestFastChosenWithoutWriterIsSavedByNextWriter(t *testing.T) {
 	f := setupCodex(t, map[string]any{})
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil)
-	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
+	st := callResult[proto.SpeedState](a, proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"})
 	require.Thatf(t, st.Level == "fast" && savedLevel(t, f) == "", "choose: %+v or unexpected saved level", st)
 	b.fastChanged("fast")
 	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
@@ -172,10 +174,10 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 			a := f.connect(t)
 			i := a.create()
 			s := a.snapshot(i.Session)
-			require.Thatf(t, s.Meta.Fast == "" && s.Meta.Error == "", "meta: %+v", s.Meta)
+			require.Thatf(t, s.Meta.Speed == "" && s.Meta.Error == "", "meta: %+v", s.Meta)
 			a.turn(i, "fixture")
 			// No writer can save it: the level is only chosen.
-			st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
+			st := callResult[proto.SpeedState](a, proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "ultrafast"})
 			require.Thatf(t, st.Level == "ultrafast" && savedLevel(t, f) == "", "set: %+v", st)
 			want := []string{"get "}
 			if mode == "absent" {
@@ -202,7 +204,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	a := f.connect(t)
 	i := a.create()
 	s := a.snapshot(i.Session)
-	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Fast == "", "writer: %+v", s.Meta)
+	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Speed == "", "writer: %+v", s.Meta)
 	blocked := submitParams(i, "blocked")
 	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, blocked)
 	require.That(t, op.OperationID == blocked.OperationID && op.State == "failed" && op.Reason == "preparation_failed" && !promptSent(t, f, blocked.Text), op)
@@ -212,7 +214,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	require.That(t, len(models.Routes) == 2 && models.Current.ID == "fixture-model", models)
 	f.codex(t, map[string]any{"mode": "normal"})
 	op = a.turn(i, "retried")
-	require.That(t, promptSent(t, f, "retried") && a.snapshot(i.Session).Meta.Fast == "normal", "preparation not retried before the prompt")
+	require.That(t, promptSent(t, f, "retried") && a.snapshot(i.Session).Meta.Speed == "normal", "preparation not retried before the prompt")
 
 	// Direct commands require a confirmed route. Reopen the settled session
 	// with restore broken again so only fast preparation can block them.
@@ -227,7 +229,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	calls = codexCalls(t, f, proto.SessionInfo{})
 	require.That(t, countCalls(calls, "apply normal") > before, "missing restore attempt on reopen", calls)
 	s = a.snapshot(i.Session)
-	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Fast == "", "reopened writer: %+v", s.Meta)
+	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Speed == "", "reopened writer: %+v", s.Meta)
 }
 
 // A failed save does not block the writer: it runs at the chosen level and
@@ -235,7 +237,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 func TestFastFailedSaveLeavesItToNextWriter(t *testing.T) {
 	f := setupCodex(t, map[string]any{"mode": "readonly"})
 	a := f.connect(t)
-	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, nil)
+	a.call(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"}, nil)
 	calls := codexCalls(t, f, a.createFastWriter())
 	require.Thatf(t, slices.Equal(calls, []string{"get ", "set fast", "apply fast"}) && savedLevel(t, f) == "", "failed save: %v", calls)
 	f.codex(t, map[string]any{"mode": "normal"})
@@ -243,7 +245,7 @@ func TestFastFailedSaveLeavesItToNextWriter(t *testing.T) {
 	require.Thatf(t, slices.Equal(calls, []string{"get ", "set fast"}) && savedLevel(t, f) == "fast", "next writer: %v", calls)
 	// An explicit save that the capability rejects is reported, not chosen.
 	f.codex(t, map[string]any{"mode": "readonly"})
-	e := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"}), nil)
+	e := a.wait(a.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "ultrafast"}), nil)
 	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "Save Codex mode failed") && a.fastState().Level == "fast", "rejected save: %+v", e)
 }
 
@@ -252,11 +254,11 @@ func TestFastUnknownSaveNotRetried(t *testing.T) {
 	defer daemon.SetFastTimeout(300 * time.Millisecond)()
 	f := setupCodex(t, map[string]any{"hang": []string{"codex-fast.set"}})
 	a := f.connect(t)
-	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, nil)
+	a.call(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"}, nil)
 	i, j := a.createFastWriter(), a.createFastWriter()
 	all := append(codexCalls(t, f, i), codexCalls(t, f, j)...)
 	require.Thatf(t, countCalls(all, "set fast") == 1, "save repeated: %v", all)
-	e := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "normal"}), nil)
+	e := a.wait(a.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "normal"}), nil)
 	require.Thatf(t, e != nil && e.Code == proto.CodeUnknown, "unknown outcome reported as %+v", e)
 }
 
@@ -283,8 +285,8 @@ func TestFastUnknownStartupDefault(t *testing.T) {
 	f = f.restart(t)
 	a := f.connect(t)
 	st := a.fastState()
-	require.Thatf(t, st.Level == "" && len(st.Levels) == 0, "invented: %+v", st)
-	err := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}), nil)
+	require.Thatf(t, st.Level == "" && st.BackendID == "pi" && st.Revision > 0, "invented: %+v", st)
+	err := a.wait(a.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBackend && strings.Contains(err.Message, "startup default"), err)
 	i := a.create()
 	blocked := submitParams(i, "blocked")
@@ -292,7 +294,7 @@ func TestFastUnknownStartupDefault(t *testing.T) {
 	require.That(t, op.OperationID == blocked.OperationID && op.State == "failed" && op.Reason == "preparation_failed" && !promptSent(t, f, blocked.Text), op)
 	writeJSON(t, filepath.Join(f.agent, "codex-fast.json"), map[string]any{"level": "fast"})
 	a.turn(i, "fixture")
-	require.That(t, promptSent(t, f, "fixture") && a.fastState().Level == "fast" && a.snapshot(i.Session).Meta.Fast == "fast", "fixed default not adopted")
+	require.That(t, promptSent(t, f, "fixture") && a.fastState().Level == "fast" && a.snapshot(i.Session).Meta.Speed == "fast", "fixed default not adopted")
 }
 
 // session.models also reports the enabledModels subset (pi-goui default list).
@@ -325,9 +327,9 @@ func TestFastConcurrentSetsSaveOneAtATime(t *testing.T) {
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
 	a.until(i.Session, 2*time.Second, fastIs("normal"))
-	ida := a.send(proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
-	idb := b.send(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
-	var sa, sb proto.FastState
+	ida := a.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"})
+	idb := b.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "ultrafast"})
+	var sa, sb proto.SpeedState
 	ea, eb := a.wait(ida, &sa), b.wait(idb, &sb)
 	var won string
 	switch {
@@ -344,7 +346,7 @@ func TestFastConcurrentSetsSaveOneAtATime(t *testing.T) {
 	require.Thatf(t, st.Level == won, "daemon level %+v, want %s", st, won)
 	a.until(i.Session, 2*time.Second, fastIs(won))
 	// The slot is free again: a later change goes through.
-	st = callResult[proto.FastState](b, proto.MethodFastSet, proto.FastSetParams{Level: "normal"})
+	st = callResult[proto.SpeedState](b, proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "normal"})
 	require.Thatf(t, st.Level == "normal" && savedLevel(t, f) == "normal", "later set: %+v or unexpected saved level", st)
 	a.until(i.Session, 2*time.Second, fastIs("normal"))
 	f = f.restart(t)
@@ -353,12 +355,12 @@ func TestFastConcurrentSetsSaveOneAtATime(t *testing.T) {
 }
 
 // A level chosen without a writer is saved by exactly one of several writers
-// that start together; the others only restore it, and a fast.set meanwhile
+// that start together; the others only restore it, and a speed.set meanwhile
 // reports busy instead of racing the save.
 func TestFastPendingLevelSavedOnceByConcurrentWriters(t *testing.T) {
 	f := setupCodex(t, map[string]any{"slow": []string{"codex-fast.set"}, "slowSeconds": 1})
 	a, b := f.connect(t), f.connect(t)
-	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, nil) // no writer: chosen only
+	a.call(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: "pi", Level: "fast"}, nil) // no writer: chosen only
 	first, second := a.piDraft(), b.piDraft()
 	na := a.send(proto.MethodSessionNew, first)
 	nb := b.send(proto.MethodSessionNew, second)

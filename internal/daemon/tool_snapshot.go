@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"weak"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -26,21 +28,55 @@ type backgroundTool struct {
 	base    json.RawMessage
 	details json.RawMessage
 	pending bool
+	grant   bool // controller receipt also had a verified live report
 	index   int
+	usage   weak.Pointer[toolUsage] // a card may outlive its run, not retain it
 }
 
-func (h *handle) trackBackgroundTool(r *pirpc.ToolReport) {
+func (h *handle) observeToolReport(r *driver.ToolReport, project func()) {
 	if r.Start {
 		delete(h.toolUpdates, r.ToolID)
+	} else if r.ToolID != "" && (!r.End || len(r.Details) != 0) {
+		background := r.End && r.ToolName != "" && bytes.Contains(r.Details, []byte(`"background"`))
+		if !h.projectToolResult(r, background, project) {
+			// Revoke this call's grants without remembering a stale name
+			// that a later unnamed result could borrow.
+			h.observeChildCall(&driver.ToolReport{ToolID: r.ToolID, End: true})
+			return
+		}
+		if background {
+			h.trackBackgroundTool(r)
+		}
 	}
-	if !r.End || r.ToolID == "" || r.ToolName == "" || !bytes.Contains(r.Details, []byte(`"background"`)) {
-		return
+	h.observeChildCall(r)
+}
+
+func (h *handle) projectToolResult(r *driver.ToolReport, background bool, project func()) bool {
+	name := r.ToolName
+	if name == "" && h.childReports.current(h) {
+		name = h.childReports.names[r.ToolID]
 	}
+	if !background && !h.childViews().HasChildren(h.itemDriver(), name) {
+		return false
+	}
+	// A completed card ignores partials, even ones repeating its exact
+	// details. Validate the phase as well as the payload at this occurrence.
+	project()
+	return slices.ContainsFunc(h.state.Items, func(i view.Item) bool {
+		return i.Role == "tool" && i.ToolID == r.ToolID && i.ToolName == name && i.Running == !r.End &&
+			(len(r.Details) == 0 || i.HasResult && !i.Error && bytes.Equal(i.Details, r.Details))
+	})
+}
+
+func (h *handle) trackBackgroundTool(r *driver.ToolReport) {
 	var v snapshotVersion
 	if json.Unmarshal(r.Details, &v) != nil || !v.Background || v.OriginToolCallID != r.ToolID || v.BatchID == "" || v.FinishedAt != 0 {
 		return
 	}
-	maputil.Put(&h.toolUpdates, r.ToolID, &backgroundTool{name: r.ToolName, epoch: h.routes.epoch, version: v, base: r.Details})
+	u, _ := h.working.Extensions.(*toolUsage)
+	maputil.Put(&h.toolUpdates, r.ToolID, &backgroundTool{
+		name: r.ToolName, epoch: h.routes.epoch, version: v, base: r.Details, usage: weak.Make(u),
+	})
 }
 
 func (h *handle) updateBackgroundTool(s *pirpc.ToolSnapshot) {
@@ -88,8 +124,8 @@ func (h *handle) projectBackgroundTools() {
 		items[t.index].Details = t.details
 		if t.pending {
 			t.pending = false
-			h.observeChildCall(&pirpc.ToolReport{ToolID: id, ToolName: t.name, End: true, Details: t.details})
-			if u, ok := h.working.Extensions.(*toolUsage); ok {
+			h.observeChildCall(&driver.ToolReport{ToolID: id, ToolName: t.name, End: true, Details: t.details})
+			if u := t.usage.Value(); u != nil && u == h.working.Extensions {
 				u.ApplyToolDetails(t.name, id, t.details)
 			}
 		}

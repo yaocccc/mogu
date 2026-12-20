@@ -72,6 +72,7 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 	m.clearSummary(t)
 	t.deferred, t.historyFailed = nil, nil
 	t.ready = false
+	m.syncOwner(t)
 	t.subscribing = true
 	return m.call(request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id}, windowSubscription(t.session))
 }
@@ -217,16 +218,14 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 	return tea.Batch(cmd, m.reopen(t))
 }
 
-// Forget commands and presentation data tied to a previous binding.
+// Forget presentation data tied to a previous binding. syncOwner retires
+// the corresponding actions once the new snapshot and readiness are set.
 func (m *Model) resetBinding(t *tab) {
 	m.clearSummary(t)
 	m.dismissPluginPanel(t)
 	t.historyTail = nil
 	t.inlineDialog = inlineDialog{}
-	t.commands = nil
-	t.commandsLoaded, t.commandsLoading = false, false
 	t.assistantStats = nil
-	t.forking = false // a reply for the previous session is dropped
 }
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
@@ -235,7 +234,8 @@ func (m *Model) resetView(t *tab) {
 	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
-	t.offset, t.follow, t.dirty, t.phase = 0, true, true, ""
+	m.syncOwner(t)
+	t.offset, t.follow, t.dirty = 0, true, true
 }
 
 // Follow only the submitting tab. Keep its editor, attachments and receipts,
@@ -254,10 +254,14 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 	*t = tab{
 		id: t.id, order: t.order, cachedID: t.cachedID, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
 		editor: t.editor, images: t.images, pasting: t.pasting, pasteGen: t.pasteGen,
+		owner: t.owner, forkVersion: t.forkVersion,
 		localRoute: t.localRoute, localThinking: t.localThinking,
 		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
 		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
 	}
+	// Keep callback generations monotonic if a refusal returns this same
+	// tab to the original handle with the original wire target.
+	m.syncOwner(t)
 	m.saveTab(t, 0)
 	m.syncInspector()
 	return tea.Batch(m.reopen(t), m.refreshLater())
@@ -416,13 +420,13 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 	return m.warn(m.tr("This session is not saved yet; it cannot be renamed", "该会话尚未保存，暂不能重命名"))
 }
 
-func (m *Model) remove(tg target, force bool) tea.Cmd {
+func (m *Model) remove(tg target) tea.Cmd {
 	if tg.archived {
 		// A concurrent restore must never turn this into a normal deletion.
 		return m.call(request{method: proto.MethodSessionsDelete, action: actArchivedEdit, logicalID: tg.logicalID},
 			proto.SessionsDeleteParams{ArchivedID: tg.logicalID, DeleteAll: tg.deleteAll})
 	}
-	params := proto.SessionsDeleteParams{File: tg.file, Force: force}
+	params := proto.SessionsDeleteParams{File: tg.file}
 	if tg.deleteAll != "" && tg.logicalID != "" {
 		params = proto.SessionsDeleteParams{LogicalID: tg.logicalID, DeleteAll: tg.deleteAll}
 		tg.file = ""
@@ -431,7 +435,7 @@ func (m *Model) remove(tg target, force bool) tea.Cmd {
 	} else if tg.file == "" {
 		return m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
 	}
-	return m.call(request{method: proto.MethodSessionsDelete, deleteAll: params.DeleteAll != "", tab: tg.tabID, logicalID: tg.logicalID, file: tg.file, session: tg.session, force: force}, params)
+	return m.call(request{method: proto.MethodSessionsDelete, deleteAll: params.DeleteAll != "", tab: tg.tabID, logicalID: tg.logicalID, file: tg.file, session: tg.session}, params)
 }
 
 func (m *Model) askRename(tg target) tea.Cmd {
@@ -486,7 +490,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 			if gen != m.generation {
 				return nil
 			}
-			return m.remove(tg, false)
+			return m.remove(tg)
 		})
 		return nil
 	}
@@ -494,7 +498,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 		return m.askArchive(tg)
 	}
 	if tg.file == "" && !(tg.logicalID != "" && tg.nativeDelete) {
-		return m.remove(tg, false)
+		return m.remove(tg)
 	}
 	title := cmp.Or(tg.title, baseName(tg.file))
 	gen := m.generation
@@ -502,7 +506,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 		if gen != m.generation {
 			return nil
 		}
-		return m.remove(tg, false)
+		return m.remove(tg)
 	})
 	return nil
 }
@@ -519,6 +523,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
 		t.localRoute, t.localThinking, t.switchOp = "", "", ""
 		t.snapshot = proto.Snapshot{}
+		m.syncOwner(t)
 		t.dirty = true
 		return m.warn(m.tr("The session was closed · the unsent draft is kept", "会话已关闭 · 未发送的草稿已保留"))
 	}

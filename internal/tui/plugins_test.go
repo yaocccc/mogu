@@ -121,7 +121,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
 		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Source: "prompt"}}}, nil
 	})
-	tb := focusLive(t, m, d, "a")
+	tb := focusCommands(t, m, d, "a")
 	info := proto.DaemonInfo{PluginCommands: []string{"code.review", "code.help"}}
 	m.setInfo(info)
 	items := m.slashItems(tb, "help")

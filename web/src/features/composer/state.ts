@@ -1,14 +1,14 @@
 import { reactive, watch } from 'vue'
 import { once } from '@/lib/once'
-import { Methods, type Command } from '@/protocol/types'
-import { call, connection, onReset } from '@/stores/connection'
-import { getTab, sessions, tabMeta, type Tab } from '@/stores/sessions'
+import type { Command } from '@/protocol/types'
+import { connection, onReset } from '@/stores/connection'
+import { discoverCommands, getTab, sessionAction, sessions, tabMeta, type Tab } from '@/stores/sessions'
 import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
-import { bindingKey, historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed } from '@/stores/routes'
+import { historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed } from '@/stores/routes'
 import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
-import { isOnline, type FastRow } from './models'
+import type { FastRow } from './models'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 
@@ -18,7 +18,7 @@ export const composer = reactive({
   panelTab: '',
   /** Image attachments per tab id (kept until a send succeeds). */
   attachments: {} as Record<string, Attachment[]>,
-  /** session.commands per session handle (running sessions only). */
+  /** Only the current live owner's explicit discovery result. */
   commands: {} as Record<string, Command[]>,
   previews,
 })
@@ -48,9 +48,8 @@ export function selectedModelRoute(tab: Tab | null) {
   return catalog.routes?.find(r => r.routeId === id) ?? (!tab.session && !tab.logicalId ? initialRoute(catalog, tab) : undefined)
 }
 
-export function nativeSpeedRow(tab: Tab | null): FastRow | null {
-  const route = selectedModelRoute(tab)
-  if (!tab || !route?.speeds?.length) return null
+export function nativeSpeedRow(tab: Tab | null, route = selectedModelRoute(tab)): FastRow | null {
+  if (!tab || route?.sharedSpeed || !route?.speeds?.length) return null
   const levels = ['auto', ...nativeSpeeds.filter(l => route.speeds?.includes(l))]
   return {
     value: preferredSpeed(route) ?? 'auto',
@@ -75,20 +74,22 @@ export function closePanel(): void {
   composer.panelTab = ''
 }
 
-/** loadCommands fetches session.commands once per running session; never for a cold one. */
+export function ownerCommands(tab: Tab | null): Command[] {
+  const key = sessionAction(tab, 'commands')?.key
+  return key ? composer.commands[key] ?? [] : []
+}
+
 export async function loadCommands(tab: Tab | null): Promise<void> {
-  const handle = tab?.session
-  const epoch = bindingKey(tab)
-  if (!tab || !handle || !isOnline(tab, tabMeta(tab)?.phase) || composer.commands[handle] || loading.has('c:' + epoch)) return
-  loading.add('c:' + epoch)
-  const gen = connection.generation
+  const grant = sessionAction(tab, 'commands')
+  if (!tab || !grant || composer.commands[grant.key] || loading.has(grant.key)) return
+  loading.add(grant.key)
   try {
-    const v = await call(Methods.SessionCommands, { session: handle })
-    if (gen === connection.generation && bindingKey(tab) === epoch) composer.commands[handle] = v?.commands ?? []
+    const list = await discoverCommands(tab)
+    if (list && sessionAction(tab, 'commands')?.key === grant.key) composer.commands[grant.key] = list
   } catch {
-    // An older Pi, or the session went away: no Pi commands in completion.
+    // Discovery is optional; do not probe other methods or replay on reconnect.
   } finally {
-    loading.delete('c:' + epoch)
+    loading.delete(grant.key)
   }
 }
 
@@ -98,8 +99,8 @@ export const installComposerState = once(() => {
     composer.commands = {}
     composer.panelTab = ''
   }
-  watch(() => sessions.tabs.map(t => [t.session, t.snapshot?.meta.bindingEpoch] as const), (list, old) => {
-    for (const [session, epoch] of list) if (old?.some(([s,e]) => s === session && e !== epoch)) delete composer.commands[session]
+  watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key), keys => {
+    for (const key of Object.keys(composer.commands)) if (!keys.includes(key)) delete composer.commands[key]
   }, { flush: 'sync' })
   watch(() => connection.generation, drop)
 

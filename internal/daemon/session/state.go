@@ -19,6 +19,17 @@ import (
 
 type content = native.Block
 
+// Keep valid native diagnostics in the message key, never in public items.
+// A malformed optional field must not discard the rest of a message or branch.
+type diagnosticBody string
+
+func (d *diagnosticBody) UnmarshalJSON(raw []byte) error {
+	var text string
+	_ = json.Unmarshal(raw, &text)
+	*d = diagnosticBody(text)
+	return nil
+}
+
 type message struct {
 	Role                     string          `json:"role"`
 	CustomType               string          `json:"customType,omitempty"`
@@ -27,9 +38,10 @@ type message struct {
 	partial                  bool
 	Timestamp                json.RawMessage `json:"timestamp"`
 	ToolCallID               string          `json:"toolCallId"`
+	ParentToolCallID         string          `json:"parentToolCallId,omitempty"`
 	ToolName                 string          `json:"toolName"`
 	IsError                  *bool           `json:"isError,omitempty"`
-	ErrorMessage             string          `json:"errorMessage"`
+	ErrorMessage             diagnosticBody  `json:"errorMessage"`
 	StopReason               string          `json:"stopReason"`
 	Command, Output, Summary string
 	ExitCode                 *int  `json:"exitCode"`
@@ -58,12 +70,31 @@ type entry struct {
 	Summary, Name string
 	CustomType    string
 	Data          json.RawMessage
+	// Tool ownership is independent of the native parentId branch link.
+	ParentToolCallID string `json:"parentToolCallId,omitempty"`
 	// Optional preview metadata stays raw so invalid metadata cannot prevent
 	// otherwise readable history from being rendered.
 	Provider      json.RawMessage `json:"provider,omitempty"`
 	ModelID       json.RawMessage `json:"modelId,omitempty"`
 	ThinkingLevel json.RawMessage `json:"thinkingLevel,omitempty"`
 	Usage         json.RawMessage `json:"usage,omitempty"`
+}
+
+// inheritOwner reports whether the envelope changed the decoded message key.
+func (m *message) inheritOwner(owner string) bool {
+	if owner == "" || m.ParentToolCallID != "" {
+		return false
+	}
+	m.ParentToolCallID = owner
+	return true
+}
+
+func (m message) topLevelUser() bool {
+	return m.Role == "user" && m.ParentToolCallID == ""
+}
+
+func (m message) topLevelResult() bool {
+	return m.Role == "toolResult" && m.ParentToolCallID == ""
 }
 
 func keyOf(m message) string { return m.key(m.contentBlocks()) }
@@ -305,7 +336,7 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 		}
 		for _, records := range [][]record{s.records, s.live} {
 			for _, r := range records {
-				if r.msg.Role == "toolResult" && len(r.msg.Details) > 0 {
+				if r.msg.topLevelResult() && len(r.msg.Details) > 0 {
 					priorDetails[r.msg.ToolCallID] = r.msg.Details
 				}
 			}
@@ -342,7 +373,12 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 		case "message":
 			cached := parsed.messages[e.ID]
 			m, k := cached.message, cached.key
-			if m.Role == "toolResult" {
+			// The cache keys only the inner message. An envelope-only owner
+			// must not reuse an untagged projection or its live alias.
+			if m.inheritOwner(e.ParentToolCallID) {
+				k = keyOf(m)
+			}
+			if m.topLevelResult() {
 				delete(s.stoppedTools, m.ToolCallID)
 				maputil.Put(&persistedTools, m.ToolCallID, true)
 				if len(m.Details) == 0 && len(priorDetails[m.ToolCallID]) > 0 {
@@ -382,7 +418,7 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	s.pathIDs = maps.Clone(seen)
 	var remaining []record
 	for _, r := range s.live {
-		if r.msg.Role == "toolResult" && persistedTools[r.msg.ToolCallID] {
+		if r.msg.topLevelResult() && persistedTools[r.msg.ToolCallID] {
 			delete(s.aliases, r.key)
 		}
 		if s.aliases[r.key] == "" {
@@ -603,6 +639,10 @@ func (s *State) applyBatch(count int, recordAt func(int) ActorRecord, working *W
 		if working != nil {
 			working.apply(e, now)
 		}
+		// Check the envelope before coalescing bare assistant deltas.
+		if e.ParentToolCallID != "" && (e.Type == "message_start" || e.Type == "message_update" || e.Type == "message_end") {
+			continue
+		}
 		if tail != nil && (e.Type != "tool_execution_update" || e.ParentToolCallID != "" || e.ToolCallID != tail.ToolID) {
 			tail = nil
 		}
@@ -666,6 +706,7 @@ func (s *eventBatch) applyEvent(e event) {
 		if len(e.Message) > 0 && string(e.Message) != "null" {
 			var m message
 			if json.Unmarshal(e.Message, &m) == nil && (m.Role != "" || e.Type == "message_update") {
+				m.partial = m.Role == "assistant" && e.Type != "message_end"
 				s.upsert(m, e.Type == "message_end")
 				break
 			}
@@ -677,6 +718,9 @@ func (s *eventBatch) applyEvent(e event) {
 		if r, final := u.final(); final {
 			var m message
 			if json.Unmarshal(r, &m) == nil && m.Role != "" {
+				// This closes the current stream block, but a nested error
+				// does not by itself end the assistant attempt.
+				m.partial = m.Role == "assistant" && u.Type == "error"
 				s.upsert(m, true)
 			}
 			break
@@ -731,6 +775,9 @@ func (s *eventBatch) applyEvent(e event) {
 }
 
 func (s *eventBatch) upsert(m message, finished bool) {
+	if m.ParentToolCallID != "" {
+		return
+	}
 	s.streamText = nil
 	if m.Role == "toolResult" {
 		if !finished && s.stoppedTools[m.ToolCallID] {
@@ -741,7 +788,7 @@ func (s *eventBatch) upsert(m message, finished bool) {
 	k := keyOf(m)
 	for i := range s.live {
 		r := &s.live[i]
-		if r.key == k || (m.Role == "assistant" && r.id == s.active) || (m.Role == "toolResult" && r.msg.Role == "toolResult" && m.ToolCallID != "" && m.ToolCallID == r.msg.ToolCallID) {
+		if r.key == k || (m.Role == "assistant" && r.id == s.active) || (m.Role == "toolResult" && r.msg.topLevelResult() && m.ToolCallID != "" && m.ToolCallID == r.msg.ToolCallID) {
 			if m.Role == "toolResult" {
 				if !r.msg.partial && !finished {
 					return
@@ -769,7 +816,7 @@ func (s *eventBatch) upsert(m message, finished bool) {
 	}
 	for i := range s.records {
 		r := &s.records[i]
-		if r.key == k || (m.partial && m.ToolCallID != "" && r.msg.Role == "toolResult" && r.msg.ToolCallID == m.ToolCallID) {
+		if r.key == k || (m.partial && m.ToolCallID != "" && r.msg.topLevelResult() && r.msg.ToolCallID == m.ToolCallID) {
 			return
 		}
 	}

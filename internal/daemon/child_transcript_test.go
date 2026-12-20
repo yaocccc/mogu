@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -40,7 +41,7 @@ func childRegistry(t *testing.T, method string) *toolview.Registry {
 }
 
 func (h *handle) observeToolReports(name, toolID string, details json.RawMessage) {
-	h.observeChildCall(&pirpc.ToolReport{ToolName: name, ToolID: toolID, Details: details})
+	h.observeChildCall(&driver.ToolReport{ToolName: name, ToolID: toolID, Details: details})
 }
 
 func TestChildTranscriptLiveReports(t *testing.T) {
@@ -179,7 +180,6 @@ func TestChildTranscriptRevokesStaleRecording(t *testing.T) {
 			case "epoch":
 				h.routes.epoch++
 			case "reset":
-				h.s.fast = &fastMode{}
 				h.resetLive()
 			}
 			check(false)
@@ -291,7 +291,9 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	h.phase, h.state.ID = proto.PhaseLive, "native"
 	h.routes.epoch = 1
 	q.BindingEpoch = new(h.routes.epoch)
-	h.creation = &piCreation{creator: creator, reader: d, rel: "draft.jsonl", cwd: agent}
+	h.s.backends, err = driver.NewRegistry(driver.Instance{ID: "owner", Kind: "pi", Driver: d, Health: driver.Ready, Capabilities: pi.Capabilities()})
+	require.NoError(t, err)
+	h.creation = &sessionCreation{creator: creator, reader: d, rel: "draft.jsonl", cwd: agent, instance: "owner"}
 	h.file = filepath.Join(agent, "sessions", h.creation.rel)
 	require.NoError(t, os.Mkdir(filepath.Dir(h.file), 0700))
 	require.NoError(t, os.WriteFile(h.file, nil, 0600))
@@ -331,7 +333,7 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	// delayed reply nor a subsequent cache hit may bypass the inode check.
 	require.NoError(t, os.WriteFile(h.file, []byte(`{"type":`), 0600))
 	e.reading, e.shown, e.readAt = false, true, time.Now()
-	e.waiters[0]()
+	e.waiters[0].reply()
 	denied(creator, proto.CodeUnavailable, "identity_pending")
 	require.NoError(t, os.Rename(h.file, h.file+".moved"))
 	h.subsessionTranscript(creator, 6, marshal(q))
@@ -346,6 +348,7 @@ func TestChildTranscriptRechecksBinding(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			h, q := childFixture(t)
 			bindTestPiHistory(t, h)
+			h.source, h.availability = "instance", "available"
 			h.phase, h.routes.epoch = proto.PhaseLive, 1
 			q.BindingEpoch = new(h.routes.epoch)
 			item := &h.state.Items[0]
@@ -374,7 +377,7 @@ func TestChildTranscriptRechecksBinding(t *testing.T) {
 				h.routes.epoch++
 			}
 			e.reading, e.shown = false, true
-			e.waiters[0]()
+			e.waiters[0].reply()
 			var frame proto.Frame
 			require.NoError(t, json.Unmarshal((<-p.out).data, &frame))
 			require.That(t, frame.Error != nil && frame.Error.Reason == "binding_changed", frame)

@@ -27,6 +27,7 @@ func (m *nativeMillis) UnmarshalJSON(raw []byte) error {
 
 type inspectionMessage struct {
 	Role, StopReason string
+	ParentToolCallID string
 	Timestamp        nativeMillis
 	nearestUser      nativeMillis // derived from the active parent chain, never decoded
 }
@@ -53,10 +54,11 @@ func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 	// Sending needs branch topology and completion status, not message bodies,
 	// tool projections, hashes or display items. Retain only these small fields.
 	type inspectionEntry struct {
-		Type, ID  string
-		Timestamp nativeMillis
-		ParentID  *string `json:"parentId"`
-		Message   inspectionMessage
+		Type, ID         string
+		Timestamp        nativeMillis
+		ParentID         *string `json:"parentId"`
+		ParentToolCallID string
+		Message          inspectionMessage
 	}
 	index := map[string]*inspectionEntry{}
 	leaf := ""
@@ -107,14 +109,16 @@ func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 			return tail, fmt.Errorf("cycle in session parent chain at %s", leaf)
 		}
 		index[leaf] = nil // Mark visited without a second map.
-		if e.Timestamp > 0 {
-			e.Message.Timestamp = e.Timestamp
-		}
-		if tail.Role == "" && e.Type == "message" {
-			tail = e.Message
-		}
-		if !foundUser && e.Type == "message" && e.Message.Role == "user" {
-			tail.nearestUser, foundUser = e.Message.Timestamp, true
+		if e.Type == "message" && e.ParentToolCallID == "" && e.Message.ParentToolCallID == "" {
+			if e.Timestamp > 0 {
+				e.Message.Timestamp = e.Timestamp
+			}
+			if tail.Role == "" {
+				tail = e.Message
+			}
+			if !foundUser && e.Message.Role == "user" {
+				tail.nearestUser, foundUser = e.Message.Timestamp, true
+			}
 		}
 		// Validate the whole branch even after finding a terminal message.
 		leaf = ""

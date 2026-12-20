@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"crypto/sha256"
+	"context"
 	"encoding/json"
 	"errors"
 	"time"
@@ -9,7 +9,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
-	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -25,14 +24,8 @@ func (h *handle) sendPiRoute(j *routeInput) {
 			h.routeNotWritten(j, "writer_unavailable")
 			return
 		}
-		h.fastReady(true, func(e error) {
-			if e != nil {
-				h.routeNotWritten(j, "preparation_failed")
-				return
-			}
-			h.checkRouteModel(j, "", func() {
-				h.refreshPiRoute(j, piRefreshAttempts, time.Now().Add(piRefreshRetryWindow))
-			})
+		h.checkRouteModel(j, "", func() {
+			h.refreshPiRoute(j, piRefreshAttempts, time.Now().Add(piRefreshRetryWindow))
 		})
 	})
 }
@@ -137,7 +130,7 @@ func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline
 		return
 	}
 	if j.member.Key.ID != "" {
-		if err := h.s.index.FencePiSettings(h.s.ctx, h.logicalID, j.member.Key); err != nil {
+		if err := h.s.index.FenceSettings(h.s.ctx, h.logicalID, j.member.Key); err != nil {
 			h.routeNotWritten(j, "binding_changed")
 			return
 		}
@@ -167,19 +160,29 @@ func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline
 }
 
 func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
+	h.prepareSpeed(j, func(release func()) {
+		if h.confirmPiRoute(j, seq, appliedSettings) {
+			h.piRoutePrompt(j, pirpc.Prompt(j.v.Text, j.v.Images, j.v.Intent), release)
+		} else {
+			release()
+		}
+	})
+}
+
+func (h *handle) confirmPiRoute(j *routeInput, seq uint64, appliedSettings bool) bool {
 	if !h.piRouteStillValid(j) {
-		return
+		return false
 	}
 	needsIdle := appliedSettings || j.v.Intent == "next"
 	obs := h.routes.piObservation
 	if h.phase != proto.PhaseLive || obs.seq < seq || (needsIdle && obs.seq != h.routes.lastVerified) || !obs.matchesRoute(j) || h.state.Thinking != obs.thinking {
 		h.routeNotWritten(j, "settings_unconfirmed")
-		return
+		return false
 	}
 	if j.member.Key.ID != "" && (j.v.LocalRoute || h.routes.version == j.op.Version) {
-		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, obs.thinking, h.routes.version); e != nil {
+		if _, e := h.s.index.ConfirmSettings(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, obs.thinking, h.routes.version); e != nil {
 			h.routeNotWritten(j, "settings_unconfirmed")
-			return
+			return false
 		}
 	}
 	// The asynchronous model check can race with a new run or dialog too.
@@ -189,32 +192,30 @@ func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
 		} else {
 			h.requeuePiRoute(j, "writer_busy")
 		}
-		return
+		return false
 	}
-	if !h.attemptRoute(j) {
-		return
-	}
-	h.piRoutePrompt(j, pirpc.Prompt(j.v.Text, j.v.Images, j.v.Intent))
+	return h.attemptRoute(j)
 }
-func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
+
+func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command, release func()) {
 	if j.op.Intent == "next" {
 		h.clearPiSettlement() // an earlier run cannot certify this write
 	}
 	c, settled := h.client, h.settled
-	h.writePi(2*time.Minute, cmd.Write, func(raw json.RawMessage, e error) {
+	h.writePi(2*time.Minute, func(ctx context.Context, client *rpc.Client, written chan<- struct{}) (json.RawMessage, error) {
+		raw, _, err := cmd.WriteNotified(ctx, client, func() {
+			release()
+			close(written)
+		})
+		return raw, err
+	}, func(raw json.RawMessage, e error) {
 		r := driver.Receipt{}
 		var rejected *rpc.ResponseError
 		current := c == h.client && h.routes.piClosing == nil
 		if current {
 			if e == nil {
-				r.State = driver.Accepted
-				if j.op.Intent != "next" && pirpc.Disposition(raw) == "queued" {
-					maputil.Put(&h.routes.piQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
-				}
-				if pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy {
-					h.dropNotice(j.op.ID)
-				}
-				if pirpc.PromptStarted(raw) && h.settled == settled {
+				r = pirpc.PromptReceipt(raw, "")
+				if r.Disposition == driver.Started && h.settled == settled {
 					h.pendingRun = true
 				}
 			} else if errors.As(e, &rejected) {
@@ -222,10 +223,6 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 			}
 		}
 		h.finishRoute(j, r, "")
-		if current && e == nil && h.settled == settled && pirpc.PromptHandled(raw) && (len(h.routes.turns[""]) > 0 || h.routes.acceptedDebt != nil) && h.routes.piSettlement == nil {
-			h.routes.piSettlement = &piSettlement{client: c}
-			h.checkPiSettlement()
-		}
 		if h.settled > settled {
 			h.checkPiSettlement()
 		}

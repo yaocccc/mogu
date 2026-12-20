@@ -94,6 +94,13 @@ describe('RECENTS threads', () => {
     const l = [live('h1', '', 'working', { cwd: '/p/' }), live('h2', '/f', 'working'), live('h3', '', 'idle', { cwd: '/other' })]
     expect(unsavedLive(l, '/p').map((x) => x.session)).toEqual(['h1'])
   })
+
+  it('keeps a reserved logical ID unsaved until the live session has an owner', () => {
+    const draft = live('draft', '', 'working', { logicalId: 'reserved', nativeId: 'allocated' })
+    const saved = live('saved', '', 'idle', { logicalId: 'published', source: 'other', availability: 'available' })
+    const native = live('native', '', 'waiting', { logicalId: 'owned', nativeDelete: true })
+    expect(unsavedLive([draft, saved, native], '/p')).toEqual([draft])
+  })
 })
 
 describe('projects', () => {
@@ -425,7 +432,7 @@ it.each(['cancel', 'confirm', 'noId', 'other', 'reconnect'])('logical delete ref
   const { closeLayer, ui } = await import('@/stores/ui')
   const { connection } = await import('@/stores/connection')
   const before = env.daemonStore.daemon.historyVersion
-  const done = deleteSession({ logicalId: action === 'noId' ? undefined : 'logical-A', file: '/history', title: 'A' }, false)
+  const done = deleteSession({ logicalId: action === 'noId' ? undefined : 'logical-A', file: '/history', title: 'A' })
   const req = env.sock().request(Methods.SessionsDelete)!
   expect(req.params).toEqual({ file: '/history' })
   env.sock().push({ id: req.id, error: { code: 'unavailable', reason: action === 'other' ? 'unverified_identity' : 'logical_session_required', message: 'refused' } })
@@ -1094,7 +1101,7 @@ it('keeps the logical draft through archive and restore; permanent deletion clea
   picker.unmount()
 
   env.sessions.closeSession(reopened.id)
-  const deleting = deleteSession({...target, nativeDelete:true}, false)
+  const deleting = deleteSession({...target, nativeDelete:true})
   await env.reply(Methods.SessionsDelete, {})
   await deleting
   const fresh = env.sessions.openSession(target)!
@@ -1103,28 +1110,20 @@ it('keeps the logical draft through archive and restore; permanent deletion clea
   expect(attachmentsOf(fresh.id)).toEqual([])
 })
 
-it.each(['','/p/file'])('offers force after busy only for a file address (%s)', async file => {
+it.each(['', '/p/file'])('busy deletion never offers a retry or stops the session (%s)', async file => {
   const env = await boot([], {})
   const { deleteSession } = await import('./actions')
   const { ui } = await import('@/stores/ui')
-  const target = {logicalId:'logical-A', file, nativeDelete:true, title:'A'}
-  const deleting = deleteSession(target,false)
+  const target = { logicalId: 'logical-A', file, nativeDelete: true, title: 'A' }
+  const deleting = deleteSession(target)
   const req = env.pending(Methods.SessionsDelete)!
-  env.sock().push({id:req.id,error:{code:'busy',message:'writer busy'}})
+  expect(req.params).toEqual(file ? { file } : { logicalId: target.logicalId })
+  env.sock().push({ id: req.id, error: { code: 'busy', message: 'writer busy' } })
   await deleting
-  if (!file) {
-    expect(ui.layers).toHaveLength(0)
-    expect(ui.toasts.at(-1)?.text).toContain('writer busy')
-    await deleteSession(target,true)
-    expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
-  } else {
-    expect(ui.layers[0].props.confirm).toBe('Force delete')
-    const forced = (ui.layers[0].props.run as () => Promise<void>)()
-    const retry = env.sock().sent.at(-1)!
-    expect(retry.params).toEqual({file,force:true})
-    env.sock().reply(retry.id!, {})
-    await forced
-  }
+  expect(ui.layers).toHaveLength(0)
+  expect(ui.toasts.at(-1)?.text).toMatch(/writer busy.*stop it separately.*retry deletion/)
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+  expect(env.sock().methods()).not.toContain(Methods.SessionClose)
 })
 
 it('reports hide_only in the current language without hiding or closing the tab', async () => {
@@ -1135,7 +1134,7 @@ it('reports hide_only in the current language without hiding or closing the tab'
   language.value = 'zh'
   const target = { logicalId: 'logical-A', file: '', nativeDelete: true, title: 'A' }
   const tab = env.sessions.openSession(target)!
-  const done = deleteSession(target, false)
+  const done = deleteSession(target)
   env.sock().push({ id: env.pending(Methods.SessionsDelete)!.id, error: { code: 'unavailable', reason: 'hide_only', message: 'refused' } })
   await done
   expect(ui.toasts.at(-1)?.text).toBe('该会话只能归档。')
@@ -1277,18 +1276,31 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('paginates recents by 20 without hiding a running session on a later page', async () => {
+  it.each([
+    ['/p/running', 'working', false, undefined],
+    ['/p/running', 'working', false, 'saved'],
+    ['', 'working', true, 'saved'],
+    ['', 'waiting', false, 'saved'],
+  ] as const)('paginates recents by 20 without hiding a running session on a later page (file=%s, %s, delete=%s, id=%s)', async (file, status, nativeDelete, logicalId) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
-    const w = mount((await import('./Sidebar.vue')).default)
-    await vi.advanceTimersByTimeAsync(200)
+    const w = await mountSidebar()
+    const { ui, closeLayer } = await import('@/stores/ui')
     const params = { cwd: '/p', indexed: true, limit: 20 }
     expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
-    env.sock().event('sessions.live', { sessions: [live('h', '/p/running', 'working', { cwd: '/p', title: 'In progress' })] })
+    const owner = { source: status === 'waiting' ? 'other' : undefined, availability: 'available', nativeDelete }
+    const running = sum(file, { ...owner, logicalId, name: status === 'waiting' ? '' : 'In progress' })
+    const idle = sum(file ? '/p/last' : '', { ...owner, logicalId: 'last', name: 'Later idle' })
+    env.sock().event('sessions.live', { sessions: [
+      live('h', file, status, { ...running, title: 'In progress' }),
+      live('other', idle.file, 'idle', { ...idle, title: 'Later idle' }),
+    ] })
     await env.reply(Methods.SessionsList, { sessions: Array.from({ length: 20 }, (_, i) => sum('/p/' + i)), next: 'more', total: 22 })
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
     expect(w.text()).toContain('In progress')
+    const history = w.get('[data-testid="history"]')
+    expect(history.text()).not.toContain('Later idle')
     const button = w.get('[data-testid="recent-load-more"]')
     expect(button.text()).toBe('Load more')
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
@@ -1300,6 +1312,20 @@ describe('Sidebar component', () => {
     await list.trigger('wheel', { deltaY: 40 })
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     await button.trigger('click')
+    const assertRunning = async () => {
+      const matches = history.findAll('li').filter(li => li.text().includes('In progress'))
+      expect(matches).toHaveLength(1)
+      expect(matches[0].get('[data-testid="session-entry"]').attributes('title')).toBe(file || running.logicalId)
+      expect(matches[0].attributes('data-state')).toBe(status)
+      const more = matches[0].find('[data-testid="history-more"]')
+      expect(more.exists()).toBe(true)
+      await more.trigger('click')
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.disabled).toBe(!file && !nativeDelete)
+      document.querySelector<HTMLButtonElement>('[data-testid="menu-rename"]')!.click()
+      expect(ui.layers[0].props.target).toMatchObject({ logicalId, file, title: 'In progress' })
+      closeLayer()
+    }
+    await assertRunning()
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
     expect(button.text()).toBe('Load more')
     const collapse = '[data-testid="recent-collapse"]'
@@ -1316,7 +1342,9 @@ describe('Sidebar component', () => {
     expect(env.sock().sent.filter(f => f.method === Methods.SessionsList && (f.params as { cursor?: string } | undefined)?.cursor)).toHaveLength(1)
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
     expect(button.attributes('disabled')).toBeDefined()
-    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running'), sum('/p/last')], total: 22 })
+    await env.reply(Methods.SessionsList, { sessions: [running, idle], total: 22 })
+    await assertRunning()
+    expect(history.text()).toContain('Later idle')
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(22)
     expect(w.find(collapse).exists()).toBe(false)
     expect(button.text()).toBe('Show less')
@@ -1332,7 +1360,7 @@ describe('Sidebar component', () => {
     await button.trigger('click')
     await button.trigger('click')
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
-    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running'), sum('/p/last')], total: 22 })
+    await env.reply(Methods.SessionsList, { sessions: [running, idle], total: 22 })
     expect(button.text()).toBe('Show less')
     w.unmount()
   })

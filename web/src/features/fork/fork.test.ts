@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MoguError } from '@/protocol/errors'
 import type { Item, SessionForked } from '@/protocol/types'
 import { messageActions, runCommand } from '@/ext'
 import { closeLayer, ui } from '@/stores/ui'
 import { install } from './index'
+import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
 import { language } from '@/lib/i18n'
@@ -12,6 +13,8 @@ import { failureText, forkChoices, forking, reasonText, requestFork, type ForkDe
 const user = (id: string, text: string): Item => ({ id, role: 'user', text })
 const reply = (id: string, text: string): Item => ({ id, role: 'assistant', text })
 
+const target = { phase: 'live' as const, selectionVersion: 3, bindingEpoch: 7 }
+
 function addTab(over: Partial<Tab> = {}, busy = false): Tab {
   const tab = {
     id: 'tab-1',
@@ -19,7 +22,7 @@ function addTab(over: Partial<Tab> = {}, busy = false): Tab {
     file: '/s/a.jsonl',
     cwd: '/p',
     phase: 'ready',
-    snapshot: { revision: 1, meta: { busy, compacting: false } as never, items: [user('e1/0', 'one'), reply('a1', 'first'), user('e2/0', 'two'), reply('a2', 'second')] },
+    snapshot: { revision: 1, meta: { session: 'S1', ...target, actions: { fork: true }, busy, compacting: false } as never, items: [user('e1/0', 'one'), reply('a1', 'first'), user('e2/0', 'two'), { ...reply('a2', 'second'), running: busy }] },
     draft: 'keep me',
     pending: '',
     sending: false,
@@ -49,10 +52,13 @@ function logicalTab() {
   return addTab({ file: '', logicalId: 'source' })
 }
 
+beforeAll(install)
 beforeEach(() => {
+  connection.state = 'open'
   sessions.tabs.splice(0)
 })
 afterEach(() => {
+  connection.state = 'idle'
   daemon.info = null
   language.value = 'en'
   for (const k of Object.keys(forking)) delete forking[k]
@@ -63,7 +69,7 @@ describe('fork', () => {
     const tab = addTab()
     const d = deps(async () => forked)
     await requestFork(tab, 'e1/0', d)
-    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0' })
+    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', target })
     expect(d.open).toHaveBeenCalledWith({ file: '/s/b.jsonl', cwd: '/p' })
     expect(d.notify).toHaveBeenCalledWith('success', 'Forked from turn 1')
     expect(sessions.tabs[0].draft).toBe('keep me')
@@ -71,7 +77,6 @@ describe('fork', () => {
   })
 
   test('offers a hover action and /fork picker for a logical source', () => {
-    install()
     const tab = logicalTab()
     const ctx = { item: tab.snapshot!.items[0], index: 0, session: tab.session, tab, readonly: false }
     expect(messageActions(ctx).some(a => a.id === 'fork')).toBe(true)
@@ -85,16 +90,56 @@ describe('fork', () => {
     const tab = logicalTab()
     const d = deps(async () => branch)
     await requestFork(tab, 'e1/0', d)
-    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0' })
+    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', target })
     expect(d.open).toHaveBeenCalledWith({ logicalId: 'child', cwd: '/p' })
     expect(tab).toMatchObject({ logicalId: 'source', session: 'S1', draft: 'keep me' })
     tab.file = '/s/a.jsonl'
     const pi = deps(async () => forked)
     await requestFork(tab, 'e1/0', pi)
-    expect(pi.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0' })
+    expect(pi.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', target })
     expect(pi.open).toHaveBeenCalledWith({ file: forked.file, cwd: '/p' })
   })
 
+
+  test('admits an advertised cold owner without guessing a backend from storage IDs', async () => {
+    const tab = addTab({ file: '', logicalId: undefined })
+    Object.assign(tab.snapshot!.meta, { phase: 'cold', selectionVersion: undefined, bindingEpoch: undefined })
+    const d = deps(async () => forked)
+    await requestFork(tab, 'e1/0', d)
+    expect(d.call).toHaveBeenCalledWith('session.fork', {
+      session: 'S1', entry: 'e1/0', target: { phase: 'cold', bindingEpoch: 0, selectionVersion: 0 },
+    })
+    expect(d.open).toHaveBeenCalledWith({ file: forked.file, cwd: '/p' })
+  })
+
+  test('uses the advertised owner despite an unsent model pick and opens a logical child even when the source has a file', async () => {
+    const tab = addTab({ logicalId: 'source', staged: { routeId: 'other' } }, true)
+    const d = deps(async () => branch)
+    await requestFork(tab, 'e1/0', d)
+    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', target })
+    expect(d.open).toHaveBeenCalledWith({ logicalId: 'child', cwd: '/p' })
+    expect(tab.staged).toEqual({ routeId: 'other' })
+  })
+
+  test('ignores revoked, read-only, missing and stale grants', async () => {
+    const tab = addTab()
+    const d = deps(async () => forked)
+    const ctx = { item: tab.snapshot!.items[0], index: 0, session: tab.session, tab, readonly: false }
+    for (const delta of [{ readOnly: true }, { readOnly: false, actions: undefined }]) {
+      Object.assign(tab.snapshot!.meta, delta)
+      expect(messageActions(ctx).some(a => a.id === 'fork')).toBe(false)
+      expect(runCommand('/fork', tab)).toBe(false)
+      await requestFork(tab, 'e1/0', d)
+    }
+    expect(d.call).not.toHaveBeenCalled()
+    tab.snapshot!.meta.actions = { fork: true }
+    const stale = deps(async () => {
+      tab.snapshot!.meta.selectionVersion = 4
+      return forked
+    })
+    await requestFork(tab, 'e1/0', stale)
+    expect(stale.open).not.toHaveBeenCalled()
+  })
 
   test('lets the daemon resolve the latest Codex user item while busy', async () => {
     const tab = logicalTab()

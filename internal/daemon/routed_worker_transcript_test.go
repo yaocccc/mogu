@@ -114,7 +114,9 @@ func TestMultiBackendWorkerReadReopened(t *testing.T) {
 
 func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
 	f, writer, w, i := workerReaders(t)
-	writer.turn(i, "/mogu-fork")
+	cmd := submitParams(i, "/mogu-fork")
+	op := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, cmd)
+	require.That(t, op.OperationID == cmd.OperationID && op.State == "completed", op)
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		rows := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -128,6 +129,46 @@ func TestCursorReadValidatesAndClassifies(t *testing.T) {
 		}
 	}
 	require.That(t, Reason(rpc.ErrExtensionUnavailable) == ReasonUnsupported && Reason(context.DeadlineExceeded) == ReasonFailed, "bridge errors")
+}
+
+type recordingFunc func(context.Context, driver.RecordingRequest) (driver.RecordingPage, error)
+
+func (read recordingFunc) ReadRecording(ctx context.Context, req driver.RecordingRequest) (driver.RecordingPage, error) {
+	return read(ctx, req)
+}
+
+func TestRecordingGrantedCursor(t *testing.T) {
+	type granted interface {
+		ReadGranted(context.Context, driver.RecordingReader, string, Transcript, func(context.Context) error) (Cursor, Batch, error)
+	}
+	first, ok := any(Cursor{}).(granted)
+	require.That(t, ok, "no typed recording cursor")
+	ctx := t.Context()
+	d := Transcript{Version: 1, ID: fixtureID, Incomplete: true, Error: "incomplete"}
+	calls, checks := 0, 0
+	before := func(context.Context) error { checks++; return nil }
+	page := driver.RecordingPage{Cursor: "00000000-0000-4000-8000-0000000000bb", Reset: true, More: true, Partial: true, Records: records(start)}
+	var wantCursor string
+	r := recordingFunc(func(ctx context.Context, req driver.RecordingRequest) (driver.RecordingPage, error) {
+		calls++
+		require.That(t, req.Method == "audit.transcript" && req.ID == d.ID && req.Version == d.Version && req.Incomplete && req.Error == d.Error)
+		require.That(t, req.Cursor == wantCursor && req.BeforeRead != nil)
+		return page, req.BeforeRead(ctx)
+	})
+	_, _, err := first.ReadGranted(ctx, r, "audit.transcript", Transcript{Version: 1, ID: "../x"}, before)
+	require.That(t, Reason(err) == ReasonInvalid && calls == 0)
+	_, _, err = first.ReadGranted(ctx, r, "audit.transcript", d, nil)
+	require.That(t, err != nil && calls == 0)
+	next, batch, err := first.ReadGranted(ctx, r, "audit.transcript", d, before)
+	require.NoError(t, err)
+	require.That(t, calls == 1 && checks == 1 && next.Partial() && batch.More && batch.Reset && len(batch.Records) == 1 && string(batch.Records[0]) == start)
+	wantCursor = page.Cursor
+	for _, bad := range []driver.RecordingPage{{Cursor: "../x"}, {Cursor: fixtureID, Records: records(`{"no":"type"}`)}} {
+		page = bad
+		kept, batch, err := any(next).(granted).ReadGranted(ctx, r, "audit.transcript", d, before)
+		require.That(t, Reason(err) == ReasonInvalid && kept == next && len(batch.Records) == 0)
+	}
+	require.That(t, calls == 3 && checks == 3)
 }
 
 func TestRecordingTask(t *testing.T) {

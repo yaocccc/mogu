@@ -71,6 +71,14 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, sessionID str
 		if err = check(); err != nil {
 			return none, err
 		}
+		if req.Displayed != (driver.Span{}) && !src.projection.CoversTurn(turn, req.Displayed) {
+			return none, driver.ErrHistory
+		}
+		if req.Validate != nil {
+			if err := req.Validate(ctx, turn == src.projection.LastTurn()); err != nil {
+				return none, err
+			}
+		}
 		params := map[string]any{"threadId": req.Key.ID, "lastTurnId": turn, "excludeTurns": true}
 		var raw json.RawMessage
 		written, err := c.Call(ctx, "thread/fork", params, &raw)

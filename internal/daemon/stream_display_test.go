@@ -80,7 +80,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
 	h.routes.sending = &routeInput{op: op, member: h.coldMember}
-	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, TurnID: "fast"}, "")
+	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast"}, "")
 	d := h.routes.acceptedDebt
 	require.That(t, d != nil && h.routes.sending == nil && len(h.routes.turns) == 0, "expected receipt retry")
 

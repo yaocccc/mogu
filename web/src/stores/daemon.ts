@@ -2,12 +2,12 @@ import { computed, reactive, shallowRef } from 'vue'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { Events, Methods } from '@/protocol/types'
-import type { DaemonInfo, FastState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
+import type { DaemonInfo, SpeedState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
  * Daemon-wide shared state: info and clock skew, running sessions, the
- * project list and Fastmode. Lists are replaced as a whole, as the daemon sends them.
+ * project list and per-instance speed preferences.
  */
 export const daemon = reactive({
   info: null as DaemonInfo | null,
@@ -18,7 +18,7 @@ export const daemon = reactive({
   projects: [] as Project[],
   projectsLoaded: false,
 
-  fast: null as FastState | null,
+  speeds: new Map<string, SpeedState>(),
   /** Bumped on sessions.changed: history lists should reload. */
   historyVersion: 0,
 })
@@ -120,7 +120,13 @@ export function applyProjects(v: ProjectsResult): void {
 }
 
 export const refreshProjects = () => refresh(call(Methods.ProjectsList), applyProjects, () => { daemon.projectsLoaded = true })
-const applyFast = (v: FastState | null) => { daemon.fast = v }
+
+// List and set replies can arrive behind a newer change for the same instance.
+export function applySpeed(v: SpeedState) {
+  if (connection.state !== 'open') return
+  const previous = daemon.speeds.get(v.backendId)
+  if (!previous || v.revision > previous.revision) daemon.speeds.set(v.backendId, v)
+}
 
 /** installDaemonStore wires events and ready hooks (idempotent). */
 export const installDaemonStore = once(() => {
@@ -131,7 +137,8 @@ export const installDaemonStore = once(() => {
     daemon.skew = info.now ? info.now - Date.now() : 0
     void refreshLive()
     void refreshProjects()
-    void refresh(call(Methods.FastGet), applyFast)
+    daemon.speeds.clear()
+    void refresh(call(Methods.SpeedList), states => states.forEach(applySpeed))
     daemon.historyVersion++
   })
   onReset(() => {
@@ -145,7 +152,7 @@ export const installDaemonStore = once(() => {
     daemon.projects = []
     daemon.projectsLoaded = false
 
-    daemon.fast = null
+    daemon.speeds.clear()
     daemon.historyVersion++
   })
   onEvent(Events.PluginsChanged, (v) => {
@@ -166,6 +173,6 @@ export const installDaemonStore = once(() => {
   })
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
-  onEvent(Events.FastChanged, applyFast)
+  onEvent(Events.SpeedChanged, applySpeed)
   onEvent(Events.SessionsChanged, () => { daemon.historyVersion++ })
 })

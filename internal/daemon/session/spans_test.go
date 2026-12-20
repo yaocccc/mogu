@@ -24,6 +24,24 @@ var historyLines = []string{
 	`{"type":"message","id":"sibling","parentId":"before","message":{"role":"user","content":"wrong branch"}}`,
 }
 
+func TestNestedMessageSpans(t *testing.T) {
+	const body = `{"type":"message","id":"top","message":{"role":"toolResult","toolCallId":"read","toolName":"read","content":"public"}}
+{"type":"message","id":"child","parentId":"top","message":{"role":"toolResult","parentToolCallId":"parent","toolCallId":"read","toolName":"read","content":"private"}}
+{"type":"message","id":"nested","parentId":"child","parentToolCallId":"parent","message":{"role":"assistant","content":"private"}}
+{"type":"message","id":"tail","parentId":"nested","message":{"role":"assistant","content":"done"}}`
+	var s State
+	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
+	spans := []driver.Span{{}, {After: "top", Through: "nested"}}
+	rows, err := s.SnapshotPreparation().PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true})
+	require.NoError(t, err)
+	full, hidden := rows[0], rows[1]
+	require.That(t, full.MessageCount == 4 && slices.Equal(full.ItemEntries, []string{"top", "tail"}) &&
+		full.Items[0].Text == "public" && full.Items[1].MessageIndex == 4, full)
+	require.That(t, len(full.History.Records) == 1 && full.History.Records[0].Parent == "nested", full.History)
+	require.That(t, hidden.MessageCount == 2 && len(hidden.Items) == 0 && len(hidden.History.Records) == 0 &&
+		hidden.History.Through == "nested" && hidden.History.Fingerprint != "", hidden)
+}
+
 func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	var state State
 	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"repeat","timestamp":1}}`))

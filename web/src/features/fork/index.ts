@@ -1,8 +1,8 @@
 import { registerBuiltin, registerMessageAction } from '@/ext'
-import { activeTab } from '@/stores/sessions'
+import { activeTab, sessionAction } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { cannotFork, forkChoices, forking, hasForkSource, requestFork } from './fork'
+import { cannotFork, forkChoices, forkPending, hasForkSource, requestFork } from './fork'
 import ForkPicker from './ForkPicker.vue'
 
 /**
@@ -16,18 +16,18 @@ export function install(): void {
     label: () => t('Fork from here', '从此轮 fork'),
     icon: 'fork',
     order: 50,
-    // Saved sessions only; not in read-only recordings or while forking.
-    when: (ctx) => !ctx.readonly && !!ctx.tab && !!ctx.session && hasForkSource(ctx.tab) && !forking[ctx.tab.id],
+    // Owner actions never apply inside a read-only recording.
+    when: (ctx) => !ctx.readonly && !!ctx.tab && ctx.session === ctx.tab.session && hasForkSource(ctx.tab) && !forkPending(ctx.tab),
     run: (ctx) => {
-      if (ctx.tab) void requestFork(ctx.tab, ctx.item.id)
+      if (!ctx.readonly && ctx.tab && ctx.session === ctx.tab.session && ctx.tab.snapshot?.items.includes(ctx.item)) void requestFork(ctx.tab, ctx.item.id)
     },
   })
   registerBuiltin('fork', ['Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话并查看它'], ({ tab }) => {
     const cur = tab ?? activeTab.value
     const why = cannotFork(cur)
     if (why || !cur) toast('warning', why)
-    else if (forking[cur.id]) toast('info', t('A fork is already being created', '正在创建分支'))
+    else if (forkPending(cur)) toast('info', t('A fork is already being created', '正在创建分支'))
     else if (!forkChoices(cur.snapshot?.items ?? []).length) toast('warning', t('No turn to fork from yet', '还没有可分叉的轮次'))
-    else openLayer(ForkPicker, { tabId: cur.id, session: cur.session })
-  }, { order: 60 })
+    else openLayer(ForkPicker, { tabId: cur.id, session: cur.session, actionKey: sessionAction(cur, 'fork')!.key })
+  }, { order: 60, available: ({ tab }) => !!tab && hasForkSource(tab) && !forkPending(tab) })
 }

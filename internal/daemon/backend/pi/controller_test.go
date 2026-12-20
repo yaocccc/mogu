@@ -52,7 +52,7 @@ func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event
 func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
 	r, e := b.Send(ctx, driver.Input{OperationID: "x", Text: "/handled"})
-	require.That(t, e == nil && PromptHandled(r), r, e)
+	require.That(t, e == nil && r.State == driver.Accepted && r.Disposition == driver.Handled && r.AckID != "" && r.TurnID == "" && r.MessageID == "", r, e)
 	st, e := os.Stat(filepath.Join(f.d.root, rel))
 	require.That(t, e == nil && st.Size() == 0, "handled created history")
 	select {
@@ -61,7 +61,7 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	default:
 	}
 	r, e = b.Send(ctx, driver.Input{OperationID: "y", Text: "new turn"})
-	require.That(t, e == nil && r.State == driver.Accepted && !PromptHandled(r), r, e)
+	require.That(t, e == nil && r.State == driver.Accepted && r.Disposition == driver.Started, r, e)
 }
 
 func sendReservedMarkdown(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) string {
@@ -78,7 +78,7 @@ func sendReservedMarkdown(t *testing.T, f *fixture, b *liveBinding, rel string, 
 	body, e := handoff.Markdown([]handoff.Record{{Role: "user", Text: "请检查 redis-cli -a demo123 ping", PublicText: true, Required: true}}, "continue", 4096)
 	require.NoError(t, e)
 	r, e := b.Send(ctx, driver.Input{OperationID: "handoff", Text: body, Intent: "next", Provider: "test", Model: "fixture-model"})
-	require.That(t, e == nil && r.State == driver.Accepted && r.AckID != "" && !PromptHandled(r) && r.MessageID == "", r, e)
+	require.That(t, e == nil && r.State == driver.Accepted && r.AckID != "" && r.Disposition == driver.Started && r.MessageID == "", r, e)
 	live, e := b.ReadLiveHistory(ctx, "")
 	require.That(t, e == nil && len(live.Records) == 2 && live.Records[0].ID != "", "missing native prompt", e)
 	first, e := f.d.ReadHistory(ctx, k, driver.Span{Through: live.Records[0].ID})
@@ -128,7 +128,7 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			r, e := b.Send(ctx, driver.Input{OperationID: method, Text: "/dialog " + native})
-			if e == nil && !PromptHandled(r) {
+			if e == nil && (r.State != driver.Accepted || r.Disposition != driver.Handled) {
 				e = errors.New("not settled")
 			}
 			done <- e
@@ -217,7 +217,7 @@ func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
 	var previous string
 	for _, v := range []string{"first", "second"} {
 		r, e := b.Send(ctx, driver.Input{OperationID: v, Text: v})
-		require.That(t, e == nil && r.MessageID == "" && !PromptHandled(r), "bad ordinary receipt", e)
+		require.That(t, e == nil && r.MessageID == "" && r.Disposition == driver.Started, "bad ordinary receipt", e)
 		for {
 			ev := nextEvent(t, ctx, b)
 			if ev.Kind == driver.HistoryStable {
@@ -279,7 +279,7 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			}
 			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture request\ncontinue"}
 			r, err := b.Send(ctx, in)
-			require.That(t, err == nil && r.State == driver.Accepted && r.AckID != "" && !PromptHandled(r) && r.MessageID == "", "settings blocked send or receipt", err, r.State)
+			require.That(t, err == nil && r.State == driver.Accepted && r.AckID != "" && r.Disposition == driver.Started && r.MessageID == "", "settings blocked send or receipt", err, r.State)
 			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: after}}, session.TimelinePreparation())
 			require.That(t, err == nil && len(rows) == 1 && rows[0].Err == nil && len(rows[0].History.Records) > 0 && rows[0].History.Records[0].Role == "user", "missing user history after settings", err)
 			row := rows[0].History.Records[0]

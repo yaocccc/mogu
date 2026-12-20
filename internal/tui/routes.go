@@ -156,10 +156,10 @@ func (m *Model) speedPrefs() map[string]string {
 // preferredSpeed is this client's saved native speed for the route, or ""
 // (auto) when none is saved or the model no longer offers it.
 func (m *Model) preferredSpeed(r proto.ModelRoute) string {
-	if r.RouteID == "" || len(r.Speeds) == 0 {
+	if r.SharedSpeed || r.RouteID == "" || len(r.Speeds) == 0 {
 		return ""
 	}
-	if level := m.speedPrefs()[m.thinkingKey(r)]; slices.Contains(codexFastLevels, level) && slices.Contains(r.Speeds, level) {
+	if level := m.speedPrefs()[m.thinkingKey(r)]; level != "auto" && slices.Contains(r.Speeds, level) {
 		return level
 	}
 	return ""
@@ -759,12 +759,22 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
 		return false
 	}
+	// Validate the effective effort, including a staged live selection while
+	// only preview data is available. Don't silently create a new session at
+	// a different effort if the preview withdrew the user's choice.
+	r, level := m.selectedRoute(t)
+	if t.session == "" && t.draftThinking != "" {
+		level = t.draftThinking
+	}
+	if level != "" && (r.RouteID != "" || t.localRoute != "") && !slices.Contains(r.Thinking, level) {
+		m.warn(m.tr("Choose a supported thinking level in /model · draft kept", "请在 /model 选择支持的思考档位 · 草稿已保留"))
+		return false
+	}
 	// The directory describes choices and capabilities, not write permission
 	// for plain text on an already selected route.
 	if t.session != "" && t.meta().SelectedRoute != "" && len(images) == 0 {
 		return true
 	}
-	r, _ := m.selectedRoute(t)
 	if !r.Available || len(images) > 0 && !r.Images {
 		switch {
 		case !m.routeCatalogReady(t) && (t.footer.previewing || t.footer.loading):

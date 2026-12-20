@@ -43,13 +43,33 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 }
 
 func TestPiDraftObserverWire(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Run("direct", func(t *testing.T) { checkDraftObserver(t, queueEdgeFixture(t)) })
+	t.Run("controller", func(t *testing.T) { checkDraftObserver(t, parityDaemon(t, "NewSend", 1).edgeFixture) })
+}
+
+func checkDraftObserver(t *testing.T, e edgeFixture) {
+	t.Helper()
 	a, b := e.w, recoveryPeer(t, e.fixture)
 	v := proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "shared-draft"}
 	owner := callResult[proto.SessionOpened](a, proto.MethodSessionNew, v).Session
 	h := owner.Session
+	for _, w := range []*wire{a, b} {
+		checkLive := func(l proto.SessionsLive) {
+			t.Helper()
+			require.That(t, len(l.Sessions) == 1 && l.Sessions[0].Session == h && l.Sessions[0].ReadOnly == (w == b) &&
+				l.Sessions[0].Source == "" && !l.Sessions[0].NativeDelete, "draft live visibility", l.Sessions)
+		}
+		checkLive(callResult[proto.SessionsLive](w, proto.MethodSessionsLive, nil))
+		events := decodedWireEvents[proto.SessionsLive](t, w.events, proto.EventSessionsLive)
+		require.That(t, len(events) > 0, "missing draft in live pushes")
+		for _, l := range events {
+			checkLive(l)
+		}
+	}
 	replay := callResult[proto.SessionOpened](b, proto.MethodSessionNew, v).Session
-	require.That(t, !owner.ReadOnly && replay.Session == h && replay.ReadOnly, owner, replay)
+	require.That(t, !owner.ReadOnly && replay.Session == h && replay.ReadOnly && replay.LogicalID == owner.LogicalID &&
+		owner.Source == "" && owner.Availability == "" && !owner.NativeDelete && !replay.NativeDelete, owner, replay)
+	require.That(t, callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}).State == "creating")
 
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
 	waitFor(t, 3*time.Second, "draft delivery check", func() bool {
@@ -72,7 +92,7 @@ func TestPiDraftObserverWire(t *testing.T) {
 		t.Helper()
 		require.That(t, m.ReadOnly == observer && m.SwitchState != "blocked", m)
 		if observer {
-			require.That(t, len(m.Intents) == 0, m.Intents)
+			require.That(t, len(m.Intents) == 0 && m.Actions == (proto.SessionActions{}), m.Intents, m.Actions)
 		} else {
 			require.That(t, slices.Contains(m.Intents, "next"), m.Intents)
 		}
@@ -106,6 +126,9 @@ func TestPiDraftObserverWire(t *testing.T) {
 	})
 	bound := patches(b.events[start:])
 	check(bound[len(bound)-1], false)
+	confirmed := bound[len(bound)-1]
+	require.That(t, confirmed.Source != "" && confirmed.Availability == "available" && confirmed.LogicalID == owner.LogicalID &&
+		confirmed.NativeID == owner.NativeID && !confirmed.ReadOnly, confirmed)
 	_, prompts := e.piCalls(t)
 	require.That(t, slices.Equal(prompts, []string{"from A"}), prompts)
 }

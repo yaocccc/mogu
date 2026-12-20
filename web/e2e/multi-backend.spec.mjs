@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, open, send, serve, shot } from './helpers.mjs'
+import { launch, open, poll, send, serve, shot } from './helpers.mjs'
 import { observeRPC, waitForReply } from './rpc.mjs'
 
 function publishConfig(path, json) {
@@ -54,6 +54,15 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
     assert.ok(!frames.some(q=>q.method==='client.enableFeatures'))
     assert.ok(frames.some(q=>q.method==='session.open' && q.params.logicalId && !q.params.file))
     assert.ok(!frames.some(q=>q.method==='session.submit'))
+    const restored = frames.find(q => q.method === 'session.open').params.logicalId
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
+    await page.getByTestId('header-menu').click()
+    await page.getByTestId('header-menu-copy-cwd').waitFor()
+    assert.equal(await page.getByTestId('header-menu-copy-file').count(), 0)
+    const copyID = page.getByTestId('header-menu-copy-id')
+    assert.equal(await copyID.count(), 1)
+    await copyID.click()
+    await poll(async () => await page.evaluate(() => navigator.clipboard.readText()) === restored, 3000, 'expected the logical session ID')
     await input.click()
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="pi"]').click()

@@ -182,7 +182,7 @@ export function askDelete(target: SessionTarget | null): void {
       title: t('Delete all session history?', '删除全部会话历史？'),
       message: t(`Permanently delete all native histories for “${target.title}”, including all Codex-spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及 Codex 派生的所有子线程？此操作不可撤销。`),
       confirm: t('Delete all', '全部删除'),
-      run: () => deleteSession({ ...target, file: '' }, false, generation),
+      run: () => deleteSession({ ...target, file: '' }, generation),
     })
     return
   }
@@ -199,17 +199,17 @@ export function askDelete(target: SessionTarget | null): void {
     title: t('Delete session?', '删除会话？'),
     message: t(`“${target.title}” and its file are deleted permanently.`, `将永久删除“${target.title}”及其会话文件。`),
     confirm: t('Delete', '删除'),
-    run: () => deleteSession(target, false, generation),
+    run: () => deleteSession(target, generation),
   })
 }
 
-export async function deleteSession(target: SessionTarget, force: boolean, generation = connection.generation): Promise<void> {
-  if (generation !== connection.generation || (force && (!target.file || target.archived))) return
+export async function deleteSession(target: SessionTarget, generation = connection.generation): Promise<void> {
+  if (generation !== connection.generation) return
   if (target.archived && !target.logicalId) return
   try {
     if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll))) return
     const address = target.file && !target.archived ? { file: target.file } : { logicalId: target.logicalId, deleteAll: target.deleteAll }
-    await call(Methods.SessionsDelete, force ? { ...address, force: true } : address)
+    await call(Methods.SessionsDelete, address)
   } catch (e) {
     if (generation !== connection.generation) return
     if (!target.archived && isMoguError(e) && e.reason === 'logical_session_required') {
@@ -252,13 +252,8 @@ export async function deleteSession(target: SessionTarget, force: boolean, gener
       return
     }
 
-    if (target.file && !target.archived && errorCode(e) === Codes.Busy && !force) {
-      openLayer(ConfirmDialog, {
-        title: t('Session is running', '会话正在运行'),
-        message: t('Deleting stops the running task first. Force delete?', '删除会先中止正在运行的任务。确定强制删除？'),
-        confirm: t('Force delete', '强制删除'),
-        run: () => deleteSession(target, true, generation),
-      })
+    if (errorCode(e) === Codes.Busy) {
+      toast('warning', errorMessage(e) + t(' · Wait for the task to finish or stop it separately, then retry deletion.', ' · 请等待任务完成或单独停止会话，再重试删除。'))
       return
     }
     toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))

@@ -98,12 +98,17 @@ type ProjectedSpan struct {
 	Name         string
 	Model        ModelInfo
 	Thinking     string
+	Stats        Stats // Only for a full, unbounded read of the native owner.
 	Err          error // non-nil only for an unavailable interval of a TimelinePreparation
 	History      driver.History
 	Items        []Item
 	ItemEntries  []string
 	MessageCount int
 	RouteContext *RouteContext `json:"-"`
+
+	// AfterFingerprint identifies a suffix's actual predecessor, not just
+	// its entry ID. A mismatched append must never authorize a fork.
+	AfterFingerprint string
 
 	// Only a verified whole-route projection can attest a native leaf
 	// beyond the last public record. Never carry this grant in History.
@@ -164,6 +169,21 @@ func RootFingerprint(h Header) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Preview HasCost means that no usage lacked a cost. Without an assistant
+// message, require an actual optional usage record before reporting zero.
+func hasOptionalUsage(e entry) bool {
+	var raw json.RawMessage
+	switch e.Type {
+	case "usage", "compaction", "branch_summary":
+		raw = e.Usage
+	case "message":
+		if m := e.preview; m != nil && m.Role == "toolResult" {
+			raw = m.Usage
+		}
+	}
+	return len(raw) != 0 && string(raw) != "null"
+}
+
 // PrepareSpans consumes header-stripped native JSONL once. The caller owns
 // authentication of its open descriptor/header and a final version check.
 // Verify, if supplied, authenticates individual raw entries against live RPC.
@@ -182,6 +202,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	if grant != nil && (!opt.Rich || len(spans) != 1 || header.ID != grant.key.ID || spans[0].After != grant.through) {
 		grant = nil
 	}
+	// Only the initial whole-owner read can summarize the entire native
+	// file. In particular, a verified suffix is not a new cold snapshot.
+	fullPreview := grant != nil && spans[0].After == "" && spans[0].Through == ""
 	var budget contextBudget
 	reader := bufio.NewReaderSize(body, 32<<10)
 	var raw []byte
@@ -212,6 +235,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		}
 		if grant != nil {
 			budget.capture(&e, raw)
+		}
+		if fullPreview && e.Type == "message" {
+			e.preview = &previewMessage{}
 		}
 		entries = append(entries, e)
 		sums = append(sums, sha256.Sum256(raw))
@@ -249,18 +275,22 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		hash := sha256.New()
 		hash.Write(headerSum[:])
 		include := span.After == ""
+		hasModelChange := false
 		suffixEnd := len(tree.path)
 		for i, e := range slices.Backward(tree.path) {
 			if err := ctx.Err(); err != nil {
 				return ProjectedSpan{}, err
 			}
-			if e.Type == "compaction" {
+			switch e.Type {
+			case "compaction":
 				result.History.Compacted = true
+			case "model_change":
+				hasModelChange = true
 			}
 			hash.Write(sums[idx[e.ID]][:])
 			if include {
 				m := tree.messages[e.ID].message
-				if e.Type == "message" && (m.Role == "user" || m.Role == "assistant") {
+				if e.Type == "message" && e.ParentToolCallID == "" && m.ParentToolCallID == "" && (m.Role == "user" || m.Role == "assistant") {
 					var text strings.Builder
 					for _, b := range m.contentBlocks() {
 						if b.Type == "text" {
@@ -276,7 +306,8 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			}
 			if e.ID == span.After {
 				// The ID alone cannot authenticate the previously displayed branch.
-				if route != nil && route.fingerprint != hex.EncodeToString(hash.Sum(nil)) {
+				result.AfterFingerprint = hex.EncodeToString(hash.Sum(nil))
+				if route != nil && route.fingerprint != result.AfterFingerprint {
 					route = nil
 				}
 				include = true
@@ -297,8 +328,23 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				}
 			}
 			if span.Through == "" {
-				meta := preparePreviewMetadata(tree.path, tree)
-				result.Model, result.Thinking = meta.model, meta.thinking
+				source := tree.path
+				if fullPreview {
+					source = entries
+				}
+				meta := preparePreviewMetadata(source, tree)
+				result.Thinking = meta.thinking
+				// Decoding usage also reveals the last assistant's model.
+				// Keep span settings limited to explicit model changes.
+				if hasModelChange {
+					result.Model = meta.model
+				}
+				if fullPreview {
+					result.Stats = meta.stats
+					if meta.stats.HasCost && meta.stats.AssistantMessages == 0 {
+						result.Stats.HasCost = slices.ContainsFunc(entries, hasOptionalUsage)
+					}
+				}
 			}
 			if route != nil {
 				result.RouteContext = tree.routeContext(entries, idx, route, result.History)

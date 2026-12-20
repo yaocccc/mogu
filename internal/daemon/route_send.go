@@ -27,6 +27,7 @@ type routeState struct {
 	transition                                 atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job
 	stream                                     routeStream
+	live                                       routeLive
 	activity                                   uint64                  // event fence for idle probes and handoff history reads
 	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
 	trustDir                                   trustDirectory
@@ -34,6 +35,8 @@ type routeState struct {
 	declining                                  int // bounded fallback native cancellations
 	tail, readNext                             string
 	stableN                                    int
+	forkEntries                                map[string]string // stable user item -> authenticated native cursor
+	forkPrefix                                 driver.Span
 	reading                                    bool
 	pending                                    []proto.OperationStatus
 	presentation                               presentationCache
@@ -46,6 +49,8 @@ type routeState struct {
 	deliveryChecked, deliveryBlocked           bool
 	piRunFailed, wasBusy                       bool
 	piQueued                                   map[string][sha256.Size]byte
+	startedInput                               string // last unkeyed steer/follow-up with a Started ACK
+	withdrawal                                 *nativeWithdrawal
 	piSettlement                               *piSettlement
 	notice                                     *turnNotice
 	catalog                                    []proto.ModelRoute
@@ -60,7 +65,9 @@ type routeState struct {
 	piObservation                              piObservation
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
+	openingCommands                            bool
 	compact                                    *compactRequest
+	compactions                                []compactRequest
 	sending                                    *routeInput
 	queue                                      []*routeInput
 	turns                                      map[string][]catalog.Operation
@@ -167,7 +174,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return catalog.ErrUnresolved
 	case h.routes.bindingClosing():
 		return logicalUnavailable("binding_closing")
-	case h.routes.compact != nil:
+	case h.routes.compact != nil || h.routes.openingCommands || h.routes.withdrawal != nil:
 		return driver.ErrBusy
 	case h.routes.nativeMutationPending:
 		return logicalUnavailable("settings_pending")
@@ -208,7 +215,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		if !h.activeIntentAvailable(v.RouteID, j.op.Thinking) {
 			return logicalUnavailable("active_route_mismatch")
 		}
-		caps := h.routeCapabilities(inst)
+		caps := inst.Capabilities
 		if v.Intent == "steer" && !caps.Steer || v.Intent == "followUp" && !caps.FollowUp {
 			return logicalUnavailable("unsupported_intent")
 		}
@@ -318,8 +325,22 @@ func (h *handle) pumpRoute() {
 	}
 	h.sendRoute(h.popRoute(0))
 }
+
+// A rejected start must not let a late frame borrow the next ACK.
+// Steers share the accepted run; published settled frames await history.
+func (r *routeState) discardUnacceptedDisplay() {
+	if len(r.turns) != 0 || r.acceptedFor(r.writer, "") {
+		return
+	}
+	r.unkeyedStarted = false
+	if s := &r.stream; s.live != nil && (!s.ended || !s.live.shown) {
+		*s = routeStream{}
+	}
+}
+
 func (h *handle) sendRoute(j *routeInput) {
 	clear(h.routes.earlyEnd) // early evidence belongs only to this in-flight send
+	h.routes.discardUnacceptedDisplay()
 	h.routes.sending = j
 	h.touch()
 	h.publish()
@@ -379,11 +400,11 @@ func (h *handle) dispatchBound(j *routeInput) {
 		h.routeNotWritten(j, "binding_changed")
 		return
 	}
-	steer := j.v.Intent == "steer" && w.Source().Key.Kind == "pi"
+	_, unkeyed := h.routes.turns[""]
 	target := h.routes.piSteerTarget()
 	h.checkRouteModel(j, j.op.Thinking, func() {
 		// A live model result fences the writer and epoch, not the run.
-		if steer && (target == "" || h.routes.piSteerTarget() != target) {
+		if j.v.Intent != "next" && unkeyed && (target == "" || h.routes.piSteerTarget() != target) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
@@ -397,6 +418,10 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
 			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
+			return
+		}
+		if j.v.Speed != "" && !slices.Contains(checked.Speeds, j.v.Speed) {
+			h.routeNotWritten(j, "unsupported_speed")
 			return
 		}
 		if len(j.v.Images) > 0 && !checked.Images {
@@ -415,14 +440,36 @@ func nativeInput(j *routeInput) driver.Input {
 }
 
 func (h *handle) writeBound(j *routeInput, w *execution.Session) {
-	if h.routes.writer != w || !h.attemptRoute(j) {
+	if h.routes.writer != w || h.routes.sending != j {
+		return
+	}
+	in := nativeInput(j)
+	if h.creation == nil && h.ownerCapabilities().RequireAppliedSelection {
+		id, key, route, version := h.logicalID, j.member.Key, j.route.RouteID, h.routes.version
+		if err := h.s.index.FenceSettings(h.s.ctx, id, key); err != nil {
+			h.routeNotWritten(j, "binding_changed")
+			return
+		}
+		h.routes.presentation.applied = false
+		// An admitted input keeps its frozen settings, but cannot certify
+		// a later choice. ConfirmSettings also checks the version at commit.
+		if j.v.LocalRoute || j.op.Version == version {
+			in.ConfirmSettings = func(ctx context.Context, thinking string) error {
+				_, err := h.s.index.ConfirmSettings(ctx, id, key, route, thinking, version)
+				if errors.Is(err, catalog.ErrSelectionConflict) {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	if !h.attemptRoute(j) {
 		return
 	}
 	j.admitted = make(chan struct{})
-	in := nativeInput(j)
 	h.goWithTimeout(h.s.ctx, 2*time.Minute, func(ctx context.Context) {
-		receipt, _ := w.SendAdmitted(ctx, in, j.admitted)
-		h.post(func() { h.finishBound(j, w, receipt) })
+		receipt, err := w.SendAdmitted(ctx, in, j.admitted)
+		h.post(func() { h.finishBound(j, w, receipt, err) })
 	})
 }
 func (h *handle) attemptRoute(j *routeInput) bool {

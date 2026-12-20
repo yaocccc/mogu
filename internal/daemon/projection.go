@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"maps"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -22,6 +24,18 @@ func (h *handle) apply(batch []rpc.Event) {
 	var failure error
 	changed, settled := false, false
 	now := time.Now()
+	var applied int
+	var refresh bool
+	project := func(working *session.WorkingState) {
+		if applied == len(records) {
+			return
+		}
+		requested, _ := h.state.ApplyActorRecords(records[applied:], working, now, nil)
+		refresh = refresh || requested
+		applied = len(records)
+	}
+	// Check the card and run before another record can replace either.
+	projectThroughReport := func() { project(&h.working) }
 	for _, ev := range batch {
 		if diagnostic := ev.FrameDiagnostic(); diagnostic != "" {
 			h.rev++ // A missing event may have overtaken an in-flight snapshot.
@@ -53,9 +67,17 @@ func (h *handle) apply(batch []rpc.Event) {
 		if e.RunStarted || e.Settled {
 			h.childReports.names = nil // abandon calls missing an end, not their recording grants
 		}
-		if r := e.ToolReport; r != nil {
-			h.observeChildCall(r)
-			h.trackBackgroundTool(r)
+		if e.ToolResultID != "" && h.toolUpdates[e.ToolResultID] != nil {
+			// Keep the native result and its ordinal, but don't replay the
+			// receipt into working usage, possibly in a different run.
+			projectThroughReport()
+			records = append(records, record)
+			project(nil)
+		} else {
+			records = append(records, record)
+			if r := e.ToolReport; r != nil {
+				h.observeToolReport(r, projectThroughReport)
+			}
 		}
 		h.contextStatsEvent(e)
 		if n := h.routes.notice; n != nil {
@@ -65,6 +87,9 @@ func (h *handle) apply(batch []rpc.Event) {
 		case e.UI:
 			h.uiRequest(raw, now)
 		case e.RetryStarted, e.RunStarted:
+			if e.RunStarted {
+				h.separateStartedInput()
+			}
 			h.routes.piRunFailed = false
 			h.clearPiSettlement()
 			if e.RunStarted {
@@ -72,6 +97,8 @@ func (h *handle) apply(batch []rpc.Event) {
 				h.modified = now.UnixMilli()
 			}
 		case e.Settled:
+			h.dropDirectDialogs()
+			h.ambiguousDirectIDs = nil
 			h.pendingRun = false
 			h.settled++
 			h.clearPiSettlement()
@@ -83,24 +110,29 @@ func (h *handle) apply(batch []rpc.Event) {
 		case e.MetadataChanged:
 			changed = true
 		}
-		// The native stop reason is authoritative; the error description is
-		// optional. A queued next may still depend on this Pi run.
+		// A failed attempt pauses the live view, not the durable queue:
+		// an explicit native retry may recover before settlement. Never
+		// clear an independent pause (e.g. abort) when starting a retry.
 		if e.RunFailed {
 			h.routes.piRunFailed = true
-			if h.routes.hasWork() {
-				h.routes.paused = true
-			}
+		}
+		if e.Settled && h.routes.piRunFailed && h.routes.hasWork() {
+			h.routes.paused = true
 		}
 		if e.ErrorMessage != "" {
 			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: e.ErrorMessage})
 		}
-		records = append(records, record)
 	}
-	var owned []view.Item
-	if !h.snapshotShared {
-		owned = h.snapshot.Items
+	var change session.ItemChange
+	if applied == 0 {
+		var owned []view.Item
+		if !h.snapshotShared {
+			owned = h.snapshot.Items
+		}
+		refresh, change = h.state.ApplyActorRecords(records, &h.working, now, owned)
+	} else if applied < len(records) {
+		projectThroughReport() // a suffix delta cannot describe the whole batch
 	}
-	refresh, change := h.state.ApplyActorRecords(records, &h.working, now, owned)
 	if settled && failure == nil {
 		h.checkPiSettlement()
 	}
@@ -125,23 +157,48 @@ func (h *handle) apply(batch []rpc.Event) {
 		h.s.changed()
 	}
 }
+
+// Revoke only this writer's pending approvals. A delayed abort reply
+// must not revoke a later occurrence that reused the same native ID.
+func (h *handle) dropDirectDialogs() {
+	if len(h.directDialogIDs) != 0 {
+		h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return h.directDialogIDs[d.ID] != "" })
+		h.directDialogIDs = nil
+	}
+}
+
 func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 	u := pirpc.DecodeUI(raw, now)
-	if u.HasFastSaved {
-		h.fastSaved(u.FastSaved)
+	if u.HasFastSaved && h.speed != nil {
+		h.speed.Saved(u.FastSaved)
 	}
 	switch {
 	case u.Snapshot != nil:
 		h.updateBackgroundTool(u.Snapshot)
 	case u.Dialog != nil:
-		if !slices.ContainsFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == u.Dialog.ID }) {
-			if h.routes.selected != "" {
-				u.Dialog.BindingEpoch = h.routes.epoch
-			}
-			h.dialogs = append(h.dialogs, *u.Dialog)
-			h.notifyDialog(u.Dialog, "", "")
-			h.notifySubmitter(h.routes.sending)
+		d := u.Dialog
+		if h.ambiguousDirectIDs[d.ID] != "" {
+			return
 		}
+		for token, nativeID := range h.directDialogIDs {
+			if nativeID == d.ID {
+				// Neither request can safely be answered by native ID. Withdraw
+				// the public grant in this batch and fence further occurrences.
+				maputil.Put(&h.ambiguousDirectIDs, nativeID, token)
+				delete(h.directDialogIDs, token)
+				h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == token })
+				return
+			}
+		}
+		nativeID := d.ID
+		d.ID = rand.Text()
+		maputil.Put(&h.directDialogIDs, d.ID, nativeID)
+		d.Raw = pirpc.DialogDisplay(d.Raw)
+		// Even opening an unselected history for commands binds a writer.
+		d.BindingEpoch = h.routes.epoch
+		h.dialogs = append(h.dialogs, *d)
+		h.notifyDialog(d, "", "")
+		h.notifySubmitter(h.routes.sending)
 	case u.Status != nil:
 		if h.statuses == nil {
 			h.statuses = map[string]string{}
@@ -175,10 +232,14 @@ func titleOf(s *session.State) string {
 	if strings.TrimSpace(s.Name) != "" {
 		return s.Name
 	}
+	return defaultTitle(session.DisplayName(*s))
+}
+
+func defaultTitle(text string) string {
 	var chars [100]rune
 	n := 0
 	space := false
-	for _, r := range session.DisplayName(*s) {
+	for _, r := range text {
 		if unicode.IsSpace(r) {
 			space = n > 0
 			continue
@@ -202,10 +263,11 @@ func titleOf(s *session.State) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	routeBusy := h.routes.inFlight()
+	turnCompact := h.routes.compact != nil && !h.routes.compact.inPlace
+	routeBusy := h.routes.stopping || h.routes.sending != nil || len(h.routes.turns) != 0 || turnCompact
 	if p := h.routes.piSettlement; p.stopped() && p.retainedQueue {
 		// Only the display can discount turns still awaiting independent idle proof.
-		routeBusy = h.routes.sending != nil || h.routes.compact != nil
+		routeBusy = h.routes.sending != nil || turnCompact
 	}
 	status := proto.StatusIdle
 	switch {
@@ -218,19 +280,27 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	sw, intents := h.routePresentation()
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
-		PendingOperations: h.routes.pending, QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused,
+		PendingOperations: h.routes.pending, QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused || h.routes.piRunFailed && routeBusy,
 		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: titleOf(s), Phase: h.phase, Status: status,
-			Modified: h.modified, ReadOnly: h.usesController() && (!h.presentationWriterAvailable() || h.availability != "available"), Error: h.failure,
+			Modified: h.modified, ReadOnly: h.usesController() && (!h.presentationWriterAvailable() || !h.ownerAvailable()), Error: h.failure,
 		},
-		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || h.routes.compact != nil,
-		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking, Fast: h.fastEffective(),
+		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || turnCompact,
+		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking, Speed: h.effectiveSpeed(),
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
 		Working: h.working.View(), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
 		Git: h.git, // replaced on change, never mutated
+	}
+	h.routes.live.project(&m)
+	if f := h.routes.live.frame; f != nil && f.Title != "" && strings.TrimSpace(s.Name) == "" {
+		prefix := *s
+		prefix.Items = s.Items[:h.routes.stableN]
+		if session.DisplayName(prefix) == "" {
+			m.Title = defaultTitle(f.Title)
+		}
 	}
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
@@ -238,6 +308,12 @@ func (h *handle) meta() proto.SessionMeta {
 	for _, q := range h.routes.questions {
 		m.Dialogs = append(m.Dialogs, q.view)
 	}
+	// A failed first delivery can leave the original creator with only
+	// acknowledgement rights, even while an observer retains the handle.
+	if h.creation != nil && h.phase == proto.PhaseCold && h.routes.unresolved() {
+		m.ReadOnly, m.Intents = true, nil
+	}
+	m.Actions = h.sessionActions(m)
 	m.NativeDelete, m.DeleteAll = h.nativeDeleteHint(m.File)
 	return m
 }

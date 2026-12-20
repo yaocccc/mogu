@@ -18,7 +18,9 @@ onReady(evict)
 onReset(evict)
 
 export function previewKey(tab: Tab | null): string {
-  if (!tab) return ''
+  // Do not cache a project preview under the session's binding while its
+  // subscription is being refreshed (the handle and epoch can be reused).
+  if (!tab || (tab.phase !== 'ready' && tab.phase !== 'draft')) return ''
   return bindingKey(tab) + ':' + (tab.logicalId || tab.cwd)
 }
 

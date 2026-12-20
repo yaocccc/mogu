@@ -1,0 +1,167 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func observedOwner(m proto.SessionMeta) *proto.ActionTarget {
+	return &proto.ActionTarget{Phase: m.Phase, BindingEpoch: m.BindingEpoch, SelectionVersion: m.SelectionVersion}
+}
+
+func (p *parityRun) ownerCommands(m proto.SessionMeta) {
+	p.t.Helper()
+	before := len(p.journal("get_commands"))
+	got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)})
+	require.That(p.t, slices.Equal(got.Commands, []proto.Command{{Name: "pi-ui-rpc", Source: "extension"}}) &&
+		len(p.journal("get_commands")) == before+1, "native command listing", got)
+}
+
+func TestPiDraftOwnerActionsWire(t *testing.T) {
+	for i, path := range []string{"direct", "controller"} {
+		t.Run(path, func(t *testing.T) {
+			p := parityFixture(t, "Commands", i)
+			m := p.w.snapshot(p.h).Meta
+			before := len(p.journal("get_commands"))
+			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
+			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: "denied"})
+			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
+			p.ownerCommands(m)
+			for _, instructions := range []string{"", "keep exact  spaces\nand case"} {
+				p.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m), Instructions: instructions}, nil)
+			}
+			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
+				// The fixture only sent an end event. Sending an in-place
+				// command is not evidence that compaction actually started.
+				if patch.Session == p.h && patch.Meta != nil {
+					require.That(t, !patch.Meta.Compacting, "invented a native compaction", patch.Meta)
+				}
+			}
+			calls := p.journal("compact")
+			require.That(t, len(calls) == 2 && calls[0]["customInstructions"] == nil &&
+				calls[1]["customInstructions"] == "keep exact  spaces\nand case", calls)
+			_, sent := p.piCalls(t)
+			require.That(t, len(sent) == 0 && p.op("create").State == "creating" && len(p.journal("start")) == 1, sent)
+		})
+	}
+}
+
+func TestPiCertifiedOwnerActionsWire(t *testing.T) {
+	for i, path := range []string{"direct", "controller"} {
+		t.Run(path, func(t *testing.T) {
+			p := parityFixture(t, "Commands", i)
+			// A native member and selected route are not evidence that the
+			// saved session has applied that version. Confirm it on a new turn.
+			m := p.turn("first", "first").Meta
+			before := len(p.journal("get_commands"))
+			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
+			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h})
+			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
+			v := localInput(m, p.second, "changed", "switch")
+			v.Thinking = "high"
+			op := callResult[proto.OperationStatus](p.w, proto.MethodSessionSubmit, v)
+			require.That(t, op.State == "accepted", op)
+			p.awaitOp(v.OperationID, "completed")
+			ready := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.CompactInstructions && len(s.Items) == 4
+			}).Meta
+			require.That(t, ready.SelectedRoute == p.second && ready.Model.ID == "fixture-second" && ready.Thinking == "high", ready)
+			p.ownerCommands(ready)
+			var pending []uint64
+			for n := range 16 {
+				pending = append(pending, p.w.send(proto.MethodSessionCompact, proto.CompactParams{
+					Session: p.h, Target: observedOwner(ready), Instructions: fmt.Sprint(n),
+				}))
+			}
+			for _, id := range pending {
+				p.w.mustWait(id, nil)
+			}
+			cs := p.journal("compact")
+			require.That(t, len(cs) == len(pending), "missing or extra compaction", cs)
+			for n, c := range cs {
+				require.That(t, c["customInstructions"] == fmt.Sprint(n), n, c)
+			}
+			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
+			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+				return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
+			}).Meta
+			require.That(t, cold.Actions.Compact && cold.Actions.Fork && !cold.Actions.WorkerTranscript && !cold.Actions.Dequeue &&
+				len(p.journal("start")) == 1 && cold.NativeID == m.NativeID, cold)
+			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(ready)})
+			require.That(t, len(p.journal("start")) == 1, "stale live command restarted the cold writer")
+			// This fixture deliberately drops native settings on restart. A
+			// listing may open it, but the observed drift must revoke reuse.
+			got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(cold)})
+			require.That(t, len(got.Commands) == 1 && got.Commands[0].Name == "pi-ui-rpc", got)
+			p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+				return s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == cold.NativeID &&
+					s.Meta.Model.ID == "fixture-model" && !s.Meta.Actions.Compact && !s.Meta.Actions.Commands
+			})
+			before = len(p.journal("get_commands"))
+			requirePiFenced(p.w, p.h)
+			_, sent := p.piCalls(t)
+			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("start")) == 2 && slices.Equal(sent, []string{"first", "switch"}), sent)
+		})
+	}
+}
+
+func TestPiRouteInputsWire(t *testing.T) {
+	for i, path := range []string{"direct", "controller"} {
+		for _, images := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/images=%v", path, images), func(t *testing.T) {
+				if !images {
+					t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
+				}
+				p := parityFixture(t, "Model", i)
+				m := p.w.snapshot(p.h).Meta
+				rows := callResult[proto.ModelsResult](p.w, proto.MethodSessionModels, proto.SessionRef{Session: p.h}).Routes
+				n := slices.IndexFunc(rows, func(r proto.ModelRoute) bool { return r.RouteID == p.second })
+				require.That(t, n >= 0 && rows[n].Available && rows[n].Images == images &&
+					slices.Contains(rows[n].Thinking, "high") && !slices.Contains(rows[n].Thinking, "minimal"), rows)
+				// Startup may explicitly select the first route before get_state.
+				models, levels := len(p.journal("set_model")), len(p.journal("set_thinking_level"))
+				v := localInput(m, p.second, "image", "with image")
+				v.Thinking = "high"
+				v.Images = []view.Image{{MimeType: "image/png", Data: "AQID"}}
+				reject := func(bad proto.SubmitParams, reason string) {
+					t.Helper()
+					err := p.w.wait(p.w.send(proto.MethodSessionSubmit, bad), nil)
+					require.That(t, err != nil && err.Reason == reason, err)
+					p.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: bad.OperationID})
+					_, sent := p.piCalls(t)
+					require.That(t, len(sent) == 0 && len(p.journal("set_model")) == models && len(p.journal("set_thinking_level")) == levels, sent)
+				}
+				invalid := v
+				invalid.OperationID, invalid.Thinking, invalid.Images = "bad-level", "minimal", nil
+				reject(invalid, "unsupported_thinking")
+				if !images {
+					reject(v, "unsupported_images")
+					return
+				}
+				op := callResult[proto.OperationStatus](p.w, proto.MethodSessionSubmit, v)
+				require.That(t, op.State == "accepted", op)
+				p.awaitOp(v.OperationID, "completed")
+				again := callResult[proto.OperationStatus](p.w, proto.MethodSessionSubmit, v)
+				require.That(t, again.State == "completed" && again.OperationID == v.OperationID && again.RouteID == v.RouteID, again)
+				applied := p.journal("settings_at_prompt")
+				require.That(t, len(applied) == 1 && applied[0]["model"] == "fixture-second" && applied[0]["thinking"] == "high" &&
+					len(p.journal("set_model")) == models+1 && len(p.journal("set_thinking_level")) == levels+1, applied)
+				prompts := slices.DeleteFunc(p.journal("prompt"), func(c map[string]any) bool { return strings.HasPrefix(c["message"].(string), "/pi-ui-rpc ") })
+				require.That(t, len(prompts) == 1 && prompts[0]["message"] == v.Text &&
+					stringify(prompts[0]["images"]) == `[{"data":"AQID","mimeType":"image/png","type":"image"}]`, prompts)
+				s := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) == 2 })
+				require.That(t, s.Items[0].Text == v.Text+" [image1]" && slices.Equal(s.Items[0].Images, v.Images) &&
+					s.Meta.Thinking == "high" && s.Meta.Model.ID == "fixture-second", s)
+			})
+		}
+	}
+}

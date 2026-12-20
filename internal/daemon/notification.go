@@ -62,7 +62,7 @@ func (n *turnNotice) observePi(e pirpc.Event, raw json.RawMessage) {
 	switch {
 	case e.RunStarted || e.RetryStarted:
 		n.output, n.outcome = "", driver.NoTurnEvidence
-	case e.AssistantEnded:
+	case e.AssistantEnded && n.outcome != driver.TurnFailed && n.outcome != driver.TurnInterrupted:
 		n.output, n.outcome = "", e.Outcome
 		if n.captureOutput && e.Outcome == driver.TurnCompleted {
 			n.output = notify.Clip(pi.AssistantText(raw))

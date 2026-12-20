@@ -108,6 +108,10 @@ for line in sys.stdin:
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "end-during-preflight"), nil, 0600))
 	send(in, false)
 	send(in, false)
+	// The same stale active-turn check applies to followUp. Native Pi
+	// otherwise treats it as an ordinary prompt on an idle writer.
+	in.Intent = "followUp"
+	send(in, false)
 	raw, err := os.ReadFile(filepath.Join(f.root, "log"))
 	require.NoError(t, err)
 	var seen []string

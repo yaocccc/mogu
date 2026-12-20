@@ -28,8 +28,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   const { pending, reply, fail } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects: [] })
-  // Previews, usage and Fastmode are not needed unless a test asks.
-  if (pending(Methods.FastGet)) await reply(Methods.FastGet, { level: 'normal', levels: ['normal', 'fast', 'ultrafast'] })
+  await reply(Methods.SpeedList, [{ backendId: firstRoute.backendId, level: 'normal', revision: 1 }])
   return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, StatusBar, sock, reply, fail, pending }
 }
 
@@ -91,6 +90,221 @@ async function type(w: VueWrapper, text: string) {
   await ta.trigger('keyup')
   await flush()
 }
+
+describe('owner actions', () => {
+  const target = { phase: 'live' as const, bindingEpoch: 7, selectionVersion: 3 }
+
+  it.each([{}, { phase: 'cold' as const, actions: { commands: true } }, { readOnly: true, actions: { commands: true } }])('never probes commands from completion or help: %j', async over => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, ...over })
+    const w = mountComposer(env, tab)
+    await type(w, '/')
+    const help = mount((await import('@/features/dashboard/HelpModal.vue')).default)
+    wrappers.push(help)
+    await flush()
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    expect(w.find('[data-label="/compact"]').exists()).toBe(false)
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+  })
+
+  it('expires discovered command drafts and late help results on owner revocation', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { commands: true } })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    await type(w, '/')
+    const commands = [{ name: 'owner-cmd', source: 'skill' }]
+    expect((await env.reply(Methods.SessionCommands, { commands })).params).toEqual({ session: 'h', target })
+    expect(w.find('[data-label="/owner-cmd"]').exists()).toBe(true)
+    const help = mount((await import('@/features/dashboard/HelpModal.vue')).default)
+    wrappers.push(help)
+    await type(w, '/owner-cmd args')
+    env.sock().event('session.patch', { session: 'h', base: 1, revision: 2, meta: meta('h', { ...routed, ...target }) })
+    await flush()
+    expect(tab.snapshot!.meta.actions).toBeUndefined()
+    expect((await env.reply(Methods.SessionCommands, { commands })).params).toEqual({ session: 'h', target })
+    expect(help.get('[data-testid="help"]').text()).not.toContain('/owner-cmd')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(tab.draft).toBe('/owner-cmd args')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    await type(w, '/')
+    expect(w.find('[data-label="/owner-cmd"]').exists()).toBe(false)
+  })
+
+  it('invalidates pending discovery on a same-target revoke and never rediscovers passively, even on reconnect', async () => {
+    const env = await setup()
+    const owner = { ...routed, ...target, actions: { commands: true } }
+    const tab = await liveTab(env, 'h', owner)
+    const w = mountComposer(env, tab)
+    await type(w, '/')
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', { ...owner, readOnly: true }) })
+    env.sock().event('session.patch', { session: 'h', revision: 3, meta: meta('h', owner) })
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'stale', source: 'skill' }] })
+    expect(w.find('[data-label="/stale"]').exists()).toBe(false)
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    await type(w, '/new-owner')
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'new-owner', source: 'skill' }] })
+    expect(w.find('[data-label="/new-owner"]').exists()).toBe(true)
+    env.sock().drop()
+    await flush()
+    expect(w.find('[data-label="/new-owner"]').exists()).toBe(false)
+    env.connection.retryNow()
+    env.sock().open()
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info())
+    await flush()
+    await env.reply(Methods.SessionOpen, { session: { session: 'h', logicalId: routed.logicalId } })
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 4, [], owner))
+    await env.reply(Methods.SessionModels, catalog)
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    expect(w.find('[data-label="/new-owner"]').exists()).toBe(false)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(tab.draft).toBe('/new-owner')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it('does not submit a command discovered only in Help after revocation', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, actions: { commands: true } })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    const help = mount((await import('@/features/dashboard/HelpModal.vue')).default)
+    wrappers.push(help)
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'owner-only', source: 'skill' }] })
+    expect(help.text()).toContain('/owner-only')
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', routed) })
+    await flush()
+    expect(help.text()).not.toContain('/owner-only')
+    await type(w, '/owner-only payload')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.draft).toBe('/owner-only payload')
+    const direct = env.actions.submit(tab, tab.draft)
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(await direct).toBe(false)
+    expect(tab.draft).toBe('/owner-only payload')
+  })
+
+  it('offers plain compact without advertising unsupported instructions', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, actions: { compact: true } })
+    const w = mountComposer(env, tab)
+    const help = mount((await import('@/features/dashboard/HelpModal.vue')).default)
+    wrappers.push(help)
+    await type(w, '/compact')
+    expect(w.get('[data-label="/compact"]').text()).not.toContain('[instructions]')
+    expect(help.get('[data-testid="help-commands"]').text()).toContain('/compact')
+    expect(help.text()).not.toContain('[instructions]')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({
+      session: 'h', target: { phase: 'live', bindingEpoch: 0, selectionVersion: 0 },
+    })
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+  })
+
+  it('requires explicit compact and custom instructions grants and never submits unavailable builtins as text', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true } })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    await type(w, '/compact keep this')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(tab.draft).toBe('/compact keep this')
+    expect(env.pending(Methods.SessionCompact)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({ session: 'h', target })
+    tab.snapshot = snapshot('h', 2, [], { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
+    expect(env.ext.runCommand('/compact keep this', tab)).toBe(true)
+    expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({ session: 'h', target, instructions: 'keep this' })
+    tab.snapshot = snapshot('h', 3, [], { ...routed, ...target, actions: { compactInstructions: true } })
+    expect(env.ext.runCommand('/compact', tab)).toBe(false)
+    await env.actions.compact(tab, 'keep this')
+    expect(env.pending(Methods.SessionCompact)).toBeUndefined()
+  })
+
+  it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
+    const env = await setup()
+    const over = { ...routed, ...target, steering: ['queued'] }
+    const tab = await liveTab(env, 'h', over)
+    const w = mountComposer(env, tab)
+    await type(w, 'mine')
+    await w.get('textarea').trigger('keydown', { key: 'ArrowUp', altKey: true })
+    expect(env.pending(Methods.SessionDequeue)).toBeUndefined()
+    tab.snapshot = snapshot('h', 2, [], { ...over, actions: { dequeue: true } })
+    const result = env.store.takeBackQueued(tab)
+    tab.snapshot = snapshot('h', 3, [], { ...over, actions: { dequeue: true }, bindingEpoch: 8 })
+    expect((await env.reply(Methods.SessionDequeue, { steering: ['queued'] })).params).toEqual({ session: 'h', target })
+    await result
+    expect(tab.draft).toBe('mine')
+    expect(env.pending(Methods.SessionCancelPending)).toBeUndefined()
+  })
+
+  it('does not attach images on a text-only route; switching never discards existing images', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', routed)
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, { routes: [firstRoute, { ...secondRoute, images: false }] })
+    expect(w.get('[data-testid="attach"]').attributes('disabled')).toBeUndefined()
+    const image = { mimeType: 'image/png', data: 'AAAA', id: 'i', size: 3, name: 'existing.png' }
+    env.state.updateImages(tab, [image])
+    tab.staged = { routeId: secondRoute.routeId }
+    await flush()
+    expect(w.get('[data-testid="attach"]').attributes('disabled')).toBeDefined()
+    expect(env.state.attachmentsOf(tab.id)).toEqual([image])
+  })
+
+  it('checks explicit thinking on the selected model, not its replacement after discovery starts', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', routed)
+    const choosing = env.actions.chooseThinking(tab, 'high')
+    tab.staged = { routeId: secondRoute.routeId }
+    await env.reply(Methods.SessionModels, catalog)
+    expect(await choosing).toBe(false)
+    expect(tab.staged).toEqual({ routeId: secondRoute.routeId })
+  })
+
+  it.each(['next', 'steer'] as const)('does not send an unsupported shared thinking choice on %s', async intent => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', selectedThinking: 'unsupported' })
+    const sent = env.store.send(tab.id, 'draft', { behavior: intent === 'steer' ? 'steer' : undefined })
+    await env.reply(Methods.SessionModels, catalog)
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('draft')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it('does not send a discovered command after its grant expires while waiting for the model', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, actions: { commands: true } })
+    const w = mountComposer(env, tab)
+    await type(w, '/')
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'review', source: 'skill' }] })
+    await type(w, '/review file')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', routed) })
+    await env.reply(Methods.SessionModels, catalog)
+    expect(tab.draft).toBe('/review file')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it.each(['ordinary', 'staged', 'explicit'] as const)('checks %s image capability before submitting and keeps the rejected draft', async mode => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, busy: mode === 'explicit', intents: ['steer', 'next'] })
+    if (mode === 'staged') tab.staged = { routeId: 'r2' }
+    const image = { mimeType: 'image/png', data: 'AAAA', name: 'example', size: 3, id: 'img' }
+    env.state.updateImages(tab, [image])
+    env.store.setDraft(tab.id, 'keep me')
+    const sent = env.actions.submit(tab, 'keep me', false, mode === 'explicit')
+    await env.reply(Methods.SessionModels, { routes: catalog.routes.map(r => ({ ...r, images: r.routeId === (mode === 'staged' ? 'r1' : 'r2') })) })
+    expect(await sent).toBe(false)
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.draft).toBe('keep me')
+    expect(env.state.attachmentsOf(tab.id)).toEqual([image])
+  })
+})
 
 describe('composer keys', () => {
   it('sends on Enter, never while an input method composes, and adds lines with Shift+Enter and Ctrl+J', async () => {
@@ -250,6 +464,7 @@ describe('first send and staged settings', () => {
     expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     const sent = env.actions.submit(tab, 'go')
+    await env.reply(Methods.SessionModels, catalog)
     expect(await acceptSubmit(env)).toMatchObject({
       session: 'c1', routeId: 'r2', localRoute: true, expectedSelectionVersion: 3, intent: 'next', text: 'go',
     })
@@ -262,6 +477,7 @@ describe('first send and staged settings', () => {
     const { chooseRoute } = await import('@/stores/routes')
     expect(await chooseRoute(tab, secondRoute)).toBe(true)
     const sent = env.actions.submit(tab, 'go')
+    await env.reply(Methods.SessionModels, catalog)
     const f = await env.fail(Methods.SessionSubmit, 'unavailable', 'route_unavailable')
     expect(f.params).toMatchObject({ session: 'c2', routeId: 'r2', text: 'go' })
     await expect(sent).resolves.toBe(false)
@@ -313,7 +529,7 @@ describe('running sessions', () => {
     return { env, tab, w: mountComposer(env, tab) }
   }
   const submitted = (env: Env) => env.pending(Methods.SessionSubmit)?.params as { operationId: string; intent: string; text: string } | undefined
-  async function catalog(env: Env) {
+  async function busyCatalog(env: Env) {
     const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
     if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route, { ...route, routeId: 'other' }] })
     await flush()
@@ -325,7 +541,7 @@ describe('running sessions', () => {
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    await catalog(env)
+    await busyCatalog(env)
     expect(submitted(env)).toMatchObject({ text: 'tap', intent: 'next' })
   })
 
@@ -336,7 +552,7 @@ describe('running sessions', () => {
     expect(w.findAll('button').some(b => /Next turn/.test(b.text()))).toBe(false)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
-    await catalog(env)
+    await busyCatalog(env)
     expect(submitted(env)).toMatchObject({ text: 'later', intent: 'next' })
     // While it is on its way neither Alt+Enter nor Send submits again.
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
@@ -384,13 +600,13 @@ describe('running sessions', () => {
     await type(w, 'switch')
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    await catalog(env)
+    await busyCatalog(env)
     expect(submitted(env)?.intent).toBe('next')
   })
 
   it('takes queued messages back into the draft with Alt+Up', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h3', { busy: true, steering: ['first'], followUp: ['second'] })
+    const tab = await liveTab(env, 'h3', { actions: { dequeue: true }, busy: true, steering: ['first'], followUp: ['second'] })
     const w = mountComposer(env, tab)
     await type(w, 'mine')
     // The queue is shown in the conversation only, not above the input.
@@ -404,12 +620,12 @@ describe('running sessions', () => {
   it('takeBackQueued (the conversation\'s Take back) puts the queue in front of the draft; no /dequeue', async () => {
     const env = await setup()
     expect(env.ext.findCommand('dequeue')).toBeUndefined()
-    const tab = await liveTab(env, 'h6', { busy: true, steering: ['first'], followUp: ['second'] })
+    const tab = await liveTab(env, 'h6', { actions: { dequeue: true }, busy: true, steering: ['first'], followUp: ['second'] })
     env.store.setDraft(tab.id, 'mine')
     void env.store.takeBackQueued(env.store.getTab(tab.id)!)
     await flush()
     const f = await env.reply(Methods.SessionDequeue, { steering: ['first'], followUp: ['second'] })
-    expect(f.params).toEqual({ session: 'h6' })
+    expect(f.params).toEqual({ session: 'h6', target: { phase: 'live', bindingEpoch: 0, selectionVersion: 0 } })
     expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
   })
 
@@ -447,7 +663,7 @@ describe('running sessions', () => {
     const later = { ...first, id: 'later' }
     env.state.updateImages(tab, [first])
     const result = env.actions.submit(tab, '')
-    await flush()
+    await env.reply(Methods.SessionModels, catalog)
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ images: [image] })
     expect(env.state.attachmentsOf(tab.id)).toEqual([])
     env.store.setDraft(tab.id, 'new text')
@@ -477,8 +693,9 @@ describe('running sessions', () => {
 
   it.each(['close', 'daemon', 'draft'])('drops pending and queued image reads after a %s change', async change => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4', { logicalId: 'original' })
+    const tab = await liveTab(env, 'h4', { ...routed, logicalId: 'original' })
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     const first = delayedPick(w)
     const second = delayedPick(w)
     await flush()
@@ -499,8 +716,9 @@ describe('running sessions', () => {
 
   it('finishes a pending image only on its original open tab', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4')
+    const tab = await liveTab(env, 'h4', routed)
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     const pick = delayedPick(w)
     const other = env.store.newDraft('/other')
     await w.setProps({ tab: other })
@@ -512,12 +730,14 @@ describe('running sessions', () => {
 
   it('counts returned queue images when a pending image finishes', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4')
+    const tab = await liveTab(env, 'h4', routed)
     const { returned } = await import('@/stores/queuedInput')
     const { ui } = await import('@/stores/ui')
     const image = { mimeType: 'image/png', data: 'AAAA' }
     env.state.updateImages(tab, [{ ...image, id: 'a', name: 'a.png', size: 8 * 1024 * 1024 - 3 }])
-    const pick = delayedPick(mountComposer(env, tab))
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    const pick = delayedPick(w)
     await flush()
     expect(pick.read).toHaveBeenCalledOnce()
     returned[tab.id] = [image]
@@ -547,9 +767,10 @@ describe('running sessions', () => {
 
   it('uses space freed while a pending image is being read', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4')
+    const tab = await liveTab(env, 'h4', routed)
     env.state.updateImages(tab, [{ id: 'a', name: 'a.png', size: 8 * 1024 * 1024, mimeType: 'image/png', data: 'AAAA' }])
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     const pick = delayedPick(w)
     await flush()
     await w.get('[data-testid="remove-image"]').trigger('click')
@@ -560,8 +781,9 @@ describe('running sessions', () => {
 
   it('keeps images added at the same time within the total limit', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h4')
+    const tab = await liveTab(env, 'h4', routed)
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     await flush()
     const bytes = new Uint8Array(5 * 1024 * 1024)
     bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -618,7 +840,7 @@ describe('daemon plugins', () => {
 
   it('prefers builtins over plugins and plugins over Pi, including Alt+Enter while busy', async () => {
     const env = await setup(false, ['tools.new', 'tools.review'])
-    const tab = await liveTab(env, 'h-plugins', { busy: true, intents: ['steer', 'next'] })
+    const tab = await liveTab(env, 'h-plugins', { actions: { commands: true }, busy: true, intents: ['steer', 'next'] })
     const w = mountComposer(env, tab)
     await type(w, '/')
     await env.reply(Methods.SessionCommands, { commands: [
@@ -664,7 +886,7 @@ describe('daemon plugins', () => {
 
   it('never guesses ambiguous names or forwards unloaded aliases to Pi, but forgets them on reconnect', async () => {
     const env = await setup(false, ['a.review', 'b.review'])
-    const tab = await liveTab(env, 'h-guard', routed)
+    const tab = await liveTab(env, 'h-guard', { ...routed, actions: { commands: true } })
     const w = mountComposer(env, tab)
     await env.reply(Methods.SessionModels, catalog)
     const ta = w.get('textarea')
@@ -731,7 +953,7 @@ describe('daemon plugins', () => {
 
   it('replaces completions live and never forwards uninstalled or unknown commands', async () => {
     const env = await setup(false, ['example.first'])
-    const tab = await liveTab(env, 'h-plugin')
+    const tab = await liveTab(env, 'h-plugin', { actions: { commands: true } })
     const w = mountComposer(env, tab)
     await type(w, '/')
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'xplugin:example.review', source: 'extension' }] })
@@ -853,7 +1075,7 @@ describe('daemon plugins', () => {
 describe('completion', () => {
   it('lists client commands and the session’s Pi commands with their source', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h6', routed)
+    const tab = await liveTab(env, 'h6', { ...routed, actions: { commands: true, compact: true, compactInstructions: true } })
     env.ext.registerCommand({ name: 'project', description: () => 'Projects', run: () => {} })
     const w = mountComposer(env, tab)
     await env.reply(Methods.SessionModels, catalog)
@@ -1189,7 +1411,7 @@ describe('session.editor and the model panel', () => {
     expect(status()).toMatch(/Could not load models|无法加载模型/)
   })
 
-  it('stages choices for a draft from models.preview and hides Fastmode for other providers', async () => {
+  it('stages choices for a draft from models.preview and hides Fastmode without a speed grant', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
@@ -1224,11 +1446,11 @@ describe('session.editor and the model panel', () => {
     expect(document.querySelector('[data-testid="thinking-levels"]')).toBeNull()
   })
 
-  it('shows Fastmode for openai-codex, keeps the last level on failure and hides unavailable levels', async () => {
+  it('shows live shared speed, keeps the preference on failure and hides unavailable levels', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h10', { ...routed, model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high' })
-    const route = { ...firstRoute, model: 'gpt-x', provider: 'openai-codex', thinking: ['high'] }
-    env.sock().event('fast.changed', { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] })
+    const tab = await liveTab(env, 'h10', { ...routed, model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high', speed: 'fast' })
+    const route = { ...firstRoute, model: 'gpt-x', provider: 'openai-codex', thinking: ['high'], sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
+    env.sock().event('speed.changed', { backendId: route.backendId, level: 'fast', revision: 2 })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     await env.reply(Methods.SessionModels, { routes: [route] })
@@ -1241,11 +1463,21 @@ describe('session.editor and the model panel', () => {
     const row = document.querySelector('[data-testid="fastmode"]')!
     ;(row.querySelectorAll('button')[2] as HTMLButtonElement).click()
     await flush()
-    expect(env.pending(Methods.FastSet)?.params).toEqual({ level: 'ultrafast' })
-    await env.fail(Methods.FastSet, 'backend')
-    expect(env.daemonStore.daemon.fast?.level).toBe('fast')
+    expect(env.pending(Methods.SpeedSet)?.params).toEqual({ backendId: route.backendId, level: 'ultrafast' })
+    await env.fail(Methods.SpeedSet, 'backend')
+    expect(env.daemonStore.daemon.speeds.get(route.backendId)?.level).toBe('fast')
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    env.sock().event('fast.changed', { level: 'fast', levels: [] })
+    env.sock().event('speed.changed', { backendId: route.backendId, level: 'normal', revision: 3 })
+    await flush()
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
+    const live = tab.snapshot!.meta
+    tab.snapshot = snapshot('h10', 2, [], { ...live, speed: undefined })
+    await flush()
+    expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
+    tab.snapshot = snapshot('h10', 3, [], live)
+    await flush()
+    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
+    env.state.composer.previews[env.state.previewKey(tab)].routes = [{ ...route, speeds: [] }]
     await flush()
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
   })
@@ -1272,6 +1504,25 @@ describe('route panel', () => {
     expect(button.element.firstElementChild).toBe(label.element)
     expect(button.attributes('aria-label')).toContain('Team Codex · m')
     expect(label.classes()).toContain('wrap-anywhere')
+  })
+
+  it('edits a shared speed for the selected instance despite another instance and a late event', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    const work = { ...firstRoute, backendId: 'work', sharedSpeed: true, speeds: ['normal', 'fast'] }
+    const home = { ...work, backendId: 'home', routeId: 'h' }
+    env.sock().event('speed.changed', { backendId: 'work', level: 'fast', revision: 3 })
+    env.sock().event('speed.changed', { backendId: 'work', level: 'normal', revision: 2 })
+    env.sock().event('speed.changed', { backendId: 'home', level: 'normal', revision: 4 })
+    await env.reply(Methods.ModelsPreview, { routes: [work, home], defaultRoute: work.routeId })
+    await w.get('[data-testid="model-button"]').trigger('click')
+    const row = document.querySelector('[data-testid="fastmode"]')!
+    expect(row.querySelector('[aria-pressed="true"]')!.textContent?.trim()).toBe('fast x2.5')
+    ;(row.querySelector('button') as HTMLButtonElement).click()
+    await flush()
+    expect(env.pending(Methods.SpeedSet)?.params).toEqual({ backendId: 'work', level: 'normal' })
   })
 
   it('labels inherited speed and only offers the tiers in the Codex catalog', async () => {
@@ -1360,6 +1611,7 @@ describe('route panel', () => {
     env.state.composer.previews[key] = { current: { id: 'm' }, models: [], thinking: '', routes: [route, other] }
     env.state.nativeSpeedRow(tab)!.chooseNative!('ultrafast')
     expect(preferredSpeed(route)).toBe('ultrafast')
+    expect(preferredSpeed({ ...route, sharedSpeed: true })).toBeUndefined()
     expect(preferredSpeed({ ...route, provider: 'another' })).toBeUndefined()
     expect(preferredSpeed({ ...route, model: 'another' })).toBeUndefined()
     await chooseRoute(tab, other)
@@ -1399,7 +1651,7 @@ describe('route panel', () => {
     click('[data-speed="ultrafast"]')
     await flush()
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(2)
-    expect(env.pending(Methods.FastSet)).toBeUndefined()
+    expect(env.pending(Methods.SpeedSet)).toBeUndefined()
     const sent = env.store.send(tab.id, 'hello')
     const req = env.pending(Methods.SessionSubmit)?.params as {operationId:string;speed:string}
     expect(req.speed).toBe('ultrafast')
@@ -1462,13 +1714,14 @@ describe('route panel', () => {
 
   it('shows the authoritative thinking slider and Codex Fastmode pills and multiplier on a routed draft', async () => {
     const env = await setup()
-    env.daemonStore.daemon.fast = { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] }
+    env.sock().event('speed.changed', { backendId: 'cx', level: 'fast', revision: 1 })
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const codex = { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'openai-codex', available: true, thinking: ['low', 'high'] }
     const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
-    await env.reply(Methods.ModelsPreview, { routes: [codex, pi], defaultRoute: codex.routeId, thinking: 'low' })
+    const shared = { ...codex, sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
+    await env.reply(Methods.ModelsPreview, { routes: [shared, pi], defaultRoute: codex.routeId, thinking: 'low' })
     await w.get('[data-testid="model-button"]').trigger('click')
     const trigger = w.get('[data-testid="model-button"]')
     expect(trigger.element.firstElementChild).toBe(trigger.get('[data-testid="model-backend"]').element)

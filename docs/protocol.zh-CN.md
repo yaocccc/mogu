@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 2）：**
+**首次接入（协议 3）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 2 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 3 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用[手册索引](guide.zh-CN.md#协议概览)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.1.0 on myhost (protocol 2)
+mogud 0.1.0 on myhost (protocol 3)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.1.0 on myhost (protocol 2)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":2,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":3,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 2`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v2`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 3`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v3`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v2`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v3`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -109,7 +109,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":2,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.1.0","protocol":3,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -121,13 +121,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `2`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `3`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 2 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。
+协议 3 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。
 
 #### 列表与重开
 
@@ -145,7 +145,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 #### 改名、删除与隐藏
 
-`sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。按 `logicalId` 删除时，`force` 不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。按 `logicalId` 删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。单是 `session.selectRoute` 不会使客户端失去此权限。
+`sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。单是 `session.selectRoute` 不会使客户端失去此权限。
 
 若单原生 Pi 会话的 `.jsonl` 已丢失，仍可用 `sessions.delete` 永久删除该条目。列表中已确认缺失的条目不再提供旧路径，而以 `nativeDelete` 提示按 `logicalId` 删除；归档条目用 `archivedId`。缓存的默认 Pi `file` 必须唯一匹配一条未归档记录才能用于清理缺失条目。原实例须在核实原存储根目录后确认文件缺失。仅凭列表状态、根目录不可用、符号链接、文件替换或权限错误不能判定缺失。若仍有写者或未决操作，即使 `force` 也会拒绝。成功后仅在索引中标记永久删除，保留归属和收据，不删除任何文件。
 
@@ -155,7 +155,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件。
+`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机改名或删除。恢复会话后以刷新的操作授权为准。
 
 #### 交接摘要
 
@@ -180,7 +180,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 - [在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
-- 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。此字段与 Pi 的 `fast.set` 独立。
+- 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。单轮覆盖不改变共享偏好。
 
 **提交输入**
 
@@ -370,24 +370,24 @@ pi-goui:event:v1:{"name":"extension.state.changed","data":{"key":"demo.progress"
 
 ### 4. 操作
 
-路由输入使用 [`session.submit`](#路由提交)。展示操作前请先检查后端能力。
+路由输入使用 [`session.submit`](#路由提交)。只展示最新 `meta.actions` 授权的操作。查询命令、压缩、撤回和分叉时，用 `target` 回传当前显示的 `phase`、`bindingEpoch`、`selectionVersion`，以拒绝过期请求。
 
 | 方法 | 参数 | 作用 |
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
-| `session.dequeue` | `{"session"}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按收据恢复一次。 |
-| `session.compact` | `{"session","instructions"?}` | 压缩上下文。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。压缩完成后才返回成功。 |
+| `session.dequeue` | `{"session","target"?}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按收据恢复一次。 |
+| `session.compact` | `{"session","instructions"?,"target"?}` | 压缩上下文。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出模型 |
-| `session.commands` | `{"session"}` | agent 提供的斜杠命令 |
+| `session.commands` | `{"session","target"?}` | agent 提供的斜杠命令 |
 
 进度通过补丁报告，而不是通过响应。补丁可能先于触发它的请求的响应到达。
 
 ### 5. 回答对话框
 
-agent 中运行的扩展可以向用户提问。待回答的问题出现在 `meta.dialogs` 中（`Dialog`：`id`、`method` 为 `select` | `confirm` | `input` | `editor`、`title`、`message`、`options`、`timeoutMs` 等）。用 `session.dialog` 回答：
+agent 中运行的扩展可以向用户提问。待回答的问题出现在 `meta.dialogs` 中（`Dialog`：`id`、`method` 为 `select` | `confirm` | `input` | `editor`、`title`、`message`、`options`、`timeoutMs` 等）。用 `session.dialog` 回答，回传当前订阅的一次性对话框 ID 和绑定代次，不能用原生请求 ID：
 
 ```json
-{"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","value":"Option A"}}
+{"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","bindingEpoch":1,"value":"Option A"}}
 ```
 
 `select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）若对应已知的扩展事实，还可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值（例如 `{"code":"filter.redacted","params":{"path":"…"}}`），客户端可据此用自己的语言显示。`message` 始终存在（目前为中文），在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
@@ -468,13 +468,16 @@ pi-ui:rpc:v1:{"id":"goui-ext-43","result":{"cursor":"793dc569-1969-46e3-b586-c72
 
 daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生轮次结束的全部历史。需要支持指定轮次的 Codex 版本，仅支持归属已核实的单一 Codex 历史。结果包含 `nativeId`、`name`、`cwd`、`turn`，`file`、`parentFile` 为空字符串，另有新会话的 `logicalId` 和源会话的 `parentLogicalId`。核对父会话与请求来源一致后，以新的 `logicalId` 调用 `session.open` 冷打开，不传文件路径。历史列表按父子关系展示分支。
 
-**Pi**：分叉需要首个 Pi 实例上的兼容文件会话。`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
+**Pi**：会话必须可见、支持分叉，且归属实例已授权分叉，当前分支的历史可核实。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
 
 ```json
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
 ```
 
-分叉包含当前分支截至该轮回复与工具结果的全部内容，在下一条用户消息之前结束。新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 `piGouiFork` 标记，命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。结果为 `{"file","nativeId","name","cwd","parentFile","turn"}`（`turn` 从 1 计）；用 `session.open` 打开。所有连接还会收到 `sessions.changed`，`sessions.list` 中该分叉带 `parentFile`。
+- **最后一条用户消息**：会话必须空闲。即使助手没有回复、回复被中止或出错，或有工具调用尚无结果，daemon 也会原样复制当前分支的全部已保存内容。
+- **更早的用户消息**：只复制到下一条用户消息之前，不含该消息。所选轮次必须有完整的助手回复，且所有工具调用都已有结果。
+
+新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 `piGouiFork` 标记，新会话命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。返回 `logicalId` 时按此 ID 打开，否则用返回的 `file`。所有连接还会收到 `sessions.changed`。
 
 运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话直接读取文件。没有可用原生写者的会话返回 `read_only`；不检测其他进程的写入。其他失败的错误码为 `unavailable` 并带 `reason`：
 
@@ -483,7 +486,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 | `unsupported_fork` | 当前会话或后端不支持该分叉 |
 | `delivery_unknown` | 可能已创建分支；请查看历史列表，不要自动重试 |
 | `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
-| `fork_incomplete_reply` | 该轮回复没有完成：出错、被中止，或有工具调用没有结果 |
+| `fork_incomplete_reply` | 较早的 Pi 轮次缺少完整回复或有工具调用尚无结果，或所选 Codex 轮次未成功完成 |
 | `fork_changed` | 读取期间对话发生了变化，请重新选择 |
 | `fork_no_turn` | `entry` 不是该会话的用户消息 |
 | `fork_failed` | 读取源会话或创建分支失败，详情见 `message` |
@@ -629,7 +632,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 - **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）、`planUsage` 与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
 - **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。直接订阅独立于[套餐额度设置](#套餐额度设置)，不按已保存的开关过滤。没有直接订阅者时，只有内置采集会维持组的轮询。官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
-- **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
+- 对声明 `sharedSpeed` 的路由，`speed.list` 返回各实例偏好，`speed.set` 接收 `backendId` 和取自 `speeds` 的 `level`，变化由 `speed.changed` 广播。同一连接内按实例保留最新修订。`SessionMeta.speed` 是已核实的实时档位，不是偏好。
 - **daemon 主机辅助功能**还包括 `models.preview` 和 `fs.dirs`（目录补全）。
 - **Git 工作区**使用 `fs.git` 按目录查询，不需要会话。默认只返回轻量状态。请求 `withLines:true` 可获得 Dashboard 统计，同一目录的查询可共享两秒内的缓存。状态列表被截断时（`truncated:true`），改动文件数只是下限。仅当 `linesKnown:true` 时，才可把省略的增删行数按零处理。行数合计已暂存和未暂存的文本差异，排除未跟踪文件和子模块。
 - **文件补全**使用 `fs.files`。传入 `session` 使用会话工作目录，草稿将其留空并指定 `cwd`。查询不会启动 Pi。路径相对于搜索根目录，目录名以 `/` 结尾。默认按路径子串匹配，忽略大小写。请求并收到 `fuzzy:true` 时按有序子序列匹配，忽略大小写，文件名优先。未回显时仍按子串匹配处理。

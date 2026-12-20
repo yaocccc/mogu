@@ -98,11 +98,11 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	submit := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: second, Intent: "next", ExpectedSelectionVersion: &version.SelectionVersion, OperationID: "ask-on-pi", Text: "/ask"})
 	waitFor(t, time.Second, "Pi approval before hanging catalog returns", func() bool { return len(b.snapshot(h).Meta.Dialogs) == 1 })
 	yes := true
-	epoch := b.snapshot(h).Meta.BindingEpoch
-	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: "fixture-dialog", BindingEpoch: &epoch, Confirmed: &yes}, nil)
+	dialog := b.snapshot(h).Meta.Dialogs[0]
+	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: dialog.ID, BindingEpoch: &dialog.BindingEpoch, Confirmed: &yes}, nil)
 	var op proto.OperationStatus
 	e := a.wait(submit, &op)
-	require.That(t, e == nil && op.State == "accepted" && op.RouteID == second, e, op)
+	require.That(t, e == nil && op.State == "completed" && op.RouteID == second, e, op)
 	_, done := a.replies[picker]
 	require.That(t, !done, "input/approval stalled behind preview")
 	require.That(t, count("model/list") == 2, "dispatch consulted unrelated model/list")

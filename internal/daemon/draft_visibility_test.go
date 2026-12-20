@@ -13,7 +13,7 @@ func TestDraftAdoptionReprojectsSubscribers(t *testing.T) {
 		return &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	}
 	next, observer, previous := reader(), reader(), reader()
-	h := handle{s: &Server{}, id: "draft", creation: &piCreation{creator: previous}}
+	h := handle{s: &Server{}, id: "draft", creation: &sessionCreation{creator: previous}}
 	h.snapshot = proto.Snapshot{Revision: 7, Meta: proto.SessionMeta{
 		Intents: []string{"next"}, Dialogs: []proto.Dialog{{ID: "route", BindingEpoch: 3}, {ID: "other"}},
 	}}

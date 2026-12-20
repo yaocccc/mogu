@@ -77,7 +77,7 @@ TUI 会话标题栏右侧依次显示上下文、Git 和摘要按钮，例如 `�
 - **原生 Codex 速度**在模型面板选择。可用档位由当前模型报告，`auto` 沿用当前 Codex 线程的速度设置，`normal` 使用标准速度。与思考档位一样，选择按 daemon、后端实例、提供方和模型分别记忆，TUI 存在 `tui.json`，WebUI 存在浏览器本地存储，互不共享。客户端重启、重新打开会话或新建会话后仍然生效，但只作用于新轮次，不影响转向和追加消息。`normal` 也会作为明确选择保存。选择 `auto` 会清除记录，重新沿用线程设置。模型已不支持的已存档位会被忽略。
 - **Codex 审批**除拒绝、允许一次和原生窄范围授权外，还可能提供「信任(目录名)」。请先核对完整路径。信任对工作目录完全相同的所有 Codex 会话生效，涵盖各客户端尚未答复和后续发起的受支持审批，重启后仍有效。见 [mogud.json](#mogudjson)。
 - **Codex 异步提问**在对话区显示，支持选择或自由填写。提交答案会向同一模型发送输入，取消则关闭问题。
-- **Pi Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。在同一 Pi 后端切换模型时，TUI 仍显示该 Pi 的实际档位。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。草稿或从原生 Codex 切回 Pi 时，TUI 显示 daemon 的期望档位；若有多个 Pi 后端都提供 `openai-codex`，无法确认设置归属时则隐藏。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一 daemon 的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
+- **Pi Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。在同一 Pi 后端切换模型时，TUI 仍显示该 Pi 的实际档位。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。草稿或切到另一实例时，显示目标实例的偏好。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一后端实例的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
 - 修改 Pi 设置后，重新打开 TUI 或 Web 的模型面板即可刷新路由列表。Pi 尚未启动时，Mogu 根据本地目录（`models-store.json` 和 `models.json`）及设置中明确指定的 `defaultProvider` 和 `defaultModel` 预览模型，并按 `enabledModels` 筛选。重启 `mogud` 不会更新 Pi 的本地目录。实际可用模型由运行中的 Pi 确认。若新草稿没有可用的默认路由，请手动选择后端和模型。
 
 ### 查看工具结果
@@ -118,12 +118,12 @@ Codex 短时间内发出大量更新时，Mogu 会按顺序处理积压的事件
 
 在已保存的会话中，鼠标悬停在自己的某条消息上，点击其标题处的 `[从此轮fork]`（短气泡显示在其左侧空白处，否则覆盖在顶边右端）。也可以用 `/fork` 列出本会话的各轮（最新在前，`第 N 轮 · <消息>`，详情为回复），按 `Enter` 选择；键位 `app.session.fork` 打开同一列表，默认未绑定。选择后无需确认。
 
-- **Pi** 需要首个 Pi 实例上的兼容会话文件。daemon 把对话复制到该轮回复结束为止（不含你的下一条消息），写入同目录的新会话文件，命名为 `[n]<原名>`。
+- **Pi** 会话必须可见、支持分叉，且 daemon 能核实其历史。会话空闲后，选择你的最后一条消息即可复制整个当前分支，即使助手没有回复、回复被中止或出错，或有工具调用尚无结果。选择更早的消息时，该轮回复必须已完成，所有工具调用都必须已有结果；只复制到你的下一条消息之前，不含该消息。新会话命名为 `[n]<原名>`，文件保存在同一目录下。
 - **Codex** 保留到所选原生轮次结束，包括该轮的工具调用及追加输入。请选择已完成的轮次。Codex 版本须支持 `thread/fork` 的 `lastTurnId` 参数；不支持归属无法核实的会话。
 
 分叉在新标签中冷打开并获得焦点，输入框为空；历史列表中显示在原会话之下。原标签及其运行中的任务、滚动位置和草稿保持不变。
 
-以下情况不显示按钮：打开了弹窗、表单或项目选择器，侧栏有焦点，正在创建分叉，草稿与 Dashboard，终端低于 8 行或过窄，检查器占满全屏，以及被 toast、模型面板、侧栏浮窗或检查器遮住的位置。以下情况会拒绝分叉并说明原因：该轮仍在运行、回复未完成、对话期间发生变化（请重选）、消息不在当前对话中、会话暂时没有可用写者。若创建分叉时连接断开，结果未知且不会自动重试，请查看历史列表。
+以下情况不显示按钮：打开了弹窗、表单或项目选择器，侧栏有焦点，正在创建分叉，草稿与 Dashboard，终端低于 8 行或过窄，检查器占满全屏，以及被 toast、模型面板、侧栏浮窗或检查器遮住的位置。以下情况会拒绝分叉并说明原因：该轮仍在运行、较早的 Pi 轮次回复未完成或所选 Codex 轮次未成功完成、对话期间发生变化（请重选）、消息不在当前对话中、会话暂时没有可用写者。若创建分叉时连接断开，结果未知且不会自动重试，请查看历史列表。
 
 ### 快捷键
 
@@ -248,7 +248,7 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 
 在 Web 搜索结果中用「⋯」（`Shift+F10`）重命名、归档或删除。原本隐藏的会话也在「已归档」中。点击会话即可恢复并打开；用菜单中的「恢复」（取代「归档」）则保留搜索词和分组，不打开会话。
 
-在浏览器中，归档会关闭标签，但按会话 ID 保留未发送的草稿；恢复并重开会话后可继续编辑。永久删除成功后会清除草稿及其内存中的附件，即使列表不显示文件名。浏览器只在按文件删除时提供**强制删除**。按 `logicalId` 删除遇到忙碌只提示失败，不能强停运行或绕过未决操作。
+在浏览器中，归档会关闭标签，但按会话 ID 保留未发送的草稿；恢复并重开会话后可继续编辑。永久删除成功后会清除草稿及其内存中的附件，即使列表不显示文件名。删除不会强停忙碌的写者。需要时另行确认停止，之后再删除。
 
 Web「已归档」中的**清空**会永久删除所有项目的归档会话，即使它们不匹配当前搜索词。确认后，系统会逐个删除列表中的会话，包括原生历史和 Codex 派生的子线程。已恢复或不支持删除的会话会跳过。清空不可撤销；若仅部分成功，请先核对剩余会话。
 
@@ -522,9 +522,9 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 
 **网络接口。** daemon 没有内置 TLS。回环和[私网直连](#私网直连)的 WebSocket 都会加密，不保护通过 HTTP 加载的网页。跨不可信网络请用可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
-- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v2`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
+- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v3`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
 - `/ws` 仅接受在加密通道内证明身份的已配对设备，不接受本机私有 token。未知设备的连接会以 `4401` 关闭；该信号未经认证，不能据此删除凭据。
-- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":2,"auth":2}`。
+- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":3,"auth":2}`。
 
 ### 套餐额度与账号（对外请求）
 
@@ -888,7 +888,7 @@ return {
 | 构建 | 二进制程序需要 Go 1.26+ 和 `make`。[Web 构建与测试](../CONTRIBUTING.zh-CN.md#web-客户端)还需 Node.js 和 npm。 |
 | Pi / Codex App Server | [集成测试](../CONTRIBUTING.zh-CN.md#后端集成检查)使用模拟原生进程。v0.1.1 的离线检查覆盖 Pi 1.10.0 RPC 的 `get_state` 和 Codex CLI 0.177.1 的 App Server 初始化，未验证登录或真实推理。不承诺特定 CLI 版本范围。 |
 | 浏览器 | CI 在 Chrome 上检查安全传输、历史、归档和多机切换。本地浏览器套件使用 Chromium。其他浏览器的兼容性不能据此推断。 |
-| 客户端 | 匹配[协议版本](#协议概览)（当前为 2）。升级时从相同修订重新构建静态 Web 客户端。 |
+| 客户端 | 匹配[协议版本](#协议概览)（当前为 3）。升级时从相同修订重新构建静态 Web 客户端。 |
 | 插件 | [Lua API](#lua-插件试用) 仍在试用，升级前先用目标版本验证插件。 |
 
 ## 故障恢复与维护
@@ -992,13 +992,13 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 
 ## 协议概览
 
-协议 2 无需协商：`daemon.info.features` 为 `[]`，`client.enableFeatures` 返回 `{"features":[]}`。可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
+协议 3 无需协商：`daemon.info.features` 为 `[]`，`client.enableFeatures` 返回 `{"features":[]}`。可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
 
 跨实例发送时，Mogu 仅在复制的历史中自动遮住常见凭据值。例如，“请检查密码输入框”保持原样，`密码：示例值` 变成 `密码：[redacted]`。若已识别出凭据格式却无法安全分离其值，可能遮住整条历史消息。脱敏不会阻止发送或弹出提示。源会话和本次输入保持原样。规则无法识别所有秘密，请只向可信的后端发送。
 
-[协议指南](protocol.zh-CN.md)说明版本 2 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
+[协议指南](protocol.zh-CN.md)说明版本 3 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
 
-- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧（只提供并选中 `mogu.rpc.v2`）；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
+- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧（只提供并选中 `mogu.rpc.v3`）；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
 - 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code":"...","message":"..."}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
 - 订阅会话（`session.subscribe`）得到 `Snapshot`（仅含最近的条目；省略 `maxBytes` 或传 0 时使用默认预算），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
 - [错误码](protocol.zh-CN.md#错误)包括 `bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down` 和 `unavailable`。句柄被回收时，按 `logicalId` 重开。**遇到 `unknown` 绝不自动重发。**
@@ -1010,9 +1010,9 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | 助手回复中的文件预览（Web 和 TUI，TUI 仅限图片） | 点击才调用 `fs.preview`；当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 请求已跟踪文件的增删行数） |
-| 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
+| 单轮速度 | `routes[].speeds`、`session.submit.speed` |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
-| Pi Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |
+| 共享速度 | `speed.list`、`speed.set`（按后端实例设置；实际档位见 `SessionMeta.speed`） |
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照，`window.counts` 提供最近 36 周的活动；`passive:true` 接收相同快照及插件卡片，但不触发历史扫描）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
 | 插件 | `plugins.run` 执行命令；首页和侧栏卡片。套餐额度仍为内置功能。 |
 | [块视图与宿主绑定](protocol.zh-CN.md#插件命令面板) | 仅调用者可见的 Modal 或 Inspector |
@@ -1038,7 +1038,7 @@ TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在�
 | `sessions.live` | 所有连接 | 运行中会话列表（整体替换），进行中的运行带可选的 `workingStartedAt` |
 | `sessions.changed` | 所有连接 | 磁盘上的历史有变化，重新 `sessions.list` |
 | `projects.changed` | 所有连接 | 项目列表（整体替换） |
-| `fast.changed` | 所有连接 | Pi Fastmode 期望档位及可选值 |
+| `speed.changed` | 所有连接 | 共享速度偏好变化 |
 | `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
 | `usage.settingsChanged` | 所有已认证连接，无需订阅 | `{}`；重新读取 `usage.settings` 获取最新设置和来源列表 |
 | `usage.changed` | `usage.plans` 订阅者 | 全部可用套餐额度（整体替换） |

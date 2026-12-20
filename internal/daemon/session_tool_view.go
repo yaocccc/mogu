@@ -51,7 +51,8 @@ func (h *handle) readToolView(p *peer, v proto.ToolViewParams) (json.RawMessage,
 	// Don't charge an unavailable recording against the inspector budget.
 	// The separate recording RPC still checks the live grant.
 	scope := h.toolScope()
-	scope.SkipRecording = driver != "pi" || h.usesController() || parent.ToolID == ""
+	scope.SkipRecording = parent.ToolID == "" || !h.childReports.current(h) || len(h.childReports.grants[parent.ToolID]) == 0 ||
+		h.subsessionAccess(p, proto.WorkerTranscriptParams{BindingEpoch: v.BindingEpoch}) != nil
 	open, transcript, err := r.Named(driver, *parent, scope, v.Target)
 	// A reload can swap the registry before this actor receives its wakeup,
 	// including while we were checking access or evaluating the card.
@@ -63,6 +64,13 @@ func (h *handle) readToolView(p *peer, v proto.ToolViewParams) (json.RawMessage,
 	}
 	if err != nil {
 		return nil, problem(proto.CodeInternal, "cannot evaluate tool view")
+	}
+	if transcript != nil {
+		// A declared child alone is not a recording grant.
+		match, denied := h.subsessionTask(proto.WorkerTranscriptParams{ToolID: parent.ToolID, Task: &transcript.Task})
+		if denied != nil || match.parent.name != parent.ToolName {
+			transcript = nil
+		}
 	}
 	data := marshal(proto.ToolViewResult{Open: *open, Transcript: transcript})
 	if data == nil || len(data) > 64<<10 {

@@ -16,9 +16,15 @@ type compactTurn struct {
 	result   chan error
 }
 
-func (b *binding) Compact(ctx context.Context) error { return b.CompactWritten(ctx, nil) }
+func (b *binding) Compact(ctx context.Context) error { return b.CompactWritten(ctx, "", nil) }
 
-func (b *binding) CompactWritten(ctx context.Context, written chan<- struct{}) (err error) {
+func (b *binding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) (err error) {
+	if instructions != "" {
+		if written != nil {
+			close(written)
+		}
+		return driver.ErrUnavailable
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	idle, err := b.ConfirmIdle(ctx)

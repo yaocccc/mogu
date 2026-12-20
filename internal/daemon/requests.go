@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -29,7 +31,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 			p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 			return
 		}
-		m, _, err := c.reader.CreatedMetadata(p.ctx, c.rel, h.state.ID, c.cwd, h.selected)
+		m, err := h.draftMetadata(p.ctx)
 		if err != nil {
 			p.reply(f.ID, nil, err)
 			return
@@ -127,21 +129,31 @@ func (h *handle) request(p *peer, f sessionCall) {
 		}
 		cmd = pirpc.Abort()
 	case proto.MethodSessionDequeue:
+		if !h.ownerCapabilities().Dequeue {
+			ref(logicalUnavailable("read_only"))
+			return
+		}
 		// A native queue belongs to the live writer. Never start one to clear it.
 		if h.client == nil || h.phase != proto.PhaseLive {
 			p.reply(f.ID, proto.DequeueResult{}, nil)
 			return
 		}
-		cmd = pirpc.Dequeue()
-		refresh = true
 	case proto.MethodSessionCompact:
 		v, ok := requestParams[proto.CompactParams](p, f.Frame)
 		if !ok {
 			return
 		}
+		if err := checkCompact(h.ownerCapabilities(), v); err != nil {
+			ref(err)
+			return
+		}
 		cmd = pirpc.Compact(v.Instructions)
 		refresh = true
 	case proto.MethodSessionCommands:
+		if !h.ownerCapabilities().Commands {
+			ref(logicalUnavailable("read_only"))
+			return
+		}
 		cmd = pirpc.Commands()
 		convert = piResult[proto.CommandsResult]
 	}
@@ -150,21 +162,11 @@ func (h *handle) request(p *peer, f sessionCall) {
 			ref(err)
 			return
 		}
-		// Keep native commands ordered behind a pending Codex mode update.
-		h.fastReady(false, func(err error) {
-			if err != nil {
-				ref(err)
-				return
-			}
-			if f.Method == proto.MethodSessionDequeue {
-				if h.routes.awaitingReceipt() {
-					ref(problem(proto.CodeBusy, "Pi input acknowledgement pending"))
-					return
-				}
-				convert = h.piDequeueResult()
-			}
-			h.command(p, f.ID, cmd, refresh, convert)
-		})
+		if f.Method == proto.MethodSessionDequeue {
+			h.directDequeue(p, f.ID)
+			return
+		}
+		h.command(p, f.ID, cmd, refresh, convert)
 	})
 }
 func piResult[T any](raw json.RawMessage) (any, error) {
@@ -189,6 +191,18 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 	}
 	c := h.client
 	h.touch()
+	var aborted map[string]string
+	if cmd.IsAbort() {
+		if len(h.directDialogIDs) > 0 {
+			// Withdrawal alone doesn't prove Pi stopped waiting for a reply.
+			for token, nativeID := range h.directDialogIDs {
+				maputil.Put(&h.ambiguousDirectIDs, nativeID, token)
+			}
+			h.dropDirectDialogs()
+			h.publish()
+		}
+		aborted = maps.Clone(h.ambiguousDirectIDs)
+	}
 	h.call(cmd, 2*time.Minute, func(raw json.RawMessage, err error) {
 		if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 && c == h.client && h.phase == proto.PhaseLive {
 			defer h.checkPiSettlement()
@@ -197,7 +211,12 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 			p.reply(id, nil, err)
 			return
 		}
-		// Settle a successful clear_queue before a refresh can certify idle.
+		// A late abort ACK must not release a newer overlap of the same ID.
+		for nativeID, token := range aborted {
+			if h.ambiguousDirectIDs[nativeID] == token {
+				delete(h.ambiguousDirectIDs, nativeID)
+			}
+		}
 		// Only rename verifies its result against the refreshed snapshot.
 		var out any
 		if convert != nil && !cmd.IsRename() {
@@ -260,9 +279,18 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		h.answerRouteDialog(p, id, v, r)
 		return
 	}
+	h.answerDirect(p, id, v, false)
+}
+
+func (h *handle) answerDirect(p *peer, id uint64, v proto.DialogResponse, verified bool) {
 	i := slices.IndexFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == v.Dialog })
-	if h.client == nil || i < 0 {
+	nativeID := h.directDialogIDs[v.Dialog]
+	if h.client == nil || i < 0 || nativeID == "" {
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
+		return
+	}
+	if _, sub := h.subs[p]; !sub {
+		p.reply(id, nil, logicalUnavailable("subscription_required"))
 		return
 	}
 	if v.TrustDirectory {
@@ -270,23 +298,54 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		return
 	}
 	d := h.dialogs[i]
-	if v.BindingEpoch != nil && *v.BindingEpoch != d.BindingEpoch || d.BindingEpoch != 0 && v.BindingEpoch == nil {
+	if v.BindingEpoch == nil || *v.BindingEpoch != d.BindingEpoch || d.BindingEpoch != h.routes.epoch || h.routes.bindingClosing() {
 		p.reply(id, nil, logicalUnavailable("stale_binding"))
 		return
 	}
-	if d.TimeoutMS > 0 && time.Now().UnixMilli()-d.Created >= int64(d.TimeoutMS) {
+	remove := func() {
+		delete(h.directDialogIDs, d.ID)
 		h.dialogs = slices.Delete(h.dialogs, i, i+1)
 		h.publish()
+	}
+	if d.TimeoutMS > 0 && time.Now().UnixMilli()-d.Created >= int64(d.TimeoutMS) {
+		remove()
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog expired"))
 		return
 	}
-	reply, err := pirpc.Answer(d, v)
+	native := d
+	native.ID = nativeID
+	reply, err := pirpc.Answer(native, v)
 	if err != nil {
 		p.reply(id, nil, problem(proto.CodeBadRequest, err.Error()))
 		return
 	}
-	h.dialogs = slices.Delete(h.dialogs, i, i+1)
-	h.publish()
+	if h.hidden && !verified {
+		// The hidden owner's alias is unavailable. Verify its live identity
+		// off actor, then recheck the subscription and occurrence before claim.
+		c, file, expected := h.client, h.file, h.state.ID
+		h.goWithTimeout(p.ctx, 5*time.Second, func(ctx context.Context) {
+			err := pirpc.VerifyIdentity(ctx, c, file, expected)
+			if !h.post(func() {
+				if err != nil || c != h.client || h.retired || p.ctx.Err() != nil {
+					var drift *pirpc.IdentityError
+					if c == h.client && errors.As(err, &drift) {
+						h.failed(drift)
+					}
+					p.reply(id, nil, logicalUnavailable("unverified_identity"))
+					return
+				}
+				if e := h.s.handleAccess(p, h, proto.MethodSessionDialog); e != nil {
+					p.reply(id, nil, e)
+					return
+				}
+				h.answerDirect(p, id, v, true)
+			}) {
+				p.reply(id, nil, problem(proto.CodeShuttingDown, "session closed"))
+			}
+		})
+		return
+	}
+	remove()
 	respond := func(err error) { p.reply(id, nil, callErr(err)) }
 	h.writePi(5*time.Second, func(ctx context.Context, c *rpc.Client, written chan<- struct{}) (json.RawMessage, error) {
 		defer close(written)

@@ -20,11 +20,14 @@ import (
 type createdReader interface {
 	CreatedMetadata(context.Context, string, string, string, os.FileInfo) (driver.Metadata, bool, error)
 }
-type piCreation struct {
+type sessionCreation struct {
 	handoff                bool // only this path needs to follow a provisional Pi ID without a client creationId
 	op, rel, instance, cwd string
 	creator                *peer
 	reader                 createdReader
+	store                  driver.DraftStore
+	key                    driver.NativeKey // authenticated response, independent of publication
+	probing                bool
 	nextProbe              time.Time
 	lastSize               int64
 }
@@ -139,7 +142,10 @@ func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
 	if err != nil {
 		return err
 	}
-	c := &piCreation{handoff: h.routes.first != "", op: v.CreationID, rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
+	c := &sessionCreation{handoff: h.routes.first != "", op: v.CreationID, rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
+	if !c.handoff {
+		c.store, _ = i.Driver.(driver.DraftStore)
+	}
 	intent := catalog.Intent{OperationID: c.op, Instance: c.instance, Kind: "pi", Namespace: l.DiscoveryNamespace(), CWD: c.cwd, ReservedPath: rel}
 	ctx := p.ctx
 	if h.routes.first != "" {
@@ -209,23 +215,91 @@ func (h *handle) confirmCreation() error {
 	ready = ready && slices.ContainsFunc(h.state.Items, func(item session.Item) bool {
 		return item.Role == "user" || item.Role == "assistant"
 	})
+	if ready && c.store != nil {
+		// Metadata-only reads retain old history. The last startup read
+		// can also be overtaken: if events arrived, wait for the next
+		// revision-checked refresh before trusting the selection.
+		leaf := h.state.ExplicitLeaf()
+		ready = leaf != "" && !h.skipEntries && (h.phase != proto.PhaseStarting || h.rev == 0)
+		if ready {
+			_, ready, err = c.store.InspectDraftLeaf(h.s.ctx, m.Key, c.cwd, leaf)
+			ready = ready && err == nil
+		}
+	}
 	if !ready {
+		if err := h.recordDraft(m); err != nil {
+			return err
+		}
 		c.lastSize = st.Size()
 		c.nextProbe = time.Now().Add(time.Second)
 		return nil
 	}
-	v, err := h.s.index.CommitCreate(h.s.ctx, c.op, c.instance, m)
+	return h.publishCreation(h.s.ctx, m)
+}
+
+func (h *handle) recordDraft(m driver.Metadata) error {
+	c := h.creation
+	if c.store == nil {
+		return nil
+	}
+	if c.key.ID != "" {
+		if c.key != m.Key {
+			return logicalUnavailable("unverified_identity")
+		}
+		return nil
+	}
+	if err := h.s.index.RecordDraft(h.s.ctx, c.op, c.instance, m); err != nil {
+		return err
+	}
+	c.key = m.Key
+	return nil
+}
+
+func (h *handle) draftMetadata(ctx context.Context) (driver.Metadata, error) {
+	c := h.creation
+	var m driver.Metadata
+	var err error
+	switch {
+	case c.reader != nil && h.client != nil:
+		m, _, err = c.reader.CreatedMetadata(ctx, c.rel, h.state.ID, c.cwd, h.selected)
+		if err == nil {
+			err = h.recordDraft(m)
+		}
+	case c.store != nil && h.routes.writer != nil && h.routes.writer.Source().Key == c.key:
+		m, _, err = c.store.InspectDraft(ctx, c.key, c.cwd)
+	default:
+		err = driver.ErrHistory
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return driver.Metadata{}, io.ErrUnexpectedEOF
+	}
+	if err != nil || c.key.ID != "" && m.Key != c.key {
+		return driver.Metadata{}, logicalUnavailable("unverified_identity")
+	}
+	return m, nil
+}
+
+func (h *handle) publishCreation(ctx context.Context, m driver.Metadata) error {
+	c := h.creation
+	v, err := h.s.index.CommitCreate(ctx, c.op, c.instance, m)
 	if err != nil {
 		return err
 	}
+	h.attachCreation(v)
+	return nil
+}
+
+func (h *handle) attachCreation(v catalog.Logical) {
+	c := h.creation
 	h.s.mu.Lock()
 	h.logicalID = v.ID
-	h.s.byLogical[v.ID] = h
+	if h.s.handles[h.id] == h {
+		h.s.byLogical[v.ID] = h
+	}
 	h.creation = nil
 	h.s.mu.Unlock()
 	h.source, h.availability = c.instance, "available"
 	h.s.changed()
-	return nil
 }
 
 // An append need not coincide with a native event. Only an unpublished,
@@ -236,6 +310,10 @@ func (h *handle) pollCreation(now time.Time) {
 		return
 	}
 	c.nextProbe = now.Add(time.Second)
+	if h.usesController() {
+		h.probeDraft()
+		return
+	}
 	st, err := os.Lstat(h.file)
 	if err != nil || h.selected == nil || !os.SameFile(st, h.selected) {
 		h.failed(logicalUnavailable("unverified_identity"))

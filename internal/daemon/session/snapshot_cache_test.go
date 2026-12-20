@@ -67,6 +67,25 @@ func TestSnapshotCacheChangesInvalidateAndErrorsAreAtomic(t *testing.T) {
 	require.That(t, len(s.records) == 0 && len(s.Items) == 0, "empty snapshot did not replace cache/history")
 }
 
+func TestSnapshotCacheExplicitLeaf(t *testing.T) {
+	const entries = `{"entries":[{"type":"message","id":"u","message":{"role":"user","content":"question"}}]`
+	var s State
+	for _, tc := range []struct{ suffix, display, selected string }{
+		{`,"leafId":"u"}`, "u", "u"},
+		{`}`, "u", ""},
+		{`,"leafId":null}`, "", ""},
+		{`,"leafId":""}`, "", ""},
+		{`,"leafId":null,"leafId":"u"}`, "u", ""},
+		{`,"leafId":"u","moguIncomplete":true}`, "u", ""},
+		{`,"leafId":"u"}`, "u", "u"},
+	} {
+		p, err := s.SnapshotPreparation().Prepare(nil, json.RawMessage(entries+tc.suffix), nil)
+		require.NoError(t, err)
+		s.ApplySnapshot(p)
+		require.That(t, s.Leaf() == tc.display && s.ExplicitLeaf() == tc.selected, tc.suffix, s.Leaf(), s.ExplicitLeaf())
+	}
+}
+
 func TestSnapshotCacheScopedToSessionIdentity(t *testing.T) {
 	var s State
 	for _, identity := range []string{

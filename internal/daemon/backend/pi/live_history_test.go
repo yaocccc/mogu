@@ -54,6 +54,35 @@ func TestMultiBackendPiStartupRejectsWrongIdentity(t *testing.T) {
 	require.NoError(t, next.Close())
 }
 
+func TestDraftDriftDoesNotPoisonWriterCleanup(t *testing.T) {
+	f := setup(t)
+	faultPeer(t, f)
+	ctx := t.Context()
+	mode(t, f, "normal")
+	open := func() driver.Binding {
+		t.Helper()
+		rel, err := f.d.ReserveCreatePath(f.cwd)
+		require.NoError(t, err)
+		b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, CreatePath: rel, RecordLease: func(string) error { return nil }})
+		require.NoError(t, err)
+		return b
+	}
+	b := open()
+	k := b.Source().Key
+	mode(t, f, "wrong-id")
+	in, err := b.Send(ctx, driver.Input{OperationID: "changed", Text: "never"})
+	require.That(t, errors.Is(err, driver.ErrHistory) && in.State == driver.NotWritten, in, err)
+	mode(t, f, "normal")
+	require.NoError(t, b.Close())
+	require.That(t, f.d.DiscardEmptyDraft(ctx, k, f.cwd) != nil, "lost ownership must veto disposal")
+	_, _, err = f.d.InspectDraft(ctx, k, f.cwd)
+	require.That(t, err != nil, "unverified draft was eligible for publication")
+	other := open()
+	require.That(t, other.Source().Key != k, "reused the suspect storage identity")
+	require.NoError(t, other.Close())
+	require.NoError(t, f.d.DiscardEmptyDraft(ctx, other.Source().Key, f.cwd))
+}
+
 func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 	for _, change := range []string{"wrong-path", "wrong-id"} {
 		t.Run(change, func(t *testing.T) {

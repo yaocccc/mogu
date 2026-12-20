@@ -51,6 +51,16 @@ class OutputWriter:
     def write(self, text):
         if text.startswith('{'):
             e = json.loads(text)
+            if e.get('command') == 'get_state' and (Path(os.environ['MOGU_TEST_DIR']) / 'change-writer').exists():
+                e['data']['sessionId'] = 'different-session'
+                text = json.dumps(e)
+            if e.get('command') == 'get_state' and 'MOGU_TEST_PI_STATE_THINKING' in os.environ:
+                level = os.environ['MOGU_TEST_PI_STATE_THINKING']
+                if level == 'omit':
+                    e['data'].pop('thinkingLevel', None)
+                else:
+                    e['data']['thinkingLevel'] = json.loads(level)
+                text = json.dumps(e)
             if e.get('command') == 'get_available_models' and os.getenv('MOGU_TEST_PI_TEXT_ONLY') == '1':
                 for model in e['data']['models']:
                     model['input'] = ['text']
@@ -69,3 +79,9 @@ class OutputWriter:
 sys.stdin = InputReader()
 sys.stdout = OutputWriter()
 runpy.run_path(str(fixture), run_name='__main__')
+if (Path(os.environ['MOGU_TEST_DIR']) / 'shorten-on-exit').exists():
+    # Preserve a valid header and user on the same inode, lose the reply.
+    with path.open('r+b') as stream:
+        stream.readline()
+        stream.readline()
+        stream.truncate(stream.tell())

@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { commands } from '@/ext'
-import { Methods, type Command } from '@/protocol/types'
-import { call, isOpen } from '@/stores/connection'
-import { activeTab } from '@/stores/sessions'
+import type { Command } from '@/protocol/types'
+import { activeTab, discoverCommands, sessionAction } from '@/stores/sessions'
 import { messages, t } from '@/lib/i18n'
 import { Modal, Spinner } from '@/ui'
 import { KEY_HINTS } from './shortcuts'
 
 /**
  * Help: the keys this web client handles, its own slash commands (from the
- * command registry) and, for a running session, Pi's commands
- * (session.commands). Other text after "/" is sent to Pi as a prompt.
+ * command registry) and explicitly advertised live session commands.
  */
 const emit = defineEmits<{ close: [] }>()
 
@@ -28,16 +26,23 @@ const client = computed(() =>
 const pi = ref<Command[]>([])
 const piState = ref<'none' | 'loading' | 'ready' | 'failed'>('none')
 onMounted(async () => {
-  const session = activeTab.value?.session
-  if (!session || !isOpen()) return
+  const tab = activeTab.value
+  const grant = sessionAction(tab, 'commands')
+  if (!tab || !grant) return
+  const current = () => activeTab.value === tab && sessionAction(tab, 'commands')?.key === grant.key
   piState.value = 'loading'
+  watch(current, () => {
+    piState.value = 'none'
+    pi.value = []
+  }, { flush: 'sync' })
   try {
-    const v = await call(Methods.SessionCommands, { session })
-    const own = new Set(client.value.map((c) => c.name))
-    pi.value = (v?.commands ?? []).filter((c) => c && typeof c.name === 'string' && !own.has(c.name))
+    const list = await discoverCommands(tab)
+    if (!list || !current() || piState.value !== 'loading') return
+    const own = new Set(commands().map((c) => c.name))
+    pi.value = list.filter((c) => c && typeof c.name === 'string' && !own.has(c.name))
     piState.value = 'ready'
   } catch {
-    piState.value = 'failed'
+    if (current() && piState.value === 'loading') piState.value = 'failed'
   }
 })
 const source = messages({
@@ -66,17 +71,17 @@ const source = messages({
         <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t('Commands', '命令') }}</h3>
         <ul class="space-y-1.5" data-testid="help-commands">
           <li v-for="c in client" :key="c.name" class="flex items-start gap-3">
-            <code class="w-40 shrink-0 truncate font-mono text-[12.5px] text-accent">/{{ c.name }}<span v-if="c.args" class="text-dim"> {{ c.args }}</span></code>
+            <code class="w-40 shrink-0 truncate font-mono text-[12.5px] text-accent">/{{ c.name }}<span v-if="c.args && (c.name !== 'compact' || sessionAction(activeTab, 'compactInstructions'))" class="text-dim"> {{ c.args }}</span></code>
             <span class="min-w-0 text-muted">{{ c.description() }}</span>
           </li>
         </ul>
-        <p class="mt-2 text-[12px] text-dim">{{ t('Any other text starting with / is sent to Pi as a prompt.', '其他以 / 开头的文本会作为提示词发给 Pi。') }}</p>
+        <p class="mt-2 text-[12px] text-dim">{{ t('Unrecognized slash text is sent as a prompt.', '无法识别的斜杠文本会作为提示词发送。') }}</p>
       </section>
 
       <section v-if="piState !== 'none'">
-        <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t("This session's Pi commands", '本会话的 Pi 命令') }}</h3>
+        <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t("This session's commands", '本会话的命令') }}</h3>
         <p v-if="piState === 'loading'" class="flex items-center gap-2 text-muted"><Spinner /> {{ t('Loading…', '正在加载…') }}</p>
-        <p v-else-if="piState === 'failed'" class="text-muted">{{ t('Pi commands are unavailable', '无法获取 Pi 命令') }}</p>
+        <p v-else-if="piState === 'failed'" class="text-muted">{{ t('Session commands are unavailable', '无法获取会话命令') }}</p>
         <p v-else-if="!pi.length" class="text-muted">{{ t('None', '无') }}</p>
         <ul v-else class="space-y-1.5">
           <li v-for="c in pi" :key="c.name" class="flex items-start gap-3">

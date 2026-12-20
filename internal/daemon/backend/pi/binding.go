@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -28,10 +29,17 @@ type binding struct {
 	history func(context.Context, string) (driver.History, error)
 	dialogs dialogSet
 	ended   chan driver.Event
+
+	speed     *SpeedWriter
+	speedWake <-chan struct{}
+	initial   *driver.StateUpdate
+	settings  chan *driver.StateUpdate
+	refresh   func(context.Context, *stateRead, view.Stats) driver.StateUpdate
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
 	b := &binding{c: c, src: src, verify: verify, events: make(chan driver.Event, 16), done: make(chan struct{}), joined: make(chan struct{}), ended: make(chan driver.Event, 16)}
+	b.settings = make(chan *driver.StateUpdate)
 	return b
 }
 func (b *binding) Source() driver.Source       { return b.src }
@@ -66,7 +74,11 @@ func (b *binding) Send(ctx context.Context, input driver.Input) (driver.Receipt,
 func (b *binding) SendWritten(ctx context.Context, input driver.Input, written chan<- struct{}) (driver.Receipt, error) {
 	// Release admission at the write boundary, even on a preflight failure.
 	locked := false
+	var unlockSpeed func()
 	release := sync.OnceFunc(func() {
+		if unlockSpeed != nil {
+			unlockSpeed()
+		}
 		if locked {
 			b.sending.Unlock()
 		}
@@ -96,6 +108,16 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	default:
 		return notWritten, errors.New("unsupported input intent")
 	}
+	if input.Speed != "" && (b.speed == nil || input.Intent != "next" || ModelSpeeds(input.Provider, b.speed)[input.Speed] == "") {
+		return notWritten, driver.ErrUnavailable
+	}
+	if b.speed != nil {
+		var err error
+		unlockSpeed, err = b.speed.Acquire(ctx, input.Speed)
+		if err != nil {
+			return notWritten, driver.ErrPreparation
+		}
+	}
 	if input.Provider != "" || input.Model != "" || input.Thinking != "" || len(input.Images) > 0 || input.Intent != "" {
 		if b.prepare == nil {
 			return notWritten, driver.ErrUnavailable
@@ -120,28 +142,11 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 		}
 		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
-	r := driver.Receipt{State: driver.Accepted, AckID: id}
-	switch pirpc.Disposition(data) {
-	case "handled":
-		r.AckID = handledAckPrefix + id
-		return r, nil
-	case "queued": // Native queue admission, not start or input readback.
-		r.AckID = "pi:queued:" + id
-		return r, nil
-	case "started":
-		return r, nil
-	default:
-		return driver.Receipt{State: driver.Unknown, AckID: id}, driver.ErrDeliveryUnknown
+	r := pirpc.PromptReceipt(data, id)
+	if r.State != driver.Accepted {
+		return r, driver.ErrDeliveryUnknown
 	}
-}
-
-// The controller preserves Accepted + AckID, but normalizes unfamiliar delivery
-// states to Unknown. Tag the correlated ACK (never a native item or turn) until
-// the neutral Receipt has a disposition field. Ordinary ACKs are client-generated.
-const handledAckPrefix = "pi:handled:"
-
-func PromptHandled(r driver.Receipt) bool {
-	return r.State == driver.Accepted && r.MessageID == "" && r.TurnID == "" && strings.HasPrefix(r.AckID, handledAckPrefix) && len(r.AckID) > len(handledAckPrefix)
+	return r, nil
 }
 
 func (b *binding) Stop(ctx context.Context) error {
@@ -153,21 +158,44 @@ func (b *binding) Stop(ctx context.Context) error {
 	}
 	// Revoke pending occurrences before asking Pi to interrupt; an unclear
 	// abort ACK cannot restore an old grant.
-	for _, end := range b.dialogs.clear() {
+	s := &b.dialogs
+	s.Lock()
+	ends := s.revokeLocked()
+	aborted := maps.Clone(s.ambiguous)
+	s.Unlock()
+	for _, end := range ends {
 		b.endedDialog(end)
 	}
 	_, err := pirpc.Abort().Write(ctx, b.c, nil)
+	if err == nil {
+		s.Lock()
+		for nativeID, id := range aborted {
+			if s.ambiguous[nativeID] == id {
+				delete(s.ambiguous, nativeID)
+			}
+		}
+		s.Unlock()
+	}
 	return safeBindingError(err)
 }
 func (b *binding) Close() error {
-	b.once.Do(func() { close(b.done) })
+	b.once.Do(func() {
+		if b.speed != nil {
+			b.speed.Close()
+		}
+		close(b.done)
+	})
 	err := b.c.Close()
 	<-b.joined
 	return safeBindingError(err)
 }
 func (b *binding) pump(initial []stagedEvent, events *runEvents) {
+	events.pumping = true
 	defer close(b.joined)
 	defer close(b.events)
+	if b.speed != nil {
+		defer b.speed.Close()
+	}
 	defer b.dialogs.clear()
 	probes := make(chan string, 1)
 	var seq uint64
@@ -182,23 +210,13 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			return false
 		}
 	}
-	if !emit(driver.Event{Kind: driver.IdentityReady}) {
+	if !emit(driver.Event{Kind: driver.IdentityReady, Text: events.initialName}) {
 		return
 	}
 	publish := func(e driver.Event, received time.Time, settled bool) bool {
 		if e.Kind == driver.ApprovalRequested {
-			if d := e.Dialog; d.TimeoutMS > 0 && int64(d.TimeoutMS) <= maxDialogTimeoutMS {
-				// Account for time spent in the bounded unauthenticated startup buffer.
-				remaining := time.Until(received.Add(time.Duration(d.TimeoutMS) * time.Millisecond)).Milliseconds()
-				if remaining <= 0 {
-					return true
-				}
-				d.TimeoutMS = int(remaining)
-			}
-			if !b.track(e, settled) {
-				b.dialogs.clear()
-				return emit(driver.Event{Kind: driver.BindingError, Text: "Pi dialog identity unavailable"})
-			}
+			dialog, ok := b.track(e, received, settled)
+			return !ok || emit(dialog)
 		}
 		if e.Kind != driver.TurnEnded {
 			return emit(e)
@@ -239,11 +257,59 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	proven := make(chan driver.Event, 1)
 	joined := make(chan struct{})
 	go func() { defer close(joined); b.proveLeaves(ctx, probes, proven) }()
-	defer func() { cancel(); <-joined }()
+	var stats view.Stats
+	if b.initial != nil && b.initial.Stats != nil {
+		stats = *b.initial.Stats
+	}
+	var reading *stateRead
+	var refreshed chan driver.StateUpdate
+	var synced chan error
+	defer func() {
+		cancel()
+		if synced != nil {
+			<-synced
+		}
+		<-joined
+		if refreshed != nil {
+			<-refreshed
+		}
+	}()
 	for {
+		if b.refresh != nil && refreshed == nil && events.request != nil {
+			reading = events.startRead()
+			refreshed = make(chan driver.StateUpdate, 1)
+			go func() { refreshed <- b.refresh(ctx, reading, stats) }()
+		}
 		select {
 		case <-b.done:
 			return
+		case <-b.speedWake:
+			if synced == nil && b.speed.NeedsSync() {
+				synced = make(chan error, 1)
+				go func() { synced <- b.speed.Sync(ctx) }()
+			}
+			if !emit(driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Speed: new(b.speed.Effective())}}) {
+				return
+			}
+		case <-synced:
+			synced = nil
+		case settings := <-b.settings:
+			events.window = settings.Model.ContextWindow
+			if b.speed != nil {
+				settings.Speed = new(b.speed.Effective())
+			}
+			if !emit(driver.Event{Kind: driver.StateUpdated, State: settings}) {
+				return
+			}
+		case update := <-refreshed:
+			refreshed = nil
+			events.finishRead(reading, &update)
+			if update.Stats != nil {
+				stats = *update.Stats
+			}
+			if (update.Stats != nil || update.Queue != nil) && !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
+				return
+			}
 		case ev := <-proven:
 			if !events.active && ev.TurnID == events.displayTurn() && !emit(ev) {
 				return
@@ -262,7 +328,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 			e, ok, err := events.translateFrame(raw)
 			if err != nil {
-				b.dialogs.clear()
+				b.dialogs.Lock()
+				b.dialogs.revokeLocked()
+				b.dialogs.Unlock()
 				if !emit(driver.Event{Kind: driver.BindingError, Text: "Pi RPC stream error"}) {
 					return
 				}
@@ -279,10 +347,20 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 // Preserve that outcome through agent_end/agent_settled without forwarding
 // the optional native error text. A retry or a new run resets it.
 type runEvents struct {
+	speed          *SpeedWriter
 	failed, active bool
 	outcome        driver.TurnOutcome
 	run, item      uint64
-	text           strings.Builder
+	live           liveRun
+	background     map[string]backgroundCall
+	pumping        bool
+	stagedBytes    int
+	initialName    string
+	window         int
+	request        *stateRead
+	needFull       bool
+	queue          *driver.QueueSnapshot
+	checkQueue     *driver.QueueSnapshot
 }
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
@@ -297,100 +375,143 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 		return driver.Event{}, false, raw.Err
 	}
 	e, ok := run.translate(raw.Data)
+	if ok && !run.pumping {
+		// Budget input and legacy text across both startup reads. Include cumulative
+		// frames too: even tiny deltas can retain many projected rows.
+		run.stagedBytes += len(raw.Data) + len(e.Text)
+		if e.Live != nil {
+			body, err := json.Marshal(e.Live)
+			if err != nil {
+				return driver.Event{}, false, errors.New("invalid Pi startup display")
+			}
+			run.stagedBytes += len(body)
+		}
+		if run.stagedBytes > 1<<20 {
+			return driver.Event{}, false, errors.New("Pi startup event buffer exhausted")
+		}
+	}
 	return e, ok, nil
 }
 
 func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
-	var envelope struct{ Type string }
-	if json.Unmarshal(data, &envelope) == nil && envelope.Type == "extension_ui_request" {
-		d := pirpc.DecodeUI(data, time.Now()).Dialog
-		if d == nil {
+	var envelope struct {
+		Type, TurnID, ItemID string
+		Name, Level          *string
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return run.invalidRecord(data)
+	}
+	switch envelope.Type {
+	case "queue_update", "session_info_changed", "thinking_level_changed":
+		if len(data) > maxLiveBytes {
 			return driver.Event{}, false
 		}
-		return dialogRequest(d, run.displayTurn()), true
-	}
-	var m struct {
-		Type, TurnID, ItemID, ToolCallID, ToolName, ID, Method string
-		ParentToolCallID                                       string
-		Aborted, IsError                                       bool
-		Result                                                 json.RawMessage
-		Args                                                   struct{ Command string }
-		Message                                                struct {
-			message
-			StopReason string
+	case "extension_ui_request":
+		ui := pirpc.DecodeUI(data, time.Now())
+		if ui.HasFastSaved && run.speed != nil {
+			run.speed.Saved(ui.FastSaved)
 		}
-		AssistantMessageEvent struct{ Type, Delta string }
+		if ui.Snapshot != nil {
+			return run.toolSnapshot(ui.Snapshot)
+		}
+		if ui.Dialog == nil {
+			return driver.Event{}, false
+		}
+		return dialogRequest(ui.Dialog, run.displayTurn()), true
 	}
-	if json.Unmarshal(data, &m) != nil {
-		return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
+	native, record, ok := pirpc.DecodeActorEvent(data)
+	if !ok {
+		return run.invalidRecord(data)
 	}
-	e := driver.Event{TurnID: m.TurnID, ItemID: m.ItemID}
-	switch m.Type {
-	// A Pi agent cycle can contain multiple internal model turns. Report one
-	// user-run start/end pair; neither signal certifies a safe idle writer.
+	if native.InvalidateStats {
+		run.request = nil
+	}
+	if native.RunStarted {
+		run.needFull, run.checkQueue = false, nil
+	}
+	if native.Settled {
+		run.needFull, run.checkQueue = true, run.queue
+	}
+	if native.RequestStats || native.Settled {
+		run.request = &stateRead{}
+	}
+	e := driver.Event{TurnID: envelope.TurnID, ItemID: envelope.ItemID, State: &driver.StateUpdate{}}
+	switch envelope.Type {
+	// Several model turns can belong to one unkeyed run. Display IDs must
+	// never replace the native correlation on the two lifecycle edges.
 	case "agent_start":
 		run.failed, run.active = false, true
 		run.outcome = driver.NoTurnEvidence
 		run.run++
 		run.item = 1
-		run.text.Reset()
+		// Retries start a new display turn. WorkingState resets itself only
+		// after settlement and keeps its extension factory across runs.
+		run.live = liveRun{working: run.live.working}
 		e.Kind = driver.TurnStarted
 	case "auto_retry_start":
 		run.failed, run.outcome = false, driver.NoTurnEvidence
-		return e, false
-	// agent_end can precede queued input and other post-processing. Only
-	// agent_settled closes the unkeyed run; the actor still verifies idle.
+		return driver.Event{}, false
+	// agent_end may precede queued input or retries. Only settlement closes
+	// the run, and the actor still verifies idle separately.
 	case "agent_settled":
 		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
-		if m.Aborted {
+		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
 		}
 		run.active = false
-		run.text.Reset()
-		if run.failed || m.Aborted {
-			e.Text = "turn_failed"
+		if run.failed || native.RunFailed {
+			e.Text, e.State.Failed = "turn_failed", true
 		}
-	case "message_update":
-		if !run.active || m.AssistantMessageEvent.Type != "text_delta" || run.text.Len()+len(m.AssistantMessageEvent.Delta) > 4<<20 {
-			return e, false
+		e.State.Compacting = new(false)
+	case "queue_update":
+		if record.Decoded == nil {
+			return driver.Event{}, false
 		}
-		run.text.WriteString(m.AssistantMessageEvent.Delta)
-		e.Kind, e.Text, e.Display, e.TurnID, e.ItemID = driver.MessageUpdated, run.text.String(), &driver.DisplayUpdate{}, run.displayTurn(), run.displayItem()
-	case "message_end":
-		if m.Message.Role != "assistant" {
-			return e, false
+		e.Kind = driver.StateUpdated
+		e.State.Queue = &driver.QueueSnapshot{Steering: record.Decoded.Steering, FollowUp: record.Decoded.FollowUp}
+		run.queue = e.State.Queue
+	case "compaction_start", "compaction_end":
+		e.Kind = driver.StateUpdated
+		e.State.Compacting = new(envelope.Type == "compaction_start")
+	case "session_info_changed":
+		if envelope.Name == nil {
+			return driver.Event{}, false
 		}
-		run.outcome = pirpc.AssistantOutcome(m.Message.StopReason)
-		if run.outcome == driver.TurnFailed || run.outcome == driver.TurnInterrupted {
-			run.failed = true
+		e.Kind, e.Text = driver.NameUpdated, *envelope.Name
+	case "thinking_level_changed":
+		if envelope.Level == nil {
+			return driver.Event{}, false
 		}
+		e.Kind, e.State.Thinking = driver.StateUpdated, envelope.Level
+	case "turn_start":
 		if !run.active {
-			return e, false
+			return driver.Event{}, false
 		}
-		e.Kind, e.Text, e.Display, e.TurnID, e.ItemID = driver.MessageUpdated, visible(m.Message.message), &driver.DisplayUpdate{Finished: true, Failed: run.failed}, run.displayTurn(), run.displayItem()
-		run.item++
-		run.text.Reset()
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		if !run.active || m.ToolCallID == "" || m.ToolName == "" || m.ParentToolCallID != "" {
-			return e, false
+		e.Kind = driver.StateUpdated
+	case "message_start", "message_update", "message_end",
+		"tool_execution_start", "tool_execution_update", "tool_execution_end":
+		if !run.active {
+			return driver.Event{}, false
 		}
-		e.Kind, e.TurnID, e.ItemID = driver.ToolUpdated, run.displayTurn(), m.ToolCallID
-		e.Display = &driver.DisplayUpdate{ToolName: m.ToolName, Command: m.Args.Command, Finished: m.Type == "tool_execution_end", Failed: m.IsError}
-		if e.Display.Finished && len(m.Result) > 0 {
-			var result struct {
-				Details json.RawMessage
-				IsError bool
-			}
-			if json.Unmarshal(m.Result, &result) == nil {
-				e.Display.Failed = e.Display.Failed || result.IsError
-				if len(result.Details) <= pirpc.MaxToolDetails {
-					e.Display.Details = result.Details
-				}
-			}
+		// Optional display fields can be malformed. A top-level assistant
+		// stop reason still decides settlement, independent of projection.
+		if native.AssistantEnded && !run.failed {
+			run.outcome, run.failed = native.Outcome, native.RunFailed
 		}
-
+		if native.ToolReport != nil {
+			return run.toolOccurrence(record, *native.ToolReport)
+		}
+		if record.Decoded == nil {
+			return driver.Event{}, false
+		}
+		return run.displayEvent(record)
 	default:
-		return e, false
+		return driver.Event{}, false
+	}
+	run.apply(record, &e)
+	if e.Kind == driver.TurnEnded {
+		// Idle metadata still carries the last completed usage snapshot.
+		run.live = liveRun{working: run.live.working}
 	}
 	return e, true
 }

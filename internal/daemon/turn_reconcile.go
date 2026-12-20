@@ -16,7 +16,7 @@ func samePiTail(a, b os.FileInfo) bool {
 	return a != nil && b != nil && b.Mode().IsRegular() && pi.SingleLink(b) && session.SameFileVersion(a, b)
 }
 
-type piBranchProof interface {
+type branchProof interface {
 	driver.IdleProof
 	BranchEvidence() (driver.TurnOutcome, int64, int64, error)
 	Selected() os.FileInfo
@@ -74,7 +74,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	}
 	ev := &idleTurnEvidence{proof: proof, key: m.Key, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
 	if m.Key.Kind == "pi" {
-		p, ok := proof.(piBranchProof)
+		p, ok := proof.(branchProof)
 		row, err := s.index.Get(ctx, id)
 		if !ok || err != nil || (p.CWD() != row.RawCWD && (!filepath.IsAbs(p.CWD()) || filepath.Clean(p.CWD()) != row.CWD)) || selected != nil && !samePiTail(p.Selected(), selected) {
 			proof.Close()

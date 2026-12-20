@@ -66,6 +66,47 @@ func setup(t *testing.T) *fixture {
 	require.Thatf(t, err == nil && len(p.Entries) == 1, "seed discovery: %+v, %v", p, err)
 	return &fixture{root, cwd, path, d, p.Entries[0].Key}
 }
+
+// Err is consulted in the prelaunch callback, after runtime selected the file.
+// Replace it synchronously there, without racing a watcher against startup.
+type replaceBeforeLease struct {
+	context.Context
+	path        string
+	t           *testing.T
+	replacement os.FileInfo
+}
+
+func (c *replaceBeforeLease) Err() error {
+	if c.replacement == nil {
+		if _, err := os.Lstat(c.path); err == nil {
+			require.NoError(c.t, os.Rename(c.path, c.path+".original"))
+			require.NoError(c.t, os.WriteFile(c.path, nil, 0600))
+			c.replacement, err = os.Lstat(c.path)
+			require.NoError(c.t, err)
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestPiFreshReplacementBeforeLease(t *testing.T) {
+	f := setup(t)
+	rel, err := f.d.ReserveCreatePath(f.cwd)
+	require.NoError(t, err)
+	ctx := &replaceBeforeLease{Context: t.Context(), path: filepath.Join(f.d.root, rel), t: t}
+	var tags []string
+	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, CreatePath: rel, RecordLease: func(tag string) error {
+		tags = append(tags, tag)
+		return nil
+	}})
+	if b != nil {
+		b.Close()
+	}
+	st, statErr := os.Lstat(ctx.path)
+	_, wireErr := os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, ctx.replacement != nil && statErr == nil && os.SameFile(ctx.replacement, st) && st.Size() == 0, "replacement lost or written", statErr)
+	require.That(t, b == nil && err != nil && errors.Is(wireErr, os.ErrNotExist) && len(tags) == 0, "replacement leased or launched", tags, InodeTag(st), err, wireErr)
+}
+
 func TestMultiBackendPiContract(t *testing.T) {
 	drivertest.RunContract(t, func(t *testing.T) drivertest.Fixture {
 		f := setup(t)

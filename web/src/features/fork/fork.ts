@@ -4,8 +4,7 @@ import { reactive } from 'vue'
 import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
-import { bindingKey } from '@/stores/routes'
-import { getTab, isBusy, openSession, tabMeta, type Tab } from '@/stores/sessions'
+import { getTab, openSession, sessionAction, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
 
@@ -19,7 +18,10 @@ import { messages, t } from '@/lib/i18n'
  */
 
 /** Session views (by local id) with a fork in flight. */
-export const forking = reactive<Record<string, boolean>>({})
+export const forking = reactive<Record<string, string>>({})
+export function forkPending(tab: Tab) {
+  return !!forking[tab.id] && forking[tab.id] === sessionAction(tab, 'fork')?.key
+}
 
 /** lastUserId is the newest user item of a transcript. */
 export function lastUserId(items: Item[]): string {
@@ -70,15 +72,8 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
   return ['error', t('Fork failed (' + code + '): ', '创建分支失败（' + code + '）：') + message]
 }
 
-// A Pi branch returns a new file; other backends return a logical child.
-function logicalSource(tab: Tab) {
-  const meta = tabMeta(tab)
-  if (tab.file || meta?.file) return ''
-  return tab.logicalId && (!meta?.logicalId || meta.logicalId === tab.logicalId) ? tab.logicalId : ''
-}
-
 export function hasForkSource(tab: Tab): boolean {
-  return !!(tab.file || tabMeta(tab)?.file || logicalSource(tab))
+  return !!sessionAction(tab, 'fork') && getTab(tab.id) === tab
 }
 
 /** canFork: why the session cannot fork now ('' when it can). */
@@ -112,36 +107,40 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
     deps.notify(level, text)
     return null
   }
-  if (forking[tab.id]) return refuse('info', t('A fork is already being created', '正在创建分支'))
+  if (forkPending(tab)) return refuse('info', t('A fork is already being created', '正在创建分支'))
   const why = cannotFork(tab)
   if (why) return refuse('warning', why)
-  // Only the daemon can resolve the native Codex turn for a user item.
-  const parent = logicalSource(tab)
-  if (!parent && isBusy(tab) && entry === lastUserId(tab.snapshot?.items ?? [])) return refuse('warning', reasonText(ForkReasons.BusyTurn))
+  const grant = sessionAction(tab, 'fork')
+  const items = tab.snapshot?.items ?? []
+  const index = items.findIndex(it => it.role === 'user' && it.id === entry)
+  if (!grant || index < 0) return refuse('warning', reasonText(ForkReasons.NoTurn))
+  // Busy alone says nothing about the selected turn. Only reject an
+  // explicitly running item here; the owner resolves native turn boundaries.
+  if (entry === lastUserId(items) && items.slice(index).some(it => it.running)) return refuse('warning', reasonText(ForkReasons.BusyTurn))
   if (!deps.online()) return refuse('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
   const id = tab.id
-  const session = tab.session
-  const binding = bindingKey(tab)
-  function owner() {
-    const current = getTab(id)
-    return current && current.session === session && bindingKey(current) === binding && logicalSource(current) === parent ? current : null
-  }
-  forking[id] = true
+  const parent = tab.logicalId || tabMeta(tab)?.logicalId
+  const file = tab.file || tabMeta(tab)?.file
+  const owner = () => getTab(id) === tab && sessionAction(tab, 'fork')?.key === grant.key ? tab : null
+  forking[id] = grant.key
   try {
-    const v = await deps.call(Methods.SessionFork, { session, entry })
+    const v = await deps.call(Methods.SessionFork, { ...grant.params, entry })
     const current = owner()
     if (!current) return null
-    if (parent) {
+    const logical = !!v?.logicalId || !!v?.parentLogicalId
+    if (logical) {
       const source = tabMeta(current)
-      if (v?.parentLogicalId !== parent || typeof v.logicalId !== 'string' || !v.logicalId ||
+      if (!parent || v?.parentLogicalId !== parent || typeof v.logicalId !== 'string' || !v.logicalId ||
           v.logicalId.trim() !== v.logicalId || v.logicalId === parent || v.file !== '' || v.parentFile !== '' ||
           typeof v.nativeId !== 'string' || !v.nativeId || v.nativeId.trim() !== v.nativeId || v.nativeId === source?.nativeId ||
           !Number.isSafeInteger(v.turn) || v.turn < 1 || !v.cwd || v.cwd !== (source?.cwd || current.cwd)) {
         return refuse('warning', unknownFork())
       }
-    } else if (!v.file || v.logicalId) return null
+    } else if (!v?.file || (file && (v.file === file || v.parentFile !== file))) {
+      return refuse('warning', unknownFork())
+    }
     if (v.turn > 0) deps.notify('success', t('Forked from turn ' + v.turn, '已从第 ' + v.turn + ' 轮创建分支'))
-    deps.open({ ...(parent ? { logicalId: v.logicalId } : { file: v.file }), cwd: v.cwd || current.cwd })
+    deps.open({ ...(logical ? { logicalId: v.logicalId } : { file: v.file }), cwd: v.cwd || current.cwd })
     return v
   } catch (e) {
     if (owner()) {
@@ -150,7 +149,7 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
     }
     return null
   } finally {
-    delete forking[id]
+    if (forking[id] === grant.key) delete forking[id]
   }
 }
 

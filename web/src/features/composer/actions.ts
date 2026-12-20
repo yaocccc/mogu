@@ -1,9 +1,10 @@
 import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { bindingKey, chooseRoute, needsNextTurn } from '@/stores/routes'
-import { daemon } from '@/stores/daemon'
-import { isBusy, send, tabMeta } from '@/stores/sessions'
+import { bindingKey, chooseRoute, needsNextTurn, nextRoute } from '@/stores/routes'
+import { applySpeed } from '@/stores/daemon'
+import type { FastRow } from './models'
+import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -66,44 +67,54 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
 
 export async function chooseThinking(tab: Tab, level: string): Promise<boolean> {
   const key = bindingKey(tab)
+  const route = nextRoute(tab).routeId
+  const selection = tabMeta(tab)?.selectionVersion
   await loadPreview(tab)
   const r = selectedModelRoute(tab)
-  if (key !== bindingKey(tab) || !r || !r.thinking?.includes(level)) {
+  if (getTab(tab.id) !== tab || key !== bindingKey(tab) || nextRoute(tab).routeId !== route ||
+      selection !== tabMeta(tab)?.selectionVersion || !r?.available || !r.thinking?.includes(level)) {
     toast('warning',t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
     return false
   }
   return chooseRoute(tab, r, level)
 }
 
-let fastSetting = false
+const speedRequests = new Map<string, number>()
 
-/** chooseFast sets the daemon's Fastmode. */
-export async function chooseFast(level: string): Promise<boolean> {
-  if (fastSetting) return false
-  fastSetting = true
+export async function chooseFast(row: FastRow, level: string) {
+  if (row.chooseNative) return row.chooseNative(level)
+  const { backendId } = row
+  const gen = connection.generation
+  if (!backendId || !row.levels.includes(level) || speedRequests.get(backendId) === gen) return
+  speedRequests.set(backendId, gen)
   try {
-    const gen = connection.generation
-    const value = await call(Methods.FastSet, { level })
-    if (gen !== connection.generation) return false
-    daemon.fast = value
-    return true
+    const value = await call(Methods.SpeedSet, { backendId, level })
+    if (gen === connection.generation && value.backendId === backendId) applySpeed(value)
   } catch (e) {
+    if (gen !== connection.generation || connection.state !== 'open') return
     toast('error', t('Cannot set Fastmode (', '无法设置 Fastmode（') + errorCode(e) + t('): ', '）：') + errorMessage(e))
-    return false
   } finally {
-    fastSetting = false
+    if (speedRequests.get(backendId) === gen) speedRequests.delete(backendId)
   }
+}
+
+function compactGrant(tab: Tab | null, instructions: string) {
+  if (!tab || getTab(tab.id) !== tab) return
+  return sessionAction(tab, instructions ? 'compactInstructions' : 'compact')
+}
+
+export function canCompact(tab: Tab | null, instructions: string) {
+  return !!compactGrant(tab, instructions)
 }
 
 /** compact compacts the session's context. */
 export async function compact(tab: Tab | null, instructions: string): Promise<void> {
-  if (!tab?.session) {
-    toast('warning', t('No session yet: send a message first', '还没有会话：请先发送一条消息'))
-    return
-  }
+  const grant = compactGrant(tab, instructions)
+  if (!grant) return
   try {
-    await call(Methods.SessionCompact, { session: tab.session, instructions: instructions || undefined })
+    await call(Methods.SessionCompact, { ...grant.params, instructions: instructions || undefined })
   } catch (e) {
-    toast('error', t('Compaction failed: ', '压缩失败：') + errorMessage(e))
+    if (compactGrant(tab, instructions)?.key === grant.key)
+      toast('error', t('Compaction failed: ', '压缩失败：') + errorMessage(e))
   }
 }

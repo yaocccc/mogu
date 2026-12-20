@@ -20,6 +20,39 @@ func texts(s *State) string {
 	}
 	return b.String()
 }
+
+func TestNestedMessageOwnership(t *testing.T) {
+	const child = `"role":"toolResult","toolName":"read","toolCallId":"child","content":"private"`
+	for _, event := range []string{
+		`{"type":"message_end","message":{"parentToolCallId":"parent",` + child + `}}`,
+		`{"type":"message_end","parentToolCallId":"parent","message":{` + child + `}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"done","message":{"parentToolCallId":"parent","role":"assistant","content":"private"}}}`,
+		`{"type":"message_update","parentToolCallId":"parent","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"private"}}`,
+	} {
+		var s State
+		apply(&s, `{"type":"message_end","message":{"role":"toolResult","toolName":"read","toolCallId":"top","content":"public"}}`)
+		apply(&s, event)
+		if len(s.Items) != 1 || s.Items[0].ToolID != "top" || s.Items[0].Text != "public" {
+			t.Errorf("%s changed parent rows: %v", event, s.Items)
+		}
+	}
+}
+
+func TestNestedMessageReconciliation(t *testing.T) {
+	// The inner message stays in the decode cache across ownership changes.
+	const msg = `{"role":"toolResult","toolName":"read","toolCallId":"call","content":"data"}`
+	var s State
+	for _, want := range []int{1, 0, 1} {
+		owner := ""
+		if want == 0 {
+			owner = `"parentToolCallId":"worker",`
+		}
+		raw := `{"entries":[{"type":"message","id":"one",` + owner + `"message":` + msg + `}],"leafId":"one"}`
+		require.NoError(t, s.LoadEntries([]byte(raw)))
+		require.That(t, s.Leaf() == "one" && s.MessageCount == 1 && len(s.Items) == want, owner, s.Items)
+	}
+}
+
 func TestFullBranchKeepsCompactedMessages(t *testing.T) {
 	var s State
 	raw := `{"entries":[{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"old request","timestamp":1}},{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"old answer"}],"timestamp":2}},{"type":"message","id":"sibling","parentId":"a","message":{"role":"assistant","content":"WRONG BRANCH"}},{"type":"compaction","id":"c","parentId":"b","summary":"short summary"},{"type":"message","id":"d","parentId":"c","message":{"role":"user","content":"new request","timestamp":3}}],"leafId":"d"}`

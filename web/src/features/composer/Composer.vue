@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
@@ -15,10 +15,9 @@ import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugi
 import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
-import { isOnline } from './models'
 import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
-import { attachmentKey, attachmentsOf, composer, loadCommands, updateImages } from './state'
+import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, selectedModelRoute, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
@@ -56,7 +55,10 @@ const meta = computed(() => tabMeta(props.tab))
 const busy = computed(() => isBusy(props.tab))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const offline = computed(() => connection.state !== 'open')
-const online = computed(() => isOnline(props.tab, meta.value?.phase))
+const canAttach = computed(() => {
+  const route = selectedModelRoute(props.tab)
+  return !readOnly.value && !!route?.available && !!route.images
+})
 const attachments = computed(() => attachmentsOf(props.tab?.id))
 const queue = computed(() => queued(meta.value))
 const intent = computed(() => busyIntent(props.tab))
@@ -83,12 +85,14 @@ const slashSources = computed<SlashSource[]>(() => {
   const client = commands()
   const own: SlashSource[] = client
     .filter((c) => !c.available || c.available(ctx))
-    .map((c) => ({ name: c.name, description: c.description(), args: c.args, source: 'mogu', runnable: !c.args }))
-  const handle = props.tab?.session ?? ''
-  const pi: SlashSource[] = online.value ? (composer.commands[handle] ?? []).map((c) => ({ name: c.name, description: c.description ?? '', source: c.source })) : []
+    .map(c => {
+      const args = c.name === 'compact' && !sessionAction(ctx.tab, 'compactInstructions') ? undefined : c.args
+      return { name: c.name, description: c.description(), args, source: 'mogu', runnable: !args }
+    })
+  const native: SlashSource[] = ownerCommands(props.tab).map(c => ({ name: c.name, description: c.description ?? '', source: c.source }))
   const plugins = pluginSources(slash.value ?? '', new Set(client.map(c => c.name)))
   if (slash.value?.startsWith(pluginPrefix)) return plugins
-  return [...own, ...plugins, ...pi.filter(c => c.name && !isPluginCommand(c.name))]
+  return [...own, ...plugins, ...native.filter(c => c.name && !findCommand(c.name) && !isPluginCommand(c.name))]
 })
 
 const kind = computed<'slash' | 'file' | null>(() => {
@@ -126,13 +130,12 @@ watch(text, (v) => {
   if (recall && recall.entries[recall.index] !== v) recall = null
 })
 
-// Pi commands of a running session load when "/" is typed.
-watch(
-  () => [kind.value === 'slash', bindingKey(props.tab), online.value] as const,
-  ([typing]) => {
-    if (typing) void loadCommands(props.tab)
-  },
-)
+// Only actual typing is discovery. Restoring a draft, switching tabs or
+// reconnecting with "/" already in the editor never starts a request.
+function onInput() {
+  syncCaret()
+  if (kind.value === 'slash') void loadCommands(props.tab)
+}
 
 watch(
   () => (kind.value === 'file' ? fileKey() : ''),
@@ -188,6 +191,7 @@ function setCaret(pos: number) {
 function accept(item: CompletionItem) {
   const value = text.value
   const command = kind.value === 'slash'
+  if (command && !items.value.includes(item)) return
   const start = command ? 0 : at.value?.start
   if (start === undefined) return
   // A slash completion replaces only the command, preserving arguments and their separator.
@@ -262,6 +266,10 @@ async function send(next = false) {
       return
     }
     return runPlugin(tab, value, command)
+  }
+  if (command === 'compact' || command === 'fork') {
+    toast('warning', t('Command unavailable for this session', '该会话当前不支持此命令'))
+    return
   }
   if (!canSend.value) return
   await submit(tab, value, next)
@@ -342,7 +350,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && busy.value) void send(true)
   else if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
-  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void takeBackQueued(props.tab)
+  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab && sessionAction(props.tab, 'dequeue')) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
   else if (e.key === 'Escape' && busy.value) {
     // Leave Escape unhandled for the shell and pinned Summary on window bubble.
@@ -358,7 +366,8 @@ function onKey(e: KeyboardEvent) {
 let adding = Promise.resolve()
 function addFiles(list: File[]) {
   const tab = props.tab
-  if (!tab || readOnly.value || !list.length) return
+  if (!tab || !list.length) return
+  if (!canAttach.value) return toast('warning', t('This route cannot accept images', '该路由不支持图片'))
   const key = attachmentKey(tab)
   const run = adding.then(() => addImages(tab, key, list))
   adding = run.catch(() => {})
@@ -391,7 +400,7 @@ function onTransfer(e: ClipboardEvent | DragEvent) {
   void addFiles(list)
 }
 function onDragOver(e: DragEvent) {
-  if (readOnly.value || !props.tab) return
+  if (!canAttach.value) return
   if (Array.from(e.dataTransfer?.items ?? []).some((i) => i.kind === 'file')) {
     e.preventDefault()
     dragging.value = true
@@ -503,7 +512,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
           <IconButton
             :class="controlSize"
-            icon="image" :size="narrow ? 14 : 16" :disabled="!tab || readOnly"
+            icon="image" :size="narrow ? 14 : 16" :disabled="!canAttach"
             class="col-start-1 row-start-2 flex items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
@@ -528,7 +537,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             @keydown="onKey"
             @keyup="syncCaret"
             @click="syncCaret"
-            @input="syncCaret"
+            @input="onInput"
             @select="syncCaret"
             @paste="onTransfer"
             @compositionstart="composing = true"

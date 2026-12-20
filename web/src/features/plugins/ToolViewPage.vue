@@ -5,7 +5,7 @@ import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Methods, type DisplayOpen, type Item, type ToolViewResult } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { activeTab, type Tab } from '@/stores/sessions'
+import { activeTab, sessionAction, type Tab } from '@/stores/sessions'
 import { closeInspector, pushInspector, ui } from '@/stores/ui'
 import { Button, Spinner } from '@/ui'
 import { inspectBlocks } from './cards'
@@ -55,7 +55,11 @@ const parent = computed(() => {
       (live.role !== 'tool' && live.role !== 'toolResult')) return
   return live
 })
+// Tool details are passive. Only the optional recording requires the
+// subscribed owner's grant and an explicit epoch on this same card.
+const recording = computed(() => sessionAction(tab, 'workerTranscript'))
 const transcript = computed(() => {
+  if (!recording.value) return
   const tr = result.value?.transcript
   if (tr?.kind === 'subsession' && Number.isSafeInteger(tr.task) && tr.task >= 0) return tr
 })
@@ -67,6 +71,11 @@ function syncRecording() {
   if (!tr || tr.task !== (child.props.transcript as DisplayOpen).task) ui.inspector.splice(1)
   else child.props.transcript = tr
 }
+watch(recording, grant => {
+  if (grant || !parent.value || parent.value === 'wait') return
+  if (result.value?.transcript) result.value = { open: result.value.open }
+  syncRecording()
+}, { flush: 'sync' })
 watch(() => ui.inspector[1]?.key, (key, previous) => {
   if (previous === recordingKey && !key && root.value) restoreFocus(entry.value?.$el ?? page.value)
 }, { flush: 'post' })
@@ -87,6 +96,7 @@ async function schedule() {
     return
   }
   const request = version
+  const allowed = recording.value?.key
   pending = request
   dirty = false
   failed.value = false
@@ -101,7 +111,7 @@ async function schedule() {
       return
     }
     root.value.title = oneLine(view.title)
-    result.value = reply
+    result.value = allowed && recording.value?.key === allowed ? reply : { open: view }
   } catch {
     if (request === version) failed.value = true
   } finally {

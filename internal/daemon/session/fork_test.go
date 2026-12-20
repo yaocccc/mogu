@@ -10,6 +10,57 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestNestedForkCheckpoint(t *testing.T) {
+	const child = `{"type":"message","id":"r","parentId":"a","parentToolCallId":"p","message":{"role":"toolResult","toolCallId":"tool","details":{"value":1}}}`
+	const snapshot = `{"entries":[
+{"type":"message","id":"a","message":{"role":"user","content":"A"}},
+` + child + `,
+{"type":"message","id":"reply","parentId":"r","message":{"role":"assistant","content":"answer","stopReason":"stop"}},
+{"type":"message","id":"b","parentId":"reply","message":{"role":"user","content":"B"}}],"leafId":"b"}`
+	var state State
+	require.NoError(t, state.LoadEntries([]byte(snapshot)))
+	checkpoint := state.ForkCheckpoint()
+	plan, err := PrepareFork("a", []byte(snapshot))
+	require.NoError(t, err)
+	review := plan.Review()
+	if !review.ReplyCompleted || review.NextUserID != "b" || !checkpoint.Matches(review) {
+		t.Error("identical nested prefix did not match")
+	}
+	require.That(t, len(plan.preview.Prefix) == 3 && string(plan.preview.Prefix[1]) == child && checkpoint.SamePrefix(checkpoint, review), "lost native child prefix")
+	require.That(t, len(state.Items) == 3 && state.Items[1].MessageIndex == 3 && state.Items[2].MessageIndex == 4, "lost native ordinals")
+	inner := strings.Replace(snapshot, `"parentToolCallId":"p","message":{`, `"message":{"parentToolCallId":"p",`, 1)
+	equivalent, err := PreviewFork("a", []byte(inner))
+	require.NoError(t, err)
+	require.That(t, checkpoint.Matches(equivalent), "equivalent message ownership did not match")
+	other, err := PreviewFork("a", []byte(strings.Replace(inner, `"value":1`, `"value":2`, 1)))
+	require.NoError(t, err)
+	require.That(t, !checkpoint.Matches(other), "changed child matched original checkpoint")
+}
+
+func TestNestedForkTurnEvidence(t *testing.T) {
+	user := map[string]any{"role": "user", "parentToolCallId": "p"}
+	stop := map[string]any{"role": "assistant", "parentToolCallId": "p", "content": "child", "stopReason": "stop"}
+	reply := map[string]any{"role": "assistant", "content": "parent", "stopReason": "stop"}
+	call := map[string]any{"role": "assistant", "content": []map[string]any{{"type": "toolCall", "id": "tool"}}, "stopReason": "toolUse"}
+	result := map[string]any{"role": "toolResult", "toolCallId": "tool", "parentToolCallId": "p"}
+	raw := forkStatusSnapshot(t, user, reply, stop)
+	p, err := PreviewFork("a", raw)
+	require.NoError(t, err)
+	if p.NextUserID != "e" || p.ExcludedTurns != 1 || !p.ReplyCompleted || p.Reply != "parent" {
+		t.Error("child changed parent boundary or reply")
+	}
+	if _, err := PreviewFork("b", raw); err == nil {
+		t.Error("child selectable as parent user")
+	}
+	for _, branch := range []json.RawMessage{forkStatusSnapshot(t, stop), forkStatusSnapshot(t, call, result, reply)} {
+		p, err := PreviewFork("a", branch)
+		require.NoError(t, err)
+		if p.ReplyCompleted {
+			t.Errorf("child completed parent turn: %s", branch)
+		}
+	}
+}
+
 func forkSource(t *testing.T) (string, json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "source.jsonl")

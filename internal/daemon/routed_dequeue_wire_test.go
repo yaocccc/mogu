@@ -12,6 +12,86 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestNativeDequeueEvidence(t *testing.T) {
+	for index, path := range []string{"direct", "controller"} {
+		for _, mode := range []string{"reject", "partial", "delay"} {
+			t.Run(path+"/"+mode, func(t *testing.T) {
+				t.Setenv("MOGU_TEST_CLEAR", mode)
+				p := parityFixture(t, "Queues", index)
+				p.hold()
+				op, err := p.submit("input", "steer", "unchanged")
+				require.That(t, err == nil && op.State == "accepted", op, err)
+				ref := proto.SessionRef{Session: p.h}
+				p.observer.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
+					return s.Meta.Actions.Dequeue && slices.Equal(s.Meta.Steering, []string{"unchanged"})
+				})
+				id := p.w.send(proto.MethodSessionDequeue, ref)
+				var out proto.DequeueResult
+				switch mode {
+				case "delay":
+					p.observer.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Steering) == 0 })
+					p.observer.fails(proto.CodeBusy, proto.MethodSessionDequeue, ref)
+					p.observer.fails(proto.CodeBusy, proto.MethodSessionAbort, proto.SessionRef{Session: p.h, Operation: "run"})
+					require.That(t, len(p.journal("abort")) == 0 && !p.observer.snapshot(p.h).Meta.QueuePaused, "interrupt crossed withdrawal")
+					p.emit(`{"type":"agent_settled"}`)
+					p.emit(`{"type":"fixture_clear_response"}`)
+					err = p.w.wait(id, &out)
+					require.That(t, err == nil && slices.Equal(out.Steering, []string{"unchanged"}), err, out)
+					p.awaitOp("run", "completed")
+					withdrawn := p.awaitOp("input", "failed")
+					require.That(t, withdrawn.Reason == "dequeued" && withdrawn.Seq > op.Seq, withdrawn)
+				case "partial":
+					err = p.w.wait(id, &out)
+					require.That(t, err != nil && err.Code == proto.CodeUnknown, err, out)
+					p.emit(`{"type":"agent_settled"}`)
+					p.awaitOp("run", "completed")
+					uncertain := p.op("input")
+					require.That(t, uncertain.State == "accepted" && uncertain.Reason == "terminal_unknown" && uncertain.Seq > op.Seq, uncertain)
+				case "reject":
+					err = p.w.wait(id, &out)
+					require.That(t, err != nil && err.Code == proto.CodeBackend, err, out)
+					m := p.observer.snapshot(p.h).Meta
+					still := p.op("input")
+					require.That(t, still.State == "accepted" && still.Seq == op.Seq && m.Actions.Dequeue &&
+						slices.Equal(m.Steering, []string{"unchanged"}), still, m)
+				}
+				_, inputs := p.piCalls(t)
+				require.That(t, len(p.journal("clear_queue")) == 1 && slices.Equal(inputs, []string{"/controller-hold", "unchanged"}), inputs)
+			})
+		}
+	}
+}
+
+func TestNativeFollowUpAdmission(t *testing.T) {
+	for index, path := range []string{"direct", "controller"} {
+		t.Run(path, func(t *testing.T) {
+			p := parityFixture(t, "Queues", index)
+			p.hold()
+			follow, err := p.submit("input", "followUp", "native followup")
+			require.That(t, err == nil && follow.State == "accepted", follow, err)
+			later, err := p.submit("later", "next", "daemon next")
+			require.That(t, err == nil && later.State == "queued", later, err)
+			pending := p.check("approval", func(s proto.Snapshot) bool {
+				return len(s.Meta.Dialogs) == 1 && slices.Equal(s.Meta.FollowUp, []string{"native followup"})
+			}).Meta
+			edgeAnswer(p.w, p.h, pending.Dialogs[0])
+			p.check("authorized, not drained", func(s proto.Snapshot) bool {
+				return len(s.Meta.Dialogs) == 0 && len(s.Meta.FollowUp) == 1
+			})
+			require.That(t, p.op("input").State == "accepted" && p.op("later").State == "queued", "approval is not settlement")
+			p.emit(`{"type":"fixture_drain_followup"}`)
+			p.awaitOp("later", "completed")
+			done := p.op("input")
+			require.That(t, done.State == "completed" && done.Seq > follow.Seq && p.op("run").State == "completed", done)
+			_, inputs := p.piCalls(t)
+			answers := p.journal("extension_ui_response")
+			require.That(t, slices.Equal(inputs, []string{"/controller-hold", "native followup", "daemon next"}) &&
+				len(answers) == 1 && answers[0]["id"] == "queue-approval" && answers[0]["confirmed"] == true &&
+				len(p.journal("clear_queue")) == 0, inputs, answers)
+		})
+	}
+}
+
 func TestRoutedPiDequeue(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "first")

@@ -216,6 +216,108 @@ func (p *crashProcess) stop(t *testing.T, crash bool) {
 
 // Reconnect with the client creationId, not the private native path or the
 // handle from the dead daemon. A durable header alone is not a create reply.
+// The first user entry may reach disk before either an event or a prompt
+// receipt. Recover only the previously authenticated create response; neither
+// the file nor the lease implies admission of the interrupted submission.
+func TestPrivateDraftCrashReplay(t *testing.T) {
+	for _, controller := range []bool{false, true} {
+		name := "direct"
+		if controller {
+			name = "controller"
+		}
+		for _, point := range []string{"received_before_effect", "first_saved_before_events"} {
+			t.Run(name+"/"+point, func(t *testing.T) {
+				root := crashRoot(t)
+				p, w := startCrashProcess(t, root, point, controller)
+				route := crashPiRoute(t, w, root)
+				params := proto.SessionNewParams{CreationID: "draft", Cwd: root, RouteID: route}
+				opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, params).Session
+				create := proto.OperationRef{OperationID: params.CreationID}
+				before := callResult[proto.OperationStatus](w, proto.MethodOperationsGet, create)
+				if before.State != "creating" || opened.Source != "" || opened.NativeDelete {
+					t.Errorf("empty shell was published before dispatch: %+v %+v", before, opened)
+				}
+				input := localInput(w.snapshot(opened.Session).Meta, route, "first", "/controller-hold")
+				w.send(proto.MethodSessionSubmit, input)
+				waitFor(t, 8*time.Second, point, func() bool {
+					b, _ := os.ReadFile(filepath.Join(root, "reached"))
+					return string(b) == point
+				})
+				p.stop(t, true)
+				_ = w.c.CloseNow()
+				waitFor(t, 5*time.Second, "native exit", func() bool { return journal(t, root).exits == 1 })
+				original := journal(t, root)
+				require.That(t, original.native == opened.NativeID && original.creates == 1 && original.receives == 1 &&
+					original.receivedID != "" && original.effects == 0, original)
+
+				q, ws := startCrashProcess(t, root, "recovery", controller)
+				status := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, create)
+				require.That(t, status.LogicalID == opened.LogicalID, status)
+				if point == "first_saved_before_events" {
+					require.That(t, status.State == "bound", "lost ownership after first native write", status)
+					same := callResult[proto.SessionOpened](ws, proto.MethodSessionNew, params).Session
+					history := ws.snapshot(same.Session)
+					require.That(t, same.LogicalID == opened.LogicalID && same.NativeID == opened.NativeID &&
+						same.Phase == proto.PhaseCold && len(history.Items) == 1 && history.Items[0].Role == "user" &&
+						history.Items[0].Text == input.Text, same, history.Items)
+				} else {
+					require.That(t, status.State == "create_unknown", "published or discarded an uncertain shell", status)
+					ws.fails(proto.CodeUnavailable, proto.MethodSessionNew, params)
+				}
+				op := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, proto.OperationRef{OperationID: input.OperationID})
+				require.That(t, op.LogicalID == opened.LogicalID && op.State == "unknown" && op.NativeReceipt == "", op)
+				if point == "received_before_effect" {
+					// The acknowledgement adds a submit fence, not proof of delivery.
+					// Recover the exact header to check that fence without a writer.
+					ack := callResult[proto.OperationStatus](ws, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: op.OperationID})
+					require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "", ack)
+					bound := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, create)
+					require.That(t, bound.State == "bound" && bound.LogicalID == opened.LogicalID, bound)
+					same := callResult[proto.SessionOpened](ws, proto.MethodSessionNew, params).Session
+					require.That(t, same.NativeID == opened.NativeID && same.LogicalID == opened.LogicalID && same.Phase == proto.PhaseCold, same)
+					after := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, proto.OperationRef{OperationID: op.OperationID})
+					require.That(t, after == ack, "inferred delivery from human acknowledgement", after, ack)
+				}
+				_ = ws.c.CloseNow()
+				q.stop(t, false)
+				require.That(t, journal(t, root) == original, "recovery repeated a native command", original, journal(t, root))
+			})
+		}
+	}
+}
+
+func TestPrivateDraftAcceptedCrash(t *testing.T) {
+	root := crashRoot(t)
+	const point = "committed"
+	p, w := startCrashProcess(t, root, point, true)
+	v := proto.SessionNewParams{Cwd: root, CreationID: "draft", RouteID: crashPiRoute(t, w, root)}
+	first := callResult[proto.SessionOpened](w, proto.MethodSessionNew, v).Session
+	input := localInput(w.snapshot(first.Session).Meta, v.RouteID, "submitted", "/controller-late-start")
+	w.send(proto.MethodSessionSubmit, input)
+	waitFor(t, 8*time.Second, point, func() bool {
+		b, _ := os.ReadFile(filepath.Join(root, "reached"))
+		return string(b) == point
+	})
+	p.stop(t, true)
+	_ = w.c.CloseNow()
+	waitFor(t, 5*time.Second, "native exit", func() bool { return journal(t, root).exits == 1 })
+	before := journal(t, root)
+	require.That(t, before.native == first.NativeID && before.creates == 1 && before.receives == 1 && before.effects == 1, before)
+	q, ws := startCrashProcess(t, root, "recovery", true)
+	ref := proto.OperationRef{OperationID: input.OperationID}
+	status := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, ref)
+	require.That(t, status.LogicalID == first.LogicalID && status.State == "accepted" && status.Reason == "terminal_unknown", status)
+	bound := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID})
+	require.That(t, bound.LogicalID == first.LogicalID && bound.State == "bound", bound)
+	same := callResult[proto.SessionOpened](ws, proto.MethodSessionNew, v).Session
+	require.That(t, same.LogicalID == first.LogicalID && same.NativeID == first.NativeID && same.Phase == proto.PhaseCold, same)
+	status = callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, ref)
+	require.That(t, status.State == "failed" && status.Reason == "interrupted" && status.NativeReceipt == "", status)
+	_ = ws.c.CloseNow()
+	q.stop(t, false)
+	require.That(t, before == journal(t, root), "replayed delivery or created an extra writer")
+}
+
 func TestMultiBackendCreationCrashReplay(t *testing.T) {
 	root := crashRoot(t)
 	const point = "created_before_identity"

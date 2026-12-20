@@ -37,7 +37,7 @@ function setup(source = item(list(row()))) {
   const call = vi.spyOn(transport, 'call').mockRejectedValue(new Error('unexpected request'))
   daemon.info = info({})
   transport.connection.state = 'open'
-  const snap = (entry: Item, session = 's', bindingEpoch = 0) => markRaw(snapshot(session, 2, [entry], { logicalId: 'L', bindingEpoch }))
+  const snap = (entry: Item, session = 's', bindingEpoch = 0) => markRaw(snapshot(session, 2, [entry], { logicalId: 'L', bindingEpoch, actions: { workerTranscript: true } }))
   sessions.tabs = [{ id: 't', session: 's', logicalId: 'L', phase: 'ready', snapshot: snap(source) } as Tab]
   sessions.activeId = 't'
   const tab = sessions.tabs[0]
@@ -45,6 +45,44 @@ function setup(source = item(list(row()))) {
   const frame = mount(InspectorFrame, { attachTo: document.body })
   return { card, frame, call, tab, snap, stop() { frame.unmount(); card.unmount() } }
 }
+
+it.each([{ actions: undefined }, { bindingEpoch: undefined }, { readOnly: true }])('keeps cold plugin details but does not offer a recording without a current grant: %j', async loss => {
+  const { card, frame, call, tab, stop } = setup()
+  try {
+    tab.snapshot = markRaw(snapshot('s', 3, tab.snapshot!.items, {
+      phase: 'cold', logicalId: 'L', bindingEpoch: 0, actions: { workerTranscript: true }, ...loss,
+    }))
+    call.mockResolvedValueOnce({ ...result('Summary'), transcript: { kind: 'subsession', task: 7 } })
+    await card.get('[data-tool-view-key]').trigger('click')
+    await vi.waitFor(() => expect(frame.text()).toContain('Summary'), { timeout: 500 })
+    expect(frame.find('[data-testid="tool-transcript"]').exists()).toBe(false)
+    expect(call.mock.calls).toEqual([named()])
+  } finally { stop() }
+})
+
+it('retires a recording and its old entry on a grant-only patch without closing plugin details', async () => {
+  const { card, frame, call, tab, stop } = setup()
+  try {
+    const items = tab.snapshot!.items
+    let resolve!: (v: ReturnType<typeof recording>) => void
+    call.mockResolvedValueOnce({ ...result('Summary'), transcript: { kind: 'subsession', task: 7 } })
+      .mockImplementationOnce(() => new Promise<ReturnType<typeof recording>>(r => { resolve = r }))
+    await card.get('[data-tool-view-key]').trigger('click')
+    await vi.waitFor(() => expect(frame.text()).toContain('Summary'), { timeout: 500 })
+    await frame.get('[data-testid="tool-transcript"]').trigger('click')
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2), { timeout: 500 })
+    tab.snapshot = markRaw(snapshot('s', 3, items, { logicalId: 'L', bindingEpoch: 0 }))
+    resolve(recording(1, 'private'))
+    await nextTick()
+    expect(frame.text()).not.toContain('private')
+    expect(frame.text()).toContain('Summary')
+    expect(frame.find('[data-testid="tool-transcript"]').exists()).toBe(false)
+    tab.snapshot = markRaw(snapshot('s', 4, items, { logicalId: 'L', bindingEpoch: 0, actions: { workerTranscript: true } }))
+    await nextTick()
+    expect(frame.find('[data-testid="tool-transcript"]').exists()).toBe(false)
+    expect(call).toHaveBeenCalledTimes(2)
+  } finally { stop() }
+})
 
 it('reads only the named item, requires a second host click and restores each level', async () => {
   const { card, frame, call, stop } = setup()
@@ -426,7 +464,7 @@ it('waits for real logical reopen and resubscription before reading a rotated gr
   expect(sock().request(Methods.ClientEnableFeatures)).toBeUndefined()
   const { reply } = trackRequests(sock)
   const tab = store.openSession({ session: 's', logicalId: 'L' })!
-  const sub = (id: string) => reply(Methods.SessionSubscribe, snapshot('s', 1, [item(list(row('0', id)))], { logicalId: 'L' }))
+  const sub = (id: string) => reply(Methods.SessionSubscribe, snapshot('s', 1, [item(list(row('0', id)))], { logicalId: 'L', bindingEpoch: 0, actions: { workerTranscript: true } }))
   await sub('grant')
   const card = mount(ToolRow, { props: { item: tab.snapshot!.items[0], tab, session: 's', readonly: false, grouped: false } })
   const frame = mount(InspectorFrame)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -124,8 +125,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	h.routes.first = first
 	h.logicalID = d.ID
 	h.logicalOnly = true
-	h.source = i.ID
-	h.availability = "available"
+	h.routes.writerInstance = i.ID
 	h.routes.epoch = 1
 	row, e := s.index.SelectRoute(s.ctx, d.ID, r.RouteID, v.Thinking, d.SelectionVersion)
 	if e != nil {
@@ -136,9 +136,19 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
 	h.routes.trustDir = s.bindTrustDirectory(i.Kind, v.Cwd)
+	// Handoff targets must be bound before redirect. Only ordinary new
+	// drafts can outlive Open as a private reservation.
+	store, _ := i.Driver.(driver.DraftStore)
+	var recordLease func(string) error
+	if first == "" && path != "" && store != nil {
+		recordLease = func(tag string) error {
+			return s.index.RecordCreateLease(openCtx, v.CreationID, path, tag)
+		}
+	}
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, driver.OpenRequest{
-		CWD: v.Cwd, Epoch: 1, CreatePath: path,
+		CWD: v.Cwd, Epoch: 1, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
+		NewToolUsage: s.plugins.newToolUsage,
 	})
 	if e != nil {
 		s.recordFailedOpen(v.CreationID, w, e)
@@ -156,8 +166,20 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		key = w.Source().Key
 		e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
 	}
-	if e == nil {
-		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, driver.Metadata{Key: key, CWD: v.Cwd})
+	m := driver.Metadata{Key: key, CWD: v.Cwd}
+	if e == nil && recordLease != nil {
+		if e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m); e == nil {
+			var ready bool
+			m, ready, e = liveDraft(openCtx, store, w, v.Cwd)
+			if e == nil && !ready {
+				h.creation = &sessionCreation{op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,
+					store: store, key: key, nextProbe: time.Now().Add(time.Second)}
+			}
+		}
+	}
+	if e == nil && h.creation == nil {
+		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, m)
+		h.source, h.availability = i.ID, "available"
 	}
 	if e != nil {
 		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
@@ -184,6 +206,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 }
 func (h *handle) setSelection(v catalog.Logical) {
+	if h.routes.version != v.SelectionVersion {
+		h.routes.presentation.applied = false
+		h.routes.deliveryChecked = false
+	}
 	h.routes.selected, h.routes.thinking, h.routes.version = v.SelectedRoute, v.Thinking, v.SelectionVersion
 	if h.client != nil && h.routes.epoch == 0 {
 		h.routes.epoch = 1
@@ -194,7 +220,10 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 		if p != c.creator || h.phase != proto.PhaseLive {
 			return catalog.Member{}, logicalUnavailable("identity_pending")
 		}
-		_, _, err := c.reader.CreatedMetadata(p.ctx, c.rel, h.state.ID, c.cwd, h.selected)
+		m, err := h.draftMetadata(p.ctx)
+		if h.usesController() {
+			return catalog.Member{Instance: c.instance, Key: m.Key}, err
+		}
 		return catalog.Member{Instance: c.instance}, err
 	}
 	if h.usesController() && h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
@@ -316,10 +345,13 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 	}
 	h.routes.catalog = append(h.routes.catalog, rows...)
 	h.routes.catalogClient, h.routes.catalogWriter = h.client, h.routes.writer
+	// The selected route may have just appeared, disappeared or changed
+	// its available inputs. Do not wait for an unrelated native event.
+	h.publish()
 }
 func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
-	case h.routes.compact != nil && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
+	case (h.routes.compact != nil || h.routes.openingCommands) && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
 	case h.routes.first != "" && f.Method != proto.MethodSessionModels:
@@ -361,6 +393,16 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = decode(f.Params, &v); err == nil {
 			result, err = h.selectRoute(p, v)
 		}
+	case proto.MethodSessionDequeue:
+		err = h.routeDequeue(p, f.ID)
+		if err == nil {
+			return
+		}
+	case proto.MethodSessionCommands:
+		err = h.routeCommands(p, f.ID)
+		if err == nil {
+			return
+		}
 	case proto.MethodSessionCompact:
 		var v proto.CompactParams
 		if err = decode(f.Params, &v); err == nil {
@@ -397,7 +439,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = logicalUnavailable("binding_closing")
 			break
 		}
-		if h.routes.stopping {
+		if h.routes.stopping || h.routes.withdrawal != nil {
 			err = driver.ErrBusy
 			break
 		}

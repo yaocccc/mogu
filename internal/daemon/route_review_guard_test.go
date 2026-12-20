@@ -92,6 +92,22 @@ func TestAbortFenceWhileTurnEnds(t *testing.T) {
 	require.That(t, !h.routeAdmissionBusy() && r.paused && d.Counts().Stops == 0, "stale abort changed another pause")
 }
 
+// Holding a place on the actor does not prove the compaction was admitted
+// by execution. In particular there is no native turn to interrupt yet.
+func TestAbortBeforeCompactAdmission(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
+	h.routes.compact = &compactRequest{peer: p, id: 1}
+	h.abortRouteWriter(p, sessionCall{Frame: proto.Frame{ID: 2}})
+	reviewGuardPost(t, h) // check the exact operation on the actor
+	reviewGuardPost(t, h) // finish the abort
+	h.ops.Wait()
+	var frame proto.Frame
+	require.NoError(t, json.Unmarshal((<-p.out).data, &frame))
+	require.That(t, frame.ID == 2 && frame.Error != nil && frame.Error.Reason == "stale_operation" &&
+		d.Counts().Stops == 0 && !h.routes.stopping && !h.routes.paused, frame, d.Counts())
+}
+
 func TestAbortAdmissionTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, d := reviewGuardHandle(t)

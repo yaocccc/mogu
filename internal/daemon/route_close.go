@@ -48,8 +48,13 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 			id = j.op.ID
 		} else {
 			for _, ops := range h.routes.turns {
-				if len(ops) > 0 {
-					id = ops[0].ID
+				for _, op := range ops {
+					if !h.routes.endedOperation(op.ID) {
+						id = op.ID
+						break
+					}
+				}
+				if id != "" {
 					break
 				}
 			}
@@ -79,11 +84,6 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 			}
 			if id == "" || !h.currentRouteOperation(id) {
 				return false
-			}
-			for pending := r.settle; pending != nil; pending = pending.next {
-				if pending.ids[id] {
-					return false
-				}
 			}
 			// Pi's first turn can end before its ACK, under the empty key.
 			if _, ended := r.earlyEnd[target]; ended {
@@ -234,6 +234,7 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 		h.dropRouteDialogs(w)
 		h.publish()
 	}
+	h.refreshSelectedFile()
 	h.clearRouteSettlement()
 	h.ops.Go(func() {
 		e := h.releaseRouteInstance(w, instance)
@@ -256,12 +257,18 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 					return
 				}
 			}
-			if e == nil && h.routes.writer == w {
+			if e == nil && h.routes.writer == w && h.routes.epoch == epoch {
+				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				h.routes.writer = nil
+				h.refreshSelectedFile()
 				h.phase = proto.PhaseCold
-				h.reconcilePiTail()
-				h.publish()
+				if h.creation != nil && h.finishPrivateDraft() {
+					h.retire("closed")
+				} else {
+					h.reconcilePiTail()
+					h.publish()
+				}
 			}
 			if reply != nil {
 				reply(e)

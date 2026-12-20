@@ -89,8 +89,8 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return m.refreshLater(), nil
 	case proto.EventProjectsChanged:
 		return updateJSON(f.Data, m.projectsReady)
-	case proto.EventFastChanged:
-		return updateJSON(f.Data, m.fastReady)
+	case proto.EventSpeedChanged:
+		return updateJSON(f.Data, m.speedReady)
 	case proto.EventUsageSettingsChanged:
 		return m.usageSettingsChanged(), nil
 	case proto.EventPluginsSummaryChanged:
@@ -245,15 +245,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		}
 	}
 	t.wasWorking = meta.Working.Active
-	phase := meta.Phase
-	var cmd tea.Cmd
-	if phase != t.phase && phase == proto.PhaseLive {
-		t.commandsLoaded = false // extensions may differ after a restart
-		if t == m.cur {
-			cmd = m.loadCommands(t)
-		}
-	}
-	t.phase = phase
+	cmd := m.syncOwner(t)
 	m.syncDialogs()
 	return tea.Batch(cmd, receipts)
 }
@@ -337,9 +329,12 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}
+	if t.staleActionResult(r, msg.Error == nil) {
+		return nil, nil
+	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
-		case proto.MethodSessionCommands, proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodSessionFork, proto.MethodModelsPreview:
+		case proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodModelsPreview:
 			return nil, nil
 		}
 	}
@@ -353,8 +348,8 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if t != nil {
 		t.clearRequestFlags(r, staleSubmit)
 	}
-	if r.method == proto.MethodFastSet {
-		m.fastSetting = false
+	if r.method == proto.MethodSpeedSet {
+		delete(m.speedSetting, r.speedBackend)
 	}
 	if r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe {
 		m.dashboardSettled(r, msg.Error)
@@ -406,10 +401,15 @@ func sameHandles(a, b []proto.SessionInfo) bool {
 
 func mergeDraft(q proto.DequeueResult, old string) string {
 	parts := append(slices.Clone(q.Steering), q.FollowUp...)
+	// Clean each wire message in isolation. An unterminated escape must
+	// never swallow the next message or edits made while waiting.
+	for i := range parts {
+		parts[i] = render.Clean(parts[i])
+	}
 	if old != "" {
 		parts = append(parts, old)
 	}
-	return render.Clean(strings.Join(parts, "\n\n"))
+	return strings.Join(parts, "\n\n")
 }
 
 // An ordinary sessions.list row supersedes an optimistic local hide.

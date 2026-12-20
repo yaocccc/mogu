@@ -36,6 +36,7 @@ type forkRequest struct {
 	file, source, cwd string
 	name              string
 	rev               uint64
+	target            *proto.ActionTarget
 	history           session.ForkCheckpoint
 	client            *rpc.Client // nil: read the selected file
 	entries           json.RawMessage
@@ -67,6 +68,14 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 }
 
 func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
+	if err := h.checkActionTarget(v.Target); err != nil {
+		p.reply(id, nil, err)
+		return
+	}
+	if !h.ownerCapabilities().Fork {
+		p.reply(id, nil, logicalUnavailable("unsupported_fork"))
+		return
+	}
 	if h.usesController() {
 		if err := h.forkRoute(p, id, v); err != nil {
 			p.reply(id, nil, err)
@@ -109,7 +118,7 @@ func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
 		return
 	}
 	r := &forkRequest{p: p, id: id, selected: selected, file: h.file, source: h.state.ID, cwd: h.state.Cwd,
-		name: session.DisplayName(h.state), rev: h.rev, history: h.state.ForkCheckpoint()}
+		name: session.DisplayName(h.state), rev: h.rev, history: h.state.ForkCheckpoint(), target: v.Target}
 	if h.client != nil {
 		r.client = h.client
 		h.inflight++ // busy, and never reclaimed, while Pi is asked
@@ -172,7 +181,8 @@ func (h *handle) forkPrepared(r *forkRequest) {
 		r.p.reply(r.id, nil, r.err)
 		return
 	}
-	if h.retired || h.file != r.file || h.state.ID != r.source || (r.client != nil && (h.client != r.client || h.routes.piClosing != nil)) {
+	if h.retired || h.file != r.file || h.state.ID != r.source || h.client != r.client || h.routes.piClosing != nil ||
+		h.checkActionTarget(r.target) != nil || !h.ownerCapabilities().Fork {
 		r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the session changed; choose the turn again"))
 		return
 	}
@@ -195,10 +205,16 @@ func (h *handle) forkPrepared(r *forkRequest) {
 }
 
 func (h *handle) persistFork(r *forkRequest, recheck *session.ForkCheckpoint) {
-	root := h.s.cfg.AgentDir
+	root, logicalID := h.s.cfg.AgentDir, h.logicalID
 	h.ops.Go(func() {
 		if recheck != nil && !recheck.Matches(r.review) {
 			r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the conversation changed; choose the turn again"))
+			return
+		}
+		ctx := h.s.ctx
+		row, source, err := h.s.fileMember(ctx, r.file, false)
+		if err != nil || row.ID != logicalID || row.Hidden || source.Key.ID != r.source || h.s.index.CheckTail(ctx, logicalID) != nil {
+			r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the source history changed"))
 			return
 		}
 		f, err := r.plan.PersistNumbered(root, r.file, r.source, r.cwd, r.name)
@@ -206,7 +222,18 @@ func (h *handle) persistFork(r *forkRequest, recheck *session.ForkCheckpoint) {
 			r.p.reply(r.id, nil, forkProblem(proto.ForkFailed, "writing the fork failed: "+err.Error()))
 			return
 		}
+		// The child may be opened directly from the reply before the next
+		// discovery pass. Publish its authenticated parent before replying.
+		child, member, err := h.s.fileMember(ctx, f.Path, true)
+		verified := err == nil && child.ID != "" && child.ID != logicalID && member.Instance == source.Instance && member.Key.ID == f.ID
+		if verified {
+			_, err = h.s.index.NoteParent(ctx, member.Key, source.Key)
+		}
 		h.s.changed()
+		if !verified || err != nil {
+			r.p.reply(r.id, nil, forkProblem("delivery_unknown", "the fork may have been created; check history before trying again"))
+			return
+		}
 		r.p.reply(r.id, proto.SessionForked{File: f.Path, NativeID: f.ID, Name: f.Name, Cwd: f.Cwd, ParentFile: f.Origin.ParentSession, Turn: r.review.Turn}, nil)
 	})
 }

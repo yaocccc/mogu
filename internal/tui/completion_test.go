@@ -21,12 +21,20 @@ func onFiles(t *testing.T, d *fakeDaemon, reply func(proto.FSFilesParams) proto.
 	})
 }
 
+func focusCommands(t *testing.T, m *Model, d *fakeDaemon, id string) *tab {
+	t.Helper()
+	s := snapshot(id)
+	s.Meta.LogicalID, s.Meta.Actions.Commands = id, true
+	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
+	return focusLive(t, m, d, id)
+}
+
 func TestSlashCompletionAndDispatch(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
 		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Description: "Review code", Source: "prompt"}}}, nil
 	})
-	tb := focusLive(t, m, d, "a") // loads session.commands once live
+	tb := focusCommands(t, m, d, "a") // loads session.commands once live
 	typeText(t, m, "/rev")
 	mustContain(t, m, "/review", "[prompt] Review code")
 	typeText(t, m, "x")
@@ -280,7 +288,7 @@ func TestFileCompletionClearedOnReconnect(t *testing.T) {
 
 func TestCompletionReconnectDuringCommandLoad(t *testing.T) {
 	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a")
+	tb := focusCommands(t, m, d, "a")
 	tb.commandsLoaded = false
 	require.That(t, m.loadCommands(tb) != nil && tb.commandsLoading)
 	// The old command's reply is lost when the connection drops.

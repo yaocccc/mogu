@@ -89,7 +89,7 @@ type tab struct {
 	commands        []proto.Command
 	commandsLoaded  bool
 	commandsLoading bool
-	phase           proto.Phase
+	owner           ownerState
 
 	// assistantStats freezes the finished run's metrics on its last block,
 	// like pi-goui ("助手 · ↓6 · 0s").
@@ -296,10 +296,10 @@ func (t *tab) recallStep(delta int) bool {
 	return true
 }
 
-// offlineCommands are Pi's commands, only while Pi runs: drafts and cold
-// sessions complete built-ins and daemon plugins only.
+// Drafts and owners without a command grant complete client and plugin
+// commands only, even if a previous owner had more commands.
 func (t *tab) offlineCommands() []proto.Command {
-	if t.offline() {
+	if !t.actions().Commands {
 		return nil
 	}
 	return t.commands

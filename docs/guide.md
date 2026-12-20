@@ -77,7 +77,7 @@ Drag the sidebar's divider (the pointer turns into a resize arrow over it) to ch
 - **Native Codex speed** appears in the model panel when the model advertises service tiers. `auto` inherits the current Codex thread’s speed setting and `normal` requests standard speed. Like thinking levels, the choice is remembered per daemon, backend instance, provider and model, separately by the TUI (`tui.json`) and the Web UI (browser local storage). It survives client restarts and applies when you reopen sessions or start new ones, but only to new turns, not steering or follow-ups. `normal` is saved as an explicit choice. Choosing `auto` clears it and follows the thread again. A saved level the model no longer supports is ignored.
 - **Codex approvals** may offer **Trust (directory)** alongside one-time and narrow native options. Check the full path first. It persists across restarts, applying to eligible pending and future requests from every client with that exact session working directory. See [mogud.json](#mogudjson).
 - **Codex async questions** appear in the conversation with choices and free text. Submitting sends your answer to the same model. Cancelling dismisses the question.
-- **Pi Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The TUI shows the running Pi’s level even when switching models on the same backend. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. Drafts and switches from native Codex show the daemon’s desired level unless multiple Pi backends offer `openai-codex` and the target is ambiguous. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
+- **Pi Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The TUI shows the running Pi’s level even when switching models on the same backend. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. Drafts and switches to another instance show that instance’s preference. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by all clients of that backend instance; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
 - After changing Pi settings, reopen the model panel in the TUI or WebUI to refresh the routes. Before Pi starts, Mogu previews the local catalog (`models-store.json` and `models.json`) plus any explicit `defaultProvider` and `defaultModel` pair, filtered by `enabledModels`. Restarting `mogud` leaves Pi's catalog unchanged. A running Pi confirms actual availability. If a new draft has no available default route, choose a backend and model manually.
 
 ### Inspect tool results
@@ -118,12 +118,12 @@ Fork on the same backend, regardless of the model selected for the next turn. Fo
 
 Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation.
 
-- **Pi** requires a compatible session file on the first Pi instance. The daemon copies the conversation through the reply, stopping before your next message, to `[n]<original name>` in the same directory.
+- **Pi** requires a visible session with fork enabled and a history the daemon can verify. Choose your latest message once the session is idle to copy the whole current branch, even if the reply was aborted, failed, never arrived or left a tool call without a result. For an earlier message, the reply must have finished and all tool calls must have results. The copy stops just before your next message. The new session is named `[n]<original name>` and saved in the same directory.
 - **Codex** forks through the entire selected native turn, including tools and any further input in that turn. Choose a completed turn. This requires a Codex version supporting `thread/fork` with `lastTurnId`. Sessions whose ownership cannot be verified are unsupported.
 
 The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
 
-The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, or the session has no usable writer. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
+The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, an earlier Pi reply or the selected Codex turn did not complete, the conversation changed meanwhile (choose again), the message is not in the current conversation, or the session has no usable writer. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
 
 ### Key bindings
 
@@ -248,7 +248,7 @@ Current images follow the target’s capabilities. Past images, reasoning, tool 
 
 In Web search results, use **⋯** (`Shift+F10`) to rename, archive or delete. **Archived** also lists previously hidden sessions. Select one to restore and open it. The menu’s **Restore** action (in place of **Archive**) keeps the search and group without opening the session.
 
-In the browser, archiving closes the tab but keeps its unsent draft by session ID; restore and reopen the session to continue editing. Successful permanent deletion clears the draft and its in-memory attachments, even if no filename is shown. The browser offers **Force delete** only for deletion by file. A busy `logicalId` delete reports the refusal; it cannot stop the run or bypass an unresolved operation.
+In the browser, archiving closes the tab but keeps its unsent draft by session ID; restore and reopen the session to continue editing. Successful permanent deletion clears the draft and its in-memory attachments, even if no filename is shown. Deletion does not stop a busy writer. Confirm a separate stop if necessary, then retry deletion.
 
 In **Archived** on the Web, **Clear** applies across all projects, regardless of the search filter. After confirmation, it permanently deletes the listed archived sessions one at a time, including native histories and Codex-spawned subthreads. Restored sessions and those that do not support deletion are skipped. Deletion cannot be undone. If only some deletions succeed, check the remaining sessions before trying again.
 
@@ -522,9 +522,9 @@ The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other
 
 **Network endpoints.** The daemon has no built-in TLS. WebSockets are encrypted on both loopback and [private networks](#private-network), but this does not protect a page loaded over HTTP. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
 
-- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v2` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
+- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v3` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
 - `/ws` accepts only paired devices that prove their credentials in the encrypted channel, not the private local token. Unknown devices get close code `4401`. This signal is unauthenticated; never delete credentials on that basis.
-- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":2,"auth":2}`.
+- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":3,"auth":2}`.
 
 ### Plan usage and accounts (outbound requests)
 
@@ -890,7 +890,7 @@ Run host checks where `mogud` runs. A remote client has its own settings and cre
 | Build | Go 1.26+ and `make` for the binaries. [Web builds and tests](../CONTRIBUTING.md#web-client) also need Node.js and npm. |
 | Pi / Codex App Server | [Integration tests](../CONTRIBUTING.md#backend-integration-checks) simulate native processes. Offline checks for v0.1.1 covered Pi 1.10.0 RPC `get_state` and Codex CLI 0.177.1 App Server initialization. They did not exercise login or inference. No specific CLI version range is guaranteed. |
 | Browser | CI uses Chrome for secure transport, history, archives and daemon switching. The local suite uses Chromium. This does not establish support for all browsers. |
-| Clients | Match the [protocol](#protocol-overview) (currently 2). Rebuild the static Web client from the same revision when upgrading. |
+| Clients | Match the [protocol](#protocol-overview) (currently 3). Rebuild the static Web client from the same revision when upgrading. |
 | Plugins | The [Lua API](#lua-plugins-trial) is experimental. Test plugins with the target version before upgrading. |
 
 ## Recovery and maintenance
@@ -994,13 +994,13 @@ The index stores session identities, names, paths and receipts. Pi and Codex sto
 
 ## Protocol overview
 
-Protocol 2 requires no negotiation: `daemon.info.features` is `[]`, and `client.enableFeatures` returns `{"features":[]}`. Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
+Protocol 3 requires no negotiation: `daemon.info.features` is `[]`, and `client.enableFeatures` returns `{"features":[]}`. Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
 
 During a cross-instance send, Mogu masks common credential values in the copied history. “Check the password field” stays intact and `password=example` becomes `password=[redacted]`. If the value cannot be safely separated, Mogu may mask the whole historical message. Masking is silent and does not block sending. The source history and current request stay unchanged. These rules cannot detect every secret. Only send to trusted backends.
 
-The [protocol guide](protocol.md) explains version 2. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
+The [protocol guide](protocol.md) explains version 3. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
 
-- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket (offer and select only `mogu.rpc.v2` there); authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
+- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket (offer and select only `mogu.rpc.v3` there); authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
 - Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code":"...","message":"..."}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
 - `session.subscribe` returns a `Snapshot` (recent items only; omitted or zero `maxBytes` selects the default budget), followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
 - [Errors](protocol.md#errors) include `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal`, `shutting_down` and `unavailable`. Reopen a reclaimed handle by `logicalId`. **Never automatically resend after `unknown`.**
@@ -1012,9 +1012,9 @@ The [protocol guide](protocol.md) explains version 2. Check the [core definition
 | Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | Assistant file previews (Web and TUI; images only in TUI) | `fs.preview` on click only; requires a current subscription and `bindingEpoch` including `0`. See [examples](../web/README.md#preview-files-in-assistant-replies). |
 | No Pi needed | `models.preview`, `fs.dirs`, `fs.files` (`fuzzy:true` for subsequence matching), `fs.git` (`withLines:true` requests tracked line counts) |
-| Native Codex speed | `routes[].speeds`, `session.submit.speed` |
+| Turn speed | `routes[].speeds`, `session.submit.speed` |
 | [Codex approvals](protocol.md#5-answer-dialogs) | `session.dialog` accepts `trustDirectory:true` only when the dialog advertises a `trustDirectory` path |
-| Pi Fastmode | `fast.get`, `fast.set` (the daemon's desired tier; a session's actual tier is `SessionMeta.fast`) |
+| Shared speed | `speed.list`, `speed.set` (per backend instance; live level: `SessionMeta.speed`) |
 | Dashboard | `dashboard.subscribe` (returns the full current snapshot at once, with 36 weeks of activity in `window.counts`; `passive:true` receives the same snapshots, including plugin cards, without starting history scans), `dashboard.unsubscribe`; per connection, independent of sessions, idempotent |
 | Plugins | `plugins.run` for commands; Dashboard and sidebar cards. Plan quota stays built in. |
 | [Block views and host bindings](protocol.md#plugin-command-panels) | Caller-only Modal or Inspector |
@@ -1040,7 +1040,7 @@ The TUI guards `session.abort` with the displayed writer generation when availab
 | `sessions.live` | all connections | Running sessions (full replacement), with the optional `workingStartedAt` of an active run |
 | `sessions.changed` | all connections | History on disk changed; call `sessions.list` again |
 | `projects.changed` | all connections | Project list (full replacement) |
-| `fast.changed` | all connections | Desired Pi Fastmode tier and options |
+| `speed.changed` | all connections | Shared speed preference changed |
 | `dashboard.changed` | Dashboard subscribers | Full snapshot replacement, not a delta. The subscribe response precedes later events. `revision` is only comparable within one daemon lifetime; resubscribe after reconnecting |
 | `usage.settingsChanged` | all authenticated connections, no subscription | `{}`; reread `usage.settings` for the latest settings and source list |
 | `usage.changed` | `usage.plans` subscribers | All available plan quotas (full replacement) |

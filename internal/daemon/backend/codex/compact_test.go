@@ -113,7 +113,7 @@ func TestControllerCompactExcludesSendsAndAllowsStop(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 	result := make(chan error, 1)
-	go func() { result <- s.Compact(ctx) }()
+	go func() { result <- s.Compact(ctx, "") }()
 	for _, kind := range []driver.EventKind{driver.IdentityReady, driver.TurnStarted} {
 		select {
 		case e := <-s.Events():
@@ -124,7 +124,7 @@ func TestControllerCompactExcludesSendsAndAllowsStop(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	require.That(t, errors.Is(s.Compact(ctx), driver.ErrBusy), "concurrent compact allowed")
+	require.That(t, errors.Is(s.Compact(ctx, ""), driver.ErrBusy), "concurrent compact allowed")
 	rec, err := s.Send(ctx, input("busy"))
 	require.That(t, errors.Is(err, driver.ErrBusy) && rec.State == driver.NotWritten, rec, err)
 	require.NoError(t, s.Stop(ctx))

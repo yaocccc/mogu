@@ -39,6 +39,9 @@ test('disconnecting an untouched second page preserves the first page’s draft'
     }
     await page.reload()
     await pairedInto(page, env.url)
+    // Project drafts are restored when projects.list selects the directory,
+    // not when the connection opens. Check the value once, without polling it.
+    await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
     assert.equal(await page.getByTestId('composer-input').inputValue(), text)
     assert.deepEqual(errors, [])
   } finally { await context.close() }
@@ -338,17 +341,19 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
 })
 
 // The button names the backend only when the catalog lists several.
+const sharedSpeed = { sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
 const second = { routeId: 'other:m', backendId: 'other', backendName: 'Other', model: 'other-model', provider: 'test', available: true }
 
 test('a routed draft shows thinking and zero, one or two Fastmode bolts', async () => {
   const context = await site.browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
   try {
-    // The normal fixture has no openai-codex catalog entry. Supply only the
-    // discovery and speed replies; nothing is sent upstream for these changes.
+    // Supply discovery and speed replies without changing the real preference.
+    let revision = 1
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'fast.get' || f.method === 'fast.set') return { id: f.id, result: { level: f.params?.level ?? 'fast', levels: ['normal', 'fast', 'ultrafast'] } }
-        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
+        if (f.method === 'speed.list') return { id: f.id, result: [{ backendId: 'cx', level: 'fast', revision }] }
+        if (f.method === 'speed.set') return { id: f.id, result: { ...f.params, revision: ++revision } }
+        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ ...sharedSpeed, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
       },
     }))
     const page = await context.newPage()
@@ -402,9 +407,9 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
   try {
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'fast.get') return { id: f.id, result: { level: 'ultrafast', levels: ['normal', 'fast', 'ultrafast'] } }
+        if (f.method === 'speed.list') return { id: f.id, result: [{ backendId: 'cx', level: 'ultrafast', revision: 1 }] }
         if (f.method === 'models.preview') return { id: f.id, result: { defaultRoute: 'cx:m', routes: [
-          { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
+          { ...sharedSpeed, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
           second,
         ] } }
       },
@@ -446,12 +451,14 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
 
 test('320px: a long backend and speed icons leave room for the model beside Stop', async t => {
   const { context, page } = await site.open({ width: 320, height: 420 }, { routeRPC: () => ({
-    request(f) {
-      if (f.method === 'fast.get') return { id: f.id, result: { level: 'ultrafast', levels: ['normal', 'fast', 'ultrafast'] } }
-    },
     response(f) {
+      const meta = snapshotOrPatchMeta(f)
+      if (meta?.phase === 'live') {
+        meta.speed = 'ultrafast'
+        return f
+      }
       if (!f.result?.routes) return
-      for (const route of f.result.routes) Object.assign(route, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
+      for (const route of f.result.routes) Object.assign(route, sharedSpeed, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
       f.result.routes.push(second)
       return f
     },
@@ -541,22 +548,26 @@ test('a read-only session: controls are off, the reason is shown', async () => {
 
 /**
  * queuePage opens a page whose daemon traffic gets a fixed queue: the fake Pi
- * never reports queue_update, so steering and follow-up lists are added to
- * every snapshot and patch meta, and session.dequeue answers with them.
+ * has no native queue here. Advertise the queue and the live owner's grant
+ * together on snapshots and patches, and answer session.dequeue with both lists.
  */
 const QUEUE = { steering: ['turn left at the next step'], followUp: ['then summarise what changed'] }
 async function queuePage(viewport, colorScheme) {
+  const withdrawals = []
   const opened = await site.open(viewport, { colorScheme, routeRPC: () => {
     const dequeues = new Set()
     return {
       request(f) {
-        if (f.method === 'session.dequeue') dequeues.add(f.id)
+        if (f.method === 'session.dequeue') {
+          withdrawals.push(f.params)
+          dequeues.add(f.id)
+        }
       },
       response(f) {
         if (dequeues.delete(f.id)) return { id: f.id, result: QUEUE }
         const meta = snapshotOrPatchMeta(f)
-        if (meta) {
-          Object.assign(meta, QUEUE)
+        if (meta?.phase === 'live') {
+          Object.assign(meta, QUEUE, { actions: { ...meta.actions, dequeue: true } })
           return f
         }
       },
@@ -565,11 +576,11 @@ async function queuePage(viewport, colorScheme) {
   const { page } = opened
   await sendSettled(page, 'hi queue')
   await page.getByTestId('queued-message').first().waitFor({ timeout: 10000 })
-  return opened
+  return { ...opened, withdrawals }
 }
 
 test('queued messages: in the conversation only, one style, Take back and Alt+Up', async () => {
-  const { context, page, errors } = await queuePage({ width: 1440, height: 900 }, 'light')
+  const { context, page, errors, withdrawals } = await queuePage({ width: 1440, height: 900 }, 'light')
   const input = page.getByTestId('composer-input')
   // Nothing above the input; the conversation shows both kinds alike.
   assert.equal(await page.getByTestId('queue').count(), 0, 'queue list above the input')
@@ -595,6 +606,9 @@ test('queued messages: in the conversation only, one style, Take back and Alt+Up
   await input.press('Alt+ArrowUp')
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').value !== '', null, { timeout: 5000 })
   assert.equal(await input.inputValue(), QUEUE.steering[0] + '\n\n' + QUEUE.followUp[0])
+  assert.equal(withdrawals.length, 2)
+  assert.equal(withdrawals[0].target.phase, 'live')
+  assert.deepEqual(withdrawals[1], withdrawals[0])
   assert.deepEqual(errors, [])
   await context.close()
 

@@ -35,7 +35,7 @@ function setup(pair = false) {
   const url = pair ? 'ws://localhost/pair' : 'ws://localhost/ws'
   const ws = secureSocket(url, pair ? pin : credential, pair)
   const wire = Wire.latest
-  expect([wire.url, wire.protocols]).toEqual([url, pair ? [protocol] : [protocol, 'mogu.rpc.v2']])
+  expect([wire.url, wire.protocols]).toEqual([url, pair ? [protocol] : [protocol, 'mogu.rpc.v3']])
   const open = ws.onopen = vi.fn()
   const message = ws.onmessage = vi.fn()
   const error = ws.onerror = vi.fn()

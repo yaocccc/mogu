@@ -85,7 +85,7 @@ func bindTestPiHistory(t *testing.T, h *handle) {
 	s.cfg.AgentDir = t.TempDir()
 	d, err := pi.New(pi.Config{AgentDir: s.cfg.AgentDir})
 	require.NoError(t, err)
-	s.backends, err = driver.NewRegistry(driver.Instance{ID: "instance", Kind: "pi", Driver: d, Health: driver.Ready})
+	s.backends, err = driver.NewRegistry(driver.Instance{ID: "instance", Kind: "pi", Driver: d, Health: driver.Ready, Capabilities: pi.Capabilities()})
 	require.NoError(t, err)
 	index, err := catalog.Open("")
 	require.NoError(t, err)
@@ -165,7 +165,7 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 		{ID: "tail", Role: "assistant", Text: strings.Repeat("t", 800)},
 	}
 	h := handle{snapshot: proto.Snapshot{Revision: 2, Items: items}}
-	h.creation = &piCreation{}
+	h.creation = &sessionCreation{}
 	patch := proto.Patch{Session: "test", Revision: 2,
 		Meta:   &proto.SessionMeta{Intents: []string{"next"}, Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 1}}},
 		Deltas: []proto.ItemDelta{{Index: 0, ID: "stream", Text: "!"}},

@@ -558,6 +558,9 @@ func (m *Model) queueLines(t *tab, w int) []string {
 		entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
 	}
 	if len(entries) == 0 {
+		if !t.actions().Dequeue {
+			key = ""
+		}
 		return render.Queued(native, key, w, height, m.opts.Theme)
 	}
 	if len(native) > 0 {

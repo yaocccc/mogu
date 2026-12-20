@@ -356,7 +356,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			}
 		}
 		if e == nil {
-			r.State = driver.Accepted
+			r.State, r.Disposition = driver.Accepted, driver.Started
 		}
 	}
 	if method == "turn/start" && (r.State == driver.Accepted || r.State == driver.Rejected) {

@@ -6,6 +6,9 @@ import (
 	"slices"
 )
 
+// AssistantFailureText is public; native error bodies may contain credentials.
+const AssistantFailureText = "Assistant response failed. The reply may be incomplete."
+
 // Cached blocks contain only record-local data. Ordinals and run state are
 // applied on every projection; live tool overlays never mutate these blocks.
 type projectedBlock struct {
@@ -123,6 +126,10 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 		return p
 	}
 	p.visible = true
+	// A persisted child occupies a native ordinal but owns no parent blocks.
+	if m.ParentToolCallID != "" {
+		return p
+	}
 	add := func(t Item, busy, active bool) {
 		if t.Role == "tool" { // Legacy text-only tool message with no arguments.
 			t.EstimatedTokens = 1
@@ -192,8 +199,10 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 			add(Item{ID: id, Role: m.Role, Text: "[image]"}, false, false)
 		}
 	}
-	if m.ErrorMessage != "" {
-		add(Item{ID: r.id + "/error", Role: "assistant", Text: m.ErrorMessage, Error: true}, false, false)
+	// Redact an explicit diagnostic immediately. Without one, keep the
+	// partial error marker and wait for message_end before adding a row.
+	if m.Role == "assistant" && m.StopReason == "error" && (!m.partial || m.ErrorMessage != "") {
+		add(Item{ID: r.id + "/error", Role: "assistant", Text: AssistantFailureText, Error: true}, false, false)
 	}
 	return p
 }

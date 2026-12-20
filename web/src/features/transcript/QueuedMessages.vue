@@ -5,7 +5,7 @@ import { Methods } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { toast } from '@/stores/ui'
 import type { Tab } from '@/stores/sessions'
-import { pendingOperations, tabMeta, takeBackQueued } from '@/stores/sessions'
+import { pendingOperations, sessionAction, tabMeta, takeBackQueued } from '@/stores/sessions'
 import { queuedInputs } from '@/stores/queuedInput'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
@@ -14,8 +14,8 @@ import { queuedTexts } from './queued'
 import ImageStrip from './ImageStrip.vue'
 
 /**
- * Pi steering and follow-ups precede the daemon's next-turn queue.
- * Only Pi's queue can be taken back (session.dequeue). Routed inputs are cancelled by
+ * Native steering and follow-ups precede the daemon's next-turn queue.
+ * Only the native queue can be taken back (session.dequeue). Routed inputs are cancelled by
  * operation ID beside the message, including when the author is elsewhere.
  */
 const props = defineProps<{ tab: Tab }>()
@@ -29,10 +29,10 @@ const routed = computed(() => queuedInputs(props.tab.logicalId, pendingOperation
   return { id: input.id, key: 'op:' + input.id, text: [text, caption].filter(Boolean).join('\n'), images: input.images }
 }))
 const messages = computed(() => [
-  ...native.value.map((text, i) => ({ id: '', key: 'pi:' + i, text, images: undefined })),
+  ...native.value.map((text, i) => ({ id: '', key: 'native:' + i, text, images: undefined })),
   ...routed.value,
 ])
-const canTakeBack = computed(() => native.value.length > 0 && !meta.value?.readOnly && !!props.tab.session)
+const canTakeBack = computed(() => native.value.length > 0 && !!sessionAction(props.tab, 'dequeue'))
 
 const changing = ref(false)
 const canChange = computed(() => isOpen() && props.tab.phase === 'ready' && !!props.tab.session && !meta.value?.readOnly)
@@ -51,7 +51,7 @@ async function change(id?: string) {
 }
 
 function takeBack() {
-  void takeBackQueued(props.tab)
+  if (canTakeBack.value) void takeBackQueued(props.tab)
 }
 </script>
 
@@ -70,7 +70,7 @@ function takeBack() {
           :title="t('Move them back into the input (Alt+↑)', '放回输入框（Alt+↑）')"
           @click="takeBack"
         >
-          {{ routed.length ? t('Take back Pi messages', '取回 Pi 消息') : t('Take back', '取回') }}
+          {{ routed.length ? t('Take back native messages', '取回原生队列消息') : t('Take back', '取回') }}
         </button>
       </template>
     </div>

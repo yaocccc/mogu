@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
@@ -31,10 +30,12 @@ type Config struct {
 	UsageTransport http.RoundTripper // nil uses each provider's restricted transport
 }
 type Driver struct {
-	active sync.Map // exact native key -> authenticated binding
-	cfg    Config
-	root   string
-	titles driver.TitleCache
+	active  sync.Map // exact native key -> authenticated binding
+	suspect sync.Map // draft identity drift or unconfirmed writer exit
+	cfg     Config
+	root    string
+	titles  driver.TitleCache
+	speeds  *SpeedModes
 }
 
 var _ driver.Driver = (*Driver)(nil)
@@ -50,7 +51,7 @@ func New(cfg Config) (*Driver, error) {
 	}
 	cfg.AgentDir = agent
 	cfg.Args = slices.Clone(cfg.Args)
-	return &Driver{cfg: cfg, root: filepath.Join(agent, "sessions")}, nil
+	return &Driver{cfg: cfg, root: filepath.Join(agent, "sessions"), speeds: NewSpeedModes(agent)}, nil
 }
 
 func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
@@ -89,7 +90,7 @@ func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteMod
 		// The local catalog may omit input or the entire default model. Allow
 		// an image attempt in that case; dispatch still requires live Pi proof.
 		input := cfg.catalog[[2]string{m.Provider, m.ID}].Input
-		out = append(out, driver.RouteModel{Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
+		out = append(out, driver.RouteModel{SpeedTiers: ModelSpeeds(m.Provider, nil), SharedSpeed: true, Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
 	}
 	return out, ctx.Err()
 }
@@ -151,7 +152,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return nil, err
 	}
 	var selected os.FileInfo
-	c, err := rpc.Start(rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: d.cfg.Args, ResumeThinking: func(path string) (string, error) {
+	resumeThinking := func(path string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -180,7 +181,27 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return "", driver.ErrHistory
 		}
 		return session.BlankSessionThinking(path)
-	}})
+	}
+	var c *rpc.Client
+	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: d.cfg.Args}
+	recordLease := r.CreatePath != "" && r.RecordLease != nil
+	if recordLease {
+		var leaseErr error
+		c, selected, err = pirpc.StartFresh(ctx, cfg, SingleLink, func(created os.FileInfo) error {
+			tag := InodeTag(created)
+			if tag == "" {
+				return driver.ErrHistory
+			}
+			leaseErr = r.RecordLease(tag)
+			return leaseErr
+		})
+		if leaseErr != nil {
+			return nil, leaseErr // local rejection, not a subprocess error
+		}
+	} else {
+		cfg.ResumeThinking = resumeThinking
+		c, err = rpc.Start(cfg)
+	}
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
@@ -194,7 +215,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var events runEvents
-	data, initial, err := initialState(q, c, &events)
+	events.setToolUsageFactory(r.NewToolUsage)
+	data, initial, err := startupRead(q, c, &events, nil, func(ctx context.Context) (json.RawMessage, error) {
+		return pirpc.State(ctx, c)
+	})
 	if err != nil {
 		return fail(err)
 	}
@@ -209,7 +233,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if err != nil {
 		return fail(err)
 	}
-	if selected == nil || !os.SameFile(info, selected) {
+	if selected == nil || !os.SameFile(info, selected) || info.Size() < selected.Size() {
 		return fail(driver.ErrHistory)
 	}
 	// Pi may not have persisted a new header yet. The selected empty inode and
@@ -219,9 +243,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil {
 			return fail(err)
 		}
-		if !os.SameFile(now, info) || h.ID != state.SessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd {
+		if !os.SameFile(now, info) || now.Size() < info.Size() || h.ID != state.SessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd {
 			return fail(driver.ErrHistory)
 		}
+		info = now
 	}
 	key, err := d.key(rel, state.SessionID, info)
 	if err != nil {
@@ -230,45 +255,97 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if err = ctx.Err(); err != nil {
 		return fail(err)
 	}
-	sizeAtOpen := info.Size()
-	var headerSeen atomic.Bool
-	guard := &identityGuard{client: c, path: path, id: key.ID, cwd: cwd, disk: func() error {
+	// Concurrent identity probes must never lower the verified length of
+	// this append-only history, including after the writer's first turn.
+	var diskMu sync.Mutex
+	guard := &identityGuard{client: c, path: path, id: key.ID, cwd: cwd}
+	guard.selected.Store(info)
+	guard.disk = func() error {
+		diskMu.Lock()
+		defer diskMu.Unlock()
 		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
-		if !os.SameFile(info, selected) || !info.Mode().IsRegular() || info.Size() < sizeAtOpen {
+		if !os.SameFile(info, selected) || !info.Mode().IsRegular() || info.Size() < guard.selected.Load().(os.FileInfo).Size() {
 			return driver.ErrHistory
 		}
 		if err := d.check(rel, false); err != nil {
 			return err
 		}
-		if info.Size() == 0 && before == nil && !headerSeen.Load() {
+		if info.Size() == 0 && before == nil {
 			return nil
 		}
 		h, now, err := d.inspect(rel)
 		if err != nil {
 			return err
 		}
-		if !os.SameFile(selected, now) || h.ID != key.ID || filepath.Clean(h.Cwd) != cwd {
+		if !os.SameFile(selected, now) || now.Size() < info.Size() || h.ID != key.ID || filepath.Clean(h.Cwd) != cwd {
 			return driver.ErrHistory
 		}
-		headerSeen.Store(true)
+		guard.selected.Store(now)
 		return nil
-	}}
+	}
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
-	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
+	b.initial, events.initialName = initialDisplay(data)
+	if b.initial != nil && events.queue == nil {
+		// A staged queue event takes precedence over the startup snapshot.
+		events.queue = b.initial.Queue
+		if events.needFull {
+			events.checkQueue = events.queue
+		}
+	}
+	if b.initial != nil && b.initial.Model != nil {
+		events.window = b.initial.Model.ContextWindow
+		b.refresh = live.refreshState
+		var raw json.RawMessage
+		raw, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
+			// Statistics are optional; failure to read them is not a failed binding.
+			ctx, cancel := context.WithTimeout(ctx, statsTimeout)
+			defer cancel()
+			data, _ := pirpc.Stats(ctx, c)
+			return data, nil
+		})
+		if err != nil {
+			return fail(err)
+		}
+		b.initial.Stats = fullStats(raw, events.window)
+	}
+	if r.SharedSpeed {
+		b.speed, b.speedWake = d.speeds.Attach(c)
+		events.speed = b.speed
+		// Drain events during preparation just like the other startup reads.
+		// A failed restore blocks prompts, not an otherwise usable binding.
+		_, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
+			_ = b.speed.Sync(ctx)
+			return nil, nil
+		})
+		if err != nil {
+			b.speed.Close()
+			return fail(err)
+		}
+		if b.initial != nil {
+			b.initial.Speed = new(b.speed.Effective())
+		}
+	}
+	live.reserved = r.CreatePath != "" && info.Size() == 0
 	b.history = live.ReadLiveHistory
 	if _, loaded := d.active.LoadOrStore(key, live); loaded {
+		if b.speed != nil {
+			b.speed.Close()
+		}
 		return fail(driver.ErrBusy)
 	}
 	go b.pump(initial, &events)
+	if recordLease {
+		return &draftBinding{live}, nil
+	}
 	return live, nil
 }
 
-// A subprocess may publish events before answering get_state. Drain that
+// A subprocess may publish events before either startup reply. Drain that
 // stream concurrently or a full pipe could prevent the identity reply itself.
 // Before identity is authenticated nothing can leave this adapter. If that
 // bounded staging area fills, fail the startup instead of dropping events.
@@ -277,7 +354,7 @@ type stagedEvent struct {
 	received time.Time
 }
 
-func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.RawMessage, []stagedEvent, error) {
+func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged []stagedEvent, read func(context.Context) (json.RawMessage, error)) (json.RawMessage, []stagedEvent, error) {
 	q, cancel := context.WithCancel(ctx)
 	type result struct {
 		data json.RawMessage
@@ -287,12 +364,10 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 	joined := make(chan struct{})
 	go func() {
 		defer close(joined)
-		data, err := pirpc.State(q, c)
+		data, err := read(q)
 		ready <- result{data, err}
 	}()
 	defer func() { cancel(); <-joined }()
-	var staged []stagedEvent
-	var size int
 	for {
 		select {
 		case <-q.Done():
@@ -310,8 +385,7 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 			if !ok {
 				continue
 			}
-			size += len(raw.Data) + len(e.Text)
-			if len(staged) >= 256 || size > 1<<20 {
+			if len(staged) >= 256 {
 				return nil, nil, errors.New("Pi startup event buffer exhausted")
 			}
 			staged = append(staged, stagedEvent{e, time.Now()})

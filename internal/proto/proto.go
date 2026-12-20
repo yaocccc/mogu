@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 2
+	Version       = 3
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v2"
+	RPCSubprotocol = "mogu.rpc.v3"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -164,9 +164,9 @@ const (
 	MethodDashboardSubscribe   = "dashboard.subscribe"   // [DashboardSubscribeParams] -> view.Dashboard
 	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
 
-	// Fast controls Pi's shared Fastmode extension. Native Codex uses SubmitParams.Speed.
-	MethodFastGet = "fast.get" // - -> FastState
-	MethodFastSet = "fast.set" // FastSetParams -> FastState
+	// Shared speed preferences do not require opening a session.
+	MethodSpeedList = "speed.list" // - -> []SpeedState
+	MethodSpeedSet  = "speed.set"  // SpeedSetParams -> SpeedState
 
 	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
 	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
@@ -226,7 +226,7 @@ const (
 	EventUsageSettingsChanged = "usage.settingsChanged" // {}
 	// EventAccountsChanged replaces the whole Accounts list, subscribed peers only.
 	EventAccountsChanged  = "accounts.changed"  // Accounts
-	EventFastChanged      = "fast.changed"      // FastState
+	EventSpeedChanged     = "speed.changed"     // SpeedState
 	EventDashboardChanged = "dashboard.changed" // view.Dashboard, subscribed peers only
 	// EventSessionsChanged hints that history on disk changed (created,
 	// renamed, deleted, new activity). Clients re-run sessions.list.
@@ -489,9 +489,23 @@ type ExtensionView struct {
 	Data     json.RawMessage `json:"data"`
 }
 
+// SessionActions describes native owner operations available to this peer.
+// A staged model route does not change that owner. Fork still requires an
+// eligible boundary; WorkerTranscript still requires a grant on the original
+// tool occurrence. The daemon rechecks every request, including its target.
+type SessionActions struct {
+	Fork                bool `json:"fork,omitempty"`
+	Compact             bool `json:"compact,omitempty"`
+	CompactInstructions bool `json:"compactInstructions,omitempty"`
+	Commands            bool `json:"commands,omitempty"`
+	Dequeue             bool `json:"dequeue,omitempty"`
+	WorkerTranscript    bool `json:"workerTranscript,omitempty"`
+}
+
 // SessionMeta is everything about a session except its transcript items.
 // When present in a Patch it replaces the client's copy wholesale.
 type SessionMeta struct {
+	Actions           SessionActions    `json:"actions,omitzero"`
 	PendingOperations []OperationStatus `json:"pendingOperations,omitempty"`
 	// QueuedPreviews is display-only, keyed by operation ID for next-turn
 	// inputs still in this session's in-memory queue. Never replay a preview.
@@ -513,7 +527,7 @@ type SessionMeta struct {
 	Compacting bool              `json:"compacting"`
 	Model      view.ModelInfo    `json:"model"`
 	Thinking   string            `json:"thinking"`
-	Fast       string            `json:"fast,omitempty"` // effective mode on this live Pi; empty if unsupported
+	Speed      string            `json:"speed,omitempty"` // verified live speed, not the desired preference
 	Stats      view.Stats        `json:"stats"`
 	Steering   []string          `json:"steering,omitempty"` // queued steering messages
 	FollowUp   []string          `json:"followUp,omitempty"` // queued follow-up messages
@@ -561,9 +575,19 @@ type Widget struct {
 	Placement string   `json:"placement,omitempty"` // aboveEditor (default) | belowEditor
 }
 
+// ActionTarget pins a native action to the state the user saw. In particular,
+// a live action must not restart a writer after the handle returns to cold.
+// A request without a target acts on the current owner at admission.
+type ActionTarget struct {
+	BindingEpoch     uint64 `json:"bindingEpoch"`
+	Phase            Phase  `json:"phase"`
+	SelectionVersion uint64 `json:"selectionVersion"`
+}
+
 type SessionRef struct {
-	Session  string `json:"session"`
-	MaxBytes int    `json:"maxBytes,omitempty"` // subscribe only: byte budget; zero selects the default window
+	Target   *ActionTarget `json:"target,omitempty"` // commands and dequeue
+	Session  string        `json:"session"`
+	MaxBytes int           `json:"maxBytes,omitempty"` // subscribe only: byte budget; zero selects the default window
 	// With LazyToolDetails, fetch originals of toolSummary items via session.itemChunk.
 	LazyToolDetails bool `json:"lazyToolDetails,omitempty"`
 	// ToolDisplay requests resolved tool presentations for this subscription,
@@ -788,7 +812,7 @@ type SessionsDeleteParams struct {
 	// DeleteAll echoes the selected row's value after explicit confirmation.
 	// Never send with File. A changed member set requires fresh confirmation.
 	DeleteAll string `json:"deleteAll,omitempty"`
-	// Force applies only to deletion by file (a busy Pi run is aborted).
+	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
 }
 
@@ -917,19 +941,23 @@ type DequeueResult struct {
 }
 
 type CompactParams struct {
-	Session      string `json:"session"`
-	Instructions string `json:"instructions,omitempty"`
+	Session      string        `json:"session"`
+	Target       *ActionTarget `json:"target,omitempty"`
+	Instructions string        `json:"instructions,omitempty"`
 }
 
-// FastState contains the daemon instance's desired mode. Empty Levels means
-// unavailable. For a live session use SessionMeta.Fast for its actual mode.
-type FastState struct {
-	Level  string   `json:"level"`
-	Levels []string `json:"levels,omitempty"`
+// SpeedState is the desired preference for one backend instance. A higher
+// revision supersedes older replies within the same connection. An empty
+// level means no known default. ModelRoute.Speeds determines valid choices.
+type SpeedState struct {
+	BackendID string `json:"backendId"`
+	Level     string `json:"level"`
+	Revision  uint64 `json:"revision"`
 }
 
-type FastSetParams struct {
-	Level string `json:"level"`
+type SpeedSetParams struct {
+	BackendID string `json:"backendId"`
+	Level     string `json:"level"`
 }
 
 type ModelsResult struct {
@@ -1009,9 +1037,14 @@ const (
 // SessionForkParams names the turn to fork from by its user message: Entry
 // is that message's item ID in the session's transcript (the part before
 // "/" is enough for Pi). Codex keeps the whole completed native turn.
+// Pi requires a completed reply to cut before a later user message.
+// At the latest user message, Pi can copy the entire verified branch
+// only while idle, even if the reply is missing, aborted, failed or
+// has an unresolved tool call. Hidden sessions cannot be forked.
 type SessionForkParams struct {
-	Session string `json:"session"`
-	Entry   string `json:"entry"`
+	Session string        `json:"session"`
+	Target  *ActionTarget `json:"target,omitempty"`
+	Entry   string        `json:"entry"`
 }
 
 // SessionForked describes a cold fork. Use session.open with File (Pi)
@@ -1031,7 +1064,7 @@ type SessionForked struct {
 // without a usable native writer fails with CodeReadOnly instead.
 const (
 	ForkBusyTurn        = "fork_busy_turn"        // that turn is still running
-	ForkIncompleteReply = "fork_incomplete_reply" // its reply did not finish (error, abort or open tool call)
+	ForkIncompleteReply = "fork_incomplete_reply" // a required completed reply is missing
 	ForkChanged         = "fork_changed"          // the conversation changed meanwhile; choose again
 	ForkNoTurn          = "fork_no_turn"          // Entry is not a user message of the current branch
 	ForkFailed          = "fork_failed"           // reading the source or writing the new file failed
@@ -1055,7 +1088,7 @@ type DialogResponse struct {
 	TrustDirectory bool    `json:"trustDirectory,omitempty"`
 	BindingEpoch   *uint64 `json:"bindingEpoch,omitempty"`
 	Session        string  `json:"session"`
-	Dialog         string  `json:"dialog"`
+	Dialog         string  `json:"dialog"` // opaque occurrence ID from this subscription, never a native RPC ID
 	Value          *string `json:"value,omitempty"`
 	Confirmed      *bool   `json:"confirmed,omitempty"`
 	Cancelled      bool    `json:"cancelled,omitempty"`

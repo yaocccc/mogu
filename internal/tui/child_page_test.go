@@ -76,6 +76,7 @@ func childSession(t *testing.T, w, h int) (*Model, *fakeDaemon, *tab, *transcrip
 	})
 	m.update(tea.WindowSizeMsg{Width: w, Height: h})
 	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Meta.Actions.WorkerTranscript = true
 	item := childTool()
 	item.ToolID = "call-w"
 	tb.snapshot.Items = []view.Item{{ID: "intro", Role: "user", Text: "MAIN_PROMPT"}, item}

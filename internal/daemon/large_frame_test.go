@@ -12,7 +12,7 @@ import (
 
 func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 10)}
-	h := &handle{s: &Server{fast: &fastMode{}}, id: "handle", phase: proto.PhaseLive}
+	h := &handle{s: &Server{}, id: "handle", phase: proto.PhaseLive}
 	bindTestPiHistory(t, h)
 	h.subscribeTestPeer(p, proto.SessionRef{})
 	require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"type":"message","id":"a","message":{"role":"user","content":"previous"}}]}`)))
@@ -65,7 +65,7 @@ func TestInvalidFrameSkippedEventRecovery(t *testing.T) {
 func testSkippedEventRecovery(t *testing.T, loss error) {
 	t.Helper()
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 10)}
-	h := &handle{s: &Server{fast: &fastMode{}}, id: "h", phase: proto.PhaseLive,
+	h := &handle{s: &Server{}, id: "h", phase: proto.PhaseLive,
 		client: new(rpc.Client)}
 	bindTestPiHistory(t, h)
 	h.subscribeTestPeer(p, proto.SessionRef{})

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
@@ -132,7 +131,7 @@ func (r *routeState) acceptedFor(w *execution.Session, turn string) bool {
 	}
 	src := w.Source()
 	return d.epoch == src.Epoch && d.key == src.Key && d.receipt.State == driver.Accepted &&
-		d.receipt.TurnID == turn && !pi.PromptHandled(d.receipt)
+		d.receipt.TurnID == turn && d.receipt.Disposition != driver.Handled
 }
 
 func (h *handle) retryAccepted() {
@@ -173,7 +172,7 @@ func (h *handle) retryAccepted() {
 	}
 	// A saved early end can now check idle immediately.
 	h.routes.acceptedDebt = nil
-	if d.writer != nil && pi.PromptHandled(d.receipt) {
+	if d.receipt.Disposition == driver.Handled {
 		_ = h.writeTerminal(&j, "completed", "", "")
 	} else if d.lost || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
 		if j.op.Reason != "terminal_unknown" {
@@ -201,7 +200,20 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 	return seen
 }
 
+// Terminal evidence can precede idle and receipt persistence.
+func (r *routeState) endedOperation(id string) bool {
+	for p := r.settle; p != nil; p = p.next {
+		if p.ids[id] {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *handle) currentRouteOperation(id string) bool {
+	if h.routes.endedOperation(id) {
+		return false
+	}
 	if j := h.routes.sending; j != nil && !j.redirected && j.op.ID == id {
 		return true
 	}
@@ -236,6 +248,7 @@ type routeSettlement struct {
 	epoch       uint64
 	turn        string
 	ids         map[string]bool
+	overlap     string // an unacknowledged input spanning two observed runs
 	ok, probing bool
 	delay       time.Duration
 	retry       <-chan time.Time
@@ -250,7 +263,52 @@ func (p *routeSettlement) retryChan() <-chan time.Time {
 
 func (h *handle) clearRouteSettlement() {
 	h.routes.settle = nil
+	h.routes.startedInput = ""
 }
+
+// A terminal edge can race a follow-up's write. Only a distinct native
+// start AND a Started receipt can move that input to the next run. The
+// owning writer's usual idle proof is still required for both outcomes.
+func (h *handle) separateStartedInput() {
+	r := &h.routes
+	id := r.startedInput
+	r.startedInput = ""
+	pending := false
+	if j := r.sending; j != nil && j.op.State == "send_attempting" && j.op.Intent != "next" {
+		id, pending = j.op.ID, true
+	}
+	if id == "" || len(r.turns[""]) == 0 {
+		return
+	}
+	if p := r.piSettlement; p != nil && !p.queueOnly {
+		// Direct Pi normally needs only its latest settlement. Preserve
+		// the earlier outcome here until the actual idle check, too.
+		h.beginRouteSettlement(nil, "", !p.failed)
+	}
+	for p := r.settle; p != nil; p = p.next {
+		if p.ids[id] {
+			if pending {
+				p.overlap = id
+			} else {
+				delete(p.ids, id)
+			}
+			return
+		}
+	}
+}
+
+func (r *routeState) startedAck(id string) {
+	for p := r.settle; p != nil; p = p.next {
+		if p.overlap == id {
+			delete(p.ids, id)
+			p.overlap = ""
+			return
+		}
+	}
+	// The RPC response may have overtaken the native events.
+	r.startedInput = id
+}
+
 func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
 	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
 	for _, op := range h.routes.turns[turn] {
@@ -268,7 +326,11 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool
 	// waiting behind the current idle probe. Keep their original outcome.
 	for prior := h.routes.settle; prior != nil; prior = prior.next {
 		for id := range prior.ids {
-			delete(p.ids, id)
+			// A late ACK decides which of these two edges owns the
+			// overlapping input. Queued stays with the first edge.
+			if id != prior.overlap {
+				delete(p.ids, id)
+			}
 		}
 		if len(p.ids) == 0 {
 			return
@@ -279,8 +341,29 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool
 		}
 	}
 	h.routes.settle = p
-	h.probeRouteSettlement()
+	if w != nil {
+		h.probeRouteSettlement()
+	}
 }
+
+func (h *handle) finishSettlement(p *routeSettlement) {
+	var done, other []catalog.Operation
+	for _, op := range h.routes.turns[p.turn] {
+		if p.ids[op.ID] {
+			done = append(done, op)
+		} else {
+			other = append(other, op)
+		}
+	}
+	if len(done) == 0 {
+		if len(p.ids) == 0 {
+			h.pumpRoute()
+		}
+		return
+	}
+	h.finishRouteOps(p.turn, p.ok, done, other)
+}
+
 func (h *handle) probeRouteSettlement() {
 	p := h.routes.settle
 	if p == nil {
@@ -319,21 +402,7 @@ func (h *handle) probeRouteSettlement() {
 			if p.next != nil {
 				defer h.probeRouteSettlement()
 			}
-			var done, other []catalog.Operation
-			for _, op := range h.routes.turns[p.turn] {
-				if p.ids[op.ID] {
-					done = append(done, op)
-				} else {
-					other = append(other, op)
-				}
-			}
-			if len(done) == 0 {
-				if len(p.ids) == 0 {
-					h.pumpRoute()
-				}
-				return
-			}
-			h.finishRouteOps(p.turn, p.ok, done, other)
+			h.finishSettlement(p)
 		})
 	})
 }

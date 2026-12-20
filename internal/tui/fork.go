@@ -31,7 +31,7 @@ func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	t, l := m.cur, m.lay
 	w := ansi.StringWidth(m.forkButton())
 	_, row, ok := m.transcriptCell(x, y, true)
-	if !ok || t.session == "" || t.forking || m.sel.dragging || m.height < 8 || l.mainW < w+8 || m.inspectorContains(x, y) {
+	if !ok || !t.actions().Fork || t.forking || m.sel.dragging || m.height < 8 || l.mainW < w+8 || m.inspectorContains(x, y) {
 		return "", hitRect{}, false
 	}
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
@@ -42,7 +42,7 @@ func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 		return "", hitRect{}, false
 	}
 	b := t.doc.Blocks[i]
-	if b.Role != "user" || b.ID == echoID || row >= b.End {
+	if b.Role != "user" || row >= b.End || t.forkProblem(b.ID) != "" {
 		return "", hitRect{}, false
 	}
 	// The header is the bubble's top border (a narrow pane has none: the
@@ -100,12 +100,32 @@ func (m *Model) overlayFork(rows []string) {
 	}
 }
 
-// lastUserID is the newest user item of the transcript.
-func lastUserID(items []view.Item) string {
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Role == "user" {
-			return items[i].ID
+// Use the exact user block on the current branch. Running output only
+// fences its own turn. The daemon checks the native completion boundary.
+func (t *tab) forkProblem(id string) string {
+	i := slices.IndexFunc(t.snapshot.Items, func(it view.Item) bool { return it.ID == id })
+	if i < 0 {
+		return proto.ForkNoTurn
+	}
+	return t.forkTurn(i)
+}
+
+func (t *tab) forkTurn(i int) string {
+	items, meta := t.snapshot.Items, &t.snapshot.Meta
+	it := &items[i]
+	if it.Role != "user" || it.ID == "" || it.ID == echoID || it.Source != "" && it.Source != meta.Source {
+		return proto.ForkNoTurn
+	}
+	for j := i; j < len(items); j++ {
+		if j > i && items[j].Role == "user" {
+			return ""
 		}
+		if items[j].Running {
+			return proto.ForkBusyTurn
+		}
+	}
+	if meta.Busy && !meta.Compacting {
+		return proto.ForkBusyTurn
 	}
 	return ""
 }
@@ -120,26 +140,20 @@ func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	if t.session == "" {
 		return m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
 	}
-	meta := t.meta()
-	var parent string
-	if t.file == "" && meta.File == "" && meta.LogicalID == t.logicalID {
-		parent = t.logicalID
-	}
-	if parent == "" && (meta.File == "" || meta.ActiveRoute != "" && meta.ActiveRoute != meta.SelectedRoute) {
+	if !t.actions().Fork {
 		return m.warn(m.forkReason("unsupported_fork", ""))
 	}
-	// Pi fences its newest message while busy. Codex knows the native
-	// turn boundary; a busy thread may just be compacting.
-	if parent == "" && meta.Busy && entry == lastUserID(t.snapshot.Items) {
-		return m.warn(m.forkReason(proto.ForkBusyTurn, ""))
+	if reason := t.forkProblem(entry); reason != "" {
+		return m.warn(m.forkReason(reason, ""))
 	}
 	if m.conn == nil {
 		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 	}
-	m.forkVersion++
-	t.forking, t.forkVersion = true, m.forkVersion
-	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, logicalID: parent},
-		proto.SessionForkParams{Session: t.session, Entry: entry})
+	t.forkVersion++
+	t.forking = true
+	meta := &t.snapshot.Meta
+	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, logicalID: meta.LogicalID, file: meta.File},
+		proto.SessionForkParams{Session: t.session, Entry: entry, Target: t.actionTarget()})
 }
 
 // forkOwner is the tab still waiting for this fork reply; nil drops it.
@@ -163,17 +177,17 @@ func (m *Model) forkReady(r request, v proto.SessionForked) tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	// Never interpret a file reply as a logical fork or vice versa.
-	if r.logicalID != "" {
-		if v.File != "" || v.ParentFile != "" || v.ParentLogicalID != r.logicalID || v.LogicalID == r.logicalID ||
-			v.LogicalID == "" || strings.TrimSpace(v.LogicalID) != v.LogicalID || v.NativeID == "" ||
+	// The public result, not the shape of the source, selects the open path.
+	if v.LogicalID != "" {
+		if r.logicalID == "" || v.File != "" || v.ParentFile != "" || v.ParentLogicalID != r.logicalID || v.LogicalID == r.logicalID ||
+			strings.TrimSpace(v.LogicalID) != v.LogicalID || v.NativeID == "" ||
 			v.NativeID == t.meta().NativeID || v.Turn < 1 || v.Cwd != t.meta().Cwd {
 			return m.warn(m.forkReason("delivery_unknown", ""))
 		}
 		if ex := m.byLogical(v.LogicalID); ex != nil && (ex.meta().ParentLogicalID != r.logicalID || ex.meta().NativeID != v.NativeID) {
 			return m.warn(m.forkReason("delivery_unknown", ""))
 		}
-	} else if v.File == "" || v.LogicalID != "" || v.ParentLogicalID != "" {
+	} else if v.File == "" || v.File == r.file || v.ParentLogicalID != "" || v.Turn < 1 || v.ParentFile != "" && r.file != "" && v.ParentFile != r.file {
 		return m.warn(m.forkReason("delivery_unknown", ""))
 	}
 	if v.Turn > 0 {
@@ -257,13 +271,18 @@ type forkChoice struct {
 
 // forkChoices lists the user turns, newest first, each with the latest
 // non-empty assistant reply of its turn (pi-goui forkChoices).
-func forkChoices(items []view.Item) []forkChoice {
+func (t *tab) forkChoices() []forkChoice {
 	var out []forkChoice
-	for _, it := range items {
+	turn, eligible := 0, false
+	for i, it := range t.snapshot.Items {
 		switch {
 		case it.Role == "user":
-			out = append(out, forkChoice{id: it.ID, text: it.Text, turn: len(out) + 1})
-		case it.Role == "assistant" && len(out) > 0 && strings.TrimSpace(it.Text) != "":
+			turn++
+			eligible = t.forkTurn(i) == ""
+			if eligible {
+				out = append(out, forkChoice{id: it.ID, text: it.Text, turn: turn})
+			}
+		case eligible && it.Role == "assistant" && strings.TrimSpace(it.Text) != "":
 			out[len(out)-1].reply = it.Text
 		}
 	}
@@ -278,10 +297,13 @@ func (m *Model) openForkPicker() tea.Cmd {
 	if t.session == "" {
 		return m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
 	}
+	if !t.actions().Fork {
+		return m.warn(m.forkReason("unsupported_fork", ""))
+	}
 	if t.forking {
 		return m.notice(m.tr("A fork is already being created", "正在创建分支"))
 	}
-	choices := forkChoices(t.snapshot.Items)
+	choices := t.forkChoices()
 	if len(choices) == 0 {
 		return m.warn(m.tr("No turn to fork from yet", "还没有可分叉的轮次"))
 	}
@@ -295,10 +317,10 @@ func (m *Model) openForkPicker() tea.Cmd {
 		}
 		p.options = append(p.options, option{label: fmt.Sprintf(m.tr("Turn %d · %s", "第 %d 轮 · %s"), c.turn, line(c.text)), detail: detail, value: c.id})
 	}
-	id, session := t.id, t.session
+	id, session, version := t.id, t.session, t.forkVersion
 	p.choose = func(m *Model, o option) tea.Cmd {
 		tb := m.byID(id)
-		if tb == nil || tb.session != session {
+		if tb == nil || tb != m.cur || tb.session != session || tb.forkVersion != version {
 			return nil
 		}
 		return m.requestFork(tb, o.value)

@@ -79,6 +79,7 @@ func prepareSessionConfig(cfg Config) (Config, error) {
 		cfg.SessionFile = ""
 		return cfg, nil
 	}
+	reserved := cfg.SessionFile
 	agent, err := SessionAgentDir(cfg.AgentDir)
 	if err != nil {
 		return cfg, err
@@ -102,21 +103,26 @@ func prepareSessionConfig(cfg Config) (Config, error) {
 		return cfg, err
 	}
 	cfg.SessionFile = filepath.Join(dir, name)
+	if cfg.CreateSession != nil && cfg.SessionFile != reserved {
+		return cfg, errors.New("reserved session path changed before creation")
+	}
 	return cfg, nil
 }
 
 // Pi initializes the native header in an empty file. Create it exclusively
 // so a path that appeared since selection cannot silently become our session.
-func prepareSessionFile(path string) (info os.FileInfo, created bool, err error) {
-	info, err = os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() {
-			return nil, false, errors.New("session file must be regular and cannot be a symlink")
+func prepareSessionFile(path string, create func(os.FileInfo) error) (info os.FileInfo, created bool, err error) {
+	if create == nil {
+		info, err = os.Lstat(path)
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return nil, false, errors.New("session file must be regular and cannot be a symlink")
+			}
+			return info, false, nil
 		}
-		return info, false, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, err
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, false, err
+		}
 	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, false, err
@@ -126,5 +132,9 @@ func prepareSessionFile(path string) (info os.FileInfo, created bool, err error)
 		return nil, false, err
 	}
 	info, err = f.Stat()
+	if err == nil && create != nil {
+		// Pin the inode across lease verification, even if the path is unlinked.
+		err = create(info)
+	}
 	return info, true, errors.Join(err, f.Close())
 }

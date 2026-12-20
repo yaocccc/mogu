@@ -216,9 +216,9 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				defer next.Close()
 				other := &routeInput{op: catalog.Operation{ID: "other"}}
 				h.routes.writer, h.routes.epoch, h.routes.sending = next, 2, other
-				wrong := driver.Receipt{State: driver.Accepted, TurnID: "wrong"}
-				h.finishBound(j, next, wrong)
-				h.finishBound(&routeInput{op: other.op}, w, wrong)
+				wrong := driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "wrong"}
+				h.finishBound(j, next, wrong, nil)
+				h.finishBound(&routeInput{op: other.op}, w, wrong, nil)
 				require.That(t, read().State == "unknown", read())
 				receipt()
 				row := read()

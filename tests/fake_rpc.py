@@ -19,12 +19,16 @@ if os.getenv('MOGU_TEST_CONTEXT') == '1':
     CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
 THINKING = 'medium'
+FAST_LEVEL = 'normal'
+pending_speed = None
+FAST_TEST = os.getenv('MOGU_TEST_FAST') == '1'
+PROVIDER = 'openai-codex' if FAST_TEST else 'test'
 thinking_events = 0
 BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
 # Like Pi's catalog: reasoning models get the standard levels by default and
 # null disables one; xhigh/max would need an explicit entry.
-MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': CONTEXT['contextWindow'] if CONTEXT else 200000,
+MODELS = [{'id': id, 'name': id, 'provider': PROVIDER, 'contextWindow': CONTEXT['contextWindow'] if CONTEXT else 200000,
            'input': ['text', 'image'], 'reasoning': True,
            'thinkingLevelMap': {'off': 'off', 'minimal': None, 'low': 'low', 'medium': 'medium', 'high': 'high'}}
           for id in ('fixture-model', 'fixture-second')]
@@ -129,16 +133,28 @@ if not ENTRIES:
     record_setting('thinking_level_change', thinkingLevel=THINKING)
 
 
+# A selected native branch need not end at the last physical record.
+DRAFT_LEAF = os.getenv('MOGU_TEST_DRAFT_LEAF')
+if DRAFT_LEAF and not ENTRIES:
+    setting = dict(type='model_change', id='settings', parentId=None, provider=PROVIDER, modelId='fixture-model')
+    user = dict(type='message', id='user', parentId=None, message=dict(role='user', content='selected user'))
+    ENTRIES.extend([user, setting] if DRAFT_LEAF == 'user' else [setting, user])
+    for row in ENTRIES:
+        if not (row is user and DRAFT_LEAF == 'unsaved'):
+            persist(row)
+
+
 # Only the explicit held-turn fixture uses this native queue. The test can
 # release it after approval without relying on timers or simulated WS patches.
 held_turn = False
 native_steering = []
 native_followup = []
 queue_approved = threading.Event()
+pending_clear = None
 
 
 def controls():
-    global BUSY, held_turn
+    global BUSY, held_turn, pending_prompt, pending_speed, NAME
     path = ROOT / f'control-{PID}.jsonl'
     path.touch()
     with path.open() as source:
@@ -148,12 +164,34 @@ def controls():
                 STOP.wait(.02)
                 continue
             action = json.loads(line)
+            if action.get('type') == 'fixture_exit':
+                if action.get('mode') == 'last-write':
+                    entry('user', [{'type': 'text', 'text': 'late user entry'}])
+                os._exit(7)
             if action.get('type') == 'fixture_invalid_frame':
                 with LOCK:
                     # Bypass handoff_pi's JSON-aware stdout wrapper for this line only.
                     print(r'{"type":"extension_ui_request","id":"bad","method":"confirm","title":"demo-token\ invalid"}',
                           file=sys.__stdout__, flush=True)
                 continue
+            if action.get('type') == 'fixture_finish_speed':
+                assert pending_speed
+                emit(pending_speed)
+                pending_speed = None
+                continue
+            if action.get('type') == 'fixture_consume_steer':
+                assert held_turn and native_steering
+                native_steering.pop(0)
+                emit({'type': 'queue_update', 'steering': list(native_steering), 'followUp': list(native_followup)})
+                continue
+            if action.get('type') == 'fixture_clear_response':
+                assert pending_clear
+                emit(pending_clear)
+                continue
+            if action.get('type') == 'fixture_prompt_response':
+                assert pending_prompt
+                action.update(type='response', command='prompt', id=pending_prompt)
+                pending_prompt = None
             if action.get('type') == 'fixture_drain_followup':
                 assert held_turn and native_followup and queue_approved.wait(timeout=5)
                 text = native_followup.pop(0)
@@ -164,6 +202,10 @@ def controls():
                 BUSY = held_turn = False
                 emit({'type': 'agent_settled'})
                 continue
+            if action.get('type') == 'fixture_marker':
+                NAME = action['name']
+                emit({'type': 'session_info_changed', 'name': NAME})
+                continue
             if action.get('type') == 'agent_start':
                 BUSY = True
             elif action.get('type') == 'agent_settled':
@@ -173,7 +215,9 @@ def controls():
                 if message['role'] == 'assistant':
                     message.setdefault('stopReason', 'stop')
                 action['message'] = message
-                entry(message['role'], message['content'], **{key: value for key, value in message.items() if key not in ('role', 'content')})
+                item = entry(message['role'], message['content'], **{key: value for key, value in message.items() if key not in ('role', 'content')})
+                if os.getenv('MOGU_TEST_NATIVE_EVENTS') == '1':
+                    action['message'] = item['message']
             emit(action)
 
 
@@ -457,7 +501,7 @@ try:
                 emit({'type': 'message_end', 'message': reply['message']})
                 emit({'type': 'agent_settled'})
                 emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
-                      'success': True, 'data': {'disposition': 'handled'}})
+                      'success': True, 'data': {'disposition': 'started'}})
                 pending_prompt = None
             continue
         if typ == 'get_state':
@@ -486,7 +530,12 @@ try:
                     emit({'type': 'fixture_noise'})
                     time.sleep(.05)
             with STATE_LOCK:
-                data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
+                leaf = ENTRIES[-1]['id'] if ENTRIES else None
+                if DRAFT_LEAF in ('user', 'settings'):
+                    leaf = DRAFT_LEAF
+                data = {'entries': list(ENTRIES)}
+                if DRAFT_LEAF != 'missing':
+                    data['leafId'] = leaf
         elif typ == 'get_session_stats':
             data = context_stats() if CONTEXT else {
                 'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125,
@@ -537,6 +586,17 @@ try:
             mode = os.getenv('MOGU_TEST_BRIDGE')
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
+            elif FAST_TEST and os.getenv('MOGU_TEST_BAD_SPEED') == '1' and request.get('method') == 'codex-fast.apply':
+                log('speed_refused', level=request['params']['level'])
+                reply = {'result': {'level': 'fast', 'levels': ['normal', 'fast']}}
+            elif FAST_TEST and request.get('method') in ('codex-fast.get', 'codex-fast.apply', 'codex-fast.set'):
+                if request['method'] != 'codex-fast.get':
+                    FAST_LEVEL = request['params']['level']
+                    log('speed_write', method=request['method'], level=FAST_LEVEL)
+                    if request['method'] == 'codex-fast.set':
+                        path = pathlib.Path(os.environ['PI_CODING_AGENT_DIR']) / 'codex-fast.json'
+                        path.write_text(json.dumps({'level': FAST_LEVEL}))
+                reply = {'result': {'level': FAST_LEVEL, 'levels': ['normal', 'fast', 'ultrafast']}}
             elif request.get('method') == 'worker.transcript':
                 reply = transcript_reply(request.get('params'))
                 if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
@@ -565,8 +625,13 @@ try:
             else:
                 reply = {'result': {'version': 1, 'idle': mode != 'busy',
                                     'reasons': ['pending fixture'] if mode == 'busy' else []}}
-            emit({'type': 'extension_ui_request', 'method': 'notify',
-                  'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))})
+            response = {'type': 'extension_ui_request', 'method': 'notify',
+                        'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))}
+            if request.get('method') == 'codex-fast.set' and os.getenv('MOGU_TEST_HOLD_SPEED') == '1':
+                pending_speed = response
+                log('speed_pending')
+            else:
+                emit(response)
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'] == '/crash-fixture':
             os._exit(7)
@@ -586,13 +651,19 @@ try:
             emit({'type': 'message_end', 'message': user['message']})
             call = entry('assistant', [{'type': 'toolCall', 'id': 'plan-1', 'name': 'update_plan', 'arguments': {'plan': plan}}], stopReason='toolUse')
             emit({'type': 'message_end', 'message': call['message']})
+            # Only the Summary browser test gates this result on the live card.
+            deadline = time.monotonic() + 8
+            while (ROOT / 'hold-plan-result').exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('browser did not release the plan result')
+                time.sleep(.01)
             result = entry('toolResult', [{'type': 'text', 'text': 'Plan updated'}], toolCallId='plan-1', toolName='update_plan', details={'plan': plan})
             emit({'type': 'tool_execution_end', 'toolCallId': 'plan-1', 'toolName': 'update_plan', 'result': {'content': [{'type': 'text', 'text': 'Plan updated'}], 'details': {'plan': plan}}})
             emit({'type': 'message_end', 'message': result['message']})
             done = entry('assistant', [{'type': 'text', 'text': 'Plan ready'}], stopReason='stop')
             emit({'type': 'message_end', 'message': done['message']})
             emit({'type': 'agent_settled'})
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-fork':
             # Writes a child session file (parentSession -> this one) so the
             # sidebar shows a threaded RECENTS row; this session is unchanged.
@@ -626,6 +697,12 @@ try:
         elif typ == 'prompt' and c['message'] == '/reject-steer':
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
+        elif typ == 'prompt' and c['message'] == '/controller-before-ack':
+            pending_prompt = c['id']
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': 'draft'}})
+            emit({'type': 'session_info_changed', 'name': 'draft sent'})
+            continue
         elif typ == 'prompt' and c['message'] == '/controller-late-start':
             # The test releases agent_start and agent_settled after observing the ACK.
             data = {'disposition': 'started'}
@@ -634,8 +711,20 @@ try:
             queue_approved.clear()
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
+            if c['message'] != '/controller-hold' or os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
+                emit({'type': 'message_end', 'message': user['message']})
+            data = {'disposition': 'started'}
+        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') == 'followUp' and c['message'] == '/fixture-overlap':
+            # Pi has settled the old run between the caller's final state
+            # read and native dispatch. The new input starts its own run.
+            emit({'type': 'agent_settled'})
+            emit({'type': 'agent_start'})
+            user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'message_end', 'message': user['message']})
-            data = {'disposition': 'started' if c['message'] == '/controller-hold' else 'handled'}
+            pending_prompt = c['id']
+            NAME = 'second run started'
+            emit({'type': 'session_info_changed', 'name': NAME})
+            continue
         elif typ == 'prompt' and held_turn and c.get('streamingBehavior') in ('steer', 'followUp'):
             queue = native_followup if c['streamingBehavior'] == 'followUp' else native_steering
             queue.append(c['message'])
@@ -651,20 +740,20 @@ try:
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
             threading.Thread(target=slow_turn, daemon=True).start()
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-worker':
             # A Worker batch (two kind=worker-ui updates, ~1.5 s running, final
             # snapshot), then a normal reply. It runs in a thread like a real
             # Pi, so bridge calls (worker.transcript) are answered meanwhile.
             BUSY = True
             threading.Thread(target=worker_turn, args=(c['message'],), daemon=True).start()
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] in ('/mogu-worker-broken', '/mogu-big'):
             # Finished Worker tasks with unreadable recordings, or a 300-line
             # bash result; then a normal reply.
             BUSY = True
             (worker_broken_turn if c['message'] == '/mogu-worker-broken' else big_turn)(c['message'])
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-incomplete':
             # A turn whose reply stops at a tool call with no result (as after
             # a crash), so it cannot be forked; the run itself settles.
@@ -676,7 +765,7 @@ try:
             emit({'type': 'message_end', 'message': call['message']})
             BUSY = False
             emit({'type': 'agent_settled'})
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
             # Queued while the slow fixture runs; only acknowledged.
             data = {'disposition': 'queued'}
@@ -702,7 +791,8 @@ try:
                     continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
-            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
+            speed = {'fast': FAST_LEVEL} if FAST_TEST else {}
+            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING, **speed)
             BUSY = True
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
             user = entry('user', content)
@@ -717,7 +807,7 @@ try:
             emit({'type': 'message_end', 'message': assistant['message']})
             BUSY = False
             emit({'type': 'agent_settled'})
-            data = {'disposition': 'handled'}
+            data = {'disposition': 'started'}
         elif typ == 'abort' and (ROOT / 'reject-abort').exists():
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
@@ -736,10 +826,20 @@ try:
                 threading.Thread(target=abort_ack, daemon=True).start()
                 continue
         elif typ == 'clear_queue':
+            mode = os.getenv('MOGU_TEST_CLEAR')
+            if mode == 'reject' or (mode == 'delay' and pending_clear):
+                emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'clear rejected'})
+                continue
             data = {'steering': list(native_steering), 'followUp': list(native_followup)}
             native_steering.clear()
             native_followup.clear()
+            if mode == 'delay':
+                pending_clear = {'type': 'response', 'id': c['id'], 'command': typ, 'success': True, 'data': data}
             emit({'type': 'queue_update', 'steering': [], 'followUp': []})
+            if mode == 'delay':
+                continue
+            if mode == 'partial' or (ROOT / 'clear-partial').exists():
+                del data['followUp']
         else:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue

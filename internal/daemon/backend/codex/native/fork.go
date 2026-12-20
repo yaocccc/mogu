@@ -35,6 +35,15 @@ func (h *Thread) ForkPoint(entry string) (string, int, error) {
 	return "", 0, driver.ErrHistory
 }
 
+// CoversTurn checks the authenticated prefix the user saw before the
+// selection. A later append need not invalidate an earlier completed turn.
+func (h *Thread) CoversTurn(id string, span driver.Span) bool {
+	last := h.positions[span.Through]
+	turn, ok := h.turns[id]
+	return ok && last > 0 && span.After == "" && turn.end <= last &&
+		h.rows[last-1].fingerprint == span.Fingerprint
+}
+
 // MatchesFork rejects a server that silently ignored lastTurnId. Cursors
 // and branch fingerprints differ by construction across thread identities.
 func (h *Thread) MatchesFork(child *Thread, through string) bool {

@@ -25,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, dirName, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -44,7 +44,7 @@ const rows = computed(() => {
   // Keep saved, working sessions reachable even when their history page
   // hasn't been loaded. threadRows deduplicates by logical ID or file.
   const active = (next.value || waiting.value) && live ? live
-    .filter(s => !s.hidden && s.file && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
+    .filter(s => !s.hidden && savedLive(s) && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
     .map(s => ({ ...s, name: liveTitle(s) }))
     .filter(s => !waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active], live)
@@ -109,10 +109,11 @@ function tabState(tab: Tab): RowState {
 
 // ---- RECENTS entries ----
 
-function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
+function entryMenu(tab: Tab | undefined, row: HistoryRow | null, title: string): MenuEntry[] {
   let target = tab && tabTarget(tab, tabTitle(tab))
   if (!target?.file && row) {
     target = rowTarget(row)
+    if (!target.file && target.logicalId) target.title = title
     if (pinned.value) target.session = undefined
   }
   return target ? sessionMenu(target) : []
@@ -165,7 +166,7 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   })
   // Avoid a second question mark in the drawer when Active already shows it.
   const showWaiting = state === 'waiting' && (!narrow.value || folded.value.active || !id || !shownActive.value.some(r => r.key === id))
-  return [{ key, row, live, state, showWaiting, title, hint, indent, open, menu: entryMenu(tab, row) }]
+  return [{ key, row, live, state, showWaiting, title, hint, indent, open, menu: entryMenu(tab, row, title) }]
 }))
 
 // ---- ACTIVE ----

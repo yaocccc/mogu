@@ -32,6 +32,9 @@ for line in sys.stdin:
     if typ == 'prompt':
         msg = q['message']
         r['data'] = {'disposition':'started'}
+        if msg in ('handled', 'queued', 'started'):
+            (root/msg).write_text(q['id'])
+            r['data']['disposition'] = msg
         if msg == 'new-mode': r['data']['disposition'] = 'future'
         if msg == 'absent-disposition': del r['data']
         with (root/'prompts').open('a') as out: print(msg, file=out)
@@ -72,6 +75,14 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 		r, e := b.Send(ctx, driver.Input{OperationID: tc.name, Text: tc.name})
 		require.Thatf(t, r.State == tc.state && errors.Is(e, driver.ErrDeliveryUnknown) == (tc.state == driver.Unknown) && (e == nil) == (tc.state == driver.Accepted), "%s: %v, %v", tc.name, r, e)
 		expected = append(expected, tc.name)
+	}
+	for _, mode := range []string{"started", "queued", "handled"} {
+		r, e := b.Send(ctx, driver.Input{OperationID: mode, Text: mode})
+		require.NoError(t, e)
+		id, err := os.ReadFile(filepath.Join(f.root, mode))
+		require.NoError(t, err)
+		require.That(t, len(id) > 0 && r.State == driver.Accepted && r.AckID == string(id) && string(r.Disposition) == mode && r.TurnID == "" && r.MessageID == "", mode, r, string(id))
+		expected = append(expected, mode)
 	}
 	raw, err := os.ReadFile(filepath.Join(f.root, "prompts"))
 	require.Thatf(t, err == nil && strings.TrimSpace(string(raw)) == strings.Join(expected, "\n"), "native prompt sequence %q: %v", raw, err)

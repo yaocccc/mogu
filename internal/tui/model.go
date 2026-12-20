@@ -147,7 +147,7 @@ type Model struct {
 	startURL       string
 	link           daemonLink
 	routeThinking  map[string]string
-	routeSpeed     map[string]string // tui.json "routeSpeed": explicit native Codex speed
+	routeSpeed     map[string]string // tui.json "routeSpeed": explicit nonshared speed
 	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
 	modelGroupRead bool
 	needCwd        bool // the current daemon's project directory waits for daemon.info
@@ -165,10 +165,9 @@ type Model struct {
 	askedSetup    bool
 	// previews caches models.preview{cwd} for drafts, by directory.
 	previews map[string]*proto.ModelsPreviewResult
-	// fast is the daemon's Codex Fastmode (fast.go); fastSetting while a
-	// fast.set is in flight. footerVersion tags model-panel requests.
-	fast          proto.FastState
-	fastSetting   bool
+	// Desired speeds and pending writes belong to instances on this connection.
+	speeds        map[string]proto.SpeedState
+	speedSetting  map[string]bool
 	footerVersion uint64
 
 	width, height int
@@ -215,7 +214,6 @@ type Model struct {
 
 	hidden                                   map[string]bool // successful hides on this connection, including pre-hidden-field daemons
 	generation, historyVersion, popupVersion uint64
-	forkVersion                              uint64 // last session.fork request (fork.go)
 	startup                                  bool
 	// startupHistory: the startup history arrived before the first project
 	// list and waits for it (continueStartup).
@@ -498,11 +496,16 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.queryFiles(v)
 	case localFailure:
 		if v.gen == m.generation {
-			if v.req.method == proto.MethodSessionWorkerTranscript && errors.Is(v.err, context.DeadlineExceeded) {
-				if m.settleChild(v.req) != nil {
+			if m.requestTab(v.req).staleAction(v.req) {
+				return nil
+			}
+			if v.req.method == proto.MethodSessionWorkerTranscript {
+				if m.settleChild(v.req) == nil {
+					return nil
+				}
+				if errors.Is(v.err, context.DeadlineExceeded) {
 					return m.warn(m.tr("Recording read timed out · retrying", "会话记录读取超时 · 将重试"))
 				}
-				return nil
 			}
 			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			return m.disconnected()

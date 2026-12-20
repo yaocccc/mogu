@@ -14,10 +14,13 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// The native id is used only on this transport. A new occurrence
-// token, even for a repeated Pi id, prevents replaying a prior UI answer.
+// A native reply key is private to the binding. Publish a fresh occurrence.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
-	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message, Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options, TimeoutMS: d.TimeoutMS}}
+	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{
+		ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message,
+		Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options,
+		TimeoutMS: d.TimeoutMS, Display: pirpc.DialogDisplay(d.Raw),
+	}}
 }
 
 const maxDialogTimeoutMS = int64(30 * 24 * time.Hour / time.Millisecond)
@@ -32,7 +35,8 @@ type pendingDialog struct {
 }
 type dialogSet struct {
 	sync.Mutex
-	pending map[string]*pendingDialog
+	pending   map[string]*pendingDialog
+	ambiguous map[string]string // native ID -> revoked occurrence
 }
 
 func (s *dialogSet) remove(id string) *pendingDialog {
@@ -46,6 +50,20 @@ func (s *dialogSet) remove(id string) *pendingDialog {
 func (s *dialogSet) clear() []driver.Event {
 	s.Lock()
 	defer s.Unlock()
+	s.ambiguous = nil
+	return s.removeAllLocked()
+}
+
+// A binding error or attempted abort withdraws all grants without proving
+// that any of their native requests ended.
+func (s *dialogSet) revokeLocked() []driver.Event {
+	for id, p := range s.pending {
+		maputil.Put(&s.ambiguous, p.native.ID, id)
+	}
+	return s.removeAllLocked()
+}
+
+func (s *dialogSet) removeAllLocked() []driver.Event {
 	var ends []driver.Event
 	for id := range s.pending {
 		ends = append(ends, s.remove(id).end)
@@ -59,19 +77,33 @@ func (b *binding) endedDialog(end driver.Event) {
 	case <-b.joined:
 	}
 }
-func (b *binding) track(e driver.Event, settled bool) bool {
+func (b *binding) track(e driver.Event, received time.Time, settled bool) (driver.Event, bool) {
 	s := &b.dialogs
 	s.Lock()
 	defer s.Unlock()
-	d := e.Dialog
-	for id, p := range s.pending {
+	if s.ambiguous[e.ItemID] != "" {
+		return driver.Event{}, false
+	}
+	identityError := func() (driver.Event, bool) {
+		s.revokeLocked()
+		return driver.Event{Kind: driver.BindingError, Text: "Pi dialog identity unavailable"}, true
+	}
+	for _, p := range s.pending {
 		if p.native.ID == e.ItemID {
-			s.remove(id)
-			return false
+			return identityError()
 		}
 	}
+	d := e.Dialog
+	if d.TimeoutMS > 0 && int64(d.TimeoutMS) <= maxDialogTimeoutMS {
+		// Account for time spent in the bounded unauthenticated startup buffer.
+		remaining := time.Until(received.Add(time.Duration(d.TimeoutMS) * time.Millisecond)).Milliseconds()
+		if remaining <= 0 {
+			return driver.Event{}, false
+		}
+		d.TimeoutMS = int(remaining)
+	}
 	if len(s.pending) >= 32 {
-		return false
+		return identityError()
 	}
 	p := &pendingDialog{native: proto.Dialog{ID: e.ItemID, Method: d.Method, Options: slices.Clone(d.Options)}, end: driver.Event{Kind: driver.ApprovalEnded, TurnID: e.TurnID, ItemID: e.ItemID, Dialog: &driver.Dialog{ID: d.ID}}}
 	p.settled = settled
@@ -89,7 +121,7 @@ func (b *binding) track(e driver.Event, settled bool) bool {
 			}
 		})
 	}
-	return true
+	return e, true
 }
 func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if a.Source != b.src || a.ID == "" {

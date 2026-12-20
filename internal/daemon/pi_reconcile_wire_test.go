@@ -211,9 +211,9 @@ func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)
 	v := h.SelectionVersion
-	for _, x := range []struct{ id, text string }{{"extension", "/fixture-handled"}, {"normal", "plain"}} {
-		e.submitCompleted(t, h.Session, e.pi, x.id, x.text, v)
-	}
+	e.submit(h.Session, e.pi, "extension", "/fixture-handled", v, "completed")
+	require.That(t, e.op("extension").State == "completed")
+	e.submitCompleted(t, h.Session, e.pi, "normal", "plain", v)
 	m := e.w.snapshot(h.Session).Meta
 	require.That(t, !m.Busy && !m.QueuePaused && len(m.PendingOperations) == 0, m)
 }

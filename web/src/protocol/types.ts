@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -55,8 +55,8 @@ export const Methods = {
   AccountsUnsubscribe: 'accounts.unsubscribe',
   DashboardSubscribe: 'dashboard.subscribe',
   DashboardUnsubscribe: 'dashboard.unsubscribe',
-  FastGet: 'fast.get',
-  FastSet: 'fast.set',
+  SpeedList: 'speed.list',
+  SpeedSet: 'speed.set',
 
   FSDirs: 'fs.dirs',
   FSFiles: 'fs.files',
@@ -98,7 +98,7 @@ export const Events = {
   UsageChanged: 'usage.changed',
   UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
-  FastChanged: 'fast.changed',
+  SpeedChanged: 'speed.changed',
   DashboardChanged: 'dashboard.changed',
   PluginCommandsChanged: 'plugins.commandsChanged',
   PluginSidebarChanged: 'plugins.sidebarChanged',
@@ -423,7 +423,23 @@ export interface ExtensionView {
   data: JSONValue
 }
 
+export interface SessionActions {
+  fork?: boolean
+  compact?: boolean
+  compactInstructions?: boolean
+  commands?: boolean
+  dequeue?: boolean
+  workerTranscript?: boolean
+}
+
+export interface ActionTarget {
+  bindingEpoch: number
+  phase: Phase
+  selectionVersion: number
+}
+
 export interface SessionMeta extends SessionInfo {
+  actions?: SessionActions
   switchState?: string
   intents?: string[]
   pendingOperations?: OperationStatus[]
@@ -433,7 +449,7 @@ export interface SessionMeta extends SessionInfo {
   compacting: boolean
   model: ModelInfo
   thinking: string
-  fast?: string
+  speed?: string
   stats: Stats
   steering?: string[]
   followUp?: string[]
@@ -469,6 +485,7 @@ export interface Widget {
 }
 
 export interface SessionRef extends SessionHandle {
+  target?: ActionTarget
   maxBytes?: number // subscribe only
   lazyToolDetails?: boolean // window subscriptions only
   toolDisplay?: boolean // subscribe only
@@ -607,6 +624,7 @@ export interface ModelPreview extends ModelInfo {
 
 export interface ModelRoute {
   speeds?: string[]
+  sharedSpeed?: boolean
   routeId: string
   backendId: string
   backendName: string
@@ -804,15 +822,18 @@ export interface DequeueResult {
 }
 
 export interface CompactParams extends SessionHandle {
+  target?: ActionTarget
   instructions?: string
 }
 
-export interface FastState {
+export interface SpeedState {
+  backendId: string
   level: string
-  levels?: string[]
+  revision: number
 }
 
-export interface FastSetParams {
+export interface SpeedSetParams {
+  backendId: string
   level: string
 }
 
@@ -858,8 +879,8 @@ export interface WorkerTranscript {
 }
 
 export interface SessionForkParams extends SessionHandle {
+  target?: ActionTarget
   entry: string
-
 }
 
 export interface SessionForked {
@@ -1235,8 +1256,8 @@ interface Calls {
   [Methods.AccountsUnsubscribe]: [undefined]
   [Methods.DashboardSubscribe]: [DashboardSubscribeParams | undefined, Dashboard]
   [Methods.DashboardUnsubscribe]: [undefined]
-  [Methods.FastGet]: [undefined, FastState]
-  [Methods.FastSet]: [FastSetParams, FastState]
+  [Methods.SpeedList]: [undefined, SpeedState[]]
+  [Methods.SpeedSet]: [SpeedSetParams, SpeedState]
   [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
   [Methods.FSPreview]: [FSPreviewParams, FSPreviewResult]
@@ -1281,7 +1302,7 @@ export interface EventPayloads {
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts
-  'fast.changed': FastState
+  'speed.changed': SpeedState
   'dashboard.changed': Dashboard
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar

@@ -23,6 +23,7 @@ type namedToolView struct {
 	pending, timer             uint64
 	last                       time.Time
 	reconnect                  bool
+	allowRecording             bool // retired on revocation, even during an inspector read
 	recording                  *view.DisplayOpen
 }
 
@@ -150,6 +151,7 @@ func (m *Model) readNamed(p *toolInspector, d *view.ToolDisplay, target string) 
 	m.childGen++
 	n.pending, n.timer, n.last = m.childGen, 0, time.Now()
 	n.display, n.target = d, target
+	n.allowRecording = m.cur.actions().WorkerTranscript
 	return m.call(request{method: proto.MethodSessionToolView, session: n.session, tab: p.tabID, version: n.pending}, proto.ToolViewParams{Session: n.session, BindingEpoch: &n.epoch, Item: p.itemID, Target: target})
 }
 
@@ -253,7 +255,7 @@ func (m *Model) namedReady(r request, v proto.ToolViewResult) tea.Cmd {
 	next.restorePanel(p.plugin)
 	p.plugin, p.title = next, next.title
 	n.recording = nil
-	if o := v.Transcript; o != nil && o.Kind == "subsession" && o.Task >= 0 && strings.TrimSpace(n.toolID) != "" {
+	if o := v.Transcript; n.allowRecording && m.cur.actions().WorkerTranscript && o != nil && o.Kind == "subsession" && o.Task >= 0 && strings.TrimSpace(n.toolID) != "" {
 		n.recording = o
 	}
 	var resume tea.Cmd
@@ -273,13 +275,11 @@ func (m *Model) namedReady(r request, v proto.ToolViewResult) tea.Cmd {
 }
 
 func (m *Model) canReadRecording() bool {
-	// Visibility only. Revalidate the parent before entering the recording.
-	n := m.inspector.named
-	return n != nil && !n.reconnect && n.recording != nil
+	return m.authorizedRecording(&m.inspector)
 }
 
 func (m *Model) authorizedRecording(p *toolInspector) bool {
-	if p.named == nil || p.named.reconnect || p.named.recording == nil {
+	if p.named == nil || p.named.reconnect || p.named.recording == nil || m.cur == nil || !m.cur.actions().WorkerTranscript {
 		return false
 	}
 	_, target := m.currentNamed(p)

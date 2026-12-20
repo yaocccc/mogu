@@ -30,6 +30,12 @@ func (e *ExtensionError) Is(target error) bool {
 // a slash command, so a user without the optional bridge never prompts the LLM.
 // The bridge is generic; this transport knows no extension-specific operations.
 func (c *Client) CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.CallExtensionChecked(ctx, method, params, nil)
+}
+
+// CallExtensionChecked revalidates the caller's grant after asynchronous
+// discovery, immediately before the bridge prompt is admitted.
+func (c *Client) CallExtensionChecked(ctx context.Context, method string, params any, before func(context.Context) error) (json.RawMessage, error) {
 	raw, err := c.Call(ctx, map[string]any{"type": "get_commands"})
 	if err != nil {
 		return nil, err
@@ -48,6 +54,11 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 		return nil, ErrExtensionUnavailable
 	}
 	return c.extensionRequest(ctx, method, params, func(body string) error {
+		if before != nil {
+			if err := before(ctx); err != nil {
+				return err
+			}
+		}
 		_, err := c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + extensionCommand + " " + body})
 		return err
 	})

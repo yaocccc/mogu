@@ -204,17 +204,21 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 }
 
 func TestNotifyPiTerminalEvidence(t *testing.T) {
-	for _, kind := range []string{"failed", "cancelled", "unknown"} {
+	for _, kind := range []string{"failed", "failed-then-late", "cancelled", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
 			e, m, events := heldNoticePi(t)
 			info := e.piControlRef(t)
 			switch kind {
 			case "cancelled":
 				e.w.call("session.abort", proto.SessionRef{Session: m.Session}, nil)
-			case "failed":
-				e.control(t, info,
-					`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"private diagnostic","content":[]}}`,
-					`{"type":"agent_settled"}`)
+			case "failed", "failed-then-late":
+				e.control(t, info, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"private diagnostic","content":[]}}`)
+				if kind == "failed-then-late" {
+					// No retry or new run: later messages cannot clear this failure.
+					e.control(t, info, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":"late"}}`)
+					kind = "failed"
+				}
+				e.control(t, info, `{"type":"agent_settled"}`)
 			case "unknown":
 				// An idle proof with no terminal assistant message is not a success.
 				e.control(t, info, `{"type":"agent_settled"}`)
@@ -245,7 +249,7 @@ func TestNotifyPiDialog(t *testing.T) {
 func TestNotifyPiHandledThenRedacted(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.newEdgeSession(e.pi, "pi-create")
-	e.submitCompleted(t, m.Session, e.pi, "handled", "/fixture-handled", m.SelectionVersion)
+	e.submit(m.Session, e.pi, "handled", "/fixture-handled", m.SelectionVersion, "completed")
 	e.submit(m.Session, e.pi, "check", "check token=supersecret", m.SelectionVersion, "accepted")
 	v := events.next(t, "turn.completed")
 	require.That(t, v.Turn != nil && strings.HasPrefix(v.Turn.Input, "check ") && !strings.Contains(v.Turn.Input, "supersecret") && v.Turn.Output == "Fixture prompt completed", v)

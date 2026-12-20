@@ -16,7 +16,7 @@ import (
 
 // The model panel follows pi-goui's footer_hover.go and footer_settings.go:
 // one panel pinned above the footer's model(thinking) target, with the model
-// list grouped by provider, a Thinking row and, for openai-codex models, a
+// list grouped by provider, a Thinking row and, when the route grants it, a
 // Fastmode row. Each row opens an upward dropdown on click; the wheel steps
 // it. Drafts and sessions without a running Pi read models.preview and only
 // stage choices (drafts.go); nothing here starts Pi.
@@ -354,7 +354,7 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 		for _, l := range r.levels {
 			if r.native && l == "auto" {
 				row.labels = append(row.labels, m.tr("auto · inherit", "auto · 跟随会话"))
-			} else if r.native {
+			} else if r.native || cards.CodexMultiplier(l) == "" {
 				row.labels = append(row.labels, l)
 			} else {
 				row.labels = append(row.labels, cards.CodexModeLabel(l))
@@ -596,10 +596,14 @@ func (m *Model) applySetting(t *tab, r settingRow, idx int, fast bool) tea.Cmd {
 	}
 	value := r.values[idx]
 	if fast {
-		if state, ok := m.fastRow(t); ok && state.native {
+		state, ok := m.fastRow(t)
+		if !ok || !state.editable {
+			return nil
+		}
+		if state.native {
 			return m.setNativeSpeed(t, value)
 		}
-		return m.setFast(value)
+		return m.setSharedSpeed(t, value)
 	}
 	return m.routeLevel(t, value)
 }

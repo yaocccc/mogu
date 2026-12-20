@@ -4,7 +4,7 @@ import type { DisplayOpen, Item, WorkerTranscriptParams } from '@/protocol/types
 import { Methods, WorkerTranscriptReasons } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { activeTab, getTab, tabBySession, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, sessionAction, tabBySession, type Tab } from '@/stores/sessions'
 import { deferredCard } from '@/lib/toolStatus'
 import { toolContent } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
@@ -37,7 +37,7 @@ const props = defineProps<{
 const original = props.tab !== undefined ? props.tab : tabBySession(props.session)
 const sourceTab = computed(() => original && getTab(original.id) === original ? original : undefined)
 const logicalId = original?.logicalId || ''
-const epoch = original?.snapshot?.meta.bindingEpoch ?? 0
+const epoch = original?.snapshot?.meta.bindingEpoch
 const url = connection.url
 const { pid, startedAt } = daemon.info ?? {}
 const generation = ref(connection.generation)
@@ -81,9 +81,10 @@ const binding = computed((): 'keep' | 'wait' | 'renew' | 'retire' => {
   if (tab.phase !== 'ready' || tab.session !== props.session) return 'retire'
   const snap = tab.snapshot
   const renew = connection.generation !== generation.value
-  if (connection.state !== 'open' || !snap || (renew && toRaw(snap) === stale)) return 'wait'
+  if (connection.state !== 'open' || tab.actionVersions === null || !snap || (renew && toRaw(snap) === stale)) return 'wait'
   const { meta } = snap
-  if (meta.session !== props.session || (meta.logicalId || '') !== logicalId || (meta.bindingEpoch ?? 0) !== epoch) return 'retire'
+  if (!sessionAction(tab, 'workerTranscript') || meta.session !== props.session ||
+      (meta.logicalId || '') !== logicalId || meta.bindingEpoch !== epoch) return 'retire'
 
   const live = item.value
   // Only a pinned recording may survive a parent outside the loaded window.

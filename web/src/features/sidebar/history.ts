@@ -74,13 +74,16 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, h
   return out
 }
 
-/**
- * unsavedLive lists running sessions of a directory that have no file yet
- * (another page's first run, before Pi saved it), so they can be attached.
- */
+// A draft can reserve a logical ID before publication. A published owner
+// need not expose either a file path or permission to delete it.
+export function savedLive(s: SessionInfo): boolean {
+  return !!(s.file || (s.logicalId && (s.source || s.availability || s.nativeDelete)))
+}
+
+/** Include unpublished sessions in this directory so they can be attached. */
 export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
   const dir = cwd.replace(/\/+$/, '')
-  return live.filter((l) => !l.hidden && !l.file && l.session && l.cwd.replace(/\/+$/, '') === dir)
+  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && l.cwd.replace(/\/+$/, '') === dir)
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */
@@ -94,7 +97,7 @@ export interface OpenTabRef {
 
 /**
  * One row of RECENTS: a history row of the project, or a running session of
- * the project that has no file yet; `tab` is this page's view of it, if any.
+ * the project that is not published yet; `tab` is this page's view of it, if any.
  */
 export interface RecentEntry {
   key: string
@@ -105,8 +108,8 @@ export interface RecentEntry {
 }
 
 /**
- * mergeRecents builds RECENTS: the project's running sessions that have no
- * file yet, then its history rows. Views of this page are only matched onto
+ * mergeRecents builds RECENTS: the project's unpublished sessions, then
+ * its history rows. Views of this page are only matched onto
  * them (for the highlight and the live state); nothing else is added, and a
  * session never appears twice.
  */

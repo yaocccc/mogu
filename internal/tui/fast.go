@@ -10,16 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
 
-// Fastmode is the optional codex-fast extension's mode, shown like pi-goui's
-// hostui Session.Picker: a "Fastmode" row in the model panel for
-// openai-codex models, and a multiplier after the thinking level in the
-// footer. The daemon owns the desired mode (fast.get, fast.set,
-// fast.changed); a running session reports the mode its Pi actually uses in
-// SessionMeta.Fast, empty when the extension is missing.
-
-// codexFastLevels is pi-goui's hostui.CodexFastLevels.
-var codexFastLevels = []string{"normal", "fast", "ultrafast"}
-
 // fastSuffix is the footer's multiplier; normal has none.
 func fastSuffix(mode string) string {
 	if mode == "normal" {
@@ -35,70 +25,46 @@ type fastState struct {
 	editable bool
 }
 
-// fastRow is the Fastmode setting for the tab's shown model, if any.
+// Only the selected route grants tiers. Shared preferences belong to an
+// instance; local overrides belong to a route and apply to next turns only.
 func (m *Model) fastRow(t *tab) (fastState, bool) {
-	useLive := !t.offline()
 	r, _ := m.selectedRoute(t)
-	if len(r.Speeds) > 0 {
-		levels := []string{"auto"}
-		for _, level := range codexFastLevels {
-			if slices.Contains(r.Speeds, level) {
-				levels = append(levels, level)
-			}
-		}
+	if r.RouteID == "" || len(r.Speeds) == 0 || len(r.Speeds) > 32 {
+		return fastState{}, false
+	}
+	if !r.SharedSpeed {
+		levels := append([]string{"auto"}, r.Speeds...)
 		value := cmp.Or(m.preferredSpeed(r), "auto")
 		return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
 	}
-	if r.RouteID == "" || r.Provider != "openai-codex" {
+	if r.BackendID == "" {
 		return fastState{}, false
 	}
-
-	// Fastmode belongs to a Pi instance, not a particular model. While
-	// switching backends the active writer may still be native Codex.
+	value := m.speeds[r.BackendID].Level
 	meta := t.meta()
-	rows := m.routeRows(t)
-	backend := meta.Source
-	if active, ok := routeByID(rows, meta.ActiveRoute); ok {
-		backend = active.BackendID
-	}
-	useLive = useLive && meta.Phase == proto.PhaseLive && backend == r.BackendID
-	if !useLive {
-		// fast.set targets the primary Pi, never a second Pi instance.
-		if !t.offline() && meta.Fast != "" && backend != "" && backend != r.BackendID {
-			return fastState{}, false
+	if !t.offline() && meta.Phase == proto.PhaseLive {
+		owner := meta.Source
+		if active, ok := routeByID(m.routeRows(t), meta.ActiveRoute); ok {
+			owner = active.BackendID
 		}
-		for _, other := range rows {
-			if other.BackendID != r.BackendID && other.Provider == r.Provider {
-				return fastState{}, false
-			}
+		if owner == r.BackendID {
+			// A live writer's actual level (even absent) supersedes its default.
+			value = meta.Speed
 		}
 	}
-	value, levels := m.fast.Level, m.fast.Levels
-	if useLive {
-		// A running Pi reports its own mode; without the extension it has none.
-		value = t.meta().Fast
-		if !slices.Contains(levels, value) {
-			levels = codexFastLevels
-		}
-	}
-	if value == "" || len(levels) == 0 || len(levels) > 32 || !slices.Contains(levels, value) {
+	if value == "" || !slices.Contains(r.Speeds, value) {
 		return fastState{}, false
 	}
-	for _, l := range levels {
-		if cards.CodexMultiplier(l) == "" {
-			return fastState{}, false
-		}
-	}
-	return fastState{value: value, levels: levels, editable: !m.fastSetting}, true
+	return fastState{value: value, levels: r.Speeds, editable: r.Available && !m.speedSetting[r.BackendID]}, true
 }
 
-func (m *Model) requestFast() tea.Cmd {
-	return m.call(request{method: proto.MethodFastGet}, nil)
+func (m *Model) requestSpeeds() tea.Cmd {
+	return m.call(request{method: proto.MethodSpeedList}, nil)
 }
 
 func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
 	r, _ := m.selectedRoute(t)
-	if !r.Available || t.sending || len(r.Speeds) == 0 || level != "auto" && !slices.Contains(r.Speeds, level) {
+	if r.SharedSpeed || !r.Available || t.sending || len(r.Speeds) == 0 || level != "auto" && !slices.Contains(r.Speeds, level) {
 		return m.warn(m.tr("Speed unavailable for this model", "当前模型不支持该速度档位"))
 	}
 	if err := m.rememberSpeed(r, render.Variant(level == "auto", "", level)); err != nil {
@@ -107,25 +73,28 @@ func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
 	return m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
 }
 
-// setFast asks the daemon to change the mode for every client; it starts no Pi.
-func (m *Model) setFast(level string) tea.Cmd {
-	if m.fastSetting {
+func (m *Model) setSharedSpeed(t *tab, level string) tea.Cmd {
+	r, _ := m.selectedRoute(t)
+	if m.conn == nil || !r.SharedSpeed || !r.Available || r.BackendID == "" || m.speedSetting[r.BackendID] || !slices.Contains(r.Speeds, level) {
 		return nil
 	}
-	m.fastSetting = true
-	return m.call(request{method: proto.MethodFastSet}, proto.FastSetParams{Level: level})
+	if m.speedSetting == nil {
+		m.speedSetting = make(map[string]bool)
+	}
+	m.speedSetting[r.BackendID] = true
+	return m.call(request{method: proto.MethodSpeedSet, speedBackend: r.BackendID}, proto.SpeedSetParams{BackendID: r.BackendID, Level: level})
 }
 
-func (m *Model) fastReady(v proto.FastState) {
-	m.fast = v
-}
-
-// A failed background fast.get leaves no global setting to display.
-func (m *Model) fastFailed(r request, e *proto.Error) {
-	if r.method == proto.MethodFastGet {
-		m.fast = proto.FastState{}
+// List and set replies may arrive after a newer change on this connection.
+func (m *Model) speedReady(v proto.SpeedState) {
+	if v.BackendID == "" {
 		return
 	}
-	m.fastSetting = false
-	m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
+	if prev, ok := m.speeds[v.BackendID]; ok && prev.Revision >= v.Revision {
+		return
+	}
+	if m.speeds == nil {
+		m.speeds = make(map[string]proto.SpeedState)
+	}
+	m.speeds[v.BackendID] = v
 }

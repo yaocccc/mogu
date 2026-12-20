@@ -154,8 +154,13 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
 	st, e := os.Stat(x.File)
 	require.That(t, e == nil && st.Size() == 0, "foreign prompt wrote", e)
-	a.turn(x, "owned")
-	b.turn(y, "owned")
+	// This fixture saves the header and acknowledges handled without
+	// starting a native turn. No terminal event will follow.
+	for w, i := range map[*wire]proto.SessionInfo{a: x, b: y} {
+		q := submitParams(i, "owned")
+		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
+		require.That(t, op.OperationID == q.OperationID && op.State == "completed", op)
+	}
 	waitFor(t, 5*time.Second, "delayed append without native event", func() bool {
 		rows = callResult[proto.SessionsListResult](watch, proto.MethodSessionsList, nil)
 		return len(rows.Sessions) == 2

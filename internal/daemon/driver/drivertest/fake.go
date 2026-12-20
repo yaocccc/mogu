@@ -404,5 +404,5 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if err := b.wait(ctx, plan.AfterAccept); err != nil {
 		return unknown(err)
 	}
-	return driver.Receipt{State: driver.Accepted, TurnID: turn, MessageID: id}, nil
+	return driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: turn, MessageID: id}, nil
 }

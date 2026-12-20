@@ -1,0 +1,28 @@
+场景.检查点	位置	直连	controller	分类	补齐项或说明
+Stream.append	patch.meta.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+Stream.append	patch.meta.nativeDelete	—	true	表现形式差异	原生删除提示与路径呈现方式绑定，不代表当前可执行删除
+Fork.session.fork	reply.result.file	"@forkFile"	""	表现形式差异	子会话打开目标：直连公开文件别名，controller 不暴露次实例路径；两路均核原生子文件和冷开身份
+Fork.session.fork	reply.result.parentFile	"@file"	""	表现形式差异	父会话定位：直连返回文件别名，controller 由父逻辑 ID 定位；两路均核原生头和首次打开的父子关系
+Fork.session.fork	reply.result.logicalId	—	"@forkLogical"	表现形式差异	子会话打开目标：controller 返回逻辑 ID，直连用文件别名打开后也可由逻辑 ID 重开同一子会话
+Fork.session.fork	reply.result.parentLogicalId	—	"@logical"	表现形式差异	controller 应答直接带父逻辑 ID，直连首次打开子会话时也能核到同一父逻辑 ID
+History.session.history	reply.result.items[0].id	"live-1/0"	"e0/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+History.session.subscribe	reply.result.items[1].id	"live-3/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+History.session.subscribe	reply.result.items[2].id	"live-4/0"	"pi:display:2:live-2/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标
+Abort.abort-settled,Compact.before,Compact.compressed,Compact.compressing,Dialogs.dialogs-settled,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.queues-settled,Reopen.before,Reopen.closed,Speed.fast,Stream.persisted-tool-results,Workers.worker-task-recorded	view.items[0].id	"live-1/0"	"e0/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Stream.persisted-tool-results	view.items[1].id	"live-2/0"	"e1/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Reopen.after	view.items[2].id	"live-1/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Stream.persisted-tool-results	view.items[2].id	"live-2/1"	"e1/1"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Compact.compressed,History.newer	view.items[2].id	"live-3/0"	"e2/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Workers.worker-task-recorded	view.items[2].id	"live-3/0"	"e3/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+Compact.compressed,Compact.compressing,History.newer	view.items[3].id	"live-4/0"	"pi:display:2:live-2/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标
+Stream.persisted-tool-results	view.items[5].id	"live-3/0"	"e4/0"	表现形式差异	相同持久化内容使用实时别名或原生条目编号，分页与引用按各自编号验证
+History.session.subscribe	reply.result.meta.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+Abort.session.new,Commands.session.new,Compact.session.new,Dialogs.session.new,Failure.session.new,Fork.session.new,History.session.new,Idle.session.new,Model.session.new,NewSend.session.new,Queues.session.new,Reopen.session.new,Reopen.session.open,Speed.session.new,Stream.session.new,Workers.session.new	reply.result.session.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+Idle.sessions.live	reply.sessions[0].file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+NewSend.draft	snapshot.meta.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+Abort.abort-settled,Abort.before-abort,Compact.before,Compact.compressed,Compact.compressing,Dialogs.approval-pending,Dialogs.confirm-removed,Dialogs.dialogs-settled,Dialogs.input-pending,Dialogs.input-removed,Failure.failure-reported,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.approval-removed,Queues.native-dequeue,Queues.queues-settled,Queues.queues-submitted,Reopen.after,Reopen.before,Reopen.closed,Reopen.reopened,Speed.fast,Stream.execution-update,Stream.first-delta,Stream.live-success-and-failure,Stream.persisted-tool-results,Stream.second-delta,Stream.thinking,Stream.unclosed-write-arguments,Workers.nested-read-under-worker,Workers.worker-task-recorded	view.meta.file	"@file"	""	表现形式差异	原生路径或空路径配合逻辑身份；不是文件访问权限
+History.session.subscribe	reply.result.meta.nativeDelete	—	true	表现形式差异	原生删除提示与路径呈现方式绑定，不代表当前可执行删除
+Reopen.session.open	reply.result.session.nativeDelete	—	true	表现形式差异	原生删除提示与路径呈现方式绑定，不代表当前可执行删除
+Idle.sessions.live	reply.sessions[0].nativeDelete	—	true	表现形式差异	原生删除提示与路径呈现方式绑定，不代表当前可执行删除
+Abort.abort-settled,Abort.before-abort,Compact.before,Compact.compressed,Compact.compressing,Dialogs.approval-pending,Dialogs.confirm-removed,Dialogs.dialogs-settled,Dialogs.input-pending,Dialogs.input-removed,Failure.failure-reported,Failure.failure-settled,Fork.fork,History.newer,History.older,Idle.active,Model.switch,NewSend.first,Queues.approval-removed,Queues.native-dequeue,Queues.queues-settled,Queues.queues-submitted,Reopen.after,Reopen.before,Reopen.closed,Reopen.reopened,Speed.fast,Stream.execution-update,Stream.first-delta,Stream.live-success-and-failure,Stream.persisted-tool-results,Stream.second-delta,Stream.thinking,Stream.unclosed-write-arguments,Workers.nested-read-under-worker,Workers.worker-task-recorded	view.meta.nativeDelete	—	true	表现形式差异	原生删除提示与路径呈现方式绑定，不代表当前可执行删除
+Compact.compressing	view.items[2].id	"live-3/0"	"pi:display:2:live-1/0"	表现形式差异	同一写者再次分配实时块时用展示轮次消歧；双方各自保持块身份，不改原生游标

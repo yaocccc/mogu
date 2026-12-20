@@ -74,9 +74,9 @@ func SelectedMutationIdentity(path string, info os.FileInfo) MutationIdentity {
 	return MutationIdentity{path: path, info: info}
 }
 
-// Matches reports whether info describes the captured file (same inode).
+// Matches allows the original inode to grow, but not to shrink.
 func (m MutationIdentity) Matches(info os.FileInfo) bool {
-	return m.info != nil && info != nil && os.SameFile(m.info, info)
+	return m.info != nil && info != nil && os.SameFile(m.info, info) && info.Size() >= m.info.Size()
 }
 
 // InspectSelectedMutationFile is InspectMutationFile bound to the identity
@@ -91,7 +91,7 @@ func InspectSelectedMutationFile(path, expectedID string, selected MutationIdent
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(selected.info, file.info) || file.info.Size() < selected.info.Size() {
+	if !selected.Matches(file.info) {
 		return nil, errors.New("selected session file was replaced; select it again")
 	}
 	return file, nil

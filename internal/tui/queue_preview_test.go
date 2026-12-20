@@ -60,6 +60,7 @@ func dequeueKey(m *Model) tea.KeyPressMsg {
 func TestDequeueWhileReadingHistory(t *testing.T) {
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Meta.Actions.Dequeue = true
 	tb.snapshot.Items[0].Text = strings.Repeat("history\n\n", 80)
 	tb.dirty, tb.follow = true, true
 	tb.snapshot.Meta.FollowUp = []string{"queued for editing"}

@@ -256,7 +256,7 @@ func (s *Server) piMutationTarget(ctx context.Context, file, expected string) (p
 	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryPiPath(ms[0]) != file {
 		return piMutationTarget{}, logicalUnavailable("unverified_identity")
 	}
-	if err := s.index.CheckPiMutation(ctx, row.ID, member.Key); err != nil {
+	if s.mutationWriterBlocked(member) || s.index.CheckPiMutation(ctx, row.ID, member.Key) != nil {
 		return piMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
 	}
 	return piMutationTarget{id: row.ID, key: member.Key}, nil
@@ -287,14 +287,13 @@ func nativeSessionName(name string) (string, error) {
 	return name, nil
 }
 
-// Actor-local vetoes in addition to the catalog and identity checks. The explicit
-// file-only force option can stop an active Pi run, never bypass routed debt.
-func (h *handle) scopedMutationBusy(forceFile bool) bool {
+// Actor-local vetoes in addition to the catalog and identity checks.
+func (h *handle) scopedMutationBusy() bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
 		h.client != nil && h.phase != proto.PhaseLive || r.writer != nil || r.transition.Load() ||
 		r.bindingClosing() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
-		!forceFile && h.busy()
+		h.busy()
 }
 
 // Decode once for both the logical and file paths. Only the dispatcher
@@ -345,7 +344,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
 		s.disk.Unlock()
 		if e == nil {
-			e = s.mutateLogicalPi(p.ctx, row, m, v.rename, v.Name)
+			e = s.mutateLogicalPi(p.ctx, row, m, v.rename, v.Name, &identity)
 		}
 		p.reply(id, nil, e)
 		return
@@ -367,7 +366,6 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity session.MutationIdentity, target piMutationTarget) {
 	reply := func(e error) { p.reply(id, nil, e) }
 	selected, err := h.selectedIdentity(identity)
-	force := !v.rename && v.LogicalID == "" && v.Force
 	busy := func() error { return problem(proto.CodeBusy, "writer busy") }
 	switch {
 	case err != nil:
@@ -376,7 +374,7 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 	case target.id != "" && (h.state.ID != target.key.ID || h.logicalID != "" && h.logicalID != target.id):
 		reply(logicalUnavailable("unverified_identity"))
 		return
-	case h.scopedMutationBusy(force):
+	case h.scopedMutationBusy():
 		reply(busy())
 		return
 	}
@@ -394,9 +392,18 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 			reply(err)
 			return
 		}
-		if checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy(force)) {
+		if checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy()) {
 			reply(busy())
 			return
+		}
+		// The activity probe ran off actor. Recheck the exact file before
+		// sending a rename or stopping the writer, not only after its exit.
+		if checkIdle {
+			selected, err = h.selectedIdentity(selected)
+			if err != nil {
+				reply(err)
+				return
+			}
 		}
 		if liveRename {
 			if err = h.s.verifyMutationTarget(v.File, target); err != nil {
@@ -450,7 +457,16 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 		})
 	}
 	if checkIdle {
-		h.mayClose(force, commit)
+		// Use the same admission fence and identity-checked idle proof as
+		// logical mutations. The continuation runs on this actor.
+		h.routes.nativeMutationPending = true
+		h.mayClose(false, func(err error) {
+			h.routes.nativeMutationPending = false
+			commit(err)
+			if !h.retired {
+				h.publish()
+			}
+		})
 	} else {
 		commit(nil)
 	}
@@ -469,6 +485,7 @@ func (h *handle) selectedIdentity(current session.MutationIdentity) (session.Mut
 	if !current.Matches(st) || !os.SameFile(st, h.selected) || st.Size() < h.selected.Size() {
 		return session.MutationIdentity{}, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it")
 	}
+	h.selected = st
 	return session.SelectedMutationIdentity(h.file, st), nil
 }
 

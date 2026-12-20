@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { browserFixture, installPlugins, send, Wire } from './helpers.mjs'
 
 const site = browserFixture()
@@ -208,7 +210,18 @@ test('updatePlan renders the session plan in the transcript and Summary', { time
   await wire.connect()
   t.after(() => wire.close())
   await installPlugins(['updatePlan'])
-  await send(page, '/mogu-plan')
+  // Finished-first cards stay folded. Observe the live list before allowing
+  // the fixture to finish, even when mogud batches adjacent native events.
+  const hold = join(process.env.MOGU_TEST_DIR, 'hold-plan-result')
+  await writeFile(hold, '', { flag: 'wx' })
+  try {
+    await send(page, '/mogu-plan')
+    const running = transcript.locator('[data-tool="update_plan"][data-status="running"]')
+    await running.getByText('Read the fixture files', { exact: true }).waitFor()
+    assert.equal(await running.locator('[data-display-marker]').count(), 3)
+  } finally {
+    await unlink(hold)
+  }
   await transcript.getByText('Plan ready', { exact: true }).waitFor()
   await trigger.click()
   const heading = panel.getByRole('heading', { name: /^PLAN\s*1\/3$/ })

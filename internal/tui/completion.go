@@ -167,7 +167,13 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 			found = append(found, scored{compItem{insert: "/" + name + " ", label: "/" + name, detail: detail}, s})
 		}
 	}
+	a := t.actions()
 	for _, c := range m.builtinCommands() {
+		c, ok := c.listing(a)
+		if !ok {
+			seen[c.name] = true // a native name cannot override a reserved command
+			continue
+		}
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	prefixed := strings.HasPrefix(query, pluginPrefix)
@@ -203,17 +209,14 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 	return out
 }
 
-// loadCommands fetches session.commands once per live session. It never
-// starts Pi for a cold session: the daemon would treat it as a write.
+// loadCommands fetches once per advertised owner, never to discover support.
 func (m *Model) loadCommands(t *tab) tea.Cmd {
-	if t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().SelectedRoute != t.meta().ActiveRoute {
-		return nil
-	}
-	if t.session == "" || t != m.cur || !t.ready || t.commandsLoaded || t.commandsLoading || t.meta().Phase != proto.PhaseLive {
+	if t != m.cur || m.conn == nil || !t.actions().Commands || t.commandsLoaded || t.commandsLoading {
 		return nil
 	}
 	t.commandsLoading = true
-	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
+	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id, version: t.owner.commands},
+		proto.SessionRef{Session: t.session, Target: t.actionTarget()})
 }
 
 func (m *Model) queryFiles(q fileQuery) tea.Cmd {
@@ -291,6 +294,9 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		// Enter on an already complete command submits it. Let slash handle
 		// an ambiguous or unloaded name instead of picking a fuzzy match.
 		if match("tui.input.submit") && c.kind == '/' {
+			if (c.query == "fork" || c.query == "compact") && t.editor.Value() == "/"+c.query {
+				return nil, false // never substitute a fuzzy match for a disabled action
+			}
 			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && t.editor.Value() == "/"+c.query {
 				return nil, false
 			}

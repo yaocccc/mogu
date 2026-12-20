@@ -68,6 +68,14 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	// Once loaded, the live catalog takes precedence over an older preview.
 	draft.footer.modelsFor, draft.footer.models.Routes = draft.session, []proto.ModelRoute{other}
 	require.That(t, m.submitSpeed(draft, "r", "next") == "", "route missing from live catalog")
+	// A route becoming shared must not inherit a saved per-turn override.
+	shared := fast
+	shared.SharedSpeed = true
+	draft.snapshot.Meta.SelectedRoute = shared.RouteID
+	draft.footer.models.Routes = []proto.ModelRoute{shared}
+	require.That(t, m.submitStep(draft, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "native preference on shared route")
+	m.setNativeSpeed(draft, "auto")
+	require.That(t, m.preferredSpeed(fast) == "fast", "shared route erased native preference")
 	// Other instance and a model without tiers are unaffected.
 	require.That(t, m.submitStep(x, "o", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "other instance")
 	require.That(t, m.submitStep(x, "p", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "no speed tier")

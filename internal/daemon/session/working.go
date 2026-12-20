@@ -28,11 +28,11 @@ type workingPart struct {
 	text, thinking, arguments, name int
 }
 type workingMessage struct {
-	Role      string
-	ID        string
-	Timestamp json.RawMessage
-	Content   json.RawMessage
-	Usage     *struct{ Input, Output, CacheRead, CacheWrite float64 }
+	Role, ID         string
+	ParentToolCallID string
+	Timestamp        json.RawMessage
+	Content          json.RawMessage
+	Usage            *struct{ Input, Output, CacheRead, CacheWrite float64 }
 }
 
 // WorkingUsageObserver accounts for optional tool results in the current run.
@@ -253,7 +253,7 @@ func (w *WorkingState) finish(m workingMessage) {
 func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 	// Invalid transcript-only fields cannot suppress a valid usage event.
 	var v struct {
-		Type, ToolCallID                          string
+		Type, ToolCallID, ParentToolCallID        string
 		ToolName                                  json.RawMessage
 		TurnIndex, Message, PartialResult, Result json.RawMessage
 		AssistantMessageEvent                     struct {
@@ -267,12 +267,18 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 	}
 	e := event{TurnIndex: v.TurnIndex, Message: v.Message, PartialResult: v.PartialResult}
 	e.Type, e.ToolCallID, e.Result = v.Type, v.ToolCallID, v.Result
+	e.ParentToolCallID = v.ParentToolCallID
 	if len(v.ToolName) != 0 {
 		_ = json.Unmarshal(v.ToolName, &e.ToolName)
 	}
 	u := v.AssistantMessageEvent
 	e.AssistantMessageEvent = assistantUpdate{Type: u.Type, Delta: u.Delta, Content: u.Content, ContentIndex: u.ContentIndex, Message: u.Message, Error: u.Error, ToolCall: u.ToolCall}
 	w.apply(e, now)
+}
+
+// KnowsToolCall reports whether this run can attribute an unnamed result.
+func (w *WorkingState) KnowsToolCall(id string) bool {
+	return w.Active && w.toolName(id, "") != ""
 }
 
 // Keep names through tool_execution_end: the corresponding toolResult can
@@ -383,7 +389,16 @@ func (w *WorkingState) apply(event event, now time.Time) {
 		w.Live = workingUsage{}
 		w.WaitingTurn = true
 	case "message_start", "message_end", "message_update":
-		if m, ok := workingDecode(event.Message); ok {
+		// Tool observers above may attribute nested results. Only parent
+		// messages and deltas contribute to the main turn.
+		if event.ParentToolCallID != "" {
+			return
+		}
+		m, ok := workingDecode(event.Message)
+		if m.ParentToolCallID != "" {
+			return
+		}
+		if ok {
 			if event.Type == "message_end" {
 				w.finish(m)
 			} else {
@@ -396,7 +411,7 @@ func (w *WorkingState) apply(event event, now time.Time) {
 		}
 		u := event.AssistantMessageEvent
 		if data, final := u.final(); final {
-			if m, ok := workingDecode(data); ok {
+			if m, ok := workingDecode(data); ok && m.ParentToolCallID == "" {
 				w.finish(m)
 			}
 			return

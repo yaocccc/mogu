@@ -1,0 +1,59 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestControllerPiDisplayACK(t *testing.T) {
+	for _, result := range []string{"failed", "accepted"} {
+		t.Run(result, func(t *testing.T) {
+			e, m := controllerPi(t)
+			h, v := m.Session, m.SelectionVersion
+			observer := recoveryPeer(t, e.fixture)
+			// Name updates cross the same event FIFO but do not require a turn ACK.
+			noDraft := func(marker string) {
+				t.Helper()
+				s := observer.until(h, 2*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == marker })
+				for _, item := range s.Items {
+					require.That(t, item.Role != "assistant", marker, item.Text)
+				}
+			}
+			id := e.w.send(proto.MethodSessionSubmit, localInput(m, e.pi, "early", "/controller-before-ack"))
+			noDraft("draft sent")
+			ref := e.piControlRef(t)
+			var op proto.OperationStatus
+			if result == "failed" {
+				e.control(t, ref, `{"type":"fixture_prompt_response","success":false,"error":"fixture rejected"}`)
+			} else {
+				e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
+			}
+			err := e.w.wait(id, &op)
+			require.That(t, err == nil && op.State == result, err, op)
+			if result == "accepted" {
+				observer.until(h, 2*time.Second, parityText("draft"))
+				e.activePiMeta(h)
+				steer := localInput(m, e.pi, "steer", "/reject-steer")
+				steer.Intent = "steer"
+				require.That(t, e.local(steer).State == "failed", "steer not rejected")
+				e.control(t, ref, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" continued"}}`)
+				observer.until(h, 2*time.Second, parityText("draft continued"))
+				return
+			}
+
+			e.submit(h, e.pi, "next", "/controller-late-start", v, "accepted")
+			e.control(t, ref,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" late text"}}`,
+				`{"type":"session_info_changed","name":"late sent"}`)
+			noDraft("late sent")
+			e.control(t, ref, `{"type":"agent_start"}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"fresh reply"}}`)
+			observer.until(h, 2*time.Second, parityText("fresh reply"))
+		})
+	}
+}

@@ -312,20 +312,24 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	a.events = nil
 	ask := submitParams(i, "/ask")
 	promptID := a.send(proto.MethodSessionSubmit, ask)
-	for !strings.Contains(stringify(a.events), "fixture-dialog") {
-		a.read()
+	var pending proto.Dialog
+	for pending.ID == "" {
+		patch := readWireEvent[proto.Patch](a, proto.EventSessionPatch)
+		if patch.Meta != nil && len(patch.Meta.Dialogs) > 0 {
+			pending = patch.Meta.Dialogs[0]
+		}
 	}
 	wb := b.snapshot(i.Session)
 	require.That(t, wb.Meta.Status == proto.StatusWaiting && len(wb.Meta.Dialogs) == 1, wb.Meta)
 	a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 	yes := true
-	answer := proto.DialogResponse{Session: i.Session, Dialog: "fixture-dialog", BindingEpoch: &wb.Meta.Dialogs[0].BindingEpoch, Confirmed: &yes}
+	require.That(t, pending.ID != "fixture-dialog" && pending.ID == wb.Meta.Dialogs[0].ID, pending)
+	answer := proto.DialogResponse{Session: i.Session, Dialog: pending.ID, BindingEpoch: &pending.BindingEpoch, Confirmed: &yes}
 	a.call(proto.MethodSessionDialog, answer, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionDialog, answer)
 	var op proto.OperationStatus
 	a.mustWait(promptID, &op)
-	require.That(t, op.OperationID == ask.OperationID, op)
-	a.waitPiTurn(op)
+	require.That(t, op.OperationID == ask.OperationID && op.State == "completed", op)
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
 	a.events = nil
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
@@ -490,17 +494,17 @@ func TestExpiredDialog(t *testing.T) {
 	i := a.create()
 	a.snapshot(i.Session)
 	f.control(t, i, `{"type":"extension_ui_request","id":"timed","method":"input","timeout":60}`)
-	saw := false
+	var token string
 	for {
 		p := readWireEvent[proto.Patch](a, proto.EventSessionPatch)
 		if p.Meta == nil {
 			continue
 		}
 		if len(p.Meta.Dialogs) > 0 {
-			saw = true
-		} else if saw {
+			token = p.Meta.Dialogs[0].ID
+		} else if token != "" {
 			break
 		}
 	}
-	a.fails(proto.CodeNotFound, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "timed", Cancelled: true})
+	a.fails(proto.CodeNotFound, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: token, Cancelled: true})
 }

@@ -115,7 +115,7 @@ func TestControllerPiSettlement(t *testing.T) {
 func (e edgeFixture) activePiMeta(h string) proto.SessionMeta {
 	e.w.t.Helper()
 	m := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Intents) > 0 }).Meta
-	require.That(e.w.t, slices.Equal(m.Intents, []string{"next", "steer"}), m.Intents)
+	require.That(e.w.t, slices.Equal(m.Intents, []string{"next", "steer", "followUp"}), m.Intents)
 	return m
 }
 
@@ -135,6 +135,10 @@ func TestControllerPiSteerPendingIdle(t *testing.T) {
 	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "late", Intent: "steer", Text: "too late"}
 	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
 	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "active_route_mismatch", er)
+	in.OperationID, in.Intent = "next", "followUp"
+	er = e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
+	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "active_route_mismatch", er)
+	// The rejected followUp must not reserve the next operation ID.
 	_, inputs := e.piCalls(t)
 	require.That(t, slices.Equal(inputs, []string{"/controller-hold"}) && e.op("run").State == "accepted", inputs)
 	e.submit(h, e.pi, "next", "queued", v, "queued")
@@ -149,13 +153,9 @@ func TestControllerPiAbortQueue(t *testing.T) {
 	h, v := m.Session, m.SelectionVersion
 	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
 	meta := e.activePiMeta(h)
-	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "later", Intent: "followUp", Text: "unrecoverable"}
-	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
-	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "unsupported_intent", er)
-	in.OperationID, in.Intent, in.Text = "steer", "steer", "steer once"
+	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "steer", Intent: "steer", Text: "steer once"}
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
 	require.That(t, op.State == "accepted", op)
-	// A rejected followUp must not even reserve its operation ID.
 	e.submit(h, e.pi, "later", "after", v, "queued")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "run"}, nil)
 	e.await(t, "run", "failed")

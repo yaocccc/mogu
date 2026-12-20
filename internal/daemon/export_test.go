@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -29,6 +30,20 @@ func (s *Server) ContextStatsIdle(id string) bool {
 		return false
 	}
 	idle, ok := askActor(s.ctx, h, func() bool { return h.ctxStats.client == nil && !h.ctxStats.pending })
+	return ok && idle
+}
+
+// SessionRefreshIdle observes settlement without triggering another read.
+// Live rows can already have the final count before verified history takes over.
+func (s *Server) SessionRefreshIdle(id string) bool {
+	h := s.lookupHandle(id)
+	if h == nil {
+		return false
+	}
+	idle, ok := askActor(s.ctx, h, func() bool {
+		return h.refreshing == 0 && !h.refreshAgain && h.ctxStats.client == nil && !h.ctxStats.pending &&
+			!h.routes.reading && h.piRoutePending == 0
+	})
 	return ok && idle
 }
 
@@ -83,9 +98,9 @@ func SetSubsessionTranscriptTimeout(d time.Duration) (restore func()) {
 
 // SetFastTimeout shortens Codex mode calls (outcome-unknown tests).
 func SetFastTimeout(d time.Duration) (restore func()) {
-	old := fastTimeout
-	fastTimeout = d
-	return func() { fastTimeout = old }
+	old := pi.SpeedTimeout
+	pi.SpeedTimeout = d
+	return func() { pi.SpeedTimeout = old }
 }
 
 // ProjectsTemp reports the temporary project list directory ("" when none).

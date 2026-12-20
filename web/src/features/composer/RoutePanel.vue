@@ -103,7 +103,7 @@ function key(e: KeyboardEvent) {
     pick: (i, close) => void pick(rows.value[i], '', close),
     step: (row, d) => {
       if (row === 'thinking') level(cycle(levels.value, props.thinking, d))
-      else if (props.fast && !busy.value) void (props.fast.chooseNative ?? chooseFast)(cycle(props.fast.levels, props.fast.value, d))
+      else if (props.fast && !busy.value) void chooseFast(props.fast, cycle(props.fast.levels, props.fast.value, d))
     },
     close: () => emit('close'),
   }, e.target === root.value)

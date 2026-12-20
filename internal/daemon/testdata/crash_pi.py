@@ -48,6 +48,10 @@ class ReceiptWriter:
     def write(self, text):
         if text.startswith('{'):
             e = json.loads(text)
+            if e.get('type') == 'agent_start':
+                # fake_rpc has persisted the first user entry, but mogud has
+                # received neither a stream event nor the prompt receipt.
+                barrier('first_saved_before_events')
             if e.get('command') == 'prompt' and e.get('success') and e.get('type') == 'response':
                 # Simulated non-idempotent tool effect in the native process;
                 # happens after the saved user/assistant entries, before ACK.

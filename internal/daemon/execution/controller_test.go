@@ -67,7 +67,7 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	_, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2})
 	require.That(t, errors.Is(err, driver.ErrBusy), err)
 	receipt, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "hello"})
-	require.That(t, err == nil && receipt.State == driver.Accepted, receipt, err)
+	require.That(t, err == nil && receipt.State == driver.Accepted && receipt.Disposition == driver.Started, receipt, err)
 	require.NoError(t, s.Stop(t.Context()))
 	for idx, k := range []driver.EventKind{driver.IdentityReady, driver.TurnStarted, driver.TurnEnded} {
 		e, ok := <-s.Events()
@@ -145,10 +145,10 @@ func TestCompactRequiresNativeCapability(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	s := open(t, &c, registry(t, f), 1)
-	err := s.Compact(t.Context())
+	err := s.Compact(t.Context(), "")
 	require.That(t, errors.Is(err, driver.ErrUnavailable) && f.Counts().NativeSends == 0, err)
 	require.NoError(t, s.Close())
-	require.That(t, errors.Is(s.Compact(t.Context()), driver.ErrClosed), "stale compact")
+	require.That(t, errors.Is(s.Compact(t.Context(), ""), driver.ErrClosed), "stale compact")
 }
 
 func TestMultiBackendControllerUnknownDelivery(t *testing.T) {

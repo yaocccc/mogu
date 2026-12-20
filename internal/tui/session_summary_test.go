@@ -108,7 +108,7 @@ func TestSessionSummaryRoutes(t *testing.T) {
 func TestSessionSummaryNative(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "summary", Description: "native"}}}, nil))
-	focusLive(t, m, d, "live")
+	focusCommands(t, m, d, "live")
 	typeText(t, m, "/summary")
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "registered"), nil))
@@ -202,7 +202,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 func TestSessionSummaryReload(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
-	focusLive(t, m, d, "live")
+	focusCommands(t, m, d, "live")
 	m.setLanguage("en")
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 9 })
 	expectPanelModels(t, d, "live")

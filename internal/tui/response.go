@@ -69,8 +69,18 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return receiveJSON(res, func(v proto.ProjectsResult) tea.Cmd { return m.projectsResponse(r, v) })
 	case proto.MethodDaemonReload:
 		return receiveJSON(res, m.reloaded)
-	case proto.MethodFastGet, proto.MethodFastSet:
-		return updateJSON(res, m.fastReady)
+	case proto.MethodSpeedList:
+		return updateJSON(res, func(states []proto.SpeedState) {
+			for _, state := range states {
+				m.speedReady(state)
+			}
+		})
+	case proto.MethodSpeedSet:
+		return updateJSON(res, func(state proto.SpeedState) {
+			if state.BackendID == r.speedBackend {
+				m.speedReady(state)
+			}
+		})
 	case proto.MethodModelsPreview:
 		return receiveJSON(res, func(v proto.ModelsPreviewResult) tea.Cmd { return m.previewReady(r, v) })
 	case proto.MethodSessionNew:
@@ -83,7 +93,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return m.subscriptionReply(r, t, res)
 	case proto.MethodSessionDequeue:
 		return updateJSON(res, func(v proto.DequeueResult) {
-			if t != nil {
+			if t != nil && len(v.Steering)+len(v.FollowUp) != 0 {
 				t.setDraft(mergeDraft(v, t.editor.Value()))
 			}
 		})
@@ -243,7 +253,11 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	}
 	cmd := tea.Batch(release, m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && t.sending {
-		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version {
+		// The route directory can change during creation. Don't submit the
+		// frozen input with withdrawn image support or a substituted effort.
+		_, level := m.selectedRoute(t)
+		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version ||
+			s.Meta.ReadOnly || level != s.Meta.SelectedThinking || !m.checkRouteSend(t, r.input.images) {
 			t.restoreDraft(r.draft, r.input.images)
 			t.sending, t.echo = false, nil
 			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
@@ -353,11 +367,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			return m.history()
 		}
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("This session cannot be permanently deleted. Archive it and keep its native history?", "无法永久删除此会话，仅归档并保留原生历史？"))
-	case r.method == proto.MethodSessionsDelete && r.file != "" && e.Code == proto.CodeBusy && !r.force:
-		tg := target{tabID: r.tab, logicalID: r.logicalID, session: r.session, file: r.file}
-		m.confirm("", m.tr("Session is running", "会话正在运行"), m.tr("Deleting stops the running task first. Force delete?", "删除会先中止正在运行的任务。确定强制删除？"), func(m *Model) tea.Cmd {
-			return m.remove(tg, true)
-		})
+	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeBusy:
+		return m.warn(m.tr("Session busy. Wait for it to finish or stop it separately, then retry deletion.", "会话忙碌。请等待任务完成或单独停止会话，再重试删除。"))
 	case r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe:
 		// Settled above; the history widgets say "unavailable".
 	case r.method == proto.MethodFSGit:
@@ -375,8 +386,11 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		if lost {
 			return m.lost(t)
 		}
-	case r.method == proto.MethodFastGet || r.method == proto.MethodFastSet:
-		m.fastFailed(r, e)
+	case r.method == proto.MethodSpeedList:
+		// Background discovery must not erase a concurrent speed.changed.
+		return nil
+	case r.method == proto.MethodSpeedSet:
+		m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 	case r.method == proto.MethodModelsPreview:
 		if r.action == "" && r.step == 0 {
 			r.step++ // Retry only the background directory read, never the send.

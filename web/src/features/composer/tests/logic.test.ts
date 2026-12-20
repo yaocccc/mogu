@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
 import { queued } from '../queue'
 import { mergeDraft } from '@/stores/sessions'
-import { codexFastLevels, fastRow, fastSuffix, isOnline, sortLevels } from '../models'
+import { fastRow, fastSuffix, isOnline, sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
@@ -113,12 +113,13 @@ describe('models', () => {
     expect(isOnline({ session: '', phase: 'draft' }, undefined)).toBe(false)
   })
 
-  it('shows Fastmode only for openai-codex with known levels', () => {
-    const daemonFast = { level: 'fast', levels: codexFastLevels }
-    expect(fastRow({ provider: 'test' }, daemonFast)).toBeNull()
-    expect(fastRow({ provider: 'openai-codex' }, null)).toBeNull()
-    expect(fastRow({ provider: 'openai-codex' }, daemonFast)).toEqual({ value: 'fast', levels: codexFastLevels })
-    expect(fastRow({ provider: 'openai-codex' }, { level: 'weird', levels: ['weird'] })).toBeNull()
+  it('shows shared Fastmode only with a grant and a known advertised level', () => {
+    const route = { backendId: 'work', sharedSpeed: true, speeds: ['normal', 'fast'] }
+    expect(fastRow({ ...route, sharedSpeed: false }, 'fast')).toBeNull()
+    expect(fastRow(route, undefined)).toBeNull()
+    expect(fastRow(route, 'fast')).toEqual({ backendId: 'work', value: 'fast', levels: route.speeds })
+    expect(fastRow({ ...route, speeds: ['weird'] }, 'weird')).toBeNull()
+    expect(fastRow(route, 'ultrafast')).toBeNull()
     expect(['normal', 'fast', 'ultrafast', 'x'].map(fastSuffix)).toEqual(['', 'x2.5', 'x8', ''])
   })
 })

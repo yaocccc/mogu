@@ -79,7 +79,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 				return err
 			}
 			removed = true
-			if err := commit(func() error {
+			if err := commit.record(func() error {
 				return s.index.RecordMemberDeletion(s.ctx, row.ID, m.Key, 1)
 			}); err != nil {
 				return driver.ErrDeliveryUnknown

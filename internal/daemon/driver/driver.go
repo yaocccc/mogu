@@ -20,6 +20,7 @@ var (
 	// native write. Preserve the underlying cancellation/transport error too.
 	ErrDeliveryUnknown = errors.New("native delivery unknown")
 	ErrHistory         = errors.New("native history boundary cannot be verified")
+	ErrPreparation     = errors.New("writer preparation failed")
 )
 
 // NativeKey identifies storage, not a configured instance or a display name.
@@ -29,12 +30,26 @@ type Model struct{ Provider, ID, Name string }
 // RouteModel describes a selectable native model. Absent input capabilities
 // are unknown and cannot authorize sending an image or a thinking override.
 type RouteModel struct {
-	SpeedTiers map[string]string // public level -> native service tier
+	SpeedTiers  map[string]string // public level -> native service tier
+	SharedSpeed bool              // tiers also control this instance's shared preference
 	Model
 	Default  bool // preferred model for new drafts in this instance and cwd
 	Thinking []string
 	Images   bool
 }
+
+// SpeedPreference is optional and scoped to an instance. A revision orders
+// preference changes, not individual writer applications or turn overrides.
+type SpeedPreference interface {
+	State() (level string, revision uint64)
+	Watch(func(level string, revision uint64))
+	Set(context.Context, string) error
+}
+
+type SpeedProvider interface {
+	SpeedPreference() SpeedPreference
+}
+
 type RouteCatalog interface {
 	RouteModels(context.Context, string) ([]RouteModel, error)
 }
@@ -80,17 +95,45 @@ type Driver interface {
 	Open(context.Context, OpenRequest) (Binding, error)
 }
 
+// DraftStore authenticates a new draft against its creation response and
+// canonical working directory. Discovery alone cannot authorize either call.
+type DraftStore interface {
+	// InspectDraft verifies disk identity; only a stopped writer can
+	// use the storage tip to decide publication.
+	InspectDraft(context.Context, NativeKey, string) (Metadata, bool, error)
+	// A live writer must independently prove its selected native leaf.
+	InspectDraftLeaf(context.Context, NativeKey, string, string) (Metadata, bool, error)
+	// FenceDraft prevents later storage proofs after an unconfirmed writer
+	// exit, including after the client handle has been reclaimed.
+	FenceDraft(NativeKey)
+	// DiscardEmptyDraft requires a confirmed writer shutdown and no pending delivery.
+	DiscardEmptyDraft(context.Context, NativeKey, string) error
+}
+
 type OpenRequest struct {
 	CWD    string
 	Resume *NativeKey
 	// CreatePath is a trusted, adapter-reserved relative locator, never a client path.
 	CreatePath string
-	Epoch      uint64
+	// RecordLease optionally records the selected storage identity before
+	// launching a fresh writer at CreatePath. An error aborts the open.
+	RecordLease func(tag string) error
+	Epoch       uint64
 	// Only a new, directly requested session may generate a title. HasAlias
 	// is safe to poll while generating; a manual rename supersedes the job.
 	AutoTitle bool
 	HasAlias  func() bool
+	// NewToolUsage optionally creates an in-process observer per run.
+	NewToolUsage func() ToolUsageObserver
+	SharedSpeed  bool // enabled by the controller only for a declared preference
 }
+
+// ToolUsageObserver consumes named tool details, not native event envelopes.
+type ToolUsageObserver interface {
+	ApplyToolDetails(name, callID string, details json.RawMessage)
+	Totals() (input, output float64)
+}
+
 type Source struct {
 	Key   NativeKey
 	Epoch uint64
@@ -100,6 +143,9 @@ type Input struct {
 	Speed                                                string
 	OperationID, Text, Model, Provider, Thinking, Intent string
 	Images                                               []Image
+	// Optional witness after the adapter verifies the requested model and
+	// actual effort on the current binding, before writing the prompt.
+	ConfirmSettings func(ctx context.Context, thinking string) error
 }
 
 // Delivery is the strength of the adapter's evidence, not an instruction to
@@ -114,8 +160,19 @@ const (
 	Accepted
 )
 
+// Disposition describes what the backend did with an accepted input.
+// A native queue is distinct from the daemon's pending operations.
+type Disposition string
+
+const (
+	Started Disposition = "started" // belongs to a new or running turn
+	Queued  Disposition = "queued"  // admitted to a native input queue
+	Handled Disposition = "handled" // completed without a turn
+)
+
 type Receipt struct {
 	State             Delivery
+	Disposition       Disposition
 	TurnID, MessageID string
 	AckID             string // correlated native acknowledgement when a backend has no turn ID
 }
@@ -131,6 +188,7 @@ const (
 	UserUpdated       EventKind = "userUpdated"
 	MessageUpdated    EventKind = "messageUpdated"
 	ToolUpdated       EventKind = "toolUpdated"
+	StateUpdated      EventKind = "stateUpdated" // State carries display state changes
 	ApprovalRequested EventKind = "approvalRequested"
 	ApprovalEnded     EventKind = "approvalEnded"
 	StatsUpdated      EventKind = "statsUpdated"
@@ -169,6 +227,11 @@ type Event struct {
 	HistoryFingerprint   string      // optional verified prefix for HistoryStable
 	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
 	Display              *DisplayUpdate
+	Report               *ToolReport // live evidence, not a display-derived grant
+	// Live and State are display snapshots, never delivery receipts or
+	// evidence of native acceptance. Nil leaves the snapshot unchanged.
+	Live  *LiveFrame
+	State *StateUpdate
 }
 
 // WriteBarrier is an optional Binding capability. SendWritten closes a non-nil

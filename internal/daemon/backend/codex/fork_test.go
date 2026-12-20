@@ -132,6 +132,32 @@ func TestForkRejectsUnverifiedSource(t *testing.T) {
 	require.That(t, r.count(t, "thread/fork") == 0, "unverified fork dispatched")
 }
 
+func TestForkVerifiesDisplayedPrefixAndCurrentOwner(t *testing.T) {
+	r := setup(t)
+	b := r.open(t, nil)
+	ctx := t.Context()
+	for range 2 {
+		_, err := b.Send(ctx, input("same"))
+		require.NoError(t, err)
+		waitKind(t, b, driver.TurnEnded)
+	}
+	h, err := b.ReadLiveHistory(ctx, "")
+	require.NoError(t, err)
+	req := driver.ForkRequest{Key: b.src.Key, CWD: r.cwd, Entry: h.Records[0].ID,
+		Displayed: driver.Span{Through: h.Through, Fingerprint: "changed"}}
+	checked := 0
+	req.Validate = func(_ context.Context, latest bool) error {
+		checked++
+		require.That(t, !latest, "an earlier completed turn was treated as latest")
+		return driver.ErrHistory
+	}
+	_, err = b.Fork(ctx, req)
+	require.That(t, errors.Is(err, driver.ErrHistory) && checked == 0 && r.count(t, "thread/fork") == 0, "accepted a different displayed branch", checked, err)
+	req.Displayed.Fingerprint = h.Fingerprint
+	_, err = b.Fork(ctx, req)
+	require.That(t, errors.Is(err, driver.ErrHistory) && checked == 1 && r.count(t, "thread/fork") == 0, "committed after the owner changed", checked, err)
+}
+
 func TestForkNoReplay(t *testing.T) {
 	r := setup(t)
 	b := r.open(t, nil)

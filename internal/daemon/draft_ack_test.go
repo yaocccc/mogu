@@ -1,0 +1,67 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+// Hold the actor job after lookup. Neither a former creator nor an unregistered
+// actor can authorize an acknowledgement from that earlier snapshot.
+func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
+	ctx := t.Context()
+	idx, err := catalog.Open("")
+	require.NoError(t, err)
+	defer idx.Close()
+	intent := catalog.Intent{OperationID: "create", Instance: "local", Kind: "pi", Namespace: t.TempDir(), CWD: t.TempDir(), ReservedPath: "draft.jsonl"}
+	d, err := idx.BeginCreate(ctx, intent)
+	require.NoError(t, err)
+	queued, _, err := idx.RegisterOperation(ctx, catalog.Operation{
+		ID: "later", LogicalID: d.ID, Route: "route", LocalRoute: true, Intent: "next", State: "queued",
+	}, []byte("later"))
+	require.NoError(t, err)
+	require.NoError(t, idx.MarkCreateUnknown(ctx, intent.OperationID))
+	before, err := idx.Operation(ctx, intent.OperationID)
+	require.That(t, err == nil && before.State == "create_unknown", before, err)
+
+	s := &Server{ctx: ctx, index: idx, opening: make(map[string]chan struct{})}
+	first, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	creator := &peer{ctx: first, device: "same"}
+	h := newHandle(s, "", intent.CWD)
+	h.logicalID, h.phase = d.ID, proto.PhaseLive
+	h.creation = &sessionCreation{op: intent.OperationID, creator: creator}
+	h.cacheOperation(before)
+	h.cacheOperation(queued)
+	pending := slices.Clone(h.routes.pending)
+	later := &routeInput{op: queued}
+	h.routes.queue = []*routeInput{later}
+	s.handles = map[string]*handle{h.id: h}
+
+	for _, reason := range []string{"identity_pending", "binding_changed"} {
+		result := make(chan error, 1)
+		go func(p *peer) {
+			_, err := s.acknowledge(p, intent.OperationID)
+			result <- err
+		}(h.creation.creator)
+		job := nextCodexPost(t, h)
+		if reason == "identity_pending" {
+			disconnect()
+			h.adoptDraft(&peer{ctx: ctx, device: creator.device})
+		} else {
+			s.remove(h)
+		}
+		job()
+		var denied *proto.Error
+		err := <-result
+		require.That(t, errors.As(err, &denied) && denied.Code == proto.CodeUnavailable && denied.Reason == reason, reason, err)
+		after, err := idx.Operation(ctx, intent.OperationID)
+		require.That(t, err == nil && after == before && slices.Equal(h.routes.pending, pending), after, err)
+		require.That(t, !h.routes.paused && len(h.routes.queue) == 1 && h.routes.queue[0] == later && later.op == queued, "changed live queue")
+	}
+}

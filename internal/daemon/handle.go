@@ -53,12 +53,14 @@ type handle struct {
 	snapshotShared                            bool
 	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
+	directDialogIDs                           map[string]string // public occurrence token -> native Pi response ID
+	ambiguousDirectIDs                        map[string]string // native ID -> revoked occurrence
 	statuses                                  map[string]string
 	widgets                                   []proto.Widget
 	inflight                                  int
 	retired, pendingRun, checking             bool
-	creation                                  *piCreation // actor-owned; pointer publication/removal under s.mu
-	created                                   bool        // made by session.new: an empty file is discarded, not left behind
+	creation                                  *sessionCreation // actor-owned; pointer publication/removal under s.mu
+	created                                   bool             // made by session.new: an empty file is discarded, not left behind
 	settled                                   uint64
 	notificationGeneration                    uint64 // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time
@@ -89,7 +91,9 @@ type handle struct {
 	git          *view.GitStatus
 	gitAsked     uint64 // requestGit sequence
 	gitSeen      uint64 // sequence of the applied git status
-	fast         handleFast
+	speed        *pi.SpeedWriter
+	speedWake    <-chan struct{}
+	syncingSpeed bool
 	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
 	childReports liveChildReports
 	toolUpdates  map[string]*backgroundTool
@@ -221,10 +225,7 @@ func (h *handle) loop() {
 	defer h.finishStart(problem(proto.CodeShuttingDown, "session closed while Pi was starting"))
 	defer h.dropParked()
 	defer func() {
-		h.fastRelease(problem(proto.CodeShuttingDown, "session closed before the command was sent"), true)
-		h.s.fast.register(h, false)
-	}()
-	defer func() {
+		h.closeSpeed()
 		if h.client != nil {
 			if err := h.client.Close(); err != nil {
 				h.s.mu.Lock()
@@ -262,6 +263,9 @@ func (h *handle) loop() {
 			if !h.takeDelivered() {
 				h.turn-- // a request that waits changes nothing that a pending read was based on
 			}
+		case <-h.speedWake:
+			h.syncSpeed()
+			h.publish()
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
 				h.publish()
@@ -401,8 +405,11 @@ func (h *handle) released(why string) {
 // startup). Only the file this handle created is removed, and only after
 // the writer stops. It reports whether the file is gone.
 func (h *handle) discardEmpty() bool {
-	if !h.created || h.client != nil {
+	if !h.created || h.client != nil || h.creation == nil {
 		return false
+	}
+	if h.creation.store != nil {
+		return h.finishPrivateDraft()
 	}
 	st, err := os.Lstat(h.file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -454,14 +461,14 @@ func (h *handle) emptyRemoved() {
 const emptySessionLimit = 256 << 10
 
 func (h *handle) dialogOrRunActive() bool {
-	return h.runActive() || len(h.routes.dialogs)+len(h.dialogs)+len(h.state.Steering)+len(h.state.FollowUp) > 0
+	return h.runActive() || len(h.ambiguousDirectIDs) > 0 || len(h.routes.dialogs)+len(h.dialogs)+len(h.state.Steering)+len(h.state.FollowUp) > 0
 }
 
 func (h *handle) busy() bool {
-	return h.dialogOrRunActive() || len(h.fast.waiters)+h.inflight > 0
+	return h.dialogOrRunActive() || h.syncingSpeed || h.inflight > 0
 }
 func (h *handle) idleCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && (h.routes.notice == nil || h.routes.piSettlement == nil) && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
+	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && (h.routes.notice == nil || h.routes.piSettlement == nil) && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && (h.speed == nil || !h.speed.Busy()) && !h.checking
 }
 func (h *handle) expire() {
 	now := time.Now()
@@ -472,7 +479,13 @@ func (h *handle) expire() {
 	h.pruneTranscripts(now)
 	h.expireRouteDialogs(now)
 	n := len(h.dialogs)
-	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return d.TimeoutMS > 0 && d.Created+int64(d.TimeoutMS) <= now.UnixMilli() })
+	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool {
+		if d.TimeoutMS <= 0 || d.Created+int64(d.TimeoutMS) > now.UnixMilli() {
+			return false
+		}
+		delete(h.directDialogIDs, d.ID)
+		return true
+	})
 	if n != len(h.dialogs) {
 		h.touch()
 		h.publish()
@@ -573,7 +586,7 @@ func (h *handle) resetLive() {
 	h.piHistoryGap = h.piHistoryGap || h.runActive()
 	h.flushRefreshWaiters(^uint64(0))
 	h.ctxStats.client, h.ctxStats.pending = nil, false
-	h.fastReset(problem(proto.CodeUnknown, "Pi stopped before the command was sent; not sent"))
+	h.closeSpeed()
 	h.batches = nil
 	h.lastWrite = nil
 	h.transcripts = nil // recordings are read through this Pi only
@@ -581,6 +594,8 @@ func (h *handle) resetLive() {
 	h.toolUpdates = nil
 	h.barrierErr = nil
 	h.dialogs = nil
+	h.directDialogIDs = nil
+	h.ambiguousDirectIDs = nil
 	h.statuses = nil
 	h.widgets = nil
 	h.pendingRun = false
@@ -654,6 +669,8 @@ func (h *handle) closePi(x *piExit) {
 	h.phase = proto.PhaseStopping
 	h.batches = nil
 	h.dialogs = nil
+	h.directDialogIDs = nil
+	h.ambiguousDirectIDs = nil
 	h.resetLive()
 	h.publish()
 	h.ops.Go(func() {
@@ -665,8 +682,23 @@ func (h *handle) closePi(x *piExit) {
 func (h *handle) piExited(x *piExit, closeErr error) {
 	h.routes.piClosing, h.routes.piExit = nil, nil
 	h.piExiting.Store(false)
+	// Clearing the client does not confirm writer cleanup. Keep the
+	// original identity fenced even after its actor retires.
+	if closeErr != nil {
+		if c := h.creation; c != nil && !c.handoff {
+			h.routes.cleanupFenced = true
+			if c.store != nil && c.key.ID != "" {
+				c.store.FenceDraft(c.key)
+			}
+		} else if c == nil && h.logicalID != "" && h.s.backends != nil {
+			i, _, _ := h.s.primaryPiInstance()
+			if d, ok := i.Driver.(*pi.Driver); ok {
+				d.FenceFile(h.file, h.state.ID, h.selected)
+			}
+		}
+	}
 	h.client = nil
-	h.refreshClosedFile()
+	h.refreshSelectedFile()
 	h.resetLive()
 	err := closeErr
 	if x.failure != nil {
@@ -832,9 +864,15 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 	})
 	return none, false
 }
-func (h *handle) refreshClosedFile() {
-	// Bind subsequent starts to the same append-only history after Pi flushes.
-	if st, e := os.Lstat(h.file); e == nil && h.selected != nil && os.SameFile(st, h.selected) && st.Size() >= h.selected.Size() {
+func (h *handle) refreshSelectedFile() {
+	// Remember growth, never replacement or truncation, across reads and exit.
+	var st os.FileInfo
+	if h.file != "" && h.selected != nil {
+		st, _ = os.Lstat(h.file)
+	} else if d := h.s.piDeleteOwner(h.coldMember); d != nil {
+		st = d.HistorySelection(h.coldMember.Key)
+	}
+	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
 		h.selected = st
 	}
 }

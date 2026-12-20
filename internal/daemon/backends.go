@@ -138,13 +138,14 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				break
 			}
 			i.Driver = d
-			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Steer: true, FollowUp: true, Images: true}
+			direct := cfg.AgentDir == ""
+			i.Capabilities = pi.Capabilities()
 			if _, err = exec.LookPath(bin); err != nil {
 				i.HealthReason = "Pi executable not available"
 			} else {
 				i.Health = driver.Ready
 			}
-			if cfg.AgentDir == "" {
+			if direct {
 				cfg.AgentDir = root
 				cfg.Pi = bin
 			}
@@ -184,7 +185,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				break
 			}
 			i.Driver, i.Health = d, driver.Ready
-			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true, Approval: true, Compact: true}
+			i.Capabilities = codex.Capabilities()
 		}
 		if autoCodex && (i.Health != driver.Ready || stores[root] != "") {
 			continue

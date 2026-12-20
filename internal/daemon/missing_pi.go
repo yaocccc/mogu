@@ -66,7 +66,7 @@ func (s *Server) deleteMissingPi(ctx context.Context, row catalog.Logical, m cat
 		if conflict {
 			return logicalUnavailable("writer_busy")
 		}
-		if s.blockedRouteWriter(m.Instance, m.Key) {
+		if s.mutationWriterBlocked(m) {
 			return logicalUnavailable("cleanup_pending")
 		}
 		// Probe again under the admission fence, bracketing the probe with
@@ -78,7 +78,7 @@ func (s *Server) deleteMissingPi(ctx context.Context, row catalog.Logical, m cat
 		if after, err := d.DiscoveryFingerprint(ctx); err != nil || after != root {
 			return logicalUnavailable("unverified_identity")
 		}
-		return commit(func() error {
+		return commit.record(func() error {
 			if err := s.index.RecordMissingPiDeletion(ctx, row, m, root, byFile); err != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}

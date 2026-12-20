@@ -55,6 +55,7 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 	c.current, c.epoch = s, req.Epoch
 	c.mu.Unlock()
 
+	req.SharedSpeed = i.Capabilities.SharedSpeed
 	b, err := i.Driver.Open(ctx, req)
 	if b == nil {
 		c.release(s)
@@ -139,6 +140,47 @@ func capability[T any](s *Session) (T, error) {
 	return binding, nil
 }
 
+// Actions intersects the declared ceiling with this exact live binding.
+// Never infer an action from a type assertion alone, or fall back to a cold
+// driver when a live binding lacks the corresponding interface.
+func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.ended {
+		return driver.Capabilities{}
+	}
+	_, fork := s.binding.(driver.Forker)
+	_, compact := s.binding.(driver.Compactor)
+	_, commands := s.binding.(driver.CommandSource)
+	c.Fork = c.Fork && fork
+	c.Compact = c.Compact && compact
+	c.CompactInstructions = c.Compact && c.CompactInstructions
+	c.Commands = c.Commands && commands
+	_, recordings := s.binding.(driver.RecordingReader)
+	c.WorkerTranscript = c.WorkerTranscript && recordings
+	_, dequeue := s.binding.(driver.Dequeuer)
+	c.Dequeue = c.Dequeue && dequeue
+	return c
+}
+
+func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
+	b, err := capability[driver.CommandSource](s)
+	if err != nil {
+		return nil, err
+	}
+	defer s.ops.Done()
+	return b.Commands(ctx)
+}
+
+func (s *Session) ReadRecording(ctx context.Context, req driver.RecordingRequest) (driver.RecordingPage, error) {
+	b, err := capability[driver.RecordingReader](s)
+	if err != nil {
+		return driver.RecordingPage{}, err
+	}
+	defer s.ops.Done()
+	return b.ReadRecording(ctx, req)
+}
+
 func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
 func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
 	p, err := capability[idleEvidence](s)
@@ -206,6 +248,16 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	defer s.ops.Done()
 	return r.Answer(ctx, a)
 }
+
+// InitialState is an immutable display snapshot captured by Open. It never
+// waits for backend I/O and belongs only to this writer generation.
+func (s *Session) InitialState() *driver.StateUpdate {
+	if b, ok := s.binding.(interface{ InitialState() *driver.StateUpdate }); ok {
+		return b.InitialState()
+	}
+	return nil
+}
+
 func (s *Session) Source() driver.Source       { return s.source }
 func (s *Session) Events() <-chan driver.Event { return s.events }
 
@@ -324,6 +376,11 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	}
 	switch r.State {
 	case driver.Accepted:
+		switch r.Disposition {
+		case driver.Started, driver.Queued, driver.Handled:
+			return r, err
+		}
+		return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
 	case driver.Rejected, driver.NotWritten:
 		if err == nil {
 			err = errors.New("input was not accepted")
@@ -337,12 +394,35 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	return r, err
 }
 
+// Dequeue reserves the send slot through the reply. There is no safe
+// interruption point for a withdrawal whose result is still outstanding.
+func (s *Session) Dequeue(ctx context.Context) (driver.QueueSnapshot, error) {
+	var zero driver.QueueSnapshot
+	if _, err := s.begin(ctx, &s.sending, nil); err != nil {
+		return zero, err
+	}
+	defer s.end(&s.sending)
+	d, ok := s.binding.(driver.Dequeuer)
+	if !ok {
+		return zero, driver.ErrUnavailable
+	}
+	q, err := d.Dequeue(ctx)
+	if err != nil {
+		return zero, err
+	}
+	s.mu.Lock()
+	stale := s.closing || s.ended
+	s.mu.Unlock()
+	if stale {
+		return zero, errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)
+	}
+	return q, nil
+}
+
 // Compact reserves the send slot until the native turn ends, not just until
 // its start is acknowledged. A binding with a write barrier remains stoppable.
-func (s *Session) Compact(ctx context.Context) error {
-	barrier, ok := s.binding.(interface {
-		CompactWritten(context.Context, chan<- struct{}) error
-	})
+func (s *Session) Compact(ctx context.Context, instructions string) error {
+	c, ok := s.binding.(driver.Compactor)
 	var written chan struct{}
 	if ok {
 		written = make(chan struct{})
@@ -351,13 +431,10 @@ func (s *Session) Compact(ctx context.Context) error {
 		return err
 	}
 	defer s.end(&s.sending)
-	if ok {
-		return barrier.CompactWritten(ctx, written)
+	if !ok {
+		return driver.ErrUnavailable
 	}
-	if c, ok := s.binding.(interface{ Compact(context.Context) error }); ok {
-		return c.Compact(ctx)
-	}
-	return driver.ErrUnavailable
+	return c.CompactWritten(ctx, instructions, written)
 }
 
 // Stop requests interruption. A successful Stop does not release ownership.
@@ -390,6 +467,12 @@ func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, err
 		target, e := check()
 		if e != nil {
 			return e
+		}
+		// A checked, anonymous target is a synchronous native action,
+		// not a turn that outlives Send. The actor's reservation alone
+		// cannot authorize interruption before admission or after return.
+		if target == (StopTarget{}) && wait == nil {
+			return ErrStaleOperation
 		}
 		if b, ok := s.binding.(interface {
 			StopOperation(context.Context, string, string) error

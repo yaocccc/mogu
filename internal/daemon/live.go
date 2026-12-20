@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"time"
@@ -65,14 +66,27 @@ func (h *handle) ensureLive(then func(error)) {
 	h.failure = ""
 	h.publish()
 	_, err := h.s.sessionPath(h.file, h.state.ID == "")
-	if err == nil {
+	if err != nil {
+		h.failed(err)
+		return
+	}
+	if c := h.creation; c != nil && !c.handoff {
+		if h.selected != nil || h.state.ID != "" {
+			h.failed(logicalUnavailable("unverified_identity"))
+			return
+		}
+		cfg := rpc.Config{Bin: h.s.cfg.Pi, Cwd: h.state.Cwd, AgentDir: h.s.cfg.AgentDir, SessionFile: h.file, Args: h.s.cfg.PiArgs}
+		h.client, h.selected, err = pirpc.StartFresh(h.s.ctx, cfg, pi.SingleLink, func(created os.FileInfo) error {
+			return h.s.index.RecordCreateLease(h.s.ctx, c.op, c.rel, pi.InodeTag(created))
+		})
+	} else {
 		h.client, h.selected, err = pirpc.Start(h.s.cfg.Pi, h.state.Cwd, h.s.cfg.AgentDir, h.file, h.state.ID, h.s.cfg.PiArgs, h.selected)
 	}
 	if err != nil {
 		h.failed(err)
 		return
 	}
-	if c := h.creation; c != nil {
+	if c := h.creation; c != nil && c.handoff {
 		// The runtime created and selected the empty inode, but Pi has
 		// not returned get_state. Also quarantine it under a renamed locator.
 		if h.selected == nil || h.selected.Size() != 0 || !pi.SingleLink(h.selected) {
@@ -86,6 +100,7 @@ func (h *handle) ensureLive(then func(error)) {
 	}
 	h.routes.epoch++ // even an initially unselected Pi writer is a distinct generation
 	h.batches = h.client.EventBatches()
+	h.attachSpeed()
 	h.startQuery(h.client, time.Now().Add(startTimeout), 1, false)
 }
 
@@ -125,9 +140,10 @@ func (h *handle) applyStartSnapshot(fresh session.State, id string, p *session.P
 	h.state.ApplySnapshot(p)
 }
 
-// fastDone: the writer's Codex mode was already prepared by an earlier
+// speedDone: the writer preference was already prepared by an earlier
 // attempt; a persistent save is never repeated because of a stale snapshot.
-func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fastDone bool) {
+func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, speedDone bool) {
+	speed := h.speed
 	rev, file, id, cwd := h.rev, h.file, h.state.ID, h.state.Cwd
 	metadataOnly := h.skipEntries
 	h.ops.Go(func() {
@@ -137,20 +153,16 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 		fresh.SetExtensionProjection(&sessionview.State{})
 		r := querySnapshot(ctx, c, file, id, fresh.SnapshotPreparation(), metadataOnly)
 		var primeErr error
-		var snap fastSnapshot
-		var fast fastResult
+		var speedErr error
 		if r.err == nil {
 			// Register pi-ui's activity barrier before any prompt can start.
 			// Unknown background activity must never become an automatic stop.
 			if _, primeErr = pirpc.BridgeIdle(ctx, c); primeErr != nil && pirpc.BridgeAbsent(primeErr) {
 				primeErr = nil
 			}
-			// Run at the daemon's Codex mode before the first prompt. A missing
-			// capability is no error; a failure leaves the writer usable but
-			// unprepared, and prompts retry the preparation first.
-			if !fastDone {
-				snap = h.s.fast.capture()
-				fast = prepareFast(ctx, h.s.fast, c, snap)
+			// Failed preparation blocks prompts, not read-only commands.
+			if !speedDone && speed != nil {
+				speedErr = speed.Sync(ctx)
 			}
 		}
 		h.post(func() {
@@ -161,16 +173,13 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 				h.failed(r.err)
 				return
 			}
-			if !fastDone {
-				fastDone = true
-				if err := h.fastCommit(c, snap, fast); err != nil {
-					h.notify(err)
-				}
+			if speedErr != nil {
+				h.notify(speedErr)
 			}
 			h.observePiHistoryLimit(r.prepared)
 			stale := rev != h.rev
 			if stale && attempt < startAttempts && time.Now().Before(deadline) {
-				h.startQuery(c, deadline, attempt+1, fastDone)
+				h.startQuery(c, deadline, attempt+1, true)
 				return
 			}
 			h.applyStartSnapshot(fresh, id, r.prepared)
@@ -195,7 +204,7 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 			if stale {
 				h.requestRefresh(nil)
 			}
-			h.fastSync() // the daemon's level may have moved while starting
+			h.syncSpeed() // the preference may have changed during startup
 			h.finishStart(nil)
 		})
 	})
@@ -274,6 +283,10 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 			h.failed(err)
 			return
 		}
+		// An unpublished draft still needs its original zero-length lease.
+		if h.creation == nil {
+			h.refreshSelectedFile()
+		}
 		h.piHistoryGap = r.prepared.HistoryIncomplete()
 		h.publish()
 	default:
@@ -334,7 +347,7 @@ func (h *handle) mayCloseChecked(force bool, then func(error)) {
 		then(logicalUnavailable("binding_closing"))
 	case force:
 		then(nil)
-	case h.busy():
+	case h.busy() || h.speed != nil && h.speed.Busy():
 		then(problem(proto.CodeBusy, "session has pending work"))
 	case h.barrierErr != nil && h.phase == proto.PhaseLive:
 		then(problem(proto.CodeBusy, "background activity unconfirmed: "+h.barrierErr.Error()))
@@ -347,23 +360,48 @@ func (h *handle) mayCloseChecked(force bool, then func(error)) {
 
 func (h *handle) checkPiIdle(then func(error)) {
 	c, epoch := h.client, h.routes.epoch
+	mutation, file, id := h.routes.nativeMutationPending, h.file, h.state.ID
 	h.inflight++ // busy, and never reclaimed, while the check runs
 	h.ops.Go(func() {
-		ok, err := h.confirmIdle(c)
+		var ok bool
+		var err error
+		if mutation {
+			ctx, cancel := context.WithTimeout(h.s.ctx, 10*time.Second)
+			defer cancel()
+			// An activity report alone does not identify the writer it covers.
+			err = pirpc.VerifyIdentity(ctx, c, file, id)
+			if err == nil {
+				ok, err = pirpc.ConfirmIdle(ctx, c)
+			}
+			if ok && err == nil {
+				err = pirpc.VerifyIdentity(ctx, c, file, id)
+			}
+		} else {
+			ok, err = h.confirmIdle(c)
+		}
 		if !h.post(func() {
 			h.inflight--
+			var drift *pirpc.IdentityError
 			switch {
 			case c != h.client || epoch != h.routes.epoch || h.phase != proto.PhaseLive || h.routes.piClosing != nil:
 				// Nil would let the caller stop a generation it no longer owns.
 				then(logicalUnavailable("stale_binding"))
+			case errors.As(err, &drift):
+				// Reject further work without treating a different session's
+				// idle report as permission to terminate this process.
+				h.routes.cleanupFenced = true
+				h.barrierErr = drift
+				then(logicalUnavailable("unverified_identity"))
 			case err != nil:
 				then(problem(proto.CodeBusy, "cannot confirm session is idle: "+err.Error()))
-			case !ok || h.busy() || !h.drainBeforeStop():
+			case !ok || h.busy() || h.speed != nil && h.speed.Busy() || !h.drainBeforeStop():
 				then(problem(proto.CodeBusy, "session has background activity"))
 			default:
 				then(nil)
 			}
-		}) {
+		}) && !mutation {
+			// Logical mutations wait on h.done; never run their actor
+			// continuation from this goroutine during shutdown.
 			then(problem(proto.CodeShuttingDown, "session closed"))
 		}
 	})

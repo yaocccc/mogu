@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
-import { activeTab, closeSession, isDraft, newDraft, resubscribe, sessions, tabMeta } from '@/stores/sessions'
+import { savedLive } from '@/features/sidebar/history'
+import { activeTab, closeSession, isDraft, newDraft, resubscribe, sessionAction, sessions, tabMeta } from '@/stores/sessions'
 import { liveByLogicalId } from '@/stores/daemon'
 import { copy } from '@/stores/ui'
 import { inWorkspace } from '@/stores/daemons'
@@ -26,6 +27,8 @@ const entries = computed<MenuEntry[]>(() => {
     out.push({ id: 'retry', label: t('Retry sync', '重新同步'), icon: 'history', run: () => resubscribe(tab) })
   }
   if (!tab) return out
+  const logicalId = tab.logicalId
+  const info = (logicalId && liveByLogicalId(logicalId)) || tabMeta(tab)
   const file = tab.file || tabMeta(tab)?.file || ''
   const saved = !isDraft(tab) && !!(file || tab.logicalId)
   const cmd = (name: string) => {
@@ -33,13 +36,15 @@ const entries = computed<MenuEntry[]>(() => {
     return !!spec && (!spec.available || spec.available({ tab, args: '' }))
   }
   if (saved && cmd('name')) out.push({ id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => runCommand('/name', tab) })
-  const canFork = file || (tab.logicalId)
-  if (canFork && cmd('fork')) out.push({ id: 'fork', label: t('Fork from a turn…', '从某一轮分叉…'), icon: 'fork', run: () => runCommand('/fork', tab) })
+  const fork = sessionAction(tab, 'fork')
+  if (fork && cmd('fork')) out.push({ id: 'fork', label: t('Fork from a turn…', '从某一轮分叉…'), icon: 'fork', run: () => {
+    if (activeTab.value === tab && sessionAction(tab, 'fork')?.key === fork.key) runCommand('/fork', tab)
+  } })
   if (tab.cwd) out.push({ id: 'copy-cwd', label: t('Copy directory', '复制工作目录'), icon: 'folder', run: () => copy(tab.cwd, t('directory', '工作目录')) })
   if (file) out.push({ id: 'copy-file', label: t('Copy session file path', '复制会话文件路径'), icon: 'copy', run: () => copy(file, t('session file path', '会话文件路径')) })
+  else if (saved && logicalId && info && savedLive(info)) out.push({ id: 'copy-id', label: t('Copy session ID', '复制会话 ID'), icon: 'copy', run: () => copy(logicalId, t('session ID', '会话 ID')) })
   if (sessions.active.includes(tab.id) && !isDraft(tab)) out.push({ id: 'close', label: t('Close', '关闭'), icon: 'x', run: () => closeSession(tab.id) })
   if (saved && cmd('archive')) out.push({ id: 'archive', divider: !narrow.value, label: t('Archive…', '归档…'), icon: 'archive', run: () => runCommand('/archive', tab) })
-  const info = (tab.logicalId && liveByLogicalId(tab.logicalId)) || tabMeta(tab)
   const canDelete = file || (tab.logicalId && (info?.nativeDelete || info?.deleteAll))
   if (saved && canDelete && cmd('delete')) out.push({ id: 'delete', danger: !narrow.value, label: t('Delete…', '删除…'), icon: 'trash', run: () => runCommand('/delete', tab) })
   return out

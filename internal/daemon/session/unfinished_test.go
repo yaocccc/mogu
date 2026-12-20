@@ -22,6 +22,32 @@ func branchFileEvidence(path string) (string, string, error) {
 	return role, stop, err
 }
 
+func TestNestedBranchEvidence(t *testing.T) {
+	const parent = `{"type":"session","id":"s"}
+{"type":"message","id":"u","parentId":null,"timestamp":10,"message":{"role":"user"}}
+{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"toolUse","timestamp":20}}
+`
+	const children = `{"type":"message","id":"cu","parentId":"a","timestamp":30,"message":{"role":"user"}}
+{"type":"message","id":"ca","parentId":"cu","timestamp":40,"message":{"role":"assistant","stopReason":"stop"}}
+`
+	for name, owned := range map[string]string{
+		"entry":   `"parentToolCallId":"p","message":{`,
+		"message": `"message":{"parentToolCallId":"p",`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := parent + strings.ReplaceAll(children, `"message":{`, owned)
+			role, stop, terminal, user, err := TimedBranchEvidence(strings.NewReader(branch))
+			require.That(t, err == nil && role == "assistant" && stop == "toolUse" && terminal == 20 && user == 10, role, stop, terminal, user, err)
+
+			branch += `{"type":"message","id":"done","parentId":"ca","timestamp":50,"message":{"role":"assistant","stopReason":"stop"}}`
+			role, stop, terminal, user, err = TimedBranchEvidence(strings.NewReader(branch))
+			require.That(t, err == nil && role == "assistant" && stop == "stop" && terminal == 50 && user == 10, role, stop, terminal, user, err)
+			_, _, _, _, err = TimedBranchEvidence(strings.NewReader(strings.Replace(branch, "null", `"ca"`, 1)))
+			require.That(t, err != nil, "accepted cycle through nested messages")
+		})
+	}
+}
+
 func TestTimedBranchEvidence(t *testing.T) {
 	header := "{\"type\":\"session\",\"id\":\"s\"}\n"
 	user := "{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"

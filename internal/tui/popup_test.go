@@ -297,24 +297,17 @@ func TestResumeRenameDelete(t *testing.T) {
 	var rp proto.SessionsRenameParams
 	expect(t, d, proto.MethodSessionsRename, &rp)
 	require.That(t, rp.LogicalID == "one" && rp.File == "" && rp.Name == "Renamed", rp)
-	// Delete: busy asks again, then forces.
-	d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
-		var p proto.SessionsDeleteParams
-		_ = json.Unmarshal(f.Params, &p)
-		if !p.Force {
-			return nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}
-		}
-		return struct{}{}, nil
-	})
+	// Deletion never offers to stop a writer. The user must do that separately.
+	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}))
 	press(t, m, key(tea.KeyDown), key(tea.KeyDelete))
 	mustContain(t, m, "删除会话", "Elsewhere")
 	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &dp)
-	mustContain(t, m, "强制删除")
-	press(t, m, key('y'))
-	expect(t, d, proto.MethodSessionsDelete, &dp)
-	require.That(t, dp.Force && dp.File == "/sessions/b.jsonl", dp)
+	require.That(t, !dp.Force && dp.File == "/sessions/b.jsonl", dp)
+	require.That(t, strings.Contains(m.toast.text, "单独停止"), m.toast.text)
+	mustNotContain(t, m, "强制删除")
+	noQueuedRequest(t, d)
 	// Choosing a session already open in a tab focuses that tab; another is
 	// opened in a new tab.
 	m.modals = nil
@@ -332,30 +325,28 @@ func TestResumeRenameDelete(t *testing.T) {
 }
 
 func TestDeleteLogicalRefusal(t *testing.T) {
-	for _, action := range []string{"cancel", "confirm", "force", "noID", "other"} {
+	for _, action := range []string{"cancel", "confirm", "busy", "noID", "other"} {
 		t.Run(action, func(t *testing.T) {
 			m, d := modelFixture(t)
 			id := render.Variant(action == "noID", "", "logical-A")
 			d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
 				var p proto.SessionsDeleteParams
 				_ = json.Unmarshal(f.Params, &p)
-				if action == "force" && !p.Force {
+				if action == "busy" && !p.Force {
 					return nil, &proto.Error{Code: proto.CodeBusy}
 				}
 				reason := render.Variant(action == "other", "unverified_identity", "logical_session_required")
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
 			})
-			drain(t, m, m.remove(target{file: "/history", logicalID: id}, false))
+			drain(t, m, m.remove(target{file: "/history", logicalID: id}))
 			expect(t, d, proto.MethodSessionsDelete, nil)
 			if action == "noID" {
 				expect(t, d, proto.MethodSessionsList, nil)
 			} else if action == "other" {
 				require.That(t, m.toast.level == levelError && strings.Contains(m.toast.text, "unverified_identity"), m.toast)
+			} else if action == "busy" {
+				require.That(t, m.top() == nil && strings.Contains(m.toast.text, "单独停止"), m.toast.text)
 			} else {
-				if action == "force" {
-					press(t, m, key('y'))
-					expect(t, d, proto.MethodSessionsDelete, nil)
-				}
 				mustContain(t, m, "保留原生历史")
 				if action == "cancel" {
 					press(t, m, key('n'))
@@ -455,7 +446,10 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 }
 
 func TestHelpUsesEffectiveKeys(t *testing.T) {
-	m, _ := modelFixture(t)
+	m, _, x := ownerFixture(t)
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
+		s.Actions.Fork, s.Actions.Compact, s.Actions.CompactInstructions = true, true, true
+	})
 	typeText(t, m, "/help")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "快捷键与命令", "^N", "在当前项目新建会话")

@@ -19,6 +19,10 @@ func (h *handle) actualPiRoute(provider, model string) string {
 	if !ok {
 		return ""
 	}
+	return actualRoute(i, provider, model)
+}
+
+func actualRoute(i driver.Instance, provider, model string) string {
 	rows, e := instanceRoutes(i, []driver.RouteModel{{Model: driver.Model{Provider: provider, ID: model}}})
 	if e != nil || len(rows) != 1 {
 		return ""
@@ -36,7 +40,7 @@ func (h *handle) checkAppliedPi(snapshot *session.PreparedSnapshot) error {
 	if e != nil || len(ms) != 1 {
 		return e
 	}
-	route, thinking, e := h.s.index.AppliedPi(h.s.ctx, h.logicalID, h.routes.version, ms[0].Key)
+	route, thinking, e := h.s.index.AppliedSettings(h.s.ctx, h.logicalID, h.routes.version, ms[0].Key)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
 	}
@@ -45,10 +49,11 @@ func (h *handle) checkAppliedPi(snapshot *session.PreparedSnapshot) error {
 	}
 	provider, model, level, ok := snapshot.LiveSettings()
 	if !ok || h.actualPiRoute(provider, model) != route || level != thinking {
-		if e = h.s.index.FencePiSettings(h.s.ctx, h.logicalID, ms[0].Key); e != nil {
+		if e = h.s.index.FenceSettings(h.s.ctx, h.logicalID, ms[0].Key); e != nil {
 			return e
 		}
 		h.routes.active, h.routes.activeThinking = "", ""
+		h.routes.presentation.applied = false
 	}
 	return nil
 }

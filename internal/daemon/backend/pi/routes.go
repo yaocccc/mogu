@@ -14,8 +14,8 @@ import (
 )
 
 type runState struct {
-	Model                     driver.Model
-	ThinkingLevel             string
+	Model                     view.ModelInfo
+	ThinkingLevel             *string
 	IsStreaming, IsCompacting *bool
 	PendingMessageCount       *int
 }
@@ -24,14 +24,17 @@ func (st runState) canDispatch(in driver.Input) error {
 	if st.IsCompacting == nil || st.IsStreaming == nil || st.PendingMessageCount == nil || *st.PendingMessageCount < 0 {
 		return errors.New("unknown Pi activity")
 	}
+	if st.ThinkingLevel == nil {
+		return errors.New("unknown Pi thinking level")
+	}
 	// Pi treats streamingBehavior as an ordinary prompt when idle.
-	if *st.IsCompacting || in.Intent == "steer" && !*st.IsStreaming {
+	if *st.IsCompacting || (in.Intent == "steer" || in.Intent == "followUp") && !*st.IsStreaming {
 		return driver.ErrBusy
 	}
 	if !*st.IsStreaming && *st.PendingMessageCount == 0 {
 		return nil
 	}
-	if in.Intent == "next" || st.Model.Provider != in.Provider || st.Model.ID != in.Model || in.Thinking != "" && st.ThinkingLevel != in.Thinking {
+	if in.Intent == "next" || st.Model.Provider != in.Provider || st.Model.ID != in.Model || in.Thinking != "" && *st.ThinkingLevel != in.Thinking {
 		return driver.ErrBusy
 	}
 	return nil
@@ -86,7 +89,7 @@ func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error
 		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{{Provider: m.Provider, ID: m.ID}}, scope)) == 0 {
 			continue
 		}
-		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
+		out = append(out, driver.RouteModel{SpeedTiers: ModelSpeeds(m.Provider, b.speed), SharedSpeed: true, Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
 	}
 	return out, nil
 }
@@ -133,7 +136,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		return err
 	}
 	n := slices.IndexFunc(rows, func(m driver.RouteModel) bool { return in.Model == m.ID && in.Provider == m.Provider })
-	if n < 0 {
+	if n < 0 || in.Speed != "" && (in.Intent != "next" || b.speed == nil || rows[n].SpeedTiers[in.Speed] == "") {
 		return driver.ErrUnavailable
 	}
 	if len(in.Images) > 0 {
@@ -174,7 +177,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		if !slices.Contains(levels, in.Thinking) {
 			return errors.New("unsupported thinking level")
 		}
-		if before.ThinkingLevel != in.Thinking {
+		if *before.ThinkingLevel != in.Thinking {
 			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c, nil); err != nil {
 				return err
 			}
@@ -184,8 +187,28 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if err != nil {
 		return err
 	}
-	if actual.Model.ID != in.Model || actual.Model.Provider != in.Provider || in.Thinking != "" && actual.ThinkingLevel != in.Thinking {
+	if actual.Model.ID != in.Model || actual.Model.Provider != in.Provider || actual.ThinkingLevel == nil ||
+		in.Thinking != "" && *actual.ThinkingLevel != in.Thinking {
 		return errors.New("Pi effective settings differ from requested route")
 	}
-	return actual.canDispatch(in)
+	if err := actual.canDispatch(in); err != nil {
+		return err
+	}
+	if in.ConfirmSettings != nil {
+		if err := in.ConfirmSettings(ctx, *actual.ThinkingLevel); err != nil {
+			return err
+		}
+	}
+	// Sequence the readback before the prompt, not after its (possibly
+	// turn-long) acknowledgement. Only the pump assigns event numbers.
+	select {
+	case b.settings <- settingsDisplay(actual.Model, actual.ThinkingLevel):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.done:
+		return driver.ErrClosed
+	case <-b.joined:
+		return driver.ErrClosed
+	}
 }
