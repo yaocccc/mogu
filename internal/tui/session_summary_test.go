@@ -731,6 +731,7 @@ func TestSessionSummaryChecklist(t *testing.T) {
 		"╭" + strings.Repeat("─", 34) + "╮",
 		"│ PLAN 2/5" + strings.Repeat(" ", 23) + "⌄ │",
 		"│ ✓ STEP1", "│ ✓ STEP2", "│  STEP3", "│ ☐ STEP4", "│ ☐ STEP5",
+		"│ " + strings.Repeat("─", 32) + " │",
 		"│ Other" + strings.Repeat(" ", 26) + "⌄ │", "│ detail",
 		"╰" + strings.Repeat("─", 34) + "╯",
 	} {

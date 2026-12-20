@@ -38,7 +38,7 @@ func TestDisplayReadOnlyChecklist(t *testing.T) {
 
 func TestSummaryHeadingColors(t *testing.T) {
 	th := testTheme()
-	th.Text, th.Accent = "#abcdef", "#123456"
+	th.Text, th.Accent, th.Dim = "#abcdef", "#123456", "#667788"
 	bold := func(text, tone string) string {
 		return pluginStyle{theme: th}.paint(text, view.PluginSpan{Bold: true, Tone: tone})
 	}
@@ -46,16 +46,23 @@ func TestSummaryHeadingColors(t *testing.T) {
 		{Kind: "section", Label: "Inner"},
 		{Kind: "heading", Spans: []view.PluginSpan{{Text: "Title"}, {Text: "!", Tone: "accent"}}},
 	}
-	cards := []view.DisplayBlock{{Kind: "section", Label: "PLAN", Blocks: body}}
+	cards := []view.DisplayBlock{
+		{Kind: "section", Label: "PLAN", Blocks: body},
+		{Kind: "section", Label: "WORKERS"},
+	}
+	divider := paint("──────────", th.Dim)
 	state := DisplayState{Folds: map[string]bool{"panel/0": false}}
 	now := time.Now()
 	page := state.Summary(cards, nil, th, 10, "panel", now)
 	require.That(t, page.Lines[0] == bold("PLAN", "")+"     "+paint("›", th.Text), page.Lines)
+	require.That(t, len(page.Lines) == 3 && page.Lines[1] == divider, page.Lines)
 	state.Folds["panel/0"] = true
 	page = state.Summary(cards, nil, th, 10, "panel", now)
 	require.That(t, page.Lines[0] == bold("PLAN", "")+"     "+paint("⌄", th.Text), page.Lines)
 	require.That(t, page.Lines[1] == bold("⌄ Inner", ""), page.Lines)
 	require.That(t, page.Lines[2] == bold("Title", "")+bold("!", "accent"), page.Lines)
+	require.That(t, len(page.Lines) == 5 && page.Lines[3] == divider, page.Lines)
+	require.That(t, len(page.Buttons) == 3 && page.Buttons[2].Y == 4, page.Buttons)
 	other := state.Display(body, th, 10, "other", false, now)
 	require.That(t, other.Lines[0] == bold("⌄ Inner", "accent"), other.Lines)
 	require.That(t, other.Lines[1] == bold("Title", "accent")+bold("!", "accent"), other.Lines)

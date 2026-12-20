@@ -331,6 +331,9 @@ func (s *DisplayState) Summary(cards []view.DisplayBlock, counts map[string]int,
 	}
 	l := displayLayout{theme: th, width: width, second: now.Unix(), now: now, folds: s.Folds, state: s, summary: true}
 	for i, card := range cards {
+		if i > 0 {
+			l.Lines = append(l.Lines, paint(strings.Repeat("─", width), visualDim(th)))
+		}
 		id := path + "/" + displayKey(i, card.Key)
 		expanded, set := s.Folds[id]
 		expanded = !set || expanded
