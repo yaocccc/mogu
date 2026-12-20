@@ -281,9 +281,9 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 max-md:px-2" data-testid="sidebar-list" data-scroll-indicator="long">
       <template v-for="{ id: section } in sections" :key="section">
       <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
-      <section v-if="section === 'active' && (shownActive.length || activePlaceholders)" class="mg-sidebar-part mg-sidebar-group flex flex-col">
-        <SectionHeading id="active" :label="t('Active', '活跃会话')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
-        <ul v-if="!folded.active" class="space-y-px overflow-y-auto overscroll-contain" data-testid="active" data-scroll-indicator="long">
+      <template v-if="section === 'active' && (shownActive.length || activePlaceholders)">
+        <SectionHeading id="active" class="mg-sidebar-part" :label="t('Active', '活跃会话')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
+        <ul v-if="!folded.active" class="min-h-row space-y-px overflow-y-auto overscroll-contain max-md:min-h-10" data-testid="active" data-scroll-indicator="long">
           <li
             v-for="row in shownActive"
             :key="row.key"
@@ -293,7 +293,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             :data-state="row.state"
           >
             <button
-              class="mg-sidebar-entry max-md:pr-12"
+              class="mg-sidebar-entry max-md:h-10 max-md:pr-12"
               :title="row.file || row.cwd"
               :aria-current="row.current ? 'page' : undefined"
               data-testid="active-entry"
@@ -345,14 +345,14 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             <SidebarRowsSkeleton kind="active" :rows="activePlaceholders" data-testid="active-skeleton" />
           </li>
         </ul>
-      </section>
+      </template>
 
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
       <template v-else-if="section === 'recent'">
       <SectionHeading id="recent" class="mg-sidebar-part" :label="t('Recent', '最近会话')" :folded="folded.recent" @toggle="fold('recent')" />
       <div
         v-if="!folded.recent" ref="recentLists" data-testid="recent-list" data-scroll-indicator="long"
-        class="min-h-row flex-initial overflow-y-auto overscroll-contain max-md:min-h-11"
+        class="max-h-max min-h-row flex-1 overflow-y-auto overscroll-contain max-md:min-h-10"
       >
         <ul class="space-y-px" data-testid="history">
           <li
@@ -365,7 +365,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             :data-depth="e.row?.depth ?? 0"
           >
             <button
-              class="mg-sidebar-entry gap-2 text-fg"
+              class="mg-sidebar-entry gap-2 text-fg max-md:h-10"
               :style="{ paddingLeft: 12 + e.indent + 'px' }"
               :title="e.hint"
               data-testid="session-entry"
@@ -401,7 +401,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             />
           </li>
         </ul>
-        <div v-if="next || entries.length > recentPreview" class="flex h-row text-ui text-muted max-md:h-11">
+        <div v-if="next || entries.length > recentPreview" class="flex h-row text-ui text-muted max-md:h-10">
           <button
             class="flex flex-1 items-center rounded-control pl-3 hover:bg-hover hover:text-fg disabled:opacity-50"
             data-testid="recent-load-more" :disabled="busy || waiting" @click="pageRecents"
@@ -426,7 +426,8 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
       </div>
 
       </template>
-      <div v-else-if="section === 'divider'" class="flex-1" aria-hidden="true" data-testid="sidebar-spacer" />
+      <!-- Recent grows into leftover space up to its content height; only then does the divider take the rest. -->
+      <div v-else-if="section === 'divider'" class="mt-auto" aria-hidden="true" data-testid="sidebar-spacer" />
       <PluginPanel v-else :section="section" />
       </template>
     </div>

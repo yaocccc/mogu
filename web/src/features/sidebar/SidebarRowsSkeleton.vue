@@ -9,7 +9,8 @@ defineProps<{ kind: 'active' | 'recent' | 'checklist' | 'plugin'; rows?: number 
   <div class="space-y-px motion-safe:animate-pulse" role="status" :aria-label="t('Loading…', '正在加载…')">
     <div
       v-for="n in (kind === 'recent' ? RECENT_PREVIEW + 1 : rows)" :key="n"
-      class="flex items-center gap-2 pl-3 pr-2.5" :class="kind === 'plugin' ? 'h-[18px]' : 'h-row max-md:h-11'" aria-hidden="true"
+      class="flex items-center gap-2 pl-3 pr-2.5" aria-hidden="true"
+      :class="kind === 'plugin' ? 'h-[18px]' : kind === 'checklist' ? 'h-row max-md:h-11' : 'h-row max-md:h-10'"
     >
       <span v-if="kind === 'checklist'" class="size-4 rounded-sm bg-line" />
       <span v-if="kind === 'recent' && n > RECENT_PREVIEW" class="h-2.5 w-20 rounded bg-line" />

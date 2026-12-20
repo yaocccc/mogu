@@ -156,7 +156,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   }
   for (const id of ['active-entry', 'session-entry']) {
     const el = await drawerControl(id)
-    assert.ok((await box(el)).height >= 44, id + ' shorter than 44px')
+    assert.equal((await box(el)).height, 40, id + ' should match the drawer controls')
   }
 
   await entry.first().click()

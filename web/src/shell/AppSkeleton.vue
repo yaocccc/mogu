@@ -34,12 +34,14 @@ const groups = computed(skeletonSections)
         </div>
         <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-1">
           <template v-for="group in groups" :key="group.id">
-            <div v-if="group.kind === 'divider'" class="flex-1" data-sidebar-skeleton="divider" />
+            <div v-if="group.kind === 'divider'" class="mt-auto" data-sidebar-skeleton="divider" />
             <div
               v-else :data-sidebar-skeleton="group.id" class="mg-sidebar-part overflow-hidden"
               :class="{
-                'mg-sidebar-group': group.kind === 'active' || group.kind === 'checklist',
-                'min-h-11': group.kind === 'recent',
+                'mg-sidebar-group': group.kind === 'checklist',
+                'shrink-0': !group.rows && (group.kind === 'active' || group.kind === 'recent'),
+                'min-h-[calc(--spacing(11)+var(--spacing-row))]': group.rows && (group.kind === 'active' || group.kind === 'recent'),
+                'max-h-max flex-1': group.kind === 'recent' && group.rows,
                 'py-1': group.kind === 'plugin',
               }"
             >

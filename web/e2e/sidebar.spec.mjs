@@ -801,11 +801,17 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
   const row = id => panel.locator(`[data-sidebar-order="${id}"]`)
   const todo = 'sidebar:todo.tasks', build = 'sidebar:notes.build'
   const order = () => panel.getByRole('slider').evaluateAll(rows => rows.map(r => r.dataset.sidebarOrder))
-  const layout = () => list.evaluate(el => {
-    const bounds = el.getBoundingClientRect()
-    const gap = el.querySelector('[data-testid="sidebar-spacer"]').getBoundingClientRect()
-    return [Math.round(gap.top - bounds.top), Math.round(bounds.bottom - gap.bottom)]
-  })
+  const layout = async () => {
+    const [above, below, space] = await list.evaluate(el => {
+      const bounds = el.getBoundingClientRect()
+      const gap = el.querySelector('[data-testid="sidebar-spacer"]')
+      const start = gap.previousElementSibling?.getBoundingClientRect().bottom ?? bounds.top
+      const end = gap.nextElementSibling?.getBoundingClientRect().top ?? bounds.bottom
+      return [start - bounds.top, bounds.bottom - end, end - start]
+    })
+    assert.ok(space > 4, 'the divider leaves space between the surrounding sections')
+    return [above, below]
+  }
   await page.getByTestId('session-entry').first().click()
   await page.getByTestId('active-heading').hover()
   assert.equal(await list.getByTestId('sidebar-order').count(), 0)
@@ -1266,6 +1272,45 @@ test('ACTIVE restores recent activity first and remembers closing an idle sessio
   await context.close()
 })
 
+async function checkSessionSpace(page) {
+  const measure = () => page.getByTestId('sidebar-list').evaluate(list => {
+    const get = id => list.querySelector(`[data-testid="${id}"]`)
+    const active = get('active'), recent = get('recent-list')
+    active.scrollTop = active.scrollHeight
+    return {
+      active: active.clientHeight, total: active.scrollHeight,
+      end: active.lastElementChild.getBoundingClientRect().bottom - active.getBoundingClientRect().bottom,
+      recent: recent.clientHeight, history: recent.scrollHeight,
+      row: get('history-row').getBoundingClientRect().height, activeRow: get('active-entry').clientHeight,
+      heading: Math.min(get('active-heading').clientHeight, get('recent-heading').clientHeight),
+      outer: list.scrollHeight - list.clientHeight,
+    }
+  })
+  for (const [width, height] of [[1440, 768], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    if (width === 390) await page.getByTestId('show-sidebar').click()
+    await page.getByTestId('history-row').first().waitFor()
+    const regular = await measure()
+    await page.setViewportSize({ width, height: 520 })
+    const short = await measure()
+    await page.getByTestId('recent-fold').click()
+    const folded = await page.getByTestId('active').evaluate(el => el.clientHeight)
+    await page.getByTestId('recent-fold').click()
+
+    assert.equal(regular.active, regular.total, 'Active fits before Recent expands')
+    assert.ok(short.active < short.total, 'excess Active rows scroll')
+    assert.equal(short.recent, short.row, 'reserve one Recent row')
+    assert.equal(folded, Math.min(short.total, short.active + short.recent), 'Active reclaims folded Recent rows')
+    for (const size of [regular, short]) {
+      assert.equal(size.activeRow, size.row)
+      assert.equal(size.row, width === 390 ? 40 : 32, 'session row height')
+      assert.ok(size.heading >= size.row && size.outer === 0, 'both headings and lists fit')
+      assert.ok(Math.abs(size.end) < 1, 'the last Active row is reachable')
+      assert.ok(size.recent >= size.row && size.recent < size.history, 'Recent is visible and scrollable')
+    }
+  }
+}
+
 test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE restores the selection and tracks work', async () => {
   const { context, page, errors } = await site.open()
   await ensureProjects(page)
@@ -1305,6 +1350,7 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await waitBeforeDeadline(() => recent.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop > 1), 3000, 'recent sessions scroll back')
   assert.deepEqual(await fixed(), positions, 'scrolling Recent does not move the rest of the sidebar')
   await shot(page, 'sidebar-short-window')
+  await checkSessionSpace(page)
   await page.setViewportSize({ width: 1440, height: 900 })
 
   // Only the current chat reopens; the other idle rows return as summaries.
