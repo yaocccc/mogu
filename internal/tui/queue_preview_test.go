@@ -12,8 +12,48 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func TestNativeQueuePreviewReuse(t *testing.T) {
+	m, d := wideFixture(t)
+	tb := focusLive(t, m, d, "a")
+	meta := &tb.snapshot.Meta
+	meta.Steering = []string{"**first**"}
+	meta.FollowUp = []string{strings.Repeat("- long `prompt`\n", 256)}
+	m.height = 30
+	width := 76
+	check := func(key string, rows int) {
+		t.Helper()
+		want := render.Queued(slices.Concat(meta.Steering, meta.FollowUp), key, width, rows, m.opts.Theme)
+		got := m.queueLines(tb, width)
+		require.That(t, slices.Equal(got, want), "stale native queue preview")
+		got[0] = "modified"
+	}
+	meta.Actions.Dequeue = false
+	check("", 9)
+	check("", 9)
+	allocs := testing.AllocsPerRun(5, func() { m.queueLines(tb, width) })
+	if allocs > 32 {
+		t.Fatalf("unchanged queue allocated %.0f times per redraw; want <= 32", allocs)
+	}
+	meta.Steering[0] = "**updated**"
+	check("", 9)
+	meta.FollowUp[0] = "new\n\n" + meta.FollowUp[0]
+	check("", 9)
+	meta.Actions.Dequeue = true
+	key := m.keyLabel("app.message.dequeue")
+	check(key, 9)
+	width = 48
+	check(key, 9)
+	m.height = 12
+	check(key, 4)
+	m.opts.Theme.Language = i18n.Chinese
+	check(key, 4)
+	meta.Steering, meta.FollowUp = nil, nil
+	require.That(t, m.queueLines(tb, width) == nil && m.queuePreview == nil)
+}
 
 func TestQueueScrollsWithTranscript(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})

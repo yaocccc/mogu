@@ -59,11 +59,32 @@ func (m *Editor) View() string {
 func (m *Editor) visualLineCount() int {
 	// A single logical line can reuse the textarea's cached layout directly.
 	if m.Area.LineCount() == 1 {
+		m.wraps = nil
 		return m.Area.LineInfo().Height
 	}
-	total := 0
-	for line := range strings.SplitSeq(m.Value(), "\n") {
-		total += wrappedLineCount(line, m.Area.Width())
+	return m.wrappedRows(m.Value(), m.Area.LineCount())
+}
+
+type lineWrap struct {
+	text        string
+	width, rows int
+}
+
+// The scrollbar and cross-line cursor seeks need the same visual row counts.
+// Retain at most one measurement per logical line, not past draft versions.
+func (m *Editor) wrappedRows(text string, count int) int {
+	if len(m.wraps) != m.Area.LineCount() {
+		m.wraps = make([]lineWrap, m.Area.LineCount())
+	}
+	width, total := m.Area.Width(), 0
+	for i := range min(count, len(m.wraps)) {
+		line, rest, _ := strings.Cut(text, "\n")
+		text = rest
+		w := &m.wraps[i]
+		if w.rows == 0 || w.width != width || w.text != line {
+			*w = lineWrap{strings.Clone(line), width, wrappedLineCount(line, width)}
+		}
+		total += w.rows
 	}
 	return total
 }
