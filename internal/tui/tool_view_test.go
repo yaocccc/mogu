@@ -142,6 +142,7 @@ func TestToolViewReconnect(t *testing.T) {
 				noQueuedRequest(t, d)
 				press(t, m, key(tea.KeyEscape))
 			}
+			dismissToast(t, m)
 			mustContain(t, m, "FRESH_BODY", "完整记录")
 			drain(t, m, m.update(timer))
 			noQueuedRequest(t, d)

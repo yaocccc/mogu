@@ -15,7 +15,7 @@ func (g popupGeom) inOptionColumn(x int) bool {
 	return x-g.x >= g.optionLeft && (g.optionRight == 0 || x-g.x < g.optionRight)
 }
 
-// click follows pi-goui's precedence: tooltip, popup, sidebar, toast, footer
+// click follows pi-goui's precedence: tooltip, popup, sidebar, footer
 // and status targets, completion, then transcript folds.
 func (m *Model) click(v tea.Mouse) tea.Cmd {
 	m.toolFocus = toolCardFocus{}
@@ -51,15 +51,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	// clicks never reach the rows under it, and any click outside closes it.
 	if p := m.top(); p != nil && l.popup.screen {
 		return m.popupClick(p, l.popup, v.X, v.Y)
-	}
-	// Toasts also cover the fullscreen inspector.
-	if m.toastAt(v.X, v.Y) {
-		if l.toastCopy.contains(x, y) {
-			return tea.SetClipboard(m.toast.text)
-		}
-		m.toast = toast{}
-		m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
-		return nil
 	}
 	// Dividers come before the panes they border (panel_resize.go).
 	if m.beginResize(v) {

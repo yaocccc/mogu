@@ -527,10 +527,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if rules >= 2 {
 		body = append(body, rule)
 	}
-	// Modal pickers cover toast overlays. Surface archive refusals in-place.
-	if p.tag == "resume" && p.hidden && m.toast.level != levelInfo && m.toastActive(time.Now()) {
-		body = append(body, paint(clip(line(m.toast.text), inner), th.Warning))
-	} else if p.tag == "resume" && p.help != "" {
+	if p.tag == "resume" && p.help != "" {
 		if p.hidden && len(vis) > 0 && !p.options[vis[p.selected]].disabled {
 			g.archiveSelection = &p.options[vis[p.selected]]
 		}

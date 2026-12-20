@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"strings"
 	"time"
 
@@ -15,7 +14,7 @@ const (
 	levelWarning = "warning"
 	levelError   = "error"
 
-	minToastHeight = 3 // one line between two borders
+	maxToastWidth = 72 // including borders and one cell of padding on each side
 )
 
 type toast struct {
@@ -26,12 +25,15 @@ type toast struct {
 }
 
 func (m *Model) notify(level, text string) tea.Cmd {
-	text = strings.TrimSpace(strings.Join(wrapText(text, 1<<16), "\n"))
+	text = strings.Join(wrapText(text, 1<<16), "\n")
+	if strings.TrimSpace(text) == "" {
+		text = ""
+	}
 	if len(text) > 4096 {
 		text = ansi.Truncate(text, 4096, "…")
 	}
 	life := render.Variant(level == levelError, 9*time.Second, 5*time.Second)
-	m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
+	m.lay.toast = popupGeom{}
 	m.toast = toast{text: text, level: level, until: time.Now().Add(life)}
 	return nil
 }
@@ -58,86 +60,82 @@ func (m *Model) toastActive(now time.Time) bool {
 }
 
 func (m *Model) toastAt(x, y int) bool {
-	return m.lay.toast.contains(x-m.lay.mainX, y) && m.top() == nil &&
-		m.preview == nil && !m.terminalVisible() && m.toastActive(time.Now())
+	return m.lay.toast.contains(x-m.lay.mainX, y) && m.toastActive(time.Now())
 }
 
-func (m *Model) toastHovered() bool {
-	s := &m.side
-	return s.pointerKnown && m.pointerInteractive() && !m.sel.dragging &&
-		m.toastAt(s.pointerX, s.pointerY) && (s.tooltip == nil || !s.tooltip.contains(s.pointerX, s.pointerY))
-}
-
-// Only motion over an already drawn toast starts a pause. A replacement
-// under a stationary pointer gets its own normal lifetime.
-func (m *Model) trackToast() {
-	if m.toast.remaining == 0 && m.toastHovered() {
-		m.toast.remaining = max(0, time.Until(m.toast.until))
+// Intercept mouse input before even the image viewer and terminal pane.
+// A drag started elsewhere still belongs to its original target.
+func (m *Model) toastMouse(msg tea.MouseMsg) bool {
+	v := msg.Mouse()
+	if !m.toastAt(v.X, v.Y) {
+		m.resumeToast()
+		return false
 	}
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		if v.Button == tea.MouseLeft {
+			m.toast = toast{}
+			m.lay.toast = popupGeom{}
+		}
+	case tea.MouseMotionMsg:
+		if m.resizing() || m.sel.dragging {
+			return false
+		}
+		m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
+		m.side.tooltip = nil
+		// Only motion over a drawn toast pauses it. A replacement under
+		// a stationary pointer gets its own normal lifetime.
+		if m.toast.remaining == 0 {
+			m.toast.remaining = max(0, time.Until(m.toast.until))
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 func (m *Model) resumeToast() {
 	if m.toast.remaining > 0 {
 		m.toast.until = time.Now().Add(m.toast.remaining)
 		m.toast.remaining = 0
-		m.lay.toastCopy = hitRect{}
 	}
 }
 
-func (m *Model) canShowToast(width, height int) bool {
-	return width >= 8 && height >= minToastHeight && len(m.modals) == 0 && m.toastActive(time.Now())
-}
-
-// Paint in screen coordinates, but keep the hit target relative to mainX.
-func (m *Model) overlayToast(rows []string, inspectFull bool) {
+// Like pi-goui's internal/core/ui/toast.go, paint over the finished frame.
+func (m *Model) overlayToast(rows []string) {
 	l := &m.lay
-	right, y, bottom := l.paneX+l.paneW, 1, l.bodyTop+l.bodyHeight
-	if inspectFull {
-		right, y, bottom = m.width-1, 0, len(rows)
-	} else if g := l.summary; g.active {
-		y = g.y + g.h
-	}
-	box := m.toastBox(l.paneW, bottom-y)
-	if len(box) == 0 {
+	l.toast = popupGeom{}
+	if !m.toastActive(time.Now()) {
 		return
 	}
-	bw := ansi.StringWidth(box[0])
-	x := right - bw
-	l.toast = popupGeom{x: x - l.mainX, y: y, w: bw, h: len(box), active: true}
-	if m.toast.remaining > 0 && m.toastHovered() {
-		label := render.Variant(bw >= 8, " copy ", "copy")
-		n := len(label)
-		l.toastCopy = hitRect{x: l.toast.x + bw - n - 1, y: y, w: n}
-		th := m.opts.Theme
-		dim := cmp.Or(th.Dim, th.Muted)
-		box[0] = paint("╭"+strings.Repeat("─", bw-2-n), dim) + paint(label, th.Accent) + paint("╮", dim)
+	// The full-screen sidebar has no message column. Views without
+	// transcript rows still leave the top line free for their header.
+	w, top := l.mainW, max(1, l.bodyTop)
+	if l.fullSide {
+		w = m.width
 	}
-	overlay(rows, box, x, y, m.width)
-}
-
-// toastBox renders pi-goui's framed notification (internal/core/ui/toast.go).
-func (m *Model) toastBox(width, height int) []string {
-	if !m.canShowToast(width, height) {
-		return nil
+	inner := min(maxToastWidth, w) - 4
+	if inner < 1 || len(rows)-top < 3 {
+		return
 	}
-	width = min(42, width-2)
+	lines := strings.Split(ansi.Hardwrap(m.toast.text, inner, true), "\n")
+	lines = lines[:min(len(lines), len(rows)-top-2)]
+	width := 0
+	for _, line := range lines {
+		width = max(width, ansi.StringWidth(line))
+	}
+	if width == 0 || width > inner { // a wide glyph cannot fit a one-cell interior
+		return
+	}
 	th := m.opts.Theme
-	color := cmp.Or(th.Dim, th.Muted)
-	inner := width - 4
-	lines := strings.Split(ansi.Wrap(m.toast.text, inner, ""), "\n")
-	if len(lines) > height-2 {
-		lines = lines[:height-2]
-		last := len(lines) - 1
-		lines[last] = ansi.Truncate(lines[last]+"…", inner, "…")
+	rule, edge := strings.Repeat("─", width+2), paint("│", th.Dim)
+	box := make([]string, len(lines)+2)
+	box[0] = paint("╭"+rule+"╮", th.Dim)
+	for i, line := range lines {
+		box[i+1] = edge + " " + paint(fit(line, width), th.Text) + " " + edge
 	}
-	cw := min(inner, 4) // reserve space for copy before hover, even for a single glyph
-	for _, l := range lines {
-		cw = max(cw, ansi.StringWidth(l))
-	}
-	width = cw + 4
-	rows := []string{paint("╭"+strings.Repeat("─", width-2)+"╮", color)}
-	for _, l := range lines {
-		rows = append(rows, paint("│", color)+" "+paint(fit(l, cw), th.Text)+" "+paint("│", color))
-	}
-	return append(rows, paint("╰"+strings.Repeat("─", width-2)+"╯", color))
+	box[len(box)-1] = paint("╰"+rule+"╯", th.Dim)
+	x := (w - width - 4) / 2
+	l.toast = popupGeom{x: x, y: top, w: width + 4, h: len(box), active: true}
+	overlay(rows, box, l.mainX+x, top, m.width)
 }

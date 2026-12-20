@@ -35,7 +35,6 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
-	toastCopy           hitRect
 	popup, ask, summary popupGeom
 	summaryPin          hitRect
 	compY, compRows     int
@@ -101,16 +100,6 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
-	// A resize, popup or pane change can hide or move the toast without
-	// any mouse motion. Only a redrawn copy target keeps the pause.
-	m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
-	if m.toast.remaining > 0 {
-		defer func() {
-			if m.lay.toastCopy.w == 0 {
-				m.resumeToast()
-			}
-		}()
-	}
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
@@ -119,8 +108,17 @@ func (m *Model) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeAllMotion
-	if w < 1 || h < 1 {
+	finish := func(rows []string) tea.View {
+		m.overlayToast(rows)
+		// A resize may move the toast away without any mouse motion.
+		if m.toast.remaining > 0 && !m.toastAt(m.side.pointerX, m.side.pointerY) {
+			m.resumeToast()
+		}
+		v.SetContent(strings.Join(rows, "\n"))
 		return v
+	}
+	if w < 1 || h < 1 {
+		return finish(nil)
 	}
 	title := "Mogu"
 	if t := m.cur; t.meta().Title != "" {
@@ -129,11 +127,10 @@ func (m *Model) View() tea.View {
 	v.WindowTitle = title
 	// In pane mode don't render or update the covered editor and transcript.
 	if m.terminalPaneVisible() {
-		m.lay.pluginTimer, m.lay.sideTimer, m.lay.timersKnown = false, false, true
 		rows, cursor := m.terminalPane()
+		m.lay.pluginTimer, m.lay.sideTimer, m.lay.timersKnown = false, false, true
 		v.Cursor = cursor
-		v.SetContent(strings.Join(rows, "\n"))
-		return v
+		return finish(rows)
 	}
 	m.lay = layout{timersKnown: true}
 	sideW, full := m.sideWidth(w, h)
@@ -144,8 +141,7 @@ func (m *Model) View() tea.View {
 		if m.terminalVisible() {
 			v.Cursor = m.overlayTerminal(rows)
 		}
-		v.SetContent(strings.Join(rows, "\n"))
-		return v
+		return finish(rows)
 	}
 	// The inspector sits right of the transcript, or replaces it below 60
 	// columns (pi-goui paneWidths).
@@ -198,7 +194,6 @@ func (m *Model) View() tea.View {
 			rows[i] = rowAt(left, i) + line + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
-	m.overlayToast(rows, inspectFull)
 	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip
 	if sideW > 0 {
@@ -226,8 +221,7 @@ func (m *Model) View() tea.View {
 			v.Cursor = cursor
 		}
 	}
-	v.SetContent(strings.Join(rows, "\n"))
-	return v
+	return finish(rows)
 }
 
 // editorStyles keeps every editor surface transparent, like pi-goui: the

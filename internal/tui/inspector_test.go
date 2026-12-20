@@ -222,7 +222,7 @@ func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
 
 // No button on folded cards, under a popup or toast, or on short screens.
 func TestToolInspectorButtonHidden(t *testing.T) {
-	m, tb := inspectorFixture(t, 120, 36, false, writeTool())
+	m, tb := inspectorFixture(t, 72, 36, true, writeTool())
 	rect := inspectTarget(t, m, false)
 
 	tb.expanded = false
@@ -231,25 +231,26 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 	tb.expanded, tb.dirty = true, true
 	inspectTarget(t, m, false)
 
-	m.notice("hello")
+	m.notice(strings.Repeat("x", 68*rect.y))
 	screen(m)
 	g := m.lay.toast
-	require.That(t, g.active, "no toast")
+	require.That(t, m.toastAt(rect.x, rect.y), "toast missed the button")
 	for y := g.y; y < g.y+g.h; y++ {
 		for x := g.x; x < g.x+g.w; x++ {
 			_, _, ok := m.toolInspectBlock(m.lay.mainX+x, y)
 			require.That(t, !(ok), "button under the toast")
 		}
 	}
-	m.toast = toast{}
+	clickCell(m, rect.x, rect.y)
+	require.That(t, !m.inspectorOpen() && m.toast.text == "", "toast click reached inspector")
 
 	m.openHelp()
 	require.That(t, !hasInspectTarget(m), "button under a popup")
 	m.modals = nil
 
-	m.update(tea.WindowSizeMsg{Width: 120, Height: 7})
+	m.update(tea.WindowSizeMsg{Width: 72, Height: 7})
 	require.That(t, !hasInspectTarget(m), "button on a short screen")
-	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	m.update(tea.WindowSizeMsg{Width: 72, Height: 36})
 	move(m, rect.x, rect.y)
 	require.That(t, strings.Contains(screen(m), m.toolInspectButton()), "button gone after restoring")
 }

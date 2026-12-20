@@ -207,6 +207,7 @@ func TestSessionSummaryReopen(t *testing.T) {
 		t.Helper()
 		drain(t, m, chooseKey(t, m, key))
 		require.That(t, m.daemonKey() == key)
+		dismissToast(t, m)
 		for _, f := range queued(daemon) {
 			require.That(t, f.Method != proto.MethodSessionSummary, f.Method)
 		}
@@ -424,6 +425,7 @@ func TestSessionSummaryAvailability(t *testing.T) {
 	}
 	open()
 	mustContain(t, m, "暂无摘要插件")
+	dismissToast(t, m)
 	noQueuedRequest(t, d)
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
 	open()
@@ -675,6 +677,7 @@ func TestSessionSummaryInput(t *testing.T) {
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Text == "my draft!" && p.Session == "a", p)
+	dismissToast(t, m)
 	mustContain(t, m, "正文")
 	typeText(t, m, "/sum")
 	require.That(t, tb.comp.visible())
