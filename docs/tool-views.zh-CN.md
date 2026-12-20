@@ -122,6 +122,10 @@ return {
 
 设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"review":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
 
+**会话摘要来源。** [updatePlan.lua](../examples/plugins/updatePlan.lua) 在 `mogu.summary.register` 中用 `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` 替代 Lua 渲染函数。可加顶层 `when`。来源单独计入摘要限额，不参与上述键竞争；`toolViews:false` 禁用来源，不影响 Lua 摘要。
+
+宿主仅在最近 8192 项中取该工具最新一项，原始数据不传给 Lua。数据缺失、条件不满足或块为空、超过 8 KiB 时不显示，不回退到更早调用。`card` 只含只读 `blocks`，不支持点击、折叠或行键；计时器仅用于行内。
+
 ## 卡片与命名视图
 
 `mogu.tools.register` 必须提供 `card`，其中 `title`、`badge`、`blocks` 可任意组合。顶层 `expanded=true` 建议初始展开。初始只求值摘要。较长内容放入 `views`，用标识符命名，每个视图必填 `title` 和 `blocks`。
@@ -151,7 +155,7 @@ return {
 | `{first={{path=".title"}, "Untitled"}}` | 取首个产生片段或计时器的候选。 |
 | `{count="details.jobs", where={path=".done",eq=true}}` | 统计满足可选条件的数组元素数。 |
 | `{last=".activities", where={path=".type",eq="tool"}, select=".label", format="preview", tone="accent"}` | 在必填的 `last` 路径所指数组中从后往前查找最后一个满足可选 `where`（相对数组元素）的元素，只显示其必填的 `select` 字段（相对路径或 `.`）。无值或无匹配时不输出。支持与 `path` 相同的 `format` 和样式，不支持 `map` 或 `default`。选中项缺少该字段时，不再向前查找。 |
-| `{countBy="details.tasks", key=".mode", missing="task"}` | 将数组中非 null 元素按相对字段 `key` 分组，按首次出现顺序显示为 `<数量> <key>`，例如 `3 executor 1 review`。key 须为非空短标识符；缺失或无效时使用可选字面值 `missing`，未设置则跳过该元素。超过 64 组时整个表达式回退。结果为空时不输出。支持片段样式。 |
+| `{countBy="details.tasks", key=".mode", missing="task"}` | 可选 `when` 控制整个计数表达式，不逐项筛选。将数组中非 null 元素按相对字段 `key` 分组，按首次出现顺序显示为 `<数量> <key>`，例如 `3 executor 1 review`。key 须为非空短标识符；缺失或无效时使用可选字面值 `missing`，未设置则跳过该元素。超过 64 组时整个表达式回退。结果为空时不输出。支持片段样式。 |
 | `{elapsed={from=".started",to=".ended"}}` | 每张卡片或每行只取首个有效计时器，不生成行内文本。使用正整数 Unix 毫秒；结束时间缺失或非正表示仍在运行。放在卡片或行内，不要放在视图标题、标记或提示中。 |
 
 ## 块
@@ -170,6 +174,7 @@ return {
 列表先按 `row.when` 过滤。`max_rows` 取前几条匹配项（默认 64 条）；`tail=5` 取最后五条匹配项，**保持源顺序**，不按时间排序。两种限制均为 1–64。列表最多两层。单行视图、记录页首和介绍已占用一层。
 
 - `spans` 提供行标题，`meta` 提供辅助文字，`marker` 是前置图标，`hint` 是简短预览，均使用值表达式。`markerLabel` 求值为纯文本，用作标记的悬停和读屏标签。只有 `marker` 的文本精确为 `[loading]` 时才请求加载指示，其他位置按字面显示。
+- 只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。Web 可折叠仅含一个只读清单的卡片，即使内容已截断。TUI 可折叠所有摘要卡片。
 - `row.key` 标识行。用 `row.on.click` 打开命名视图，或用 `row.collapsed=true` 配合必填的 `spans` 折叠已有 `blocks`，两者不可并用。展开活动只展示已加载的数据，没有逐条读取活动的接口。
 
 ## 只读子会话

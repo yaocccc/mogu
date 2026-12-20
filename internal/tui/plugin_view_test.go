@@ -41,15 +41,12 @@ func viewRequest(t *testing.T, d *fakeDaemon, method string, params any) proto.F
 
 func clickStat(t *testing.T, m *Model, label string) tea.Cmd {
 	t.Helper()
-	for y, row := range strings.Split(screen(m), "\n") {
-		if before, _, ok := strings.Cut(row, label); ok && y == m.lay.model.y {
-			x := ansi.StringWidth(before)
-			require.That(t, m.pointerShapeAt(x, y) == pointerHand, "context stat isn't clickable", row)
-			return m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
-		}
-	}
-	t.Fatalf("missing stat %q: %s", label, screen(m))
-	return nil
+	header := rowsOf(m)[0]
+	before, _, ok := strings.Cut(header, label)
+	require.Thatf(t, ok, "missing stat %q: %s", label, header)
+	x := ansi.StringWidth(before)
+	require.That(t, m.pointerShapeAt(x, 0) == pointerHand, "context stat isn't clickable", header)
+	return m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: 0})
 }
 
 func viewReply(container string) proto.PluginRunResult {

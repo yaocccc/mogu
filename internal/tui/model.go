@@ -205,6 +205,7 @@ type Model struct {
 	resize panelResize
 
 	modals   []*popup
+	summary  *summaryState
 	answered map[string]bool // dialog keys answered locally, awaiting the patch
 	toast    toast
 
@@ -438,6 +439,10 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.invalidateViews()
 	case terminalUpdate:
 		return m.terminalUpdated(v)
+	case summaryRefresh:
+		if s := m.currentSummary(); s != nil && s.owner.pluginSeq == uint64(v) {
+			return m.readSummary(s)
+		}
 	case namedRefresh:
 		return m.refreshNamed(v)
 	case childPollMsg:

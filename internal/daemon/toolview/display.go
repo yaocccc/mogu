@@ -37,17 +37,13 @@ func (r *Registry) card(driver string, item view.Item, binding Scope, target str
 	if t == nil || item.Role != "" && item.Role != "tool" && item.Role != "toolResult" {
 		return nil, nil
 	}
-	e := &displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text}
-	if e.evaluation == nil {
+	e := r.startDisplay(t, driver, item)
+	if e == nil {
 		return nil, nil
-	}
-	if tr := r.lookup("transcript", driver, item.ToolName); tr != nil {
-		e.hideRefs(tr.root)
 	}
 	if t.root.get("views") != nil && item.ID != "" {
 		e.actions = r.actions(driver, item, binding, t, target)
 	}
-	e.remaining = cardLimit
 	card := t.root.get("card")
 	d := &view.ToolDisplay{Plugin: t.plugin, Expanded: t.root.flag("expanded"), GenericDetail: true}
 	s := scope{timer: &d.Timer}
@@ -79,6 +75,49 @@ func (r *Registry) card(driver string, item view.Item, binding Scope, target str
 		}
 	}
 	return d, e
+}
+
+func (r *Registry) startDisplay(t *Template, driver string, item view.Item) *displayEval {
+	e := &displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text}
+	if e.evaluation == nil {
+		return nil
+	}
+	if tr := r.lookup("transcript", driver, item.ToolName); tr != nil {
+		e.hideRefs(tr.root)
+	}
+	e.remaining = cardLimit
+	return e
+}
+
+// Summary evaluates only the newest matching call, never a stale fallback.
+// A nil registry still supports sources; there are no transcript refs to hide.
+func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view.DisplayBlock {
+	if t == nil || t.kind != "summary" || len(driver) > 5 {
+		return nil
+	}
+	name := t.root.get("tool").str()
+	if !slices.Contains(t.keys, driver+":"+name) {
+		return nil
+	}
+	for i := len(items) - 1; i >= max(0, len(items)-8192); i-- {
+		item := &items[i]
+		if item.Role != "tool" && item.Role != "toolResult" || toolName(driver, item.ToolName) != name {
+			continue
+		}
+		if item.DeferredBytes != 0 || item.ToolSummary {
+			return nil
+		}
+		e := r.startDisplay(t, driver, *item)
+		if e == nil || e.arguments.missing() && e.details.missing() && item.Text == "" {
+			return nil
+		}
+		blocks := e.blocks(t.root.get("card").get("blocks"), scope{})
+		if !e.ok() || len(blocks) == 0 || !fits(blocks, cardLimit) {
+			return nil
+		}
+		return blocks
+	}
+	return nil
 }
 
 // ProjectMessages decorates only the retained replay, newest first. Share a

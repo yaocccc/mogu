@@ -147,7 +147,7 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "select", Title: "Choose one", Options: []string{"alpha", "beta"}})
 	mustContain(t, m, "Choose one", "waiting in queue")
 	g := m.lay.ask
-	require.That(t, g.y == tb.doc.LineCount()+tb.queueHeight-tb.offset && g.y+tb.askHeight == m.lay.bodyHeight, g)
+	require.That(t, g.y == m.lay.bodyTop+tb.doc.LineCount()+tb.queueHeight-tb.offset && g.y+tb.askHeight == m.lay.bodyTop+m.lay.bodyHeight, g)
 	x := m.lay.mainX + g.x + 2
 	y := g.y + g.optionY + 1
 	require.That(t, !m.beginSelection(tea.Mouse{X: x, Y: y}, selTranscript), "card row was selectable as transcript text")

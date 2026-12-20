@@ -52,8 +52,9 @@ func ValidateIDs(ids []string) error {
 }
 
 type Manager struct {
-	dir     string
-	changed func()
+	dir            string
+	changed        func()
+	summaryChanged func()
 
 	// Serializes staging, replacement and durable writes. A retiring
 	// worker can abandon a queued save on stop, before replace joins it.
@@ -63,6 +64,7 @@ type Manager struct {
 	validateView ToolViewValidator
 	publishViews func([]ToolView)
 	mu           sync.RWMutex
+	generation   uint64               // active VMs and their tool views, under mu
 	active       map[string]*instance // nil after Close
 	failures     map[string]string    // sanitized load categories, replaced with active
 }
@@ -89,6 +91,7 @@ type job struct {
 	snapshot         map[string]any
 	unavailable      string
 	reply            chan response
+	summary          chan []Summary // separate read-only reply; no snapshot publication
 }
 
 type response struct {
@@ -260,6 +263,9 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	before := m.snapshot()
 	old := m.active
 	m.bindings = hostBindings(old, next, m.bindings)
+	if next == nil || !maps.Equal(old, next) {
+		m.generation++
+	}
 	m.active = next
 	m.failures = failures
 	viewsChanged := m.replaceToolViews(old, next)
@@ -331,6 +337,30 @@ func (m *Manager) IDs() []string {
 	return ids
 }
 
+// SummaryStamp reads registrations at replacement, not at the later widget broadcast.
+func (m *Manager) SummaryStamp() (generation uint64, registered bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.active {
+		if len(p.summaries) != 0 {
+			return m.generation, true
+		}
+	}
+	return m.generation, false
+}
+
+// WithRegistry fences a short nonblocking read or enqueue against replacement.
+// fn must not call back into Manager.
+func (m *Manager) WithRegistry(generation uint64, fn func()) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.generation != generation || m.active == nil {
+		return false
+	}
+	fn()
+	return true
+}
+
 // Widgets reads only metadata frozen in onLoad. A registration stays
 // discoverable even while its renderer returns no rows.
 func (m *Manager) Widgets() []Widget {
@@ -343,6 +373,9 @@ func (m *Manager) Widgets() []Widget {
 		}
 		for _, r := range p.renderers[sidebar] {
 			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
+		}
+		for _, r := range p.summaries {
+			widgets = append(widgets, Widget{Kind: "summary", ID: r.ID, Title: r.Title})
 		}
 	}
 	slices.SortFunc(widgets, func(a, b Widget) int {
@@ -506,15 +539,24 @@ func (p *instance) loop(m *Manager) {
 		if j.ctx != nil && j.ctx.Err() != nil {
 			continue
 		}
+		if j.summary != nil {
+			j.summary <- p.renderSummaries(j)
+			continue
+		}
 		result, view, err := p.runJob(m, j)
-		if err == nil && !view.equal(p.view) {
+		publish := err == nil && !view.equal(p.view)
+		invalidate := err == nil && m.summaryChanged != nil && p.hasSummaryRenderer()
+		if publish || invalidate {
 			m.mu.Lock()
 			active := m.active[p.id] == p
-			if active {
+			if active && publish {
 				p.view = view
 			}
 			m.mu.Unlock()
-			if active && m.changed != nil {
+			if active && invalidate {
+				go m.summaryChanged()
+			}
+			if active && publish && m.changed != nil {
 				m.changed()
 			}
 		}

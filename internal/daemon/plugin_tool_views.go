@@ -12,6 +12,8 @@ import (
 func bindToolViews(m *plugin.Manager, dst *atomic.Pointer[toolview.Registry]) {
 	m.SetToolViewHost(func(id, kind string, raw []byte) (plugin.ToolView, error) {
 		switch kind {
+		case "summary":
+			return toolview.CompileSummary(id, raw)
 		case "usage":
 			return toolview.CompileUsage(id, raw)
 		case "transcript":

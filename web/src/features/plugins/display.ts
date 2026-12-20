@@ -1,8 +1,24 @@
 import { oneLine, plainLines } from '@/lib/format'
-import type { PluginSpan } from '@/protocol/types'
+import type { DisplayBlock, PluginSpan } from '@/protocol/types'
 
 export function displayText(spans?: PluginSpan[], fallback?: string) {
   return plainLines(fallback ?? (Array.isArray(spans) ? spans.map(s => s?.text).join('') : ''))
+}
+
+// Match the entire list, never individual rows in a mixed or interactive list.
+// Omitted rows don't affect the visible markers, but make a count misleading.
+export function readOnlyChecklist(block: DisplayBlock) {
+  if (block.kind !== 'list' || !block.rows?.length) return
+  let done = 0
+  for (const row of block.rows) {
+    if (row.checked !== undefined || row.action || row.actions?.length || row.open || row.collapsed ||
+        row.blocks?.length || row.timer || row.meta?.length || row.hint?.length ||
+        !displayText(row.spans).trim() || !Array.isArray(row.marker)) return
+    const marker = row.marker.map(span => span?.text).join('')
+    if (marker === '✓') done++
+    else if (marker !== '☐' && marker !== '[loading]') return
+  }
+  return { progress: block.omitted ? undefined : done + '/' + block.rows.length }
 }
 
 // Preserve intentional line breaks. In compact cells, control characters

@@ -43,7 +43,7 @@ History statistics cover **all projects across the daemon's available Pi and nat
 
 **Git worktree** counts each status entry once, even if a file has both staged and unstaged changes. Git may group an untracked directory into one entry. Line totals add the staged and unstaged text diffs. For example, staging a new line and then deleting it in the worktree counts as `+1` and `−1`. Untracked files, binary files and submodules contribute no lines. Line counts are unavailable on conflicts or incomplete diffs.
 
-The TUI input footer shows nonzero line counts after the current branch, such as `main +12 −3`. Additions are green and deletions are red. The footer omits counts when unavailable or short of space.
+The right side of the TUI session title bar groups context, Git and the summary button in that order: ` 10.2%   main +10-12  `. Only nonzero line counts appear after the current branch, with green additions and red deletions side by side without a space. Counts are omitted when unavailable or short of space.
 
 Open `/setting dashboard` in the TUI to preview a local layout. Press `Enter` or `Space` to show or hide a widget. Press `[` to move it up and `]` to move it down. Each plugin card appears under its own title. You can move it among built-in widgets or hide it independently of other cards from the same plugin. On the Web, drag to reorder. Changes save immediately.
 
@@ -190,6 +190,7 @@ At startup, the TUI queries the terminal for Kitty graphics support. It prefers 
 | --- | --- |
 | `/new` | New session (local draft) |
 | `/project` | Choose, add or manage projects in the sidebar |
+| `/summary` | Show read-only plugin summaries for the current session |
 | `/resume` | Browse and resume past sessions. The top of the list (also the Web search popup at the top left) has the groups **Current project**, **All projects**, **Archived**, then, when sessions come from two or more backend instances, one group per instance. All but the first span projects. A backend group lists unarchived sessions by the backend each session came from, not by the selected model. `Tab`/`Shift+Tab` switch groups and keep the filter. The sidebar and resume list load 20 sessions at a time. The TUI and the Web resume list load the next page as you scroll near the end. The Web sidebar shows five sessions by default. Click **Load more** to reveal the rest of the first page, then load subsequent pages. After the last page, **Show less** returns to five sessions. The daemon searches all pages for the filter (titles, first message, project directory and IDs, not message bodies). Each page appears once its titles have loaded in the background. Earlier pages remain visible while the next one loads. Choosing an archived session restores and opens it. In the TUI, click **Restore** or **Delete** in the shortcut row below the list, or use the keyboard: `Ctrl+R` restores without opening, and `Delete`/`Ctrl+D` permanently deletes after confirmation (uses `archivedId` and requires backend deletion support). Open lists refresh when the session list changes; the TUI’s local archive marker is temporary until refresh. The TUI and Web client initially load up to 64 KiB and 100 recent items. Scrolling within two screens of the top prefetches an older page of up to 256 KiB and 256 items. An oversized item that was deferred loads when you scroll near it (one at a time, once streaming updates pause); the reading position does not move. While a large tool item, such as a running Worker batch, waits to load, the TUI shows the compact card the daemon sends with it, if any, rather than an older card; task links require an unambiguous parent item and a current card target. If a large item fails to load, click “Retry” on the placeholder in Web, or close the tab and reopen the session in the TUI. |
 | `/model` | Open the model panel (model, thinking level, Fastmode) |
 | `/name [name]` | Rename the current session; without a name, ask for one |
@@ -253,7 +254,7 @@ In **Archived** on the Web, **Clear** applies across all projects, regardless of
 
 ### Codex context usage
 
-The footer shows the most recent context usage reported by Codex. When the window size is known it shows the percentage and token count. Otherwise it shows only the used tokens. Older conversations without a reading stay blank until Codex reports usage.
+The TUI session title bar shows only the latest context percentage reported by Codex, not the token count. If the percentage is unknown, it shows **Context** instead. Click the percentage or **Context** for details. Older conversations without a reading need a new usage report from Codex before usage data is available.
 
 On a clean shutdown the daemon caches readings for up to 512 recent threads in `<state-dir>/context-v1.json`. It stores only hashes of thread identities and history fingerprints along with numeric usage. Reopening a conversation restores the reading only when both the native thread and its history version match.
 
@@ -695,7 +696,7 @@ In `onLoad`, register `/draft` with `mogu.command("draft", function(ctx) ctx:set
 
 **Try `/context`.** [Install and enable](#install-and-enable-plugins) the matching [context.lua](../examples/plugins/context.lua). It works with live or cold Pi and Codex sessions without a Pi extension. Open a session, then run `/context`; on a blank draft the command asks you to select a session.
 
-You can also click the context usage figure in the TUI or Web. This invokes the current binding, not a guessed slash command. Without a usable binding, or if the call fails or returns no usable view, the client shows built-in usage. Clicking never replaces or submits your draft.
+You can also click the context control in the TUI session title bar or the context usage figure on the Web. This invokes the current binding, not a guessed slash command. Without a usable binding, or if the call fails or returns no usable view, the client shows built-in usage. Clicking never replaces or submits your draft.
 
 In the Modal, switch between Overview, Tools and History (`Tab` in the TUI). Select a tool with `↑` / `↓`, press `Enter` for details and `Esc` to go back. On phones tap an entry, then Back. Browsing stays local; rerun the command to refresh.
 
@@ -737,6 +738,39 @@ If `ctx.data` is absent for either option, `ctx.unavailable` is `no_session` (no
 The extension should use `ctx.ui.input` to offer a one-shot receiver for its plugin ID (`mogu:plugin-snapshot:v1:<pluginID>`) only in a Pi RPC process launched by Mogu. The transport consumes this offer without showing a dialog. An opted-in command can only answer this receiver with `snapshot` and null parameters. The daemon never starts Pi, forwards command arguments or falls back to a prompt if the receiver disappears during a reload. If a wrapper starts Pi, use `exec` to preserve the parent checked by the extension. On Linux this is the writer’s dedicated Mogu helper.
 
 Providers must return only necessary, non-sensitive fields: `ctx.data` receives a JSON object (at most 128 KiB, depth 16, no JSON nulls). If absent, check `ctx.unavailable`: `no_session` (no session supplied), `not_live` (no live session), `unsupported` (unsupported backend) or `unavailable` (provider not ready, read failed or data invalid). These are callback inputs, not client errors.
+
+### Session summaries
+
+When a plugin has registered a summary and the current session is available, both clients show a summary icon (`` in the TUI) at the far right of the session title bar. Click it to open a small panel in the upper-right corner of the session. It stays open as you type or click outside it. Click the icon again or press Esc to close it. Switching sessions clears the previous session’s summary from view.
+
+In the TUI you can also run `/summary`, which reports when no summary plugins are registered. The panel is independent of the sidebar and fetches and refreshes summaries only while open. If no registered plugin has a card for this session, the panel shows an empty state. Use `Alt+PgUp` / `Alt+PgDown` to page through a long summary, even while editing a draft. `PgUp` / `PgDown` still scroll the conversation.
+
+In `onLoad`, call `mogu.summary.register(name, {title = ..., render = ...})` or replace `render` with a declarative `source`. Supply exactly one. Each plugin can register up to 8 unique names with single-line titles of up to 128 bytes.
+
+[updatePlan.lua](../examples/plugins/updatePlan.lua) uses a [tool view source](tool-views.md) to show the latest Pi `update_plan` as a read-only checklist titled `PLAN`. Completed tasks are dimmed and struck through. All other tasks, including those marked `in_progress` or `running`, show an empty box (`☐`).
+
+Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. On the Web, you can collapse single-checklist cards even when truncated. In the TUI, you can collapse any summary card.
+
+This `turns.lua` example needs no tool.
+
+`render(ctx)` receives `ctx.logicalId` and `ctx.session` (the `snapshot = "session"` statistics above, not raw messages or tool arguments). It can read plugin state but cannot save it or bind clicks. Return an array of blocks within the Dashboard card budgets below. An empty `{}`, an error or a budget overrun omits that card.
+
+```lua
+return {
+  id = "turns", name = "Turns", version = "1.0.0",
+  description = "Count user messages in the current session.",
+  onLoad = function(mogu)
+    if not mogu.summary then return end
+    mogu.summary.register("messages", {
+      title = "User messages",
+      render = function(ctx)
+        local s = ctx.session
+        return {{kind = "text", text = tostring(s.groups.user.count) .. (s.partial and " (partial)" or "")}}
+      end,
+    })
+  end,
+}
+```
 
 ### Displaying cards and meters
 
@@ -986,6 +1020,7 @@ The [protocol guide](protocol.md) explains version 2. Check the [core definition
 | [Block views and host bindings](protocol.md#plugin-command-panels) | Caller-only Modal or Inspector |
 | Card actions | `plugins.act` for a current card control |
 | Individual reload | `plugins.reload` for one enabled ID, versions and diagnostics in `plugins.list` |
+| Session summary | `session.summary` reads cards on demand for a subscribed session |
 | Plugin settings | `plugins.list`, `plugins.setEnabled` |
 | Reload | `daemon.reload` (no parameters; the daemon rereads its own `mogud.json` and plugins and returns the active plugins and per-plugin errors) |
 | [Plan quota settings](#plan-usage-and-accounts-outbound-requests) | `usage.settings`, `usage.setEnabled` and `usage.setSource` each return availability, the saved daemon switch and sources without subscribing |
@@ -1012,6 +1047,7 @@ The TUI guards `session.abort` with the displayed writer generation when availab
 | `accounts.changed` | `accounts.list` subscribers | Account metadata (full replacement); may contain usernames or emails |
 | `plugins.commandsChanged` | all connections | Replaces command names and host bindings |
 | `plugins.sidebarChanged` | all connections, no subscription | Plugin sidebar items and built-in quota in `plugins.sidebarChanged.footer` (full replacement; `[]` clears items, an absent footer clears it) |
+| `plugins.summaryChanged` | all connections, no subscription | Summaries may be stale. Refetch only for an open panel |
 | `plugins.changed` | all connections, no subscription | Refetch `plugins.list` if needed. A `widgets` array replaces the widget registry in full |
 | `session.operationChanged` | session subscribers | Updated operation status |
 | `session.patch` | subscribers | Session delta |

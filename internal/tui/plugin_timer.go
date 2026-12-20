@@ -48,6 +48,9 @@ func (m *Model) pluginTimerCandidates() (main, side bool) {
 	if full {
 		return false, side
 	}
+	if s := m.summary; s != nil && !m.inspectorFullscreen() && render.PluginBlocksLive(s.popup.panel.summary) {
+		return true, side
+	}
 	for _, p := range []*popup{m.top(), m.inspector.plugin} {
 		if p != nil && p.panel != nil && render.PluginBlocksLive(p.panel.tabs[p.panel.group].Blocks) {
 			return true, side

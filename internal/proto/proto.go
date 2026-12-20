@@ -177,6 +177,7 @@ const (
 	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
 	MethodSessionClose       = "session.close"       // SessionCloseParams -> - (stops the writer for every client)
 	MethodSessionSubscribe   = "session.subscribe"   // SessionRef -> Snapshot
+	MethodSessionSummary     = "session.summary"     // SessionSummaryParams -> SessionSummaryResult
 	MethodSessionHistory     = "session.history"     // SessionHistoryParams -> SessionHistoryPage
 	MethodSessionItemChunk   = "session.itemChunk"   // SessionItemChunkParams -> SessionItemChunk
 	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
@@ -213,6 +214,10 @@ const (
 	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
 	// after plugin or built-in quota switch changes.
 	EventPluginsChanged = "plugins.changed"
+	// EventPluginsSummaryChanged signals stale plugin state only, with no session
+	// content. Clients with an open panel and a current session subscription
+	// can refetch on demand. Registration changes still use plugins.changed.
+	EventPluginsSummaryChanged = "plugins.summaryChanged" // {}
 
 	// EventUsageChanged replaces the whole UsagePlans list, subscribed peers only.
 	EventUsageChanged = "usage.changed" // UsagePlans
@@ -258,12 +263,27 @@ type PluginCommands struct {
 
 // PluginWidget describes a registration, even when it currently has no
 // visible rows. Kind and ID together identify a widget across reloads.
-// Only titles are advertised here. Content still uses the original feeds.
+// Only titles are advertised here. Clients fetch summary content on demand.
 type PluginWidget struct {
-	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), or sidebar
-	ID      string `json:"id"`   // pluginId.name for cards and sidebar; pluginId or quota for meters
+	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), sidebar, or summary
+	ID      string `json:"id"`   // pluginId.name for cards, sidebar and summary; pluginId or quota for meters
 	Title   string `json:"title"`
 	TitleZh string `json:"titleZh,omitempty"`
+}
+
+// SessionSummaryParams requests an optional, side-effect-free read of the
+// current snapshot. Call only with a summary registration and an existing
+// subscription to the session. No protocol version bump is required.
+type SessionSummaryParams struct {
+	Session      string  `json:"session"`
+	BindingEpoch *uint64 `json:"bindingEpoch"` // required as displayed, including zero
+}
+
+// SessionSummaryResult replaces all summary cards at Revision; [] clears them.
+// Each read-only card uses its qualified ID, Title and Blocks. Text may be empty.
+type SessionSummaryResult struct {
+	Revision uint64            `json:"revision"`
+	Cards    []view.PluginCard `json:"cards"`
 }
 
 // PluginsChanged always invalidates plugins.list. A widgets array also

@@ -122,6 +122,10 @@ The only built-in template is [Codex collaboration](../internal/daemon/toolview/
 
 Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"review":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
 
+**Session summary sources.** [updatePlan.lua](../examples/plugins/updatePlan.lua) uses `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` instead of a Lua renderer in `mogu.summary.register`. A top-level `when` is optional. Sources count against the separate summary limit and do not compete for the keys above. `toolViews:false` disables sources but not Lua summaries.
+
+The host selects only the newest call to that tool among the last 8192 items, without passing raw data to Lua. Missing data, a failed guard, empty blocks or blocks exceeding 8 KiB omit the card without trying older calls. The `card` accepts only read-only `blocks`: no clicks, collapsing or row keys. Timers require a row.
+
 ## Cards and named views
 
 `mogu.tools.register` requires `card`. Give it a `title`, `badge` or `blocks`, in any combination. Top-level `expanded=true` suggests starting expanded. Only the summary is evaluated initially. Put longer content under `views`, indexed by identifier. Each view needs a `title` and `blocks`.
@@ -151,7 +155,7 @@ A **value** is a literal string, an ordered array of values to concatenate, or o
 | `{first={{path=".title"}, "Untitled"}}` | First alternative producing spans or a timer. |
 | `{count="details.jobs", where={path=".done",eq=true}}` | Number of array elements matching the optional condition. |
 | `{last=".activities", where={path=".type",eq="tool"}, select=".label", format="preview", tone="accent"}` | Searches the array at the required `last` path from the end for the last element matching the optional `where` (relative to the element), and shows only that element’s required `select` field (relative path or `.`). Produces nothing when there is no value or match. Accepts the same `format` and styles as `path`, but not `map` or `default`. If the selected field is absent, it does not search earlier matches. |
-| `{countBy="details.tasks", key=".mode", missing="task"}` | Groups non-null elements of the array by the relative `key` field in order of first appearance and shows each group as `<count> <key>`, for example `3 executor 1 review`. Keys must be nonempty short identifiers. Elements with a missing or invalid key use the optional literal `missing`, or are skipped when it is not set. More than 64 groups make the whole expression fall back. Produces nothing when the result is empty. Accepts span styles. |
+| `{countBy="details.tasks", key=".mode", missing="task"}` | Optional `when` gates the whole expression, not individual elements. Groups non-null elements of the array by the relative `key` field in order of first appearance and shows each group as `<count> <key>`, for example `3 executor 1 review`. Keys must be nonempty short identifiers. Elements with a missing or invalid key use the optional literal `missing`, or are skipped when it is not set. More than 64 groups make the whole expression fall back. Produces nothing when the result is empty. Accepts span styles. |
 | `{elapsed={from=".started",to=".ended"}}` | First valid timer per card or row, not inline text. Positive Unix milliseconds; missing or nonpositive finish means running. Use in card or row scope, not a view title, marker or hint. |
 
 ## Blocks
@@ -170,6 +174,7 @@ Use block arrays in cards, named views, sections, rows, recording headers, intro
 Lists filter by `row.when` first. `max_rows` takes the first matches (default 64); `tail=5` takes the last five matches **in source order**, without sorting by time. Both limits accept 1–64. Use at most two list levels. A row-scoped view, recording header or introduction starts one level down.
 
 - `spans` supplies the row title, `meta` secondary text, `marker` a leading icon and `hint` a short preview. All take value expressions. `markerLabel` becomes the marker's plain-text hover and accessibility label. Only an exact `[loading]` in `marker` requests a loading indicator; elsewhere it is literal text.
+- Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. On the Web, you can collapse single-checklist cards even when truncated. In the TUI, you can collapse any summary card.
 - `row.key` identifies the row. Choose `row.on.click` for a named view or `row.collapsed=true` with required `spans` to fold existing `blocks`. They cannot be combined. Expanding an activity reveals data already loaded; there is no per-activity read.
 
 ## Read-only subsession

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"strconv"
 	"time"
 
@@ -47,7 +48,7 @@ func (m *Model) gitReady(r request, v proto.FSGitResult) {
 	m.git.status = v.Git
 }
 
-// branch returns the Git status shown in the editor footer.
+// branch returns the Git status shown in the message header.
 func (m *Model) branch(t *tab) *view.GitStatus {
 	if t.session != "" && t.ready {
 		meta := &t.snapshot.Meta
@@ -70,7 +71,7 @@ func needsGitLines(g *view.GitStatus) bool {
 }
 
 // Never splice counts into shared metadata or override a newer branch.
-func (m *Model) footerGit(t *tab) *view.GitStatus {
+func (m *Model) headerGit(t *tab) *view.GitStatus {
 	g, d := m.branch(t), &m.dash
 	if m.conn == nil || d.gen != m.generation || !d.gitReady || t.cwd != d.gitCwd || d.git == nil {
 		return g
@@ -81,32 +82,30 @@ func (m *Model) footerGit(t *tab) *view.GitStatus {
 	return g
 }
 
-// Keep the model hit target and the existing branch on narrow terminals.
 // If both counts are nonzero, show them together or omit the pair.
-func (m *Model) branchLabel(t *tab, budget, reserve int) string {
-	if budget < 20 {
+func (m *Model) branchLabel(t *tab, budget int) string {
+	const prefix = " "
+	room := budget - ansi.StringWidth(prefix)
+	g := m.headerGit(t)
+	if g == nil || room < 1 {
 		return ""
 	}
-	g := m.footerGit(t)
-	if g == nil {
+	name := render.Truncate(line(g.Branch), min(24, room), "…")
+	if name == "" {
 		return ""
 	}
-	name := render.Truncate(line(g.Branch), min(24, budget/3), "…")
-	room := budget - reserve - ansi.StringWidth(name) - 3 // gap before the model
-	if name == "" || room < 0 {
-		return ""
-	}
-	label := paint(name, m.opts.Theme.Muted)
+	room -= ansi.StringWidth(name)
+	label := paint(prefix+name, cmp.Or(m.opts.Theme.Dim, m.opts.Theme.Muted))
 	if g.LinesKnown && g.Conflicts == 0 {
 		var counts string
 		if g.AddedLines > 0 {
-			counts += " " + paint("+"+strconv.Itoa(g.AddedLines), m.opts.Theme.Success)
+			counts = paint("+"+strconv.Itoa(g.AddedLines), m.opts.Theme.Success)
 		}
 		if g.DeletedLines > 0 {
-			counts += " " + paint("−"+strconv.Itoa(g.DeletedLines), m.opts.Theme.Error)
+			counts += paint("-"+strconv.Itoa(g.DeletedLines), m.opts.Theme.Error)
 		}
-		if ansi.StringWidth(counts) <= room {
-			label += counts
+		if counts != "" && 1+ansi.StringWidth(counts) <= room {
+			label += " " + counts
 		}
 	}
 	return label

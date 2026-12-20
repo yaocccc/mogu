@@ -9,6 +9,8 @@ import { install as plugins } from '@/features/plugins'
 import { install as tools } from '@/features/tools'
 import { install as subsession } from '@/features/subsession'
 import SubsessionPage from '@/features/subsession/SubsessionPage.vue'
+import { language } from '@/lib/i18n'
+import DisplayBlocks from '@/features/plugins/DisplayBlocks.vue'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
 import ToolRow from '@/features/transcript/ToolRow.vue'
 import { Methods, WorkerTranscriptReasons, type DisplayOpen, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
@@ -428,6 +430,70 @@ describe('resolved tool displays', () => {
     expect(call.mock.calls).toEqual([viewRead('marked', 1)])
     task.unmount()
     closeInspector()
+    card.unmount()
+  })
+
+  it('opens the parent once from nested read-only checklist text', async () => {
+    const parent = { ...link(42), spans: [{ text: 'Parent' }], blocks: [{ kind: 'list' as const, rows: [
+      { marker: [{ text: '☐' }], spans: [{ text: 'Verify' }] },
+    ] }] }
+    const open = vi.fn()
+    const card = mount(DisplayBlocks, { props: {
+      blocks: [{ kind: 'list', rows: [parent] }], links: { targets: new Map([[parent.key, parent.action.id]]), open },
+    } })
+    await card.get('li li [dir=auto]').trigger('click')
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(parent, card.get('button').element)
+    card.unmount()
+  })
+
+  it('names unlabeled checklist icons in the interface language', async () => {
+    const rows = ['✓', '☐', '[loading]'].map(text => ({ marker: [{ text }], spans: [{ text: 'Task' }] }))
+    const card = mount(DisplayBlocks, { props: { blocks: [{ kind: 'list', rows }] } })
+    const labels = () => card.findAll('[role=img]').map(m => m.attributes('aria-label'))
+    const previous = language.value
+    try {
+      language.value = 'en'
+      await flush()
+      expect(labels()).toEqual(['Completed', 'Pending', 'Running'])
+      language.value = 'zh'
+      await flush()
+      expect(labels()).toEqual(['已完成', '待办', '运行中'])
+    } finally {
+      language.value = previous
+      card.unmount()
+    }
+  })
+
+  it('renders only complete groups of simple markers as inert checklists under the original tool title', async () => {
+    const done = { marker: [{ text: '✓' }], markerLabel: 'Reviewed', spans: [{ text: 'Read' }] }
+    const next = { marker: [{ text: '☐' }], markerLabel: 'Queued', spans: [{ text: 'Verify' }] }
+    const rows = [done, { marker: [{ text: '[load' }, { text: 'ing]' }], markerLabel: 'Busy', spans: [{ text: 'Build' }] }, next]
+    const { card, item, call } = show('checks', {
+      plugin, expanded: true, title: [{ text: 'Original title' }], blocks: [{ kind: 'list', rows }],
+    })
+    expect(card.get('[data-testid=tool-summary]').text()).toBe('Original title')
+    expect(card.findAll('li').map(row => row.text())).toEqual(['Read', 'Build', 'Verify'])
+    const markers = card.findAll('li [role=img]')
+    expect(markers.map(m => m.attributes('aria-label'))).toEqual(['Reviewed', 'Busy', 'Queued'])
+    expect(markers[0].get('span').find('span').exists()).toBe(true)
+    expect(markers[2].get('span').find('span').exists()).toBe(false)
+    expect(markers[1].element.childElementCount).toBe(1)
+    expect(markers[1].get('svg').attributes('aria-hidden')).toBe('true')
+    expect(card.find('li button, li input, li [role=checkbox]').exists()).toBe(false)
+    await card.get('li').trigger('click')
+    expect(call).not.toHaveBeenCalled()
+
+    const action = { id: 'go', label: 'Open' }
+    for (const extra of [
+      { marker: [{ text: '✓ ' }] }, { marker: [{ text: '●' }] }, { spans: [] }, { checked: false },
+      { action }, { actions: [action] }, { collapsed: true }, { blocks: [{ kind: 'text', text: 'Details' }] },
+      { timer: { startedAt: 1000, finishedAt: 2000 } }, { meta: [{ text: '1' }] }, { hint: [{ text: 'note' }] },
+    ]) {
+      const blocks = [{ kind: 'list', rows: [done, { ...next, ...extra }] }] as DisplayBlock[]
+      await card.setProps({ item: { ...item, display: { ...item.display!, blocks } } })
+      expect(card.get('li [data-display-marker]').text(), JSON.stringify(extra)).toBe('✓')
+    }
     card.unmount()
   })
 

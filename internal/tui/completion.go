@@ -167,7 +167,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 			found = append(found, scored{compItem{insert: "/" + name + " ", label: "/" + name, detail: detail}, s})
 		}
 	}
-	for _, c := range builtins {
+	for _, c := range m.builtinCommands() {
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	prefixed := strings.HasPrefix(query, pluginPrefix)
@@ -291,13 +291,13 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		// Enter on an already complete command submits it. Let slash handle
 		// an ambiguous or unloaded name instead of picking a fuzzy match.
 		if match("tui.input.submit") && c.kind == '/' {
-			if _, known := m.pluginNames[c.query]; known && c.index == 0 && t.editor.Value() == "/"+c.query {
+			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && t.editor.Value() == "/"+c.query {
 				return nil, false
 			}
 			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
 				return nil, false
 			}
-			if cmd, builtin := findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
+			if cmd, builtin := m.findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
 				t.setDraft(strings.TrimSpace(item.insert))
 				return m.send(false), true
 			}

@@ -21,11 +21,12 @@ import (
 // The bridge is the only link between plugin VMs and daemon state. The
 // manager sees neither a handle nor a peer, just bounded values and a wakeup.
 type pluginBridge struct {
-	manager      *plugin.Manager
-	views        atomic.Pointer[toolview.Registry]
-	enabled      atomic.Bool
-	cardsChanged chan struct{}
-	slots        chan struct{}
+	manager        *plugin.Manager
+	views          atomic.Pointer[toolview.Registry]
+	enabled        atomic.Bool
+	cardsChanged   chan struct{}
+	summaryChanged chan struct{}
+	slots          chan struct{}
 }
 
 func (b *pluginBridge) toolViews() *toolview.Registry {
@@ -64,6 +65,8 @@ func (s *Server) initPlugins() {
 	b.slots = make(chan struct{}, 16)
 	b.cardsChanged = make(chan struct{}, 1)
 	b.manager = plugin.New(s.cfg.StateDir, b.wakeCards)
+	b.summaryChanged = make(chan struct{}, 1)
+	b.manager.SetSummaryChanged(b.wakeSummaries)
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
 	bindToolViews(b.manager, &b.views)
 	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
@@ -152,15 +155,20 @@ func (b *pluginBridge) notificationSubscribed(generation uint64, event string) b
 func pluginCards(src []plugin.Card) []view.PluginCard {
 	cards := make([]view.PluginCard, len(src)) // empty replacements must encode as []
 	for i, c := range src {
-		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text}
-		// Decode into a fresh view tree at the package boundary. A schema
-		// mismatch can only lose rich display, never the plain fallback.
-		var blocks []view.DisplayBlock
-		if json.Unmarshal([]byte(c.Blocks), &blocks) == nil {
-			cards[i].Blocks = blocks
-		}
+		cards[i] = pluginCard(c)
 	}
 	return cards
+}
+
+func pluginCard(c plugin.Card) view.PluginCard {
+	card := view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text}
+	// Decode into a fresh view tree at the package boundary. A schema
+	// mismatch can only lose rich display, never the plain fallback.
+	var blocks []view.DisplayBlock
+	if json.Unmarshal([]byte(c.Blocks), &blocks) == nil {
+		card.Blocks = blocks
+	}
+	return card
 }
 
 // Dashboard updates are subscriber-only. The sidebar and quota footer
@@ -212,7 +220,7 @@ func pluginRunParams(p *peer, f proto.Frame) (proto.PluginRunParams, bool) {
 	return v.PluginRunParams, ok
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
+func (s *Server) withPluginSlot(p *peer, id uint64, budget time.Duration, run func(context.Context)) {
 	select {
 	case s.plugins.slots <- struct{}{}:
 	default:
@@ -221,8 +229,14 @@ func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin
 	}
 	s.wg.Go(func() {
 		defer func() { <-s.plugins.slots }()
-		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
+		ctx, cancel := context.WithTimeout(p.ctx, budget)
 		defer cancel()
+		run(ctx)
+	})
+}
+
+func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
+	s.withPluginSlot(p, id, 2*time.Second, func(ctx context.Context) {
 		r, err := run(ctx)
 		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
 		if err == nil && r.Open != "" {

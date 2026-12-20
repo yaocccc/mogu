@@ -334,7 +334,7 @@ func testDashboardHeatmapHover(t *testing.T, right bool) {
 	for y := 0; y < m.lay.bodyHeight && hx < 0; y++ {
 		for x := 0; x < m.lay.mainW; x++ {
 			if c, ok := m.dash.doc.ActivityAt(tb.dashOffset+y, x); ok && c.Count == 3 {
-				hx, hy = x, y
+				hx, hy = x, y+m.lay.bodyTop
 				break
 			}
 		}

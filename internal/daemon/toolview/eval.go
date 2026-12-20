@@ -26,7 +26,7 @@ func New(templates ...*Template) *Registry {
 	r := &Registry{templates: map[string]map[string]*Template{"card": {}, "usage": {}, "transcript": {}}}
 	rand.Read(r.secret[:])
 	for _, t := range templates {
-		if t == nil {
+		if t == nil || t.kind == "summary" {
 			continue
 		}
 		byKey := r.templates[t.kind]
@@ -41,15 +41,23 @@ func New(templates ...*Template) *Registry {
 }
 
 func (r *Registry) lookup(kind, driver, name string) *Template {
-	if r == nil || len(r.templates) == 0 || len(name) > 4096 || len(driver) > 5 {
+	if r == nil || len(r.templates) == 0 || len(driver) > 5 {
 		return nil
+	}
+	return r.templates[kind][driver+":"+toolName(driver, name)]
+}
+
+func toolName(driver, name string) string {
+	if len(name) > 4096 {
+		return ""
 	}
 	// An MCP server/tool is one exact address, never a dot namespace.
 	if driver != "codex" || !strings.Contains(name, "/") {
 		name = name[strings.LastIndexByte(name, '.')+1:]
 	}
-	return r.templates[kind][driver+":"+name]
+	return name
 }
+
 func (r *Registry) Has(driver, name string) bool { return r.lookup("card", driver, name) != nil }
 
 // Bound work independently of the final wire size. For example a nested count
@@ -112,10 +120,14 @@ func (e *evaluation) lookup(path, row *node) *node {
 			return nil
 		}
 	}
-	if n == nil || n.scalar == nil && n.obj == nil && n.list == nil {
+	if n.missing() {
 		return nil
 	}
 	return n
+}
+
+func (n *node) missing() bool {
+	return n == nil || n.scalar == nil && n.obj == nil && n.list == nil
 }
 
 func (e *evaluation) matches(c, row *node) bool {
@@ -433,6 +445,11 @@ func (e *evaluation) appendValue(out []view.PluginSpan, v *node, s scope, span v
 		}
 		text = strconv.Itoa(count)
 	case v.get("countBy") != nil:
+		// Gate the whole count like its list, even when a higher-priority
+		// list is present but empty and "first" tries the next candidate.
+		if !e.matches(v.get("when"), s.row) {
+			return out
+		}
 		var ok bool
 		if text, ok = e.countBy(v, s.row); !ok {
 			return out

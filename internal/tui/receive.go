@@ -93,13 +93,19 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, m.fastReady)
 	case proto.EventUsageSettingsChanged:
 		return m.usageSettingsChanged(), nil
+	case proto.EventPluginsSummaryChanged:
+		return m.refreshSummary(false), nil
 	case proto.EventPluginsChanged:
 		return receiveJSON(f.Data, func(v proto.PluginsChanged) tea.Cmd {
 			if v.Widgets != nil {
+				hadSummary := m.hasSummary()
 				m.info.PluginWidgets = v.Widgets
+				if hadSummary != m.hasSummary() {
+					m.setPluginCommands(m.info.PluginCommands)
+				}
 				m.syncDashboardWidgets()
 			}
-			return m.pluginSettingsChanged()
+			return tea.Batch(m.pluginSettingsChanged(), m.refreshSummary(true))
 		})
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) {
@@ -175,6 +181,9 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				t.footer.invalidateModels()
 			}
 			cmd := m.snapshotChanged(t, p.Meta != nil)
+			if t == m.cur {
+				cmd = tea.Batch(cmd, m.refreshSummary(false))
+			}
 			if routeChanged || modelChanged {
 				cmd = tea.Batch(cmd, m.sessionPreview(t))
 			}
@@ -279,6 +288,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	r, ok := msg.Tag.(request)
 	if !ok {
 		return nil, errors.New("missing response tag")
+	}
+	if r.method == proto.MethodSessionSummary {
+		return m.summaryReply(r, msg), nil
 	}
 	if r.method == proto.MethodFSPreview {
 		if r.preview == nil || r.preview != m.preview || !r.preview.fetching || !m.imageVisible() {

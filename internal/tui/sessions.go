@@ -69,6 +69,7 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 	if t == nil || t.session == "" || t.subscribing || m.conn == nil {
 		return nil
 	}
+	m.clearSummary(t)
 	t.deferred, t.historyFailed = nil, nil
 	t.ready = false
 	t.subscribing = true
@@ -83,6 +84,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	}
 	if m.cur != nil && m.cur != t {
 		m.closeImage()
+		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
 		m.cur.deferred = nil
 		if m.cur.historyTail != nil {
@@ -217,6 +219,7 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 
 // Forget commands and presentation data tied to a previous binding.
 func (m *Model) resetBinding(t *tab) {
+	m.clearSummary(t)
 	m.dismissPluginPanel(t)
 	t.historyTail = nil
 	t.inlineDialog = inlineDialog{}
@@ -241,6 +244,7 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 	if target == "" || target == t.logicalID || m.byLogical(target) != nil {
 		return nil
 	}
+	m.clearSummary(t)
 	if t.session != "" {
 		m.dropModals(func(p *popup) bool { return p.session == t.session })
 	}

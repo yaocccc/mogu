@@ -344,8 +344,11 @@ function onKey(e: KeyboardEvent) {
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
   else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
-  else if (e.key === 'Escape' && busy.value) stop()
-  else return
+  else if (e.key === 'Escape' && busy.value) {
+    // Leave Escape unhandled for the shell and pinned Summary on window bubble.
+    if (e.defaultPrevented || ui.summaryVisible || (narrow.value && ui.drawerOpen)) return
+    stop()
+  } else return
   e.preventDefault()
 }
 

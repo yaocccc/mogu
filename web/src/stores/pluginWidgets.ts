@@ -20,21 +20,32 @@ export function widgetTitle(w: PluginWidget): string {
 }
 
 
+export type ConfigurableWidget = PluginWidget & { kind: Exclude<PluginWidget['kind'], 'summary'> }
+
 // The registry can contain an empty meter or an empty sidebar checklist.
 // A rendered snapshot must never bring an unloaded registration back.
-export const pluginWidgets = computed(() => {
+const registrations = computed(() => {
   const raw = daemon.info?.pluginWidgets
-  const out = new Map<string, PluginWidget>()
+  const out = new Map<string, ConfigurableWidget>()
+  const summaries = new Set<string>()
   for (const w of Array.isArray(raw) ? raw : []) {
     if (!w || typeof w.id !== 'string' || typeof w.title !== 'string' || typeof w.kind !== 'string') continue
+    // Summary is one session-only surface, never a configurable widget.
+    if (w.kind === 'summary') {
+      if (cardID.test(w.id) && oneLine(w.title)) summaries.add(w.id)
+      continue
+    }
     const key = w.kind + ':' + w.id
     if (out.has(key) || !(w.kind === 'sidebar' ? cardID.test(w.id) : isDashboardPluginId(key))) continue
     const title = oneLine(w.title)
     const titleZh = typeof w.titleZh === 'string' ? oneLine(w.titleZh) : ''
     if (title) out.set(key, { kind: w.kind, id: w.id, title, titleZh })
   }
-  return out
+  return { widgets: out, summaries }
 })
+
+export const pluginWidgets = computed(() => registrations.value.widgets)
+export const summaryIds = computed(() => registrations.value.summaries)
 
 const SIDEBAR_KEY = 'hiddenPluginSidebar'
 const stored = loadPref<unknown>(SIDEBAR_KEY, [])

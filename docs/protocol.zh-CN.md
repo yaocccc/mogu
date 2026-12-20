@@ -511,7 +511,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 - 多个插件注册同一短名时，保留草稿，不发送，并提示改用 `/id.name`。
 - 重载移除的命令名只在当前连接内继续保留。重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 必须始终拦截，即使命令未知，也不能将其参数作为提示词发送。
 
-**发现组件。** `daemon.info.pluginWidgets` 列出运行中插件注册的组件，以及采集可用且开启时的内置 `quota` 仪表，即使暂无可见数据也会列出。类型见 `proto.PluginWidget`。用 `(kind, id)` 标识每一项。首页卡片 `card` 和侧栏项 `sidebar` 都使用 `插件ID.名称`，首页仪表 `meter` 使用 `quota`。忽略未知类型，标题按普通文本净化。此列表仅含注册信息，不含卡片内容、指标或操作。
+**发现组件。** `daemon.info.pluginWidgets` 列出运行中插件注册的组件，以及采集可用且开启时的内置 `quota` 仪表，即使暂无可见数据也会列出。类型见 `proto.PluginWidget`。用 `(kind, id)` 标识每一项。首页卡片 `card`、侧栏项 `sidebar` 和会话摘要 `summary` 都使用 `插件ID.名称`，首页仪表 `meter` 使用 `quota`。忽略未知类型，标题按普通文本净化。此列表仅含注册信息，不含卡片内容、指标或操作。
 
 **渲染 Dashboard 卡片。** 两类卡片的内容都只经 Dashboard 订阅下发。客户端可分别保存每张卡片的顺序和显隐偏好。
 
@@ -553,6 +553,14 @@ Dashboard 或侧栏块卡片的 `action` 是块或行的主操作，行上的 `a
 daemon 在执行时根据已发布的快照解析命令或专用回调及其参数，对过期、不匹配或只读的目标返回 `backend`。回调名和参数不离开 daemon。未变化的控件可保留 ID；每次更新仍要整体替换卡片。条目消失、重载或重启后，不按行号、标签或旧 ID 恢复点击。等待应答期间防止重复触发，收到新快照后再更新勾选状态或计数。
 
 返回 `proto.PluginRunResult`，仅对操作发起者生效。填入 `editor` 前须确认仍在原主机、原标签，输入框为空且未被编辑。禁止自动发送。断线、超时或失败时不要自动重试。共享变化仍通过 `dashboard.changed` 和 `plugins.sidebarChanged` 的原有范围分发，插件存储文件不通过协议暴露。
+
+### 会话摘要
+
+仅当 `daemon.info.pluginWidgets` 有 `kind:"summary"` 时提供入口；按 `plugins.changed.widgets` 整体替换注册表。无注册时不请求。旧客户端可忽略新类型和事件，无需升级协议版本。
+
+`session.summary` 是一次只读请求，不建立新订阅。发送当前的 `{session, bindingEpoch}`（零也必传）。缺参返回 `bad_request`；本连接未订阅该会话、无历史读取权限或绑定过期时返回 `not_found`。结果 `{revision, cards}` 标明实际读取的快照版本，整组替换只读 `PluginCard`（`id`、`title`、`blocks`，`text` 可为空）。结果最多 256 KiB。无数据或已无注册时 `cards:[]` 清空旧卡片。
+
+`plugins.summaryChanged` 向所有已认证连接发送 `{}`，仅提示插件状态可能过期，不含会话数据。打开面板时读取，打开期间合并该事件和会话更新后按需重读；切换会话、绑定或注册表后丢弃旧响应。
 
 ### 插件侧栏与底栏
 

@@ -10,6 +10,7 @@ import { displayPath } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
 import { Icon, IconButton, Region, Spinner } from '@/ui'
+import SessionSummary from '@/features/plugins/SessionSummary.vue'
 import HeaderMenu from './HeaderMenu.vue'
 
 /**
@@ -111,5 +112,6 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       {{ state }}
     </span>
     <Region v-if="showSession" id="header.context" single :tab="tab" header />
+    <SessionSummary :obscured="!showSession" />
   </header>
 </template>

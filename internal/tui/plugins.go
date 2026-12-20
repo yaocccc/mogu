@@ -33,7 +33,7 @@ func (m *Model) setPluginCommands(names []string) {
 			}
 			_, short, _ := strings.Cut(name, ".")
 			next[name] = pluginAlias{target: name}
-			if _, builtin := findBuiltin(short); builtin {
+			if _, builtin := m.findBuiltin(short); builtin {
 				continue
 			}
 			if prev, ok := next[short]; ok && prev.target != name {
@@ -44,7 +44,9 @@ func (m *Model) setPluginCommands(names []string) {
 		}
 		// A command removed during editing must not turn into a prompt.
 		for name := range m.pluginNames {
-			if _, ok := next[name]; !ok {
+			// /summary already has a safe local fallback. A tombstone
+			// would mask the built-in when a summary is registered.
+			if _, ok := next[name]; !ok && name != summaryCommand.name {
 				next[name] = pluginAlias{}
 			}
 		}

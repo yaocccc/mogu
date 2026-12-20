@@ -35,7 +35,7 @@ const (
 	actDashGit         = "dashboard-git"
 	dashboardWelcomeID = "welcome"
 	dashboardRestoreID = "restore-defaults"
-	// The worktree card and input footer share one throttled fs.git read.
+	// The worktree card and message header share one throttled fs.git read.
 	worktreeEvery = 5 * time.Second
 )
 
@@ -54,7 +54,7 @@ type dashState struct {
 	// Meter countdowns can change even when passive snapshots stay unchanged.
 	meterTickPending bool
 
-	// Worktree card and input footer.
+	// Worktree card and message header.
 	gitCwd     string
 	gitHint    worktreeHint
 	gitWake    bool
@@ -444,7 +444,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 	if !s.pointerKnown || m.lay.fullSide || m.inSide(s.pointerX) || !m.pointerInteractive() || m.top() != nil {
 		return
 	}
-	x, y := s.pointerX-m.lay.mainX, s.pointerY
+	x, y := s.pointerX-m.lay.mainX, s.pointerY-m.lay.bodyTop
 	height := len(rows)
 	if y < 0 || y >= height || x < 0 || x >= w {
 		return
@@ -493,7 +493,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 			by = y + 1
 		}
 	}
-	m.lay.activityTip = popupGeom{x: bx, y: by, w: bw, h: len(body), active: true}
+	m.lay.activityTip = popupGeom{x: bx, y: by + m.lay.bodyTop, w: bw, h: len(body), active: true}
 	overlay(rows, body, bx, by, w)
 }
 

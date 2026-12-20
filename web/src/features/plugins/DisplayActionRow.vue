@@ -9,16 +9,18 @@ import SidebarRowAction from '../sidebar/SidebarRowAction.vue'
 import { useHoldMenu } from '../sidebar/holdMenu'
 import type { DisplayControls } from './cards'
 import { displayText } from './display'
+import DisplayCheck from './DisplayCheck.vue'
 import DisplayMarker from './DisplayMarker.vue'
 import DisplayTimer from './DisplayTimer.vue'
 import PluginSpans from './PluginSpans.vue'
 
-const props = defineProps<{ row: DisplayRow; controls?: DisplayControls }>()
+const props = defineProps<{ row: DisplayRow; controls?: DisplayControls; checklist?: boolean }>()
 const holdMenu = useHoldMenu()
 const text = computed(() => displayText(props.row.spans))
 const marked = computed(() => !!displayText(props.row.marker).trim())
 const label = (a?: DisplayAction) => [oneLine(a?.label), oneLine(text.value), oneLine(props.row.markerLabel)].filter(Boolean).join(' · ')
 const checkbox = computed(() => props.row.checked !== undefined)
+const completed = computed(() => props.checklist ? displayText(props.row.marker) === '✓' : props.row.checked)
 const busy = computed(() => [props.row.action, ...(props.row.actions ?? [])].some(a => a && props.controls?.pending.has(a.id)))
 const disabled = computed(() => !props.controls || props.controls.disabled || busy.value)
 const sidebar = computed(() => props.controls?.sidebar && checkbox.value)
@@ -30,12 +32,17 @@ onBeforeUnmount(() => { disposed = true })
 function activate(a: DisplayAction, event: MouseEvent) {
   if (!disposed && !disabled.value) props.controls?.activate(a, event)
 }
+function clickBody(event: MouseEvent) {
+  if (props.checklist) return
+  event.stopPropagation()
+  if (checkbox.value && props.row.action) activate(props.row.action, event)
+}
 </script>
 
 <template>
   <div
     v-bind="menu && narrow ? holdMenu : {}" class="min-w-0 rounded-control"
-    :class="[sidebar ? 'group relative' : 'group/row flex flex-wrap items-center gap-1',
+    :class="[sidebar || checklist ? 'group relative' : 'group/row flex flex-wrap items-center gap-1',
       checkbox && controls && !controls.sidebar && row.actions?.some(a => a.icon === 'delete') && 'md:pr-1 max-md:-mr-3.5',
       checkbox && !disabled && 'hover:bg-hover']"
   >
@@ -47,19 +54,16 @@ function activate(a: DisplayAction, event: MouseEvent) {
       :aria-busy="busy" :disabled="!checkbox ? undefined : !row.action || disabled"
       :data-testid="!checkbox ? undefined : 'plugin-check'"
       class="touch-manipulation rounded-control text-left focus-visible:outline-2 focus-visible:outline-accent"
-      :class="[sidebar ? 'mg-sidebar-entry gap-2' : 'flex min-h-7 min-w-0 flex-1 items-center gap-2 py-0.5 text-ui leading-5 max-md:min-h-11 max-md:text-sm',
-        row.action && 'disabled:opacity-50']"
-      @click.stop="checkbox && row.action && activate(row.action, $event)"
+      :class="[sidebar || checklist ? 'mg-sidebar-entry gap-2' : 'flex min-h-7 min-w-0 flex-1 items-center gap-2 py-0.5 text-ui leading-5 max-md:min-h-11 max-md:text-sm',
+        checklist && 'h-auto min-h-row py-1 max-md:min-h-11', row.action && 'disabled:opacity-50']"
+      @click="clickBody"
     >
-      <span
-        v-if="checkbox" aria-hidden="true" class="mx-px size-3.5 shrink-0 rounded-[3px] border border-current p-0.5"
-        :class="row.checked ? 'text-task-check' : 'text-dim'"
-      >
-        <span v-if="row.checked" class="block size-full rounded-[1px] bg-current" />
-      </span>
-      <DisplayMarker v-if="marked" class="max-w-[20%] overflow-hidden" :row="row" />
-      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">
-        <PluginSpans :text="text" :spans="row.spans" :completed="row.checked" />
+      <DisplayCheck v-if="checkbox" :checked="row.checked" />
+      <DisplayMarker v-if="marked" class="max-w-[20%] overflow-hidden" :row="row" :checklist="checklist">
+        <template v-if="checklist" #default><DisplayCheck :checked="completed" /></template>
+      </DisplayMarker>
+      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'truncate', completed ? 'text-dim line-through' : 'text-fg']" dir="auto">
+        <PluginSpans :text="text" :spans="row.spans" :completed="completed" />
         <span v-if="row.hint?.length" class="ml-2 text-muted"><PluginSpans :text="displayText(row.hint)" :spans="row.hint" /></span>
       </span>
       <span v-if="row.meta?.length" data-display-meta class="min-w-0 truncate text-caption text-dim"><PluginSpans :text="displayText(row.meta)" :spans="row.meta" /></span>

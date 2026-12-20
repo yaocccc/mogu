@@ -216,6 +216,68 @@ func TestToolViewInflight(t *testing.T) {
 	}
 }
 
+func showToolSummary(t *testing.T, m *Model, d *fakeDaemon) {
+	t.Helper()
+	tb := m.cur
+	m.info.PluginWidgets = summaryWidgets()
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, strings.Repeat("note\n", 10)), nil))
+	drain(t, m, m.openSummary())
+	summaryRequest(t, d, tb.session, tb.epoch)
+	mustContain(t, m, "note")
+}
+
+func TestToolViewSummaryFocus(t *testing.T) {
+	for _, width := range []int{36, 80} {
+		t.Run(itoa(width), func(t *testing.T) {
+			m, d, tb, _ := childSession(t, width, 24)
+			showToolSummary(t, m, d)
+			press(t, m, key(tea.KeyF7))
+			if width > 36 {
+				mustContain(t, m, "▶", "Port cards")
+				m.update(tea.WindowSizeMsg{Width: 36, Height: 24})
+			}
+			mustNotContain(t, m, "▶", "Port cards", "Check widths")
+			if m.toolFocus.item != "" {
+				t.Error("covered task retained keyboard focus")
+			}
+			press(t, m, key(tea.KeyEnter))
+			noQueuedRequest(t, d)
+
+			press(t, m, key(tea.KeyEsc))
+			mustContain(t, m, "Port cards")
+			press(t, m, key(tea.KeyF7))
+			mustContain(t, m, "▶")
+			press(t, m, key(tea.KeyEnter))
+			onlyToolView(t, d, tb, "w", "target-0")
+		})
+	}
+}
+
+func TestToolViewSummaryPartial(t *testing.T) {
+	for _, tc := range []struct{ visible, target string }{
+		{"Check widths", "target-1"},
+		{"continued", "target-0"},
+	} {
+		t.Run(tc.visible, func(t *testing.T) {
+			m, d, tb, _ := childSession(t, 36, 19)
+			if tc.visible == "continued" {
+				item := childTool()
+				item.ToolID = "call-w"
+				item.Display.Blocks[0].Rows[0].Blocks = []view.DisplayBlock{{Kind: "text", Text: "continued"}}
+				tb.snapshot.Items[1], tb.dirty = item, true
+			}
+			showToolSummary(t, m, d)
+			mustNotContain(t, m, "Port cards")
+			_, y := cellOf(t, m, tc.visible)
+			press(t, m, key(tea.KeyF7))
+			_, focusY := cellOf(t, m, "▶")
+			require.That(t, focusY == y, "focus missed first visible task row")
+			press(t, m, key(tea.KeyEnter))
+			onlyToolView(t, d, tb, "w", tc.target)
+		})
+	}
+}
+
 func TestToolViewFocusExpired(t *testing.T) {
 	for _, mode := range []string{"gone", "changed", "offscreen", "duplicate", "paste", "logical"} {
 		t.Run(mode, func(t *testing.T) {

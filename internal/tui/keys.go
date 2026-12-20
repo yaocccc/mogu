@@ -86,7 +86,7 @@ func (m *Model) helpText() string {
 		add(strings.Join(keys, " / "), m.say(k.help))
 	}
 	add("", m.tr("[Slash commands]", "【斜杠命令】"))
-	for _, c := range builtins {
+	for _, c := range m.builtinCommands() {
 		add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
 	}
 	var b strings.Builder
@@ -242,6 +242,28 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if cmd, ok := m.completionKey(t, ch); ok {
 		return cmd
+	}
+	if s := m.summary; s != nil {
+		if k.Code == tea.KeyEscape {
+			m.summary = nil
+			return nil
+		}
+		if m.lay.summary.active {
+			d := s.popup.panel
+			switch ch {
+			case "alt+pageup":
+				d.scrollList(-max(1, d.height-1))
+				return nil
+			case "alt+pagedown":
+				d.scrollList(max(1, d.height-1))
+				return nil
+			case "home", "end":
+				// Home/End belong to a nonempty draft, even during refreshes.
+				if t.editor.Value() == "" {
+					return m.pluginPanelKey(s.popup, k, ch)
+				}
+			}
+		}
 	}
 	switch step := selectionStep(match); {
 	case match("app.exit"):

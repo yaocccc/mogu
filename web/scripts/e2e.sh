@@ -116,14 +116,14 @@ trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( $# )); then
-	# Suites that install the Worker example must not share daemon state
+	# Suites that install the Worker or updatePlan example must not share daemon state
 	# with other selected files. Keep focused runs serial and build once.
 	isolate=0
 	files=()
 	options=()
 	for spec in "$@"; do
 		case ${spec##*/} in
-			worker.spec.mjs|tools.spec.mjs|journey.spec.mjs) isolate=1 ;;
+			worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs) isolate=1 ;;
 			*.spec.mjs) ;;
 			*) options+=("$spec"); continue ;;
 		esac

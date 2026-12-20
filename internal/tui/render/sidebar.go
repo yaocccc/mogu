@@ -21,7 +21,7 @@ const SidebarNewRow = 3
 const SidebarHistoryStart = 2
 
 // Ported from pi-goui internal/core/render/sidebar.go. Mogu differences: no
-// Git fields (the editor footer shows the branch), paths
+// Git fields (the message header shows the branch), paths
 // are abbreviated with the daemon host's home, and the running picker
 // shows live sessions from every project.
 

@@ -2,10 +2,10 @@
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import type { PluginInfo, PluginWidget } from '@/protocol/types'
+import type { PluginInfo } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { pluginWidgets, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
+import { type ConfigurableWidget, pluginWidgets, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
 import { enabled, toggleWidget } from '../dashboard/layout'
 import {
   pluginKey, pluginSettings, refreshPluginSettings, reloadPlugin, setPluginEnabled, setPluginSettingsVisible,
@@ -57,7 +57,7 @@ function description(p: PluginInfo) {
 
 
 const widgetControls = computed(() => {
-  const groups = new Map<string, PluginWidget[]>()
+  const groups = new Map<string, ConfigurableWidget[]>()
   for (const w of pluginWidgets.value.values()) {
     const id = w.id.split('.')[0]
     if (!groups.has(id)) groups.set(id, [])
@@ -67,7 +67,7 @@ const widgetControls = computed(() => {
   return groups
 })
 
-function widgetLabel(plugin: string, widget: PluginWidget) {
+function widgetLabel(plugin: string, widget: ConfigurableWidget) {
   const side = widget.kind === 'sidebar'
   const label = side ? t('Show in sidebar', '在侧栏显示') : t('Show on Dashboard', '在首页显示')
   const rows = (widgetControls.value.get(plugin) ?? []).filter(w => (w.kind === 'sidebar') === side)

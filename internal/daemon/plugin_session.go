@@ -20,11 +20,16 @@ import (
 
 // The published projection is immutable. Keep identity and generation fences
 // separate from the data: none of these identifiers are plugin fields.
+type sessionIdentity struct {
+	client                *rpc.Client
+	writer                *execution.Session
+	key                   driver.NativeKey
+	file, logical, source string
+	window                *transcriptWindow
+}
+
 type sessionStamp struct {
-	client        *rpc.Client
-	writer        *execution.Session
-	key           driver.NativeKey
-	file, logical string
+	sessionIdentity
 	revision, rev uint64
 	partial       bool
 	recorded      *driver.ContextBreakdown
@@ -60,8 +65,11 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	default:
 		return sessionRead{}
 	}
-	b := sessionStamp{client: h.client, writer: r.writer, file: h.file, logical: h.logicalID,
-		revision: s.Revision, rev: h.rev}
+	b := sessionStamp{
+		sessionIdentity: sessionIdentity{client: h.client, writer: r.writer, file: h.file, logical: h.logicalID,
+			source: h.source, window: h.subs[p]},
+		revision: s.Revision, rev: h.rev,
+	}
 	// Bounded streams may omit entire updates or carry placeholder arguments.
 	b.partial = r.stream.turn != "" || r.reading
 	if h.usesController() {
@@ -104,16 +112,20 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	return sessionRead{b, h.captureSnapshot()}
 }
 
-func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) (json.RawMessage, string) {
-	ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
-	defer cancel()
-	capture := func() sessionRead {
+func (h *handle) pluginSessionCapture(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) func() sessionRead {
+	return func() sessionRead {
 		r := h.sessionReadContext(ctx, p, epoch)
 		if source != plugin.SnapshotContext {
 			r.stamp.recorded = nil
 		}
 		return r
 	}
+}
+
+func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) (json.RawMessage, string) {
+	ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
+	defer cancel()
+	capture := h.pluginSessionCapture(ctx, p, epoch, source)
 	before, ok := capturePlugin(ctx, h, capture)
 	if !ok || before.snap.Revision == 0 || p.ctx.Err() != nil {
 		return nil, "unavailable"
@@ -140,6 +152,8 @@ type sessionTool struct {
 	Errors  int    `json:"errors"`
 	Running int    `json:"running"`
 }
+
+const sessionStatsItemLimit = 8192
 
 type sessionStats struct {
 	Driver         string                   `json:"driver,omitempty"`
@@ -197,9 +211,9 @@ func (r sessionRead) aggregate(ctx context.Context) (json.RawMessage, error) {
 	tools := make(map[string]*sessionTool)
 	budget, names := 8<<20, 0
 	items := r.snap.Items
-	if len(items) > 8192 {
+	if len(items) > sessionStatsItemLimit {
 		out.Partial = true
-		items = items[len(items)-8192:]
+		items = items[len(items)-sessionStatsItemLimit:]
 	}
 	for _, v := range slices.Backward(items) {
 		if err := ctx.Err(); err != nil {
