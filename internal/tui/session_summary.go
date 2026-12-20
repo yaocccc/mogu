@@ -180,6 +180,10 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	}
 	l := &m.lay
 	bottom := l.bodyTop + l.bodyHeight
+	// Reserve a one-line toast only if a three-row summary still fits.
+	if m.canShowToast(l.paneW, bottom-1-3) {
+		bottom -= minToastHeight
+	}
 	if l.ask.active && l.ask.y+l.ask.h > l.bodyTop {
 		bottom = min(bottom, l.ask.y)
 	}

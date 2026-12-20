@@ -307,7 +307,13 @@ func (m *Model) nextTick(now time.Time) (tickMsg, time.Duration) {
 	if ok, every := m.frameTick(now); ok {
 		return tickMsg{}, every
 	}
-	return tickMsg{pluginOnly: true}, m.pluginTimerDelay(now)
+	delay := m.pluginTimerDelay(now)
+	// Update schedules before View can discover a moved or hidden toast.
+	// Recheck once after layout, without polling an idle hovered toast.
+	if delay == 0 && !m.lay.timersKnown && m.toast.remaining > 0 {
+		delay = 500 * time.Millisecond
+	}
+	return tickMsg{pluginOnly: true}, delay
 }
 
 func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
@@ -344,7 +350,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
-	if waitingTimer || m.toastActive(now) {
+	if waitingTimer || m.toast.remaining == 0 && m.toastActive(now) {
 		return true, 500 * time.Millisecond
 	}
 	for _, t := range m.tabs {
@@ -390,8 +396,8 @@ func (m *Model) ensureTick() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(tickMsg); ok && tick.pluginOnly {
-		// A plugin clock changes only the rendered text. In particular it
-		// must not poll the worktree or re-read the active view.
+		// Render-only clocks (plugin timers and toast rechecks) must
+		// not poll the worktree or re-read the active view.
 		m.ticking = false
 		return m, m.ensureTick()
 	}
@@ -431,6 +437,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
+	if v, ok := msg.(tea.MouseMsg); ok && m.toast.remaining > 0 && !m.toastAt(v.Mouse().X, v.Mouse().Y) {
+		m.resumeToast()
+	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.closeUsage()
@@ -525,6 +534,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 		m.drag(v.Mouse())
 		m.trackPointer(v.X, v.Y)
+		m.trackToast()
 		return m.trackUsageHover(v.X, v.Y)
 	case tea.MouseReleaseMsg:
 		if m.resizing() {

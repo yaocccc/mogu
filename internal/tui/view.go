@@ -34,6 +34,7 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
+	toastCopy           hitRect
 	popup, ask, summary popupGeom
 	summaryPin          hitRect
 	compY, compRows     int
@@ -99,6 +100,16 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
+	// A resize, popup or pane change can hide or move the toast without
+	// any mouse motion. Only a redrawn copy target keeps the pause.
+	m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
+	if m.toast.remaining > 0 {
+		defer func() {
+			if m.lay.toastCopy.w == 0 {
+				m.resumeToast()
+			}
+		}()
+	}
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
@@ -186,6 +197,7 @@ func (m *Model) View() tea.View {
 			rows[i] = rowAt(left, i) + line + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
+	m.overlayToast(rows, inspectFull)
 	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip
 	if sideW > 0 {
@@ -323,7 +335,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	}
 	m.overlayFooter(t, rows, w)
 
-	m.overlayToast(rows, w, body)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, editorTop)
 	}
@@ -489,9 +500,8 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
 	m.lay.contextStat, m.lay.gitStat, m.lay.summaryStat = hitRect{}, hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
-	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
+	m.lay.model, m.lay.latest = hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
-	m.overlayToast(rows, w, h)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, h)
 	}

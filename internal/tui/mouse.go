@@ -52,6 +52,15 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if p := m.top(); p != nil && l.popup.screen {
 		return m.popupClick(p, l.popup, v.X, v.Y)
 	}
+	// Toasts also cover the fullscreen inspector.
+	if m.toastAt(v.X, v.Y) {
+		if l.toastCopy.contains(x, y) {
+			return tea.SetClipboard(m.toast.text)
+		}
+		m.toast = toast{}
+		m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
+		return nil
+	}
 	// Dividers come before the panes they border (panel_resize.go).
 	if m.beginResize(v) {
 		return nil
@@ -75,9 +84,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	m.sideFocus = false
 	t := m.current()
 	switch {
-	case l.toast.contains(x, y):
-		m.toast = toast{}
-		return nil
 	case m.summary != nil && l.summaryPin.contains(x, y):
 		m.summary.prefs.pinned = !m.summary.prefs.pinned
 		return nil

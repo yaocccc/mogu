@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -13,12 +14,15 @@ const (
 	levelInfo    = "info"
 	levelWarning = "warning"
 	levelError   = "error"
+
+	minToastHeight = 3 // one line between two borders
 )
 
 type toast struct {
 	text, level string
 	until       time.Time
-	creationTab int // zero for ordinary, global notifications
+	remaining   time.Duration // positive only while hovered
+	creationTab int           // zero for ordinary, global notifications
 }
 
 func (m *Model) notify(level, text string) tea.Cmd {
@@ -27,6 +31,7 @@ func (m *Model) notify(level, text string) tea.Cmd {
 		text = ansi.Truncate(text, 4096, "…")
 	}
 	life := render.Variant(level == levelError, 9*time.Second, 5*time.Second)
+	m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
 	m.toast = toast{text: text, level: level, until: time.Now().Add(life)}
 	return nil
 }
@@ -48,40 +53,76 @@ func (m *Model) notifyCreation(t *tab, level, text string) tea.Cmd {
 }
 
 func (m *Model) toastActive(now time.Time) bool {
-	return m.toast.text != "" && now.Before(m.toast.until) &&
+	return m.toast.text != "" && (m.toast.remaining > 0 || now.Before(m.toast.until)) &&
 		(m.toast.creationTab == 0 || m.cur != nil && m.cur.id == m.toast.creationTab)
 }
 
-// Overlays are positioned relative to the main pane or fullscreen inspector.
-func (m *Model) overlayToast(rows []string, w, h int) {
-	if box := m.toastBox(w, h); len(box) > 0 && len(m.modals) == 0 {
-		bw := ansi.StringWidth(box[0])
-		y := m.lay.bodyTop
-		if g := m.lay.summary; g.active && g.y+g.h+len(box) <= y+h {
-			y = g.y + g.h
-		}
-		m.lay.toast = popupGeom{x: w - bw - 1, y: y, w: bw, h: len(box), active: true}
-		overlay(rows, box, m.lay.toast.x, m.lay.toast.y, w)
+func (m *Model) toastAt(x, y int) bool {
+	return m.lay.toast.contains(x-m.lay.mainX, y) && m.top() == nil &&
+		m.preview == nil && !m.terminalVisible() && m.toastActive(time.Now())
+}
+
+func (m *Model) toastHovered() bool {
+	s := &m.side
+	return s.pointerKnown && m.pointerInteractive() && !m.sel.dragging &&
+		m.toastAt(s.pointerX, s.pointerY) && (s.tooltip == nil || !s.tooltip.contains(s.pointerX, s.pointerY))
+}
+
+// Only motion over an already drawn toast starts a pause. A replacement
+// under a stationary pointer gets its own normal lifetime.
+func (m *Model) trackToast() {
+	if m.toast.remaining == 0 && m.toastHovered() {
+		m.toast.remaining = max(0, time.Until(m.toast.until))
 	}
 }
 
-// toastBox renders pi-goui's framed notification for the top right of the
-// main pane (internal/core/ui/toast.go); Mogu tints warnings and errors.
+func (m *Model) resumeToast() {
+	if m.toast.remaining > 0 {
+		m.toast.until = time.Now().Add(m.toast.remaining)
+		m.toast.remaining = 0
+		m.lay.toastCopy = hitRect{}
+	}
+}
+
+func (m *Model) canShowToast(width, height int) bool {
+	return width >= 8 && height >= minToastHeight && len(m.modals) == 0 && m.toastActive(time.Now())
+}
+
+// Paint in screen coordinates, but keep the hit target relative to mainX.
+func (m *Model) overlayToast(rows []string, inspectFull bool) {
+	l := &m.lay
+	right, y, bottom := l.paneX+l.paneW, 1, l.bodyTop+l.bodyHeight
+	if inspectFull {
+		right, y, bottom = m.width-1, 0, len(rows)
+	} else if g := l.summary; g.active {
+		y = g.y + g.h
+	}
+	box := m.toastBox(l.paneW, bottom-y)
+	if len(box) == 0 {
+		return
+	}
+	bw := ansi.StringWidth(box[0])
+	x := right - bw
+	l.toast = popupGeom{x: x - l.mainX, y: y, w: bw, h: len(box), active: true}
+	if m.toast.remaining > 0 && m.toastHovered() {
+		label := render.Variant(bw >= 8, " copy ", "copy")
+		n := len(label)
+		l.toastCopy = hitRect{x: l.toast.x + bw - n - 1, y: y, w: n}
+		th := m.opts.Theme
+		dim := cmp.Or(th.Dim, th.Muted)
+		box[0] = paint("╭"+strings.Repeat("─", bw-2-n), dim) + paint(label, th.Accent) + paint("╮", dim)
+	}
+	overlay(rows, box, x, y, m.width)
+}
+
+// toastBox renders pi-goui's framed notification (internal/core/ui/toast.go).
 func (m *Model) toastBox(width, height int) []string {
-	if !m.toastActive(time.Now()) || height < 3 {
+	if !m.canShowToast(width, height) {
 		return nil
 	}
 	width = min(42, width-2)
-	if width < 6 {
-		return nil
-	}
-	color := m.opts.Theme.Accent
-	switch m.toast.level {
-	case levelWarning:
-		color = m.opts.Theme.Warning
-	case levelError:
-		color = m.opts.Theme.Error
-	}
+	th := m.opts.Theme
+	color := cmp.Or(th.Dim, th.Muted)
 	inner := width - 4
 	lines := strings.Split(ansi.Wrap(m.toast.text, inner, ""), "\n")
 	if len(lines) > height-2 {
@@ -89,14 +130,14 @@ func (m *Model) toastBox(width, height int) []string {
 		last := len(lines) - 1
 		lines[last] = ansi.Truncate(lines[last]+"…", inner, "…")
 	}
-	cw := 0
+	cw := min(inner, 4) // reserve space for copy before hover, even for a single glyph
 	for _, l := range lines {
 		cw = max(cw, ansi.StringWidth(l))
 	}
 	width = cw + 4
 	rows := []string{paint("╭"+strings.Repeat("─", width-2)+"╮", color)}
 	for _, l := range lines {
-		rows = append(rows, paint("│", color)+" "+paint(fit(l, cw), color)+" "+paint("│", color))
+		rows = append(rows, paint("│", color)+" "+paint(fit(l, cw), th.Text)+" "+paint("│", color))
 	}
 	return append(rows, paint("╰"+strings.Repeat("─", width-2)+"╯", color))
 }
