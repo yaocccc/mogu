@@ -66,25 +66,24 @@ function rowLayout(row) {
 }
 
 // A row shows its status only as the marker icon and label, never as text.
-async function markerOnly(row, label, glyph) {
+async function markerOnly(row, label) {
   const marker = row.locator('[data-display-marker]')
-  assert.equal((await marker.innerText()).trim(), glyph, 'the marker icon for ' + label)
+  assert.ok(await marker.locator('svg').isVisible(), 'the marker icon for ' + label)
+  assert.equal((await marker.innerText()).trim(), '', 'no duplicate text glyph for ' + label)
   assert.equal(await marker.getAttribute('aria-label'), label)
   assert.equal(await marker.getAttribute('title'), label)
-  assert.ok(!(await marker.innerText()).includes(label), 'the marker shows its label')
   assert.ok(!/running|completed/.test(await row.innerText()), 'the row shows a status: ' + await row.innerText())
 }
 
-// The marker spinner: present, themed and turning, or absent. Also the title
-// offset inside the row, which must not move when the marker changes.
-function markerSpin(row) {
+// The title must not move when the spinner turns into a check.
+function markerLayout(row) {
   return row.evaluate((el) => {
     const marker = el.querySelector('[data-display-marker]')
-    const spin = marker?.querySelector('svg')
-    const style = spin && getComputedStyle(spin)
-    return { spin: !!spin, themed: !!spin?.classList.contains('text-accent'),
-      turning: !!style && style.animationName !== 'none' && style.animationPlayState === 'running',
-      width: marker?.getBoundingClientRect().width ?? 0,
+    const icon = marker.querySelector('svg')
+    const style = getComputedStyle(icon)
+    return { themed: icon.classList.contains('text-accent'),
+      turning: style.animationName !== 'none' && style.animationPlayState === 'running',
+      width: marker.getBoundingClientRect().width,
       title: el.querySelector('[data-display-title]').getBoundingClientRect().left - el.getBoundingClientRect().left }
   })
 }
@@ -125,9 +124,9 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   // Only a gap, no dot, between the title and the hint.
   assert.match(await row.locator('[data-display-hint]').innerText(), /^[^·]*cards\.go/)
   // The first task runs: its marker is the themed, turning spinner, no text.
-  await markerOnly(row, 'running', '')
-  const running = await markerSpin(row)
-  assert.ok(running.spin && running.themed && running.turning && running.width >= 14, 'running marker: ' + JSON.stringify(running))
+  await markerOnly(row, 'running')
+  const running = await markerLayout(row)
+  assert.ok(running.themed && running.turning && running.width >= 14, 'running marker: ' + JSON.stringify(running))
   assert.ok(!/650|<1K|ctx/.test(await row.innerText()), 'the running row shows raw, cumulative-input or old context tokens')
   assert.equal(await row.locator('[data-display-title]').getAttribute('title'), 'Port worker cards')
   const order = await row.evaluate((el) => [...el.querySelectorAll('[data-display-marker], [data-display-title], [data-display-hint], [data-display-meta]')]
@@ -174,8 +173,8 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   assert.match(await lines.nth(1).innerText(), /fast · 1 turns? · ↑1K ↓<1K/)
   assert.equal(await lines.nth(1).locator('[data-display-hint]').count(), 0, 'a task without activity has no hint')
   for (const line of await lines.all()) {
-    await markerOnly(line, 'completed', '✓')
-    assert.equal((await markerSpin(line)).spin, false, 'a finished task marker still spins')
+    await markerOnly(line, 'completed')
+    assert.equal((await markerLayout(line)).turning, false, 'a finished task marker still spins')
     const m = await rowLayout(line)
     assert.ok(m.over <= 1 && m.height < 40 && m.orphans === 0 && m.dots === 1 && m.dim && m.meta > 0 && /^\d+(m\d+)?s$/.test(m.timer),
       'wide task row: ' + JSON.stringify(m))
@@ -196,8 +195,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   })
   assert.ok(Math.abs(gaps.left - gaps.ch) <= 1.5, 'activity gap after the title: ' + JSON.stringify(gaps))
   assert.ok(gaps.right > gaps.left + 2, 'activity gap before the stats: ' + JSON.stringify(gaps))
-  // Finishing swaps the spinner for the glyph in a box as wide: the title stays put.
-  const finished = await markerSpin(lines.first())
+  const finished = await markerLayout(lines.first())
   assert.ok(Math.abs(finished.title - running.title) <= 0.5 && Math.abs(finished.width - running.width) <= 0.5,
     'the title moved after the task finished: ' + JSON.stringify({ running, finished }))
   assert.equal(await card.locator('[data-display-marker] .animate-spin').count(), 0, 'a finished card still spins')
@@ -221,8 +219,8 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   await page.waitForTimeout(200)
   for (const line of await lines.all()) {
     const m = await rowLayout(line)
-    // Named task buttons have a 44px touch target, still only one line of text.
-    assert.ok(m.over <= 1 && m.height === 44 && m.oneLine && m.cut && m.space >= m.row * 0.35 && m.title <= m.space + 1
+    // The entire compact tool row is the tap target.
+    assert.ok(m.over <= 1 && m.height === 32 && m.oneLine && m.cut && m.space >= m.row * 0.35 && m.title <= m.space + 1
       && m.title + 1 >= Math.min(m.natural, m.space) && m.orphans === 0 && /\d/.test(m.timer),
       'phone task row: ' + JSON.stringify(m))
   }

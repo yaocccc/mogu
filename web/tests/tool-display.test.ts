@@ -388,12 +388,12 @@ describe('resolved tool displays', () => {
     const parts = first.findAll('[data-display-marker], [data-display-title], [data-display-hint], [data-display-meta]')
     const kinds = ['marker', 'title', 'hint', 'meta']
     expect(parts.map(p => kinds.find(k => p.attributes('data-display-' + k) !== undefined))).toEqual(kinds)
-    expect(first.text()).toBe('✓Task titlebash command=ls…normal · 12 turns · 2.4k ctx·17sInspect')
+    expect(first.text()).toBe('Task titlebash command=ls…normal · 12 turns · 2.4k ctx·17sInspect')
     expect(first.element.lastElementChild!.previousElementSibling!.tagName.toLowerCase()).toBe('svg')
     // The status is a label of the marker, never visible text.
     const mark = first.get('[data-display-marker]')
     expect(mark.attributes()).toMatchObject({ role: 'img', title: 'completed', 'aria-label': 'completed' })
-    expect(mark.get('.text-success').text()).toBe('✓')
+    expect(mark.get('svg.text-success').attributes('width')).toBe('14')
     expect(first.text()).not.toContain('completed')
     // Both labels keep their full hover text. tools.spec.mjs measures the gaps and narrow layout.
     const title = first.get('[data-display-title]')
@@ -411,7 +411,8 @@ describe('resolved tool displays', () => {
       expect(part.classes()).toContain('text-dim')
     // A blank hint adds nothing; a missing timer needs no dot.
     expect(quiet.find('[data-display-hint]').exists()).toBe(false)
-    expect(quiet.text()).toBe('✓Quiet taskfast · 1 turns · 800 ctx·2sInspect')
+    expect(quiet.get('[data-display-marker] svg.text-success').attributes('width')).toBe('14')
+    expect(quiet.text()).toBe('Quiet taskfast · 1 turns · 800 ctx·2sInspect')
     expect(live.text()).toBe('●No timeredit cards.goInspect')
     expect(live.find('span[aria-hidden="true"]').exists()).toBe(false)
     expect(live.get('[data-display-marker]').attributes('aria-label')).toBe('running')
@@ -553,12 +554,13 @@ describe('resolved tool displays', () => {
     const done = rows.map(r => ({ ...r, marker: [{ text: '✓', tone: 'success' }], markerLabel: 'completed' }))
     await card.setProps({ item: { ...item, hasResult: true, display: display(done) } })
     for (const task of [1, 5]) {
-      expect(marker(task).text()).toBe('✓')
+      expect(marker(task).text()).toBe(task === 1 ? '' : '✓')
       expect(marker(task).attributes('aria-label')).toBe('completed')
       expect(marker(task).attributes('data-display-loading')).toBeUndefined()
     }
     expect(marker(5).classes()).toContain('min-w-4')
-    expect(card.find('[data-display-marker] svg').exists()).toBe(false)
+    expect(marker(1).find('svg.text-success').exists()).toBe(true)
+    expect(marker(5).find('svg').exists()).toBe(false)
     expect(card.find('.animate-spin').exists()).toBe(false)
     card.unmount()
   })

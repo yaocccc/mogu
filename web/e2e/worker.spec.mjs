@@ -310,6 +310,31 @@ for (const phone of [false, true]) {
       return el.scrollHeight - el.clientHeight - el.scrollTop <= 1
     })
     await settle()
+    const layout = await workerCard(page).evaluate(card => {
+      const head = card.querySelector('[data-testid="tool-head"]')
+      const rows = [...card.querySelectorAll('button[data-display-row="line"]')]
+      const check = svg => {
+        if (!svg) return null
+        const { width, height } = svg.getBoundingClientRect()
+        const { stroke, strokeWidth } = getComputedStyle(svg)
+        return { width, height, stroke, strokeWidth, path: svg.innerHTML }
+      }
+      return {
+        height: head.offsetHeight, check: check(head.querySelector('svg.text-success')),
+        pitch: rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top,
+        rows: rows.map(row => ({
+          height: row.offsetHeight, overflow: row.scrollWidth - row.clientWidth,
+          check: check(row.querySelector('[data-display-marker][aria-label="completed"] svg')),
+        })),
+      }
+    })
+    assert.ok(layout.check)
+    assert.equal(layout.pitch, layout.height, JSON.stringify(layout))
+    for (const line of layout.rows) {
+      assert.equal(line.height, layout.height)
+      assert.ok(line.overflow <= 1)
+      assert.deepEqual(line.check, layout.check)
+    }
     const top = el => el.scrollTop
     const before = await main.evaluate(top)
     assert.ok(before > 0)

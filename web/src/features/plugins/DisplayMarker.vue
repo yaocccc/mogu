@@ -9,9 +9,16 @@ import Icon from '@/ui/Icon.vue'
 import Spinner from '@/ui/Spinner.vue'
 
 // The accessible label never changes the marker supplied by the plugin.
-const props = defineProps<{ row: DisplayRow; checklist?: boolean }>()
+const props = defineProps<{ row: DisplayRow; checklist?: boolean; compactTool?: boolean }>()
 const text = computed(() => displayText(props.row.marker))
 const loading = computed(() => text.value === '[loading]')
+const toolSuccess = computed(() => {
+  const marker = props.row.marker
+  if (!props.compactTool || marker?.length !== 1) return false
+  const [span] = marker
+  return span.text === '✓' && span.tone === 'success' &&
+    !span.bold && !span.italic && !span.underline && !span.strike && !span.code
+})
 const label = computed(() => {
   if (props.row.markerLabel || !props.checklist) return props.row.markerLabel || undefined
   if (loading.value) return t('Running', '运行中')
@@ -28,6 +35,7 @@ const label = computed(() => {
     <Spinner v-if="loading" class="self-center" />
     <Icon v-else-if="checklist && text === '✓'" name="check" :stroke="3" class="text-task-check" />
     <DisplayCheck v-else-if="checklist" />
+    <Icon v-else-if="toolSuccess" name="check" :size="14" class="text-success" />
     <PluginSpans v-else :text="text" :spans="row.marker" />
   </span>
 </template>
