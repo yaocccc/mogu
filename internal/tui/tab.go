@@ -62,6 +62,7 @@ type tab struct {
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
 	editor                      input.Editor
+	draftView                   draftView
 	pendingPlugin               *request // local command to restore if disconnected
 	cache                       render.LiveTranscript
 	patchPrefix                 int // reusable plain items, shortened by each pending patch

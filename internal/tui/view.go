@@ -13,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
@@ -221,19 +222,62 @@ func (m *Model) editorStyles() textarea.Styles {
 // editorPlaceholder is localized in mainView.
 const editorPlaceholder = "Message…  /command  @file"
 
+// Bubbles lays out and paints the entire draft even for a five-row viewport.
+// Reuse only the visible text and geometry; selection and footer are live overlays.
+type draftView struct {
+	revision                uint64
+	width, limit            int
+	color, placeholder      string
+	row, col, offset, total int
+	body                    string
+	cursor                  *tea.Cursor
+}
+
+func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
+	e, v := &t.editor, &t.draftView
+	a := &e.Area
+	placeholder := m.tr(editorPlaceholder, "输入消息…  /命令  @文件")
+	reflow := v.revision != e.Revision() || v.width != width || v.limit != limit ||
+		v.color != m.opts.Theme.Text || v.placeholder != placeholder
+	if reflow {
+		a.SetStyles(m.editorStyles())
+		a.Placeholder = placeholder
+		e.Resize(width, limit)
+		v.revision, v.width, v.limit = e.Revision(), width, limit
+		v.color, v.placeholder = m.opts.Theme.Text, placeholder
+		_, v.total, _ = e.ScrollPosition()
+	}
+	// The terminal draws the real caret, and editorStyles gives its line
+	// the same style as the rest. Moving it need not repaint the text.
+	if reflow || v.row != a.Line() || v.col != a.Column() || v.offset != a.ScrollYOffset() {
+		v.row, v.col, v.cursor = a.Line(), a.Column(), a.Cursor()
+		if c := v.cursor; c != nil && (c.Y < 0 || c.Y >= a.Height()) {
+			a.SetHeight(a.Height()) // reveal a caret moved by a character seek
+			v.cursor = a.Cursor()
+		}
+		if reflow || v.offset != a.ScrollYOffset() {
+			v.body = e.View()
+			v.offset = a.ScrollYOffset()
+		}
+	}
+	if v.cursor == nil {
+		return nil
+	}
+	c := *v.cursor // callers translate it into screen coordinates
+	return &c
+}
+
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
-	t.editor.Area.SetStyles(m.editorStyles())
-	t.editor.Area.Placeholder = m.tr(editorPlaceholder, "输入消息…  /命令  @文件")
 	var hint []string
 	if text := m.handoffHint(t); text != "" {
 		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
 	}
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
-		t.editor.Resize(max(1, w), max(1, h-1))
-		body := strings.Split(t.editor.View(), "\n")
+		c := m.layoutDraft(t, max(1, w), max(1, h-1))
+		body := strings.Split(t.draftView.body, "\n")
 		status := m.workingLine(t)
 		if t.ask != nil {
 			status = m.tr("? Pending question", "? 待答提问")
@@ -247,7 +291,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		rows = append(rows, body...)
 		rows = fitRows(rows[drop:], w, h)
 		var cursor *tea.Cursor
-		if c := t.editor.Area.Cursor(); c != nil && m.top() == nil {
+		if c != nil && m.top() == nil {
 			c.Y += editorTop
 			if c.Y >= 0 && c.Y < h && c.X < w {
 				cursor = c
@@ -258,7 +302,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		}
 		return rows, cursor
 	}
-	t.editor.Resize(max(1, w-4), max(1, min(5, h-6-len(hint))))
+	c := m.layoutDraft(t, max(1, w-4), max(1, min(5, h-6-len(hint))))
 	contentH := max(1, t.editor.Area.Height())
 	frameH := contentH + 4
 	editorTop := h - frameH
@@ -324,7 +368,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		return rows, c
 	}
 	var cursor *tea.Cursor
-	if c := t.editor.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
+	if c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
 		c.X += 2
 		c.Y += editorTop + 1
 		cursor = c
@@ -521,10 +565,18 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	return out
 }
 
+// Keep only the last native bubble, not a history of queued drafts.
+type nativeQueuePreview struct {
+	messages, lines []string
+	key             string
+	width, maxRows  int
+	theme           config.Theme
+}
+
 // Prefer the author’s copy, then the subscribed preview for other clients.
 func (m *Model) queueLines(t *tab, w int) []string {
 	meta := t.meta()
-	native := append(append([]string{}, meta.Steering...), meta.FollowUp...)
+	native := slices.Concat(meta.Steering, meta.FollowUp)
 	key := m.keyLabel("app.message.dequeue")
 	height := max(4, min(9, m.height/3))
 	var entries []render.QueueEntry
@@ -561,8 +613,23 @@ func (m *Model) queueLines(t *tab, w int) []string {
 		if !t.actions().Dequeue {
 			key = ""
 		}
-		return render.Queued(native, key, w, height, m.opts.Theme)
+		if len(native) == 0 {
+			m.queuePreview = nil
+			return nil
+		}
+		p := m.queuePreview
+		if p != nil && p.key == key && p.width == w && p.maxRows == height &&
+			p.theme == m.opts.Theme && slices.Equal(p.messages, native) {
+			return slices.Clone(p.lines)
+		}
+		lines := render.Queued(native, key, w, height, m.opts.Theme)
+		m.queuePreview = &nativeQueuePreview{
+			messages: native, lines: slices.Clone(lines),
+			key: key, width: w, maxRows: height, theme: m.opts.Theme,
+		}
+		return lines
 	}
+	m.queuePreview = nil
 	if len(native) > 0 {
 		first := make([]render.QueueEntry, len(native), len(native)+len(entries))
 		for i, text := range native {
@@ -763,11 +830,11 @@ func (m *Model) workingLine(t *tab) string {
 // editorFrame draws the input box: editable rows, a spacer and the footer.
 func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	inner := max(1, w-4)
-	body := fitRows(strings.Split(t.editor.View(), "\n"), inner, contentH)
+	body := fitRows(strings.Split(t.draftView.body, "\n"), inner, contentH)
 	m.editorHighlight(t, body)
 	body = append(body, "", m.inputFooter(t, inner, top+contentH+2))
 	rows := frames.Box("input", body, w, m.opts.Theme)
-	if offset, total, _ := t.editor.ScrollPosition(); total > contentH && w >= 4 {
+	if offset, total := t.draftView.offset, t.draftView.total; total > contentH && w >= 4 {
 		thumb := max(1, contentH*contentH/total)
 		start := offset * (contentH - thumb) / (total - contentH)
 		for i := 0; i < contentH && i+1 < len(rows); i++ {

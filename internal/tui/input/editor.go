@@ -67,13 +67,7 @@ func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
 
 func (m *Editor) positionCursor(s piEditorSnapshot) {
 	if m.Area.Line() != s.row {
-		visual, rest := 0, s.text
-		for range s.row {
-			line, tail, _ := strings.Cut(rest, "\n")
-			visual += wrappedLineCount(line, m.Area.Width())
-			rest = tail
-		}
-		m.seekVisualRow(visual)
+		m.seekVisualRow(m.wrappedRows(s.text, s.row))
 	}
 	m.Area.SetCursorColumn(s.col)
 }
@@ -560,6 +554,7 @@ type Editor struct {
 	state          piEditorState
 	revision       uint64
 	scrollBrowsing bool
+	wraps          []lineWrap
 }
 
 func New() Editor {
@@ -585,6 +580,10 @@ func (m *Editor) Resize(width, heightLimit int) {
 	m.Area.DynamicHeight = true
 	m.Area.MaxHeight = max(1, heightLimit)
 	m.Area.SetWidth(max(1, width)) // recalculates visual height and clamps stale offsets
+	// Update also uses MaxHeight as its wrap-cache capacity. A viewport-sized
+	// cache thrashes on every pass over a draft with more distinct lines.
+	m.Area.DynamicHeight = false
+	m.Area.MaxHeight = max(m.Area.MaxHeight, m.Area.LineCount()+1)
 	m.syncViewport()
 	m.Area.DynamicHeight, m.Area.MaxHeight = dynamic, maximum
 }
@@ -625,5 +624,6 @@ func (m *Editor) SetValue(v string) {
 	m.revision++
 	m.scrollBrowsing = false
 	m.Area.SetValue(v)
+	m.wraps = nil
 	m.state = piEditorState{kills: m.state.kills}
 }

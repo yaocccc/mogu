@@ -172,6 +172,7 @@ type Model struct {
 
 	width, height int
 	lay           layout
+	queuePreview  *nativeQueuePreview
 	imageLayer    *imageLayer
 	preview       *imagePreview
 	kittyQueryID  int
