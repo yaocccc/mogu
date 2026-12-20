@@ -76,9 +76,9 @@ func TestHeaderSessionSummary(t *testing.T) {
 			m.update(tea.WindowSizeMsg{Width: width, Height: 36})
 			rowsFit(t, m)
 			row := rowsOf(m)[0]
-			col := ansi.Cut(row, m.lay.mainX, m.lay.mainX+m.lay.mainW)
+			col := ansi.Cut(row, m.lay.paneX, m.lay.paneX+m.lay.paneW)
 			want := " 10.2%   main +10-12   "
-			if right && width != 300 {
+			if right {
 				want += " ◫ "
 			}
 			require.Thatf(t, strings.HasSuffix(col, want), "width %d: %q", width, col)
@@ -109,18 +109,14 @@ func TestHeaderSessionSummary(t *testing.T) {
 				l := m.lay
 				require.That(t, rows[0] == row && l.mainX == before.mainX && l.mainW == before.mainW &&
 					l.sideW == before.sideW && l.bodyHeight == before.bodyHeight && l.editorTop == before.editorTop)
-				end := l.mainX + l.mainW
-				top := ansi.Cut(rows[1], l.mainX, end)
+				end := l.paneX + l.paneW
+				top := ansi.Cut(rows[1], l.paneX, end)
 				_, edge, ok := strings.Cut(top, "╭")
 				w := ansi.StringWidth(edge) + 1
 				require.That(t, ok && w == min(36, l.mainW) && edge == strings.Repeat("─", w-2)+"╮", top)
 				require.That(t, strings.Contains(rows[2], "Notes") && strings.Contains(rows[4], "header notes") &&
 					ansi.Cut(rows[5], end-1, end) == "╯", rows[1:6])
-				if col == x {
-					press(t, m, key(tea.KeyEsc))
-				} else {
-					clickAt(t, m, col, y)
-				}
+				clickAt(t, m, col, y)
 				mustNotContain(t, m, "会话摘要", "header notes")
 				require.That(t, m.top() == nil && tb.editor.Value() == "draft")
 				noQueuedRequest(t, d)
@@ -138,7 +134,7 @@ func TestHeaderSessionSummary(t *testing.T) {
 func TestHeaderSummaryAvailability(t *testing.T) {
 	m, d := wideFixture(t)
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
-	mustNotContain(t, m, "")
+	mustContain(t, m, "")
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Meta.Stats.ContextTokens = new(1234)
 	tb.snapshot.Meta.Model.ContextWindow = 0
@@ -155,7 +151,11 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 		require.That(t, strings.HasSuffix(header, " 上下文") && !strings.Contains(header, "") && m.lay.summaryStat == (hitRect{}), header)
 	}
 	tb.ready = false
-	hidden()
+	mustContain(t, m, "")
+	toggleSummary(t, m)
+	mustContain(t, m, "当前会话暂无摘要")
+	noQueuedRequest(t, d)
+	toggleSummary(t, m)
 	tb.ready = true
 	for _, widgets := range [][]proto.PluginWidget{{{Kind: "summary", ID: "bad id", Title: "Invalid"}}, {}} {
 		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
@@ -199,7 +199,7 @@ func TestHeaderSummaryCompact(t *testing.T) {
 		checkGeometry(t, m, tc.width, 24)
 		rows := rowsOf(m)
 		require.That(t, rows[0] == header && strings.Contains(rows[1], "╭"), rows[:2])
-		press(t, m, key(tea.KeyEsc))
+		clickAt(t, m, tc.width-1, 0)
 		require.That(t, m.top() == nil && !strings.Contains(rowsOf(m)[1], "╭"))
 		noQueuedRequest(t, d)
 	}
@@ -257,8 +257,16 @@ func TestMessageHeaderToggle(t *testing.T) {
 		rowsFit(t, m)
 		l := m.lay
 		row := rowsOf(m)[0]
-		column := ansi.Cut(row, l.mainX, l.mainX+l.mainW)
-		require.That(t, strings.HasPrefix(column, "Title a") && strings.HasSuffix(column, "上下文"), column)
+		start, end := l.paneX, l.paneX+l.paneW
+		if right {
+			end -= 3
+		} else {
+			start += 3
+		}
+		header := ansi.Cut(row, start, end)
+		require.That(t, strings.HasPrefix(header, "Title a") && strings.HasSuffix(header, "上下文"), header)
+		require.That(t, l.mainX > start && l.mainX+l.mainW < end && l.mainX+l.sessionActions.x == start)
+		wantShape(t, m, start, 0, pointerHand, "session title")
 		x, y := cellOf(t, m, "◫")
 		divider := sideDivider(m)
 		require.That(t, y == 0 && x >= divider-2 && x <= divider+2, x, divider)

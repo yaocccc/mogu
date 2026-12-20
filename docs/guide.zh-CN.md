@@ -557,7 +557,6 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 | [todo.lua](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 首页和侧栏共享的待办与进度，可逐项勾选、恢复或删除。 |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/handoff [下一步]` | 评审改动、排障与交接的提示词模板 |
 | [context.lua](../examples/plugins/context.lua) | [`/context`](#命令面板与快照) | 在只读面板对照会话上下文读数与已记录上下文、工具定义和历史的估算 |
-| [review.lua](../examples/plugins/review.lua) | — | 为已有的 Pi 或 Codex `review` 工具提供[工具视图](tool-views.zh-CN.md)，与 devFlow 的 `/review` 提示词无关。 |
 | [worker.lua](../examples/plugins/worker.lua) | — | [Pi Worker](#pi-worker-示例) 批次卡片、任务页、可选记录和任务用量。 |
 | [tgNotify.lua](../examples/plugins/tgNotify.lua) | — | 配置后向 Telegram 发送事件。请先查看[发送内容及配置](notifications.zh-CN.md)。 |
 
@@ -585,7 +584,6 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 **试用示例。** 其他示例使用同一套步骤，替换为各自的源码和 ID：
 
 - **`todo`** 使用[共享待办](#共享待办-todo)管理任务。
-- **`review`。** 启用 **Code review**，在插件设置中确认 `pi:review` 和 `codex:review`。已有的 `review` 调用卡片展示目标、结论和最多三条问题；缺少问题列表字段时预览输出。点击 **Open report** 按需打开问题和输出的只读报告页。插件不安装工具。见[示例数据与 Lua API](tool-views.zh-CN.md)。
 - **`worker`。** 见 [Pi Worker 示例](#pi-worker-示例)。
 
 #### Pi Worker 示例
@@ -741,15 +739,19 @@ return {
 
 ### 会话摘要
 
-有插件注册了摘要且当前会话可用时，TUI 和 Web 都会在会话标题栏最右侧显示摘要图标（TUI 中为 ``）。点击图标可在会话右上角打开小面板。继续输入或点击面板外部时，面板保持打开。再次点击图标或按 Esc 关闭。切换会话后不会显示上一会话的摘要。
+只要有插件注册了摘要，即使在草稿页，TUI 和 Web 也会在会话标题栏最右侧显示摘要图标（TUI 中为 ``）。点击图标可打开或收起摘要面板。面板默认不固定，各区块默认展开；点击区块标题旁的箭头可单独折叠或展开该区块。
+
+将鼠标悬停在面板上，可在右上角固定或取消固定。Web 的图钉位于面板上边框，空心表示未固定，实心表示已固定；触屏上轻点面板即可显示图钉。点击面板外部只会收起未固定的面板。固定后，仍可点击标题栏的摘要图标收起面板，再次打开时保持固定。移开鼠标或按 `Esc` 不会收起面板。
+
+每个会话独立记住固定和折叠状态，切换回来时恢复。草稿首次发送后保留这些选择。状态只保存在内存中，重启 TUI 或刷新网页后恢复默认值。
 
 TUI 也可输入 `/summary`，没有注册时会提示暂无摘要插件。面板独立于侧栏，只在打开时读取和刷新。已注册但当前会话没有卡片时显示空状态。摘要较长时，用 `Alt+PgUp` / `Alt+PgDown` 在面板内翻页，编辑草稿时也可使用。`PgUp` / `PgDown` 仍滚动会话正文。
 
-在 `onLoad` 中调用 `mogu.summary.register(name, {title = ..., render = ...})`，也可用声明式 `source` 替代 `render`，两者必选其一。每个插件最多 8 项，名称唯一，单行标题最多 128 字节。
+在 `onLoad` 中调用 `mogu.summary.register(name, {title = ..., render = ...})`，也可用声明式 `source` 替代 `render`，两者必选其一。每个插件最多 8 项，名称唯一，单行标题最多 128 字节。可选的 `emptyText`（非空白单行，最多 128 字节）指定无数据时的文案。设置 `countRows = true` 显示列表总行数（含省略行），占位时显示零。
 
-[updatePlan.lua](../examples/plugins/updatePlan.lua) 用[工具视图来源](tool-views.zh-CN.md)将 Pi 最新的 `update_plan` 显示在 `PLAN` 只读任务清单中。已完成项的文字淡化并加删除线。其余项（包括 `in_progress` 和 `running`）均显示空框 `☐`。
+[updatePlan.lua](../examples/plugins/updatePlan.lua) 用[工具视图来源](tool-views.zh-CN.md)将 Pi 最新的 `update_plan` 显示在 `PLAN` 只读任务清单中。插件将已完成项映射为 `✓`，`in_progress` 和 `running` 映射为 `[loading]`，其余项映射为 `☐`。没有计划时显示 `Empty`。两端都只在摘要中显示清单，消息中保留普通工具记录。
 
-只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。Web 可折叠仅含一个只读清单的卡片，即使内容已截断。TUI 可折叠所有摘要卡片。
+只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。两端都可折叠任意摘要卡片。
 
 以下 `turns.lua` 不依赖任何工具。
 
@@ -815,7 +817,7 @@ return {
 
 ### 会话视图与账号
 
-- **卡片与页面。** 在 `onLoad` 中用 [`mogu.tools.register`](tool-views.zh-CN.md) 声明摘要卡片 `card` 和只读命名页 `views`。在带稳定键的按钮（[Review](../examples/plugins/review.lua)）或列表行（[Worker](../examples/plugins/worker.lua)）上用 `on.click` 指定页面名。任务按来源的 `.index` 匹配，不用数组位置。Worker 用 `.id` 标识活动行，用 `tail = 5` 取最新五项。
+- **卡片与页面。** 在 `onLoad` 中用 [`mogu.tools.register`](tool-views.zh-CN.md) 声明摘要卡片 `card` 和只读命名页 `views`。在带稳定键的按钮或列表行（[Worker](../examples/plugins/worker.lua)）上用 `on.click` 指定页面名。任务按来源的 `.index` 匹配，不用数组位置。Worker 用 `.id` 标识活动行，用 `tail = 5` 取最新五项。
 - **用量与记录。** 分别用 `mogu.tools.usage` 注册运行统计和首页历史用量，用 `mogu.tools.transcript` 注册原生记录。daemon 分类别独立处理冲突，覆盖卡片不会替换用量或记录规则。在插件配置分组中设 `"toolViews": false` 并重载，可跳过三类声明，不影响插件其他功能。
 - **会话数据与账号。** 用[命令快照](#命令面板与快照)读取会话统计。Lua 不再提供 `mogu.accounts.subscribe()` 或 `mogu.accounts.list()` 的替代接口。[内置套餐额度](#套餐额度与账号对外请求)单独管理。
 

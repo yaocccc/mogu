@@ -113,9 +113,9 @@ func coldReview(t *testing.T, w *wire) proto.Snapshot {
 }
 
 func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
-	script, err := os.ReadFile("../../examples/plugins/review.lua")
+	script, err := os.ReadFile("testdata/tool_report.lua")
 	require.NoError(t, err)
-	f := extensionFixture(t, "review", script)
+	f := extensionFixture(t, "report", script)
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "wire.jsonl"), nil, 0600))
 	w := f.connect(t)
 	a, b := coldReview(t, w), coldReview(t, w)
@@ -128,7 +128,7 @@ func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
 	page := callResult[proto.SessionHistoryPage](w, proto.MethodSessionHistory, proto.SessionHistoryParams{Session: sid, Before: s.ItemBase, Revision: s.Revision})
 	require.That(t, page.ItemBase <= idx && idx-page.ItemBase < len(page.Items))
 	it := page.Items[idx-page.ItemBase]
-	require.That(t, it.ToolSummary && it.Details == nil && it.Arguments == nil && len(it.Text) < 300 && it.Display.Plugin == "review")
+	require.That(t, it.ToolSummary && it.Details == nil && it.Arguments == nil && len(it.Text) < 300 && it.Display.Plugin == "report")
 	req := proto.ToolViewParams{Session: sid, BindingEpoch: &s.Meta.BindingEpoch, Item: it.ID, Target: it.Display.Blocks[2].Action.ID}
 	require.That(t, req.Target == a.Items[idx].Display.Blocks[2].Action.ID && req.Target != b.Items[idx].Display.Blocks[2].Action.ID)
 	read := func() {

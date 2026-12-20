@@ -249,25 +249,19 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.completionKey(t, ch); ok {
 		return cmd
 	}
-	if s := m.summary; s != nil {
-		if k.Code == tea.KeyEscape {
-			m.summary = nil
+	if s := m.summary; s != nil && m.lay.summary.active {
+		d := s.popup.panel
+		switch ch {
+		case "alt+pageup":
+			d.scrollList(-max(1, d.height-1))
 			return nil
-		}
-		if m.lay.summary.active {
-			d := s.popup.panel
-			switch ch {
-			case "alt+pageup":
-				d.scrollList(-max(1, d.height-1))
-				return nil
-			case "alt+pagedown":
-				d.scrollList(max(1, d.height-1))
-				return nil
-			case "home", "end":
-				// Home/End belong to a nonempty draft, even during refreshes.
-				if t.editor.Value() == "" {
-					return m.pluginPanelKey(s.popup, k, ch)
-				}
+		case "alt+pagedown":
+			d.scrollList(max(1, d.height-1))
+			return nil
+		case "home", "end":
+			// Home/End belong to a nonempty draft, even during refreshes.
+			if t.editor.Value() == "" {
+				return m.pluginPanelKey(s.popup, k, ch)
 			}
 		}
 	}

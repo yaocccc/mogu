@@ -48,7 +48,7 @@ func TestMigratedExamples(t *testing.T) {
 	for _, info := range list {
 		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
 	}
-	for _, old := range []string{"quota", "plan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
+	for _, old := range []string{"quota", "plan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow", "review"} {
 		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
 			t.Fatalf("%s.lua still present: %v", old, err)
 		}

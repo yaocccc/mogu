@@ -244,7 +244,7 @@ func TestToolViewSummaryFocus(t *testing.T) {
 			press(t, m, key(tea.KeyEnter))
 			noQueuedRequest(t, d)
 
-			press(t, m, key(tea.KeyEsc))
+			toggleSummary(t, m)
 			mustContain(t, m, "Port cards")
 			press(t, m, key(tea.KeyF7))
 			mustContain(t, m, "▶")

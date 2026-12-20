@@ -4,12 +4,11 @@ import { t } from '@/lib/i18n'
 import type { DisplayRow } from '@/protocol/types'
 import { displayText } from './display'
 import PluginSpans from './PluginSpans.vue'
+import DisplayCheck from './DisplayCheck.vue'
+import Icon from '@/ui/Icon.vue'
 import Spinner from '@/ui/Spinner.vue'
 
-// The marker left of a row title. Only a marker whose joined text is exactly
-// `[loading]` shows the themed spinner; any other text renders as is. The box
-// keeps at least the spinner width so the title stays put when a row changes
-// between the spinner and a glyph; the label is read out instead of shown.
+// The accessible label never changes the marker supplied by the plugin.
 const props = defineProps<{ row: DisplayRow; checklist?: boolean }>()
 const text = computed(() => displayText(props.row.marker))
 const loading = computed(() => text.value === '[loading]')
@@ -27,6 +26,8 @@ const label = computed(() => {
     :role="label ? 'img' : undefined" :title="row.markerLabel || undefined" :aria-label="label"
   >
     <Spinner v-if="loading" class="self-center" />
-    <slot v-else><PluginSpans :text="text" :spans="row.marker" /></slot>
+    <Icon v-else-if="checklist && text === '✓'" name="check" :stroke="3" class="text-task-check" />
+    <DisplayCheck v-else-if="checklist" />
+    <PluginSpans v-else :text="text" :spans="row.marker" />
   </span>
 </template>

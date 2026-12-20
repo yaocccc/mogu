@@ -12,27 +12,9 @@ A tool view describes an **existing tool call**. It does not install a tool, run
 
 **Migration.** Replace `setup` and `mogu.tools.view` with `onLoad` and `mogu.tools.register`. Move prebuilt `detail` content into named `views` and replace `row.open` with `row.on.click`. Remove `genericDetail`: the host always keeps its native tool details. Register embedded `usage` and `subsession` separately with `mogu.tools.usage` and `mogu.tools.transcript`. There is no compatibility adapter.
 
-## Try review.lua
-
-[Install](guide.md#install-and-enable-plugins) [review.lua](../examples/plugins/review.lua) as `<state-dir>/plugins/review.lua`, enable `review` on the daemon, and open a Pi or Codex conversation containing a matching tool. For example, these are fields of a tool item, **not** a command to send:
-
-```json
-{
-  "toolName": "review",
-  "arguments": {"target":"src/parser.go","focus":"Empty input"},
-  "details": {
-    "verdict":"changes_requested",
-    "findings":[{"severity":"error","location":"src/parser.go:12","message":"Check length before indexing."}]
-  },
-  "text": "One issue found."
-}
-```
-
-The card shows **Review · src/parser.go**, a warning badge, the focus and up to three findings with locations. If `details.findings` is absent, it previews two lines of output instead. Select **Open report** to load the target, focus, longer list and output in the Inspector. Use the separate native tool details to check the original. The devFlow `/review` prompt alone does not produce this tool.
-
 ## Try worker.lua
 
-[Install](guide.md#install-and-enable-plugins) [worker.lua](../examples/plugins/worker.lua) as `<state-dir>/plugins/worker.lua` and enable `worker` (**Worker**); see the [exact commands](guide.md#pi-worker-example). Settings list `pi:worker` and `worker.transcript`. All three declarations test `details.kind == "worker-ui"`. The Pi extension defines the snapshot fields, not Mogu.
+[Install](guide.md#install-and-enable-plugins) [worker.lua](../examples/plugins/worker.lua) as `<state-dir>/plugins/worker.lua` and enable `worker` (**Worker**); see the [exact commands](guide.md#pi-worker-example). Settings list `pi:worker` and `worker.transcript`. Each declaration checks `details.kind == "worker-ui"`. The **WORKERS** summary lists up to 12 running tasks from the latest batch. Each task takes two lines: a loading indicator and title, then a dim line with the preset and role on the left and elapsed time on the right when available. If none are running, it shows **WORKERS 0** and `No running worker`. The Pi extension defines the snapshot fields, not Mogu.
 
 1. **Batch card.** Counts tasks by mode, shows control errors and lists up to 12 tasks. The status marker, title and last activity preview sit beside preset, turns, latest input (`↑`, `.usage.lastInput`), cumulative output (`↓`) and elapsed time. The preview may be a result or other activity, not necessarily arguments. Timers prefer saved finish or snapshot times.
 2. **Select a task.** The Inspector uses its saved `.index`, not its position in `details.tasks`. It shows the objective, status, model, thinking level, usage, constraints, activity counts, last five activities and selected report fields as available. Activities use `.id` for identity. Expand their text locally, even without a recording.
@@ -120,7 +102,7 @@ Each plugin can register **16 declarations in total**. Within a plugin, repeatin
 
 The only built-in template is [Codex collaboration](../internal/daemon/toolview/defaults/collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage or recordings. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Native rendering such as diffs, images and the `ask_question` dialog remains available.
 
-Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"review":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
+Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"worker":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
 
 **Session summary sources.** [updatePlan.lua](../examples/plugins/updatePlan.lua) uses `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` instead of a Lua renderer in `mogu.summary.register`. A top-level `when` is optional. Sources count against the separate summary limit and do not compete for the keys above. `toolViews:false` disables sources but not Lua summaries.
 
@@ -174,7 +156,7 @@ Use block arrays in cards, named views, sections, rows, recording headers, intro
 Lists filter by `row.when` first. `max_rows` takes the first matches (default 64); `tail=5` takes the last five matches **in source order**, without sorting by time. Both limits accept 1–64. Use at most two list levels. A row-scoped view, recording header or introduction starts one level down.
 
 - `spans` supplies the row title, `meta` secondary text, `marker` a leading icon and `hint` a short preview. All take value expressions. `markerLabel` becomes the marker's plain-text hover and accessibility label. Only an exact `[loading]` in `marker` requests a loading indicator; elsewhere it is literal text.
-- Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. On the Web, you can collapse single-checklist cards even when truncated. In the TUI, you can collapse any summary card.
+- Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. Both clients can collapse any summary card.
 - `row.key` identifies the row. Choose `row.on.click` for a named view or `row.collapsed=true` with required `spans` to fold existing `blocks`. They cannot be combined. Expanding an activity reveals data already loaded; there is no per-activity read.
 
 ## Read-only subsession

@@ -78,6 +78,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.top() != nil && l.popup.screen {
 		return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
 	}
+	if m.toastAt(x, y) {
+		return pointerHand
+	}
 	if _, ok := m.pluginButtonAt(x, y); ok {
 		return pointerHand
 	}
@@ -92,7 +95,10 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.inspectorContains(x, y) {
 		return targetPointer(m.inspectorPointer(x, y))
 	}
-	if g := l.summary; m.summary != nil && g.contains(mx, y) && !l.toast.contains(mx, y) {
+	if g := l.summary; m.summary != nil && g.contains(mx, y) {
+		if l.summaryPin.contains(mx, y) {
+			return pointerHand
+		}
 		_, _, ok := m.summary.popup.panel.controlAt(g, mx-g.x, y-g.y)
 		return targetPointer(ok)
 	}
@@ -104,7 +110,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	case l.model.contains(mx, y) && (!m.current().meta().ReadOnly || m.canSelectUnbound(m.current())):
 		return pointerHand
-	case l.toast.contains(mx, y), l.latest.contains(mx, y):
+	case l.latest.contains(mx, y):
 		return pointerHand
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		return pointerHand

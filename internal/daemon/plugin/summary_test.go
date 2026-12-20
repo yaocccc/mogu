@@ -186,6 +186,8 @@ func TestSummaryInvalidRegistration(t *testing.T) {
 		`add("a",{title="a",render=fn,source={}})`, `add("a",{title="a",render=fn,source=false})`,
 		`add("a",{title="a",source={}})`, `add("a",{title="a",render="x"})`,
 		`add("a",{title="a",render=fn,other=true})`, `add("a",spec); add("a",spec)`,
+		`spec.emptyText=1; add("a",spec)`, `spec.emptyText="  "; add("a",spec)`,
+		`spec.emptyText="x\ny"; add("a",spec)`, `spec.countRows="true"; add("a",spec)`,
 		`spec.title="x\ny"; add("a",spec)`, `spec.title="x\ty"; add("a",spec)`,
 		`spec.title="x` + "\u2028" + `y"; add("a",spec)`,
 		`spec.title="` + strings.Repeat("x", 129) + `"; add("a",spec)`,

@@ -127,6 +127,27 @@ return {
         field("Next steps", lines(prefix .. ".recommended_next_action", lines(prefix .. ".failure.next_action")))
     end
 
+    if mogu.summary then
+      -- Show only live tasks, not the batch's queued work or finished reports.
+      mogu.summary.register("running", {
+        title = "WORKERS", emptyText = "No running worker", countRows = true,
+        source = {
+          driver = { "pi" }, tool = "worker", when = snapshot,
+          card = { blocks = {
+            { kind = "list", each = "details.tasks", max_rows = 12, row = {
+              when = { all = {
+                { path = ".status", eq = "running" },
+                { path = ".result.status", nonBlank = false },
+              } },
+              marker = marker, markerLabel = status, spans = title,
+              meta = { cardPreset, { text = " · ", tone = "dim" }, { path = ".mode", tone = "dim", default = "—" } },
+              blocks = { finished, captured, batchEnd },
+            } },
+          } },
+        },
+      })
+    end
+
     mogu.tools.register {
       driver = { "pi" }, tool = "worker", when = snapshot, expanded = true,
       card = {

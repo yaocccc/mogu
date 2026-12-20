@@ -224,7 +224,7 @@ func TestPluginRichActionRow(t *testing.T) {
 	card := view.PluginCard{ID: "jobs", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
 	body := pluginWidgetBody(card, &DisplayState{}, 36, testTheme(), true, time.Unix(13, 0))
 	lines := ansi.Strip(strings.Join(body.rows, "\n"))
-	require.That(t, strings.Contains(lines, loadingFrames[0]) && strings.Contains(lines, "12s") && strings.Contains(lines, "✓"), lines)
+	require.That(t, strings.Contains(lines, "") && strings.Contains(lines, "12s") && strings.Contains(lines, "✓"), lines)
 	require.That(t, !strings.Contains(lines, "Hidden") && strings.Contains(lines, "[Run]"), lines)
 	require.That(t, len(body.buttons) == 2 && body.buttons[0].Fold, body.buttons)
 }

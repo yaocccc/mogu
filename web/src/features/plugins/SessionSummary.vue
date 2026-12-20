@@ -3,14 +3,15 @@ import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
-import { Events, Methods, type PluginCard } from '@/protocol/types'
+import { Events, Methods, type DisplayBlock, type PluginCard } from '@/protocol/types'
 import { call, connection, onEvent } from '@/stores/connection'
 import { bindingKey } from '@/stores/modelPreviews'
-import { summaryIds } from '@/stores/pluginWidgets'
-import { activeTab, isEmptyTab } from '@/stores/sessions'
+import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
+import { activeTab } from '@/stores/sessions'
 import { ui } from '@/stores/ui'
-import { Icon, Popover, Spinner } from '@/ui'
-import SectionHeading from '../sidebar/SectionHeading.vue'
+import { Icon, IconButton, Popover, Spinner } from '@/ui'
+import SummaryPin from './SummaryPin.vue'
+import { summaryState } from './summaryState'
 import { cardContent } from './cards'
 import { readOnlyChecklist } from './display'
 import DisplayBlocks from './DisplayBlocks.vue'
@@ -22,32 +23,50 @@ const popover = ref<InstanceType<typeof Popover>>()
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const open = ref(false)
-const available = computed(() => {
+const presentation = computed(() => summaryState(activeTab.value))
+const available = computed(() => summaryWidgets.value.size > 0)
+const readable = computed(() => {
   const tab = activeTab.value
-  return summaryIds.value.size > 0 && connection.state === 'open' && !!tab?.session &&
-    tab.phase === 'ready' && !!tab.snapshot && !isEmptyTab(tab)
+  const meta = tab?.snapshot?.meta
+  return connection.state === 'open' && !!tab?.session && tab.phase === 'ready' && tab.actionVersions !== null &&
+    meta?.session === tab.session && (!meta.logicalId || !tab.logicalId || meta.logicalId === tab.logicalId)
 })
-const cards = shallowRef<PluginCard[]>()
+const cards = shallowRef<Map<string, PluginCard>>()
 const failed = ref(false)
-const sections = computed(() => cards.value?.map(card => ({
-  card,
-  checklist: card.blocks?.length === 1 ? readOnlyChecklist(card.blocks[0]) : undefined,
-})))
-const folded = ref(new Set<string>())
+const sections = computed(() => {
+  const out: { id: string; title: string; blocks: DisplayBlock[]; badge?: string }[] = []
+  for (const [id, widget] of summaryWidgets.value) {
+    const card = cards.value?.get(id)
+    if (!card?.blocks) {
+      if (widget.emptyText) out.push({
+        id, title: widgetTitle(widget), blocks: [{ kind: 'text', text: widget.emptyText }],
+        badge: widget.countRows ? '0' : undefined,
+      })
+      continue
+    }
+    const block = card.blocks.length === 1 ? card.blocks[0] : undefined
+    let badge: string | undefined
+    if (block?.kind === 'list') {
+      const omitted = block.omitted ?? 0
+      badge = widget.countRows
+        ? String((block.rows?.length ?? 0) + (Number.isSafeInteger(omitted) && omitted > 0 ? omitted : 0))
+        : readOnlyChecklist(block)?.progress
+    }
+    out.push({ id, title: oneLine(card.title), blocks: card.blocks, badge })
+  }
+  return out
+})
+const folded = computed(() => presentation.value.folded)
 function toggleSection(id: string) {
   if (!folded.value.delete(id)) folded.value.add(id)
 }
 
 // The transcript shrinks as the editor grows or a side pane opens. Follow
 // its bounds without taking space from either it or the composer.
-const gap = 6
+// Half the corner pin's height plus 4px of clearance below the trigger.
+const gap = computed(() => narrow.value ? 20 : 16)
 const room = ref<{ width: number; height: number }>()
 const visible = computed(() => open.value && !props.obscured && (!room.value || room.value.height >= 32))
-watch(visible, (shown, _, cleanup) => {
-  if (!shown) return
-  ui.summaryVisible = true
-  cleanup(() => { ui.summaryVisible = false })
-})
 watch(panel, (el, _, cleanup) => {
   const button = trigger.value
   const area = button?.closest('main')?.querySelector('.mg-message-area')
@@ -56,7 +75,7 @@ watch(panel, (el, _, cleanup) => {
     const bounds = area.getBoundingClientRect()
     room.value = {
       width: bounds.width - 24,
-      height: bounds.bottom - button.getBoundingClientRect().bottom - gap - 8,
+      height: bounds.bottom - button.getBoundingClientRect().bottom - gap.value - 8,
     }
     popover.value?.place()
   }
@@ -76,8 +95,9 @@ function close() {
   if (panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
 }
 function toggle() {
-  if (open.value) return close()
   if (!available.value) return
+  presentation.value.hidden = open.value && presentation.value.pinned
+  if (open.value) return close()
   open.value = true
   void nextTick(() => panel.value?.focus({ preventScroll: true }))
 }
@@ -90,7 +110,7 @@ let trailing = false
 let nextRead = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 function refresh() {
-  if (!open.value || !available.value || timer !== undefined) return
+  if (!open.value || !available.value || !readable.value || timer !== undefined) return
   if (reading !== undefined) {
     trailing = true
     return
@@ -112,8 +132,12 @@ async function read() {
       session: tab.session, bindingEpoch: tab.snapshot!.meta.bindingEpoch ?? 0,
     })
     if (token !== generation) return
-    cards.value = result.cards.filter(c => c && summaryIds.value.has(c.id) && typeof c.title === 'string' &&
-      oneLine(c.title) && cardContent(c))
+    const valid = new Map<string, PluginCard>()
+    for (const card of result.cards) {
+      if (card && summaryWidgets.value.has(card.id) && typeof card.title === 'string' &&
+          oneLine(card.title) && cardContent(card)) valid.set(card.id, card)
+    }
+    cards.value = valid
     failed.value = false
   } catch {
     if (token === generation) failed.value = true
@@ -131,7 +155,6 @@ function reset() {
   generation++
   failed.value = false
   cards.value = undefined
-  folded.value.clear()
 }
 function retry() {
   failed.value = false
@@ -140,14 +163,10 @@ function retry() {
   refresh()
 }
 
-// See even short-lived subscribing/offline states, not just their final value.
-watch([activeTab, available, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)], () => {
-  close()
-  reading = undefined // A different subscription need not wait for the old read.
-}, { flush: 'sync' })
 watch(open, (shown, _, cleanup) => {
   if (!shown) return
-  const stop = watch(() => activeTab.value?.snapshot?.revision, refresh)
+  // The first ready snapshot also starts reads for an already-open draft.
+  const stop = watch(() => readable.value ? activeTab.value?.snapshot?.revision : undefined, refresh)
   const off = onEvent(Events.PluginsSummaryChanged, refresh)
   const offReload = onEvent(Events.PluginsChanged, () => {
     reset() // {} can replace a renderer without changing its registration
@@ -165,13 +184,23 @@ watch(open, (shown, _, cleanup) => {
   })
   refresh()
 }, { flush: 'sync' })
+
+// Invalidate even short-lived subscriptions synchronously. Acquiring the
+// first binding for an open draft is not a switch or a handoff.
+watch([activeTab, available, readable, presentation, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)],
+  ([tab, registered, , state], [previous, , wasReadable, prior]) => {
+    if (open.value && registered && tab === previous && state === prior && !wasReadable) return
+    close()
+    reading = undefined
+    open.value = registered && state.pinned && !state.hidden
+  }, { flush: 'sync', immediate: true })
 </script>
 
 <template>
   <Popover
-    v-if="available" ref="popover" :open="open" pinned align="end" :gap="gap"
+    v-if="available" ref="popover" :open="open" inline :pinned="presentation.pinned" align="end" :gap="gap"
     :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto order-last shrink-0"
-    :class="{ invisible: obscured }" :panel-class="visible ? 'pointer-events-auto' : 'invisible'" :escape="visible"
+    :class="{ invisible: obscured }" :panel-class="visible ? 'group/summary overflow-visible! pointer-events-auto' : 'invisible'" :escape="false"
     @update:open="close"
   >
     <template #trigger>
@@ -183,25 +212,38 @@ watch(open, (shown, _, cleanup) => {
         <Icon name="summary" :size="narrow ? 20 : 16" />
       </button>
     </template>
+    <SummaryPin v-model="presentation.pinned" :aria-controls="id" />
     <div
       :id="id" ref="panel" tabindex="0" role="region" :aria-label="label" data-testid="summary-panel"
       :style="{ maxHeight: `min(45dvh, ${room?.height ?? 400}px)` }"
-      class="overflow-y-auto overscroll-contain p-3 text-control [overflow-wrap:anywhere] focus-visible:-outline-offset-2 focus-visible:outline-accent"
+      class="overflow-y-auto overscroll-contain px-3.5 py-3 text-control outline-none [overflow-wrap:anywhere] max-md:pt-4"
     >
       <div v-if="failed" role="alert" class="flex items-center gap-2">
         {{ t('Could not load summary', '无法加载摘要') }}
         <button type="button" class="text-accent underline" @click="retry">{{ t('Retry', '重试') }}</button>
       </div>
-      <p v-else-if="!cards" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
-      <p v-else-if="!cards.length" role="status" class="text-muted">{{ t('No summary for this session', '当前会话暂无摘要') }}</p>
+      <p v-else-if="readable && !cards" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
+      <p v-else-if="!sections.length" role="status" class="text-muted">{{ t('No summary for this session', '当前会话暂无摘要') }}</p>
       <div v-else class="divide-y divide-line">
-        <section v-for="{ card, checklist } in sections" :key="card.id" class="py-2 first:pt-0 last:pb-0">
-          <SectionHeading
-            v-if="checklist" :id="'summary-' + card.id" :label="oneLine(card.title)" :count="checklist.progress" wrap
-            :folded="folded.has(card.id)" @pointerdown.prevent @toggle="toggleSection(card.id)"
+        <section v-for="section in sections" :key="section.id" class="py-2 first:pt-0 last:pb-0">
+          <div class="flex items-center gap-1">
+            <h3 class="flex min-w-0 flex-1 items-center gap-2 font-semibold">
+              <span class="min-w-0">{{ section.title }}</span>
+              <span v-if="section.badge" class="shrink-0 rounded-md bg-hover px-1.5 text-meta tabular-nums">{{ section.badge }}</span>
+            </h3>
+            <IconButton
+              type="button" icon="chevron-down" :size="narrow ? 18 : 16"
+              :label="(folded.has(section.id) ? t('Expand', '展开') : t('Collapse', '收起')) + ' · ' + section.title"
+              :aria-expanded="!folded.has(section.id)"
+              class="-mr-2.5 grid h-6 w-8 shrink-0 place-items-center rounded-control text-muted hover:bg-hover hover:text-fg focus-visible:outline-accent max-md:h-8 max-md:w-10"
+              :class="folded.has(section.id) && '[&>svg]:-rotate-90'"
+              @pointerdown.prevent @click="toggleSection(section.id)"
+            />
+          </div>
+          <DisplayBlocks
+            v-if="!folded.has(section.id)" :blocks="section.blocks" summary
+            class="mt-1 [&_.mg-sidebar-entry]:min-h-7 [&_.mg-sidebar-entry]:px-0 [&_.mg-sidebar-entry]:py-0.5"
           />
-          <h3 v-else class="mb-1 font-semibold">{{ oneLine(card.title) }}</h3>
-          <DisplayBlocks v-if="!checklist || !folded.has(card.id)" :blocks="card.blocks" />
         </section>
       </div>
     </div>

@@ -230,6 +230,7 @@ func (m *Model) resetBinding(t *tab) {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
+	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
 	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.listTitle = ""

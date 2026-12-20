@@ -557,7 +557,6 @@ The repository ships independent examples; enable any subset:
 | [todo.lua](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared tasks and progress on the Dashboard and sidebar. Complete, reopen or delete individual tasks. |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/handoff [next]` | Prompt templates for reviewing changes, debugging and handoff notes |
 | [context.lua](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) | Compare the session’s context reading with estimates of recorded context, tool definitions and history in a read-only panel |
-| [review.lua](../examples/plugins/review.lua) | — | [Tool view](tool-views.md) for an existing Pi or Codex `review` tool. Not the `/review` prompt from devFlow. |
 | [worker.lua](../examples/plugins/worker.lua) | — | [Pi Worker](#pi-worker-example) batch card, task pages, optional recordings and task usage. |
 | [tgNotify.lua](../examples/plugins/tgNotify.lua) | — | Sends events to Telegram when configured. Review [data sent and setup](notifications.md) first. |
 
@@ -585,7 +584,6 @@ Example commands never send messages for you.
 **Try the examples.** Use the same steps with each example's own source and ID:
 
 - **`todo`** manages a [shared Todo list](#shared-todo-list).
-- **`review`.** Enable **Code review** and check for `pi:review` and `codex:review` in plugin settings. For an existing `review` call the card shows the target, verdict and up to three findings, or previews output if the findings field is absent. Click **Open report** for the read-only findings and output page. The plugin installs no tool. See [sample data and Lua API](tool-views.md).
 - **`worker`.** See [Pi Worker example](#pi-worker-example).
 
 #### Pi Worker example
@@ -741,15 +739,19 @@ Providers must return only necessary, non-sensitive fields: `ctx.data` receives 
 
 ### Session summaries
 
-When a plugin has registered a summary and the current session is available, both clients show a summary icon (`` in the TUI) at the far right of the session title bar. Click it to open a small panel in the upper-right corner of the session. It stays open as you type or click outside it. Click the icon again or press Esc to close it. Switching sessions clears the previous session’s summary from view.
+When a plugin has registered a summary, both clients show a summary icon (`` in the TUI) at the far right of the session title bar, even on drafts. Click the icon to open or hide the panel. It starts unpinned with all sections expanded. Use the arrow next to a section heading to collapse or expand that section independently.
+
+Hover over the panel to pin or unpin it at the top right. On the Web the pin sits on the top border. An outline means unpinned, and a filled pin means pinned. On touchscreens, tap the panel to reveal the pin. Clicking outside hides only an unpinned panel. You can still click the title bar icon to hide a pinned panel and reopen it without unpinning it. Moving the pointer away or pressing `Esc` does not hide the panel.
+
+Each session remembers its own pin and fold settings when you switch away and back. Drafts keep their settings after the first send. These choices live only in memory and reset when you restart the TUI or reload the page.
 
 In the TUI you can also run `/summary`, which reports when no summary plugins are registered. The panel is independent of the sidebar and fetches and refreshes summaries only while open. If no registered plugin has a card for this session, the panel shows an empty state. Use `Alt+PgUp` / `Alt+PgDown` to page through a long summary, even while editing a draft. `PgUp` / `PgDown` still scroll the conversation.
 
-In `onLoad`, call `mogu.summary.register(name, {title = ..., render = ...})` or replace `render` with a declarative `source`. Supply exactly one. Each plugin can register up to 8 unique names with single-line titles of up to 128 bytes.
+In `onLoad`, call `mogu.summary.register(name, {title = ..., render = ...})` or replace `render` with a declarative `source`. Supply exactly one. Each plugin can register up to 8 unique names with single-line titles of up to 128 bytes. Optional `emptyText` (one nonblank line, up to 128 bytes) keeps a section visible without data. Set `countRows = true` for a list total, including omitted rows, or zero for an empty section.
 
-[updatePlan.lua](../examples/plugins/updatePlan.lua) uses a [tool view source](tool-views.md) to show the latest Pi `update_plan` as a read-only checklist titled `PLAN`. Completed tasks are dimmed and struck through. All other tasks, including those marked `in_progress` or `running`, show an empty box (`☐`).
+[updatePlan.lua](../examples/plugins/updatePlan.lua) uses a [tool view source](tool-views.md) to show the latest Pi `update_plan` as a read-only checklist titled `PLAN`. The plugin maps completed tasks to `✓`, `in_progress` and `running` to `[loading]`, and other tasks to `☐`. Without a plan it shows `Empty`. Both clients show the checklist only in the summary and keep the ordinary tool record in the transcript.
 
-Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. On the Web, you can collapse single-checklist cards even when truncated. In the TUI, you can collapse any summary card.
+Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. Both clients can collapse any summary card.
 
 This `turns.lua` example needs no tool.
 
@@ -817,7 +819,7 @@ return {
 
 ### Session views and accounts
 
-- **Cards and pages.** In `onLoad`, use [`mogu.tools.register`](tool-views.md) for a summary `card` and named, read-only `views`. Use `on.click` with a view name on a keyed button ([Review](../examples/plugins/review.lua)) or keyed list row ([Worker](../examples/plugins/worker.lua)). Match the task by its source `.index`, not its array position. Worker uses `.id` for activity rows and `tail = 5` for the newest five.
+- **Cards and pages.** In `onLoad`, use [`mogu.tools.register`](tool-views.md) for a summary `card` and named, read-only `views`. Use `on.click` with a view name on a keyed button or keyed list row ([Worker](../examples/plugins/worker.lua)). Match the task by its source `.index`, not its array position. Worker uses `.id` for activity rows and `tail = 5` for the newest five.
 - **Usage and recordings.** Register `mogu.tools.usage` for working totals and Dashboard history and `mogu.tools.transcript` for native recordings separately. The daemon resolves conflicts independently for each kind; overriding a card does not replace usage or recording rules. Set `"toolViews": false` in the plugin’s configuration group and reload to skip all three without disabling its other features.
 - **Session data and accounts.** Use [command snapshots](#command-panels-and-snapshots) for session statistics. Lua has no replacement for `mogu.accounts.subscribe()` or `mogu.accounts.list()`. Manage [built-in plan quota](#plan-usage-and-accounts-outbound-requests) separately.
 

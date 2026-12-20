@@ -137,10 +137,11 @@ func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool)
 		text := spanText(spans)
 		marker = PluginInlineRows(text, spans, []string{text}, th, false)[0] + " "
 	}
-	return taskTextRows(a, marker, a.Checked != nil && *a.Checked, width, th, compact)
+	style := pluginStyle{theme: th, checked: a.Checked != nil && *a.Checked}
+	return taskTextRows(a, marker, width, style, compact)
 }
 
-func taskTextRows(a view.DisplayRow, marker string, checked bool, width int, th config.Theme, compact bool) []string {
+func taskTextRows(a view.DisplayRow, marker string, width int, style pluginStyle, compact bool) []string {
 	if marker != "" {
 		if ansi.StringWidth(marker) >= width {
 			return []string{fit(marker, width)}
@@ -159,7 +160,6 @@ func taskTextRows(a view.DisplayRow, marker string, checked bool, width int, th 
 	if !compact {
 		rows = wrap(text, width)
 	}
-	style := pluginStyle{theme: th, checked: checked}
 	rows = style.rows(raw, spans, rows)
 	for i, line := range rows {
 		rows[i] = marker + fit(line, width)
@@ -300,8 +300,8 @@ func PluginInlineRows(text string, spans []view.PluginSpan, rows []string, th co
 }
 
 type pluginStyle struct {
-	theme            config.Theme
-	heading, checked bool
+	theme                     config.Theme
+	heading, checked, summary bool
 }
 
 // Validate the whole projection before applying even the first style. In
@@ -347,7 +347,7 @@ func (p pluginStyle) paint(text string, s view.PluginSpan) string {
 	case "danger":
 		color = th.Error
 	default:
-		if p.heading || s.Code {
+		if p.heading && !p.summary || s.Code {
 			color = th.Accent
 		}
 	}
@@ -362,7 +362,7 @@ func (p pluginStyle) paint(text string, s view.PluginSpan) string {
 		st = st.Background(lipgloss.Color(cardColor(th)))
 	}
 	out := st.Render(text)
-	if p.checked {
+	if p.checked && !p.summary {
 		out = "\x1b[9m" + out + "\x1b[29m"
 	}
 	return out

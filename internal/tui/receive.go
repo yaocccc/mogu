@@ -46,7 +46,7 @@ func (m *Model) receive(msg client.Message) tea.Cmd {
 		m.fail(m.tr("Invalid daemon message: ", "daemon 消息无效：") + err.Error())
 		return m.disconnected()
 	}
-	return tea.Batch(cmd, m.ensureFooter())
+	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary())
 }
 
 func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
@@ -203,6 +203,9 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
+	if t.draftSummary != nil {
+		m.summaryPreferences(t) // a first send can finish in the background
+	}
 	if metaReplaced {
 		t.activeHidden = meta.Hidden
 	}

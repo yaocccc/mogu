@@ -203,10 +203,11 @@ type Model struct {
 	// resize is the dragged divider and the panes' widths (panel_resize.go).
 	resize panelResize
 
-	modals   []*popup
-	summary  *summaryState
-	answered map[string]bool // dialog keys answered locally, awaiting the patch
-	toast    toast
+	modals      []*popup
+	summary     *summaryState
+	summaryByID map[string]*summaryPrefs // logical sessions on the current daemon
+	answered    map[string]bool          // dialog keys answered locally, awaiting the patch
+	toast       toast
 
 	retry    time.Duration
 	retryAt  time.Time
@@ -262,6 +263,7 @@ func (m *Model) setInfo(info proto.DaemonInfo) {
 		m.dismissBoundView()
 	}
 	m.info = info
+	m.summary = nil // Rebuild even pinned drafts from the new connection's registry.
 	m.pluginNames = nil
 	m.setPluginCommands(info.PluginCommands)
 	m.skew = daemonSkew(info)
@@ -305,7 +307,13 @@ func (m *Model) nextTick(now time.Time) (tickMsg, time.Duration) {
 	if ok, every := m.frameTick(now); ok {
 		return tickMsg{}, every
 	}
-	return tickMsg{pluginOnly: true}, m.pluginTimerDelay(now)
+	delay := m.pluginTimerDelay(now)
+	// Update schedules before View can discover a moved or hidden toast.
+	// Recheck once after layout, without polling an idle hovered toast.
+	if delay == 0 && !m.lay.timersKnown && m.toast.remaining > 0 {
+		delay = 500 * time.Millisecond
+	}
+	return tickMsg{pluginOnly: true}, delay
 }
 
 func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
@@ -342,7 +350,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
-	if waitingTimer || m.toastActive(now) {
+	if waitingTimer || m.toast.remaining == 0 && m.toastActive(now) {
 		return true, 500 * time.Millisecond
 	}
 	for _, t := range m.tabs {
@@ -388,8 +396,8 @@ func (m *Model) ensureTick() tea.Cmd {
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(tickMsg); ok && tick.pluginOnly {
-		// A plugin clock changes only the rendered text. In particular it
-		// must not poll the worktree or re-read the active view.
+		// Render-only clocks (plugin timers and toast rechecks) must
+		// not poll the worktree or re-read the active view.
 		m.ticking = false
 		return m, m.ensureTick()
 	}
@@ -425,10 +433,13 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
+	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
+	if v, ok := msg.(tea.MouseMsg); ok && m.toast.remaining > 0 && !m.toastAt(v.Mouse().X, v.Mouse().Y) {
+		m.resumeToast()
+	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.closeUsage()
@@ -438,7 +449,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case terminalUpdate:
 		return m.terminalUpdated(v)
 	case summaryRefresh:
-		if s := m.currentSummary(); s != nil && s.owner.pluginSeq == uint64(v) {
+		if s := m.currentSummary(); s != nil && s.timer && s.owner.pluginSeq == uint64(v) {
 			return m.readSummary(s)
 		}
 	case namedRefresh:
@@ -523,6 +534,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 		m.drag(v.Mouse())
 		m.trackPointer(v.X, v.Y)
+		m.trackToast()
 		return m.trackUsageHover(v.X, v.Y)
 	case tea.MouseReleaseMsg:
 		if m.resizing() {

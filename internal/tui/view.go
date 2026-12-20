@@ -34,7 +34,9 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
+	toastCopy           hitRect
 	popup, ask, summary popupGeom
+	summaryPin          hitRect
 	compY, compRows     int
 	compFirst           int
 	pending             hitRect // explicit queue or receipt action
@@ -47,6 +49,7 @@ type layout struct {
 	timersKnown            bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW                  int
+	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
@@ -97,6 +100,16 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
+	// A resize, popup or pane change can hide or move the toast without
+	// any mouse motion. Only a redrawn copy target keeps the pause.
+	m.lay.toast, m.lay.toastCopy = popupGeom{}, hitRect{}
+	if m.toast.remaining > 0 {
+		defer func() {
+			if m.lay.toastCopy.w == 0 {
+				m.resumeToast()
+			}
+		}()
+	}
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
@@ -168,13 +181,23 @@ func (m *Model) View() tea.View {
 	if !inspectFull && mainW != w {
 		before, after := strings.Repeat(" ", pad), strings.Repeat(" ", paneW-pad-mainW)
 		for i, line := range rows {
-			rows[i] = rowAt(left, i) + before + line + after + rowAt(detail, i) + rowAt(right, i)
+			if i == 0 && m.lay.paneHeader != "" {
+				// Keep wide glyphs intact unless an overlay replaced the center.
+				header := m.lay.paneHeader
+				if line != m.lay.columnHeader {
+					header = backdrop(header, 0, pad) + line + backdrop(header, pad+mainW, paneW)
+				}
+				line = header
+			} else if g := m.lay.summary; g.active && i >= g.y && i < g.y+g.h {
+				// Summary rows already span the right margin.
+				line = before + line
+			} else {
+				line = before + line + after
+			}
+			rows[i] = rowAt(left, i) + line + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
-	// On wide panes the toggle lives in the gutter outside the centered column.
-	if r := m.lay.sideToggle; r.w > 0 && (r.x < 0 || r.x >= mainW) {
-		overlay(rows, []string{m.sidebarButton()}, m.lay.mainX+r.x, 0, w)
-	}
+	m.overlayToast(rows, inspectFull)
 	m.overlayUsagePopup(rows)
 	var tip sidebarTooltip
 	if sideW > 0 {
@@ -312,7 +335,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	}
 	m.overlayFooter(t, rows, w)
 
-	m.overlayToast(rows, w, body)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, editorTop)
 	}
@@ -478,9 +500,8 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
 	m.lay.contextStat, m.lay.gitStat, m.lay.summaryStat = hitRect{}, hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
-	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
+	m.lay.model, m.lay.latest = hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
-	m.overlayToast(rows, w, h)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, h)
 	}

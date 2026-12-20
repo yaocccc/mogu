@@ -64,6 +64,7 @@ type daemonScope struct {
 	visited, openedLive       bool
 	watchOnly                 bool // restored in the background, never selected in this run
 	closedLive                map[string]string
+	summaryByID               map[string]*summaryPrefs
 	cards                     map[*tab]parkedCard
 }
 
@@ -93,6 +94,7 @@ func (m *Model) currentScope() *daemonScope {
 		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
+		summaryByID:   m.summaryByID,
 		historyOffset: m.side.historyOffset,
 		visited:       m.visited, openedLive: m.openedLive, closedLive: m.closedLive,
 	}
@@ -128,6 +130,7 @@ func (m *Model) loadScope(s *daemonScope) {
 	m.projects, m.selected = s.projects, s.selected
 	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
 	m.hidden = s.hidden
+	m.summaryByID = s.summaryByID
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
 	m.startup, m.startupHistory = s.startup, s.startupHistory
 	m.side.historyOffset = s.historyOffset

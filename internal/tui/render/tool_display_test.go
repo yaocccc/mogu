@@ -29,13 +29,125 @@ func TestDisplayReadOnlyChecklist(t *testing.T) {
 	var live LiveTranscript
 	live.Update(&doc, []view.Item{item}, th, Options{ToolViews: true, Width: 84, ExpandTools: true}, 0)
 	require.That(t, strings.Contains(doc.FullText(), want) && strings.Contains(ansi.Strip(doc.FullText()), "Review"), doc.FullText())
-	require.That(t, len(doc.loadingRows) == 1)
-	start := doc.loadingRows[0]
-	require.That(t, strings.Contains(ansi.Strip(doc.AnimateToolRow(start, doc.Line(start), th, 1)), "⠙ busy ⠋"))
+	require.That(t, strings.Contains(ansi.Strip(doc.FullText()), " busy ⠋"), doc.FullText())
 	for _, b := range doc.Blocks {
 		require.That(t, b.InspectorTask == "", b)
 	}
 	require.That(t, rows[0].Checked == nil && spanText(rows[1].Marker) == "[loading]")
+}
+
+func TestSummaryHeadingColors(t *testing.T) {
+	th := testTheme()
+	th.Text, th.Accent, th.Dim = "#abcdef", "#123456", "#667788"
+	bold := func(text, tone string) string {
+		return pluginStyle{theme: th}.paint(text, view.PluginSpan{Bold: true, Tone: tone})
+	}
+	body := []view.DisplayBlock{
+		{Kind: "section", Label: "Inner"},
+		{Kind: "heading", Spans: []view.PluginSpan{{Text: "Title"}, {Text: "!", Tone: "accent"}}},
+	}
+	cards := []view.DisplayBlock{
+		{Kind: "section", Label: "PLAN", Blocks: body},
+		{Kind: "section", Label: "WORKERS"},
+	}
+	divider := paint("──────────", th.Dim)
+	state := DisplayState{Folds: map[string]bool{"panel/0": false}}
+	now := time.Now()
+	page := state.Summary(cards, nil, th, 10, "panel", now)
+	require.That(t, page.Lines[0] == bold("PLAN", "")+"     "+paint("›", th.Text), page.Lines)
+	require.That(t, len(page.Lines) == 3 && page.Lines[1] == divider, page.Lines)
+	state.Folds["panel/0"] = true
+	page = state.Summary(cards, nil, th, 10, "panel", now)
+	require.That(t, page.Lines[0] == bold("PLAN", "")+"     "+paint("⌄", th.Text), page.Lines)
+	require.That(t, page.Lines[1] == bold("⌄ Inner", ""), page.Lines)
+	require.That(t, page.Lines[2] == bold("Title", "")+bold("!", "accent"), page.Lines)
+	require.That(t, len(page.Lines) == 5 && page.Lines[3] == divider, page.Lines)
+	require.That(t, len(page.Buttons) == 3 && page.Buttons[2].Y == 4, page.Buttons)
+	other := state.Display(body, th, 10, "other", false, now)
+	require.That(t, other.Lines[0] == bold("⌄ Inner", "accent"), other.Lines)
+	require.That(t, other.Lines[1] == bold("Title", "accent")+bold("!", "accent"), other.Lines)
+}
+
+func TestSummaryTaskStatus(t *testing.T) {
+	th := testTheme()
+	th.Dim = "#667788"
+	list := view.DisplayBlock{Kind: "list"}
+	for i, status := range []string{"completed", "running", "in_progress", "pending"} {
+		marker := []string{"✓", "[loading]", "[loading]", "☐"}[i]
+		list.Rows = append(list.Rows, view.DisplayRow{
+			Marker: []view.PluginSpan{{Text: marker}}, MarkerLabel: status,
+			Spans: []view.PluginSpan{{Text: status, Strike: status == "completed"}},
+		})
+	}
+	var state DisplayState
+	page := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "PLAN", Blocks: []view.DisplayBlock{list}}}, nil, th, 20, "panel", time.Now())
+	require.That(t, len(page.Lines) == 5 && strings.Contains(ansi.Strip(page.Lines[0]), "PLAN 1/4"), page)
+	require.That(t, page.Lines[1] == paint("✓", "#6fcf94")+" "+paint("completed", th.Dim), page.Lines[1])
+	require.That(t, ansi.Strip(strings.Join(page.Lines[2:], "\n")) == " running\n in_progress\n☐ pending", page.Lines)
+	list.Rows[1].Marker[0].Text = "☐"
+	page = state.Summary([]view.DisplayBlock{{Kind: "section", Label: "PLAN", Blocks: []view.DisplayBlock{list}}}, nil, th, 20, "panel", time.Now())
+	require.That(t, ansi.Strip(page.Lines[2]) == "☐ running", page.Lines)
+}
+
+func TestSummaryRowStats(t *testing.T) {
+	th := testTheme()
+	th.Dim = "#667788"
+	now := time.Unix(753, 0)
+	timer := &view.DisplayTimer{StartedAt: 1000}
+	row := view.DisplayRow{
+		Marker: []view.PluginSpan{{Text: "[loading]"}}, Spans: []view.PluginSpan{{Text: "Review"}},
+		Meta: []view.PluginSpan{{Text: "deep · executor"}}, Timer: timer,
+	}
+	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
+	cards := []view.DisplayBlock{{Kind: "section", Label: "Tasks", Blocks: []view.DisplayBlock{list}}}
+	var state DisplayState
+	page := state.Summary(cards, nil, th, 24, "panel", now)
+	require.That(t, len(page.Lines) == 3 && page.Lines[1] == paint(loadingGlyph, th.Accent)+" "+paint("Review", th.Text), page)
+	stats := "  " + paint("deep · executor", th.Dim) + " " + paint("12m32s", th.Dim)
+	require.That(t, page.Lines[2] == stats, page.Lines)
+	require.That(t, page.LiveSecond == now.Unix() && len(page.LiveRows) == 1 && page.LiveRows[0] == 2, page)
+	timer.FinishedAt = now.UnixMilli()
+	page = state.Summary(cards, nil, th, 24, "panel", now.Add(time.Minute))
+	require.That(t, page.Lines[2] == stats && page.LiveSecond == 0 && len(page.LiveRows) == 0, page)
+	ordinary := state.Display([]view.DisplayBlock{list}, th, 48, "panel", false, now)
+	want := " Review  deep · executor · 12m32s"
+	require.That(t, ansi.Strip(strings.Join(ordinary.Lines, "\n")) == want, ordinary)
+	nested := []view.DisplayBlock{{Kind: "section", Label: "Outer", Blocks: cards}}
+	page = state.Summary(nested, nil, th, 48, "panel", now)
+	require.That(t, len(page.Lines) == 3 && strings.TrimSpace(ansi.Strip(page.Lines[2])) == want, page)
+
+	metaOnly, timerOnly := row, row
+	metaOnly.Timer, timerOnly.Meta = nil, nil
+	metaOnly.Marker = []view.PluginSpan{{Text: "审"}}
+	metaOnly.Meta = []view.PluginSpan{{Text: "ready", Tone: "success"}}
+	cards[0].Blocks[0].Rows = []view.DisplayRow{metaOnly, timerOnly}
+	page = state.Summary(cards, nil, th, 10, "panel", now)
+	require.That(t, len(page.Lines) == 5 && page.Lines[2] == "   "+paint("ready", th.Success) && ansi.Strip(page.Lines[4]) == "    12m32s", page)
+}
+
+func TestSummaryRowWidths(t *testing.T) {
+	row := view.DisplayRow{
+		Marker: []view.PluginSpan{{Text: "→"}}, Spans: []view.PluginSpan{{Text: "标题 👩‍💻 more text"}},
+		Meta: []view.PluginSpan{{Text: "中文 · details"}}, Timer: &view.DisplayTimer{StartedAt: 1000},
+	}
+	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
+	cards := []view.DisplayBlock{{Kind: "section", Label: "Tasks", Blocks: []view.DisplayBlock{list}}}
+	var state DisplayState
+	for width := 1; width <= 13; width++ {
+		page := state.Summary(cards, nil, testTheme(), width, "panel", time.Unix(753, 0))
+		require.That(t, len(page.Lines) == 3, width, page)
+		for _, line := range page.Lines {
+			require.That(t, ansi.StringWidth(line) <= width, width, line)
+		}
+		stats := ansi.Strip(page.Lines[2])
+		require.That(t, TimerVisible(page.LiveRows, 2, 1) == (width >= 6), width, page.LiveRows)
+		if width >= 6 {
+			require.That(t, strings.HasSuffix(stats, "12m32s") && ansi.StringWidth(stats) == width, width, stats)
+		}
+		if width == 13 {
+			require.That(t, ansi.Strip(page.Lines[1]) == "→ 标题 👩‍💻 mo…" && stats == "  中…  12m32s", page)
+		}
+	}
 }
 
 func TestSummaryChecklistProgress(t *testing.T) {
@@ -57,14 +169,14 @@ func TestSummaryChecklistProgress(t *testing.T) {
 		{[]view.DisplayBlock{{Kind: "list"}}, "进度清单列表 ⌄"},
 	} {
 		cards := []view.DisplayBlock{{Kind: "section", Label: "进度清单列表", Blocks: tc.body}}
-		page := state.Summary(cards, th, 14, "panel", now)
+		page := state.Summary(cards, nil, th, 14, "panel", now)
 		require.That(t, ansi.Strip(page.Lines[0]) == tc.want, page)
 		require.That(t, len(page.Buttons) > 0 && page.Buttons[0].Fold && page.Buttons[0].Width == 14)
 	}
-	page := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "Outer", Blocks: []view.DisplayBlock{nested}}}, th, 14, "panel", now)
+	page := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "Outer", Blocks: []view.DisplayBlock{nested}}}, nil, th, 14, "panel", now)
 	require.That(t, len(page.Lines) == 3 && ansi.Strip(page.Lines[1]) == "⌄ Inner" && ansi.Strip(page.Lines[2]) == "  child", page)
 	for width := 1; width <= 7; width++ {
-		tiny := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "标题", Blocks: []view.DisplayBlock{list}}}, th, width, "panel", now)
+		tiny := state.Summary([]view.DisplayBlock{{Kind: "section", Label: "标题", Blocks: []view.DisplayBlock{list}}}, nil, th, width, "panel", now)
 		require.That(t, len(tiny.Buttons) == 1 && tiny.Buttons[0].Width == width && tiny.Buttons[0].X == 0, width, tiny)
 		require.That(t, ansi.StringWidth(tiny.Lines[0]) == width && strings.HasSuffix(ansi.Strip(tiny.Lines[0]), "⌄"), width, tiny)
 	}
@@ -133,6 +245,17 @@ func TestToolDisplayIgnoresLegacyDetail(t *testing.T) {
 		plain := ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 80), "\n"))
 		require.That(t, strings.Contains(plain, "ORIGINAL") && !strings.Contains(plain, "DETAIL"), plain)
 	}
+}
+
+func TestToolCardDoesNotDependOnPluginName(t *testing.T) {
+	item := view.Item{ID: "p", Role: "toolResult", ToolName: "update_plan", HasResult: true, Text: "Plan updated",
+		Display: &view.ToolDisplay{Plugin: "updatePlan", Expanded: true, Blocks: []view.DisplayBlock{
+			{Kind: "list", Rows: []view.DisplayRow{{Marker: []view.PluginSpan{{Text: "☐"}}, Spans: []view.PluginSpan{{Text: "Next task"}}}}},
+		}}}
+	var cache TranscriptCache
+	doc := cache.Transcript([]view.Item{item}, testTheme(), Options{ToolViews: true, ExpandTools: true, Width: 94})
+	text := ansi.Strip(doc.FullText())
+	require.That(t, strings.Contains(text, "Next task") && strings.Contains(text, "[updatePlan]"), text)
 }
 
 func TestToolDisplayCardLayout(t *testing.T) {
@@ -235,12 +358,10 @@ func TestDisplayHeaderLoading(t *testing.T) {
 	th.MessageStyle = config.MessageStyle3
 	// A truncated header repeats the full heading on two wrapped lines.
 	for _, tc := range []struct{ width, first int }{{80, 1}, {20, 3}} {
-		var doc Document
-		lines, blocks := displayCard(item, th, Options{ToolViews: true, loading: loadingLayout{doc: &doc}}, tc.width)
+		lines, blocks := displayCard(item, th, Options{ToolViews: true}, tc.width)
 		plain := ansi.Strip(strings.Join(lines, "\n"))
 		require.That(t, !strings.Contains(plain, "[fixture]") && strings.Contains(plain, "fixture Review"), plain)
-		require.That(t, blocks[1].Start == tc.first && strings.Contains(ansi.Strip(lines[tc.first]), "⠋ first"), plain)
-		require.That(t, len(doc.loadingRows) == 1 && doc.loadingRows[0] == tc.first, doc.loadingRows, plain)
+		require.That(t, blocks[1].Start == tc.first && strings.Contains(ansi.Strip(lines[tc.first]), " first"), plain)
 	}
 	item.Display.Title = nil
 	lines, _ := displayCard(item, th, Options{ToolViews: true}, 80)
@@ -420,38 +541,30 @@ func TestDisplayLoadingMarker(t *testing.T) {
 		opts := Options{ToolViews: true, Width: 84, ExpandTools: true}
 		live.Update(&doc, items, th, opts, 0)
 		cached := doc.FullText()
-		require.That(t, doc.HasToolAnimation() && len(doc.loadingRows) == 2 && doc.LiveSecond == 0, style, cached)
-		first, second := doc.loadingRows[0], doc.loadingRows[1]
-		require.That(t, second == first+1 && strings.Contains(doc.Line(second+1), "⠋ continuation"), style, cached)
+		require.That(t, strings.Count(cached, "") == 2 && !doc.HasToolAnimation() && doc.LiveSecond == 0, style, cached)
 		var task Block
 		for _, b := range doc.Blocks {
 			if b.InspectorTask == "7" {
 				task = b
 			}
 		}
-		require.That(t, task.Start == first && task.End == second, style, task)
-		for i, glyph := range []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋") {
-			for j, line := range doc.Range(first, second+1) {
-				got := doc.AnimateToolRow(first+j, line, th, i)
-				label := []string{"compact", "wrapped"}[j]
-				require.That(t, strings.Contains(ansi.Strip(got), string(glyph)+" "+label+" ⠋ [loading]"), style, got)
-				require.That(t, strings.Contains(got, "38;2;18;52;86m"+string(glyph)), "expected theme accent", got)
-				require.That(t, ansi.StringWidth(string(glyph)) == 1 && ansi.StringWidth(got) == ansi.StringWidth(line), got)
-			}
+		require.That(t, task.InspectorTask == "7" && task.End == task.Start+1, style, task)
+		for j, label := range []string{"compact", "wrapped"} {
+			row := task.Start + j
+			line := doc.Line(row)
+			require.That(t, strings.Contains(ansi.Strip(line), " "+label+" ⠋ [loading]"), style, line)
+			require.That(t, strings.Contains(line, "38;2;18;52;86m"), "expected theme accent", line)
+			require.That(t, doc.AnimateToolRow(row, line, th, 1) == line, "loading glyph changed across frames")
 		}
-		for i, line := range doc.Range(0, doc.LineCount()) {
-			if i != first && i != second {
-				require.That(t, doc.AnimateToolRow(i, line, th, 1) == line, style, i, line)
-			}
-		}
+		require.That(t, strings.Contains(doc.Line(task.End+1), "⠋ continuation"), style, cached)
 		require.That(t, strings.Contains(ansi.Strip(cached), "⠋ literal [loading] ⠋") && strings.Contains(ansi.Strip(cached), "[loa not exact"), cached)
 		require.That(t, doc.FullText() == cached && spanText(marker) == "[loading]", "frame changed cached text or projection")
 		live.Update(&doc, items, th, opts, len(items))
-		require.That(t, doc.FullText() == cached && len(doc.loadingRows) == 2 && doc.loadingRows[0] == first, "cache lost offsets")
+		require.That(t, doc.FullText() == cached, "cache lost loading markers")
 		done := item
 		done.Display = &view.ToolDisplay{Plugin: "fixture", Blocks: []view.DisplayBlock{{Kind: "list", Rows: rows[2:]}}}
 		live.Update(&doc, append(items[:3:3], done), th, opts, 3)
-		require.That(t, !doc.HasToolAnimation() && strings.Contains(doc.FullText(), "literal [loading] ⠋"), "stale loading marker", doc.FullText())
+		require.That(t, !strings.Contains(doc.FullText(), "") && strings.Contains(doc.FullText(), "literal [loading] ⠋"), "stale loading marker", doc.FullText())
 	}
 }
 

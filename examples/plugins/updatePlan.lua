@@ -5,14 +5,17 @@ return {
   id = "updatePlan",
   name = "Update plan",
   version = "1.0.0",
-  description = "Show the latest Pi plan in the session summary and each update in the transcript.",
-  descriptionZh = "在会话摘要中展示最新的 Pi 计划，在消息内展示每次更新。",
+  description = "Show the latest Pi plan in the session summary.",
+  descriptionZh = "在会话摘要中展示最新的 Pi 计划。",
   onLoad = function(mogu)
+    if not mogu.summary then return end
     local driver, tool = { "pi" }, "update_plan"
     local plan, steps, input = "details.plan", "arguments.steps", "arguments.plan"
     local row = {
       marker = { path = ".status", map = {
         completed = { text = "✓", tone = "success" },
+        running = { text = "[loading]", tone = "accent" },
+        in_progress = { text = "[loading]", tone = "accent" },
       }, default = { text = "☐", tone = "muted" } },
       markerLabel = { path = ".status", default = "pending" },
       -- An empty mapping emits no span, so only completed goals use the styled fallback.
@@ -31,23 +34,9 @@ return {
       { kind = "list", each = steps, row = row, when = absent(plan) },
       { kind = "list", each = input, row = row, when = { all = { absent(plan), absent(steps) } } },
     }
-    local function counts(block)
-      return { countBy = block.each, key = ".status", missing = "pending", when = block.when }
-    end
-    -- Older hosts cannot gate request counts when an empty result clears the plan.
-    local title = counts(blocks[1])
-    if mogu.summary then
-      title = { first = { title, counts(blocks[2]), counts(blocks[3]) } }
-    end
-    mogu.tools.register {
-      driver = driver, tool = tool, when = when, expanded = true,
-      card = { title = title, blocks = blocks },
-    }
-    if mogu.summary then
-      mogu.summary.register("plan", {
-        title = "PLAN",
-        source = { driver = driver, tool = tool, when = when, card = { blocks = blocks } },
-      })
-    end
+    mogu.summary.register("plan", {
+      title = "PLAN", emptyText = "Empty",
+      source = { driver = driver, tool = tool, when = when, card = { blocks = blocks } },
+    })
   end,
 }

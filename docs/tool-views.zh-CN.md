@@ -12,27 +12,9 @@
 
 **迁移。** 将 `setup`、`mogu.tools.view` 改为 `onLoad`、`mogu.tools.register`。将原先预构建的 `detail` 内容移到命名 `views` 中，用 `row.on.click` 取代 `row.open`。删除 `genericDetail`：宿主始终保留原生工具详情。原来内嵌的 `usage` 和 `subsession` 分别改用 `mogu.tools.usage` 和 `mogu.tools.transcript` 独立注册。没有旧接口适配层。
 
-## 试用 review.lua
-
-按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [review.lua](../examples/plugins/review.lua) 放到 `<state-dir>/plugins/review.lua`，在 daemon 上启用 `review`，再打开包含匹配工具的 Pi 或 Codex 对话。以下是工具项字段示例，**不是**要发送的命令：
-
-```json
-{
-  "toolName": "review",
-  "arguments": {"target":"src/parser.go","focus":"Empty input"},
-  "details": {
-    "verdict":"changes_requested",
-    "findings":[{"severity":"error","location":"src/parser.go:12","message":"Check length before indexing."}]
-  },
-  "text": "One issue found."
-}
-```
-
-卡片显示 **Review · src/parser.go**、警告色徽标、关注点和最多三条带位置的问题。缺少 `details.findings` 时改为预览两行输出。选择 **Open report**，才在 Inspector 中加载目标、关注点、更长的问题列表和输出。核对原文请用独立的原生工具详情入口。仅使用 devFlow 的 `/review` 提示词不会产生这个工具。
-
 ## 试用 worker.lua
 
-按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。三份声明各自检查 `details.kind == "worker-ui"`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
+按[安装步骤](guide.zh-CN.md#安装并启用插件)将 [worker.lua](../examples/plugins/worker.lua) 放到 `<state-dir>/plugins/worker.lua`，启用 `worker`（**Worker**）；参见[具体命令](guide.zh-CN.md#pi-worker-示例)。设置会列出 `pi:worker` 和 `worker.transcript`。各项声明都检查 `details.kind == "worker-ui"`。会话摘要中的 **WORKERS** 显示最新批次中正在运行的任务，最多 12 项。每项占两行：第一行显示加载图标和任务标题；第二行用淡色显示预设和角色，有计时数据时在右侧显示耗时。没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。快照字段由 Pi 扩展定义，不由 Mogu 定义。
 
 1. **批次卡片。** 按模式统计任务数，显示控制错误和最多 12 个任务。每行显示状态标记、标题、最后一条活动预览，以及预设、轮次、最新输入（`↑`，`.usage.lastInput`）、累计输出（`↓`）和耗时。预览可能是结果或其他活动，不一定是参数。计时优先使用保存的结束时间或快照时间。
 2. **选择任务。** Inspector 按保存的 `.index` 定位，不用它在 `details.tasks` 中的位置。按快照已有内容显示目标、状态、模型、思考级别、用量、约束、活动统计、最近五条活动及选定的报告字段。活动用 `.id` 标识。即使没有记录，活动正文也可在本地展开。
@@ -120,7 +102,7 @@ return {
 
 唯一的内置模板是 [Codex 协作](../internal/daemon/toolview/defaults/collab.json)：`codex:worker` 且 `details.kind` 为 `worker-ui`。它提供卡片和命名任务视图，不提供用量或记录。其来源 `@host` 为保留值，不是可配置的插件。胜出的插件卡片整体替换内置模板，即使条件不满足也一样。其他工具（包括 `pi:worker`）均无内置模板。diff、图片和 `ask_question` 问答弹窗等仍由客户端原生渲染。
 
-设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"review":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
+设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"worker":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
 
 **会话摘要来源。** [updatePlan.lua](../examples/plugins/updatePlan.lua) 在 `mogu.summary.register` 中用 `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` 替代 Lua 渲染函数。可加顶层 `when`。来源单独计入摘要限额，不参与上述键竞争；`toolViews:false` 禁用来源，不影响 Lua 摘要。
 
@@ -174,7 +156,7 @@ return {
 列表先按 `row.when` 过滤。`max_rows` 取前几条匹配项（默认 64 条）；`tail=5` 取最后五条匹配项，**保持源顺序**，不按时间排序。两种限制均为 1–64。列表最多两层。单行视图、记录页首和介绍已占用一层。
 
 - `spans` 提供行标题，`meta` 提供辅助文字，`marker` 是前置图标，`hint` 是简短预览，均使用值表达式。`markerLabel` 求值为纯文本，用作标记的悬停和读屏标签。只有 `marker` 的文本精确为 `[loading]` 时才请求加载指示，其他位置按字面显示。
-- 只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。Web 可折叠仅含一个只读清单的卡片，即使内容已截断。TUI 可折叠所有摘要卡片。
+- 只有整个列表的每一行都仅含正文和标记、没有操作或其他内容，且标记文本精确为 `✓`、`☐` 或 `[loading]` 时，客户端才将列表显示为只读清单。`✓` 显示为已勾选，`☐` 显示为未勾选，`[loading]` 用加载指示替代复选框。只有未截断且仅含一个只读清单的摘要卡片才显示完成进度。两端都可折叠任意摘要卡片。
 - `row.key` 标识行。用 `row.on.click` 打开命名视图，或用 `row.collapsed=true` 配合必填的 `spans` 折叠已有 `blocks`，两者不可并用。展开活动只展示已加载的数据，没有逐条读取活动的接口。
 
 ## 只读子会话

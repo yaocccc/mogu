@@ -17,7 +17,7 @@
 第一部分落地时的边界（历史记录，其中“保留旧视图”“不默认启用”“原生 Worker 兼容逻辑仍在”已被第二部分取代）：
 
 - 客户端在每次订阅时选择 `toolDisplay:true`，未请求的客户端不接收 `display`。卡片、详情编码后分别限 8 KiB、64 KiB；摘要不含详情和子会话介绍。超预算不更改原始条目。
-- [验证模板](../../internal/daemon/toolview/templates_test.go)覆盖 Worker、`update_plan`、`web_search`，不默认启用。现有消费者使用列表和分区，暂不引入表格。独立的 [review.lua](../../examples/plugins/review.lua) 演示同时匹配 Pi 和 Codex。
+- [验证模板](../../internal/daemon/toolview/templates_test.go)覆盖 Worker、`update_plan`、`web_search`，不默认启用。现有消费者使用列表和分区，暂不引入表格。
 - 只读子会话与用量投影只从 `details` 提取。原生 Worker 兼容逻辑仍在；当前先验证通用能力，完整信息与交互等价留到第二部分逐项核对。
 
 ## 1. 背景与目标

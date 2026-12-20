@@ -27,25 +27,28 @@ export type ConfigurableWidget = PluginWidget & { kind: Exclude<PluginWidget['ki
 const registrations = computed(() => {
   const raw = daemon.info?.pluginWidgets
   const out = new Map<string, ConfigurableWidget>()
-  const summaries = new Set<string>()
+  const summaries = new Map<string, PluginWidget>()
   for (const w of Array.isArray(raw) ? raw : []) {
     if (!w || typeof w.id !== 'string' || typeof w.title !== 'string' || typeof w.kind !== 'string') continue
-    // Summary is one session-only surface, never a configurable widget.
+    const title = oneLine(w.title)
+    if (!title) continue
+    const titleZh = typeof w.titleZh === 'string' ? oneLine(w.titleZh) : ''
+    // Summary is one ordered surface, never a configurable widget.
     if (w.kind === 'summary') {
-      if (cardID.test(w.id) && oneLine(w.title)) summaries.add(w.id)
+      if (!cardID.test(w.id) || summaries.has(w.id)) continue
+      const emptyText = typeof w.emptyText === 'string' ? oneLine(w.emptyText) : ''
+      summaries.set(w.id, { kind: w.kind, id: w.id, title, titleZh, emptyText, countRows: w.countRows === true })
       continue
     }
     const key = w.kind + ':' + w.id
     if (out.has(key) || !(w.kind === 'sidebar' ? cardID.test(w.id) : isDashboardPluginId(key))) continue
-    const title = oneLine(w.title)
-    const titleZh = typeof w.titleZh === 'string' ? oneLine(w.titleZh) : ''
-    if (title) out.set(key, { kind: w.kind, id: w.id, title, titleZh })
+    out.set(key, { kind: w.kind, id: w.id, title, titleZh })
   }
   return { widgets: out, summaries }
 })
 
 export const pluginWidgets = computed(() => registrations.value.widgets)
-export const summaryIds = computed(() => registrations.value.summaries)
+export const summaryWidgets = computed(() => registrations.value.summaries)
 
 const SIDEBAR_KEY = 'hiddenPluginSidebar'
 const stored = loadPref<unknown>(SIDEBAR_KEY, [])

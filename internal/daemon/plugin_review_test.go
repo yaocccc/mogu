@@ -13,17 +13,17 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPluginReviewToolViewExample(t *testing.T) {
+func TestPluginToolReport(t *testing.T) {
 	dir := t.TempDir()
-	example, err := os.ReadFile("../../examples/plugins/review.lua")
+	script, err := os.ReadFile("testdata/tool_report.lua")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "review.lua"), example, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "report.lua"), script, 0600))
 	m := plugin.New(dir, nil)
 	defer m.Close()
 	var views atomic.Pointer[toolview.Registry]
 	bindToolViews(m, &views)
-	require.NoError(t, m.Reload([]string{"review"}))
+	require.NoError(t, m.Reload([]string{"report"}))
 	registry := views.Load()
 	item := view.Item{ID: "review-result", Role: "tool", ToolName: "acme.review", Text: "One issue found.",
 		Arguments: json.RawMessage(`{"target":"src/parser.go","focus":"Empty input"}`),
@@ -31,7 +31,7 @@ func TestPluginReviewToolViewExample(t *testing.T) {
 	}
 	for _, driver := range []string{"pi", "codex"} {
 		d := registry.Display(driver, item)
-		require.That(t, d != nil && d.Plugin == "review" && len(d.Title) == 2 && d.Title[1].Text == "src/parser.go", d)
+		require.That(t, d != nil && d.Plugin == "report" && len(d.Title) == 2 && d.Title[1].Text == "src/parser.go", d)
 		require.That(t, len(d.Badge) == 1 && d.Badge[0].Tone == "warning" && len(d.Blocks) == 3 && len(d.Blocks[1].Rows) == 1, d)
 		row := d.Blocks[1].Rows[0]
 		require.That(t, len(row.Spans) == 3 && row.Spans[0].Tone == "danger" && len(row.Meta) == 1 && row.Meta[0].Text == "src/parser.go:12", row)

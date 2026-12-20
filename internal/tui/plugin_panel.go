@@ -21,6 +21,8 @@ type pluginPanel struct {
 	tabs                     []view.DisplayTab
 	path                     string
 	summary                  []view.DisplayBlock
+	summaryCounts            map[string]int
+	summaryFolds             map[string]bool
 	rows, searchable         []view.DisplayRow
 	rowKeys                  map[string]bool
 	state                    render.DisplayState
@@ -38,7 +40,6 @@ type pluginPanel struct {
 
 	blocksSecond, previewSecond int64
 	blocksLive, previewLive     []int
-	blocksLoading               []int
 
 	// nil shows the original group, including its summary. A non-nil
 	// slice holds just the matches, in document order (possibly none).
@@ -485,11 +486,10 @@ func (m *Model) layoutPanelBlocks(d *pluginPanel, width int, now time.Time, summ
 	if d.filtered == nil && (d.blocks == nil || d.blocksSecond != 0 && d.blocksSecond != now.Unix()) {
 		var page render.DisplayPage
 		if summary {
-			page = d.state.Summary(d.summary, m.opts.Theme, d.listWidth(), d.path, now)
+			page = d.state.Summary(d.summary, d.summaryCounts, m.opts.Theme, d.listWidth(), d.path, now)
 		} else {
 			page = d.state.Display(d.summary, m.opts.Theme, d.listWidth(), d.path, false, now)
 		}
-		d.blocksLoading = page.LoadingRows
 		d.blocksSecond, d.blocksLive = page.LiveSecond, page.LiveRows
 		d.blocks, d.controls = localControls(page)
 	}
@@ -777,8 +777,27 @@ func (d *pluginPanel) activateControl() bool {
 	return ok
 }
 
+// Remember only the top-level sections keyed by plugin ID. Nested
+// controls can have response-local paths and stay owned by the panel.
+func (d *pluginPanel) bindSummaryFolds(folds map[string]bool) {
+	d.summaryFolds = folds
+	if d.state.Folds == nil {
+		d.state.Folds = make(map[string]bool)
+	}
+	for _, section := range d.summary {
+		path := d.path + "/" + strconv.Quote(section.Key)
+		if _, ok := folds[path]; !ok {
+			folds[path] = true
+		}
+		d.state.Folds[path] = folds[path]
+	}
+}
+
 func (d *pluginPanel) activate(b render.PluginButton) {
 	d.state.Activate(b)
+	if _, ok := d.summaryFolds[b.Path]; ok && b.Fold {
+		d.summaryFolds[b.Path] = d.state.Folds[b.Path]
+	}
 	d.blocks, d.preview, d.controls, d.detailControls = nil, nil, nil, nil
 }
 
