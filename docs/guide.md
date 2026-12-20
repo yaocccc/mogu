@@ -739,7 +739,11 @@ Providers must return only necessary, non-sensitive fields: `ctx.data` receives 
 
 ### Session summaries
 
-When a plugin has registered a summary, even on a draft, both clients show a summary icon (`` in the TUI) at the far right of the session title bar. Click it to open a small panel in the upper-right corner of the session. The panel starts unpinned. Click outside it or click the icon again to close it. Moving the pointer away or pressing `Esc` does not close it. Hover over the panel to pin or unpin it at the top right. On the Web the pin sits on the top border. An outline means unpinned, and a filled pin means pinned. On touchscreens, tap the panel to reveal the pin. The arrow next to a checklist only collapses or expands that checklist. Each client remembers its own choice and, when pinned, loads the new session’s summary as you switch sessions.
+When a plugin has registered a summary, both clients show a summary icon (`` in the TUI) at the far right of the session title bar, even on drafts. Click the icon to open or hide the panel. It starts unpinned with all sections expanded. Use the arrow next to a section heading to collapse or expand that section independently.
+
+Hover over the panel to pin or unpin it at the top right. On the Web the pin sits on the top border. An outline means unpinned, and a filled pin means pinned. On touchscreens, tap the panel to reveal the pin. Clicking outside hides only an unpinned panel. You can still click the title bar icon to hide a pinned panel and reopen it without unpinning it. Moving the pointer away or pressing `Esc` does not hide the panel.
+
+Each session remembers its own pin and fold settings when you switch away and back. Drafts keep their settings after the first send. These choices live only in memory and reset when you restart the TUI or reload the page.
 
 In the TUI you can also run `/summary`, which reports when no summary plugins are registered. The panel is independent of the sidebar and fetches and refreshes summaries only while open. If no registered plugin has a card for this session, the panel shows an empty state. Use `Alt+PgUp` / `Alt+PgDown` to page through a long summary, even while editing a draft. `PgUp` / `PgDown` still scroll the conversation.
 

@@ -203,6 +203,9 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
+	if t.draftSummary != nil {
+		m.summaryPreferences(t) // a first send can finish in the background
+	}
 	if metaReplaced {
 		t.activeHidden = meta.Hidden
 	}

@@ -27,8 +27,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	x, y := v.X-l.mainX, v.Y
 	// Dismiss without consuming the click. Remember the old state so a
 	// click on the header icon doesn't immediately reopen the panel.
-	summaryOpen := m.summary != nil
-	if summaryOpen && !m.opts.SummaryPinned && !l.summary.contains(x, y) {
+	summary := m.summary
+	if summary != nil && !summary.prefs.pinned && !l.summary.contains(x, y) {
 		m.summary = nil
 	}
 	if m.top() == nil && m.form != nil {
@@ -79,7 +79,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		m.toast = toast{}
 		return nil
 	case m.summary != nil && l.summaryPin.contains(x, y):
-		return m.toggleSummaryPin()
+		m.summary.prefs.pinned = !m.summary.prefs.pinned
+		return nil
 	case m.summary != nil && l.summary.contains(x, y):
 		return m.popupClick(m.summary.popup, l.summary, x, y)
 	case m.askHit(x, y):
@@ -97,7 +98,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
 	case l.summaryStat.contains(x, y):
-		if summaryOpen {
+		if summary != nil {
+			summary.prefs.hidden = summary.prefs.pinned
+			m.summary = nil
 			return nil
 		}
 		return m.openSummary()

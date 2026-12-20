@@ -9,9 +9,9 @@ import { bindingKey } from '@/stores/modelPreviews'
 import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
 import { activeTab } from '@/stores/sessions'
 import { ui } from '@/stores/ui'
-import { usePref } from '@/stores/prefs'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
 import SummaryPin from './SummaryPin.vue'
+import { summaryState } from './summaryState'
 import { cardContent } from './cards'
 import { readOnlyChecklist } from './display'
 import DisplayBlocks from './DisplayBlocks.vue'
@@ -23,7 +23,7 @@ const popover = ref<InstanceType<typeof Popover>>()
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const open = ref(false)
-const pinned = usePref('summaryPinned', false, value => typeof value === 'boolean')
+const presentation = computed(() => summaryState(activeTab.value))
 const available = computed(() => summaryWidgets.value.size > 0)
 const readable = computed(() => {
   const tab = activeTab.value
@@ -56,7 +56,7 @@ const sections = computed(() => {
   }
   return out
 })
-const folded = ref(new Set<string>())
+const folded = computed(() => presentation.value.folded)
 function toggleSection(id: string) {
   if (!folded.value.delete(id)) folded.value.add(id)
 }
@@ -95,9 +95,9 @@ function close() {
   if (panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
 }
 function toggle() {
-  if (pinned.value) return
-  if (open.value) return close()
   if (!available.value) return
+  presentation.value.hidden = open.value && presentation.value.pinned
+  if (open.value) return close()
   open.value = true
   void nextTick(() => panel.value?.focus({ preventScroll: true }))
 }
@@ -155,7 +155,6 @@ function reset() {
   generation++
   failed.value = false
   cards.value = undefined
-  folded.value.clear()
 }
 function retry() {
   failed.value = false
@@ -186,21 +185,20 @@ watch(open, (shown, _, cleanup) => {
   refresh()
 }, { flush: 'sync' })
 
-// Invalidate even short-lived subscriptions synchronously. Only the pin
-// follows the browser, never a previous tab's cards, folds or pending read.
-watch([activeTab, available, readable, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)],
-  ([tab, registered], [previous, , wasReadable]) => {
-    // Acquiring the first binding on this tab isn't a switch or handoff.
-    if (open.value && registered && tab === previous && !wasReadable) return
+// Invalidate even short-lived subscriptions synchronously. Acquiring the
+// first binding for an open draft is not a switch or a handoff.
+watch([activeTab, available, readable, presentation, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)],
+  ([tab, registered, , state], [previous, , wasReadable, prior]) => {
+    if (open.value && registered && tab === previous && state === prior && !wasReadable) return
     close()
     reading = undefined
-    open.value = pinned.value && registered
+    open.value = registered && state.pinned && !state.hidden
   }, { flush: 'sync', immediate: true })
 </script>
 
 <template>
   <Popover
-    v-if="available" ref="popover" :open="open" inline :pinned="pinned" align="end" :gap="gap"
+    v-if="available" ref="popover" :open="open" inline :pinned="presentation.pinned" align="end" :gap="gap"
     :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto order-last shrink-0"
     :class="{ invisible: obscured }" :panel-class="visible ? 'group/summary overflow-visible! pointer-events-auto' : 'invisible'" :escape="false"
     @update:open="close"
@@ -214,7 +212,7 @@ watch([activeTab, available, readable, () => activeTab.value?.logicalId, () => b
         <Icon name="summary" :size="narrow ? 20 : 16" />
       </button>
     </template>
-    <SummaryPin v-model="pinned" :aria-controls="id" />
+    <SummaryPin v-model="presentation.pinned" :aria-controls="id" />
     <div
       :id="id" ref="panel" tabindex="0" role="region" :aria-label="label" data-testid="summary-panel"
       :style="{ maxHeight: `min(45dvh, ${room?.height ?? 400}px)` }"

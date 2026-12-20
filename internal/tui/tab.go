@@ -44,6 +44,7 @@ type tab struct {
 	// the startup draft stays unlisted, like pi-goui.
 	explicit      bool
 	draftThinking string
+	draftSummary  *summaryPrefs
 	creating      bool // session.new in flight
 	opening       bool // session.open in flight
 	unread        bool // a run finished while unfocused

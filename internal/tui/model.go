@@ -49,8 +49,7 @@ type Options struct {
 	Keys      config.Bindings
 	// SidebarRight puts the sidebar on the right; Mogu's default (zero
 	// value) is the left, see tui.json "sidebarPosition".
-	SidebarRight  bool
-	SummaryPinned bool
+	SidebarRight bool
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
 	// Dashboard and DashboardWelcome are the empty-session page's widget
@@ -204,10 +203,11 @@ type Model struct {
 	// resize is the dragged divider and the panes' widths (panel_resize.go).
 	resize panelResize
 
-	modals   []*popup
-	summary  *summaryState
-	answered map[string]bool // dialog keys answered locally, awaiting the patch
-	toast    toast
+	modals      []*popup
+	summary     *summaryState
+	summaryByID map[string]*summaryPrefs // logical sessions on the current daemon
+	answered    map[string]bool          // dialog keys answered locally, awaiting the patch
+	toast       toast
 
 	retry    time.Duration
 	retryAt  time.Time

@@ -22,6 +22,7 @@ type pluginPanel struct {
 	path                     string
 	summary                  []view.DisplayBlock
 	summaryCounts            map[string]int
+	summaryFolds             map[string]bool
 	rows, searchable         []view.DisplayRow
 	rowKeys                  map[string]bool
 	state                    render.DisplayState
@@ -776,8 +777,27 @@ func (d *pluginPanel) activateControl() bool {
 	return ok
 }
 
+// Remember only the top-level sections keyed by plugin ID. Nested
+// controls can have response-local paths and stay owned by the panel.
+func (d *pluginPanel) bindSummaryFolds(folds map[string]bool) {
+	d.summaryFolds = folds
+	if d.state.Folds == nil {
+		d.state.Folds = make(map[string]bool)
+	}
+	for _, section := range d.summary {
+		path := d.path + "/" + strconv.Quote(section.Key)
+		if _, ok := folds[path]; !ok {
+			folds[path] = true
+		}
+		d.state.Folds[path] = folds[path]
+	}
+}
+
 func (d *pluginPanel) activate(b render.PluginButton) {
 	d.state.Activate(b)
+	if _, ok := d.summaryFolds[b.Path]; ok && b.Fold {
+		d.summaryFolds[b.Path] = d.state.Folds[b.Path]
+	}
 	d.blocks, d.preview, d.controls, d.detailControls = nil, nil, nil, nil
 }
 

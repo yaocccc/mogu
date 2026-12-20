@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -16,7 +17,14 @@ import (
 
 type summaryRefresh uint64
 
+// Only presentation choices outlive a popup, never cards or requests.
+type summaryPrefs struct {
+	pinned, hidden bool
+	folds          map[string]bool
+}
+
 type summaryState struct {
+	prefs *summaryPrefs
 	popup *popup // read-only panel, not part of the modal stack
 	owner request
 	last  time.Time
@@ -37,23 +45,31 @@ func (m *Model) summaryReady() bool {
 	return m.cur != nil && m.cur.ready && m.cur.session != "" && m.conn != nil
 }
 
-// A pin follows the active tab. An unbound popup (pinned or not) starts
-// reading only once its own tab has finished subscribing.
+// A draft owns its choices until its first send supplies a logical ID.
+// Subsequent rebindings look up the destination's choices instead.
+func (m *Model) summaryPreferences(t *tab) *summaryPrefs {
+	if t.logicalID == "" {
+		return t.draftSummary
+	}
+	if t.draftSummary != nil {
+		if m.summaryByID[t.logicalID] == nil {
+			maputil.Put(&m.summaryByID, t.logicalID, t.draftSummary)
+		}
+		t.draftSummary = nil
+	}
+	return m.summaryByID[t.logicalID]
+}
+
+// An unbound popup starts reading only after its own tab has subscribed.
 func (m *Model) ensureSummary() tea.Cmd {
 	if s := m.currentSummary(); s != nil {
 		if s.owner.session == "" && m.summaryReady() {
 			return m.refreshSummary(false)
 		}
-	} else if m.opts.SummaryPinned && m.cur != nil && m.hasSummary() {
-		return m.openSummary()
-	}
-	return nil
-}
-
-func (m *Model) toggleSummaryPin() tea.Cmd {
-	m.opts.SummaryPinned = !m.opts.SummaryPinned
-	if err := config.SaveSummaryPinned(m.opts.SummaryPinned); err != nil {
-		return m.fail(m.tr("Could not save summary pin: ", "保存摘要固定设置失败：") + err.Error())
+	} else if m.cur != nil {
+		if p := m.summaryPreferences(m.cur); p != nil && p.pinned && !p.hidden && m.hasSummary() {
+			return m.openSummary()
+		}
 	}
 	return nil
 }
@@ -66,8 +82,21 @@ func (m *Model) openSummary() tea.Cmd {
 		return nil
 	}
 	if m.currentSummary() == nil {
+		p := m.summaryPreferences(m.cur)
+		if p == nil {
+			p = &summaryPrefs{folds: make(map[string]bool)}
+			if m.cur.logicalID == "" {
+				m.cur.draftSummary = p
+			} else {
+				maputil.Put(&m.summaryByID, m.cur.logicalID, p)
+			}
+		}
+		p.hidden = false
 		m.pluginSeq++
-		m.summary = &summaryState{owner: request{method: proto.MethodSessionSummary, pluginSeq: m.pluginSeq, tab: m.cur.id}}
+		m.summary = &summaryState{
+			prefs: p,
+			owner: request{method: proto.MethodSessionSummary, pluginSeq: m.pluginSeq, tab: m.cur.id},
+		}
 	}
 	return m.refreshSummary(false)
 }
@@ -117,6 +146,7 @@ func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
 	if s.popup != nil {
 		next.restorePanel(s.popup)
 	}
+	next.panel.bindSummaryFolds(s.prefs.folds)
 	s.popup = next
 }
 
@@ -133,7 +163,7 @@ func (m *Model) clearSummary(t *tab) {
 func (m *Model) currentSummary() *summaryState {
 	if s := m.summary; s != nil {
 		r, t := s.owner, m.cur
-		if t == nil || m.requestTab(r) != t ||
+		if t == nil || m.requestTab(r) != t || s.prefs != m.summaryPreferences(t) ||
 			r.session != "" && (!m.summaryReady() || t.epoch != r.epoch || t.logicalID != r.logicalID) {
 			m.summary = nil
 		}
@@ -179,9 +209,9 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	rule, edge := strings.Repeat("─", width-2), paint("│", dim)
 	box[0], box[g.h-1] = paint("╭"+rule+"╮", dim), paint("╰"+rule+"╯", dim)
 	if m.side.pointerKnown && m.pointerInteractive() && g.contains(m.side.pointerX-l.mainX, m.side.pointerY) {
-		label := render.Variant(m.opts.SummaryPinned, "unpin", "pin")
+		label := render.Variant(s.prefs.pinned, "unpin", "pin")
 		if ansi.StringWidth(label)+4 > width {
-			label = render.Variant(m.opts.SummaryPinned, "−", "+")
+			label = render.Variant(s.prefs.pinned, "−", "+")
 		}
 		if width >= 5 {
 			label = " " + label + " "
