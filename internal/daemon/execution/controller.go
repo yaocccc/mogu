@@ -156,11 +156,22 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Compact = c.Compact && compact
 	c.CompactInstructions = c.Compact && c.CompactInstructions
 	c.Commands = c.Commands && commands
+	_, rename := s.binding.(driver.LiveRenamer)
+	c.LiveRename = c.LiveRename && rename
 	_, recordings := s.binding.(driver.RecordingReader)
 	c.WorkerTranscript = c.WorkerTranscript && recordings
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue
 	return c
+}
+
+func (s *Session) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
+	b, err := capability[driver.LiveRenamer](s)
+	if err != nil {
+		return err
+	}
+	defer s.ops.Done()
+	return b.RenameLive(ctx, name, check)
 }
 
 func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
@@ -179,6 +190,21 @@ func (s *Session) ReadRecording(ctx context.Context, req driver.RecordingRequest
 	}
 	defer s.ops.Done()
 	return b.ReadRecording(ctx, req)
+}
+
+// CheckNext is a read-only preflight before a next operation may leave
+// the queue. A busy result is retryable only before settings or dispatch.
+func (s *Session) CheckNext(ctx context.Context) error {
+	type checker interface{ CheckNext(context.Context) error }
+	if _, ok := s.binding.(checker); !ok {
+		return nil
+	}
+	c, err := capability[checker](s)
+	if err != nil {
+		return err
+	}
+	defer s.ops.Done()
+	return c.CheckNext(ctx)
 }
 
 func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
@@ -216,13 +242,13 @@ func (s *Session) Fork(ctx context.Context, req driver.ForkRequest) (driver.Fork
 }
 
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
-func (s *Session) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
+func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	c, err := capability[driver.LiveCatalog](s)
 	if err != nil {
 		return nil, err
 	}
 	defer s.ops.Done()
-	return c.LiveModels(ctx)
+	return c.LiveModels(ctx, display)
 }
 
 // PluginSnapshot reads only this generation's already-owned binding.
@@ -247,6 +273,15 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	defer s.ops.Done()
 	return r.Answer(ctx, a)
+}
+
+// InitialLeaf is the native selection confirmed during this acquisition,
+// never a claim that the branch has been persisted.
+func (s *Session) InitialLeaf() string {
+	if b, ok := s.binding.(interface{ InitialLeaf() string }); ok {
+		return b.InitialLeaf()
+	}
+	return ""
 }
 
 // InitialState is an immutable display snapshot captured by Open. It never

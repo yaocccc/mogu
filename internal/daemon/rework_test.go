@@ -177,30 +177,50 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 30000 })
 
 	// Coalesce: three turns while the first query is delayed → two queries.
-	f.proxy(t, map[string]any{"stats_step": true, "stats_delay": 0.3})
+	f.proxy(t, map[string]any{"stats_step": true, "stats_delay": 0.3, "stats_fence": true})
 	before := commands(t, f.root, "get_session_stats")
 	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`,
 		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"turns"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Statuses["fence"] == "turns" && tokens(s) == 50000
 	})
-	idle := func() bool { return f.s.ContextStatsIdle(i.Session) }
-	waitFor(t, 3*time.Second, "coalesced queries drained", idle)
+	// The proxy emits this status only after flushing the numbered reply,
+	// not when the fake receives the request or schedules its timer.
+	waitReply := func(number string) {
+		t.Helper()
+		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+			require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.BindingEpoch == i.BindingEpoch, "stats writer replaced")
+			return s.Meta.Statuses["stats-reply"] == number
+		})
+	}
+	waitReply("5")
 	n := commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 2, "%d stats queries for three coalesced turns", n)
 
 	// An answer overtaken by an authoritative boundary is discarded.
+	from := len(a.events)
 	before = commands(t, f.root, "get_session_stats")
 	f.control(t, i, `{"type":"turn_end"}`, `{"type":"compaction_start"}`,
 		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"compaction"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Statuses["fence"] == "compaction"
 	})
-	waitFor(t, 3*time.Second, "stale query drained", idle)
+	waitReply("6")
 	n = commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 1, "%d stats queries", n)
 	got = tokens(a.snapshot(i.Session))
 	require.Thatf(t, got == 50000, "stale answer applied: %d", got)
+
+	// The status and the stats worker can race. A subsequent refresh cannot
+	// publish until the binding has consumed the discarded reply.
+	f.control(t, i, `{"type":"compaction_end"}`)
+	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 70000 })
+	for _, p := range decodedWireEvents[proto.Patch](t, a.events[from:], proto.EventSessionPatch) {
+		if p.Meta != nil {
+			n := p.Meta.Stats.ContextTokens
+			require.That(t, n == nil || *n != 60000, "stale answer published")
+		}
+	}
 }
 
 func gitRun(t *testing.T, dir string, args ...string) string {

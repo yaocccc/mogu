@@ -186,7 +186,13 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Memb
 	if err != nil || row.ID != child.ID || row.ParentID != parent {
 		return none, false
 	}
-	return proto.SessionForked{LogicalID: row.ID, ParentLogicalID: row.ParentID, NativeID: m.Key.ID, Name: cmp.Or(result.Name, row.Name), Cwd: row.CWD, Turn: result.Turn}, true
+	out := proto.SessionForked{NativeID: m.Key.ID, Name: cmp.Or(result.Name, row.Name), Cwd: row.CWD, Turn: result.Turn}
+	if file := s.primaryPiPath(dst); file != "" {
+		out.File, out.ParentFile = file, s.primaryPiPath(src)
+	} else {
+		out.LogicalID, out.ParentLogicalID = row.ID, row.ParentID
+	}
+	return out, true
 }
 
 func nativeForkError(err error) error {

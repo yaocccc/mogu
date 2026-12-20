@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 // BackendConfig is read from the daemon owner's configuration only. Root is
@@ -47,8 +48,39 @@ func backendEntries(cfg Config) []BackendConfig {
 	return entries
 }
 
-// configureBackends also pins the single primary Pi path to its configured
-// instance, so old RPCs cannot launch one binary against another's store.
+// Native storage authority belongs to the configured adapter itself, not
+// to a wrapper that embeds its methods. Apply the same gate to injected
+// registries and do not require a running writer for offline reads.
+func fileStore(d driver.Driver) nativeFileStore {
+	if p, ok := d.(*pi.Driver); ok && p != nil {
+		return p
+	}
+	return nil
+}
+
+func deletionStore(d driver.Driver) nativeDeleter {
+	if c, ok := d.(*codex.Driver); ok && c != nil {
+		return c
+	}
+	return nil
+}
+
+func dashboardStore(d driver.Driver) (string, session.DashboardSource) {
+	switch v := d.(type) {
+	case *pi.Driver:
+		if v != nil {
+			root := v.Config().AgentDir
+			return root, session.DashboardSource{AgentDir: root}
+		}
+	case *codex.Driver:
+		if v != nil {
+			return v.DiscoveryNamespace(), session.DashboardSource{CodexHome: v.DashboardHome}
+		}
+	}
+	return "", session.DashboardSource{}
+}
+
+// Pin file aliases to the first configured Pi store, independently of routing.
 func configureBackends(cfg *Config) (*driver.Registry, error) {
 	if cfg.HandoffBytes == 0 {
 		cfg.HandoffBytes = DefaultHandoffBytes
@@ -65,7 +97,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 		cfg.AgentDir = ""
 		for _, i := range cfg.Backends.Instances() {
 			cfg.DefaultBackend = cmp.Or(cfg.DefaultBackend, i.ID)
-			if d, ok := i.Driver.(*pi.Driver); ok && cfg.AgentDir == "" {
+			if d, ok := i.Driver.(*pi.Driver); ok && d != nil && cfg.AgentDir == "" {
 				p := d.Config()
 				cfg.AgentDir, cfg.Pi, cfg.PiArgs = p.AgentDir, p.Bin, p.Args
 			}
@@ -130,7 +162,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 			}
 			root = canonical
 			d, err := pi.New(pi.Config{
-				Bin: bin, AgentDir: root, Args: cfg.PiArgs,
+				Bin: bin, AgentDir: root, Args: cfg.PiArgs, FileAliases: cfg.AgentDir == "",
 				UsageCacheDir: usageCacheDir, UsageTransport: usageTransport,
 			})
 			if err != nil {
@@ -138,14 +170,13 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				break
 			}
 			i.Driver = d
-			direct := cfg.AgentDir == ""
 			i.Capabilities = pi.Capabilities()
 			if _, err = exec.LookPath(bin); err != nil {
 				i.HealthReason = "Pi executable not available"
 			} else {
 				i.Health = driver.Ready
 			}
-			if direct {
+			if cfg.AgentDir == "" {
 				cfg.AgentDir = root
 				cfg.Pi = bin
 			}

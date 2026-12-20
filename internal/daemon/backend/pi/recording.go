@@ -10,10 +10,6 @@ import (
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 )
 
-// RecordingReader wraps a direct writer; the actor verifies its identity.
-// There is intentionally no reader on the cold driver.
-func RecordingReader(c *rpc.Client) driver.RecordingReader { return recording{c: c} }
-
 type recording struct {
 	c      *rpc.Client
 	before func(context.Context) error

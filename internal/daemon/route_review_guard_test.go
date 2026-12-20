@@ -17,6 +17,7 @@ import (
 type reviewIdleDriver struct {
 	*drivertest.Fake
 	entered, release chan struct{}
+	binding          driver.Binding
 }
 type reviewIdleBinding struct {
 	driver.Binding
@@ -28,6 +29,7 @@ func (d *reviewIdleDriver) Open(ctx context.Context, r driver.OpenRequest) (driv
 	if e != nil {
 		return nil, e
 	}
+	d.binding = b
 	return &reviewIdleBinding{b, d}, nil
 }
 func (b *reviewIdleBinding) ConfirmIdle(ctx context.Context) (bool, error) {
@@ -41,7 +43,7 @@ func (b *reviewIdleBinding) ConfirmIdle(ctx context.Context) (bool, error) {
 }
 func reviewGuardHandle(t *testing.T) (*handle, *reviewIdleDriver) {
 	t.Helper()
-	d := &reviewIdleDriver{drivertest.New(drivertest.Config{}), make(chan struct{}), make(chan struct{})}
+	d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{}), entered: make(chan struct{}), release: make(chan struct{})}
 	r, e := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, e)
 	h := newHandle(&Server{ctx: t.Context()}, "", t.TempDir())
@@ -62,6 +64,38 @@ func reviewGuardPost(t *testing.T, h *handle) {
 		t.Fatal("no actor callback")
 	}
 }
+func TestPiDuplicateHistoryIdle(t *testing.T) {
+	for _, leaf := range []string{"current", "new"} {
+		t.Run(leaf, func(t *testing.T) {
+			d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), entered: make(chan struct{}), release: make(chan struct{})}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: d, Health: driver.Ready})
+			require.NoError(t, err)
+			h := newHandle(&Server{ctx: t.Context(), backends: reg}, "", t.TempDir())
+			w, err := h.routes.controller.Open(t.Context(), reg, "local", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
+			require.NoError(t, err)
+			defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
+			h.routes.epoch, h.routes.writer, h.routes.tail = 1, w, "current"
+			h.coldMember = catalog.Member{Instance: "local", Key: w.Source().Key}
+			h.watchRoute(w)
+			reviewGuardPost(t, h) // initial identity
+			h.routes.closing = w
+			h.routes.transition.Store(true) // rename owns the mutation slot
+			result := make(chan bool, 1)
+			h.probeRouteIdle(t.Context(), nil, func(idle bool) { result <- idle })
+			select {
+			case <-d.entered:
+			case <-time.After(time.Second):
+				t.Fatal("no idle probe")
+			}
+			require.NoError(t, d.Emit(d.binding, driver.Event{Kind: driver.HistoryStable, ItemID: leaf}))
+			reviewGuardPost(t, h)
+			close(d.release)
+			reviewGuardPost(t, h)
+			require.That(t, <-result == (leaf == "current"), "wrong idle verdict for leaf", leaf)
+		})
+	}
+}
+
 func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	h.confirmNeutralIdle()

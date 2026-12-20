@@ -22,7 +22,7 @@ func TestRouteLiveRetryWire(t *testing.T) {
 		{"tool", `{"type":"tool_execution_start","toolCallId":"call","toolName":"read","args":{}}`, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call","toolName":"read","content":[{"type":"text","text":"done"}]}}`, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := parityFixture(t, "Retry", 1)
+			p := piScenarioFixture(t, "Retry", 1)
 			p.hold()
 			p.emit(tc.before)
 			p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {

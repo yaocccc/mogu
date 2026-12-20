@@ -11,23 +11,23 @@ import (
 
 // A nested error is a diagnostic, not a failed assistant message_end.
 // Hold the retry until the diagnostic has actually reached subscribers.
-func (p *parityRun) retryAfterUpdateError() {
+func (p *piScenarioRun) retryAfterUpdateError() {
 	p.t.Helper()
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"error","error":{"role":"assistant","content":[{"type":"text","text":"Partial reply"}],"stopReason":"error","errorMessage":"temporary"}}}`)
-	if p.check("temporary error", parityText("Partial reply")).Meta.QueuePaused {
+	if p.check("temporary error", piScenarioText("Partial reply")).Meta.QueuePaused {
 		p.t.Error("nested error paused the queue before retry")
 	}
 }
 
-func (p *parityRun) retryAfterFailedEnd() {
+func (p *piScenarioRun) retryAfterFailedEnd() {
 	p.t.Helper()
 	p.emit(`{"type":"message_end","message":{"role":"assistant","content":"Partial reply","stopReason":"error","errorMessage":{"details":"private"}}}`)
-	if !p.check("temporarily failed", parityText("Partial reply")).Meta.QueuePaused {
+	if !p.check("temporarily failed", piScenarioText("Partial reply")).Meta.QueuePaused {
 		p.t.Error("failed run did not pause the queue before retry")
 	}
 }
 
-func (p *parityRun) retrySucceeds() {
+func (p *piScenarioRun) retrySucceeds() {
 	p.t.Helper()
 	p.emit(`{"type":"auto_retry_start"}`, `{"type":"agent_start"}`,
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Retry succeeded"}],"stopReason":"stop"}}`,
@@ -36,16 +36,16 @@ func (p *parityRun) retrySucceeds() {
 }
 
 func TestPiRetryQueue(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, tc := range []struct {
 			name string
-			emit func(*parityRun)
+			emit func(*piScenarioRun)
 		}{
-			{"update", (*parityRun).retryAfterUpdateError},
-			{"failed-end", (*parityRun).retryAfterFailedEnd},
+			{"update", (*piScenarioRun).retryAfterUpdateError},
+			{"failed-end", (*piScenarioRun).retryAfterFailedEnd},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
-				p := parityFixture(t, "RetryQueue", i)
+				p := piScenarioFixture(t, "RetryQueue", i)
 				p.hold()
 				next, err := p.submit("later", "next", "waiting after retry")
 				require.That(t, err == nil && next.State == "queued", err, next)

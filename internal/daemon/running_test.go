@@ -389,23 +389,32 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 	sb := b.snapshot(i.Session) // joins while the reply streams
 	b.events = nil
 	require.Thatf(t, sb.Meta.Busy && strings.Contains(stringify(sb.Items), "first half"), "joiner missed the run so far: %+v", sb.Meta)
+	user := len(sa.Items)
+	require.That(t, len(sb.Items) == user+2 && sb.Items[user].Role == "user" && sb.Items[user].Text == "JOIN_PROMPT", sb.Items)
 	f.control(t, i, delta("second "), delta("half"),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
 		`{"type":"agent_settled"}`)
-	// Busy clears before the settled snapshot lands. The proxy gives its
-	// stats one increment above the snapshots used by routed creation.
+	// Stats and stable history arrive independently after busy clears. Wait
+	// for both the proxy's next stats step and the native user cursor that
+	// replaces the preview, not just whichever revision carries the stats.
 	require.That(t, sa.Meta.Stats.ContextTokens != nil)
 	settled := *sa.Meta.Stats.ContextTokens + 10000
 	want := c.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		tokens := s.Meta.Stats.ContextTokens
-		return !s.Meta.Busy && tokens != nil && *tokens == settled
+		return !s.Meta.Busy && tokens != nil && *tokens == settled &&
+			len(s.Items) == user+2 && s.Items[user].ID != sb.Items[user].ID
 	})
+	require.That(t, want.Items[user].Role == "user" && want.Items[user].Text == "JOIN_PROMPT" &&
+		want.Items[user+1].Role == "assistant" && want.Items[user+1].ID == sb.Items[user+1].ID &&
+		want.Items[user+1].Text == "first half second half", want.Items[user:])
 	for _, r := range []struct {
 		w *wire
 		s *proto.Snapshot
 	}{{a, &sa}, {b, &sb}} {
 		r.w.call(proto.MethodDaemonInfo, nil, nil) // everything published before now has been read
-		follow(t, r.w, r.s)
+		for _, p := range decodedWireEvents[proto.Patch](t, r.w.events, proto.EventSessionPatch) {
+			require.NoError(t, r.s.Apply(p))
+		}
 		if r.s.Revision != want.Revision || !reflect.DeepEqual(stringify(*r.s), stringify(want)) {
 			t.Fatalf("rebuilt state differs: revision %d want %d\n%s\n%s", r.s.Revision, want.Revision, stringify(r.s.Meta), stringify(want.Meta))
 		}

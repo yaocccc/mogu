@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 const previewSupported = true
@@ -95,7 +95,7 @@ func openPreview(cfg Config, cwd, path string) (*os.File, os.FileInfo) {
 	}
 	name := filepath.Base(path)
 	st, err := root.Lstat(name)
-	if err != nil || !st.Mode().IsRegular() || !ownedByUser(st) || !pi.SingleLink(st) {
+	if err != nil || !st.Mode().IsRegular() || !ownedByUser(st) || !session.SingleLink(st) {
 		return nil, nil
 	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -103,7 +103,7 @@ func openPreview(cfg Config, cwd, path string) (*os.File, os.FileInfo) {
 		return nil, nil
 	}
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) || !opened.Mode().IsRegular() || !ownedByUser(opened) || !pi.SingleLink(opened) {
+	if err != nil || !os.SameFile(st, opened) || !opened.Mode().IsRegular() || !ownedByUser(opened) || !session.SingleLink(opened) {
 		f.Close()
 		return nil, nil
 	}

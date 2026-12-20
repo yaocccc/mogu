@@ -15,7 +15,6 @@ type ModelInfo struct {
 	ID            string `json:"id"`
 	Name          string `json:"name,omitempty"`
 	Provider      string `json:"provider,omitempty"`
-	BaseURL       string `json:"baseUrl,omitempty"`
 	ContextWindow int    `json:"contextWindow,omitempty"`
 }
 

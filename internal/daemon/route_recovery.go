@@ -69,16 +69,9 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {
-		result, err = s.newNative(p, v, r, "")
+		result, err = s.createRoute(p, v, r, "")
 	}
 	p.reply(id, result, routeError(err))
-}
-
-func (s *Server) newNative(p *peer, v proto.SessionNewParams, r proto.ModelRoute, first string) (proto.SessionOpened, error) {
-	if i, _, ok := s.primaryPiInstance(); ok && i.ID == r.BackendID {
-		return s.createRoutedPi(p, v, r, first)
-	}
-	return s.createRoute(p, v, r, first)
 }
 
 // Call before replying. The posted job precedes any subscribe from the client,
@@ -203,7 +196,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 // a writer or promotes a create; acknowledgement must prove the tail anew.
 func (h *handle) canReclaimStoppedDraft(ctx context.Context) bool {
 	c, r := h.creation, &h.routes
-	if h.phase != proto.PhaseCold || h.client != nil || r.writer != nil || r.hasDebt() || r.transition.Load() ||
+	if h.phase != proto.PhaseCold || r.writer != nil || r.hasDebt() || r.transition.Load() ||
 		!r.unresolved() || c.handoff || c.store == nil || c.key.ID == "" {
 		return false
 	}

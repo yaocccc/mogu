@@ -102,7 +102,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await input.inputValue(), '')
 
   // Send with the editor focused. Stop stays thumb sized while the task runs.
-  await input.fill('/mogu-slow')
+  await input.fill('/mogu-stream-until-abort')
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   assert.equal(await input.inputValue(), '')
@@ -250,7 +250,7 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
 
   // Even at 320px, the second row keeps the model and thinking level visible alongside Stop.
   await input.tap()
-  await input.fill('/mogu-slow')
+  await input.fill('/mogu-stream-until-abort')
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.evaluate(() => document.activeElement.blur())

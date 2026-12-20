@@ -160,6 +160,28 @@ func TestSessionSummaryPinnedTrigger(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSessionSummaryPinnedResubscribe(t *testing.T) {
+	m, d := modelFixture(t)
+	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginWidgets[0].EmptyText = "No records"
+	focusLive(t, m, d, "live")
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "original"), nil))
+	toggleSummary(t, m)
+	summaryRequest(t, d, "live", 0)
+	clickSummaryPin(t, m, "Notes", "pin")
+
+	// A revision gap invalidates the subscription before the next snapshot.
+	resync := event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: 7})
+	mustNotContain(t, m, "No records", "Session notes", "original")
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionSummary, fixedReply(proto.SessionSummaryResult{Revision: 3}, nil))
+	drain(t, m, resync)
+	require.That(t, req(t, d).Method == proto.MethodSessionSubscribe)
+	summaryRequest(t, d, "live", 0)
+	mustContain(t, m, "Session notes", "No records")
+	noQueuedRequest(t, d)
+}
+
 func TestSessionSummaryReopen(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()

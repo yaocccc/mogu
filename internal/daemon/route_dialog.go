@@ -35,7 +35,8 @@ func dialogText(s string) bool {
 }
 
 func representable(d *driver.Dialog) bool {
-	if d.Title == "" && d.Message == "" || !dialogText(d.Title) || !dialogText(d.Message) || !dialogText(d.Placeholder) || !dialogText(d.Prefill) || d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond) {
+	form := d.Form && d.Method != "confirm" && d.ApprovalType == "" && !d.CanApproveOnce
+	if !form && d.Title == "" && d.Message == "" || !dialogText(d.Title) || !dialogText(d.Message) || !dialogText(d.Placeholder) || !dialogText(d.Prefill) || d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond) {
 		return false
 	}
 	switch d.Method {

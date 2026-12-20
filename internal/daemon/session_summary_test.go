@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -73,8 +73,10 @@ func TestSessionSummaryPublication(t *testing.T) {
 			p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
 			h.snapshot.Items = append(h.snapshot.Items, view.Item{Role: "tool", ToolName: "inspect",
 				Details: json.RawMessage(`{"rows":[{"id":1,"name":"PRIVATE","ref":{"token":"HIDDEN_REF"}}]}`)})
+			h.routes.stableN = len(h.snapshot.Items)
 			snap := h.subscribeTestPeer(p, proto.SessionRef{})
-			require.That(t, snap.Meta.BindingEpoch == 0 && h.sessionRead(p, 0).stamp.recorded != nil)
+			epoch := h.routes.writer.Source().Epoch
+			require.That(t, snap.Meta.BindingEpoch == epoch && h.sessionRead(p, epoch).stamp.recorded != nil)
 			s.cfg.StateDir, s.cfg.Plugins = privateStateDir(t), []string{"demo"}
 			dir := filepath.Join(s.cfg.StateDir, "plugins")
 			require.NoError(t, os.Mkdir(dir, 0700))
@@ -90,7 +92,7 @@ func TestSessionSummaryPublication(t *testing.T) {
 			s.initPlugins()
 			defer s.plugins.manager.Close()
 			defer s.wg.Wait()
-			q := proto.SessionSummaryParams{Session: h.id, BindingEpoch: new(uint64)}
+			q := proto.SessionSummaryParams{Session: h.id, BindingEpoch: &epoch}
 			s.dispatch(p, proto.Frame{ID: 1, Method: proto.MethodSessionSummary, Params: marshal(q)})
 			next := func() func() {
 				t.Helper()
@@ -108,16 +110,17 @@ func TestSessionSummaryPublication(t *testing.T) {
 			switch change {
 			case "stream":
 				h.snapshot.Revision++
-				h.rev++
 				h.snapshot.Items = nil
 			case "resubscribe":
 				delete(h.subs, p)
 				h.subscribeTestPeer(p, proto.SessionRef{})
 			case "writer":
-				h.client = new(rpc.Client)
+				replacePluginWriter(t, h)
 			case "permission":
-				// Keep the handle and writer, but revoke the configured Pi alias.
-				s.cfg.AgentDir = t.TempDir()
+				// Revoke catalog membership without changing the displayed identity or writer.
+				_, changed, err := s.index.Observe(t.Context(), h.source, driver.Metadata{Key: h.coldMember.Key, CWD: "/other"})
+				require.NoError(t, err)
+				require.That(t, changed && !h.pluginReadable(t.Context(), p, epoch))
 			case "reload":
 				require.NoError(t, s.plugins.manager.ReloadOne("demo"))
 				s.pluginsUpdated()

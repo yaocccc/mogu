@@ -7,10 +7,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 )
-
-func (h *handle) usesController() bool { return h.logicalOnly }
 
 func (h *handle) canTransfer(j *routeInput) bool {
 	a, ok := h.s.backends.Lookup(j.member.Instance)
@@ -23,8 +20,7 @@ func (h *handle) canTransfer(j *routeInput) bool {
 	}
 	_, export := a.Driver.(driver.PublicHistory)
 	_, target := b.Driver.(historyBudget)
-	_, direct := a.Driver.(ownedBranchReader)
-	return export && target && (h.usesController() || direct)
+	return export && target
 }
 func (h *handle) transferFailed(j *routeInput, reason string) {
 	if h.routes.sending != j {
@@ -68,10 +64,6 @@ func (s *Server) recordNativeLease(ctx context.Context, i driver.Instance, op, c
 		return err
 	}
 	return s.index.RecordCreateLease(ctx, op, path, lease)
-}
-
-type ownedBranchReader interface {
-	ReadOwnedBranch(context.Context, *rpc.Client, driver.NativeKey, string, string) (driver.History, error)
 }
 
 func transferReason(err error) string {

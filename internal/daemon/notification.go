@@ -1,12 +1,9 @@
 package daemon
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
@@ -54,21 +51,6 @@ func (h *handle) newNotice(input string) *turnNotice {
 func (h *handle) dropNotice(op string) {
 	if n := h.routes.notice; n != nil && n.op == op {
 		h.routes.notice = nil
-	}
-}
-
-// Direct Pi reports settlement without a turn ID.
-func (n *turnNotice) observePi(e pirpc.Event, raw json.RawMessage) {
-	switch {
-	case e.RunStarted || e.RetryStarted:
-		n.output, n.outcome = "", driver.NoTurnEvidence
-	case e.AssistantEnded && n.outcome != driver.TurnFailed && n.outcome != driver.TurnInterrupted:
-		n.output, n.outcome = "", e.Outcome
-		if n.captureOutput && e.Outcome == driver.TurnCompleted {
-			n.output = notify.Clip(pi.AssistantText(raw))
-		}
-	case e.Settled && e.RunFailed:
-		n.outcome = e.Outcome
 	}
 }
 
@@ -131,8 +113,6 @@ func (h *handle) notification(kind string) notify.Event {
 	}
 	if w := h.routes.writer; w != nil {
 		e.Backend = w.Source().Key.Kind
-	} else if h.client != nil {
-		e.Backend = "pi"
 	}
 	model := notify.Model{Provider: s.Model.Provider, ID: s.Model.ID, Thinking: s.Thinking}
 	if n := h.routes.notice; n != nil {

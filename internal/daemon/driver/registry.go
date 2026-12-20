@@ -9,8 +9,12 @@ import (
 )
 
 var (
-	ErrUnknownInstance = errors.New("unknown backend instance")
-	ErrUnavailable     = errors.New("backend unavailable for execution")
+	ErrUnknownInstance     = errors.New("unknown backend instance")
+	ErrUnavailable         = errors.New("backend unavailable for execution")
+	ErrSettingsUnconfirmed = errors.New("settings unconfirmed")
+	// ErrUnconfirmedExit means the writer was reaped, but storage is
+	// untrusted. Resource reclamation alone cannot authorize mutation.
+	ErrUnconfirmedExit = fmt.Errorf("%w", ErrUnavailable)
 )
 
 type Health uint8
@@ -26,7 +30,7 @@ const (
 type Capabilities struct {
 	SetModel, SetThinking, Images, Steer, FollowUp, Dequeue bool
 	Approval, Compact, CompactInstructions, Fork, Commands  bool
-	Extensions, InjectContext, WorkerTranscript             bool
+	Extensions, InjectContext, WorkerTranscript, LiveRename bool
 	// Commands and compaction on saved history require a verified selection.
 	RequireAppliedSelection bool
 	SharedSpeed             bool // instance-wide default in addition to turn overrides

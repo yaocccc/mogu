@@ -36,13 +36,13 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			err := e.w.wait(id, &op)
 			require.That(t, err == nil && op.State == result, err, op)
 			if result == "accepted" {
-				observer.until(h, 2*time.Second, parityText("draft"))
+				observer.until(h, 2*time.Second, piScenarioText("draft"))
 				e.activePiMeta(h)
 				steer := localInput(m, e.pi, "steer", "/reject-steer")
 				steer.Intent = "steer"
 				require.That(t, e.local(steer).State == "failed", "steer not rejected")
 				e.control(t, ref, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" continued"}}`)
-				observer.until(h, 2*time.Second, parityText("draft continued"))
+				observer.until(h, 2*time.Second, piScenarioText("draft continued"))
 				return
 			}
 
@@ -53,7 +53,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			noDraft("late sent")
 			e.control(t, ref, `{"type":"agent_start"}`,
 				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"fresh reply"}}`)
-			observer.until(h, 2*time.Second, parityText("fresh reply"))
+			observer.until(h, 2*time.Second, piScenarioText("fresh reply"))
 		})
 	}
 }

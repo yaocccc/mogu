@@ -14,7 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func (p *parityRun) setHidden(m proto.SessionMeta, hide bool) proto.SessionMeta {
+func (p *piScenarioRun) setHidden(m proto.SessionMeta, hide bool) proto.SessionMeta {
 	p.t.Helper()
 	method := proto.MethodSessionsHide
 	if !hide {
@@ -27,10 +27,10 @@ func (p *parityRun) setHidden(m proto.SessionMeta, hide bool) proto.SessionMeta 
 }
 
 func TestPiHiddenMutation(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, action := range []string{"delete", "rename", "replaced", "drift", "shortened"} {
 			t.Run(path+"/"+action, func(t *testing.T) {
-				p := parityFixture(t, "NewSend", i)
+				p := piScenarioFixture(t, "NewSend", i)
 				m := p.setHidden(p.turn("warm", "warm").Meta, true)
 				file := p.writerFile()
 				before, err := os.ReadFile(file)
@@ -104,9 +104,9 @@ func TestPiHiddenMutation(t *testing.T) {
 }
 
 func TestPiHiddenApprovalChangedWriter(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", i)
+			p := piScenarioFixture(t, "Dialogs", i)
 			p.hold()
 			p.emit(`{"type":"extension_ui_request","id":"pending","method":"confirm","title":"Approve?"}`)
 			m := p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
@@ -120,9 +120,9 @@ func TestPiHiddenApprovalChangedWriter(t *testing.T) {
 }
 
 func TestPiHiddenUnselectedApproval(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityDaemon(t, "Dialogs", i)
+			p := piScenarioDaemon(t, "Dialogs", i)
 			f := p.fixture
 			f.agent = p.owner.Root
 			writeColdPiTitle(t, f, "cold", "prior", "prior")
@@ -160,9 +160,9 @@ func TestPiHiddenUnselectedApproval(t *testing.T) {
 }
 
 func TestPiHiddenActions(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path+"/commands", func(t *testing.T) {
-			p := parityFixture(t, "Commands", i)
+			p := piScenarioFixture(t, "Commands", i)
 			v := localInput(p.turn("warm", "warm").Meta, p.second, "changed", "switch")
 			v.Thinking = "high"
 			p.w.call(proto.MethodSessionSubmit, v, nil)
@@ -208,7 +208,7 @@ func TestPiHiddenActions(t *testing.T) {
 			check(p.setHidden(m, false))
 		})
 		t.Run(path+"/transcript", func(t *testing.T) {
-			p := parityFixture(t, "Workers", i)
+			p := piScenarioFixture(t, "Workers", i)
 			p.hold()
 			p.emit(`{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"transcript":{"version":1,"id":"` + tLive + `"}}]}}}`)
 			m := p.check("worker", func(s proto.Snapshot) bool { _, ok := toolItem(s.Items, "worker"); return ok }).Meta

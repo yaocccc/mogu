@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -20,21 +19,33 @@ import (
 type contextRouteReader struct {
 	driver.Driver
 	reads  int
+	body   string
 	suffix string
 }
 
 func (d *contextRouteReader) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
 	d.reads++
-	const body = `{"type":"message","id":"system","message":{"role":"system","toolsAdded":[{"name":"list","description":"List files"}]}}
+	const initial = `{"type":"message","id":"system","message":{"role":"system","toolsAdded":[{"name":"list","description":"List files"}]}}
 {"type":"message","id":"u","parentId":"system","message":{"role":"user","content":"private question"}}`
+	body := d.body
+	if body == "" {
+		body = initial
+	}
 	return p.PrepareSpans(ctx, session.Header{Type: "session", ID: key.ID}, "", strings.NewReader(body+d.suffix), spans, session.SpanOptions{Rich: true})
+}
+
+func pluginRouteDriver(t *testing.T, h *handle) *contextRouteReader {
+	t.Helper()
+	instance, ok := h.s.backends.Lookup(h.source)
+	require.That(t, ok)
+	return instance.Driver.(*contextRouteReader)
 }
 
 func TestPluginSessionContextRouteRetry(t *testing.T) {
 	d := &contextRouteReader{Driver: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "second", Kind: "pi", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	h := &handle{s: &Server{ctx: t.Context(), backends: reg}, logicalOnly: true, availability: "available", jobs: make(chan func(), 1)}
+	h := &handle{s: &Server{ctx: t.Context(), backends: reg}, availability: "available", jobs: make(chan func(), 1)}
 	w, err := h.routes.controller.Open(t.Context(), reg, "second", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
@@ -80,10 +91,17 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	appendStable("ext") // A non-public message is not a non-message cursor.
 	require.That(t, h.routes.tail == "a")
 	d.suffix = valid
-	h.piHistoryGap = true
+	// A display-only cursor needs both the verified prefix and a whole,
+	// available owner. A gap in either must leave the old cursor intact.
+	prefix := h.routeContext
+	h.routeContext = nil
 	appendStable("ext")
 	require.That(t, h.routes.tail == "a")
-	h.piHistoryGap = false
+	h.routeContext = prefix
+	h.availability = "history_unavailable"
+	appendStable("ext")
+	require.That(t, h.routes.tail == "a")
+	h.availability = "available"
 	appendStable("ext")
 	got = h.routeContext.RecordedContext(key, h.routes.tail)
 	require.That(t, h.routes.tail == "ext" && got != nil && got.Categories["assistant"] == 2 && got.Categories["extensions"] == 1)
@@ -121,27 +139,17 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 }
 
 func TestPluginSessionContextRoute(t *testing.T) {
-	h, read := pluginContextFixture(t)
-	key := driver.NativeKey{Kind: "pi", ID: h.state.ID, Namespace: "second"}
-	h.file, h.state.File, h.snapshot.Meta.File = "", "", ""
-	h.logicalOnly = true
-	root := t.TempDir()
-	require.NoError(t, os.Chmod(root, 0700))
-	index, err := catalog.Open(root)
-	require.NoError(t, err)
-	t.Cleanup(func() { index.Close() })
-	h.s.index = index
-	logical, _, err := index.Observe(t.Context(), "second", driver.Metadata{Key: key, CWD: "/fixture"})
-	require.NoError(t, err)
-	h.logicalID, h.snapshot.Meta.LogicalID = logical.ID, logical.ID
-	h.source, h.snapshot.Meta.Source = "second", "second"
-	h.availability, h.snapshot.Meta.Availability = "available", "available"
-	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
-	d := new(contextRouteReader)
+	h, p := pluginColdFixture(t, privateStateDir(t))
+	read := pluginContextRead(t, h, p)
+	key := h.coldMember.Key
+	h.routeContext = nil
+	d := pluginRouteDriver(t, h)
+	before := d.reads
+	d.body = ""
 	row, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
-	h.routeContext, h.routes.tail, h.routes.stableN = row.RouteContext, row.History.Through, len(row.Items)
-	h.snapshot.Items = row.Items
+	h.installRouteHistory(row)
+	h.publish()
 	var got sessionStats
 	raw := read(plugin.SnapshotContext, "", nil)
 	require.NoError(t, json.Unmarshal(raw, &got))
@@ -152,7 +160,7 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	require.That(t, bytes.Equal(read(plugin.SnapshotSession, "", nil), sessionOnly))
 	read(plugin.SnapshotContext, "unavailable", func() { h.routeContext = nil })
 	h.routeContext = row.RouteContext
-	require.That(t, d.reads == 1)
+	require.That(t, d.reads == before+1, "plugin re-read the native branch")
 
 	fallback := func() {
 		t.Helper()
@@ -167,9 +175,10 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	h.coldMember.Key.Kind = "codex"
 	read(plugin.SnapshotContext, "unavailable", nil)
 	h.coldMember.Key = key
-	h.piHistoryGap = true
+	h.routeContext = h.routeContext.WithoutRecorded()
 	fallback()
 	h.routeContext = nil
+	h.availability = "history_unavailable"
 	partial, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
 	require.That(t, partial.RouteContext == nil)

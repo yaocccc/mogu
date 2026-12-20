@@ -62,7 +62,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 	)
 	staleTokens, stalePercent := 99999, 99.0
 	base := State{
-		Model:    ModelInfo{ID: "unrelated", Provider: "unrelated", Name: "old name", BaseURL: "https://old.invalid", ContextWindow: 999999},
+		Model:    ModelInfo{ID: "unrelated", Provider: "unrelated", Name: "old name", ContextWindow: 999999},
 		Thinking: "xhigh", Stats: Stats{Input: 999999, ContextTokens: &staleTokens, ContextPercent: &stalePercent, ContextWindow: 999999},
 		Busy: true, Steering: []string{"local queue"},
 	}

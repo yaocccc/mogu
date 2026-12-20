@@ -11,19 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-var (
-	ErrDeleteUnsupported = errors.New("codex thread deletion unsupported")
-	ErrThreadReferenced  = errors.New("codex thread is still referenced")
-)
-
-type DeletionMode uint8
-
-const (
-	DeleteExisting DeletionMode = iota
-	DeleteOrConfirmMissing
-	ConfirmMissingOnly
-)
-
 // A cold server can report "not loaded" for a missing thread. Verify absence
 // in both native catalogs without narrowing the search to the indexed cwd.
 // Neither a generic invalid request nor ErrNotFound is sufficient evidence.
@@ -58,7 +45,7 @@ func excludeThread(ctx context.Context, c *rpc.Client, id string, archived bool)
 
 // WithDeletion validates the thread without loading or resuming it. The
 // callback may prepare other members before invoking remove.
-func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode DeletionMode, run func(remove func() error) error) (err error) {
+func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) (err error) {
 	if cwd == "" {
 		return native.ErrOwnership
 	}
@@ -74,7 +61,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 	}
 	go rejectRequests(ctx, c)
 	_, h, err := readThread(ctx, c, k.ID, cwd, false)
-	if mode == ConfirmMissingOnly || mode == DeleteOrConfirmMissing && err != nil {
+	if mode == driver.ConfirmMissingOnly || mode == driver.DeleteOrConfirmMissing && err != nil {
 		if err := d.confirmMissing(ctx, c, k, err); err != nil {
 			return err
 		}
@@ -117,10 +104,10 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 		}
 		switch remote.Code {
 		case -32601, -32600:
-			return ErrDeleteUnsupported
+			return driver.ErrDeleteUnsupported
 		case -32602:
 			if remote.ThreadReferenced {
-				return ErrThreadReferenced
+				return driver.ErrThreadReferenced
 			}
 		case -32603:
 			// A storage failure can follow native file removal but precede

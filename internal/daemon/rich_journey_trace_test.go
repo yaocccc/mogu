@@ -98,19 +98,33 @@ func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view
 	t.Helper()
 	want := slices.Clone(hot.Items)
 	// The Pi seed has six entries but only five indexed messages (p5 is
-	// metrics). fake_rpc numbers persisted entries from zero, live IDs from one.
+	// metrics). The controller preserves fake_rpc entry IDs after settlement.
 	entries, messages := 0, 0
 	if seeded {
 		entries, messages = 6, 5
 	}
 	seen, persisted := map[string]bool{}, map[string]bool{}
+	turn, user := 0, 0
 	for i, it := range want {
 		require.That(t, it.ID != "" && !seen[it.ID], "missing or duplicate hot ID", i, it.ID)
 		seen[it.ID] = true
 		if hot.Meta.Source == "pi" && it.MessageIndex > messages && (it.Role == "user" || it.Role == "assistant") {
 			n := it.MessageIndex - messages
-			require.That(t, it.ID == fmt.Sprintf("live-%d/0", n), "unexpected Pi live ID", i, it.ID)
-			want[i].ID = fmt.Sprintf("e%d/0", entries+n-1)
+			persistedID := fmt.Sprintf("e%d/0", entries+n-1)
+			expected := persistedID
+			if it.Role == "user" {
+				turn++
+				user = n
+			} else {
+				// The first turn uses bare live IDs. New turns have their
+				// own namespace; tool messages also advance the block index.
+				expected = fmt.Sprintf("live-%d/0", n-user+1)
+				if turn > 1 {
+					expected = fmt.Sprintf("pi:display:%d:%s", turn, expected)
+				}
+			}
+			require.That(t, it.ID == expected, "unexpected Pi entry ID", i, it.ID, expected)
+			want[i].ID = persistedID
 		}
 		id := want[i].ID
 		require.That(t, !persisted[id], "duplicate persisted ID", i, id)

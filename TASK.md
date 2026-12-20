@@ -85,7 +85,157 @@
 
 # 工作区
 
-## 从这里恢复｜阶段 3 续作（2026-12-19，UTC）
+## 从这里恢复｜阶段 4（2026-12-20 UTC，以下为最新授权）
+
+实施 4.1–4.5、隔离验证、必要的 main 整合、阶段提交、独立复审、快进发布 review/phase-4、准备单条英文候选并完整验收。另授权小范围浏览器稳定性优化、阶段分支整合 PR #1 并统一验收（14:41 记录）。不合并或推送 main、不强推、不删引用、工作树或旧证据、不部署、不开阶段 5。持续尝试与归因规则见下；后文阶段 3 快照保留供查证，不代表当前状态。
+
+- 08:18 起｜4.1，phase-4/controller 独立 .worktrees/phase-4；本地、跟踪与远端 main = 4e667ddcd56acc70006d1d54504776919b4b3cdf，和 phase-3/parity、远端 review/phase-3 = 62a3c7749b678274e1e2ae325785bba9ad2d03fd 同树 40c8d5b33719417f3265fe7a2001addf6921d467。阶段 3 已合并，第八轮五项无例外，三批修正获认可。原工作树干净。首批只读调查切换、actor 与测试映射。累计全量 0、失败 0。
+- 口径：git ls-files 仅 internal/daemon 直属 *.go 排除 *_test.go，wc -l 合计 19739；handle.go、route_send.go 的 struct 花括号内非空非整行注释物理行分别 68、53。证据根 /tmp/mogu-phase4.udlCZkJ0（除另注外均为该目录下 .log/.exit，沙箱与假后端）。清单 27 条均为表现差异；先从未改代码重验 TestPiParity、首实例创建、恢复与冷开。
+
+- 08:34｜baseline（PATH 缺 go，沙箱断言退出 88，未执行测试；统一加 /usr/local/go/bin 后恢复）、baseline1（go test -race -v -count=1 ./internal/daemon -run 含 TestPiParity、创建/预览/选路/恢复/冷开/别名/变更 7 例，0）：原版 15/30 全过，27 行仅表现差异。只读调查确认需把文件别名和执行选择解耦。用隔离 Config 的未导出函数槽（仅 _test.go 安装直连），在 actor 内查真实 client / routes.writer、新建、冷读与续写；普通夹具不注入。保持原比较器、TSV 及所有断言。
+
+- 08:35｜reference 编译误用 require.Equal（非行为红灯），改用 require.That；reference1 同筛选 race 通过，双路均断言真实 writer。4.2 先用未注入的第一实例创建、冷重开、文件别名和续写做反证。
+
+- 08:36｜4.2：switch-red 断言首 writer 实测 direct；改新建及 openLogical 执行选择，原生主文件别名继续作为公开身份而非 writer 选择。switch1（定向 race）TestFirstPiController 和 15 双路通过；失败：PiDraft 四组设置（无 setter，漂移未拒），UnconfirmedExit 两分支停机异常，ColdOpenMutation... 冷读未达标。非路径未切换。下一步整包诊断聚类，再按首个偏离事件分解，先查 Open 设置、退出身份确认、冷读 span 和句柄别名。
+
+- 08:39｜4.2 / phase-4/controller，HEAD 3f0c3b2 / c0c9ed58ff15bbd8281fadcd9d5090c6dcbaf226，远端 main 仍 4e667dd，累计约 21 分，完整 0 轮。switch-pkg1（MOGU_CPUS=8 make test PKG=./internal/daemon，退出 2）72 个顶层失败，逐例、行号和断言见日志；新旧 writer 和无注入探针已排除误选路。复盘：初始设置缺 setter/校验 → OpenRequest 明确带创建设置，仅延续首实例原行为；fork 缺 ParentFile → 同步父别名。其他故障按模型目录缺字段、启动未载入既有记录、退出/回收、流及队列、旧假设分组，不能视为基线或改弱断言。批次 2：下沉创建设置，调查其余组；已有 4 个切换源文件、首实例测试及任务记录，另改 driver.OpenRequest。
+
+- 09:04｜约 46 分，批 2 eb0c2866（部分完成）已收齐；/tmp/mogu-pi-initial.vAH5Sagw/{before,after,adapter,final} 定向 race：初始设置 5 红变 2 红，适配器 10 绿。复盘：非 setter 缺失，空草稿在额外身份读取时超出预期调用序列，设置失败后的空文件未处置；恢复首次统计，已证明为空时不为展示二次读状态，失败时只允许确认退出、身份一致、无对话的草稿清理。只读调查另定位目录遗漏、既有历史未投影、退出未区分回收与非零退出、选中文件替换防护旁路、无关联原生运行缺展示、对话框和队列确认缺口；优先修原生选择和启动，计划按各组逐项验证，不沿用全绿假设。
+
+- 09:14｜4.2，约 56 分，批次 2/完整 0。directory（定向 race，除 EventFlood 均过）证实补齐当前模型/目录而不扩大可选路由，startup 定向 race 15 过/9 败，部分头、拒绝设置清理、替换文件、首实例探针及双路通过。剩余：首实例 fork 应只返回原 File/ParentFile；设置确认 4 次读取而非 2 次（实为预填历史再读，非空白草稿）；退出未退休、列表、转移预留、统计及噪声仍失败。改用确认时的显式叶再校验磁盘、修 fork，补状态/组件/通知/编辑器以及非审批表单。扩大检查 switch-pkg2 按实际断言分组。
+
+- 09:17｜4.2 约 59 分，main 4e667dd，3f0c3b2 上未提交切换及配套修复，完整 0。switch-pkg2 同包普通 2，45 项顶层失败（前轮 72，逐例见两份日志）。目录、设置/重试、父子 alias、UI 显示、半头已获改善；新增 unsaved：所选游标未落盘应保留私有而非创建失败，仅以磁盘复核归属。下一批 3 依次独立核异常退出清理、未关联原生活动展示、提交前无副作用重查、插件授权、跨实例目标在崩溃时的归属、冷读列表。严禁用展示状态作回执，禁止已尝试写入的请求自动重发；主协调先定只读 CheckNext 边界。
+
+- 09:35｜批 3 91ddb52a 全收，累计 1:17，4.2，HEAD/主线未变，41 跟踪文件和 3 新文件，完整 0。退出 /tmp/mogu-phase4-pi-exit.bS2M2OdW/、刷新 /tmp/mogu-pi-next.{FrjO9ReP,1hb9PmNA}、原生活动 /tmp/mogu-native-run.NJOEOX86、预览 /tmp/mogu-p4-focused.{Hakep3BM,2y5D6kUn,h9eGzBix} 的定向 race，前两组绿，后两组部分通过；交接及插件未保留 worker 日志，须主会话复验。复盘：Activity 增加源自迟到的 HistoryStable，交接前只读重证一次；原生展示不能替代结算；压缩/订阅修订竞跑、列表/创建公开时机未清。下轮 switch-pkg3 核同一工作树整包竞态及逐例差异。
+
+- 09:42｜switch-pkg3（MOGU_CPUS=8 make test-race PKG=./internal/daemon，2）余 21 顶层。复盘：多组经整包复验通过，仍有二次尝试失败项；按日志逐例保留。绑定拒绝未清本地 active 导致新 ControllerPiDisplayACK；其他分别聚类：首实例校验（来源漂移、工作者原有拒绝原因）、并发批准（同原生 ID 不应撤销无关令牌）、异常帧及助手失败提示、Git 刷新、旧闲置探针（原探针只查 piSettlement）、原生改名、流时序和读回。先分别恢复显式校验、精确令牌撤销及标准事件提示，探针改查 controller 当前代 settle 对象的实际重试，不查显示或派生状态。随后做 diagnostics 定向 race 和依赖清理，绝不提前删直连。
+
+- 09:46｜diagnostics race 1：来源拒绝、工作者权限、Git、助手失败/跳帧、结算探针改查实际对象等通过；仍 3 红。复盘：同时覆盖两个不同既有审批约束，首实例碰撞只撤同一 ID，其他实例原来撤所有，统一收窄会导致 RevokedReuse/controller/interleaved 丢保护。新读前置同样不能改后续实例，DisplayACK 的 rejected 后无 settled 却有新请求，后续实例应保持原检验。仅在组装时区分原有主文件实例，仍只有一种 writer。Flood 先追踪具体失败位置。
+
+- 09:48｜diag2（overlay 仅打印创建前后的错误类型，1）审批两种约束及原控制器 rejected 后 next 已绿。Flood 唯一余项，floodReads（1）实测设置 3/3 读均被超越，模型匹配且每次距截止仍 >1.98 秒；排除超时与 setter，本例仅首个 get_state 前 3000 个事件，排队未排空被误算为后续读期间的新事件。按 stdout 已入队数量在启动应答前排空对应前缀，不放宽重试，不忽略有效帧。
+
+- 09:51｜累计 1:33，完整 0，批次 3，仍 4.2。floodFix（定向 race，0）同时回验超量事件、分叉不可读来源、真实申请与超越设置、次实例拒绝再提交、对话框、诊断及压缩。第 4 批前定 LiveRenamer（LiveRename 上限、当前 writer 确认、写前核变更资格），处理启动中改名、队列中止、身份漂移、流式夹具时序及 rich journey 的已知展示 ID 差异；初始 72、二次 45、第三次 race 21 和每个分组失败保留原日志。
+
+- 10:08｜4.2 累计 1:50，批 4 9f552735 已收，完整 0，3f0c3b2 上未提交。三组定向通过：中止保留队列及空闲状态、身份漂移失败回收、真实 ACK 后增量流及加入者全量比对；原有 pre-ACK 拒绝测试仍保留。在线改名两项余红：fs.files 走只读拒绝，手工注入实例未声明 LiveRename，修其授权和测试声明；rich journey 按已知差异用实际编号断言 eN，并保留冷重开精确逐项检查。下一步主会话整包复验。
+
+- 10:10｜switch-pkg4（整包 race，2）主会话复核后余 3：能力上限测试缺新声明，空草稿首轮转录误查未公开成员，rich journey 把所有热 ID 当原生。journeyTrace 观察到持久化 user 用 eN，assistant 用轮次内 live-M（含工具偏移），冷读逐项仍为 eN。修正三处且保留准确断言。
+
+- 10:11｜switch-last（定向 race ×3，0）。首实例新建/文件及逻辑别名/重开/续写实查，双路仅 TestPiParity 注入，标准默认路径无回退。完整轮 1 即将对独立切换提交执行 MOGU_CPUS=12 make verify，脚本浏览器 2，内容哈希及结果以 switch-verify1.log、.exit 为准。远端 main 仍 4e667dd，未发布。
+
+- 10:16｜完整 1：ad254a9d5b0cf7759c1273db2574841b26f291be / e0aa7f75449f178e01339ac0b5dd973905ce450d，main 4e667dd，MOGU_CPUS=12 make verify 退出 2，/tmp/mogu-verify-85wzcuoq（docs/web 0、Go 普通/race 2、E2E 1）。Go 各 1 次：TestCodexBurstBeforeReceipt EOF、TestCodexCompactHandoffTarget writer busy。浏览器各 1 次：sidebar/FORKED_CHILD、journey/Journey source、summary/update_plan、codex-live/progress 1099 超时。复盘：切换前置读、事件顺序、原生标题/工具行与真实负载待区分，非双路漂移证据。先固定起点和本提交，逐 Go 用例两侧 20+20、逐浏览器文件两侧单并发 5；独立只读查触发机制。4.2 不删代码。
+
+- 10:34｜完整 1 归因：固定 git archive 两侧（current ad254a9、base 4e667dd），round1-{current,base}-*.{log,exit}。两个 Go 用例逐个 go test -run ^Test…$ -v -count=20 -timeout=600s 加/不加 -race，独立沙箱 GOMAXPROCS=4，共 160 次均 0 失败；属改动包，未证实基线前按回归处理（已有 Burst 历史，需负载对照）。浏览器逐文件 MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/<name>.spec.mjs：sidebar、journey、summary 在 current 各 5/5 失败，base 各 0/5，判回归。codex-live 两侧 0/5，暂按未证实回归。批 5 ccf6bb45 只读已收，累计 2:16：确认 controller 少了结算刷新发现，plan 假后端等 UI 放行才 ACK（保留拒绝前不显示保护），改名无 set_session_name，怀疑显示先于结算。另查出发送前未关联事件和排队重试退出顺序两处风险，先注入证明并修复。
+
+- 10:57｜4.2，批 6 cae14b76 收齐，累计 2:39；维护者认可 4.2 验收后交新会话，停在删直连之前。两项竞态已先红（无关结算错误完成；关闭先回错误使队首失败）、再绿，queued 头退出顺序和无关回执新增测试。sidebar 5 轮均通过，Journey 仍 4/5 失败，观察到 rename 在 accepted 时到达，无原生改名；接收最后一段文字后须等界面退出工作态再操作。保留所有原断言，不重试、不改变生产授权。summary 假后端单次 ACK 移至等待计划卡片之前。下一步定向 race 与 3 个文件独立复验；暂不做 4.3–4.5。
+
+- 11:00｜browser-fix（MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0，journey/sidebar/summary 1+16+3，0）、after-receipt（定向 go test -race -count=3，0，含双路、首实例、两处竞态）。已保存批 6 原始复现摘要 batch6.json。30 分复盘：codex-live 隔离 5+5 无复现且普通构建前端和 keyed 流算法未改，仍须排除资源竞争；用基线同预算并发实例作补充归因，不作为完整验收。
+
+- 11:02｜4.2，累计 2:44、6 批，完整 1 轮后额外基线证据见“其他问题”。定向修正准备提交；本轮前检查远端 main 未变，git diff --check 通过。第 2 轮在同一提交运行 MOGU_CPUS=8 make verify，浏览器 2，证据 switch-verify2.log/.exit。仍未删除参照、未发布。
+
+- 11:07｜完整 2：8413d56c6ed4de7efd30e4e600ff862b7fd8baab / 6e319f6c70fe2dbd5ea46f0fcbc41833b1f7c546，main 4e667dd，/tmp/mogu-verify-yf2j0gu9，docs、Web 单测、Go 全量及 race 均 0，浏览器 1，make 2。第一轮 3 处浏览器回归都过；只剩 codex-live/long output 同一 progress 1099 超时（完整累计 2，已证基线同断言）。复盘：不是前 3 例传递错误，未改时间和并发；独立两侧单文件各 5 次回验，与完整执行共核条件对照，探查高负载竞争而非重复赌绿。
+
+- 11:09｜round2-{current2,base}-codex-live-*：8413d56 与 4e667dd 单文件单并发各 0/5。复盘：两轮均将 Go 全量与浏览器并行且浏览器使用后两核；下一轮用验证脚本内置 MOGU_CPUS=2 串行运行各门槛，浏览器两核及用例并发仍同 CI；不改测试、不延时、不跳项。本轮只有 TASK 工作区追加，代码与第二轮相同。若仍失败以实测为准，不能以单跑替代完整。
+
+- 11:22｜完整 3：88f924ee842288727255bb0238a6988259e81fd3 / 4c6666483625e688123315b8c4203f16fb27eaaa，main 4e667dd，MOGU_CPUS=2 make verify 2，/tmp/mogu-verify-hprrqw37。docs、web、浏览器 0（含 codex-live），Go 普通/race 均 2。普通首次：ColdOpenMutationAndMethodsWithoutSessionLocks:431 改名 busy、PiDialogOverlapIdleWire/controller:169 结算后 close busy；race 首次：MultiBackendLogicalPiSourceAndProject:371 漂移误报 handoff_required、runtime.TestCloseReclaimsDescendants:115 退出身份未证实。复盘：浏览器分时成功不等于全绿；四例分别排查晚到状态、成员校验顺序、回收证据。只读批 7 查同因与回收；逐项对照 20+20。
+
+- 11:28｜round3-{current3,base}-*，同轮 1 逐例指令：4 例两侧普通及 race 20 次，其中仅基线 runtime 普通在 115 行同错 2/20。批 7 已收。其余三项按回归：后台扫描标记 cwd_changed 导致走通用 handoff，明确同步等扫描；Pi 的异步 HistoryStable 先前已确认过的相同叶不产生新活动，但重置了 idle 证据。先用已门控的假 writer 注入重复和不同叶，保持真正变化时必须拒绝。
+
+- 11:29｜r3-red 两处断言均红（已扫描错误 handoff_required、相同叶错误拒绝 idle），不同叶如期拒绝。只对同一 writer 的非空同游标 Pi HistoryStable 不推进活动代次，仍处理历史/草稿，其他事件和写前后身份检查保持；成员目录明确漂移时返回 cwd_changed，原有核验不删，测试在两种时机都尝试写。r3green 定向 race ×20 通过，r3normal 同范围普通。
+
+- 11:30｜普通 r3normal ×20 通过。完整 4 前：累计 3:12 / 7 批，main 本地和远端 4e667dd，4.2 纠正重复证据与漂移原因，未进入删除步骤。MOGU_CPUS=6 make verify：Go 与浏览器分配独立核，浏览器仍为 2，见 switch-verify4.log/.exit。
+
+- 11:35｜完整 4 f2e15122bd2aa574b5bd1960be46434ee1a72934 / 7dbe6666108239d10d4fb077484b1102462230a3，/tmp/mogu-verify-5ocdjzgz，make 2。race、Web、docs 0，Go 普通 2（MultiBackendLogicalPiSourceAndProject 完整累计 2、这次提前在 :367 逻辑打开未拒绝），E2E 1（composer.spec.mjs :61，/compact 缺失，完整首次）。复盘：仅修 submit 漂移原因不足，须人工控制扫描先完成并查打开路径。检查 /compact 是否先于确认。按规定归因。
+
+- 11:38｜round4-{base,current4}-*：Go 两侧普通和竞态各 0/20，改动包按回归，扫描确认后再校验同一逻辑打开；composer 单文件 current4 3/5、base 0/5，按回归。检查同一“收到最后一个文本不等于空闲”的时序。
+
+- 11:38｜driftOpenRed 同一逻辑打开在显式观察 cwd_changed 后错误成功；主文件身份漂移在缓存重开之前拒绝，保持其它实例只读打开规则，driftOpenGreen 20 次 race 通过。composer 初始文字/菜单不证明压缩已获授权，保留完整选项断言和键盘操作，在它们之前验证工作态退出和 /compact 实际出现。按原命令单文件五次。
+
+- 11:40｜composer-fix-{1..5} 各 9/9 全过，保留原断言。4.2 累计约 3:22，完整 4 轮，批次 7。即将第 5 轮 MOGU_CPUS=6 make verify（同一 CI 浏览器并发）。前四轮失败未清零，当前处理过的回归均有定向证据，仍须通过同一提交五项检查。
+
+### 4.2 删除前验收记录（2026-12-20 11:46 UTC，下一会话从 4.3 接手）
+
+**4.1、4.2 已完成。第 5 轮完整门槛全部通过，无例外。** 维护者同意本会话在此交接。当前工作树 `.worktrees/phase-4`，分支 `phase-4/controller`。第一条 3f0c3b2 固定双路证据，独立切换 ad254a9，其后是修正和验收记录，保持未折叠。验收提交 **71e7e8a1f4cb37ce3c4d09b92f1ade4859a889e5**，tree **f27744a50ed841fbde87078d87718ec64c5eb3a6**；起点与最新 main（本地、跟踪、远端）仍为 4e667ddcd56acc70006d1d54504776919b4b3cdf。此后仅本工作区追加验收记录，不是最终阶段候选或合并授权。
+
+- 完整第 5 轮 `MOGU_CPUS=6 make verify`，约 309 秒；/tmp/mogu-verify-cx2ti8u7/{docs,web,e2e,test,test-race}.{log,exit} 均为 0；E2E 占 2 核同 CI。/tmp/mogu-phase4.udlCZkJ0/switch-verify5.{log,exit} 为完整命令证据。同目录 switch-proof.{log,exit} 是第 5 轮同提交上额外的独立沙箱 `go test -v -race -count=1 ./internal/daemon -run '^Test(FirstPiController|PiParity|PiSubmitResumeProof|MultiBackendPiCreationReplayWire|PiNextRetryClosedReceipt|PiNextIgnoresTurnDuringPreflight|PiDuplicateHistoryIdle|MultiBackendLogicalPiSourceAndProject)$'`，8 项全部通过。Go 路径 /usr/local/go/bin，PLAYWRIGHT_BROWSERS_PATH=/home/chenyc/.cache/ms-playwright。勿删除这些证据。
+- 总计约 3:28，7 批 Worker 均已收齐，无在写范围；本阶段完整门槛累计 **5** 轮，计数不重置。第 5 轮复盘：实际与期望一致，前四轮回归均有修正和回验；第 1–4 轮中 Codex long output、逻辑项目漂移用例各失败 2 轮，其他完整失败各 1 轮；各轮具体断言、基线归因、定向失败和日志见上及“其他问题”。浏览器不可用最后一段文字代替结算或可用操作；不得放宽超时、撤掉身份检测、把未知交付当未写入。完整验收不是后续删改的豁免。
+- 路由证据：首实例无注入实际 writer 是 execution.Session，直连 client 为空；冷读不启动 writer，续写和 File/LogicalID 别名同一目标。仅 TestPiParity 通过 phase4_export_test.go 注入旧 writer，并在 actor 上查真实执行路径。15 场景 30 路全部通过，原比较器及 testdata/pi_parity.tsv 相对 main 未改，27 条仅展示差异。普通双实例测试的旧子例名 direct/controller 不是路径证据。
+- **边界**：未删参照、未删生产直连、未发 review、未准备候选，未合并或推送 main。原授权内下一步为下文 4.3，先迁移 15 场景及共享夹具并实证故障反证，再移除差分框架、清单和临时 referenceCreate。4.4 删除直连和专属状态时要区分首文件别名与 writer 选择，保留既有首/次实例权限、回执结算与未明清理隔离。4.5 再做独立复审、CHANGELOG、同口径度量、完整门槛和阶段出口。不得从头重建工作树、覆盖现场，或进入阶段 5；主协调者先核 main 是否移动、工作树和授权，再继续。
+
+### 4.3–4.5 续作（2026-12-20 UTC）
+
+- 11:48｜沿用上列授权和禁令，分支、起点同上；接管 3947ba7 / b145e297c6a75f1071b4bedab2e487e22d559f1c 干净，本地、跟踪、远端 main 仍 4e667dd，远端无 review/phase-4。只读核验已通过，71e7e8a 后仅 TASK.md，保留第五轮五项和真实差分退出码 0。续作证据根 /tmp/mogu-phase4-cont.9RvVNHtA（除注明外均为 .log/.exit；PATH 加 /usr/local/go/bin，隔离四目录、假后端）。累计约 3:30、7 批、完整 5 轮，失败及归因继承上表，余额仅 27 条展示差异。批 8 先增常规双实例防线，不动差分，核故障检出后再删；只读核对后续删除边界，不提前实施。
+
+- 12:10｜批 8 收齐，累计约 3:52，分支/树/完整轮次同上；仅 TASK.md 和新 controller_scenarios_test.go。执行者因临时沙箱权限疑义停在静态检查，不计绿；主会话 scenario1（go test -v -race -count=1 ./internal/daemon -run '^TestPiControllerScenarios$'）15/30 全过。单故障 go test -overlay：ack 两侧完成错指目标，旧 NewSend 比较漏检、新双侧实红；delta 丢第二段、parent 错父文件、alias 次实例恢复后失原生删除提示均实红。settle 0 非反证：把 completed 翻为 failed 未触发，非漏检，脚本明确等 clear_queue 后 failed/dequeued；改为将该失败伪报完成核同一脚本。Planner 核实退出待答及索引重跑仍有 controller 消费者，队首退避不可随直接探测删。
+
+- 12:11｜settle2 把已出队 followUp 伪报 completed，命中原生队列结算断言（1）；scenario2 去 overlay 定向 race 五组双实例全过（0）。保留上列 5 个 overlay 源和映射，仅在私有目录。迁移映射：TestPiParity 的 NewSend→创建/原生一次，Stream→增量与重放，Workers→子转录，Dialogs→两次待答/移除，Queues→原生插话/跟进出队结算，Abort→中止及暂停，Compact→压缩始末，Fork→前缀/父身份，Commands→无写，Model→选择版本，Speed→实际设置，Reopen→冷读与复用，Idle→退订及回收，Failure→失败终态，History→分页；均为 TestPiControllerScenarios 同名 first/secondary，复用同脚本、独立观察者、原生记录和断言，另核回执及 writer 次数。不再需两路相对差异及 27 行展示清单。准备退役比较器、清单、测试注入。
+
+- 12:13｜4.3 完成，e8df2c5 / f5958fec610ec6b454c6a30701f18cbe12902087 后删除差分与 TSV、referenceCreate 和直连选路，重用夹具改为 piScenario*；父别名仍由 verifyForkEntry 严格核对，历史等待核原生游标，重叠对话保留两种顺序。retire 定向 go test -race -v -count=1 ./internal/daemon（15 场景、首实例、对话、速度、分叉、恢复等 12 顶层）0；git diff --check 通过，差分余额 0。累计约 3:55、8 批、完整仍 5 轮，未再跑全量。4.4 准备按 actor/选路/回收与测试边界隔离删除；保留队列退避、Pi 退出暂存与索引后重跑。
+
+- 12:14｜4.4 起点 5a53bec / 291616664f13f7f33c15e768cfe61b617c6fa914，main 仍 4e667dd，除记录外干净，累计 3:56，未新增失败、批次或轮次。先在同一 4.3 提交以 life-before 定向 race 锁退出/关闭、旧代次、队列、索引、工具、插件、会话大帧与场景；再移除直连，按原断言迁移手造 client 测试。
+
+- 12:16｜life-before 除 TestPluginSessionSecondaryPiWire（见其他问题，基线复现）均通过。批 9 以 5a53bec 为同一前置并行按文件切开，接口统一为原 controller 分支、移除 client/logicalOnly/usesController 和原始 apply，保留 route writer/epoch、队首 retry 和持有时重跑；只做范围内静态检查，收齐后主会话统一编译和隔离定向 race，禁止并行重型验证。
+
+- 12:27｜批 9 已收齐：8 处路径均因 cwd 已是工作树而白名单又重复前缀被拒，核 git diff --stat 仅 TASK 8 行，无生产/测试改动。已查清调度配置错误，批 10 同一授权文件改以任务 cwd 相对路径，明确仅静态核验，绝不绕开写入保护。累计 4:09。
+
+- 12:57｜批 10（5ea8c869）收齐，7 个 deep 已完成、dispatch normal 因模型不可用未执行（无写入），主会话接管 dispatch、旧标志和整合。cut-compile1 仅 forceClosePi 死分支及 notify_test 旧 uiRequest 编译错误，删除死分支、改用真实假 Pi 通知和有序标记，cut-compile2 通过。life-after 103 顶层定向 race 通过；more-life 39 通过，唯已知 TestPluginSessionSecondaryPiWire:188。复盘：实得上下文暂不可用，预期拒发不改变分支｜排除本阶段引入，4e667dd 同签名 6/20｜是否移除另一路后恶化｜同命令 plugin-cut-current-{plain,race} 分别失败 0/20、7/20 与 5a53bec 一致，不动基线，未放宽门槛，保留全量观察。累计约 4:39、完整仍 5 轮；批 11 只读检查测试、生命周期、边界切点。
+
+- 13:09｜批 11 b9f83807 已收齐。生命周期/送达静态审查无新缺陷；4.5 采用确切类型装配存储能力，避免嵌入包装器越权，保留离线读取与身份验证。测试复审 F1–F6 尚未关闭，先存 4.4 整合集成点。复盘：103+39 绿不能证明 ① 单独压缩是否隔离旧记录 ② 真实超帧警告是否穿过适配器 ③ 空/损坏的同次进度后新鲜无名报告是否能恢复 ④ 冷开回复中的删除权 ⑤ 排队收据的路由归属 ⑥ 新 writer 打开后旧查询回投｜排除只靠旧直连测试或预置 start、合成提示、nil writer 就能证明｜按上述独立入口补对照/行为红，保护同次明确来源与拒绝重用，失效证据不能放行。计 4:51，5 轮。
+
+- 13:24｜4.4 c9c5e41 / 25a1ed828c3e2a27ebf391526eb03207cb1bc7ff 后批 12 d7079f53 已收齐。F1 独立 compaction_start/end 红（旧 recorded 仍可见、读未作废），由标准 StateUpdated 作废至验证；F2 超帧和旧统计回投先红（序号未变、未有回包标记），真实 272 MiB 超帧恢复，编号回复及后续读取/补丁作屏障；F3 同次调用缺项/坏 partial 后新鲜报告原正例在 controller 和 Pi 适配器均红；额外 aborted、wrongID、missing、untrusted-name、background、nullName/Flag 等负例先红。仅保留明确同次调用名，旧许可立刻撤销，恢复须新的报告、当前匹配行与代次，保持拒绝歧义。F4–6 独立 overlay coldReply（仅改回复删除权）、queuedOwner（仅 followUp 终态路由）、catalogLate（仅拒 nil writer）；c9c5e41 git archive 旧测试均漏检，新测试均实红，去覆盖后 review-recheck 隔离 go test -race -count=1（daemon、backend/pi 76 个顶层，包括首/次各 15、退出重开、账本状态、帧与子转录）0。未删原生历史/备份或改投递账本。保留 piExiting（仅优雅退出时有界暂存，回复后才执行；强停由 writer 清理栅栏隔离）、indexReading（单项异步，代次失效重查、重放重做准入），手驱 FIFO、慢退出/慢索引、旧代次、忙时保留和退订/空闲释放覆盖。累计约 5:06，完整仍 5 轮。
+
+- 13:43｜4.5 / 1a5a66e，store-before 定向 race 其余绿，TestFilePreviewDeferred 六项均 :161 未投回，TestIndexedTitleChangeDoesNotProbeLiveHandles :70 未 reconcile。归因为本次测试回归：只绑 logicalID 未绑可读成员，membership 分支被误清空；原 discoveryChanged 只给 !usesController 的直连查别名，不能复活。按真实 catalog 成员、排队后实际失效和控制组重建，保留退订、断开、代次、目录、成员和背压 6 条；两类刷新都须每人恰一次通知、不得查 controller 别名，以真适配器探针作正控。批 13 5882edd0 收齐，3 个执行完成，1 个在授权范围内完成但缺 driver.go 集成，另 1 个只读协议调查。主会话在 backends.go 单点绑定确切原生实例，接上 driver.go 的 session.SingleLink。store-build daemon/... race 编译 0；store-after 同一筛选（daemon、backend/pi、backend/codex、archtest 所有权/预览/删除/变更/发现等 73 顶层）0。保留离线、指纹、单链接和授权顺序。main 与远端仍 4e667dd，累计约 5:25，5 轮。
+
+- 13:45｜69adf61 / a68e786176d02ace46de1abe0c64add6003b6dc1 后协议清理：shutting_down 唯一来源是已删除的 direct 启动等待；模型 baseUrl 原为可选私有字段，控制器在展示前清空，移除解码槽、无效清空和 Web 两个声明，TUI/示例未使用。无新增请求要求、线上有效输出和握手不变，仍 RPC v3；同步双语协议、手册与 CHANGELOG。wire-before 中 Pi 测试局部 err 声明冲突已改；wire-red 仅 plugin_session_test.go:121 的原始输入再编码泄露哨兵，wire-after 同命令 go test -race -count=1 7 顶层绿，wire-docs 0。未撤销仍有有效来源的阶段、对话、错误、历史和投递证明。根包非测试仅 backends.go 组装导入具体包、仅 SessionAgentDir 为目录规范化，不含 RPC client。按起点同口径 handle 68→48，routeState 53→49，直属非测试 Go 19739→17583。待终审与门槛，累计约 5:27、完整 5。
+
+- 13:46｜4.5 phase-4/controller e535e1f / d89c0b4a6b05ab9cd53008e3d8a7ae08af4945f8，main 4e667dd，仅此记录未提交。差分余额 0，未新增失败、完整仍 5，约 5:28。下一步批 14 独立只读终审，主会话隔离 MOGU_CPUS=6 make test-race PKG=./internal/daemon 锁整包与集成；未发布。
+
+- 13:47｜daemon-integration 退出 2，仅 TestHandoffStatusWhileIdle:15 失败 1 次。实测初始空队列 blocked，期望无状态、无意图｜排除真实送达阻塞：测试只有手造逻辑 ID；route_state.go:79 从 usesController() && !ownerAvailable() 变为统一校验，夹具不再表示可用 owner｜本阶段迁移遗漏，原测试期望的是可用 owner 的待查展示｜显式指定可用，保留空、待查、暂停、等待及投递阻断断言并加不可用对照，定向 race。未触及账本。
+
+- 13:50｜idle-check 27 顶层通过。核完整差分后发现仅旧直连使用的适配器入口残留。tail-before 定向 race（daemon、backend/pi、backend/pirpc，草稿/退出/身份/分支/子转录/场景等 71 顶层）0。去掉无调用的直接 writer 门面，原生读取仍是 liveBinding.ReadLiveHistory→readOwnedBranch 和 ReadHistory；录制仍由 liveBinding.ReadRecording 核对身份；关闭仍在 closeWriter 用原生键 FenceDraft，旧 HasConversation 仅在原直连退场清空文件时判断，控制器只允许经 DiscardEmptyDraft/checkDraft/draftHistory 验证文件、身份和各分支后清理，非删除历史或账本功能。TestFreshPiCreationResume 保留真实假进程重开、私有租约、原 inode 和原内容检查，用 runtime.Start 与实际状态验证替代孤立启动包装。
+
+- 13:51｜tail-after 同 71 项通过，gofmt、git diff --check 通过；仅直连使用的 SessionFile 启动、退出、ReadOwnedBranch 大写入口、RecordingReader 工厂和命令谓词已去掉，StartFresh/原生读取与选中 inode 检查仍存。累计 5:33，完整 5 轮，无新增失败。待收批 14 固定 e535e1f 的独立复审，主会话核后续测试及适配器差分。
+
+- 13:57｜4.5 phase-4/controller 467c0fe / aa42d89de15b7970189b8d93746dee2778f4101e，main 4e667dd，除本次记录外干净，git diff --check 0。批 14 4f6384de 4 个只读终审已收齐，固定 e535e1f 的 11 条静态线索中 idle 夹具、RecordingReader 孤立入口已在 467c0fe 解决。其余 9 条待实证：fs.files 草稿与归档准入 2、子转录 null 及连续缺帧 2、独立压缩证明失效与恢复 2、旧目录回投可能覆盖新发送和停机漏回 2、Compact 正文/ID 防线 1。先复现实证、按边界拦陈旧回调；不改投递记账语义、不重发，不以假设当结论。累计 5:39、14 批、完整 5 轮；未发布或合并。
+
+- 14:06｜批 15 运行时人工中断，工具显示 cancelled，无完整结果。复核 phase-4/controller 467c0fe / aa42d89de15b7970189b8d93746dee2778f4101e，未提交 5 个 go 修改、2 个新增、TASK 记录。interrupted15 隔离定向 race 退出 1：两项 fs.files 现绿（待旧代码反证）；child_transcript_test.go:241/429/430 连续缺项拒绝恢复与显式 null 授权实红；route_catalog_lifecycle_test.go:122 旧回投误判新投递失败及 :167 两个未回包实红；plugin_context_test.go:431 初始条件未成立，不能算复现，先修夹具。对未完成的 3 组缩小范围继续，批 16 不覆盖已做修改。累计约 5:48，完整仍 5 轮，无新门槛。
+
+- 14:16｜批 16 934225dc 收齐，范围内完成：先修压缩夹具再红（plugin_context_test.go:446 静置未恢复、:459 旧叶证明恢复旧统计），两端换代、完成后单读者合并验证，不改结算。子转录在 :241/417/433/434 复现连续缺项、null/错误等；只保留已确认的同次名，显式空字段不授予。目录回调 :122/167 红后以 writer+epoch 隔离复用指针，actor 离开时外部请求仅回一次关闭错误。fs15red 用 467c0fe 的 logical_alias.go 覆盖，草稿创建人、隐藏、未应用选择、换归属均红；保留请求处活草稿身份验证。compact15 改已结算助手文字，旧断言漏过，新断言首/次均红。去覆盖后 inc16 隔离 go test -race -count=1（daemon、backend/pi 相关 120 顶层）0；gofmt、git diff --check 0。11 项复审核查均完成，不触及账本。首实例与其他实例共用 Controller，根包仅 backends.go 导入具体后端，无 RPC 客户端；handle 68→48，routeState 53→49，根包非测试 19739→17603。main 本地、跟踪和远端 4e667dd，远端 review/phase-4 不存在。约 5:58，16 批、完整 5 轮。
+- 6 小时复盘点（门槛前提前核对）：预期场景、权限、代次和送达保护均有反证与定向回验，未以 4.2 第五轮替代最终验收｜已排除双 controller 自比、遗漏成员、旧回投和假的压缩稳定证据，原基线不稳仍有记录且未豁免｜剩余风险是全量调度、浏览器及交叉包回归｜先快进发布复核，单英文候选与未折叠头同树，MOGU_CPUS=6 make verify，E2E 固定 2；第 6 轮外层日志 /tmp/mogu-phase4-cont.9RvVNHtA/final6.{log,exit}，完整内层五项另存，结果后补。不合并或推送 main。
+
+- 14:26｜完整 6（约 6:08）：已发布 88bcd331fdae72f4e26caa151184eb2a4e468d04，英文候选 phase-4/candidate-6 6e740adf79e3f7c18fd0dabe734c13bda8c96241，均 848293d934b88523970f5068d715aa664323c5ec，main 4e667dd。final6 退出 2，/tmp/mogu-verify-jzwrhxy4，docs、web、test、test-race 0，e2e 1；唯一 journey.spec.mjs:167 点击 JOURNEY_HELLO fork 被 transcript-column 拦截，非首轮改名失败。MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/journey.spec.mjs 双侧各五次，journey6-base{1..5} 0/5，journey6-current{1..5} 2/5（1、4 同行同因），按回归处理。
+- 复盘（批 17 16102766 已收）：事件发生在发出 fork 前，按钮存在但悬浮区不接收点击；UserMessage.vue 依赖 hover，TranscriptView.vue 仅用户手势停止跟随，自动移入不能保证停留；ANSWER 可先于结算。尚不能仅凭日志证明是哪次渲染移动。先让脚本实际向上滚动并观察已脱离跟随，保留原鼠标动作、分叉与草稿全断言；不改产品和超时。
+
+- 14:27｜forkfix-current{1..5} 按上条单并发实跑 5/5 通过；保留真实 hover、click，新增实际向上滚动与 latest 可见的前置验证。远端 main 未变，review 88bcd33。下一轮 7，MOGU_CPUS=6 make verify（E2E 2），final7.{log,exit}。
+
+- 14:41｜最新授权：保留已有历史并小范围优化时序，不改验收；取 PR #1 最新内容，在阶段分支独立合入，含固定/折叠、草稿预览、插件、TUI、Web、示例等，集成归因后统一验收，机器允许用 MOGU_CPUS=8 make verify（E2E 2）。不合并或推送 main，不关闭 PR，不删引用、工作树和证据，不强推、不部署、不启动阶段 5。
+- 完整 7：累计前七轮完整用时 42:21，阶段自 08:18 至今约 6:23。review 66fed3f7d38ab9c8ca91fece8d5c6e3dd920a104，候选 phase-4/candidate-7 ce9598902a814f4a58f745ce7c434e7bac472e09，树 cded915a196ee7fe709788d406e9718dd29c7485。final7 退出 2，/tmp/mogu-verify-9xnb13ba，docs/web/test/test-race 0，e2e 1，journey 已过，唯一 mobile-composer.spec.mjs:178 等待点击时 Stop 脱离 DOM。mobile7-{base,current}{1..5} 同前单文件单并发各 0/5 失败。补充起点 mobile7pair-base 首次冲突 Vite 项目锁（未计）、另一路通过；独立起点副本在两核上并行 dual/triple/quad 2/3/4 全过。直接测试本阶段改动的首 Pi 运行、steer 与停止，按回归，不豁免。
+- 复盘（批 18 a22deb68 已收）：/tmp/mogu-e2e.ZQAlbd/wire.jsonl:99–162 真实 slow0 后 steer 在 slow1 前收到 queued，随后 slow39、SLOW_DONE、agent_settled，无 abort。排除引导卡到结算，未证明生产耗时问题；假后端 40×0.1 秒先于手机布局检查结束。/fixture-hold 和 /controller-hold 无文字增量且引导会发 queue_update。不改普通流，用显式中止驱动相同流式交互，检查真实增量、引导、abort、结算。PR #1 为 open，远端 main 4e667dd、review 66fed3f、refs/pull/1/head 与 fetch 均 61565d2e9ba72671c603ccf02ab54905410c8f53；无快照外改动，工作树干净。
+
+- 14:53｜mobile-red 在新增测试命令尚无实现时 :117 确认 next≠steer；修复后 mobile-stream、mobile-stream2 开启截图各 6/6，/tmp/mogu-e2e.n6Pe2e 及 /tmp/mogu-e2e.uf4VIB 的 wire.jsonl 均 slow0→steer/queued→slow39→abort→aborted 结算，无 SLOW_DONE。stream-layout 三个同类定向均通过。仅五处在流中做布局检查且明确点停的用例改用 /mogu-stream-until-abort，保留普通 /mogu-slow 自然完成、完成标志与 SLOW_DONE 反证。批 19 35ff6dc5 两侧独立静态审查已收，未见 Controller 接口冲突；合入后核验 UI、冷读、摘要更新和旧结果。
+
+- 15:02｜浏览器调整 1d035e5a36085615f2426ff67723576deb1f95c4，树 95d5805a310777eeb5d7d379bc96d0a8cb410dc7；复查 open、main/review/PR head 三引用及干净树后，独立 --no-ff 1f0357ad1746577e67430f03ea201200294558c7，树 a9dbec5919ddcaf1df1903234e5407a69e100ec2，第二父 61565d2（原四条提交全部保留）。59 个 PR 文件中 52 个合入时内容相同，另 7 个仅叠加阶段 4 的 CHANGELOG、双语协议/指南、Go/Web 字段删除。无冲突。批 20 1211b7a3 已收，未留活动写入。TUI 先红：左右栏宽屏 F7 焦点截短摘要、重订阅误显空占位；Web 订阅失败、重开、断连三项红。最小修正后 TUI 相关 race 通过，Web summary 19/19。保留草稿、有效空结果、Esc、独立折叠与隐藏语义。
+- PR 原始 CI（pr-ci-public）：61565d2 上 50638404997 的 156252770648 和 50638406891 的 156252775891 均 Build and test in an isolated sandbox 失败；对应 156252770970、156252776151 均 Browser e2e 失败；两组 docs 成功。均早于本地整合且未含阶段 4，不是合入产生的失败。四项公开日志均 HTTP 403，公开注释仅退出 1，未读个人凭据，无法定位用例、区分 PR 自身与主线不稳；不认定基线，不作豁免。如需精确归因需由维护者提供脱敏日志。
+- /tmp/mogu-phase4-cont.9RvVNHtA：61565d2 原始 archive 定向 pr1-plain/pr1-race 各 116 项顶层通过、pr1-browser 单并发截图 summary 3/3；整合后 prfocus 118 项 race 通过（摘要、工具和插件上下文、标题、历史、订阅等；archtest 无匹配，留完整轮）；prsummary 单并发截图 summary 3/3、mobile-composer 6/6。pr-cold 仅外置 Go overlay 验证真实示例元数据、假 Pi 写入计划→重启→冷开→读出三行→退订拒读，writer journal 不增，race 0。未重定 Worker 活动语义（展示最近工具快照，不作为运行权限），未增加键盘命令或跨 daemon 的未发送草稿持久化。复核时仍可关注历史 running 快照、切换 daemon 后未发送草稿面板偏好。
+- 统一门槛 8 前：阶段约 6:44，前七轮共 42:21。对 main 4e667dd 累计 diff 核对、程序集入口仅 internal/daemon/backends.go，handle 68→48、routeState 53→49、根包非测试 19739→17603。统一验收 MOGU_CPUS=8 make verify（E2E 2），外层 final8.log/.exit，保留脚本输出的五项日志和退出码；最终头、同树候选和结果单独交接，避免回写后改变验收树。只供复核，不等于合并授权。
+
+- 15:04｜维护者追加 PR #2，沿用阶段分支独立合入、同树统一验收，不操作 main 或关闭 PR。PR #1 修正 48c5166a47f19f38c51bc800eb8fa6f24e3a31f1 / 39e94427be855c9e2516a04d46a3b1ae1358d460，pr-beforegate 文档、Web 类型和架构 race 均通过。PR #2 open，远端与 fetch 均 aa868a1b6be85bc8365e589d2ac21a08c92f506c，父 main 4e667dd。清洁点 --no-ff 052121fac72b030b05815453435e3d1670d70362 / 159c8744696b9479738779c531a27c0b85f156ee，自动合并 model、tab、view 无冲突，第一父增量与原 PR stable patch-id 同为 14e5cb982bf845974c01ea9dd1baf9704c095855。仅 7 个 TUI 文件，逐标签保存当前草稿可视内容、重用换行测量、仅缓存最近一次原生队列预览，未改发送/撤回或路由。pr2-tui 定向 race 188 项通过，含长草稿分配、光标、滚动、替换，队列内容/按键/布局/主题变动，切换、宽屏 F7、摘要和订阅；pr2-ci-public 取证时 docs 已过，其余在跑。第八轮统一覆盖两项 PR 和阶段 4。
+
+- 15:09｜完整 8：远端 review/phase-4 快进到 1bfd7be4a6b3ed3584459cd7db9e9256b17d4bd8，phase-4/candidate-8 2cc3dd78fea7465c35426f73786bffc4be777d83，树 78a082864c3d5a90809febbd5c89877c6b6ef874，唯一父 main 4e667dd。GOMAXPROCS=8 MOGU_CPUS=8 make verify，final8 退出 2，/tmp/mogu-verify-xk56o_w1（文档、Web、Go 全量及 race 0，E2E 1；260.6s，累计完整 46:42，阶段约 6:51）。唯一失败 codex-live.spec.mjs:94，long output 第一次等 progress 1099 可见超时 10000ms，同签名完整第 1、2、8 轮。复盘：发生在 steer、重载和 Stop 之前；原始 4e667dd 四独立副本共享两核 4/4 同签名（见其他问题），该测试和假 Codex 未改，不能据此推断唯一根因；按规定在 4e667dd 和此次同树上分别单文件单并发各 5 轮，区分独立可复现回归和并发争用。不调超时、断言和测试并发，不原样再跑门槛。
+
+- 15:13｜第 8 轮复盘结束：浏览器共 112 项，111 过、1 败、0 跳过；Web 单测 1048/1048。下方“其他问题”记录阶段起点同断言证据及两侧五轮。本轮唯一失败符合固定区的基线不稳定例外；这是带例外的验收，不是 make verify 退出 0。未用第 5 轮代替最终验收，不重复跑到偶然全绿。8 轮累计 2801.6 秒，阶段约 6:55。PR #2 的两组独立 CI 50640875511、50640849396 截至复核时 docs 成功、Web 的 Browser e2e 失败，Go 仍在跑，Web job 日志公开接口 403（pr2-public-status）；不能推断与本次本地用例同因。
+- 交接：请独立编排复核 origin/review/phase-4 的 1bfd7be 与本地单条英文 phase-4/candidate-8 的 2cc3dd7（完整哈希及同树值见上）。本地 phase-4/controller 在验收树后只追加本轮 TASK 工作区记录，单独留存，不改已发布和实测的文件树。复核时仍要确认 main 未移动。包括 PR #1、#2 的独立合入与修正；不单独合并或关闭 PR。未合入 main，未开启阶段 5；复核与实际合并授权分开。
+
+- 15:39 UTC｜后续授权覆盖上次交接的 PR 限制：维护者确认按给定版本直接普通合入 GitHub main，不做合并前验证；随后将 main 合入阶段分支并在阶段分支验证，交编排者复核。仅针对 PR #1 和 #2 的主线合并，不授权把阶段 4 合入 main。PR #1 head 6034099b778cac4d2ddf2899dcc1681f5d571c90（新增 Worker 摘要排版和通知悬停复制），GitHub merge 875931b9c65a01d22a711c21895aab9b3122326b；PR #2 head aa868a1b6be85bc8365e589d2ac21a08c92f506c，merge 322117e3ad4ab4752e14daba6dced57cc7b9a74e。逐一按 head SHA 合并；本地 main 快进，父链与远端核对一致。
+- phase-4/controller 由 faf30d3 合入新 main 322117e，合并提交 1c407283c6c72fe3bdba14feb495ac7cd981e085 / d03dcda8da55b0a6bcd98c70c098e665aa16238b。无冲突，第一父增量与 61565d2..6034099 的 stable patch-id 同为 123faae564bdcbb7dd04fac96f8f0d79e881c43c，17 文件；保留本阶段宽屏焦点与空占位修正。/tmp/mogu-phase4-cont.9RvVNHtA/main9-focus（Go race 定向 77 顶层）、main9-summary（浏览器单文件并发 1 截图 3/3）均退出 0，含长草稿、队列、摘要行宽和计时、通知位置/悬停、Worker 示例。未做额外测试或 TASK 精简。旧候选 8 不适用新主线。接下来第 9 轮在新 main 上折叠为一个英文候选，等树 GOMAXPROCS=8 MOGU_CPUS=8 make verify，浏览器 2，final9.{log,exit}，既往 8 轮 2801.6s 不清零。
+
+- 15:44 UTC｜当前交接以本条为准。第 9 轮新主线上的五项完整门槛全部通过，无例外。远端未折叠 origin/review/phase-4 = 850920866c527aa578c04dddc96abd4a83ff41f2；本地单英文 phase-4/candidate-9 = d95cba960b2f6f412f97d8ef61f106a64dd40879，唯一父 322117e3ad4ab4752e14daba6dced57cc7b9a74e，与本地、跟踪和远端 main 一致。复核头及候选 tree 均 d3100e24d008346c19c7c975b84a12d5fa218d7a；等树 GOMAXPROCS=8 MOGU_CPUS=8 make verify 0，252.1s，/tmp/mogu-phase4-cont.9RvVNHtA/final9.{log,exit}，/tmp/mogu-verify-afmxtz_b/{docs,web,test,test-race,e2e}.{log,exit} 全部 0，Web 1048/1048，E2E 112/112、0 跳过，含此前 codex-live:94。累计 9 轮 3053.7s。两 PR 已确认 MERGED，阶段 4 未合入 main，未启动阶段 5。本地验收后仅追加本条记录。请编排者独立复核 8509208 和 d95cba9，后续合入阶段 4 需维护者另行授权。
+
+- 16:02 UTC｜按维护者本轮授权，仅继续阶段 4 阻断项 F1。1306f63 上用公开 session.new 令首 Pi 在首条 get_state 后退出 7，未返回原生身份。createRoute 的新建准入键为空；启动失败且关闭仍报错，releaseRouteInstance 将空键 Session 和所属实例保留在 routeCleanup。blockedRouteWriter 原先跨实例比较两个空键相等，导致独立 Pi 和 Codex 也遭 cleanup_pending。仅修改 internal/daemon/route_writer.go：跨实例相同对象要求非空 ID 且完整原生键一致；同实例任一身份未知仍拦截。不删清理记录、不提前释放或重试、不改账本。
+- 证据 /tmp/mogu-phase4-cont.9RvVNHtA/ 下各同名 .log/.exit：controller_pi_wire_test.go 的 TestPiStartupCleanupIsolation 修复前 f1-red 两实例均失败（另有夹具将预期关闭错误报错），改为显式验证关闭错误后 f1-red2 仅余两个错误拒绝；f1-green、补强后 f1-proof 通过。最终用例在原文件等哈希 overlay f1-original 仍于 :73 双拒绝。修后首 Pi 仅一次 get_state，首操作保持 create_unknown，同实例新请求仍 cleanup_pending，关闭仍返回错误；独立 Pi 与 Codex 各一次创建、一次发送并完成。pi_exit_test.go 的 TestKnownWriterCleanupIsolation 覆盖同键跨实例保护、同实例未知请求及不同命名空间；仅按实例保护的临时错误实现 f1-inject-prior 通过 5 个旧测试，f1-inject-control 在 :208 检出同键放行。隔离沙箱 f1-race（daemon、execution，-race -count=1）127 个顶层用例通过，含清理、创建、恢复、投递、删除、分叉、多实例、未确认释放与 15 个双 Pi 场景。main 仍为 322117e；保留既有 9 轮记录，候选 9 不再作为待合入版本。
+
+<!-- phase4 -->
+
+## 归档｜阶段 3 续作（2026-12-19，UTC）
 
 **已获准阶段 3 至最终候选验收**：保留并提交原交接，更新本工作区，核实远端、整合 main、实现、隔离反证与定向验证、阶段提交、快进发布未折叠 review/phase-3、生成英文单提交候选、完整验收。持续按证据改进，遇复盘点不停、不清零；保护项或无法中立表达时先问。**不含合并或推送 main、阶段 4/5 实施、删除分支或部署。** 下方旧交接的待授权、停点、引用为当时快照；最新决定、任务拆分和验收要求继续有效。
 
@@ -229,11 +379,11 @@
 | --- | --- | --- | --- |
 | 1 | 已合并 | phase-1/data | 57f8ee2（含阶段 0，原 44955bd） |
 | 2 | 已合并 | phase-2/protocol | 3d62a0b |
-| 3 | 功能差异清零，已定向回验；最终门槛与引用见上方续作记录，未获准合并 | phase-3/parity | — |
-| 4 | 未开始 | phase-4/controller | — |
+| 3 | 已合并，八轮、最终五项通过 | phase-3/parity | 4e667dd |
+| 4 | 进行中，最新记录见工作区顶部 | phase-4/controller | — |
 | 5 | 未开始 | phase-5/boundaries | — |
 
-## 当前阶段与停点
+## 阶段 3 原停点（历史）
 
 - 交接快照：3.1 为 `f1eb661`；HEAD 与 `origin/review/phase-3` 同为 `4b3f92b3a7f369d683ee42355669b9addaa70f2b`，tree `fd3d5aa77d8d4627d0ada705edb99b1cf81f5d82`。最后提交修正 `TestCodexToPiSystemSettingsWire` 过早采样，普通和竞态定向各 20/20，不是全量通过。此前诊断、修测试、发布授权均已用完。
 - `main` / `origin/main` 已到 `771b1305ba707b78dfe9789aaeac0ac60a0cee18`，未并入。独立 Web 修正 `b926123`（窗口跟随、阅读位置与过期回调）、`771b130`（中断失败用例遗留的挂起轮次）在 Web 分支 codex-live 30/30、浏览器 109/109；不证明整合结果，原额外连接 3 对 2 仍原因不明，未豁免。
@@ -265,6 +415,26 @@
 - **获准恢复后的第一步**：先复盘前三轮，分别核对 Go 身份采样、Web 跟随、残留会话污染与首例额外连接的证据和未决点。再按 **3.I** 复核、整合和定向验证，不能把下一轮 `make verify` 当成起手诊断。
 
 ## 其他问题
+
+### 阶段 4 整合验收（第 8 轮）
+
+- codex-live.spec.mjs:94 long output 在 progress 1099 超时，原始 /tmp/mogu-verify-xk56o_w1/e2e.log:450–466。复核 /tmp/mogu-phase4.udlCZkJ0/base*-cxfour.log，未改起点四个独立副本共享两核时 4/4 在 :94 同样超时。第 8 轮后 `MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/codex-live.spec.mjs`，4e667dd 与 1bfd7be（仅 TASK 工作区追加）交替独立沙箱各 5 次，均 0/5 失败，合计 30/30 子例通过。/tmp/mogu-phase4-cont.9RvVNHtA/cx8-{base,current}{1..5}.{log,exit}。判为基线不稳定，未证明唯一根因，未改该用例、负载或超时。第 6、7 轮的 journey、mobile-composer 和两项 PR 的整合用例本轮通过。
+
+### 阶段 4 退役前定向检查
+
+- 12:14–12:16｜life-before（5a53bec）唯 TestPluginSessionSecondaryPiWire:188，/reject-steer 后期望原记录，实得 Session context unavailable. Retry /context. 私有续作目录 PluginSessionSecondaryPiWire.{base,before}-{plain,race}.{log,exit}，分别 git archive 4e667dd 与 5a53bec，沙箱 go test -v [-race] -count=20 -run '^TestPluginSessionSecondaryPiWire$' ./internal/daemon，普通均 0/20 失败，race 6/20、7/20 失败，同断言；基线不稳定，非移除直连引入，保留用例和断言、不修不豁免。完整仍 5 轮。
+
+### 阶段 4 切换验收
+
+- 第 3 轮 runtime.TestCloseReclaimsDescendants 在 -race 运行时返回进程身份未确认（非数据竞态报告）。round3-{base,current3}-TestCloseReclaimsDescendants-{normal,race}.log：按同一命令仅包改为 ./internal/daemon/runtime，基线普通 2/20 失败，同一 process_linux_test.go:115 同错；基线 race 及 88f924e 两种各 0/20；补充独立复现见 batch7.json。未修改后代回收及身份检查。
+
+第 1 轮的三项基线不稳定，均在第 1 轮后隔离单跑无失败；不据此声称完整命令通过。未改单例断言、超时或相应 Codex 逻辑。对照档案均来自 4e667dd（base）和 ad254a9（current），证据根与命令前缀见本页顶部。
+
+- TestCodexBurstBeforeReceipt/steer_and_interrupt 普通：两侧普通及 race 各 0/20。未改起点另用 4 个独立沙箱并发，GOMAXPROCS=4 taskset -c 0，单子例 -test.count=10：同一行 :297 读帧头 EOF 2/40，另有 1 次读 payload EOF 和 1 次 :301 reset。怀疑无节流突发时订阅队列饱和，未确定具体取消分支。
+- TestCodexCompactHandoffTarget 竞态：两侧普通及 race 各 0/20。未改起点另用 5 个独立沙箱共享 CPU 的 -race 测试二进制，复现批 2/325 同一 :89 session.close: busy: writer busy；可能是 compact 完成与稍后的异步事件处理竞争。以上两项复现命令、退出码、Worker 原始报告见 batch6.json；只读调查临时副本/单独压测原始日志已按约清理。
+- codex-live.spec.mjs 的 long output 等不到 progress 1099：两侧各 0/5；补查同预算争用，首次同目录第二个 Vite 因锁未构建（非用例失败），改为独立副本，2/3 个副本同时运行均无失败；4 个未改起点副本同时共享两核，各 MOGU_CPUS=2 MOGU_E2E_JOBS=1 MOGU_E2E_SHOTS=0 npm --prefix web run e2e -- e2e/codex-live.spec.mjs，4/4 复现相同超时（base*-cxfour.log）。仅证明起点在争用下同样能失败，不能判定唯一原因。
+
+### 阶段 3 历史记录
 
 - **第 6 轮，基线不稳定**：`TestMultiBackendIndexShutdownDuringObservation`。`/tmp/mogu-verify-5sz2ib5y/test-race.log:66–67`，第 55 行重新打开索引时报 `unsafe logical index path: require owned private directories and regular files, no links`，不是检测器的 data race 报告。`/tmp/mogu-3resume.gJ85wJr3/` 的 `r6-{current,origin}-{normal,race}.{cmd,log,exit}`：用新 Bash、Go 1.26.1、`tests/e2e-env.sh`，执行 `go test -v -count=20 ./internal/daemon -run '^TestMultiBackendIndexShutdownDuringObservation$'`，再加 `-race`。当前 ac0b318（仅工作区验收记录另有追加）两种各 0/20 失败、退出 0；阶段起点 `4da8ae01bb78267855c9efd4552827e623c92303`（r5-base-export，r5-b3 私有副本）两种各 1/20 失败、退出 1，均为同一行、同一错误。测试、私有根夹具、`catalog/{store,files}.go` 及 Go 依赖未改。按固定区仅该例满足基线例外，不代表整轮 race 命令为绿；原因未查定，不改安全检查、账本或停机路径。
 

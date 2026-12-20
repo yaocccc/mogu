@@ -276,6 +276,7 @@ func TestAuthAndDispatch(t *testing.T) {
 	w.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: "missing"})
 }
 func TestStreamSharedSnapshotAndDialog(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_ACK", "gated")
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil) // handshake and registration complete before creation
@@ -285,7 +286,9 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	require.That(t, hasEvent(a.events, proto.EventSessionsLive) && hasEvent(b.events, proto.EventSessionsLive),
 		"open handles not broadcast to unfiltered connections")
 	a.events, b.events = nil, nil
-	a.waitPiTurn(a.turn(i, "fixture"))
+	accepted := a.turn(i, "fixture")
+	f.control(t, i, `{"type":"fixture_release_stream"}`)
+	a.waitPiTurn(accepted)
 	for !hasEvent(a.events, proto.EventSessionsChanged) {
 		a.read()
 	}

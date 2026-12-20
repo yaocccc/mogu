@@ -13,14 +13,12 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // The published projection is immutable. Keep identity and generation fences
 // separate from the data: none of these identifiers are plugin fields.
 type sessionIdentity struct {
-	client                *rpc.Client
 	writer                *execution.Session
 	key                   driver.NativeKey
 	file, logical, source string
@@ -29,9 +27,9 @@ type sessionIdentity struct {
 
 type sessionStamp struct {
 	sessionIdentity
-	revision, rev uint64
-	partial       bool
-	recorded      *driver.ContextBreakdown
+	revision uint64
+	partial  bool
+	recorded *driver.ContextBreakdown
 }
 
 type sessionRead struct {
@@ -54,56 +52,37 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	}
 	switch h.phase {
 	case proto.PhaseCold:
-		if h.client != nil || r.writer != nil {
+		if r.writer != nil {
 			return sessionRead{}
 		}
 	case proto.PhaseLive:
-		if (h.client == nil) == (r.writer == nil) { // exactly one writer
+		if r.writer == nil {
 			return sessionRead{}
 		}
 	default:
 		return sessionRead{}
 	}
 	b := sessionStamp{
-		sessionIdentity: sessionIdentity{client: h.client, writer: r.writer, file: h.file, logical: h.logicalID,
+		sessionIdentity: sessionIdentity{writer: r.writer, file: h.file, logical: h.logicalID,
 			source: h.source, window: h.subs[p]},
-		revision: s.Revision, rev: h.rev,
+		revision: s.Revision,
 	}
 	// Bounded streams may omit entire updates or carry placeholder arguments.
-	b.partial = r.stream.turn != "" || r.reading
-	if h.usesController() {
-		b.partial = b.partial || h.piRoutePending != 0 || len(s.Items) > r.stableN
-		b.key = h.coldMember.Key
-		if b.key.ID == "" || b.key.ID != m.NativeID {
-			return sessionRead{}
-		}
-		// Pi's agent_start and its prompt receipt can arrive in either
-		// order, both before any display change. Fence publication, not the
-		// private prefix needed for the next verified history append.
-		if b.key.Kind == "pi" && r.writer != nil {
-			b.partial = b.partial || r.unkeyedStarted || len(r.turns[""]) > 0 ||
-				r.sending != nil && r.sending.op.State == "send_attempting" ||
-				r.acceptedDebt != nil && r.acceptedDebt.receipt.Disposition != driver.Handled
-		}
-		if !b.partial && len(s.Items) == r.stableN && h.client == nil && h.wholePiRoute(b.key) {
-			b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
-		}
-	} else { // Direct file handles belong to Pi, including cold previews.
-		if m.File != h.file || h.file == "" {
-			return sessionRead{}
-		}
-		// Even a current get_entries can precede the end of a run or compaction.
-		b.partial = h.piHistoryGap || h.runActive()
-		b.key = driver.NativeKey{Kind: "pi", ID: m.NativeID}
-		// Only use the native branch held by this file owner. A refresh can
-		// replace declarations without changing the visible revision.
-		if m.NativeID != "" && h.state.File == h.file && h.creation == nil && r.writer == nil &&
-			!b.partial && !h.skipEntries {
-			b.recorded = h.state.RecordedContext()
-		}
-	}
-	if h.client != nil && b.key.Kind != "pi" {
+	b.partial = r.stream.turn != "" || r.reading || h.piRoutePending != 0 || len(s.Items) > r.stableN
+	b.key = h.coldMember.Key
+	if b.key.ID == "" || b.key.ID != m.NativeID {
 		return sessionRead{}
+	}
+	// Pi's agent_start and its prompt receipt can arrive in either
+	// order, both before any display change. Fence publication, not the
+	// private prefix needed for the next verified history append.
+	if b.key.Kind == "pi" && r.writer != nil {
+		b.partial = b.partial || r.unkeyedStarted || len(r.turns[""]) > 0 ||
+			r.sending != nil && r.sending.op.State == "send_attempting" ||
+			r.acceptedDebt != nil && r.acceptedDebt.receipt.Disposition != driver.Handled
+	}
+	if !b.partial && len(s.Items) == r.stableN && h.wholePiRoute(b.key) {
+		b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
 	}
 	if w := r.writer; w != nil && w.Source() != (driver.Source{Key: b.key, Epoch: epoch}) {
 		return sessionRead{}

@@ -95,6 +95,8 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // ---- a conversation with tool cards ----
   await sendSettled(page, 'JOURNEY_HELLO')
   assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard leaves after the first message')
+  // The last text can arrive before settlement. Rename requires an idle writer.
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   await send(page, '/name Journey source')
   await page.getByTestId('history-row').filter({ hasText: 'Journey source' }).waitFor({ timeout: 10000 })
   await send(page, '/mogu-big')
@@ -160,6 +162,12 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const entries = page.getByTestId('session-entry')
   const viewedTitle = () => page.locator('[data-testid="active-entry"][data-active="true"] [data-testid="active-title"]').innerText().catch(() => '')
   await input(page).fill('SOURCE_DRAFT')
+  // Scrolling implicitly for hover doesn't stop tail-following. Read back
+  // like a user so a late settlement can't move the actions out from under the pointer.
+  await transcript(page).hover()
+  const height = await transcript(page).evaluate(el => el.scrollHeight)
+  await page.mouse.wheel(0, -height)
+  await page.getByTestId('latest').waitFor()
   const hello = userMessage(page, 'JOURNEY_HELLO')
   await hello.hover()
   await hello.locator('[data-action="fork"]').click()

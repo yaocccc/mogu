@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -21,12 +21,13 @@ import (
 // exitFixture is a live handle whose mailbox the test drives by hand, so the
 // window between starting an exit and its completion is not a race.
 type exitFixture struct {
-	t *testing.T
-	h *handle
-	p *peer
+	t       *testing.T
+	h       *handle
+	p       *peer
+	running bool
 }
 
-func newExitFixture(t *testing.T) exitFixture {
+func newExitFixture(t *testing.T) *exitFixture {
 	t.Helper()
 	root := t.TempDir()
 	agent := filepath.Join(root, "agent")
@@ -38,41 +39,93 @@ func newExitFixture(t *testing.T) exitFixture {
 	s, err := New(Config{Token: "test", Cwd: root, AgentDir: agent, Pi: bin})
 	require.NoError(t, err)
 	t.Cleanup(func() { s.Close() })
-	file := filepath.Join(agent, "sessions", "project", "watched.jsonl")
-	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
-	h := newHandle(s, file, root)
-	h.client, h.selected, err = pirpc.Start(bin, root, agent, file, "", nil, nil)
-	require.NoError(t, err)
-	c := h.client
-	t.Cleanup(func() { c.Close() })
-	h.phase, h.routes.epoch = proto.PhaseLive, 1
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 128)}
+	rel := filepath.Join("project", "watched.jsonl")
+	file := filepath.Join(agent, "sessions", rel)
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+	h := newHandle(s, file, root)
+	f := &exitFixture{t: t, h: h, p: p}
+	t.Cleanup(func() {
+		if !f.running { // otherwise loop owns shutdown
+			select {
+			case <-h.done:
+			default:
+				close(h.done)
+			}
+			h.endRoutes()
+			h.ops.Wait()
+		}
+	})
+	i, _, ok := s.primaryPiInstance()
+	require.That(t, ok, "missing primary Pi")
+	w, err := h.routes.controller.Open(ctx, s.backends, i.ID, driver.OpenRequest{Epoch: 1, CWD: root, CreatePath: rel})
+	h.routes.writer, h.routes.writerInstance = w, i.ID
+	require.NoError(t, err)
+	row, m, err := s.fileMember(ctx, file, true)
+	require.NoError(t, err)
+	require.That(t, m.Instance == i.ID && m.Key == w.Source().Key, "unexpected writer", m, w.Source())
+	h.logicalID, h.coldMember, h.source, h.availability = row.ID, m, m.Instance, m.Availability
+	h.state.ID, h.phase, h.routes.epoch = m.Key.ID, proto.PhaseLive, w.Source().Epoch
+	h.setSelection(row)
+	h.refreshSelectedFile()
+	h.primePresentation()
+	h.watchRoute(w)
+	f.event(f.callback()) // initial IdentityReady, before hand-counting other jobs
+	h.publish()
 	h.subscribeTestPeer(p, proto.SessionRef{})
-	return exitFixture{t, h, p}
+	return f
 }
 
-// exited runs the completion that the exit worker posts to the actor.
-func (f exitFixture) exited() {
+func (f *exitFixture) start() {
+	f.t.Helper()
+	require.NoError(f.t, f.h.s.startHandle(f.h))
+	f.running = true
+}
+
+// event counts actor turns just like loop, including off-actor read returns.
+func (f *exitFixture) event(run func()) {
+	run()
+	f.h.turn++
+}
+
+func (f *exitFixture) callback() func() {
 	f.t.Helper()
 	select {
-	case done := <-f.h.jobs:
-		done()
+	case job := <-f.h.jobs:
+		return job
 	case <-f.p.ctx.Done():
-		f.t.Fatal("Pi exit was never reported to the actor")
+		f.t.Fatal("no controller callback", f.p.ctx.Err())
+		return nil
+	}
+}
+
+// The event stream's EOF may reach the mailbox before the release result.
+func (f *exitFixture) exited() {
+	f.t.Helper()
+	require.That(f.t, f.h.routes.releasing != nil, "no pending release")
+	for f.h.routes.releasing != nil {
+		f.event(f.callback())
 	}
 }
 
 // request delivers a request and gives the actor its turn, as its loop does.
-func (f exitFixture) request(id uint64, size int, lost error, run func()) {
+func (f *exitFixture) request(id uint64, size int, lost error, run func()) {
 	f.t.Helper()
 	require.That(f.t, f.h.deliver(f.p, id, size, lost, run), "request not taken", id)
-	f.h.takeDelivered()
+	f.arrived()
+}
+
+// Requests that must wait do not invalidate an outstanding index read.
+func (f *exitFixture) arrived() {
+	if f.h.takeDelivered() {
+		f.h.turn++
+	}
 }
 
 // replies returns the queued replies, by request ID, without waiting.
-func (f exitFixture) replies() map[uint64]*proto.Error {
+func (f *exitFixture) replies() map[uint64]*proto.Error {
 	f.t.Helper()
 	out := map[uint64]*proto.Error{}
 	for {
@@ -81,6 +134,8 @@ func (f exitFixture) replies() map[uint64]*proto.Error {
 			var frame proto.Frame
 			require.NoError(f.t, json.Unmarshal(msg.data, &frame))
 			if frame.Event == "" {
+				_, duplicate := out[frame.ID]
+				require.That(f.t, !duplicate, "duplicate reply", frame.ID)
 				out[frame.ID] = frame.Error
 			}
 		default:
@@ -89,51 +144,93 @@ func (f exitFixture) replies() map[uint64]*proto.Error {
 	}
 }
 
-// stop must hand the process wait to a worker: the actor stays fenced and
-// published as stopping, and still owns the client, until the worker reports.
+// Release must hand the process wait to a worker. Until its callback the
+// actor still owns the writer, fences native actions and parks later calls.
 func TestStopReleasesPiOffTheActor(t *testing.T) {
 	f := newExitFixture(t)
-	h, c := f.h, f.h.client
+	h, w := f.h, f.h.routes.writer
 	var results []error
-	h.stop(func(err error) { results = append(results, err) })
-	require.That(t, len(results) == 0 && h.phase == proto.PhaseStopping && h.client == c && h.routes.piClosing == c && h.batches == nil,
+	h.releaseClosedRoute(func(err error) { results = append(results, err) })
+	require.That(t, len(results) == 0 && h.phase == proto.PhaseStopping && h.snapshot.Meta.Phase == proto.PhaseStopping &&
+		h.routes.writer == w && h.routes.closing == w && h.routes.releasing == w && h.piExiting.Load(),
 		"stop did not leave the exit pending", h.phase, len(results))
-	started := false
-	h.ensureLive(func(err error) { started = err == nil })
-	require.That(t, !started && h.client == c, "a new Pi started beside the exiting one")
-	// A second stop shares the one exit instead of waiting for it in place.
-	h.stop(func(err error) { results = append(results, err) })
-	require.That(t, len(results) == 0, "second stop did not wait for the pending exit")
+	_, err := h.nativeOwner(f.p, false)
+	require.That(t, err != nil && wireErr(err).Reason == "binding_closing" && h.routes.writer == w, "writer not fenced", err)
+	// A second delivered close waits in FIFO order, then sees a cold session.
+	call := testSessionCall(t, proto.Frame{ID: 2, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id})})
+	f.request(2, len(call.Params), problem(proto.CodeNotFound, "session closed"), func() {
+		require.That(t, len(results) == 1 && h.routes.writer == nil, "second close overtook the first")
+		h.routeRequest(f.p, call)
+	})
+	require.That(t, len(results) == 0 && len(f.replies()) == 0, "second close did not wait for the pending exit")
 	f.exited()
-	require.That(t, slices.Equal(results, []error{nil, nil}) && h.phase == proto.PhaseCold && h.client == nil && h.routes.piClosing == nil && h.routes.piExit == nil,
-		"exit not settled", h.phase, results)
+	got := f.replies()
+	second, replied := got[2]
+	require.That(t, slices.Equal(results, []error{nil}) && replied && second == nil && len(got) == 1 &&
+		h.phase == proto.PhaseCold && h.routes.writer == nil && h.routes.closing == nil && !h.piExiting.Load(),
+		"exit not settled", h.phase, results, got)
 }
 
-// A failure reported while Pi exits decides the outcome. A stop that is
-// waiting must not report a clean release: its caller may delete the file.
+// A nonzero writer exit must not become a successful close, even when the
+// controller can reap it. A caller may delete the file on a clean release.
 func TestFailureDuringPiExit(t *testing.T) {
 	for _, force := range []bool{false, true} {
 		f := newExitFixture(t)
 		h := f.h
-		var result error
-		called := 0
-		then := func(err error) { result, called = err, called+1 }
-		if force {
-			h.forceClosePi(then)
-		} else {
-			h.stop(then)
+		// Take BindingError, but leave the EOF job pending so the close
+		// owns the one release and its callback observes the failed exit.
+		control := filepath.Join(h.state.Cwd, "control-"+h.state.ID+".jsonl")
+		require.NoError(t, os.WriteFile(control, []byte(`{"type":"fixture_exit"}`+"\n"), 0600))
+		for !h.routes.paused {
+			f.event(f.callback())
 		}
-		h.failed(errors.New("identity drifted"))
-		require.That(t, called == 0 && h.phase == proto.PhaseStopping, "failure did not wait for the exit", force, h.phase)
+		require.That(t, h.routes.releasing == nil && h.phase == proto.PhaseLive, "missed the transport failure", h.phase)
+		var results []error
+		h.releaseClosingRoute(force, func(err error) { results = append(results, err) })
+		require.That(t, len(results) == 0 && h.routes.releasing == h.routes.writer && (force || h.phase == proto.PhaseStopping),
+			"failure did not wait for the exit", force, h.phase)
 		f.exited()
-		require.That(t, called == 1 && result != nil && h.phase == proto.PhaseFailed && strings.Contains(h.failure, "identity drifted") && h.client == nil,
-			"failure lost during the exit", force, called, result, h.phase, h.failure)
+		require.That(t, len(results) == 1 && results[0] != nil && h.phase == proto.PhaseFailed && h.failure == "writer exited" &&
+			h.routes.writer == nil && h.routes.closing == nil && h.routes.cleanupFenced && !h.piExiting.Load(),
+			"failure lost during the exit", force, results, h.phase, h.failure)
 		if force {
-			require.That(t, wireErr(result).Reason == "stale_binding", result)
+			require.That(t, wireErr(results[0]).Reason == "cleanup_pending", results)
 		} else {
-			require.That(t, strings.Contains(result.Error(), "identity drifted"), result)
+			require.That(t, errors.Is(results[0], driver.ErrUnconfirmedExit), results)
 		}
 	}
+}
+
+func TestKnownWriterCleanupIsolation(t *testing.T) {
+	h := newExitFixture(t).h
+	key := h.coldMember.Key
+	s := Server{routeCleanup: map[*execution.Session]string{h.routes.writer: h.source}}
+	require.That(t, key.ID != "" && s.blockedRouteWriter("other", key), "same native writer admitted via another instance")
+	require.That(t, s.blockedRouteWriter(h.source, driver.NativeKey{}), "creation admitted during cleanup")
+	key.Namespace += "-other"
+	require.That(t, !s.blockedRouteWriter("other", key), "unrelated namespace blocked")
+}
+
+// An identity failure owns release even if an earlier idle query succeeded.
+func TestPiIdentityFailureDuringClose(t *testing.T) {
+	f := newExitFixture(t)
+	h, w := f.h, f.h.routes.writer
+	h.confirmRouteClose(f.p, proto.Frame{ID: 1})
+	probe := f.callback()
+	called := 0
+	h.failRouteIdentity(w, func() {
+		called++
+		require.That(t, h.phase == proto.PhaseFailed && h.routes.writer == nil, "early identity callback")
+	})
+	require.That(t, called == 0 && h.phase == proto.PhaseStopping && h.routes.releasing == w && h.routes.cleanupFenced,
+		"identity failure did not wait for release")
+	f.event(probe)
+	got := f.replies()
+	require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && h.routes.releasing == w && called == 0,
+		"idle proof survived identity loss", got)
+	f.exited()
+	require.That(t, called == 1 && h.failure == "unexpected Pi session identity" && h.routes.paused && !h.retired,
+		"identity failure lost", called, h.phase, h.failure)
 }
 
 // Requests behind a graceful exit keep their order and are each answered:
@@ -144,7 +241,10 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
 		var order []int
-		h.stop(func(error) { order = append(order, -1) })
+		h.releaseClosedRoute(func(err error) {
+			require.NoError(t, err)
+			order = append(order, -1)
+		})
 		for i := range maxParkedCalls {
 			f.request(uint64(i+1), 1, gone, func() { order = append(order, i) })
 		}
@@ -163,7 +263,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.stop(func(error) {})
+		h.releaseClosedRoute(nil)
 		ran := 0
 		f.request(1, rpcReadLimit, gone, func() { ran++ })
 		f.request(2, 1, gone, func() { ran++ })
@@ -176,7 +276,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
 		delete(h.subs, f.p)
-		h.stop(func(error) { h.released("closed") }) // unwatched: the handle retires
+		h.releaseClosedRoute(nil) // unwatched: the handle retires
 		f.request(1, 1, gone, func() { t.Error("request ran on a retired handle") })
 		f.exited()
 		got := f.replies()
@@ -185,16 +285,21 @@ func TestRequestsBehindPiExit(t *testing.T) {
 	t.Run("forced close refuses", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.forceClosePi(func(error) {})
-		ran := false
-		f.request(1, 1, gone, func() { ran = true })
-		require.That(t, ran, "a forced close kept a request instead of letting it be refused")
+		h.releaseClosingRoute(true, func(err error) { f.p.reply(2, nil, err) })
+		f.request(1, 1, gone, func() {
+			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 1, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id})}))
+		})
+		got := f.replies()
+		require.That(t, len(got) == 1 && got[1] != nil && got[1].Reason == "binding_closing", "forced close did not refuse immediately", got)
 		f.exited()
+		got = f.replies()
+		err, ok := got[2]
+		require.That(t, ok && err == nil && len(got) == 1 && h.phase == proto.PhaseCold, "forced release did not finish", got)
 	})
 	t.Run("actor gone", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.stop(func(error) {})
+		h.releaseClosedRoute(nil)
 		f.request(1, 1, gone, func() { t.Error("request ran after the actor ended") })
 		h.dropParked()
 		got := f.replies()
@@ -210,8 +315,7 @@ func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
 	f := newExitFixture(t)
 	h := f.h
 	gone := problem(proto.CodeNotFound, "session closed")
-	h.s.wg.Add(1)
-	go h.loop()
+	f.start()
 	blocked, release := make(chan struct{}), make(chan struct{})
 	require.That(t, h.post(func() { close(blocked); <-release }))
 	<-blocked

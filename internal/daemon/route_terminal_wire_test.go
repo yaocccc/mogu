@@ -11,9 +11,9 @@ import (
 )
 
 func TestPiMalformedDisplayQueue(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
-			p := parityFixture(t, "MalformedDisplay", index)
+			p := piScenarioFixture(t, "MalformedDisplay", index)
 			p.hold()
 			next, err := p.submit("later", "next", "must not run")
 			require.That(t, err == nil && next.State == "queued", err, next)

@@ -100,6 +100,62 @@ func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
 	}
 }
 
+func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
+	e, h, v := warmRefreshFixture(t)
+	ref := e.piControlRef(t)
+	observer := recoveryPeer(t, e.fixture)
+	// Hold get_entries open until the actor has seen the unrelated turn.
+	// Unlink the FIFO so the retried snapshot can read idle normally.
+	path := filepath.Join(e.root, "entries-noise")
+	require.NoError(t, syscall.Mkfifo(path, 0600))
+	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "next", Intent: "next", Text: "/controller-late-start"})
+	var gate *os.File
+	waitFor(t, 3*time.Second, "preflight get_entries", func() bool {
+		gate, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return gate != nil
+	})
+	defer gate.Close()
+	require.NoError(t, os.Remove(path))
+	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"other settled"}`)
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other settled" })
+	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
+	require.That(t, op.State == "registered", op)
+	e.requirePiInputs(t, "first")
+	require.NoError(t, gate.Close())
+	err := e.w.wait(id, &op)
+	require.That(t, err == nil && op.State == "accepted", err, op)
+	// Idle alone cannot complete this ACK while its start is withheld.
+	for deadline := time.Now().Add(600 * time.Millisecond); time.Now().Before(deadline); {
+		op = e.op("next")
+		require.That(t, op.State == "accepted", op)
+		time.Sleep(50 * time.Millisecond)
+	}
+	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"fixture_marker","name":"own start"}`)
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own start" })
+	op = e.op("next")
+	require.That(t, op.State == "accepted", op)
+	e.settle(t)
+	e.await(t, "next", "completed")
+	e.requirePiInputs(t, "first", "/controller-late-start")
+}
+
+func TestPiNextSettledBeforePromptACK(t *testing.T) {
+	e, h, v := warmRefreshFixture(t)
+	observer := recoveryPeer(t, e.fixture)
+	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "next", Intent: "next", Text: "/controller-before-ack"})
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
+	ref := e.piControlRef(t)
+	e.control(t, ref, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"own settlement"}`)
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own settlement" })
+	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
+	require.That(t, op.State == "send_attempting", op)
+	e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
+	err := e.w.wait(id, &op)
+	require.That(t, err == nil && op.State == "accepted", err, op)
+	e.await(t, "next", "completed")
+	e.requirePiInputs(t, "first", "/controller-before-ack")
+}
+
 func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "2")

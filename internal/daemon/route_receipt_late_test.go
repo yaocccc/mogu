@@ -127,7 +127,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			l, _, err := idx.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
-			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
+			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
 			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})

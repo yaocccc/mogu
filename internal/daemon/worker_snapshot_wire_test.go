@@ -14,7 +14,7 @@ import (
 )
 
 func TestWorkerSnapshotAuthority(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			checkWorkerSnapshotAuthority(t, i)
 		})
@@ -39,7 +39,7 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 		{"failedCard", strings.Replace(update, `"partialResult":`, `"isError":true,"partialResult":`, 1), end},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := parityFixture(t, "Workers", index)
+			p := piScenarioFixture(t, "Workers", index)
 			p.hold()
 			p.emit(tc.partial, tc.result)
 			s := p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {

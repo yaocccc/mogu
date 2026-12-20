@@ -57,6 +57,41 @@ func TestPiInvalidFrameWire(t *testing.T) {
 	require.That(t, meta.Thinking == "high" && meta.BindingEpoch == before.BindingEpoch, meta)
 }
 
+func TestPiOversizedFrameWire(t *testing.T) {
+	e, m := controllerPi(t)
+	h := m.Session
+	e.submit(h, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
+	ref := e.piControlRef(t)
+	before := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Items) == 2 && s.Items[0].Text == "seed" && s.Items[1].Text == "/controller-hold"
+	})
+	start, ok := e.s.PendingPiHistory(h)
+	require.That(t, ok && start != 0, "missing native start")
+
+	// Only the oversized message_end carries the persisted answer. A later
+	// delta must still be visible before the post-settlement history proof.
+	e.control(t, ref, `{"type":"fixture_oversized_frame"}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"still live"}}`)
+	live := e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Items) == 3 && s.Items[2].Text == "still live"
+	})
+	require.That(t, live.Meta.Phase == proto.PhaseLive && live.Meta.Busy && live.Meta.BindingEpoch == before.Meta.BindingEpoch &&
+		live.Items[0].Text == "seed" && live.Items[1].Text == "/controller-hold" && e.op("run").State == "accepted", "lost live writer or prefix")
+	gap, ok := e.s.PendingPiHistory(h)
+	require.That(t, ok && gap > start, "skipped event did not invalidate history", start, gap)
+	const want = "Pi stdout frame exceeds 272 MiB; skipped a frame, displayed history may be incomplete"
+	notices := decodedWireEvents[proto.Notify](t, e.w.events, proto.EventSessionNotify)
+	require.That(t, len(notices) == 1 && notices[0].Session == h && notices[0].Level == "warning" && notices[0].Message == want, notices)
+
+	e.control(t, ref, `{"type":"agent_settled"}`)
+	e.await(t, "run", "completed")
+	after := e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && e.s.SessionRefreshIdle(h) && len(s.Items) == 3 && s.Items[2].Text == "recovered"
+	})
+	require.That(t, after.Meta.BindingEpoch == before.Meta.BindingEpoch && after.Meta.MessageCount == 3 &&
+		after.Items[0].Text == "seed" && after.Items[1].Text == "/controller-hold" && after.Items[2].Role == "assistant", "history did not recover in place")
+}
+
 func TestControllerPiInvalidFrameWire(t *testing.T) {
 	e, m := controllerPi(t)
 	e.submit(m.Session, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")

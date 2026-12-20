@@ -18,7 +18,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 	const final = `{"type":"tool_execution_end","toolCallId":"parent","toolName":"worker","result":{"details":` + done + `}}`
 	// An indexed turn is an ordered barrier, even when the expected totals
 	// did not change. No tool result has been persisted at the first checks.
-	check := func(p *parityRun, turn int, input, output float64) {
+	check := func(p *piScenarioRun, turn int, input, output float64) {
 		p.t.Helper()
 		p.emit(fmt.Sprintf(`{"type":"turn_start","turnIndex":%d}`, turn-1))
 		w := p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
@@ -36,7 +36,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 	} {
 		for index, path := range []string{"Direct", "Routed"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
-				p := parityFixture(t, "Workers", index)
+				p := piScenarioFixture(t, "Workers", index)
 				p.hold()
 				p.emit(start, first)
 				check(p, 1, 99, 4)
@@ -46,7 +46,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		}
 	}
 	t.Run("Workers", func(t *testing.T) {
-		p := parityFixture(t, "Workers", 1)
+		p := piScenarioFixture(t, "Workers", 1)
 		p.hold()
 		p.emit(start, partial)
 		check(p, 1, 12, 34)
@@ -80,7 +80,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		{"ReopenNoDeclaration", "Stream", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := parityFixture(t, tc.scenario, 1)
+			p := piScenarioFixture(t, tc.scenario, 1)
 			// Close, unsubscribe both readers, cold-open and continue the saved session.
 			p.reopen()
 			starts := p.journal("start")
@@ -91,7 +91,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		})
 	}
 	t.Run("NoDeclaration", func(t *testing.T) {
-		p := parityFixture(t, "Stream", 1)
+		p := piScenarioFixture(t, "Stream", 1)
 		p.hold()
 		p.emit(start, partial, final)
 		check(p, 1, 0, 0)

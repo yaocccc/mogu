@@ -6,14 +6,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 func samePiTail(a, b os.FileInfo) bool {
-	return a != nil && b != nil && b.Mode().IsRegular() && pi.SingleLink(b) && session.SameFileVersion(a, b)
+	return a != nil && b != nil && b.Mode().IsRegular() && session.SingleLink(b) && session.SameFileVersion(a, b)
 }
 
 type branchProof interface {
@@ -146,7 +145,7 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 }
 
 func (h *handle) tailIdle() bool {
-	return h.client == nil && h.creation == nil && len(h.routes.turns) == 0 && h.routes.writer == nil && h.routes.sending == nil && h.routes.acceptedDebt == nil && !h.routes.cleanupFenced && !h.routes.transition.Load() && !h.retired && h.logicalID != ""
+	return h.creation == nil && len(h.routes.turns) == 0 && h.routes.writer == nil && h.routes.sending == nil && h.routes.acceptedDebt == nil && !h.routes.cleanupFenced && !h.routes.transition.Load() && !h.retired && h.logicalID != ""
 }
 
 func (h *handle) reconcilePiTail() {
@@ -154,16 +153,13 @@ func (h *handle) reconcilePiTail() {
 		return
 	}
 	ctx := h.s.ctx
-	id, epoch, pending, selected := h.logicalID, h.routes.epoch, len(h.routes.pending), h.selected
-	if h.usesController() {
-		selected = nil
-	}
+	id, epoch, pending := h.logicalID, h.routes.epoch, len(h.routes.pending)
 	h.reconciling = true
 	h.ops.Go(func() {
-		ev := h.s.inspectIdleTurns(ctx, id, selected)
+		ev := h.s.inspectIdleTurns(ctx, id, nil)
 		if !h.post(func() {
 			h.reconciling = false
-			if h.logicalID != id || h.routes.epoch != epoch || !h.tailIdle() || selected != nil && !samePiTail(selected, h.selected) {
+			if h.logicalID != id || h.routes.epoch != epoch || !h.tailIdle() {
 				if ev != nil {
 					ev.proof.Close()
 				}

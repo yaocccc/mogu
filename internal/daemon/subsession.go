@@ -5,18 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"reflect"
 	"slices"
 	"sync/atomic"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -66,7 +62,6 @@ type transcriptEntry struct {
 	model   string
 	replay  subsession.Replay
 	cursor  subsession.Cursor
-	client  *rpc.Client
 	writer  *execution.Session
 	out     proto.WorkerTranscript
 	shown   bool         // out holds a successful read
@@ -96,35 +91,15 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 		return logicalUnavailable("binding_changed")
 	case !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1):
 		return logicalUnavailable("binding_changed")
-	case h.client == nil && h.routes.writer == nil || h.phase != proto.PhaseLive:
+	case h.routes.writer == nil || h.phase != proto.PhaseLive:
 		return transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no live writer")
-	case h.logicalID == "" || !h.usesController() && h.selected == nil:
+	case h.logicalID == "":
 		return logicalUnavailable("identity_pending")
 	}
 	m, err := h.routeMember(p)
-	if h.usesController() {
-		w := h.routes.writer
-		if err != nil || w == nil || w.Source().Key != m.Key || w.Source().Epoch != h.routes.epoch ||
-			h.routes.writerInstance != m.Instance || h.hidden || h.s.blockedRouteWriter(m.Instance, m.Key) {
-			return logicalUnavailable("binding_changed")
-		}
-		return nil
-	}
-	if h.creation != nil {
-		// A reservation has no catalog key yet. routeMember verifies the
-		// creator and startup inode; never expose native path errors.
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return logicalUnavailable("identity_pending")
-		}
-		if err != nil {
-			return logicalUnavailable("binding_changed")
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !h.matchesPiFile(m.Key) || h.s.primaryPiPath(m) != h.file {
+	w := h.routes.writer
+	if err != nil || w.Source().Key != m.Key || w.Source().Epoch != h.routes.epoch ||
+		h.routes.writerInstance != m.Instance || h.hidden || h.s.blockedRouteWriter(m.Instance, m.Key) {
 		return logicalUnavailable("binding_changed")
 	}
 	return nil
@@ -179,7 +154,7 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 			if t.Transcript == nil {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptNotRecorded, "the task saved no recording")
 			}
-			if h.client == nil && h.routes.writer == nil {
+			if h.routes.writer == nil {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no live writer")
 			}
 			grant := h.childReports.grants[it.ToolID][t.Index]
@@ -237,9 +212,9 @@ func (h *handle) subsessionTranscript(p *peer, id uint64, raw json.RawMessage) {
 		e.reply(p, id, v.Revision)
 		return
 	}
-	c, writer, epoch := h.client, h.routes.writer, h.routes.epoch
+	writer, epoch := h.routes.writer, h.routes.epoch
 	reply := func() {
-		if c != h.client || writer != h.routes.writer || epoch != h.routes.epoch {
+		if writer != h.routes.writer || epoch != h.routes.epoch {
 			p.reply(id, nil, logicalUnavailable("binding_changed"))
 			return
 		}
@@ -318,7 +293,7 @@ func (h *handle) evictTranscript() bool {
 // Shared reads require at least one still-authorized subscriber. Other
 // waiters always revalidate individually before receiving the result.
 func (h *handle) recordingAllowed(e *transcriptEntry) bool {
-	if h.transcripts[e.d.ID] != e || e.writer != h.routes.writer || e.client != h.client || e.epoch != h.routes.epoch {
+	if h.transcripts[e.d.ID] != e || e.writer != h.routes.writer || e.epoch != h.routes.epoch {
 		return false
 	}
 	for _, w := range e.waiters {
@@ -332,16 +307,11 @@ func (h *handle) recordingAllowed(e *transcriptEntry) bool {
 }
 
 func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
-	c, writer := h.client, h.routes.writer
-	if e.client != c || e.writer != writer {
-		e.client, e.writer, e.cursor = c, writer, subsession.Cursor{}
-	}
-	var source driver.RecordingReader = writer
-	if c != nil {
-		source = pi.RecordingReader(c)
+	writer := h.routes.writer
+	if e.writer != writer {
+		e.writer, e.cursor = writer, subsession.Cursor{}
 	}
 	cursor, d, reader := e.cursor, e.d, e.childReader
-	file, nativeID := h.file, h.state.ID
 	// Only one read can own this recording. Apply detaches new records;
 	// an empty poll can keep the entire last published view.
 	prepared := e.replay
@@ -350,11 +320,6 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 	e.reading = true
 	h.goWithTimeout(h.s.ctx, subsessionTranscriptTimeout, func(ctx context.Context) {
 		check := func(ctx context.Context) error {
-			if c != nil {
-				if err := pirpc.VerifyIdentity(ctx, c, file, nativeID); err != nil {
-					return err
-				}
-			}
 			allowed, ok := askActor(ctx, h, func() bool { return h.recordingAllowed(e) })
 			if !ok || !allowed {
 				return logicalUnavailable("binding_changed")
@@ -366,7 +331,7 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		var batch subsession.Batch
 		var err error
 		if identityErr == nil {
-			next, batch, err = cursor.ReadGranted(ctx, source, reader.method, d, func(ctx context.Context) error {
+			next, batch, err = cursor.ReadGranted(ctx, writer, reader.method, d, func(ctx context.Context) error {
 				identityErr = check(ctx)
 				return identityErr
 			})
@@ -382,12 +347,6 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 			next, batch, err = cursor, subsession.Batch{}, identityErr
 		} else if identityErr != nil {
 			h.post(func() {
-				if c == h.client {
-					var drift *pirpc.IdentityError
-					if errors.As(identityErr, &drift) {
-						h.failed(identityErr)
-					}
-				}
 				if h.transcripts[d.ID] == e {
 					delete(h.transcripts, d.ID)
 				}
@@ -413,12 +372,12 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 			if h.transcripts[d.ID] == e && !h.recordingAllowed(e) {
 				delete(h.transcripts, d.ID)
 			}
-			h.transcriptRead(e, c, next, batch, err, prepared, out)
+			h.transcriptRead(e, writer, next, batch, err, prepared, out)
 		})
 	})
 }
 
-func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next subsession.Cursor, batch subsession.Batch, err error, replay subsession.Replay, out proto.WorkerTranscript) {
+func (h *handle) transcriptRead(e *transcriptEntry, writer *execution.Session, next subsession.Cursor, batch subsession.Batch, err error, replay subsession.Replay, out proto.WorkerTranscript) {
 	e.reading, e.readAt = false, time.Now()
 	waiters := e.waiters
 	e.waiters = nil
@@ -427,8 +386,8 @@ func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next subsessi
 			w.reply()
 		}
 	}()
-	if c != h.client || e.writer != h.routes.writer {
-		e.client, e.writer = nil, nil
+	if writer != h.routes.writer || e.writer != writer {
+		e.writer = nil
 		return
 	}
 	if err != nil && !e.shown {

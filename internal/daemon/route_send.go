@@ -14,7 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -40,29 +39,25 @@ type routeState struct {
 	reading                                    bool
 	pending                                    []proto.OperationStatus
 	presentation                               presentationCache
-	piClosing                                  *rpc.Client
-	piExit                                     *piExit // set together with piClosing
 	terminalDebt                               *terminalDebt
 	acceptedDebt                               *acceptedDebt
 	settle                                     *routeSettlement
 	closing, releasing                         *execution.Session
 	deliveryChecked, deliveryBlocked           bool
-	piRunFailed, wasBusy                       bool
+	wasBusy                                    bool
 	piQueued                                   map[string][sha256.Size]byte
 	startedInput                               string // last unkeyed steer/follow-up with a Started ACK
 	withdrawal                                 *nativeWithdrawal
 	piSettlement                               *piSettlement
 	notice                                     *turnNotice
 	catalog                                    []proto.ModelRoute
-	catalogClient                              *rpc.Client
 	catalogWriter                              *execution.Session
 	controller                                 execution.Controller
 	writer                                     *execution.Session
 	writerInstance                             string
 	selected, thinking, active, activeThinking string
-	version, epoch, lastVerified               uint64
+	version, epoch                             uint64
 	nativeMutationPending                      bool
-	piObservation                              piObservation
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
 	openingCommands                            bool
@@ -181,7 +176,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict
 	}
-	if h.file != "" && h.client == nil && h.routes.writer == nil && !h.routes.transition.Load() {
+	if h.file != "" && h.routes.writer == nil && !h.routes.transition.Load() {
 		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
 			return err
 		}
@@ -304,7 +299,25 @@ func (h *handle) restoreQueueHead(j *routeInput) {
 	r.queueBytes += j.bytes
 }
 
+// pumpRoute temporarily takes the head out of the queue for each retry.
+// It remains cancellable until the actor grants the dispatch permit.
+func (r *routeState) retryingPiNext() bool {
+	j := r.sending
+	return j != nil && j.piBackoff > 0 && j.op.State == "queued" && !r.hasDebt() &&
+		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.transition.Load()
+}
+
 func (h *handle) cancelRoute(id string) (any, error) {
+	if r := &h.routes; r.retryingPiNext() && r.sending.op.ID == id {
+		j := r.sending
+		if err := h.advance(j, "cancelled", "", ""); err != nil {
+			return nil, err
+		}
+		r.sending = nil
+		h.publish()
+		h.pumpRoute()
+		return statusOf(j.op), nil
+	}
 	for n, j := range h.routes.queue {
 		if j.op.ID == id {
 			if e := h.advance(j, "cancelled", "", ""); e != nil {
@@ -362,19 +375,8 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.startTransfer(j)
 		return
 	}
-	// Publish same-instance settings only at dispatch, after queueing. A
-	// cross-instance choice never changes the source session's selection.
-	if j.v.LocalRoute && j.op.Intent == "next" && (h.routes.selected != r.RouteID || h.routes.thinking != j.op.Thinking) {
-		row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, r.RouteID, j.op.Thinking, h.routes.version)
-		if err != nil {
-			h.routeNotWritten(j, "settings_unconfirmed")
-			return
-		}
-		h.setSelection(row)
-		h.publish()
-	}
-	if !h.usesController() {
-		h.sendPiRoute(j)
+	// A controller Pi preflight may still return this input to the queue.
+	if j.member.Key.Kind != "pi" && !h.selectDispatchRoute(j) {
 		return
 	}
 	if h.routes.writer != nil {
@@ -394,6 +396,21 @@ func (h *handle) sendRoute(j *routeInput) {
 	})
 }
 
+// Publish same-instance settings only at dispatch, after queueing. A
+// cross-instance choice never changes the source session's selection.
+func (h *handle) selectDispatchRoute(j *routeInput) bool {
+	if j.v.LocalRoute && j.op.Intent == "next" && (h.routes.selected != j.op.Route || h.routes.thinking != j.op.Thinking) {
+		row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, j.op.Route, j.op.Thinking, h.routes.version)
+		if err != nil {
+			h.routeNotWritten(j, "settings_unconfirmed")
+			return false
+		}
+		h.setSelection(row)
+		h.publish()
+	}
+	return true
+}
+
 func (h *handle) dispatchBound(j *routeInput) {
 	w := h.routes.writer
 	if w.Source().Key != j.member.Key {
@@ -408,13 +425,50 @@ func (h *handle) dispatchBound(j *routeInput) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
-		h.writeBound(j, w)
+		if j.op.Intent != "next" || w.Source().Key.Kind != "pi" {
+			h.writeBound(j, w)
+			return
+		}
+		h.checkBoundNext(j, w)
+	})
+}
+
+func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+		err := w.CheckNext(ctx)
+		h.post(func() {
+			r := &h.routes
+			if r.sending != j || r.writer != w || r.epoch != w.Source().Epoch {
+				return
+			}
+			switch {
+			case errors.Is(err, driver.ErrClosed) && r.retryingPiNext():
+				// The read can report closure before stream EOF. Preserve
+				// the paused head just as interruptRouteOperations does.
+				r.paused = true
+				h.requeuePiRoute(j, "writer_closed")
+			case err != nil && !errors.Is(err, driver.ErrBusy):
+				h.routeNotWritten(j, "writer_unavailable")
+				if writerIdentityLost(err) {
+					h.failRouteIdentity(w, nil)
+				}
+			case err != nil || r.paused || h.busy():
+				h.requeuePiRoute(j, "writer_busy")
+			case h.selectDispatchRoute(j):
+				h.writeBound(j, w)
+			}
+		})
 	})
 }
 
 // Pi verifies the thinking level after applying the selected model.
 func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
+	// A paused retry can resume with the same input on a new writer.
+	w, epoch := h.routes.writer, h.routes.epoch
 	h.fetchRouteModels(func(models proto.ModelsResult, e error) {
+		if h.routes.sending != j || h.routes.writer != w || h.routes.epoch != epoch {
+			return
+		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
 			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
@@ -453,14 +507,16 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 		h.routes.presentation.applied = false
 		// An admitted input keeps its frozen settings, but cannot certify
 		// a later choice. ConfirmSettings also checks the version at commit.
-		if j.v.LocalRoute || j.op.Version == version {
-			in.ConfirmSettings = func(ctx context.Context, thinking string) error {
-				_, err := h.s.index.ConfirmSettings(ctx, id, key, route, thinking, version)
-				if errors.Is(err, catalog.ErrSelectionConflict) {
-					return nil
-				}
-				return err
+		current := j.v.LocalRoute || j.op.Version == version
+		in.ConfirmSettings = func(ctx context.Context, thinking string) error {
+			if !current {
+				return nil
 			}
+			_, err := h.s.index.ConfirmSettings(ctx, id, key, route, thinking, version)
+			if errors.Is(err, catalog.ErrSelectionConflict) {
+				return nil
+			}
+			return err
 		}
 	}
 	if !h.attemptRoute(j) {

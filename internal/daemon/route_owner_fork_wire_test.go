@@ -17,12 +17,12 @@ import (
 
 // Check the actual child and its public open target, regardless of how
 // this owner represents a file alias in the fork response.
-func (p *parityRun) verifyFork(s proto.Snapshot, turn int) (proto.SessionForked, string) {
+func (p *piScenarioRun) verifyFork(s proto.Snapshot, turn int) (proto.SessionForked, string) {
 	p.t.Helper()
 	return p.verifyForkEntry(s, turn, s.Items[2*(turn-1)].ID, 2*turn)
 }
 
-func (p *parityRun) verifyForkEntry(s proto.Snapshot, turn int, entry string, count int) (proto.SessionForked, string) {
+func (p *piScenarioRun) verifyForkEntry(s proto.Snapshot, turn int, entry string, count int) (proto.SessionForked, string) {
 	t := p.t
 	t.Helper()
 	m, selected := s.Meta, s.Items[2*(turn-1)]
@@ -66,16 +66,16 @@ func (p *parityRun) verifyForkEntry(s proto.Snapshot, turn int, entry string, co
 }
 
 func TestPiDisplayedForkWire(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, live := range []bool{false, true} {
 			mode := "cold"
 			if live {
 				mode = "later-stream"
 			}
 			t.Run(path+"/"+mode, func(t *testing.T) {
-				p := parityFixture(t, "Fork", i)
+				p := piScenarioFixture(t, "Fork", i)
 				p.turn("first", "same")
-				s := p.turnAt("second", "same", 3, "live-3/0")
+				s := p.turnAt("second", "same", 3)
 				parent := p.writerFile()
 				if live {
 					p.hold()

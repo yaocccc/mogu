@@ -18,7 +18,7 @@ import (
 // readFixture drives the mailbox by hand, like exitFixture. Its requests each
 // read the index before they answer, and the test decides when a read returns.
 type readFixture struct {
-	exitFixture
+	*exitFixture
 	gone    error
 	reads   atomic.Int32
 	entered chan struct{}
@@ -37,26 +37,11 @@ func newReadFixture(t *testing.T) *readFixture {
 	return f
 }
 
-// event runs one event on the actor, as its loop does.
-func (f *readFixture) event(run func()) {
-	run()
-	f.h.turn++
-}
-
 // request delivers a request that records which of the fixture's reads it
 // used, and gives the actor its turn.
 func (f *readFixture) request(id uint64) {
 	f.deliver(id)
 	f.arrived()
-}
-
-// arrived is the loop's event for delivered requests.
-func (f *readFixture) arrived() {
-	f.event(func() {
-		if !f.h.takeDelivered() {
-			f.h.turn--
-		}
-	})
 }
 
 func (f *readFixture) deliver(id uint64) bool {
@@ -185,8 +170,7 @@ func TestIndexReadOffTheActor(t *testing.T) {
 	t.Run("running actor", func(t *testing.T) {
 		f := newReadFixture(t)
 		h := f.h
-		h.s.wg.Add(1)
-		go h.loop()
+		f.start()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 			settled, ok := askActor(f.p.ctx, h, func() bool { return h.gitSeen == h.gitAsked })
 			require.That(t, ok && time.Now().Before(deadline), "the handle's own start-up events did not end")

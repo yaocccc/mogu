@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -38,13 +36,8 @@ func dashboardSources(s *Server) (string, []session.DashboardSource) {
 	// string or a default in the environment isn't authority to scan it.
 	stores := map[string]session.DashboardSource{}
 	for _, instance := range s.backends.Instances() {
-		switch d := instance.Driver.(type) {
-		case *pi.Driver:
-			// This canonical absolute path is the original single-Pi cache key.
-			root := d.Config().AgentDir
-			stores[root] = session.DashboardSource{AgentDir: root}
-		case *codex.Driver:
-			stores[d.DiscoveryNamespace()] = session.DashboardSource{CodexHome: d.DashboardHome}
+		if key, source := dashboardStore(instance.Driver); key != "" {
+			stores[key] = source
 		}
 	}
 	keys := slices.Sorted(maps.Keys(stores))

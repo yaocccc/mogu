@@ -17,7 +17,6 @@ const statsTimeout = time.Second
 func (b *binding) InitialState() *driver.StateUpdate { return b.initial }
 
 func settingsDisplay(model view.ModelInfo, level *string) *driver.StateUpdate {
-	model.BaseURL = "" // May contain credentials.
 	return &driver.StateUpdate{Model: &model, Thinking: level}
 }
 

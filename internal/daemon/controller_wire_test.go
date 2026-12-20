@@ -18,7 +18,7 @@ import (
 
 // Each script runs unmodified in two isolated daemons. The only routing
 // input that changes is which configured instance owns the selected route.
-type parityRun struct {
+type piScenarioRun struct {
 	edgeFixture
 	t        *testing.T
 	h        string
@@ -28,52 +28,11 @@ type parityRun struct {
 	observer *wire
 	view     proto.Snapshot
 	out      map[string]any
-	aliases  map[string]string
 	changes  []json.RawMessage
+	path     string
 }
 
-func TestPiParity(t *testing.T) {
-	known := readParity(t)
-	for _, tc := range []struct {
-		name string
-		run  func(*parityRun)
-	}{
-		{"NewSend", (*parityRun).newSend},
-		{"Stream", (*parityRun).stream},
-		{"Workers", (*parityRun).workers},
-		{"Dialogs", (*parityRun).dialogs},
-		{"Queues", (*parityRun).queues},
-		{"Abort", (*parityRun).abort},
-		{"Compact", (*parityRun).compact},
-		{"Fork", (*parityRun).forkTurn},
-		{"Commands", (*parityRun).commandsList},
-		{"Model", (*parityRun).model},
-		{"Speed", (*parityRun).speed},
-		{"Reopen", (*parityRun).reopen},
-		{"Idle", (*parityRun).idle},
-		{"Failure", (*parityRun).failure},
-		{"History", (*parityRun).history},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var runs [2]map[string]any
-			for i, name := range []string{"direct", "controller"} {
-				start := time.Now()
-				t.Run(name, func(t *testing.T) {
-					p := parityFixture(t, tc.name, i)
-					tc.run(p)
-					runs[i] = p.normalized()
-				})
-				t.Logf("path=%s elapsed=%s", name, time.Since(start))
-			}
-			require.That(t, runs[0] != nil && runs[1] != nil, "parity needs both paths")
-			checkParity(t, tc.name, runs[0], runs[1], known[tc.name])
-		})
-		delete(known, tc.name)
-	}
-	require.That(t, len(known) == 0, "unknown parity scenarios", known)
-}
-
-func parityDaemon(t *testing.T, scenario string, index int) *parityRun {
+func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
@@ -86,8 +45,6 @@ func parityDaemon(t *testing.T, scenario string, index int) *parityRun {
 	provider := "test"
 	if scenario == "Speed" {
 		provider = "openai-codex"
-		// Keep the preference key identical on the wire. Only its position
-		// changes which writer path is used.
 		if index == 1 {
 			slices.Reverse(cfg.BackendConfigs)
 		}
@@ -107,7 +64,7 @@ func parityDaemon(t *testing.T, scenario string, index int) *parityRun {
 		t.Setenv("MOGU_TEST_FAST", "1")
 	}
 	f, stop := recoveryDaemon(t, cfg)
-	p := &parityRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, w: f.connect(t), stop: stop}, observer: f.connect(t), out: map[string]any{}}
+	p := &piScenarioRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, w: f.connect(t), stop: stop}, observer: f.connect(t), out: map[string]any{}}
 	p.owner = cfg.BackendConfigs[index]
 	owner := p.owner.ID
 	preview := callResult[proto.ModelsPreviewResult](p.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
@@ -126,34 +83,24 @@ func parityDaemon(t *testing.T, scenario string, index int) *parityRun {
 		}
 	}
 	require.That(t, p.pi != "" && p.second != "" && p.pi != p.second, preview)
-	p.aliases = map[string]string{p.root: "@cwd", owner: "@instance", p.pi: "@first", p.second: "@second"}
 	return p
 }
 
-func parityFixture(t *testing.T, scenario string, index int) *parityRun {
+func piScenarioFixture(t *testing.T, scenario string, index int) *piScenarioRun {
 	t.Helper()
-	p := parityDaemon(t, scenario, index)
+	p := piScenarioDaemon(t, scenario, index)
 	var opened proto.SessionOpened
 	err := p.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: p.root, CreationID: "create", RouteID: p.pi}, &opened)
 	require.That(t, err == nil && opened.Session.Session != "", err, opened)
 	i := opened.Session
-	p.aliases[i.LogicalID] = "@logical"
-	p.aliases[i.NativeID] = "@native"
-	p.aliases[i.File] = "@file"
-	p.aliases[i.Session] = "@handle"
-	draft := p.watch(i.Session)
-	if scenario == "NewSend" {
-		p.note("snapshot:draft", draft)
-	}
+	p.path = p.s.ExecutionPath(i.Session)
+	p.watch(i.Session)
 	m := p.view.Meta
 	require.That(t, m.SelectedRoute == p.pi && m.LogicalID != "" && m.LogicalID == i.LogicalID, m)
 	return p
 }
 
-func (p *parityRun) watch(h string) json.RawMessage {
-	if p.h != "" {
-		p.aliases[h] = "@reopened"
-	}
+func (p *piScenarioRun) watch(h string) json.RawMessage {
 	p.h = h
 	var raw json.RawMessage
 	p.view, raw = p.snapshot(p.observer)
@@ -164,7 +111,7 @@ func (p *parityRun) watch(h string) json.RawMessage {
 
 // Retain the wire object for comparison, including explicit zeroes and
 // unknown fields. Decoding is only for synchronization and client replay.
-func (p *parityRun) snapshot(w *wire) (proto.Snapshot, json.RawMessage) {
+func (p *piScenarioRun) snapshot(w *wire) (proto.Snapshot, json.RawMessage) {
 	raw := callResult[json.RawMessage](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: p.h})
 	var s proto.Snapshot
 	require.NoError(p.t, json.Unmarshal(raw, &s))
@@ -174,7 +121,7 @@ func (p *parityRun) snapshot(w *wire) (proto.Snapshot, json.RawMessage) {
 // The request peer can re-subscribe; the observer never does. Advance only
 // through pushed events, using the client's continuity, index and ID checks.
 // Polling is not evidence that an update was pushed.
-func (p *parityRun) check(label string, ready func(proto.Snapshot) bool) proto.Snapshot {
+func (p *piScenarioRun) check(label string, ready func(proto.Snapshot) bool) proto.Snapshot {
 	p.t.Helper()
 	p.changes = nil
 	var s proto.Snapshot
@@ -229,7 +176,7 @@ func (p *parityRun) check(label string, ready func(proto.Snapshot) bool) proto.S
 	return s
 }
 
-func (p *parityRun) note(key string, value any) {
+func (p *piScenarioRun) note(key string, value any) {
 	var copy any
 	require.NoError(p.t, json.Unmarshal([]byte(stringify(value)), &copy))
 	name := key
@@ -242,7 +189,7 @@ func (p *parityRun) note(key string, value any) {
 	}
 }
 
-func (p *parityRun) call(method string, params, result any) *proto.Error {
+func (p *piScenarioRun) call(method string, params, result any) *proto.Error {
 	p.t.Helper()
 	var raw json.RawMessage
 	err := p.w.wait(p.w.send(method, params), &raw)
@@ -257,14 +204,14 @@ func (p *parityRun) call(method string, params, result any) *proto.Error {
 	return err
 }
 
-func (p *parityRun) submit(id, intent, text string) (proto.OperationStatus, *proto.Error) {
+func (p *piScenarioRun) submit(id, intent, text string) (proto.OperationStatus, *proto.Error) {
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
 		ExpectedSelectionVersion: &p.v, OperationID: id, Intent: intent, Text: text}, &op)
 	return op, err
 }
 
-func (p *parityRun) awaitOp(id, state string) proto.OperationStatus {
+func (p *piScenarioRun) awaitOp(id, state string) proto.OperationStatus {
 	p.t.Helper()
 	var op proto.OperationStatus
 	var raw json.RawMessage
@@ -279,7 +226,7 @@ func (p *parityRun) awaitOp(id, state string) proto.OperationStatus {
 	return op
 }
 
-func (p *parityRun) hold() {
+func (p *piScenarioRun) hold() {
 	p.t.Helper()
 	op, err := p.submit("run", "next", "/controller-hold")
 	require.That(p.t, err == nil && op.State == "accepted", err, op)
@@ -291,15 +238,14 @@ func (p *parityRun) hold() {
 	})
 }
 
-func (p *parityRun) emit(lines ...string) {
+func (p *piScenarioRun) emit(lines ...string) {
 	p.t.Helper()
 	p.control(p.t, p.piControlRef(p.t), lines...)
 }
 
 // Busy and the final message ordinal can both settle before readback. The
-// fixture's user row then has a native cursor on the controller path; direct
-// keeps its live alias (numbered from scratch after reopening).
-func (p *parityRun) historyReady(s proto.Snapshot, user, last int, liveID string) bool {
+// Wait for the controller's persisted user cursor.
+func (p *piScenarioRun) historyReady(s proto.Snapshot, user, last int) bool {
 	if s.Meta.Busy || len(s.Items) < user || s.Items[len(s.Items)-1].MessageIndex != last {
 		return false
 	}
@@ -308,25 +254,22 @@ func (p *parityRun) historyReady(s proto.Snapshot, user, last int, liveID string
 	if user > 1 && (!s.Meta.Actions.Commands || !s.Meta.Actions.Compact || !s.Meta.Actions.CompactInstructions) {
 		return false
 	}
-	wantID := liveID
-	if p.owner.ID != p.cfg.BackendConfigs[0].ID {
-		wantID = fmt.Sprintf("e%d/0", user-1)
-	}
+	wantID := fmt.Sprintf("e%d/0", user-1)
 	u := s.Items[user-1]
 	return u.Role == "user" && u.MessageIndex == user && u.ID == wantID
 }
 
-func (p *parityRun) turn(id, text string) proto.Snapshot {
+func (p *piScenarioRun) turn(id, text string) proto.Snapshot {
 	p.t.Helper()
-	return p.turnAt(id, text, 1, "live-1/0")
+	return p.turnAt(id, text, 1)
 }
 
-func (p *parityRun) turnAt(id, text string, user int, liveID string) proto.Snapshot {
+func (p *piScenarioRun) turnAt(id, text string, user int) proto.Snapshot {
 	p.t.Helper()
-	return p.turnSpeed(id, text, user, liveID, "")
+	return p.turnSpeed(id, text, user, "")
 }
 
-func (p *parityRun) turnSpeed(id, text string, user int, liveID, speed string) proto.Snapshot {
+func (p *piScenarioRun) turnSpeed(id, text string, user int, speed string) proto.Snapshot {
 	p.t.Helper()
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
@@ -335,7 +278,7 @@ func (p *parityRun) turnSpeed(id, text string, user int, liveID, speed string) p
 	p.awaitOp(id, "completed")
 	s := p.check(id, func(s proto.Snapshot) bool {
 		n := len(s.Items)
-		return p.historyReady(s, user, user+1, liveID) && n >= 2 &&
+		return p.historyReady(s, user, user+1) && n >= 2 &&
 			s.Items[n-2].Text == text && s.Items[n-1].Text == "Fixture prompt completed"
 	})
 	require.That(p.t, s.Meta.Source == p.owner.ID, s.Meta)
@@ -359,7 +302,7 @@ func (p *parityRun) turnSpeed(id, text string, user int, liveID, speed string) p
 
 // Observe the fake writer's actual --session, not the representation
 // of a path in a reply. Only inspect files inside its sandbox.
-func (p *parityRun) writerFile() string {
+func (p *piScenarioRun) writerFile() string {
 	p.t.Helper()
 	starts := p.journal("start")
 	require.That(p.t, len(starts) > 0, "no writer")
@@ -372,28 +315,19 @@ func (p *parityRun) writerFile() string {
 	return file
 }
 
-func (p *parityRun) newSend() {
+func (p *piScenarioRun) newSend() {
 	p.turn("first", "new session")
 	require.That(p.t, len(p.journal("start")) == 1, "unexpected number of writers")
 	_, prompts := p.piCalls(p.t)
 	require.That(p.t, slices.Equal(prompts, []string{"new session"}), prompts)
 }
 
-func (p *parityRun) forkTurn() {
+func (p *piScenarioRun) forkTurn() {
 	s := p.turn("fork", "fork this turn")
-	fork, file := p.verifyFork(s, 1)
-	p.aliases[file], p.aliases[fork.NativeID] = "@forkFile", "@forkNative"
-	if fork.LogicalID != "" {
-		p.aliases[fork.LogicalID] = "@forkLogical"
-		// Compare the exact allocated parent, not arbitrary parentLogicalId
-		// fields throughout the transcript. Keep presence in the diff.
-		reply := p.out["reply:"+proto.MethodSessionFork].(map[string]any)["result"].(map[string]any)
-		require.That(p.t, s.Meta.LogicalID != "" && reply["parentLogicalId"] == s.Meta.LogicalID, reply)
-		reply["parentLogicalId"] = p.aliases[s.Meta.LogicalID]
-	}
+	p.verifyFork(s, 1)
 }
 
-func (p *parityRun) commandsList() {
+func (p *piScenarioRun) commandsList() {
 	// Startup also queries get_commands to discover optional extensions.
 	before := len(p.journal("get_commands"))
 	var result proto.CommandsResult
@@ -405,7 +339,7 @@ func (p *parityRun) commandsList() {
 		len(calls) == before+1, "expected one native command discovery", err, result, before, len(calls))
 }
 
-func (p *parityRun) compact() {
+func (p *piScenarioRun) compact() {
 	var accepted []string
 	compact := func(instructions string) {
 		err := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: instructions}, nil)
@@ -425,16 +359,22 @@ func (p *parityRun) compact() {
 	require.That(p.t, slices.Equal(actual, accepted), actual, accepted)
 	p.hold()
 	p.emit(`{"type":"compaction_start"}`, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"compressing"}}`)
-	started := p.check("compressing", parityText("compressing"))
+	started := p.check("compressing", piScenarioText("compressing"))
+	require.That(p.t, len(started.Items) == 4, started.Items)
+	streamed := started.Items[3]
+	require.That(p.t, streamed.Role == "assistant" && streamed.MessageIndex == 4 && streamed.Text == "compressing" && streamed.ID != "", streamed)
 	p.emit(`{"type":"compaction_end"}`, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"compressed"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
-	ended := p.check("compressed", p.controlSettled(3, 4, "live-3/0"))
+	ended := p.check("compressed", p.controlSettled(3, 4))
+	require.That(p.t, len(ended.Items) == 4, ended.Items)
+	final := ended.Items[3]
+	require.That(p.t, final.Role == "assistant" && final.Text == "compressed" && final.ID == streamed.ID, streamed, final)
 	if !started.Meta.Compacting || ended.Meta.Compacting {
 		p.t.Errorf("compacting: got %t -> %t, want true -> false", started.Meta.Compacting, ended.Meta.Compacting)
 	}
 }
 
-func (p *parityRun) model() {
+func (p *piScenarioRun) model() {
 	var selection proto.SelectionResult
 	err := p.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: p.h, RouteID: p.second, Thinking: "low", ExpectedSelectionVersion: &p.v}, &selection)
 	require.That(p.t, err == nil, err)
@@ -447,7 +387,7 @@ func (p *parityRun) model() {
 	}
 }
 
-func (p *parityRun) speed() {
+func (p *piScenarioRun) speed() {
 	var before, after []proto.SpeedState
 	require.That(p.t, p.call(proto.MethodSpeedList, nil, &before) == nil && len(before) == 2, before)
 	var chosen proto.SpeedState
@@ -465,10 +405,9 @@ func (p *parityRun) speed() {
 	s := p.turn("fast", "check speed")
 	applied := p.journal("settings_at_prompt")
 	require.That(p.t, s.Meta.Speed == "fast" && len(applied) == 1 && applied[0]["fast"] == "fast", s.Meta.Speed, applied)
-	p.note("native:fast", applied[0]["fast"])
 }
 
-func (p *parityRun) journal(kind string) []map[string]any {
+func (p *piScenarioRun) journal(kind string) []map[string]any {
 	var matches []map[string]any
 	for _, r := range edgeRows(p.t, filepath.Join(p.root, "wire.jsonl")) {
 		if c, ok := r["command"].(map[string]any); ok && c["type"] == kind {

@@ -18,7 +18,7 @@ func (r *routeState) awaitingReceipt() bool {
 	return r.sending != nil || r.acceptedDebt != nil || r.withdrawal != nil
 }
 func (r *routeState) bindingClosing() bool {
-	return r.closing != nil || r.piClosing != nil || r.cleanupFenced
+	return r.closing != nil || r.cleanupFenced
 }
 func (r *routeState) unresolved() bool {
 	return slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
@@ -46,10 +46,10 @@ func (r *routeState) piSteerTarget() string {
 
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	r := &h.routes
-	if r.writer != nil && r.writer.Source().Key.Kind == "pi" && r.piSteerTarget() == "" {
+	if h.observingRun() || r.writer != nil && r.writer.Source().Key.Kind == "pi" && r.piSteerTarget() == "" {
 		return false
 	}
-	return r.withdrawal == nil && !r.stopping && !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	return r.withdrawal == nil && !r.stopping && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -76,7 +76,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.openingCommands || r.withdrawal != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || h.usesController() && !h.ownerAvailable() {
+	if r.compact != nil || r.openingCommands || r.withdrawal != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || !h.ownerAvailable() {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without

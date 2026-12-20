@@ -13,20 +13,31 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func (p *parityRun) controlSettled(user, messages int, liveID string) func(proto.Snapshot) bool {
+func (p *piScenarioRun) controlSettled(user, messages int) func(proto.Snapshot) bool {
 	return func(s proto.Snapshot) bool {
-		return len(s.Items) >= messages && p.historyReady(s, user, messages, liveID)
+		return len(s.Items) >= messages && p.historyReady(s, user, messages)
 	}
 }
 
-func (p *parityRun) queues() {
+func checkControllerPending(p *piScenarioRun, m proto.SessionMeta, want ...proto.OperationStatus) {
+	p.t.Helper()
+	require.That(p.t, len(m.PendingOperations) == len(want), m.PendingOperations, want)
+	for _, op := range want {
+		require.That(p.t, slices.Contains(m.PendingOperations, op), m.PendingOperations, op)
+	}
+}
+
+func (p *piScenarioRun) queues() {
 	p.hold()
 	steer, err := p.submit("steer", "steer", "native interruption")
-	require.That(p.t, err == nil && steer.State == "accepted", err, steer)
+	require.That(p.t, err == nil && steer.OperationID == "steer", err, steer)
+	checkControllerAck(p, steer, "steer", "accepted")
 	follow, err := p.submit("followUp", "followUp", "native follow-up")
-	require.That(p.t, err == nil && follow.State == "accepted", err, follow)
+	require.That(p.t, err == nil && follow.OperationID == "followUp", err, follow)
+	checkControllerAck(p, follow, "followUp", "accepted")
 	later, err := p.submit("later", "next", "daemon next")
-	require.That(p.t, err == nil && later.State == "queued", err, later)
+	require.That(p.t, err == nil && later.OperationID == "later", err, later)
+	checkControllerAck(p, later, "next", "queued")
 
 	// The fixture emits queue_update and any approval before the prompt ACK.
 	// Fence those frames with visible output, not the presence of either queue.
@@ -34,6 +45,8 @@ func (p *parityRun) queues() {
 	queued := p.check("queues submitted", func(s proto.Snapshot) bool {
 		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Checking queues"
 	}).Meta
+	run := controllerReply[proto.OperationStatus](p, proto.MethodSessionSubmit)
+	checkControllerPending(p, queued, run, steer, follow, later)
 	require.That(p.t, slices.Equal(queued.Steering, []string{"native interruption"}), queued.Steering)
 	require.That(p.t, slices.Equal(queued.FollowUp, []string{"native follow-up"}) &&
 		queued.Actions.Dequeue && len(queued.Dialogs) == 1 && queued.Status == proto.StatusWaiting, queued.FollowUp, queued.Dialogs, queued.Status)
@@ -50,8 +63,13 @@ func (p *parityRun) queues() {
 	require.That(p.t, len(after.Steering)+len(after.FollowUp) == 0 && !after.Actions.Dequeue && after.Status == proto.StatusWaiting &&
 		len(after.Dialogs) == 1 && after.Dialogs[0].ID == d.ID && after.Dialogs[0].BindingEpoch == d.BindingEpoch, after)
 	require.That(p.t, after.QueuedPreviews["later"].Text == "daemon next", after.QueuedPreviews)
-	require.That(p.t, p.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: p.h, OperationID: "later"}, nil) == nil)
-	p.awaitOp("later", "cancelled")
+	checkControllerPending(p, after, run, later)
+	var cancelled proto.OperationStatus
+	err = p.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: p.h, OperationID: "later"}, &cancelled)
+	require.That(p.t, err == nil, err)
+	checkControllerEnd(p, later, cancelled, "cancelled", "")
+	stored := p.awaitOp("later", "cancelled")
+	require.That(p.t, stored == cancelled, stored, cancelled)
 
 	yes := true
 	answer := proto.DialogResponse{Session: p.h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}
@@ -60,29 +78,31 @@ func (p *parityRun) queues() {
 	// A second subscriber cannot answer it again. Verify removal before
 	// settlement, so run teardown cannot masquerade as a successful answer.
 	p.observer.fails(proto.CodeNotFound, proto.MethodSessionDialog, answer)
-	p.check("approval removed", func(s proto.Snapshot) bool {
+	approved := p.check("approval removed", func(s proto.Snapshot) bool {
 		return s.Meta.Status == proto.StatusWorking && len(s.Meta.Dialogs) == 0
 	})
+	checkControllerPending(p, approved.Meta, run)
 	p.emit(`{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 
 	// The run and its inputs settle in separate writes.
-	for i, id := range []string{"steer", "followUp"} {
-		in := []proto.OperationStatus{steer, follow}[i]
+	for _, in := range []proto.OperationStatus{steer, follow} {
+		id := in.OperationID
 		waitFor(p.t, 5*time.Second, id+" terminal", func() bool {
 			op := callResult[proto.OperationStatus](p.w, proto.MethodOperationsGet, proto.OperationRef{OperationID: id})
 			if op.State == "completed" || op.State == "failed" {
+				checkControllerEnd(p, in, op, "failed", "dequeued")
 				return true
 			}
-			require.That(p.t, op.State == "accepted" && op.Reason == "", id, op)
+			require.That(p.t, op == in, in, op)
 			return false
 		})
 		var op proto.OperationStatus
 		err := p.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, &op)
-		require.That(p.t, err == nil && in.OperationID == id && op.OperationID == id && op.Intent == id && op.Seq > in.Seq &&
-			op.State == "failed" && op.Reason == "dequeued", err, op)
+		require.That(p.t, err == nil, err)
+		checkControllerEnd(p, in, op, "failed", "dequeued")
 	}
-	settled := p.check("queues settled", p.controlSettled(1, 2, "live-1/0")).Meta
+	settled := p.check("queues settled", p.controlSettled(1, 2)).Meta
 	require.That(p.t, len(settled.Dialogs)+len(settled.PendingOperations)+len(settled.Steering)+len(settled.FollowUp) == 0, settled)
 	// Native activity probes also use "prompt"; only extension RPCs are
 	// excluded from the ordered user-input and approval journal.
@@ -106,29 +126,30 @@ func (p *parityRun) queues() {
 	require.That(p.t, slices.Equal(calls, want), calls, want)
 }
 
-func (p *parityRun) abort() {
+func (p *piScenarioRun) abort() {
 	p.hold()
 	next, err := p.submit("later", "next", "waiting after abort")
-	require.That(p.t, err == nil && next.State == "queued", err, next)
+	require.That(p.t, err == nil && next.OperationID == "later", err, next)
+	checkControllerAck(p, next, "next", "queued")
 	running := p.check("before abort", func(s proto.Snapshot) bool {
 		return s.Meta.Busy && s.Meta.QueuedPreviews["later"].Text == "waiting after abort"
 	})
+	checkControllerPending(p, running.Meta, controllerReply[proto.OperationStatus](p, proto.MethodSessionSubmit), next)
 	err = p.call(proto.MethodSessionAbort, proto.SessionRef{Session: p.h, Operation: "run", BindingEpoch: &running.Meta.BindingEpoch}, nil)
 	require.That(p.t, err == nil && len(p.journal("abort")) == 1, err, p.journal("abort"))
 	p.awaitOp("run", "failed")
 	var later proto.OperationStatus
 	err = p.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"}, &later)
-	settled := p.check("abort settled", p.controlSettled(1, 1, "live-1/0")).Meta
+	settled := p.check("abort settled", p.controlSettled(1, 1)).Meta
 	_, prompts := p.piCalls(p.t)
 	require.That(p.t, slices.Equal(prompts, []string{"/controller-hold"}), prompts)
-	require.That(p.t, err == nil && later.OperationID == "later" && later.State == "queued", err, later)
-	pending := settled.PendingOperations
-	require.That(p.t, settled.QueuePaused && settled.QueuedPreviews["later"].Text == "waiting after abort" &&
-		len(pending) == 1 && pending[0].OperationID == "later" && pending[0].Intent == "next" && pending[0].State == "queued",
-		settled.QueuePaused, settled.QueuedPreviews, pending)
+	require.That(p.t, err == nil && later == next, err, later, next)
+	checkControllerPending(p, settled, next)
+	require.That(p.t, settled.QueuePaused && settled.QueuedPreviews["later"].Text == "waiting after abort",
+		settled.QueuePaused, settled.QueuedPreviews)
 }
 
-func (p *parityRun) failure() {
+func (p *piScenarioRun) failure() {
 	p.hold()
 	p.emit(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Partial reply"}],"stopReason":"error","errorMessage":"fixture failure"}}`)
 	// Hold the terminal edge until the live error is visible. History readback
@@ -163,13 +184,13 @@ func (p *parityRun) failure() {
 	checkDiagnostic(live)
 	p.emit(`{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "failed")
-	settled := p.check("failure settled", p.controlSettled(1, 2, "live-1/0"))
+	settled := p.check("failure settled", p.controlSettled(1, 2))
 	checkDiagnostic(settled)
 	require.That(p.t, len(live.Items) == 3 && len(settled.Items) == 3 && live.Items[1].ID == settled.Items[1].ID &&
 		live.Items[2].ID == settled.Items[2].ID, "failure readback changed partial reply or diagnostic identity")
 }
 
-func (p *parityRun) dialogs() {
+func (p *piScenarioRun) dialogs() {
 	p.hold()
 	p.emit(`{"type":"extension_ui_request","id":"approval","method":"confirm","title":"Continue?","message":"Approve this step"}`)
 	approval := p.check("approval pending", func(s proto.Snapshot) bool {
@@ -190,7 +211,7 @@ func (p *parityRun) dialogs() {
 	p.check("input removed", func(s proto.Snapshot) bool { return s.Meta.Status == proto.StatusWorking && len(s.Meta.Dialogs) == 0 })
 	p.emit(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Dialogs complete"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
-	p.check("dialogs settled", p.controlSettled(1, 2, "live-1/0"))
+	p.check("dialogs settled", p.controlSettled(1, 2))
 	answers := p.journal("extension_ui_response")
 	require.That(p.t, len(answers) == 2 && answers[0]["id"] == "approval" && answers[0]["confirmed"] == true &&
 		answers[1]["id"] == "name" && answers[1]["value"] == "Ada", answers)

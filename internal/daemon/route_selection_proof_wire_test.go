@@ -13,9 +13,9 @@ import (
 )
 
 func TestPiLiveSelectionProof(t *testing.T) {
-	p := parityFixture(t, "Commands", 1)
+	p := piScenarioFixture(t, "Commands", 1)
 	p.turn("first", "first")
-	m := p.turnAt("second", "second", 3, "live-3/0").Meta
+	m := p.turnAt("second", "second", 3).Meta
 	require.That(t, m.Thinking == "medium", m)
 	p.ownerCommands(m)
 	p.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m)}, nil)
@@ -44,7 +44,7 @@ func TestPiSubmitResumeProof(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Preview admits images; only the resumed writer knows it cannot.
 			t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
-			p := parityFixture(t, "Commands", 1)
+			p := piScenarioFixture(t, "Commands", 1)
 			m := p.turn("first", "first").Meta
 			route := p.pi
 			if tc.second {

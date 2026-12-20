@@ -17,9 +17,9 @@ import (
 )
 
 func TestPiMutationDuringWriterCleanup(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
 			m := p.turn("warm", "warm").Meta
 			file := p.writerFile()
 			p.stop()
@@ -47,7 +47,7 @@ func TestPiMutationDuringWriterCleanup(t *testing.T) {
 }
 
 func TestPiMutationAfterFailedCleanup(t *testing.T) {
-	p := parityFixture(t, "NewSend", 0)
+	p := piScenarioFixture(t, "NewSend", 0)
 	m := p.turn("warm", "warm").Meta
 	before, err := os.ReadFile(m.File)
 	require.NoError(t, err)
@@ -67,9 +67,9 @@ func TestPiMutationAfterFailedCleanup(t *testing.T) {
 }
 
 func TestPiHiddenApprovalShortened(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", i)
+			p := piScenarioFixture(t, "Dialogs", i)
 			p.turn("warm", "warm")
 			p.hold()
 			p.emit(`{"type":"extension_ui_request","id":"pending","method":"confirm","title":"Approve?"}`)
@@ -89,10 +89,10 @@ func TestPiHiddenApprovalShortened(t *testing.T) {
 }
 
 func TestPiDormantOwnerShortened(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, stage := range []string{"closed", "reopened", "renamed"} {
 			t.Run(path+"/"+stage, func(t *testing.T) {
-				p := parityFixture(t, "NewSend", i)
+				p := piScenarioFixture(t, "NewSend", i)
 				m := p.turn("warm", "warm").Meta
 				file := p.writerFile()
 				p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
@@ -146,7 +146,7 @@ func visibleOwnerMutation(t *testing.T, path, action, scenario string) {
 	if path == "controller-logical" {
 		index = 1
 	}
-	p := parityFixture(t, "NewSend", index)
+	p := piScenarioFixture(t, "NewSend", index)
 	m := p.turn("warm", "warm").Meta
 	file := p.writerFile()
 	pid, _ := p.piCalls(t)

@@ -15,6 +15,7 @@ import (
 )
 
 type routeDirectory struct {
+	display      driver.ModelList
 	rows         []proto.ModelRoute
 	defaultRoute string
 }
@@ -90,8 +91,9 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 			}
 			var models []driver.RouteModel
 			var err error
+			r := result{n: n}
 			if live != nil && i.ID == liveID {
-				models, err = live.LiveModels(probe)
+				models, err = live.LiveModels(probe, &r.display)
 			} else if d, ok := i.Driver.(driver.RouteCatalog); ok {
 				models, err = d.RouteModels(probe, cwd)
 			} else {
@@ -101,7 +103,6 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 					models = append(models, driver.RouteModel{Model: m})
 				}
 			}
-			r := result{n: n}
 			if err == nil && probe.Err() == nil {
 				r.rows, r.invalid = instanceRoutes(i, models)
 				if r.invalid == nil {
@@ -126,6 +127,9 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 	var dir routeDirectory
 	collect := func(r result) {
 		parts[r.n] = r.rows
+		if instances[r.n].ID == liveID && r.invalid == nil && r.rows != nil {
+			dir.display = r.display
+		}
 		if r.defaultRoute != "" {
 			dir.defaultRoute = r.defaultRoute
 		}

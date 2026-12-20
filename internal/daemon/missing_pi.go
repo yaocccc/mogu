@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -44,7 +43,7 @@ func (s *Server) deleteMissingPiFile(ctx context.Context, file, id string) error
 	return s.deleteMissingPi(ctx, row, ms[0], d, byFile)
 }
 
-func (s *Server) missingPiDriver(ctx context.Context, m catalog.Member) *pi.Driver {
+func (s *Server) missingPiDriver(ctx context.Context, m catalog.Member) nativeFileStore {
 	d := s.piDeleteOwner(m)
 	if d == nil || !errors.Is(d.ProbeMetadata(ctx, m.Key), driver.ErrNotFound) {
 		return nil
@@ -52,13 +51,13 @@ func (s *Server) missingPiDriver(ctx context.Context, m catalog.Member) *pi.Driv
 	return d
 }
 
-func (s *Server) deleteMissingPi(ctx context.Context, row catalog.Logical, m catalog.Member, d *pi.Driver, byFile bool) error {
+func (s *Server) deleteMissingPi(ctx context.Context, row catalog.Logical, m catalog.Member, d nativeFileStore, byFile bool) error {
 	mutate := func(commit nativeCommit) error {
 		// The logical reservation is already held. Exclude a separate
 		// file handle (including an unbound draft) through commit.
 		s.disk.Lock()
 		defer s.disk.Unlock()
-		_, rel, _ := pi.SplitLocator(m.Key)
+		rel := d.RelativeFile(m.Key)
 		s.mu.Lock()
 		alias := s.files[filepath.Join(m.Key.Namespace, rel)]
 		conflict := alias != nil && alias != s.byLogical[row.ID]

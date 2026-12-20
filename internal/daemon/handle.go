@@ -4,47 +4,35 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"io"
 	"os"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Only the actor reads/writes fields below done. The actor never waits for a
-// Pi response: commands, snapshot queries, startup loading, idle checks and
-// context statistics run in h.ops goroutines and post their result back with
-// the client they used. A result whose client is no longer h.client, or whose
-// event revision/epoch was overtaken, is discarded. The actor therefore keeps
-// draining Pi events, so a burst can never stall the response it awaits.
+// The actor owns session state. Controller events and
+// asynchronous results return through jobs, where the writer and epoch can
+// be checked without blocking the actor on a native operation.
 type handle struct {
 	routes                                    routeState
 	s                                         *Server
 	id, file                                  string
 	logicalID, parentID, source, availability string
-	logicalOnly                               bool
-	coldMember                                catalog.Member    // immutable native identity for a single fileless reader
+	coldMember                                catalog.Member    // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	jobs                                      chan func()
 	done                                      chan struct{}
 	state                                     session.State
 	routeContext                              *session.RouteContext
 	piRoutePending                            uint64 // start/loss event sequence awaiting verified history
-	client                                    *rpc.Client
-	batches                                   <-chan []rpc.Event
 	phase                                     proto.Phase
 	failure                                   string
-	barrierErr                                error // a bridge that wasn't primed before work can't prove deferred work ended
 	hidden, reconciling                       bool
 	selected                                  os.FileInfo // opened inode, checked again before writing
 	subs                                      map[*peer]*transcriptWindow
@@ -53,55 +41,34 @@ type handle struct {
 	snapshotShared                            bool
 	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
-	directDialogIDs                           map[string]string // public occurrence token -> native Pi response ID
-	ambiguousDirectIDs                        map[string]string // native ID -> revoked occurrence
 	statuses                                  map[string]string
 	widgets                                   []proto.Widget
 	inflight                                  int
-	retired, pendingRun, checking             bool
+	retired, checking                         bool
 	creation                                  *sessionCreation // actor-owned; pointer publication/removal under s.mu
-	created                                   bool             // made by session.new: an empty file is discarded, not left behind
-	settled                                   uint64
-	notificationGeneration                    uint64 // pinned at primary dispatch, including when notifications are off
+	notificationGeneration                    uint64           // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time
 	modified                                  int64
 	ops                                       sync.WaitGroup
-	lastWrite                                 <-chan struct{}
 	turn                                      uint64        // events the actor has handled, see offActor
 	parkMu                                    sync.Mutex    // guards the three below: any goroutine delivers
 	parked                                    []parkedCall  // requests the actor has yet to handle, see deliver
 	parkedBytes                               int           // their sizes
 	parkClosed                                bool          // the actor ended and answered them
 	arrived                                   chan struct{} // coalesced: requests were delivered
-	piExiting                                 atomic.Bool   // routes.piExit is set, for deliver
+	piExiting                                 atomic.Bool   // Pi exit in progress, for deliver
 	indexReading                              bool          // a request's index read is under way off the actor
 	indexResult                               *indexRead    // its result, while that request repeats
 
-	rev          uint64        // counts applied non-UI events; snapshot queries must not be overtaken
-	startWaiters []func(error) // requests waiting for PhaseStarting to end
-	refreshSeq   uint64        // last started snapshot refresh
-	refreshing   uint64        // sequence of the refresh in flight, zero when none
-	refreshAgain bool          // a refresh was requested or overtaken while one was in flight
-	refreshAfter []refreshWaiter
-	skipEntries  bool // this Pi's get_entries exceeded the stdout frame limit
 	piHistoryGap bool // displayed history may be incomplete even after this writer stops
-	ctxStats     contextStats
 	display      toolProjection
 	toolViewWake chan struct{} // coalesced tool view registry changes
 	git          *view.GitStatus
-	gitAsked     uint64 // requestGit sequence
-	gitSeen      uint64 // sequence of the applied git status
-	speed        *pi.SpeedWriter
-	speedWake    <-chan struct{}
-	syncingSpeed bool
+	gitAsked     uint64                      // requestGit sequence
+	gitSeen      uint64                      // sequence of the applied git status
 	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
 	childReports liveChildReports
 	toolUpdates  map[string]*backgroundTool
-}
-
-type refreshWaiter struct {
-	seq uint64 // runs once the refresh with this sequence (or a later one) finished
-	fn  func()
 }
 
 func newHandle(s *Server, file, cwd string) *handle {
@@ -129,9 +96,6 @@ func (s *Server) startHandle(h *handle) error {
 		return err
 	}
 	if h.file != "" {
-		if h.created && s.files[h.file] != nil {
-			return logicalUnavailable("path_in_use")
-		}
 		s.files[h.file] = h
 	}
 	if h.logicalID != "" && h.creation == nil {
@@ -140,27 +104,6 @@ func (s *Server) startHandle(h *handle) error {
 	s.handles[h.id] = h
 	s.wg.Add(1)
 	go h.loop()
-	return nil
-}
-
-func (h *handle) preview() error {
-	hdr, prepared, err := h.state.SnapshotPreparation().PrepareFile(h.file)
-	if err != nil {
-		return err
-	}
-	if h.state.ID != "" && h.state.ID != hdr.ID {
-		return errors.New("session identity changed")
-	}
-	h.state.ApplySnapshot(prepared)
-	h.piHistoryGap = prepared.HistoryIncomplete()
-	h.state.ID, h.state.File, h.state.Cwd = hdr.ID, h.file, hdr.Cwd
-	// Model and thinking come from history; display hints fill the rest, the
-	// same values models.preview{file} reports. Pi replaces them once live.
-	pi.ReadPreviewConfig(h.s.cfg.AgentDir, h.state.Cwd).Apply(&h.state)
-	if st, err := os.Stat(h.file); err == nil {
-		h.selected = st
-		h.modified = st.ModTime().UnixMilli()
-	}
 	return nil
 }
 
@@ -222,23 +165,7 @@ func (h *handle) loop() {
 	defer h.ops.Wait()
 	defer h.endRoutes()
 	defer close(h.done)
-	defer h.finishStart(problem(proto.CodeShuttingDown, "session closed while Pi was starting"))
 	defer h.dropParked()
-	defer func() {
-		h.closeSpeed()
-		if h.client != nil {
-			if err := h.client.Close(); err != nil {
-				h.s.mu.Lock()
-				h.s.cleanupErr = errors.Join(h.s.cleanupErr, err)
-				h.s.mu.Unlock()
-				return
-			}
-			h.client = nil
-		}
-		if !h.retired {
-			h.discardEmpty() // daemon shutdown
-		}
-	}()
 	h.publish()
 	h.requestGit()
 	// Only arm a timer if something can expire. Cold handles with no writers
@@ -263,22 +190,9 @@ func (h *handle) loop() {
 			if !h.takeDelivered() {
 				h.turn-- // a request that waits changes nothing that a pending read was based on
 			}
-		case <-h.speedWake:
-			h.syncSpeed()
-			h.publish()
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
 				h.publish()
-			}
-		case batch, ok := <-h.batches:
-			if !ok {
-				err := h.client.Err()
-				if err == nil {
-					err = io.EOF
-				}
-				h.failed(err)
-			} else {
-				h.apply(batch)
 			}
 		case <-h.routes.terminalDebt.retryChan():
 			h.retryTerminal()
@@ -319,7 +233,7 @@ func (h *handle) nextAlarm() time.Time {
 			consider(time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS)))
 		}
 	}
-	if h.idleCandidate() || (h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate()) {
+	if h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate() {
 		consider(h.last.Add(h.s.cfg.IdleTimeout))
 	}
 	if h.coldCandidate() {
@@ -337,7 +251,7 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && h.client == nil && !running(h.phase) && len(h.subs) == 0 && len(h.startWaiters) == 0
+	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
 }
 
 // saved reports whether the session file exists on disk.
@@ -370,21 +284,8 @@ func (h *handle) lastLeft() {
 		h.confirmNeutralIdle()
 		return
 	}
-	switch {
-	case h.coldCandidate():
+	if h.coldCandidate() {
 		h.retire("")
-	case h.phase == proto.PhaseLive && !h.busy() && h.barrierErr == nil && !h.checking:
-		c := h.client
-		h.mayClose(false, func(err error) {
-			if err != nil || c != h.client || h.phase != proto.PhaseLive || len(h.subs) > 0 {
-				return // busy or watched again: keep running
-			}
-			h.stop(func(err error) {
-				if err == nil {
-					h.released("")
-				}
-			})
-		})
 	}
 }
 
@@ -392,53 +293,12 @@ func (h *handle) lastLeft() {
 // without a saved conversation has nothing to show and goes (its subscribers
 // get session.closed); a saved one stays a read-only view while watched.
 func (h *handle) released(why string) {
-	if h.client != nil || running(h.phase) || h.retired {
+	if h.routes.writer != nil || running(h.phase) || h.retired {
 		return
 	}
-	if h.discardEmpty() || !h.saved() || len(h.subs) == 0 {
+	if !h.saved() || len(h.subs) == 0 {
 		h.retire(why)
 	}
-}
-
-// discardEmpty removes the file of a session.new handle if Pi never wrote a
-// conversation to it (Pi writes the header of an explicit empty file at
-// startup). Only the file this handle created is removed, and only after
-// the writer stops. It reports whether the file is gone.
-func (h *handle) discardEmpty() bool {
-	if !h.created || h.client != nil || h.creation == nil {
-		return false
-	}
-	if h.creation.store != nil {
-		return h.finishPrivateDraft()
-	}
-	st, err := os.Lstat(h.file)
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	if err != nil || h.selected == nil || !os.SameFile(st, h.selected) || !pi.SingleLink(st) || !st.Mode().IsRegular() || st.Size() > emptySessionLimit || pirpc.HasConversation(h.file) || !h.removeEmptyFile(st) {
-		return false
-	}
-	h.emptyRemoved()
-	return true
-}
-
-// Recheck the selected file and its contents immediately before removal.
-func (h *handle) removeEmptyFile(observed os.FileInfo) bool {
-	if _, err := h.s.sessionPath(h.file, false); err != nil {
-		return false
-	}
-	st, err := os.Lstat(h.file)
-	if err != nil || !st.Mode().IsRegular() || st.Size() != observed.Size() || !pi.SingleLink(st) || !os.SameFile(st, observed) {
-		return false
-	}
-	if st.Size() == 0 {
-		return os.Remove(h.file) == nil
-	}
-	if h.state.ID == "" || pirpc.HasConversation(h.file) {
-		return false
-	}
-	m, err := session.InspectSelectedMutationFile(h.file, h.state.ID, session.SelectedMutationIdentity(h.file, st))
-	return err == nil && m.Delete() == nil
 }
 
 func (h *handle) emptyRemoved() {
@@ -457,19 +317,14 @@ func (h *handle) emptyRemoved() {
 	h.s.changed()
 }
 
-// A header plus settings entries is small; anything larger is kept untouched.
-const emptySessionLimit = 256 << 10
-
 func (h *handle) dialogOrRunActive() bool {
-	return h.runActive() || len(h.ambiguousDirectIDs) > 0 || len(h.routes.dialogs)+len(h.dialogs)+len(h.state.Steering)+len(h.state.FollowUp) > 0
+	return h.observingRun() || len(h.routes.dialogs)+len(h.dialogs) > 0
 }
 
 func (h *handle) busy() bool {
-	return h.dialogOrRunActive() || h.syncingSpeed || h.inflight > 0
+	return h.dialogOrRunActive() || h.inflight > 0
 }
-func (h *handle) idleCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && (h.routes.notice == nil || h.routes.piSettlement == nil) && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && (h.speed == nil || !h.speed.Busy()) && !h.checking
-}
+
 func (h *handle) expire() {
 	now := time.Now()
 	h.pollCreation(now)
@@ -478,78 +333,14 @@ func (h *handle) expire() {
 	}
 	h.pruneTranscripts(now)
 	h.expireRouteDialogs(now)
-	n := len(h.dialogs)
-	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool {
-		if d.TimeoutMS <= 0 || d.Created+int64(d.TimeoutMS) > now.UnixMilli() {
-			return false
-		}
-		delete(h.directDialogIDs, d.ID)
-		return true
-	})
-	if n != len(h.dialogs) {
-		h.touch()
-		h.publish()
-	}
 	if h.coldCandidate() && now.Sub(h.last) >= h.s.cfg.ColdGrace {
 		h.retire("")
-		return
 	}
-	if !h.idleCandidate() || now.Sub(h.last) < h.s.cfg.IdleTimeout {
-		return
-	}
-	c, stamp := h.client, h.last
-	h.checking = true
-	h.ops.Go(func() {
-		ok, err := h.confirmIdle(c)
-		h.post(func() {
-			if c != h.client || h.routes.piClosing != nil {
-				return
-			}
-			h.checking = false
-			if ok && h.idleCandidate() && h.last == stamp && h.drainBeforeStop() && h.last == stamp {
-				h.stop(func(err error) {
-					if err == nil {
-						h.released("idle")
-					}
-				})
-			} else {
-				h.touch()
-				if err != nil {
-					h.notify(err)
-				}
-			}
-		})
-	})
-}
-func (h *handle) confirmIdle(c *rpc.Client) (bool, error) {
-	ctx, cancel := context.WithTimeout(h.s.ctx, 10*time.Second)
-	defer cancel()
-	return pirpc.ConfirmIdle(ctx, c)
 }
 
-// Native responses and event batches have independent delivery paths. Apply
-// queued events before committing an idle verdict. A hot stream is busy, not
-// a reason to monopolize the actor while attempting to drain it.
-func (h *handle) drainBeforeStop() bool {
-	for range 8 {
-		select {
-		case batch, ok := <-h.batches:
-			if !ok {
-				return false
-			}
-			h.apply(batch)
-			if h.phase != proto.PhaseLive || h.busy() {
-				return false
-			}
-		default:
-			return true
-		}
-	}
-	return false
-}
 func (h *handle) retire(why string) {
-	// A pending Pi exit still owes its continuations and waiting requests.
-	if h.retired || h.routes.piClosing != nil || h.routes.terminalDebt != nil {
+	// A graceful Pi release still owes its waiting requests.
+	if h.retired || h.piExiting.Load() || h.routes.terminalDebt != nil {
 		return
 	}
 	if d := h.routes.acceptedDebt; d != nil {
@@ -559,63 +350,10 @@ func (h *handle) retire(why string) {
 			return
 		}
 	}
-	h.discardEmpty()
 	h.transcripts = nil
 	h.emit(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: why})
 	h.s.remove(h)
 	h.retired = true
-}
-func (h *handle) resetLive() {
-	h.routes.notice = nil
-	// A next requeued by a lost preflight read waits only for the settlement
-	// timer cleared here; pause it so clients can resume it explicitly.
-	r := &h.routes
-	deferred := r.piSettlement != nil && len(r.queue) > 0 && r.queue[0].piBackoff > 0
-	h.clearPiSettlement()
-	if h.routes.selected != "" {
-		_ = h.interruptRouteOperations()
-	}
-	if deferred && len(r.queue) > 0 {
-		r.paused = true
-	}
-	// Late results of the old client are ignored by their client check. Release
-	// commands awaiting its refresh now: their acknowledgements are settled.
-	h.refreshing, h.refreshAgain = 0, false
-	h.skipEntries = false
-	// WriterStopped clears run state, not the need for a final history read.
-	h.piHistoryGap = h.piHistoryGap || h.runActive()
-	h.flushRefreshWaiters(^uint64(0))
-	h.ctxStats.client, h.ctxStats.pending = nil, false
-	h.closeSpeed()
-	h.batches = nil
-	h.lastWrite = nil
-	h.transcripts = nil // recordings are read through this Pi only
-	h.childReports = liveChildReports{}
-	h.toolUpdates = nil
-	h.barrierErr = nil
-	h.dialogs = nil
-	h.directDialogIDs = nil
-	h.ambiguousDirectIDs = nil
-	h.statuses = nil
-	h.widgets = nil
-	h.pendingRun = false
-	h.checking = false
-	if h.working.Active {
-		h.working.Dismiss()
-	} // retain settled statistics across idle reclamation
-	h.state.WriterStopped()
-}
-
-// piExit is a handle's one pending Pi exit. Close waits for the process and
-// its descendants, up to seconds for a Pi that ignores EOF, so it runs off
-// the actor. Meanwhile piClosing fences starts, commands and closes, and the
-// handle is published as stopping. The actor applies the outcome afterwards.
-type piExit struct {
-	force   bool          // explicit forced close: later requests are refused, not kept
-	failure error         // end in PhaseFailed for this reason
-	settle  func(error)   // otherwise finish the stop or forced close that began the exit
-	lost    func(error)   // tell that initiator a failure replaced its outcome
-	stops   []func(error) // later stop calls, sharing the result
 }
 
 // parkedCall is a request the actor has yet to handle: it has not looked,
@@ -632,95 +370,10 @@ type parkedCall struct {
 
 const maxParkedCalls = 32
 
-// stop releases Pi and then calls then on the actor with the cleanup result.
-// A stop during an exit already under way shares its result.
-func (h *handle) stop(then func(error)) {
-	if x := h.routes.piExit; x != nil {
-		x.stops = append(x.stops, then)
-		return
-	}
-	if h.client == nil {
-		h.reconcilePiTail()
-		then(nil)
-		return
-	}
-	h.closePi(&piExit{lost: then, settle: func(err error) {
-		h.finishStart(problem(proto.CodeUnknown, "Pi stopped while starting; command not sent"))
-		if err != nil {
-			h.phase = proto.PhaseFailed
-			h.failure = err.Error()
-			h.notify(err)
-		} else {
-			h.phase = proto.PhaseCold
-			h.failure = ""
-		}
-		h.publish()
-		h.reconcilePiTail()
-		then(err)
-	}})
-}
-
-// From here on no event of this Pi is applied. Late results of its commands
-// are dropped by phase or by piClosing; the client stays set until the exit.
-func (h *handle) closePi(x *piExit) {
-	c := h.client
-	h.routes.piClosing, h.routes.piExit = c, x
-	h.piExiting.Store(true)
-	h.phase = proto.PhaseStopping
-	h.batches = nil
-	h.dialogs = nil
-	h.directDialogIDs = nil
-	h.ambiguousDirectIDs = nil
-	h.resetLive()
-	h.publish()
-	h.ops.Go(func() {
-		err := c.Close()
-		h.post(func() { h.piExited(x, err) })
-	})
-}
-
-func (h *handle) piExited(x *piExit, closeErr error) {
-	h.routes.piClosing, h.routes.piExit = nil, nil
-	h.piExiting.Store(false)
-	// Clearing the client does not confirm writer cleanup. Keep the
-	// original identity fenced even after its actor retires.
-	if closeErr != nil {
-		if c := h.creation; c != nil && !c.handoff {
-			h.routes.cleanupFenced = true
-			if c.store != nil && c.key.ID != "" {
-				c.store.FenceDraft(c.key)
-			}
-		} else if c == nil && h.logicalID != "" && h.s.backends != nil {
-			i, _, _ := h.s.primaryPiInstance()
-			if d, ok := i.Driver.(*pi.Driver); ok {
-				d.FenceFile(h.file, h.state.ID, h.selected)
-			}
-		}
-	}
-	h.client = nil
-	h.refreshSelectedFile()
-	h.resetLive()
-	err := closeErr
-	if x.failure != nil {
-		err = errors.Join(x.failure, closeErr)
-		h.endFailed(err)
-		if x.lost != nil {
-			x.lost(err)
-		}
-	} else {
-		x.settle(closeErr)
-	}
-	for _, then := range x.stops {
-		then(err)
-	}
-	h.runParked()
-}
-
 // holding reports whether requests must wait: for a graceful exit, or for the
 // index read of the request before them.
 func (h *handle) holding() bool {
-	x := h.routes.piExit
-	return h.indexReading || x != nil && !x.force
+	return h.indexReading || h.piExiting.Load()
 }
 
 // deliver hands a request to the actor without waiting for it. The caller
@@ -877,24 +530,10 @@ func (h *handle) refreshSelectedFile() {
 	}
 }
 
-// failed ends the handle in PhaseFailed. A running Pi is released first, off
-// the actor; a failure during an exit under way only changes its outcome.
-func (h *handle) failed(err error) {
-	switch x := h.routes.piExit; {
-	case x != nil:
-		x.failure = errors.Join(x.failure, err)
-	case h.client != nil:
-		h.closePi(&piExit{failure: err})
-	default:
-		h.resetLive()
-		h.endFailed(err)
-	}
-}
 func (h *handle) endFailed(err error) {
 	h.phase = proto.PhaseFailed
 	h.failure = err.Error()
 	h.publish()
 	h.notify(err)
-	h.finishStart(err)
 	h.reconcilePiTail()
 }

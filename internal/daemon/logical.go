@@ -17,7 +17,6 @@ import (
 )
 
 func (s *Server) discoveryChanged() {
-	s.reconcileLive()
 	s.notifyIndexedSessions()
 }
 
@@ -203,7 +202,7 @@ func (s *Server) publishLogicalEdit(id, method string) {
 		askActor(s.ctx, h, func() struct{} {
 			switch method {
 			case proto.MethodSessionsRename:
-				if h.usesController() && name != "" {
+				if name != "" {
 					h.routes.aliased.Store(true)
 					h.state.Name = name
 				}
@@ -492,6 +491,11 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		return problem(proto.CodeNotFound, "session deleted")
 	}
 	source, availability := s.describe(ms)
+	if availability == "cwd_changed" && s.primaryPiPath(ms[0]) != "" {
+		// Discovery already observed the same drift as verifyFileMember.
+		// Do not replace the selected file handle with a fileless reader.
+		return logicalUnavailable("cwd_changed")
+	}
 	var file string
 	if availability == "available" {
 		file = s.primaryPiPath(ms[0])
@@ -513,7 +517,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
 		// snapshot as if it described the new membership.
-		if h.usesController() && (file != "" || h.availability != availability || !h.sameColdMember(ms)) {
+		if h.file != file || h.availability != availability || !h.sameColdMember(ms) {
 			s.mu.Lock()
 			isLive := running(h.listed.Phase)
 			s.mu.Unlock()
@@ -531,9 +535,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			}
 			continue
 		}
-		if h.usesController() != (file == "") {
-			return logicalUnavailable("binding_changed")
-		}
 		if file != "" {
 			current, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
 			if err != nil {
@@ -548,22 +549,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}
-			if !h.usesController() {
-				if h.logicalID != "" && h.logicalID != row.ID || !h.matchesPiFile(ms[0].Key) {
-					p.reply(request, nil, logicalUnavailable("unverified_identity"))
-					return
-				}
-				s.mu.Lock()
-				h.logicalID = row.ID
-				s.byLogical[row.ID] = h
-				s.mu.Unlock()
-				h.parentID, h.source, h.availability = row.ParentID, source, availability
-				h.setHidden(row.Hidden)
-				if row.SelectionVersion > h.routes.version {
-					h.setSelection(row)
-				}
-				h.publish()
-			}
 			h.reconcilePiTail()
 			h.touch()
 			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
@@ -577,43 +562,28 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h := newHandle(s, file, row.CWD)
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.setSelection(row)
-	h.logicalOnly = file == ""
-	if h.logicalOnly {
-		h.coldMember = ms[0]
-	}
+	h.coldMember = ms[0]
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
 	if file != "" {
 		if _, err := s.sessionPath(file, false); err != nil {
 			return err
 		}
-		if err := h.preview(); err != nil {
-			return err
-		}
-		checked, m, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
+		checked, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
 		if err != nil {
 			return err
 		}
-		if h.state.ID != m.Key.ID {
-			return logicalUnavailable("unverified_identity")
-		}
 		h.state.Cwd = checked.CWD
-	} else if availability == "available" {
+	}
+	if availability == "available" {
 		h.refreshSelectedFile()
 		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
 		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{}, h.routePreparation(ms[0].Key))
 		if err != nil {
 			h.availability = "history_unavailable"
 		} else {
-			h.state.Items = span.Items
-			h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
-			h.routes.stableN = len(span.Items)
-			h.routes.recordForkCursors(span)
-			h.routes.tail = span.History.Through
-			h.routeContext = span.RouteContext
-			h.state.Stats = span.Stats
+			h.installRouteHistory(span)
 			s.contexts.restore(&h.state.Stats, ms[0].Key, span.History.Fingerprint)
-			h.state.MessageCount = span.MessageCount
 			h.state.ID = ms[0].Key.ID
 		}
 	}

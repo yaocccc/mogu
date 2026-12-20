@@ -106,8 +106,9 @@ func (m *Model) summaryMessage(message string) *popup {
 	return m.pluginViewPopup(m.cur, &doc, false)
 }
 
-// Only local previews and successful reads can supply empty sections.
+// Only drafts and successful reads can supply empty sections.
 func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
+	allowEmpty := s.owner.session != "" || m.cur.draftOnly()
 	byID := make(map[string]view.PluginCard, len(cards))
 	for _, card := range cards {
 		byID[card.ID] = card
@@ -120,7 +121,7 @@ func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
 		}
 		card, live := byID[w.ID]
 		if !live {
-			if w.EmptyText == "" {
+			if !allowEmpty || w.EmptyText == "" {
 				continue
 			}
 			card = view.PluginCard{Title: m.widgetTitle(w), Text: w.EmptyText}

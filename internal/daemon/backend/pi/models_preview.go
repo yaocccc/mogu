@@ -203,6 +203,37 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 	})
 }
 
+// The span reader retains explicit settings, not the fallback model from
+// assistant usage. Collect display hints in the same authenticated read and
+// consult only records on the selected branch, never the last physical reply.
+type assistantModels map[string]struct{ provider, id string }
+
+func (m assistantModels) capture(id string, raw []byte) error {
+	var e struct {
+		Type    string
+		Message struct{ Role, Model, Provider string }
+	}
+	if json.Unmarshal(raw, &e) == nil && e.Type == "message" && e.Message.Role == "assistant" &&
+		e.Message.Model != "" && e.Message.Provider != "" {
+		m[id] = struct{ provider, id string }{e.Message.Provider, e.Message.Model}
+	}
+	return nil // Missing or malformed hints cannot invalidate history.
+}
+
+func (m assistantModels) apply(span *session.ProjectedSpan, config PreviewConfig) {
+	st := session.State{Model: span.Model, Thinking: span.Thinking, Stats: span.Stats}
+	if st.Model.ID == "" && st.Model.Provider == "" {
+		for _, record := range slices.Backward(span.History.Records) {
+			if hint, ok := m[record.ID]; ok {
+				st.Model.Provider, st.Model.ID = hint.provider, hint.id
+				break
+			}
+		}
+	}
+	config.Apply(&st)
+	span.Model, span.Thinking, span.Stats = st.Model, st.Thinking, st.Stats
+}
+
 // apply fills what history or a new session leaves unknown, like pi-goui
 // previewModelConfig.apply. Values Pi would resolve itself stay unknown.
 func (c PreviewConfig) Apply(s *session.State) {
@@ -213,7 +244,6 @@ func (c PreviewConfig) Apply(s *session.State) {
 	if s.Thinking == "" {
 		s.Thinking = cmp.Or(c.modelThinking[model.Provider+"/"+model.ID], c.defaultThinking)
 	}
-	model.BaseURL = "" // not a display hint; may carry credentials
 	if model.ID != "" && model.Provider != "" {
 		provider := c.providers[model.Provider]
 		merge := func(m catalogModel) {
@@ -322,18 +352,24 @@ func (c PreviewConfig) Result(s *session.State) proto.ModelsPreviewResult {
 	return out
 }
 
-// previewFile reads the model and thinking level recorded in a session file
+// PreviewCWD returns the local display hints without starting Pi.
+func (d *Driver) PreviewCWD(cwd string) proto.ModelsPreviewResult {
+	p, _ := ReadPreviewConfig(d.cfg.AgentDir, cwd).routePreview()
+	return p
+}
+
+// PreviewFile reads the model and thinking level recorded in a session file
 // and completes them with the display hints. It never starts Pi.
-func PreviewFile(agentDir, file string) (session.State, PreviewConfig, error) {
+func (d *Driver) PreviewFile(file string) (proto.ModelsPreviewResult, error) {
 	var st session.State
 	st.SetExtensionProjection(&sessionview.State{})
 	hdr, prepared, err := st.SnapshotPreparation().PrepareFile(file)
 	if err != nil {
-		return st, PreviewConfig{}, err
+		return proto.ModelsPreviewResult{}, err
 	}
 	st.ApplySnapshot(prepared)
 	st.ID, st.File, st.Cwd = hdr.ID, file, hdr.Cwd
-	c := ReadPreviewConfig(agentDir, st.Cwd)
+	c := ReadPreviewConfig(d.cfg.AgentDir, st.Cwd)
 	c.Apply(&st)
-	return st, c, nil
+	return c.Result(&st), nil
 }

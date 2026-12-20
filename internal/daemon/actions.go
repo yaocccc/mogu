@@ -20,13 +20,11 @@ func (h *handle) ownerCapabilities() driver.Capabilities {
 		return driver.Capabilities{}
 	}
 	c := i.Capabilities
-	if h.usesController() {
-		if w := h.routes.writer; w != nil {
-			return w.Actions(c)
-		}
-		_, fork := i.Driver.(driver.Forker)
-		c.Fork = c.Fork && fork
+	if w := h.routes.writer; w != nil {
+		return w.Actions(c)
 	}
+	_, fork := i.Driver.(driver.Forker)
+	c.Fork = c.Fork && fork
 	return c
 }
 
@@ -40,7 +38,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	if m.ReadOnly || h.logicalID == "" || !live && h.phase != proto.PhaseCold ||
 		!c.ready || !c.cwdOK || r.deliveryBlocked || r.bindingClosing() || r.transition.Load() ||
 		r.nativeMutationPending || r.hasDebt() || r.unresolved() || r.releasing != nil || h.retired ||
-		draft && !live || !draft && h.availability != "available" || !h.usesController() && h.hidden {
+		draft && !live || !draft && h.availability != "available" {
 		return proto.SessionActions{}
 	}
 	caps := h.ownerCapabilities()

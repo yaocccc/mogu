@@ -125,7 +125,6 @@ export const Codes = {
   /** The outcome is unknown (timeout, EOF, lost connection): never retry automatically. */
   Unknown: 'unknown',
   Internal: 'internal',
-  ShuttingDown: 'shutting_down',
   Unavailable: 'unavailable',
 } as const
 export type Code = (typeof Codes)[keyof typeof Codes]
@@ -952,7 +951,6 @@ export interface ModelInfo {
   id: string
   name?: string
   provider?: string
-  baseUrl?: string
   contextWindow?: number
 }
 

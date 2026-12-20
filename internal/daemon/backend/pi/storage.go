@@ -35,7 +35,28 @@ func validRelative(rel string) bool {
 	return filepath.IsLocal(rel) && filepath.Clean(rel) == rel && filepath.Ext(rel) == ".jsonl"
 }
 
-// InodeTag identifies a candidate Pi file for legacy handles. Empty means
+// FileKey builds a candidate for a file alias. ProbeMetadata must still
+// authenticate the file and its header before resolving the key.
+func (d *Driver) FileKey(rel, id string, st os.FileInfo) (driver.NativeKey, error) {
+	if !validRelative(rel) || id == "" || st == nil {
+		return driver.NativeKey{}, driver.ErrHistory
+	}
+	return d.key(rel, id, st)
+}
+
+// RelativeFile returns an empty path for an invalid or foreign locator.
+func (d *Driver) RelativeFile(k driver.NativeKey) string {
+	_, rel, _ := d.locator(k)
+	return rel
+}
+
+// MatchesFile checks the selected inode, not the current contents or header.
+func (d *Driver) MatchesFile(k driver.NativeKey, st os.FileInfo) bool {
+	_, rel, err := d.locator(k)
+	return err == nil && st != nil && d.matches(k, rel, k.ID, st)
+}
+
+// InodeTag identifies a candidate Pi file for a new lease. Empty means
 // that the filesystem cannot prove its identity.
 func InodeTag(st os.FileInfo) string {
 	tag, _ := fileIdentity(st)
@@ -236,6 +257,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 		return nil, driver.ErrHistory
 	}
 	var verify func(string, []byte) error
+	var preview assistantModels
 	if live != nil {
 		verify = func(id string, raw []byte) error {
 			if want, ok := live[id]; ok {
@@ -246,10 +268,18 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 			}
 			return nil
 		}
+	} else if rich && len(spans) == 1 && spans[0] == (driver.Span{}) {
+		preview = make(assistantModels)
+		verify = preview.capture
 	}
 	rows, err := p.PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, session.SpanOptions{Rich: rich, Verify: verify, NewProjection: func() extensionapi.SessionProjection { return &sessionview.State{} }})
 	if err != nil {
 		return nil, err
+	}
+	// Only a whole-owner projection has a verified route prefix. Timeline
+	// segments, handoff records and live reads must not inherit local hints.
+	if preview != nil && rows[0].Err == nil && rows[0].RoutePrefix() != nil {
+		preview.apply(&rows[0], ReadPreviewConfig(d.cfg.AgentDir, h.Cwd))
 	}
 	if err = d.check(rel, false); err != nil {
 		return nil, err

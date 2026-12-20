@@ -3,15 +3,12 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -63,31 +60,6 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 	return nil
 }
 
-func (h *handle) directDequeue(p *peer, id uint64) {
-	r := &h.routes
-	if r.awaitingReceipt() || r.stopping || h.inflight >= 32 {
-		p.reply(id, nil, routeError(driver.ErrBusy))
-		return
-	}
-	if h.client == nil || h.phase != proto.PhaseLive || r.bindingClosing() || h.hidden {
-		p.reply(id, nil, logicalUnavailable("binding_changed"))
-		return
-	}
-	d := h.beginWithdrawal()
-	h.call(pirpc.Dequeue(), startTimeout, func(raw json.RawMessage, err error) {
-		var q driver.QueueSnapshot
-		if err == nil {
-			q, err = pirpc.DequeueReceipt(raw)
-		} else if _, rejected := errors.AsType[*rpc.ResponseError](err); rejected {
-			err = driver.ErrUnavailable
-		} else {
-			err = driver.ErrDeliveryUnknown
-		}
-		h.finishWithdrawal(p, id, d, q, err)
-		h.checkPiSettlement()
-	}, func() { p.reply(id, nil, withdrawalUnknown()) })
-}
-
 func withdrawalUnknown() error {
 	return problem(proto.CodeUnknown, "native withdrawal outcome unknown; not retried")
 }
@@ -128,18 +100,24 @@ func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q dri
 			h.settleRouteOps("", "dequeued", taken, remaining)
 		}
 	}
+	if pending := r.settle; pending != nil && pending.stopQueue != nil && len(r.piQueued) == 0 {
+		// The clear resolves queue ownership, not the interrupted run.
+		// Require fresh writer idle evidence even if queue_update is late.
+		h.probeRouteSettlement()
+	}
 	h.publish()
 	h.pumpRoute()
-	if err == nil && !h.usesController() {
-		h.requestRefresh(func() { p.reply(id, out, nil) })
-		return
-	}
 	p.reply(id, out, routeError(err))
 }
 
-// Each native queue is FIFO. Match from the tail so an identical message
-// already consumed at the head is not marked as withdrawn.
 func dequeuedOps(ops []catalog.Operation, queued map[string][sha256.Size]byte, result proto.DequeueResult) (taken, remaining []catalog.Operation) {
+	return matchNativeQueue(ops, queued, driver.QueueSnapshot(result))
+}
+
+// Each native queue is FIFO. Match from the tail so an identical message
+// already consumed at the head is not marked as withdrawn. Only a successful
+// clear_queue receipt proves that a match was actually withdrawn.
+func matchNativeQueue(ops []catalog.Operation, queued map[string][sha256.Size]byte, result driver.QueueSnapshot) (taken, remaining []catalog.Operation) {
 	if len(queued) == 0 || len(result.Steering)+len(result.FollowUp) == 0 {
 		return nil, ops
 	}

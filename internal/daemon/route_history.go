@@ -9,9 +9,21 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
+// Install a verified branch before the actor's first publication.
+func (h *handle) installRouteHistory(span session.ProjectedSpan) {
+	h.state.Items = span.Items
+	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
+	h.routes.stableN = len(span.Items)
+	h.routes.recordForkCursors(span)
+	h.routes.tail = span.History.Through
+	h.routeContext = span.RouteContext
+	h.state.Stats = span.Stats
+	h.state.MessageCount = span.MessageCount
+}
+
 // The grant belongs to the displayed native owner, never a selected route.
 func (h *handle) wholePiRoute(key driver.NativeKey) bool {
-	return key.Kind == "pi" && h.logicalOnly && h.coldMember.Key == key &&
+	return key.Kind == "pi" && h.coldMember.Key == key &&
 		h.availability == "available" && !h.piHistoryGap && !h.routes.transition.Load()
 }
 
@@ -70,7 +82,8 @@ func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, 
 	}
 }
 
-// Native start (or a skipped frame during a run) invalidates the estimate.
+// A native start, a skipped frame during a run, or either compaction edge
+// invalidates the estimate. Compaction can occur outside a run.
 // Neither settlement nor idle authenticates the resulting branch. Keep the
 // prefix for verification, but fence out reads queued before this event.
 func (h *handle) observePiRouteHistory(ev driver.Event) {
@@ -97,11 +110,13 @@ func (h *handle) readRouteThrough(through string) {
 	if through == "" || w == nil || through == h.routes.tail {
 		return
 	}
-	if h.routes.reading {
+	key := w.Source().Key
+	// A private Pi draft cannot prepare a whole branch yet. Advancing its
+	// timeline now would consume the cursor without verifying the context.
+	if h.routes.reading || key.Kind == "pi" && h.creation != nil && h.creation.key == key {
 		h.routes.readNext = through
 		return
 	}
-	key := w.Source().Key
 	// A failed or pending append must hide the estimate, not discard
 	// the verified prefix needed by a later HistoryStable notification.
 	prefix := h.routeContext.WithoutRecorded()

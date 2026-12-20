@@ -56,7 +56,7 @@ type RouteCatalog interface {
 
 // LiveCatalog queries an already-owned binding; it must not start a process.
 type LiveCatalog interface {
-	LiveModels(context.Context) ([]RouteModel, error)
+	LiveModels(context.Context, *ModelList) ([]RouteModel, error)
 }
 
 // PluginSnapshotReader is an optional read on an already-owned binding.
@@ -118,7 +118,12 @@ type OpenRequest struct {
 	// RecordLease optionally records the selected storage identity before
 	// launching a fresh writer at CreatePath. An error aborts the open.
 	RecordLease func(tag string) error
-	Epoch       uint64
+	// CheckDiscard guards disposal after a confirmed, rejected fresh open.
+	CheckDiscard func() error
+	Epoch        uint64
+	// Initial settings requested at creation, before the writer is published.
+	InitialModel    Model
+	InitialThinking string
 	// Only a new, directly requested session may generate a title. HasAlias
 	// is safe to poll while generating; a manual rename supersedes the job.
 	AutoTitle bool

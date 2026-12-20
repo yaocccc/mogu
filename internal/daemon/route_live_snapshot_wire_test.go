@@ -14,7 +14,7 @@ import (
 )
 
 func TestRouteLiveBackgroundSnapshots(t *testing.T) {
-	p := parityFixture(t, "Workers", 1)
+	p := piScenarioFixture(t, "Workers", 1)
 	p.hold()
 	const receipt = `{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":"batch","revision":1,"tasks":[{"index":0,"usage":{"turns":1,"lastInput":4,"output":1}}]}`
 	const result = `"content":[{"type":"text","text":"receipt"}],"details":` + receipt

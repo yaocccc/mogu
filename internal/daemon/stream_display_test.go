@@ -69,7 +69,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	require.NoError(t, err)
 	op, err = index.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
 	require.NoError(t, err)
-	h.id, h.logicalID, h.logicalOnly, h.phase = "session", logical.ID, true, proto.PhaseLive
+	h.id, h.logicalID, h.phase = "session", logical.ID, proto.PhaseLive
 	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
 	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
 	return h, op

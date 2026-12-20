@@ -15,36 +15,32 @@ import (
 
 var _ driver.DraftStore = (*Driver)(nil)
 
-// Only a leased draft needs a positive shutdown result before releasing its
-// writer fence. An early exit cannot exclude detached writers.
 type draftBinding struct{ *liveBinding }
 
 func (b *draftBinding) Close() error {
-	if err := b.binding.Close(); err != nil {
-		return err
-	}
-	if b.guard.drift.Load() {
-		// Identity loss forbids using this draft. It is not failure to
-		// reap the process and must not fence unrelated new sessions.
+	return b.closeWriter(true)
+}
+
+func (b *liveBinding) closeWriter(draft bool) error {
+	err := b.binding.Close()
+	// Fence the authenticated identity before relinquishing the active
+	// writer. Neither a late write nor a replacement path can clear it.
+	if err != nil || draft && b.guard.drift.Load() {
 		b.d.FenceDraft(b.src.Key)
 	}
-	b.d.active.CompareAndDelete(b.src.Key, b.liveBinding)
+	if err != nil && !b.c.Reaped() {
+		return err
+	}
+	// Report the failed shutdown on release. A retry for this generation
+	// has no resources left to free; it cannot remove the storage fence
+	// or the active entry of a replacement.
+	if b.d.active.CompareAndDelete(b.src.Key, b) && err != nil {
+		return driver.ErrUnconfirmedExit
+	}
 	return nil
 }
 
 func (d *Driver) FenceDraft(key driver.NativeKey) { d.suspect.Store(key, struct{}{}) }
-
-// FenceFile binds an unconfirmed direct exit to the originally opened
-// inode, not whatever may have taken its place during shutdown.
-func (d *Driver) FenceFile(path, id string, selected os.FileInfo) {
-	rel, err := filepath.Rel(d.root, path)
-	if err != nil || !validRelative(rel) || selected == nil {
-		return
-	}
-	if k, err := d.key(rel, id, selected); err == nil {
-		d.suspect.Store(k, struct{}{})
-	}
-}
 
 func (d *Driver) MutationFenced(k driver.NativeKey) bool {
 	_, unsafe := d.suspect.Load(k)
@@ -79,7 +75,7 @@ func (d *Driver) checkDraftVersion(rel string, selected os.FileInfo) error {
 		return err
 	}
 	st, err := os.Lstat(filepath.Join(d.root, rel))
-	if err != nil || !st.Mode().IsRegular() || !SingleLink(st) || !session.SameFileVersion(selected, st) {
+	if err != nil || !st.Mode().IsRegular() || !session.SingleLink(st) || !session.SameFileVersion(selected, st) {
 		return driver.ErrHistory
 	}
 	return nil
@@ -104,8 +100,11 @@ func (d *Driver) checkDraft(ctx context.Context, k driver.NativeKey, cwd string,
 			return false, driver.ErrBusy
 		}
 		b := v.(*liveBinding)
-		if b.cwd != cwd || b.guard.drift.Load() || b.check(ctx) != nil || b.guard.disk() != nil {
+		if b.cwd != cwd || b.guard.drift.Load() || b.check(ctx) != nil {
 			return false, driver.ErrHistory
+		}
+		if err := b.guard.disk(); err != nil {
+			return false, err
 		}
 	}
 	f, st, err := d.openFile(rel)
@@ -113,7 +112,7 @@ func (d *Driver) checkDraft(ctx context.Context, k driver.NativeKey, cwd string,
 		return false, err
 	}
 	defer f.Close()
-	if !SingleLink(st) || !d.matches(k, rel, k.ID, st) || discard && st.Size() > 256<<10 {
+	if !session.SingleLink(st) || !d.matches(k, rel, k.ID, st) || discard && st.Size() > 256<<10 {
 		return false, driver.ErrHistory
 	}
 	var mutation *session.MutationFile

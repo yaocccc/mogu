@@ -10,10 +10,10 @@ import (
 )
 
 func TestPiPendingDialogLifetime(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		for _, end := range []string{"abort", "settle"} {
 			t.Run(path+"/"+end, func(t *testing.T) {
-				p := parityFixture(t, "Dialogs", index)
+				p := piScenarioFixture(t, "Dialogs", index)
 				p.hold()
 				request := `{"type":"extension_ui_request","id":"repeat","method":"confirm","title":"Approve?"}`
 				ask := func(label string) proto.Dialog {
@@ -49,9 +49,9 @@ func TestPiPendingDialogLifetime(t *testing.T) {
 }
 
 func TestPiHiddenPendingApprovalWire(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", index)
+			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			request := `{"type":"extension_ui_request","id":"hidden-confirm","method":"confirm","title":"Approve?"}`
 			p.emit(request)
@@ -89,13 +89,13 @@ func TestPiHiddenPendingApprovalWire(t *testing.T) {
 }
 
 func TestPiDialogDisplayWire(t *testing.T) {
-	for i, name := range []string{"direct", "controller"} {
+	for i, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) { testPiDialogDisplay(t, i) })
 	}
 }
 
 func testPiDialogDisplay(t *testing.T, path int) {
-	p := parityFixture(t, "Dialogs", path)
+	p := piScenarioFixture(t, "Dialogs", path)
 	p.hold()
 	p.emit(`{"type":"extension_ui_request","id":"native","method":"confirm","title":"Continue?","message":"Approve this step","token":"private"}`)
 	d := p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]

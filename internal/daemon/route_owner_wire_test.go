@@ -18,7 +18,7 @@ func observedOwner(m proto.SessionMeta) *proto.ActionTarget {
 	return &proto.ActionTarget{Phase: m.Phase, BindingEpoch: m.BindingEpoch, SelectionVersion: m.SelectionVersion}
 }
 
-func (p *parityRun) ownerCommands(m proto.SessionMeta) {
+func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
 	p.t.Helper()
 	before := len(p.journal("get_commands"))
 	got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)})
@@ -27,9 +27,9 @@ func (p *parityRun) ownerCommands(m proto.SessionMeta) {
 }
 
 func TestPiDraftOwnerActionsWire(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Commands", i)
+			p := piScenarioFixture(t, "Commands", i)
 			m := p.w.snapshot(p.h).Meta
 			before := len(p.journal("get_commands"))
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
@@ -56,9 +56,9 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 }
 
 func TestPiCertifiedOwnerActionsWire(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Commands", i)
+			p := piScenarioFixture(t, "Commands", i)
 			// A native member and selected route are not evidence that the
 			// saved session has applied that version. Confirm it on a new turn.
 			m := p.turn("first", "first").Meta
@@ -115,13 +115,13 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 }
 
 func TestPiRouteInputsWire(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, images := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/images=%v", path, images), func(t *testing.T) {
 				if !images {
 					t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
 				}
-				p := parityFixture(t, "Model", i)
+				p := piScenarioFixture(t, "Model", i)
 				m := p.w.snapshot(p.h).Meta
 				rows := callResult[proto.ModelsResult](p.w, proto.MethodSessionModels, proto.SessionRef{Session: p.h}).Routes
 				n := slices.IndexFunc(rows, func(r proto.ModelRoute) bool { return r.RouteID == p.second })

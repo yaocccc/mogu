@@ -60,11 +60,14 @@ func (d *Driver) forkOwner(ctx context.Context, key driver.NativeKey, b *liveBin
 // files. Keep the same header bound and rooted open as storage reads.
 func (d *Driver) forkHeader(rel, id, cwd string) (session.Header, os.FileInfo, error) {
 	f, st, err := d.openFile(rel)
+	if errors.Is(err, os.ErrPermission) {
+		return session.Header{}, nil, errors.New("unreadable fork source")
+	}
 	if err != nil {
 		return session.Header{}, nil, safeBindingError(err)
 	}
 	defer f.Close()
-	if !SingleLink(st) {
+	if !session.SingleLink(st) {
 		return session.Header{}, nil, driver.ErrHistory
 	}
 	h, err := readForkHeader(bufio.NewReaderSize(f, 64<<10), id, cwd)
@@ -196,7 +199,7 @@ func (d *Driver) verifyForkPrefix(ctx context.Context, req driver.ForkRequest, p
 		return safeBindingError(err)
 	}
 	defer f.Close()
-	if !SingleLink(st) || !d.matches(req.Key, rel, req.Key.ID, st) {
+	if !session.SingleLink(st) || !d.matches(req.Key, rel, req.Key.ID, st) {
 		return driver.ErrHistory
 	}
 	sum := sha256.New()

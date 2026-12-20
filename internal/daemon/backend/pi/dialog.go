@@ -17,7 +17,7 @@ import (
 // A native reply key is private to the binding. Publish a fresh occurrence.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
 	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{
-		ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message,
+		ID: rand.Text(), Method: d.Method, Form: d.Method != "confirm", Title: d.Title, Message: d.Message,
 		Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options,
 		TimeoutMS: d.TimeoutMS, Display: pirpc.DialogDisplay(d.Raw),
 	}}
@@ -34,6 +34,7 @@ type pendingDialog struct {
 	timer      *time.Timer
 }
 type dialogSet struct {
+	isolateConflicts bool
 	sync.Mutex
 	pending   map[string]*pendingDialog
 	ambiguous map[string]string // native ID -> revoked occurrence
@@ -88,9 +89,16 @@ func (b *binding) track(e driver.Event, received time.Time, settled bool) (drive
 		s.revokeLocked()
 		return driver.Event{Kind: driver.BindingError, Text: "Pi dialog identity unavailable"}, true
 	}
-	for _, p := range s.pending {
+	for id, p := range s.pending {
 		if p.native.ID == e.ItemID {
-			return identityError()
+			if !s.isolateConflicts {
+				return identityError()
+			}
+			// Neither occurrence can be answered safely by this native ID.
+			// Preserve unrelated occurrences on this writer.
+			s.remove(id)
+			maputil.Put(&s.ambiguous, e.ItemID, id)
+			return p.end, true
 		}
 	}
 	d := e.Dialog

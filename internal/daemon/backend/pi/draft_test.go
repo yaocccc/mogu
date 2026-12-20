@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -24,7 +25,7 @@ func TestPiDraftRecordLeaseBeforeLaunch(t *testing.T) {
 		calls++
 		st, err := os.Lstat(filepath.Join(f.d.root, rel))
 		require.NoError(t, err)
-		require.That(t, st.Mode().IsRegular() && st.Size() == 0 && SingleLink(st) && tag != "" && tag == InodeTag(st), "wrong selection", tag)
+		require.That(t, st.Mode().IsRegular() && st.Size() == 0 && session.SingleLink(st) && tag != "" && tag == InodeTag(st), "wrong selection", tag)
 		return rejected
 	}})
 	if b != nil {

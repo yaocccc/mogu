@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -83,8 +82,13 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 		reason := ""
 		if r.State == driver.NotWritten && errors.Is(err, driver.ErrPreparation) {
 			reason = "preparation_failed"
+		} else if r.State == driver.NotWritten && errors.Is(err, driver.ErrSettingsUnconfirmed) {
+			reason = "settings_unconfirmed"
 		}
 		h.finishRoute(j, r, reason)
+		if r.State == driver.NotWritten && h.file != "" && writerIdentityLost(err) {
+			h.failRouteIdentity(w, nil)
+		}
 		return
 	}
 	d := h.routes.acceptedDebt
@@ -153,14 +157,12 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.paused = true
 		}
 	} else {
-		if h.usesController() {
-			if j.op.Intent == "next" {
-				// A turn ACK does not attest the effective model. A reroute
-				// reported for the previous turn cannot label this one.
-				h.state.Model = session.ModelInfo{}
-			}
-			h.readRouteThrough(r.MessageID)
+		if j.op.Intent == "next" {
+			// A turn ACK does not attest the effective model. A reroute
+			// reported for the previous turn cannot label this one.
+			h.state.Model = session.ModelInfo{}
 		}
+		h.readRouteThrough(r.MessageID)
 		if h.trackAccepted(j.op, r.TurnID) {
 			if n, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil {
 				j.op = n
@@ -224,15 +226,11 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 	h.pumpRoute()
 }
 
-// A settled event is a reason to check for idle, not proof of idle. Keep
-// its identity across a late abort ACK or a temporarily busy activity bridge.
+// piSettlement backs off a requeued next input. It never proves idle:
+// the writer must check again before dispatch.
 type piSettlement struct {
-	client                *rpc.Client
-	failed, queueOnly     bool
-	retainedQueue         bool
-	probing, waitingLocal bool
-	delay                 time.Duration
-	retry                 <-chan time.Time
+	delay time.Duration
+	retry <-chan time.Time
 }
 
 func (p *piSettlement) retryChan() <-chan time.Time {
@@ -242,68 +240,27 @@ func (p *piSettlement) retryChan() <-chan time.Time {
 	return p.retry
 }
 
-func (p *piSettlement) stopped() bool { return p != nil && p.failed }
-
 func (h *handle) clearPiSettlement() {
 	h.routes.piSettlement = nil
 }
 
-func (h *handle) deferPiSettlement(p *piSettlement, local bool) {
-	p.waitingLocal = local
+func (h *handle) deferPiSettlement(p *piSettlement) {
 	p.delay = min(max(100*time.Millisecond, p.delay*2), 10*time.Second)
 	p.retry = time.After(p.delay)
 }
 
 func (h *handle) checkPiSettlement() {
 	p := h.routes.piSettlement
-	if p == nil || p.probing {
+	if p == nil {
 		return
 	}
 	p.retry = nil
-	// If the waiting input was cancelled or paused, its preflight won't
-	// refresh the display on our behalf.
-	if h.refreshAgain && h.refreshing == 0 && !h.runActive() && (len(h.routes.queue) == 0 || h.routes.paused) {
-		h.requestRefresh(nil)
-	}
-	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() && h.routes.notice == nil {
-		h.clearPiSettlement()
+	if len(h.routes.queue) > 0 && !h.routes.paused && h.busy() {
+		h.deferPiSettlement(p)
 		return
 	}
-	if h.routes.awaitingReceipt() || h.pendingRun || h.state.Busy || len(h.state.Steering)+len(h.state.FollowUp) > 0 {
-		h.deferPiSettlement(p, true)
-		return
-	}
-	p.probing, p.waitingLocal = true, false
-	h.ops.Go(func() {
-		ok, err := h.confirmIdle(p.client)
-		h.post(func() {
-			if h.routes.piSettlement != p || h.client != p.client {
-				return
-			}
-			p.probing = false
-			if !ok || err != nil {
-				h.deferPiSettlement(p, false)
-				return
-			}
-			idle := !h.busy() && h.drainBeforeStop()
-			if h.routes.piSettlement != p {
-				return
-			}
-			if !idle || h.routes.awaitingReceipt() {
-				h.deferPiSettlement(p, true)
-				return
-			}
-			h.clearPiSettlement()
-			if !p.queueOnly {
-				for prior := h.routes.settle; prior != nil && prior.w == nil; prior = prior.next {
-					h.routes.settle = prior.next
-					h.finishSettlement(prior)
-				}
-				h.finishTurn("", !p.failed)
-			}
-			h.pumpRoute()
-		})
-	})
+	h.clearPiSettlement()
+	h.pumpRoute()
 }
 
 // Losing a binding after the dispatch boundary is never a negative receipt.
@@ -329,6 +286,11 @@ func (h *handle) interruptRouteOperations() error {
 			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
 		}
 		delete(h.routes.turns, turn)
+	}
+	if h.routes.retryingPiNext() {
+		// The lost writer was only reading. Preserve the paused head.
+		h.requeuePiRoute(h.routes.sending, "writer_closed")
+		return nil
 	}
 	// Only writeBound sets admitted, after send_attempting. A Codex result is
 	// still due: fence release-time reconciliation without retaining the input.

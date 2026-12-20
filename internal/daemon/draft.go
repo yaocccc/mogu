@@ -12,14 +12,15 @@ import (
 // Only the authenticated, persisted branch selected by this writer can
 // publish a live draft. An unavailable cursor is not an empty history and
 // cannot authorize a different leaf. Always query the writer off the actor.
-func liveDraft(ctx context.Context, store driver.DraftStore, w *execution.Session, cwd string) (driver.Metadata, bool, error) {
+func liveDraft(ctx context.Context, store driver.DraftStore, w *execution.Session, cwd string) (driver.Metadata, driver.Span, bool, error) {
 	key := w.Source().Key
 	history, err := w.ReadLiveHistory(ctx, "")
 	if err != nil || history.Through == "" {
 		m, _, err := store.InspectDraft(ctx, key, cwd)
-		return m, false, err
+		return m, driver.Span{}, false, err
 	}
-	return store.InspectDraftLeaf(ctx, key, cwd, history.Through)
+	m, ready, err := store.InspectDraftLeaf(ctx, key, cwd, history.Through)
+	return m, driver.Span{Through: history.Through, Fingerprint: history.Fingerprint}, ready, err
 }
 
 // A native append can precede either the input receipt or a live event.
@@ -33,13 +34,19 @@ func (h *handle) probeDraft() {
 	c.probing = true
 	store, key, cwd := c.store, c.key, c.cwd
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
-		m, ready, err := liveDraft(ctx, store, w, cwd)
+		m, _, ready, err := liveDraft(ctx, store, w, cwd)
 		h.post(func() {
 			if h.creation == nil || h.creation.key != key || h.routes.writer != w {
 				return
 			}
 			h.creation.probing = false
 			if err == nil && ready && !h.routes.bindingClosing() && h.publishCreation(h.s.ctx, m) == nil {
+				// Replay only the latest stable cursor; a new run invalidates it.
+				if key.Kind == "pi" && w.Source().Key == key && h.routes.readNext != "" {
+					next := h.routes.readNext
+					h.routes.readNext = ""
+					h.readRouteThrough(next)
+				}
 				h.publish()
 			}
 		})
@@ -81,7 +88,7 @@ func (s *Server) bindDraftTail(ctx context.Context, op, instance string, m drive
 // must independently authorize disposal. An ambiguous shell stays fenced.
 func (h *handle) finishPrivateDraft() bool {
 	c := h.creation
-	if c == nil || c.store == nil || c.key.ID == "" || h.client != nil || h.routes.writer != nil || h.routes.cleanupFenced {
+	if c == nil || c.store == nil || c.key.ID == "" || h.routes.writer != nil || h.routes.cleanupFenced {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.s.ctx), 5*time.Second)
@@ -91,7 +98,6 @@ func (h *handle) finishPrivateDraft() bool {
 		return false
 	}
 	if err == nil && !ready && h.s.index.CheckDraftDiscard(ctx, c.op) == nil && c.store.DiscardEmptyDraft(ctx, c.key, c.cwd) == nil {
-		h.created = false
 		h.emptyRemoved()
 		return true
 	}

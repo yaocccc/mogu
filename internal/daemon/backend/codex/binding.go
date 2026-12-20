@@ -163,7 +163,7 @@ func (b *binding) Close() error {
 	}
 	return nil
 }
-func (b *binding) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
+func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return models(ctx, b.c)
 }
 func (b *binding) owned(ctx context.Context) (hdr thread, err error) {
@@ -267,7 +267,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if in.Intent != "next" && in.Intent != "steer" || in.Provider != provider {
 		return pre(driver.ErrUnavailable)
 	}
-	ms, e := b.LiveModels(ctx)
+	ms, e := b.LiveModels(ctx, nil)
 	if e != nil {
 		return pre(e)
 	}

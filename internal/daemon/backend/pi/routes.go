@@ -63,7 +63,7 @@ func (b *liveBinding) levels(ctx context.Context) ([]string, error) {
 	return resp.Levels, nil
 }
 
-func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error) {
+func (b *liveBinding) modelRows(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	raw, err := pirpc.Models().Write(ctx, b.c, nil)
 	if err != nil {
 		return nil, err
@@ -86,24 +86,47 @@ func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error
 			return nil, errors.New("invalid or duplicate Pi model")
 		}
 		seen[key] = true
-		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{{Provider: m.Provider, ID: m.ID}}, scope)) == 0 {
+		info := view.ModelInfo{Provider: m.Provider, ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow}
+		if display != nil {
+			display.Models = append(display.Models, info)
+		}
+		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{info}, scope)) == 0 {
 			continue
 		}
 		out = append(out, driver.RouteModel{SpeedTiers: ModelSpeeds(m.Provider, b.speed), SharedSpeed: true, Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
 	}
+	if display != nil && len(scope) > 0 {
+		display.Scoped = ConfiguredModels(display.Models, scope)
+	}
 	return out, nil
 }
-func (b *liveBinding) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
-	st, err := b.runState(ctx)
-	if err != nil {
-		return nil, safeBindingError(err)
+
+type catalogModelKey struct{}
+
+// CatalogContext identifies the row for Pi's current thinking levels without
+// querying session state. Mutations must still prove identity and selection.
+func (d *Driver) CatalogContext(ctx context.Context, current driver.Model) context.Context {
+	if !d.cfg.FileAliases {
+		return ctx
 	}
-	rows, err := b.modelRows(ctx)
+	return context.WithValue(ctx, catalogModelKey{}, current)
+}
+
+func (b *liveBinding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+	current, ok := ctx.Value(catalogModelKey{}).(driver.Model)
+	if !ok {
+		st, err := b.runState(ctx)
+		if err != nil {
+			return nil, safeBindingError(err)
+		}
+		current = driver.Model{Provider: st.Model.Provider, ID: st.Model.ID}
+	}
+	rows, err := b.modelRows(ctx, display)
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
 	for n, m := range rows {
-		if m.ID == st.Model.ID && m.Provider == st.Model.Provider {
+		if m.ID == current.ID && m.Provider == current.Provider {
 			rows[n].Thinking, err = b.levels(ctx)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -130,8 +153,8 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if err := before.canDispatch(in); err != nil {
 		return err
 	}
-	change := before.Model.ID != in.Model || before.Model.Provider != in.Provider
-	rows, err := b.modelRows(ctx)
+	changed := before.Model.ID != in.Model || before.Model.Provider != in.Provider
+	rows, err := b.modelRows(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -154,7 +177,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 			}
 		}
 	}
-	if change {
+	if changed {
 		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c, nil); err != nil {
 			return err
 		}
@@ -178,18 +201,31 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 			return errors.New("unsupported thinking level")
 		}
 		if *before.ThinkingLevel != in.Thinking {
+			changed = true
 			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c, nil); err != nil {
 				return err
 			}
 		}
 	}
-	actual, err := b.runState(ctx)
-	if err != nil {
-		return err
+	var actual runState
+	// Only routed settings certification needs a full post-setter snapshot.
+	if changed && in.Intent == "next" && in.ConfirmSettings != nil && b.d.cfg.FileAliases {
+		actual, err = b.nextSnapshot(ctx)
+		if errors.Is(err, driver.ErrHistory) || errors.Is(err, driver.ErrNotFound) {
+			return err
+		}
+		if err != nil {
+			return driver.ErrSettingsUnconfirmed
+		}
+	} else {
+		actual, err = b.runState(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	if actual.Model.ID != in.Model || actual.Model.Provider != in.Provider || actual.ThinkingLevel == nil ||
 		in.Thinking != "" && *actual.ThinkingLevel != in.Thinking {
-		return errors.New("Pi effective settings differ from requested route")
+		return driver.ErrSettingsUnconfirmed
 	}
 	if err := actual.canDispatch(in); err != nil {
 		return err

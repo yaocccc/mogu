@@ -105,9 +105,7 @@ func (d *Driver) HistorySelection(k driver.NativeKey) os.FileInfo {
 }
 
 func (b *liveBinding) Close() error {
-	err := b.binding.Close()
-	b.d.active.CompareAndDelete(b.src.Key, b)
-	return err
+	return b.closeWriter(false)
 }
 
 // Only the reserved, still-active writer may attest an unpersisted empty root.
@@ -197,14 +195,22 @@ func (b *liveBinding) ReadLiveHistory(ctx context.Context, after string) (driver
 	return h, nil
 }
 
+// Compaction can replace the selected leaf without changing the display turn.
+// Carry both fences across the read; only the pump can publish the result.
+type leafProbe struct {
+	turn       string
+	compaction uint64
+	through    string
+}
+
 // Never forward a provisional cursor. A brief read-only retry allows native
 // persistence to catch up; exhaustion is absence of proof, not a replay grant.
-func (b *binding) proveLeaves(ctx context.Context, requests <-chan string, results chan<- driver.Event) {
+func (b *binding) proveLeaves(ctx context.Context, requests <-chan leafProbe, results chan<- leafProbe) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case turn := <-requests:
+		case probe := <-requests:
 			q, cancel := context.WithTimeout(ctx, 3*time.Second)
 			h, e := b.history(q, "")
 			if e != nil && q.Err() == nil {
@@ -216,8 +222,9 @@ func (b *binding) proveLeaves(ctx context.Context, requests <-chan string, resul
 			}
 			cancel()
 			if e == nil && h.Through != "" {
+				probe.through = h.Through
 				select {
-				case results <- driver.Event{Kind: driver.HistoryStable, TurnID: turn, ItemID: h.Through}:
+				case results <- probe:
 				case <-ctx.Done():
 					return
 				}
@@ -226,35 +233,6 @@ func (b *binding) proveLeaves(ctx context.Context, requests <-chan string, resul
 	}
 }
 
-// ReadOwnedBranch uses the existing compatibility process. It does not
-// open a second Pi. Both its active identity and branch must match storage.
-func (d *Driver) ReadOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, cwd, after string) (driver.History, error) {
-	_, rel, e := d.locator(k)
-	if e != nil {
-		return driver.History{}, e
-	}
-	guard := identityGuard{client: c, path: filepath.Join(d.root, rel), id: k.ID, cwd: cwd, disk: func() error {
-		hdr, st, e := d.inspect(rel)
-		if e != nil {
-			return e
-		}
-		if !d.matches(k, rel, hdr.ID, st) || filepath.Clean(hdr.Cwd) != cwd {
-			return driver.ErrHistory
-		}
-		return nil
-	}}
-	if e = guard.check(q); e != nil {
-		return driver.History{}, e
-	}
-	h, e := d.readOwnedBranch(q, c, k, after, nil)
-	if e != nil {
-		return driver.History{}, e
-	}
-	if e = guard.check(q); e != nil {
-		return driver.History{}, e
-	}
-	return h, nil
-}
 func (d *Driver) readOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, after string, empty func() (driver.History, error)) (driver.History, error) {
 	var zero driver.History
 	raw, err := pirpc.Entries(q, c)

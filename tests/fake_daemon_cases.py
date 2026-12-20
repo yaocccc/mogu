@@ -10,6 +10,7 @@ file is re-read for every command so a test can change behaviour while Pi runs:
   "state": {...}        merged into every get_state response (identity drift)
   "commands": <json>    replaces the data of every get_commands response
   "stats_delay": secs   delay every get_session_stats response
+  "stats_fence": true   report the call number after each delayed stats reply
   "stats_step": true    contextUsage.tokens = 10000 * <get_session_stats calls>
 
 Like fake_rpc.py it never calls Pi, a model or any tool.
@@ -50,6 +51,13 @@ def write(record):
         sys.stdout.flush()
 
 
+def delayed_stats(record, number, fence):
+    write(record)
+    if fence:
+        write(dict(type='extension_ui_request', method='setStatus',
+                   statusKey='stats-reply', statusText=str(number)))
+
+
 def relay_out(child):
     global STATS_CALLS
     for line in child.stdout:
@@ -80,7 +88,7 @@ def relay_out(child):
                 delay = float(cfg.get('stats_delay', 0))
                 if delay:
                     # Do not hold up unrelated output: answer from a timer.
-                    threading.Timer(delay, write, (record,)).start()
+                    threading.Timer(delay, delayed_stats, (record, STATS_CALLS, cfg.get('stats_fence'))).start()
                     continue
         write(record)
 

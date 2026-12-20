@@ -15,10 +15,10 @@ import (
 )
 
 func TestSpeedSaveBlocksClose(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_HOLD_SPEED", "1")
-			p := parityFixture(t, "Speed", index)
+			p := piScenarioFixture(t, "Speed", index)
 			p.turn("warm", "warm")
 			set := p.observer.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: p.owner.ID, Level: "fast"})
 			waitFor(t, 3*time.Second, "pending native save", func() bool { return len(p.journal("speed_pending")) == 1 })
@@ -34,10 +34,10 @@ func TestSpeedSaveBlocksClose(t *testing.T) {
 }
 
 func TestSpeedProofWire(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_BAD_SPEED", "1")
-			p := parityFixture(t, "Speed", index)
+			p := piScenarioFixture(t, "Speed", index)
 			op, err := p.submit("blocked", "next", "never send")
 			require.That(t, err == nil && op.State == "failed" && op.Reason == "preparation_failed", op, err)
 			_, inputs := p.piCalls(t)
@@ -50,9 +50,9 @@ func TestSpeedProofWire(t *testing.T) {
 }
 
 func TestSpeedRoutesWire(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
-			p := parityFixture(t, "Speed", index)
+			p := piScenarioFixture(t, "Speed", index)
 			p.speed()
 			models := callResult[proto.ModelsResult](p.w, proto.MethodSessionModels, proto.SessionRef{Session: p.h})
 			for _, id := range []string{p.pi, p.second} {
@@ -87,17 +87,17 @@ func TestSpeedRoutesWire(t *testing.T) {
 				updates[0].Revision < changed.Revision && updates[1] == changed, updates, changed)
 			first := p.pi
 			p.pi, p.v = p.second, p.pick(p.h, p.second, p.v)
-			s := p.turnSpeed("override", "one turn", 3, "live-3/0", "normal")
+			s := p.turnSpeed("override", "one turn", 3, "normal")
 			require.That(t, s.Meta.Model.ID == "fixture-second" && s.Meta.Speed == "normal", s.Meta.Model, s.Meta.Speed)
 			require.That(t, slices.Contains(callResult[[]proto.SpeedState](p.w, proto.MethodSpeedList, nil), changed))
 			p.pi, p.v = first, p.pick(p.h, first, p.v)
-			s = p.turnAt("inherit", "restore shared", 5, "live-5/0")
+			s = p.turnAt("inherit", "restore shared", 5)
 			require.That(t, s.Meta.Model.ID == "fixture-model" && s.Meta.Speed == "ultrafast", s.Meta.Model, s.Meta.Speed)
 			file := p.writerFile()
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
 			s = p.check("speed-closed", func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
 			require.That(t, s.Meta.Speed == "" && len(p.journal("start")) == 1, s.Meta.Speed)
-			s = p.turnAt("reopened", "new writer", 7, "live-1/0")
+			s = p.turnAt("reopened", "new writer", 7)
 			require.That(t, s.Meta.Speed == "ultrafast" && len(p.journal("start")) == 2 && p.writerFile() == file, s.Meta.Speed)
 			var speeds, writes []string
 			for _, row := range p.journal("settings_at_prompt") {

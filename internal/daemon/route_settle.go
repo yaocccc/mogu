@@ -250,6 +250,9 @@ type routeSettlement struct {
 	ids         map[string]bool
 	overlap     string // an unacknowledged input spanning two observed runs
 	ok, probing bool
+	primaryPi   bool // primary stop semantics; secondary idle proof is independent of abort ACK
+	stopQueue   *driver.QueueSnapshot
+	retained    bool // keep a stopped turn idle on screen through the post-clear probe
 	delay       time.Duration
 	retry       <-chan time.Time
 }
@@ -280,11 +283,6 @@ func (h *handle) separateStartedInput() {
 	if id == "" || len(r.turns[""]) == 0 {
 		return
 	}
-	if p := r.piSettlement; p != nil && !p.queueOnly {
-		// Direct Pi normally needs only its latest settlement. Preserve
-		// the earlier outcome here until the actual idle check, too.
-		h.beginRouteSettlement(nil, "", !p.failed)
-	}
 	for p := r.settle; p != nil; p = p.next {
 		if p.ids[id] {
 			if pending {
@@ -311,6 +309,13 @@ func (r *routeState) startedAck(id string) {
 
 func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
 	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
+	if (!ok || h.routes.stopping) && w.Source().Key.Kind == "pi" {
+		primary, _, found := h.s.primaryPiInstance()
+		p.primaryPi = found && primary.ID == h.routes.writerInstance
+		if q := h.routes.live.state.Queue; p.primaryPi && !ok && q != nil && len(q.Steering)+len(q.FollowUp) != 0 {
+			p.stopQueue = q
+		}
+	}
 	for _, op := range h.routes.turns[turn] {
 		p.ids[op.ID] = true
 	}
@@ -341,9 +346,7 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool
 		}
 	}
 	h.routes.settle = p
-	if w != nil {
-		h.probeRouteSettlement()
-	}
+	h.probeRouteSettlement()
 }
 
 func (h *handle) finishSettlement(p *routeSettlement) {
@@ -385,6 +388,18 @@ func (h *handle) probeRouteSettlement() {
 		again()
 		return
 	}
+	if q := p.stopQueue; q != nil {
+		// Pi's pending count can omit steering. A snapshot conflicting
+		// with idle can veto it, never prove consumption or withdrawal.
+		r := &h.routes
+		matched, _ := matchNativeQueue(r.turns[p.turn], r.piQueued, *q)
+		if slices.ContainsFunc(matched, func(op catalog.Operation) bool { return p.ids[op.ID] }) {
+			p.retained, r.paused = true, true
+			h.publish()
+			return
+		}
+		p.stopQueue = nil
+	}
 	p.probing = true
 	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
@@ -394,7 +409,8 @@ func (h *handle) probeRouteSettlement() {
 				return
 			}
 			p.probing = false
-			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() || len(p.ids) == 0 && h.busy() {
+			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
+				p.primaryPi && h.routes.stopping || len(p.ids) == 0 && h.busy() {
 				again()
 				return
 			}

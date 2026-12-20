@@ -3,6 +3,7 @@ package pi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
@@ -26,6 +27,50 @@ func (r *runEvents) invalidRecord(raw json.RawMessage) (driver.Event, bool) {
 	return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
 }
 
+// LiveEvent checks field types, but encoding/json treats null as an absent
+// string or flag. Check only the report envelope, never plugin-owned details.
+type reportField struct{}
+
+func (*reportField) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return errors.New("null Pi tool report field")
+	}
+	return nil
+}
+
+func invalidReportFields(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, []byte("null")) {
+		return false
+	}
+	var v struct {
+		ToolName, ParentToolCallID, Aborted, IsError reportField
+		PartialResult, Result                        struct{ ToolCallID, IsError reportField }
+	}
+	return json.Unmarshal(raw, &v) != nil
+}
+
+// Only an unnamed gap can borrow a confirmed name. Decode the envelope
+// without the partial, distinguishing absent fields from invalid JSON nulls.
+func recoverablePartial(raw json.RawMessage) bool {
+	var v struct {
+		session.LiveEvent
+		ParentToolCallID                          reportField
+		ToolName, Aborted, IsError, PartialResult json.RawMessage
+	}
+	if len(raw) > maxLiveBytes || json.Unmarshal(raw, &v) != nil || v.Type != "tool_execution_update" ||
+		len(v.ToolName) != 0 || len(v.Aborted) != 0 && string(v.Aborted) != "false" ||
+		len(v.IsError) != 0 && string(v.IsError) != "false" {
+		return false
+	}
+	p := v.PartialResult
+	if len(p) == 0 || string(p) == "null" {
+		return false
+	}
+	// A non-object cannot carry result fields. Never overlook a malformed
+	// flag or conflicting call ID in a nonempty object.
+	return p[0] != '{' || len(bytes.TrimSpace(p[1:len(p)-1])) == 0
+}
+
 func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.ToolReport) (driver.Event, bool) {
 	id := report.ToolID
 	if id == "" || len(id) > 4096 {
@@ -43,13 +88,18 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 	}
 	invalid := known && name == "" || len(l.reported) >= maxLiveRows && !known ||
 		name != "" && report.ToolName != "" && name != report.ToolName
-	for _, item := range l.state.Items {
+	var previous *view.Item
+	for i := range l.state.Items {
+		item := &l.state.Items[i]
 		if item.Role == "tool" && item.ToolID == id {
-			invalid = invalid || item.Error || item.HasResult && !item.Running ||
+			invalid = invalid || previous != nil || item.Error || item.HasResult && !item.Running ||
 				report.ToolName != "" && report.ToolName != item.ToolName
-			break
+			previous = item
 		}
 	}
+	gap := !report.Start && !report.End && report.ToolName == "" && len(report.Details) == 0
+	recoverable := gap && !invalid && name != "" && previous != nil && previous.ToolName == name &&
+		previous.Running && previous.HasResult && recoverablePartial(record.Raw)
 	m := record.Decoded
 	if m != nil && !invalid && m.ToolName == "" && name != "" && decodeToolSnapshot(id, name, report.Details) == nil {
 		// Resolve a missing name only from a live start or update in this
@@ -69,7 +119,18 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 			return driver.Event{}, false
 		}
 		e = driver.Event{Kind: driver.StateUpdated, TurnID: r.displayTurn(), State: &driver.StateUpdate{Failed: r.failed}}
+		if m == nil && recoverable {
+			// Revoke now, without learning a name or projecting stale details.
+			e.Report = &driver.ToolReport{ToolID: id}
+			return e, true
+		}
 		invalid = true
+	}
+	invalid = invalid || gap && !recoverable || len(report.Details) > pirpc.MaxToolDetails ||
+		m.Aborted || m.IsError != nil && *m.IsError || invalidReportFields(record.Raw)
+	if !invalid && !report.End && m.PartialResult != nil {
+		p := m.PartialResult
+		invalid = p.IsError != nil && *p.IsError || p.ToolCallID != "" && p.ToolCallID != id
 	}
 	if !invalid && m.ToolName != "" && len(m.ToolName) <= 4096 {
 		name = m.ToolName
@@ -80,9 +141,11 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 	if known || len(l.reported) < maxLiveRows {
 		maputil.Put(&l.reported, id, name)
 	}
-	if report.Start || invalid || len(report.Details) > pirpc.MaxToolDetails || m.Aborted ||
-		m.IsError != nil && *m.IsError || !report.End && m.PartialResult != nil &&
-		(m.PartialResult.IsError != nil && *m.PartialResult.IsError || m.PartialResult.ToolCallID != "" && m.PartialResult.ToolCallID != id) {
+	if invalid {
+		// An invalid occurrence closes recording authority, not just the
+		// current grant. Never let it look like a recoverable unnamed gap.
+		report = driver.ToolReport{ToolID: id, Start: report.Start, End: !report.Start}
+	} else if report.Start {
 		report.Details = nil
 	}
 	if len(report.Details) != 0 && (e.Live == nil ||

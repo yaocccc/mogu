@@ -672,7 +672,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   await page.getByTestId('tool-detail-output').waitFor({ state: 'hidden' })
 
   // The run state does not scroll with the messages.
-  await send(page, '/mogu-slow')
+  await send(page, '/mogu-stream-until-abort')
   const working = page.locator('[data-testid="working"][data-state="spin"]')
   await working.waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })

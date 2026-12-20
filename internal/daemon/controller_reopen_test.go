@@ -12,7 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func (p *parityRun) reopen() {
+func (p *piScenarioRun) reopen() {
 	first := p.turn("before", "before close")
 	file := p.writerFile()
 	id := first.Meta.LogicalID
@@ -30,20 +30,22 @@ func (p *parityRun) reopen() {
 	err = p.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}, &opened)
 	require.That(p.t, err == nil, err)
 	require.That(p.t, opened.Session.LogicalID == id && opened.Session.Session != p.h, opened)
-	p.watch(opened.Session.Session)
+	p.note("view:cold subscribe", p.watch(opened.Session.Session))
+	require.That(p.t, p.s.ExecutionPath(p.h) == p.path+"-cold", "unexpected cold ownership", p.path)
 	cold := p.check("reopened", func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
 	require.That(p.t, cold.Meta.LogicalID == id && len(cold.Items) == 2 &&
 		cold.Items[0].Text == "before close" && cold.Items[1].Text == "Fixture prompt completed", "lost saved turn")
 
 	require.That(p.t, len(p.journal("start")) == 1, "cold reopen started a writer")
-	after := p.turnAt("after", "after reopen", 3, "live-1/0")
+	after := p.turnAt("after", "after reopen", 3)
+	require.That(p.t, p.s.ExecutionPath(p.h) == p.path, "unexpected resumed writer", p.path)
 	require.That(p.t, len(p.journal("start")) == 2 && p.writerFile() == file, "resume changed the native writer target")
 	require.That(p.t, after.Meta.LogicalID == id && len(after.Items) == 4 &&
 		after.Items[0].Text == cold.Items[0].Text && after.Items[1].Text == cold.Items[1].Text &&
 		after.Items[2].Text == "after reopen" && after.Items[3].Text == "Fixture prompt completed", "resume did not append one turn")
 }
 
-func (p *parityRun) idle() {
+func (p *piScenarioRun) idle() {
 	p.turn("active", "leave this session idle")
 	// A third connection observes the live list without subscribing to the session.
 	monitor := p.connect(p.t)
@@ -64,7 +66,6 @@ func (p *parityRun) idle() {
 		require.NoError(p.t, json.Unmarshal(event, &update))
 		if len(update.Sessions) == 0 {
 			require.That(p.t, time.Since(start) >= p.cfg.IdleTimeout, "writer stopped before idle timeout")
-			p.note("event:sessions.live", event)
 			break
 		}
 	}
@@ -74,11 +75,11 @@ func (p *parityRun) idle() {
 	require.That(p.t, err == nil && len(stopped.Sessions) == 0, err, stopped)
 }
 
-func (p *parityRun) history() {
+func (p *piScenarioRun) history() {
 	// Each prompt fits the small window on its own, but the two cannot fit together.
 	first, second := strings.Repeat("a", 1500), strings.Repeat("b", 1500)
 	p.turn("older", first)
-	full := p.turnAt("newer", second, 3, "live-3/0")
+	full := p.turnAt("newer", second, 3)
 	require.That(p.t, full.ItemBase == 0 && len(full.Items) == 4 &&
 		full.Items[0].Text == first && full.Items[1].Text == "Fixture prompt completed" &&
 		full.Items[2].Text == second && full.Items[3].Text == "Fixture prompt completed", "expected two ordered turns")

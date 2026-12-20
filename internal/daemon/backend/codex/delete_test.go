@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -17,12 +18,12 @@ const notLoaded = `{"readError":{"code":-32600,"message":"thread not loaded: {id
 func TestDeletionMissingEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		mode    DeletionMode
+		mode    driver.DeletionMode
 		missing bool
 	}{
-		{"reappears before remove", DeleteOrConfirmMissing, true},
-		{"confirm missing but present", ConfirmMissingOnly, false},
-		{"existing mode missing", DeleteExisting, true},
+		{"reappears before remove", driver.DeleteOrConfirmMissing, true},
+		{"confirm missing but present", driver.ConfirmMissingOnly, false},
+		{"existing mode missing", driver.DeleteExisting, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := setup(t)
@@ -45,7 +46,7 @@ func TestDeletionMissingEvidence(t *testing.T) {
 				return remove()
 			})
 			require.That(t, err != nil, "deletion accepted")
-			require.That(t, ran == (tc.mode == DeleteOrConfirmMissing), "unexpected preparation", ran)
+			require.That(t, ran == (tc.mode == driver.DeleteOrConfirmMissing), "unexpected preparation", ran)
 			require.That(t, r.count(t, "thread/delete") == 0, "native delete issued")
 			if ran || !tc.missing {
 				_, statErr := os.Stat(file)

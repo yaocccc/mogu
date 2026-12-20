@@ -22,11 +22,15 @@ func (h *handle) stopLiveDisplay(exited bool) {
 		}
 	}
 	if exited {
+		r.stream.observed = false
 		r.live.clearWriterActivity()
 	}
 	if old != r.live.frame {
 		// Exit callers publish the change together with their phase transition.
 		h.replaceLiveTail(!exited)
+	} else if r.stream.observed {
+		// No receipt settlement follows an unsolicited end to publish idle.
+		h.publish()
 	}
 }
 
@@ -52,6 +56,10 @@ func (l *routeLive) clearWriterActivity() {
 	l.pausePreview = false
 	l.state.Queue = nil
 	l.state.Compacting = nil
+	l.stopWorking()
+}
+
+func (l *routeLive) stopWorking() {
 	if w := l.state.Working; w != nil && w.Active {
 		stopped := *w
 		stopped.Active = false

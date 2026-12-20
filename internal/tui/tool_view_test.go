@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -252,6 +253,23 @@ func TestToolViewSummaryFocus(t *testing.T) {
 			onlyToolView(t, d, tb, "w", "target-0")
 		})
 	}
+}
+
+func TestToolViewSummaryWideFocus(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, d, _, _ := childSession(t, 300, 24)
+		m.opts.SidebarRight = right
+		showToolSummary(t, m, d)
+		before := rowsOf(m)
+		press(t, m, key(tea.KeyF7))
+		_, y := cellOf(t, m, "▶")
+		g := m.lay.summary
+		x := m.lay.mainX + g.x
+		want := ansi.Cut(before[y], x, x+g.w)
+		require.That(t, strings.Contains(want, "│"), want)
+		got := ansi.Cut(rowsOf(m)[y], x, x+g.w)
+		require.Thatf(t, got == want, "summary on focused row: got %q, want %q", got, want)
+	})
 }
 
 func TestToolViewSummaryPartial(t *testing.T) {

@@ -48,7 +48,7 @@ func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	require.NoError(t, idx.RecoverOperations(ctx))
 	require.NoError(t, f.SetTurnEvidence(key, "turn", driver.TurnInProgress))
 	workerCtx, cancel := context.WithCancel(ctx)
-	h := &handle{s: &Server{ctx: workerCtx, backends: reg, index: idx}, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
+	h := &handle{s: &Server{ctx: workerCtx, backends: reg, index: idx}, jobs: make(chan func()), logicalID: l.ID, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 	defer func() { cancel(); h.ops.Wait() }()
 	h.reconcilePiTail()
 	first := nextCodexPost(t, h)

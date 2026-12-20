@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -78,17 +78,27 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 }
 
 func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
-	h := newHandle(&Server{}, "", "/fixture")
-	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"a"}}]}]}`)))
+	h := projectionHandle(t, &Server{})
+	h.installRouteHistory(session.ProjectedSpan{MessageCount: 1, Items: []session.Item{
+		{ID: "question", Role: "user", Text: "question", MessageIndex: 1},
+	}})
+	h.routes.unkeyedStarted = true
+	tailAccept(h)
+	w := h.routes.writer
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
 	client := h.subscribeTestPeer(p, proto.SessionRef{})
 	update := func(n int) {
 		t.Helper()
-		h.apply([]rpc.Event{{Data: []byte(fmt.Sprintf(`{"type":"tool_execution_update","toolCallId":"x","partialResult":{"content":"tick%d","details":{"n":%d}}}`, n, n))}})
+		item := session.Item{ID: "tool:x", Role: "tool", ToolName: "read", ToolID: "x", MessageIndex: 1,
+			Arguments: json.RawMessage(`{"path":"a"}`), Running: true, HasResult: true,
+			Text: fmt.Sprintf("tick%d", n), Details: json.RawMessage(fmt.Sprintf(`{"n":%d}`, n))}
+		h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.ToolUpdated, TurnID: "run", ItemID: item.ToolID,
+			Display: &driver.DisplayUpdate{ToolName: item.ToolName}, Live: &driver.LiveFrame{MessageCount: 1, Items: []session.Item{item}}})
 		require.That(t, len(p.out) == 1)
 		require.NoError(t, client.Apply(receiveWindowPatch(t, p)))
 		require.That(t, bytes.Equal(marshal(client), marshal(h.snapshot)), "patch does not reconstruct snapshot")
 		require.That(t, h.itemSize(1) == len(marshal(client.Items[1])))
+		require.That(t, client.Items[1].Text == item.Text && client.Items[1].Running && bytes.Equal(client.Items[1].Details, item.Details))
 	}
 	update(0)
 	base := &h.snapshot.Items[0]

@@ -32,7 +32,7 @@ func (h *handle) stopFrameTarget(f sessionCall) error {
 	}
 	// Logical native mutation keeps its admission fence through the file
 	// transaction, even after releasing the writer and its closing token.
-	if f.Method == proto.MethodSessionClose && (h.routes.closing != nil || h.routes.releasing != nil || h.routes.piClosing != nil || h.routes.nativeMutationPending && h.routes.transition.Load()) {
+	if f.Method == proto.MethodSessionClose && (h.routes.closing != nil || h.routes.releasing != nil || h.routes.nativeMutationPending && h.routes.transition.Load()) {
 		return logicalUnavailable("binding_closing")
 	}
 	return nil
@@ -141,29 +141,6 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	})
 }
 
-func (h *handle) forceClosePi(reply func(error)) {
-	// stopFrameTarget refuses a close during another exit.
-	stale := func(error) { reply(logicalUnavailable("stale_binding")) }
-	h.closePi(&piExit{force: true, lost: stale, settle: func(e error) {
-		h.finishStart(logicalUnavailable("binding_closing"))
-		if e != nil {
-			h.routes.cleanupFenced = true
-			h.phase = proto.PhaseFailed
-			h.failure = "cleanup_pending"
-			h.publish()
-			reply(logicalUnavailable("cleanup_pending"))
-			return
-		}
-		h.routes.cleanupFenced = false
-		h.phase = proto.PhaseCold
-		h.failure = ""
-		h.publish()
-		h.reconcilePiTail()
-		h.released("closed")
-		reply(nil)
-	}})
-}
-
 // Only a forced close can cancel queued submissions or interrupt a turn.
 // Even force must wait for a pending dispatch to reach its delivery boundary.
 func (h *handle) prepareRouteClose(force bool, tail func() error) error {
@@ -172,7 +149,7 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 		switch {
 		case r.hasDebt():
 			return catalog.ErrUnresolved
-		case h.client != nil || r.writer != nil:
+		case r.writer != nil:
 			if err := tail(); err != nil {
 				return err
 			}
@@ -226,11 +203,27 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 }
 func (h *handle) releaseClosedRoute(reply func(error)) { h.releaseClosingRoute(false, reply) }
 func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
+	h.releaseRouteWriter(force, false, reply)
+}
+
+func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 	epoch := h.routes.epoch
 	w, instance := h.routes.writer, cmp.Or(h.routes.writerInstance, h.source)
+	isPi := w.Source().Key.Kind == "pi"
+	gracefulPi := isPi && !force && !exited
 	h.routes.closing = w
 	h.routes.releasing = w
-	if force {
+	if exited || gracefulPi {
+		if exited {
+			// Fence even while an earlier idle probe may still clear its
+			// closing token. Stream EOF is not a controlled shutdown.
+			h.routes.cleanupFenced = true
+		} else {
+			h.piExiting.Store(true)
+		}
+		h.phase = proto.PhaseStopping
+		h.publish()
+	} else if force {
 		h.dropRouteDialogs(w)
 		h.publish()
 	}
@@ -245,22 +238,36 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 			if h.routes.closing == w {
 				h.routes.closing = nil
 			}
-			if force {
-				if h.routes.writer != w || h.routes.epoch != epoch {
-					reply(logicalUnavailable("stale_binding"))
-					return
-				}
-				h.routes.cleanupFenced = e != nil
-				if e != nil {
-					h.publish()
-					reply(logicalUnavailable("cleanup_pending"))
-					return
-				}
+			if gracefulPi {
+				h.piExiting.Store(false)
+				defer h.runParked() // reply to the initiating close first
 			}
-			if e == nil && h.routes.writer == w && h.routes.epoch == epoch {
+			if h.routes.writer != w || h.routes.epoch != epoch {
+				if reply != nil {
+					reply(logicalUnavailable("stale_binding"))
+				}
+				return
+			}
+			r := &h.routes
+			if e == nil || e == driver.ErrUnconfirmedExit {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
-				h.routes.writer = nil
+				r.writer = nil
+			}
+			if force || isPi {
+				r.cleanupFenced = exited || e != nil
+			}
+			if exited || isPi && e != nil {
+				// The key stays fenced against mutation. Only an already
+				// bound queue with no ambiguous dispatch can be explicitly
+				// resumed after the runtime confirms resource cleanup.
+				if exited && e == driver.ErrUnconfirmedExit && h.creation == nil &&
+					len(r.queue) > 0 && !r.hasDebt() && !r.inFlight() && !r.unresolved() {
+					r.cleanupFenced = false
+				}
+				h.phase, h.failure = proto.PhaseFailed, "writer exited"
+				h.publish()
+			} else if e == nil {
 				h.refreshSelectedFile()
 				h.phase = proto.PhaseCold
 				if h.creation != nil && h.finishPrivateDraft() {
@@ -268,9 +275,19 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 				} else {
 					h.reconcilePiTail()
 					h.publish()
+					// Logical mutation needs the actor until its transaction
+					// commits, even if no client is watching the saved view.
+					if isPi && !r.nativeMutationPending && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
+						h.released("closed")
+					}
 				}
+			} else if force {
+				h.publish()
 			}
 			if reply != nil {
+				if force && e != nil {
+					e = logicalUnavailable("cleanup_pending")
+				}
 				reply(e)
 			}
 		})

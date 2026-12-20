@@ -16,6 +16,7 @@ import (
 // Notifications can run ahead of the correlated ACK.
 type routeStream struct {
 	live           *routeLive
+	observed       bool // unsolicited native run, never a turn or a receipt
 	questions      []driver.Questions
 	fingerprint    string
 	through        string
@@ -222,6 +223,13 @@ func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {
 	}
 	return len(h.routes.turns[turn]) > 0
 }
+
+// The lifecycle edge can keep the writer busy without granting a turn.
+func (h *handle) observingRun() bool {
+	s := &h.routes.stream
+	return s.observed && !s.ended && h.ownsDisplay()
+}
+
 func (h *handle) canDisplay() bool {
 	s := &h.routes.stream
 	return h.ownsDisplay() && h.hasDisplayTurn(s.source, s.turn)
@@ -237,12 +245,19 @@ func (h *handle) ownsDisplay() bool {
 func (h *handle) finishDisplay(ev driver.Event) {
 	s := &h.routes.stream
 	if s.live != nil && s.source == ev.Source {
+		if s.observed && !h.ownsDisplay() {
+			return
+		}
 		switch ev.Kind {
 		case driver.TurnEnded:
 			if ev.TurnID == s.turn {
 				s.ended = true
-				h.stopLiveDisplay(false)
+				if s.observed {
+					s.live.stopWorking()
+					h.showLive(false)
+				}
 				s.live.current().interrupted = ev.Outcome == driver.TurnInterrupted
+				h.stopLiveDisplay(false)
 			}
 		case driver.HistoryStable:
 			if s.ended && ev.TurnID == s.live.displayTurn {

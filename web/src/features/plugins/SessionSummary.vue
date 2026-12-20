@@ -33,8 +33,10 @@ const readable = computed(() => {
 })
 const cards = shallowRef<Map<string, PluginCard>>()
 const failed = ref(false)
+const draftPreview = ref(false)
 const sections = computed(() => {
   const out: { id: string; title: string; blocks: DisplayBlock[]; badge?: string }[] = []
+  if (!cards.value && !draftPreview.value) return out
   for (const [id, widget] of summaryWidgets.value) {
     const card = cards.value?.get(id)
     if (!card?.blocks) {
@@ -165,6 +167,14 @@ function retry() {
 
 watch(open, (shown, _, cleanup) => {
   if (!shown) return
+  // Keep an open draft's preview only through its first subscription attempt.
+  const tab = activeTab.value
+  draftPreview.value = !!tab && !tab.session && !tab.logicalId
+  if (tab && draftPreview.value) {
+    cleanup(watch(() => !!tab.session && (tab.phase !== 'subscribing' || connection.state !== 'open'), () => {
+      draftPreview.value = false
+    }, { once: true }))
+  }
   // The first ready snapshot also starts reads for an already-open draft.
   const stop = watch(() => readable.value ? activeTab.value?.snapshot?.revision : undefined, refresh)
   const off = onEvent(Events.PluginsSummaryChanged, refresh)

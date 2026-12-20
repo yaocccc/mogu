@@ -656,7 +656,6 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | `backend` | agent 拒绝了命令或执行失败 | 展示错误信息 |
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |
-| `shutting_down` | daemon 正在退出 | 稍后重连 |
 | `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [子会话记录](#7-子会话记录) 与 [从某一轮分叉](#8-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
 
 ## 兼容性

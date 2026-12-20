@@ -51,7 +51,7 @@ for line in sys.stdin:
 	require.That(t, err == nil && len(rows) == 2 && rows[0].ID == "m1" && !rows[0].Images && rows[1].ID == "m2" && rows[1].Images, rows, err)
 	b := f.resume(t, t.Context())
 	defer b.Close()
-	rows, err = b.(driver.LiveCatalog).LiveModels(t.Context())
+	rows, err = b.(driver.LiveCatalog).LiveModels(t.Context(), nil)
 	require.That(t, err == nil && len(rows) == 3 && slices.Contains(rows[0].Thinking, "high") && rows[0].Images && rows[2].ID == "m3" && !rows[2].Images, rows, err)
 	idx := 0
 	send := func(in driver.Input, accepted bool) {

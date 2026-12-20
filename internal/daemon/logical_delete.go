@@ -6,11 +6,15 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+type nativeDeleter interface {
+	DiscoveryNamespace() string
+	WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) error
+}
 
 // Bind confirmation to the exact native owner. Pi uses its file mutation path.
 func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) string {
@@ -18,16 +22,16 @@ func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) stri
 		return ""
 	}
 	m := ms[0]
-	if m.Availability != "available" && !(hidden && m.Availability == "missing") || s.codexDeleteOwner(m) == nil {
+	if m.Availability != "available" && !(hidden && m.Availability == "missing") || s.deletionOwner(m) == nil {
 		return ""
 	}
 	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, ms})))
 }
 
-func (s *Server) codexDeleteOwner(m catalog.Member) *codex.Driver {
+func (s *Server) deletionOwner(m catalog.Member) nativeDeleter {
 	i, err := s.backends.Writer(m.Instance)
-	d, ok := i.Driver.(*codex.Driver)
-	if err != nil || !ok || i.Kind != "codex" || m.Key.Kind != "codex" || d.DiscoveryNamespace() != m.Key.Namespace || m.Key.Discriminator != "" {
+	d := deletionStore(i.Driver)
+	if err != nil || d == nil || i.Kind != "codex" || m.Key.Kind != "codex" || d.DiscoveryNamespace() != m.Key.Namespace || m.Key.Discriminator != "" {
 		return nil
 	}
 	return d
@@ -55,15 +59,15 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 		if s.blockedRouteWriter(m.Instance, m.Key) {
 			return logicalUnavailable("cleanup_pending")
 		}
-		d := s.codexDeleteOwner(m)
+		d := s.deletionOwner(m)
 		if d == nil {
 			return logicalUnavailable("native_owner_unavailable")
 		}
-		mode := codex.DeleteExisting
+		mode := driver.DeleteExisting
 		if row.Hidden {
-			mode = codex.DeleteOrConfirmMissing
+			mode = driver.DeleteOrConfirmMissing
 			if m.Availability == "missing" {
-				mode = codex.ConfirmMissingOnly
+				mode = driver.ConfirmMissingOnly
 			}
 		}
 		// Native deletion can succeed even if releasing the process fails.
@@ -96,9 +100,9 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 			return logicalUnavailable("delete_unknown")
 		case removed:
 			return logicalUnavailable("delete_partial")
-		case errors.Is(err, codex.ErrThreadReferenced):
+		case errors.Is(err, driver.ErrThreadReferenced):
 			return logicalUnavailable("delete_referenced")
-		case errors.Is(err, codex.ErrDeleteUnsupported):
+		case errors.Is(err, driver.ErrDeleteUnsupported):
 			return logicalUnavailable("hide_only")
 		case errors.Is(err, driver.ErrBusy):
 			return problem(proto.CodeReadOnly, "Codex session is busy")

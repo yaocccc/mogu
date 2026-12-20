@@ -1,4 +1,6 @@
-package daemon
+//go:build linux
+
+package daemon_test
 
 import (
 	"encoding/json"
@@ -14,27 +16,33 @@ import (
 // Known extension facts carry a code and only their own parameters next to
 // the unchanged Chinese Message; plain Pi notices carry neither.
 func TestNotifyCarriesStructuredKnownFacts(t *testing.T) {
-	h := newHandle(&Server{}, "", "/fixture")
-	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	h.subscribeTestPeer(p, proto.SessionRef{})
-	next := func(message string) map[string]json.RawMessage {
-		raw, _ := json.Marshal(map[string]string{"method": "notify", "message": message, "notifyType": "warning"})
-		h.uiRequest(raw, time.Now())
-		var f proto.Frame
-		err := json.Unmarshal((<-p.out).data, &f)
-		require.Thatf(t, err == nil && f.Event == proto.EventSessionNotify, "frame %+v: %v", f, err)
+	p := piScenarioFixture(t, "Notify", 0)
+	p.hold()
+	next := func(message, marker string) map[string]json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": message, "notifyType": "warning"})
+		require.NoError(t, err)
+		before := len(p.w.events)
+		p.emit(string(raw), `{"type":"fixture_marker","name":"`+marker+`"}`)
+		p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == marker })
 		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(f.Data, &fields)
+		for _, f := range p.w.events[before:] {
+			if f.Event == proto.EventSessionNotify {
+				require.That(t, fields == nil, "duplicate notice")
+				require.NoError(t, json.Unmarshal(f.Data, &fields))
+			}
+		}
+		require.That(t, fields != nil, "missing notice")
 		return fields
 	}
 	fact, _ := json.Marshal(map[string]any{"name": "filter.redacted", "data": map[string]any{"path": "/a/.env", "message": "secret", "reason": "x"}})
-	got := next(protocol.EventPrefix + string(fact))
+	got := next(protocol.EventPrefix+string(fact), "structured")
 	var v proto.Notify
 	b, _ := json.Marshal(got)
 	_ = json.Unmarshal(b, &v)
 	require.Thatf(t, v.Message == "已隐藏敏感文件内容：/a/.env" && v.Code == view.NoticeRedacted && v.Params != nil && *v.Params == (view.NoticeParams{Path: "/a/.env"}) && v.Level == "warning", "structured notice: %s", b)
 	require.Thatf(t, string(got["params"]) == `{"path":"/a/.env"}`, "params leak other facts: %s", got["params"])
-	plain := next("ordinary Pi notice")
+	plain := next("ordinary Pi notice", "plain")
 	_, ok := plain["code"]
 	require.Thatf(t, !ok && plain["params"] == nil && string(plain["message"]) == `"ordinary Pi notice"`, "plain notice changed: %v", plain)
 }

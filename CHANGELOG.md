@@ -4,6 +4,8 @@
 
 ### English
 
+- **Session summaries.** In the TUI and Web, pin or hide the summary and fold individual sections. Drafts preview plugin placeholders without opening a session. The `updatePlan` and `worker` examples provide summaries; the `review.lua` example has been removed.
+- **Pi sessions.** Restart mogud after upgrading. The first Pi instance now uses the same controller as every other instance. Existing native histories need no migration. Client authors: remove references to the unused `shutting_down` error and the private model field `baseUrl`; the RPC v3 handshake is unchanged.
 - **Deletion and approval permissions.** Stop a busy writer separately before deleting its history. A file delete can no longer force a stop. Stay subscribed and use the current dialog’s one-time ID and binding epoch to answer an approval, even after archiving. A verified idle Pi writer can be stopped to rename or delete archived history.
 - **Breaking: RPC v3.** Upgrade mogud, the TUI and the Web client together. Rebuild static Web assets. Third-party clients must use the [v3 handshake](docs/protocol.md) (`mogu.rpc.v3`; Noise and pairing unchanged), routed submissions and paged history. Use the current session’s action grants and route speeds, not provider names or paths. Replace `fast.*` and `SessionMeta.fast` with per-instance speed preferences and `SessionMeta.speed`. Old feature flags, direct prompt/model/effort methods and plugin text fallbacks are gone. Disable old quota plugins and reselect sidebar preferences. To discard index-only state after an incompatible-index refusal, stop mogud, back up the state directory and run `mogud --reset-index` with the same state directory. Read the loss list before confirming; the reset saves a consistent backup but imports nothing.
 - **Breaking: session index and local state.** Stop mogud and back up the entire state directory before upgrading. Only index schema 10 is supported. On a version mismatch mogud backs up a readable index, rebuilds only a recognized, provably empty index and otherwise refuses to start. Do not delete the index. To retain index-only data, restore the complete backup with the matching release. Old mixed histories and migrations for the previous paired-device location, heatmap start date and quota filters are gone. Re-pair affected devices and reselect filters.
@@ -16,6 +18,8 @@
 
 ### 简体中文
 
+- **会话摘要。** TUI 和 Web 可按会话固定或隐藏摘要、单独折叠各区块。草稿可预览插件占位内容，不会因此启动会话。`updatePlan` 和 `worker` 示例提供摘要，移除 `review.lua` 示例。
+- **Pi 会话。** 升级后重启 mogud。首个 Pi 实例与其他实例统一由控制器执行，无需迁移原生历史。客户端请移除对已无来源的 `shutting_down` 错误和模型私有字段 `baseUrl` 的引用；RPC v3 握手不变。
 - **删除和审批权限。** 删除前须先单独确认停止忙碌写者，不能再按文件强删。归档不撤销仍有效的审批，须保持订阅并使用本次对话框的一次性 ID 和绑定代次作答。归档后仍可在核实 Pi 写者空闲后安全停机改名或删除。
 - **不兼容升级：RPC v3。** 同步升级 mogud、TUI 和 Web，重新构建 Web 静态资源。第三方客户端需改用 [v3 握手](docs/protocol.zh-CN.md)（`mogu.rpc.v3`，Noise 和配对不变）、路由提交和分页历史。按当前会话的操作授权和路由速度档位显示功能，不按提供方名称或路径猜测。用按实例区分的速度偏好和 `SessionMeta.speed` 替代 `fast.*` 与 `SessionMeta.fast`。移除旧能力开关、直接发送及切换模型或思考级别的方法和插件文本回退。请停用旧额度插件并重新选择侧栏偏好。若索引版本不符导致拒绝启动，且愿意放弃仅存于索引的数据，请先停服并备份状态目录，对同一目录运行 `mogud --reset-index`。确认前请阅读损失清单；重置会保存一致备份，不导入旧数据。
 - **破坏性变更：会话索引与本地状态。** 升级前停止 mogud，备份整个状态目录。仅支持索引 schema 10；版本不符时先备份可读索引，只重建可识别且确认无数据的空库，否则拒绝启动。不要删除索引。要保留仅存于索引的数据，请用匹配的旧版本恢复完整备份。不再支持旧混合历史，也不再迁移旧位置的配对设备、热力图起始日期和旧额度过滤设置。受影响的设备需重新配对，请重新选择过滤条件。

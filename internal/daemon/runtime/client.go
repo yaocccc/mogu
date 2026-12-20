@@ -68,9 +68,11 @@ type Client struct {
 	closing              atomic.Bool
 	exitedBeforeClose    atomic.Bool
 	closeErr             error
+	reaped               bool // resource cleanup only; never evidence of a clean flush
 	waitErr              error
 	forcedShutdown       atomic.Bool
 	writes               chan *writeRequest
+	enqueued             atomic.Uint64
 	events               chan Event
 	eventBatches         chan []Event
 	batchNotify          chan struct{}
@@ -646,9 +648,14 @@ func (c *Client) finishProcessRead() {
 	}
 }
 
+// EnqueuedEvents includes frames already received by the event loop but
+// not yet delivered to its consumer. Responses bypass that queue.
+func (c *Client) EnqueuedEvents() uint64 { return c.enqueued.Load() }
+
 func (c *Client) emit(e Event) {
 	select {
 	case c.incoming <- e:
+		c.enqueued.Add(1)
 	case <-c.stop:
 		// Close stops presentation, not the backend's final stdout writes.
 		// Keep draining until Wait completes; closing the pipe at this point
@@ -757,6 +764,18 @@ func (c *Client) Close() error {
 	return c.closeErr
 }
 
+// Reaped distinguishes a completed cleanup with an unsuccessful writer exit
+// from a Close that could not account for the process or its descendants.
+// Only a nil Close result confirms a controlled shutdown.
+func (c *Client) Reaped() bool {
+	select {
+	case <-c.closeDone:
+		return c.reaped
+	default:
+		return false
+	}
+}
+
 func (c *Client) beginClose() {
 	c.closeOnce.Do(func() {
 		c.closing.Store(true)
@@ -795,7 +814,15 @@ func (c *Client) shutdown() {
 		c.mu.Lock()
 		waitErr := c.waitErr
 		c.mu.Unlock()
+		c.reaped = cleanupErr == nil
 		if waitErr != nil {
+			// A nonzero writer status still follows Wait. A failed Wait, a
+			// killed supervisor, or superviseWriter's failure status (125)
+			// does not establish that descendant cleanup completed.
+			var exit *exec.ExitError
+			if !errors.As(waitErr, &exit) || c.guard != nil && (exit.ExitCode() < 0 || exit.ExitCode() == 125) {
+				c.reaped = false
+			}
 			cleanupErr = errors.Join(cleanupErr, waitErr)
 		}
 		if c.forcedShutdown.Load() {

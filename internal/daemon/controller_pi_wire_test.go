@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -24,6 +26,60 @@ func waitFixtureMarker(t *testing.T, timeout time.Duration, what, dir, marker st
 		_, err := os.Stat(filepath.Join(dir, marker))
 		return err == nil
 	})
+}
+
+func TestPiStartupCleanupIsolation(t *testing.T) {
+	cfg := edgeBackendConfig(t)
+	other := cfg.BackendConfigs[0]
+	other.ID, other.Root = "secondary", filepath.Join(cfg.Cwd, "secondary")
+	writeTransferModels(t, other.Root, 200000)
+	cfg.BackendConfigs = append(cfg.BackendConfigs, other)
+
+	// Exit on the primary writer's first request, before reporting any identity.
+	bin := filepath.Join(cfg.Cwd, "fail-start")
+	require.NoError(t, os.WriteFile(bin, []byte(`#!/bin/sh
+IFS= read -r request
+printf '%s\n' "$request" >> "$MOGU_TEST_DIR/failed-starts.jsonl"
+exit 7
+`), 0700))
+	cfg.BackendConfigs[0].Bin = bin
+	f, srv := fixture{root: cfg.Cwd, agent: cfg.AgentDir}.listen(t, cfg)
+	t.Cleanup(func() {
+		err := f.s.Close()
+		srv.Close()
+		require.That(t, errors.Is(err, driver.ErrUnavailable), "lost cleanup failure", err)
+	})
+	e := edgeFixture{fixture: f, w: f.connect(t), cxHome: cfg.BackendConfigs[1].Root}
+	preview := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
+	routes := map[string]string{}
+	for _, r := range preview.Routes {
+		if r.Available && (r.Model == "fixture-model" || r.Model == "codex-fixture") {
+			routes[r.BackendID] = r.RouteID
+		}
+	}
+	require.That(t, routes["pi"] != "" && routes["secondary"] != "" && routes["cx"] != "", preview)
+	create := func(route, id string) (proto.SessionInfo, *proto.Error) {
+		var opened proto.SessionOpened
+		err := e.w.wait(e.w.send(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route, CreationID: id}), &opened)
+		return opened.Session, err
+	}
+	_, err := create(routes["pi"], "failed")
+	require.That(t, err != nil && err.Reason == "creation_unconfirmed", err)
+	_, err = create(routes["pi"], "blocked")
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "cleanup_pending", err)
+
+	pi, piErr := create(routes["secondary"], "other-pi")
+	cx, cxErr := create(routes["cx"], "codex")
+	require.That(t, piErr == nil && cxErr == nil, "secondary Pi:", piErr, "Codex:", cxErr)
+	e.submitCompleted(t, pi.Session, routes["secondary"], "pi-turn", "pi once", pi.SelectionVersion)
+	e.submitCompleted(t, cx.Session, routes["cx"], "cx-turn", "cx once", cx.SelectionVersion)
+
+	failed := edgeRows(t, filepath.Join(e.root, "failed-starts.jsonl"))
+	require.That(t, len(failed) == 1 && failed[0]["type"] == "get_state", failed)
+	require.That(t, e.op("failed").State == "create_unknown")
+	_, inputs := e.piCalls(t)
+	require.That(t, starts(t, e.root) == 1 && slices.Equal(inputs, []string{"pi once"}), inputs)
+	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1)
 }
 
 func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {

@@ -32,7 +32,7 @@ func (f *Fake) RouteModels(ctx context.Context, _ string) ([]driver.RouteModel, 
 	}
 	return r, nil
 }
-func (b *binding) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
+func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return b.f.RouteModels(ctx, "")
 }
 func (f *Fake) Dispatches() []driver.Input {

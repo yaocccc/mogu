@@ -36,8 +36,8 @@ func (f *dialogBackend) Open(ctx context.Context, req driver.OpenRequest) (drive
 	f.opened <- w
 	return w, nil
 }
-func (w *dialogWriter) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
-	return w.Binding.(driver.LiveCatalog).LiveModels(ctx)
+func (w *dialogWriter) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+	return w.Binding.(driver.LiveCatalog).LiveModels(ctx, display)
 }
 func (w *dialogWriter) ConfirmIdle(ctx context.Context) (bool, error) {
 	return w.Binding.(interface {

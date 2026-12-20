@@ -1481,7 +1481,7 @@ test('phone: working metrics fit a 320px composer and disappear after stopping',
   await sendSettled(page, 'phone metrics')
   assert.ok(await page.getByTestId('model-button').isVisible())
   await page.setViewportSize({ width: 320, height: 640 })
-  await send(page, '/mogu-slow')
+  await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
   await page.getByTestId('task-stats').waitFor({ timeout: 5000 })
   const metrics = page.getByTestId('task-metrics')

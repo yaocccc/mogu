@@ -10,10 +10,10 @@ import (
 )
 
 func TestPiDraftMissingLiveLeaf(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_DRAFT_LEAF", "missing")
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
 			// The last saved turn is a sibling, not a selected branch.
 			rows := edgeRows(t, p.writerFile())
 			n := len(rows)

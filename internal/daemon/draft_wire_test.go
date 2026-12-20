@@ -16,11 +16,11 @@ import (
 )
 
 func TestPiDraftRequiresSavedSelection(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, leaf := range []string{"settings", "user", "unsaved"} {
 			t.Run(path+"/"+leaf, func(t *testing.T) {
 				t.Setenv("MOGU_TEST_DRAFT_LEAF", leaf)
-				p := parityFixture(t, "NewSend", i)
+				p := piScenarioFixture(t, "NewSend", i)
 				info := p.view.Meta
 				op := p.op("create")
 				require.That(t, op.LogicalID == info.LogicalID, op)
@@ -39,9 +39,9 @@ func TestPiDraftRequiresSavedSelection(t *testing.T) {
 }
 
 func TestPiDraftPrivateActions(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
 			m := p.view.Meta
 			file := p.writerFile()
 			before, err := os.ReadFile(file)
@@ -75,10 +75,30 @@ func TestPiDraftPrivateActions(t *testing.T) {
 	}
 }
 
-func TestPiDraftDisconnect(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+func TestPiDraftFSFiles(t *testing.T) {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
+			require.That(t, p.op("create").State == "creating", p.view.Meta)
+			q := proto.FSFilesParams{Session: p.h, Query: "wire.jsonl", Limit: 1}
+			err := p.observer.wait(p.observer.send(proto.MethodFSFiles, q), nil)
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
+			if i != 0 {
+				// A secondary draft has no primary file alias.
+				err = p.w.wait(p.w.send(proto.MethodFSFiles, q), nil)
+				require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "read_only", err)
+				return
+			}
+			files := callResult[proto.FSFilesResult](p.w, proto.MethodFSFiles, q)
+			require.That(t, slices.Equal(files.Files, []string{"wire.jsonl"}), files)
+		})
+	}
+}
+
+func TestPiDraftDisconnect(t *testing.T) {
+	for i, path := range []string{"first", "secondary"} {
+		t.Run(path, func(t *testing.T) {
+			p := piScenarioFixture(t, "NewSend", i)
 			m := p.view.Meta
 			v := proto.SessionNewParams{Cwd: p.root, CreationID: "create", RouteID: p.pi}
 			before := callResult[proto.SessionOpened](p.observer, proto.MethodSessionNew, v).Session
@@ -103,9 +123,9 @@ func TestPiDraftDisconnect(t *testing.T) {
 // A durably accepted first send can precede both the first stream event
 // and a user entry. Only a verified, stopped writer can settle that tail.
 func TestPiStoppedDraftReceipt(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
 			file := p.writerFile()
 			header, err := os.ReadFile(file)
 			require.NoError(t, err)
@@ -136,7 +156,7 @@ func TestPiStoppedDraftReceipt(t *testing.T) {
 func TestPiDraftUnconfirmedExit(t *testing.T) {
 	for _, mode := range []string{"shell", "last-write"} {
 		t.Run(mode, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", 0)
+			p := piScenarioFixture(t, "NewSend", 0)
 			file := p.writerFile()
 			p.emit(`{"type":"fixture_exit","mode":"` + mode + `"}`)
 			for {
@@ -162,7 +182,7 @@ func TestPiDraftUnconfirmedExit(t *testing.T) {
 }
 
 func TestPiDiscardEmptyDraft(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, closeHandle := range []bool{false, true} {
 			name := "shutdown"
 			if closeHandle {
@@ -170,7 +190,7 @@ func TestPiDiscardEmptyDraft(t *testing.T) {
 			}
 			t.Run(path+"/"+name, func(t *testing.T) {
 				t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
-				p := parityFixture(t, "NewSend", i)
+				p := piScenarioFixture(t, "NewSend", i)
 				file := p.writerFile()
 				if closeHandle {
 					p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

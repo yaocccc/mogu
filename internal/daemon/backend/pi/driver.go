@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 type Config struct {
 	Bin, AgentDir string
 	Args          []string
+	FileAliases   bool // this store exposes native files to clients
 
 	UsageCacheDir  string            // private quota cache directory; empty disables persistence
 	UsageTransport http.RoundTripper // nil uses each provider's restricted transport
@@ -187,7 +189,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	recordLease := r.CreatePath != "" && r.RecordLease != nil
 	if recordLease {
 		var leaseErr error
-		c, selected, err = pirpc.StartFresh(ctx, cfg, SingleLink, func(created os.FileInfo) error {
+		c, selected, err = pirpc.StartFresh(ctx, cfg, session.SingleLink, func(created os.FileInfo) error {
 			tag := InodeTag(created)
 			if tag == "" {
 				return driver.ErrHistory
@@ -216,7 +218,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	defer cancel()
 	var events runEvents
 	events.setToolUsageFactory(r.NewToolUsage)
-	data, initial, err := startupRead(q, c, &events, nil, func(ctx context.Context) (json.RawMessage, error) {
+	data, initial, err := startupRead(q, c, &events, nil, nil, func(ctx context.Context) (json.RawMessage, error) {
 		return pirpc.State(ctx, c)
 	})
 	if err != nil {
@@ -240,10 +242,11 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	// the native get_state response identify that writer; never invent an ID.
 	if info.Size() > 0 {
 		h, now, err := d.inspect(rel)
-		if err != nil {
+		partial := recordLease && errors.Is(err, io.ErrUnexpectedEOF)
+		if err != nil && !partial {
 			return fail(err)
 		}
-		if !os.SameFile(now, info) || now.Size() < info.Size() || h.ID != state.SessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd {
+		if !os.SameFile(now, info) || now.Size() < info.Size() || !partial && (h.ID != state.SessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd) {
 			return fail(driver.ErrHistory)
 		}
 		info = now
@@ -278,6 +281,9 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 		h, now, err := d.inspect(rel)
 		if err != nil {
+			if recordLease && errors.Is(err, io.ErrUnexpectedEOF) && os.SameFile(selected, now) && now.Size() >= info.Size() {
+				return io.ErrUnexpectedEOF
+			}
 			return err
 		}
 		if !os.SameFile(selected, now) || now.Size() < info.Size() || h.ID != key.ID || filepath.Clean(h.Cwd) != cwd {
@@ -289,19 +295,12 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
+	b.dialogs.isolateConflicts = d.cfg.FileAliases
 	b.initial, events.initialName = initialDisplay(data)
-	if b.initial != nil && events.queue == nil {
-		// A staged queue event takes precedence over the startup snapshot.
-		events.queue = b.initial.Queue
-		if events.needFull {
-			events.checkQueue = events.queue
-		}
-	}
 	if b.initial != nil && b.initial.Model != nil {
 		events.window = b.initial.Model.ContextWindow
-		b.refresh = live.refreshState
 		var raw json.RawMessage
-		raw, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
+		raw, initial, err = startupRead(q, c, &events, initial, nil, func(ctx context.Context) (json.RawMessage, error) {
 			// Statistics are optional; failure to read them is not a failed binding.
 			ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 			defer cancel()
@@ -313,12 +312,33 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 		b.initial.Stats = fullStats(raw, events.window)
 	}
+	if r.Resume == nil && (r.InitialModel.Provider != "" || r.InitialModel.ID != "") {
+		initial, err = live.applyInitialSettings(q, &events, initial, r.InitialModel, r.InitialThinking)
+		if err != nil {
+			cleanup, failure := fail(err)
+			if cleanup == nil && recordLease && !errors.Is(err, driver.ErrHistory) && r.CheckDiscard != nil && r.CheckDiscard() == nil {
+				_ = d.DiscardEmptyDraft(ctx, key, cwd)
+			}
+			return cleanup, failure
+		}
+	}
+	if b.initial != nil && events.queue == nil {
+		// A staged queue event takes precedence over the startup snapshot.
+		events.queue = b.initial.Queue
+		if events.needFull {
+			events.checkQueue = events.queue
+		}
+	}
+	if b.initial != nil && b.initial.Model != nil {
+		events.window = b.initial.Model.ContextWindow
+		b.refresh = live.refreshState
+	}
 	if r.SharedSpeed {
 		b.speed, b.speedWake = d.speeds.Attach(c)
 		events.speed = b.speed
 		// Drain events during preparation just like the other startup reads.
 		// A failed restore blocks prompts, not an otherwise usable binding.
-		_, initial, err = startupRead(q, c, &events, initial, func(ctx context.Context) (json.RawMessage, error) {
+		_, initial, err = startupRead(q, c, &events, initial, nil, func(ctx context.Context) (json.RawMessage, error) {
 			_ = b.speed.Sync(ctx)
 			return nil, nil
 		})
@@ -345,7 +365,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	return live, nil
 }
 
-// A subprocess may publish events before either startup reply. Drain that
+// A subprocess may publish events before any startup reply. Drain that
 // stream concurrently or a full pipe could prevent the identity reply itself.
 // Before identity is authenticated nothing can leave this adapter. If that
 // bounded staging area fills, fail the startup instead of dropping events.
@@ -354,7 +374,7 @@ type stagedEvent struct {
 	received time.Time
 }
 
-func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged []stagedEvent, read func(context.Context) (json.RawMessage, error)) (json.RawMessage, []stagedEvent, error) {
+func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged []stagedEvent, overtaken *bool, read func(context.Context) (json.RawMessage, error)) (json.RawMessage, []stagedEvent, error) {
 	q, cancel := context.WithCancel(ctx)
 	type result struct {
 		data json.RawMessage
@@ -368,15 +388,26 @@ func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged [
 		ready <- result{data, err}
 	}()
 	defer func() { cancel(); <-joined }()
-	for {
+	// Responses bypass the event queue. Stage the finite prefix already
+	// received by the time this read returns before starting the next one.
+	var reply result
+	var through uint64
+	for ready != nil || events.received < through {
 		select {
 		case <-q.Done():
 			return nil, nil, q.Err()
-		case r := <-ready:
-			return r.data, staged, r.err
+		case reply = <-ready:
+			through = c.EnqueuedEvents()
+			ready = nil
 		case raw, ok := <-c.Events():
 			if !ok {
 				return nil, nil, errors.New("Pi exited during identity check")
+			}
+			// As in the direct actor, non-UI records can invalidate a read
+			// even when the controller has no display event for them.
+			if overtaken != nil && !*overtaken {
+				e, valid := pirpc.DecodeEvent(raw.Data)
+				*overtaken = valid && !e.UI
 			}
 			e, ok, err := events.translateFrame(raw)
 			if err != nil {
@@ -391,4 +422,5 @@ func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged [
 			staged = append(staged, stagedEvent{e, time.Now()})
 		}
 	}
+	return reply.data, staged, reply.err
 }

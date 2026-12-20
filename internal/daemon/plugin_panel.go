@@ -3,13 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -66,11 +63,11 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotR
 		if before.reader == nil {
 			return nil, before.reason
 		}
-		if !before.verify(ctx, h) {
-			return nil, "unavailable"
-		}
 		raw, err := before.reader.PluginSnapshot(ctx, id)
-		if !before.verify(ctx, h) || err != nil {
+		if writerIdentityLost(err) {
+			h.failPluginWriter(ctx, before)
+		}
+		if err != nil {
 			return nil, "unavailable"
 		}
 		after, ok := capturePlugin(ctx, h, binding)
@@ -82,27 +79,30 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotR
 }
 
 type pluginBinding struct {
-	reader         driver.PluginSnapshotReader
-	file, nativeID string
-	reason         string
+	reader *execution.Session
+	reason string
 }
 
-// Off actor. Routed writers already verify identity inside PluginSnapshot.
-func (b pluginBinding) verify(ctx context.Context, h *handle) bool {
-	c, ok := b.reader.(*rpc.Client)
-	if !ok {
-		return true
+// A routed Pi snapshot checks the native identity on both sides of the
+// request. Losing that identity is a writer failure, not a provider miss.
+// Unlike a normal close, never publish a cold session or finalize a draft.
+func (h *handle) failPluginWriter(ctx context.Context, b pluginBinding) {
+	done := make(chan struct{})
+	if !h.post(func() {
+		w := h.routes.writer
+		if w == nil || w != b.reader {
+			close(done)
+			return
+		}
+		h.failRouteIdentity(w, func() { close(done) })
+	}) {
+		return
 	}
-	err := pirpc.VerifyIdentity(ctx, c, b.file, b.nativeID)
-	var drift *pirpc.IdentityError
-	if errors.As(err, &drift) {
-		h.post(func() {
-			if h.client == c {
-				h.failed(drift)
-			}
-		})
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-h.done:
 	}
-	return err == nil
 }
 
 // Actor only. All sources require the current subscription and history access.
@@ -118,9 +118,6 @@ func (h *handle) pluginBinding(ctx context.Context, p *peer, epoch uint64) plugi
 	}
 	if h.phase != proto.PhaseLive {
 		return pluginBinding{reason: "not_live"}
-	}
-	if h.client != nil {
-		return pluginBinding{reader: h.client, file: h.file, nativeID: h.state.ID}
 	}
 	if w := h.routes.writer; w != nil {
 		if w.Source().Key.Kind != "pi" {

@@ -43,8 +43,8 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 }
 
 func TestPiDraftObserverWire(t *testing.T) {
-	t.Run("direct", func(t *testing.T) { checkDraftObserver(t, queueEdgeFixture(t)) })
-	t.Run("controller", func(t *testing.T) { checkDraftObserver(t, parityDaemon(t, "NewSend", 1).edgeFixture) })
+	t.Run("first", func(t *testing.T) { checkDraftObserver(t, queueEdgeFixture(t)) })
+	t.Run("secondary", func(t *testing.T) { checkDraftObserver(t, piScenarioDaemon(t, "NewSend", 1).edgeFixture) })
 }
 
 func checkDraftObserver(t *testing.T, e edgeFixture) {

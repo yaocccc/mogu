@@ -17,7 +17,7 @@ import (
 const publicFailure = "Assistant response failed. The reply may be incomplete."
 
 func TestPiDiagnosticWire(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			var diagnostics bytes.Buffer
 			prior := log.Writer()
@@ -26,7 +26,7 @@ func TestPiDiagnosticWire(t *testing.T) {
 				log.SetOutput(prior)
 				checkDiagnosticLeaks(t, "daemon log", diagnostics.String())
 			})
-			p := parityFixture(t, "Diagnostic", index)
+			p := piScenarioFixture(t, "Diagnostic", index)
 			p.hold()
 			const failed = `{"role":"assistant","timestamp":5,"content":[{"type":"text","text":"Partial reply"}],"stopReason":"error","errorMessage":"private-response-body: Bearer synthetic-pi-key"}`
 			p.emit(
@@ -48,7 +48,7 @@ func TestPiDiagnosticWire(t *testing.T) {
 				}
 				return s
 			}
-			if check("update", parityText("Partial reply")).Meta.QueuePaused {
+			if check("update", piScenarioText("Partial reply")).Meta.QueuePaused {
 				t.Error("update paused queue before terminal evidence")
 			}
 			p.emit(`{"type":"message_end","message":` + failed + `}`)
@@ -60,7 +60,7 @@ func TestPiDiagnosticWire(t *testing.T) {
 			p.emit(`{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 			op := p.awaitOp("run", "failed")
 			require.That(t, op.Reason == "turn_failed", "wrong failure receipt")
-			final := check("settled", p.controlSettled(1, 5, "live-1/0"))
+			final := check("settled", p.controlSettled(1, 5))
 
 			// Evict both readers so the next subscription must project native history.
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

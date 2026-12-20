@@ -36,7 +36,7 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer", Version: l.SelectionVersion}, []byte("once"))
 			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
-			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, logicalOnly: true, source: inst.ID}
+			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, source: inst.ID}
 			h.state.Cwd = cwd
 			r := &h.routes
 			r.presentation.loading = true // no unrelated callbacks on the test mailbox

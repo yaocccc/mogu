@@ -372,7 +372,8 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	if f := m.toolFocus; f.item != "" {
 		if slices.Contains(m.toolCardChoices(t), f) {
 			y := top + f.row - t.offset
-			rows[y] = paint("▶", m.opts.Theme.Accent) + ansi.Cut(rows[y], 1, w)
+			// The summary may extend past the reading column.
+			rows[y] = paint("▶", m.opts.Theme.Accent) + ansi.TruncateLeft(rows[y], 1, "")
 		} else {
 			m.toolFocus = toolCardFocus{}
 		}

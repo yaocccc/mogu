@@ -14,7 +14,7 @@ import (
 
 // A later text delta is a FIFO barrier even when the preceding update has no
 // projection. Never use the feature under comparison to release the fixture.
-func parityText(text string) func(proto.Snapshot) bool {
+func piScenarioText(text string) func(proto.Snapshot) bool {
 	return func(s proto.Snapshot) bool {
 		return s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool {
 			return i.Role == "assistant" && i.Text == text
@@ -24,7 +24,7 @@ func parityText(text string) func(proto.Snapshot) bool {
 
 // Assert the live rows independently of the differential comparison. IDs of
 // temporary rows may differ, but the branch ordinals and row order must not.
-func (p *parityRun) liveRows(s proto.Snapshot, want ...view.Item) {
+func (p *piScenarioRun) liveRows(s proto.Snapshot, want ...view.Item) {
 	p.t.Helper()
 	require.That(p.t, len(s.Items) == 1+len(want), s.Items)
 	user := s.Items[0]
@@ -37,7 +37,7 @@ func (p *parityRun) liveRows(s proto.Snapshot, want ...view.Item) {
 	}
 }
 
-func (p *parityRun) requirePayload(raw json.RawMessage, expected string) {
+func (p *piScenarioRun) requirePayload(raw json.RawMessage, expected string) {
 	p.t.Helper()
 	var got, want any
 	require.NoError(p.t, json.Unmarshal(raw, &got))
@@ -45,7 +45,7 @@ func (p *parityRun) requirePayload(raw json.RawMessage, expected string) {
 	require.That(p.t, reflect.DeepEqual(got, want), got, want)
 }
 
-func (p *parityRun) streamRows(s proto.Snapshot, want ...view.Item) {
+func (p *piScenarioRun) streamRows(s proto.Snapshot, want ...view.Item) {
 	p.t.Helper()
 	p.liveRows(s, want...)
 	m := s.Meta
@@ -66,14 +66,14 @@ func (p *parityRun) streamRows(s proto.Snapshot, want ...view.Item) {
 	}
 }
 
-func (p *parityRun) stream() {
+func (p *piScenarioRun) stream() {
 	p.hold()
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"First"}}`)
 	text := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Text: "First"}
-	p.streamRows(p.check("first delta", parityText("First")), text)
+	p.streamRows(p.check("first delta", piScenarioText("First")), text)
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" and second"}}`)
 	text.Text = "First and second"
-	p.streamRows(p.check("second delta", parityText("First and second")), text)
+	p.streamRows(p.check("second delta", piScenarioText("First and second")), text)
 	// Isolate a single append: compare its wire shape as well as its effect.
 	require.That(p.t, len(p.changes) == 1, p.changes)
 	p.note("patch:append", p.changes[0])
@@ -81,21 +81,19 @@ func (p *parityRun) stream() {
 		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":1,"delta":"Consider the target"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"!"}}`,
 	)
-	second := p.check("thinking", parityText("First and second!"))
+	second := p.check("thinking", piScenarioText("First and second!"))
 	text.Text = "First and second!"
 	thought := view.Item{Role: "assistant", MessageIndex: 2, Running: true, Thinking: "Consider the target"}
 	p.streamRows(second, text, thought)
 	hasThought := func(i view.Item) bool { return i.Thinking == "Consider the target" }
-	p.note("view:thought", slices.ContainsFunc(second.Items, hasThought))
 
 	p.emit(
 		`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":2,"id":"write-1","toolName":"write"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":2,"delta":"{\"path\":\"a.txt\",\"content\":\"first"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"."}}`,
 	)
-	partial := p.check("unclosed write arguments", parityText("First and second!."))
+	partial := p.check("unclosed write arguments", piScenarioText("First and second!."))
 	preview, shown := toolItem(partial.Items, "write")
-	p.note("view:preview", shown)
 	text.Text = "First and second!."
 	writer := view.Item{Role: "tool", MessageIndex: 2, ToolID: "write-1", ToolName: "write", Running: true, EstimatedTokens: 9}
 	p.streamRows(partial, text, thought, writer)
@@ -113,10 +111,9 @@ func (p *parityRun) stream() {
 		`{"type":"tool_execution_update","toolCallId":"write-1","toolName":"write","args":`+args+`,"partialResult":{"content":[{"type":"text","text":"Writing a.txt"}]}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Checking"}}`,
 	)
-	progress := p.check("execution update", parityText("Checking"))
+	progress := p.check("execution update", piScenarioText("Checking"))
 	w, ok := toolItem(progress.Items, "write")
 	require.That(p.t, ok && w.ToolID == "write-1" && w.Running, w)
-	p.note("view:progress", w.Text)
 	text.Running, thought.Running = false, false
 	writer.HasResult, writer.Text, writer.EstimatedTokens = true, "Writing a.txt", 14
 	reader := view.Item{Role: "tool", MessageIndex: 2, ToolID: "read-1", ToolName: "read", Running: true, EstimatedTokens: 6}
@@ -140,7 +137,6 @@ func (p *parityRun) stream() {
 	w, _ = toolItem(results.Items, "write")
 	r, _ := toolItem(results.Items, "read")
 	require.That(p.t, w.ToolID == "write-1" && w.HasResult && !w.Error && !w.Running && r.ToolID == "read-1" && r.Error, w, r)
-	p.note("view:result", []string{w.Text, r.Text})
 	writer.Running, writer.Text, writer.EstimatedTokens = false, "Wrote a.txt", 13
 	reader.Running, reader.HasResult, reader.Error, reader.Text, reader.EstimatedTokens = false, true, true, "Missing file", 9
 	p.streamRows(results, text, thought, writer, reader, checking)
@@ -155,14 +151,14 @@ func (p *parityRun) stream() {
 	)
 	p.awaitOp("run", "completed")
 	final := p.check("persisted tool results", func(s proto.Snapshot) bool {
-		return p.historyReady(s, 1, 5, "live-1/0") && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Checking complete" })
+		return p.historyReady(s, 1, 5) && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Checking complete" })
 	})
 	w, _ = toolItem(final.Items, "write")
 	r, _ = toolItem(final.Items, "read")
 	require.That(p.t, slices.ContainsFunc(final.Items, hasThought) && w.Text == "Wrote a.txt" && !w.Error && r.Text == "Missing file" && r.Error, final.Items)
 }
 
-func (p *parityRun) workers() {
+func (p *piScenarioRun) workers() {
 	p.hold()
 	// Use the completed recording from fake_rpc.py. The real Worker reader
 	// requires both a live report granting access and a persisted declaration.
@@ -189,7 +185,7 @@ func (p *parityRun) workers() {
 		require.That(p.t, ok && item.ToolID == "parent", s.Items)
 		return item
 	}
-	snapshot := p.check("nested read under worker", parityText("Reviewing"))
+	snapshot := p.check("nested read under worker", piScenarioText("Reviewing"))
 	live := parent(snapshot)
 	p.liveRows(snapshot,
 		view.Item{Role: "tool", MessageIndex: 2, ToolID: "parent", ToolName: "worker", Text: "Inspecting", Running: true, HasResult: true, EstimatedTokens: 25},
@@ -207,7 +203,7 @@ func (p *parityRun) workers() {
 	)
 	p.awaitOp("run", "completed")
 	final := p.check("worker task recorded", func(s proto.Snapshot) bool {
-		return p.historyReady(s, 1, 4, "live-1/0") && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
+		return p.historyReady(s, 1, 4) && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
 	})
 	item := parent(final)
 	require.That(p.t, len(final.Items) == 3 && item.Text == "Cards inspected" && !item.Error, final.Items)

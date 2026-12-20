@@ -87,6 +87,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 }
 
 func TestMultiBackendTwentySubscribers(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_ACK", "gated")
 	fd := func() int {
 		files, err := os.ReadDir("/proc/self/fd")
 		require.NoError(t, err)
@@ -116,6 +117,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	activeFD, activeG := fd(), runtime.NumGoroutine()
 	require.That(t, starts(t, root) == 1, "subscribe started extra Pi")
 	a.turn(info, "fixture")
+	f.control(t, info, `{"type":"fixture_release_stream"}`)
 	waitFor(t, 3*time.Second, "completed fixture stream", func() bool {
 		s := a.snapshot(info.Session)
 		return s.Meta.Status == proto.StatusIdle && strings.Contains(stringify(s.Items), "Fixture prompt completed")

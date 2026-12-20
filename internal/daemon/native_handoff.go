@@ -5,13 +5,12 @@ import (
 	"crypto/rand"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -20,24 +19,17 @@ type historyBudget interface {
 	PrefixBudget(context.Context, string, driver.Input) (int, error)
 }
 
-func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *execution.Session, c *rpc.Client) (string, error) {
+func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *execution.Session) (string, error) {
 	src, _ := s.backends.Lookup(j.member.Instance)
 	dst, _ := s.backends.Lookup(j.route.BackendID)
 	key := j.member.Key
 	var hist driver.History
 	var err error
-	switch {
-	case w != nil:
+	if w != nil {
 		if err = checkWriterIdle(ctx, w); err == nil {
 			hist, err = w.ReadLiveHistory(ctx, "")
 		}
-	case c != nil:
-		idle, e := pirpc.ConfirmIdle(ctx, c)
-		if e != nil || !idle {
-			return "", driver.ErrBusy
-		}
-		hist, err = src.Driver.(ownedBranchReader).ReadOwnedBranch(ctx, c, key, cwd, "")
-	default:
+	} else {
 		// A cold handoff is a read. Do not start or resume the source.
 		if d, ok := src.Driver.(driver.IdleProver); ok {
 			proof, e := d.AcquireIdle(ctx, key)
@@ -81,20 +73,25 @@ func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *
 }
 
 func (h *handle) startTransfer(j *routeInput) {
-	w, c := h.routes.writer, h.client
+	h.proveTransfer(j, time.Now().Add(startTimeout), true)
+}
+
+func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
+	w := h.routes.writer
 	if h.creation != nil || j.op.Intent != "next" || !h.canTransfer(j) || h.busy() || len(h.routes.turns) > 0 || w != nil && w.Source().Key != j.member.Key {
 		h.transferFailed(j, "handoff_unavailable")
 		return
 	}
-	id, cwd, stamp, activity := h.logicalID, h.state.Cwd, h.settled, h.routes.activity
+	id, cwd, activity := h.logicalID, h.state.Cwd, h.routes.activity
+	tail, reading := h.routes.tail, h.routes.reading
 	frozen := *j
-	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+	h.goWithTimeout(h.s.ctx, time.Until(deadline), func(ctx context.Context) {
 		// The tail check and the history read share the fence below.
 		unverified := h.s.ledger.CheckTail(ctx, id) != nil
 		var text string
 		var err error
 		if !unverified {
-			text, err = h.s.handoffText(ctx, cwd, &frozen, w, c)
+			text, err = h.s.handoffText(ctx, cwd, &frozen, w)
 		}
 		h.post(func() {
 			if h.routes.sending != j {
@@ -104,8 +101,22 @@ func (h *handle) startTransfer(j *routeInput) {
 				h.transferFailed(j, "handoff_unverified")
 				return
 			}
-			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.piClosing != nil || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
+			if err != nil || h.busy() || w != h.routes.writer || h.routes.bindingClosing() || h.routes.paused ||
+				w != nil && w.Source().Epoch != h.routes.epoch {
 				h.transferFailed(j, transferReason(err))
+				return
+			}
+			if h.routes.activity != activity {
+				// Pi can publish HistoryStable after turn settlement. A single
+				// new history read on this writer permits one fresh proof,
+				// never use of the raced text or a retry after Redirect.
+				newRead := !reading && (h.routes.reading || h.routes.tail != tail)
+				if retry && !j.redirected && j.op.OriginID == "" && w != nil && w.Source().Key.Kind == "pi" &&
+					h.routes.activity == activity+1 && newRead && time.Now().Before(deadline) {
+					h.proveTransfer(j, deadline, false)
+					return
+				}
+				h.transferFailed(j, "handoff_unverified")
 				return
 			}
 			h.createDestination(j, cwd, text)
@@ -119,7 +130,7 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 	v := proto.SessionNewParams{Cwd: cwd, RouteID: j.op.Route, Thinking: j.op.Thinking, CreationID: rand.Text()}
 	sender, r, id := j.sender, j.route, j.op.ID
 	h.ops.Go(func() {
-		opened, err := h.s.newNative(sender, v, r, id)
+		opened, err := h.s.createRoute(sender, v, r, id)
 		var dst *handle
 		var target string
 		if err == nil {
@@ -142,7 +153,6 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 			next.v.Text = text
 			next.v.LocalRoute = true
 			next.op.OriginID, next.op.LogicalID = h.logicalID, target
-			next.member = catalog.Member{Instance: r.BackendID}
 			next.reply = func(a any, e error) {
 				h.post(func() { h.destinationResult(j, dst, target, a, e) })
 			}
@@ -153,6 +163,7 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 					return
 				}
 				dst.routes.first = ""
+				next.member = dst.handoffMember(r.BackendID)
 				dst.sendRoute(&next)
 			}) {
 				saved, e := h.s.index.AdvanceOperation(h.s.ctx, id, j.op.State, "failed", "", "writer_closed")
@@ -160,6 +171,16 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 			}
 		})
 	})
+}
+
+// On the destination actor, a private draft still has no catalog member.
+// Carry its authenticated key into dispatchBound's writer identity check.
+func (h *handle) handoffMember(instance string) catalog.Member {
+	m := catalog.Member{Instance: instance}
+	if c := h.creation; c != nil && c.instance == instance {
+		m.Key = c.key
+	}
+	return m
 }
 
 func (h *handle) forgetPending(ops ...catalog.Operation) {
@@ -223,7 +244,7 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 			dst.routes.queueBytes += size
 			for _, q := range batch {
 				q.op.OriginID, q.op.LogicalID = from, target
-				q.member = catalog.Member{Instance: q.route.BackendID}
+				q.member = dst.handoffMember(q.route.BackendID)
 				q.v.LocalRoute = true
 				dst.notifyOperation(q.op)
 			}

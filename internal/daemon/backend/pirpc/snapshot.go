@@ -54,15 +54,6 @@ func QuerySnapshot(ctx context.Context, c snapshotCaller, file, expectID string,
 	return prep.Prepare(st, en, stats)
 }
 
-// VerifyIdentity checks only the running writer, without fetching a transcript.
-func VerifyIdentity(ctx context.Context, c *rpc.Client, file, expectID string) error {
-	st, err := State(ctx, c)
-	if err != nil {
-		return err
-	}
-	return checkIdentity(st, file, expectID)
-}
-
 func checkIdentity(st json.RawMessage, file, expectID string) error {
 	var check struct{ SessionID, SessionFile string }
 	if json.Unmarshal(st, &check) != nil || check.SessionID == "" {

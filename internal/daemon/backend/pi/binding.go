@@ -30,16 +30,19 @@ type binding struct {
 	dialogs dialogSet
 	ended   chan driver.Event
 
-	speed     *SpeedWriter
-	speedWake <-chan struct{}
-	initial   *driver.StateUpdate
-	settings  chan *driver.StateUpdate
-	refresh   func(context.Context, *stateRead, view.Stats) driver.StateUpdate
+	speed       *SpeedWriter
+	speedWake   <-chan struct{}
+	initial     *driver.StateUpdate
+	initialLeaf string
+	settings    chan *driver.StateUpdate
+	activity    chan readActivity
+	refresh     func(context.Context, *stateRead, view.Stats) driver.StateUpdate
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
 	b := &binding{c: c, src: src, verify: verify, events: make(chan driver.Event, 16), done: make(chan struct{}), joined: make(chan struct{}), ended: make(chan driver.Event, 16)}
 	b.settings = make(chan *driver.StateUpdate)
+	b.activity = make(chan readActivity)
 	return b
 }
 func (b *binding) Source() driver.Source       { return b.src }
@@ -61,7 +64,7 @@ func safeBindingError(e error) error {
 	if e == nil {
 		return nil
 	}
-	for _, safe := range []error{driver.ErrHistory, driver.ErrBusy, driver.ErrClosed, driver.ErrNotFound, context.DeadlineExceeded, context.Canceled} {
+	for _, safe := range []error{driver.ErrSettingsUnconfirmed, driver.ErrHistory, driver.ErrBusy, driver.ErrClosed, driver.ErrNotFound, context.DeadlineExceeded, context.Canceled} {
 		if errors.Is(e, safe) {
 			return safe
 		}
@@ -197,8 +200,8 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		defer b.speed.Close()
 	}
 	defer b.dialogs.clear()
-	probes := make(chan string, 1)
-	var seq uint64
+	probes := make(chan leafProbe, 1)
+	var seq, compaction uint64
 	emit := func(e driver.Event) bool {
 		seq++
 		e.Source = b.src
@@ -218,25 +221,28 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			dialog, ok := b.track(e, received, settled)
 			return !ok || emit(dialog)
 		}
-		if e.Kind != driver.TurnEnded {
-			return emit(e)
-		}
-		for _, end := range b.dialogs.clear() {
-			if !emit(end) {
-				return false
+		if e.Kind == driver.TurnEnded {
+			for _, end := range b.dialogs.clear() {
+				if !emit(end) {
+					return false
+				}
 			}
+		} else if e.Kind == driver.StateUpdated && e.State != nil && e.State.Compacting != nil {
+			compaction++
+		} else {
+			return emit(e)
 		}
 		if !emit(e) {
 			return false
 		}
-		// Startup translation may already have entered a later run. Only
-		// the latest settled branch can supply a current selected leaf.
-		if !events.active {
-			select {
-			case <-probes:
-			default:
-			}
-			probes <- events.displayTurn()
+		// Coalesce pending reads, including staged events. Standalone
+		// compaction ends need a fresh proof; active runs wait for settlement.
+		select {
+		case <-probes:
+		default:
+		}
+		if !events.active && !events.compacting {
+			probes <- leafProbe{turn: events.displayTurn(), compaction: compaction}
 		}
 		return true
 	}
@@ -254,7 +260,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	// Coalesce staged settlements before starting the single reader. Keep
 	// draining live RPC frames while the selected-leaf readback is pending.
 	ctx, cancel := context.WithCancel(context.Background())
-	proven := make(chan driver.Event, 1)
+	proven := make(chan leafProbe, 1)
 	joined := make(chan struct{})
 	go func() { defer close(joined); b.proveLeaves(ctx, probes, proven) }()
 	var stats view.Stats
@@ -280,6 +286,10 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			refreshed = make(chan driver.StateUpdate, 1)
 			go func() { refreshed <- b.refresh(ctx, reading, stats) }()
 		}
+		activity := b.activity
+		if events.received < b.c.EnqueuedEvents() {
+			activity = nil // a prior RPC reply may have overtaken the event queue
+		}
 		select {
 		case <-b.done:
 			return
@@ -293,6 +303,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		case <-synced:
 			synced = nil
+		case activity <- readActivity{events.activity, events.active || events.compacting}:
 		case settings := <-b.settings:
 			events.window = settings.Model.ContextWindow
 			if b.speed != nil {
@@ -310,8 +321,11 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			if (update.Stats != nil || update.Queue != nil) && !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
 				return
 			}
-		case ev := <-proven:
-			if !events.active && ev.TurnID == events.displayTurn() && !emit(ev) {
+		case proof := <-proven:
+			if events.active || events.compacting || proof.compaction != compaction || proof.turn != events.displayTurn() {
+				continue
+			}
+			if !emit(driver.Event{Kind: driver.HistoryStable, TurnID: proof.turn, ItemID: proof.through}) {
 				return
 			}
 		case ended := <-b.ended:
@@ -349,8 +363,11 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 type runEvents struct {
 	speed          *SpeedWriter
 	failed, active bool
+	compacting     bool
 	outcome        driver.TurnOutcome
 	run, item      uint64
+	activity       uint64
+	received       uint64
 	live           liveRun
 	background     map[string]backgroundCall
 	pumping        bool
@@ -368,8 +385,11 @@ func (r *runEvents) displayItem() string { return fmt.Sprintf("%s:%d", r.display
 
 // A skipped frame is not evidence of a turn boundary or a dead binding.
 func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) {
+	run.received++
 	if diagnostic := raw.FrameDiagnostic(); diagnostic != "" {
-		return driver.Event{Kind: driver.TurnDiagnostic, Text: diagnostic}, true, nil
+		return driver.Event{Kind: driver.TurnDiagnostic, Text: diagnostic, State: &driver.StateUpdate{Panel: &driver.PanelUpdate{
+			Kind: "notice", Level: "warning", Text: diagnostic + "; skipped a frame, displayed history may be incomplete",
+		}}}, true, nil
 	}
 	if raw.Err != nil {
 		return driver.Event{}, false, raw.Err
@@ -399,7 +419,14 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		Name, Level          *string
 	}
 	if json.Unmarshal(data, &envelope) != nil {
+		if e, valid := pirpc.DecodeEvent(data); valid && !e.UI {
+			run.activity++
+		}
 		return run.invalidRecord(data)
+	}
+	// A native event can overtake a snapshot even if it has no projection.
+	if envelope.Type != "extension_ui_request" {
+		run.activity++
 	}
 	switch envelope.Type {
 	case "queue_update", "session_info_changed", "thinking_level_changed":
@@ -414,10 +441,22 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if ui.Snapshot != nil {
 			return run.toolSnapshot(ui.Snapshot)
 		}
-		if ui.Dialog == nil {
+		var panel driver.PanelUpdate
+		switch {
+		case ui.Dialog != nil:
+			return dialogRequest(ui.Dialog, run.displayTurn()), true
+		case ui.Status != nil:
+			panel = driver.PanelUpdate{Kind: "status", Key: ui.Status.Key, Text: ui.Status.Text}
+		case ui.Widget != nil:
+			panel = driver.PanelUpdate{Kind: "widget", Key: ui.Widget.Key, Lines: ui.Widget.Lines, Placement: ui.Widget.Placement}
+		case ui.Notice != nil:
+			panel = driver.PanelUpdate{Kind: "notice", Text: ui.Notice.Message, Level: ui.Notice.Level, Code: ui.Notice.Code, Params: ui.Notice.Params}
+		case ui.Editor != nil:
+			panel = driver.PanelUpdate{Kind: "editor", Text: ui.Editor.Text}
+		default:
 			return driver.Event{}, false
 		}
-		return dialogRequest(ui.Dialog, run.displayTurn()), true
+		return driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Panel: &panel}}, true
 	}
 	native, record, ok := pirpc.DecodeActorEvent(data)
 	if !ok {
@@ -458,7 +497,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
 		}
-		run.active = false
+		run.active, run.compacting = false, false
 		if run.failed || native.RunFailed {
 			e.Text, e.State.Failed = "turn_failed", true
 		}
@@ -472,7 +511,8 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.queue = e.State.Queue
 	case "compaction_start", "compaction_end":
 		e.Kind = driver.StateUpdated
-		e.State.Compacting = new(envelope.Type == "compaction_start")
+		run.compacting = envelope.Type == "compaction_start"
+		e.State.Compacting = new(run.compacting)
 	case "session_info_changed":
 		if envelope.Name == nil {
 			return driver.Event{}, false
@@ -504,7 +544,14 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if record.Decoded == nil {
 			return driver.Event{}, false
 		}
-		return run.displayEvent(record)
+		event, ok := run.displayEvent(record)
+		if ok && native.ErrorMessage != "" {
+			if event.State == nil {
+				event.State = &driver.StateUpdate{}
+			}
+			event.State.Panel = &driver.PanelUpdate{Kind: "notice", Level: "error", Text: native.ErrorMessage}
+		}
+		return event, ok
 	default:
 		return driver.Event{}, false
 	}

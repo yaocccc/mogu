@@ -15,7 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func (p *parityRun) noForkChild() {
+func (p *piScenarioRun) noForkChild() {
 	p.t.Helper()
 	parent := p.writerFile()
 	files, err := filepath.Glob(filepath.Join(filepath.Dir(parent), "*.jsonl"))
@@ -23,7 +23,7 @@ func (p *parityRun) noForkChild() {
 }
 
 func TestPiForkOwnerEdges(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, tc := range []struct{ name, reply string }{
 			{"aborted", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted"}}`},
 			{"error", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"error"}}`},
@@ -31,7 +31,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 			{"open-tool", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse"}}`},
 		} {
 			t.Run(path+"/idle-"+tc.name, func(t *testing.T) {
-				p := parityFixture(t, "Fork", i)
+				p := piScenarioFixture(t, "Fork", i)
 				p.hold()
 				parent := p.writerFile()
 				rows := edgeRows(t, parent)
@@ -51,7 +51,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 					items++ // The public diagnostic shares the assistant's native entry.
 				}
 				s := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
-					return p.historyReady(s, 1, count, "live-1/0") && s.Meta.Actions.Fork && len(s.Items) == items
+					return p.historyReady(s, 1, count) && s.Meta.Actions.Fork && len(s.Items) == items
 				})
 				require.That(t, s.Items[0].MessageIndex == 1 && s.Items[items-1].MessageIndex == count, s.Items)
 				if tc.name == "aborted" || tc.name == "error" {
@@ -77,9 +77,9 @@ func TestPiForkOwnerEdges(t *testing.T) {
 			})
 		}
 		t.Run(path+"/short", func(t *testing.T) {
-			p := parityFixture(t, "Fork", i)
+			p := piScenarioFixture(t, "Fork", i)
 			p.turn("first", "same")
-			s := p.turnAt("second", "same", 3, "live-3/0")
+			s := p.turnAt("second", "same", 3)
 			short, _, ok := strings.Cut(s.Items[2].ID, "/")
 			require.That(t, ok && short != "", s.Items[2])
 			if i == 1 {
@@ -91,7 +91,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 			p.verifyForkEntry(s, 2, short, 4)
 		})
 		t.Run(path+"/hidden", func(t *testing.T) {
-			p := parityFixture(t, "Fork", i)
+			p := piScenarioFixture(t, "Fork", i)
 			s := p.turn("first", "private")
 			ref := proto.LogicalRef{LogicalID: s.Meta.LogicalID}
 			p.observer.call(proto.MethodSessionsHide, ref, nil)
@@ -114,7 +114,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 }
 
 func TestPiForkAmbiguousShortEntry(t *testing.T) {
-	p := parityFixture(t, "Fork", 1)
+	p := piScenarioFixture(t, "Fork", 1)
 	s := p.turn("first", "same")
 	p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
 	for _, w := range []*wire{p.observer, p.w} {
@@ -134,7 +134,7 @@ func TestPiForkAmbiguousShortEntry(t *testing.T) {
 }
 
 func TestPiForkHideDuringRead(t *testing.T) {
-	p := parityFixture(t, "Fork", 1)
+	p := piScenarioFixture(t, "Fork", 1)
 	s := p.turn("first", "private")
 	// Hold the fake's get_entries response until hide has been acknowledged.
 	gate := filepath.Join(p.root, "entries-noise")

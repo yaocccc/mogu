@@ -87,7 +87,6 @@ const (
 	CodeBackend       = "backend"   // the backend rejected the command or failed
 	CodeUnknown       = "unknown"   // outcome unknown (timeout/EOF); never retried automatically
 	CodeInternal      = "internal"
-	CodeShuttingDown  = "shutting_down"
 	CodeUnavailable   = "unavailable" // the data cannot be provided; Error.Reason says why
 )
 

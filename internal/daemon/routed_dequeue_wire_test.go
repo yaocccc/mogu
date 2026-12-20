@@ -13,11 +13,11 @@ import (
 )
 
 func TestNativeDequeueEvidence(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		for _, mode := range []string{"reject", "partial", "delay"} {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				t.Setenv("MOGU_TEST_CLEAR", mode)
-				p := parityFixture(t, "Queues", index)
+				p := piScenarioFixture(t, "Queues", index)
 				p.hold()
 				op, err := p.submit("input", "steer", "unchanged")
 				require.That(t, err == nil && op.State == "accepted", op, err)
@@ -63,9 +63,9 @@ func TestNativeDequeueEvidence(t *testing.T) {
 }
 
 func TestNativeFollowUpAdmission(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Queues", index)
+			p := piScenarioFixture(t, "Queues", index)
 			p.hold()
 			follow, err := p.submit("input", "followUp", "native followup")
 			require.That(t, err == nil && follow.State == "accepted", follow, err)

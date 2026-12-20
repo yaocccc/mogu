@@ -17,7 +17,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -28,37 +27,56 @@ func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
 	return h.sessionReadContext(p.ctx, p, epoch)
 }
 
-func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
+func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	t.Helper()
 	index, err := catalog.Open(root)
 	require.NoError(t, err)
 	t.Cleanup(func() { index.Close() })
-	d := &contextRouteReader{Driver: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})}
+	fake := drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})
+	key := fake.Seed("native", "/fixture", "", nil)
+	d := &contextRouteReader{Driver: fake, body: contextEntries}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "second", Kind: "pi", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s := &Server{ctx: t.Context(), index: index, backends: reg}
-	p := &peer{ctx: t.Context()}
-	h := &handle{s: s, id: "h", logicalOnly: true, source: "second", availability: "available", phase: proto.PhaseLive,
-		jobs: make(chan func())}
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 32)}
+	h := &handle{s: s, id: "h", source: "second", availability: "available", phase: proto.PhaseCold, jobs: make(chan func())}
 	s.handles = map[string]*handle{h.id: h}
-	w, err := h.routes.controller.Open(t.Context(), reg, h.source, driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
+	row, _, err := index.Observe(t.Context(), h.source, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
-	t.Cleanup(func() { w.Close() })
-	key := w.Source().Key
-	row, _, err := index.Observe(t.Context(), "second", driver.Metadata{Key: key, CWD: "/fixture"})
-	require.NoError(t, err)
-	h.routes.writer, h.routes.epoch = w, 1
-	h.state.ID, h.logicalID = key.ID, row.ID
+	h.state.ID, h.state.Cwd, h.logicalID = key.ID, row.CWD, row.ID
 	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
-	h.snapshot.Revision = 1
-	h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, Phase: h.phase, NativeID: key.ID, LogicalID: row.ID,
-		Source: h.source, Availability: h.availability, BindingEpoch: 1}
+	// Read the displayed owner, not the next selection. Keep unrelated
+	// presentation jobs off the mailbox used for deterministic captures.
+	h.routes.selected = "codex"
+	h.routes.presentation.loading = true
 	span, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
-	h.snapshot.Items = span.Items
+	h.installRouteHistory(span)
+	h.publish()
 	h.subscribeTestPeer(p, proto.SessionRef{})
-	h.routeContext, h.routes.tail, h.routes.stableN = span.RouteContext, span.History.Through, len(span.Items)
 	return h, p
+}
+
+func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
+	t.Helper()
+	h, p := pluginColdFixture(t, root)
+	w, err := h.routes.controller.Open(t.Context(), h.s.backends, h.source, driver.OpenRequest{
+		Epoch: 1, CWD: h.state.Cwd, Resume: &h.coldMember.Key,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	h.routes.writer, h.routes.epoch, h.phase = w, w.Source().Epoch, proto.PhaseLive
+	h.publish()
+	return h, p
+}
+
+// A different controller can have the same source and epoch. Only the
+// writer pointer distinguishes this replacement from the captured writer.
+func replacePluginWriter(t *testing.T, h *handle) {
+	t.Helper()
+	other, _ := pluginControllerFixture(t, "")
+	require.That(t, other.routes.writer != h.routes.writer && other.routes.writer.Source() == h.routes.writer.Source())
+	h.routes.writer = other.routes.writer
 }
 
 func TestPluginSessionPiStart(t *testing.T) {
@@ -97,7 +115,10 @@ func TestPluginSessionProjection(t *testing.T) {
 	m := &r.snap.Meta
 	m.Session, m.Source, m.NativeID, m.File = "handle", "instance", "native", "/private/file"
 	m.Phase = proto.PhaseLive
-	m.Model = view.ModelInfo{ID: "model-1.2:fast", BaseURL: "secret", ContextWindow: 10}
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"model-1.2:fast","baseUrl":"secret","contextWindow":10}`), &m.Model))
+	display, err := json.Marshal(m.Model)
+	require.NoError(t, err)
+	require.That(t, !strings.Contains(string(display), "baseUrl") && !strings.Contains(string(display), "secret"), "private model endpoint exposed")
 	m.Stats = view.Stats{ContextTokens: new(0), ContextPercent: new(0.0), ContextWindow: 20, CacheRead: 3, CacheWrite: 4, ToolCalls: 99}
 	r.snap.Items = []view.Item{
 		{Role: "user", Text: "你好世界", Images: []view.Image{{Data: "private"}}},
@@ -192,31 +213,26 @@ func TestPluginSessionCanceledWhileQueued(t *testing.T) {
 }
 
 func TestPluginSessionBinding(t *testing.T) {
-	for _, change := range []string{"cold", "live", "unsubscribe", "revision", "epoch", "client", "transition", "retired", "disconnect"} {
+	for _, change := range []string{"cold", "live", "unsubscribe", "revision", "epoch", "writer", "transition", "retired", "disconnect"} {
 		t.Run(change, func(t *testing.T) {
-			s := &Server{ctx: t.Context()}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			p := &peer{ctx: ctx}
-			h := &handle{s: s, id: "h", jobs: make(chan func()), phase: proto.PhaseCold, source: "instance"}
-			bindTestPiHistory(t, h)
-			s.handles = map[string]*handle{h.id: h}
-			if change != "cold" {
-				h.phase, h.client = proto.PhaseLive, new(rpc.Client)
+			fixture := pluginControllerFixture
+			if change == "cold" {
+				fixture = pluginColdFixture
 			}
-			h.snapshot.Revision = 1
-			h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, Phase: h.phase, File: h.file, LogicalID: h.logicalID, NativeID: h.state.ID, Source: h.source, SelectedRoute: "codex"}
-			h.snapshot.Items = []view.Item{{Role: "user", Text: "private"}}
-			h.subscribeTestPeer(p, proto.SessionRef{})
-			// Run the actor's two jobs with a deterministic change between
-			// capture and the final check. A zero rpc.Client must not be used.
-			go func() {
-				select {
-				case <-s.ctx.Done():
-					return
-				case capture := <-h.jobs:
-					capture()
-				}
+			h, p := fixture(t, "")
+			ctx, cancel := context.WithCancel(p.ctx)
+			defer cancel()
+			p.ctx = ctx
+			read := pluginContextRead(t, h, p)
+			if change == "cold" || change == "live" {
+				raw := read(plugin.SnapshotSession, "", nil)
+				var got sessionStats
+				require.NoError(t, json.Unmarshal(raw, &got))
+				require.That(t, got.Driver == "pi" && string(got.Phase) == change && got.Groups["user"].Count == 1 && !got.Partial, string(raw))
+				return
+			}
+			require.That(t, h.sessionRead(p, h.routes.epoch).snap.Revision != 0)
+			read(plugin.SnapshotSession, "unavailable", func() {
 				switch change {
 				case "unsubscribe":
 					delete(h.subs, p)
@@ -224,8 +240,8 @@ func TestPluginSessionBinding(t *testing.T) {
 					h.snapshot.Revision++
 				case "epoch":
 					h.routes.epoch++
-				case "client":
-					h.client = new(rpc.Client)
+				case "writer":
+					replacePluginWriter(t, h)
 				case "transition":
 					h.routes.transition.Store(true)
 				case "retired":
@@ -233,41 +249,23 @@ func TestPluginSessionBinding(t *testing.T) {
 				case "disconnect":
 					cancel()
 				}
-				select {
-				case <-s.ctx.Done():
-				case verify := <-h.jobs:
-					verify()
-				}
-			}()
-			read := s.pluginReader(p, proto.PluginRunParams{Session: h.id, BindingEpoch: new(uint64)})
-			raw, code := read(t.Context(), "demo", plugin.SnapshotSession)
-			if change == "cold" || change == "live" {
-				var got sessionStats
-				require.Thatf(t, code == "" && json.Unmarshal(raw, &got) == nil && got.Driver == "pi" && string(got.Phase) == change && got.Groups["user"].Count == 1, "%s: %s", code, raw)
-			} else if raw != nil || code != "unavailable" {
-				t.Fatalf("stale read: %s, %s", code, raw)
-			}
+			})
 		})
 	}
 }
 
 func TestPluginSessionTotalBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h, _ := pluginContextFixture(t)
-		bindTestPiHistory(t, h)
-		h.snapshot.Meta.LogicalID, h.snapshot.Meta.File = h.logicalID, h.file
-		for p := range h.subs {
-			h.subscribeTestPeer(p, proto.SessionRef{})
-			// Consume a second before the first capture, then withhold the
-			// verification job. It must not receive a fresh 1.5 s budget.
-			go func() {
-				time.Sleep(time.Second)
-				(<-h.jobs)()
-			}()
-			start := time.Now()
-			raw, code := h.pluginSession(t.Context(), p, 0, plugin.SnapshotContext)
-			require.That(t, raw == nil && code == "unavailable" && time.Since(start) == 1500*time.Millisecond)
-		}
+		h, p := pluginColdFixture(t, "")
+		// Consume a second before the first capture, then withhold the
+		// verification job. It must not receive a fresh 1.5 s budget.
+		go func() {
+			time.Sleep(time.Second)
+			(<-h.jobs)()
+		}()
+		start := time.Now()
+		raw, code := h.pluginSession(t.Context(), p, h.routes.epoch, plugin.SnapshotContext)
+		require.That(t, raw == nil && code == "unavailable" && time.Since(start) == 1500*time.Millisecond)
 	})
 }
 

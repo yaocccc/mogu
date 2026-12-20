@@ -15,10 +15,10 @@ import (
 )
 
 func TestFollowUpStartsAfterSettlement(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		for _, ack := range []string{"before", "after"} {
 			t.Run(path+"/"+ack, func(t *testing.T) {
-				p := parityFixture(t, "Queues", index)
+				p := piScenarioFixture(t, "Queues", index)
 				p.hold()
 				input := proto.SubmitParams{Session: p.h, RouteID: p.pi, ExpectedSelectionVersion: &p.v,
 					OperationID: "second", Text: "/fixture-overlap", Intent: "followUp"}
@@ -62,10 +62,10 @@ func TestFollowUpStartsAfterSettlement(t *testing.T) {
 }
 
 func TestHandledDuringActiveTurn(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		for _, fault := range []string{"", "accepted"} {
 			t.Run(path+"/"+fault, func(t *testing.T) {
-				p := parityFixture(t, "Abort", index)
+				p := piScenarioFixture(t, "Abort", index)
 				p.hold()
 				if fault != "" {
 					daemon.InstallReviewFault(p.s, "handled", fault)
@@ -89,9 +89,9 @@ func TestHandledDuringActiveTurn(t *testing.T) {
 }
 
 func TestWithdrawOnlySinceConfirmedClear(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Queues", index)
+			p := piScenarioFixture(t, "Queues", index)
 			p.hold()
 			add := func(id string) {
 				t.Helper()

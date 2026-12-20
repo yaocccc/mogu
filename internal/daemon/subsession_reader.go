@@ -7,7 +7,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -23,7 +22,6 @@ type childReader struct {
 // Names belong to in-flight calls only. Final grants may outlive the run,
 // but neither can cross a Pi writer or be recovered from session history.
 type liveChildReports struct {
-	client *rpc.Client
 	writer *execution.Session
 	epoch  uint64
 	names  map[string]string
@@ -31,7 +29,7 @@ type liveChildReports struct {
 }
 
 func (r *liveChildReports) current(h *handle) bool {
-	return r.client == h.client && r.writer == h.routes.writer && r.epoch == h.routes.epoch
+	return r.writer == h.routes.writer && r.epoch == h.routes.epoch
 }
 
 type childGrant struct {
@@ -90,11 +88,11 @@ func (h *handle) observeChildCall(r *driver.ToolReport) {
 
 func (h *handle) observeReport(live *liveChildReports, r *driver.ToolReport) {
 	id, name := r.ToolID, r.ToolName
-	if id == "" || h.client == nil && h.routes.writer == nil {
+	if id == "" || h.routes.writer == nil {
 		return
 	}
 	if !live.current(h) {
-		*live = liveChildReports{client: h.client, writer: h.routes.writer, epoch: h.routes.epoch}
+		*live = liveChildReports{writer: h.routes.writer, epoch: h.routes.epoch}
 	}
 	views := h.childViews()
 	if !r.Start && name == "" {

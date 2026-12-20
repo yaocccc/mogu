@@ -14,9 +14,9 @@ import (
 )
 
 func TestPiDeleteRequiresConfirmedIdle(t *testing.T) {
-	for i, name := range []string{"direct", "controller"} {
+	for i, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
-			p := parityFixture(t, "NewSend", i)
+			p := piScenarioFixture(t, "NewSend", i)
 			m := p.turn("warm", "warm").Meta
 			path := p.writerFile()
 			before, err := os.ReadFile(path)

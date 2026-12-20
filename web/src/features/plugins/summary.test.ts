@@ -5,6 +5,7 @@ import { Events, Methods } from '@/protocol/types'
 import { bootTestPage, flush, items, meta, snapshot, startTestDaemon } from '../../../tests/helpers'
 
 const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
+const countedWidget = { ...widget, emptyText: 'Not started', countRows: true }
 const method = 'session.summary'
 const button = '[data-testid="session-summary"]'
 const panel = () => document.querySelector<HTMLElement>('[data-testid="summary-panel"]')
@@ -81,6 +82,16 @@ describe('session Summary', () => {
     tab.actionVersions = null // Retained ready snapshot, subscription not yet replaced.
     await toggle()
     expect(panel()?.textContent).toContain('No summary for this session')
+    expect(count()).toBe(0)
+  })
+
+  it('omits draft placeholders when an existing session fails to subscribe', async () => {
+    const { sessions, fail, toggle, count } = await setup([countedWidget])
+    sessions.openSession({ session: 'h2' })
+    await fail(Methods.SessionSubscribe, 'internal')
+    await toggle()
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()!.querySelector('section')).toBeNull()
     expect(count()).toBe(0)
   })
 
@@ -336,7 +347,7 @@ describe('session Summary', () => {
   })
 
   it('keeps choices across close/reopen by logical ID, not across daemons', async () => {
-    const { sessions, tab, toggle, reply, count, connection, sock, pending } = await setup()
+    const { sessions, tab, toggle, reply, count, connection, sock, pending } = await setup([countedWidget])
     tab.logicalId = 'A'
     await toggle()
     await reply(method, result('original'))
@@ -350,6 +361,8 @@ describe('session Summary', () => {
     expect(reopened.id).not.toBe(tab.id)
     await nextTick()
     pinButton('unpin')
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()!.querySelector('section')).toBeNull()
     expect(count()).toBe(1)
     await reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { logicalId: 'A' }))
     await reply(method, result('reopened'))
@@ -611,7 +624,7 @@ describe('session Summary', () => {
   })
 
   it('isolates rapid reopen, rebinding, switching, resubscription and disconnect', async () => {
-    const { sessions, toggle, reply, patch, pending, tab, count, socket, w, connection } = await setup()
+    const { sessions, toggle, reply, patch, pending, tab, count, socket, w, connection } = await setup([countedWidget])
     await toggle()
     await toggle()
     await toggle()
@@ -642,6 +655,7 @@ describe('session Summary', () => {
     const reads = count()
     await toggle()
     expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()!.querySelector('section')).toBeNull()
     expect(count()).toBe(reads)
     connection.disconnect()
     await nextTick()

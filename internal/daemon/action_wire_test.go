@@ -39,7 +39,7 @@ func TestUndeclaredActions(t *testing.T) {
 	t.Run("draft", func(t *testing.T) {
 		e := limitedActions(t)
 		h := e.newEdgeSession(e.pi, "limited").Session
-		p := parityRun{t: t, edgeFixture: e}
+		p := piScenarioRun{t: t, edgeFixture: e}
 		for _, tc := range []struct {
 			method, native, code string
 		}{
@@ -68,7 +68,7 @@ func TestUndeclaredActions(t *testing.T) {
 		user := usersUntil(e.w, m.Session, 1, func(s proto.Snapshot) bool {
 			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
 		})[0]
-		p := parityRun{t: t, edgeFixture: e}
+		p := piScenarioRun{t: t, edgeFixture: e}
 		before := len(p.journal("get_entries"))
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: m.Session, Entry: user}), nil)
 		require.That(t, err != nil && err.Reason == "unsupported_fork" && len(p.journal("get_entries")) == before, err, before, len(p.journal("get_entries")))
@@ -131,7 +131,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 
 func TestAdvertisedOwnerActions(t *testing.T) {
 	t.Run("private", func(t *testing.T) {
-		p := parityFixture(t, "NewSend", 0)
+		p := piScenarioFixture(t, "NewSend", 0)
 		m := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 			return s.Meta.Actions.Commands
 		}).Meta
@@ -202,7 +202,7 @@ func TestStaleNativeActions(t *testing.T) {
 		{proto.MethodSessionDequeue, "clear_queue", "phase", "stale_binding"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			p := parityFixture(t, "Actions", 0)
+			p := piScenarioFixture(t, "Actions", 0)
 			m := p.w.snapshot(p.h).Meta
 			require.That(t, m.Phase == proto.PhaseLive && !m.ReadOnly, m)
 			before := len(p.journal(tc.native))

@@ -12,10 +12,10 @@ import (
 )
 
 func TestPiVisibilityAfterDisconnect(t *testing.T) {
-	for i, path := range []string{"direct", "controller"} {
+	for i, path := range []string{"first", "secondary"} {
 		for _, method := range []string{proto.MethodSessionsHide, proto.MethodSessionsRestore} {
 			t.Run(path+"/"+method, func(t *testing.T) {
-				p := parityFixture(t, "NewSend", i)
+				p := piScenarioFixture(t, "NewSend", i)
 				m := p.turn("warm", "warm").Meta
 				hide := method == proto.MethodSessionsHide
 				if !hide {

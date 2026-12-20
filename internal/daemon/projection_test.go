@@ -8,26 +8,54 @@ import (
 	"strings"
 	"testing"
 
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func projectionHandle(t testing.TB, s *Server) *handle {
+	t.Helper()
+	d := drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"})
+	reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	s.backends = reg
+	h := newHandle(s, "", "/fixture")
+	w, err := h.routes.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	h.routes.writer, h.routes.epoch = w, w.Source().Epoch
+	h.phase, h.source, h.availability = proto.PhaseLive, "worker", "available"
+	h.coldMember = catalog.Member{Key: w.Source().Key, Instance: h.source, Availability: h.availability}
+	h.state.ID = w.Source().Key.ID
+	return h
+}
+
 func BenchmarkPublishTailDelta(b *testing.B) {
 	for _, n := range []int{100, 10000} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			h := newHandle(&Server{}, "", "/fixture")
-			messages := make([]string, n)
-			for i := range messages {
-				messages[i] = fmt.Sprintf(`{"role":"user","content":"history %d"}`, i)
+			h := projectionHandle(b, &Server{})
+			history := make([]session.Item, n)
+			for i := range history {
+				history[i] = session.Item{ID: fmt.Sprint(i), Role: "user", Text: fmt.Sprintf("history %d", i), MessageIndex: i + 1}
 			}
-			require.NoError(b, h.state.LoadMessages([]byte(`{"messages":[`+strings.Join(messages, ",")+`]}`)))
-			delta := []rpc.Event{{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)}}
-			h.apply(delta)
+			h.installRouteHistory(session.ProjectedSpan{Items: history, MessageCount: n})
+			h.routes.unkeyedStarted = true
+			tailAccept(h)
+			w := h.routes.writer
+			var text strings.Builder
+			appendDelta := func() {
+				text.WriteByte('x')
+				item := session.Item{ID: "answer", Role: "assistant", Running: true, MessageIndex: 1, Text: text.String()}
+				h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "run",
+					Live: &driver.LiveFrame{Items: []session.Item{item}, MessageCount: 1}})
+			}
+			appendDelta()
 			b.ReportAllocs()
 			for b.Loop() {
-				h.apply(delta)
+				appendDelta()
 			}
 			require.That(b, len(h.snapshot.Items[n].Text) == b.N+1, "lost output")
 		})
@@ -81,31 +109,45 @@ func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
 }
 
 func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
-	h := newHandle(&Server{}, "", "/fixture")
-	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"custom","customType":"web-search-content-ready","content":"hidden"}]}`)))
+	h := projectionHandle(t, &Server{})
+	// The hidden second message still contributes to the native ordinal.
+	h.installRouteHistory(session.ProjectedSpan{MessageCount: 2, Items: []session.Item{
+		{ID: "question", Role: "user", Text: "question", MessageIndex: 1},
+	}})
+	h.routes.unkeyedStarted = true
+	tailAccept(h)
+	w := h.routes.writer
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
 	client := h.subscribeTestPeer(p, proto.SessionRef{})
-	update := func(events ...rpc.Event) {
+	update := func(thinking, text string) proto.Patch {
 		t.Helper()
-		h.apply(events)
+		items := []session.Item{{ID: "thought", Role: "assistant", Thinking: thinking, MessageIndex: 1, Running: true}}
+		if text != "" {
+			items = append(items, session.Item{ID: "answer", Role: "assistant", Text: text, MessageIndex: 1, Running: true})
+		}
+		h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "run",
+			Live: &driver.LiveFrame{MessageCount: 1, Items: items}})
 		require.That(t, len(p.out) == 1, "expected one patch for a changed transcript")
-		require.NoError(t, client.Apply(receiveWindowPatch(t, p)))
+		patch := receiveWindowPatch(t, p)
+		require.NoError(t, client.Apply(patch))
 		want, _ := json.Marshal(h.snapshot)
 		got, _ := json.Marshal(client)
 		require.That(t, bytes.Equal(got, want), "patch no longer reconstructs the published snapshot")
+		return patch
 	}
-	think := rpc.Event{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"想"}}`)}
-	text := rpc.Event{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"答"}}`)}
-	update(think)
+	update("想", "")
 	base := &h.snapshot.Items[0]
-	update(think, think)
+	patch := update("想想想", "")
+	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Thinking == "想想", patch)
+	require.That(t, client.Items[1].MessageIndex == 3 && client.Meta.MessageCount == 3)
 	require.That(t, &h.snapshot.Items[0] == base, "copied private history for a tail append")
 	held := h.captureSnapshot()
 	page := h.historyPage(len(held.Items), defaultHistoryBytes, h.subs[p])
 	h.publish() // An unchanged publication must not release the captured slice.
-	update(think)
-	update(text)
-	update(text, text)
+	update("想想想想", "")
+	update("想想想想", "答")
+	patch = update("想想想想", "答答答")
+	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 2 && patch.Deltas[0].Text == "答答", patch)
 	saved := h.captureSnapshot()
 	before, _ := json.Marshal(saved)
 	read := make(chan bool, 1)
@@ -119,15 +161,16 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 		}
 		read <- true
 	}()
-	for range 20 {
-		update(text)
+	for i := range 20 {
+		update("想想想想", strings.Repeat("答", i+4))
 	}
 	require.That(t, <-read && saved.Items[2].Text == "答答答", "retained text snapshot changed")
 	require.That(t, held.Items[1].Thinking == "想想想" && page.Items[1].Thinking == "想想想", "retained thinking changed")
 	require.That(t, client.Items[1].Thinking == "想想想想" && client.Items[2].Text == strings.Repeat("答", 23))
 	require.That(t, h.itemSize(1) == len(marshal(client.Items[1])), "incorrect cached item size")
-	// A native correction wins, including when a delta follows it in the same batch.
-	update(rpc.Event{Data: []byte(`{"type":"message_update","message":{"role":"assistant","content":[{"type":"thinking","thinking":"new"},{"type":"text","text":"corrected"}]}}`)}, text)
-	update(text)
+	// The driver's cumulative frame includes the correction and its first delta.
+	update("new", "corrected答")
+	require.That(t, client.Items[1].Thinking == "new" && client.Items[2].Text == "corrected答")
+	update("new", "corrected答答")
 	require.That(t, client.Items[2].Text == "corrected答答" && saved.Items[2].Text == "答答答")
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -109,8 +110,14 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
+	primary, _, ok := s.primaryPiInstance()
+	isPrimary := ok && i.ID == primary.ID
+	store, _ := i.Driver.(driver.DraftStore)
 	ctx := p.ctx
 	if first != "" {
+		if isPrimary && store == nil {
+			return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
+		}
 		ctx = s.ctx
 	}
 	d, e := s.index.BeginClientCreate(ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ReservedPath: path}, clientCreateRequest(v))
@@ -124,7 +131,6 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
 	h.routes.first = first
 	h.logicalID = d.ID
-	h.logicalOnly = true
 	h.routes.writerInstance = i.ID
 	h.routes.epoch = 1
 	row, e := s.index.SelectRoute(s.ctx, d.ID, r.RouteID, v.Thinking, d.SelectionVersion)
@@ -136,20 +142,25 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
 	h.routes.trustDir = s.bindTrustDirectory(i.Kind, v.Cwd)
-	// Handoff targets must be bound before redirect. Only ordinary new
-	// drafts can outlive Open as a private reservation.
-	store, _ := i.Driver.(driver.DraftStore)
+	// Primary Pi handoffs reserve a private path until a native turn
+	// establishes the destination. Other handoffs bind before Redirect.
 	var recordLease func(string) error
-	if first == "" && path != "" && store != nil {
+	if (first == "" || isPrimary) && path != "" && store != nil {
 		recordLease = func(tag string) error {
 			return s.index.RecordCreateLease(openCtx, v.CreationID, path, tag)
 		}
 	}
-	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, driver.OpenRequest{
+	req := driver.OpenRequest{
 		CWD: v.Cwd, Epoch: 1, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
 		NewToolUsage: s.plugins.newToolUsage,
-	})
+	}
+	if isPrimary {
+		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}
+		req.InitialThinking = v.Thinking
+		req.CheckDiscard = func() error { return s.index.CheckDraftDiscard(openCtx, v.CreationID) }
+	}
+	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {
 		s.recordFailedOpen(v.CreationID, w, e)
 		if w != nil {
@@ -164,15 +175,43 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e == nil {
 		defer release()
 		key = w.Source().Key
-		e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
+		if recordLease == nil {
+			e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
+		}
 	}
 	m := driver.Metadata{Key: key, CWD: v.Cwd}
+	var initial driver.Span
 	if e == nil && recordLease != nil {
-		if e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m); e == nil {
+		// A handoff reserves the path and inode, but only the live writer
+		// may publish its provisional key. RecordDraft would let recovery
+		// adopt that key after a crash, even before the first prompt ACK.
+		if first == "" {
+			e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m)
+		}
+		if e == nil {
 			var ready bool
-			m, ready, e = liveDraft(openCtx, store, w, v.Cwd)
+			if req.InitialModel.ID != "" {
+				// Never publish a storage tip in place of a missing live cursor.
+				if leaf := w.InitialLeaf(); leaf != "" {
+					initial.Through = leaf
+					_, ready, e = store.InspectDraftLeaf(openCtx, key, v.Cwd, leaf)
+					if e != nil {
+						// A selected but as yet unwritten leaf must stay private.
+						// A disk check can validate ownership, not this selection.
+						_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
+						ready = false
+					}
+				} else {
+					_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
+				}
+				if first == "" && errors.Is(e, io.ErrUnexpectedEOF) {
+					e = nil // an incomplete header cannot authorize a write
+				}
+			} else {
+				m, initial, ready, e = liveDraft(openCtx, store, w, v.Cwd)
+			}
 			if e == nil && !ready {
-				h.creation = &sessionCreation{op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,
+				h.creation = &sessionCreation{handoff: first != "", op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,
 					store: store, key: key, nextProbe: time.Now().Add(time.Second)}
 			}
 		}
@@ -181,13 +220,23 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, m)
 		h.source, h.availability = i.ID, "available"
 	}
+	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
+	if e == nil && initial.Through != "" && h.creation == nil {
+		span, err := readRouteSpan(openCtx, i.Driver, key, initial, h.routePreparation(key))
+		if err == nil {
+			h.installRouteHistory(span)
+		} else {
+			e = err
+		}
+	}
 	if e != nil {
 		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
 		h.releaseRoute(w)
 		return proto.SessionOpened{}, e
 	}
-	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
 	h.state.ID = key.ID
+	h.file = s.primaryPiPath(h.coldMember)
+	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
 	if err := s.startHandle(h); err != nil {
 		h.releaseRoute(w)
@@ -211,9 +260,6 @@ func (h *handle) setSelection(v catalog.Logical) {
 		h.routes.deliveryChecked = false
 	}
 	h.routes.selected, h.routes.thinking, h.routes.version = v.SelectedRoute, v.Thinking, v.SelectionVersion
-	if h.client != nil && h.routes.epoch == 0 {
-		h.routes.epoch = 1
-	}
 }
 func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	if c := h.creation; c != nil {
@@ -221,12 +267,9 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 			return catalog.Member{}, logicalUnavailable("identity_pending")
 		}
 		m, err := h.draftMetadata(p.ctx)
-		if h.usesController() {
-			return catalog.Member{Instance: c.instance, Key: m.Key}, err
-		}
-		return catalog.Member{Instance: c.instance}, err
+		return catalog.Member{Instance: c.instance, Key: m.Key}, err
 	}
-	if h.usesController() && h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
+	if h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
 		return catalog.Member{}, logicalUnavailable("history_unavailable")
 	}
 	ms, e := h.s.index.Members(p.ctx, h.logicalID)
@@ -236,21 +279,19 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	if h.routes.transition.Load() {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
+	if len(ms) == 1 && ms[0].Availability == "cwd_changed" {
+		return catalog.Member{}, logicalUnavailable("cwd_changed")
+	}
 	if len(ms) != 1 || ms[0].Availability != "available" {
 		return catalog.Member{}, logicalUnavailable("handoff_required")
 	}
-	if h.usesController() {
-		if !h.sameColdMember(ms) {
-			return catalog.Member{}, logicalUnavailable("binding_changed")
+	if h.file != "" {
+		if _, _, err := h.s.verifyFileMember(p.ctx, h.file, h.logicalID, ms[0].Key); err != nil {
+			return catalog.Member{}, err
 		}
-	} else {
-		l, m, e := h.s.fileMember(p.ctx, h.file, false)
-		if e != nil {
-			return m, e
-		}
-		if l.ID != h.logicalID || m.Key != ms[0].Key {
-			return m, logicalUnavailable("binding_changed")
-		}
+	}
+	if !h.sameColdMember(ms) {
+		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
 	return ms[0], nil
 }
@@ -280,7 +321,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if v.ExpectedSelectionVersion == nil || !v.LocalRoute && *v.ExpectedSelectionVersion != h.routes.version || v.RouteID == "" {
 		return false
 	}
-	if h.routes.catalogClient == h.client && h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
+	if h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
 		return false
 	}
 	// The ledger is read off the actor: !ok while that is under way, and
@@ -301,8 +342,8 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 		return !ok
 	}
 	only := h.s.scanner.RouteInstance(v.RouteID)
-	h.fetchModelDirectory(only, func(out proto.ModelsResult, e error) {
-		c, w, epoch := h.client, h.routes.writer, h.routes.epoch
+	h.fetchModelDirectory(only, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
+		w, epoch := h.routes.writer, h.routes.epoch
 		var looked func()
 		looked = func() {
 			if p.ctx.Err() != nil {
@@ -316,7 +357,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 				h.routeRequestReady(p, f)
 				return
 			}
-			if h.client != c || h.routes.writer != w || h.routes.epoch != epoch {
+			if h.routes.writer != w || h.routes.epoch != epoch {
 				// The directory is that of a binding replaced during the read.
 				e = logicalUnavailable("binding_changed")
 			}
@@ -338,13 +379,13 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	return true
 }
 func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
-	if only == "" || h.routes.catalogClient != h.client || h.routes.catalogWriter != h.routes.writer {
+	if only == "" || h.routes.catalogWriter != h.routes.writer {
 		h.routes.catalog = nil
 	} else {
 		h.routes.catalog = slices.DeleteFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.BackendID == only })
 	}
 	h.routes.catalog = append(h.routes.catalog, rows...)
-	h.routes.catalogClient, h.routes.catalogWriter = h.client, h.routes.writer
+	h.routes.catalogWriter = h.routes.writer
 	// The selected route may have just appeared, disappeared or changed
 	// its available inputs. Do not wait for an unrelated native event.
 	h.publish()
@@ -378,7 +419,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			break
 		}
 		version := h.routes.version
-		h.fetchModelDirectory("", func(v proto.ModelsResult, e error) {
+		h.fetchModelDirectory("", func() { p.reply(f.ID, nil, f.gone) }, func(v proto.ModelsResult, e error) {
 			if e == nil && version != h.routes.version {
 				e = routeError(catalog.ErrSelectionConflict)
 			}
@@ -444,7 +485,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			break
 		}
 		pending := h.routes.sending != nil && h.routes.sending.op.State != "send_attempting"
-		if !pending && h.usesController() && h.routes.writer != nil {
+		if !pending && h.routes.writer != nil {
 			h.abortRouteWriter(p, f)
 			return
 		}
@@ -452,10 +493,6 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if pending {
 			err = logicalUnavailable("dispatch_pending")
 			break
-		}
-		if !h.usesController() {
-			h.request(p, f)
-			return
 		}
 	case proto.MethodSessionClose:
 		var v proto.SessionCloseParams
@@ -469,9 +506,6 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			break
 		}
 		switch {
-		case !h.usesController():
-			h.request(p, f)
-			return
 		case h.routes.writer == nil:
 			// No native writer remains. An uncertain operation still fences a normal close.
 			if !v.Force && h.routes.unresolved() {

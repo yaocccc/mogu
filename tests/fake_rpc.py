@@ -151,6 +151,7 @@ native_steering = []
 native_followup = []
 queue_approved = threading.Event()
 pending_clear = None
+stream_release = threading.Event() if os.getenv('MOGU_TEST_PI_ACK') == 'gated' else None
 
 
 def controls():
@@ -168,11 +169,28 @@ def controls():
                 if action.get('mode') == 'last-write':
                     entry('user', [{'type': 'text', 'text': 'late user entry'}])
                 os._exit(7)
+            if action.get('type') == 'fixture_oversized_frame':
+                item = entry('assistant', [{'type': 'text', 'text': 'recovered'}], stopReason='stop')
+                # Pad a valid event past Pi's 272 MiB frame limit without
+                # inflating the persisted entry, wire journal or Python heap.
+                event = json.dumps({'type': 'message_end', 'message': item['message']})
+                with LOCK:
+                    out = sys.__stdout__.buffer
+                    out.write(event.encode())
+                    padding = b' ' * (1 << 20)
+                    for _ in range(272):
+                        out.write(padding)
+                    out.write(b'\n')
+                    out.flush()
+                continue
             if action.get('type') == 'fixture_invalid_frame':
                 with LOCK:
                     # Bypass handoff_pi's JSON-aware stdout wrapper for this line only.
                     print(r'{"type":"extension_ui_request","id":"bad","method":"confirm","title":"demo-token\ invalid"}',
                           file=sys.__stdout__, flush=True)
+                continue
+            if stream_release is not None and action.get('type') == 'fixture_release_stream':
+                stream_release.set()
                 continue
             if action.get('type') == 'fixture_finish_speed':
                 assert pending_speed
@@ -223,17 +241,21 @@ def controls():
 
 NAME = next((item['name'] for item in reversed(ENTRIES) if item['type'] == 'session_info'), '')
 SLOW = threading.Event()
+stream_cancel = None
 
 
-def slow_turn():
+def slow_turn(cancel):
     global BUSY
-    for i in range(40):
-        if not BUSY:
-            break
+    # Layout tests must still be streaming when the user presses Stop.
+    # Ordinary slow turns keep their natural 40-delta completion.
+    i = 0
+    while BUSY and (cancel is not None or i < 40):
         emit({'type': 'message_update', 'assistantMessageEvent': {
             'type': 'text_delta', 'contentIndex': 0, 'delta': f'slow{i} '}})
-        time.sleep(.1)
-    if BUSY:
+        i += 1
+        if (cancel or STOP).wait(.1):
+            break
+    if BUSY and cancel is None:
         reply = entry('assistant', [{'type': 'text', 'text': 'SLOW_DONE'}], stopReason='stop')
         emit({'type': 'message_end', 'message': reply['message']})
         BUSY = False
@@ -641,6 +663,10 @@ try:
             emit(dict(MOGU_DIALOGS[c['message']]))
             continue
         elif typ == 'prompt' and c['message'] == '/mogu-plan':
+            # The held running card can only be shown once the prompt
+            # has a receipt. Keep the tool result gated on the browser.
+            emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
+                  'data': {'disposition': 'started'}})
             # Ordinary tool history for the Web fixture. Display extensions
             # arrive separately, not from the tool result.
             plan = [{'id': 'p1', 'goal': 'Read the fixture files', 'status': 'completed'},
@@ -663,7 +689,7 @@ try:
             done = entry('assistant', [{'type': 'text', 'text': 'Plan ready'}], stopReason='stop')
             emit({'type': 'message_end', 'message': done['message']})
             emit({'type': 'agent_settled'})
-            data = {'disposition': 'started'}
+            continue  # already acknowledged
         elif typ == 'prompt' and c['message'] == '/mogu-fork':
             # Writes a child session file (parentSession -> this one) so the
             # sidebar shows a threaded RECENTS row; this session is unchanged.
@@ -732,14 +758,16 @@ try:
             if queue is native_followup:
                 emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
             data = {'disposition': 'queued'}
-        elif typ == 'prompt' and c['message'] == '/mogu-slow':
+        elif typ == 'prompt' and c['message'] in ('/mogu-slow', '/mogu-stream-until-abort'):
             # A long streaming turn in a thread, to exercise busy state and abort.
             BUSY = True
             SLOW.set()
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
-            threading.Thread(target=slow_turn, daemon=True).start()
+            stream_cancel = threading.Event() if c['message'] == '/mogu-stream-until-abort' else None
+            stream = threading.Thread(target=slow_turn, args=(stream_cancel,), daemon=True)
+            stream.start()
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-worker':
             # A Worker batch (two kind=worker-ui updates, ~1.5 s running, final
@@ -794,6 +822,11 @@ try:
             speed = {'fast': FAST_LEVEL} if FAST_TEST else {}
             log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING, **speed)
             BUSY = True
+            if stream_release is not None:
+                # Only stream after the submitter has observed acceptance over the wire.
+                stream_release.clear()
+                emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
+                stream_release.wait()
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
             user = entry('user', content)
             emit({'type': 'agent_start'})
@@ -807,12 +840,18 @@ try:
             emit({'type': 'message_end', 'message': assistant['message']})
             BUSY = False
             emit({'type': 'agent_settled'})
+            if stream_release is not None:
+                continue  # already acknowledged
             data = {'disposition': 'started'}
         elif typ == 'abort' and (ROOT / 'reject-abort').exists():
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
         elif typ == 'abort':
             BUSY = held_turn = False
+            if stream_cancel is not None:
+                stream_cancel.set()
+                stream.join()  # No late deltas after settlement or in the next turn.
+                stream_cancel = None
             if ABORT_BARRIER:
                 abort_settled.set()
             emit({'type': 'agent_settled', 'aborted': True})

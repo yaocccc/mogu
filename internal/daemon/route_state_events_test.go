@@ -12,7 +12,7 @@ import (
 )
 
 func TestPiControllerNativeQueueWire(t *testing.T) {
-	p := parityFixture(t, "Queues", 1)
+	p := piScenarioFixture(t, "Queues", 1)
 	p.hold()
 	// Native snapshots are display data, not requests to enqueue or dequeue.
 	// Fence each update with unpersisted text; check also replays observer patches.
@@ -26,7 +26,7 @@ func TestPiControllerNativeQueueWire(t *testing.T) {
 		}
 		require.That(t, slices.Contains(m.Intents, "followUp") && m.Actions.Dequeue && len(m.QueuedPreviews) == 0, m.Intents, m.QueuedPreviews)
 	}
-	pending := p.check("native queues", parityText("pending")).Meta
+	pending := p.check("native queues", piScenarioText("pending")).Meta
 	checkQueue(pending)
 	require.That(t, len(pending.Dialogs) == 1, pending.Dialogs)
 	d := pending.Dialogs[0]
@@ -34,13 +34,13 @@ func TestPiControllerNativeQueueWire(t *testing.T) {
 		d.ID != "queue-approval" && d.BindingEpoch != 0 && d.BindingEpoch == pending.BindingEpoch, d)
 	yes := true
 	p.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}, nil)
-	answered := p.check("approval answered", parityText("pending")).Meta
+	answered := p.check("approval answered", piScenarioText("pending")).Meta
 	require.That(t, len(answered.Dialogs) == 0, answered.Dialogs)
 	checkQueue(answered)
 
 	p.emit(`{"type":"queue_update","steering":[],"followUp":[]}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" cleared"}}`)
-	cleared := p.check("native queues cleared", parityText("pending cleared")).Meta
+	cleared := p.check("native queues cleared", piScenarioText("pending cleared")).Meta
 	if cleared.Actions.Dequeue || len(cleared.Steering) != 0 || len(cleared.FollowUp) != 0 {
 		t.Errorf("after empty snapshot: steering = %q, followUp = %q", cleared.Steering, cleared.FollowUp)
 	}
@@ -58,19 +58,19 @@ func TestPiControllerNativeQueueWire(t *testing.T) {
 }
 
 func TestPiControllerLiveStateWire(t *testing.T) {
-	p := parityFixture(t, "Compact", 1)
+	p := piScenarioFixture(t, "Compact", 1)
 	p.hold()
 	p.emit(`{"type":"session_info_changed","name":"Live title"}`,
 		`{"type":"thinking_level_changed","level":"high"}`,
 		`{"type":"compaction_start"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"working"}}`)
-	start := p.check("live state", parityText("working")).Meta
+	start := p.check("live state", piScenarioText("working")).Meta
 
 	p.emit(`{"type":"session_info_changed","name":""}`,
 		`{"type":"thinking_level_changed","level":"low"}`,
 		`{"type":"compaction_end"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" done"}}`)
-	end := p.check("live state cleared", parityText("working done")).Meta
+	end := p.check("live state cleared", piScenarioText("working done")).Meta
 	if start.Name != "Live title" || end.Name != "" {
 		t.Errorf("name: got %q -> %q, want Live title -> empty", start.Name, end.Name)
 	}

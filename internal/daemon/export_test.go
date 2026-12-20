@@ -23,14 +23,14 @@ func (s *Server) SubscriberCount(id string) (int, bool) {
 	return askActor(s.ctx, h, func() int { return len(h.subs) })
 }
 
-// ContextStatsIdle is a barrier for replies that may be discarded without a patch.
-func (s *Server) ContextStatsIdle(id string) bool {
+// PendingPiHistory distinguishes a skipped frame from the gap already opened
+// by turn start. Only a newer proof can clear the new sequence.
+func (s *Server) PendingPiHistory(id string) (uint64, bool) {
 	h := s.lookupHandle(id)
 	if h == nil {
-		return false
+		return 0, false
 	}
-	idle, ok := askActor(s.ctx, h, func() bool { return h.ctxStats.client == nil && !h.ctxStats.pending })
-	return ok && idle
+	return askActor(s.ctx, h, func() uint64 { return h.piRoutePending })
 }
 
 // SessionRefreshIdle observes settlement without triggering another read.
@@ -41,8 +41,8 @@ func (s *Server) SessionRefreshIdle(id string) bool {
 		return false
 	}
 	idle, ok := askActor(s.ctx, h, func() bool {
-		return h.refreshing == 0 && !h.refreshAgain && h.ctxStats.client == nil && !h.ctxStats.pending &&
-			!h.routes.reading && h.piRoutePending == 0
+		r := &h.routes
+		return !r.reading && r.readNext == "" && h.piRoutePending == 0
 	})
 	return ok && idle
 }

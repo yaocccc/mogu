@@ -5,9 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -20,7 +18,7 @@ func workerViewReader(t *testing.T) (*handle, *peer) {
 	s := &Server{}
 	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
 	h := newHandle(s, "", "/fixture")
-	bindTestPiHistory(t, h)
+	bindChildHistory(t, h)
 	h.display.registry = s.plugins.toolViews()
 	p := &peer{ctx: t.Context()}
 	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
@@ -35,9 +33,10 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 	key := driver.NativeKey{Kind: kind, Namespace: "other", ID: "native", Discriminator: "identity"}
 	row, _, err := index.Observe(t.Context(), "other-"+kind, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
-	h.logicalOnly, h.logicalID, h.availability = true, row.ID, "available"
+	h.file, h.logicalID, h.availability = "", row.ID, "available"
 	h.coldMember, err = index.CurrentMember(t.Context(), row.ID)
 	require.NoError(t, err)
+	h.source = h.coldMember.Instance
 }
 
 func TestToolViewWorkerRecordingBudget(t *testing.T) {
@@ -63,17 +62,19 @@ func TestToolViewWorkerRecordingBudget(t *testing.T) {
 		}
 	}
 	read(false) // A recording descriptor in history alone is not an action.
-	h.phase, h.client, h.source, h.availability = proto.PhaseLive, &rpc.Client{}, "instance", "available"
+	openChildWriter(t, h, h.coldMember.Key)
+	req.BindingEpoch = new(h.routes.epoch)
 	h.state.Items = h.snapshot.Items
 	read(false) // A writer without an occurrence grant cannot expose it either.
 	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 	read(true)
-	direct := h.logicalID
-	h.phase, h.client = proto.PhaseCold, nil
-	controllerToolReader(t, h, "pi")
-	read(false)
-	h.logicalOnly, h.logicalID, h.coldMember = false, direct, catalog.Member{}
 	h.snapshot.Items[0].ToolID = ""
+	read(false)
+	h.snapshot.Items[0] = item
+	require.NoError(t, h.routes.writer.Close())
+	h.phase, h.routes.writer = proto.PhaseCold, nil
+	read(false) // the native history is still readable after writer release
+	controllerToolReader(t, h, "pi")
 	read(false)
 }
 
@@ -129,7 +130,7 @@ func TestToolViewWorkerSnapshotLimits(t *testing.T) {
 func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
-	bindTestPiHistory(t, h)
+	bindChildHistory(t, h)
 	s.handles = map[string]*handle{h.id: h}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})

@@ -7,37 +7,43 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// The clear_queue reply can overtake queue_update. A retry that still saw
-// the old queue must not keep the stopped turn on its long backoff.
+// The clear_queue reply can overtake queue_update. A retained stopped
+// turn must wake on the reply, but still needs independent idle evidence.
 func TestPiStoppedQueueDrain(t *testing.T) {
-	h := newHandle(&Server{}, "", "/fixture")
-	h.client = &rpc.Client{}
+	h := liveDisplayHandle(t)
 	r := &h.routes
-	r.turns = map[string][]catalog.Operation{"": {{ID: "run"}}}
+	r.sending, r.unkeyedStarted = nil, false
+	r.turns = map[string][]catalog.Operation{"": {{ID: "run"}, {ID: "queued", Intent: "steer"}}}
+	r.piQueued = map[string][sha256.Size]byte{"queued": sha256.Sum256([]byte("pending"))}
 	r.paused = true
-	h.state.Steering = []string{"pending"}
 	h.publish()
 	require.That(t, h.snapshot.Meta.Busy, "paused queue without a settled event hid the running turn")
-	p := &piSettlement{client: h.client, failed: true, delay: 10 * time.Second}
-	r.piSettlement = p
-	h.publish()
-	require.That(t, !h.snapshot.Meta.Busy && r.inFlight(), "stopped turn should block dispatch, not display as running")
+
+	p := &routeSettlement{
+		w: r.writer, epoch: r.epoch, primaryPi: true,
+		ids:       map[string]bool{"run": true, "queued": true},
+		stopQueue: &driver.QueueSnapshot{Steering: []string{"pending"}},
+	}
+	r.settle = p
+	h.probeRouteSettlement()
+	require.That(t, p.retained && p.retryChan() == nil && slices.Equal(h.snapshot.Meta.Steering, []string{"pending"}), "stopped queue was not retained")
+	require.That(t, !h.snapshot.Meta.Busy && r.inFlight() && r.piSteerTarget() == "", "stopped turn should block dispatch, not display as running")
 
 	// Hold a write receipt so the immediate recheck must wait locally.
+	d := h.beginWithdrawal()
 	r.sending = &routeInput{}
-	h.state.Steering = nil
-	h.publish()
-	require.That(t, p.waitingLocal && p.delay < time.Second && r.piSettlement.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
+	h.finishWithdrawal(&peer{ctx: t.Context(), out: make(chan outgoing, 1)}, 1, d, driver.QueueSnapshot{}, nil)
+	require.That(t, len(r.piQueued) == 0 && !p.probing && p.delay < time.Second && r.settle.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
 	r.sending = nil
 	h.publish()
-	require.That(t, h.snapshot.Meta.Status == proto.StatusIdle && r.inFlight(), "draining the queue reactivated or prematurely settled the turn")
-	h.clearPiSettlement()
-	require.That(t, r.piSettlement.retryChan() == nil, "stopped turn left a retry behind")
+	require.That(t, h.snapshot.Meta.Status == proto.StatusIdle && r.inFlight() && len(r.turns[""]) == 2, "draining the queue reactivated or prematurely settled the turn")
+	h.clearRouteSettlement()
+	require.That(t, r.settle.retryChan() == nil, "stopped turn left a retry behind")
 }
 
 func TestDequeueOnlyMatchesQueueTailBeforeClear(t *testing.T) {
@@ -58,7 +64,7 @@ func TestDequeueOnlyMatchesQueueTailBeforeClear(t *testing.T) {
 // recorded result, even if that read is still in flight. A fresh failure must
 // still block.
 func TestCreatedDeliveryEvidenceRefresh(t *testing.T) {
-	h := &handle{logicalID: "l"}
+	h := &handle{logicalID: "l", availability: "available"}
 	r, k := &h.routes, presentationKey{id: "l"}
 	r.presentation = presentationCache{key: k, ready: true, cwdOK: true}
 	r.deliveryChecked, r.deliveryBlocked = true, true

@@ -656,7 +656,6 @@ Ignore any of these if your client does not need them. A script that only sends 
 | `backend` | The agent rejected the command or failed | Show the message |
 | `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |
 | `internal` | Daemon bug | Report it |
-| `shutting_down` | The daemon is stopping | Reconnect later |
 | `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Subsession conversations](#7-subsession-conversations) and [Fork from a turn](#8-fork-from-a-turn)) | Explain `reason`; do not treat it as a failed action |
 
 ## Compatibility

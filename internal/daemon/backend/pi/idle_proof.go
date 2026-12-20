@@ -35,7 +35,7 @@ func (d *Driver) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.Id
 		return nil, driver.ErrHistory
 	}
 	h, err := header(bufio.NewReader(f))
-	if err != nil || !SingleLink(st) || !d.matches(k, rel, h.ID, st) {
+	if err != nil || !session.SingleLink(st) || !d.matches(k, rel, h.ID, st) {
 		f.Close()
 		return nil, driver.ErrHistory
 	}
@@ -61,7 +61,7 @@ func (p *idleProof) Check() error {
 		return driver.ErrHistory
 	}
 	st, err := os.Lstat(p.path)
-	if err != nil || !SingleLink(st) || !session.SameFileVersion(p.selected, st) {
+	if err != nil || !session.SingleLink(st) || !session.SameFileVersion(p.selected, st) {
 		return driver.ErrHistory
 	}
 	return nil

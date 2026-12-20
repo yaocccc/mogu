@@ -65,9 +65,12 @@ test('completion, model panel, steering and stopping', async () => {
   await page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
 
+  // The terminal text precedes settlement and the daemon's action grants.
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   // "/" lists client commands (and Pi's, none here).
   await input.fill('/')
   await page.getByTestId('completion').waitFor()
+  await page.locator('[data-testid="completion"] [data-label="/compact"]').waitFor({ timeout: 10000 })
   const labels = await options(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-label')))
   for (const want of ['/new', '/model', '/compact', '/abort']) assert.ok(labels.includes(want), want + ' missing in ' + labels)
   assert.ok(!labels.includes('/close'), 'there is nothing to close')
@@ -464,7 +467,7 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
     },
   }) })
   t.after(() => context.close())
-  await send(page, '/mogu-slow')
+  await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
   assert.equal(await page.getByTestId('model-backend').innerText(), 'Codex 工作帐号')

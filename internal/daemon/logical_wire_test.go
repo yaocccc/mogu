@@ -365,9 +365,21 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	before := starts(t, f.root)
 	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
-	// The routed models catalog is read-only; exercise actual writer admission.
-	creator.call(proto.MethodSessionModels, ref, nil)
-	denied := creator.wait(creator.send(proto.MethodSessionSubmit, submitParams(s.Meta.SessionInfo, "wrong project")), nil)
-	require.That(t, denied != nil && denied.Code == proto.CodeUnavailable && denied.Reason == "cwd_changed", denied)
-	require.That(t, before == starts(t, f.root), "project drift started a writer")
+	checkDrift := func() {
+		t.Helper()
+		creator.call(proto.MethodSessionModels, ref, nil)
+		denied := creator.wait(creator.send(proto.MethodSessionSubmit, submitParams(s.Meta.SessionInfo, "wrong project")), nil)
+		require.That(t, denied != nil && denied.Code == proto.CodeUnavailable && denied.Reason == "cwd_changed", denied)
+		require.That(t, before == starts(t, f.root), "project drift started a writer")
+	}
+	checkDrift()
+	// A completed discovery pass must not turn a known CWD change into
+	// a generic handoff error or authorize a resume in the wrong project.
+	logical.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
+	waitFor(t, 3*time.Second, "catalog recorded project drift", func() bool {
+		list := callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: []string{id}})
+		return len(list.Sessions) == 1 && list.Sessions[0].Availability == "cwd_changed"
+	})
+	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
+	checkDrift()
 }

@@ -121,7 +121,7 @@ func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, s
 	if err != nil {
 		return driver.Metadata{}, false, err
 	}
-	if !SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
+	if !session.SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
 		return driver.Metadata{}, false, driver.ErrHistory
 	}
 	if v.info.Size() == 0 {

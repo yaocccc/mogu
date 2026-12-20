@@ -45,7 +45,7 @@ func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, 
 	}
 	defer f.Close()
 	h, e := header(bufio.NewReaderSize(f, 512))
-	if e != nil || !SingleLink(st) || !d.matches(req.Key, rel, h.ID, st) || h.Cwd != req.CWD {
+	if e != nil || !session.SingleLink(st) || !d.matches(req.Key, rel, h.ID, st) || h.Cwd != req.CWD {
 		return driver.Title{}, false
 	}
 	// The key binds the inode; the exact version adds nanosecond mtime and size.

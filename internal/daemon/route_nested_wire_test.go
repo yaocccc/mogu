@@ -12,9 +12,9 @@ import (
 )
 
 func TestNestedMessageWire(t *testing.T) {
-	for index, name := range []string{"direct", "controller"} {
+	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
-			p := parityFixture(t, "Workers", index)
+			p := piScenarioFixture(t, "Workers", index)
 			p.hold()
 			const args = `{"tasks":[{"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go"}]}`
 			const details = `{"kind":"worker-ui","batchId":"inspect","total":1,"status":"completed","completed":1,"tasks":[{"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker","status":"completed","transcript":{"version":1,"id":"` + tDone + `"}}]}`
@@ -38,7 +38,7 @@ func TestNestedMessageWire(t *testing.T) {
 				}
 				return s
 			}
-			check("live", parityText("Reviewing"))
+			check("live", piScenarioText("Reviewing"))
 			p.emit(
 				`{"type":"tool_execution_end","toolCallId":"parent","toolName":"worker","result":{`+result+`}}`,
 				`{"type":"message_end","message":{"role":"toolResult","toolCallId":"parent","toolName":"worker",`+result+`}}`,
@@ -46,7 +46,7 @@ func TestNestedMessageWire(t *testing.T) {
 				`{"type":"agent_settled"}`,
 			)
 			p.awaitOp("run", "completed")
-			final := check("readback", func(s proto.Snapshot) bool { return p.historyReady(s, 1, 5, "live-1/0") })
+			final := check("readback", func(s proto.Snapshot) bool { return p.historyReady(s, 1, 5) })
 			require.That(t, final.Items[1].Text == "Cards inspected" && final.Items[1].MessageIndex == 4 && final.Items[1].HasResult, final.Items)
 			var page proto.SessionHistoryPage
 			err := p.call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: p.h, Revision: final.Revision, Before: len(final.Items)}, &page)

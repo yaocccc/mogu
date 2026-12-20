@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/filematch"
@@ -291,7 +289,7 @@ func nativeSessionName(name string) (string, error) {
 func (h *handle) scopedMutationBusy() bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
-		h.client != nil && h.phase != proto.PhaseLive || r.writer != nil || r.transition.Load() ||
+		r.writer != nil || r.transition.Load() ||
 		r.bindingClosing() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
 		h.busy()
 }
@@ -338,7 +336,19 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		h = s.byLogical[target.id]
 	}
 	s.mu.Unlock()
-	if h != nil && h.usesController() {
+	if h != nil {
+		if h.logicalID != target.id || h.coldMember.Key != target.key {
+			s.disk.Unlock()
+			p.reply(id, nil, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it"))
+			return
+		}
+		// Don't queue another mutation behind a slow native command and
+		// then apply it to the writer that happens to remain afterwards.
+		if h.routes.transition.Load() {
+			s.disk.Unlock()
+			p.reply(id, nil, problem(proto.CodeBusy, "writer busy"))
+			return
+		}
 		// File aliases must use the native actor's idle proof. Logical-open
 		// reservations precede the disk lock.
 		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
@@ -350,126 +360,11 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		return
 	}
 	defer s.disk.Unlock()
-	if h == nil {
-		err = s.mutateFile(v, target.key.ID, identity, target)
-		if err == nil {
-			s.changed()
-		}
-		p.reply(id, nil, err)
-	} else if gone := problem(proto.CodeNotFound, "session closed"); !h.deliver(p, id, len(v.Name), gone, func() { h.mutateSelected(p, id, v, identity, target) }) {
-		p.reply(id, nil, gone)
+	err = s.mutateFile(v, target.key.ID, identity, target)
+	if err == nil {
+		s.changed()
 	}
-}
-
-// Bind the edit to the file originally selected by this actor. Even a
-// replacement with the same native ID must not receive the mutation.
-func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity session.MutationIdentity, target piMutationTarget) {
-	reply := func(e error) { p.reply(id, nil, e) }
-	selected, err := h.selectedIdentity(identity)
-	busy := func() error { return problem(proto.CodeBusy, "writer busy") }
-	switch {
-	case err != nil:
-		reply(err)
-		return
-	case target.id != "" && (h.state.ID != target.key.ID || h.logicalID != "" && h.logicalID != target.id):
-		reply(logicalUnavailable("unverified_identity"))
-		return
-	case h.scopedMutationBusy():
-		reply(busy())
-		return
-	}
-
-	c, epoch := h.client, h.routes.epoch
-	liveRename := v.rename && c != nil
-	// File renames must go through Pi while it owns the file.
-	if liveRename && h.phase != proto.PhaseLive {
-		reply(busy())
-		return
-	}
-	checkIdle := !v.rename || liveRename
-	commit := func(err error) {
-		if err != nil {
-			reply(err)
-			return
-		}
-		if checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy()) {
-			reply(busy())
-			return
-		}
-		// The activity probe ran off actor. Recheck the exact file before
-		// sending a rename or stopping the writer, not only after its exit.
-		if checkIdle {
-			selected, err = h.selectedIdentity(selected)
-			if err != nil {
-				reply(err)
-				return
-			}
-		}
-		if liveRename {
-			if err = h.s.verifyMutationTarget(v.File, target); err != nil {
-				reply(err)
-				return
-			}
-			h.command(p, id, pirpc.Rename(v.Name), true, func(json.RawMessage) (any, error) {
-				if h.client != c || h.state.Name != v.Name {
-					return nil, logicalUnavailable("rename_not_confirmed")
-				}
-				return nil, h.s.recordRename(v.File, target, v.Name)
-			})
-			return
-		}
-		mutate := func() {
-			err := h.s.mutateFile(v, h.state.ID, selected, target)
-			if err == nil {
-				if v.rename {
-					err = h.preview()
-					h.publish()
-				} else {
-					h.retire("deleted")
-				}
-				h.s.changed()
-			}
-			reply(err)
-		}
-		if v.rename {
-			mutate()
-			return
-		}
-		if h.s.verifyMutationTarget(v.File, target) != nil {
-			reply(busy())
-			return
-		}
-		// Nothing new starts on this handle while Pi exits. mutateFile checks
-		// the index and the file again before it deletes.
-		h.stop(func(err error) {
-			if err == nil && h.retired {
-				err = problem(proto.CodeNotFound, "session closed")
-			}
-			// The writer flushed and exited: bind to the grown, same file.
-			if err == nil {
-				selected, err = h.selectedIdentity(selected)
-			}
-			if err != nil {
-				reply(err)
-				return
-			}
-			mutate()
-		})
-	}
-	if checkIdle {
-		// Use the same admission fence and identity-checked idle proof as
-		// logical mutations. The continuation runs on this actor.
-		h.routes.nativeMutationPending = true
-		h.mayClose(false, func(err error) {
-			h.routes.nativeMutationPending = false
-			commit(err)
-			if !h.retired {
-				h.publish()
-			}
-		})
-	} else {
-		commit(nil)
-	}
+	p.reply(id, nil, err)
 }
 
 // selectedIdentity checks that the file at the handle's path is still the

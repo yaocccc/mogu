@@ -3,73 +3,12 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/view"
 )
-
-// Read-only calls against the already owned direct Pi writer. The route picker
-// must not open a second Pi to learn which models this Pi currently supports.
-type piOwnedCatalog struct {
-	c        *rpc.Client
-	current  view.ModelInfo
-	patterns []string
-	speed    *pi.SpeedWriter
-	result   chan proto.ModelsResult
-}
-
-func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
-	raw, e := pirpc.Models().Write(ctx, l.c, nil)
-	if e != nil {
-		return nil, e
-	}
-	var data struct {
-		Models []struct {
-			view.ModelInfo
-			pi.ThinkingCapabilities
-			Input []string
-		}
-	}
-	if e = json.Unmarshal(raw, &data); e != nil || data.Models == nil {
-		return nil, errors.New("invalid Pi model catalog")
-	}
-	currentLevels := []string(nil)
-	if b, e := pirpc.ThinkingLevels().Write(ctx, l.c, nil); e == nil {
-		var v struct {
-			Levels []string `json:"levels"`
-		}
-		if json.Unmarshal(b, &v) == nil {
-			currentLevels = v.Levels
-		}
-	}
-	var rows []driver.RouteModel
-	out := proto.ModelsResult{Current: l.current, Models: []view.ModelInfo{}}
-	for _, m := range data.Models {
-		m.BaseURL = ""
-		out.Models = append(out.Models, m.ModelInfo)
-		if len(l.patterns) > 0 && len(pi.ConfiguredModels([]view.ModelInfo{m.ModelInfo}, l.patterns)) == 0 {
-			continue
-		}
-		levels := m.SupportedThinkingLevels()
-		if m.ID == l.current.ID && m.Provider == l.current.Provider {
-			levels = currentLevels
-		}
-		rows = append(rows, driver.RouteModel{SpeedTiers: pi.ModelSpeeds(m.Provider, l.speed), SharedSpeed: true, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: levels, Images: slices.Contains(m.Input, "image")})
-	}
-	if len(l.patterns) > 0 {
-		out.Scoped = pi.ConfiguredModels(out.Models, l.patterns)
-	}
-	l.result <- out
-	return rows, nil
-}
 
 // Dispatch must revalidate only the frozen target. The picker explicitly asks
 // for all instances; an unrelated unavailable model/list is not a send fence.
@@ -79,47 +18,48 @@ func (h *handle) fetchRouteModels(done func(proto.ModelsResult, error)) {
 		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
 		return
 	}
-	h.fetchModelDirectory(j.route.BackendID, done)
+	h.fetchModelDirectory(j.route.BackendID, nil, done)
 }
 
-func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, error)) {
-	c, w, epoch := h.client, h.routes.writer, h.routes.epoch
+// done runs on the actor. If the actor is gone, only lost may run on the worker.
+func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {
+	w, epoch := h.routes.writer, h.routes.epoch
 	cwd := h.state.Cwd
 	instance := h.source
 	if h.creation != nil {
 		instance = h.creation.instance
 	}
 	current := h.state.Model
-	current.BaseURL = ""
+	if m := h.routes.live.state.Model; w != nil && m != nil {
+		current = *m
+	}
 	var live driver.LiveCatalog
-	var owned *piOwnedCatalog
-	if c != nil {
-		if i, _, ok := h.s.primaryPiInstance(); ok {
-			instance = i.ID
-		}
-		owned = &piOwnedCatalog{c: c, speed: h.speed, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
-		live = owned
-	} else if w != nil {
+	if w != nil {
 		instance = cmp.Or(h.routes.writerInstance, instance)
 		live = w
 	}
 	h.ops.Go(func() {
-		dir, e := h.s.catalogFor(h.s.ctx, cwd, instance, live, only)
-		out := proto.ModelsResult{Current: current, Models: []view.ModelInfo{}}
-		if owned != nil {
-			select {
-			case out = <-owned.result:
-			default:
+		ctx := h.s.ctx
+		if w != nil {
+			i, _ := h.s.backends.Lookup(instance)
+			if d, ok := i.Driver.(interface {
+				CatalogContext(context.Context, driver.Model) context.Context
+			}); ok {
+				ctx = d.CatalogContext(ctx, driver.Model{Provider: current.Provider, ID: current.ID})
 			}
 		}
+		dir, e := h.s.catalogFor(ctx, cwd, instance, live, only)
+		out := proto.ModelsResult{Current: current, Models: dir.display.Models, Scoped: dir.display.Scoped}
 		out.Routes = dir.rows
-		h.post(func() {
-			if h.client != c || h.routes.writer != w || h.routes.epoch != epoch {
+		if !h.post(func() {
+			if h.routes.writer != w || h.routes.epoch != epoch {
 				done(out, logicalUnavailable("binding_changed"))
 				return
 			}
 			done(out, e)
-		})
+		}) && lost != nil {
+			lost()
+		}
 	})
 }
 func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.ModelRoute, error) {
@@ -166,8 +106,8 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	}
 	var out proto.ModelsPreviewResult
 	var err error
-	if _, _, primary := s.primaryPiInstance(); primary {
-		out, err = s.piPreview(v)
+	if _, d, primary := s.primaryPiInstance(); primary {
+		out, err = s.piPreview(d, v)
 	} else if v.File != "" {
 		err = logicalUnavailable("not_primary_pi")
 	}
@@ -191,7 +131,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	})
 }
 
-func (s *Server) piPreview(v proto.ModelsPreviewParams) (proto.ModelsPreviewResult, error) {
+func (s *Server) piPreview(d nativeFileStore, v proto.ModelsPreviewParams) (proto.ModelsPreviewResult, error) {
 	var empty proto.ModelsPreviewResult
 	if v.File != "" {
 		row, m, e := s.fileMember(s.ctx, v.File, false)
@@ -209,18 +149,11 @@ func (s *Server) piPreview(v proto.ModelsPreviewParams) (proto.ModelsPreviewResu
 		if err != nil {
 			return empty, err
 		}
-		st, c, err := pi.PreviewFile(s.cfg.AgentDir, file)
-		if err != nil {
-			return empty, err
-		}
-		return c.Result(&st), nil
+		return d.PreviewFile(file)
 	}
 	cwd, err := s.gitDirectory(v.Cwd) // absolute or "~", existing; empty = default
 	if err != nil {
 		return empty, err
 	}
-	var st session.State
-	c := pi.ReadPreviewConfig(s.cfg.AgentDir, cwd)
-	c.Apply(&st)
-	return c.Result(&st), nil
+	return d.PreviewCWD(cwd), nil
 }

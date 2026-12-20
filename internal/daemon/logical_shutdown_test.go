@@ -82,7 +82,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg, opening: map[string]chan struct{}{}, byLogical: map[string]*handle{}}
 	h := newHandle(s, "", root)
-	h.logicalID, h.logicalOnly, h.phase = row.ID, true, proto.PhaseFailed
+	h.logicalID, h.phase = row.ID, proto.PhaseFailed
 	h.listed.Phase = h.phase
 	h.coldMember = catalog.Member{Instance: "cx", Key: driver.NativeKey{Kind: "codex", Namespace: root, ID: "old", Discriminator: "v"}}
 	h.deferReceipt(terminalWrite{op: catalog.Operation{ID: "not-settled"}}) // retire must refuse

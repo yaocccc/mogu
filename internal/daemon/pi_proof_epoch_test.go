@@ -70,7 +70,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			observed := observedPiProof{d, make(chan driver.IdleProof, 1)}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "other", Kind: "pi", Driver: observed, Health: driver.Ready})
 			must(err)
-			h := &handle{s: &Server{ctx: ctx, index: idx, backends: reg}, logicalID: l.ID, logicalOnly: true, jobs: make(chan func()), done: make(chan struct{})}
+			h := &handle{s: &Server{ctx: ctx, index: idx, backends: reg}, logicalID: l.ID, jobs: make(chan func()), done: make(chan struct{})}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.reconcilePiTail()
 			var proof driver.IdleProof

@@ -11,37 +11,41 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-const contextEntries = `{"entries":[
-	{"id":"system","type":"message","message":{"role":"system","content":"private prompt","toolsAdded":[{"name":"find","description":"Search files","parameters":{"private_schema":true}}]}},
-	{"id":"user","parentId":"system","type":"message","message":{"role":"user","content":"private user"}},
-	{"id":"side","type":"message","message":{"role":"system","content":"private side"}}
-],"leafId":"user"}`
+const contextEntries = `{"id":"system","type":"message","message":{"role":"system","content":"private prompt","toolsAdded":[{"name":"find","description":"Search files","parameters":{"private_schema":true}}]}}
+{"id":"side","type":"message","message":{"role":"system","content":"private side"}}
+{"id":"user","parentId":"system","type":"message","message":{"role":"user","content":"private user"}}`
 
 func pluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, string, func()) json.RawMessage) {
 	t.Helper()
-	s := &Server{ctx: t.Context()}
-	p := &peer{ctx: t.Context()}
-	h := &handle{s: s, id: "h", phase: proto.PhaseCold, jobs: make(chan func()),
-		subs: map[*peer]*transcriptWindow{p: {}}}
-	s.handles = map[string]*handle{h.id: h}
-	// Cold previews adopt the validated header after loading the branch.
-	require.NoError(t, h.state.LoadEntries([]byte(contextEntries)))
-	h.state.ID = "native"
-	bindTestPiHistory(t, h)
-	h.snapshot.Revision = 1
-	h.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, NativeID: h.state.ID, File: h.file, Phase: h.phase, SelectedRoute: "codex"}
-	h.snapshot.Items = h.state.Items
-	read := s.pluginReader(p, proto.PluginRunParams{Session: h.id, BindingEpoch: new(uint64)})
-	return h, func(source plugin.SnapshotSource, want string, change func()) json.RawMessage {
+	h, p := pluginColdFixture(t, "")
+	return h, pluginContextRead(t, h, p)
+}
+
+func livePluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, string, func()) json.RawMessage) {
+	t.Helper()
+	h, p := pluginControllerFixture(t, "")
+	return h, pluginContextRead(t, h, p)
+}
+
+// Run actor jobs on the test goroutine, inserting a change between the
+// capture and the publication check without changing the caller's epoch.
+func pluginContextRead(t *testing.T, h *handle, p *peer) func(plugin.SnapshotSource, string, func()) json.RawMessage {
+	t.Helper()
+	read := h.s.pluginReader(p, proto.PluginRunParams{Session: h.id, BindingEpoch: new(h.routes.epoch)})
+	return func(source plugin.SnapshotSource, want string, change func()) json.RawMessage {
 		t.Helper()
 		var raw json.RawMessage
 		var code string
@@ -59,26 +63,50 @@ func pluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, st
 					change = nil
 				}
 			case <-done:
-				require.That(t, code == want && (raw == nil) == (want != ""), "unexpected snapshot result", code, len(raw))
+				require.That(t, change == nil && code == want && (raw == nil) == (want != ""), "unexpected snapshot result", code, len(raw))
 				return raw
 			}
 		}
 	}
 }
 
+func pluginBranch(t *testing.T, key driver.NativeKey, body string) session.ProjectedSpan {
+	t.Helper()
+	row, err := readRouteSpan(t.Context(), &contextRouteReader{body: body}, key, driver.Span{}, session.WholeRoutePreparation(key, nil))
+	require.NoError(t, err)
+	return row
+}
+
 func TestPluginSessionContextColdPrefix(t *testing.T) {
-	h, read := pluginContextFixture(t)
-	path := h.file
-	const body = `{"type":"session","id":"native"}
-{"type":"message","id":"u","message":{"role":"user","content":"saved"}}
+	const body = `{"type":"message","id":"u","message":{"role":"user","content":"saved"}}
 `
 	for _, tail := range []string{`{"type":"session","id":"other"}`, `{"type":"message"`, ""} {
-		require.NoError(t, os.WriteFile(path, []byte(body+tail), 0600))
-		require.NoError(t, h.preview())
-		h.snapshot.Items = h.state.Items
+		h, read := pluginContextFixture(t)
+		key := h.coldMember.Key
+		h.routeContext = nil
+		row, err := readRouteSpan(t.Context(), &contextRouteReader{body: body + tail}, key, driver.Span{}, h.routePreparation(key))
+		if tail != "" {
+			// Cold route opens reject the entire damaged branch rather than
+			// granting a preview of the prefix before the bad record.
+			require.That(t, errors.Is(err, driver.ErrHistory) && row.RouteContext == nil && len(row.Items) == 0)
+			h.availability = "history_unavailable"
+			h.publish()
+			read(plugin.SnapshotContext, "unavailable", nil)
+			read(plugin.SnapshotSession, "unavailable", nil)
+			continue
+		}
+		require.NoError(t, err)
+		h.installRouteHistory(row)
+		h.publish()
 		var got sessionStats
 		require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
-		require.That(t, got.Partial == (tail != "") && got.Recorded == nil && got.Groups["user"].Count == 1)
+		require.That(t, !got.Partial && got.Recorded == nil && got.Groups["user"].Count == 1)
+		// A verified prefix can remain displayed after a writer stops
+		// without proving its final append.
+		h.piRoutePending = 1
+		var prefix sessionStats
+		require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &prefix))
+		require.That(t, prefix.Partial && prefix.Recorded == nil && prefix.Groups["user"].Count == 1)
 	}
 }
 
@@ -87,12 +115,9 @@ func TestPluginSessionContext(t *testing.T) {
 	read(plugin.SnapshotExtension, "not_live", nil)
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
-			h.phase, h.snapshot.Meta.Phase, h.client = phase, phase, new(rpc.Client)
-			state := marshal(map[string]string{"sessionId": "native", "sessionFile": h.file})
-			fresh, err := h.state.SnapshotPreparation().Prepare(state, []byte(strings.Replace(contextEntries, "Search files", "New search", 1)), nil)
-			require.NoError(t, err)
-			h.state.ApplySnapshot(fresh)
-			h.snapshot.Items = h.state.Items
+			h, read = livePluginContextFixture(t)
+			h.installRouteHistory(pluginBranch(t, h.coldMember.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
+			h.publish()
 		}
 		raw := read(plugin.SnapshotContext, "", nil)
 		var got sessionStats
@@ -110,25 +135,23 @@ func TestPluginSessionContext(t *testing.T) {
 	}
 }
 
-func livePluginContextFixture(t *testing.T) (*handle, func(plugin.SnapshotSource, string, func()) json.RawMessage) {
+// Hold a real bounded route read at its actor handoff. A newer event or
+// writer can invalidate even a successful read before it reaches the actor.
+func pendingPluginHistory(t *testing.T, h *handle, through string) func() {
 	t.Helper()
-	h, read := pluginContextFixture(t)
-	for p := range h.subs {
-		p.out = make(chan outgoing, 32)
-		h.subscribeTestPeer(p, proto.SessionRef{})
-	}
-	h.phase, h.client = proto.PhaseLive, new(rpc.Client)
-	// Hold the query slots: events can request reads but never use the stub client.
-	h.refreshing, h.ctxStats.client = 1, h.client
-	// The fixture inserts an event between the two snapshot captures.
-	// Keep unrelated route checks off that same mailbox.
-	h.routes.presentation.loading = true
-	h.publish()
-	return h, read
+	h.readRouteThrough(through)
+	require.That(t, h.routes.reading)
+	apply := <-h.jobs
+	h.ops.Wait()
+	return apply
 }
 
 func TestPluginSessionPiStream(t *testing.T) {
 	h, read := livePluginContextFixture(t)
+	r := &h.routes
+	w := r.writer
+	src := w.Source()
+	d := pluginRouteDriver(t, h)
 	partial := func(stage string) {
 		t.Helper()
 		raw := read(plugin.SnapshotContext, "", nil)
@@ -136,51 +159,60 @@ func TestPluginSessionPiStream(t *testing.T) {
 		require.That(t, bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), stage)
 	}
 
-	rev := h.rev
-	old, err := h.state.SnapshotPreparation().Prepare(nil, []byte(contextEntries), nil)
-	require.NoError(t, err)
-	h.apply([]rpc.Event{{Data: []byte(`{"type":"agent_start"}`)}})
+	old := h.routeContext
+	d.suffix = `
+{"id":"reply","parentId":"user","type":"message","message":{"role":"assistant","content":"answer"}}`
+	overtaken := pendingPluginHistory(t, h, "reply")
+	start := driver.Event{Source: src, Seq: 1, Kind: driver.TurnStarted, State: &driver.StateUpdate{}}
+	h.observePiRouteHistory(start)
+	r.unkeyedStarted = true
+	r.turns = map[string][]catalog.Operation{"": {{State: "accepted"}}}
+	h.displayUpdate(w, start)
 	partial("run started")
-	h.apply([]rpc.Event{
-		{Data: []byte(`{"type":"message_end","message":{"role":"system","content":"transient private prompt"}}`)},
-		{Data: []byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"answer"}}`)},
-	})
-	require.That(t, h.state.RecordedContext() != nil, "test needs a cached branch")
+	h.displayUpdate(w, driver.Event{Source: src, Seq: 2, Kind: driver.MessageUpdated, TurnID: "run",
+		Live: &driver.LiveFrame{MessageCount: 1, Items: []view.Item{{ID: "preview", Role: "assistant", MessageIndex: 1, Text: "answer"}}}})
+	require.That(t, old.RecordedContext(src.Key, "user") != nil && len(h.snapshot.Items) > r.stableN)
 	partial("streaming")
-	h.finishRefresh(1, h.client, rev, snapshotResult{prepared: old})
-	require.That(t, h.piHistoryGap, "overtaken refresh cleared the history gap")
-	partial("overtaken refresh")
+	overtaken()
+	require.That(t, r.tail == "user" && h.piRoutePending == start.Seq, "overtaken read cleared the history gap")
+	partial("overtaken read")
 
-	// A full read can complete during the run. Even if it already contains
-	// the reply, settlement must still fence the next read.
-	h.apply([]rpc.Event{{Data: []byte(`{"type":"message_end","message":{"role":"assistant","content":"answer"}}`)}})
-	entries := strings.Replace(contextEntries, `],"leafId":"user"`, `,
-		{"id":"reply","parentId":"user","type":"message","message":{"role":"assistant","content":"answer"}}
-	],"leafId":"reply"`, 1)
-	full, err := h.state.SnapshotPreparation().Prepare(nil, []byte(entries), nil)
-	require.NoError(t, err)
-	h.refreshing, h.refreshAgain = 2, false
-	h.finishRefresh(2, h.client, h.rev, snapshotResult{prepared: full})
+	// Even a verified append containing the reply cannot end the run.
+	pendingPluginHistory(t, h, "reply")()
+	require.That(t, r.tail == "reply" && h.piRoutePending == 0 && h.routeContext.RecordedContext(src.Key, r.tail) != nil)
 	partial("full read during run")
 
-	h.refreshing = 3
-	h.apply([]rpc.Event{{Data: []byte(`{"type":"agent_settled"}`)}})
-	require.That(t, !h.runActive() && h.refreshAgain)
+	// A skipped frame after that proof opens another gap. Neither the
+	// terminal event nor the receipt settling can authenticate its contents.
+	h.observePiRouteHistory(driver.Event{Source: src, Seq: 3, Kind: driver.TurnDiagnostic})
+	h.finishDisplay(driver.Event{Source: src, Seq: 4, Kind: driver.TurnEnded})
+	r.unkeyedStarted, r.turns = false, nil
 	partial("settled before confirmation")
-	h.refreshAgain = false // deliver the requested refresh manually
-	h.finishRefresh(3, h.client, h.rev, snapshotResult{err: errors.New("history unavailable")})
-	partial("failed refresh")
+	stable := driver.Event{Source: src, Seq: 5, Kind: driver.HistoryStable, TurnID: "run", ItemID: "confirmed"}
+	h.finishDisplay(stable)
+	pendingPluginHistory(t, h, stable.ItemID)()
+	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	partial("failed read")
 
-	h.refreshing = 4
-	h.finishRefresh(4, new(rpc.Client), h.rev, snapshotResult{prepared: full})
-	h.finishRefresh(3, h.client, h.rev, snapshotResult{prepared: full})
-	partial("foreign or late refresh")
-	// Pi need not persist the transient system message. Its presence in the
-	// live overlay must not invalidate an otherwise confirmed branch.
-	entries = strings.Replace(entries, "Search files", "Updated search", 1)
-	confirmed, err := h.state.SnapshotPreparation().Prepare(nil, []byte(entries), nil)
-	require.NoError(t, err)
-	h.finishRefresh(4, h.client, h.rev, snapshotResult{prepared: confirmed})
+	// Only declarations on the newly authenticated branch can replace
+	// the original tool description, never the transient display.
+	d.suffix += `
+{"id":"update","parentId":"reply","type":"message","message":{"role":"system","toolsAdded":[{"name":"find","description":"Updated search"}]}}
+{"id":"confirmed","parentId":"update","type":"custom"}`
+	foreign := pendingPluginHistory(t, h, stable.ItemID)
+	replacePluginWriter(t, h)
+	foreign()
+	r.writer = w
+	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	partial("foreign writer")
+	late := pendingPluginHistory(t, h, stable.ItemID)
+	r.epoch++
+	late()
+	r.epoch--
+	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	partial("late epoch")
+	pendingPluginHistory(t, h, stable.ItemID)()
+	require.That(t, r.tail == stable.ItemID && h.piRoutePending == 0)
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
 	require.That(t, !got.Partial && got.Recorded != nil && len(got.Recorded.Tools) == 1 && got.Recorded.Tools[0].Description == "Updated search")
@@ -192,47 +224,261 @@ func TestPluginSessionPiStream(t *testing.T) {
 }
 
 func TestPluginSessionPiHistoryEvents(t *testing.T) {
-	for _, event := range []string{
-		`{"type":"entry_appended"}`,
-		`{"type":"message_start","message":{"role":"assistant"}}`,
-		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"a"}}`,
-		`{"type":"message_end","message":{"role":"user","content":"next"}}`,
-		`{"type":"tool_execution_start","toolCallId":"t","toolName":"find"}`,
-		`{"type":"tool_execution_update","toolCallId":"t","toolName":"find"}`,
-		`{"type":"tool_execution_end","toolCallId":"t","toolName":"find"}`,
-		`{"type":"compaction_start"}`,
-		`{"type":"compaction_end"}`,
-	} {
-		h, read := livePluginContextFixture(t)
-		// Even an append without a visible patch must fence an in-flight read.
-		read(plugin.SnapshotContext, "unavailable", func() {
-			h.apply([]rpc.Event{{Data: []byte(event)}})
-		})
-		raw := read(plugin.SnapshotContext, "", nil)
-		require.That(t, bytes.Contains(raw, []byte(`"partial":true`)) && bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), event)
-	}
-
 	h, read := livePluginContextFixture(t)
-	h.apply([]rpc.Event{
-		{Data: []byte(`{"type":"extension_ui_request","method":"setStatus","statusKey":"test","statusText":"ready"}`)},
-		{Data: []byte(`{"type":"queue_update","steering":["queued"]}`)},
-		{Data: []byte(`{"type":"session_info_changed","name":"rename"}`)},
-		{Data: []byte(`{"type":"thinking_level_changed","level":"medium"}`)},
-		{Data: []byte(`{"type":"tool_execution_update","parentToolCallId":"outer","toolCallId":"nested"}`)},
+	w := h.routes.writer
+	src := w.Source()
+	// Complete a verified, display-free append between the two captures.
+	// Collect the history job before a verification job can share its mailbox.
+	const checkpoint = `
+{"id":"checkpoint","parentId":"user","type":"custom"}`
+	pluginRouteDriver(t, h).suffix = checkpoint
+	finish := pendingPluginHistory(t, h, "checkpoint")
+	checkPartial := func(stage string) {
+		t.Helper()
+		raw := read(plugin.SnapshotContext, "", nil)
+		require.That(t, bytes.Contains(raw, []byte(`"partial":true`)) && !bytes.Contains(raw, []byte(`"recorded"`)) &&
+			bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), stage)
+	}
+	checkPartial("pending append")
+	read(plugin.SnapshotContext, "unavailable", finish)
+	require.That(t, h.routes.tail == "checkpoint" && h.routeContext.RecordedContext(src.Key, h.routes.tail) != nil)
+
+	// Native start alone must fence the branch before any display change.
+	start := driver.Event{Source: src, Seq: 1, Kind: driver.TurnStarted, State: &driver.StateUpdate{}}
+	read(plugin.SnapshotContext, "unavailable", func() { h.observePiRouteHistory(start) })
+	h.displayUpdate(w, start)
+	checkPartial("start")
+
+	// Pi only sends these frames during a run. Observe an external run
+	// without a pending receipt, and verify a display-free append after
+	// start so only the new frame can make the snapshot partial.
+	for _, ev := range []driver.Event{
+		{Kind: driver.MessageUpdated, Live: pluginLiveFrame(view.Item{Role: "assistant", Running: true})},
+		{Kind: driver.MessageUpdated, Live: pluginLiveFrame(view.Item{Role: "assistant", Text: "a", Running: true})},
+		{Kind: driver.UserUpdated, Live: pluginLiveFrame(view.Item{Role: "user", Text: "next"})},
+		{Kind: driver.ToolUpdated, Live: pluginLiveFrame(view.Item{Role: "tool", ToolID: "t", ToolName: "find", Running: true})},
+		{Kind: driver.ToolUpdated, Live: pluginLiveFrame(view.Item{Role: "tool", ToolID: "t", ToolName: "find", Running: true, Text: "partial"})},
+		{Kind: driver.ToolUpdated, Live: pluginLiveFrame(view.Item{Role: "tool", ToolID: "t", ToolName: "find", HasResult: true})},
+	} {
+		h, p, event := watchPluginContext(t)
+		read = pluginContextRead(t, h, p)
+		event(driver.Event{Kind: driver.TurnStarted, State: &driver.StateUpdate{}})()
+		pluginRouteDriver(t, h).suffix = checkpoint
+		h.readRouteThrough("checkpoint")
+		require.That(t, h.routes.reading)
+		(<-h.jobs)()
+		// A nested tool is not part of the visible transcript.
+		event(driver.Event{Kind: driver.ToolUpdated, TurnID: "run", Live: &driver.LiveFrame{
+			ParentToolID: "outer", Items: []view.Item{{Role: "tool", ToolID: "nested"}},
+		}})()
+		var before sessionStats
+		require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &before))
+		require.That(t, h.observingRun() && h.routes.tail == "checkpoint" && !before.Partial && before.Recorded != nil && len(before.Tools) == 0, ev.Kind)
+		ev.TurnID = "run"
+		read(plugin.SnapshotContext, "unavailable", event(ev))
+		require.That(t, len(h.snapshot.Items) == h.routes.stableN+1 && h.snapshot.Items[h.routes.stableN].Role == ev.Live.Items[0].Role, ev.Kind)
+		checkPartial(string(ev.Kind))
+	}
+}
+
+// Return each controller event's actor job so it can run between captures.
+func watchPluginContext(t *testing.T) (*handle, *peer, func(driver.Event) func()) {
+	t.Helper()
+	h, p := pluginColdFixture(t, "")
+	d := pluginRouteDriver(t, h)
+	fake := &streamBenchDriver{Fake: d.Driver.(*drivertest.Fake)}
+	d.Driver = fake
+	w, err := h.routes.controller.Open(t.Context(), h.s.backends, h.source, driver.OpenRequest{
+		Epoch: 1, CWD: h.state.Cwd, Resume: &h.coldMember.Key,
 	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = w.Close()
+		h.ops.Wait()
+	})
+	h.routes.writer, h.routes.epoch, h.phase = w, w.Source().Epoch, proto.PhaseLive
+	h.watchRoute(w)
+	(<-h.jobs)() // IdentityReady
+	h.publish()
+	return h, p, func(ev driver.Event) func() {
+		t.Helper()
+		require.NoError(t, fake.Emit(fake.binding, ev))
+		return <-h.jobs
+	}
+}
+
+func TestPluginSessionPiCompaction(t *testing.T) {
+	for _, compacting := range []bool{true, false} {
+		t.Run(fmt.Sprintf("compacting=%t", compacting), func(t *testing.T) {
+			testPluginPiCompaction(t, compacting)
+		})
+	}
+}
+
+func testPluginPiCompaction(t *testing.T, compacting bool) {
+	h, p, event := watchPluginContext(t)
+	read := pluginContextRead(t, h, p)
+	for _, ev := range []driver.Event{
+		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Panel: &driver.PanelUpdate{Kind: "status", Key: "test", Text: "ready"}}},
+		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Queue: &driver.QueueSnapshot{Steering: []string{"queued"}}}},
+		{Kind: driver.NameUpdated, Text: "rename", State: &driver.StateUpdate{}},
+		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Thinking: new("medium")}},
+	} {
+		event(ev)()
+	}
+	m := h.snapshot.Meta
+	require.That(t, m.Name == "rename" && m.Statuses["test"] == "ready" && m.Thinking == "medium" && len(m.Steering) == 1)
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
-	require.That(t, !got.Partial && got.Recorded != nil, "non-transcript events invalidated the branch")
+	require.That(t, !got.Partial && got.Recorded != nil && len(got.Tools) == 0, "non-transcript events invalidated the branch")
+
+	// Either edge may be the first observed event. A revision change can
+	// reject an in-flight read, but must not be the only protection.
+	edge := func(active bool) func() {
+		return event(driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Compacting: &active}})
+	}
+	read(plugin.SnapshotContext, "unavailable", edge(compacting))
+	raw := read(plugin.SnapshotContext, "", nil)
+	require.That(t, bytes.Contains(raw, []byte(`"partial":true`)) && !bytes.Contains(raw, []byte(`"recorded"`)) &&
+		bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), "standalone compaction exposed the old branch")
+	require.That(t, h.snapshot.Meta.Compacting == compacting && h.piRoutePending != 0 && h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail) == nil)
+	if compacting {
+		pending := h.piRoutePending
+		edge(false)()
+		require.That(t, !h.snapshot.Meta.Compacting && h.piRoutePending > pending)
+	}
+	pluginRouteDriver(t, h).suffix = `
+{"type":"compaction","id":"compact","parentId":"user","firstKeptEntryId":"user","summary":"four","systemMessage":{"role":"system","toolsAdded":[{"name":"read","description":"Open a file"}]}}`
+	event(driver.Event{Kind: driver.HistoryStable, ItemID: "compact", TurnID: "proof"})()
+	require.That(t, h.routes.reading)
+	(<-h.jobs)()
+	var recovered sessionStats
+	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &recovered))
+	require.That(t, h.routes.tail == "compact" && h.piRoutePending == 0 && !recovered.Partial && recovered.Recorded != nil &&
+		len(recovered.Recorded.Tools) == 1 && recovered.Recorded.Tools[0].Name == "read", "verified compaction did not replace the recorded branch")
+}
+
+// Exercise the Pi pump as well as the actor. In the delayed case get_entries
+// captures the reply, but a second get_commands releases it only after the
+// actor has processed both compaction edges. The old prefix stays readable.
+func TestPluginSessionPiCompactionProof(t *testing.T) {
+	const script = `import json, os, sys
+path = sys.argv[sys.argv.index('--session') + 1]
+assert os.path.commonpath([os.getcwd(), os.path.realpath(path)]) == os.getcwd()
+entries = [json.loads(line) for line in sys.argv[1].splitlines()]
+with open(path, 'w') as f:
+    print(json.dumps(dict(type='session', version=3, id='native', cwd=os.getcwd())), file=f)
+    print(sys.argv[1], file=f)
+def emit(event):
+    print(json.dumps(event), flush=True)
+def append(entry):
+    entries.append(entry)
+    with open(path, 'a') as f:
+        print(json.dumps(entry), file=f)
+def compact():
+    emit(dict(type='compaction_start'))
+    append(dict(type='compaction', id='compact', parentId=entries[-1]['id'], firstKeptEntryId='user',
+                summary='four', systemMessage=dict(role='system', toolsAdded=[dict(name='read', description='Open a file')])))
+    emit(dict(type='compaction_end'))
+held = None
+for line in sys.stdin:
+    q = json.loads(line)
+    kind = q['type']
+    r = dict(type='response', id=q['id'], command=kind, success=True, data={})
+    if kind == 'get_state':
+        r['data'] = dict(sessionFile=path, sessionId='native')
+    elif kind == 'compact':
+        compact()
+    elif kind == 'get_commands':
+        r['data'] = dict(commands=[])
+        if held:
+            emit(held)
+        else:
+            emit(dict(type='agent_start'))
+            append(dict(type='message', id='reply', parentId='user', message=dict(role='assistant', content='answer')))
+            emit(dict(type='agent_settled'))
+    elif kind == 'get_entries':
+        r['data'] = dict(leafId=entries[-1]['id'], entries=entries.copy())
+        if entries[-1]['id'] == 'reply':
+            held = r
+            compact()
+            continue
+    emit(r)
+`
+	for _, delayed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delayed=%t", delayed), func(t *testing.T) {
+			h, p := pluginColdFixture(t, "")
+			root := t.TempDir()
+			fake := filepath.Join(root, "pi.py")
+			require.NoError(t, os.WriteFile(fake, []byte(script), 0600))
+			d, err := pi.New(pi.Config{AgentDir: root, Bin: "python3", Args: []string{fake, contextEntries}})
+			require.NoError(t, err)
+			h.s.backends, err = driver.NewRegistry(driver.Instance{ID: h.source, Kind: "pi", Driver: d, Health: driver.Ready})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			w, err := h.routes.controller.Open(ctx, h.s.backends, h.source, driver.OpenRequest{Epoch: 1, CWD: root})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close(); h.ops.Wait() })
+			key := w.Source().Key
+			row, _, err := h.s.index.Observe(ctx, h.source, driver.Metadata{Key: key, CWD: root})
+			require.NoError(t, err)
+			h.logicalID, h.coldMember.Key, h.state.Cwd, h.routeContext = row.ID, key, root, nil
+			span, err := readRouteSpan(ctx, d, key, driver.Span{}, h.routePreparation(key))
+			require.NoError(t, err)
+			h.installRouteHistory(span)
+			h.routes.writer, h.routes.epoch, h.phase = w, 1, proto.PhaseLive
+			h.watchRoute(w)
+			h.publish()
+			initial := h.sessionRead(p, 1).stamp
+			require.That(t, h.routes.tail == "user" && !initial.partial && initial.recorded != nil &&
+				len(initial.recorded.Tools) == 1 && initial.recorded.Tools[0].Name == "find", "initial branch", h.routes.tail, initial.revision, initial.partial)
+			if delayed {
+				_, err = w.Commands(ctx)
+			} else {
+				err = w.Compact(ctx, "")
+			}
+			require.NoError(t, err)
+			started, ended := false, false
+			for h.routes.tail != "compact" {
+				select {
+				case job := <-h.jobs:
+					job()
+				case <-ctx.Done():
+					t.Fatalf("no verified compaction: started=%t ended=%t pending=%d tail=%s", started, ended, h.piRoutePending, h.routes.tail)
+				}
+				if h.snapshot.Meta.Compacting {
+					started = true
+				} else if started && !ended {
+					ended = true
+					if delayed {
+						_, err = w.Commands(ctx)
+						require.NoError(t, err)
+					}
+				}
+				if started && h.routes.tail != "compact" {
+					b := h.sessionRead(p, 1).stamp
+					require.That(t, h.piRoutePending != 0 && b.partial && b.recorded == nil, "stale proof", h.routes.tail, h.piRoutePending, b.partial, b.recorded != nil)
+				}
+			}
+			b := h.sessionRead(p, 1).stamp
+			require.That(t, ended && h.piRoutePending == 0 && !b.partial && b.recorded != nil && len(b.recorded.Tools) == 1 && b.recorded.Tools[0].Name == "read")
+		})
+	}
+}
+
+func pluginLiveFrame(item view.Item) *driver.LiveFrame {
+	item.ID, item.MessageIndex = "live", 1
+	return &driver.LiveFrame{MessageCount: 1, Items: []view.Item{item}}
 }
 
 func TestPluginSessionContextPrivateNames(t *testing.T) {
 	h, read := pluginContextFixture(t)
 	// Names hidden from the declaration list must not reappear as observed
 	// usage or model labels.
-	require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"id":"s","type":"message","message":{"role":"system","toolsAdded":[
-		{"name":"ghp_12345678"},{"name":"sk-123456789"},{"name":"find","description":"Connect to 10.23.45.67:8443"},
-		{"name":"grep","description":"Never logs tokens; v1.2.3 via [::1]:80"},{"name":"ls","description":"Lists entries. Does not print tokens."}]}}]}`)))
+	h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":[{"name":"ghp_12345678"},{"name":"sk-123456789"},{"name":"find","description":"Connect to 10.23.45.67:8443"},{"name":"grep","description":"Never logs tokens; v1.2.3 via [::1]:80"},{"name":"ls","description":"Lists entries. Does not print tokens."}]}}`))
 	h.snapshot.Items = []view.Item{{Role: "tool", ToolName: "ghp_12345678", EstimatedTokens: 1}, {Role: "tool", ToolName: "sk-123456789", EstimatedTokens: 1}, {Role: "tool", ToolName: "ls", EstimatedTokens: 1}}
+	h.routes.stableN = len(h.snapshot.Items)
 	for _, model := range []string{"sk-123456789", "10.23.45.67:8443"} {
 		h.snapshot.Meta.Model.ID = model
 		raw := read(plugin.SnapshotContext, "", nil)
@@ -254,28 +500,35 @@ func TestPluginSessionContextPrivateNames(t *testing.T) {
 
 func TestPluginSessionContextFences(t *testing.T) {
 	h, read := pluginContextFixture(t)
-	// Change only the cached branch, without a new revision, client or epoch.
-	read(plugin.SnapshotContext, "unavailable", func() {
-		require.NoError(t, h.state.LoadEntries([]byte(strings.Replace(contextEntries, `"leafId":"user"`, `"leafId":"side"`, 1))))
-	})
+	// Change only the cached branch, keeping the same writer, key, tail,
+	// revision and epoch. The new branch no longer declares the tool.
+	sibling := pluginBranch(t, h.coldMember.Key, strings.Replace(contextEntries, `"parentId":"system"`, `"parentId":"side"`, 1))
+	require.That(t, sibling.History.Through == h.routes.tail)
+	read(plugin.SnapshotContext, "unavailable", func() { h.routeContext = sibling.RouteContext })
 	var side sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &side))
 	require.That(t, side.Recorded != nil && side.Recorded.Categories["system"] > 0 && len(side.Recorded.Tools) == 0)
 	read(plugin.SnapshotContext, "unavailable", func() { h.state.ID = "other" })
 
-	for _, change := range []string{"file", "anonymous", "gap", "no system"} {
+	for _, change := range []string{"foreign owner", "anonymous", "gap", "no system"} {
 		t.Run(change, func(t *testing.T) {
 			h, read := pluginContextFixture(t)
 			switch change {
-			case "file":
-				h.state.File = "different"
+			case "foreign owner":
+				key := h.coldMember.Key
+				key.Namespace = "other"
+				h.routeContext = pluginBranch(t, key, contextEntries).RouteContext
+				require.That(t, h.routeContext.RecordedContext(key, h.routes.tail) != nil)
 			case "anonymous":
 				h.state.ID, h.snapshot.Meta.NativeID = "", ""
+				read(plugin.SnapshotContext, "unavailable", nil)
+				read(plugin.SnapshotSession, "unavailable", nil)
+				return
 			case "gap":
-				h.piHistoryGap = true
+				h.piRoutePending = 1
 			case "no system":
-				require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"type":"message","id":"u","message":{"role":"user","content":"text"}}]}`)))
-				h.snapshot.Items = h.state.Items
+				h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"type":"message","id":"u","message":{"role":"user","content":"text"}}`))
+				h.publish()
 			}
 			raw := read(plugin.SnapshotContext, "", nil)
 			require.That(t, bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)) && !bytes.Contains(raw, []byte(`"recorded"`)))
@@ -296,7 +549,7 @@ func loadContextLimitTools(t *testing.T, h *handle, clipped bool) []driver.Conte
 	}
 	encoded, err := json.Marshal(defs)
 	require.NoError(t, err)
-	require.NoError(t, h.state.LoadEntries([]byte(`{"entries":[{"id":"s","type":"message","message":{"role":"system","toolsAdded":`+string(encoded)+`}}]}`)))
+	h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":`+string(encoded)+`}}`))
 	return defs
 }
 
@@ -308,12 +561,13 @@ func TestPluginSessionContextSize(t *testing.T) {
 		items = append(items, view.Item{Role: "tool", ToolName: fmt.Sprintf("%s%02d", strings.Repeat("a.", 47), i)})
 	}
 	h.snapshot.Items = append(items, view.Item{Role: "tool", ToolName: "extra"})
+	h.routes.stableN = len(h.snapshot.Items)
 	raw := read(plugin.SnapshotContext, "", nil)
 	require.That(t, len(raw) <= 128<<10, "oversized Lua input", len(raw))
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(raw, &got))
 	require.That(t, got.Partial && len(got.Tools) == 65 && got.Recorded != nil && !got.Recorded.Partial && len(got.Recorded.Tools) == 64)
-	require.That(t, reflect.DeepEqual(got.Recorded, h.state.RecordedContext()))
+	require.That(t, reflect.DeepEqual(got.Recorded, h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail)))
 	require.That(t, strings.HasSuffix(got.Recorded.Tools[0].Description, "…"))
 	for _, d := range got.Recorded.Tools {
 		require.That(t, len(d.Name) == 128 && len(d.Description) == 512)
@@ -330,6 +584,7 @@ func TestPluginOpenContextLimits(t *testing.T) {
 		name := fmt.Sprintf("%s%02d", strings.Repeat("b.", 47), i)
 		h.snapshot.Items = append(h.snapshot.Items, view.Item{Role: "tool", ToolName: name, EstimatedTokens: 12345})
 	}
+	h.routes.stableN = len(h.snapshot.Items)
 	raw := read(plugin.SnapshotContext, "", nil)
 	dir := t.TempDir()
 	script, err := os.ReadFile("../../examples/plugins/context.lua")

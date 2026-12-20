@@ -15,7 +15,7 @@ const piOverlapRequest = `{"type":"extension_ui_request","id":"repeat","method":
 
 func TestPiDialogOverlapWire(t *testing.T) {
 	const changed = `{"type":"extension_ui_request","id":"repeat","method":"confirm","title":"Delete?"}`
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		for _, tc := range []struct {
 			name string
 			more []string
@@ -26,7 +26,7 @@ func TestPiDialogOverlapWire(t *testing.T) {
 			{"identical-third", []string{piOverlapRequest, piOverlapRequest}},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
-				p := parityFixture(t, "Dialogs", index)
+				p := piScenarioFixture(t, "Dialogs", index)
 				p.hold()
 				p.emit(piOverlapRequest)
 				first := p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
@@ -63,27 +63,26 @@ func TestPiDialogOverlapWire(t *testing.T) {
 		}
 		t.Run(path+"/scope-and-settlement", func(t *testing.T) {
 			const other = `{"type":"extension_ui_request","id":"other","method":"confirm","title":"Other?"}`
-			p := parityFixture(t, "Dialogs", index)
+			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			p.emit(piOverlapRequest)
 			first := p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
-			// Direct must preserve a concurrent unrelated grant. The controller
-			// already invalidates all pending grants on the initial binding error.
+			// Exercise both orderings: the unrelated grant may already be pending.
 			var otherID string
-			if path == "direct" {
+			if index == 0 {
 				p.emit(other)
 				both := p.check("both", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 2 })
 				otherID = both.Meta.Dialogs[1].ID
 			}
 			p.emit(changed)
-			if path == "controller" {
+			if index == 1 {
 				p.check("withdrawn", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
 				p.emit(other)
 			}
 			unrelated := p.check("other only", func(s proto.Snapshot) bool {
 				return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].Title == "Other?"
 			}).Meta.Dialogs[0]
-			if path == "direct" {
+			if index == 0 {
 				require.That(t, unrelated.ID == otherID, "unrelated occurrence replaced")
 			}
 			p.emit(piOverlapRequest, `{"type":"fixture_marker","name":"still fenced"}`)
@@ -107,9 +106,9 @@ func TestPiDialogOverlapWire(t *testing.T) {
 }
 
 func TestPiDialogRevokedReuseWire(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path+"/rejected-abort", func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", index)
+			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			p.emit(piOverlapRequest)
 			first := p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
@@ -122,7 +121,7 @@ func TestPiDialogRevokedReuseWire(t *testing.T) {
 	}
 	t.Run("controller/interleaved", func(t *testing.T) {
 		const other = `{"type":"extension_ui_request","id":"other","method":"confirm","title":"Other?"}`
-		p := parityFixture(t, "Dialogs", 1)
+		p := piScenarioFixture(t, "Dialogs", 1)
 		p.hold()
 		p.emit(piOverlapRequest, other)
 		both := p.check("both", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 2 }).Meta.Dialogs
@@ -133,7 +132,7 @@ func TestPiDialogRevokedReuseWire(t *testing.T) {
 	})
 }
 
-func checkRevokedPiReuse(t *testing.T, p *parityRun, first proto.Dialog, request string) {
+func checkRevokedPiReuse(t *testing.T, p *piScenarioRun, first proto.Dialog, request string) {
 	t.Helper()
 	p.emit(request, `{"type":"fixture_marker","name":"after revocation"}`)
 	left := p.check("after revocation", func(s proto.Snapshot) bool { return s.Meta.Name == "after revocation" }).Meta.Dialogs
@@ -151,9 +150,9 @@ func checkRevokedPiReuse(t *testing.T, p *parityRun, first proto.Dialog, request
 }
 
 func TestPiDialogOverlapIdleWire(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", index)
+			p := piScenarioFixture(t, "Dialogs", index)
 			p.turn("before", "before overlap")
 			p.emit(piOverlapRequest)
 			p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
@@ -172,9 +171,9 @@ func TestPiDialogOverlapIdleWire(t *testing.T) {
 }
 
 func TestPiDialogSequentialReuseWire(t *testing.T) {
-	for index, path := range []string{"direct", "controller"} {
+	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := parityFixture(t, "Dialogs", index)
+			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			ask := func(label string) proto.Dialog {
 				p.emit(piOverlapRequest)

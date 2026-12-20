@@ -3,7 +3,9 @@
 package pi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,7 +110,10 @@ for line in sys.stdin:
 	b := f.resume(t, ctx)
 	defer b.Close()
 	initial := b.(*liveBinding).InitialState()
-	require.That(t, initial.Model.BaseURL == "" && (initial.Stats == nil) == (mode == "unanswered"), initial)
+	require.That(t, initial.Model != nil && initial.Model.ID == "m" && (initial.Stats == nil) == (mode == "unanswered"), initial)
+	encoded, encodeErr := json.Marshal(initial.Model)
+	require.NoError(t, encodeErr)
+	require.That(t, !bytes.Contains(encoded, []byte("baseUrl")) && !bytes.Contains(encoded, []byte("private")), "private model endpoint exposed")
 	if mode == "startup" {
 		e := nextEvent(t, ctx, b)
 		require.That(t, e.Kind == driver.IdentityReady && e.Text == "native", e)

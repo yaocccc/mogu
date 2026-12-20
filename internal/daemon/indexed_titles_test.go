@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,35 +28,57 @@ func waitIndexedTitle[T any](t *testing.T, ch <-chan T, timeout time.Duration, f
 	}
 }
 
-type titleProbeCounter struct {
-	driver.Driver
-	root  string
-	calls int
+// Observe both sides of alias reconciliation without wrapping the authoritative
+// driver: ProbeMetadata checks the daemon context, and MatchesFile reads Sys
+// from the handle's selected inode. Notifications need only the Done channel.
+type titleProbeContext struct {
+	context.Context
+	calls atomic.Int32
 }
 
-func (d *titleProbeCounter) DiscoveryNamespace() string {
-	d.calls++
-	return d.root
+func (c *titleProbeContext) Err() error {
+	c.calls.Add(1)
+	return c.Context.Err()
 }
-func (d *titleProbeCounter) ProbeMetadata(context.Context, driver.NativeKey) error {
-	return driver.ErrNotFound
+
+type titleProbeCounter struct {
+	os.FileInfo
+	calls atomic.Int32
+}
+
+func (st *titleProbeCounter) Sys() any {
+	st.calls.Add(1)
+	return st.FileInfo.Sys()
 }
 
 func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
+	s := &Server{}
+	h := newHandle(s, "", "")
+	bindChildHistory(t, h)
+	openChildWriter(t, h, h.coldMember.Key)
+	s.handles = map[string]*handle{h.id: h}
+	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase})
+	require.That(t, len(s.live) == 1)
+
 	synctest.Test(t, func(t *testing.T) {
-		d := &titleProbeCounter{}
-		reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: d, Health: driver.Ready})
-		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+		probe := &titleProbeContext{Context: ctx}
+		selected := &titleProbeCounter{FileInfo: h.selected}
+		s.ctx, h.selected = probe, selected
+		_, store, ok := s.primaryPiInstance()
+		require.That(t, ok)
+		require.NoError(t, store.ProbeMetadata(s.ctx, h.coldMember.Key))
+		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
+		require.That(t, h.matchesPiFile(h.coldMember.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}
-		s := &Server{ctx: ctx, backends: reg, peers: map[*peer]bool{a: true, b: true},
-			handles: map[string]*handle{"active": {file: "test.jsonl"}}, live: []proto.SessionInfo{{Session: "active"}}}
+		s.peers = map[*peer]bool{a: true, b: true}
 		s.titles.changed = make(chan struct{}, 1)
 		go s.notifyIndexedTitles()
 		s.titles.changed <- struct{}{}
-		checkBoth := func() {
+		checkBoth := func(source string) {
 			t.Helper()
 			for _, p := range []*peer{a, b} {
 				msg := waitIndexedTitle(t, p.out, time.Second, "missing index notification")
@@ -62,12 +86,14 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 				require.NoError(t, json.Unmarshal(msg.data, &f))
 				require.That(t, f.Event == proto.EventSessionsChanged && len(p.out) == 0, "expected one index notification per peer")
 			}
+			synctest.Wait()
+			require.That(t, len(a.out) == 0 && len(b.out) == 0, source, "duplicate index notification")
+			require.That(t, probe.calls.Load() == 0 && selected.calls.Load() == 0, source, "probed a live alias", probe.calls.Load(), selected.calls.Load())
 		}
-		checkBoth()
-		require.That(t, d.calls == 0, "title-only refresh inspected live handles", d.calls)
+		checkBoth("title-only refresh")
+		// The removed direct-file reconciler explicitly excluded controllers.
 		s.discoveryChanged()
-		checkBoth()
-		require.That(t, d.calls == 1, "native discovery must still reconcile")
+		checkBoth("native discovery")
 	})
 }
 

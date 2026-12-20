@@ -881,7 +881,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 			}
 		}
 		switch {
-		case routed, h.usesController() && (call.Method == proto.MethodSessionCompact || call.Method == proto.MethodSessionCommands || call.Method == proto.MethodSessionDequeue):
+		case routed, call.Method == proto.MethodSessionCompact, call.Method == proto.MethodSessionCommands, call.Method == proto.MethodSessionDequeue:
 			h.routeRequest(p, call)
 		case call.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.

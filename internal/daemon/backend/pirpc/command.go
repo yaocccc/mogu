@@ -1,6 +1,5 @@
-// Package pirpc encodes native Pi commands for the direct and controller
-// writers. It owns the native wire shapes, not admission, writer ownership or
-// asynchronous reply ordering; those belong to the session actor.
+// Package pirpc owns native Pi wire shapes, not admission, writer ownership
+// or asynchronous reply ordering.
 package pirpc
 
 import (
@@ -29,9 +28,6 @@ func (c Command) Write(ctx context.Context, client *rpc.Client, written chan<- s
 func (c Command) WriteNotified(ctx context.Context, client *rpc.Client, notify func()) (json.RawMessage, string, error) {
 	return client.CallNotified(ctx, c.payload, notify)
 }
-
-func (c Command) IsAbort() bool  { return c.payload["type"] == "abort" }
-func (c Command) IsRename() bool { return c.payload["type"] == "set_session_name" }
 
 // Prompt leaves streamingBehavior unset for next, so a racing run cannot
 // silently convert the prompt to steering.

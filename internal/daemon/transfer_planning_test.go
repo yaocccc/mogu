@@ -7,7 +7,7 @@ import (
 )
 
 func TestHandoffStatusWhileIdle(t *testing.T) {
-	h := &handle{logicalID: "l"}
+	h := &handle{logicalID: "l", availability: "available"}
 	h.routes.deliveryChecked = true
 	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, cwdOK: true}
 	h.routes.paused = true
@@ -25,6 +25,11 @@ func TestHandoffStatusWhileIdle(t *testing.T) {
 	if sw, _ := h.routePresentation(); sw != "waiting" {
 		t.Fatal("waiting queue", sw)
 	}
+	h.availability = "missing"
+	if sw, intents := h.routePresentation(); sw != "blocked" || len(intents) != 0 {
+		t.Fatal("missing owner", sw, intents)
+	}
+	h.availability = "available"
 	h.routes.deliveryBlocked = true
 	if sw, _ := h.routePresentation(); sw != "blocked" {
 		t.Fatal("lost actual block", sw)
