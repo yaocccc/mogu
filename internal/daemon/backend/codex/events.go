@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -40,7 +41,8 @@ type notification struct {
 		Type, ID, Text, Command, Status, Tool, Server string
 		Delivery, Phase                               string
 		AggregatedOutput                              *string
-		Content                                       json.RawMessage
+		Content, Arguments                            json.RawMessage
+		EnvironmentID                                 *string
 		Changes                                       []fileChange
 	}
 	Status             struct{ Type string }
@@ -89,7 +91,12 @@ func (b *binding) enqueue(e driver.Event, delta bool) bool {
 
 func (b *binding) pump() {
 	defer close(b.events)
+	questions := questionnaire.Pump{Emit: b.publish}
 	defer func() {
+		if b.mcp.revoke != nil {
+			b.mcp.revoke()
+			questions.Withdraw()
+		}
 		b.mu.Lock()
 		b.unknown = true
 		// Only the pump knows when the last queued terminal has been read.
@@ -118,7 +125,31 @@ func (b *binding) pump() {
 			}
 		}
 	}()
+	var exited <-chan struct{}
+	if b.mcp.revoke != nil {
+		exited = b.c.Done()
+	}
+	var pending *questionnaire.Command
+	var through uint64
 	for {
+		// Like native approvals, a questionnaire must not accept an answer
+		// ahead of an already received item/turn completion or withdrawal.
+		if pending != nil && b.processed >= through {
+			b.mu.Lock()
+			turn := b.active
+			live := turn != "" && !b.closed && !b.unknown && turn != b.mcp.stopped && b.c.Err() == nil
+			b.mu.Unlock()
+			if !live || pending.StartCancelled() {
+				pending.Reject()
+			} else if !questions.Handle(*pending, turn) {
+				return
+			}
+			pending = nil
+		}
+		inbox := b.mcp.inbox
+		if pending != nil {
+			inbox = nil
+		}
 		var out chan driver.Event
 		var first driver.Event
 		if len(b.outbox) > 0 {
@@ -129,11 +160,22 @@ func (b *binding) pump() {
 		// for a single frame to withdraw multiple dialogs before publishing.
 		in, title := b.c.Events(), b.savedTitle
 		if len(b.outbox)+len(b.events) >= maxOutbox/2 {
-			in, title = nil, nil
+			in, title, inbox = nil, nil, nil
 		}
 		select {
 		case <-b.done:
 			return
+		case <-exited:
+			// A stalled actor can delay delivery of the native tail. The
+			// credential must not survive until that backlog is drained.
+			b.mcp.revoke()
+			exited = nil
+		case <-questions.Cancelled():
+			if !questions.Withdraw() {
+				return
+			}
+		case cmd := <-inbox:
+			pending, through = &cmd, b.c.Received()
 		case out <- first:
 			b.outbox[0] = driver.Event{}
 			b.outbox = b.outbox[1:]
@@ -313,6 +355,18 @@ func (b *binding) event(ev rpc.Event) bool {
 				return false
 			}
 		}
+		if p.Item.Type == "mcpToolCall" && b.mcp.server != "" {
+			b.mu.Lock()
+			if !started {
+				b.mcp.end(id)
+			} else if p.Item.Server == b.mcp.server && p.Item.Tool == "ask_question" && p.Item.EnvironmentID == nil &&
+				p.Item.Status == "inProgress" && b.mcp.stopped != turn && len(b.mcp.calls) < 32 {
+				if qs := decodeMCPQuestions(p.Item.Arguments); qs != nil {
+					b.mcp.calls[id] = &mcpCall{questions: qs}
+				}
+			}
+			b.mu.Unlock()
+		}
 		prior.kind = p.Item.Type
 		prior.done = !started
 		b.items[cursor] = prior // remember even non-displayable and completed IDs
@@ -450,6 +504,7 @@ func (b *binding) event(ev rpc.Event) bool {
 			return false
 		}
 		b.mu.Lock()
+		b.mcp.stop(turn)
 		b.ended, b.active = turn, ""
 		b.signal()
 		b.mu.Unlock()
