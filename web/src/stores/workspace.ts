@@ -1,4 +1,5 @@
 import { computed, reactive, shallowReactive, shallowRef, watch } from 'vue'
+import { baseName, oneLine } from '@/lib/format'
 import { once } from '@/lib/once'
 import type { Project, ProjectRef } from '@/protocol/types'
 import { daemon, initialLive } from './daemon'
@@ -33,6 +34,12 @@ export function pinWorkspace(url: string) {
 
 export function workspaceNow() {
   return Date.now() + browsing.value.skew
+}
+
+/** The saved project of a directory, else the directory's own name. */
+export function projectName(cwd: string, projects = daemon.projects): string {
+  const trimDir = (path: string) => path.replace(/\/+$/, '')
+  return oneLine(projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name) || oneLine(baseName(cwd))
 }
 
 export function chatCwd(): string {

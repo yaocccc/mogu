@@ -59,6 +59,8 @@ async function headerFits(page, width) {
   }
   const name = await box(trigger.getByTestId('tab-title'))
   const arrow = await box(trigger.locator('svg'))
+  const project = await box(trigger.getByTestId('header-project'))
+  assert.ok(project.width > 20 && project.x >= name.x + name.width - 1 && project.x + project.width <= arrow.x + 1)
   assert.ok(name.x >= toggle.x + toggle.width && name.x + name.width <= arrow.x + 1)
   assert.equal(await page.getByTestId('header-new-session').count(), 0)
   assert.equal(await page.getByTestId('header-cwd').count(), 0)
@@ -92,8 +94,11 @@ async function closeDrawer(page) {
 test('phone header: title menu, new session keeps the draft, touch-sized drawer', async () => {
   const shots = []
   const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
-  await project(page)
+  await project(page, 'Orchid')
   await page.getByTestId('home').waitFor()
+  const label = page.getByTestId('header-project')
+  assert.equal(await label.isVisible(), true)
+  assert.equal(await label.innerText(), 'Orchid')
 
   await headerFits(page, 390)
   await more(page)
@@ -118,6 +123,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   await startNew(page)
   await page.getByTestId('home').waitFor({ timeout: 5000 })
   assert.equal(await page.getByTestId('tab-title').innerText(), 'New session')
+  assert.equal(await label.innerText(), 'Orchid')
   await input(page).fill('PHONE_DRAFT')
 
   // Back to the session from the drawer, and to the draft again from the header.
