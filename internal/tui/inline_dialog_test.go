@@ -99,6 +99,7 @@ func TestInputWithSuggestions(t *testing.T) {
 				press(t, m, key(tea.KeyDown))
 			} else {
 				typeText(t, m, value)
+				mustNotContain(t, m, "No matches", "无匹配项")
 			}
 			press(t, m, key(tea.KeyEnter))
 			var reply proto.DialogResponse

@@ -129,13 +129,13 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			p = newPopup(kindInput, title)
 			p.edit.Area.Placeholder = line(d.Placeholder)
 			if len(d.Options) > 0 {
-				p.kind = kindList
 				p.edit.Area.Placeholder = cmp.Or(p.edit.Area.Placeholder, m.tr("Or type your answer", "或输入你的回答"))
 				p.choose = func(m *Model, o option) tea.Cmd { return m.answerValue(session, d.ID, o.value) }
 				// Never silently complete a typed answer to a matching label.
 				p.change = func(_ *Model, p *popup) tea.Cmd {
-					p.options = nil
+					p.kind, p.options = kindInput, nil
 					if p.edit.Value() == "" {
+						p.kind = kindList
 						for _, o := range d.Options {
 							p.options = append(p.options, option{label: o, value: o})
 						}
