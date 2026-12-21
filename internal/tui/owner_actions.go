@@ -48,9 +48,10 @@ type ownerState struct {
 // The daemon fences session.commands against the requested owner and publishes
 // the replacement binding before replying.
 type commandWake struct {
-	scope              ownerScope
-	name, draft, route string
-	follow             bool
+	scope       ownerScope
+	name, route string
+	revision    uint64
+	follow      bool
 }
 
 func (w *commandWake) accepts(scope ownerScope, commands bool) bool {
@@ -62,7 +63,8 @@ func (w *commandWake) accepts(scope ownerScope, commands bool) bool {
 	epoch := w.scope.target.BindingEpoch
 	switch target.Phase {
 	case proto.PhaseCold:
-		return target.BindingEpoch == epoch && commands
+		// Writers without a primary file alias remain cold while opening.
+		return target.BindingEpoch == epoch && commands || target.BindingEpoch == epoch+1 && !commands
 	case proto.PhaseStarting:
 		// Opening temporarily withdraws discovery and publishes the new epoch.
 		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
@@ -80,17 +82,15 @@ func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
 	if !t.writableOwner() || s.Phase != proto.PhaseCold || !s.Actions.Commands || m.conn == nil {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
-	w := &commandWake{t.owner.scope, name, t.editor.Value(), s.SelectedRoute, follow}
+	w := &commandWake{t.owner.scope, name, s.SelectedRoute, t.editor.Revision(), follow}
 	t.owner.wake = w
 	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id, wake: w},
 		proto.SessionRef{Session: t.session, Target: t.actionTarget()})
 }
 
 func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
-	s := t.meta()
-	r, known := routeByID(m.routeRows(t), s.SelectedRoute)
-	if t != m.cur || !t.hasNativeCommand(w.name) || t.editor.Value() != w.draft ||
-		s.SelectedRoute != w.route || known && r.BackendID != s.Source || !known && s.SelectedRoute != s.ActiveRoute {
+	if t != m.cur || !t.hasNativeCommand(w.name) || t.editor.Revision() != w.revision ||
+		t.meta().SelectedRoute != w.route {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
 	return m.send(w.follow)

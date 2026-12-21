@@ -56,7 +56,7 @@ func TestOwnerCommandsTransition(t *testing.T) {
 }
 
 func TestColdCommandRevalidation(t *testing.T) {
-	for _, outcome := range []string{"present", "gone", "edited", "error", "revoked"} {
+	for _, outcome := range []string{"present", "gone", "edited", "restored", "error", "revoked", "cold-epoch", "other-route"} {
 		t.Run(outcome, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
 			x.localRoute = ""
@@ -68,6 +68,10 @@ func TestColdCommandRevalidation(t *testing.T) {
 			})
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Phase = proto.PhaseCold })
+			if outcome == "other-route" {
+				x.localRoute = "B"
+				m.previews[x.cwd].Routes = append(m.previews[x.cwd].Routes, proto.ModelRoute{RouteID: "B", BackendID: "other", Available: true})
+			}
 			draft := "/owner-only private arguments"
 			typeText(t, m, draft)
 			noQueuedRequest(t, d)
@@ -84,19 +88,33 @@ func TestColdCommandRevalidation(t *testing.T) {
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
 			require.That(t, x.editor.Value() == draft)
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
-				s.Phase, s.Actions.Commands = proto.PhaseStarting, false
+				if outcome == "cold-epoch" {
+					s.BindingEpoch++
+					s.Actions.Commands = false
+				} else {
+					s.Phase, s.Actions.Commands = proto.PhaseStarting, false
+				}
 			})
-			if outcome == "edited" {
+			if outcome == "edited" || outcome == "restored" {
 				typeText(t, m, "!")
-				draft += "!"
+				if outcome == "restored" {
+					press(t, m, key(tea.KeyBackspace))
+				} else {
+					draft += "!"
+				}
 			}
 			s := &x.snapshot.Meta
-			s.BindingEpoch++
+			if outcome != "cold-epoch" {
+				s.BindingEpoch++
+			}
 			s.Phase, s.Actions.Commands = proto.PhaseLive, outcome != "revoked"
 			drain(t, m, m.snapshotChanged(x, true))
 			noQueuedRequest(t, d)
 			drain(t, m, nextToolReply(t, m))
-			if outcome == "present" {
+			if outcome == "other-route" {
+				press(t, m, key(tea.KeyEnter))
+			}
+			if outcome == "present" || outcome == "cold-epoch" {
 				f := req(t, d)
 				p, err := decode[proto.SubmitParams](f.Params)
 				require.That(t, err == nil && f.Method == proto.MethodSessionSubmit && p.Session == x.session && p.Text == draft && p.RouteID == "A", f)
