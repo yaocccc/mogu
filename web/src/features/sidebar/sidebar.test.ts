@@ -1229,6 +1229,29 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it.each([0, 100, 151])('handles a history hint %i ms after scheduling a sidebar attach', async (delay) => {
+    vi.useFakeTimers()
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
+    const { connection } = await import('@/stores/connection')
+    const w = await mountSidebar()
+    const page = { total: 1, sessions: [sum('/p/a')] }
+    await env.reply(Methods.SessionsList, page)
+    const requests = () => env.sock().sent.filter(f => f.method === Methods.SessionsList).length
+    const initial = requests()
+    connection.generation++
+    if (delay) await vi.advanceTimersByTimeAsync(delay)
+    env.daemonStore.daemon.historyVersion++
+    await vi.advanceTimersByTimeAsync(Math.max(150 - delay, 0))
+    expect(requests() - initial).toBe(1)
+    // Hold the reply beyond the hint debounce. Only a post-send hint needs another request.
+    await vi.advanceTimersByTimeAsync(200)
+    expect(requests() - initial).toBe(1)
+    await env.reply(Methods.SessionsList, page)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(requests() - initial).toBe(delay < 150 ? 1 : 2)
+    w.unmount()
+  })
+
   it('keeps expanded pages across chat switches and rejects replies from the previous connection', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
