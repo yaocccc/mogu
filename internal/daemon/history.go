@@ -55,12 +55,12 @@ func pageBudget(n int) int {
 	return max(minHistoryBytes, min(n, maxHistoryBytes))
 }
 
-func (h *handle) itemSize(index int) int {
-	if n, ok := h.itemSizes[index]; ok {
+func (s *sessionProjection) itemSize(index int) int {
+	if n, ok := s.itemSizes[index]; ok {
 		return n
 	}
-	n := len(marshal(h.snapshot.Items[index]))
-	maputil.Put(&h.itemSizes, index, n)
+	n := len(marshal(s.snapshot.Items[index]))
+	maputil.Put(&s.itemSizes, index, n)
 	return n
 }
 
@@ -77,25 +77,25 @@ func addedStringBytes(field, current, delta string) int {
 	return growth
 }
 
-func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
-	if len(h.itemSizes) == 0 {
+func (s *sessionProjection) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
+	if len(s.itemSizes) == 0 {
 		return
 	}
 	if a := p.Items; a != nil {
 		// For sparse window caches, invalidate only the cached indices.
-		if oldLen-a.Start < len(h.itemSizes) {
+		if oldLen-a.Start < len(s.itemSizes) {
 			for i := a.Start; i < oldLen; i++ {
-				delete(h.itemSizes, i)
+				delete(s.itemSizes, i)
 			}
 		} else {
-			maps.DeleteFunc(h.itemSizes, func(i, _ int) bool { return i >= a.Start })
+			maps.DeleteFunc(s.itemSizes, func(i, _ int) bool { return i >= a.Start })
 		}
 	}
 	for _, d := range p.Deltas {
-		if n, ok := h.itemSizes[d.Index]; ok {
+		if n, ok := s.itemSizes[d.Index]; ok {
 			item := &next[d.Index]
 			growth := addedStringBytes("text", item.Text, d.Text) + addedStringBytes("thinking", item.Thinking, d.Thinking)
-			h.itemSizes[d.Index] = n + growth
+			s.itemSizes[d.Index] = n + growth
 		}
 	}
 }

@@ -13,18 +13,17 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		h.routeNotWritten(j, reason)
 		return
 	}
-	if !h.reserveRouteQueue(j) {
+	if !r.queue.reserve(j) {
 		h.routeNotWritten(j, reason) // a known not-written reason clients restore
 		return
 	}
 	if j.op.State == "registered" && h.advance(j, "queued", "", "") != nil {
-		// Hold the reservation through a delayed readback. endRoutes also
-		// releases it if the daemon stops before the read can complete.
-		r.queueBytes += j.bytes
+		// Keep the reservation until readback or shutdown.
 		h.readFailedTransition(j, readRequeue, reason)
 		return
 	}
-	h.restoreQueueHead(j)
+	r.sending = nil
+	r.queue.restoreReserved(j)
 	// The timer is only a wakeup. A head can run early or be replaced;
 	// another input's timer does not give this one retry eligibility.
 	if r.preflightRetry == nil {

@@ -33,7 +33,8 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		{ID: "c", Role: "toolResult", ToolName: "worker", Arguments: json.RawMessage(`{"tasks":[{"name":"hidden task"}]}`), Details: marshal(large), HasResult: true},
 		{ID: "answer", Role: "assistant", Text: "answer"},
 	}
-	h := handle{s: &Server{}, snapshot: proto.Snapshot{Revision: 10, Items: items}, subs: map[*peer]*transcriptWindow{}}
+	h := handle{s: &Server{}, subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 10, Items: items}
 	p := &peer{ctx: context.Background(), out: make(chan outgoing, 1)}
 	var snap proto.Snapshot
 	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, map[string]any{"maxBytes": 2048, "lazyToolDetails": true, "unknownOption": true}, &snap)
@@ -100,7 +101,8 @@ func TestLazyToolSummaryMinimumBudget(t *testing.T) {
 
 func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 	tool := view.Item{ID: "tool", Role: "tool", ToolName: "bash", Running: true, Arguments: json.RawMessage(`{"command":"ls"}`), Text: "work"}
-	h := handle{s: &Server{}, snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{tool}}, subs: map[*peer]*transcriptWindow{}}
+	h := handle{s: &Server{}, subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{tool}}
 	meta := proto.SessionMeta{Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 3}}}
 	clients := map[*peer]*proto.Snapshot{}
 	requests := map[*peer]proto.SessionRef{}

@@ -26,7 +26,7 @@ func startIdleWriter(t *testing.T, s *Server, hold bool) (*handle, *reviewIdleDr
 
 func checkIdleWriter(t *testing.T, h *handle, want proto.Phase, probing bool) {
 	t.Helper()
-	match, ok := askActor(t.Context(), h, func() bool { return h.phase == want && h.checking == probing })
+	match, ok := askActor(t.Context(), h, func() bool { return h.phase == want && h.routes.idle.checking == probing })
 	require.That(t, ok && match, "expected phase", want, "probing", probing)
 }
 

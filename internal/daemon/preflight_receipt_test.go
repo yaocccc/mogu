@@ -78,9 +78,9 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			r.sending = head
 			h.checkBoundNext(head, w)
 			nextCodexPost(t, h)() // busy: reserve and queue for retry
-			require.That(t, len(r.queue) == 1 && r.queue[0] == head && head.op.State == "queued", head.op)
+			require.That(t, r.queue.len() == 1 && r.queue.head() == head && head.op.State == "queued", head.op)
 			h.clearPreflightRetry()
-			r.sending = h.popRoute(0)
+			r.sending = r.queue.pop()
 			h.checkBoundNext(head, w)
 			later := input("later")
 			require.NoError(t, h.registerInput(ctx, later, []byte("later")))
@@ -104,9 +104,9 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			h.retryPreflight()
 			h.pumpRoute()
 			require.That(t, r.writer == nil && r.paused && r.sending == nil && d.Counts().NativeSends == 0, h.phase, d.Counts())
-			require.That(t, len(r.queue) == 2 && r.queue[0] == head && r.queue[1] == later, head.op, later.op)
-			require.That(t, r.queueBytes == head.bytes+later.bytes && h.s.queueMemory.Load() == r.queueBytes, r.queueBytes)
-			for _, j := range r.queue {
+			require.That(t, r.queue.len() == 2 && r.queue.head() == head && r.queue.waiting[1] == later, head.op, later.op)
+			require.That(t, r.queue.bytes == head.bytes+later.bytes && h.s.queueMemory.Load() == r.queue.bytes, r.queue.bytes)
+			for _, j := range r.queue.waiting {
 				op, err := index.Operation(ctx, j.op.ID)
 				require.NoError(t, err)
 				require.That(t, op == j.op && op.State == "queued" && op.Reason == "" && op.Receipt == "", op)

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,8 +58,6 @@ func (h *handle) meta() proto.SessionMeta {
 	routeBusy = routeBusy || h.observingRun()
 	status := proto.StatusIdle
 	switch {
-	case len(h.dialogs) > 0:
-		status = proto.StatusWaiting
 	case routeBusy:
 		status = proto.StatusWorking
 	case h.phase == proto.PhaseFailed:
@@ -68,7 +65,7 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	sw, intents := h.routePresentation()
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
-		PendingOperations: h.routes.pending, QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused,
+		PendingOperations: h.routes.pending, QueuedPreviews: h.routes.queue.previews(h.snapshot.Meta.QueuedPreviews), QueuePaused: h.routes.paused,
 		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
@@ -78,9 +75,9 @@ func (h *handle) meta() proto.SessionMeta {
 		Busy: routeBusy, Compacting: turnCompact,
 		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking,
 		Working: h.working.View(), MessageCount: s.MessageCount,
-		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
 		Git: h.git, // replaced on change, never mutated
 	}
+	h.interaction.project(&m)
 	h.routes.live.project(&m)
 	if stopped && p.stopQueue != nil {
 		// A post-settlement stats refresh may omit retained steering.
@@ -115,40 +112,30 @@ func sameNonText(a, b *view.Item) bool {
 		(a.Compaction == b.Compaction || a.Compaction != nil && b.Compaction != nil && *a.Compaction == *b.Compaction)
 }
 
-// A retained snapshot pins this version until the next copy-on-write.
-func (h *handle) captureSnapshot() proto.Snapshot {
-	h.snapshotShared = true
-	return h.snapshot
+// sessionProjection is owned by the session actor.
+type sessionProjection struct {
+	snapshot       proto.Snapshot
+	snapshotShared bool
+	itemSizes      map[int]int // encoded sizes measured for window subscribers
 }
 
-func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
+// A retained snapshot pins this version until the next copy-on-write.
+func (s *sessionProjection) captureSnapshot() proto.Snapshot {
+	s.snapshotShared = true
+	return s.snapshot
+}
 
 // A stream update can identify an unchanged prefix of the previous state.
 // Check its identity against the last publication before skipping those items.
-func (h *handle) publishAfter(change session.ItemChange) {
-	// Don't count a visibly busy writer while its actor is still handling
-	// the request (for example resolving a newly dispatched route).
-	if h.idleWake != nil && !h.neutralIdleCandidate() {
-		h.endIdle()
-	}
-	busy := h.busy()
-	wasBusy := h.routes.wasBusy
-	h.routes.wasBusy = busy
-	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && len(h.routes.queue) > 0 {
-		if h.routes.writer != nil && h.routes.settle == nil {
-			h.beginRouteSettlement(h.routes.writer, "", true)
-		}
-	}
-	refresh := h.refreshToolProjection()
-	old := &h.snapshot
-	m := h.meta()
-	p := proto.Patch{Session: h.id, Revision: old.Revision + 1}
+func (s *sessionProjection) advance(m proto.SessionMeta, items []view.Item, change session.ItemChange, refresh bool) (proto.Patch, bool) {
+	old := &s.snapshot
+	p := proto.Patch{Session: m.Session, Revision: old.Revision + 1}
 	if !reflect.DeepEqual(&old.Meta, &m) {
 		p.Meta = &m
 	}
-	next := nonNilJSONSlice(h.state.Items)
+	next := nonNilJSONSlice(items)
 	if len(next) == 0 || len(old.Items) == 0 || &old.Items[0] != &next[0] {
-		h.snapshotShared = false
+		s.snapshotShared = false
 	}
 	if change.Previous != nil {
 		diffItem(&p, len(change.Unchanged), change.Previous, next)
@@ -159,16 +146,12 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		diffItems(&p, old.Items, next, change.Unchanged)
 	}
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil && !refresh {
-		h.snapshot.Items = next
-		return
+		s.snapshot.Items = next
+		return proto.Patch{}, false
 	}
-	h.advanceItemSizes(p, len(old.Items), next)
-	infoChanged := old.Meta.SessionInfo != m.SessionInfo
-	h.snapshot = proto.Snapshot{Revision: p.Revision, Meta: m, Items: next}
-	if infoChanged {
-		h.s.update(h, m.SessionInfo)
-	}
-	h.emitProjectedPatch(p, refresh)
+	s.advanceItemSizes(p, len(old.Items), next)
+	s.snapshot = proto.Snapshot{Revision: p.Revision, Meta: m, Items: next}
+	return p, true
 }
 
 // Both projections are immutable. Emit append-only deltas up to the

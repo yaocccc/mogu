@@ -248,7 +248,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 			if err != nil {
 				return err
 			}
-			h.routes.paused = len(h.routes.queue) > 0
+			h.routes.paused = h.routes.queue.len() > 0
 			h.notifyOperation(ack)
 			if ack.Kind == "submit" && h.creation != nil && h.phase == proto.PhaseCold {
 				h.finishPrivateDraft()

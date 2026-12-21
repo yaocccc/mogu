@@ -23,10 +23,15 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 		h.phase = proto.PhaseStarting
 		h.publish()
 	}
-	h.routes.epoch++
+	epoch, ok := h.routes.reserveResume(m.Instance)
+	if !ok {
+		h.phase = previous
+		then(driver.ErrBusy)
+		return
+	}
 	id, version, selected := h.logicalID, h.routes.version, h.routes.selected
 	req := driver.OpenRequest{
-		CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key,
+		CWD: h.state.Cwd, Epoch: epoch, Resume: &m.Key,
 		NewToolUsage: h.s.plugins.newToolUsage(m.Key.Kind),
 		IssueMCP:     h.s.mcp.issue,
 	}
@@ -44,10 +49,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 			if e != nil && h.phase == proto.PhaseStarting {
 				h.phase = previous
 			}
-			if w != nil {
-				h.routes.writer = w
-				h.routes.writerInstance = m.Instance
-			}
+			h.routes.attachWriter(w)
 			if e == nil {
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
@@ -128,7 +130,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				break
 			}
 			if !h.post(func() {
-				if h.routes.writer != w || h.routes.releasing(w) || ev.Source != w.Source() || ev.Source.Epoch != h.routes.epoch {
+				if !h.routes.acceptsEvent(w, ev.Source) {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
@@ -145,13 +147,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					return
 				}
-				// Presentation and delayed proof of the displayed leaf still
-				// project normally, but neither invalidates foreground idle.
-				panelOnly := ev.Kind == driver.StateUpdated && ev.Live == nil && ev.State != nil &&
-					ev.State.Panel != nil && *ev.State == (driver.StateUpdate{Panel: ev.State.Panel})
-				sameLeaf := ev.Kind == driver.HistoryStable && policy.DelayedHistoryStable && ev.ItemID != "" && ev.ItemID == h.routes.tail
-				if !panelOnly && !sameLeaf {
-					h.routes.activity++
+				if h.routes.recordActivity(ev, h.routes.tail) {
 					h.endIdle()
 				}
 				if st := ev.State; ev.Kind == driver.StateUpdated && st != nil && st.Model == nil && st.Thinking != nil {
@@ -242,13 +238,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 			}
 		}
 		h.post(func() {
-			if h.routes.writer == w && !h.routes.releasing(w) && w.Source().Epoch == h.routes.epoch {
+			if h.routes.acceptsEvent(w, w.Source()) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				_ = h.interruptRouteOperations()
 				h.routes.paused = true
 				if policy.EOF == driver.FencedReleaseOnEOF {
-					h.routes.activity++ // invalidate any outstanding idle probe
 					h.releaseRouteWriter(false, true, nil)
 					return
 				}
@@ -274,9 +269,8 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 	r := &h.routes
 	var release bindingClose
 	var ok bool
-	if r.writer == w && w.Source().Epoch == r.epoch && h.phase == proto.PhaseLive &&
-		!r.cleanupFenced && !r.transition.Load() {
-		release, ok = r.beginRelease()
+	if h.phase == proto.PhaseLive && !r.transition.Load() {
+		release, ok = r.beginIdentityRelease(w)
 	}
 	if !ok {
 		if done != nil {
@@ -284,8 +278,7 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 		}
 		return
 	}
-	r.activity++ // invalidate outstanding idle and history reads
-	r.cleanupFenced, r.paused = true, true
+	r.paused = true
 	r.history.cancelNext()
 	h.stopLiveDisplay(true)
 	h.dropRouteDialogs(w)
@@ -299,14 +292,8 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 			if done != nil {
 				defer done()
 			}
-			if !r.finishClose(release) {
+			if !r.finishIdentityRelease(release, err, h.creation != nil) {
 				return
-			}
-			if err == nil {
-				r.writer = nil
-				// A bound session may re-open from disk on a new explicit
-				// write. Keep the queue paused and private drafts fenced.
-				r.cleanupFenced = h.creation != nil
 			}
 			h.endFailed(errors.New("unexpected native session identity"))
 		})
@@ -354,14 +341,12 @@ func (h *handle) endRoutes() {
 			// An idempotent resource close is not a fresh storage proof.
 			d, _ := h.creation.store.(interface{ MutationFenced(driver.NativeKey) bool })
 			if d == nil || !d.MutationFenced(w.Source().Key) {
-				h.routes.writer = nil
+				h.routes.detachWriter()
 				h.finishPrivateDraft()
 			}
 		}
 	}
-	if h.routes.queueBytes > 0 {
-		h.s.queueMemory.Add(-h.routes.queueBytes)
-	}
+	h.routes.queue.teardown()
 }
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
@@ -370,17 +355,15 @@ func (h *handle) neutralIdleCandidate() bool {
 		!h.busy() && !r.hasWork() && !r.hasDebt() && r.settle == nil
 }
 func (h *handle) confirmNeutralIdle() {
-	if h.checking || !h.neutralIdleCandidate() {
+	period := &h.routes.idle
+	if period.checking || !h.neutralIdleCandidate() {
 		return
 	}
-	deadline, wake := h.idleDeadline, h.idleWake
-	early := time.Now().Before(deadline)
-	h.checking = true
+	generation, early := period.beginCheck()
 	h.probeRouteIdle(h.s.ctx, nil, func(idle bool) {
-		h.checking = false
 		// A short operation may have started and ended during the probe.
 		// Never release or restart the timer for a newer idle period.
-		if h.idleDeadline != deadline || h.idleWake != wake || !h.neutralIdleCandidate() {
+		if !period.finishCheck(generation) || !h.neutralIdleCandidate() {
 			return
 		}
 		now := time.Now()
@@ -388,7 +371,7 @@ func (h *handle) confirmNeutralIdle() {
 			h.deferIdleCheck(early)
 			return
 		}
-		if h.leaveIdle(now.Before(deadline)) {
+		if h.leaveIdle(now.Before(period.deadline)) {
 			h.releaseClosedRoute(nil)
 		}
 	})

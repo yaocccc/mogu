@@ -12,7 +12,7 @@ import (
 func (h *handle) stopLiveDisplay(exited bool) {
 	r := &h.routes
 	if exited {
-		h.statuses, h.widgets = nil, nil
+		h.interaction.clearPanels()
 	}
 	if pending := r.stream.live; pending != nil {
 		if exited || !r.stream.ended() || !pending.shown {
