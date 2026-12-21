@@ -335,6 +335,12 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if t.staleActionResult(r, msg.Error == nil) {
 		return nil, nil
 	}
+	if r.wake != nil {
+		t.owner.wake = nil
+		if msg.Error != nil || !t.actions().Commands {
+			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), nil
+		}
+	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
 		case proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodModelsPreview:

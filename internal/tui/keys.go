@@ -464,7 +464,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	if cmd, ok := m.slash(text); ok {
+	if cmd, ok := m.slash(text, follow); ok {
 		// A recovery command can populate the editor with its own images.
 		if t.editor.Value() == "" {
 			t.clearImages()

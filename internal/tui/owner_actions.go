@@ -37,10 +37,63 @@ type ownerScope struct {
 // Independently retire callbacks on revoke, even across a revoke/regrant
 // with the same wire target. A queue change must not cancel a fork, etc.
 type ownerState struct {
+	wake                                      *commandWake
 	retiredCommands                           map[string]bool
 	scope                                     ownerScope
 	actions                                   proto.SessionActions
 	commands, dequeue, compact, customCompact uint64
+}
+
+// Only explicit execution may carry a command lookup across a cold open.
+// The daemon fences session.commands against the requested owner and publishes
+// the replacement binding before replying.
+type commandWake struct {
+	scope              ownerScope
+	name, draft, route string
+	follow             bool
+}
+
+func (w *commandWake) accepts(scope ownerScope, commands bool) bool {
+	target := scope.target
+	scope.target.Phase, scope.target.BindingEpoch = w.scope.target.Phase, w.scope.target.BindingEpoch
+	if scope != w.scope {
+		return false
+	}
+	epoch := w.scope.target.BindingEpoch
+	switch target.Phase {
+	case proto.PhaseCold:
+		return target.BindingEpoch == epoch && commands
+	case proto.PhaseStarting:
+		// Opening temporarily withdraws discovery and publishes the new epoch.
+		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
+	case proto.PhaseLive:
+		return target.BindingEpoch == epoch+1 && commands
+	}
+	return false
+}
+
+func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
+	s := t.meta()
+	if t.owner.wake != nil {
+		return nil
+	}
+	if !t.writableOwner() || s.Phase != proto.PhaseCold || !s.Actions.Commands || m.conn == nil {
+		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
+	}
+	w := &commandWake{t.owner.scope, name, t.editor.Value(), s.SelectedRoute, follow}
+	t.owner.wake = w
+	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id, wake: w},
+		proto.SessionRef{Session: t.session, Target: t.actionTarget()})
+}
+
+func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
+	s := t.meta()
+	r, known := routeByID(m.routeRows(t), s.SelectedRoute)
+	if t != m.cur || !t.hasNativeCommand(w.name) || t.editor.Value() != w.draft ||
+		s.SelectedRoute != w.route || known && r.BackendID != s.Source || !known && s.SelectedRoute != s.ActiveRoute {
+		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
+	}
+	return m.send(w.follow)
 }
 
 func (m *Model) syncOwner(t *tab) tea.Cmd {
@@ -48,6 +101,9 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	o := &t.owner
 	scope := ownerScope{t.session, s.LogicalID, s.Source, *t.actionTarget()}
 	a := t.actions()
+	if w := o.wake; w != nil && (!t.writableOwner() || !w.accepts(scope, s.Actions.Commands)) {
+		o.wake = nil
+	}
 	changed := scope != o.scope || !t.ready
 	old := o.actions
 	o.scope, o.actions = scope, a
@@ -110,6 +166,9 @@ func (t *tab) staleActionResult(r request, success bool) bool {
 	wrongOwner := t == nil || t.id != r.tab || t.epoch != r.epoch
 	switch r.method {
 	case proto.MethodSessionCommands:
+		if r.wake != nil {
+			return t == nil || t.owner.wake != r.wake
+		}
 		return wrongOwner || !t.actions().Commands || r.version != t.owner.commands
 	case proto.MethodSessionDequeue:
 		return wrongOwner || r.version != t.owner.dequeue || !success && !t.actions().Dequeue

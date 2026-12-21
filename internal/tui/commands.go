@@ -111,7 +111,7 @@ func (t *tab) hasNativeCommand(name string) bool {
 }
 
 // slash runs a client or daemon command; ok is false for text that goes to the backend.
-func (m *Model) slash(text string) (tea.Cmd, bool) {
+func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
 	}
@@ -139,7 +139,7 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 		c = summaryCommand
 	} else if !ok {
 		if token != "" && m.cur.owner.retiredCommands[token] && !m.cur.hasNativeCommand(token) {
-			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
+			return m.wakeCommand(m.cur, token, follow), true
 		}
 		return nil, false
 	}
