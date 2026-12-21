@@ -92,7 +92,9 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 	case proto.EventSpeedChanged:
 		return updateJSON(f.Data, m.speedReady)
 	case proto.EventUsageSettingsChanged:
-		return m.usageSettingsChanged(), nil
+		return m.daemonSettingsChanged(proto.MethodUsageSettings), nil
+	case proto.EventBackendToolsChanged:
+		return m.daemonSettingsChanged(proto.MethodBackendTools), nil
 	case proto.EventPluginsSummaryChanged:
 		return m.refreshSummary(false), nil
 	case proto.EventPluginsChanged:
@@ -309,8 +311,10 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodSessionUnsubscribe && r.tab != 0 && m.workspace != nil && m.cur.unlisted() {
 		return m.followChat(m.workspace.item()), nil
 	}
-	if r.method == proto.MethodUsageSettings || r.method == proto.MethodUsageSetEnabled || r.method == proto.MethodUsageSetSource {
-		return m.usageSettingsReply(r, msg), nil
+	switch r.method {
+	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled,
+		proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:
+		return m.daemonSettingsReply(r, msg), nil
 	}
 	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled {
 		return m.pluginSettingsReply(r, msg)

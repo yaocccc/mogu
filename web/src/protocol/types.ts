@@ -46,6 +46,8 @@ export const Methods = {
   ProjectsDelete: 'projects.delete',
 
   ModelsPreview: 'models.preview',
+  BackendTools: 'backend.tools',
+  BackendSetToolDisabled: 'backend.setToolDisabled',
   UsageSettings: 'usage.settings',
   UsageSetEnabled: 'usage.setEnabled',
   UsageSetSource: 'usage.setSource',
@@ -96,6 +98,7 @@ export const Events = {
   SessionsLive: 'sessions.live',
   ProjectsChanged: 'projects.changed',
   UsageChanged: 'usage.changed',
+  BackendToolsChanged: 'backend.toolsChanged',
   UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
   SpeedChanged: 'speed.changed',
@@ -567,6 +570,24 @@ export interface SessionsListParams {
 
 export interface UsagePlans {
   plans: PlanQuota[]
+}
+
+export interface BackendTools {
+  instances: BackendToolSettings[]
+}
+
+export interface BackendToolSettings {
+  instanceId: string
+  label: string
+  tools: string[]
+  customNames: boolean
+  disabledTools: string[]
+}
+
+export interface BackendSetToolDisabledParams {
+  instanceId: string
+  tool: string
+  disabled: boolean
 }
 
 export interface UsageSettings {
@@ -1270,6 +1291,8 @@ interface Calls {
   [Methods.ProjectsPin]: [ProjectPinParams, ProjectsResult]
   [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
+  [Methods.BackendTools]: [undefined, BackendTools]
+  [Methods.BackendSetToolDisabled]: [BackendSetToolDisabledParams, BackendTools]
   [Methods.UsageSettings]: [undefined, UsageSettings]
   [Methods.UsageSetEnabled]: [UsageSetEnabledParams, UsageSettings]
   [Methods.UsageSetSource]: [UsageSetSourceParams, UsageSettings]
@@ -1322,6 +1345,7 @@ export interface EventPayloads {
   'sessions.live': SessionsLive
   'projects.changed': ProjectsResult
   'usage.changed': UsagePlans
+  'backend.toolsChanged': Record<string, never>
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts

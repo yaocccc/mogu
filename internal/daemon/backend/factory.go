@@ -36,6 +36,9 @@ type Result struct {
 // default; providing Detect opts into automatic discovery. configure must
 // only inspect local configuration and construct in-memory driver values.
 type Factory struct {
+	// Tools lists disableable names; suggestions only when CustomNames is true.
+	Tools        []string
+	CustomNames  bool
 	Kind, Name   string
 	Implicit     bool
 	Detect       func() (bin string, found bool)

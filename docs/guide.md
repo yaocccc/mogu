@@ -197,7 +197,7 @@ At startup, the TUI queries the terminal for Kitty graphics support. It prefers 
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context. Pi accepts optional instructions. On Codex, use `/compact` without arguments. Success is reported only after compaction finishes. |
 | `/abort` | Abort the current run |
-| `/setting [group]` | Open settings (separate from Pi’s `/settings`). Use `appearance`, `dashboard`, `quota`, `terminal`, `plugins` or `connection` to jump to a group. See [settings controls](#navigate-client-settings) and [plugin settings](#manage-plugins-and-usage). |
+| `/setting [group]` | Open settings (separate from Pi’s `/settings`). Use `appearance`, `dashboard`, `quota`, `terminal`, `plugins`, `connection` or `backend-tools` to jump to a group. See [settings controls](#navigate-client-settings) and [plugin settings](#manage-plugins-and-usage). |
 | `/terminal` | Show/hide the [terminal](#key-bindings) (local daemon only). Takes no arguments |
 | `/reload` | Reload plugins and hot settings for the chat’s daemon, without arguments. See [what reload applies](#reload-plugins-and-settings). |
 | `/help` | Key and command reference |
@@ -209,8 +209,11 @@ At startup, the TUI queries the terminal for Kitty graphics support. It prefers 
 
 Open settings with `/setting`. In Web, select a tab in the dialog. **Sidebar** lets you choose the side and drag sections above or below a movable divider. The TUI also accepts group names, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
 
-- **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list or plugin details, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
+- **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list, plugin details or an instance’s tool list, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
 - **Appearance and Dashboard.** Browsing themes previews each palette across the interface; `Enter` saves, `Esc` restores the previous theme. Dashboard previews the layout and greeting; `Ctrl+S` saves both and `Esc` discards the draft. Press `Enter` to change and save sidebar position, language, message style or link clicks in place.
+- **Backend tools.** In **Settings → Backend tools**, disable a tool for one instance. Select it again to undo. In the TUI, `/setting backend-tools` lists instances and their disabled tool counts. On wide terminals, select an instance on the left to preview its tools on the right. Click a tool to toggle it, or press `Enter` to focus the tool list and `Enter` again on the tool. On narrow terminals the tool list opens separately. Press `Esc` or `←` to return to the selected instance. Changes save automatically for all clients of this daemon. They take effect when a session process starts for that instance, including when reopening a reclaimed session. Sending another message to a running process does not apply them.
+  - Pi accepts suggestions or an exact, case-sensitive name such as `mcp__mogu__ask_question`. No wildcards. Undoing an exclusion does not override Pi startup arguments.
+  - Codex lists only native switches: `web_search`, `update_plan`, `request_user_input`, `view_image` and `shell_tool` (controls both `exec_command` and `write_stdin`). The list shows saved exclusions, not actual tool availability. It is not a sandbox.
 - **Terminal and Connection.** Press `Enter` on mode to switch between **Floating** and **Replace message area**. Floating width and height are percentages of the TUI (40–100%, default 85%). On either size, `[` / `]` adjust by 5 points and `Enter` adds 5, wrapping from 100 to 40. Changes save immediately and resize any open terminal. **Connection** shows status and opens the daemon manager.
 
 ## Session model
@@ -497,6 +500,7 @@ The state directory (default `~/.config/mogu`) must have mode `0700`, be owned b
 | --- | --- |
 | `daemon.json` | Discovery record: PID, URL (first loopback listener, otherwise the first listener) and URLs (all listen addresses), private socket path, token, agent directory, start time. `0600`, removed when the daemon exits cleanly |
 | `mogud.json` | Optional daemon settings ([mogud.json](#mogudjson)) |
+| `backend-tools.json` | Tool exclusions by instance ID and backend kind |
 | `plugin-usage.json` | Disabled quota sources and the last reported catalog, without quota values or account information |
 | `plugin-data/<id>.json` | Optional per-plugin data managed by the daemon. Directory mode `0700`, file mode `0600`. Keep backups private. |
 | `plugins/` | Lua plugin sources, `plugins/<id>.lua` or `plugins/<id>/init.lua`; only IDs listed in `mogud.json` `plugins` are activated |
@@ -1025,12 +1029,13 @@ For protocol 4, see [connecting](protocol.md#connecting), [messages](protocol.md
 | [Card actions](protocol.md#plugin-card-actions) | `plugins.act` |
 | [Summaries](protocol.md#session-summaries) | `session.summary` |
 | [Plugin settings](protocol.md#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
+| [Backend tools](protocol.md#backend-tool-settings) | `backend.tools`, `backend.setToolDisabled` |
 | [Plan settings](protocol.md#plan-usage-settings) | `usage.settings`, `usage.setEnabled`, `usage.setSource` |
 | [Usage and accounts](protocol.md#other-features-and-compatibility) | `usage.plans`, `usage.unsubscribe`, `accounts.list`, `accounts.unsubscribe` |
 
 | Recipients | Events |
 | --- | --- |
-| All clients | [`sessions.live`, `sessions.changed`, `projects.changed`](protocol.md#1-discover), [`speed.changed`](protocol.md#other-features-and-compatibility), [`usage.settingsChanged`](protocol.md#plan-usage-settings) |
+| All clients | [`sessions.live`, `sessions.changed`, `projects.changed`](protocol.md#1-discover), [`speed.changed`](protocol.md#other-features-and-compatibility), [`usage.settingsChanged`](protocol.md#plan-usage-settings), [`backend.toolsChanged`](protocol.md#backend-tool-settings) |
 | All clients (plugins) | [`plugins.commandsChanged`](protocol.md#plugin-commands-and-dashboard-cards), [`plugins.sidebarChanged`](protocol.md#plugin-sidebar-and-footer), [`plugins.summaryChanged`](protocol.md#session-summaries), [`plugins.changed`](protocol.md#plugin-settings) |
 | Session subscribers | [`session.patch`](protocol.md#3-subscribe-and-follow), [`session.operationChanged`](protocol.md#routed-submissions), [`session.notify`, `session.editor`](protocol.md#5-answer-dialogs), [`session.closed`](protocol.md#6-leave) |
 | Dashboard subscribers | [`dashboard.changed`](protocol.md#other-subscriptions-and-data) |

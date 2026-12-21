@@ -579,6 +579,18 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 **刷新列表与恢复。** 插件变更、重载或内置额度总开关改变后，所有已认证连接都可能收到 `plugins.changed`。若客户端正在显示插件列表，应重新获取 `plugins.list`。事件带有 `widgets` 数组时，用它整份替换 `daemon.info.pluginWidgets`，`[]` 清空注册信息。没有该字段时保持原值。修改结果不明时，重新获取列表，不要自动重发。
 
+### 后端工具设置
+
+`backend.tools`（无参数）列出可配置的实例及保存的禁用项。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
+
+```json
+{"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}
+```
+
+列表为空也返回数组。以 `instanceId` 标识实例，`label` 仅供展示。工具名区分大小写，须完整匹配 `^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`。`customNames` 为 false 时只接受 `tools` 中的名称，为 true 时该列表仅供参考。参数错误、未知实例、不支持的工具或每实例超过 128 个禁用项返回 `bad_request`。请求队列已满返回 `busy`，设置无法读取或保存返回 `unavailable`。
+
+设置在新建或恢复会话进程时生效，不改变运行中的进程。列表不是实时工具清单，也不是权限边界。实际发生变更时，所有已认证连接（包括调用方）都会收到 `{"event":"backend.toolsChanged","data":{}}`。收到通知或写入结果未确认时，用 `backend.tools` 重新读取。
+
 ### 套餐额度设置
 
 这些 RPC 管理整个 daemon 各后端实例的套餐额度，使用 daemon 主机的登录账号，不是会话或插件命令。偏好对所有客户端生效。三个方法都不会订阅或退订本连接的 `usage.changed`。

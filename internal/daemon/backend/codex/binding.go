@@ -80,6 +80,15 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return failed(e)
 	}
 	p := map[string]any{"cwd": r.CWD}
+	config := make(map[string]any)
+	for _, name := range r.DisabledTools {
+		if override, ok := toolOverrides[name]; ok {
+			config[override.key] = override.value
+		}
+	}
+	if len(config) > 0 {
+		p["config"] = config
+	}
 	method := "thread/start"
 	var expectedSession string
 	if r.Resume != nil {

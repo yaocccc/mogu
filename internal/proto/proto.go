@@ -146,6 +146,9 @@ const (
 	MethodUsagePlans       = "usage.plans"       // - -> UsagePlans
 	MethodUsageUnsubscribe = "usage.unsubscribe" // - -> -
 	// Usage settings do not change the connection's subscription.
+	MethodBackendTools           = "backend.tools"           // - -> BackendTools
+	MethodBackendSetToolDisabled = "backend.setToolDisabled" // BackendSetToolDisabledParams -> BackendTools
+
 	MethodUsageSettings   = "usage.settings"   // - -> UsageSettings
 	MethodUsageSetEnabled = "usage.setEnabled" // UsageSetEnabledParams -> UsageSettings
 	MethodUsageSetSource  = "usage.setSource"  // UsageSetSourceParams -> UsageSettings
@@ -218,6 +221,9 @@ const (
 
 	// EventUsageChanged replaces the whole UsagePlans list, subscribed peers only.
 	EventUsageChanged = "usage.changed" // UsagePlans
+	// EventBackendToolsChanged invalidates backend.tools on all authenticated connections.
+	EventBackendToolsChanged = "backend.toolsChanged" // {}
+
 	// EventUsageSettingsChanged invalidates usage.settings for every authenticated
 	// connection. An open settings page can fetch the latest settings again.
 	EventUsageSettingsChanged = "usage.settingsChanged" // {}
@@ -658,6 +664,25 @@ type SessionsListParams struct {
 // identifiers are transmitted. Plans is empty when none are available.
 type UsagePlans struct {
 	Plans []view.PlanQuota `json:"plans"`
+}
+
+// BackendTools describes saved exclusions, not a running writer's active tools.
+type BackendTools struct {
+	Instances []BackendToolSettings `json:"instances"`
+}
+
+type BackendToolSettings struct {
+	InstanceID    string   `json:"instanceId"`
+	Label         string   `json:"label"`
+	Tools         []string `json:"tools"` // suggestions, exhaustive unless CustomNames
+	CustomNames   bool     `json:"customNames"`
+	DisabledTools []string `json:"disabledTools"`
+}
+
+type BackendSetToolDisabledParams struct {
+	InstanceID string `json:"instanceId"`
+	Tool       string `json:"tool"`
+	Disabled   bool   `json:"disabled"`
 }
 
 // UsageSettings reports the saved preference even when quota tracking is

@@ -32,7 +32,12 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		dir := h.s.bindTrustDirectory(m.Instance, req.CWD)
-		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
+		var w *execution.Session
+		disabled, e := h.s.disabledTools(m.Instance, m.Key.Kind)
+		if e == nil {
+			req.DisabledTools = disabled
+			w, e = h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
+		}
 		// A submit can fail live preflight before reaching the setter
 		// fence. Check the resumed writer while the slot is still held.
 		var drift bool

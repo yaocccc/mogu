@@ -23,13 +23,13 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		groups = append(groups, pickerFilter{o.value, o.label})
 	}
 	bw := min(100, w-2)
-	usage, _ := p.stash.(*usagePage)
+	remote, _ := p.stash.(*daemonSettingsPage)
 	var title string
-	if usage != nil {
+	if remote != nil {
 		// Keep the target visible even when a click acts on an unselected row.
 		title = m.settingsHost()
 		need := ansi.StringWidth(title) + 5 // frame.Outline adds "╭─ " and " ╮"
-		usage.target = ""
+		remote.target = ""
 		switch {
 		case title == "":
 			title = m.tr("Unknown daemon", "未知 daemon")
@@ -37,7 +37,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 			title = m.tr("Enlarge for daemon name", "放大窗口以显示主机名")
 		default:
 			bw = max(bw, need)
-			usage.target = title
+			remote.target = title
 		}
 	}
 	inner := bw - 6 // frame and two cells of padding on either side
@@ -47,6 +47,11 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	var catalog *popup
 	if wide && plugins != nil && p.options[0].value != "refresh" {
 		catalog = cmp.Or(plugins.list, p)
+	} else if wide && remote != nil && remote.backend != nil {
+		list := cmp.Or(remote.backend.list, p)
+		if _, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
+			catalog = list
+		}
 	}
 	t := m.opts.Theme
 	body := func(s string) string { return "  " + fit(s, inner) + "  " }
@@ -72,25 +77,37 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		entry := catalog.options[catalog.selected]
 		editor := p
 		if catalog == p {
-			editor = &popup{}
-			m.pluginDetail(editor, plugins, entry, "enabled")
+			editor = &popup{stash: p.stash}
+			if plugins != nil {
+				m.pluginDetail(editor, plugins, entry, "enabled")
+			} else {
+				m.backendToolDetail(editor, &backendToolsState{}, entry.data.(proto.BackendToolSettings), entry.label)
+			}
 		} else {
 			i := catalog.selected - g.first
-			middle[i] = bold(ansi.Strip(middle[i]), t.Accent)
+			label := ansi.Strip(middle[i])
+			if remote != nil {
+				label = "› " + strings.TrimPrefix(label, "  ")
+			}
+			middle[i] = bold(label, t.Accent)
 		}
 		detail := editor.settingsWindow(bw, 3, settingSwitchRoom(height))
 		detail.active = catalog != p
 		detail.optionLeft = g.optionRight + 3
-		right = m.pluginSettingRows(editor, entry, &detail, width, height)
+		if plugins != nil {
+			right = m.pluginSettingRows(editor, entry, &detail, width, height)
+		} else {
+			right = m.settingEditor(editor, &detail, w, width, height)
+		}
 		if detail.active {
 			g = detail
 		} else {
 			g.pluginRows, g.previewLeft = detail.pluginRows, detail.optionLeft
-			g.previewPlugin = &catalog.options[catalog.selected]
+			g.previewEntry = &catalog.options[catalog.selected]
 		}
 	} else {
 		room := height
-		if usage != nil || plugins != nil && (plugins.list != nil || p.options[0].value == "refresh") {
+		if remote != nil || plugins != nil && (plugins.list != nil || p.options[0].value == "refresh") {
 			room = settingSwitchRoom(height)
 		}
 		g = p.settingsWindow(bw, 3, room)
@@ -145,7 +162,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 	listW := width
 	var preview []string
 	switch page := p.stash.(type) {
-	case *usagePage:
+	case *daemonSettingsPage:
 		g.optionRight = g.optionLeft + width
 		g.pluginRows = p.options[g.first : g.first+g.rows]
 		rows := m.settingRows(p, *g, width, true)
@@ -153,6 +170,13 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 			rows = append(rows, paint(strings.Repeat("─", width), t.Border))
 		}
 		o := p.options[p.selected]
+		if page.backend != nil {
+			hint := m.tr("Next process start only · not running sessions.", "下次启动会话进程时生效，不影响运行中的会话。")
+			if ansi.StringWidth(hint) > width {
+				hint = m.tr("Next process start only", "下次启动会话进程时生效")
+			}
+			return m.settingSwitchDetails(rows, o.hint, hint, width, height)
+		}
 		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
 	case *pluginsPage:
 		var entry option
@@ -204,17 +228,24 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 	switch page := p.stash.(type) {
 	case *pluginsPage:
 		help = m.pluginSettingsHelp(p, page)
-	case *usagePage:
+	case *daemonSettingsPage:
 		help = m.tr("r refresh", "r 刷新")
 		if page.busy {
 			help = m.tr("Syncing…", "同步中…")
 		} else if o := p.options[p.selected]; !o.disabled && value != "refresh" {
 			_, local := o.data.(proto.PluginWidget)
-			if page.target != "" || local {
-				help = m.keyLabel("tui.select.confirm") + m.tr(" switch · ", " 切换 · ") + help
+			_, instance := o.data.(proto.BackendToolSettings)
+			if page.target != "" || local || instance {
+				action := m.tr(" switch · ", " 切换 · ")
+				if instance {
+					action = m.tr(" open · ", " 打开 · ")
+				} else if row, ok := o.data.(backendToolRow); ok && row.tool == "" {
+					action = m.tr(" enter name · ", " 输入名称 · ")
+				}
+				help = m.keyLabel("tui.select.confirm") + action + help
 			}
 		}
-		help += " · " + cancel + m.tr(" close", " 关闭")
+		help += " · " + cancel + render.Variant(settingDetail(p), m.tr(" back", " 返回"), m.tr(" close", " 关闭"))
 	case *dashboardPage:
 		if ansi.StringWidth(tabPrefix+help) > width {
 			help = m.tr("^S save · ", "^S 保存 · ") + cancel + m.tr(" close", " 关闭")

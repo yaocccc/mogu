@@ -197,7 +197,7 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 | `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
 | `/compact [说明]` | 压缩上下文。Pi 可附加说明；Codex 不支持自定义说明，请直接输入 `/compact`。压缩完成后才提示成功。 |
 | `/abort` | 中止当前运行 |
-| `/setting [分组]` | 打开设置，与 Pi 的 `/settings` 不同。可用 `appearance`、`dashboard`、`quota`、`terminal`、`plugins` 或 `connection` 直达分组。参阅[设置操作](#客户端设置操作)和[插件设置](#管理插件与额度)。 |
+| `/setting [分组]` | 打开设置，与 Pi 的 `/settings` 不同。可用 `appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection` 或 `backend-tools` 直达分组。参阅[设置操作](#客户端设置操作)和[插件设置](#管理插件与额度)。 |
 | `/terminal` | 显示/隐藏[终端](#快捷键)（仅限本机 daemon）。不带参数 |
 | `/reload` | 重载当前对话所在 daemon 的插件与可热更新设置，不带参数。参阅[重载范围](#重载插件与设置)。 |
 | `/help` | 快捷键与命令速查 |
@@ -209,8 +209,11 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 
 输入 `/setting` 打开设置。Web 端在弹窗内切换标签；在「侧栏」中可选择左右位置，拖动模块和分隔线设置顺序与上下分组。TUI 还支持直接跳到某一组，例如 `/setting appearance`、`/setting terminal` 或 `/setting connection`。
 
-- **切换分组。** 点击顶部标签，或按 `←` / `→` 或 `Shift+Tab` / `Tab`。在主题列表或插件详情中，`←` 返回上级，`→` 仍切到下一组。编辑欢迎语时，方向键移动光标。`Esc` 从详情返回，在分组主列表则关闭设置。
+- **切换分组。** 点击顶部标签，或按 `←` / `→` 或 `Shift+Tab` / `Tab`。在主题列表、插件详情或某个实例的工具列表中，`←` 返回上级，`→` 仍切到下一组。编辑欢迎语时，方向键移动光标。`Esc` 从详情返回，在分组主列表则关闭设置。
 - **外观与首页。** 浏览主题时，整个界面即时预览配色；`Enter` 保存，`Esc` 恢复原主题。首页可预览布局和欢迎语；`Ctrl+S` 一起保存，`Esc` 放弃草稿。在侧栏位置、语言、消息列表样式或点击文件和链接等选项上，按 `Enter` 切换并保存。
+- **后端工具。** 在「设置 → 后端工具」中按实例禁用工具，再选一次可撤销。TUI 输入 `/setting backend-tools` 可查看各实例及已禁用的工具数量。宽屏下，左栏选择实例，右栏同步显示工具，可直接点击工具切换。用键盘时，按 `Enter` 进入工具列表，再在工具上按 `Enter` 切换。窄屏下工具列表单独显示。按 `Esc` 或 `←` 返回原实例。更改自动保存，影响连接同一 daemon 的所有客户端。下次为该实例启动会话进程时生效，包括重新启动已回收的会话；继续向运行中的进程发消息不会生效。
+  - Pi 可选建议项，或输入区分大小写的完整工具名（如 `mcp__mogu__ask_question`）。不支持通配符。撤销只移除本设置的限制，不覆盖 Pi 启动参数。
+  - Codex 只列出原生开关：`web_search`、`update_plan`、`request_user_input`、`view_image` 和 `shell_tool`（同时控制 `exec_command`、`write_stdin`）。列表显示的是已保存的禁用项，不是实际可用工具清单，也不能替代权限隔离。
 - **终端与连接。** 在终端类型上按 `Enter` 可切换「悬浮」和「替换消息区」。悬浮宽高按 TUI 的宽高百分比计算（40–100%，默认 85%）；在宽高选项上按 `[` / `]` 调整 5 个百分点，`Enter` 增加 5，到 100 后回到 40。修改立即保存，已打开的终端随之调整。「连接」可查看状态并打开 daemon 管理菜单。
 
 ## 会话模型
@@ -497,6 +500,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | --- | --- |
 | `daemon.json` | 发现记录：PID、URL（首个回环地址，无回环时取首个监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
 | `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
+| `backend-tools.json` | 按实例 ID 和后端类型保存的禁用工具名 |
 | `plugin-usage.json` | 禁用的套餐额度来源和最近上报的目录，不保存额度数值或账号信息 |
 | `plugin-data/<id>.json` | 插件按需保存的独立数据，由 daemon 管理。目录 `0700`，文件 `0600`。备份时按私密文件处理 |
 | `plugins/` | Lua 插件源码，`plugins/<id>.lua` 或 `plugins/<id>/init.lua`；只启用 `mogud.json` 中 `plugins` 列出的 ID |
@@ -1023,12 +1027,13 @@ TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在�
 | [卡片操作](protocol.zh-CN.md#插件卡片操作) | `plugins.act` |
 | [摘要](protocol.zh-CN.md#会话摘要) | `session.summary` |
 | [插件设置](protocol.zh-CN.md#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
+| [后端工具](protocol.zh-CN.md#后端工具设置) | `backend.tools`、`backend.setToolDisabled` |
 | [套餐设置](protocol.zh-CN.md#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
 | [额度与账号](protocol.zh-CN.md#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |
 
 | 接收方 | 事件 |
 | --- | --- |
-| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](protocol.zh-CN.md#1-发现)、[`speed.changed`](protocol.zh-CN.md#其他功能与兼容性)、[`usage.settingsChanged`](protocol.zh-CN.md#套餐额度设置) |
+| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](protocol.zh-CN.md#1-发现)、[`speed.changed`](protocol.zh-CN.md#其他功能与兼容性)、[`usage.settingsChanged`](protocol.zh-CN.md#套餐额度设置)、[`backend.toolsChanged`](protocol.zh-CN.md#后端工具设置) |
 | 所有连接（插件） | [`plugins.commandsChanged`](protocol.zh-CN.md#插件命令与-dashboard-卡片)、[`plugins.sidebarChanged`](protocol.zh-CN.md#插件侧栏与底栏)、[`plugins.summaryChanged`](protocol.zh-CN.md#会话摘要)、[`plugins.changed`](protocol.zh-CN.md#插件设置) |
 | 会话订阅者 | [`session.patch`](protocol.zh-CN.md#3-订阅并跟随)、[`session.operationChanged`](protocol.zh-CN.md#路由提交)、[`session.notify`、`session.editor`](protocol.zh-CN.md#5-回答对话框)、[`session.closed`](protocol.zh-CN.md#6-离开) |
 | Dashboard 订阅者 | [`dashboard.changed`](protocol.zh-CN.md#其他订阅与数据) |
