@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,43 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
+	for _, kind := range []string{"command", "child", "unknown"} {
+		t.Run(kind, func(t *testing.T) {
+			e := edgeBackendFixture(t)
+			m := discoveredCodex(t, e)
+			config := func(opts map[string]any) { writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), opts) }
+			switch kind {
+			case "command":
+				config(map[string]any{"backgroundCommand": true})
+			case "child":
+				config(map[string]any{"childStatus": "active", "pageSize": 1})
+			case "unknown":
+				config(map[string]any{"unavailable": []string{"thread/loaded/list"}})
+			}
+			e.submitCompleted(t, m.Session, e.cx, "first", "foreground", m.SelectionVersion)
+			s := e.w.snapshot(m.Session).Meta
+			require.That(t, !s.Busy && !s.Working.Active && s.Phase == proto.PhaseLive, s)
+			require.That(t, e.cxCount(t, "thread/loaded/list") == 0, "release probe used for settlement")
+			closeRequest := proto.SessionCloseParams{Session: m.Session}
+			e.w.fails(proto.CodeBusy, proto.MethodSessionClose, closeRequest)
+			switch kind {
+			case "command":
+				config(map[string]any{"finishCommand": "wrongTurn"})
+				e.submitCompleted(t, m.Session, e.cx, "second", "next foreground", s.SelectionVersion)
+				e.w.fails(proto.CodeBusy, proto.MethodSessionClose, closeRequest)
+				config(map[string]any{"finishCommand": "matching"})
+			case "child":
+				config(map[string]any{"childStatus": "idle", "pageSize": 1})
+			case "unknown":
+				closeRequest.Force = true
+			}
+			e.w.call(proto.MethodSessionClose, closeRequest, nil)
+			require.That(t, e.w.snapshot(m.Session).Meta.Phase == proto.PhaseCold)
+		})
+	}
+}
 
 func TestCodexSubscribedIdleRelease(t *testing.T) {
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {

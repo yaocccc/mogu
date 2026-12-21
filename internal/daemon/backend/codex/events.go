@@ -244,6 +244,19 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	current := b.active == turn
+	// A PTY can finish after turn/completed, even during a newer turn.
+	// Retire only the exact command, without reviving its old display.
+	if p.Item.Type == "commandExecution" && valid(p.Item.ID) {
+		key := [2]string{turn, p.Item.ID}
+		switch ev.Method {
+		case "item/started":
+			if current {
+				maputil.Put(&b.commands, key, true)
+			}
+		case "item/completed":
+			delete(b.commands, key)
+		}
+	}
 	b.mu.Unlock()
 	if !current {
 		return true

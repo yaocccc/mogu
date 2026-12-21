@@ -26,6 +26,7 @@ assert DB.resolve() == DB
 LOG = HOME / 'fixture-counts.jsonl'
 CONFIG = HOME / 'fixture.json'
 loaded = set()
+background = {}
 stale_reads = set()
 local_runs = set()  # Optional volatile activity distinct from durable turn history.
 pending = {}
@@ -460,10 +461,17 @@ def handle(frame):
         return reject(i)
     if experimental:
         return title_request(i, m, p, conf)
-    if m in ('model/list', 'thread/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
+    if m in ('model/list', 'thread/list', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)
     if m in conf.get('unavailable', []):
         return reject(i, -32601)
+    if m == 'thread/loaded/list':
+        ids = sorted(loaded)
+        if conf.get('childStatus'):
+            ids.append('child')
+        return ack(i, **page(ids, p))
+    if m == 'thread/read' and p['threadId'] == 'child' and conf.get('childStatus'):
+        return ack(i, thread=dict(id='child', status=dict(type=conf['childStatus'])))
     if m == 'model/list':
         if delay := conf.get('modelListDelay'):
             time.sleep(delay)
@@ -589,6 +597,13 @@ def handle(frame):
         ack(i)
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
+        if tid in background and (mode := conf.get('finishCommand')):
+            turn_id, command = background[tid]
+            if mode == 'matching':
+                del background[tid]
+            else:
+                turn_id = uid()
+            item_event(t, dict(id=turn_id), dict(command, status='completed', exitCode=0))
         if delayed := ended_acks.pop(tid, None):
             req, mode = delayed
             turn = t['turns'][-1]
@@ -724,6 +739,11 @@ def handle(frame):
         note('turn/started', threadId=tid, turn=turn)
         item_event(t, turn, u, True)
         item_event(t, turn, u)
+        if conf.get('backgroundCommand'):
+            command = dict(id=uid(), type='commandExecution', command='fixture', cwd=t['cwd'],
+                           commandActions=[], status='inProgress')
+            background[tid] = (turn['id'], command)
+            item_event(t, turn, command, True)
         for n in range(conf.get('liveTools', 0)):
             item = dict(id=uid(), type='commandExecution', command=f'fixture tool {n}',
                         cwd=t['cwd'], commandActions=[], status='inProgress')

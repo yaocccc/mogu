@@ -32,6 +32,7 @@ type binding struct {
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	processed                    uint64
+	commands                     map[[2]string]bool // (turn, item) outlives turn completion; guarded by mu
 	seq                          uint64
 	files                        map[string]*fileScope // immutable occurrence, guarded by mu
 	ackWait                      time.Duration
@@ -227,6 +228,44 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	defer b.mu.Unlock()
 	return h.Status.Type == "idle" && b.localIdle(), nil
 }
+
+// BackgroundIdle runs only before releasing the dedicated app server, never
+// as part of settling a turn. A loaded subagent need not share the parent's
+// cwd or history source; read only its identity and native runtime status.
+func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
+	seenOwner := false
+	err := verifiedPages[string](ctx, b.c, "thread/loaded/list", map[string]any{"limit": 100}, func(id string) error {
+		if !valid(id) {
+			return rpc.ErrProtocol
+		}
+		if id == b.src.Key.ID {
+			seenOwner = true
+			return nil
+		}
+		var raw json.RawMessage
+		if _, err := b.c.Call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &raw); err != nil {
+			return err
+		}
+		var r struct{ Thread thread }
+		if native.DecodeUnique(ctx, raw, &r) != nil || r.Thread.ID != id {
+			return rpc.ErrProtocol
+		}
+		if r.Thread.Status.Type != "idle" {
+			return driver.ErrBusy
+		}
+		return nil
+	})
+	if err != nil || !seenOwner {
+		return false, err
+	}
+	if err := b.drain(ctx); err != nil {
+		return false, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.localIdle() && len(b.commands) == 0, nil
+}
+
 func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
 	if e := b.d.scope.Check(b.src.Key); e != nil {
 		return driver.History{}, e
