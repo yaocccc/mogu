@@ -18,6 +18,40 @@ function publishConfig(path, json) {
   }
 }
 
+test('backend tools keep instance exclusions separate and refresh across clients', async () => {
+  const server = await serve()
+  const browser = await launch()
+  try {
+    const desktop = await open(browser, server.base)
+    const mobile = await open(browser, server.base, { width: 390, height: 844 }, { locale: 'zh-CN' })
+    const panels = []
+    for (const { page } of [desktop, mobile]) {
+      await send(page, '/setting')
+      await page.getByTestId('settings-tab-backend-tools').click()
+      const panel = page.locator('[data-section="backend-tools"]')
+      await panel.locator('select').selectOption('cx')
+      assert.equal(await panel.locator('form').count(), 0)
+      panels.push(panel)
+    }
+    const [left, right] = panels
+    await left.locator('[data-tool="web_search"]').click()
+    await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+    await left.locator('select').selectOption('pi')
+    await left.locator('form input').fill('web_search')
+    await left.locator('form button').click()
+    await left.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+    await right.locator('[data-tool="web_search"]').click()
+    await right.locator('[data-tool="web_search"][aria-pressed="false"]').waitFor()
+    await right.locator('select').selectOption('pi')
+    await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+    assert.ok(await right.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await shot(mobile.page, 'backend-tools-mobile')
+    await right.locator('[data-tool="web_search"]').click()
+    await left.locator('[data-tool="web_search"]').waitFor({ state: 'detached' })
+    assert.deepEqual([...desktop.errors, ...mobile.errors], [])
+  } finally { await browser.close(); await server.close() }
+})
+
 test('mobile browser creates directly on Codex, reopens by ID and switches to Pi', async () => {
   const server = await serve()
   const browser = await launch()

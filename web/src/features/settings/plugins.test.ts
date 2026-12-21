@@ -46,15 +46,16 @@ async function setup(infoFields: Record<string, unknown> = {}) {
     await flush(10)
     return w
   }
-  const showUsage = async () => {
+  const showSettings = async (section: string) => {
     const settings = await import('./index')
     settings.install()
     const w = mount((await import('./SettingsModal.vue')).default)
-    await w.get('[data-testid="settings-tab-usage"]').trigger('click')
+    await w.get(`[data-testid="settings-tab-${section}"]`).trigger('click')
     await flush(10)
     return w
   }
-  return { connection, plugins, sock, reply, fail, pending: all, open, count, show, showUsage }
+  return { connection, plugins, sock, reply, fail, pending: all, open, count, show,
+    showUsage: () => showSettings('usage'), showTools: () => showSettings('backend-tools') }
 }
 
 function list(over: Partial<PluginList> = {}): PluginList {
@@ -68,6 +69,62 @@ function list(over: Partial<PluginList> = {}): PluginList {
 }
 
 beforeEach(() => vi.useRealTimers())
+
+describe('backend tools settings', () => {
+  const fixed = { instanceId: 'one', label: 'Local', tools: ['Read'], customNames: false, disabledTools: [] }
+  const custom = { instanceId: 'two', label: 'Remote', tools: [], customNames: true, disabledTools: ['extra:run'] }
+
+  it('keeps an exact custom name after failure and checks saved state without repeating the write', async () => {
+    const { showTools, reply, fail, sock, pending, count } = await setup()
+    const w = await showTools()
+    await reply(Methods.BackendTools, { instances: [custom] })
+    const input = w.get<HTMLInputElement>('form input')
+    for (const invalid of ['bad,*', ' plugin.tool', 'plugin.tool ']) {
+      await input.setValue(invalid)
+      expect(w.get<HTMLButtonElement>('form button').element.disabled).toBe(true)
+    }
+    await input.setValue('plugin.tool')
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.BackendSetToolDisabled)[0].params).toEqual({
+      instanceId: 'two', tool: 'plugin.tool', disabled: true,
+    })
+    sock().event(Events.BackendToolsChanged, {})
+    await fail(Methods.BackendSetToolDisabled, Codes.Unavailable)
+    await reply(Methods.BackendTools, { instances: [custom] })
+    expect(count(Methods.BackendSetToolDisabled)).toBe(1)
+    expect(input.element.value).toBe('plugin.tool')
+    await w.get('form').trigger('submit')
+    await reply(Methods.BackendSetToolDisabled, { instances: [{ ...custom, disabledTools: ['plugin.tool'] }] })
+    expect(input.element.value).toBe('')
+    expect(w.get('[data-tool="plugin.tool"]').text()).toContain('Disabled')
+    w.unmount()
+  })
+
+  it('saves explicit exclusions, keeps the instance on invalidation and can undo custom exclusions', async () => {
+    const { showTools, reply, sock, pending } = await setup()
+    const w = await showTools()
+    await reply(Methods.BackendTools, { instances: [fixed, custom] })
+    const panel = w.get('[data-section="backend-tools"]')
+    expect(panel.get('option').text()).toMatch(/Local.*one/)
+    expect(panel.find('form').exists()).toBe(false)
+    const toggle = panel.get<HTMLButtonElement>('[data-tool="Read"]')
+    await toggle.trigger('click')
+    expect(toggle.element.disabled).toBe(true)
+    expect(pending(Methods.BackendSetToolDisabled).map(f => f.params)).toEqual([
+      { instanceId: 'one', tool: 'Read', disabled: true },
+    ])
+    await reply(Methods.BackendSetToolDisabled, { instances: [{ ...fixed, disabledTools: ['Read'] }, custom] })
+    expect(toggle.text()).toContain('Disabled')
+    await panel.get('select').setValue('two')
+    sock().event(Events.BackendToolsChanged, {})
+    await reply(Methods.BackendTools, { instances: [custom, fixed] })
+    await panel.get('[data-tool="extra:run"]').trigger('click')
+    expect(pending(Methods.BackendSetToolDisabled).map(f => f.params)).toEqual([
+      { instanceId: 'two', tool: 'extra:run', disabled: false },
+    ])
+    w.unmount()
+  })
+})
 
 describe('built-in plan quota settings', () => {
 

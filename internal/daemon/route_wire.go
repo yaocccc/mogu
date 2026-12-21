@@ -106,6 +106,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if ns == "" {
 		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
 	}
+	disabled, e := s.disabledTools(i.ID, i.Kind)
+	if e != nil {
+		return proto.SessionOpened{}, e
+	}
 	path, e := reserveNativePath(i, v.Cwd)
 	if e != nil {
 		return proto.SessionOpened{}, e
@@ -152,8 +156,9 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	req := driver.OpenRequest{
 		CWD: v.Cwd, Epoch: epoch, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
-		NewToolUsage: s.plugins.newToolUsage(i.Kind),
-		IssueMCP:     s.mcp.issue,
+		DisabledTools: disabled,
+		NewToolUsage:  s.plugins.newToolUsage(i.Kind),
+		IssueMCP:      s.mcp.issue,
 	}
 	if isPrimary {
 		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}

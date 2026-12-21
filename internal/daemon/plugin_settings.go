@@ -65,33 +65,38 @@ func (s *Server) requestPluginSettings(p *peer, f proto.Frame) {
 const maxPendingUsageSettings = 8
 
 func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (any, error)) {
-	usage := method == proto.MethodUsageSettings || method == proto.MethodUsageSetEnabled || method == proto.MethodUsageSetSource
-	wait := usage || method == proto.MethodPluginsList
+	mu := &s.reloadMu
+	tools := method == proto.MethodBackendTools || method == proto.MethodBackendSetToolDisabled
+	if tools {
+		mu = &s.backendToolsMu
+	}
+	native := tools || method == proto.MethodUsageSettings || method == proto.MethodUsageSetEnabled || method == proto.MethodUsageSetSource
+	wait := native || method == proto.MethodPluginsList
 	// Register before Close starts waiting. Never wait for the config lock,
 	// filesystem or Lua on the connection's request reader. All peers may
 	// refresh concurrently after an invalidation, so reads wait rather than
 	// returning busy.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil || (!usage && s.cfg.StateDir == "") {
+	if s.ctx.Err() != nil || (!native && s.cfg.StateDir == "") {
 		p.reply(id, nil, problem(proto.CodeUnavailable, "plugin settings unavailable"))
 		return
 	}
-	// Native writes also wait behind automatic catalog saves. Bound that
-	// wait per connection before starting any goroutine.
-	if usage {
+	// Bound pending native reads and writes per connection before
+	// starting any goroutine, including waits for catalog saves.
+	if native {
 		if p.usagePending >= maxPendingUsageSettings {
-			p.reply(id, nil, problem(proto.CodeBusy, "too many usage settings requests"))
+			p.reply(id, nil, problem(proto.CodeBusy, "too many settings requests"))
 			return
 		}
 		p.usagePending++
-	} else if !wait && !s.reloadMu.TryLock() {
+	} else if !wait && !mu.TryLock() {
 		p.reply(id, nil, problem(proto.CodeBusy, "plugin settings or reload in progress"))
 		return
 	}
 	s.wg.Go(func() {
 		if wait {
-			s.reloadMu.Lock()
+			mu.Lock()
 		}
 		var msg outgoing
 		disconnected := wait && p.ctx.Err() != nil
@@ -102,12 +107,12 @@ func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (
 			msg = replyMessage(id, result, err)
 		}
 		// A client may issue its next mutation as soon as it sees the
-		// reply. Release reloadMu first, keeping the enqueue ordered with
-		// other replies and change broadcasts under s.mu. Encode outside
+		// reply. Unlock first, keeping the enqueue ordered with other
+		// replies and change broadcasts under s.mu. Encode outside
 		// the server lock so large catalogs don't stall unrelated peers.
 		s.mu.Lock()
-		s.reloadMu.Unlock()
-		if usage {
+		mu.Unlock()
+		if native {
 			p.usagePending--
 		}
 		if !disconnected {

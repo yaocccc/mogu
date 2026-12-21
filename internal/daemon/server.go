@@ -120,6 +120,8 @@ type Server struct {
 	reloadMu     sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
 	settings     atomic.Pointer[hotSettings]
 
+	backendToolsMu sync.Mutex // orders tool settings edits and writer snapshots
+
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
 	quotaFooter                  *view.PluginFooter   // immutable snapshots, guarded by usage.mu
@@ -730,6 +732,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		result, err = s.projects(f)
 	case proto.MethodModelsPreview:
 		s.previewModels(p, f)
+		return
+	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled:
+		s.requestBackendTools(p, f)
 		return
 	case proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:
 		s.requestUsageSettings(p, f)

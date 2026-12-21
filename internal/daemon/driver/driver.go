@@ -113,8 +113,10 @@ type DraftStore interface {
 }
 
 type OpenRequest struct {
-	CWD    string
-	Resume *NativeKey
+	// DisabledTools is the instance's saved exclusion list at writer startup.
+	DisabledTools []string
+	CWD           string
+	Resume        *NativeKey
 	// CreatePath is a trusted, adapter-reserved relative locator, never a client path.
 	CreatePath string
 	// RecordLease optionally records the selected storage identity before

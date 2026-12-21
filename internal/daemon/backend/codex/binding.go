@@ -81,6 +81,12 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return failed(e)
 	}
 	p := map[string]any{"cwd": r.CWD}
+	config := make(map[string]any)
+	for _, name := range r.DisabledTools {
+		if override, ok := toolOverrides[name]; ok {
+			config[override.key] = override.value
+		}
+	}
 	method := "thread/start"
 	var expectedSession string
 	if r.Resume != nil {
@@ -106,12 +112,15 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 	}
 	if r.IssueMCP != nil {
-		if err := b.installMCP(r, p); err != nil {
+		if err := b.installMCP(r, config); err != nil {
 			if r.Resume == nil {
 				err = errors.Join(driver.ErrCreateNotWritten, err)
 			}
 			return failed(err)
 		}
+	}
+	if len(config) > 0 {
+		p["config"] = config
 	}
 	var result struct {
 		Thread        thread

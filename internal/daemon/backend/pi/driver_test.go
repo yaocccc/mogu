@@ -3,18 +3,21 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -105,6 +108,58 @@ func TestPiFreshReplacementBeforeLease(t *testing.T) {
 	_, wireErr := os.Stat(filepath.Join(f.root, "wire.jsonl"))
 	require.That(t, ctx.replacement != nil && statErr == nil && os.SameFile(ctx.replacement, st) && st.Size() == 0, "replacement lost or written", statErr)
 	require.That(t, b == nil && err != nil && errors.Is(wireErr, os.ErrNotExist) && len(tags) == 0, "replacement leased or launched", tags, InodeTag(st), err, wireErr)
+}
+
+func TestPiDisabledTools(t *testing.T) {
+	const ask = "mcp__mogu__ask_question"
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		disabled []string
+		exclude  string
+		grants   int
+	}{
+		{"fresh", []string{"--tools", "read,write"}, []string{"write", "My.Extension", ask}, "write,My.Extension," + ask, 0},
+		{"resume", []string{"--exclude-tools=" + ask, "-xt", "read,mcp__other__*", "--name", "--exclude-tools", "--api-key", "fixture"}, []string{"edit"}, "read,mcp__other__*,edit", 1},
+		{"cli", []string{"-xt", "read", "--exclude-tools", "write, mcp__mogu__*", "--name", "-xt"}, []string{"ls"}, "write, mcp__mogu__*,ls", 0},
+		{"unchanged", []string{"-xt", ask}, nil, "", 0},
+		{"no-mcp", []string{"--no-mcp"}, []string{"bash"}, "bash", 0},
+		{"no-tools", []string{"-nt"}, nil, "", 0},
+		{"allowlist", []string{"-t", "read,mcp__other__*"}, nil, "", 0},
+		{"allowed", []string{"--tools", "mcp__mogu__*", "--name", "--no-mcp"}, nil, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			args, err := StartupArgs(tc.args)
+			require.NoError(t, err)
+			f.d.cfg.Args = slices.Clone(args)
+			issued := 0
+			req := driver.OpenRequest{CWD: f.cwd, Epoch: 1, DisabledTools: tc.disabled, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+				issued++
+				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
+			}}
+			if tc.name == "fresh" {
+				req.CreatePath, err = f.d.ReserveCreatePath(f.cwd)
+				require.NoError(t, err)
+				req.RecordLease = func(string) error { return nil }
+			} else if tc.name == "resume" {
+				req.Resume = &f.k
+			}
+			b, err := f.d.Open(t.Context(), req)
+			require.NoError(t, err)
+			require.NoError(t, b.Close())
+			require.That(t, slices.Equal(f.d.Config().Args, args), "mutated instance arguments")
+			raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
+			require.NoError(t, err)
+			var start struct{ Argv []string }
+			require.NoError(t, json.NewDecoder(bytes.NewReader(raw)).Decode(&start))
+			if tc.exclude != "" {
+				args = append(args, "--exclude-tools", tc.exclude)
+			}
+			require.That(t, issued == tc.grants && slices.Contains(start.Argv, "--extension") == (tc.grants == 1), "unexpected MCP installation", issued, start.Argv)
+			require.That(t, len(start.Argv) >= len(args) && slices.Equal(start.Argv[:len(args)], args), start.Argv)
+		})
+	}
 }
 
 func TestMultiBackendPiContract(t *testing.T) {

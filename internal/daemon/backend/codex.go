@@ -13,6 +13,7 @@ import (
 func init() {
 	register(Factory{
 		Kind: "codex", Name: "Codex App Server",
+		Tools:        codex.ToolNames(),
 		Capabilities: codex.Capabilities(),
 		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
 		Index:        driver.IndexPolicy{IdleEvidence: driver.ReceiptEvidence},

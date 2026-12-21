@@ -13,6 +13,8 @@ import (
 func init() {
 	register(Factory{
 		Kind: "pi", Name: "Pi", Implicit: true,
+		Tools:        []string{"read", "bash", "powershell", "edit", "write", "grep", "find", "ls", pi.QuestionTool},
+		CustomNames:  true,
 		Capabilities: pi.Capabilities(),
 		Projection:   Projection{RecordedContext: true},
 		Index:        pi.IndexPolicy(),

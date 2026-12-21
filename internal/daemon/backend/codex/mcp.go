@@ -31,7 +31,7 @@ type mcpCall struct {
 	cancel    context.CancelFunc // non-nil once the HTTP call has claimed this item
 }
 
-func (b *binding) installMCP(r driver.OpenRequest, params map[string]any) error {
+func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error {
 	endpoint, token, revoke, err := r.IssueMCP(b.askMCP)
 	if err != nil {
 		return driver.ErrUnavailable
@@ -44,12 +44,12 @@ func (b *binding) installMCP(r driver.OpenRequest, params map[string]any) error 
 	}
 	// Only the private stdio start/resume request carries the bearer.
 	// No argv, inherited environment, config file or turn input changes.
-	params["config"] = map[string]any{"mcp_servers": map[string]any{
+	config["mcp_servers"] = map[string]any{
 		b.mcp.server: map[string]any{
 			"url": endpoint, "http_headers": map[string]string{"Authorization": "Bearer " + token},
 			"enabled_tools": []string{"ask_question"}, "tool_timeout_sec": 24 * 60 * 60,
 		},
-	}}
+	}
 	return nil
 }
 
