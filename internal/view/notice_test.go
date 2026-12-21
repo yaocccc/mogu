@@ -18,8 +18,9 @@ func TestNoticeTextBothLanguages(t *testing.T) {
 			"Context compacted: about 1000 → 400 tokens (down 600, 60.0%); generated in 1.5s, 3.0s in total including the wait for a safe boundary. New messages were kept.",
 			"上下文已压缩：约 1000 → 400 tokens（减少 600，60.0%）；生成 1.5s，总耗时 3.0s（含等待安全边界）。新增消息已保留。"},
 		{NoticeContextFailed, NoticeParams{DurationMS: 1000, Reason: "超时 timeout"}, "Background context compaction did not finish (1.0s); the current conversation is not affected. Reason: 超时 timeout", "后台上下文压缩未完成（耗时 1.0s），当前对话不受影响。原因：超时 timeout"},
-		{NoticeCodexSettingsSaved, NoticeParams{Level: "fast"}, "Codex tier set to fast", "Codex 档位已设为 fast"},
-		{NoticeCodexInvalidLevel, NoticeParams{}, "Codex setting failed: invalid tier", "Codex 设置失败：无效的档位"},
+		{NoticeTierSettingsSaved, NoticeParams{Level: "fast"}, "Tier set to fast", "档位已设为 fast"},
+		{NoticeTierInvalidLevel, NoticeParams{}, "Tier setting failed: invalid tier", "档位设置失败：无效的档位"},
+		{NoticeTierSettingsError, NoticeParams{Message: "disk full"}, "Saving the tier setting failed: disk full", "保存档位设置失败：disk full"},
 	} {
 		en, ok1 := NoticeText(c.code, c.p, "en")
 		zh, ok2 := NoticeText(c.code, c.p, "zh")

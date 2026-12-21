@@ -54,7 +54,7 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	i := driver.Instance{ID: "test", Kind: "test", Driver: d}
 	r, e := driver.NewRegistry(i)
 	require.NoError(t, e)
-	s, e := Open(path)
+	s, e := Open(path, testFormat.IndexFormat)
 	require.NoError(t, e)
 	scan := NewScanner(r, s, nil)
 	e = scan.scan(ctx, i, nil, func() {})

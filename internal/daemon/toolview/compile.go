@@ -53,7 +53,7 @@ func CompileSummary(plugin string, raw []byte) (*Template, error) {
 	return compile(plugin, raw, "summary")
 }
 
-// CompileTranscript validates a Pi child reader and its optional replay layouts.
+// CompileTranscript validates a child reader and its optional replay layouts.
 func CompileTranscript(plugin string, raw []byte) (*Template, error) {
 	return compile(plugin, raw, "transcript")
 }
@@ -90,12 +90,16 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 	t := &Template{plugin: plugin, root: n, kind: kind}
 	for _, d := range n.get("driver").items() {
 		driver := d.str()
-		if qualified && driver != "codex" {
-			return nil, errors.New("qualified tool names require codex")
-		}
+		rules, ok := drivers[driver]
 		key := driver + ":" + name
-		if (driver != "pi" && driver != "codex") || slices.Contains(t.keys, key) {
+		if !ok || slices.Contains(t.keys, key) {
 			return nil, errors.New("invalid or duplicate tool view driver")
+		}
+		if qualified && !rules.QualifiedNames {
+			return nil, errors.New("driver does not support qualified tool names")
+		}
+		if kind == "transcript" && !rules.Transcripts {
+			return nil, errors.New("driver does not support tool transcripts")
 		}
 		t.keys = append(t.keys, key)
 	}
@@ -115,7 +119,7 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 		c.detailsOnly(n)
 	case "transcript":
 		rpc := t.SubsessionRPC()
-		if len(t.keys) != 1 || t.keys[0] != "pi:"+name || !ValidRecordingMethod(rpc) {
+		if len(t.keys) != 1 || !ValidRecordingMethod(rpc) {
 			return nil, errors.New("invalid tool view transcript RPC or driver")
 		}
 		c.path(n.get("each"), 0)

@@ -291,9 +291,10 @@ Without `--json` the report is plain text. Run as the daemon user with the same 
 | --- | --- | --- |
 | `--listen` | `listen` in `mogud.json`, otherwise `127.0.0.1:8765` | One or more TCP listen addresses, comma separated (at most 8; duplicates dropped), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public addresses and host names are refused, and if one address cannot be bound the daemon does not start. Port `0` picks a random port. Mogu encrypts `ws://` connections without TLS. See [Private network](#private-network) |
 | `--token` | empty | Private token for local clients on the private socket only; never accepted over TCP. When both are set, `--token` wins over `MOGU_TOKEN`; the environment variable is recommended so the token does not show up in process lists. With neither, the `token` file in the state directory is read or generated |
-| `--pi` | `$PI_BIN`, otherwise `pi` on `PATH` | Pi executable |
+| `--backend-bin ID=VALUE` | Instance configuration; Pi falls back to `$PI_BIN`, then `pi` on `PATH` | Override the executable |
 | `--auto-backends` | `true` | When `backends` is omitted, also detect local Codex at startup and scan its history |
-| `--agent-dir` | `$PI_CODING_AGENT_DIR`, otherwise Pi's default | Pi agent directory (sessions, settings, model catalog) |
+| `--backend-root ID=VALUE` | Instance configuration; Pi falls back to `$PI_CODING_AGENT_DIR`, then its default directory | Override the absolute storage root |
+| `--backend-arg ID=VALUE` | None | Append one startup argument (Pi only) |
 | `--cwd` | the daemon's working directory | Default project directory (`defaultCwd` in `daemon.info`) |
 | `--idle-timeout` | `10m` | Release the writer when a session without subscribers has been idle this long. `0` disables the timeout |
 | `--no-plan-usage` | `false` | Block all quota polling, including polling for direct subscribers. No quota credentials or caches are read. Daemon quota settings become read-only; account metadata and local Dashboard preferences are unaffected |
@@ -338,10 +339,10 @@ The daemon reads the optional `<state-dir>/mogud.json` at startup. Command-line 
 
 To revoke, set `trustAll` to `false` and remove the path from `trustedDirectories`. The daemon rereads these settings for new approvals, including on open sessions. This cannot undo submitted answers or separate Codex grants. Avoid editing while a client is saving trust; on Linux use `flock mogud.json.lock vi mogud.json` from the state directory to coordinate with the daemon.
 
-Arguments after `--` are passed to every Pi instance, but only startup configuration options are accepted (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [cmd/mogud/args.go](../cmd/mogud/args.go) for the full list). Mode and session options and positional arguments are rejected:
+The three `--backend-*` flags are repeatable. Use an enabled instance ID, not a driver name; overrides do not enable or discover instances. Repeat `--backend-arg` for each argument. Pi accepts only startup configuration options (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [internal/daemon/backend/pi/args.go](../internal/daemon/backend/pi/args.go) for the full list). Mode and session options and positional arguments are rejected:
 
 ```sh
-bin/mogud -- --no-extensions --thinking high
+bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
 ```
 
 ### mogu flags
@@ -480,7 +481,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | `MOGU_STATE_DIR` | both | State directory, default `~/.config/mogu` |
 | `MOGU_TOKEN` | both | `mogud`: private token for the local socket; `mogu`: paired device credential for the explicit address (`--url` or `MOGU_URL`) |
 | `MOGU_URL` | mogu | Daemon URL, overrides local discovery |
-| `PI_BIN` | mogud | Pi executable |
+| `PI_BIN` | mogud | Pi executable name on `PATH` or trusted absolute path. Relative paths such as `PI_BIN=./bin/pi` are rejected. |
 | `PI_CODING_AGENT_DIR` | mogud | Pi agent directory |
 | `CODEX_HOME` | mogud | Default native storage for an enabled Codex instance |
 
@@ -522,9 +523,9 @@ The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other
 
 **Network endpoints.** The daemon has no built-in TLS. WebSockets are encrypted on both loopback and [private networks](#private-network), but this does not protect a page loaded over HTTP. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
 
-- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v3` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
+- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v4` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
 - `/ws` accepts only paired devices that prove their credentials in the encrypted channel, not the private local token. Unknown devices get close code `4401`. This signal is unauthenticated; never delete credentials on that basis.
-- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":3,"auth":2}`.
+- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":4,"auth":2}`.
 
 ### Plan usage and accounts (outbound requests)
 
@@ -892,7 +893,7 @@ Run host checks where `mogud` runs. A remote client has its own settings and cre
 | Build | Go 1.26+ and `make` for the binaries. [Web builds and tests](../CONTRIBUTING.md#web-client) also need Node.js and npm. |
 | Pi / Codex App Server | [Integration tests](../CONTRIBUTING.md#backend-integration-checks) simulate native processes. Offline checks for v0.1.1 covered Pi 1.10.0 RPC `get_state` and Codex CLI 0.177.1 App Server initialization. They did not exercise login or inference. No specific CLI version range is guaranteed. |
 | Browser | CI uses Chrome for secure transport, history, archives and daemon switching. The local suite uses Chromium. This does not establish support for all browsers. |
-| Clients | Match the [protocol](#protocol-overview) (currently 3). Rebuild the static Web client from the same revision when upgrading. |
+| Clients | Match the [protocol](#protocol-overview) (currently 4). Rebuild the static Web client from the same revision when upgrading. |
 | Plugins | The [Lua API](#lua-plugins-trial) is experimental. Test plugins with the target version before upgrading. |
 
 ## Recovery and maintenance
@@ -996,13 +997,13 @@ The index stores session identities, names, paths and receipts. Pi and Codex sto
 
 ## Protocol overview
 
-Protocol 3 requires no negotiation: `daemon.info.features` is `[]`, and `client.enableFeatures` returns `{"features":[]}`. Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
+Protocol 4 requires no negotiation: `daemon.info.features` is `[]`, and `client.enableFeatures` returns `{"features":[]}`. Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
 
 During a cross-instance send, Mogu masks common credential values in the copied history. “Check the password field” stays intact and `password=example` becomes `password=[redacted]`. If the value cannot be safely separated, Mogu may mask the whole historical message. Masking is silent and does not block sending. The source history and current request stay unchanged. These rules cannot detect every secret. Only send to trusted backends.
 
-The [protocol guide](protocol.md) explains version 3. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
+The [protocol guide](protocol.md) explains version 4. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
 
-- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket (offer and select only `mogu.rpc.v3` there); authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
+- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket (offer and select only `mogu.rpc.v4` there); authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
 - Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code":"...","message":"..."}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
 - `session.subscribe` returns a `Snapshot` (recent items only; omitted or zero `maxBytes` selects the default budget), followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
 - [Errors](protocol.md#errors) include `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal` and `unavailable`. Reopen a reclaimed handle by `logicalId`. **Never automatically resend after `unknown`.**

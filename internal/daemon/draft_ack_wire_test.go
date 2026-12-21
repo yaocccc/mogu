@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -24,7 +25,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			// Seed a lost reply and a queued successor without appending a
 			// native turn (which could publish the draft before the request).
 			ctx := t.Context()
-			idx, err := catalog.Open(p.cfg.StateDir)
+			idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
 			require.NoError(t, err)
 			defer idx.Close()
 			row, err := idx.Get(ctx, m.LogicalID)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,35 @@ func TestInitDryRun(t *testing.T) {
 	}
 }
 
+func TestInitSelectionOrder(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, runInit([]string{"--dry-run", "--backend", "codex,pi"}, nil, &out, io.Discard))
+	var got daemon.FileConfig
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+	require.That(t, got.DefaultBackend == "codex" && len(got.Backends) == 2 &&
+		got.Backends[0].ID == "codex" && got.Backends[1].ID == "pi", got)
+}
+
+func TestInitAdditionalChoices(t *testing.T) {
+	available := []daemon.BackendConfig{
+		{ID: "first", Driver: "first", Enabled: true},
+		{ID: "second", Driver: "second", Enabled: true},
+		{ID: "extra", Driver: "extra", Name: "Example", Enabled: true},
+	}
+	for input, want := range map[string][]daemon.BackendConfig{
+		"3": available[:2], "4": available[2:], "first,second,extra": available,
+		"extra,first": {available[2], available[0]},
+	} {
+		var prompt bytes.Buffer
+		choice, err := chooseBackends(bufio.NewReader(strings.NewReader(input+"\n")), &prompt, available)
+		require.NoError(t, err)
+		require.That(t, strings.Contains(prompt.String(), "Example (extra)"), prompt.String())
+		got, err := selectBackends(available, strings.Split(choice, ","))
+		require.NoError(t, err)
+		require.That(t, slices.Equal(got, want), input, got)
+	}
+}
+
 func TestInitInteractive(t *testing.T) {
 	for _, tc := range []struct {
 		name, input, primary string
@@ -55,6 +85,7 @@ func TestInitInteractive(t *testing.T) {
 		{"Pi", "\ny\n", "pi", false},
 		{"Codex", "2\nYES\n", "codex", false},
 		{"both, choose Codex", "3\ncodex\ny\n", "codex", false},
+		{"custom combination", "codex,pi\npi\ny\n", "pi", false},
 		{"cancel", "1\nno\n", "", false},
 		{"EOF before choice", "", "", true},
 		{"EOF before confirmation", "1\n", "", true},
@@ -117,7 +148,7 @@ func TestInitProtectsExistingState(t *testing.T) {
 }
 
 func TestInitInvalidFlags(t *testing.T) {
-	for _, args := range [][]string{{"--backend", "unknown"}, {"--backend", "pi", "--default", "codex"}, {"extra"}} {
+	for _, args := range [][]string{{"--backend", "unknown"}, {"--backend", "pi,pi"}, {"--backend", "pi,"}, {"--backend", "pi", "--default", "codex"}, {"extra"}} {
 		state := filepath.Join(t.TempDir(), "absent")
 		err := runInit(append([]string{"--state-dir", state}, args...), nil, io.Discard, io.Discard)
 		require.Thatf(t, err != nil, "accepted %v", args)

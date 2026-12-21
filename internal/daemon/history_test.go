@@ -5,14 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -72,44 +68,6 @@ func receiveWindowPatch(t *testing.T, p *peer) proto.Patch {
 	require.NoError(t, json.Unmarshal((<-p.out).data, &f))
 	require.NoError(t, json.Unmarshal(f.Data, &patch))
 	return patch
-}
-
-// Bind direct Pi readers through the same file identity and catalog lookup as
-// an opened history, without starting a writer.
-func bindTestPiHistory(t *testing.T, h *handle) {
-	t.Helper()
-	s := h.s
-	if s.ctx == nil {
-		s.ctx = t.Context()
-	}
-	s.cfg.AgentDir = t.TempDir()
-	d, err := pi.New(pi.Config{AgentDir: s.cfg.AgentDir})
-	require.NoError(t, err)
-	s.backends, err = driver.NewRegistry(driver.Instance{ID: "instance", Kind: "pi", Driver: d, Health: driver.Ready, Capabilities: pi.Capabilities()})
-	require.NoError(t, err)
-	index, err := catalog.Open("")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		h.ops.Wait()
-		index.Close()
-	})
-	s.index = index
-	if h.state.Cwd == "" {
-		h.state.Cwd = t.TempDir()
-	}
-	if h.state.ID == "" {
-		h.state.ID = "s"
-	}
-	h.file = filepath.Join(s.cfg.AgentDir, "sessions", "test.jsonl")
-	h.state.File = h.file
-	require.NoError(t, os.MkdirAll(filepath.Dir(h.file), 0700))
-	header := marshal(map[string]string{"type": "session", "id": h.state.ID, "cwd": h.state.Cwd})
-	require.NoError(t, os.WriteFile(h.file, append(header, '\n'), 0600))
-	h.selected, err = os.Stat(h.file)
-	require.NoError(t, err)
-	row, _, err := s.fileMember(t.Context(), h.file, true)
-	require.NoError(t, err)
-	h.logicalID = row.ID
 }
 
 func (h *handle) attachTestWindow(budget int, lazy bool) (*peer, proto.Snapshot) {

@@ -18,7 +18,7 @@ import (
 
 var (
 	usagePollInterval = time.Minute
-	usageTransport    http.RoundTripper // Pi quota transport override for tests
+	usageTransport    http.RoundTripper // Quota transport override for tests
 )
 
 // A group owns one request, not one settings row. Only a backend response

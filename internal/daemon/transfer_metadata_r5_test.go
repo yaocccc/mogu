@@ -3,13 +3,11 @@
 package daemon_test
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -20,23 +18,7 @@ import (
 // Handing off to a second Pi instance must still export that branch once.
 func TestR5NativeMetadataHandoff(t *testing.T) {
 	ctx := t.Context()
-	var src, dst *pi.Driver
-	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
-		c.NoPlanUsage = true
-		c.StateDir = c.Cwd + "/state"
-		targetDir := c.Cwd + "/other-pi"
-		for _, dir := range []string{c.AgentDir, targetDir} {
-			require.NoError(t, os.MkdirAll(dir, 0700))
-			writeTransferModels(t, dir, 65536)
-		}
-		var err error
-		src, err = pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
-		require.NoError(t, err)
-		dst, err = pi.New(pi.Config{Bin: c.Pi, AgentDir: targetDir, Args: []string{"--fixture-reserved"}})
-		require.NoError(t, err)
-		c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, LiveRename: true}}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}})
-		require.NoError(t, err)
-	})
+	f, src, dst := setupMetadataHandoff(t)
 	w := recoveryPeer(t, f)
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
 	routes := map[string]string{"pi": routeIDFor(pv, "pi", "fixture-model"), "other": routeIDFor(pv, "other", "fixture-model")}
@@ -57,7 +39,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	w.call("session.submit", params("source", "pi", body), &op)
 	poll("source")
 	meta = w.snapshot(handle).Meta
-	idx, err := catalog.Open(f.root + "/state")
+	idx, err := catalog.Open(f.root+"/state", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	m, err := idx.CurrentMember(ctx, meta.LogicalID)

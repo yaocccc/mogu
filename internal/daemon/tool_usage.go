@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"encoding/json"
 	"time"
 
@@ -10,34 +9,23 @@ import (
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
-// These hooks receive Pi events and native Pi history, not Codex rollouts.
 // Snapshot accounting ported from pi-goui internal/extensions/worker/usage.go
 // and internal/extensions/hostui/session.go. Each run holds its declarations
 // until reset so reloads never mix different keys or counters.
 type toolUsage struct {
 	views *toolview.Registry
+	kind  string
 	live  map[toolUsageKey]toolview.Live
 }
 
 type toolUsageKey struct{ name, id string }
 
-func newToolUsage(views *toolview.Registry) *toolUsage {
-	return &toolUsage{views: views}
-}
-
-// Apply receives message_end, where the tool identity is on the message itself.
-func (u *toolUsage) Apply(raw json.RawMessage, callID string) {
-	var m struct {
-		ToolName, ToolCallID string
-		Details              json.RawMessage
-	}
-	if json.Unmarshal(raw, &m) == nil {
-		u.ApplyToolDetails(m.ToolName, cmp.Or(m.ToolCallID, callID), m.Details)
-	}
+func newToolUsage(views *toolview.Registry, kind string) *toolUsage {
+	return &toolUsage{views: views, kind: kind}
 }
 
 func (u *toolUsage) ApplyToolDetails(name, callID string, details json.RawMessage) {
-	live, _ := u.views.Usage("pi", name, callID, details)
+	live, _ := u.views.Usage(u.kind, name, callID, details)
 	for _, v := range live {
 		key := toolUsageKey{name, v.ID}
 		old := u.live[key]
@@ -60,9 +48,15 @@ func (u *toolUsage) Totals() (float64, float64) {
 	return input, output
 }
 
-func toolActivity(views *toolview.Registry) session.ToolActivityReader {
+func toolActivity(views *toolview.Registry) func(string) session.ToolProjection {
+	return func(kind string) session.ToolProjection {
+		return session.ToolProjection{Read: activityReader(views, kind), Revision: views.UsageRevision(kind)}
+	}
+}
+
+func activityReader(views *toolview.Registry, kind string) session.ToolActivityReader {
 	return func(name, callID string, details json.RawMessage) []session.ToolActivity {
-		_, final := views.Usage("pi", name, callID, details)
+		_, final := views.Usage(kind, name, callID, details)
 		var activity []session.ToolActivity
 		for _, v := range final {
 			task := session.ToolActivity{ID: v.ID, Model: v.Model, Turns: v.Turns, Usage: v.Usage}

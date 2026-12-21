@@ -1,4 +1,4 @@
-// Package subsession reads and replays v1 recordings through the Pi extension bridge.
+// Package subsession manages declared child recordings and their replay policy.
 package subsession
 
 import "encoding/json"

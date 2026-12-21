@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -22,10 +20,9 @@ func limitedActions(t *testing.T) edgeFixture {
 	t.Helper()
 	return edgeBackendFixture(t, func(c *daemon.Config) {
 		a, b := c.BackendConfigs[0], c.BackendConfigs[1]
-		pd, err := pi.New(pi.Config{Bin: a.Bin, AgentDir: a.Root})
-		require.NoError(t, err)
-		cd, err := codex.New(codex.Config{Bin: b.Bin, Home: b.Root})
-		require.NoError(t, err)
+		pd := newWirePi(t, a.Root, a.Bin)
+		cd := newWireCodex(t, b.Root, b.Bin)
+		var err error
 		c.Backends, err = driver.NewRegistry(
 			driver.Instance{ID: a.ID, Kind: a.Driver, Driver: pd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, Compact: true}},
 			driver.Instance{ID: b.ID, Kind: b.Driver, Driver: cd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}},

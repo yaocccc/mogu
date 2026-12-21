@@ -6,7 +6,7 @@ import type { Language } from '@/lib/i18n'
  * Localized notices. session.notify may carry a known `code` with `params`
  * (internal/view/notice.go); the client then writes the text in its own
  * language. An unknown or missing code shows `message` unchanged, so older
- * daemons and plain Pi notices keep working. This is a port of
+ * daemons and plain backend notices keep working. This is a port of
  * view.NoticeFacts / view.NoticeText and must produce the same strings.
  */
 
@@ -49,12 +49,12 @@ export function noticeFacts(code: string, p: NoticeParams | undefined | null): N
     case NoticeCodes.ContextFailed:
       return { durationMs: num(q.durationMs), reason: str(q.reason) }
     case NoticeCodes.WorkerSettingsSaved:
-    case NoticeCodes.CodexInvalidLevel:
+    case NoticeCodes.TierInvalidLevel:
       return {}
     case NoticeCodes.WorkerSettingsError:
-    case NoticeCodes.CodexSettingsError:
+    case NoticeCodes.TierSettingsError:
       return { message: str(q.message) }
-    case NoticeCodes.CodexSettingsSaved:
+    case NoticeCodes.TierSettingsSaved:
       return { level: str(q.level) }
   }
   return null
@@ -106,12 +106,12 @@ export function noticeText(code: string, params: NoticeParams | undefined | null
       return pick('Worker settings saved; they apply to the next tasks', 'Worker 设置已保存，后续任务立即生效')
     case NoticeCodes.WorkerSettingsError:
       return pick('Saving Worker settings failed: ', 'Worker 设置保存失败：') + p.message
-    case NoticeCodes.CodexSettingsSaved:
-      return pick('Codex tier set to ', 'Codex 档位已设为 ') + p.level
-    case NoticeCodes.CodexInvalidLevel:
-      return pick('Codex setting failed: invalid tier', 'Codex 设置失败：无效的档位')
-    case NoticeCodes.CodexSettingsError:
-      return pick('Saving the Fast setting failed: ', '保存 Fast 配置失败：') + p.message
+    case NoticeCodes.TierSettingsSaved:
+      return pick('Tier set to ', '档位已设为 ') + p.level
+    case NoticeCodes.TierInvalidLevel:
+      return pick('Tier setting failed: invalid tier', '档位设置失败：无效的档位')
+    case NoticeCodes.TierSettingsError:
+      return pick('Saving the tier setting failed: ', '保存档位设置失败：') + p.message
   }
   return null
 }

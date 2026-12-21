@@ -12,8 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -220,7 +221,7 @@ func (m assistantModels) capture(id string, raw []byte) error {
 	return nil // Missing or malformed hints cannot invalidate history.
 }
 
-func (m assistantModels) apply(span *session.ProjectedSpan, config PreviewConfig) {
+func (m assistantModels) apply(span *shared.ProjectedSpan, config PreviewConfig) {
 	st := session.State{Model: span.Model, Thinking: span.Thinking, Stats: span.Stats}
 	if st.Model.ID == "" && st.Model.Provider == "" {
 		for _, record := range slices.Backward(span.History.Records) {

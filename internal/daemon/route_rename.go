@@ -12,25 +12,25 @@ import (
 
 // Keep the idle probe's admission fence, not the disk lock, across the RPC.
 // Only the public alias of this exact writer may be renamed in place.
-func (h *handle) renameOwnedFile(ctx context.Context, name string, check func(context.Context) error, finish func(error)) {
+func (h *handle) renameOwnedFile(ctx context.Context, probe bindingClose, name string, check func(context.Context) error, finish func(error)) {
 	r := &h.routes
-	w, epoch, activity := r.writer, r.epoch, r.activity
+	w, epoch, activity := probe.writer, probe.epoch, r.activity
 	id, m, file := h.logicalID, h.coldMember, h.file
 	selected := session.SelectedMutationIdentity(file, h.selected)
 	current := func() error {
 		if h.retired || h.hidden || h.creation != nil || h.phase != proto.PhaseLive || h.logicalID != id ||
-			h.file != file || h.coldMember != m || r.writer != w || r.writerInstance != m.Instance || r.epoch != epoch ||
-			r.closing != w || !h.ownerCapabilities().LiveRename ||
-			r.releasing != nil || !r.nativeMutationPending || !r.transition.Load() || r.activity != activity ||
+			h.file != file || h.coldMember != m || r.writerInstance != m.Instance ||
+			!r.ownsProbe(probe) || !h.ownerCapabilities().LiveRename ||
+			!r.nativeMutationPending || !r.transition.Load() || r.activity != activity ||
 			h.busy() || r.hasWork() || r.hasDebt() {
 			return problem(proto.CodeBusy, "writer busy")
 		}
 		_, err := h.selectedIdentity(selected)
 		return err
 	}
-	if file == "" || file != h.s.primaryPiPath(m) || !h.matchesPiFile(m.Key) ||
+	if file == "" || file != h.s.primaryFilePath(m) || !h.matchesNativeFile(m.Key) ||
 		w.Source() != (driver.Source{Key: m.Key, Epoch: epoch}) || !h.ownerCapabilities().LiveRename {
-		r.closing = nil
+		r.finishClose(probe)
 		finish(logicalUnavailable("native_mutation_unavailable"))
 		return
 	}
@@ -58,14 +58,12 @@ func (h *handle) renameOwnedFile(ctx context.Context, name string, check func(co
 				err = current()
 			}
 			if err == nil {
-				err = h.s.index.RecordScopedPiName(h.s.ctx, id, m.Key, name)
+				err = h.s.index.RecordScopedNativeName(h.s.ctx, id, m.Key, name)
 			}
 			if err != nil {
 				r.aliased.Store(aliased)
 			}
-			if r.closing == w && r.releasing != w {
-				r.closing = nil
-			}
+			r.finishClose(probe)
 			finish(routeError(err))
 		})
 	})

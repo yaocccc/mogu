@@ -41,7 +41,7 @@ function startDaemon() {
   const listen = new URL(env.url).host
   const out = openSync(join(sandbox, 'daemon2.out'), 'a')
   const err = openSync(join(sandbox, 'daemon2.err'), 'a')
-  const child = spawn(join(sandbox, 'mogud'), ['--listen', listen, '--pi', join(source, 'tests/fake_rpc.py'), '--no-plan-usage'], {
+  const child = spawn(join(sandbox, 'mogud'), ['--listen', listen, '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
     cwd: join(sandbox, 'proj'),
     detached: true,
     stdio: ['ignore', out, err],

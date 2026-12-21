@@ -17,9 +17,9 @@ import (
 
 // Registry selects one declaration per kind, driver and tool.
 type Registry struct {
-	templates       map[string]map[string]*Template
-	secret          [32]byte
-	piUsageRevision string
+	templates      map[string]map[string]*Template
+	secret         [32]byte
+	usageRevisions map[string]string
 }
 
 func New(templates ...*Template) *Registry {
@@ -36,12 +36,12 @@ func New(templates ...*Template) *Registry {
 			}
 		}
 	}
-	r.piUsageRevision = piUsageRevision(r.templates["usage"])
+	r.usageRevisions = usageRevisions(r.templates["usage"])
 	return r
 }
 
 func (r *Registry) lookup(kind, driver, name string) *Template {
-	if r == nil || len(r.templates) == 0 || len(driver) > 5 {
+	if _, ok := drivers[driver]; !ok || r == nil || len(r.templates) == 0 {
 		return nil
 	}
 	return r.templates[kind][driver+":"+toolName(driver, name)]
@@ -51,8 +51,8 @@ func toolName(driver, name string) string {
 	if len(name) > 4096 {
 		return ""
 	}
-	// An MCP server/tool is one exact address, never a dot namespace.
-	if driver != "codex" || !strings.Contains(name, "/") {
+	// A qualified server/tool is one exact address, never a dot namespace.
+	if !strings.Contains(name, "/") || !drivers[driver].QualifiedNames {
 		name = name[strings.LastIndexByte(name, '.')+1:]
 	}
 	return name

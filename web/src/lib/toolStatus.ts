@@ -3,7 +3,7 @@ import { t } from './i18n'
 
 /**
  * Status of a tool call. "interrupted": the call has no result and is no
- * longer running (the run was aborted or Pi exited before it returned).
+ * longer running (the run was aborted or the backend exited before it returned).
  */
 export type ToolStatus = 'running' | 'error' | 'done' | 'interrupted'
 

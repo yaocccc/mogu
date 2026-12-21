@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -63,14 +62,11 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(cx, "limits.json"), []byte(nativeLimits), 0600))
 	bin := filepath.Join(root, "fake-codex")
 	require.NoError(t, os.WriteFile(bin, []byte(nativeUsageServer), 0700))
-	d, err := codex.New(codex.Config{Bin: bin, Home: cx})
-	require.NoError(t, err)
+	d := newWireCodex(t, cx, bin)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	agent := filepath.Join(home, "agent")
 	require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), []byte(`{"planUsage":true}`), 0600))
-	f := fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent,
-		Backends: reg})
+	f := fixture{root: root}.serve(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, Backends: reg})
 	calls := func() int {
 		b, err := os.ReadFile(filepath.Join(cx, "calls.log"))
 		if os.IsNotExist(err) {

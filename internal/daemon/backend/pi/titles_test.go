@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 

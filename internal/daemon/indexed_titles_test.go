@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -66,11 +67,11 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		probe := &titleProbeContext{Context: ctx}
 		selected := &titleProbeCounter{FileInfo: h.selected}
 		s.ctx, h.selected = probe, selected
-		_, store, ok := s.primaryPiInstance()
+		_, store, ok := s.primaryFileInstance()
 		require.That(t, ok)
 		require.NoError(t, store.ProbeMetadata(s.ctx, h.coldMember.Key))
 		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
-		require.That(t, h.matchesPiFile(h.coldMember.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+		require.That(t, h.matchesNativeFile(h.coldMember.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
 
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}
@@ -135,7 +136,7 @@ func indexedTitleServer(t *testing.T) (*Server, *delayedTitleReader) {
 	d := &delayedTitleReader{batches: make(chan []driver.TitleRequest, 1), release: make(chan struct{})}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	idx, err := catalog.Open("")
+	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	s := &Server{ctx: ctx, cancel: cancel, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil), peers: map[*peer]bool{}}

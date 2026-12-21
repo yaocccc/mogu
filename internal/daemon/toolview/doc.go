@@ -1,6 +1,7 @@
 // Package toolview compiles one JSON declaration at a time. driver is a
-// nonempty array of pi and/or codex; tool matches the exact name after the
-// last dot. Card, usage and transcript declarations have independent winners.
+// nonempty array of registered tool drivers. Tool matches after the last dot,
+// except for qualified server/tool names on drivers that support them.
+// Card, usage and transcript declarations have independent winners.
 // Compile takes a card {title,badge,blocks}, optional expanded, when and views.
 // Unknown fields, duplicate keys, nulls and empty containers are invalid.
 //
@@ -25,7 +26,7 @@
 // Cards fit 8 KiB; the Inspector with optional transcript entry fits 64 KiB.
 // Each native JSON input is capped at 2 MiB/65536 nodes.
 //
-// CompileTranscript (Pi only) takes each, index, ref, rpc and optional model,
+// CompileTranscript (opt-in) takes each, index, ref, rpc and optional model,
 // active, header, intro, collapseTools and messages. The method is a lowercase
 // identifier followed by .transcript. CompileUsage takes each, index, batch,
 // live {input,output,turns}, final {when,usage,model,at}; batch, usage, model

@@ -32,7 +32,7 @@ func toolHint(args json.RawMessage) string {
 	prefix := args[:min(len(args), 4096)]
 	d := json.NewDecoder(bytes.NewReader(prefix))
 	token, _ := d.Token()
-	if token == json.Delim('[') { // Codex file changes: [{path, diff}, ...]
+	if token == json.Delim('[') { // File changes: [{path, diff}, ...]
 		token, _ = d.Token()
 	}
 	if token != json.Delim('{') {

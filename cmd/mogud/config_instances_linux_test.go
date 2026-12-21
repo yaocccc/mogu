@@ -3,13 +3,50 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/require"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestBackendFlagsByInstance(t *testing.T) {
+	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
+	opts := backendFlags(flags)
+	overrides := opts.overrides
+	require.That(t, len(overrides) == 0, "implicit overrides", overrides)
+	require.NoError(t, flags.Parse([]string{
+		"--backend-bin", "one=first", "--backend-arg", "one=--model=x",
+		"--backend-root", "two=/path with spaces", "--backend-arg=two=--offline",
+		"--backend-bin=one=last", "--backend-arg", "one=value with spaces",
+	}))
+	require.NoError(t, opts.err)
+	one, two := overrides["one"], overrides["two"]
+	require.That(t, len(overrides) == 2 && one.Bin == "last" && one.Root == "" &&
+		slices.Equal(one.Args, []string{"--model=x", "value with spaces"}) &&
+		two.Bin == "" && two.Root == "/path with spaces" && slices.Equal(two.Args, []string{"--offline"}), overrides)
+}
+
+func TestBackendOverrideRequiresEnabledInstance(t *testing.T) {
+	state := daemonHome(t)
+	writeConfigFile(t, state, `{"backends":[{"id":"off","driver":"pi"},{"id":"custom","driver":"pi","enabled":true}]}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, args := range [][]string{
+		{"--backend-bin", "pi=missing"}, {"--backend-root", "off=" + t.TempDir()},
+		{"--backend-arg", "unknown=--no-extensions"},
+		{"--backend-root", "custom=relative"}, {"--backend-bin", "custom=./relative"},
+	} {
+		err := run(ctx, append([]string{"--listen", "127.0.0.1:0", "--no-plan-usage"}, args...), io.Discard, io.Discard)
+		require.Thatf(t, err != nil, "accepted %v", args)
+	}
+}
 
 func TestMultiBackendCLIOnlyCodex(t *testing.T) {
 	state := daemonHome(t)
@@ -24,6 +61,7 @@ func TestMultiBackendCLIOnlyCodex(t *testing.T) {
 	_, err := os.Stat(os.Getenv("CODEX_HOME"))
 	require.That(t, os.IsNotExist(err), "created native store", err)
 }
+
 func TestMultiBackendCLIOverridesInstance(t *testing.T) {
 	state := daemonHome(t)
 	home := filepath.Dir(state)
@@ -31,8 +69,9 @@ func TestMultiBackendCLIOverridesInstance(t *testing.T) {
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), data, 0600))
-	forced := filepath.Join(home, "explicit")
-	e, _ := startDaemon(t, state, "--agent-dir", forced, "--listen", "127.0.0.1:0", "--no-plan-usage")
+	forced := filepath.Join(home, "explicit=root")
+	e, _ := startDaemon(t, state, "--backend-root", "p="+forced, "--listen", "127.0.0.1:0", "--no-plan-usage",
+		"--backend-arg", "p=--model", "--backend-arg", "p=test/model", "--backend-arg=p=--no-extensions")
 	require.That(t, e.AgentDir == forced, "flag ignored", e.AgentDir)
 	health(t, e.URL)
 }

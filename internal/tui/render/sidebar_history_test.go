@@ -9,7 +9,7 @@ import (
 )
 
 func TestSidebarHistoryHoverPaint(t *testing.T) {
-	theme, err := config.LoadTheme("pi")
+	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	// Hover adds the active-session background across the whole content
 	// width (scrollbar included) and leaves the foreground untouched.
@@ -62,7 +62,7 @@ func TestRowHighlightSurvivesResets(t *testing.T) {
 }
 
 func TestSidebarHistoryViewport(t *testing.T) {
-	theme, err := config.LoadTheme("pi")
+	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: []bool{false, false, false, false, false, true}}
 	for _, width := range []int{1, 4, 12, 32} {
@@ -84,7 +84,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 }
 
 func TestSidebarHistoryGeometry(t *testing.T) {
-	theme, err := config.LoadTheme("pi")
+	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	for _, height := range []int{1, 12, 17, 20, 24, 36, 38} {
 		ctx := SidebarContext{History: []string{"recent", "second", "third", "fourth", "fifth", "sixth"}}

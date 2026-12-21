@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/statefile"
@@ -23,9 +24,9 @@ func setContextUsage(stats *session.Stats, used, window int) {
 	}
 }
 
-// Codex thread/read has no token usage. Keep the last verified reading for
-// recent threads, keyed by native identity AND the full projected history
-// fingerprint. This is display metadata only, never a handoff budget.
+// When history omits token usage, keep the last verified live reading
+// keyed by native identity AND the full projected history fingerprint.
+// This is display metadata only, never a handoff budget.
 type contextReading struct {
 	Thread, Version [32]byte
 	Used, Window    int
@@ -48,7 +49,7 @@ func threadDigest(k driver.NativeKey) [32]byte {
 }
 
 func (c *contextCache) remember(k driver.NativeKey, fingerprint string, used, window int) {
-	if k.Kind != "codex" || fingerprint == "" || used < 0 || window < 0 {
+	if !backend.ProjectionFor(k.Kind).LiveContext || fingerprint == "" || used < 0 || window < 0 {
 		return
 	}
 	r := contextReading{threadDigest(k), sha256.Sum256([]byte(fingerprint)), used, window}
@@ -63,7 +64,7 @@ func (c *contextCache) remember(k driver.NativeKey, fingerprint string, used, wi
 }
 
 func (c *contextCache) restore(stats *session.Stats, k driver.NativeKey, fingerprint string) {
-	if k.Kind != "codex" || fingerprint == "" {
+	if !backend.ProjectionFor(k.Kind).LiveContext || fingerprint == "" {
 		return
 	}
 	thread, version := threadDigest(k), sha256.Sum256([]byte(fingerprint))

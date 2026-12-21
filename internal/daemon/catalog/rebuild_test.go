@@ -55,7 +55,7 @@ func TestIndexVersionMismatch(t *testing.T) {
 			path := filepath.Join(state, "sessions", "index.sqlite")
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
-			opened, err := Open(state)
+			opened, err := Open(state, testFormat.IndexFormat)
 			if opened != nil {
 				defer opened.Close()
 			}

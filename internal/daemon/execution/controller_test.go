@@ -31,6 +31,36 @@ func open(t *testing.T, c *execution.Controller, r *driver.Registry, epoch uint6
 	return s
 }
 
+type policyDriver struct {
+	driver.Driver
+	policy driver.ExecutionPolicy
+}
+
+func (d *policyDriver) ExecutionPolicy() driver.ExecutionPolicy { return d.policy }
+
+func TestExecutionPolicySnapshot(t *testing.T) {
+	var c execution.Controller
+	f := drivertest.New(drivertest.Config{})
+	plain := open(t, &c, registry(t, f), 1)
+	require.That(t, plain.ExecutionPolicy() == (driver.ExecutionPolicy{}) && plain.CanConfirmIdle(), plain.ExecutionPolicy())
+	require.NoError(t, plain.Close())
+
+	// Wrapping the binding hides its idle proof. A policy doesn't supply
+	// missing operations, and a missing optional next check remains a no-op.
+	want := driver.ExecutionPolicy{DeferNextSelection: true, UnkeyedTurns: true}
+	d := &policyDriver{Driver: wrap{f, func(b driver.Binding) driver.Binding { return struct{ driver.Binding }{b} }}, policy: want}
+	r := registry(t, d)
+	s := open(t, &c, r, 2)
+	d.policy = driver.ExecutionPolicy{LateTurnReceipt: true}
+	require.That(t, s.ExecutionPolicy() == want && !s.CanConfirmIdle(), s.ExecutionPolicy())
+	require.NoError(t, s.CheckNext(t.Context()))
+	idle, err := s.ConfirmIdle(t.Context())
+	require.That(t, !idle && errors.Is(err, driver.ErrUnavailable), idle, err)
+	require.NoError(t, s.Close())
+	next := open(t, &c, r, 3)
+	require.That(t, next.ExecutionPolicy() == d.policy && s.ExecutionPolicy() == want, next.ExecutionPolicy(), s.ExecutionPolicy())
+}
+
 type snapshotBinding struct{ driver.Binding }
 
 func (b snapshotBinding) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {

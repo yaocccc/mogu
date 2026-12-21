@@ -67,7 +67,7 @@ func edgeBackendConfig(t *testing.T) daemon.Config {
 	piBin, cxBin := handoffPeerScripts(t)
 	writeTransferModels(t, agent, 200000)
 	return daemon.Config{
-		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi",
+		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, DefaultBackend: "pi",
 		BackendConfigs: []daemon.BackendConfig{
 			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: piBin},
 			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: cxBin},

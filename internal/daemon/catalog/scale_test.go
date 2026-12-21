@@ -61,7 +61,7 @@ func TestMultiBackendDiscoveryRace(t *testing.T) {
 // Scan actual SQLite metadata (not strings sorted in a benchmark). The
 // native sources overlap text IDs/CWDs, but not storage identities.
 func BenchmarkMultiBackendCatalog3000(b *testing.B) {
-	st, err := Open(filepath.Join(b.TempDir(), "state"))
+	st, err := Open(filepath.Join(b.TempDir(), "state"), testFormat.IndexFormat)
 	require.NoError(b, err)
 	defer st.Close()
 	var ds []*drivertest.Fake
@@ -142,7 +142,7 @@ func BenchmarkRootMembership(b *testing.B) {
 	for _, roots := range []int{1, 12, 120} {
 		b.Run(fmt.Sprintf("roots=%d", roots), func(b *testing.B) {
 			ctx := b.Context()
-			s, err := Open("")
+			s, err := Open("", testFormat.IndexFormat)
 			require.NoError(b, err)
 			defer s.Close()
 			_, err = s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
@@ -170,5 +170,28 @@ func BenchmarkRootMembership(b *testing.B) {
 				require.NoError(b, sc.scan(ctx, inst, walk, func() { b.Fatal("unexpected write") }))
 			}
 		})
+	}
+}
+
+// Exercise the worst case for a reservation: all members in one namespace,
+// and no matching locator to short-circuit the transaction.
+func BenchmarkLocatorConflict12000(b *testing.B) {
+	ctx := b.Context()
+	s, err := Open("", testFormat.IndexFormat)
+	require.NoError(b, err)
+	defer s.Close()
+	_, err = s.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<11999)
+		INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden)
+		SELECT printf('%08d',i),'/project','/project',i,0,'visible',1 FROM n`)
+	require.NoError(b, err)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance)
+		SELECT json_array('pi','ns',logical_id,'1.2:'||logical_id||'.jsonl'),logical_id,'pi','ns',logical_id,
+		'1.2:'||logical_id||'.jsonl','instance' FROM logical_sessions`)
+	require.NoError(b, err)
+	b.ReportAllocs()
+	for b.Loop() {
+		require.NoError(b, s.write(ctx, func(tx *writeTx) error {
+			return tx.checkReservations(Intent{Kind: "pi", Namespace: "ns", ReservedPath: "new.jsonl"}, "/project", "new.jsonl")
+		}))
 	}
 }

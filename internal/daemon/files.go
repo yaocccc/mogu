@@ -18,32 +18,12 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Check the whole chain, not just the final component. For creation we allow
-// missing components, but never follow an existing link (including sessions/).
 func (s *Server) sessionPath(path string, missingOK bool) (string, error) {
-	if !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
-		return "", problem(proto.CodeBadRequest, "expected absolute session .jsonl path")
+	_, d, ok := s.primaryFileInstance()
+	if !ok {
+		return "", logicalUnavailable("not_primary_store")
 	}
-	path = filepath.Clean(path)
-	root := filepath.Join(s.cfg.AgentDir, "sessions")
-	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) || rel == "." {
-		return "", problem(proto.CodeBadRequest, "file outside sessions directory")
-	}
-	for p := path; ; p = filepath.Dir(p) {
-		st, err := os.Lstat(p)
-		if err != nil {
-			if !missingOK || !errors.Is(err, os.ErrNotExist) {
-				return "", err
-			}
-		} else if st.Mode()&os.ModeSymlink != 0 || (p == path && !st.Mode().IsRegular()) || (p != path && !st.IsDir()) {
-			return "", problem(proto.CodeBadRequest, "session path contains a link or non-regular component")
-		}
-		if p == s.cfg.AgentDir {
-			break
-		}
-	}
-	return path, nil
+	return d.SessionPath(path, missingOK)
 }
 
 func limit(n, d int) int {
@@ -231,50 +211,50 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 
 // A logical request names an owner, not whoever next occupies the path.
 // Keep that identity across the actor queue and native ACK.
-type piMutationTarget struct {
+type fileMutationTarget struct {
 	id  string
 	key driver.NativeKey
 }
 
-func (s *Server) piMutationTarget(ctx context.Context, file, expected string) (piMutationTarget, error) {
+func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (fileMutationTarget, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
-		return piMutationTarget{}, logicalUnavailable("unverified_identity")
+		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
 	}
 	if err != nil {
-		return piMutationTarget{}, err
+		return fileMutationTarget{}, err
 	}
 	if expected != "" && expected != row.ID {
-		return piMutationTarget{}, logicalUnavailable("unverified_identity")
+		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
 	}
 	ms, err := s.index.Members(ctx, row.ID)
 	if err != nil {
-		return piMutationTarget{}, err
+		return fileMutationTarget{}, err
 	}
-	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryPiPath(ms[0]) != file {
-		return piMutationTarget{}, logicalUnavailable("unverified_identity")
+	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryFilePath(ms[0]) != file {
+		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
 	}
-	if s.mutationWriterBlocked(member) || s.index.CheckPiMutation(ctx, row.ID, member.Key) != nil {
-		return piMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
+	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {
+		return fileMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
 	}
-	return piMutationTarget{id: row.ID, key: member.Key}, nil
+	return fileMutationTarget{id: row.ID, key: member.Key}, nil
 }
-func (s *Server) verifyMutationTarget(file string, target piMutationTarget) error {
+func (s *Server) verifyMutationTarget(file string, target fileMutationTarget) error {
 	if target.id == "" {
 		return nil // no logical index
 	}
-	current, err := s.piMutationTarget(s.ctx, file, target.id)
+	current, err := s.fileMutationTarget(s.ctx, file, target.id)
 	if err == nil && current != target {
 		return logicalUnavailable("unverified_identity")
 	}
 	return err
 }
 
-func (s *Server) recordRename(file string, target piMutationTarget, name string) error {
+func (s *Server) recordRename(file string, target fileMutationTarget, name string) error {
 	if _, _, err := s.verifyFileMember(s.ctx, file, target.id, target.key); err != nil {
 		return err
 	}
-	return s.index.RecordScopedPiName(s.ctx, target.id, target.key, name)
+	return s.index.RecordScopedNativeName(s.ctx, target.id, target.key, name)
 }
 
 func nativeSessionName(name string) (string, error) {
@@ -290,12 +270,12 @@ func (h *handle) scopedMutationBusy() bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
 		r.writer != nil || r.transition.Load() ||
-		r.bindingClosing() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
+		r.writeFenced() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
 		h.busy()
 }
 
 // Decode once for both the logical and file paths. Only the dispatcher
-// chooses the operation and resolves a logical session to a Pi file.
+// chooses the operation and resolves a logical session to a native file.
 type sessionMutation struct {
 	LogicalID, ArchivedID, File, Name, DeleteAll string
 	Force                                        bool
@@ -312,18 +292,18 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	}
 	s.disk.Lock()
 	var identity session.MutationIdentity
-	var target piMutationTarget
+	var target fileMutationTarget
 	file := v.File
 	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
 	}
 	if !v.rename && errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
 		s.disk.Unlock() // the logical reservation must precede the disk lock
-		p.reply(id, nil, s.deleteMissingPiFile(p.ctx, file, v.LogicalID))
+		p.reply(id, nil, s.deleteMissingFile(p.ctx, file, v.LogicalID))
 		return
 	}
 	if err == nil {
-		target, err = s.piMutationTarget(p.ctx, v.File, v.LogicalID)
+		target, err = s.fileMutationTarget(p.ctx, v.File, v.LogicalID)
 	}
 	if err != nil {
 		s.disk.Unlock()
@@ -354,7 +334,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
 		s.disk.Unlock()
 		if e == nil {
-			e = s.mutateLogicalPi(p.ctx, row, m, v.rename, v.Name, &identity)
+			e = s.mutateLogicalFile(p.ctx, row, m, v.rename, v.Name, &identity)
 		}
 		p.reply(id, nil, e)
 		return
@@ -384,11 +364,15 @@ func (h *handle) selectedIdentity(current session.MutationIdentity) (session.Mut
 	return session.SelectedMutationIdentity(h.file, st), nil
 }
 
-func (s *Server) mutateFile(v sessionMutation, id string, identity session.MutationIdentity, target piMutationTarget) error {
-	if !v.rename && v.LogicalID != "" && s.index.CheckPiMutation(s.ctx, target.id, target.key) != nil {
+func (s *Server) mutateFile(v sessionMutation, id string, identity session.MutationIdentity, target fileMutationTarget) error {
+	if !v.rename && v.LogicalID != "" && s.index.CheckNativeMutation(s.ctx, target.id, target.key) != nil {
 		return logicalUnavailable("native_mutation_unavailable")
 	}
-	m, err := session.InspectSelectedMutationFile(v.File, id, identity)
+	i, d, ok := s.primaryFileInstance()
+	if !ok || i.Kind != target.key.Kind || id != target.key.ID || d.DiscoveryNamespace() != target.key.Namespace {
+		return logicalUnavailable("native_owner_unavailable")
+	}
+	m, err := d.InspectFileMutation(target.key, identity)
 	if err != nil {
 		return err
 	}
@@ -404,5 +388,5 @@ func (s *Server) mutateFile(v sessionMutation, id string, identity session.Mutat
 	if err = m.Delete(); err != nil || target.id == "" {
 		return err
 	}
-	return s.index.RecordPiDeletion(s.ctx, target.id, target.key)
+	return s.index.RecordNativeDeletion(s.ctx, target.id, target.key)
 }

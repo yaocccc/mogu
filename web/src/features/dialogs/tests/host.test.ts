@@ -215,7 +215,7 @@ describe('questionnaire card', () => {
   it('sends the native binding epoch and selected answer for a Codex async question', async () => {
     const { host, open, sock } = await setup()
     const placeholder = JSON.stringify({ questions: [{ question: 'Where?', options: ['A', 'B'] }] })
-    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', bindingEpoch: 3, placeholder, created: 1 }])
+    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', bindingEpoch: 3, placeholder, created: 1 }])
     await host.get('[data-testid="quest-row-1"]').trigger('click')
     const reply = sock().request('session.dialog')!.params as {value:string}
     expect(reply).toMatchObject({ session: 'h1', dialog: 'q', bindingEpoch: 3 })
@@ -224,7 +224,7 @@ describe('questionnaire card', () => {
 
   it('answers the TUI fixture with the TUI encoding', async () => {
     const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
     expect(host.find('[data-testid="questionnaire"]').exists()).toBe(true)
     expect(host.text()).toContain('Favourite colour?')
     await startPets(host, 'hamster')
@@ -238,7 +238,7 @@ describe('questionnaire card', () => {
 
   it('keeps its page and choices while another tab is in front', async () => {
     const { host, open, store, sock } = await setup()
-    const a = await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    const a = await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
     await startPets(host, 'hams')
     await open('h2', [])
     await nextTick()
@@ -258,7 +258,7 @@ describe('questionnaire card', () => {
 
   it('keeps a typed answer per question while visiting other questions', async () => {
     const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
     await startPets(host, 'hams')
     await host.find('[data-testid="quest-tab-0"]').trigger('click')
     expect(host.text()).toContain('Favourite colour?')
@@ -277,7 +277,7 @@ describe('questionnaire card', () => {
 
   it('falls back to a plain input for a malformed payload', async () => {
     const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'bad', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: '{', created: 1 }])
+    await open('h1', [{ id: 'bad', method: 'input', title: 'mogu:ask-question:v1', placeholder: '{', created: 1 }])
     expect(host.find('[data-testid="questionnaire"]').exists()).toBe(false)
     await host.find('[data-testid="dialog-input"]').setValue('plain')
     await host.find('[data-testid="dialog-input"]').trigger('keydown', { key: 'Enter' })
@@ -288,7 +288,7 @@ describe('questionnaire card', () => {
 describe('questionnaire keys', () => {
   it('returns focus to the selected row without reopening a cancelled input', async () => {
     const { host, open } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])
+    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
     await host.get('[data-testid="quest-row-1"]').trigger('click')
     await host.get('[data-testid="quest-row-2"]').trigger('click')
     await host.get('[data-testid="quest-input"]').setValue('discard')
@@ -301,7 +301,7 @@ describe('questionnaire keys', () => {
   it('Enter in the answer field only saves the answer', async () => {
     const { host, open, sock } = await setup()
     const placeholder = JSON.stringify({ questions: [{ question: 'A?', options: ['x'] }, { question: 'B?', options: ['y', 'z'], multiSelect: true }] })
-    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder, created: 1 }])
+    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder, created: 1 }])
     await host.find('[data-testid="quest-row-0"]').trigger('click') // x
     await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own (multi)
     const field = host.find('[data-testid="quest-input"]')
@@ -332,7 +332,10 @@ describe('directory trust', () => {
     const all = host.findAll('[data-testid="extension-dialog"]')
     expect(all.map((c) => c.find('[data-testid="dialog-trust"]').exists())).toEqual([true, true, false, false])
     expect(all[0].find('[data-testid="dialog-trust"]').text()).toMatch(/Trust \(mogu\)|信任\(mogu\)/)
-    expect(all[0].find('[data-testid="dialog-trust-note"]').text()).toContain('/work/mogu')
+    const note = all[0].find('[data-testid="dialog-trust-note"]').text()
+    expect(note).toContain('/work/mogu')
+    expect(note).toMatch(/all eligible sessions with this exact working directory|工作目录完全相同且支持此授权的所有会话/)
+    expect(note).toMatch(/Actions can affect other paths|操作可影响目录之外/)
     expect(all[1].find('[data-testid="dialog-trust"]').text()).toContain('(test\\mogu)')
     // The default choice is still the first (refusal) option; keys never trust.
     expect(all[0].find('[aria-selected="true"]').text()).toContain('Decline')

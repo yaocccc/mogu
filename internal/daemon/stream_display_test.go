@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -25,6 +26,49 @@ func codexDisplayHandle(t *testing.T) *handle {
 	t.Cleanup(func() { _ = w.Close() })
 	h.routes.writer, h.routes.epoch, h.routes.sending = w, 1, &routeInput{}
 	return h
+}
+
+func TestStreamDisplayTurnOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		unkeyed bool
+	}{
+		{"fake", true},
+		{"pi", false}, // A recording format grants no unkeyed lifecycle.
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			d := &executionFake{
+				Fake:   drivertest.New(drivertest.Config{Kind: tc.kind}),
+				policy: driver.ExecutionPolicy{UnkeyedTurns: tc.unkeyed},
+			}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: tc.kind, Driver: d, Health: driver.Ready})
+			require.NoError(t, err)
+			h := &handle{s: &Server{backends: reg}}
+			r := &h.routes
+			w, err := r.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			src := w.Source()
+			r.writer, r.epoch = w, src.Epoch
+			d.policy.UnkeyedTurns = !tc.unkeyed // Only the captured declaration matters.
+			r.turns = map[string][]catalog.Operation{"": {{ID: "accepted"}}}
+			require.That(t, !h.hasDisplayTurn(src, ""), "ACK without admitted start")
+			r.unkeyedStarted = true
+			require.That(t, h.hasDisplayTurn(src, "") == tc.unkeyed, "wrong unkeyed policy")
+			require.That(t, !h.hasDisplayTurn(src, "other"), "uncorrelated turn")
+			stale := src
+			stale.Key.Namespace += "-other"
+			require.That(t, !h.hasDisplayTurn(stale, ""), "different owner")
+			r.epoch++
+			require.That(t, !h.hasDisplayTurn(src, ""), "stale generation")
+			r.epoch--
+			r.unkeyedStarted = false
+			r.turns = map[string][]catalog.Operation{"keyed": {{ID: "op"}}}
+			require.That(t, h.hasDisplayTurn(src, "keyed"), "matching keyed acceptance")
+			r.writer = nil
+			require.That(t, !h.hasDisplayTurn(src, "keyed"), "no active writer")
+		})
+	}
 }
 
 func TestCodexContextBeforeReply(t *testing.T) {
@@ -55,11 +99,11 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
 	ctx := t.Context()
-	index, err := catalog.Open("")
+	index, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = index.Close() })
 	h.s.index, h.s.ledger, h.s.ctx = index, index, ctx
-	h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
+	h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 	key := w.Source().Key
 	logical, _, err := index.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
@@ -92,8 +136,8 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 		"key":     func(d *acceptedDebt) { d.key.ID += "-other" },
 		"turn":    func(d *acceptedDebt) { d.receipt.TurnID = "other" },
 		"unknown": func(d *acceptedDebt) { d.receipt.State = driver.Unknown },
-		"waiting": func(d *acceptedDebt) { d.waiting = true },
-		"lost":    func(d *acceptedDebt) { d.lost = true },
+		"waiting": func(d *acceptedDebt) { d.mode = awaitLateReceipt },
+		"lost":    func(d *acceptedDebt) { d.mode = lostReceipt },
 	} {
 		bad := *d
 		change(&bad)
@@ -164,7 +208,7 @@ func TestCodexContextBeforeReadback(t *testing.T) {
 	h.state.Items = []session.Item{item}
 	h.replayDisplay()
 	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "missing replay")
-	require.That(t, !h.routes.stream.ended, "unrelated terminal ended the stream")
+	require.That(t, !h.routes.stream.ended(), "unrelated terminal ended the stream")
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
 	require.That(t, h.routes.stream.turn == "fast", "provisional item confirmed history")
 	h.applyRouteHistory(session.ProjectedSpan{}, true)

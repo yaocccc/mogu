@@ -60,7 +60,7 @@ func ReadSource(text string, details map[string]any) (source, note string) {
 			return "", text
 		}
 	}
-	// Only remove pi's recognizable final continuation notices, not arbitrary
+	// Only remove recognizable final continuation notices, not arbitrary
 	// bracketed file content or every line resembling an informational message.
 	if i := strings.LastIndex(text, "\n\n["); i >= 0 {
 		tail := text[i+2:]

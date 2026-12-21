@@ -1,5 +1,5 @@
 /**
- * queuedTexts lists the messages waiting in Pi's queues in the order Pi will
+ * queuedTexts lists the messages waiting in the session queues in the order the backend will
  * deliver them: steering first, then follow-ups. Both are shown the same way
  * ("queued"); blank entries are skipped.
  */

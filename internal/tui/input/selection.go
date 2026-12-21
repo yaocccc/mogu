@@ -25,7 +25,7 @@ func (p Point) after(q Point) bool  { return p.Row > q.Row || (p.Row == q.Row &&
 // is empty.
 func (m *Editor) rowBounds(y int) (row, start, end int, line string) {
 	s := m.Area.PositionAt(0, y)
-	line = piLineAt(m.Value(), s.Row)
+	line = lineAt(m.Value(), s.Row)
 	end = utf8.RuneCountInString(line)
 	if n := m.Area.PositionAt(0, y+1); n.Row == s.Row && n.Col > s.Col {
 		end = n.Col // a soft wrap: the next visual row continues this line

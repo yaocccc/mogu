@@ -14,29 +14,12 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *codex.Driver) {
-	t.Helper()
-	root := wireTestRoot(t)
-	home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
-	for _, p := range []string{home, cx, cwd} {
-		require.NoError(t, os.Mkdir(p, 0700))
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", cx)
-	bin := fixtureScript(t, script)
-	d, err := codex.New(codex.Config{Bin: bin, Home: cx})
-	require.NoError(t, err)
-	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), NoPlanUsage: true}
-	return cfg, cx, d
-}
 
 func codexStreamSource() *captureRouteFake {
 	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}

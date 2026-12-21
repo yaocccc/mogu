@@ -43,6 +43,10 @@ func excludeThread(ctx context.Context, c *rpc.Client, id string, archived bool)
 	})
 }
 
+// OwnsDeletionKey checks the exact native identity before offering a hint.
+// WithDeletion repeats the check at mutation time.
+func (d *Driver) OwnsDeletionKey(k driver.NativeKey) bool { return d.scope.Check(k) == nil }
+
 // WithDeletion validates the thread without loading or resuming it. The
 // callback may prepare other members before invoking remove.
 func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) (err error) {

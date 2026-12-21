@@ -30,7 +30,7 @@ func TestVersionWithoutHomeOrBackend(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, "")
 
 	var out, stderr bytes.Buffer
-	err := run(context.Background(), []string{"--version", "--pi", filepath.Join(t.TempDir(), "absent-pi")}, &out, &stderr)
+	err := run(context.Background(), []string{"--version", "--backend-bin", "custom=" + filepath.Join(t.TempDir(), "absent")}, &out, &stderr)
 	want := "mogud " + version.Build() + "\n"
 	require.Thatf(t, err == nil && out.String() == want && stderr.Len() == 0, "version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
 }
@@ -130,14 +130,25 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	require.That(t, os.IsNotExist(err), "private socket left after exit")
 	require.That(t, !strings.Contains(out.String(), token), "daemon printed token")
 }
-func TestPiArgumentBoundary(t *testing.T) {
-	for _, arg := range []string{"--mode", "--session=x", "--resume", "--no-session", "--continue", "positional prompt"} {
-		if _, err := PiArgs([]string{arg}, "Pi"); err == nil {
-			t.Fatalf("accepted %q", arg)
-		}
+
+func TestRejectLegacyAndMalformedOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"--pi", "old"}, {"--agent-dir", "/old"}, {"--"}, {"--", "--no-extensions"},
+		{"--backend-bin", "no-id"}, {"--backend-root", "=/root"}, {"--backend-arg", "p="},
+	} {
+		err := run(t.Context(), append([]string{"--version"}, args...), io.Discard, io.Discard)
+		require.Thatf(t, err != nil, "accepted %v", args)
 	}
-	if _, err := PiArgs([]string{"--model", "test/model", "--no-extensions"}, "Pi"); err != nil {
-		t.Fatal(err)
+}
+
+func TestPiArgumentBoundary(t *testing.T) {
+	state := daemonHome(t)
+	writeConfigFile(t, state, `{"backends":[{"id":"custom","driver":"pi","enabled":true}]}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // An accidental successful startup must still shut down.
+	for _, arg := range []string{"--mode", "--session=x", "--resume", "--no-session", "--continue", "positional prompt"} {
+		err := run(ctx, []string{"--listen", "127.0.0.1:0", "--no-plan-usage", "--backend-arg", "custom=" + arg}, io.Discard, io.Discard)
+		require.Thatf(t, err != nil && strings.Contains(err.Error(), "startup option"), "native validation for %q: %v", arg, err)
 	}
 }
 

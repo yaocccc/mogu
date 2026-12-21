@@ -16,10 +16,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -189,7 +190,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	recordLease := r.CreatePath != "" && r.RecordLease != nil
 	if recordLease {
 		var leaseErr error
-		c, selected, err = pirpc.StartFresh(ctx, cfg, session.SingleLink, func(created os.FileInfo) error {
+		c, selected, err = pirpc.StartFresh(ctx, cfg, shared.SingleLink, func(created os.FileInfo) error {
 			tag := InodeTag(created)
 			if tag == "" {
 				return driver.ErrHistory

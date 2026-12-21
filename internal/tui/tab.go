@@ -171,8 +171,8 @@ func (t *tab) empty() bool {
 	return t.unlisted() && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
 }
 
-// offline reports a tab without a running Pi: a draft, or a cold or failed
-// session. Its pickers use models.preview and never start Pi.
+// offline reports a tab without a running backend: a draft, or a cold or failed
+// session. Its pickers use models.preview and never start a backend.
 func (t *tab) offline() bool {
 	if t.session == "" || !t.ready {
 		return true
@@ -211,7 +211,7 @@ func (t *tab) echoDelivered() bool {
 		return true
 	}
 	// Older pages and resubscriptions keep absolute indices below from. An
-	// accepted first message settles on any user item, as Codex may reformat it.
+	// accepted first message settles on any user item, as the backend may reformat it.
 	start := min(max(0, e.from-base), len(t.snapshot.Items))
 	return slices.ContainsFunc(t.snapshot.Items[start:], func(it view.Item) bool {
 		return it.Role == "user" && (e.from == 0 && e.acceptedOp != "" ||

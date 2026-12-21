@@ -20,6 +20,7 @@ var ErrStaleScan = errors.New("stale discovery scan")
 type scanScope struct{ instance, namespace string }
 
 type scanPass struct {
+	rootID                string
 	generation, published int64
 	rows                  map[driver.NativeKey]*scanEntry
 }
@@ -55,8 +56,10 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 	}
 	p.generation++
 	p.rows = nil
+	p.rootID = ""
 	t.Generation = p.generation
 	if rootID != nil {
+		p.rootID = *rootID
 		if err := s.pinRoot(ctx, instance, ns, *rootID); err != nil {
 			return t, err
 		}
@@ -71,8 +74,8 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 	k := driver.NativeKey{Namespace: ns, Kind: backend.Kind}
 	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
 	if backend.Kind != "" {
-		// Both production drivers know the leading columns of the native
-		// identity index. A previous driver cannot be probed by this one.
+		// Root scans know the leading columns of the identity index.
+		// A previous driver cannot be probed by this one.
 		query = "SELECT " + membership + " AND n.driver=?"
 		args = append(args, backend.Kind)
 		dest = dest[1:]
@@ -126,7 +129,7 @@ func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availab
 			if !created || scope.instance != instance {
 				continue
 			}
-			// A new Pi file can prove a replacement at a known locator.
+			// A newly observed member can help prove a replacement.
 			v = &scanEntry{owner: instance}
 			p.rows[k] = v
 		}
@@ -170,10 +173,10 @@ func (s *Store) releaseScan(t ScanToken) {
 }
 
 func (s *Store) NoteMissing(ctx context.Context, t ScanToken, k driver.NativeKey, probeErr error) (bool, error) {
-	if !errors.Is(probeErr, driver.ErrNotFound) || k.Namespace != t.Namespace {
+	if !errors.Is(probeErr, driver.ErrNotFound) || errors.Is(probeErr, errProbeRoot) || k.Namespace != t.Namespace {
 		return false, errors.New("targeted not-found evidence required")
 	}
-	return s.noteUnavailable(ctx, t, k, "missing")
+	return s.noteUnavailable(ctx, t, k, nil)
 }
 
 func (v *scanEntry) candidate(t ScanToken) bool {
@@ -181,7 +184,7 @@ func (v *scanEntry) candidate(t ScanToken) bool {
 		v.availability != "missing" && v.availability != "storage_changed" && v.availability != "deleted"
 }
 
-func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.NativeKey, state string) (bool, error) {
+func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.NativeKey, replacement *driver.NativeKey) (bool, error) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	p := s.pass(t, true)
@@ -193,10 +196,26 @@ func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.Nativ
 		return false, nil
 	}
 	// Revalidate ownership, visibility and the previous status at publication.
-	n, err := affected(s.db.ExecContext(ctx, `UPDATE native_sessions SET availability=?
+	state := "missing"
+	query := `UPDATE native_sessions SET availability=?
 		WHERE native_key=? AND instance=? AND logical_id=? AND availability=?
-		AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=native_sessions.logical_id AND l.hidden=0)`,
-		state, keyID(k), t.Instance, v.logical.ID, v.availability))
+		AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=native_sessions.logical_id AND l.hidden=0)`
+	args := []any{state, keyID(k), t.Instance, v.logical.ID, v.availability}
+	if replacement != nil {
+		if p.rootID == "" {
+			return false, driver.ErrHistory
+		}
+		state = "storage_changed"
+		args[0] = state
+		query += ` AND EXISTS(SELECT 1 FROM native_sessions WHERE native_key=? AND instance=? AND availability='available')`
+		args = append(args, keyID(*replacement), t.Instance)
+	}
+	// Another writer may have invalidated the root while we probed.
+	if p.rootID != "" {
+		query += ` AND EXISTS(SELECT 1 FROM discovery_roots WHERE instance=? AND namespace=? AND root_id=? AND storage_changed=0)`
+		args = append(args, t.Instance, t.Namespace, p.rootID)
+	}
+	n, err := affected(s.db.ExecContext(ctx, query, args...))
 	if n > 0 {
 		for _, active := range s.scans {
 			if row := active.rows[k]; row != nil {

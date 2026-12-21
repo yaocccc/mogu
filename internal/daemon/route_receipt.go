@@ -16,7 +16,7 @@ import (
 )
 
 func (h *handle) cacheOperation(o catalog.Operation) {
-	h.routes.deliveryChecked = false
+	h.routes.presentation.refresh()
 	switch o.State {
 	case "creating", "create_unknown", "registered", "queued", "send_attempting", "accepted", "unknown":
 		out := slices.Clone(h.routes.pending)
@@ -78,7 +78,7 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
 func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {
-	if h.routes.sending == j && h.routes.writer == w && h.routes.epoch == w.Source().Epoch {
+	if h.routes.sending == j && j.dispatch == dispatchAwaitReceipt && h.routes.writer == w && h.routes.epoch == w.Source().Epoch {
 		reason := ""
 		if r.State == driver.NotWritten && errors.Is(err, driver.ErrPreparation) {
 			reason = "preparation_failed"
@@ -92,11 +92,11 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 		return
 	}
 	d := h.routes.acceptedDebt
-	if d == nil || !d.waiting || d.op.ID != j.op.ID || d.writer != w || d.epoch != w.Source().Epoch {
+	if d == nil || d.mode != awaitLateReceipt || d.op.ID != j.op.ID || d.writer != w || d.epoch != w.Source().Epoch {
 		return
 	}
 	if r.State == driver.Accepted && r.TurnID != "" {
-		d.waiting, d.writer, d.receipt = false, nil, r
+		d.mode, d.writer, d.receipt = lostReceipt, nil, r
 		h.retryAccepted()
 		return
 	}
@@ -104,7 +104,7 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 	if d.op.State == "send_attempting" { // writer_closed itself failed to persist
 		_ = h.writeTerminal(j, "unknown", "", "writer_closed")
 	}
-	h.reconcilePiTail()
+	h.reconcileIdleTail()
 	h.publish()
 }
 
@@ -129,7 +129,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.startedAck(j.op.ID)
 		}
 		if r.Disposition == driver.Queued && j.op.Intent != "next" {
-			maputil.Put(&h.routes.piQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
+			maputil.Put(&h.routes.nativeQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
@@ -141,9 +141,11 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		e = h.writeTerminal(j, state, r.TurnID, reason)
 	}
 	if e != nil && state == "accepted" {
+		w := h.routes.writer
 		h.routes.acceptedDebt = &acceptedDebt{
-			op: j.op, key: j.member.Key, writer: h.routes.writer, epoch: h.routes.epoch,
-			receipt: r, retry: time.After(time.Second),
+			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
+			lateTurnReceipt: w != nil && w.ExecutionPolicy().LateTurnReceipt,
+			mode:            liveReceipt, receipt: r, retry: time.After(time.Second),
 		}
 		e = catalog.ErrUnresolved
 	}
@@ -214,7 +216,7 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 		to = "failed"
 	}
 	for _, o := range ops {
-		delete(h.routes.piQueued, o.ID)
+		delete(h.routes.nativeQueued, o.ID)
 		if h.routes.startedInput == o.ID {
 			h.routes.startedInput = ""
 		}
@@ -226,40 +228,40 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 	h.pumpRoute()
 }
 
-// piSettlement backs off a requeued next input. It never proves idle:
+// preflightRetry backs off a requeued next input. It never proves idle:
 // the writer must check again before dispatch.
-type piSettlement struct {
+type preflightRetry struct {
 	delay time.Duration
 	retry <-chan time.Time
 }
 
-func (p *piSettlement) retryChan() <-chan time.Time {
+func (p *preflightRetry) retryChan() <-chan time.Time {
 	if p == nil {
 		return nil
 	}
 	return p.retry
 }
 
-func (h *handle) clearPiSettlement() {
-	h.routes.piSettlement = nil
+func (h *handle) clearPreflightRetry() {
+	h.routes.preflightRetry = nil
 }
 
-func (h *handle) deferPiSettlement(p *piSettlement) {
+func (h *handle) deferPreflightRetry(p *preflightRetry) {
 	p.delay = min(max(100*time.Millisecond, p.delay*2), 10*time.Second)
 	p.retry = time.After(p.delay)
 }
 
-func (h *handle) checkPiSettlement() {
-	p := h.routes.piSettlement
+func (h *handle) retryPreflight() {
+	p := h.routes.preflightRetry
 	if p == nil {
 		return
 	}
 	p.retry = nil
 	if len(h.routes.queue) > 0 && !h.routes.paused && h.busy() {
-		h.deferPiSettlement(p)
+		h.deferPreflightRetry(p)
 		return
 	}
-	h.clearPiSettlement()
+	h.clearPreflightRetry()
 	h.pumpRoute()
 }
 
@@ -268,11 +270,13 @@ func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
-	h.routes.piQueued = nil
-	h.routes.withdrawal = nil
+	h.routes.nativeQueued = nil
+	if h.routes.control.phase == controlWithdrawal {
+		h.routes.control = routeControl{}
+	}
 	h.clearRouteSettlement()
-	if d := h.routes.acceptedDebt; d != nil && !d.waiting {
-		d.lost = true
+	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
+		d.detach()
 		h.retryAccepted()
 		if h.routes.acceptedDebt != nil {
 			return catalog.ErrUnresolved
@@ -287,19 +291,22 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		delete(h.routes.turns, turn)
 	}
-	if h.routes.retryingPiNext() {
+	if h.routes.retryingNext() {
 		// The lost writer was only reading. Preserve the paused head.
-		h.requeuePiRoute(h.routes.sending, "writer_closed")
+		h.requeueBeforeDispatch(h.routes.sending, "writer_closed")
 		return nil
 	}
-	// Only writeBound sets admitted, after send_attempting. A Codex result is
-	// still due: fence release-time reconciliation without retaining the input.
+	// Only the send handed to the writer can still supply a turn receipt.
+	// Fence reconciliation without retaining the input.
 	j, w := h.routes.sending, h.routes.writer
-	if j != nil && j.admitted != nil && !j.redirected &&
-		w != nil && w.Source().Key.Kind == "codex" && w.Source().Epoch == h.routes.epoch {
+	if j != nil && j.dispatch == dispatchAwaitReceipt &&
+		w != nil && w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == h.routes.epoch {
 		h.routes.sending = nil
 		e := h.advance(j, "unknown", "", "writer_closed")
-		h.routes.acceptedDebt = &acceptedDebt{op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch, lost: true, waiting: true}
+		h.routes.acceptedDebt = &acceptedDebt{
+			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
+			lateTurnReceipt: w.ExecutionPolicy().LateTurnReceipt, mode: awaitLateReceipt,
+		}
 		j.respond(statusOf(j.op), e)
 		if e != nil {
 			return e
@@ -308,7 +315,7 @@ func (h *handle) interruptRouteOperations() error {
 	if h.routes.terminalDebt != nil {
 		return catalog.ErrUnresolved
 	}
-	if j := h.routes.sending; j != nil && !j.redirected {
+	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected {
 		to := "failed"
 		if j.op.State == "send_attempting" {
 			to = "unknown"

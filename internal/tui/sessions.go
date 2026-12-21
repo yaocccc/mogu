@@ -149,7 +149,7 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 	return m.fetchFooterModels(t)
 }
 
-// newDraft is New session: no request, no Pi, no file. An existing draft is
+// newDraft is New session: no request, no backend, no file. An existing draft is
 // reused (pi-goui's open("")); the first send creates the session.
 func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
@@ -279,7 +279,7 @@ func (m *Model) releasePrevious(t *tab) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionUnsubscribe, session: old}, proto.SessionRef{Session: old})
 }
 
-// Only --session and a new direct Pi fork import a file. Keep the path
+// Only --session and a new file-based fork import a file. Keep the path
 // even on failure: this tab is not an empty draft and must not start a session.
 func (m *Model) importFile(t *tab, file string) tea.Cmd {
 	t.file, t.explicit, t.opening = file, true, true
@@ -327,7 +327,7 @@ func (m *Model) cycle(d int) tea.Cmd {
 }
 
 // closeTab removes a tab and unsubscribes. A running task continues in the
-// background; the daemon stops an idle Pi once no client is attached.
+// background; the daemon stops an idle backend once no client is attached.
 func (m *Model) closeTab(t *tab) tea.Cmd {
 	i := slices.Index(m.tabs, t)
 	if i < 0 {
@@ -486,7 +486,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	}
 	if tg.logicalID != "" && tg.deleteAll != "" {
 		gen := m.generation
-		message := m.tr("Permanently delete all native histories for “%s”, including all Codex-spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及 Codex 派生的所有子线程？此操作不可撤销。")
+		message := m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及派生的所有子线程？此操作不可撤销。")
 		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title)), func(m *Model) tea.Cmd {
 			if gen != m.generation {
 				return nil

@@ -13,7 +13,7 @@ type Question struct {
 }
 type Questions []Question
 
-const QuestionnaireTitle = "pi-goui:ask-question:v1"
+const QuestionnaireTitle = "mogu:ask-question:v1"
 
 func (q Questions) Payload() string {
 	raw, _ := json.Marshal(struct {

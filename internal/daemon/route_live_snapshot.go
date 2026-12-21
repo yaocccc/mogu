@@ -25,7 +25,7 @@ func (l *routeLive) registerSnapshot(e driver.Event) {
 func (h *handle) liveSnapshot(e driver.Event) {
 	r := &h.routes
 	if l := r.stream.live; l != nil {
-		h.applyLiveSnapshot(l, e)
+		h.applyLiveSnapshot(&l.routeLive, e)
 		if l.shown {
 			return // The stream already shares the published registrations.
 		}

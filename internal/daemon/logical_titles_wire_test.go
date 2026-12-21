@@ -122,7 +122,7 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 
 func TestMultiBackendColdPiRenameWire(t *testing.T) {
 	cfg := recoveryPiConfig(t)
-	root, agent := cfg.Cwd, cfg.AgentDir
+	root, agent := cfg.Cwd, cfg.BackendConfigs[0].Root
 	file := filepath.Join(agent, "sessions", "proj", "original.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 	raw := []byte(fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"native\",\"cwd\":%q}\n", root))

@@ -143,7 +143,7 @@ func (r *doctorReport) check(override string) string {
 		return "Check backends and defaultBackend in mogud.json: use unique IDs and stores, absolute roots and an enabled default."
 	}
 	if len(checks) == 0 {
-		return "No enabled backends. Enable Pi or Codex in mogud.json."
+		return "No enabled backends. Enable at least one backend in mogud.json."
 	}
 	r.DefaultBackend, r.Backends = id, checks
 	for _, b := range checks {

@@ -269,7 +269,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	return cmd, nil
 }
 
-// stopSession stops a session's Pi for every client (session.close). Only
+// stopSession stops a session's backend for every client (session.close). Only
 // used to release a session created for a tab closed meanwhile.
 func (m *Model) stopSession(id string, force bool) tea.Cmd {
 	if id == "" {
@@ -522,9 +522,9 @@ func (m *Model) permanentDeleteFailed(r request, e *proto.Error) tea.Cmd {
 	}
 	switch e.Reason {
 	case "delete_referenced":
-		return m.confirmArchive(r.logicalID, r.tab, m.tr("A fork or attached thread still references this Codex session. Archive it and keep its native history?", "仍有分支或附属线程引用此 Codex 会话，无法删除。仅归档会话并保留原生历史？"))
+		return m.confirmArchive(r.logicalID, r.tab, m.tr("A fork or attached thread still references this session. Archive it and keep its native history?", "仍有分支或附属线程引用此会话，无法删除。仅归档会话并保留原生历史？"))
 	case "hide_only":
-		return m.confirmArchive(r.logicalID, r.tab, m.tr("This Codex version cannot delete threads. Archive the session and keep its native history?", "此版本的 Codex 不支持删除线程。仅归档会话并保留原生历史？"))
+		return m.confirmArchive(r.logicalID, r.tab, m.tr("This backend cannot delete threads. Archive the session and keep its native history?", "此后端不支持删除线程。仅归档会话并保留原生历史？"))
 	case "delete_changed":
 		m.warn(m.tr("Session changed. Review it before deleting again.", "会话已变化，请重新查看后再确认删除。"))
 	case "delete_partial":

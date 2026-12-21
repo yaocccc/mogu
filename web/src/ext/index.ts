@@ -251,7 +251,7 @@ export function findCommand(name: string): CommandSpec | undefined {
 
 /**
  * parseCommand splits "/name args". It returns null for text that is not a
- * registered client command; such text goes to Pi as a prompt.
+ * registered client command; such text goes to the backend as a prompt.
  */
 export function parseCommand(text: string): { spec: CommandSpec; args: string } | null {
   const m = /^\/([A-Za-z][\w:.-]*)(?:\s+([\s\S]*))?$/.exec(text.trim())

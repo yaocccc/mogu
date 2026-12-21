@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -29,7 +30,7 @@ func (h *handle) sessionRead(p *peer, epoch uint64) sessionRead {
 
 func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	t.Helper()
-	index, err := catalog.Open(root)
+	index, err := catalog.Open(root, backend.IndexFormat())
 	require.NoError(t, err)
 	t.Cleanup(func() { index.Close() })
 	fake := drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})
@@ -48,7 +49,7 @@ func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	// Read the displayed owner, not the next selection. Keep unrelated
 	// presentation jobs off the mailbox used for deterministic captures.
 	h.routes.selected = "codex"
-	h.routes.presentation.loading = true
+	h.routes.presentation.read = evidenceLoading
 	span, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
 	h.installRouteHistory(span)
@@ -103,10 +104,25 @@ func TestPluginSessionPiStart(t *testing.T) {
 	check(true) // ACK before the start notification.
 	old := h.routeContext
 	ev := driver.Event{Source: r.writer.Source(), Seq: 2, Kind: driver.TurnDiagnostic}
-	h.observePiRouteHistory(ev)
+	h.observeRouteHistory(ev)
 	r.turns = nil
 	check(true) // Idle after a skipped frame is not a history proof.
 	require.That(t, old.RecordedContext(ev.Source.Key, r.tail) != nil && h.routeContext.RecordedContext(ev.Source.Key, r.tail) == nil)
+}
+
+func TestPluginSessionRecordedKeyedTurn(t *testing.T) {
+	h, p := pluginControllerFixture(t, "")
+	r := &h.routes
+	before := h.sessionRead(p, r.epoch).stamp
+	require.That(t, !before.partial && before.recorded != nil)
+	// The recording format does not constrain a receipt to an empty turn ID.
+	r.turns = map[string][]catalog.Operation{"turn": {{State: "accepted"}}}
+	active := h.sessionRead(p, r.epoch).stamp
+	require.That(t, active.partial && active.recorded == nil, "published the prefix during a keyed turn")
+	h.observeRouteHistory(driver.Event{Source: r.writer.Source(), TurnID: "turn", Seq: 1, Kind: driver.TurnDiagnostic})
+	r.turns = nil
+	after := h.sessionRead(p, r.epoch).stamp
+	require.That(t, after.partial && after.recorded == nil, "settlement authenticated a skipped frame")
 }
 
 func TestPluginSessionProjection(t *testing.T) {

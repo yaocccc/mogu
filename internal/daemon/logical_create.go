@@ -12,7 +12,7 @@ import (
 )
 
 type sessionCreation struct {
-	handoff           bool // only this path needs to follow a provisional Pi ID without a client creationId
+	handoff           bool // only this path needs to follow a provisional file ID without a client creationId
 	op, instance, cwd string
 	creator           *peer
 	store             driver.DraftStore

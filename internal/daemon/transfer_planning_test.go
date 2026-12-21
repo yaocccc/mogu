@@ -8,12 +8,11 @@ import (
 
 func TestHandoffStatusWhileIdle(t *testing.T) {
 	h := &handle{logicalID: "l", availability: "available"}
-	h.routes.deliveryChecked = true
-	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, cwdOK: true}
+	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, read: evidenceCurrent}
 	h.routes.paused = true
 	sw, intents := h.routePresentation()
 	require.That(t, sw == "" && len(intents) == 0, "initial check", sw, intents)
-	h.routes.presentation.ready = true
+	h.routes.presentation.verdict = evidenceAllowed
 	if sw, _ := h.routePresentation(); sw != "" {
 		t.Fatal("empty paused queue looked blocked", sw)
 	}
@@ -30,7 +29,7 @@ func TestHandoffStatusWhileIdle(t *testing.T) {
 		t.Fatal("missing owner", sw, intents)
 	}
 	h.availability = "available"
-	h.routes.deliveryBlocked = true
+	h.routes.presentation.verdict = evidenceBlocked
 	if sw, _ := h.routePresentation(); sw != "blocked" {
 		t.Fatal("lost actual block", sw)
 	}

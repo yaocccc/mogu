@@ -19,26 +19,26 @@ func TestPiStoppedQueueDrain(t *testing.T) {
 	r := &h.routes
 	r.sending, r.unkeyedStarted = nil, false
 	r.turns = map[string][]catalog.Operation{"": {{ID: "run"}, {ID: "queued", Intent: "steer"}}}
-	r.piQueued = map[string][sha256.Size]byte{"queued": sha256.Sum256([]byte("pending"))}
+	r.nativeQueued = map[string][sha256.Size]byte{"queued": sha256.Sum256([]byte("pending"))}
 	r.paused = true
 	h.publish()
 	require.That(t, h.snapshot.Meta.Busy, "paused queue without a settled event hid the running turn")
 
 	p := &routeSettlement{
-		w: r.writer, epoch: r.epoch, primaryPi: true,
+		w: r.writer, epoch: r.epoch, primaryQueue: true,
 		ids:       map[string]bool{"run": true, "queued": true},
 		stopQueue: &driver.QueueSnapshot{Steering: []string{"pending"}},
 	}
 	r.settle = p
 	h.probeRouteSettlement()
-	require.That(t, p.retained && p.retryChan() == nil && slices.Equal(h.snapshot.Meta.Steering, []string{"pending"}), "stopped queue was not retained")
-	require.That(t, !h.snapshot.Meta.Busy && r.inFlight() && r.piSteerTarget() == "", "stopped turn should block dispatch, not display as running")
+	require.That(t, p.probe == probeHeld && p.retained && p.retry == nil && p.retryChan() == nil && slices.Equal(h.snapshot.Meta.Steering, []string{"pending"}), "stopped queue was not retained")
+	require.That(t, !h.snapshot.Meta.Busy && r.inFlight() && r.unkeyedSteerTarget() == "", "stopped turn should block dispatch, not display as running")
 
 	// Hold a write receipt so the immediate recheck must wait locally.
 	d := h.beginWithdrawal()
 	r.sending = &routeInput{}
 	h.finishWithdrawal(&peer{ctx: t.Context(), out: make(chan outgoing, 1)}, 1, d, driver.QueueSnapshot{}, nil)
-	require.That(t, len(r.piQueued) == 0 && !p.probing && p.delay < time.Second && r.settle.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
+	require.That(t, len(r.nativeQueued) == 0 && p.probe == probeBackoff && p.retained && p.delay < time.Second && r.settle.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
 	r.sending = nil
 	h.publish()
 	require.That(t, h.snapshot.Meta.Status == proto.StatusIdle && r.inFlight() && len(r.turns[""]) == 2, "draining the queue reactivated or prematurely settled the turn")
@@ -66,32 +66,42 @@ func TestDequeueOnlyMatchesQueueTailBeforeClear(t *testing.T) {
 func TestCreatedDeliveryEvidenceRefresh(t *testing.T) {
 	h := &handle{logicalID: "l", availability: "available"}
 	r, k := &h.routes, presentationKey{id: "l"}
-	r.presentation = presentationCache{key: k, ready: true, cwdOK: true}
-	r.deliveryChecked, r.deliveryBlocked = true, true
+	r.presentation = presentationCache{key: k, read: evidenceCurrent, verdict: evidenceBlocked}
+
 	sw, _ := h.routePresentation()
 	require.That(t, sw == "blocked", "pending create evidence", sw)
 	// Opened recorded while an earlier read is loading.
-	r.presentation.loading = true
+	r.presentation.read = evidenceLoading
 	h.invalidateDelivery()
 	sw, intents := h.routePresentation()
 	require.That(t, sw == "" && len(intents) == 0, "stale block or early intents", sw, intents)
-	h.loadedEvidence(k, true, true)
+	r.presentation.loaded(k, true, true, false)
 	c := r.presentation
-	require.That(t, !c.ready && !c.loading && !r.deliveryChecked, "in-flight result reinstalled", c, r.deliveryChecked)
+	require.That(t, c.verdict == evidenceUnknown && c.read == evidenceDirty, "in-flight result reinstalled", c)
+	// Even returning to the original key before the answer arrives must
+	// not make the original read current again.
+	r.presentation.read = evidenceLoading
+	h.logicalID = "other"
+	h.presentationEvidence()
+	h.logicalID = k.id
+	h.presentationEvidence()
+	r.presentation.loaded(k, true, false, true)
+	c = r.presentation
+	require.That(t, c.verdict == evidenceUnknown && !c.applied && c.read == evidenceDirty, "stale authorization after key reuse", c)
 	// The next presentation starts a fresh read; mirror that here.
-	r.deliveryChecked, r.presentation.loading = true, true
-	h.loadedEvidence(k, true, false)
+	r.presentation.read = evidenceLoading
+	r.presentation.loaded(k, true, false, false)
 	sw, _ = h.routePresentation()
-	require.That(t, sw == "" && r.presentation.ready, "fresh evidence", sw)
+	require.That(t, sw == "" && r.presentation.verdict == evidenceAllowed, "fresh evidence", sw)
 	// A real unresolved delivery found by a fresh read still blocks.
 	h.invalidateDelivery()
-	r.deliveryChecked, r.presentation.loading = true, true
-	h.loadedEvidence(k, true, true)
+	r.presentation.read = evidenceLoading
+	r.presentation.loaded(k, true, true, false)
 	sw, _ = h.routePresentation()
 	require.That(t, sw == "blocked", "masked real block", sw)
 	h.invalidateDelivery()
-	r.deliveryChecked, r.presentation.loading = true, true
-	h.loadedEvidence(k, false, false)
+	r.presentation.read = evidenceLoading
+	r.presentation.loaded(k, false, false, false)
 	sw, _ = h.routePresentation()
 	require.That(t, sw == "blocked", "masked directory check", sw)
 }

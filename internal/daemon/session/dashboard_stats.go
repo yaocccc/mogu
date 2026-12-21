@@ -1,9 +1,7 @@
 package session
 
 import (
-	"bytes"
 	"cmp"
-	"crypto/sha256"
 	"encoding/json"
 	"maps"
 	"math"
@@ -48,12 +46,6 @@ type ActivityCount struct {
 const DashboardWeeks = 16
 const TokenUsageDays = 7
 
-// Borrow fields only for the lifetime of the current record. Tool results,
-// text, image data and arguments are never unmarshaled into the scan cache.
-type activityJSON []byte
-
-func (v *activityJSON) UnmarshalJSON(b []byte) error { *v = b; return nil }
-
 type TokenFields uint8
 
 const (
@@ -64,132 +56,38 @@ const (
 	AllTokenFields = TokenInput | TokenOutput | TokenCacheRead | TokenCacheWrite
 )
 
-type dashboardUsage struct {
+// ActivityUsage records disjoint input, output, cache read and cache write
+// token counts, in TokenFields bit order. Unknown values are not zeroes.
+type ActivityUsage struct {
 	Values [4]int64
 	Known  TokenFields
 }
 
-// Pi normalizes assistant.message.usage into disjoint input, cache read
-// and cache write categories. Parse independently: null, absent, negative
-// or malformed fields do not invalidate the other measurements.
-func parseDashboardUsage(raw []byte) *dashboardUsage {
-	var fields struct{ Input, Output, CacheRead, CacheWrite activityJSON }
-	if json.Unmarshal(raw, &fields) != nil {
-		return nil
-	}
-	var u dashboardUsage
-	for i, f := range [...]activityJSON{fields.Input, fields.Output, fields.CacheRead, fields.CacheWrite} {
-		if n, err := strconv.ParseInt(string(f), 10, 64); err == nil && n >= 0 {
-			u.Values[i] = n
-			u.Known |= 1 << i
-		}
-	}
-	if u.Known == 0 {
-		return nil
-	}
-	return &u
-}
-
 // Early shards stored named totals but not field presence. A positive
 // measured value is recoverable; a zero needs confirmation from its source.
-func (u *dashboardUsage) UnmarshalJSON(raw []byte) error {
-	type stored dashboardUsage
+func (u *ActivityUsage) UnmarshalJSON(raw []byte) error {
+	type stored ActivityUsage
 	if err := json.Unmarshal(raw, (*stored)(u)); err != nil {
 		return err
 	}
 	if u.Known == 0 {
-		if old := parseDashboardUsage(raw); old != nil {
-			for i, n := range old.Values {
-				if n > 0 {
-					u.Values[i] = n
-					u.Known |= 1 << i
-				}
+		var old struct{ Input, Output, CacheRead, CacheWrite json.RawMessage }
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return err
+		}
+		for i, field := range [...]json.RawMessage{old.Input, old.Output, old.CacheRead, old.CacheWrite} {
+			if n, err := strconv.ParseInt(string(field), 10, 64); err == nil && n > 0 {
+				u.Values[i] = n
+				u.Known |= 1 << i
 			}
 		}
 	}
 	return nil
 }
 
-type dashboardMessage struct {
-	activitySample
-	calls          int
-	assistant      bool
-	delegatedTurns *int // nil for an ordinary session message
-	model          string
-	usage          *dashboardUsage
-}
-
-func (m dashboardMessage) keep(start, today int) bool {
-	if m.delegatedTurns != nil {
-		return m.day >= start
-	}
-	if !m.assistant {
-		return m.day == today
-	}
-	return m.day >= start+(ActivityWeeks-DashboardWeeks)*7
-}
-
-func (f *activityFile) addDashboardMessage(e activityRecord, stamp time.Time, day, start, today int, buf *bytes.Buffer) {
-	role := e.Message.Role
-	m := dashboardMessage{assistant: role == "assistant", model: e.Message.Model}
-	m.day = day
-	if role == "" || role != "user" && !m.keep(start, today) {
-		return
-	}
-	m.key = activityKey{stamp: stamp.UTC(), legacy: e.ID == ""}
-	if !m.key.legacy {
-		m.key.digest = sha256.Sum256([]byte(e.ID))
-	}
-	// Only ID-less records and potential forks need a second fingerprint.
-	// Preserve the v1 prompt digest and the role/model/usage message digest.
-	if m.key.legacy || f.parent != "" {
-		buf.Reset()
-		if role != "user" {
-			buf.WriteString(role)
-			buf.WriteByte(0)
-			buf.WriteString(m.model)
-			buf.WriteByte(0)
-		}
-		if len(e.Message.Content) > 0 {
-			_ = json.Compact(buf, e.Message.Content)
-		}
-		if role != "user" {
-			buf.WriteByte(0)
-			_ = json.Compact(buf, e.Message.Usage)
-		}
-		m.content = sha256.Sum256(buf.Bytes())
-		if m.key.legacy {
-			m.key.digest = m.content
-		}
-	}
-	if role == "user" {
-		f.prompts = append(f.prompts, m.activitySample)
-		return
-	}
-	if m.assistant {
-		if day > today-TokenUsageDays {
-			m.usage = parseDashboardUsage(e.Message.Usage)
-		}
-		// Count yesterday too: after a timezone change its responses can fall
-		// on the new local today, and a ledger event is not counted again.
-		// Summaries still add calls only for the current local day.
-		if day >= today-1 {
-			var parts []struct{ Type string }
-			if json.Unmarshal(e.Message.Content, &parts) == nil {
-				for _, part := range parts {
-					if part.Type == "toolCall" {
-						m.calls++
-					}
-				}
-			}
-		}
-	}
-	f.messages = append(f.messages, m)
-}
-
 // Give locally present parents priority over inherited fork records. Copies
 // without lineage are attributed to the first path in deterministic order.
-func dashboardFileOrder(files map[string]activityFile) []string {
+func dashboardFileOrder(files map[string]ActivityFile) []string {
 	paths := slices.Sorted(maps.Keys(files))
 	seen := make(map[string]bool, len(files))
 	order := make([]string, 0, len(files))
@@ -202,7 +100,7 @@ func dashboardFileOrder(files map[string]activityFile) []string {
 			}
 			seen[path] = true
 			order = append(order, path)
-			path = f.parent
+			path = f.ParentPath
 		}
 		slices.Reverse(order[start:])
 	}
@@ -222,59 +120,59 @@ type dashboardCounts struct {
 
 func newDashboardCounts(now time.Time, firstDay int, window *ActivityWindow) dashboardCounts {
 	return dashboardCounts{window: window,
-		today: activityDay(now), firstDay: firstDay,
+		today: ActivityDay(now), firstDay: firstDay,
 		windowSessions: map[string]int{}, windowProjects: map[string]int{},
 		sessions: map[string]bool{}, activeProjects: map[string]bool{},
 		projects: map[string]int{}, models: map[string]int{},
 	}
 }
 
-func markActive(f activityFile, path string, sessions, projects map[string]bool) {
-	id := cmp.Or(f.id, path)
+func markActive(f ActivityFile, path string, sessions, projects map[string]bool) {
+	id := cmp.Or(f.ID, path)
 	sessions[id] = true
-	if f.cwd != "" {
-		projects[f.cwd] = true
+	if f.CWD != "" {
+		projects[f.CWD] = true
 	}
 }
 
-func (d *dashboardCounts) turns(f activityFile, path string, day, n int) {
+func (d *dashboardCounts) turns(f ActivityFile, path string, day, n int) {
 	if n <= 0 || day < d.firstDay || day > d.today {
 		return
 	}
 	d.window.Counts[day-d.firstDay] += n
 	week := (day - d.firstDay) / 7
-	id := cmp.Or(f.id, path)
+	id := cmp.Or(f.ID, path)
 	d.windowSessions[id] = max(d.windowSessions[id], week)
-	if f.cwd != "" {
-		d.windowProjects[f.cwd] = max(d.windowProjects[f.cwd], week)
+	if f.CWD != "" {
+		d.windowProjects[f.CWD] = max(d.windowProjects[f.CWD], week)
 	}
 	if day == d.today {
 		d.stats.TodayTurns += n
 		markActive(f, path, d.sessions, d.activeProjects)
 	}
-	if day >= d.today-6 && f.cwd != "" {
-		d.projects[f.cwd] += n
+	if day >= d.today-6 && f.CWD != "" {
+		d.projects[f.CWD] += n
 	}
 }
 
-func (d *dashboardCounts) addMessage(f activityFile, path string, m dashboardMessage) {
+func (d *dashboardCounts) addMessage(f ActivityFile, path string, m ActivityMessage) {
 	responses := 1
-	if m.delegatedTurns != nil {
-		responses = *m.delegatedTurns
-		d.turns(f, path, m.day, responses)
+	if m.DelegatedTurns != nil {
+		responses = *m.DelegatedTurns
+		d.turns(f, path, m.Day, responses)
 	}
-	if m.day == d.today {
+	if m.Day == d.today {
 		markActive(f, path, d.sessions, d.activeProjects)
-		d.stats.TodayTools += m.calls
+		d.stats.TodayTools += m.Calls
 	}
 	// Recheck the shared seven-day window on replay and across local midnight.
-	if !m.assistant || m.day <= d.today-TokenUsageDays {
+	if !m.Assistant || m.Day <= d.today-TokenUsageDays {
 		return
 	}
-	if m.model != "" && responses > 0 {
-		d.models[m.model] += responses
+	if m.Model != "" && responses > 0 {
+		d.models[m.Model] += responses
 	}
-	u := m.usage
+	u := m.Usage
 	if u == nil || u.Known == 0 {
 		return
 	} // An unmetered response is not a zero measurement.

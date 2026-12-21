@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -20,7 +21,7 @@ func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
 	root := privateStateDir(t)
 	meta := driver.Metadata{Key: driver.NativeKey{Kind: "fixture", Namespace: "private", ID: "saved"}, CWD: root}
 	for range 30 {
-		st, err := catalog.Open(root)
+		st, err := catalog.Open(root, backend.IndexFormat())
 		require.NoError(t, err)
 		row, _, err := st.Observe(t.Context(), "test", meta)
 		if err != nil {
@@ -51,7 +52,7 @@ func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
 		cancel()
 		<-goDone
 		require.NoError(t, st.Close())
-		next, err := catalog.Open(root)
+		next, err := catalog.Open(root, backend.IndexFormat())
 		require.NoError(t, err)
 		err = next.Hide(t.Context(), row.ID, false)
 		require.NoError(t, next.Close())
@@ -72,7 +73,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	root := t.TempDir()
-	idx, err := catalog.Open(filepath.Join(root, "state"))
+	idx, err := catalog.Open(filepath.Join(root, "state"), backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	key := driver.NativeKey{Kind: "codex", Namespace: root, ID: "new", Discriminator: "v"}
@@ -85,7 +86,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	h.logicalID, h.phase = row.ID, proto.PhaseFailed
 	h.listed.Phase = h.phase
 	h.coldMember = catalog.Member{Instance: "cx", Key: driver.NativeKey{Kind: "codex", Namespace: root, ID: "old", Discriminator: "v"}}
-	h.deferReceipt(terminalWrite{op: catalog.Operation{ID: "not-settled"}}) // retire must refuse
+	h.deferReceipt("not-settled", terminalWrite{kind: persistTerminal, op: catalog.Operation{ID: "not-settled"}}) // retire must refuse
 	s.byLogical[row.ID] = h
 	p := &peer{ctx: ctx}
 	end := make(chan struct{})

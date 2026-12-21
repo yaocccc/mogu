@@ -513,8 +513,8 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 		o, _ := p.chosen()
 		require.Thatf(t, o.value == "messages" && o.detail == "style "+want[len("style"):] && m.findPopup("setting") == p && len(m.modals) == 1, "row %+v", o)
 	}
-	th, _ := config.LoadTheme("pi")
-	m.setTheme(th, "pi")
+	th, _ := config.LoadTheme("gradient-classic")
+	m.setTheme(th, "gradient-classic")
 	require.That(t, m.opts.Theme.MessageStyle == config.MessageStyle2, "theme switch dropped the message style")
 	noQueuedRequest(t, d)
 }

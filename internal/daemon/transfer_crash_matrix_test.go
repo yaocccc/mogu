@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -62,7 +63,7 @@ type crashDestination struct {
 
 func inspectCrashDestination(t *testing.T, root, source, native, pendingState string) crashDestination {
 	t.Helper()
-	idx, err := catalog.Open(filepath.Join(root, "state"))
+	idx, err := catalog.Open(filepath.Join(root, "state"), backend.IndexFormat())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, idx.Close()) }()
 	ctx := t.Context()

@@ -80,7 +80,7 @@ func TestSubsessionMessageFallback(t *testing.T) {
 		{Role: "tool", Text: answer},
 	} {
 		src := []view.Item{item}
-		got := r.ProjectMessages("audit", src, 8<<20)
+		got := r.ProjectMessages("pi", "audit", src, 8<<20)
 		if len(got) != 1 || !reflect.DeepEqual(got[0], item) {
 			t.Errorf("case %d: expected original item", i)
 		}
@@ -138,14 +138,17 @@ func TestChildrenConflictingIndices(t *testing.T) {
 func TestTranscriptMessageBudget(t *testing.T) {
 	r := toolview.New(transcript(t, "reports", auditView))
 	src := []view.Item{{Role: "user", Text: "preface\n" + `{"request":"read"}`}, {Role: "assistant", Text: `{"ok":true,"files":["a","b"]}`}}
-	got := r.ProjectMessages("audit", src, 8<<20)
+	if !reflect.DeepEqual(r.ProjectMessages("codex", "audit", src, 8<<20), src) {
+		t.Fatal("used a different driver's transcript declaration")
+	}
+	got := r.ProjectMessages("pi", "audit", src, 8<<20)
 	if got[0].Display.Detail[0].Spans[0].Text != "read" || got[1].Display.Detail[0].Text != "• a\n• b" || src[0].Display != nil {
 		t.Fatal("message projection")
 	}
 	raw, _ := json.Marshal(got[1].Display)
 	budget := len(raw) + len(`,"display":`)
-	got = r.ProjectMessages("audit", src, budget)
-	if got[0].Display != nil || got[1].Display == nil || !reflect.DeepEqual(r.ProjectMessages("audit", src, budget-1), src) {
+	got = r.ProjectMessages("pi", "audit", src, budget)
+	if got[0].Display != nil || got[1].Display == nil || !reflect.DeepEqual(r.ProjectMessages("pi", "audit", src, budget-1), src) {
 		t.Fatal("newest first budget")
 	}
 }

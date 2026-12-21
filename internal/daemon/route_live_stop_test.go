@@ -58,11 +58,17 @@ func TestRouteLiveStopTurn(t *testing.T) {
 	}
 }
 
+type liveStopDriver struct{ *streamBenchDriver }
+
+func (liveStopDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true, ParkGracefulClose: true}
+}
+
 func TestRouteLiveStopBinding(t *testing.T) {
 	for _, reason := range []string{"error", "exited", "EOF", "released", "old epoch"} {
 		t.Run(reason, func(t *testing.T) {
 			d := &streamBenchDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"})}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: d, Health: driver.Ready})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: liveStopDriver{d}, Health: driver.Ready})
 			require.NoError(t, err)
 			h := newHandle(&Server{ctx: t.Context(), backends: reg}, "", t.TempDir())
 			w, err := h.routes.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
@@ -83,7 +89,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 			h.routes.live = routeLive{frame: frame, state: state}
 			h.replaceLiveTail(true)
 			h.routes.live.pausePreview = true
-			pending := h.routes.live
+			pending := liveProjection{routeLive: h.routes.live, owner: liveCorrelated}
 			h.routes.stream.live = &pending
 			old := h.captureSnapshot()
 			switch reason {
@@ -97,10 +103,15 @@ func TestRouteLiveStopBinding(t *testing.T) {
 				h.routes.epoch++
 				require.NoError(t, w.Close())
 			case "released":
+				// An event already in the mailbox must not interrupt a controlled release.
+				require.NoError(t, d.Emit(d.binding, driver.Event{Kind: driver.BindingError}))
+				late := nextCodexPost(t, h)
 				h.releaseClosedRoute(nil)
+				late()
+				require.That(t, !h.routes.paused && h.snapshot.Items[0].Running, "late event interrupted release")
 			}
 			(<-h.jobs)()
-			for h.routes.releasing != nil {
+			for h.routes.releasing(w) {
 				(<-h.jobs)()
 			}
 			if reason == "old epoch" {

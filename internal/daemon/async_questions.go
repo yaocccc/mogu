@@ -11,7 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Codex async messages have no server request to resolve. Keep their cards
+// Asynchronous messages have no server request to resolve. Keep their cards
 // separate from blocking approvals so running work and the queue can proceed.
 type asyncQuestion struct {
 	source driver.Source
@@ -32,7 +32,7 @@ func (h *handle) flushQuestions() {
 		}
 		d := proto.Dialog{ID: rand.Text(), BindingEpoch: s.source.Epoch, Method: "input", Title: driver.QuestionnaireTitle, Placeholder: payload, Created: time.Now().UnixMilli()}
 		h.routes.questions = append(h.routes.questions, asyncQuestion{source: s.source, turn: s.turn, form: form, view: d})
-		h.notifyDialog(&d, "", "")
+		h.notifyDialog(&d, "", "", "")
 	}
 	s.questions = nil
 }

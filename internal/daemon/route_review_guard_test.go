@@ -64,11 +64,18 @@ func reviewGuardPost(t *testing.T, h *handle) {
 		t.Fatal("no actor callback")
 	}
 }
+
+type delayedHistoryDriver struct{ *reviewIdleDriver }
+
+func (delayedHistoryDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{DelayedHistoryStable: true}
+}
+
 func TestPiDuplicateHistoryIdle(t *testing.T) {
 	for _, leaf := range []string{"current", "new"} {
 		t.Run(leaf, func(t *testing.T) {
 			d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), entered: make(chan struct{}), release: make(chan struct{})}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: d, Health: driver.Ready})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: delayedHistoryDriver{d}, Health: driver.Ready})
 			require.NoError(t, err)
 			h := newHandle(&Server{ctx: t.Context(), backends: reg}, "", t.TempDir())
 			w, err := h.routes.controller.Open(t.Context(), reg, "local", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
@@ -78,7 +85,8 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 			h.coldMember = catalog.Member{Instance: "local", Key: w.Source().Key}
 			h.watchRoute(w)
 			reviewGuardPost(t, h) // initial identity
-			h.routes.closing = w
+			_, ok := h.routes.beginCloseProbe()
+			require.That(t, ok, "rename probe not admitted")
 			h.routes.transition.Store(true) // rename owns the mutation slot
 			result := make(chan bool, 1)
 			h.probeRouteIdle(t.Context(), nil, func(idle bool) { result <- idle })
@@ -107,9 +115,35 @@ func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h.routes.activity++ // native activity, same writer/epoch and no subscription change
 	close(d.release)
 	reviewGuardPost(t, h)
-	require.That(t, !h.checking && h.routes.closing == nil && h.routes.releasing == nil, "reclaimed after stale idle answer")
+	require.That(t, !h.checking && !h.routes.closing(), "reclaimed after stale idle answer")
 	h.ops.Wait()
 }
+
+func TestSettlementProbeOverlappingActivity(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	r := &h.routes
+	r.turns = map[string][]catalog.Operation{"": {{ID: "first"}}}
+	h.beginRouteSettlement(r.writer, "", true)
+	select {
+	case <-d.entered:
+	case <-time.After(time.Second):
+		t.Fatal("no idle probe")
+	}
+	// A newer edge queues behind the outstanding probe; its activity
+	// invalidates the old idle result even with the same writer and epoch.
+	r.activity++
+	r.turns[""] = append(r.turns[""], catalog.Operation{ID: "second"})
+	h.beginRouteSettlement(r.writer, "", true)
+	p := r.settle
+	require.That(t, p != nil && p.probe == probeInFlight && p.next != nil && p.next.probe == probePending)
+	close(d.release)
+	reviewGuardPost(t, h)
+	h.ops.Wait()
+	require.That(t, r.settle == p && p.probe == probeBackoff && p.retryChan() != nil)
+	require.That(t, p.next != nil && p.next.probe == probePending && p.next.retry == nil && len(r.turns[""]) == 2)
+	require.That(t, p.ids["first"] && !p.ids["second"] && !p.next.ids["first"] && p.next.ids["second"])
+}
+
 func TestAbortFenceWhileTurnEnds(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
@@ -131,7 +165,7 @@ func TestAbortFenceWhileTurnEnds(t *testing.T) {
 func TestAbortBeforeCompactAdmission(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
-	h.routes.compact = &compactRequest{peer: p, id: 1}
+	h.routes.control = routeControl{phase: controlCompact, compact: &compactRequest{peer: p, id: 1}}
 	h.abortRouteWriter(p, sessionCall{Frame: proto.Frame{ID: 2}})
 	reviewGuardPost(t, h) // check the exact operation on the actor
 	reviewGuardPost(t, h) // finish the abort
@@ -146,7 +180,10 @@ func TestAbortAdmissionTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, d := reviewGuardHandle(t)
 		r := &h.routes
-		r.sending = &routeInput{op: catalog.Operation{ID: "first", State: "send_attempting"}, admitted: make(chan struct{})}
+		r.sending = &routeInput{
+			op:       catalog.Operation{ID: "first", State: "send_attempting"},
+			dispatch: dispatchAwaitReceipt, admitted: make(chan struct{}),
+		}
 		p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 		h.abortRouteWriter(p, sessionCall{})
 		select {
@@ -166,7 +203,11 @@ func TestAbortBeforeFirstAckAfterUnkeyedEnd(t *testing.T) {
 	for _, guarded := range []bool{true, false} {
 		h, d := reviewGuardHandle(t)
 		r := &h.routes
-		r.sending = &routeInput{op: catalog.Operation{ID: "first", State: "send_attempting"}}
+		r.sending = &routeInput{
+			op:       catalog.Operation{ID: "first", State: "send_attempting"},
+			dispatch: dispatchAwaitReceipt, admitted: make(chan struct{}),
+		}
+		close(r.sending.admitted) // Stop may proceed, but the ACK is still outstanding.
 		p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 		var ref proto.SessionRef
 		if guarded {

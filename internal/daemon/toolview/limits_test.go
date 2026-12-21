@@ -64,7 +64,9 @@ func TestCodexMCPExactToolName(t *testing.T) {
 		}
 	}
 	for _, spec := range []string{fmt.Sprintf(tmpl, "/search"), fmt.Sprintf(tmpl, "alpha/"), fmt.Sprintf(tmpl, "a/b/c"),
-		strings.Replace(simple, "inspect", "alpha/search", 1)} {
+		strings.Replace(simple, "inspect", "alpha/search", 1),
+		strings.Replace(fmt.Sprintf(tmpl, "alpha/search"), `"codex"`, `"unknown"`, 1),
+		strings.Replace(fmt.Sprintf(tmpl, "alpha/search"), `"codex"`, `"codex","pi"`, 1)} {
 		if _, err := toolview.Compile("test", []byte(spec)); err == nil {
 			t.Errorf("invalid qualified tool: %s", spec)
 		}

@@ -126,7 +126,7 @@ func TestScanRestartKeepsRootAndOwner(t *testing.T) {
 
 	for range 2 {
 		s = testStore(t, dir)
-		require.NoError(t, checkSchema(ctx, s.db, schemaVersion))
+		require.NoError(t, testFormat.checkSchema(ctx, s.db, schemaVersion))
 		got, err := s.Resolve(ctx, m.Key)
 		require.That(t, err == nil && got == owner, got, err)
 		var count int

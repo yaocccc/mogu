@@ -42,7 +42,7 @@ const line = computed<Line>(() => {
     const text = t('Read-only', '只读')
     return { kind: m.busy ? 'spin' : 'muted', text }
   }
-  if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
+  if (m.phase === 'failed') return { kind: 'error', text: t('Backend exited: ', '后端已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
   if (narrow.value) return null
   if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   const w = m.working

@@ -44,7 +44,7 @@ func PresentationBurst(s *Server, session string) (bool, uint64) {
 	done := make(chan struct{})
 	if !h.post(func() {
 		c := &h.routes.presentation
-		ready = c.ready && !c.loading && h.routes.deliveryChecked
+		ready = c.verdict != evidenceUnknown && c.read == evidenceCurrent
 		n := c.reads
 		for range 200 {
 			h.publish()

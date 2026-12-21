@@ -1,4 +1,4 @@
-package session
+package session_test
 
 import (
 	"context"
@@ -12,8 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func writeSessionFixture(t testing.TB, root, name string, raw []byte) string {
+	t.Helper()
+	path := filepath.Join(root, "sessions", name+".jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	return path
+}
 
 func activityFixture(t *testing.T, root, project, file, parent string, entries ...string) string {
 	t.Helper()
@@ -45,9 +54,9 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 	activityFixture(t, root, "c", "nested", fork, activityEntry("rewritten", stamp, "user", "legacy"))
 	activityFixture(t, root, "d", "copy", "", user)
 	writeSessionFixture(t, root, "not-session.jsonl", []byte(user+"\n"+user))
-	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-	var want [ActivityDays]int
-	want[0], want[ActivityDays-2] = 1, 4
+	window, _, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), now)
+	var want [session.ActivityDays]int
+	want[0], want[session.ActivityDays-2] = 1, 4
 	require.Thatf(t, err == nil && window.Counts == want && window.Start.Equal(time.Date(2025, 8, 11, 0, 0, 0, 0, time.UTC)), "unexpected window: %+v, %v", window, err)
 }
 
@@ -61,10 +70,10 @@ func TestActivityStopsAtSecondSessionHeader(t *testing.T) {
 		activityEntry("a", stamp, "user", "first"), "{broken",
 		dashboardAssistant("a-reply", now, "owner", `{"input":3}`),
 		`{"type":"sess\u0069on","id":"B","cwd":"/b"}`, other, reply)
-	var cache ActivityCache
-	scan := func() *DashboardStats {
+	var cache session.ActivityCache
+	scan := func() *session.DashboardStats {
 		t.Helper()
-		w, next, err := cache.RefreshDashboard(t.Context(), root, ledger, now, nil)
+		w, next, err := cache.RefreshDashboard(t.Context(), piSource(root), ledger, now, nil)
 		require.NoError(t, err)
 		cache = next
 		return w.Stats
@@ -90,27 +99,27 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 		activityEntry("today", "2026-04-19T00:00:00Z", "user", "today"))
 	activityFixture(t, root, "b", "future", "", activityEntry("future", "2026-04-20T00:00:00Z", "user", "tomorrow"))
 	ctx := context.Background()
-	_, first, err := (ActivityCache{}).Refresh(ctx, root, now)
-	require.Thatf(t, err == nil && len(first.files[file].prompts) == 2, "cache retained out-of-window records or failed: %v", err)
-	window, second, err := first.Refresh(ctx, root, now)
-	require.Thatf(t, err == nil && window.Counts[ActivityDays-1] == 1 && &first.files[file].prompts[0] == &second.files[file].prompts[0], "unchanged file was not reused: %+v, %v", window, err)
-	window, rolled, err := second.Refresh(ctx, root, now.AddDate(0, 0, 1))
-	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[window.TodayIndex-1] == 1 && window.Counts[window.TodayIndex] == 1 && len(rolled.files[file].prompts) == 1, "incorrect rollover: %+v, %v", window, err)
-	window, _, err = rolled.Refresh(ctx, root, now.AddDate(0, 0, -1))
-	require.Thatf(t, err == nil && window.Counts[0] == 1 && window.Counts[1] == 0 && window.Counts[ActivityDays-1] == 0, "incorrect backward jump: %+v, %v", window, err)
-	require.That(t, len(first.files[file].prompts) == 2, "refresh mutated old snapshot")
+	_, first, err := (session.ActivityCache{}).Refresh(ctx, piSource(root), now)
+	require.Thatf(t, err == nil && len(first.ScannedFiles()[file].Prompts) == 2, "cache retained out-of-window records or failed: %v", err)
+	window, second, err := first.Refresh(ctx, piSource(root), now)
+	require.Thatf(t, err == nil && window.Counts[session.ActivityDays-1] == 1 && &first.ScannedFiles()[file].Prompts[0] == &second.ScannedFiles()[file].Prompts[0], "unchanged file was not reused: %+v, %v", window, err)
+	window, rolled, err := second.Refresh(ctx, piSource(root), now.AddDate(0, 0, 1))
+	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[window.TodayIndex-1] == 1 && window.Counts[window.TodayIndex] == 1 && len(rolled.ScannedFiles()[file].Prompts) == 1, "incorrect rollover: %+v, %v", window, err)
+	window, _, err = rolled.Refresh(ctx, piSource(root), now.AddDate(0, 0, -1))
+	require.Thatf(t, err == nil && window.Counts[0] == 1 && window.Counts[1] == 0 && window.Counts[session.ActivityDays-1] == 0, "incorrect backward jump: %+v, %v", window, err)
+	require.That(t, len(first.ScannedFiles()[file].Prompts) == 2, "refresh mutated old snapshot")
 	file = activityFixture(t, root, "a", "session", "",
 		activityEntry("updated", "2026-04-19T04:00:00Z", "user", "replacement"),
 		activityEntry("new", "2026-04-19T23:00:00Z", "user", "another"))
-	window, next, err := second.Refresh(ctx, root, now)
-	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[ActivityDays-1] == 2, "change not reflected: %+v, %v", window, err)
+	window, next, err := second.Refresh(ctx, piSource(root), now)
+	require.Thatf(t, err == nil && window.Counts[0] == 0 && window.Counts[session.ActivityDays-1] == 2, "change not reflected: %+v, %v", window, err)
 	backup := filepath.Join(root, "backup")
 	require.NoError(t, os.Rename(file, backup))
 	if err := os.Symlink(backup, file); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	window, _, err = next.Refresh(ctx, root, now)
-	require.Thatf(t, err == nil && window.Counts[ActivityDays-1] == 0, "followed or cached a symlink replacement: %+v, %v", window, err)
+	window, _, err = next.Refresh(ctx, piSource(root), now)
+	require.Thatf(t, err == nil && window.Counts[session.ActivityDays-1] == 0, "followed or cached a symlink replacement: %+v, %v", window, err)
 }
 
 func TestActivityLocalDaysAcrossDST(t *testing.T) {
@@ -124,20 +133,20 @@ func TestActivityLocalDaysAcrossDST(t *testing.T) {
 		activityEntry("first", "2026-03-08T05:00:00Z", "user", "March 8 midnight"),
 		activityEntry("after", "2026-03-09T03:59:59Z", "user", "March 8 before midnight"),
 		activityEntry("next", "2026-03-09T04:00:00Z", "user", "March 9 midnight"))
-	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Date(2026, 11, 8, 12, 0, 0, 0, zone))
+	window, _, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), time.Date(2026, 11, 8, 12, 0, 0, 0, zone))
 	require.Thatf(t, err == nil && window.Counts[5] == 1 && window.Counts[6] == 2 && window.Counts[7] == 1 && window.Start == time.Date(2026, 3, 2, 0, 0, 0, 0, zone), "local DST boundary was not respected: %+v, %v", window, err)
 }
 
 func TestActivityCancellationAndIOError(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now()
-	_, cached, err := (ActivityCache{}).Refresh(context.Background(), root, now)
+	_, cached, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), now)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	window, returned, err := cached.Refresh(ctx, root, now.AddDate(0, 0, 1))
-	require.Thatf(t, errors.Is(err, context.Canceled) && window == (ActivityWindow{}) && returned.start == cached.start, "cancel returned partial result: %+v, %v", window, err)
-	if _, err := readActivityFile(context.Background(), io.MultiReader(strings.NewReader("{\"type\":\"session\"}\n"), activityErrorReader{}), time.UTC, 0, 29, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+	window, returned, err := cached.Refresh(ctx, piSource(root), now.AddDate(0, 0, 1))
+	require.Thatf(t, errors.Is(err, context.Canceled) && window == (session.ActivityWindow{}) && returned.StartDay() == cached.StartDay(), "cancel returned partial result: %+v, %v", window, err)
+	if _, err := piSource(root).Read(context.Background(), "", io.MultiReader(strings.NewReader("{\"type\":\"session\"}\n"), activityErrorReader{}), session.ActivityRange{Zone: time.UTC, Today: 29}); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("record I/O error discarded: %v", err)
 	}
 }

@@ -94,7 +94,7 @@ func (s *Server) recoveryHandle(id string) *handle {
 	if h := s.byLogical[id]; h != nil {
 		return h
 	}
-	// An unpublished live Pi draft is deliberately absent from byLogical.
+	// An unpublished live draft is deliberately absent from byLogical.
 	for _, h := range s.handles {
 		if h.logicalID == id {
 			return h
@@ -148,7 +148,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 			ready <- draftResult{published: true}
 			return
 		}
-		if c.op != v.CreationID || h.routes.bindingClosing() || h.retired {
+		if c.op != v.CreationID || h.routes.writeFenced() || h.retired {
 			ready <- draftResult{err: logicalUnavailable("identity_pending")}
 			return
 		}
@@ -253,7 +253,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 			if ack.Kind == "submit" && h.creation != nil && h.phase == proto.PhaseCold {
 				h.finishPrivateDraft()
 			}
-			h.reconcilePiTail()
+			h.reconcileIdleTail()
 			h.publish()
 			return nil
 		})

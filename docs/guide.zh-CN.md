@@ -291,9 +291,10 @@ bin/mogud doctor --json
 | --- | --- | --- |
 | `--listen` | `mogud.json` 的 `listen`，否则 `127.0.0.1:8765` | 一个或多个 TCP 监听地址，逗号分隔（最多 8 个，自动去重），例如 `127.0.0.1:8765,192.168.31.141:8765`。主机必须是回环地址（`127.0.0.1`、`::1`、`localhost`）或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；通配地址（`0.0.0.0`、`::`）、公网地址和主机名都会被拒绝；任一地址绑定失败时 daemon 不会启动。端口 `0` 表示随机端口。`ws://` 不使用 TLS，Mogu 会加密连接，见[私网直连](#私网直连) |
 | `--token` | 空 | 本机客户端在私有 socket 上使用的私有 token，TCP 上不接受。同时设置时 `--token` 优先于 `MOGU_TOKEN`；推荐用环境变量，避免 token 出现在进程列表。都没有时读取或生成状态目录下的 `token` |
-| `--pi` | `$PI_BIN`，否则 `PATH` 中的 `pi` | Pi 可执行文件 |
+| `--backend-bin ID=VALUE` | 实例配置；Pi 未指定时用 `$PI_BIN`，再用 `PATH` 中的 `pi` | 覆盖可执行文件 |
 | `--auto-backends` | `true` | 省略 `backends` 时，启动时在默认 Pi 之外自动发现本机 Codex 并扫描历史 |
-| `--agent-dir` | `$PI_CODING_AGENT_DIR`，否则 Pi 默认目录 | Pi agent 目录（会话、设置、模型目录） |
+| `--backend-root ID=VALUE` | 实例配置；Pi 未指定时用 `$PI_CODING_AGENT_DIR`，再用 Pi 默认目录 | 覆盖存储根目录（绝对路径） |
+| `--backend-arg ID=VALUE` | 无 | 追加一个启动参数（仅 Pi） |
 | `--cwd` | daemon 启动时的当前目录 | 默认项目目录（`daemon.info` 的 `defaultCwd`） |
 | `--idle-timeout` | `10m` | 无订阅者的会话持续空闲达到此时长后，释放后端写者。`0` 关闭超时回收 |
 | `--no-plan-usage` | `false` | 禁止所有套餐额度轮询（包括直订触发的轮询），不读额度凭据或缓存。daemon 额度设置只读，不影响账号元数据和本地首页偏好 |
@@ -338,10 +339,10 @@ daemon 启动时读取可选的 `<state-dir>/mogud.json`，命令行参数优先
 
 撤销时将 `trustAll` 设为 `false`，并从 `trustedDirectories` 移除对应路径。已打开的会话也会在下一次审批时重新读取这两个字段。撤销不会收回已提交的批准或 Codex 原生授权。手动修改时请避免与客户端保存信任同时进行；Linux 下可在状态目录执行 `flock mogud.json.lock vi mogud.json`，与 daemon 共用写锁。
 
-`--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
+三个 `--backend-*` 参数均可重复使用。用已启用的实例 ID 而非驱动名；覆盖配置不会启用或发现实例。每个启动参数各用一次 `--backend-arg`。Pi 只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [internal/daemon/backend/pi/args.go](../internal/daemon/backend/pi/args.go)）；模式、会话类选项和位置参数会被拒绝：
 
 ```sh
-bin/mogud -- --no-extensions --thinking high
+bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
 ```
 
 ### mogu 参数
@@ -480,7 +481,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | `MOGU_STATE_DIR` | 两者 | 状态目录，默认 `~/.config/mogu` |
 | `MOGU_TOKEN` | 两者 | `mogud`：本机 socket 的私有 token；`mogu`：显式地址（`--url` 或 `MOGU_URL`）对应的已配对设备凭据 |
 | `MOGU_URL` | mogu | daemon 地址，覆盖本机发现 |
-| `PI_BIN` | mogud | Pi 可执行文件 |
+| `PI_BIN` | mogud | `PATH` 中的 Pi 可执行文件名或可信的绝对路径。拒绝 `PI_BIN=./bin/pi` 这样的相对路径。 |
 | `PI_CODING_AGENT_DIR` | mogud | Pi agent 目录 |
 | `CODEX_HOME` | mogud | 启用的 Codex 实例默认原生存储目录 |
 
@@ -522,9 +523,9 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 
 **网络接口。** daemon 没有内置 TLS。回环和[私网直连](#私网直连)的 WebSocket 都会加密，不保护通过 HTTP 加载的网页。跨不可信网络请用可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
-- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v3`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
+- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v4`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
 - `/ws` 仅接受在加密通道内证明身份的已配对设备，不接受本机私有 token。未知设备的连接会以 `4401` 关闭；该信号未经认证，不能据此删除凭据。
-- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":3,"auth":2}`。
+- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":4,"auth":2}`。
 
 ### 套餐额度与账号（对外请求）
 
@@ -890,7 +891,7 @@ return {
 | 构建 | 二进制程序需要 Go 1.26+ 和 `make`。[Web 构建与测试](../CONTRIBUTING.zh-CN.md#web-客户端)还需 Node.js 和 npm。 |
 | Pi / Codex App Server | [集成测试](../CONTRIBUTING.zh-CN.md#后端集成检查)使用模拟原生进程。v0.1.1 的离线检查覆盖 Pi 1.10.0 RPC 的 `get_state` 和 Codex CLI 0.177.1 的 App Server 初始化，未验证登录或真实推理。不承诺特定 CLI 版本范围。 |
 | 浏览器 | CI 在 Chrome 上检查安全传输、历史、归档和多机切换。本地浏览器套件使用 Chromium。其他浏览器的兼容性不能据此推断。 |
-| 客户端 | 匹配[协议版本](#协议概览)（当前为 3）。升级时从相同修订重新构建静态 Web 客户端。 |
+| 客户端 | 匹配[协议版本](#协议概览)（当前为 4）。升级时从相同修订重新构建静态 Web 客户端。 |
 | 插件 | [Lua API](#lua-插件试用) 仍在试用，升级前先用目标版本验证插件。 |
 
 ## 故障恢复与维护
@@ -994,13 +995,13 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 
 ## 协议概览
 
-协议 3 无需协商：`daemon.info.features` 为 `[]`，`client.enableFeatures` 返回 `{"features":[]}`。可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
+协议 4 无需协商：`daemon.info.features` 为 `[]`，`client.enableFeatures` 返回 `{"features":[]}`。可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
 
 跨实例发送时，Mogu 仅在复制的历史中自动遮住常见凭据值。例如，“请检查密码输入框”保持原样，`密码：示例值` 变成 `密码：[redacted]`。若已识别出凭据格式却无法安全分离其值，可能遮住整条历史消息。脱敏不会阻止发送或弹出提示。源会话和本次输入保持原样。规则无法识别所有秘密，请只向可信的后端发送。
 
-[协议指南](protocol.zh-CN.md)说明版本 3 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
+[协议指南](protocol.zh-CN.md)说明版本 4 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
 
-- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧（只提供并选中 `mogu.rpc.v3`）；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
+- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧（只提供并选中 `mogu.rpc.v4`）；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
 - 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code":"...","message":"..."}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
 - 订阅会话（`session.subscribe`）得到 `Snapshot`（仅含最近的条目；省略 `maxBytes` 或传 0 时使用默认预算），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
 - [错误码](protocol.zh-CN.md#错误)包括 `bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal` 和 `unavailable`。句柄被回收时，按 `logicalId` 重开。**遇到 `unknown` 绝不自动重发。**

@@ -16,7 +16,7 @@
 // completion.go (slash and @file completion) · popup.go (modal layer) ·
 // dialogs.go (extension dialogs) · questionnaire.go (ask-question) ·
 // footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
-// empty-session dashboard and Dashboard settings) · fast.go (Codex
+// empty-session dashboard and Dashboard settings) · fast.go (route
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
 // settings.go (/setting) · language.go (per-Model UI language) ·
 // sidebar.go, sidebar_tooltip.go, sidebar_footer.go (sidebar glue) · git.go (branch

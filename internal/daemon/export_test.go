@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -30,7 +29,7 @@ func (s *Server) PendingPiHistory(id string) (uint64, bool) {
 	if h == nil {
 		return 0, false
 	}
-	return askActor(s.ctx, h, func() uint64 { return h.piRoutePending })
+	return askActor(s.ctx, h, func() uint64 { return h.pendingHistorySeq })
 }
 
 // SessionRefreshIdle observes settlement without triggering another read.
@@ -42,7 +41,7 @@ func (s *Server) SessionRefreshIdle(id string) bool {
 	}
 	idle, ok := askActor(s.ctx, h, func() bool {
 		r := &h.routes
-		return !r.reading && r.readNext == "" && h.piRoutePending == 0
+		return r.history.phase == historyIdle && h.pendingHistorySeq == 0
 	})
 	return ok && idle
 }
@@ -94,13 +93,6 @@ func SetSubsessionTranscriptTimeout(d time.Duration) (restore func()) {
 	old := subsessionTranscriptTimeout
 	subsessionTranscriptTimeout = d
 	return func() { subsessionTranscriptTimeout = old }
-}
-
-// SetFastTimeout shortens Codex mode calls (outcome-unknown tests).
-func SetFastTimeout(d time.Duration) (restore func()) {
-	old := pi.SpeedTimeout
-	pi.SpeedTimeout = d
-	return func() { pi.SpeedTimeout = old }
 }
 
 // ProjectsTemp reports the temporary project list directory ("" when none).

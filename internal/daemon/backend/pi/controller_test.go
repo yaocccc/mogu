@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -280,7 +281,7 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture request\ncontinue"}
 			r, err := b.Send(ctx, in)
 			require.That(t, err == nil && r.State == driver.Accepted && r.AckID != "" && r.Disposition == driver.Started && r.MessageID == "", "settings blocked send or receipt", err, r.State)
-			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: after}}, session.TimelinePreparation())
+			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: after}}, shared.TimelinePreparation())
 			require.That(t, err == nil && len(rows) == 1 && rows[0].Err == nil && len(rows[0].History.Records) > 0 && rows[0].History.Records[0].Role == "user", "missing user history after settings", err)
 			row := rows[0].History.Records[0]
 			prior, err := f.d.ReadHistory(ctx, k, driver.Span{Through: row.Parent})

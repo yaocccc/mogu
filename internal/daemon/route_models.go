@@ -106,10 +106,10 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	}
 	var out proto.ModelsPreviewResult
 	var err error
-	if _, d, primary := s.primaryPiInstance(); primary {
-		out, err = s.piPreview(d, v)
+	if _, d, primary := s.primaryFileInstance(); primary {
+		out, err = s.filePreview(d, v)
 	} else if v.File != "" {
-		err = logicalUnavailable("not_primary_pi")
+		err = logicalUnavailable("not_primary_store")
 	}
 	// Recheck ownership after the file preview before using its cwd to
 	// query the routed catalog. Previewing a file never changes selection.
@@ -131,7 +131,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	})
 }
 
-func (s *Server) piPreview(d nativeFileStore, v proto.ModelsPreviewParams) (proto.ModelsPreviewResult, error) {
+func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (proto.ModelsPreviewResult, error) {
 	var empty proto.ModelsPreviewResult
 	if v.File != "" {
 		row, m, e := s.fileMember(s.ctx, v.File, false)

@@ -1403,7 +1403,7 @@ describe('session.editor and the model panel', () => {
     expect(status()).not.toContain('mogud doctor')
     await env.reply(method, { routes: [] })
     expect(status()).toMatch(/No usable models|没有可用模型/)
-    expect(status()).toMatch(/mogud doctor.*Pi.*Codex/)
+    expect(status()).toMatch(/mogud doctor.*(?:configured backends|后端配置)/)
     await w.get('[data-testid="model-button"]').trigger('click')
     expect(document.querySelector('[data-testid="model-panel"]')).toBeNull()
     await w.get('[data-testid="model-button"]').trigger('click')

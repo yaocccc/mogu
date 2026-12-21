@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -27,25 +28,14 @@ func usageTemplate(t *testing.T, name string) *toolview.Template {
 	return tpl
 }
 
-func checkToolUsageActorAndReplay(t *testing.T) func(string, float64, float64) {
-	t.Helper()
-	s := &Server{}
-	h := newHandle(s, "", "/fixture")
-	s.plugins.views.Store(toolview.New(usageTemplate(t, "run"), usageTemplate(t, "other")))
-	replay := newHandle(s, "", "/fixture")
-	now := time.Unix(42, 0)
-	return func(raw string, in, out float64) {
-		t.Helper()
-		_, record, ok := pirpc.DecodeActorEvent([]byte(raw))
-		require.That(t, ok, raw)
-		h.state.ApplyActorRecords([]session.ActorRecord{record}, &h.working, now, nil)
-		replay.working.Apply(json.RawMessage(raw), now)
-		for _, state := range []*handle{h, replay} {
-			w := state.working.View()
-			_, err := json.Marshal(w)
-			require.NoError(t, err)
-			require.Thatf(t, w.Input == in && w.Output == out, "after %s: got %+v, want %v/%v", raw, w, in, out)
-		}
+// Only native replay fixtures use raw messages. Drivers supply named details.
+func (u *toolUsage) Apply(raw json.RawMessage, callID string) {
+	var m struct {
+		ToolName, ToolCallID string
+		Details              json.RawMessage
+	}
+	if json.Unmarshal(raw, &m) == nil {
+		u.ApplyToolDetails(m.ToolName, cmp.Or(m.ToolCallID, callID), m.Details)
 	}
 }
 
@@ -95,24 +85,50 @@ func TestToolUsageFiniteTotals(t *testing.T) {
 	apply(`{"type":"tool_execution_end","toolCallId":"b","toolName":"worker","result":{"details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":1e308,"output":1e308}},{"index":2,"usage":{"lastInput":1e308,"output":1e308}}]}}}`, 7, 9)
 }
 
+func TestToolUsageFactoryPinsNativeKindAtRunStart(t *testing.T) {
+	var b pluginBridge
+	start := b.newToolUsage("pi")
+	alt, err := toolview.CompileUsage("accounting", []byte(`{"driver":["codex"],"tool":"run",
+		"each":"details.jobs","index":".id",
+		"live":{"input":".otherInput","output":".otherOutput","turns":".round"}}`))
+	require.NoError(t, err)
+	b.views.Store(toolview.New(usageTemplate(t, "run"), alt))
+	run := start()
+	other := b.newToolUsage("codex")()
+	missing := b.newToolUsage("")()
+	b.views.Store(toolview.New())
+	details := json.RawMessage(`{"jobs":[{"id":1,"context":7,"produced":9,"otherInput":4,"otherOutput":8,"round":1}]}`)
+	run.ApplyToolDetails("run", "call", details)
+	in, out := run.Totals()
+	require.That(t, in == 7 && out == 9, "run did not pin the registry at start")
+	other.ApplyToolDetails("run", "call", details)
+	in, out = other.Totals()
+	require.That(t, in == 4 && out == 8, "different native owner used the wrong declaration")
+	for _, observer := range []driver.ToolUsageObserver{missing, start()} {
+		observer.ApplyToolDetails("run", "call", details)
+		in, out := observer.Totals()
+		require.That(t, in == 0 && out == 0, "usage leaked across owners or registry generations")
+	}
+}
+
 func TestToolUsageRequiresDeclaration(t *testing.T) {
 	const details = `{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":1,"output":7,"lastInput":2}}]}`
 	viewOnly, err := toolview.Compile("custom", []byte(`{"driver":["pi"],"tool":"worker","card":{"title":"Custom"}}`))
 	require.NoError(t, err)
 	for _, views := range []*toolview.Registry{nil, (&Server{}).plugins.toolViews(), toolview.New(usageTemplate(t, "run")), toolview.New(viewOnly)} {
-		observer := newToolUsage(views)
+		observer := newToolUsage(views, "pi")
 		observer.Apply(json.RawMessage(`{"role":"toolResult","toolName":"worker","toolCallId":"call","details":`+details+`}`), "")
 		in, out := observer.Totals()
-		activity := toolActivity(views)("worker", "call", json.RawMessage(details))
+		activity := activityReader(views, "pi")("worker", "call", json.RawMessage(details))
 		require.That(t, in == 0 && out == 0 && len(activity) == 0, "undeclared usage was counted")
 	}
 	base := usageTemplate(t, "run")
-	require.That(t, toolview.New(viewOnly).PiUsageRevision() == toolview.New().PiUsageRevision())
-	require.That(t, toolview.New(viewOnly, base).PiUsageRevision() == toolview.New(base).PiUsageRevision())
+	require.That(t, toolview.New(viewOnly).UsageRevision("pi") == toolview.New().UsageRevision("pi"))
+	require.That(t, toolview.New(viewOnly, base).UsageRevision("pi") == toolview.New(base).UsageRevision("pi"))
 }
 
 func TestToolUsageFinalTime(t *testing.T) {
-	read := toolActivity(toolview.New(usageTemplate(t, "run")))
+	read := activityReader(toolview.New(usageTemplate(t, "run")), "pi")
 	const jobs = `"jobs":[{"id":2,"done":true,"stats":{"turns":3,"input":17}}]`
 	final := read("run", "call", json.RawMessage(`{`+jobs+`}`))
 	require.That(t, len(final) == 1 && final[0].ID == "call:2" && final[0].At.IsZero(), "a standalone call must inherit its entry time")
@@ -137,7 +153,7 @@ func TestDashboardToolUsageReplaysUnchangedHistory(t *testing.T) {
 	s := &Server{}
 	s.plugins.manager = plugin.New(state, nil)
 	defer s.plugins.manager.Close()
-	d := &dashboardFeed{s: s, wake: make(chan struct{}, 1), path: filepath.Join(state, "activity.json"), sources: []session.DashboardSource{{AgentDir: root, Ledger: "store.ledger"}}}
+	d := &dashboardFeed{s: s, wake: make(chan struct{}, 1), path: filepath.Join(state, "activity.json"), sources: []session.DashboardSource{dashboardTestSource(root, "store.ledger")}}
 	scan := func(count int) {
 		t.Helper()
 		require.That(t, d.due(now) == 0, "registry change did not invalidate the scan interval")

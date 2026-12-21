@@ -122,7 +122,7 @@ func (m *Model) View() tea.View {
 	}
 	title := "Mogu"
 	if t := m.cur; t.meta().Title != "" {
-		title = "pi · " + line(t.meta().Title)
+		title += " · " + line(t.meta().Title)
 	}
 	v.WindowTitle = title
 	// In pane mode don't render or update the covered editor and transcript.
@@ -825,7 +825,7 @@ func (m *Model) workingLine(t *tab) string {
 			out = paint(status, th.Muted)
 		}
 	case meta.Phase == proto.PhaseFailed:
-		out = paint(m.tr("Pi exited: ", "Pi 已退出：")+line(meta.Error)+m.tr(" · send a message to retry", " · 发送消息以重试"), th.Error)
+		out = paint(m.tr("Backend exited: ", "后端已退出：")+line(meta.Error)+m.tr(" · send a message to retry", " · 发送消息以重试"), th.Error)
 	case meta.Compacting:
 		out = render.AnimateWorkingLine(m.tr("Compacting…", "正在压缩…"), m.frame)
 	case wk.Active:

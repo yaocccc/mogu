@@ -12,7 +12,7 @@ import (
 func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state")
-	s, e := Open(path)
+	s, e := Open(path, testFormat.IndexFormat)
 	require.NoError(t, e)
 	i := Intent{OperationID: "interrupted", Instance: "pi", Kind: "pi", Namespace: "/ns", CWD: "/work", ReservedPath: "sub/draft.jsonl"}
 	d, e := s.BeginCreate(ctx, i)

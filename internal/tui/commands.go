@@ -13,7 +13,7 @@ import (
 )
 
 // command is a client-side slash command. Except for the reserved plugin
-// prefix, unknown commands go to Pi unchanged.
+// prefix, unknown commands go to the backend unchanged.
 type command struct {
 	name       string
 	args, help text
@@ -110,7 +110,7 @@ func (t *tab) hasNativeCommand(name string) bool {
 	return slices.ContainsFunc(t.offlineCommands(), func(c proto.Command) bool { return c.Name == name })
 }
 
-// slash runs a client or daemon command; ok is false for text that goes to Pi.
+// slash runs a client or daemon command; ok is false for text that goes to the backend.
 func (m *Model) slash(text string) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
@@ -131,7 +131,7 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	}
 	c, ok := m.findBuiltin(name)
 	if !ok && name == summaryCommand.name {
-		// Older daemons may already expose /summary through Pi. Otherwise
+		// A session may advertise /summary as a command. Otherwise
 		// consume the explicit command locally rather than sending a prompt.
 		if m.cur.hasNativeCommand(name) {
 			return nil, false

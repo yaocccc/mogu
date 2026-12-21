@@ -120,7 +120,7 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 			e := queueEdgeFixture(t)
 			var opened proto.SessionOpened
 			// Select a route on an imported cold session; never start Pi.
-			file := filepath.Join(e.cfg.AgentDir, "sessions", "p", "native.jsonl")
+			file := filepath.Join(e.agent, "sessions", "p", "native.jsonl")
 			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 			raw := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"r5\",\"cwd\":%q}\n", e.root)
 			require.NoError(t, os.WriteFile(file, []byte(raw), 0600))

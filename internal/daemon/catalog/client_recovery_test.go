@@ -22,7 +22,7 @@ func TestMultiBackendClientCreateReservation(t *testing.T) {
 	_, err = s.BeginClientCreate(ctx, v, []byte("different client request"))
 	require.That(t, errors.Is(err, ErrConflict), err)
 	for path, want := range map[string]bool{"dir/original.jsonl": true, "dir/different.jsonl": false} {
-		blocked, err := s.ReservedPathPending(ctx, v.Namespace, path)
+		blocked, err := s.ReservedPathPending(ctx, v.Kind, v.Namespace, path)
 		require.That(t, blocked == want && err == nil, path, blocked, err)
 	}
 	var reserveDigest, clientDigest []byte
@@ -95,7 +95,7 @@ func TestMultiBackendNativeCreateRecovery(t *testing.T) {
 	if err := s.CheckTail(ctx, d.ID); !errors.Is(err, ErrUnresolved) {
 		t.Fatal(err)
 	}
-	if pending, err := s.ReservedPathPending(ctx, i.Namespace, i.ReservedPath); err != nil || !pending {
+	if pending, err := s.ReservedPathPending(ctx, i.Kind, i.Namespace, i.ReservedPath); err != nil || !pending {
 		t.Fatal("acknowledgement dropped create reservation", pending, err)
 	}
 }

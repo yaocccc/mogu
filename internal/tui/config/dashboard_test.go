@@ -39,7 +39,7 @@ func TestDashboardPrefsDefaultsAndRoundTrip(t *testing.T) {
 func TestDashboardIgnoresLegacyMeterPrefsAndKeepsDormantWidgets(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
-	old := `{"dashboard":[{"id":"today"},{"id":"plugin-meters","hidden":true},{"id":"activity"},{"id":"card:other.work","hidden":true}],"hiddenPluginMeters":["planUsage","planUsage","bad.id"],"hiddenPluginSidebar":["todo.tasks"],"theme":"pi"}`
+	old := `{"dashboard":[{"id":"today"},{"id":"plugin-meters","hidden":true},{"id":"activity"},{"id":"card:other.work","hidden":true}],"hiddenPluginMeters":["planUsage","planUsage","bad.id"],"hiddenPluginSidebar":["todo.tasks"],"theme":"gradient-classic"}`
 	require.NoError(t, os.WriteFile(file, []byte(old), 0600))
 	loaded, _ := ReadPreferences().DashboardPrefs()
 	require.That(t, len(loaded) == 9 && loaded.Enabled("meter:planUsage") && loaded.Enabled("meter:build") && loaded.Enabled("card:todo.tasks"), loaded)
@@ -62,7 +62,7 @@ func TestDashboardIgnoresLegacyMeterPrefsAndKeepsDormantWidgets(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &prefs))
 	var hidden []string
 	require.NoError(t, json.Unmarshal(prefs["hiddenPluginMeters"], &hidden))
-	require.That(t, slices.Equal(hidden, []string{"planUsage", "planUsage", "bad.id"}) && string(prefs["dashboardWelcome"]) == "null" && string(prefs["theme"]) == `"pi"`, string(data))
+	require.That(t, slices.Equal(hidden, []string{"planUsage", "planUsage", "bad.id"}) && string(prefs["dashboardWelcome"]) == "null" && string(prefs["theme"]) == `"gradient-classic"`, string(data))
 	info, err := os.Stat(file)
 	require.NoError(t, err)
 	require.That(t, info.Mode().Perm() == 0600, info.Mode())
@@ -77,14 +77,14 @@ func TestHiddenPluginSidebar(t *testing.T) {
 	if ids, err := ReadPreferences().HiddenPluginSidebar(); err != nil || len(ids) != 0 {
 		t.Fatal(ids, err)
 	}
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","dashboard":[{"id":"today","hidden":true}],"HIDDENPLUGINSIDEBAR":["old"]}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","dashboard":[{"id":"today","hidden":true}],"HIDDENPLUGINSIDEBAR":["old"]}`), 0600))
 	require.NoError(t, SaveHiddenPluginSidebar([]string{"todo.tasks", "", "todo.tasks", "build.status"}))
 	ids, err := ReadPreferences().HiddenPluginSidebar()
 	require.That(t, err == nil && len(ids) == 2 && ids[0] == "todo.tasks" && ids[1] == "build.status", ids, err)
 	data, _ := os.ReadFile(file)
 	var prefs map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &prefs))
-	require.That(t, string(prefs["theme"]) == `"pi"` && prefs["dashboard"] != nil && prefs["HIDDENPLUGINSIDEBAR"] == nil, string(data))
+	require.That(t, string(prefs["theme"]) == `"gradient-classic"` && prefs["dashboard"] != nil && prefs["HIDDENPLUGINSIDEBAR"] == nil, string(data))
 	layout, _ := ReadPreferences().DashboardPrefs()
 	require.That(t, !(layout.Enabled("today")) && layout.Enabled("meter:planUsage"), layout)
 	// A malformed value hides nothing, reports an error and keeps other preferences.

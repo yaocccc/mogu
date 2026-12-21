@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 3
+	Version       = 4
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v3"
+	RPCSubprotocol = "mogu.rpc.v4"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -570,7 +570,7 @@ type Dialog struct {
 	TimeoutMS    int      `json:"timeoutMs,omitempty"`
 	Created      int64    `json:"created"` // Unix milliseconds
 	// Raw is the original request, for clients that implement enhanced views
-	// of known third-party dialogs (for example title "pi-goui:ask-question:v1").
+	// of known third-party dialogs (for example title "mogu:ask-question:v1").
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
 

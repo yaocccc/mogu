@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
 )

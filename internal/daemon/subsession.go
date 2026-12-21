@@ -13,16 +13,14 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 // session.workerTranscript serves read-only child conversations. Recordings
-// are read only through the running Pi's extension bridge, never from disk
-// and never by starting Pi. The actor owns the shared replays; reads run on
-// h.ops, one at a time.
+// are read only through the live writer, never from disk or by starting a
+// writer. The actor owns the shared replays; reads run on h.ops, one at a time.
 
 var subsessionTranscriptTimeout = 15 * time.Second
 
@@ -86,7 +84,7 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 	switch {
 	case !h.ownerCapabilities().WorkerTranscript:
 		return logicalUnavailable("read_only")
-	case h.routes.transition.Load() || h.routes.bindingClosing() || h.routes.releasing != nil || h.retired ||
+	case h.routes.transition.Load() || h.routes.writeFenced() || h.retired ||
 		(v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch):
 		return logicalUnavailable("binding_changed")
 	case !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1):
@@ -194,11 +192,17 @@ func (h *handle) subsessionTranscript(p *peer, id uint64, raw json.RawMessage) {
 		e = nil
 	}
 	if e == nil {
+		owner, _ := h.s.backends.Lookup(h.routes.writerInstance)
+		projector, ok := owner.Driver.(driver.RecordingProjector)
+		if !ok {
+			p.reply(id, nil, transcriptProblem(proto.WorkerTranscriptUnsupported, driver.ErrRecordingUnsupported.Error()))
+			return
+		}
 		if !h.evictTranscript() {
 			p.reply(id, nil, problem(proto.CodeBusy, "too many subsession transcripts are being read"))
 			return
 		}
-		e = &transcriptEntry{transcriptBinding: binding}
+		e = &transcriptEntry{transcriptBinding: binding, replay: subsession.NewReplay(projector.NewRecordingReplay())}
 		maputil.Put(&h.transcripts, task.Transcript.ID, e)
 	}
 	e.parent = task.parent
@@ -254,7 +258,7 @@ func (e *transcriptEntry) reply(p *peer, id uint64, revision uint64) {
 	case !e.shown && e.failure != nil:
 		p.reply(id, nil, e.failure)
 	case !e.shown:
-		p.reply(id, nil, transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no running Pi"))
+		p.reply(id, nil, transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no live writer"))
 	case revision != 0 && revision == e.out.Revision:
 		p.reply(id, proto.WorkerTranscript{ID: e.out.ID, Revision: e.out.Revision, Unchanged: true, Busy: e.out.Busy, Ended: e.out.Ended}, nil)
 	default:
@@ -430,7 +434,7 @@ func sameTranscript(prev, next proto.WorkerTranscript, tailOnly bool) bool {
 
 // boundItems keeps the newest items whose approximate encoded size fits in
 // limit; at least the last item is kept, with its text clipped if needed.
-func (reader childReader) boundItems(items []view.Item, tail *session.PreparedTail, limit int) ([]view.Item, int) {
+func (reader childReader) boundItems(items []view.Item, tail driver.RecordingTail, limit int) ([]view.Item, int) {
 	if len(items) == 0 {
 		return nil, 0
 	}
@@ -462,7 +466,7 @@ func (reader childReader) boundItems(items []view.Item, tail *session.PreparedTa
 		kept = slices.Clone(kept)
 		kept[len(kept)-1] = last
 	}
-	return reader.registry.Value().ProjectMessages(reader.name, kept, limit-size), start
+	return reader.registry.Value().ProjectMessages(reader.kind, reader.name, kept, limit-size), start
 }
 
 func itemSize(v *view.Item) int {

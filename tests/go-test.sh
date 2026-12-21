@@ -60,7 +60,7 @@ fi
 focused_slots=0
 if (( $# == 1 )); then
 	case $1 in
-		./internal/daemon/runtime|./internal/daemon/backend/codex) focused_slots=$(( jobs < 3 ? jobs : 3 )) ;;
+		./internal/daemon/backend/pi/runtime|./internal/daemon/backend/codex) focused_slots=$(( jobs < 3 ? jobs : 3 )) ;;
 	esac
 fi
 if (( ! $# )); then

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )

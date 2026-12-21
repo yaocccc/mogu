@@ -6,14 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestReserveNativePathIsPerPiDraft(t *testing.T) {
 	cwd := t.TempDir()
-	d, err := pi.New(pi.Config{AgentDir: t.TempDir()})
+	d, err := newNativePi(t.TempDir(), "")
 	require.NoError(t, err)
 	i := driver.Instance{Kind: "pi", Driver: d}
 	first, err := reserveNativePath(i, cwd)

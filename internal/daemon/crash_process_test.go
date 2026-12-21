@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -18,7 +17,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -47,32 +46,6 @@ func sameFile(a, b string) bool {
 
 const crashSubmitID = "crash"
 
-// Use the controller path for the independent Pi writer. Only the unwrapped
-// *pi.Driver registers the daemon's direct Pi store in an injected registry.
-type crashControllerPi struct {
-	*pi.Driver
-	hit        func(string)
-	beforeBind func(driver.NativeKey)
-}
-
-func (d *crashControllerPi) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
-	if r.Resume == nil {
-		d.hit("creation_reserved")
-	}
-	return d.Driver.Open(ctx, r)
-}
-
-func (d *crashControllerPi) CreatedLease(k driver.NativeKey, cwd, path string) (string, error) {
-	tag, err := d.Driver.CreatedLease(k, cwd, path)
-	if err == nil {
-		d.hit("identity_before_bind")
-		if d.beforeBind != nil {
-			d.beforeBind(k)
-		}
-	}
-	return tag, err
-}
-
 // This is the actual daemon.New + WS serving loop in a separate address space.
 // No debug method, failpoint environment variable or kill path exists in mogud.
 func TestCrashMatrixDaemon(t *testing.T) {
@@ -100,8 +73,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	src := drivertest.New(drivertest.Config{Namespace: "source", Models: []driver.Model{{Provider: "local", ID: "A"}}, ContextBytes: 65536, PublicHistory: []string{"known source task"}})
 	src.Seed("stable", root, "u", []driver.Record{{ID: "u", Role: "user", Text: "known source task"}})
 	bin := filepath.Join(root, "pi")
-	pd, e := pi.New(pi.Config{Bin: bin, AgentDir: agent})
-	require.NoError(t, e)
+	pd := newWirePi(t, agent, bin)
 	point := os.Getenv("CRASH_POINT")
 	hit := func(p string) {
 		if point == p {
@@ -118,7 +90,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	}
 	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, target)
 	require.NoError(t, e)
-	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true}
+	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: state, Backends: reg, NoPlanUsage: true}
 	s, e := daemon.New(cfg)
 	require.NoError(t, e)
 	daemon.InstallCrashBarrier(s, hit)
@@ -344,7 +316,7 @@ func TestMultiBackendCreationCrashReplay(t *testing.T) {
 	q.stop(t, false)
 	end := journal(t, root)
 	require.That(t, end == orig, end, orig)
-	idx, e := catalog.Open(filepath.Join(root, "state"))
+	idx, e := catalog.Open(filepath.Join(root, "state"), backend.IndexFormat())
 	require.NoError(t, e)
 	defer idx.Close()
 	intents, e := idx.PendingCreates(t.Context())

@@ -15,7 +15,7 @@ func fastSuffix(mode string) string {
 	if mode == "normal" {
 		return ""
 	}
-	return cards.CodexMultiplier(mode)
+	return cards.SpeedMultiplier(mode)
 }
 
 type fastState struct {

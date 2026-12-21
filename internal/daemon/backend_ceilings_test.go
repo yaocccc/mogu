@@ -12,6 +12,7 @@ import (
 func TestConfiguredBackendCeilings(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "fake")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
+	t.Setenv("PI_BIN", filepath.Join(t.TempDir(), "absent"))
 	primary := t.TempDir()
 	cfg := Config{BackendConfigs: []BackendConfig{
 		{ID: "disabled", Driver: "pi"},
@@ -22,7 +23,7 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	r, err := configureBackends(&cfg)
 	require.NoError(t, err)
 	_, disabled := r.Lookup("disabled")
-	require.That(t, !disabled && cfg.DefaultBackend == "native" && cfg.AgentDir == primary && cfg.Pi == bin, "wrong default or primary Pi")
+	require.That(t, !disabled && cfg.DefaultBackend == "native" && cfg.fileRoot == primary, "wrong default or primary Pi")
 
 	controller := driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true}
 	native := controller
@@ -40,12 +41,28 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	}
 
 	t.Run("implicit Pi is direct", func(t *testing.T) {
-		cfg := Config{Pi: bin, AgentDir: t.TempDir()}
+		cfg := Config{BackendOverrides: map[string]BackendOverride{"pi": {Bin: bin, Root: t.TempDir()}}}
 		r, err := configureBackends(&cfg)
 		require.NoError(t, err)
 		i, err := r.Writer(cfg.DefaultBackend)
 		require.NoError(t, err)
 		require.That(t, i.ID == "pi" && i.Capabilities == controller, i.ID, i.Capabilities)
+	})
+
+	t.Run("embedded stores have no authority", func(t *testing.T) {
+		first, _ := r.Lookup("first")
+		native, _ := r.Lookup("native")
+		files, deleter := fileStore(first.Driver), deletionStore(native.Driver)
+		require.That(t, files != nil && deleter != nil, "native storage authority missing")
+		wrappedFile := struct {
+			driver.Driver
+			nativeFileStore
+		}{first.Driver, files}
+		wrappedDelete := struct {
+			driver.Driver
+			nativeDeleter
+		}{native.Driver, deleter}
+		require.That(t, fileStore(wrappedFile) == nil && deletionStore(wrappedDelete) == nil, "wrapper gained native authority")
 	})
 
 	t.Run("injected adapters retain explicit and absent declarations", func(t *testing.T) {
@@ -55,8 +72,10 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 		first.Capabilities, native.Capabilities = want, driver.Capabilities{}
 		injected, err := driver.NewRegistry(first, native)
 		require.NoError(t, err)
-		built, err := configureBackends(&Config{Backends: injected})
+		cfg := Config{Backends: injected}
+		built, err := configureBackends(&cfg)
 		require.NoError(t, err)
+		require.That(t, cfg.fileRoot == primary, "missing injected primary file store")
 		first, err = built.Writer("first")
 		require.NoError(t, err)
 		native, err = built.Writer("native")

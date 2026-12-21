@@ -3,7 +3,7 @@ package frame
 // Each role has its own diagonal endpoints. Palettes follow the named theme,
 // while keeping user greens, assistant blues and error reds recognizable.
 var framePresetColors = map[string][9][2]uint32{
-	"pi": {
+	"gradient-classic": {
 		{0x68d3ae, 0x80bff5}, {0x78b5ef, 0xc4b0f2}, {0xe5b567, 0xc78bba},
 		{0xb6a0e8, 0x78c9e8}, {0xe6a0aa, 0xd6b978},
 		{0x6faabb, 0xa6c787}, {0xd49de0, 0xe6ba8b}, {0x8eade8, 0x78cbb8}, {0xef7f88, 0xe9af70},
@@ -76,7 +76,7 @@ func solidFrame(colors [9]uint32) (pairs [9][2]uint32) {
 var roles = map[string]int{"user": 0, "assistant": 1, "tool": 2, "input": 3, "system": 4, "sidebar": 5, "popup": 6, "codemode": 7, "error": 8}
 
 // Palette returns RGB corners (top-left, top-right, bottom-left, bottom-right)
-// for borders and matching activity highlights. Unknown presets use Pi defaults;
+// for borders and matching activity highlights. Unknown presets use the classic palette;
 // unknown roles return false.
 func Palette(preset, kind string) ([4][3]int, bool) {
 	role, ok := roles[kind]
@@ -85,7 +85,7 @@ func Palette(preset, kind string) ([4][3]int, bool) {
 	}
 	palette, ok := framePresetColors[preset]
 	if !ok {
-		palette = framePresetColors["pi"]
+		palette = framePresetColors["gradient-classic"]
 	}
 	rgb := func(n uint32) [3]int {
 		return [3]int{int(n >> 16), int(n >> 8 & 255), int(n & 255)}

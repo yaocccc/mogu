@@ -21,7 +21,7 @@ func indexedPiForLoss(t *testing.T) (*wire, proto.SessionSummary) {
 	row := discoveryWait(t, w, func(l proto.SessionsListResult) bool {
 		return discoveryStatus(l, "pi").Complete && len(l.Sessions) == 1
 	}).Sessions[0]
-	file := filepath.Join(cfg.AgentDir, "sessions", "project", "original.jsonl")
+	file := filepath.Join(cfg.BackendConfigs[0].Root, "sessions", "project", "original.jsonl")
 	require.That(t, row.File == file && row.LogicalID != "" && row.Availability == "available", row)
 	return w, row
 }

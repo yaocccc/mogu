@@ -92,7 +92,7 @@ func (r *Registry) startDisplay(t *Template, driver string, item view.Item) *dis
 // Summary evaluates only the newest matching call, never a stale fallback.
 // A nil registry still supports sources; there are no transcript refs to hide.
 func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view.DisplayBlock {
-	if t == nil || t.kind != "summary" || len(driver) > 5 {
+	if _, ok := drivers[driver]; !ok || t == nil || t.kind != "summary" {
 		return nil
 	}
 	name := t.root.get("tool").str()
@@ -122,8 +122,8 @@ func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view
 
 // ProjectMessages decorates only the retained replay, newest first. Share a
 // work budget across the batch and never evict native text for a layout.
-func (r *Registry) ProjectMessages(name string, items []view.Item, budget int) []view.Item {
-	t := r.lookup("transcript", "pi", name)
+func (r *Registry) ProjectMessages(driver, name string, items []view.Item, budget int) []view.Item {
+	t := r.lookup("transcript", driver, name)
 	if t == nil {
 		return items
 	}

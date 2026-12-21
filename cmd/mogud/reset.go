@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 )
 
@@ -48,7 +49,7 @@ Type RESET to continue: `, dir); err != nil {
 	if err != nil || line != "RESET\n" && line != "RESET\r\n" {
 		return errors.New("index reset cancelled")
 	}
-	backup, err := catalog.ResetIndex(dir)
+	backup, err := catalog.ResetIndex(dir, backend.IndexFormat())
 	if err != nil {
 		return err
 	}

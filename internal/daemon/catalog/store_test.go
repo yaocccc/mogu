@@ -18,7 +18,7 @@ import (
 
 func testStore(t *testing.T, path string) *Store {
 	t.Helper()
-	s, e := Open(path)
+	s, e := Open(path, testFormat.IndexFormat)
 	require.NoError(t, e)
 	t.Cleanup(func() {
 		if e := s.Close(); e != nil {

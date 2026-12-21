@@ -15,40 +15,40 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" || h.creation != nil {
 		return false, ""
 	}
-	return h.s.nativePiOwner(h.coldMember), h.s.deleteAllHint(h.logicalID, h.hidden, []catalog.Member{h.coldMember})
+	return h.s.nativeFileOwner(h.coldMember), h.s.deleteAllHint(h.logicalID, h.hidden, []catalog.Member{h.coldMember})
 }
 
-// A Pi session can also be removed after confirmed loss.
-func (s *Server) nativePiOwner(m catalog.Member) bool {
-	return s.piDeleteOwner(m) != nil
+// A file-backed session can also be removed after confirmed loss.
+func (s *Server) nativeFileOwner(m catalog.Member) bool {
+	return s.fileDeleteOwner(m) != nil
 }
 
-func (s *Server) piDeleteOwner(m catalog.Member) nativeFileStore {
-	if m.Key.Kind != "pi" || m.Availability != "available" && m.Availability != "missing" || s.backends == nil {
+func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
+	if m.Availability != "available" && m.Availability != "missing" || s.backends == nil {
 		return nil
 	}
 	i, ok := s.backends.Lookup(m.Instance)
 	d := fileStore(i.Driver)
-	if !ok || i.Kind != "pi" || d == nil || d.DiscoveryNamespace() != m.Key.Namespace || d.RelativeFile(m.Key) == "" {
+	if !ok || i.Kind != m.Key.Kind || d == nil || d.DiscoveryNamespace() != m.Key.Namespace || d.RelativeFile(m.Key) == "" {
 		return nil
 	}
 	return d
 }
 
 func (s *Server) mutationWriterBlocked(m catalog.Member) bool {
-	d := s.piDeleteOwner(m)
+	d := s.fileDeleteOwner(m)
 	return d == nil || d.MutationFenced(m.Key) || s.blockedRouteWriter(m.Instance, m.Key)
 }
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
-// Only the original Pi instance can supply the storage namespace and locator.
-func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m catalog.Member, rename bool, name string, selected *session.MutationIdentity) error {
-	kind := deletePi
+// Only the original instance can supply the storage namespace and locator.
+func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m catalog.Member, rename bool, name string, selected *session.MutationIdentity) error {
+	kind := deleteNativeFile
 	if rename {
-		kind = renamePi
+		kind = renameNativeFile
 		if selected != nil {
 			// Only the public file dispatcher supplies an alias selection.
-			if row.Hidden || s.primaryPiPath(m) == "" {
+			if row.Hidden || s.primaryFilePath(m) == "" {
 				return logicalUnavailable("unverified_identity")
 			}
 			kind = renameFile
@@ -58,18 +58,18 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 		if err != nil {
 			return err
 		}
-	} else if d := s.missingPiDriver(ctx, m); d != nil {
-		return s.deleteMissingPi(ctx, row, m, d, false)
+	} else if d := s.missingFileOwner(ctx, m); d != nil {
+		return s.confirmMissingFile(ctx, row, m, d, false)
 	}
 	// A writer may flush on close, but must not replace or truncate the
 	// selected history. Keep the file alias's earlier selection if present.
-	d := s.piDeleteOwner(m)
+	d := s.fileDeleteOwner(m)
 	if d == nil {
 		return logicalUnavailable("native_owner_unavailable")
 	}
 	if selected == nil {
 		rel := d.RelativeFile(m.Key)
-		identity, err := session.CaptureMutationIdentity(filepath.Join(m.Key.Namespace, rel))
+		identity, err := session.CaptureMutationIdentity(filepath.Join(d.DiscoveryNamespace(), rel))
 		if err != nil {
 			return logicalUnavailable("unverified_identity")
 		}
@@ -77,8 +77,8 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 	}
 	check := func(ctx context.Context) error {
 		if kind == renameFile {
-			file := s.primaryPiPath(m)
-			target, err := s.piMutationTarget(ctx, file, row.ID)
+			file := s.primaryFilePath(m)
+			target, err := s.fileMutationTarget(ctx, file, row.ID)
 			if err != nil || target.key != m.Key {
 				return logicalUnavailable("unverified_identity")
 			}
@@ -91,19 +91,19 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 		if s.mutationWriterBlocked(m) {
 			return logicalUnavailable("writer_busy")
 		}
-		return s.index.CheckPiMutation(ctx, row.ID, m.Key)
+		return s.index.CheckNativeMutation(ctx, row.ID, m.Key)
 	}
 	record := func() error {
 		if rename {
-			return s.index.RecordScopedPiName(s.ctx, row.ID, m.Key, name)
+			return s.index.RecordScopedNativeName(s.ctx, row.ID, m.Key, name)
 		}
-		return s.index.RecordPiDeletion(s.ctx, row.ID, m.Key)
+		return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key)
 	}
 	mutate := func(commit nativeCommit) error {
 		if err := check(ctx); err != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
-		err := s.withPiMutation(ctx, row, m, *selected, commit.selected, func(f *session.MutationFile) error {
+		err := s.withFileMutation(ctx, row, m, *selected, commit.selected, func(f session.FileMutation) error {
 			if err := check(ctx); err != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
@@ -124,17 +124,17 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 	return s.withLogicalMutation(ctx, row, kind, name, check, mutate)
 }
 
-func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(*session.MutationFile) error) error {
+func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
 	i, on := s.backends.Lookup(m.Instance)
 	d := fileStore(i.Driver)
-	if !on || d == nil || i.Kind != "pi" || d.DiscoveryNamespace() != m.Key.Namespace {
+	if !on || d == nil || i.Kind != m.Key.Kind || d.DiscoveryNamespace() != m.Key.Namespace {
 		return logicalUnavailable("native_owner_unavailable")
 	}
 	rel := d.RelativeFile(m.Key)
 	if rel == "" {
 		return logicalUnavailable("unverified_identity")
 	}
-	file := filepath.Join(m.Key.Namespace, rel)
+	file := filepath.Join(d.DiscoveryNamespace(), rel)
 	if err := d.ProbeMetadata(ctx, m.Key); err != nil {
 		return logicalUnavailable("unverified_identity")
 	}
@@ -153,7 +153,7 @@ func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m cata
 	if err != nil || !selected.Matches(current) || !session.SingleLink(current) {
 		return logicalUnavailable("unverified_identity")
 	}
-	f, err := session.InspectSelectedMutationFile(file, m.Key.ID, selected)
+	f, err := d.InspectFileMutation(m.Key, selected)
 	if err != nil {
 		return err
 	}
@@ -169,11 +169,11 @@ type nativeCommit struct {
 type mutationKind uint8
 
 const (
-	deletePi mutationKind = iota
-	renamePi
+	deleteNativeFile mutationKind = iota
+	renameNativeFile
 	renameFile
 	deleteAllMembers
-	deleteMissingPi
+	confirmMissingFile
 )
 
 func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, name string, check func(context.Context) error, mutate func(nativeCommit) error) error {
@@ -203,7 +203,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 	done := make(chan error, 1)
 	if h.post(func() {
 		// A missing file never authorizes closing or forcing a writer.
-		if kind == deleteMissingPi && h.scopedMutationBusy() {
+		if kind == confirmMissingFile && h.scopedMutationBusy() {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
@@ -211,7 +211,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			done <- problem(proto.CodeBusy, "writer busy")
 			return
 		}
-		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.hasWork() || h.busy() || h.routes.hasDebt() || h.routes.bindingClosing() || h.routes.nativeMutationPending {
+		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.hasWork() || h.busy() || h.routes.hasDebt() || h.routes.writeFenced() || h.routes.nativeMutationPending {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
@@ -230,7 +230,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			if err == nil {
 				if h.routes.epoch != epoch || h.retired || h.routes.writer != wantWriter {
 					err = logicalUnavailable("stale_binding")
-				} else if kind == renamePi || kind == renameFile {
+				} else if kind == renameNativeFile || kind == renameFile {
 					h.state.Name = name
 					h.refreshSelectedFile()
 				} else {
@@ -287,19 +287,21 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			finish(logicalUnavailable("writer_busy"))
 			return
 		}
-		h.routes.closing = w
+		probe, ok := h.routes.beginCloseProbe()
+		if !ok {
+			finish(logicalUnavailable("writer_busy"))
+			return
+		}
 		h.probeRouteIdle(ctx, check, func(idle bool) {
-			if idle && h.routes.closing == w && !h.busy() && !h.routes.inFlight() {
+			if idle && !h.busy() && !h.routes.inFlight() {
 				if kind == renameFile {
-					h.renameOwnedFile(ctx, name, check, finish)
+					h.renameOwnedFile(ctx, probe, name, check, finish)
 					return
 				}
 				h.releaseClosedRoute(afterClose)
 				return
 			}
-			if h.routes.closing == w && h.routes.releasing != w {
-				h.routes.closing = nil
-			}
+			h.routes.finishClose(probe)
 			finish(problem(proto.CodeBusy, "writer busy"))
 		})
 	}) {

@@ -1,0 +1,50 @@
+package catalog
+
+import (
+	"context"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+// A route selection alone is never proof about a native writer. Version -1 is
+// a durable fence: settings may have changed, but no live read confirmed them.
+// The native key includes the adapter, namespace and discriminator.
+const selectionMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.availability='available')`
+
+func (s *Store) SelectionApplied(ctx context.Context, id string, k driver.NativeKey) bool {
+	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
+	return err == nil && ok
+}
+
+// AppliedSettings returns a live certificate for this exact selection generation.
+func (s *Store) AppliedSettings(ctx context.Context, id string, version uint64, k driver.NativeKey) (route, thinking string, err error) {
+	err = s.rd.QueryRowContext(ctx, `SELECT route,thinking FROM `+s.format.SettingsTable()+` WHERE logical_id=? AND native_key=? AND version=?`, id, keyID(k), version).Scan(&route, &thinking)
+	return
+}
+
+// Fence before writing a setter, not after its reply: a crash or an unknown
+// delivery cannot leave the old certificate usable.
+func (s *Store) FenceSettings(ctx context.Context, id string, k driver.NativeKey) error {
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.update(`INSERT INTO `+s.format.SettingsTable()+`(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+selectionMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
+		return tx.err
+	})
+}
+
+// ConfirmSettings attests the checked live model and level for the selected version.
+// It cannot bless a different member or overwrite an intervening selection.
+func (s *Store) ConfirmSettings(ctx context.Context, id string, k driver.NativeKey, route, thinking string, version uint64) (Logical, error) {
+	var out Logical
+	if route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
+		return out, ErrConflict
+	}
+	err := s.write(ctx, func(tx *writeTx) error {
+		out = tx.logical(id)
+		if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
+			return ErrSelectionConflict
+		}
+		tx.update(`UPDATE `+s.format.SettingsTable()+` SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=`+s.format.SettingsTable()+`.logical_id AND `+selectionMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
+		return tx.err
+	})
+	return out, err
+}

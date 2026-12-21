@@ -82,7 +82,7 @@ func TestReviewRebuildAfterBackupPublication(t *testing.T) {
 			}
 			before, err := os.ReadFile(dst)
 			require.NoError(t, err)
-			s, err = Open(state)
+			s, err = Open(state, testFormat.IndexFormat)
 			if kind != "pair" {
 				if err == nil {
 					s.Close()

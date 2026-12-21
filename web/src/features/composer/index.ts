@@ -54,6 +54,6 @@ export function install(): void {
     ({ tab, args }) => compact(tab, args), { args: '[instructions]', order: 40, available: ({ tab, args }) => canCompact(tab, args) })
   registerBuiltin('abort', ['Stop the current run', '中止当前运行'],
     ({ tab }) => { if (tab) void abort(tab.id) }, { order: 50, available: hasSession })
-  registerBuiltin('reload', ['Reload mogud plugins and config for every client (not Pi)', '为所有客户端重载 mogud 插件和配置（不含 Pi）'],
+  registerBuiltin('reload', ['Reload mogud plugins and config for every client (listen and backends need a restart)', '为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）'],
     ({ args }) => reloadDaemon(args), { order: 70 })
 }

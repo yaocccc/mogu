@@ -43,7 +43,7 @@ printf '%s\n' "$request" >> "$MOGU_TEST_DIR/failed-starts.jsonl"
 exit 7
 `), 0700))
 	cfg.BackendConfigs[0].Bin = bin
-	f, srv := fixture{root: cfg.Cwd, agent: cfg.AgentDir}.listen(t, cfg)
+	f, srv := fixture{root: cfg.Cwd, agent: cfg.BackendConfigs[0].Root}.listen(t, cfg)
 	t.Cleanup(func() {
 		err := f.s.Close()
 		srv.Close()

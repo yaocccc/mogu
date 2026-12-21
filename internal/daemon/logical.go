@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -112,13 +113,13 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				err = s.deleteAll(p.ctx, row, ms, v.DeleteAll)
 				break
 			}
-			if len(ms) == 1 && ms[0].Key.Kind == "pi" {
-				if file := s.primaryPiPath(ms[0]); file != "" && !row.Hidden {
+			if len(ms) == 1 && backend.IndexPolicy(ms[0].Key.Kind).NativeMutation {
+				if file := s.primaryFilePath(ms[0]); file != "" && !row.Hidden {
 					v.File, v.LogicalID = file, row.ID
 					s.mutate(p, f.ID, v)
 					return
 				}
-				err = s.mutateLogicalPi(p.ctx, row, ms[0], v.rename, v.Name, nil)
+				err = s.mutateLogicalFile(p.ctx, row, ms[0], v.rename, v.Name, nil)
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete {
@@ -352,9 +353,9 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			// A missing file's old path could now identify another session.
 			// Have clients delete the indexed owner by logical ID instead.
 			if ms[0].Availability != "missing" {
-				a.File = s.primaryPiPath(ms[0])
+				a.File = s.primaryFilePath(ms[0])
 			}
-			a.NativeDelete = a.File == "" && s.nativePiOwner(ms[0])
+			a.NativeDelete = a.File == "" && s.nativeFileOwner(ms[0])
 		}
 		// Reuse an opened reader's bounded display title without parsing
 		// native history during enumeration or treating cold views as live.
@@ -464,7 +465,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		return err
 	}
 	if len(ms) == 0 {
-		// Pi may acknowledge a prompt before publishing its first JSONL
+		// A writer may acknowledge a prompt before publishing its first native
 		// entry. Only its creator can follow that live reservation.
 		if h := s.recoveryHandle(row.ID); h != nil && h.post(func() {
 			if c := h.creation; c != nil && !c.handoff {
@@ -491,14 +492,14 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		return problem(proto.CodeNotFound, "session deleted")
 	}
 	source, availability := s.describe(ms)
-	if availability == "cwd_changed" && s.primaryPiPath(ms[0]) != "" {
+	if availability == "cwd_changed" && s.primaryFilePath(ms[0]) != "" {
 		// Discovery already observed the same drift as verifyFileMember.
 		// Do not replace the selected file handle with a fileless reader.
 		return logicalUnavailable("cwd_changed")
 	}
 	var file string
 	if availability == "available" {
-		file = s.primaryPiPath(ms[0])
+		file = s.primaryFilePath(ms[0])
 	}
 	var previous *handle
 	for {
@@ -549,7 +550,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}
-			h.reconcilePiTail()
+			h.reconcileIdleTail()
 			h.touch()
 			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
 		}) {

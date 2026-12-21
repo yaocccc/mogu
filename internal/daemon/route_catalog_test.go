@@ -29,7 +29,7 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 		cfg := Config{BackendConfigs: entries}
 		r, err := configureBackends(&cfg)
 		require.NoError(t, err)
-		require.That(t, cfg.DefaultBackend == "a" && cfg.AgentDir == entries[0].Root, cfg.DefaultBackend, cfg.AgentDir)
+		require.That(t, cfg.DefaultBackend == "a" && cfg.fileRoot == entries[0].Root, cfg.DefaultBackend, cfg.fileRoot)
 		dir, err := (&Server{backends: r}).catalogFor(t.Context(), root, "", nil, "")
 		rows := dir.rows
 		require.That(t, err == nil && len(rows) == 2, rows, err)
@@ -161,7 +161,7 @@ func TestMultiBackendConfiguration(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(root, "bad"), filepath.Join(root, "bad")))
 	cfg := Config{BackendConfigs: []BackendConfig{{ID: "off", Driver: "pi", Enabled: false}, {ID: "cx", Driver: "codex", Enabled: true, Root: filepath.Join(root, "cx")}}}
 	r, err := configureBackends(&cfg)
-	require.That(t, err == nil && cfg.DefaultBackend == "cx" && cfg.AgentDir == "" && len(r.Instances()) == 1, cfg, err)
+	require.That(t, err == nil && cfg.DefaultBackend == "cx" && cfg.fileRoot == "" && len(r.Instances()) == 1, cfg, err)
 	_, err = r.Writer("cx")
 	require.That(t, err != nil, "missing Codex store must not authorize a writer")
 	_, err = os.Stat(filepath.Join(root, "cx"))

@@ -25,7 +25,7 @@ const changeContentWidth = 100
 var changeHunk = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 var changeNumber = regexp.MustCompile(`^(\d+) (.*)$`)
 
-// Recorded Pi diffs carry explicit line numbers; unified diffs carry hunk
+// Recorded diffs carry explicit line numbers; unified diffs carry hunk
 // coordinates. Unnumbered replacement previews deliberately have no numbers.
 func parseChangeLines(diff string, recorded bool) []changeLine {
 	var out []changeLine

@@ -10,15 +10,12 @@ import (
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
 func (r *routeState) inFlight() bool {
-	return r.stopping || r.withdrawal != nil || r.compact != nil || r.openingCommands || r.sending != nil || len(r.turns) > 0
+	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
 }
 func (r *routeState) hasWork() bool { return r.inFlight() || len(r.queue) > 0 }
 func (r *routeState) hasDebt() bool { return r.acceptedDebt != nil || r.terminalDebt != nil }
 func (r *routeState) awaitingReceipt() bool {
-	return r.sending != nil || r.acceptedDebt != nil || r.withdrawal != nil
-}
-func (r *routeState) bindingClosing() bool {
-	return r.closing != nil || r.cleanupFenced
+	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
 }
 func (r *routeState) unresolved() bool {
 	return slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
@@ -30,11 +27,11 @@ func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
 
-// Pi has no turn ID. The first accepted operation identifies the run even
+// Without a turn ID the first accepted operation identifies the run even
 // when more steers join it. A terminal run stays in turns until idle is proven.
-func (r *routeState) piSteerTarget() string {
+func (r *routeState) unkeyedSteerTarget() string {
 	ops := r.turns[""]
-	if !r.stopping && !r.bindingClosing() {
+	if !r.stopping && !r.writeFenced() {
 		for _, op := range ops {
 			if !r.endedOperation(op.ID) {
 				return op.ID
@@ -46,10 +43,10 @@ func (r *routeState) piSteerTarget() string {
 
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	r := &h.routes
-	if h.observingRun() || r.writer != nil && r.writer.Source().Key.Kind == "pi" && r.piSteerTarget() == "" {
+	if h.observingRun() || r.writer != nil && r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
 		return false
 	}
-	return r.withdrawal == nil && !r.stopping && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	return r.control.phase != controlWithdrawal && !r.stopping && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -76,15 +73,15 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.compact != nil || r.openingCommands || r.withdrawal != nil || r.bindingClosing() || r.terminalDebt != nil || r.nativeMutationPending || !h.ownerAvailable() {
+	if r.control.phase != controlIdle || r.writeFenced() || r.terminalDebt != nil || r.nativeMutationPending || !h.ownerAvailable() {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
 	// asserting that a transient lookup is a blocked transfer.
-	if !cache.ready {
+	if cache.verdict == evidenceUnknown {
 		return sw, nil
 	}
-	if r.deliveryBlocked || !cache.cwdOK {
+	if cache.verdict == evidenceBlocked {
 		return "blocked", nil
 	}
 	if r.selected == "" {
@@ -93,7 +90,7 @@ func (h *handle) routePresentation() (string, []string) {
 	var intents []string
 	source := h.source
 	if h.creation != nil && h.phase == proto.PhaseLive {
-		// Pi can be live before the first turn binds h.source. Use the
+		// A draft may be live before the first turn binds h.source. Use the
 		// reserved instance for presentation, just as routeMember does.
 		source = h.creation.instance
 	}
@@ -134,11 +131,48 @@ type presentationKey struct {
 	id, cwd string
 	epoch   uint64
 }
+
+type evidenceRead uint8
+
+const (
+	evidenceDirty evidenceRead = iota
+	evidenceLoading
+	evidenceInvalidated // drain the current read, then refresh
+	evidenceCurrent
+)
+
+type evidenceVerdict uint8
+
+const (
+	evidenceUnknown evidenceVerdict = iota
+	evidenceAllowed
+	evidenceBlocked
+)
+
 type presentationCache struct {
-	key                   presentationKey
-	ready, loading, cwdOK bool
-	applied               bool
-	reads                 uint64
+	key     presentationKey
+	read    evidenceRead
+	verdict evidenceVerdict
+	applied bool
+	reads   uint64
+}
+
+// A routine refresh keeps the last verdict. A change of identity or an
+// explicit revocation must also withhold it until the new read completes.
+func (c *presentationCache) refresh() {
+	switch c.read {
+	case evidenceLoading, evidenceInvalidated:
+		c.read = evidenceInvalidated
+	default:
+		c.read = evidenceDirty
+	}
+}
+
+func (c *presentationCache) record(cwdOK, blocked, applied bool) {
+	c.read, c.verdict, c.applied = evidenceCurrent, evidenceAllowed, applied
+	if !cwdOK || blocked {
+		c.verdict = evidenceBlocked
+	}
 }
 
 func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blocked, applied bool) {
@@ -157,31 +191,25 @@ func (h *handle) primePresentation() {
 	r := &h.routes
 	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
 	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireAppliedSelection)
-	r.deliveryChecked, r.deliveryBlocked = true, blocked
-	r.presentation = presentationCache{key: k, ready: true, cwdOK: ok, applied: applied, reads: 1}
+	r.presentation = presentationCache{key: k, reads: 1}
+	r.presentation.record(ok, blocked, applied)
 }
 
 func (h *handle) presentationEvidence() *presentationCache {
-	r := &h.routes
-	c := &r.presentation
-	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
+	c := &h.routes.presentation
+	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch}
 	if c.key != k {
 		c.key = k
-		c.ready = false
-		r.deliveryChecked = false
+		h.invalidateDelivery()
 	}
-	if !c.loading && !r.deliveryChecked && k.id != "" {
-		r.deliveryChecked = true
-		c.loading = true
+	if c.read == evidenceDirty && k.id != "" {
+		c.read = evidenceLoading
 		c.reads++
 		requireProof := h.creation == nil && h.ownerCapabilities().RequireAppliedSelection
 		h.ops.Go(func() {
 			ok, blocked, applied := h.s.readPresentation(k, requireProof)
 			h.post(func() {
-				if c.key == k && r.deliveryChecked {
-					c.applied = applied
-				}
-				h.loadedEvidence(k, ok, blocked)
+				c.loaded(k, ok, blocked, applied)
 				h.publish()
 			})
 		})
@@ -189,22 +217,19 @@ func (h *handle) presentationEvidence() *presentationCache {
 	return c
 }
 
-// A read started before invalidateDelivery is dropped: invalidation leaves
-// deliveryChecked false, and no new read starts while one is loading.
-func (h *handle) loadedEvidence(k presentationKey, ok, blocked bool) {
-	r := &h.routes
-	c := &r.presentation
-	c.loading = false
-	if c.key == k && r.deliveryChecked {
-		c.ready, c.cwdOK, r.deliveryBlocked = true, ok, blocked
+// Even an A -> B -> A change invalidates the sole outstanding read.
+func (c *presentationCache) loaded(k presentationKey, ok, blocked, applied bool) {
+	if c.read == evidenceInvalidated || c.key != k {
+		c.read = evidenceDirty
+	} else if c.read == evidenceLoading {
+		c.record(ok, blocked, applied)
 	}
 }
 
-// A recorded client create result changes CheckDelivery. Withhold both the
-// old blocked state and intents until a fresh read completes.
 func (h *handle) invalidateDelivery() {
-	h.routes.deliveryChecked = false
-	h.routes.presentation.ready = false
+	c := &h.routes.presentation
+	c.refresh()
+	c.verdict, c.applied = evidenceUnknown, false
 }
 
 // Private drafts have a verified writer, but no published member yet.

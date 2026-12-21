@@ -23,26 +23,26 @@ const client = computed(() =>
   }),
 )
 
-const pi = ref<Command[]>([])
-const piState = ref<'none' | 'loading' | 'ready' | 'failed'>('none')
+const sessionCommands = ref<Command[]>([])
+const sessionCommandState = ref<'none' | 'loading' | 'ready' | 'failed'>('none')
 onMounted(async () => {
   const tab = activeTab.value
   const grant = sessionAction(tab, 'commands')
   if (!tab || !grant) return
   const current = () => activeTab.value === tab && sessionAction(tab, 'commands')?.key === grant.key
-  piState.value = 'loading'
+  sessionCommandState.value = 'loading'
   watch(current, () => {
-    piState.value = 'none'
-    pi.value = []
+    sessionCommandState.value = 'none'
+    sessionCommands.value = []
   }, { flush: 'sync' })
   try {
     const list = await discoverCommands(tab)
-    if (!list || !current() || piState.value !== 'loading') return
+    if (!list || !current() || sessionCommandState.value !== 'loading') return
     const own = new Set(commands().map((c) => c.name))
-    pi.value = list.filter((c) => c && typeof c.name === 'string' && !own.has(c.name))
-    piState.value = 'ready'
+    sessionCommands.value = list.filter((c) => c && typeof c.name === 'string' && !own.has(c.name))
+    sessionCommandState.value = 'ready'
   } catch {
-    if (current() && piState.value === 'loading') piState.value = 'failed'
+    if (current() && sessionCommandState.value === 'loading') sessionCommandState.value = 'failed'
   }
 })
 const source = messages({
@@ -78,13 +78,13 @@ const source = messages({
         <p class="mt-2 text-[12px] text-dim">{{ t('Unrecognized slash text is sent as a prompt.', '无法识别的斜杠文本会作为提示词发送。') }}</p>
       </section>
 
-      <section v-if="piState !== 'none'">
+      <section v-if="sessionCommandState !== 'none'">
         <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t("This session's commands", '本会话的命令') }}</h3>
-        <p v-if="piState === 'loading'" class="flex items-center gap-2 text-muted"><Spinner /> {{ t('Loading…', '正在加载…') }}</p>
-        <p v-else-if="piState === 'failed'" class="text-muted">{{ t('Session commands are unavailable', '无法获取会话命令') }}</p>
-        <p v-else-if="!pi.length" class="text-muted">{{ t('None', '无') }}</p>
+        <p v-if="sessionCommandState === 'loading'" class="flex items-center gap-2 text-muted"><Spinner /> {{ t('Loading…', '正在加载…') }}</p>
+        <p v-else-if="sessionCommandState === 'failed'" class="text-muted">{{ t('Session commands are unavailable', '无法获取会话命令') }}</p>
+        <p v-else-if="!sessionCommands.length" class="text-muted">{{ t('None', '无') }}</p>
         <ul v-else class="space-y-1.5">
-          <li v-for="c in pi" :key="c.name" class="flex items-start gap-3">
+          <li v-for="c in sessionCommands" :key="c.name" class="flex items-start gap-3">
             <code class="w-40 shrink-0 truncate font-mono text-[12.5px]">/{{ c.name }}</code>
             <span class="min-w-0 flex-1 text-muted">{{ c.description }}</span>
             <span v-if="c.source" class="shrink-0 text-[11px] text-dim">{{ source(c.source) ?? c.source }}</span>

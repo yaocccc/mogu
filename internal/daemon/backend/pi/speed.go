@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/codexfast"
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 

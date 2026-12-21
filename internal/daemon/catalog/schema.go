@@ -13,35 +13,48 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // MOGU. Never rebuild an arbitrary SQLite database found at the index path.
 const appID = 0x4d4f4755
 const schemaVersion = 10
 
+// The only interpolated format data is one bare, assembly-owned v10
+// identifier. Reject anything else before opening or recovering any file.
+type indexFormat struct{ driver.IndexFormat }
+
+var tableIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+func (f indexFormat) valid() bool { return tableIdentifier.MatchString(f.SettingsTable()) }
+
 // This is the entire format. The stored DDL must match exactly.
-var schema = []string{
-	`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
-	`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, availability TEXT NOT NULL DEFAULT 'available', UNIQUE(logical_id), UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
-	`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
-	`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
-	`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
-	`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
-	`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
-	`CREATE TABLE installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`,
-	`CREATE INDEX logical_page ON logical_sessions(hidden,state,activity DESC,logical_id)`,
-	`CREATE INDEX cwd_page ON logical_sessions(cwd,hidden,state,activity DESC,logical_id)`,
-	`CREATE TABLE client_creates(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, client_digest BLOB NOT NULL CHECK(length(client_digest)=32), result TEXT NOT NULL DEFAULT 'pending' CHECK(result IN ('pending','opened','unconfirmed')))`,
-	`CREATE TABLE tail_fences(logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(logical_id,operation_id), FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id))`,
-	`CREATE TABLE pi_applied(logical_id TEXT PRIMARY KEY NOT NULL, native_key TEXT NOT NULL, version INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
-	`CREATE TABLE list_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL)`,
-	`CREATE TRIGGER list_insert AFTER INSERT ON logical_sessions WHEN NEW.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-	`CREATE TRIGGER list_delete AFTER DELETE ON logical_sessions WHEN OLD.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-	`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,activity ON logical_sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.activity<>NEW.activity) BEGIN UPDATE list_clock SET generation=generation+1; END`,
-	`CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`,
-	`CREATE TABLE discovery_roots(instance TEXT NOT NULL, namespace TEXT NOT NULL, root_id TEXT NOT NULL, storage_changed INTEGER NOT NULL CHECK(storage_changed IN(0,1)), PRIMARY KEY(instance,namespace))`,
+func (f indexFormat) schema() []string {
+	return []string{
+		`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
+		`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, availability TEXT NOT NULL DEFAULT 'available', UNIQUE(logical_id), UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
+		`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
+		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
+		`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
+		`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
+		`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
+		`CREATE TABLE installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`,
+		`CREATE INDEX logical_page ON logical_sessions(hidden,state,activity DESC,logical_id)`,
+		`CREATE INDEX cwd_page ON logical_sessions(cwd,hidden,state,activity DESC,logical_id)`,
+		`CREATE TABLE client_creates(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, client_digest BLOB NOT NULL CHECK(length(client_digest)=32), result TEXT NOT NULL DEFAULT 'pending' CHECK(result IN ('pending','opened','unconfirmed')))`,
+		`CREATE TABLE tail_fences(logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(logical_id,operation_id), FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id))`,
+		`CREATE TABLE ` + f.SettingsTable() + `(logical_id TEXT PRIMARY KEY NOT NULL, native_key TEXT NOT NULL, version INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
+		`CREATE TABLE list_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL)`,
+		`CREATE TRIGGER list_insert AFTER INSERT ON logical_sessions WHEN NEW.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
+		`CREATE TRIGGER list_delete AFTER DELETE ON logical_sessions WHEN OLD.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
+		`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,activity ON logical_sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.activity<>NEW.activity) BEGIN UPDATE list_clock SET generation=generation+1; END`,
+		`CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`,
+		`CREATE TABLE discovery_roots(instance TEXT NOT NULL, namespace TEXT NOT NULL, root_id TEXT NOT NULL, storage_changed INTEGER NOT NULL CHECK(storage_changed IN(0,1)), PRIMARY KEY(instance,namespace))`,
+	}
 }
 
 type querier interface {
@@ -55,7 +68,8 @@ const schemaV9Fingerprint = "uSAfEVi+FN2k7zLj7LGWYVVwQQOZS5aR4Vl3ScHN3aA="
 
 var errIndexSchema = errors.New("unrecognized or incomplete index schema; preserve and restore the index from backup")
 
-func checkSchema(ctx context.Context, q querier, version int) error {
+func (f indexFormat) checkSchema(ctx context.Context, q querier, version int) error {
+	schema := f.schema()
 	expected := make(map[string]bool, len(schema))
 	for _, stmt := range schema {
 		expected[stmt] = true
@@ -142,7 +156,7 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 	case app != appID:
 		return fmt.Errorf("unrecognized index (schema %d); preserve it and restore a compatible backup", version)
 	case version == schemaVersion:
-		if err := checkSchema(ctx, s.db, version); err != nil {
+		if err := s.format.checkSchema(ctx, s.db, version); err != nil {
 			return err
 		}
 		if err := checkIntegrity(ctx, s.db); err != nil {
@@ -195,7 +209,7 @@ func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (ret
 		return fmt.Errorf("backup failed; index not rebuilt: %w", err)
 	}
 	const invalid = "backup saved for preservation only; cannot safely rebuild: %w"
-	if err := checkSchema(ctx, s.db, version); err != nil {
+	if err := s.format.checkSchema(ctx, s.db, version); err != nil {
 		return fmt.Errorf(invalid, err)
 	}
 	if err := checkIntegrity(ctx, s.db); err != nil {
@@ -231,7 +245,7 @@ func (s *Store) createSchema(ctx context.Context, path string, version int) erro
 				return err
 			}
 		}
-		for _, stmt := range schema {
+		for _, stmt := range s.format.schema() {
 			tx.exec(stmt)
 		}
 		key := make([]byte, 32)
@@ -245,7 +259,7 @@ func (s *Store) createSchema(ctx context.Context, path string, version int) erro
 		if tx.err != nil {
 			return tx.err
 		}
-		return checkSchema(ctx, tx.raw, schemaVersion)
+		return s.format.checkSchema(ctx, tx.raw, schemaVersion)
 	})
 }
 
@@ -253,7 +267,7 @@ func (s *Store) createSchema(ctx context.Context, path string, version int) erro
 // recover that ID, aliases, root pins or receipts. Require every data table
 // to be empty; don't try to enumerate the kinds of irreplaceable rows.
 func (tx *writeTx) dropEmptyIndex(path string, version int) error {
-	tables, empty, err := indexTables(tx.ctx, tx.raw, version)
+	tables, empty, err := tx.format.indexTables(tx.ctx, tx.raw, version)
 	if err != nil {
 		return err
 	}
@@ -267,11 +281,11 @@ func (tx *writeTx) dropEmptyIndex(path string, version int) error {
 	return tx.err
 }
 
-func indexTables(ctx context.Context, db interface {
+func (f indexFormat) indexTables(ctx context.Context, db interface {
 	querier
 	reader
 }, version int) ([]string, bool, error) {
-	if err := checkSchema(ctx, db, version); err != nil {
+	if err := f.checkSchema(ctx, db, version); err != nil {
 		return nil, false, err
 	}
 	// Only use names from the verified schema, in reverse creation order for FKs.
@@ -295,7 +309,7 @@ func indexTables(ctx context.Context, db interface {
 
 // A publication interrupted between link and unlink must be an exact copy
 // of the checkpointed index, not merely a matching name or installation key.
-func verifyBackupPair(index, backup, version string) error {
+func (f indexFormat) verifyBackupPair(index, backup, version string) error {
 	v, err := strconv.Atoi(version)
 	if err != nil || v == schemaVersion || strconv.Itoa(v) != version {
 		return errUnsafe
@@ -311,7 +325,7 @@ func verifyBackupPair(index, backup, version string) error {
 		return errUnsafe
 	}
 	ctx := context.Background()
-	if err := checkSchema(ctx, db, ver); err != nil {
+	if err := f.checkSchema(ctx, db, ver); err != nil {
 		if !errors.Is(err, errIndexSchema) {
 			return errUnsafe
 		}

@@ -83,7 +83,7 @@ type pluginBinding struct {
 	reason string
 }
 
-// A routed Pi snapshot checks the native identity on both sides of the
+// A routed snapshot checks the native identity on both sides of the
 // request. Losing that identity is a writer failure, not a provider miss.
 // Unlike a normal close, never publish a cold session or finalize a draft.
 func (h *handle) failPluginWriter(ctx context.Context, b pluginBinding) {
@@ -108,7 +108,7 @@ func (h *handle) failPluginWriter(ctx context.Context, b pluginBinding) {
 // Actor only. All sources require the current subscription and history access.
 func (h *handle) pluginReadable(ctx context.Context, p *peer, epoch uint64) bool {
 	_, subscribed := h.subs[p]
-	return subscribed && h.routes.epoch == epoch && !h.retired && !h.routes.bindingClosing() &&
+	return subscribed && h.routes.epoch == epoch && !h.retired && !h.routes.writeFenced() &&
 		!h.routes.transition.Load() && p.ctx.Err() == nil && h.s.handleAccessContext(ctx, p, h, proto.MethodSessionHistory) == nil
 }
 
@@ -120,7 +120,7 @@ func (h *handle) pluginBinding(ctx context.Context, p *peer, epoch uint64) plugi
 		return pluginBinding{reason: "not_live"}
 	}
 	if w := h.routes.writer; w != nil {
-		if w.Source().Key.Kind != "pi" {
+		if !w.CanReadPluginSnapshot() {
 			return pluginBinding{reason: "unsupported"}
 		}
 		return pluginBinding{reader: w}

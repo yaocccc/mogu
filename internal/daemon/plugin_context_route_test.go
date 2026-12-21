@@ -23,6 +23,10 @@ type contextRouteReader struct {
 	suffix string
 }
 
+func (*contextRouteReader) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{UnkeyedTurns: true}
+}
+
 func (d *contextRouteReader) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
 	d.reads++
 	const initial = `{"type":"message","id":"system","message":{"role":"system","toolsAdded":[{"name":"list","description":"List files"}]}}
@@ -31,7 +35,7 @@ func (d *contextRouteReader) ReadProjectedSpans(ctx context.Context, key driver.
 	if body == "" {
 		body = initial
 	}
-	return p.PrepareSpans(ctx, session.Header{Type: "session", ID: key.ID}, "", strings.NewReader(body+d.suffix), spans, session.SpanOptions{Rich: true})
+	return preparePiSpans(ctx, key.ID, body+d.suffix, spans, p)
 }
 
 func pluginRouteDriver(t *testing.T, h *handle) *contextRouteReader {
@@ -61,7 +65,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	appendStable := func(through string) {
 		t.Helper()
 		h.readRouteThrough(through)
-		require.That(t, h.routes.reading && h.routeContext.RecordedContext(key, h.routes.tail) == nil)
+		require.That(t, h.routes.history.active() && h.routeContext.RecordedContext(key, h.routes.tail) == nil)
 		h.ops.Wait()
 		select {
 		case apply := <-h.jobs:
@@ -71,7 +75,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 		}
 	}
 	appendStable("a") // HistoryStable arrived before the entry was visible.
-	require.That(t, !h.routes.reading && h.routes.tail == "u" && h.routeContext.RecordedContext(key, "u") == nil)
+	require.That(t, !h.routes.history.active() && h.routes.tail == "u" && h.routeContext.RecordedContext(key, "u") == nil)
 	require.That(t, row.RouteContext.RecordedContext(key, "u") == original)
 	d.suffix = `
 {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"more"}}`

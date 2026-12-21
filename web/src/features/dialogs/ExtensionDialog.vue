@@ -9,7 +9,7 @@ import DialogCard from './DialogCard.vue'
 import { dialogDraft } from './drafts'
 
 /**
- * A Pi extension dialog: select, confirm, input or editor (any other
+ * An extension dialog: select, confirm, input or editor (any other
  * method is shown as input, like the TUI), as a card at the end of the
  * transcript. Nothing forces an answer: the card stays until it is
  * answered, cancelled or expires, and what was typed or chosen survives
@@ -128,7 +128,7 @@ function takeFocus() {
 
     <p v-if="trustDirectory" class="mt-3 text-meta text-dim" data-testid="dialog-trust-note">
       <bdi class="block whitespace-pre-wrap break-all">{{ trustDirectory }}</bdi>
-      {{ t('Permanently auto-approve commands, network access, file changes and permissions for all Codex sessions with this exact working directory. Actions can affect other paths.', '永久自动批准工作目录完全相同的所有 Codex 会话的命令、联网、文件修改及权限请求。操作可影响目录之外。') }}
+      {{ t('Permanently auto-approve commands, network access, file changes and permissions for all eligible sessions with this exact working directory. Actions can affect other paths.', '永久自动批准工作目录完全相同且支持此授权的所有会话的命令、联网、文件修改及权限请求。操作可影响目录之外。') }}
     </p>
 
     <input

@@ -233,6 +233,9 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			card := m.summaryCard(r)
 			old := s.cards[t]
 			card.backend = cmp.Or(card.backend, old.backend)
+			if card.backend == old.backend {
+				card.backendLabel = old.backendLabel
+			}
 			card.status = old.status
 			s.cards[t] = card
 		}

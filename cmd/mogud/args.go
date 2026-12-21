@@ -1,37 +1,41 @@
 package main
 
 import (
-	"fmt"
+	"errors"
+	"flag"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon"
 )
 
-// PiArgs only passes startup configuration options through. Mode/session/prompt
-// options would bypass RPC ownership and --check's no-session guarantee.
-// piName preserves the caller's spelling in the unsupported-option diagnostic.
-func PiArgs(args []string, piName string) ([]string, error) {
-	values := map[string]bool{"--provider": true, "--model": true, "--api-key": true, "--system-prompt": true, "--append-system-prompt": true, "--name": true, "-n": true, "--models": true, "--tools": true, "-t": true, "--exclude-tools": true, "-xt": true, "--thinking": true, "--extension": true, "-e": true, "--skill": true, "--prompt-template": true, "--theme": true, "--use-theme": true}
-	switches := map[string]bool{"--no-tools": true, "-nt": true, "--no-builtin-tools": true, "-nbt": true, "--no-extensions": true, "-ne": true, "--no-mcp": true, "--no-skills": true, "-ns": true, "--no-prompt-templates": true, "-np": true, "--no-themes": true, "--no-context-files": true, "-nc": true, "--verbose": true, "--approve": true, "-a": true, "--no-approve": true, "-na": true, "--offline": true}
-	out := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		name, value, eq := strings.Cut(args[i], "=")
-		if switches[name] && !eq {
-			out = append(out, name)
-			continue
-		}
-		if !values[name] {
-			return nil, fmt.Errorf("unsupported %s startup option %q: mode/session flags and positional prompts must not be passed through", piName, name)
-		}
-		if !eq {
-			i++
-			if i >= len(args) {
-				return nil, fmt.Errorf("%s requires a value", name)
+type backendOptions struct {
+	overrides map[string]daemon.BackendOverride
+	err       error
+}
+
+// Only collect explicit overrides. The daemon resolves enabled instances and
+// validates each complete argument list with its driver before startup.
+func backendFlags(flags *flag.FlagSet) *backendOptions {
+	opts := &backendOptions{overrides: make(map[string]daemon.BackendOverride)}
+	add := func(name, usage string, set func(*daemon.BackendOverride, string)) {
+		flags.Func(name, usage+" for enabled instance `ID=VALUE` (repeatable)", func(pair string) error {
+			id, value, ok := strings.Cut(pair, "=")
+			if !ok || id == "" || value == "" {
+				// flag prints the raw value on callback errors. Report only
+				// the first malformed option after Parse instead.
+				if opts.err == nil {
+					opts.err = errors.New("--" + name + ": expected ID=VALUE with nonempty ID and value")
+				}
+				return nil
 			}
-			value = args[i]
-		}
-		if value == "" {
-			return nil, fmt.Errorf("%s requires a nonempty value", name)
-		}
-		out = append(out, name, value)
+			o := opts.overrides[id]
+			set(&o, value)
+			opts.overrides[id] = o
+			return nil
+		})
 	}
-	return out, nil
+	add("backend-bin", "override executable", func(o *daemon.BackendOverride, v string) { o.Bin = v })
+	add("backend-root", "override absolute storage root", func(o *daemon.BackendOverride, v string) { o.Root = v })
+	add("backend-arg", "append one startup argument", func(o *daemon.BackendOverride, v string) { o.Args = append(o.Args, v) })
+	return opts
 }

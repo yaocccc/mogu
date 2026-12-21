@@ -40,8 +40,8 @@ func workerUsageServer(t *testing.T) *Server {
 // Live and history cases ported from pi-goui internal/extensions/worker.
 // Evaluate the actual example through the generic host accounting hooks.
 func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
-	u := newToolUsage(workerUsageServer(t).plugins.toolViews())
-	w := session.WorkingState{Active: true, Extensions: u}
+	u := newToolUsage(workerUsageServer(t).plugins.toolViews(), "pi")
+	_, w := newPiToolActor(u)
 	obs := func(s string) { w.Apply(json.RawMessage(s), time.Time{}) }
 	// Batch id falls back to the origin call, then the result's and event's call id.
 	obs(`{"type":"tool_execution_end","toolName":"worker","toolCallId":"evt","result":{"details":{"kind":"worker-ui","tasks":[{"index":0,"usage":{"output":5,"turns":1,"lastInput":10}}]}}}`)
@@ -62,7 +62,7 @@ func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 }
 
 func TestToolUsageExampleOnlyReportedFinalTasks(t *testing.T) {
-	read := toolActivity(workerUsageServer(t).plugins.toolViews())
+	read := activityReader(workerUsageServer(t).plugins.toolViews(), "pi")
 	raw := json.RawMessage(`{"kind":"worker-ui","originToolCallId":"original","finishedAt":1786873893852,"tasks":[
  {"index":0,"status":"running","usage":{"turns":5,"output":300}},
  {"index":1,"status":"failed","modelId":"provider/family/model","usage":{"turns":2,"input":10}},
@@ -109,7 +109,7 @@ func TestToolUsageExampleHistoryBackfillAndReplay(t *testing.T) {
 	write(fork, fmt.Sprintf(`{"type":"session","id":"fork","cwd":"/fork","parentSession":%q}`, file)+"\n"+strings.Join(entries, "\n"))
 	scan := func(registry *toolview.Registry, day time.Time) session.ActivityWindow {
 		t.Helper()
-		w, _, err := (session.ActivityCache{ToolActivity: toolActivity(registry), ToolActivityRevision: registry.PiUsageRevision()}).RefreshDashboard(context.Background(), root, ledger, day, nil)
+		w, _, err := (session.ActivityCache{ToolActivity: toolActivity(registry)}).RefreshDashboard(context.Background(), dashboardTestSource(root, ledger).Reader, ledger, day, nil)
 		require.NoError(t, err)
 		return w
 	}
@@ -123,7 +123,7 @@ func TestToolUsageExampleHistoryBackfillAndReplay(t *testing.T) {
 		}
 	}
 	check(scan(views, now))
-	memory, _, err := (session.ActivityCache{ToolActivity: toolActivity(views)}).Refresh(context.Background(), root, now)
+	memory, _, err := (session.ActivityCache{ToolActivity: toolActivity(views)}).Refresh(context.Background(), dashboardTestSource(root, ledger).Reader, now)
 	require.NoError(t, err)
 	check(memory)
 	// Disabling the plugin stops new projections but never discards receipts.

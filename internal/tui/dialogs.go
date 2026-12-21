@@ -99,7 +99,7 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Cancelled: true})
 }
 
-// dialogPopup renders a Pi extension_ui_request; unknown enhanced titles
+// dialogPopup renders a session dialog; unknown enhanced titles
 // fall back to the standard method view.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 	if d.Method == "input" && d.Title == askQuestionTitle {
@@ -144,8 +144,8 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		// Last, never default and without a shortcut: a deliberate choice only.
 		label := m.tr("Trust (", "信任(") + baseName(d.TrustDirectory) + ")"
 		p.options = append(p.options, option{label: label, data: trustChoice{}})
-		note := m.tr("Permanent: auto-approve commands, network, files and permissions for all Codex sessions in this exact directory. Actions can affect other paths.",
-			"永久自动批准工作目录完全相同的所有 Codex 会话的命令、联网、文件修改及权限请求。操作可影响目录之外。")
+		note := m.tr("Permanent: auto-approve commands, network access, file changes and permissions for all eligible sessions with this exact working directory. Actions can affect other paths.",
+			"永久自动批准工作目录完全相同且支持此授权的所有会话的命令、联网、文件修改及权限请求。操作可影响目录之外。")
 		warning := d.TrustDirectory + "\n" + note
 		p.message = strings.TrimSpace(d.Message + "\n" + warning)
 		choose := p.choose

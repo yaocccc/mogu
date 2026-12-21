@@ -6,12 +6,13 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-func samePiTail(a, b os.FileInfo) bool {
+func sameSelectedFile(a, b os.FileInfo) bool {
 	return a != nil && b != nil && b.Mode().IsRegular() && session.SingleLink(b) && session.SameFileVersion(a, b)
 }
 
@@ -47,7 +48,8 @@ type idleTurnEvidence struct {
 // native read. The caller takes ownership of the proof on success.
 func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.FileInfo) *idleTurnEvidence {
 	m, err := s.index.CurrentMember(ctx, id)
-	if err != nil || (m.Key.Kind != "pi" && m.Key.Kind != "codex") || m.Availability != "available" {
+	policy := backend.IndexPolicy(m.Key.Kind).IdleEvidence
+	if err != nil || m.Availability != "available" || (policy != driver.BranchEvidence && policy != driver.ReceiptEvidence) {
 		return nil
 	}
 	ops, err := s.index.TurnCandidates(ctx, id)
@@ -55,16 +57,16 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 		return nil
 	}
 	instance, availability := s.describe([]catalog.Member{m})
-	if m.Key.Kind == "pi" {
+	if policy == driver.BranchEvidence {
 		instance = m.Instance
 	}
 	i, ok := s.backends.Lookup(instance)
-	if !ok || availability != "available" || s.blockedRouteWriter(instance, m.Key) {
+	if !ok || i.Kind != m.Key.Kind || availability != "available" || s.blockedRouteWriter(instance, m.Key) {
 		return nil
 	}
 	reader, ok := i.Driver.(driver.TurnEvidenceReader)
 	prover, canProve := i.Driver.(driver.IdleProver)
-	if (!ok && m.Key.Kind == "codex") || !canProve {
+	if (!ok && policy == driver.ReceiptEvidence) || !canProve {
 		return nil
 	}
 	proof, err := prover.AcquireIdle(ctx, m.Key)
@@ -72,10 +74,10 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 		return nil
 	}
 	ev := &idleTurnEvidence{proof: proof, key: m.Key, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
-	if m.Key.Kind == "pi" {
+	if policy == driver.BranchEvidence {
 		p, ok := proof.(branchProof)
 		row, err := s.index.Get(ctx, id)
-		if !ok || err != nil || (p.CWD() != row.RawCWD && (!filepath.IsAbs(p.CWD()) || filepath.Clean(p.CWD()) != row.CWD)) || selected != nil && !samePiTail(p.Selected(), selected) {
+		if !ok || err != nil || (p.CWD() != row.RawCWD && (!filepath.IsAbs(p.CWD()) || filepath.Clean(p.CWD()) != row.CWD)) || selected != nil && !sameSelectedFile(p.Selected(), selected) {
 			proof.Close()
 			return nil
 		}
@@ -94,11 +96,13 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 		}
 		return ev
 	}
+	turns := make(map[string]driver.TurnOutcome)
 	for _, op := range ops {
 		if op.State != "accepted" || op.Receipt == "" {
 			continue
 		}
-		if _, read := ev.outcomes[op.Receipt]; read { // steer and next may share a native turn
+		if out, read := turns[op.Receipt]; read { // steer and next may share a native turn
+			ev.outcomes[op.ID] = out
 			continue
 		}
 		out, err := reader.ReadTurnEvidence(ctx, m.Key, op.Receipt)
@@ -106,7 +110,8 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 			proof.Close()
 			return nil
 		}
-		ev.outcomes[op.Receipt] = out
+		turns[op.Receipt] = out
+		ev.outcomes[op.ID] = out
 	}
 	// Acknowledged submits (including lost ACK without a turn ID) need
 	// authenticated, complete native history, not a fabricated turn lookup.
@@ -126,10 +131,7 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 	defer ev.proof.Close()
 	var changed []catalog.Operation
 	for _, op := range ev.ops {
-		out := ev.outcomes[op.Receipt]
-		if ev.key.Kind == "pi" {
-			out = ev.outcomes[op.ID]
-		}
+		out := ev.outcomes[op.ID]
 		if op.State == "accepted" && out == driver.NoTurnEvidence {
 			continue
 		}
@@ -148,7 +150,7 @@ func (h *handle) tailIdle() bool {
 	return h.creation == nil && len(h.routes.turns) == 0 && h.routes.writer == nil && h.routes.sending == nil && h.routes.acceptedDebt == nil && !h.routes.cleanupFenced && !h.routes.transition.Load() && !h.retired && h.logicalID != ""
 }
 
-func (h *handle) reconcilePiTail() {
+func (h *handle) reconcileIdleTail() {
 	if h.reconciling || !h.tailIdle() {
 		return
 	}
@@ -166,7 +168,7 @@ func (h *handle) reconcilePiTail() {
 				// A newer writer may already have exited while this probe was
 				// running. Its exit trigger coalesced; never reuse the old proof.
 				if h.logicalID == id && h.routes.epoch != epoch && h.tailIdle() {
-					h.reconcilePiTail()
+					h.reconcileIdleTail()
 				}
 				return
 			}
@@ -175,7 +177,7 @@ func (h *handle) reconcilePiTail() {
 			recheck := len(h.routes.pending) < pending
 			changed := h.s.commitIdleTurns(ctx, ev)
 			if len(changed) > 0 {
-				h.routes.deliveryChecked = false
+				h.routes.presentation.refresh()
 				for _, o := range changed {
 					h.notifyOperation(o)
 				}
@@ -185,7 +187,7 @@ func (h *handle) reconcilePiTail() {
 				h.publish()
 			}
 			if recheck {
-				h.reconcilePiTail()
+				h.reconcileIdleTail()
 			}
 		}) && ev != nil {
 			ev.proof.Close()

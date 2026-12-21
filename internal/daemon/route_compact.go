@@ -22,7 +22,7 @@ type compactRequest struct {
 func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) error {
 	r := &h.routes
 	caps := h.ownerCapabilities()
-	if r.compact != nil && caps.CompactInPlace && r.writer != nil {
+	if r.control.phase == controlCompact && caps.CompactInPlace && r.writer != nil {
 		if err := checkCompact(caps, v); err != nil {
 			return err
 		}
@@ -47,7 +47,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if err != nil {
 		return err
 	}
-	r.compact = &compactRequest{p, request, v, caps.CompactInPlace}
+	r.control = routeControl{phase: controlCompact, compact: &compactRequest{p, request, v, caps.CompactInPlace}}
 	if r.writer == nil {
 		h.openRouteWriter(m, func(err error) {
 			if err != nil {
@@ -68,8 +68,8 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 
 func (h *handle) finishCompact(err error) {
 	r := &h.routes
-	c := r.compact
-	r.compact = nil
+	c := r.control.compact
+	r.control = routeControl{}
 	if err == nil && len(r.compactions) != 0 {
 		next := r.compactions[0]
 		r.compactions[0] = compactRequest{}
@@ -82,7 +82,7 @@ func (h *handle) finishCompact(err error) {
 			next.peer.reply(next.id, nil, routeError(e))
 		}
 	}
-	if r.compact == nil {
+	if r.control.phase != controlCompact {
 		for _, pending := range r.compactions {
 			pending.peer.reply(pending.id, nil, logicalUnavailable("binding_changed"))
 		}
@@ -95,7 +95,7 @@ func (h *handle) finishCompact(err error) {
 func (h *handle) runCompact(m catalog.Member) {
 	r := &h.routes
 	w, epoch, id := r.writer, r.epoch, h.logicalID
-	caps, request := h.ownerCapabilities(), r.compact
+	caps, request := h.ownerCapabilities(), r.control.compact
 	if w.Source().Key != m.Key || w.Source().Epoch != epoch || cmp.Or(r.writerInstance, h.source) != m.Instance {
 		h.finishCompact(logicalUnavailable("binding_changed"))
 		return
@@ -136,7 +136,7 @@ func (h *handle) runCompact(m catalog.Member) {
 			switch {
 			case errors.Is(err, driver.ErrDeliveryUnknown):
 				err = logicalUnavailable("delivery_unknown")
-			case r.writer != w || r.epoch != epoch || h.logicalID != id || r.bindingClosing():
+			case r.writer != w || r.epoch != epoch || h.logicalID != id || r.writeFenced():
 				err = logicalUnavailable("binding_changed")
 			}
 			h.finishCompact(err)

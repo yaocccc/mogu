@@ -32,7 +32,7 @@ func setupCodex(t *testing.T, cfg map[string]any) fixture {
 func (f fixture) restart(t *testing.T) fixture {
 	t.Helper()
 	f.s.Close()
-	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: fixtureScript(t, fakeCodexScript)})
+	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, BackendConfigs: daemon.FixturePiBackend(f.agent, fixtureScript(t, fakeCodexScript))})
 }
 
 func (f fixture) codex(t *testing.T, cfg map[string]any) {

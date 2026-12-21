@@ -223,6 +223,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 // history, model catalog or live handles for a card from another workspace.
 type parkedCard struct {
 	title, status, backend string
+	backendLabel           string
 	started                time.Time // current run, in this daemon's clock
 }
 

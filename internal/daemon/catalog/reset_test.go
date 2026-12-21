@@ -46,10 +46,10 @@ func TestResetIndexCrashWAL(t *testing.T) {
 	bad := clone("invalid")
 	path := filepath.Join(bad, "sessions", "index.sqlite")
 	before, log := read(path), read(path+"-wal")
-	_, err = ResetIndex(bad)
+	_, err = ResetIndex(bad, testFormat.IndexFormat)
 	require.That(t, err != nil && bytes.Equal(before, read(path)) && bytes.Equal(log, read(path+"-wal")), "changed invalid source", err)
 
-	saved, err := ResetIndex(state)
+	saved, err := ResetIndex(state, testFormat.IndexFormat)
 	require.NoError(t, err)
 	require.NoError(t, privateFile(saved))
 	db, err := sql.Open("sqlite", "file:"+saved+"?mode=ro&immutable=1")

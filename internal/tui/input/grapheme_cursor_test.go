@@ -114,7 +114,7 @@ func TestSnapCursorScanWindow(t *testing.T) {
 			e := editor()
 			e.SetValue(tc.text)
 			e.Area.SetCursorColumn(tc.col)
-			e.piSnapCursor()
+			e.snapCursor()
 			if e.Area.Column() != tc.want {
 				t.Fatalf("column = %d, want %d", e.Area.Column(), tc.want)
 			}
@@ -172,7 +172,7 @@ func lcgRand(seed uint32) func(int) int {
 }
 
 func onGraphemeBoundary(e *Editor) bool {
-	line := piLineAt(e.Value(), e.Area.Line())
+	line := lineAt(e.Value(), e.Area.Line())
 	col, end := e.Area.Column(), 0
 	g := uniseg.NewGraphemes(line)
 	for end < col && g.Next() {

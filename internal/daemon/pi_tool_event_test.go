@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -17,24 +16,13 @@ import (
 )
 
 func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
-	var got, want session.State
 	views := workerUsageServer(t).plugins.toolViews()
-	live := session.WorkingState{Active: true, Extensions: newToolUsage(views)}
-	replay := session.WorkingState{Active: true, Extensions: newToolUsage(views)}
+	got, live := newPiToolActor(newToolUsage(views, "pi"))
+	want, replay := newPiToolActor(newToolUsage(views, "pi"))
 	now := time.Unix(42, 0)
 	apply := func(batch ...string) {
 		t.Helper()
-		var records []session.ActorRecord
-		var raw []json.RawMessage
-		for _, data := range batch {
-			e, record, ok := pirpc.DecodeActorEvent([]byte(data))
-			ref, valid := pirpc.DecodeEvent([]byte(data))
-			require.Thatf(t, valid == ok && reflect.DeepEqual(e, ref), "classification differs for %s: %+v vs %+v", data, e, ref)
-			if ok {
-				records = append(records, record)
-				raw = append(raw, []byte(data))
-			}
-		}
+		records, raw := decodePiToolBatch(t, batch)
 		a, _ := got.ApplyActorRecords(records, &live, now, nil)
 		b, _ := want.ApplyActorBatch(raw, &replay, now, nil)
 		require.Thatf(t, a == b && reflect.DeepEqual(got, want) && reflect.DeepEqual(live, replay), "shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
@@ -42,7 +30,7 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"x",`
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`
 	first := update + `"partialResult":` + usage + `}`
-	e, record, ok := pirpc.DecodeActorEvent([]byte(first))
+	e, record, ok := decodePiActorEvent(first)
 	require.That(t, ok && record.Decoded != nil && e.ToolReport != nil && len(e.ToolReport.Details) > 0)
 	require.That(t, e.ToolReport.ToolName == "worker" && e.ToolReport.ToolID == "x")
 	require.That(t, &e.ToolReport.Details[0] == &record.Decoded.ToolDetails()[0], "report copied details")

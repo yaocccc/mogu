@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/protocol"
 	"github.com/yaocccc/mogu/internal/require"
 )
 

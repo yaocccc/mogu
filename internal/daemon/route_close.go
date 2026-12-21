@@ -32,13 +32,13 @@ func (h *handle) stopFrameTarget(f sessionCall) error {
 	}
 	// Logical native mutation keeps its admission fence through the file
 	// transaction, even after releasing the writer and its closing token.
-	if f.Method == proto.MethodSessionClose && (h.routes.closing != nil || h.routes.releasing != nil || h.routes.nativeMutationPending && h.routes.transition.Load()) {
+	if f.Method == proto.MethodSessionClose && (h.routes.closing() || h.routes.nativeMutationPending && h.routes.transition.Load()) {
 		return logicalUnavailable("binding_closing")
 	}
 	return nil
 }
 func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
-	compact := h.routes.compact
+	compact := h.routes.control.compact
 	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
 		return nil
 	}
@@ -74,18 +74,18 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 		result := execution.StopTarget{Operation: id, Turn: target}
 		valid, _ := askActor(context.Background(), h, func() bool {
 			r := &h.routes
-			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing != nil {
+			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing() {
 				return false
 			}
 			// A compact has no submission ID. Fence a late abort by the
 			// exact request, including two compactions on the same writer.
 			if compact != nil {
-				return r.compact == compact
+				return r.control.phase == controlCompact && r.control.compact == compact
 			}
 			if id == "" || !h.currentRouteOperation(id) {
 				return false
 			}
-			// Pi's first turn can end before its ACK, under the empty key.
+			// An unkeyed turn can end before its ACK, under the empty key.
 			if _, ended := r.earlyEnd[target]; ended {
 				return false
 			}
@@ -169,14 +169,18 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 }
 
 // Confirm off the actor, accepting the observation only for the original
-// writer with no intervening activity. A file edit must also pass its
-// catalog checks on both sides of the native idle query.
+// writer, activity and close attempt. Background idle checks don't fence
+// admission, but a new close attempt still invalidates their observation.
+// File edits also check the catalog on both sides of the native query.
 func (h *handle) probeRouteIdle(parent context.Context, check func(context.Context) error, then func(bool)) {
-	w, epoch, activity := h.routes.writer, h.routes.epoch, h.routes.activity
+	r := &h.routes
+	w, epoch, activity, attempt := r.writer, r.epoch, r.activity, r.close
 	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
 		valid := func() bool { return check == nil || check(ctx) == nil }
 		idle := valid() && checkWriterIdle(ctx, w) == nil && valid()
-		h.post(func() { then(idle && h.routes.writer == w && h.routes.epoch == epoch && h.routes.activity == activity) })
+		h.post(func() {
+			then(idle && r.writer == w && r.epoch == epoch && r.activity == activity && r.close == attempt)
+		})
 	})
 }
 
@@ -187,15 +191,18 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 		busy()
 		return
 	}
-	h.routes.closing = w
+	probe, ok := h.routes.beginCloseProbe()
+	if !ok {
+		busy()
+		return
+	}
 	h.publish()
 	h.probeRouteIdle(p.ctx, nil, func(idle bool) {
-		if idle && h.routes.closing == w && !h.busy() && !h.routes.hasWork() {
+		if idle && !h.busy() && !h.routes.hasWork() {
 			h.releaseClosedRoute(func(err error) { p.reply(f.ID, nil, routeError(err)) })
 			return
 		}
-		if h.routes.closing == w {
-			h.routes.closing = nil
+		if h.routes.finishClose(probe) {
 			h.publish()
 		}
 		busy()
@@ -207,19 +214,23 @@ func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 }
 
 func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
-	epoch := h.routes.epoch
-	w, instance := h.routes.writer, cmp.Or(h.routes.writerInstance, h.source)
-	isPi := w.Source().Key.Kind == "pi"
-	gracefulPi := isPi && !force && !exited
-	h.routes.closing = w
-	h.routes.releasing = w
-	if exited || gracefulPi {
+	r := &h.routes
+	release, ok := r.beginRelease()
+	if !ok {
+		if reply != nil {
+			reply(logicalUnavailable("binding_closing"))
+		}
+		return
+	}
+	w, instance := release.writer, cmp.Or(r.writerInstance, h.source)
+	policy := w.ExecutionPolicy()
+	park := policy.ParkGracefulClose && !force && !exited
+	if exited || park {
 		if exited {
-			// Fence even while an earlier idle probe may still clear its
-			// closing token. Stream EOF is not a controlled shutdown.
-			h.routes.cleanupFenced = true
+			// Stream EOF is not a controlled shutdown.
+			r.cleanupFenced = true
 		} else {
-			h.piExiting.Store(true)
+			h.gracefulExit.Store(true)
 		}
 		h.phase = proto.PhaseStopping
 		h.publish()
@@ -232,32 +243,25 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 	h.ops.Go(func() {
 		e := h.releaseRouteInstance(w, instance)
 		h.post(func() {
-			if h.routes.releasing == w {
-				h.routes.releasing = nil
-			}
-			if h.routes.closing == w {
-				h.routes.closing = nil
-			}
-			if gracefulPi {
-				h.piExiting.Store(false)
-				defer h.runParked() // reply to the initiating close first
-			}
-			if h.routes.writer != w || h.routes.epoch != epoch {
+			if !r.finishClose(release) {
 				if reply != nil {
 					reply(logicalUnavailable("stale_binding"))
 				}
 				return
 			}
-			r := &h.routes
+			if park {
+				h.gracefulExit.Store(false)
+				defer h.runParked() // reply to the initiating close first
+			}
 			if e == nil || e == driver.ErrUnconfirmedExit {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				r.writer = nil
 			}
-			if force || isPi {
+			if force || policy.FenceCleanupFailure {
 				r.cleanupFenced = exited || e != nil
 			}
-			if exited || isPi && e != nil {
+			if exited || policy.FenceCleanupFailure && e != nil {
 				// The key stays fenced against mutation. Only an already
 				// bound queue with no ambiguous dispatch can be explicitly
 				// resumed after the runtime confirms resource cleanup.
@@ -273,11 +277,11 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 				if h.creation != nil && h.finishPrivateDraft() {
 					h.retire("closed")
 				} else {
-					h.reconcilePiTail()
+					h.reconcileIdleTail()
 					h.publish()
 					// Logical mutation needs the actor until its transaction
 					// commits, even if no client is watching the saved view.
-					if isPi && !r.nativeMutationPending && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
+					if policy.RetireUnwatched && !r.nativeMutationPending && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
 						h.released("closed")
 					}
 				}

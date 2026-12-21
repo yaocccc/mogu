@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon"
@@ -20,9 +22,17 @@ func runInit(args []string, in io.Reader, out, stderr io.Writer) error {
 	flags := flag.NewFlagSet("mogud init", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
-	backend := flags.String("backend", "", "backends to enable: pi, codex, or pi,codex")
+	available := daemon.AvailableBackends()
+	if len(available) == 0 {
+		return errors.New("no registered backend drivers")
+	}
+	ids := make([]string, len(available))
+	for i, b := range available {
+		ids[i] = b.ID
+	}
+	backend := flags.String("backend", "", "comma-separated backend IDs to enable: "+strings.Join(ids, ", "))
 	defaultID := flags.String("default", "", "default backend ID (defaults to the first enabled backend)")
-	dryRun := flags.Bool("dry-run", false, "print configuration without writing it (defaults to pi)")
+	dryRun := flags.Bool("dry-run", false, "print configuration without writing it (defaults to "+ids[0]+")")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
@@ -36,31 +46,24 @@ func runInit(args []string, in io.Reader, out, stderr io.Writer) error {
 	interactive := selection == "" && !*dryRun
 	input := bufio.NewReaderSize(in, 256)
 	if interactive {
-		choice, err := initAnswer(input, stderr, "Choose backends [1] Pi, [2] Codex, [3] Pi and Codex (default 1): ")
+		choice, err := chooseBackends(input, stderr, available)
 		if err != nil {
 			return err
 		}
-		switch choice {
-		case "", "1":
-			selection = "pi"
-		case "2":
-			selection = "codex"
-		case "3":
-			selection = "pi,codex"
-			if primary == "" {
-				primary, err = initAnswer(input, stderr, "Default backend [pi/codex] (default pi): ")
-				if err != nil {
-					return err
-				}
-			}
-		default:
-			return errors.New("choose 1, 2, or 3")
+		selection = choice
+	}
+	selected := strings.Split(cmp.Or(selection, ids[0]), ",")
+	backends, err := selectBackends(available, selected)
+	if err != nil {
+		return err
+	}
+	if interactive && len(selected) > 1 && primary == "" {
+		primary, err = initAnswer(input, stderr, fmt.Sprintf("Default backend [%s] (default %s): ", strings.Join(selected, "/"), selected[0]))
+		if err != nil {
+			return err
 		}
 	}
-	if selection == "" {
-		selection = "pi"
-	}
-	config, err := initialConfig(selection, primary)
+	config, err := initialConfig(backends, primary)
 	if err != nil {
 		return err
 	}
@@ -109,20 +112,48 @@ func initAnswer(in *bufio.Reader, out io.Writer, prompt string) (string, error) 
 	return strings.TrimSpace(string(answer)), nil
 }
 
-func initialConfig(selection, primary string) ([]byte, error) {
-	pi := daemon.BackendConfig{ID: "pi", Driver: "pi", Name: "Pi", Enabled: true}
-	codex := daemon.BackendConfig{ID: "codex", Driver: "codex", Name: "Codex App Server", Enabled: true}
-	var backends []daemon.BackendConfig
-	switch selection {
-	case "pi":
-		backends = []daemon.BackendConfig{pi}
-	case "codex":
-		backends = []daemon.BackendConfig{codex}
-	case "pi,codex":
-		backends = []daemon.BackendConfig{pi, codex}
-	default:
-		return nil, errors.New("--backend must be pi, codex, or pi,codex")
+func chooseBackends(in *bufio.Reader, out io.Writer, available []daemon.BackendConfig) (string, error) {
+	var options []string
+	choices := make(map[string]string)
+	add := func(label, selection string) {
+		n := strconv.Itoa(len(options) + 1)
+		options = append(options, "["+n+"] "+label)
+		choices[n] = selection
 	}
+	for i, b := range available {
+		label := b.ID
+		if b.Name != "" {
+			label = b.Name + " (" + b.ID + ")"
+		}
+		add(label, b.ID)
+		// Keep the two-driver shortcut even when more drivers are linked.
+		if i == 1 {
+			pair := available[0].ID + "," + b.ID
+			add(pair, pair)
+		}
+	}
+	answer, err := initAnswer(in, out, "Choose backends "+strings.Join(options, ", ")+", or comma-separated IDs (default 1): ")
+	return cmp.Or(choices[answer], answer), err
+}
+
+func selectBackends(available []daemon.BackendConfig, ids []string) ([]daemon.BackendConfig, error) {
+	byID := make(map[string]daemon.BackendConfig, len(available))
+	for _, b := range available {
+		byID[b.ID] = b
+	}
+	selected := make([]daemon.BackendConfig, 0, len(ids))
+	for _, id := range ids {
+		b, ok := byID[id]
+		if !ok {
+			return nil, fmt.Errorf("--backend: unknown or duplicate ID %q", id)
+		}
+		selected = append(selected, b)
+		delete(byID, id)
+	}
+	return selected, nil
+}
+
+func initialConfig(backends []daemon.BackendConfig, primary string) ([]byte, error) {
 	if primary == "" {
 		primary = backends[0].ID
 	}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -77,19 +76,23 @@ func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, c
 		if deadline := probeCtx.Err(); deadline != nil {
 			e = deadline
 		}
-		replaced := false
-		if k.Kind == "pi" && errors.Is(e, driver.ErrHistory) && probeCtx.Err() == nil {
+		if errors.Is(e, errProbeRoot) {
+			cancel()
+			return e
+		}
+		var replacement *driver.NativeKey
+		if errors.Is(e, driver.ErrHistory) && probeCtx.Err() == nil {
 			// ErrHistory alone can mean a temporary read or root failure.
-			// Require a different inode seen at this exact locator in this
+			// Require a different object seen at this exact locator in this
 			// pass, then positively authenticate that replacement again.
-			if other, ok := s.replacement(t, k); ok {
-				replaced = p.ProbeMetadata(probeCtx, other) == nil && probeCtx.Err() == nil
+			if other, ok := s.replacement(t, k); ok && p.ProbeMetadata(probeCtx, other) == nil && probeCtx.Err() == nil {
+				replacement = &other
 			}
 		}
 		cancel()
 		var ch bool
-		if replaced {
-			ch, e = s.noteUnavailable(ctx, t, k, "storage_changed")
+		if replacement != nil {
+			ch, e = s.noteUnavailable(ctx, t, k, replacement)
 		} else if errors.Is(e, driver.ErrNotFound) {
 			ch, e = s.NoteMissing(ctx, t, k, e)
 		}
@@ -104,15 +107,19 @@ func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, c
 func (s *Store) replacement(t ScanToken, old driver.NativeKey) (driver.NativeKey, bool) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
-	tag, rel, _ := strings.Cut(old.Discriminator, ":")
-	if p := s.pass(t, true); p != nil && tag != "" && rel != "" {
-		for k, v := range p.rows {
-			if k.Kind == "pi" && v.owner == t.Instance && v.seen && v.availability == "available" {
-				other, path, _ := strings.Cut(k.Discriminator, ":")
-				if path == rel && other != "" && other != tag {
-					return k, true
-				}
-			}
+	codec := s.format.Policy(old.Kind).Locator
+	rel, object, ok := locate(codec, old)
+	p := s.pass(t, true)
+	if !ok || p == nil || !p.rows[old].candidate(t) || old.Namespace != t.Namespace {
+		return driver.NativeKey{}, false
+	}
+	for k, v := range p.rows {
+		if k.Kind != old.Kind || k.Namespace != old.Namespace || v.owner != t.Instance || !v.seen || v.availability != "available" {
+			continue
+		}
+		path, other, ok := locate(codec, k)
+		if ok && path == rel && other != object {
+			return k, true
 		}
 	}
 	return driver.NativeKey{}, false

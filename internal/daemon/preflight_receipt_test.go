@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -12,6 +13,11 @@ import (
 )
 
 type preflightDriver struct{ *drivertest.Fake }
+
+func (preflightDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
+}
+
 type preflightBinding struct {
 	driver.Binding
 	retried bool
@@ -40,7 +46,7 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			d := preflightDriver{drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"})}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: d, Health: driver.Ready})
 			require.NoError(t, err)
-			index, err := catalog.Open("")
+			index, err := catalog.Open("", backend.IndexFormat())
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = index.Close() })
 			h := newHandle(&Server{ctx: ctx, backends: reg, index: index, ledger: index}, "", t.TempDir())
@@ -53,7 +59,7 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 				h.ops.Wait()
 			})
 			r.writer, r.epoch, r.writerInstance, h.phase = w, 1, "worker", proto.PhaseLive
-			r.presentation.loading = true // keep presentation reads off the actor mailbox
+			r.presentation.read = evidenceLoading // keep presentation reads off the actor mailbox
 			h.watchRoute(w)
 			nextCodexPost(t, h)() // IdentityReady
 			key := w.Source().Key
@@ -73,7 +79,7 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			h.checkBoundNext(head, w)
 			nextCodexPost(t, h)() // busy: reserve and queue for retry
 			require.That(t, len(r.queue) == 1 && r.queue[0] == head && head.op.State == "queued", head.op)
-			h.clearPiSettlement()
+			h.clearPreflightRetry()
 			r.sending = h.popRoute(0)
 			h.checkBoundNext(head, w)
 			later := input("later")
@@ -86,16 +92,16 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			if first == "CheckNext" {
 				closed()
 				require.That(t, r.paused && r.sending == nil, "retry not paused before EOF", head.op)
-				h.checkPiSettlement()
+				h.retryPreflight()
 				eof()
 			} else {
 				eof()
 				closed()
 			}
-			for r.releasing != nil {
+			for r.releasing(w) {
 				nextCodexPost(t, h)()
 			}
-			h.checkPiSettlement()
+			h.retryPreflight()
 			h.pumpRoute()
 			require.That(t, r.writer == nil && r.paused && r.sending == nil && d.Counts().NativeSends == 0, h.phase, d.Counts())
 			require.That(t, len(r.queue) == 2 && r.queue[0] == head && r.queue[1] == later, head.op, later.op)

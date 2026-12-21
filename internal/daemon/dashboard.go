@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -19,7 +21,7 @@ import (
 // the history ledger and the latest window. It scans only while at least one
 // connection is subscribed, at most once per dashboardInterval and again
 // when the daemon's local date changes. A subscriber gets the current
-// snapshot at once (never waiting for a scan or Pi); dashboard.changed
+// snapshot at once (never waiting for a scan or writer); dashboard.changed
 // replaces it whenever its content changes. Calendar days are the daemon's.
 var (
 	dashboardInterval = time.Minute
@@ -42,7 +44,7 @@ type dashboardFeed struct {
 	mu       sync.Mutex              // guards below; replies and events are enqueued under it
 	subs     map[*peer]bool          // value: wants history scans (false = passive)
 	window   *session.ActivityWindow // latest known window (disk cache or scan)
-	usageRev string                  // Pi projection used by the current scan cache
+	usageRev string                  // tool projections used by the current scan cache
 	fresh    bool                    // window came from a successful scan of this daemon
 	failed   bool                    // the last scan failed
 	revision uint64
@@ -138,8 +140,24 @@ func (d *dashboardFeed) run() {
 	}
 }
 
+// The feed shares a projection snapshot. Reordering stores or adding a
+// second instance with identical rules must not reschedule a scan. Receipts
+// use only their own source revision, never this aggregate.
+func (d *dashboardFeed) usageRevision(views *toolview.Registry) string {
+	var revisions []string
+	for _, source := range d.sources {
+		if reader, ok := source.Reader.(session.ToolActivitySource); ok {
+			if rev := views.UsageRevision(reader.ToolActivityKind()); rev != "" {
+				revisions = append(revisions, rev)
+			}
+		}
+	}
+	slices.Sort(revisions)
+	return strings.Join(slices.Compact(revisions), "\x00")
+}
+
 func (d *dashboardFeed) usageChanged() bool {
-	return d.usageRev != d.s.plugins.toolViews().PiUsageRevision()
+	return d.usageRev != d.usageRevision(d.s.plugins.toolViews())
 }
 
 // Card changes alone never wait for or trigger a history scan.
@@ -158,7 +176,7 @@ func (d *dashboardFeed) refreshPluginCards() {
 }
 
 // due is how long until the next scan may start: at once for the first scan,
-// a Pi usage change, a new day or a clock reversal; otherwise after the interval.
+// a tool usage change, a new day or a clock reversal; otherwise after the interval.
 func (d *dashboardFeed) due(now time.Time) time.Duration {
 	if d.usageChanged() || d.checked.IsZero() || now.Before(d.checked) || !sameActivityDate(d.checked, now) {
 		return 0
@@ -172,13 +190,12 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	d.checked = now
 	d.mu.Lock()
 	views := d.s.plugins.toolViews()
-	if rev := views.PiUsageRevision(); rev != d.usageRev {
+	if rev := d.usageRevision(views); rev != d.usageRev {
 		// Replay unchanged files only when their projection changes. The
 		// ledger's durable observations survive a change of rules.
 		d.usageRev, d.fresh = rev, false
 		d.cache = session.ActivityCache{}
 	}
-	d.cache.ToolActivityRevision = d.usageRev
 	d.cache.ToolActivity = toolActivity(views)
 	d.publishLocked(now) // a new day hides yesterday's statistics during the scan
 	previous := d.window

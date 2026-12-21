@@ -15,7 +15,7 @@ func TestWordPartsRetainGraphemeSpans(t *testing.T) {
 		"alpha\u0301-beta 👩🏽‍💻 \t世界\nnext!",
 		"...((one))---two!!! \u00a0third",
 	} {
-		parts := piWordParts(text)
+		parts := wordParts(text)
 		var reconstructed strings.Builder
 		for _, part := range parts {
 			reconstructed.WriteString(part.text)
@@ -23,9 +23,9 @@ func TestWordPartsRetainGraphemeSpans(t *testing.T) {
 		require.That(t, reconstructed.String() == text, "word parts changed original grapheme bytes")
 	}
 	long := strings.Repeat("x", 65536)
-	parts := piWordParts(long)
+	parts := wordParts(long)
 	require.That(t, len(parts) == 1 && parts[0].text == long && parts[0].kind == 1, "long word was split or changed")
-	require.That(t, piWordBoundary(long, len(long), true) == 0 && piWordBoundary(long, 0, false) == len(long), "long word boundaries changed")
+	require.That(t, wordBoundary(long, len(long), true) == 0 && wordBoundary(long, 0, false) == len(long), "long word boundaries changed")
 }
 
 func BenchmarkWordBoundary(b *testing.B) {
@@ -35,7 +35,7 @@ func BenchmarkWordBoundary(b *testing.B) {
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			for b.Loop() {
-				require.That(b, piWordBoundary(text, size, true) == 0, "wrong boundary")
+				require.That(b, wordBoundary(text, size, true) == 0, "wrong boundary")
 			}
 		})
 	}

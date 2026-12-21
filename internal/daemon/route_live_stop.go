@@ -1,13 +1,28 @@
 package daemon
 
 import (
+	"slices"
+
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// Stop both the frame awaiting acceptance and the visible (possibly joined)
-// tail. Only a departed writer invalidates its queue and other live metadata.
+// A binding error interrupts activity but need not end the writer. Fence
+// unfinished or private frames until discarded. A published, settled tail
+// survives for history reconciliation and must not fence the next turn.
 func (h *handle) stopLiveDisplay(exited bool) {
+	r := &h.routes
+	if pending := r.stream.live; pending != nil {
+		if exited || !r.stream.ended() || !pending.shown {
+			pending.owner = liveDetached
+		}
+		pending.clearWriterActivity()
+	}
+	r.live.clearWriterActivity()
+	h.stopLiveFrames(false) // publish together with the binding transition
+}
+
+// Stop both the frame awaiting acceptance and the visible (possibly joined) tail.
+func (h *handle) stopLiveFrames(publish bool) {
 	r := &h.routes
 	old := r.live.frame
 	r.live.frame = stoppedLiveFrame(old)
@@ -17,18 +32,10 @@ func (h *handle) stopLiveDisplay(exited bool) {
 		} else {
 			pending.frame = stoppedLiveFrame(pending.frame)
 		}
-		if exited {
-			pending.clearWriterActivity()
-		}
-	}
-	if exited {
-		r.stream.observed = false
-		r.live.clearWriterActivity()
 	}
 	if old != r.live.frame {
-		// Exit callers publish the change together with their phase transition.
-		h.replaceLiveTail(!exited)
-	} else if r.stream.observed {
+		h.replaceLiveTail(publish)
+	} else if publish && r.stream.live != nil && r.stream.live.owner == liveObserved {
 		// No receipt settlement follows an unsolicited end to publish idle.
 		h.publish()
 	}
@@ -42,11 +49,11 @@ func stoppedLiveFrame(f *driver.LiveFrame) *driver.LiveFrame {
 		if !f.Items[i].Running {
 			continue
 		}
-		// WriterStopped detaches shared items before clearing Running.
-		s := session.State{Items: f.Items}
-		s.WriterStopped()
 		out := *f
-		out.Items = s.Items
+		out.Items = slices.Clone(f.Items)
+		for j := i; j < len(out.Items); j++ {
+			out.Items[j].Running = false
+		}
 		return &out
 	}
 	return f

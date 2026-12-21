@@ -54,7 +54,7 @@ func TestMultiBackendStoreUnsafePaths(t *testing.T) {
 					must(os.Symlink(target, filepath.Join(sessions, n)))
 				}
 			}
-			if s, e := Open(state); e == nil {
+			if s, e := Open(state, testFormat.IndexFormat); e == nil {
 				_ = s.Close()
 				t.Fatal("unsafe path accepted")
 			}
@@ -85,7 +85,7 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 			}
 			before, e := os.ReadFile(idx)
 			require.NoError(t, e)
-			if opened, e := Open(p); e == nil {
+			if opened, e := Open(p, testFormat.IndexFormat); e == nil {
 				opened.Close()
 				t.Fatal("invalid database accepted")
 			}
@@ -116,7 +116,7 @@ func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 			path := filepath.Join(state, "sessions", "index.sqlite")
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
-			opened, openErr := Open(state)
+			opened, openErr := Open(state, testFormat.IndexFormat)
 			if openErr == nil {
 				opened.Close()
 				t.Fatal("accepted invalid index")
@@ -174,7 +174,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&v))
 	require.That(t, v == 9, v)
-	require.NoError(t, checkSchema(ctx, db, v))
+	require.NoError(t, testFormat.checkSchema(ctx, db, v))
 	require.NoError(t, db.Close())
 	s = testStore(t, p)
 	require.NoError(t, s.Close())
@@ -186,7 +186,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, b.QueryRow("PRAGMA user_version").Scan(&v))
 		require.That(t, v == 9, v)
-		require.NoError(t, checkSchema(ctx, b, v))
+		require.NoError(t, testFormat.checkSchema(ctx, b, v))
 		require.NoError(t, b.Close())
 	}
 }

@@ -13,27 +13,27 @@ import (
 )
 
 const (
-	piUndoLimit = 128
-	piUndoBytes = 4 << 20
-	piKillLimit = 32
-	piKillBytes = 1 << 20
+	undoLimit = 128
+	undoBytes = 4 << 20
+	killLimit = 32
+	killBytes = 1 << 20
 )
 
-type piEditorSnapshot struct {
+type editorSnapshot struct {
 	text     string
 	row, col int
 }
 
-// piEditorState belongs to this local editor, not to the RPC agent. All mutation is
+// editorState belongs to this local editor, not to the RPC agent. All mutation is
 // synchronous in Update. External draft replacement starts a fresh undo group.
-type piEditorState struct {
-	undo         []piEditorSnapshot
+type editorState struct {
+	undo         []editorSnapshot
 	kills        []string // newest first
-	last         piEditorSnapshot
+	last         editorSnapshot
 	seen, typing bool
 	lastKill     bool
 	jump         int
-	yankBase     piEditorSnapshot
+	yankBase     editorSnapshot
 	yankIndex    int
 	yankValid    bool
 	// Sticky display column of a vertical-move chain, valid while the caret
@@ -41,12 +41,12 @@ type piEditorState struct {
 	vertical       bool
 	verticalReset  bool // the editor, not Bubbles, now holds the target
 	verticalTarget int
-	verticalAt     piEditorSnapshot
+	verticalAt     editorSnapshot
 }
 
-func (m *Editor) snapshot() piEditorSnapshot {
+func (m *Editor) snapshot() editorSnapshot {
 	row, col := m.Area.Line(), m.Area.Column()
-	return piEditorSnapshot{m.Area.Value(), row, col}
+	return editorSnapshot{m.Area.Value(), row, col}
 }
 
 // Only explicitly mapped keys may use Bubbles' default bindings.
@@ -59,37 +59,37 @@ func (m *Editor) defaultKey(key tea.KeyPressMsg) tea.Cmd {
 	return cmd
 }
 
-func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
+func (m *Editor) restoreEditor(s editorSnapshot) {
 	m.Area.SetValue(s.text)
 	m.positionCursor(s)
 	m.syncViewport()
 }
 
-func (m *Editor) positionCursor(s piEditorSnapshot) {
+func (m *Editor) positionCursor(s editorSnapshot) {
 	if m.Area.Line() != s.row {
 		m.seekVisualRow(m.wrappedRows(s.text, s.row))
 	}
 	m.Area.SetCursorColumn(s.col)
 }
 
-func (s *piEditorState) pushUndo(snapshot piEditorSnapshot) {
-	if len(snapshot.text) > piUndoBytes {
+func (s *editorState) pushUndo(snapshot editorSnapshot) {
+	if len(snapshot.text) > undoBytes {
 		// Never jump across an edit whose pre-image could not be retained.
 		s.undo = nil
 		return
 	}
 	s.undo = append(s.undo, snapshot)
-	left := piUndoBytes
+	left := undoBytes
 	for i, entry := range slices.Backward(s.undo) {
 		left -= len(entry.text)
-		if left < 0 || len(s.undo)-i > piUndoLimit {
+		if left < 0 || len(s.undo)-i > undoLimit {
 			s.undo = slices.Clone(s.undo[i+1:])
 			break
 		}
 	}
 }
 
-func (s *piEditorState) kill(text string, backward bool) {
+func (s *editorState) kill(text string, backward bool) {
 	if text == "" {
 		return
 	}
@@ -97,7 +97,7 @@ func (s *piEditorState) kill(text string, backward bool) {
 	if s.lastKill && len(s.kills) > 0 {
 		last, s.kills = s.kills[0], s.kills[1:]
 	}
-	if len(text)+len(last) > piKillBytes {
+	if len(text)+len(last) > killBytes {
 		s.lastKill = false
 		return
 	}
@@ -110,7 +110,7 @@ func (s *piEditorState) kill(text string, backward bool) {
 		text = last + text
 	}
 	total, n := len(text), 0
-	for n < len(s.kills) && n+1 < piKillLimit && total+len(s.kills[n]) <= piKillBytes {
+	for n < len(s.kills) && n+1 < killLimit && total+len(s.kills[n]) <= killBytes {
 		total += len(s.kills[n])
 		n++
 	}
@@ -144,46 +144,46 @@ func lineStart(text string, row int) int {
 	return start
 }
 
-func piEditorOffset(s piEditorSnapshot) int {
+func editorOffset(s editorSnapshot) int {
 	return utf8.RuneCountInString(s.text[:lineStart(s.text, s.row)]) + s.col
 }
 
-func piSnapshotAt(text string, offset int) piEditorSnapshot {
+func snapshotAt(text string, offset int) editorSnapshot {
 	prefix := text[:byteIndex(text, offset)]
 	row := strings.Count(prefix, "\n")
 	col := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:])
-	return piEditorSnapshot{text, row, col}
+	return editorSnapshot{text, row, col}
 }
 
-func piLineAt(text string, row int) string {
+func lineAt(text string, row int) string {
 	head, _, _ := strings.Cut(text[lineStart(text, row):], "\n")
 	return head
 }
 
-// piSnapCursor moves a caret inside a grapheme cluster to the cluster end.
+// snapCursor moves a caret inside a grapheme cluster to the cluster end.
 // Bubbles positions vertical motion by rune, so it can stop between a base and
 // its combining marks or ZWJ parts. The end matches where the terminal shows
 // the caret and Bubbles' existing rounding for wide characters.
-func (m *Editor) piSnapCursor() {
-	m.piSnapCursorIn(m.Area.Value())
+func (m *Editor) snapCursor() {
+	m.snapCursorIn(m.Area.Value())
 }
 
-// piSnapCursorIn takes the current draft text to avoid rebuilding it per key.
-func (m *Editor) piSnapCursorIn(text string) {
+// snapCursorIn takes the current draft text to avoid rebuilding it per key.
+func (m *Editor) snapCursorIn(text string) {
 	col := m.Area.Column()
 	if col <= 0 {
 		return
 	}
-	if start, end := graphemeAt(piLineAt(text, m.Area.Line()), col); start < col {
+	if start, end := graphemeAt(lineAt(text, m.Area.Line()), col); start < col {
 		m.Area.SetCursorColumn(end)
 	}
 }
 
-// piVerticalMove lets Bubbles move the caret, then snaps it out of a cluster.
+// verticalMove lets Bubbles move the caret, then snaps it out of a cluster.
 // Snapping has to call SetCursorColumn, which clears Bubbles' private sticky
 // column, so the editor keeps the chain's target and resumes Bubbles' column
 // walk itself only after such a reset.
-func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
+func (m *Editor) verticalMove(down bool, before editorSnapshot) tea.Cmd {
 	s := &m.state
 	chained := s.vertical && before == s.verticalAt
 	target := m.Area.LineInfo().CharOffset
@@ -201,7 +201,7 @@ func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
 	// limit (LineInfo then reports the following row), so there is nothing to
 	// resume.
 	if nli := m.Area.LineInfo(); resume && nli.ColumnOffset > 0 {
-		line := []rune(piLineAt(m.Area.Value(), m.Area.Line()))
+		line := []rune(lineAt(m.Area.Value(), m.Area.Line()))
 		col, offset := m.Area.Column(), 0
 		for _, r := range line[nli.StartColumn:col] {
 			offset += rw.RuneWidth(r)
@@ -217,7 +217,7 @@ func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
 		}
 	}
 	col := m.Area.Column()
-	m.piSnapCursor()
+	m.snapCursor()
 	reset = reset || m.Area.Column() != col
 	s.vertical, s.verticalTarget, s.verticalAt = true, target, m.snapshot()
 	s.verticalReset = reset || resume
@@ -250,7 +250,7 @@ func graphemeAt(text string, i int) (int, int) {
 	return end, end
 }
 
-func piCharBoundary(text string, pos int, backward bool) int {
+func charBoundary(text string, pos int, backward bool) int {
 	if backward {
 		start, _ := graphemeAt(text, pos-1)
 		return start
@@ -268,9 +268,9 @@ func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) (remove
 		removed = text[lo:hi]
 		text = text[:lo] + text[hi:]
 	}
-	next := piSnapshotAt(text, target)
+	next := snapshotAt(text, target)
 	if remove {
-		m.piRestoreEditor(next)
+		m.restoreEditor(next)
 	} else {
 		m.positionCursor(next)
 		// Update renders the entire draft. A visible caret needs no scroll.
@@ -281,18 +281,18 @@ func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) (remove
 	return removed
 }
 
-// piWordParts follows pi-tui's word-navigation punctuation policy using UAX #29
+// wordParts follows pi-tui's word-navigation punctuation policy using UAX #29
 // boundaries. Unlike Intl.Segmenter, uniseg has no ICU dictionary segmentation
 // for languages such as Chinese/Thai; those word stops may differ, but complete
 // grapheme clusters are always retained.
-type piWordPart struct {
+type wordPart struct {
 	text string
 	kind int // 0 punctuation/symbols, 1 word-like, 2 whitespace
 }
 
-func piWordParts(text string) []piWordPart {
+func wordParts(text string) []wordPart {
 	const punctuation = "(){}[]<>.,;:'\"!?+-=*/\\|&%^$#@~`"
-	var parts []piWordPart
+	var parts []wordPart
 	// A nonempty ASCII alphanumeric run is always one UAX #29 word.
 	single := text != ""
 	var clusters *uniseg.Graphemes
@@ -306,7 +306,7 @@ func piWordParts(text string) []piWordPart {
 		single = single && (unicode.IsLetter(r) || unicode.IsDigit(r))
 	}
 	if clusters == nil && single {
-		return []piWordPart{{text, 1}}
+		return []wordPart{{text, 1}}
 	}
 	state := -1
 	for text != "" {
@@ -343,17 +343,17 @@ func piWordParts(text string) []piWordPart {
 				r, _ := utf8.DecodeRuneInString(g.Str())
 				if k := kind(r); k != current {
 					i, _ := g.Positions()
-					parts = append(parts, piWordPart{word[start:i], current})
+					parts = append(parts, wordPart{word[start:i], current})
 					start, current = i, k
 				}
 			}
 		}
-		parts = append(parts, piWordPart{word[start:], current})
+		parts = append(parts, wordPart{word[start:], current})
 	}
 	return parts
 }
 
-func piWordBoundary(text string, pos int, backward bool) int {
+func wordBoundary(text string, pos int, backward bool) int {
 	pos = max(0, min(pos, utf8.RuneCountInString(text)))
 	cut := byteIndex(text, pos)
 	fragment, step := text[cut:], 1
@@ -364,9 +364,9 @@ func piWordBoundary(text string, pos int, backward bool) int {
 	}
 	// A word cannot span a newline. Only whitespace skipping can take
 	// the cursor beyond the current logical line.
-	parts := piWordParts(line)
-	if len(line) != len(fragment) && !slices.ContainsFunc(parts, func(p piWordPart) bool { return p.kind != 2 }) {
-		parts = piWordParts(fragment)
+	parts := wordParts(line)
+	if len(line) != len(fragment) && !slices.ContainsFunc(parts, func(p wordPart) bool { return p.kind != 2 }) {
+		parts = wordParts(fragment)
 	}
 	if backward {
 		slices.Reverse(parts)
@@ -387,18 +387,18 @@ func piWordBoundary(text string, pos int, backward bool) int {
 }
 
 // A new editing group cannot continue a kill, yank or pending character seek.
-func (s *piEditorState) breakGroup() {
+func (s *editorState) breakGroup() {
 	s.typing, s.lastKill, s.yankValid, s.jump = false, false, false, 0
 }
 
-func (m *Editor) snapped() piEditorSnapshot {
+func (m *Editor) snapped() editorSnapshot {
 	s := m.snapshot()
-	m.piSnapCursorIn(s.text)
+	m.snapCursorIn(s.text)
 	s.col = m.Area.Column()
 	return s
 }
 
-// piEdit accepts semantic actions; the caller owns bindings and history-edge
+// Update accepts semantic actions; the caller owns bindings and history-edge
 // navigation. Unbound control/Alt keys never reach Bubbles' legacy key map.
 func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	m.scrollBrowsing = false
@@ -452,7 +452,7 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		target, n := utf8.DecodeRuneInString(key.Text)
-		line := []rune(piLineAt(before.text, before.row))
+		line := []rune(lineAt(before.text, before.row))
 		for i := before.col + direction; i >= 0 && i < len(line); i += direction {
 			if line[i] == target {
 				m.Area.SetCursorColumn(i)
@@ -474,7 +474,7 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	}
 	if action == "tui.editor.undo" {
 		if n := len(s.undo); n > 0 {
-			m.piRestoreEditor(s.undo[n-1])
+			m.restoreEditor(s.undo[n-1])
 			s.undo = s.undo[:n-1]
 		}
 		s.breakGroup()
@@ -489,7 +489,7 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 		s.pushUndo(before)
 		if pop {
 			s.yankIndex = (s.yankIndex + 1) % len(s.kills)
-			m.piRestoreEditor(s.yankBase)
+			m.restoreEditor(s.yankBase)
 		} else {
 			s.yankBase, s.yankIndex = before, 0
 		}
@@ -507,8 +507,8 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	backward := strings.HasSuffix(action, "Backward") || strings.HasSuffix(action, "Start")
 	switch {
 	case kill || strings.HasPrefix(action, "tui.editor.cursorWord"):
-		pos := piEditorOffset(before)
-		length := utf8.RuneCountInString(piLineAt(before.text, before.row))
+		pos := editorOffset(before)
+		length := utf8.RuneCountInString(lineAt(before.text, before.row))
 		boundary := backward && before.col == 0 || !backward && before.col == length
 		var target int
 		if kill && (killLine || boundary) {
@@ -519,18 +519,18 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 				target = min(utf8.RuneCountInString(before.text), pos+max(1, length-before.col))
 			}
 		} else {
-			target = piWordBoundary(before.text, pos, strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward"))
+			target = wordBoundary(before.text, pos, strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward"))
 		}
 		removed := m.moveOrDelete(before.text, pos, target, kill)
 		s.kill(removed, backward)
 	case action == "tui.editor.cursorLeft" || action == "tui.editor.cursorRight" || action == "tui.editor.deleteCharBackward" || action == "tui.editor.deleteCharForward":
-		pos := piEditorOffset(before)
-		target := piCharBoundary(before.text, pos, backward || action == "tui.editor.cursorLeft")
+		pos := editorOffset(before)
+		target := charBoundary(before.text, pos, backward || action == "tui.editor.cursorLeft")
 		if target != pos {
 			m.moveOrDelete(before.text, pos, target, strings.Contains(action, "delete"))
 		}
 	case action == "tui.editor.cursorUp" || action == "tui.editor.cursorDown":
-		cmd = m.piVerticalMove(action == "tui.editor.cursorDown", before)
+		cmd = m.verticalMove(action == "tui.editor.cursorDown", before)
 	case action == "" && plain:
 		m.Area.InsertString(key.Text)
 	default:
@@ -551,7 +551,7 @@ var editorKeys = map[string]tea.KeyPressMsg{
 
 type Editor struct {
 	Area           textarea.Model
-	state          piEditorState
+	state          editorState
 	revision       uint64
 	scrollBrowsing bool
 	wraps          []lineWrap
@@ -625,5 +625,5 @@ func (m *Editor) SetValue(v string) {
 	m.scrollBrowsing = false
 	m.Area.SetValue(v)
 	m.wraps = nil
-	m.state = piEditorState{kills: m.state.kills}
+	m.state = editorState{kills: m.state.kills}
 }

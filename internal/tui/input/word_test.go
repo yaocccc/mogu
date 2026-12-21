@@ -57,7 +57,7 @@ func TestNativeWordPunctuation(t *testing.T) {
 }
 
 func TestWordMultilineAndUnicodeSafety(t *testing.T) {
-	got := piWordBoundary("one\t two", 8, true)
+	got := wordBoundary("one\t two", 8, true)
 	require.Thatf(t, got == 5, "tab word boundary: %d", got)
 	e := editor()
 	e.SetValue("first\nsecond")
@@ -78,12 +78,12 @@ func TestWordMultilineAndUnicodeSafety(t *testing.T) {
 			boundaries[n] = true
 		}
 		for pos := 0; pos < n; {
-			next := piWordBoundary(text, pos, false)
+			next := wordBoundary(text, pos, false)
 			require.Thatf(t, next > pos && boundaries[next], "%q forward %d -> %d splits grapheme/no progress", text, pos, next)
 			pos = next
 		}
 		for pos := n; pos > 0; {
-			next := piWordBoundary(text, pos, true)
+			next := wordBoundary(text, pos, true)
 			require.Thatf(t, next < pos && boundaries[next], "%q backward %d -> %d splits grapheme/no progress", text, pos, next)
 			pos = next
 		}

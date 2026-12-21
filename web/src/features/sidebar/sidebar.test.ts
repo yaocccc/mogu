@@ -898,7 +898,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
     await env.reply(Methods.SessionsList, { total: 3, sessions: [second, unsupported] })
   }
   await prepareClear()
-  expect(ui.layers[0].props.message).toMatch(/3 archived sessions across all projects.*outside the current search.*Codex.*cannot be undone/)
+  expect(ui.layers[0].props.message).toMatch(/3 archived sessions across all projects.*outside the current search.*native histories and all spawned subthreads.*Unsupported sessions are skipped.*cannot be undone/)
   closeLayer() // Cancel
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
 

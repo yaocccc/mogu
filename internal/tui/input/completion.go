@@ -5,11 +5,11 @@ import "unicode/utf8"
 // ValueAndCursor takes one editor snapshot for both the draft and rune offset.
 func (m *Editor) ValueAndCursor() (string, int) {
 	s := m.snapshot()
-	return s.text, piEditorOffset(s)
+	return s.text, editorOffset(s)
 }
 
 // CursorOffset is a rune offset, independent of terminal cells and soft wraps.
-func (m *Editor) CursorOffset() int { return piEditorOffset(m.snapshot()) }
+func (m *Editor) CursorOffset() int { return editorOffset(m.snapshot()) }
 
 // CompleteRange replaces a rune range as one undoable edit and keeps the cursor
 // at cursor runes into the inserted text. It never interprets inserted key bytes.
@@ -23,7 +23,7 @@ func (m *Editor) CompleteRange(start, end int, text string, cursor int) {
 		m.revision++
 		m.state.pushUndo(before)
 	}
-	m.piRestoreEditor(piSnapshotAt(next, start+cursor))
+	m.restoreEditor(snapshotAt(next, start+cursor))
 	m.state.last = m.snapshot()
 	m.state.seen = true
 	m.state.breakGroup()

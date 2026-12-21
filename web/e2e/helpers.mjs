@@ -497,7 +497,7 @@ export async function startDaemon(name) {
   chmodSync(join(root, 'state'), 0o700)
   // A routed draft must select an advertised native model before starting.
   writeFileSync(join(root,'agent','models.json'), JSON.stringify({providers:{test:{models:[{id:'fixture-model'}, {id:'fixture-second'}]}}}), {mode:0o600})
-  const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--pi', join(source, 'tests/fake_rpc.py'), '--no-plan-usage'], {
+  const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
     cwd: join(root, 'proj'),
     // Its own token: MOGU_TOKEN (the first daemon's, for the tests) is not passed on.
     env: { ...withoutKeys(process.env, ['MOGU_TOKEN', 'MOGU_URL']), HOME: join(root, 'home'), MOGU_STATE_DIR: join(root, 'state'), PI_CODING_AGENT_DIR: join(root, 'agent'), MOGU_TEST_DIR: root },

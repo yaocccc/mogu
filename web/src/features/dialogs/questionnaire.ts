@@ -1,6 +1,6 @@
 /**
  * The ask-question questionnaire: an input dialog titled
- * "pi-goui:ask-question:v1" whose placeholder is {questions, review}. The
+ * "mogu:ask-question:v1" whose placeholder is {questions, review}. The
  * flow and the encoded reply follow internal/tui/questionnaire.go (ported
  * from pi-goui internal/extensions/hostui, MIT, Copyright (c) 2026
  * cavaldos): the reply value must be byte-for-byte what the TUI sends.
@@ -8,7 +8,7 @@
 
 import { obj, parseJSON, type Obj } from '@/lib/values'
 
-export const ASK_QUESTION_TITLE = 'pi-goui:ask-question:v1'
+export const ASK_QUESTION_TITLE = 'mogu:ask-question:v1'
 
 export interface Question {
   question: string

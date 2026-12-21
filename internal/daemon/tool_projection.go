@@ -46,10 +46,17 @@ func (h *handle) refreshToolProjection() bool {
 }
 
 func (h *handle) itemDriver() string {
-	if kind := h.coldMember.Key.Kind; kind != "" {
-		return kind
+	// A draft can have a writer before publication of its native member.
+	// A selected route is only a future destination, never the item's owner.
+	kind := h.coldMember.Key.Kind
+	if w := h.routes.writer; w != nil {
+		active := w.Source().Key.Kind
+		if kind != "" && kind != active {
+			return ""
+		}
+		return active
 	}
-	return "pi" // native file-backed session
+	return kind
 }
 
 func (h *handle) toolScope() toolview.Scope {

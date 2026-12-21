@@ -18,7 +18,10 @@ import (
 
 func projectionHandle(t testing.TB, s *Server) *handle {
 	t.Helper()
-	d := drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"})
+	d := &executionFake{
+		Fake:   drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"}),
+		policy: driver.ExecutionPolicy{UnkeyedTurns: true},
+	}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s.backends = reg

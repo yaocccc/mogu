@@ -165,6 +165,52 @@ func TestIndexReadOffTheActor(t *testing.T) {
 		f.returned()
 		require.That(t, fmt.Sprint(f.handled) == "[request 1 used read 1]", "the second request did not read for itself", f.handled)
 	})
+	// A repeat can consume its result and immediately start another read.
+	// Cleanup of the first repeat must not release a request behind the second.
+	t.Run("nested read on repeat", func(t *testing.T) {
+		f := newReadFixture(t)
+		call := sessionCall{Frame: proto.Frame{ID: 1}, gone: f.gone}
+		var first, second func()
+		var order []int
+		second = func() {
+			if n, ok := offActor(f.h, f.p, call, second, func(context.Context) int { return 2 }); ok {
+				order = append(order, n)
+			}
+		}
+		first = func() {
+			if n, ok := offActor(f.h, f.p, call, first, func(context.Context) int { return 1 }); ok {
+				order = append(order, n)
+				second()
+			}
+		}
+		f.exitFixture.request(1, 1, f.gone, first)
+		f.exitFixture.request(2, 1, f.gone, func() { order = append(order, 3) })
+		f.returned()
+		require.That(t, fmt.Sprint(order) == "[1]", "repeat lost the nested read", order)
+		f.returned()
+		require.That(t, fmt.Sprint(order) == "[1 2 3]", "nested read reused the prior result or lost ordering", order)
+	})
+	t.Run("read returns during graceful exit", func(t *testing.T) {
+		f := newReadFixture(t)
+		f.request(1)
+		f.reading()
+		f.exitFixture.request(2, 1, f.gone, func() { f.handled = append(f.handled, "second") })
+		f.release()
+		result := f.callback()
+		f.h.releaseClosedRoute(func(err error) {
+			require.NoError(t, err)
+			f.handled = append(f.handled, "closed")
+		})
+		f.event(result)
+		require.That(t, len(f.handled) == 0, "read bypassed graceful exit", f.handled)
+		f.exited()
+		for len(f.handled) < 3 {
+			f.event(f.callback()) // EOF can precede the new read's completion.
+		}
+		require.That(t, f.handled[0] == "closed" && f.handled[2] == "second" &&
+			f.handled[1] == fmt.Sprintf("request 1 used read %d", f.reads.Load()) && f.reads.Load() > 1,
+			"exit replayed an old read or released requests out of order", f.handled)
+	})
 	// The cases above count events by hand. The loop must count the same way,
 	// or every result would be read again on the actor.
 	t.Run("running actor", func(t *testing.T) {

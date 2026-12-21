@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -25,9 +26,21 @@ func validTrustPath(path string) bool {
 		!strings.ContainsFunc(path, unicode.IsControl)
 }
 
+// Directory trust is a separate opt-in, not implied by approval support.
+// Pass the registered driver so a wrapper cannot inherit it by embedding.
+type directoryTrustDriver interface {
+	SupportsDirectoryTrust(owner driver.Driver) bool
+}
+
+func (s *Server) supportsDirectoryTrust(instanceID string) bool {
+	i, _ := s.backends.Lookup(instanceID)
+	d, ok := i.Driver.(directoryTrustDriver)
+	return ok && d.SupportsDirectoryTrust(i.Driver)
+}
+
 // Capture before opening the native process, then recheck on attachment.
-func (s *Server) bindTrustDirectory(kind, path string) trustDirectory {
-	if kind != "codex" || s.cfg.StateDir == "" {
+func (s *Server) bindTrustDirectory(instanceID, path string) trustDirectory {
+	if s.cfg.StateDir == "" || !s.supportsDirectoryTrust(instanceID) {
 		return trustDirectory{}
 	}
 	return bindTrustDirectory(path)

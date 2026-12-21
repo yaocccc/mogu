@@ -65,14 +65,14 @@ export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CA
 export XDG_RUNTIME_DIR="$MOGU_E2E/run" XDG_STATE_HOME="$HOME/.local/state"
 mogu_daemon_start() {
 	[[ -z ${_mogu_daemon_pid:-} && ! -e $MOGU_STATE_DIR/daemon.json ]] || return 1
-	# Never forward arbitrary daemon flags (or `--` Pi arguments).
+	# Never forward arbitrary flags. PI_BIN is a default, not a request to enable a backend.
 	[[ $# == 0 || ( $# == 1 && $1 == --no-plan-usage ) ]] || return 1
 	python3 "$MOGU_SRC/tests/e2e-stop.py" --check || return 1
 	if [[ ! -e $MOGU_E2E/mogud ]]; then
 		cp "$MOGU_SRC/bin/mogud" "$MOGU_E2E/mogud" || return 1
 	fi
 	(cd "$MOGU_E2E/proj" && exec "$MOGU_E2E/mogud" --state-dir "$MOGU_STATE_DIR" --listen 127.0.0.1:0 \
-		--no-plan-usage --pi "$PI_BIN") >"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &
+		--no-plan-usage) >"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &
 	_mogu_daemon_pid=$!
 	for _ in {1..50}; do
 		[[ -s $MOGU_STATE_DIR/daemon.json ]] && return 0

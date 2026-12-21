@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 // An idle proof pins the selected file version and checks for a live
@@ -35,7 +36,7 @@ func (d *Driver) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.Id
 		return nil, driver.ErrHistory
 	}
 	h, err := header(bufio.NewReader(f))
-	if err != nil || !session.SingleLink(st) || !d.matches(k, rel, h.ID, st) {
+	if err != nil || !shared.SingleLink(st) || !d.matches(k, rel, h.ID, st) {
 		f.Close()
 		return nil, driver.ErrHistory
 	}
@@ -61,7 +62,7 @@ func (p *idleProof) Check() error {
 		return driver.ErrHistory
 	}
 	st, err := os.Lstat(p.path)
-	if err != nil || !session.SingleLink(st) || !session.SameFileVersion(p.selected, st) {
+	if err != nil || !shared.SingleLink(st) || !shared.SameFileVersion(p.selected, st) {
 		return driver.ErrHistory
 	}
 	return nil

@@ -57,10 +57,10 @@ func TestActiveCardBackend(t *testing.T) {
 	m, _ := wideFixture(t)
 	a, b := m.addTab("/work"), m.addTab("/work")
 	a.session, b.session = "a", "b"
-	a.snapshot.Meta.Source = "pi"
+	a.snapshot.Meta.Source = "studio"
 	b.footer.modelsFor = b.session
 	b.footer.models.Routes = []proto.ModelRoute{
-		{RouteID: "A", BackendID: "pi"}, {RouteID: "B", BackendID: "codex"},
+		{RouteID: "A", BackendID: "studio", BackendName: "Studio"}, {RouteID: "B", BackendID: "remote", BackendName: "Remote Lab"},
 	}
 	b.snapshot.Meta.Source = "mixed"
 	b.snapshot.Meta.ActiveRoute, b.snapshot.Meta.SelectedRoute = "A", "B"
@@ -69,7 +69,10 @@ func TestActiveCardBackend(t *testing.T) {
 	require.That(t, rows[0].Backend == "" && rows[1].Backend == "", "catalog and next selection should not count as another active backend")
 	b.snapshot.Meta.ActiveRoute = "B"
 	rows = cards()
-	require.That(t, rows[0].Backend == "Pi" && rows[1].Backend == "Codex", "missing backend labels")
+	require.That(t, rows[0].Backend == "studio" && rows[1].Backend == "Remote Lab", "expected source fallback and advertised name", rows)
+	b.footer.models.Routes[1].BackendName = "studio"
+	rows = cards()
+	require.That(t, rows[0].Backend == "studio" && rows[1].Backend == "studio", "display names must not decide whether to show backends", rows)
 	b.snapshot.Meta = proto.SessionMeta{}
 	rows = cards()
 	require.That(t, rows[0].Backend == "" && rows[1].Backend == "", "unknown backend should not trigger labels")

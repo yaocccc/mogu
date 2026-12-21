@@ -49,7 +49,7 @@ func BenchmarkMultiBackendColdOpenPi(b *testing.B) {
 	b.StopTimer()
 	for range b.N {
 		func() {
-			s, err := daemon.New(daemon.Config{Token: "secret", Cwd: root, StateDir: state, AgentDir: agent, Pi: "/bin/false", NoPlanUsage: true})
+			s, err := daemon.New(daemon.Config{Token: "secret", Cwd: root, StateDir: state, BackendConfigs: daemon.FixturePiBackend(agent, "/bin/false"), NoPlanUsage: true})
 			require.NoError(b, err)
 			defer s.Close()
 			l, err := net.Listen("unix", socket)

@@ -36,7 +36,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
 	require.NoError(t, err)
-	s, err := New(Config{Token: "test", Cwd: root, AgentDir: agent, Pi: bin})
+	s, err := New(Config{Token: "test", Cwd: root, BackendConfigs: FixturePiBackend(agent, bin)})
 	require.NoError(t, err)
 	t.Cleanup(func() { s.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -58,7 +58,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 			h.ops.Wait()
 		}
 	})
-	i, _, ok := s.primaryPiInstance()
+	i, _, ok := s.primaryFileInstance()
 	require.That(t, ok, "missing primary Pi")
 	w, err := h.routes.controller.Open(ctx, s.backends, i.ID, driver.OpenRequest{Epoch: 1, CWD: root, CreatePath: rel})
 	h.routes.writer, h.routes.writerInstance = w, i.ID
@@ -104,8 +104,9 @@ func (f *exitFixture) callback() func() {
 // The event stream's EOF may reach the mailbox before the release result.
 func (f *exitFixture) exited() {
 	f.t.Helper()
-	require.That(f.t, f.h.routes.releasing != nil, "no pending release")
-	for f.h.routes.releasing != nil {
+	r := &f.h.routes
+	require.That(f.t, r.releasing(r.writer) && r.ownsClose(r.close), "no pending release")
+	for r.close.phase == closeReleasing {
 		f.event(f.callback())
 	}
 }
@@ -152,7 +153,7 @@ func TestStopReleasesPiOffTheActor(t *testing.T) {
 	var results []error
 	h.releaseClosedRoute(func(err error) { results = append(results, err) })
 	require.That(t, len(results) == 0 && h.phase == proto.PhaseStopping && h.snapshot.Meta.Phase == proto.PhaseStopping &&
-		h.routes.writer == w && h.routes.closing == w && h.routes.releasing == w && h.piExiting.Load(),
+		h.routes.writer == w && h.routes.closing() && h.routes.releasing(w) && h.gracefulExit.Load(),
 		"stop did not leave the exit pending", h.phase, len(results))
 	_, err := h.nativeOwner(f.p, false)
 	require.That(t, err != nil && wireErr(err).Reason == "binding_closing" && h.routes.writer == w, "writer not fenced", err)
@@ -167,7 +168,7 @@ func TestStopReleasesPiOffTheActor(t *testing.T) {
 	got := f.replies()
 	second, replied := got[2]
 	require.That(t, slices.Equal(results, []error{nil}) && replied && second == nil && len(got) == 1 &&
-		h.phase == proto.PhaseCold && h.routes.writer == nil && h.routes.closing == nil && !h.piExiting.Load(),
+		h.phase == proto.PhaseCold && h.routes.writer == nil && !h.routes.closing() && !h.gracefulExit.Load(),
 		"exit not settled", h.phase, results, got)
 }
 
@@ -184,14 +185,14 @@ func TestFailureDuringPiExit(t *testing.T) {
 		for !h.routes.paused {
 			f.event(f.callback())
 		}
-		require.That(t, h.routes.releasing == nil && h.phase == proto.PhaseLive, "missed the transport failure", h.phase)
+		require.That(t, !h.routes.closing() && h.phase == proto.PhaseLive, "missed the transport failure", h.phase)
 		var results []error
 		h.releaseClosingRoute(force, func(err error) { results = append(results, err) })
-		require.That(t, len(results) == 0 && h.routes.releasing == h.routes.writer && (force || h.phase == proto.PhaseStopping),
+		require.That(t, len(results) == 0 && h.routes.releasing(h.routes.writer) && (force || h.phase == proto.PhaseStopping),
 			"failure did not wait for the exit", force, h.phase)
 		f.exited()
 		require.That(t, len(results) == 1 && results[0] != nil && h.phase == proto.PhaseFailed && h.failure == "writer exited" &&
-			h.routes.writer == nil && h.routes.closing == nil && h.routes.cleanupFenced && !h.piExiting.Load(),
+			h.routes.writer == nil && !h.routes.closing() && h.routes.cleanupFenced && !h.gracefulExit.Load(),
 			"failure lost during the exit", force, results, h.phase, h.failure)
 		if force {
 			require.That(t, wireErr(results[0]).Reason == "cleanup_pending", results)
@@ -211,6 +212,40 @@ func TestKnownWriterCleanupIsolation(t *testing.T) {
 	require.That(t, !s.blockedRouteWriter("other", key), "unrelated namespace blocked")
 }
 
+// A positive native answer cannot override new actor work or authorize a
+// different attempt on the same binding.
+func TestPiCloseRechecksIdle(t *testing.T) {
+	for _, change := range []string{"busy", "queued", "retry"} {
+		t.Run(change, func(t *testing.T) {
+			f := newExitFixture(t)
+			h, r := f.h, &f.h.routes
+			w := r.writer
+			h.confirmRouteClose(f.p, proto.Frame{ID: 1})
+			late := f.callback()
+			switch change {
+			case "busy":
+				h.inflight++
+			case "queued":
+				r.queue = []*routeInput{{}}
+			case "retry":
+				require.That(t, r.finishClose(r.close), "missing first probe")
+				_, ok := r.beginCloseProbe()
+				require.That(t, ok, "retry not admitted")
+			}
+			pending := r.close
+			f.event(late)
+			got := f.replies()
+			require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && r.writer == w && !r.releasing(w),
+				"stale idle proof started release", got)
+			if change == "retry" {
+				require.That(t, r.ownsProbe(pending), "old idle answer cleared the retry")
+			} else {
+				require.That(t, !r.closing(), "busy probe retained the admission fence")
+			}
+		})
+	}
+}
+
 // An identity failure owns release even if an earlier idle query succeeded.
 func TestPiIdentityFailureDuringClose(t *testing.T) {
 	f := newExitFixture(t)
@@ -222,15 +257,41 @@ func TestPiIdentityFailureDuringClose(t *testing.T) {
 		called++
 		require.That(t, h.phase == proto.PhaseFailed && h.routes.writer == nil, "early identity callback")
 	})
-	require.That(t, called == 0 && h.phase == proto.PhaseStopping && h.routes.releasing == w && h.routes.cleanupFenced,
+	require.That(t, called == 0 && h.phase == proto.PhaseStopping && h.routes.releasing(w) && h.routes.cleanupFenced,
 		"identity failure did not wait for release")
 	f.event(probe)
 	got := f.replies()
-	require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && h.routes.releasing == w && called == 0,
+	require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && h.routes.releasing(w) && called == 0,
 		"idle proof survived identity loss", got)
+	// An abort checks active close, not the independent cleanup fence.
+	h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 2, Method: proto.MethodSessionAbort, Params: marshal(proto.SessionRef{Session: h.id})}))
+	got = f.replies()
+	require.That(t, !h.routes.stopping && got[2] != nil && got[2].Reason == "binding_closing",
+		"late idle result admitted an abort during identity release", got, h.routes.stopping)
 	f.exited()
-	require.That(t, called == 1 && h.failure == "unexpected Pi session identity" && h.routes.paused && !h.retired,
+	require.That(t, called == 1 && h.failure == "unexpected native session identity" && h.routes.paused && !h.retired,
 		"identity failure lost", called, h.phase, h.failure)
+}
+
+// Hold the rename's failed preflight at the mailbox while EOF takes over.
+func TestPiLateRenameDuringRelease(t *testing.T) {
+	f := newExitFixture(t)
+	h, r := f.h, &f.h.routes
+	probe, ok := r.beginCloseProbe()
+	require.That(t, ok, "rename probe not admitted")
+	r.nativeMutationPending = true
+	r.transition.Store(true)
+	var result error
+	h.renameOwnedFile(f.p.ctx, probe, "late", func(context.Context) error {
+		return driver.ErrBusy
+	}, func(err error) { result = err })
+	require.That(t, result == nil && r.ownsProbe(probe) && r.aliased.Load(), "rename not pending", result)
+	late := f.callback()
+	h.releaseRouteWriter(false, true, nil)
+	f.event(late)
+	require.That(t, result != nil && wireErr(result).Code == proto.CodeBusy && !r.aliased.Load(), "rename failure lost", result)
+	require.That(t, r.releasing(probe.writer) && r.cleanupFenced, "late rename cleared EOF release")
+	f.exited()
 }
 
 // Requests behind a graceful exit keep their order and are each answered:

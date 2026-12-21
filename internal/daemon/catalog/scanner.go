@@ -43,12 +43,19 @@ type rootedProbe struct {
 	expected string
 }
 
+// A failed root check is never targeted evidence about a member, even
+// when the driver uses the same error for both kinds of failure.
+var errProbeRoot = errors.New("discovery root not authenticated")
+
 func (p rootedProbe) check(ctx context.Context) error {
 	id, err := p.root.DiscoveryFingerprint(ctx)
-	if err == nil && (id == "" || id != p.expected) {
-		return driver.ErrHistory
+	if err != nil {
+		return errors.Join(errProbeRoot, err)
 	}
-	return err
+	if id == "" || id != p.expected {
+		return errors.Join(errProbeRoot, driver.ErrHistory)
+	}
+	return nil
 }
 
 func (p rootedProbe) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
@@ -58,7 +65,7 @@ func (p rootedProbe) ProbeMetadata(ctx context.Context, k driver.NativeKey) erro
 	err := p.meta.ProbeMetadata(ctx, k)
 	// A successful probe can certify a replacement at an old locator.
 	// Guard positive as well as negative evidence against a remount.
-	if err == nil || errors.Is(err, driver.ErrNotFound) {
+	if err == nil || errors.Is(err, driver.ErrNotFound) || errors.Is(err, driver.ErrHistory) {
 		if e := p.check(ctx); e != nil {
 			return e
 		}

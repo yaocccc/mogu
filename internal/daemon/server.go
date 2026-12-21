@@ -1,4 +1,4 @@
-// Package daemon owns the Pi processes, projected sessions and WS transport.
+// Package daemon owns backend processes, projected sessions and WS transport.
 package daemon
 
 import (
@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
@@ -35,19 +36,20 @@ import (
 const Version = version.Version
 
 type Config struct {
-	notificationTransport    http.RoundTripper // nil uses the plugin host default
-	Token, AgentDir, Cwd, Pi string
-	PiArgs                   []string
+	notificationTransport http.RoundTripper // nil uses the plugin host default
+	Token, Cwd            string
 	// An explicit registry or instance list is never augmented.
-	Backends             *driver.Registry
-	BackendConfigs       []BackendConfig
-	AutoBackends         bool // detect Codex alongside Pi when BackendConfigs is nil
-	DefaultBackend       string
-	HandoffBytes         int // explicit byte cap, zero selects the adaptive default
-	autoHandoff          bool
-	PiFlag, AgentDirFlag bool // explicit CLI flags take precedence over instance configuration
-	IdleTimeout          time.Duration
-	// ColdGrace is how long a handle without a Pi instance and without
+	Backends         *driver.Registry
+	BackendConfigs   []BackendConfig
+	BackendOverrides map[string]BackendOverride // explicit CLI options by enabled instance ID
+	AutoBackends     bool                       // detect optional adapters when BackendConfigs is nil
+	DefaultBackend   string
+	fileRoot         string   // first native file store, independent of the default route
+	backendRoots     []string // additional private stores: defaults, overrides, resolved aliases
+	HandoffBytes     int      // explicit byte cap, zero selects the adaptive default
+	autoHandoff      bool
+	IdleTimeout      time.Duration
+	// ColdGrace is how long a handle without a backend instance and without
 	// subscribers survives (zero means DefaultColdGrace). It covers the gap
 	// between session.open and session.subscribe and a brief reconnect.
 	ColdGrace time.Duration
@@ -159,12 +161,12 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
-			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
+			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
 		fileSlots: make(chan struct{}, 4), rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
-	s.index, err = catalog.Open(cfg.StateDir)
+	s.index, err = catalog.Open(cfg.StateDir, backend.IndexFormat())
 	if err != nil {
 		cancel()
 		return nil, err
@@ -380,7 +382,7 @@ func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 	s.mu.Unlock()
 	defer s.detach(p)
 	// Only the writer touches Write. Keep reading even while a request (e.g.
-	// compact) awaits a dialog response or another Pi command from this client.
+	// compact) awaits a dialog response or another command from this client.
 	q := make(chan proto.Frame, 32)
 	var loops sync.WaitGroup
 	loops.Go(p.writeLoop)
@@ -561,7 +563,7 @@ func (s *Server) changed() {
 	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
 
-// running reports whether a phase has a Pi instance. Only such handles are
+// running reports whether a phase has a writer. Only such handles are
 // daemon state shared by all clients; the rest are private read-only views.
 func running(p proto.Phase) bool {
 	return p == proto.PhaseStarting || p == proto.PhaseLive || p == proto.PhaseStopping
@@ -743,7 +745,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		var v proto.DashboardSubscribeParams
 		_ = json.Unmarshal(f.Params, &v)
 		if !v.Passive && len(s.dashboard.sources) == 0 {
-			err = logicalUnavailable("no_pi_history")
+			err = logicalUnavailable("no_history_store")
 			break
 		}
 		s.dashboard.subscribe(p, f.ID, !v.Passive)
@@ -884,7 +886,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		case routed, call.Method == proto.MethodSessionCompact, call.Method == proto.MethodSessionCommands, call.Method == proto.MethodSessionDequeue:
 			h.routeRequest(p, call)
 		case call.Method == proto.MethodSessionWorkerTranscript:
-			// Recording polls must not touch the idle clock or start Pi.
+			// Recording polls must not touch the idle clock or start a writer.
 			h.subsessionTranscript(p, call.ID, call.Params)
 		default:
 			if err := s.handleAccess(p, h, call.Method); err != nil {

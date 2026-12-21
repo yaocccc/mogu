@@ -19,8 +19,8 @@ type nativeWithdrawal struct {
 }
 
 func (h *handle) beginWithdrawal() *nativeWithdrawal {
-	d := &nativeWithdrawal{queued: maps.Clone(h.routes.piQueued)}
-	h.routes.withdrawal = d
+	d := &nativeWithdrawal{queued: maps.Clone(h.routes.nativeQueued)}
+	h.routes.control = routeControl{phase: controlWithdrawal, withdrawal: d}
 	h.publish()
 	return d
 }
@@ -30,7 +30,7 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 	if !h.ownerCapabilities().Dequeue || h.hidden {
 		return logicalUnavailable("read_only")
 	}
-	if r.awaitingReceipt() || r.stopping || r.compact != nil || r.openingCommands {
+	if r.awaitingReceipt() || r.stopping || r.control.opensWriter() {
 		return driver.ErrBusy
 	}
 	m, err := h.nativeOwner(p, false)
@@ -49,7 +49,7 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		q, err := w.Dequeue(ctx)
 		if !h.post(func() {
-			if w != r.writer || epoch != r.epoch || r.bindingClosing() {
+			if w != r.writer || epoch != r.epoch || r.writeFenced() {
 				err = driver.ErrDeliveryUnknown
 			}
 			h.finishWithdrawal(p, id, d, q, err)
@@ -66,11 +66,11 @@ func withdrawalUnknown() error {
 
 func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q driver.QueueSnapshot, err error) {
 	r := &h.routes
-	if r.withdrawal != d {
+	if r.control.phase != controlWithdrawal || r.control.withdrawal != d {
 		p.reply(id, nil, withdrawalUnknown())
 		return
 	}
-	r.withdrawal = nil
+	r.control = routeControl{}
 	out := proto.DequeueResult{Steering: q.Steering, FollowUp: q.FollowUp}
 	ops := r.turns[""]
 	switch {
@@ -94,13 +94,13 @@ func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q dri
 		// and not returned has left the native queues, even if its turn
 		// is still running. A later clear cannot speak for those inputs.
 		for id := range d.queued {
-			delete(r.piQueued, id)
+			delete(r.nativeQueued, id)
 		}
 		if taken, remaining := dequeuedOps(ops, d.queued, out); len(taken) > 0 {
 			h.settleRouteOps("", "dequeued", taken, remaining)
 		}
 	}
-	if pending := r.settle; pending != nil && pending.stopQueue != nil && len(r.piQueued) == 0 {
+	if pending := r.settle; pending != nil && pending.stopQueue != nil && len(r.nativeQueued) == 0 {
 		// The clear resolves queue ownership, not the interrupted run.
 		// Require fresh writer idle evidence even if queue_update is late.
 		h.probeRouteSettlement()

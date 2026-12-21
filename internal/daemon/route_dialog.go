@@ -16,6 +16,15 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+type dialogPhase uint8
+
+const (
+	dialogPromptable   dialogPhase = iota
+	dialogWaitingTrust             // hidden, but still subject to withdrawal and timeout
+	dialogClaimed                  // includes uncertain delivery until exact withdrawal or writer loss
+	dialogManualRetry              // definitely unwritten; a fresh token requires an explicit answer
+)
+
 // Only the actor mutates occurrences. The random public id is never used as a
 // native request id; it also separates reconnect/reopen and retry generations.
 type routeDialog struct {
@@ -23,8 +32,9 @@ type routeDialog struct {
 	key              driver.Answer // immutable identity only
 	view             proto.Dialog
 	approval, reason string
-	claimed, waiting bool
-	manualOnly       bool // definitely unwritten: a human must explicitly retry
+	question         string
+	internal         bool
+	phase            dialogPhase
 	notified         bool // approval notification already sent for this occurrence
 }
 
@@ -80,13 +90,16 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 		h.declineRouteDialog(w, key)
 		return
 	}
-	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, view: proto.Dialog{
+	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, internal: d.Internal, question: d.Question, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
 		Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
 		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(), Raw: slices.Clone(d.Display),
 	}}
 	maputil.Put(&h.routes.dialogs, r.view.ID, r)
-	if ev.Kind == driver.ApprovalRequested && ev.Source.Key.Kind == "codex" && d.CanApproveOnce && (d.Method == "confirm" || d.Method == "select") {
+	// TrustAll can apply without a pinned path, so check the active writer's
+	// opt-in here too. A question or internal form is never a grant.
+	if ev.Kind == driver.ApprovalRequested && d.CanApproveOnce && !d.Form && !d.Internal &&
+		(d.Method == "confirm" || d.Method == "select") && h.s.supportsDirectoryTrust(h.routes.writerInstance) {
 		dir := h.routes.trustDir
 		if dir.current() {
 			r.view.TrustDirectory = dir.path
@@ -96,7 +109,7 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 			return
 		}
 		if h.routes.trustPending > 0 && r.view.TrustDirectory != "" {
-			r.waiting = true // withdrawn/expired requests remain cancellable
+			r.phase = dialogWaitingTrust
 			return
 		}
 	}
@@ -112,7 +125,9 @@ func (h *handle) approveRouteDialog(r *routeDialog) {
 func (h *handle) promptRouteDialog(r *routeDialog) {
 	h.showRouteDialog(r)
 	r.notified = true
-	h.notifyDialog(&r.view, r.approval, r.reason)
+	if !r.internal {
+		h.notifyDialog(&r.view, r.approval, r.reason, r.question)
+	}
 }
 
 // A native resolution may precede the responder callback. Only a successful
@@ -150,25 +165,24 @@ func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
 }
 
 func (h *handle) recheckTrust(path string) {
-	if path == "" || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing == h.routes.writer || len(h.routes.dialogs) == 0 {
+	if path == "" || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing(h.routes.writer) || len(h.routes.dialogs) == 0 {
 		return
 	}
 	h.expireRouteDialogs(time.Now())
 	trusted := h.routes.trustDir.trusted(h.s.cfg.StateDir)
 	hidden := false
 	for _, r := range h.routes.dialogs {
-		if r.view.TrustDirectory != path || r.manualOnly || r.claimed || r.writer != h.routes.writer {
+		if r.view.TrustDirectory != path || (r.phase != dialogPromptable && r.phase != dialogWaitingTrust) || r.writer != h.routes.writer {
 			continue
 		}
 		if trusted {
-			if !r.waiting {
+			if r.phase == dialogPromptable {
 				h.hideRouteDialog(r.view.ID)
 				hidden = true
 			}
-			r.waiting = false
 			h.approveRouteDialog(r)
-		} else if r.waiting && h.routes.trustPending == 0 {
-			r.waiting = false
+		} else if r.phase == dialogWaitingTrust && h.routes.trustPending == 0 {
+			r.phase = dialogPromptable
 			h.promptRouteDialog(r)
 		}
 	}
@@ -215,7 +229,7 @@ func (r *routeDialog) expired(now time.Time) bool {
 }
 func (h *handle) expireRouteDialogs(now time.Time) {
 	for id, r := range h.routes.dialogs {
-		if !r.claimed && r.expired(now) {
+		if r.phase != dialogClaimed && r.expired(now) {
 			h.removeRouteDialog(id)
 			h.publish()
 			h.declineRouteDialog(r.writer, r.key)
@@ -250,7 +264,7 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 		reply(logicalUnavailable("stale_binding"))
 		return
 	}
-	if r.claimed || r.waiting || r.expired(time.Now()) {
+	if (r.phase != dialogPromptable && r.phase != dialogManualRetry) || r.expired(time.Now()) {
 		h.expireRouteDialogs(time.Now())
 		reply(problem(proto.CodeNotFound, "dialog no longer pending"))
 		return
@@ -281,7 +295,7 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 // Both manual and trusted replies pass through the identical native gate.
 // A nil reply marks an automatic answer with no client RPC to complete.
 func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(error)) {
-	r.claimed = true
+	r.phase = dialogClaimed
 	id := r.view.ID
 	automatic := reply == nil
 	grant := !automatic && a.ApproveOnce
@@ -292,7 +306,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 	}
 	h.invokeRouteAnswer(r.writer, a, func(err error) {
 		if grant {
-			if h.routes.writer != r.writer || h.routes.releasing == r.writer || h.routes.trustDir.path != r.view.TrustDirectory {
+			if h.routes.writer != r.writer || h.routes.releasing(r.writer) || h.routes.trustDir.path != r.view.TrustDirectory {
 				reply(logicalUnavailable("stale_binding"))
 				return
 			}
@@ -319,14 +333,13 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 		}
 		switch {
 		case pending && notWritten && !expired:
-			r.claimed = false
-			r.manualOnly = true
+			r.phase = dialogManualRetry
 			r.view.ID = rand.Text()
 			h.routes.dialogs[r.view.ID] = r
 			h.showRouteDialog(r)
-			if automatic && !r.notified {
+			if automatic && !r.notified && !r.internal {
 				r.notified = true
-				h.notifyDialog(&r.view, r.approval, r.reason)
+				h.notifyDialog(&r.view, r.approval, r.reason, r.question)
 			}
 			reply(logicalUnavailable("answer_not_written"))
 		case err == nil:

@@ -49,11 +49,11 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.ReadOnly, meta.Availability, meta.Phase, meta.Error = false, "", proto.PhaseFailed, "pi exited 7"
 	})
-	if s := ansi.Strip(m.workingLine(tb)); s != "Pi 已退出：pi exited 7 · 发送消息以重试" {
+	if s := ansi.Strip(m.workingLine(tb)); s != "后端已退出：pi exited 7 · 发送消息以重试" {
 		t.Fatalf("zh failed %q", s)
 	}
 	m.setLanguage(i18n.English)
-	if s := ansi.Strip(m.workingLine(tb)); s != "Pi exited: pi exited 7 · send a message to retry" {
+	if s := ansi.Strip(m.workingLine(tb)); s != "Backend exited: pi exited 7 · send a message to retry" {
 		t.Fatalf("en failed %q", s)
 	}
 	// Disconnected: the reconnect line.

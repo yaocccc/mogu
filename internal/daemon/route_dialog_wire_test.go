@@ -85,16 +85,17 @@ func (f *dialogBackend) takeAnswer(t *testing.T, details ...any) driver.Answer {
 	return driver.Answer{}
 }
 
-func newDialogBackendKind(id, kind string) *dialogBackend {
+func newDialogBackend(id, kind string) *dialogBackend {
 	return &dialogBackend{drivertest.New(drivertest.Config{Kind: kind, Namespace: id, PublicHistory: []string{"task", "result"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
 }
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()
 	return fixture{}.serve(t, routeWireConfig(t, cwd, instances...))
 }
+
 func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	cwd := t.TempDir()
-	fb := newDialogBackendKind("test", "fake")
+	fb := newDialogBackend("test", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})
 	a, b, reader := f.connect(t), f.connect(t), f.connect(t)
 	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
@@ -291,7 +292,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 // Only an explicit target subscription may answer a pre-ACK approval.
 func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	cwd := t.TempDir()
-	src, dst := newDialogBackendKind("a", "fake"), newDialogBackendKind("b", "fake")
+	src, dst := newDialogBackend("a", "fake"), newDialogBackend("b", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: dst})
 	sender, answerer := f.connect(t), f.connect(t)
 	preview := callResult[proto.ModelsPreviewResult](sender, "models.preview", map[string]string{"cwd": cwd})

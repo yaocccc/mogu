@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 )
 
 func (d *Driver) SpeedPreference() driver.SpeedPreference { return d.speeds }

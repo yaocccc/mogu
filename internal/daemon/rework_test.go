@@ -23,7 +23,7 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 	t.Helper()
 	f := setup(t, idle) // isolated environment, replaced server below
 	f.s.Close()
-	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: pi, IdleTimeout: idle})
+	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, BackendConfigs: daemon.FixturePiBackend(f.agent, pi), IdleTimeout: idle})
 }
 func setupProxy(t *testing.T, idle time.Duration) fixture {
 	t.Helper()

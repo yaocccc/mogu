@@ -14,7 +14,7 @@ import (
 
 func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 	s := workerUsageServer(t)
-	d := &dashboardFeed{s: s}
+	d := &dashboardFeed{s: s, sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "store.ledger")}}
 	now := time.Now()
 	scans := 0
 	t.Cleanup(SetDashboard(func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
@@ -23,7 +23,7 @@ func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 			require.NoError(t, s.plugins.manager.Reload(nil))
 		}
 		// A scan uses one immutable projection, even after a reload.
-		rows := cache.ToolActivity("worker", "call", []byte(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":3}}]}`))
+		rows := cache.ToolActivity("pi").Read("worker", "call", []byte(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":3}}]}`))
 		w := session.NewActivityWindow(now)
 		w.Stats = &session.DashboardStats{}
 		for _, row := range rows {
@@ -39,6 +39,12 @@ func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 	d.scan(t.Context(), now)
 	require.That(t, scans == 2 && d.fresh && d.window.Stats.TodayTurns == 0 && d.due(now) > 0)
 }
+
+// The second store can decode the same fixture but opts into a different
+// tool namespace. Its unchanged receipts must survive the first's reload.
+type otherToolStore struct{ session.ActivitySource }
+
+func (otherToolStore) ToolActivityKind() string { return "codex" }
 
 func TestDashboardToolViewReload(t *testing.T) {
 	state, root := t.TempDir(), t.TempDir()
@@ -65,7 +71,10 @@ func TestDashboardToolViewReload(t *testing.T) {
 		s := &Server{ctx: ctx, cfg: Config{StateDir: state}}
 		s.initPlugins()
 		s.dashboard = &dashboardFeed{s: s, wake: make(chan struct{}, 1), path: filepath.Join(state, "activity.json"),
-			sources: []session.DashboardSource{{AgentDir: root, Ledger: "store.ledger"}}}
+			sources: []session.DashboardSource{
+				dashboardTestSource(root, "store.ledger"),
+				{Reader: otherToolStore{dashboardTestSource(root, "").Reader}, Ledger: "other.ledger"},
+			}}
 		s.wg.Go(s.watchPluginCards)
 		t.Cleanup(func() {
 			cancel()
@@ -92,10 +101,18 @@ func TestDashboardToolViewReload(t *testing.T) {
 	write("Run", ".missing")
 	d := start()
 	before := scan(d, 0)
+	otherReceipts := func() string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(state, "other.ledger", "sources-v5.json"))
+		require.NoError(t, err)
+		return string(raw)
+	}
+	stable := otherReceipts()
 	write("Run", ".stats")
 	require.NoError(t, d.s.plugins.manager.ReloadOne("run"))
 	after := scan(d, 3)
 	require.That(t, after != before, "usage change did not update receipts")
+	require.That(t, stable == otherReceipts(), "unrelated store receipts changed")
 	write("Updated", ".stats")
 	require.NoError(t, d.s.plugins.manager.ReloadOne("run"))
 	require.That(t, d.due(now) > 0, "presentation-only reload scheduled a scan")

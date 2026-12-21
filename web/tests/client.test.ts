@@ -78,7 +78,7 @@ describe('MoguClient', () => {
     })
     try {
       void new MoguClient({ url: 'ws://127.0.0.1:8765/ws', credential: CRED }).connect()
-      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v3'] }])
+      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v4'] }])
       expect(JSON.stringify(opened)).not.toContain(CRED)
     } finally {
       vi.unstubAllGlobals()
@@ -103,7 +103,7 @@ describe('MoguClient', () => {
     const s = sockets[0]
     expect(s.url).not.toContain('mogu_dev_')
     await opened(c, s)
-    await expect(ready).resolves.toMatchObject({ protocol: 3 })
+    await expect(ready).resolves.toMatchObject({ protocol: 4 })
     expect(c.state).toBe('open')
     expect(c.generation).toBe(1)
 
@@ -127,10 +127,10 @@ describe('MoguClient', () => {
     await expect(p).rejects.toMatchObject({ code: 'unavailable', reason: 'fork_busy_turn' })
   })
 
-  it('rejects another protocol version', async () => {
+  it.each([1, 3])('rejects protocol version %i', async protocol => {
     const c = client()
     const ready = c.connect()
-    await opened(c, sockets[0], { protocol: 1 })
+    await opened(c, sockets[0], { protocol })
     await expect(ready).rejects.toMatchObject({ code: 'incompatible' })
     expect(c.state).toBe('failed')
   })

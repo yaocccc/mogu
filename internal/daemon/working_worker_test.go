@@ -16,7 +16,15 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
 	now := time.Unix(1700000000, 0)
-	apply := func(raw string) { h.working.Apply(json.RawMessage(raw), now) }
+	working := newPiTestWorking(s)
+	project := func() {
+		v := working.View()
+		h.routes.live.state.Working = &v
+	}
+	apply := func(raw string) {
+		working.Apply(json.RawMessage(raw), now)
+		project()
+	}
 	check := func(in, out float64) {
 		t.Helper()
 		w := h.meta().Working
@@ -72,7 +80,8 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	apply(`{"type":"tool_execution_update","toolName":"worker","partialResult":{"details":` + details(1, 7) + `}}`)
 	check(7, 16)
 	// Dismiss (idle reclamation of a running handle) also resets it.
-	h.working.Dismiss()
-	require.That(t, h.working.Extensions != nil, "dismiss dropped the usage observer")
+	working.Dismiss()
+	project()
+	require.That(t, working.Extensions != nil, "dismiss dropped the usage observer")
 	check(0, 0)
 }

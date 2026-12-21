@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -116,10 +117,13 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 	for _, mode := range []string{"accepted", "handoff_during_mutation", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
-			idx, err := catalog.Open("")
+			idx, err := catalog.Open("", backend.IndexFormat())
 			require.NoError(t, err)
 			defer idx.Close()
-			f := drivertest.New(drivertest.Config{Kind: "codex", Models: []driver.Model{{Provider: "p", ID: "m"}}})
+			f := &executionFake{
+				Fake:   drivertest.New(drivertest.Config{Kind: "codex", Models: []driver.Model{{Provider: "p", ID: "m"}}}),
+				policy: driver.ExecutionPolicy{LateTurnReceipt: true},
+			}
 			cwd := t.TempDir()
 			key := f.Seed("thread", cwd, "", nil)
 			reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: f, Health: driver.Ready})
@@ -129,7 +133,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 			defer func() { cancel(); h.ops.Wait() }()
-			h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
+			h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
 			require.NoError(t, err)
 			defer w.Close()
@@ -192,13 +196,16 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			// BindingExited and the closing event channel can both interrupt.
 			require.NoError(t, h.interruptRouteOperations())
 			d := h.routes.acceptedDebt
-			require.That(t, d != nil && d.waiting && d.retry == nil, "retried before the late receipt")
+			require.That(t, d != nil && d.mode == awaitLateReceipt && d.retry == nil, "retried before the late receipt")
+			d.detach()
+			h.retryAccepted()
+			require.That(t, h.routes.acceptedDebt == d && d.mode == awaitLateReceipt && d.retry == nil, "detachment retried an empty receipt")
 			require.NoError(t, w.Close())
 			h.routes.writer = nil
 			if finishMutation != nil {
 				finishMutation()
 			}
-			h.reconcilePiTail() // release ran first, with no turn ID yet
+			h.reconcileIdleTail() // release ran first, with no turn ID yet
 			if receipt == nil {
 				receipt = nextCodexPost(t, h)
 			}
@@ -229,7 +236,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			}
 			receipt()
 			if mode == "accepted_write_failure" {
-				require.That(t, read().State == "unknown" && h.routes.acceptedDebt.retryChan() != nil, read())
+				require.That(t, read().State == "unknown" && h.routes.acceptedDebt.retryChan() != nil && d.mode == lostReceipt, read())
 				h.retryAccepted()
 				require.That(t, h.routes.acceptedDebt.retryChan() == nil, "receipt retry outlived its debt")
 			}
@@ -258,7 +265,7 @@ func interruptReceiptRead(t *testing.T, h *handle) func() {
 	t.Helper()
 	index := h.s.index
 	// Keep the real write ledger but make receipt reads unavailable.
-	unavailable, err := catalog.Open("")
+	unavailable, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	require.NoError(t, unavailable.Close())
 	h.s.index = unavailable
@@ -284,7 +291,7 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 			if delayed {
 				restore = interruptReceiptRead(t, h)
 			}
-			h.requeuePiRoute(j, "writer_busy")
+			h.requeueBeforeDispatch(j, "writer_busy")
 			if delayed {
 				require.That(t, h.routes.hasDebt() && h.routes.paused)
 				require.That(t, h.s.queueMemory.Load() == j.bytes, "released the reservation before readback")
@@ -327,6 +334,50 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 	require.That(t, row.State == "failed" && !h.routes.hasDebt() && h.routes.terminalDebt.retryChan() == nil, row)
 }
 
+// A delayed requeue read shares the terminal retry timer, not the CAS
+// or its lifetime. Only its resolution or shutdown releases its budget.
+func TestMixedTerminalDebt(t *testing.T) {
+	for _, end := range []string{"shutdown", "rollback"} {
+		t.Run(end, func(t *testing.T) {
+			h, prior := codexDisplayAttempt(t, "prior")
+			r := &h.routes
+			op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+				ID: "head", LogicalID: prior.LogicalID, Route: prior.Route, Version: prior.Version, Intent: "next",
+			}, []byte("head"))
+			require.NoError(t, err)
+			j := &routeInput{op: op, member: h.coldMember, bytes: 91}
+			r.sending = j
+			InstallReviewFault(h.s, op.ID, "queued")
+			InstallReviewFault(h.s, prior.ID, "failed")
+			restore := interruptReceiptRead(t, h)
+			h.requeueBeforeDispatch(j, "writer_busy")
+			require.That(t, h.writeTerminal(&routeInput{op: prior}, "failed", "", "not_accepted") != nil)
+			batch := r.terminalDebt
+			require.That(t, batch != nil && len(batch.writes) == 2 && batch.writes[op.ID].kind == readRequeue && batch.writes[prior.ID].kind == persistTerminal)
+			h.retryTerminal()
+			restore()
+			row, err := h.s.index.Operation(t.Context(), prior.ID)
+			require.NoError(t, err)
+			require.That(t, row.State == "failed" && r.terminalDebt != nil && len(r.terminalDebt.writes) == 1 && r.terminalDebt.writes[op.ID].kind == readRequeue, row)
+			require.That(t, r.sending == j && !r.preparing(j) && r.paused && r.queueBytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
+			if end == "rollback" {
+				// The queue CAS never committed. A subsequent failed terminal
+				// CAS must retry only the receipt, without another release.
+				InstallReviewFault(h.s, op.ID, "failed")
+				h.retryTerminal()
+				require.That(t, !r.awaitingReceipt() && r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistTerminal)
+				require.That(t, r.queueBytes == 0 && h.s.queueMemory.Load() == 0)
+				h.retryTerminal()
+				row, err = h.s.index.Operation(t.Context(), op.ID)
+				require.NoError(t, err)
+				require.That(t, row.State == "failed" && !r.hasWork() && !r.hasDebt(), row)
+			}
+			h.endRoutes()
+			require.That(t, h.s.queueMemory.Load() == 0, "lost or double-released queue reservation")
+		})
+	}
+}
+
 func TestPermitCommitReadbackUnavailable(t *testing.T) {
 	for _, state := range []string{"registered", "queued"} {
 		t.Run(state, func(t *testing.T) {
@@ -339,6 +390,7 @@ func TestPermitCommitReadbackUnavailable(t *testing.T) {
 			h.routes.sending = j
 			h.dispatchWriteFailed(j, errors.New("fixture lost commit result"))
 			require.That(t, h.routes.hasDebt() && h.routes.paused && h.routes.terminalDebt.retryChan() != nil)
+			require.That(t, !h.routes.preparing(j) && h.routes.terminalDebt.writes[op.ID].kind == readPermit)
 			h.retryTerminal()
 			require.That(t, h.routes.hasDebt() && h.routes.terminalDebt.retryChan() != nil)
 			require.That(t, !writes.failed.Load(), "retried a stale write while the permit was unreadable")

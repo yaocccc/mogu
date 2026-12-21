@@ -32,7 +32,7 @@ func (m *Editor) Scroll(delta int) {
 	}
 	// The wrap boundary belongs to the next row. Bubbles also trims the
 	// trailing space of an overfull row before indexing it with the caret.
-	text := piLineAt(m.Value(), m.Area.Line())
+	text := lineAt(m.Value(), m.Area.Line())
 	end := line.StartColumn + line.Width - 1
 	m.Area.SetCursorColumn(end)
 	if end > line.StartColumn && m.Area.LineInfo().CharOffset >= m.Area.Width() {

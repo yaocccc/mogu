@@ -16,7 +16,7 @@ func TestMissingIndexWithBackupRefused(t *testing.T) {
 	dir := filepath.Join(root, "sessions")
 	index := filepath.Join(dir, "index.sqlite")
 	require.NoError(t, os.Rename(index, filepath.Join(dir, "backup-v6-123456789.sqlite")))
-	if s, err := Open(root); err == nil {
+	if s, err := Open(root, testFormat.IndexFormat); err == nil {
 		s.Close()
 		t.Fatal("recreated empty index")
 	} else if !strings.Contains(err.Error(), "backup") {

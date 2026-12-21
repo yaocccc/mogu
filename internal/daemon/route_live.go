@@ -83,14 +83,18 @@ func (l *routeLive) project(m *proto.SessionMeta) {
 func (h *handle) canObserveStart(e driver.Event) bool {
 	r := &h.routes
 	return e.Kind == driver.TurnStarted && e.TurnID == "" &&
-		h.phase == proto.PhaseLive && !h.retired && !r.bindingClosing() && r.releasing == nil &&
+		h.phase == proto.PhaseLive && !h.retired && !r.writeFenced() &&
 		!r.nativeMutationPending && r.first == "" && !r.hasWork() && !r.hasDebt() &&
-		r.settle == nil && len(r.pending) == 0 && (r.stream.live == nil || r.stream.ended && r.stream.live.shown)
+		r.settle == nil && len(r.pending) == 0 && (r.stream.live == nil || r.stream.ended() && r.stream.live.shown)
 }
 
 func (h *handle) liveUpdate(e driver.Event) {
 	r := &h.routes
 	if r.transition.Load() || e.Source.Epoch != r.epoch || e.Live != nil && e.Live.ParentToolID != "" {
+		return
+	}
+	s := &r.stream
+	if s.live != nil && s.live.owner == liveDetached && s.source == e.Source {
 		return
 	}
 	if e.State != nil && e.State.Panel != nil {
@@ -103,12 +107,15 @@ func (h *handle) liveUpdate(e driver.Event) {
 		h.liveSnapshot(e)
 		return
 	}
-	observed := !r.unkeyedStarted && (h.observingRun() || h.canObserveStart(e))
+	owner := liveCorrelated
+	if !r.unkeyedStarted && (h.observingRun() || h.canObserveStart(e)) {
+		owner = liveObserved
+	}
 	// Writer metadata can also arrive between runs, e.g. clearing a queue.
-	if e.Live == nil && e.TurnID == "" && !r.unkeyedStarted && !observed {
+	if e.Live == nil && e.TurnID == "" && !r.unkeyedStarted && owner != liveObserved {
 		if e.Kind == driver.StateUpdated || e.Kind == driver.NameUpdated || e.Kind == driver.IdentityReady {
 			r.live.update(e.State)
-			if pending := r.stream.live; pending != nil {
+			if pending := s.live; pending != nil {
 				// Late acceptance must not resurrect an older queue.
 				pending.update(e.State)
 			}
@@ -117,25 +124,24 @@ func (h *handle) liveUpdate(e driver.Event) {
 		return
 	}
 	turn := e.TurnID
-	if r.unkeyedStarted || observed {
+	if r.unkeyedStarted || owner == liveObserved {
 		turn = "" // Display IDs never identify unkeyed operations.
 	}
-	visible := observed || h.hasDisplayTurn(e.Source, turn)
+	visible := owner == liveObserved || h.hasDisplayTurn(e.Source, turn)
 	if !visible && r.sending == nil && !r.acceptedFor(r.writer, turn) {
 		return
 	}
-	s := &r.stream
-	if s.live == nil || s.source != e.Source || s.turn != turn || e.Kind == driver.TurnStarted || s.ended && r.unkeyedStarted {
+	if s.live == nil || s.source != e.Source || s.turn != turn || e.Kind == driver.TurnStarted || s.ended() && r.unkeyedStarted {
 		// Only another start of this still-open send can inherit a private
 		// fragment. A new execution starts from the published tail.
 		l := r.live
-		if s.live != nil && !s.ended && s.source == e.Source && s.turn == turn {
-			l = *s.live
+		if s.live != nil && s.live.owner == owner && !s.ended() && s.source == e.Source && s.turn == turn {
+			l = s.live.routeLive
 		}
 		l.start(h.state.Items[:r.stableN], h.state.MessageCount, !visible && l.shown)
-		*s = routeStream{source: e.Source, turn: turn, live: &l, observed: observed}
+		*s = routeStream{source: e.Source, turn: turn, live: &liveProjection{routeLive: l, owner: owner}}
 	}
-	if s.ended {
+	if s.ended() || s.live.owner != owner {
 		return
 	}
 	if e.Live != nil {
@@ -144,18 +150,18 @@ func (h *handle) liveUpdate(e driver.Event) {
 		}
 		s.live.displayTurn = e.TurnID
 		s.live.setFrame(e.Live, h.state.MessageCount)
-		if !observed && e.Kind == driver.ToolUpdated && e.State != nil && e.State.Snapshot != nil {
+		if owner == liveCorrelated && e.Kind == driver.ToolUpdated && e.State != nil && e.State.Snapshot != nil {
 			s.live.registerSnapshot(e)
 		}
 	}
 	if e.Report != nil {
-		if observed {
+		if owner == liveObserved {
 			// A reused ID must not inherit an earlier call's recording access.
 			delete(s.live.snapshots, e.Report.ToolID)
 			delete(h.childReports.grants, e.Report.ToolID)
 			delete(h.childReports.names, e.Report.ToolID)
 		} else {
-			h.recordLiveReport(s.live, e)
+			h.recordLiveReport(&s.live.routeLive, e)
 		}
 	}
 	s.live.update(e.State)
@@ -167,7 +173,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 		s.live.pausePreview = e.State != nil && e.State.Failed
 	}
 	// finishDisplay publishes the final working line and idle edge together.
-	if observed && e.Kind == driver.TurnEnded {
+	if owner == liveObserved && e.Kind == driver.TurnEnded {
 		return
 	}
 	if visible && h.ownsDisplay() {
@@ -212,8 +218,8 @@ func (h *handle) updatePanel(u *driver.PanelUpdate) {
 
 func (h *handle) showLive(publish bool) {
 	r := &h.routes
-	l := r.stream.live
-	if !r.stream.observed {
+	l := &r.stream.live.routeLive
+	if r.stream.live.owner == liveCorrelated {
 		h.commitLiveReports(l)
 	}
 	l.shown = true

@@ -12,11 +12,11 @@ import (
 )
 
 type nativeDeleter interface {
-	DiscoveryNamespace() string
+	OwnsDeletionKey(driver.NativeKey) bool
 	WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) error
 }
 
-// Bind confirmation to the exact native owner. Pi uses its file mutation path.
+// Bind confirmation to the exact native owner. File stores use their own mutation path.
 func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) string {
 	if s.index == nil || s.backends == nil || len(ms) != 1 {
 		return ""
@@ -31,7 +31,7 @@ func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) stri
 func (s *Server) deletionOwner(m catalog.Member) nativeDeleter {
 	i, err := s.backends.Writer(m.Instance)
 	d := deletionStore(i.Driver)
-	if err != nil || d == nil || i.Kind != "codex" || m.Key.Kind != "codex" || d.DiscoveryNamespace() != m.Key.Namespace || m.Key.Discriminator != "" {
+	if err != nil || d == nil || i.Kind != m.Key.Kind || !d.OwnsDeletionKey(m.Key) {
 		return nil
 	}
 	return d
@@ -105,7 +105,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 		case errors.Is(err, driver.ErrDeleteUnsupported):
 			return logicalUnavailable("hide_only")
 		case errors.Is(err, driver.ErrBusy):
-			return problem(proto.CodeReadOnly, "Codex session is busy")
+			return problem(proto.CodeReadOnly, "Native session is busy")
 		default:
 			return err
 		}

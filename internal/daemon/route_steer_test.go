@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -16,11 +17,14 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			idx, err := catalog.Open("")
+			idx, err := catalog.Open("", backend.IndexFormat())
 			require.NoError(t, err)
 			defer idx.Close()
 			model := driver.Model{Provider: "p", ID: "m"}
-			f := drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{model}})
+			f := &executionFake{
+				Fake:   drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{model}}),
+				policy: driver.ExecutionPolicy{UnkeyedTurns: true},
+			}
 			cwd := t.TempDir()
 			key := f.Seed("thread", cwd, "", nil)
 			inst := driver.Instance{ID: "local", Kind: "pi", Driver: f, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}
@@ -39,7 +43,7 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, source: inst.ID}
 			h.state.Cwd = cwd
 			r := &h.routes
-			r.presentation.loading = true // no unrelated callbacks on the test mailbox
+			r.presentation.read = evidenceLoading // no unrelated callbacks on the test mailbox
 			w, err := r.controller.Open(ctx, reg, inst.ID, driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
 			require.NoError(t, err)
 			defer w.Close()

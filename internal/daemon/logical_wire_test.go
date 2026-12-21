@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -86,8 +86,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	}
 	bin := fixtureScript(t, fakeRPCScript)
 	writeTransferModels(t, agent, 200000)
-	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
-	require.NoError(t, err)
+	pd := newWirePi(t, agent, bin)
 	file := filepath.Join(agent, "sessions", "proj", "other-pi.jsonl")
 	require.NoError(t, os.WriteFile(file, []byte(fmt.Sprintf("{\"type\":\"session\",\"id\":\"native\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"demo\"}}\n", cwd)), 0600))
 	pg, err := pd.Discover(ctx, "")
@@ -97,7 +96,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: pd, Health: driver.Ready}, driver.Instance{ID: "other", Kind: "fake", Driver: walk, Health: driver.Ready})
 	require.NoError(t, err)
 	// A Pi history owned by a different instance is not a primary Pi file alias.
-	index, err := catalog.Open(state)
+	index, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
 	owner, _, err := index.Observe(ctx, "other-pi", pg.Entries[0])
 	require.NoError(t, err)
@@ -117,7 +116,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	}
 	require.NoError(t, index.Close())
 	start := func() (*wire, *wire, func()) {
-		f, closeServer := startLogicalWire(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true})
+		f, closeServer := startLogicalWire(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, Backends: reg, NoPlanUsage: true})
 		a, b := f.connect(t), f.connect(t)
 		return a, b, func() {
 			a.c.CloseNow()
@@ -253,7 +252,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	s := a.snapshot(prior)
 	require.That(t, len(s.Items) == 1, s)
 	discoveryWait(t, a, func(l proto.SessionsListResult) bool { return discoveryStatus(l, "other").Complete })
-	writer, err := catalog.Open(state)
+	writer, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
 	m, err := writer.CurrentMember(ctx, known.ID)
 	require.NoError(t, err)

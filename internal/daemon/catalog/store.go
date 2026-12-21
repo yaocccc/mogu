@@ -28,6 +28,7 @@ var (
 )
 
 type Store struct {
+	format    indexFormat
 	db        *sql.DB // the single writer
 	rd        *sql.DB // readers; db itself where the index cannot keep a write-ahead log
 	temp      string
@@ -52,7 +53,11 @@ type Member struct {
 	Availability string
 }
 
-func Open(stateDir string) (*Store, error) {
+func Open(stateDir string, format driver.IndexFormat) (*Store, error) {
+	f := indexFormat{format}
+	if !f.valid() {
+		return nil, errIndexSchema
+	}
 	temp := ""
 	if stateDir == "" {
 		var err error
@@ -62,31 +67,35 @@ func Open(stateDir string) (*Store, error) {
 		}
 		stateDir = temp
 	}
-	path, fresh, err := prepare(stateDir)
+	path, fresh, err := f.prepare(stateDir)
 	if err != nil {
 		if temp != "" {
 			os.RemoveAll(temp)
 		}
 		return nil, err
 	}
-	s, u := openWriter(path)
+	s, u := f.openWriter(path)
 	s.temp = temp
 	if err = s.initialize(context.Background(), path, fresh); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("open logical index (do not rebuild; check backup): %w", err)
 	}
+	// Refuse unsupported persisted evidence before discovery can run.
+	if _, err := s.PendingCreates(context.Background()); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	s.openReaders(u)
 	return s, nil
 }
 
-func openWriter(path string) (*Store, url.URL) {
+func (f indexFormat) openWriter(path string) (*Store, url.URL) {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	q := url.Values{"mode": {"rw"}, "_pragma": {"foreign_keys(1)", "busy_timeout(2000)", "trusted_schema(0)", "synchronous(FULL)"}, "_txlock": {"immediate"}}
 	u.RawQuery = q.Encode()
 	db := sql.OpenDB(indexConnector(u.String()))
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	return &Store{db: db, rd: db}, u
+	return &Store{format: f, db: db, rd: db}, u
 }
 
 const readers = 4
@@ -128,9 +137,10 @@ func (s *Store) Close() error {
 // Store.write rolls back on the first error, which takes precedence over
 // a later validation error returned by the callback.
 type writeTx struct {
-	raw *sql.Tx
-	ctx context.Context
-	err error
+	format indexFormat
+	raw    *sql.Tx
+	ctx    context.Context
+	err    error
 }
 
 func readOne[T any](tx *writeTx, scan func(row) (T, error), query string, args ...any) (v T) {
@@ -168,7 +178,7 @@ func (s *Store) write(ctx context.Context, f func(*writeTx) error) error {
 		return err
 	}
 	defer raw.Rollback()
-	tx := &writeTx{raw: raw, ctx: ctx}
+	tx := &writeTx{format: s.format, raw: raw, ctx: ctx}
 	err = f(tx)
 	if failure := cmp.Or(tx.err, err); failure != nil {
 		return failure
@@ -335,20 +345,23 @@ func (s *Store) Rename(ctx context.Context, id, name string) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET name=? WHERE logical_id=?`, name, id))
 }
 
-// RecordPiName mirrors a confirmed native rename only while the exact Pi
+// RecordNativeName mirrors a confirmed native rename only while the exact
 // member is still the sole visible owner. A late native result must not
 // replace the display name of a different or hidden conversation.
-func (s *Store) RecordPiName(ctx context.Context, id string, k driver.NativeKey, name string) error {
+func (s *Store) RecordNativeName(ctx context.Context, id string, k driver.NativeKey, name string) error {
+	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
+		return ErrConflict
+	}
 	if !valid(name, 4096) {
 		return errors.New("invalid logical name")
 	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+availablePiMember, name, id, keyID(k)))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+availableNativeMember, name, id, keyID(k), k.Kind))
 }
 
-// RecordPiDeletion records a confirmed unlink, not a restorable archive.
+// RecordNativeDeletion records a confirmed unlink, not a restorable archive.
 // Discovery may already have marked this member missing after the unlink.
-func (s *Store) RecordPiDeletion(ctx context.Context, id string, k driver.NativeKey) error {
-	if k.Kind != "pi" {
+func (s *Store) RecordNativeDeletion(ctx context.Context, id string, k driver.NativeKey) error {
+	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return sql.ErrNoRows
 	}
 	return s.RecordMemberDeletion(ctx, id, k, 1)
@@ -422,11 +435,6 @@ func (tx *writeTx) attach(id, instance string, m driver.Metadata) error {
 	tx.rememberAlias(key, instance)
 	return tx.err
 }
-func blocked(ctx context.Context, q reader, m driver.Metadata) (bool, error) {
-	key, cwd := keyID(m.Key), canon(m.CWD)
-	path, lease := piReservation(m.Key)
-	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents i JOIN operations o USING(operation_id) WHERE i.driver=? AND i.namespace=? AND (i.reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (i.reserved_key='' AND (o.stage='creating' OR i.cwd=? OR ?='')))) OR EXISTS(SELECT 1 FROM uncertain_candidates WHERE native_key=?)`, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd, key))
-}
 
 // Observe returns zero,false,nil for a candidate under a creation fence. Its
 // native history remains untouched; the next complete scan can publish it
@@ -461,14 +469,14 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 			return tx.err
 		}
 		if !found {
-			pending, e := blocked(ctx, tx.raw, m)
+			path, lease := tx.format.reservation(m.Key)
+			pending, e := tx.format.blocked(ctx, tx.raw, m, key, path, lease)
 			if e != nil {
 				return e
 			}
 			if pending {
 				// Keep ambiguous keys isolated even if the next scan reports a different cwd.
 				cwd := canon(m.CWD)
-				path, lease := piReservation(m.Key)
 				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
 				return tx.err
 			}

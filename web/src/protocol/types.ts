@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 3
+export const PROTOCOL_VERSION = 4
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -176,9 +176,9 @@ export const NoticeCodes = {
   ContextFailed: 'context.failed',
   WorkerSettingsSaved: 'worker.settings-saved',
   WorkerSettingsError: 'worker.settings-error',
-  CodexSettingsSaved: 'codex.settings-saved',
-  CodexInvalidLevel: 'codex.settings-invalid-level',
-  CodexSettingsError: 'codex.settings-error',
+  TierSettingsSaved: 'tier.settings-saved',
+  TierInvalidLevel: 'tier.settings-invalid-level',
+  TierSettingsError: 'tier.settings-error',
 } as const
 
 // ---- frames ----

@@ -12,8 +12,9 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 func (d *Driver) DiscoveryNamespace() string { return d.root }
@@ -121,7 +122,7 @@ func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, s
 	if err != nil {
 		return driver.Metadata{}, false, err
 	}
-	if !session.SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
+	if !shared.SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
 		return driver.Metadata{}, false, driver.ErrHistory
 	}
 	if v.info.Size() == 0 {
@@ -302,14 +303,14 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 			if e == nil {
 				old, ok := cache[rel]
 				v := old
-				if !ok || !session.SameFileVersion(st, v.info) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
+				if !ok || !shared.SameFileVersion(st, v.info) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
 					v, e = inspect(rel)
 					if e == nil && !os.SameFile(st, v.info) {
 						e = driver.ErrHistory
 					}
 					// Metadata-only drift (e.g. atime from a title read) re-verifies
 					// the header but keeps the title of an unchanged version.
-					if ok && (e != nil || !session.SameFileVersion(old.info, v.info) || v.meta != old.meta) {
+					if ok && (e != nil || !shared.SameFileVersion(old.info, v.info) || v.meta != old.meta) {
 						d.titles.Forget(old.meta.Key)
 					}
 				}

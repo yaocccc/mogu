@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -31,12 +32,27 @@ const (
 	dashboardCacheLimit = 256 << 10
 )
 
+// A read-only activity source is an optional driver capability. Pass the
+// registered owner so promoted methods cannot grant a wrapper store access.
+type dashboardProvider interface {
+	DashboardSource(driver.Driver) (string, session.ActivitySource)
+}
+
+func dashboardSource(d driver.Driver) (string, session.DashboardSource) {
+	if p, ok := d.(dashboardProvider); ok {
+		if key, reader := p.DashboardSource(d); key != "" && reader != nil {
+			return key, session.DashboardSource{Reader: reader}
+		}
+	}
+	return "", session.DashboardSource{}
+}
+
 func dashboardSources(s *Server) (string, []session.DashboardSource) {
 	// Only actual adapters can supply a validated store. A configuration
 	// string or a default in the environment isn't authority to scan it.
 	stores := map[string]session.DashboardSource{}
 	for _, instance := range s.backends.Instances() {
-		if key, source := dashboardStore(instance.Driver); key != "" {
+		if key, source := dashboardSource(instance.Driver); key != "" {
 			stores[key] = source
 		}
 	}

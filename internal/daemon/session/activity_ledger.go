@@ -26,26 +26,26 @@ import (
 // Values are immutable after insertion. No paths to transcripts, raw entry IDs,
 // prompt bodies, tool names or arguments are persisted.
 type observedEvent struct {
-	Stamp          time.Time       `json:"t"`
-	Session        string          `json:"s"`
-	Project        string          `json:"p,omitempty"`
-	Prompt         bool            `json:"q,omitempty"`
-	Assistant      bool            `json:"a,omitempty"`
-	Model          string          `json:"m,omitempty"`
-	Calls          int             `json:"c,omitempty"`
-	DelegatedTurns *int            `json:"dt,omitempty"`
-	Usage          *dashboardUsage `json:"u,omitempty"`
-	ParentTurn     string          `json:"parentTurn,omitempty"` // hashed Codex parent + turn
+	Stamp          time.Time      `json:"t"`
+	Session        string         `json:"s"`
+	Project        string         `json:"p,omitempty"`
+	Prompt         bool           `json:"q,omitempty"`
+	Assistant      bool           `json:"a,omitempty"`
+	Model          string         `json:"m,omitempty"`
+	Calls          int            `json:"c,omitempty"`
+	DelegatedTurns *int           `json:"dt,omitempty"`
+	Usage          *ActivityUsage `json:"u,omitempty"`
+	ParentTurn     string         `json:"parentTurn,omitempty"` // hashed parent + turn
 }
 type activityShard struct {
 	Events   map[string]observedEvent `json:"events"`
 	Aliases  map[string]string        `json:"aliases,omitempty"`
-	Awaiting map[string]string        `json:"awaiting,omitempty"` // potential v1 parents discovered after their forks
+	Awaiting map[string]string        `json:"awaiting,omitempty"` // potential ID-less parents discovered after their forks
 	// Further migrated copies waiting for the same parent. Optional: a reader
 	// that drops it only loses the late merge of those copies.
 	AwaitingMore map[string][]string `json:"awaitingMore,omitempty"`
 	// Turn ownership survives source receipts, removal and further forks.
-	CodexTurns map[string]bool `json:"codexTurns,omitempty"`
+	Turns map[string]bool `json:"turns,omitempty"`
 }
 
 const activityShardLimit = 16 << 20
@@ -54,11 +54,11 @@ func activityFingerprint(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
 }
-func activityIdentity(k activityKey, kind string) string {
-	if k.legacy {
+func activityIdentity(k ActivityKey, kind string) string {
+	if k.Legacy {
 		kind += "-legacy"
 	}
-	return activityFingerprint(kind + "/" + k.stamp.Format(time.RFC3339Nano) + "/" + string(k.digest[:]))
+	return activityFingerprint(kind + "/" + k.Stamp.Format(time.RFC3339Nano) + "/" + string(k.Digest[:]))
 }
 
 // Read both shards and receipts with the same bounded, regular-file checks.
@@ -115,46 +115,51 @@ func saveLedgerJSON(path string, value any) error {
 type observation struct {
 	key, alias, parentAlias string
 	e                       observedEvent
-	codexTurn               string
+	turn                    string
 }
 
-func (c ActivityCache) observations(ctx context.Context, codex bool) (map[int][]observation, error) {
+func (c ActivityCache) observations(ctx context.Context) (map[int][]observation, error) {
 	days := map[int][]observation{}
 	for _, path := range dashboardFileOrder(c.files) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		f := c.files[path]
-		sid := activityFingerprint(cmp.Or(f.id, path))
-		add := func(m activitySample, kind string, e observedEvent) {
-			e.Stamp, e.Session, e.Project = m.key.stamp, sid, f.cwd
-			o := observation{key: activityIdentity(m.key, kind), e: e}
-			if codex {
-				o.key = activityFingerprint(sid + o.key)
-				if m.content != [sha256.Size]byte{} {
-					o.codexTurn = activityFingerprint(f.id + string(m.content[:]))
-					if f.parent != "" {
-						o.e.ParentTurn = activityFingerprint(f.parent + string(m.content[:]))
-					}
-				}
-			} else if e.DelegatedTurns == nil && (m.key.legacy || f.parent != "") {
-				// Remember migrated v1 aliases even after the parent disappears.
-				digest := activityIdentity(activityKey{stamp: m.key.stamp, digest: m.content}, kind+"-content")
-				if m.key.legacy {
-					o.alias = activityFingerprint(path + digest)
-				}
-				if f.parent != "" {
-					o.parentAlias = activityFingerprint(f.parent + digest)
+		sid := activityFingerprint(cmp.Or(f.ID, path))
+		var scope string
+		if f.LedgerScope != "" {
+			scope = activityFingerprint(f.LedgerScope)
+		}
+		add := func(m ActivitySample, kind string, e observedEvent) {
+			e.Stamp, e.Session, e.Project = m.Key.Stamp, sid, f.CWD
+			o := observation{key: activityIdentity(m.Key, kind), e: e}
+			if scope != "" {
+				o.key = activityFingerprint(scope + o.key)
+			}
+			if m.Turn != [sha256.Size]byte{} {
+				o.turn = activityFingerprint(f.ID + string(m.Turn[:]))
+				if f.ParentID != "" {
+					o.e.ParentTurn = activityFingerprint(f.ParentID + string(m.Turn[:]))
 				}
 			}
-			day := activityDay(e.Stamp)
+			if e.DelegatedTurns == nil && (m.Key.Legacy || f.ParentPath != "") {
+				// Remember content aliases even after the parent disappears.
+				digest := activityIdentity(ActivityKey{Stamp: m.Key.Stamp, Digest: m.Content}, kind+"-content")
+				if m.Key.Legacy {
+					o.alias = activityFingerprint(path + digest)
+				}
+				if f.ParentPath != "" {
+					o.parentAlias = activityFingerprint(f.ParentPath + digest)
+				}
+			}
+			day := ActivityDay(e.Stamp)
 			days[day] = append(days[day], o)
 		}
-		for _, p := range f.prompts {
+		for _, p := range f.Prompts {
 			add(p, "prompt", observedEvent{Prompt: true})
 		}
-		for _, m := range f.messages {
-			add(m.activitySample, "message", observedEvent{Assistant: m.assistant, Model: m.model, Calls: m.calls, Usage: m.usage, DelegatedTurns: m.delegatedTurns})
+		for _, m := range f.Messages {
+			add(m.ActivitySample, "message", observedEvent{Assistant: m.Assistant, Model: m.Model, Calls: m.Calls, Usage: m.Usage, DelegatedTurns: m.DelegatedTurns})
 		}
 	}
 	return days, nil
@@ -174,7 +179,7 @@ func (e *observedEvent) fill(other observedEvent) bool {
 	if incoming == nil {
 		return calls
 	}
-	var u dashboardUsage
+	var u ActivityUsage
 	if e.Usage != nil {
 		u = *e.Usage
 	}
@@ -254,12 +259,10 @@ func (s *activityShard) merge(o observation) bool {
 	return dirty
 }
 
-// DashboardSource owns one ledger. Exactly one of AgentDir (Pi) or
-// CodexHome (a checked native store) selects the reader.
+// DashboardSource pairs one backend reader with its own private ledger.
 type DashboardSource struct {
-	AgentDir  string
-	CodexHome func(context.Context) (string, error)
-	Ledger    string
+	Reader ActivitySource
+	Ledger string
 }
 
 type dashboardScan struct {
@@ -269,8 +272,8 @@ type dashboardScan struct {
 	obs      map[int][]observation
 }
 
-func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, now time.Time, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
-	source := DashboardSource{AgentDir: root, Ledger: dir}
+func (c ActivityCache) RefreshDashboard(ctx context.Context, reader ActivitySource, dir string, now time.Time, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
+	source := DashboardSource{Reader: reader, Ledger: dir}
 	return c.RefreshSources(ctx, []DashboardSource{source}, now, publish)
 }
 
@@ -281,25 +284,26 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSource, now time.Time, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
 	fail := func(e error) (ActivityWindow, ActivityCache, error) { return ActivityWindow{}, c, e }
 	w := NewActivityWindow(now)
-	stats := newDashboardCounts(now, activityDay(w.Start), &w)
+	stats := newDashboardCounts(now, ActivityDay(w.Start), &w)
 	var scans []dashboardScan
 	var next ActivityCache
 	for _, source := range sources {
-		// Replay unchanged sources once: the 26-week ledger pruned older shards.
+		if source.Reader == nil {
+			return fail(fmt.Errorf("missing activity source"))
+		}
+		projection := c.projection(source.Reader)
 		version := "sources-v4.json"
-		if source.CodexHome != nil {
-			version = "rollouts-v2.json"
-		} else if c.ToolActivity != nil {
+		if projection.Read != nil {
 			version = "sources-v5.json"
 		}
 		manifest := filepath.Join(source.Ledger, version)
 		receipts := loadReceipts(manifest)
 		var err error
-		next, err = c.scan(ctx, source, now, w, receipts)
+		next, err = c.scan(ctx, source.Reader, now, w, projection, receipts)
 		if err != nil {
 			return fail(err)
 		}
-		obs, err := next.observations(ctx, source.CodexHome != nil)
+		obs, err := next.observations(ctx)
 		if err != nil {
 			return fail(err)
 		}
@@ -378,20 +382,18 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 		}
 		dirty := false
 		for _, o := range obs[day] {
-			if o.codexTurn != "" && !s.CodexTurns[o.codexTurn] {
-				maputil.Put(&s.CodexTurns, o.codexTurn, true)
+			if o.turn != "" && !s.Turns[o.turn] {
+				maputil.Put(&s.Turns, o.turn, true)
 				dirty = true
 			}
 			dirty = s.merge(o) || dirty
 		}
-		// A copied Codex turn is rewritten at fork time, possibly days later.
+		// A copied turn may be rewritten at fork time, possibly days later.
 		// Visit shards oldest first, including all of this day's owners before
 		// resolving copies. No second history scan or parent file is needed.
-		if scan.source.CodexHome != nil {
-			maps.Copy(turns, s.CodexTurns)
-		}
+		maps.Copy(turns, s.Turns)
 		for key, o := range s.Events {
-			if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || activityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
+			if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || ActivityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
 				return fmt.Errorf("invalid event in activity shard %d", day)
 			}
 			if u := o.Usage; u != nil && (u.Known & ^AllTokenFields != 0 || u.Values[0] < 0 || u.Values[1] < 0 || u.Values[2] < 0 || u.Values[3] < 0) {
@@ -402,17 +404,17 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 				dirty = true
 				continue
 			}
-			local := activityDay(o.Stamp.In(zone))
+			local := ActivityDay(o.Stamp.In(zone))
 			if local < stats.firstDay || local > stats.today {
 				continue
 			}
-			f := activityFile{id: scope + o.Session, cwd: o.Project}
+			f := ActivityFile{ID: scope + o.Session, CWD: o.Project}
 			if o.Prompt {
 				stats.turns(f, "", local, 1)
 				continue
 			}
-			m := dashboardMessage{activitySample: activitySample{day: local}, assistant: o.Assistant, model: o.Model, calls: o.Calls, usage: o.Usage, delegatedTurns: o.DelegatedTurns}
-			if m.keep(stats.firstDay, stats.today) {
+			m := ActivityMessage{ActivitySample: ActivitySample{Day: local}, Assistant: o.Assistant, Model: o.Model, Calls: o.Calls, Usage: o.Usage, DelegatedTurns: o.DelegatedTurns}
+			if m.Keep(stats.firstDay, stats.today) {
 				stats.addMessage(f, "", m)
 			}
 		}

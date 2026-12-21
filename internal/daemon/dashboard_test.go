@@ -327,7 +327,7 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 func restartAt(t *testing.T, root, agent string) fixture {
 	t.Helper()
 	return setupWith(t, "", func(c *daemon.Config) {
-		c.Cwd, c.AgentDir, c.StateDir = root, agent, filepath.Join(root, "state")
+		c.Cwd, c.BackendConfigs[0].Root, c.StateDir = root, agent, filepath.Join(root, "state")
 	})
 }
 

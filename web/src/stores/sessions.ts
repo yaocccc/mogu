@@ -50,7 +50,7 @@ import { chatCwd, pinned, workspace } from './workspace'
  * (or became idle, whichever is later) so switching back is instant, and at
  * most MAX_BACKGROUND loaded sessions stay subscribed in the background (the
  * idle one seen longest ago goes first). Releasing only unsubscribes (never
- * session.close; the daemon then stops an idle Pi) and parks the view: its
+ * session.close; the daemon then stops an idle backend) and parks the view: its
  * draft, attachments and fold choices stay, and viewing it again reopens it
  * by logical ID. Each project has exactly one New session draft; it becomes a
  * listed session with its first send.
@@ -327,7 +327,7 @@ function follow(tab: Tab): void {
 /**
  * closeSession takes a session off the Active list and drops this page's
  * view of it: only session.unsubscribe, never session.close, so a running
- * task goes on and the daemon stops an idle Pi by itself. The session is not
+ * task goes on and the daemon stops an idle backend by itself. The session is not
  * deleted and its unsent text stays saved by logical ID. Closing the viewed one
  * shows the next on the list (else the previous), else the New session.
  */
@@ -1112,7 +1112,7 @@ function followSubmission(tab: Tab, op: OperationStatus) {
   const rollback = unsent(op) && r.provisional === op.operationId
   const delivered = op.state === 'failed' && (op.reason === 'turn_failed' || op.reason === 'interrupted')
   if (!rollback && !delivered && !['send_attempting', 'accepted', 'completed', 'unknown'].includes(op.state)) return
-  // Codex can ask for approval before acknowledging the first message.
+  // A backend can ask for approval before acknowledging the first message.
   // A definite refusal at that point returns this tab to the source.
   if (op.state === 'send_attempting' && tab.logicalId === op.logicalId) r.provisional = op.operationId
   if (r.provisional === op.operationId && op.state !== 'send_attempting') r.provisional = undefined
@@ -1353,7 +1353,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
   return e.code === Codes.Unavailable && (knownReason || [
     'binding_closing','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
-    'history_unavailable','history_checkpoint_unverified','not_primary_pi','unverified_identity','cwd_changed',
+    'history_unavailable','history_checkpoint_unverified','not_primary_store','unverified_identity','cwd_changed',
   ].includes(e.reason))
 }
 
@@ -1467,7 +1467,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
-    // An idle send may be queued by the daemon while Pi briefly settles;
+    // An idle send may be queued by the daemon while the backend briefly settles;
     // capture before merging, since a queued receipt clears firstEcho.
     const idleSend = tab.firstEcho?.operationId === operationId
     keepQueued(tab.receipt, text, images)

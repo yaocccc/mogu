@@ -10,6 +10,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -68,24 +69,25 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		revision: s.Revision,
 	}
 	// Bounded streams may omit entire updates or carry placeholder arguments.
-	b.partial = r.stream.turn != "" || r.reading || h.piRoutePending != 0 || len(s.Items) > r.stableN
+	b.partial = r.stream.turn != "" || r.history.active() || h.pendingHistorySeq != 0 || len(s.Items) > r.stableN
 	b.key = h.coldMember.Key
 	if b.key.ID == "" || b.key.ID != m.NativeID {
 		return sessionRead{}
 	}
-	// Pi's agent_start and its prompt receipt can arrive in either
-	// order, both before any display change. Fence publication, not the
-	// private prefix needed for the next verified history append.
-	if b.key.Kind == "pi" && r.writer != nil {
-		b.partial = b.partial || r.unkeyedStarted || len(r.turns[""]) > 0 ||
-			r.sending != nil && r.sending.op.State == "send_attempting" ||
-			r.acceptedDebt != nil && r.acceptedDebt.receipt.Disposition != driver.Handled
+	if w := r.writer; w != nil {
+		if w.Source() != (driver.Source{Key: b.key, Epoch: epoch}) {
+			return sessionRead{}
+		}
+		// Start and receipt can arrive in either order before any display
+		// change. Fence publication, not the private continuation.
+		if w.ExecutionPolicy().UnkeyedTurns || backend.ProjectionFor(b.key.Kind).RecordedContext {
+			b.partial = b.partial || r.unkeyedStarted || len(r.turns) > 0 ||
+				r.sending != nil && r.sending.op.State == "send_attempting" ||
+				r.acceptedDebt != nil && r.acceptedDebt.receipt.Disposition != driver.Handled
+		}
 	}
-	if !b.partial && len(s.Items) == r.stableN && h.wholePiRoute(b.key) {
+	if !b.partial && len(s.Items) == r.stableN && h.wholeRecordedRoute(b.key) {
 		b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
-	}
-	if w := r.writer; w != nil && w.Source() != (driver.Source{Key: b.key, Epoch: epoch}) {
-		return sessionRead{}
 	}
 	return sessionRead{b, h.captureSnapshot()}
 }

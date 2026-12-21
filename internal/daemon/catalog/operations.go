@@ -84,7 +84,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 		if fenced && op.State == "create_unknown" {
 			op.State = "acknowledged"
 		}
-		op.Receipt = "" // Internal inode evidence is not a client-facing native receipt.
+		op.Receipt = "" // Internal lease evidence is not a client-facing native receipt.
 	} else {
 		k, i, _ := strings.Cut(op.Kind, ":")
 		if k != "submit" || !isIntent(i) {

@@ -371,7 +371,7 @@ func TestPluginDashboardFallback(t *testing.T) {
 	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var params proto.DashboardSubscribeParams
 		if json.Unmarshal(f.Params, &params) != nil || !params.Passive {
-			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "no_pi_history"}
+			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "no_history_store"}
 		}
 		return view.Dashboard{Revision: 1, Failed: true, PluginCards: []view.PluginCard{{ID: "example.stats", Title: "Stats", Text: "no history needed"}}}, nil
 	})

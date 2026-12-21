@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
@@ -34,10 +35,10 @@ type pathCreation interface {
 	CreatedLease(driver.NativeKey, string, string) (string, error)
 }
 
-// Both fresh drafts and new handoff targets must reserve a Pi path before
+// Both fresh drafts and new handoff targets with a file locator reserve a path before
 // opening the writer. Other backends allocate their own identities.
 func reserveNativePath(i driver.Instance, cwd string) (string, error) {
-	if i.Kind != "pi" {
+	if backend.IndexPolicy(i.Kind).Locator == nil {
 		return "", nil
 	}
 	d, ok := i.Driver.(pathCreation)
@@ -52,7 +53,7 @@ func reserveNativePath(i driver.Instance, cwd string) (string, error) {
 }
 
 func (s *Server) recordNativeLease(ctx context.Context, i driver.Instance, op, cwd, path string, key driver.NativeKey) error {
-	if i.Kind != "pi" {
+	if backend.IndexPolicy(i.Kind).Locator == nil {
 		return nil
 	}
 	d, ok := i.Driver.(pathCreation)

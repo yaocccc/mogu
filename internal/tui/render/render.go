@@ -452,7 +452,7 @@ func systemSynopsis(text string, theme config.Theme) string {
 	text = Clean(text)
 	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
 		if strings.HasPrefix(text, prefix) {
-			// The prefixes are Pi's data; only the label is UI copy.
+			// The prefixes are session data; only the label is UI copy.
 			label := Variant(strings.HasPrefix(prefix, "Context"), tr(theme, "Context compacted", "上下文已压缩"), tr(theme, "Branch summary", "分支摘要"))
 			rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
 			// Skip Markdown-only headings rather than spend the row on 'Summary'.

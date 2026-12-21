@@ -71,7 +71,7 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 		t.Fatalf("missing file: %v %v", list, err)
 	}
 	path := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","linkClick":"copy"}`), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","linkClick":"copy"}`), 0600))
 	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || len(list) != 0 {
 		t.Fatalf("missing key: %v %v", list, err)
 	}
@@ -91,7 +91,7 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 	require.NoError(t, err)
 	require.Thatf(t, !strings.Contains(string(data), "secret") && !strings.Contains(string(data), "token"), "credential written: %s", data)
 	var prefs map[string]any
-	if err = json.Unmarshal(data, &prefs); err != nil || prefs["theme"] != "pi" || prefs["linkClick"] != "copy" {
+	if err = json.Unmarshal(data, &prefs); err != nil || prefs["theme"] != "gradient-classic" || prefs["linkClick"] != "copy" {
 		t.Fatalf("other preferences lost: %s", data)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
@@ -127,7 +127,7 @@ func TestDaemonBookmarksKeyCase(t *testing.T) {
 func TestRemoveDaemonBookmark(t *testing.T) {
 	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
-	body := `{"theme":"pi","daemonBookmarks":["ws://a:1","ws://b:2/","ws://b:2/ws","ws://c:3"],` +
+	body := `{"theme":"gradient-classic","daemonBookmarks":["ws://a:1","ws://b:2/","ws://b:2/ws","ws://c:3"],` +
 		`"daemonAliases":{"local":"Home","ws://a:1/ws":"A","ws://b:2/ws":"B","ws://c:3/ws":"C"}}`
 	require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 	// Missing: no write at all.
@@ -147,7 +147,7 @@ func TestRemoveDaemonBookmark(t *testing.T) {
 	require.That(t, reflect.DeepEqual(aliases, map[string]string{"local": "Home", "ws://b:2/ws": "B", "ws://c:3/ws": "C"}), aliases)
 	data, _ := os.ReadFile(path)
 	var prefs map[string]json.RawMessage
-	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["theme"]) == `"pi"`, "other keys lost: %s", data)
+	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["theme"]) == `"gradient-classic"`, "other keys lost: %s", data)
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
 		t.Fatal(info.Mode())
 	}

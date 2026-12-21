@@ -55,6 +55,7 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 	c.current, c.epoch = s, req.Epoch
 	c.mu.Unlock()
 
+	s.policy = i.ExecutionPolicy()
 	req.SharedSpeed = i.Capabilities.SharedSpeed
 	b, err := i.Driver.Open(ctx, req)
 	if b == nil {
@@ -106,6 +107,7 @@ type Session struct {
 	owner          *Controller
 	binding        driver.Binding
 	source         driver.Source
+	policy         driver.ExecutionPolicy
 	events         chan driver.Event
 	done, pumpDone chan struct{}
 
@@ -251,6 +253,11 @@ func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]
 	return c.LiveModels(ctx, display)
 }
 
+func (s *Session) CanReadPluginSnapshot() bool {
+	_, ok := s.binding.(driver.PluginSnapshotReader)
+	return ok
+}
+
 // PluginSnapshot reads only this generation's already-owned binding.
 func (s *Session) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
 	r, err := capability[driver.PluginSnapshotReader](s)
@@ -292,6 +299,9 @@ func (s *Session) InitialState() *driver.StateUpdate {
 	}
 	return nil
 }
+
+// ExecutionPolicy returns a copy of this generation's declaration.
+func (s *Session) ExecutionPolicy() driver.ExecutionPolicy { return s.policy }
 
 func (s *Session) Source() driver.Source       { return s.source }
 func (s *Session) Events() <-chan driver.Event { return s.events }

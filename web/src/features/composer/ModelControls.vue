@@ -15,7 +15,7 @@ import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKe
 /**
  * One trigger summarizes the backend (when there are several), model, thinking
  * level and speed. Drafts and
- * sessions without a running Pi show the model they will
+ * sessions without a running backend show the model they will
  * use (models.preview); staged choices win until the first send.
  */
 const props = defineProps<{ tab: Tab | null }>()

@@ -18,7 +18,7 @@ import (
 // an input request whose placeholder carries {questions, review} and whose
 // value is the JSON-encoded {answers, cancelled}. Ported from pi-goui's
 // askquestion/hostui so keys, text and encoding stay identical.
-const askQuestionTitle = "pi-goui:ask-question:v1"
+const askQuestionTitle = "mogu:ask-question:v1"
 
 type question struct {
 	Question    string   `json:"question"`

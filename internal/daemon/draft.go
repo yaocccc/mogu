@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
@@ -28,7 +29,7 @@ func liveDraft(ctx context.Context, store driver.DraftStore, w *execution.Sessio
 // operation ledger is never advanced from a history observation.
 func (h *handle) probeDraft() {
 	c, w := h.creation, h.routes.writer
-	if c == nil || c.probing || c.store == nil || w == nil || w.Source().Key != c.key || h.routes.bindingClosing() {
+	if c == nil || c.probing || c.store == nil || w == nil || w.Source().Key != c.key || h.routes.writeFenced() {
 		return
 	}
 	c.probing = true
@@ -40,12 +41,10 @@ func (h *handle) probeDraft() {
 				return
 			}
 			h.creation.probing = false
-			if err == nil && ready && !h.routes.bindingClosing() && h.publishCreation(h.s.ctx, m) == nil {
+			if err == nil && ready && !h.routes.writeFenced() && h.publishCreation(h.s.ctx, m) == nil {
 				// Replay only the latest stable cursor; a new run invalidates it.
-				if key.Kind == "pi" && w.Source().Key == key && h.routes.readNext != "" {
-					next := h.routes.readNext
-					h.routes.readNext = ""
-					h.readRouteThrough(next)
+				if backend.ProjectionFor(key.Kind).RecordedContext && w.Source().Key == key {
+					h.readRouteThrough(h.routes.history.takeNext())
 				}
 				h.publish()
 			}
@@ -105,7 +104,7 @@ func (h *handle) finishPrivateDraft() bool {
 		if row, e := h.s.bindDraftTail(ctx, c.op, c.instance, m); e == nil {
 			h.attachCreation(row)
 			if h.s.ctx.Err() == nil {
-				h.reconcilePiTail()
+				h.reconcileIdleTail()
 			}
 			return false
 		}

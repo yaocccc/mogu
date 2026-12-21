@@ -1,14 +1,33 @@
 package pi
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"testing"
 
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestPiDialogTitles(t *testing.T) {
+	for _, tc := range []struct {
+		native, title string
+		internal      bool
+	}{
+		{"pi-goui:ask-question:v1", "mogu:ask-question:v1", false},
+		{"pi-goui:settings:v1", "pi-goui:settings:v1", true},
+		{"Name", "Name", false},
+	} {
+		var run runEvents
+		ev, ok := run.translate([]byte(`{"type":"extension_ui_request","method":"input","id":"native","title":"` + tc.native + `"}`))
+		require.That(t, ok && ev.Dialog != nil, tc.native)
+		var display struct{ Title string }
+		require.NoError(t, json.Unmarshal(ev.Dialog.Display, &display))
+		require.That(t, ev.Dialog.Title == tc.title && display.Title == tc.title && ev.Dialog.Internal == tc.internal, ev.Dialog)
+	}
+}
 
 func TestPiSettleAfterAgentEnd(t *testing.T) {
 	var run runEvents

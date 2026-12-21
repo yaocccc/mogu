@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -103,7 +102,7 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 		require.That(t, !got.Partial && got.Recorded == nil && got.Groups["user"].Count == 1)
 		// A verified prefix can remain displayed after a writer stops
 		// without proving its final append.
-		h.piRoutePending = 1
+		h.pendingHistorySeq = 1
 		var prefix sessionStats
 		require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &prefix))
 		require.That(t, prefix.Partial && prefix.Recorded == nil && prefix.Groups["user"].Count == 1)
@@ -140,7 +139,7 @@ func TestPluginSessionContext(t *testing.T) {
 func pendingPluginHistory(t *testing.T, h *handle, through string) func() {
 	t.Helper()
 	h.readRouteThrough(through)
-	require.That(t, h.routes.reading)
+	require.That(t, h.routes.history.active())
 	apply := <-h.jobs
 	h.ops.Wait()
 	return apply
@@ -164,7 +163,7 @@ func TestPluginSessionPiStream(t *testing.T) {
 {"id":"reply","parentId":"user","type":"message","message":{"role":"assistant","content":"answer"}}`
 	overtaken := pendingPluginHistory(t, h, "reply")
 	start := driver.Event{Source: src, Seq: 1, Kind: driver.TurnStarted, State: &driver.StateUpdate{}}
-	h.observePiRouteHistory(start)
+	h.observeRouteHistory(start)
 	r.unkeyedStarted = true
 	r.turns = map[string][]catalog.Operation{"": {{State: "accepted"}}}
 	h.displayUpdate(w, start)
@@ -174,24 +173,24 @@ func TestPluginSessionPiStream(t *testing.T) {
 	require.That(t, old.RecordedContext(src.Key, "user") != nil && len(h.snapshot.Items) > r.stableN)
 	partial("streaming")
 	overtaken()
-	require.That(t, r.tail == "user" && h.piRoutePending == start.Seq, "overtaken read cleared the history gap")
+	require.That(t, r.tail == "user" && h.pendingHistorySeq == start.Seq, "overtaken read cleared the history gap")
 	partial("overtaken read")
 
 	// Even a verified append containing the reply cannot end the run.
 	pendingPluginHistory(t, h, "reply")()
-	require.That(t, r.tail == "reply" && h.piRoutePending == 0 && h.routeContext.RecordedContext(src.Key, r.tail) != nil)
+	require.That(t, r.tail == "reply" && h.pendingHistorySeq == 0 && h.routeContext.RecordedContext(src.Key, r.tail) != nil)
 	partial("full read during run")
 
 	// A skipped frame after that proof opens another gap. Neither the
 	// terminal event nor the receipt settling can authenticate its contents.
-	h.observePiRouteHistory(driver.Event{Source: src, Seq: 3, Kind: driver.TurnDiagnostic})
+	h.observeRouteHistory(driver.Event{Source: src, Seq: 3, Kind: driver.TurnDiagnostic})
 	h.finishDisplay(driver.Event{Source: src, Seq: 4, Kind: driver.TurnEnded})
 	r.unkeyedStarted, r.turns = false, nil
 	partial("settled before confirmation")
 	stable := driver.Event{Source: src, Seq: 5, Kind: driver.HistoryStable, TurnID: "run", ItemID: "confirmed"}
 	h.finishDisplay(stable)
 	pendingPluginHistory(t, h, stable.ItemID)()
-	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	require.That(t, r.tail == "reply" && h.pendingHistorySeq == 3)
 	partial("failed read")
 
 	// Only declarations on the newly authenticated branch can replace
@@ -203,16 +202,16 @@ func TestPluginSessionPiStream(t *testing.T) {
 	replacePluginWriter(t, h)
 	foreign()
 	r.writer = w
-	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	require.That(t, r.tail == "reply" && h.pendingHistorySeq == 3)
 	partial("foreign writer")
 	late := pendingPluginHistory(t, h, stable.ItemID)
 	r.epoch++
 	late()
 	r.epoch--
-	require.That(t, r.tail == "reply" && h.piRoutePending == 3)
+	require.That(t, r.tail == "reply" && h.pendingHistorySeq == 3)
 	partial("late epoch")
 	pendingPluginHistory(t, h, stable.ItemID)()
-	require.That(t, r.tail == stable.ItemID && h.piRoutePending == 0)
+	require.That(t, r.tail == stable.ItemID && h.pendingHistorySeq == 0)
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
 	require.That(t, !got.Partial && got.Recorded != nil && len(got.Recorded.Tools) == 1 && got.Recorded.Tools[0].Description == "Updated search")
@@ -245,7 +244,7 @@ func TestPluginSessionPiHistoryEvents(t *testing.T) {
 
 	// Native start alone must fence the branch before any display change.
 	start := driver.Event{Source: src, Seq: 1, Kind: driver.TurnStarted, State: &driver.StateUpdate{}}
-	read(plugin.SnapshotContext, "unavailable", func() { h.observePiRouteHistory(start) })
+	read(plugin.SnapshotContext, "unavailable", func() { h.observeRouteHistory(start) })
 	h.displayUpdate(w, start)
 	checkPartial("start")
 
@@ -265,7 +264,7 @@ func TestPluginSessionPiHistoryEvents(t *testing.T) {
 		event(driver.Event{Kind: driver.TurnStarted, State: &driver.StateUpdate{}})()
 		pluginRouteDriver(t, h).suffix = checkpoint
 		h.readRouteThrough("checkpoint")
-		require.That(t, h.routes.reading)
+		require.That(t, h.routes.history.active())
 		(<-h.jobs)()
 		// A nested tool is not part of the visible transcript.
 		event(driver.Event{Kind: driver.ToolUpdated, TurnID: "run", Live: &driver.LiveFrame{
@@ -341,20 +340,20 @@ func testPluginPiCompaction(t *testing.T, compacting bool) {
 	raw := read(plugin.SnapshotContext, "", nil)
 	require.That(t, bytes.Contains(raw, []byte(`"partial":true`)) && !bytes.Contains(raw, []byte(`"recorded"`)) &&
 		bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), "standalone compaction exposed the old branch")
-	require.That(t, h.snapshot.Meta.Compacting == compacting && h.piRoutePending != 0 && h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail) == nil)
+	require.That(t, h.snapshot.Meta.Compacting == compacting && h.pendingHistorySeq != 0 && h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail) == nil)
 	if compacting {
-		pending := h.piRoutePending
+		pending := h.pendingHistorySeq
 		edge(false)()
-		require.That(t, !h.snapshot.Meta.Compacting && h.piRoutePending > pending)
+		require.That(t, !h.snapshot.Meta.Compacting && h.pendingHistorySeq > pending)
 	}
 	pluginRouteDriver(t, h).suffix = `
 {"type":"compaction","id":"compact","parentId":"user","firstKeptEntryId":"user","summary":"four","systemMessage":{"role":"system","toolsAdded":[{"name":"read","description":"Open a file"}]}}`
 	event(driver.Event{Kind: driver.HistoryStable, ItemID: "compact", TurnID: "proof"})()
-	require.That(t, h.routes.reading)
+	require.That(t, h.routes.history.active())
 	(<-h.jobs)()
 	var recovered sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &recovered))
-	require.That(t, h.routes.tail == "compact" && h.piRoutePending == 0 && !recovered.Partial && recovered.Recorded != nil &&
+	require.That(t, h.routes.tail == "compact" && h.pendingHistorySeq == 0 && !recovered.Partial && recovered.Recorded != nil &&
 		len(recovered.Recorded.Tools) == 1 && recovered.Recorded.Tools[0].Name == "read", "verified compaction did not replace the recorded branch")
 }
 
@@ -411,7 +410,7 @@ for line in sys.stdin:
 			root := t.TempDir()
 			fake := filepath.Join(root, "pi.py")
 			require.NoError(t, os.WriteFile(fake, []byte(script), 0600))
-			d, err := pi.New(pi.Config{AgentDir: root, Bin: "python3", Args: []string{fake, contextEntries}})
+			d, err := newNativePi(root, "python3", fake, contextEntries)
 			require.NoError(t, err)
 			h.s.backends, err = driver.NewRegistry(driver.Instance{ID: h.source, Kind: "pi", Driver: d, Health: driver.Ready})
 			require.NoError(t, err)
@@ -445,7 +444,7 @@ for line in sys.stdin:
 				case job := <-h.jobs:
 					job()
 				case <-ctx.Done():
-					t.Fatalf("no verified compaction: started=%t ended=%t pending=%d tail=%s", started, ended, h.piRoutePending, h.routes.tail)
+					t.Fatalf("no verified compaction: started=%t ended=%t pending=%d tail=%s", started, ended, h.pendingHistorySeq, h.routes.tail)
 				}
 				if h.snapshot.Meta.Compacting {
 					started = true
@@ -458,11 +457,11 @@ for line in sys.stdin:
 				}
 				if started && h.routes.tail != "compact" {
 					b := h.sessionRead(p, 1).stamp
-					require.That(t, h.piRoutePending != 0 && b.partial && b.recorded == nil, "stale proof", h.routes.tail, h.piRoutePending, b.partial, b.recorded != nil)
+					require.That(t, h.pendingHistorySeq != 0 && b.partial && b.recorded == nil, "stale proof", h.routes.tail, h.pendingHistorySeq, b.partial, b.recorded != nil)
 				}
 			}
 			b := h.sessionRead(p, 1).stamp
-			require.That(t, ended && h.piRoutePending == 0 && !b.partial && b.recorded != nil && len(b.recorded.Tools) == 1 && b.recorded.Tools[0].Name == "read")
+			require.That(t, ended && h.pendingHistorySeq == 0 && !b.partial && b.recorded != nil && len(b.recorded.Tools) == 1 && b.recorded.Tools[0].Name == "read")
 		})
 	}
 }
@@ -525,7 +524,7 @@ func TestPluginSessionContextFences(t *testing.T) {
 				read(plugin.SnapshotSession, "unavailable", nil)
 				return
 			case "gap":
-				h.piRoutePending = 1
+				h.pendingHistorySeq = 1
 			case "no system":
 				h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"type":"message","id":"u","message":{"role":"user","content":"text"}}`))
 				h.publish()

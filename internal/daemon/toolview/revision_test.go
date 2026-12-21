@@ -10,7 +10,7 @@ import (
 
 func TestPiUsageRevision(t *testing.T) {
 	revision := func(views ...*toolview.Template) string {
-		return toolview.New(views...).PiUsageRevision()
+		return toolview.New(views...).UsageRevision("pi")
 	}
 	const run = `{"driver":["pi"],"tool":"run",
 		"when":{"path":"details.ready","eq":true},
@@ -21,7 +21,10 @@ func TestPiUsageRevision(t *testing.T) {
 	codex := usage(t, "alpha", strings.Replace(run, `"pi"`, `"codex"`, 1))
 	shadowed := usage(t, "beta", strings.Replace(run, ".stats", ".extra", 1))
 	card := compile(t, "card", `{"driver":["pi"],"tool":"run","card":{"title":"Show"}}`)
-	legacy := (*toolview.Registry)(nil).PiUsageRevision()
+	legacy := (*toolview.Registry)(nil).UsageRevision("pi")
+	both := toolview.New(base, codex)
+	require.That(t, both.UsageRevision("codex") != "" && both.UsageRevision("codex") != both.UsageRevision("pi"))
+	require.That(t, both.UsageRevision("other") == "" && both.UsageRevision("") == "")
 	require.That(t, revision(card, codex) == legacy, "unrelated views changed legacy receipts")
 
 	want := revision(base, other)

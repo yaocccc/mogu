@@ -32,7 +32,7 @@ func TestDaemonAliasKey(t *testing.T) {
 func TestDaemonAliasesSetClearAndKeep(t *testing.T) {
 	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","daemonBookmarks":["ws://a"]}`), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","daemonBookmarks":["ws://a"]}`), 0600))
 	if got, err := DaemonAliases(); err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
@@ -48,7 +48,7 @@ func TestDaemonAliasesSetClearAndKeep(t *testing.T) {
 	}
 	data, _ := os.ReadFile(path)
 	var prefs map[string]json.RawMessage
-	if err := json.Unmarshal(data, &prefs); err != nil || string(prefs["theme"]) != `"pi"` || prefs["daemonBookmarks"] == nil {
+	if err := json.Unmarshal(data, &prefs); err != nil || string(prefs["theme"]) != `"gradient-classic"` || prefs["daemonBookmarks"] == nil {
 		t.Fatalf("other keys lost: %s", data)
 	}
 	if list, err := ReadPreferences().DaemonBookmarks(); err != nil || !reflect.DeepEqual(list, []string{"ws://a"}) {

@@ -14,15 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The driver publishes cumulative usage for a particular run. Use the
-// registered worker observer for those counters, not the actor's local state.
-func workerUsageLine(h *handle, run int64, id, details string) *view.Working {
-	u := newToolUsage(h.childViews())
-	u.ApplyToolDetails("worker", id, json.RawMessage(details))
-	w := session.WorkingState{Started: time.Unix(run, 0), Active: true, Present: true, Turn: 1, Extensions: u}
-	return new(w.View())
-}
-
 func workerToolEnd(h *handle, item view.Item, receipt *driver.ToolSnapshot, usage *view.Working) {
 	w := h.routes.writer
 	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.ToolUpdated, ItemID: item.ToolID, TurnID: "display",
@@ -118,8 +109,7 @@ func TestWorkerBackgroundToolSnapshots(t *testing.T) {
 	h.publish()
 	before := h.captureSnapshot()
 	require.That(t, len(before.Items) == 1 && before.Items[0].Text == "receipt" && !before.Meta.Busy, before)
-	rows, err := session.TimelinePreparation().PrepareSpans(t.Context(), session.Header{Type: "session", ID: h.state.ID}, "",
-		strings.NewReader(history), []driver.Span{{Through: "r"}}, session.SpanOptions{Rich: true})
+	rows, err := preparePiSpans(t.Context(), h.state.ID, history, []driver.Span{{Through: "r"}}, session.TimelinePreparation())
 	require.NoError(t, err)
 	require.That(t, len(rows) == 1 && rows[0].Err == nil && len(rows[0].Items) == 1 && string(rows[0].Items[0].Details) == receipt)
 	for len(p.out) != 0 {

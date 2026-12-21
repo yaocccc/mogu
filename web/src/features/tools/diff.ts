@@ -3,7 +3,7 @@ import { argsOf, detailsOf, editPairs, str, toolKind } from './util'
 
 /**
  * Change rows of edit and write calls. A recorded diff (details.diff or
- * details.patch, as Pi writes it) is preferred; otherwise the rows are a line
+ * details.patch, as recorded) is preferred; otherwise the rows are a line
  * diff of the call's oldText/newText, marked as a preview. The old file is
  * never read: the client has no access to it and must not pretend to know it.
  */
@@ -30,7 +30,7 @@ const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 const NUMBERED = /^\s*(\d+) (.*)$/
 
 /**
- * parseDiff reads a unified diff or Pi's recorded diff, whose lines carry
+ * parseDiff reads a unified diff or a numbered diff, whose lines carry
  * explicit numbers ("+ 12 text", "-  3 text", "  4 text").
  */
 export function parseDiff(diff: string, numbered = true): DiffRow[] {

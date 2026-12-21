@@ -113,9 +113,9 @@ func TestLogicalLineRestore(t *testing.T) {
 	e := editor()
 	e.Area.SetWidth(8)
 	const text = "long long long\n你好\nlast"
-	for _, want := range []piEditorSnapshot{{text, 2, 4}, {text, 1, 2}, {text, 0, 10}} {
+	for _, want := range []editorSnapshot{{text, 2, 4}, {text, 1, 2}, {text, 0, 10}} {
 		e.SetValue(text)
-		e.piRestoreEditor(want)
+		e.restoreEditor(want)
 		press(&e, "tui.editor.deleteCharBackward")
 		press(&e, "tui.editor.undo")
 		require.Thatf(t, e.snapshot() == want, "restored %+v, want %+v", e.snapshot(), want)

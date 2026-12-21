@@ -87,7 +87,7 @@ make verify                                 # 五项全量检查，不按 PKG �
 
 `test-fast` 从修改过的 `*_test.go` 和与 `x.go` 对应的 `x_test.go` 中选择顶层用例。缺少同名测试文件、文件中没有可识别的 Test 或 Fuzz、改动资源或删除文件时，回退到整包。仅改动 `web/src/` 下仍存在的 `.ts`、`.vue`、`.js` 文件时，Web 部分优先用 Vitest 选择关联用例，找不到时运行全部单测。显式传入非空 `RUN` 会关闭自动筛选，Go 使用该正则，涉及 Web 时运行全部单测。两个入口都不跑浏览器。共享辅助函数可能影响筛选范围外的用例，合并前仍需全量回归。
 
-**测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
+**测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
 
 **CPU 预算。** Linux 上有 `taskset` 时，Make 构建、测试和 Web E2E 默认使用当前允许的前一半逻辑 CPU（向上取整），并降低调度优先级。用 `make test MOGU_CPUS=4` 进一步限核，或设 `MOGU_CPUS=all` 使用全部允许的 CPU。`JOBS` 只控制分片。其他平台不保证硬限制。直接运行 `go` 会绕过这层限制；需要时可用 `bash tests/local-cpu.sh go vet ./...`。
 

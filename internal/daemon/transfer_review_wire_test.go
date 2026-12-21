@@ -13,9 +13,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -36,27 +33,6 @@ func countTransferPrompt(t *testing.T, root, suffix string) int {
 		}
 	}
 	return n
-}
-
-func codexPiTransferConfig(t *testing.T) daemon.Config {
-	t.Helper()
-	root, agent, cx := mixedBackendDirs(t, "pi")
-	bin, cb := handoffPeerScripts(t)
-	writeTransferModels(t, agent, 65536)
-	cd, err := codex.New(codex.Config{Home: cx, Bin: cb})
-	require.NoError(t, err)
-	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
-	require.NoError(t, err)
-	// Use the controller, not the primary Pi alias: this peer has no
-	// session header until its first non-handled prompt.
-	type deferredPi struct{ *pi.Driver }
-	caps := driver.Capabilities{SetModel: true, Steer: true}
-	reg, err := driver.NewRegistry(
-		driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: caps},
-		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: deferredPi{pd}, Capabilities: caps},
-	)
-	require.NoError(t, err)
-	return daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true}
 }
 
 func transferPrompts(t *testing.T, files []string) []string {
@@ -98,7 +74,7 @@ func checkTransferLogs(t *testing.T, cfg daemon.Config, password string, extra .
 func TestCodexToPiTransferWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
 	t.Setenv("MOGU_TEST_HOLD_TRANSFER_ACK", "1")
-	cfg := codexPiTransferConfig(t)
+	cfg, agent := codexPiTransferConfig(t)
 	f, _ := recoveryDaemon(t, cfg)
 	w, other := recoveryPeer(t, f), recoveryPeer(t, f)
 	list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
@@ -156,7 +132,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 		return a.Meta.MessageCount == 4 && b.Meta.MessageCount == 4 && reflect.DeepEqual(a.Items, b.Items)
 	})
 	require.That(t, reflect.DeepEqual(before.Items, other.snapshot(m.Session).Items), "destination leaked into source")
-	files, err := filepath.Glob(filepath.Join(cfg.AgentDir, "sessions", "*", "*.jsonl"))
+	files, err := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
 	require.That(t, err == nil && len(files) == 1, files, err)
 	prompts := transferPrompts(t, files)
 	safe := strings.Replace(history, "demo123", "[redacted]", 1)
@@ -169,8 +145,8 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 	for _, mode := range []string{"rejected", "handled"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
-			cfg := codexPiTransferConfig(t)
-			root, agent := cfg.Cwd, cfg.AgentDir
+			cfg, agent := codexPiTransferConfig(t)
+			root := cfg.Cwd
 			f, _ := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})

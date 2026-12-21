@@ -13,9 +13,9 @@ const (
 	NoticeContextFailed       = "context.failed"
 	NoticeWorkerSettingsSaved = "worker.settings-saved"
 	NoticeWorkerSettingsError = "worker.settings-error"
-	NoticeCodexSettingsSaved  = "codex.settings-saved"
-	NoticeCodexInvalidLevel   = "codex.settings-invalid-level"
-	NoticeCodexSettingsError  = "codex.settings-error"
+	NoticeTierSettingsSaved   = "tier.settings-saved"
+	NoticeTierInvalidLevel    = "tier.settings-invalid-level"
+	NoticeTierSettingsError   = "tier.settings-error"
 )
 
 // NoticeParams are the facts a known notice code needs. Only the fields used
@@ -48,10 +48,10 @@ func NoticeFacts(code string, p NoticeParams) (NoticeParams, bool) {
 		out.BeforeTokens, out.AfterTokens, out.GenerationMS, out.DurationMS = p.BeforeTokens, p.AfterTokens, p.GenerationMS, p.DurationMS
 	case NoticeContextFailed:
 		out.DurationMS, out.Reason = p.DurationMS, p.Reason
-	case NoticeWorkerSettingsSaved, NoticeCodexInvalidLevel:
-	case NoticeWorkerSettingsError, NoticeCodexSettingsError:
+	case NoticeWorkerSettingsSaved, NoticeTierInvalidLevel:
+	case NoticeWorkerSettingsError, NoticeTierSettingsError:
 		out.Message = p.Message
-	case NoticeCodexSettingsSaved:
+	case NoticeTierSettingsSaved:
 		out.Level = p.Level
 	default:
 		return NoticeParams{}, false
@@ -104,12 +104,12 @@ func NoticeText(code string, p NoticeParams, lang string) (string, bool) {
 		return pick("Worker settings saved; they apply to the next tasks", "Worker 设置已保存，后续任务立即生效"), true
 	case NoticeWorkerSettingsError:
 		return pick("Saving Worker settings failed: ", "Worker 设置保存失败：") + p.Message, true
-	case NoticeCodexSettingsSaved:
-		return pick("Codex tier set to ", "Codex 档位已设为 ") + p.Level, true
-	case NoticeCodexInvalidLevel:
-		return pick("Codex setting failed: invalid tier", "Codex 设置失败：无效的档位"), true
-	case NoticeCodexSettingsError:
-		return pick("Saving the Fast setting failed: ", "保存 Fast 配置失败：") + p.Message, true
+	case NoticeTierSettingsSaved:
+		return pick("Tier set to ", "档位已设为 ") + p.Level, true
+	case NoticeTierInvalidLevel:
+		return pick("Tier setting failed: invalid tier", "档位设置失败：无效的档位"), true
+	case NoticeTierSettingsError:
+		return pick("Saving the tier setting failed: ", "保存档位设置失败：") + p.Message, true
 	}
 	return "", false
 }

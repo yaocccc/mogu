@@ -21,12 +21,20 @@ type routeLedger interface {
 	CheckTail(context.Context, string) error
 }
 
+type terminalKind uint8
+
+const (
+	persistTerminal terminalKind = iota
+	readPermit                   // failed send_attempting CAS with uncertain outcome
+	readRequeue                  // failed queued CAS; still owns a queue reservation
+)
+
 // Terminal evidence is independent of the native writer. Only retry the CAS,
 // never the input, and keep each failed operation even if its turn is gone.
 type terminalWrite struct {
-	op                     catalog.Operation
+	kind                   terminalKind
+	op                     catalog.Operation // persistTerminal only; readbacks use routes.sending
 	state, receipt, reason string
-	readback               string // failed pre-send transition, still owned by routes.sending
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
@@ -40,7 +48,7 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 		h.notifyOperation(row)
 		return nil
 	}
-	h.deferReceipt(terminalWrite{op: j.op, state: state, receipt: receipt, reason: reason})
+	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
 	return err
 }
 
@@ -51,6 +59,14 @@ type terminalDebt struct {
 	retry  <-chan time.Time
 }
 
+func (d *terminalDebt) reading(id string) bool {
+	if d == nil {
+		return false
+	}
+	w, ok := d.writes[id]
+	return ok && w.kind != persistTerminal
+}
+
 func (d *terminalDebt) retryChan() <-chan time.Time {
 	if d == nil {
 		return nil
@@ -58,12 +74,12 @@ func (d *terminalDebt) retryChan() <-chan time.Time {
 	return d.retry
 }
 
-func (h *handle) deferReceipt(d terminalWrite) {
+func (h *handle) deferReceipt(id string, d terminalWrite) {
 	r := &h.routes
 	if r.terminalDebt == nil {
 		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
 	}
-	r.terminalDebt.writes[d.op.ID] = d
+	r.terminalDebt.writes[id] = d
 	if r.terminalDebt.retry == nil {
 		r.terminalDebt.retry = time.After(time.Second)
 	}
@@ -83,15 +99,16 @@ func (h *handle) retryTerminal() {
 	}
 	batch.retry = nil
 	for id, d := range batch.writes {
-		if d.readback != "" {
+		switch d.kind {
+		case readPermit, readRequeue:
 			h.routes.removeTerminal(id)
 			if j := h.routes.sending; j != nil && j.op.ID == id {
-				h.readFailedTransition(j, d.readback, d.reason)
+				h.readFailedTransition(j, d.kind, d.reason)
 			}
-			continue
-		}
-		if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
-			h.routes.removeTerminal(id)
+		case persistTerminal:
+			if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
+				h.routes.removeTerminal(id)
+			}
 		}
 	}
 	h.publish()
@@ -102,17 +119,31 @@ func terminalOperation(state string) bool {
 	return state == "completed" || state == "failed" || state == "cancelled" || state == "acknowledged"
 }
 
+type receiptMode uint8
+
+const (
+	liveReceipt      receiptMode = iota // ACK received, not yet persisted
+	awaitLateReceipt                    // interrupted; only a matching late ACK can supply a receipt
+	lostReceipt                         // retry the ACK without attaching it to a live turn
+)
+
 // Retain metadata only. A failed SQL write is not a negative native ACK.
 type acceptedDebt struct {
-	op      catalog.Operation
-	key     driver.NativeKey
-	writer  *execution.Session
-	epoch   uint64
-	receipt driver.Receipt
-	waiting bool // interrupted SendAdmitted; no receipt to retry yet
-	lost    bool
-	delay   time.Duration
-	retry   <-chan time.Time
+	op              catalog.Operation
+	key             driver.NativeKey
+	writer          *execution.Session
+	epoch           uint64
+	receipt         driver.Receipt
+	lateTurnReceipt bool // survives writer detachment before a receipt retry
+	mode            receiptMode
+	delay           time.Duration
+	retry           <-chan time.Time
+}
+
+func (d *acceptedDebt) detach() {
+	if d.mode == liveReceipt {
+		d.mode = lostReceipt
+	}
 }
 
 func (d *acceptedDebt) retryChan() <-chan time.Time {
@@ -126,7 +157,7 @@ func (d *acceptedDebt) retryChan() <-chan time.Time {
 // only to the writer and turn that supplied that ACK.
 func (r *routeState) acceptedFor(w *execution.Session, turn string) bool {
 	d := r.acceptedDebt
-	if d == nil || d.waiting || d.lost || w == nil || d.writer != w || r.writer != w || d.epoch != r.epoch {
+	if d == nil || d.mode != liveReceipt || w == nil || d.writer != w || r.writer != w || d.epoch != r.epoch {
 		return false
 	}
 	src := w.Source()
@@ -140,7 +171,7 @@ func (h *handle) retryAccepted() {
 		return
 	}
 	d.retry = nil
-	if d.waiting {
+	if d.mode == awaitLateReceipt {
 		return
 	}
 	again := func() {
@@ -150,7 +181,7 @@ func (h *handle) retryAccepted() {
 	j := routeInput{op: d.op}
 	if j.op.State != "accepted" {
 		reason := ""
-		if d.lost && d.key.Kind == "codex" {
+		if d.mode == lostReceipt && d.lateTurnReceipt {
 			reason = "terminal_unknown"
 		}
 		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
@@ -158,7 +189,7 @@ func (h *handle) retryAccepted() {
 			if e == nil && terminalOperation(row.State) {
 				h.notifyOperation(row)
 				h.routes.acceptedDebt = nil
-				h.reconcilePiTail()
+				h.reconcileIdleTail()
 				h.publish()
 				return
 			}
@@ -174,14 +205,14 @@ func (h *handle) retryAccepted() {
 	h.routes.acceptedDebt = nil
 	if d.receipt.Disposition == driver.Handled {
 		_ = h.writeTerminal(&j, "completed", "", "")
-	} else if d.lost || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
+	} else if d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
 		if j.op.Reason != "terminal_unknown" {
 			_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
 		}
 	} else {
 		h.trackAccepted(j.op, d.receipt.TurnID)
 	}
-	h.reconcilePiTail()
+	h.reconcileIdleTail()
 	h.publish()
 }
 
@@ -214,7 +245,7 @@ func (h *handle) currentRouteOperation(id string) bool {
 	if h.routes.endedOperation(id) {
 		return false
 	}
-	if j := h.routes.sending; j != nil && !j.redirected && j.op.ID == id {
+	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected && j.op.ID == id {
 		return true
 	}
 	_, found := h.operationTurn(id)
@@ -230,35 +261,45 @@ func (h *handle) operationTurn(id string) (string, bool) {
 	return "", false
 }
 
-// Pi has unkeyed terminal notifications. Require the same owned generation,
+// For unkeyed terminal notifications require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
-	if turn != "" || w == nil || w.Source().Key.Kind != "pi" {
+	if turn != "" || w == nil || !w.ExecutionPolicy().UnkeyedTurns {
 		h.finishTurn(turn, ok)
 		return
 	}
 	h.beginRouteSettlement(w, turn, ok)
 }
 
+type settlementProbe uint8
+
+const (
+	probePending settlementProbe = iota // waiting for the preceding node
+	probeBackoff
+	probeInFlight
+	probeHeld // stopped queue vetoed idle; wait for a clear
+)
+
 // A settled notification describes only the operations admitted at that edge.
-// Rechecking idle must not consume a newer operation on an unkeyed Pi writer.
+// Rechecking idle must not consume a newer operation on an unkeyed writer.
 type routeSettlement struct {
-	next        *routeSettlement // ordered by terminal notification, owned by the actor
-	w           *execution.Session
-	epoch       uint64
-	turn        string
-	ids         map[string]bool
-	overlap     string // an unacknowledged input spanning two observed runs
-	ok, probing bool
-	primaryPi   bool // primary stop semantics; secondary idle proof is independent of abort ACK
-	stopQueue   *driver.QueueSnapshot
-	retained    bool // keep a stopped turn idle on screen through the post-clear probe
-	delay       time.Duration
-	retry       <-chan time.Time
+	next         *routeSettlement // ordered by terminal notification, owned by the actor
+	w            *execution.Session
+	epoch        uint64
+	turn         string
+	ids          map[string]bool
+	overlap      string // an unacknowledged input spanning two observed runs
+	ok           bool
+	probe        settlementProbe
+	primaryQueue bool // primary stop semantics; secondary idle proof is independent of abort ACK
+	stopQueue    *driver.QueueSnapshot
+	retained     bool // keep a stopped turn idle on screen through the post-clear probe
+	delay        time.Duration
+	retry        <-chan time.Time
 }
 
 func (p *routeSettlement) retryChan() <-chan time.Time {
-	if p == nil {
+	if p == nil || p.probe != probeBackoff {
 		return nil
 	}
 	return p.retry
@@ -277,7 +318,7 @@ func (h *handle) separateStartedInput() {
 	id := r.startedInput
 	r.startedInput = ""
 	pending := false
-	if j := r.sending; j != nil && j.op.State == "send_attempting" && j.op.Intent != "next" {
+	if j := r.sending; j != nil && j.dispatch == dispatchAwaitReceipt && j.op.Intent != "next" {
 		id, pending = j.op.ID, true
 	}
 	if id == "" || len(r.turns[""]) == 0 {
@@ -308,18 +349,18 @@ func (r *routeState) startedAck(id string) {
 }
 
 func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
-	p := &routeSettlement{w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
-	if (!ok || h.routes.stopping) && w.Source().Key.Kind == "pi" {
-		primary, _, found := h.s.primaryPiInstance()
-		p.primaryPi = found && primary.ID == h.routes.writerInstance
-		if q := h.routes.live.state.Queue; p.primaryPi && !ok && q != nil && len(q.Steering)+len(q.FollowUp) != 0 {
+	p := &routeSettlement{probe: probePending, w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
+	if (!ok || h.routes.stopping) && w.ExecutionPolicy().PrimaryStopQueue {
+		primary, _, found := h.s.primaryFileInstance()
+		p.primaryQueue = found && primary.ID == h.routes.writerInstance
+		if q := h.routes.live.state.Queue; p.primaryQueue && !ok && q != nil && len(q.Steering)+len(q.FollowUp) != 0 {
 			p.stopQueue = q
 		}
 	}
 	for _, op := range h.routes.turns[turn] {
 		p.ids[op.ID] = true
 	}
-	if j := h.routes.sending; j != nil && j.op.State == "send_attempting" {
+	if j := h.routes.sending; j != nil && j.dispatch == dispatchAwaitReceipt {
 		p.ids[j.op.ID] = true
 	}
 	// An unkeyed terminal edge also covers inputs already ACKed by this
@@ -369,48 +410,45 @@ func (h *handle) finishSettlement(p *routeSettlement) {
 
 func (h *handle) probeRouteSettlement() {
 	p := h.routes.settle
-	if p == nil {
+	if p == nil || p.probe == probeInFlight {
 		return
 	}
 	p.retry = nil
-	if p.probing {
-		return
-	}
 	if p.w != h.routes.writer || p.epoch != h.routes.epoch {
 		h.clearRouteSettlement()
 		return
 	}
 	again := func() {
 		p.delay = min(max(100*time.Millisecond, 2*p.delay), 5*time.Second)
-		p.retry = time.After(p.delay)
+		p.probe, p.retry = probeBackoff, time.After(p.delay)
 	}
 	if h.routes.awaitingReceipt() {
 		again()
 		return
 	}
 	if q := p.stopQueue; q != nil {
-		// Pi's pending count can omit steering. A snapshot conflicting
+		// The pending count can omit steering. A snapshot conflicting
 		// with idle can veto it, never prove consumption or withdrawal.
 		r := &h.routes
-		matched, _ := matchNativeQueue(r.turns[p.turn], r.piQueued, *q)
+		matched, _ := matchNativeQueue(r.turns[p.turn], r.nativeQueued, *q)
 		if slices.ContainsFunc(matched, func(op catalog.Operation) bool { return p.ids[op.ID] }) {
+			p.probe = probeHeld
 			p.retained, r.paused = true, true
 			h.publish()
 			return
 		}
 		p.stopQueue = nil
 	}
-	p.probing = true
+	p.probe = probeInFlight
 	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		idleErr := checkWriterIdle(ctx, p.w)
 		h.post(func() {
-			if h.routes.settle != p || h.routes.writer != p.w || h.routes.epoch != p.epoch {
+			if h.routes.settle != p || p.probe != probeInFlight || h.routes.writer != p.w || h.routes.epoch != p.epoch {
 				return
 			}
-			p.probing = false
 			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
-				p.primaryPi && h.routes.stopping || len(p.ids) == 0 && h.busy() {
+				p.primaryQueue && h.routes.stopping || len(p.ids) == 0 && h.busy() {
 				again()
 				return
 			}

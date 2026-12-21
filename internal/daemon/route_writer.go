@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
@@ -25,10 +26,10 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	id, version, selected := h.logicalID, h.routes.version, h.routes.selected
 	req := driver.OpenRequest{
 		CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key,
-		NewToolUsage: h.s.plugins.newToolUsage,
+		NewToolUsage: h.s.plugins.newToolUsage(m.Key.Kind),
 	}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		dir := h.s.bindTrustDirectory(m.Key.Kind, req.CWD)
+		dir := h.s.bindTrustDirectory(m.Instance, req.CWD)
 		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
 		// A submit can fail live preflight before reaching the setter
 		// fence. Check the resumed writer while the slot is still held.
@@ -49,7 +50,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
 				h.phase = proto.PhaseLive
-				if m.Key.Kind == "pi" {
+				if w.ExecutionPolicy().ResetFailureOnOpen {
 					h.failure = ""
 				}
 				h.routes.trustDir = dir
@@ -110,22 +111,23 @@ func (h *handle) watchRoute(w *execution.Session) {
 	// evidence about the replacement. Selection is carried separately.
 	h.state.Model = session.ModelInfo{}
 	key := w.Source().Key
+	policy := w.ExecutionPolicy()
 	h.routes.trustPending = 0
 	if !h.routes.trustDir.current() || h.routes.trustDir.path != h.state.Cwd {
 		h.routes.trustDir = trustDirectory{}
 	}
-	if key.Kind != "codex" || key != h.coldMember.Key || h.routes.transition.Load() {
+	if !backend.ProjectionFor(key.Kind).LiveContext || key != h.coldMember.Key || h.routes.transition.Load() {
 		h.state.Stats = session.Stats{}
 	}
 	h.ops.Go(func() {
 		for ev := range w.Events() {
 			// BindingExited always ends the controller stream. Fold it into
-			// the EOF job so Pi has exactly one terminal release.
-			if key.Kind == "pi" && ev.Kind == driver.BindingExited {
+			// the EOF job for a single fenced terminal release.
+			if policy.EOF == driver.FencedReleaseOnEOF && ev.Kind == driver.BindingExited {
 				break
 			}
 			if !h.post(func() {
-				if h.routes.writer != w || h.routes.releasing == w || ev.Source != w.Source() || ev.Source.Epoch != h.routes.epoch {
+				if h.routes.writer != w || h.routes.releasing(w) || ev.Source != w.Source() || ev.Source.Epoch != h.routes.epoch {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
@@ -144,7 +146,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				}
 				// A delayed proof of the already displayed leaf is not a new
 				// native action. Still process the proof for display and drafts.
-				if ev.Kind != driver.HistoryStable || key.Kind != "pi" || ev.ItemID == "" || ev.ItemID != h.routes.tail {
+				if ev.Kind != driver.HistoryStable || !policy.DelayedHistoryStable || ev.ItemID == "" || ev.ItemID != h.routes.tail {
 					h.routes.activity++
 				}
 				if st := ev.State; ev.Kind == driver.StateUpdated && st != nil && st.Model == nil && st.Thinking != nil {
@@ -158,25 +160,25 @@ func (h *handle) watchRoute(w *execution.Session) {
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
-					h.observePiRouteHistory(ev)
+					h.observeRouteHistory(ev)
 				}
 				display := ev.Live != nil || ev.State != nil || ev.Display != nil
 				if display && ev.Kind != driver.TurnStarted {
 					h.displayUpdate(w, ev)
 				}
-				// Preflight reserves sending before dispatch. An unrelated Pi
+				// Preflight reserves sending before dispatch. An unrelated
 				// turn during those reads cannot supply this prompt's start or end.
 				r := &h.routes
-				unkeyedPi := ev.TurnID == "" && key.Kind == "pi"
-				pendingPi := unkeyedPi && (r.sending != nil && r.sending.admitted != nil || r.acceptedFor(w, ""))
+				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
+				pending := unkeyed && (r.sending != nil && r.sending.dispatch == dispatchAwaitReceipt || r.acceptedFor(w, ""))
 				switch ev.Kind {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
-					if ev.TurnID == "" && !h.routes.unkeyedStarted {
+					if unkeyed && !h.routes.unkeyedStarted {
 						h.separateStartedInput()
 					}
-					if unkeyedPi && (pendingPi || len(r.turns[""]) > 0) {
+					if unkeyed && (pending || len(r.turns[""]) > 0) {
 						h.routes.unkeyedStarted = true
 					}
 					if display {
@@ -188,15 +190,15 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.requestGit()
 					}
 					h.finishDisplay(ev)
-					if ev.TurnID == "" && !h.routes.unkeyedStarted {
-						return
-					}
 					if ev.TurnID == "" {
-						h.routes.unkeyedStarted = false
+						if !unkeyed || !r.unkeyedStarted {
+							return
+						}
+						r.unkeyedStarted = false
 					}
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
-					if ev.TurnID != "" && r.awaitingReceipt() || pendingPi && len(r.turns[""]) == 0 {
+					if ev.TurnID != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
 						if len(h.routes.earlyEnd) < 16 {
 							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Text == "")
 						}
@@ -224,7 +226,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.publishStreamItem(i, v)
 					}
 				case driver.BindingExited, driver.BindingError:
-					h.stopLiveDisplay(true)
+					h.stopLiveDisplay(ev.Kind == driver.BindingExited)
 					h.dropRouteDialogs(w)
 					h.interruptRouteOperations()
 					h.routes.paused = true
@@ -235,18 +237,18 @@ func (h *handle) watchRoute(w *execution.Session) {
 			}
 		}
 		h.post(func() {
-			if h.routes.writer == w && h.routes.releasing != w && w.Source().Epoch == h.routes.epoch {
+			if h.routes.writer == w && !h.routes.releasing(w) && w.Source().Epoch == h.routes.epoch {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				_ = h.interruptRouteOperations()
 				h.routes.paused = true
-				if key.Kind == "pi" {
+				if policy.EOF == driver.FencedReleaseOnEOF {
 					h.routes.activity++ // invalidate any outstanding idle probe
 					h.releaseRouteWriter(false, true, nil)
 					return
 				}
 				h.phase = proto.PhaseFailed
-				if h.routes.closing != w && key.Kind == "codex" {
+				if !h.routes.closing() && policy.EOF == driver.ReleaseOnEOF {
 					h.releaseClosedRoute(nil)
 				}
 				h.failure = "writer exited"
@@ -265,17 +267,21 @@ func writerIdentityLost(err error) bool {
 // loss. A caller with a pending read can defer its reply until release.
 func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 	r := &h.routes
-	if r.writer != w || w.Source().Epoch != r.epoch || h.phase != proto.PhaseLive ||
-		r.releasing != nil || r.cleanupFenced || r.transition.Load() {
+	var release bindingClose
+	var ok bool
+	if r.writer == w && w.Source().Epoch == r.epoch && h.phase == proto.PhaseLive &&
+		!r.cleanupFenced && !r.transition.Load() {
+		release, ok = r.beginRelease()
+	}
+	if !ok {
 		if done != nil {
 			done()
 		}
 		return
 	}
-	r.activity++ // invalidate an idle probe even if it clears closing
-	r.closing, r.releasing = w, w
+	r.activity++ // invalidate outstanding idle and history reads
 	r.cleanupFenced, r.paused = true, true
-	r.readNext = ""
+	r.history.cancelNext()
 	h.stopLiveDisplay(true)
 	h.dropRouteDialogs(w)
 	_ = h.interruptRouteOperations()
@@ -288,17 +294,16 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 			if done != nil {
 				defer done()
 			}
-			if r.writer != w || r.epoch != w.Source().Epoch {
+			if !r.finishClose(release) {
 				return
 			}
-			r.closing, r.releasing = nil, nil
 			if err == nil {
 				r.writer = nil
 				// A bound session may re-open from disk on a new explicit
 				// write. Keep the queue paused and private drafts fenced.
 				r.cleanupFenced = h.creation != nil
 			}
-			h.endFailed(errors.New("unexpected Pi session identity"))
+			h.endFailed(errors.New("unexpected native session identity"))
 		})
 	})
 }
@@ -355,9 +360,9 @@ func (h *handle) endRoutes() {
 }
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
-	return r.writer != nil && r.writer.CanConfirmIdle() && r.closing == nil &&
+	return r.writer != nil && r.writer.CanConfirmIdle() && !r.closing() &&
 		h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && !h.busy() &&
-		!r.hasWork() && !r.hasDebt() && len(r.questions)+len(r.dialogs) == 0
+		!r.hasWork() && !r.hasDebt() && len(r.questions) == 0
 }
 func (h *handle) confirmNeutralIdle() {
 	if !h.neutralIdleCandidate() {

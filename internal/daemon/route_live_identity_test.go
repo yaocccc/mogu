@@ -41,7 +41,7 @@ func identityFrame(h *handle, turn string) driver.Event {
 func readIdentity(t *testing.T, h *handle, through string) {
 	t.Helper()
 	h.readRouteThrough(through)
-	require.That(t, h.routes.reading)
+	require.That(t, h.routes.history.active())
 	h.ops.Wait()
 	(<-h.jobs)()
 	require.That(t, h.routes.tail == through, h.routes.tail)
@@ -119,7 +119,7 @@ func TestRouteLiveIdentityFencedRead(t *testing.T) {
 	h.readRouteThrough("a")
 	h.ops.Wait()
 	start := driver.Event{Source: w.Source(), Seq: 9, Kind: driver.TurnStarted, State: &driver.StateUpdate{}}
-	h.observePiRouteHistory(start)
+	h.observeRouteHistory(start)
 	h.displayUpdate(w, start)
 	h.displayUpdate(w, identityFrame(h, "two"))
 	live := h.captureSnapshot()

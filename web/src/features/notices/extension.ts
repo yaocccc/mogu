@@ -2,7 +2,7 @@ import type { Widget } from '@/protocol/types'
 import { plainLine } from '@/lib/format'
 
 /**
- * Extension statuses and widgets as plain text. Pi extensions may send
+ * Extension statuses and widgets as plain text. Extensions may send
  * terminal colors or control characters; none of that reaches the page.
  */
 
@@ -30,7 +30,7 @@ export function extensionStatuses(statuses: Record<string, string> | undefined |
 
 /**
  * widgetLines joins the lines of the widgets of one placement in order.
- * Widgets without a placement belong above the editor (Pi's default).
+ * Widgets without a placement belong above the editor.
  */
 export function widgetLines(widgets: readonly Widget[] | undefined | null, placement: 'aboveEditor' | 'belowEditor'): string[] {
   return (widgets ?? [])

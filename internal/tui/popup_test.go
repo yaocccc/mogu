@@ -160,7 +160,7 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 		{"label": "Color", "question": "Favourite colour?", "options": []string{"red", "blue"}},
 		{"label": "Pets", "question": "Which pets?", "options": []string{"cat", "dog"}, "multiSelect": true},
 	}})
-	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: askQuestionTitle, Placeholder: string(payload), Created: time.Now().UnixMilli()})
+	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: "mogu:ask-question:v1", Placeholder: string(payload), Created: time.Now().UnixMilli()})
 	mustContain(t, m, "回答问题", "[Color]", "Favourite colour?", "自己输入")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))                   // blue
 	press(t, m, key(tea.KeySpace), key(tea.KeyDown), key(tea.KeyDown)) // cat, move to custom row

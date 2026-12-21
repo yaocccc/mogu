@@ -48,7 +48,7 @@ export interface CompletionItem {
   insert: string
   label: string
   detail: string
-  /** Shown as a small tag: "mogu" for client commands, or the Pi source. */
+  /** Shown as a small tag: "mogu" for client commands, or the reported source. */
   source?: string
   /** A client command that takes no arguments: Enter on an exact match runs it. */
   runnable?: boolean
@@ -165,7 +165,7 @@ export function replaceRange(text: string, start: number, end: number, insert: s
 /**
  * fileScope is where "@" completion searches: the session of a tab with a
  * handle, else the directory of a draft (fs.files with an empty session and a
- * cwd; it never starts Pi). A saved session that is still opening has
+ * cwd; it never starts a backend). A saved session that is still opening has
  * neither yet and gets no completion.
  */
 export function fileScope(

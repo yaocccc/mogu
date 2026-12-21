@@ -176,8 +176,8 @@ async function askClear() {
   openLayer(ConfirmDialog, {
     title: t('Clear archived sessions?', '清空已归档会话？'),
     message: t(
-      `Permanently delete all ${count} archived sessions across all projects, including those outside the current search? This deletes native histories and all Codex-spawned subthreads. Unsupported sessions are skipped. This cannot be undone.`,
-      `永久删除所有项目的 ${count} 个归档会话，包括未匹配当前搜索的会话？将删除原生历史及 Codex 派生的所有子线程。不支持删除的会话会跳过。此操作不可撤销。`,
+      `Permanently delete all ${count} archived sessions across all projects, including those outside the current search? This deletes native histories and all spawned subthreads. Unsupported sessions are skipped. This cannot be undone.`,
+      `永久删除所有项目的 ${count} 个归档会话，包括未匹配当前搜索的会话？将删除原生历史及派生的所有子线程。不支持删除的会话会跳过。此操作不可撤销。`,
     ),
     confirm: t('Delete all', '全部删除'),
     run: async () => {

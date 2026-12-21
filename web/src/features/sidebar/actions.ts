@@ -180,7 +180,7 @@ export function askDelete(target: SessionTarget | null): void {
   if (logical && target.deleteAll) {
     openLayer(ConfirmDialog, {
       title: t('Delete all session history?', '删除全部会话历史？'),
-      message: t(`Permanently delete all native histories for “${target.title}”, including all Codex-spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及 Codex 派生的所有子线程？此操作不可撤销。`),
+      message: t(`Permanently delete all native histories for “${target.title}”, including all spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及派生的所有子线程？此操作不可撤销。`),
       confirm: t('Delete all', '全部删除'),
       run: () => deleteSession({ ...target, file: '' }, generation),
     })
@@ -230,10 +230,10 @@ export async function deleteSession(target: SessionTarget, generation = connecti
       daemon.historyVersion++
       switch (e.reason) {
         case 'hide_only':
-          askArchive(target.logicalId, t('This Codex version cannot delete threads. Archive the session and keep its native history?', '此版本的 Codex 不支持删除线程。归档会话并保留原生历史？'))
+          askArchive(target.logicalId, t('This backend cannot delete threads. Archive the session and keep its native history?', '此后端不支持删除线程。归档会话并保留原生历史？'))
           return
         case 'delete_referenced':
-          askArchive(target.logicalId, t('A fork or attached thread still references this Codex session. Archive it and keep its native history?', '仍有分支或附属线程引用此 Codex 会话，无法删除。归档会话并保留原生历史？'))
+          askArchive(target.logicalId, t('A fork or attached thread still references this session. Archive it and keep its native history?', '仍有分支或附属线程引用此会话，无法删除。归档会话并保留原生历史？'))
           return
         case 'delete_changed':
           toast('warning', t('Session changed. Review it before deleting again.', '会话已变化，请重新查看后再确认删除。'))

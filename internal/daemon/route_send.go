@@ -17,6 +17,28 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// Opening a cold commands writer, compacting and clearing the native
+// queue reserve the same control slot. Listing commands on an existing
+// writer is a read, not a reservation. Stop fences either kind separately.
+type controlPhase uint8
+
+const (
+	controlIdle controlPhase = iota
+	controlOpening
+	controlCompact
+	controlWithdrawal
+)
+
+type routeControl struct {
+	phase      controlPhase
+	compact    *compactRequest
+	withdrawal *nativeWithdrawal
+}
+
+func (c routeControl) opensWriter() bool {
+	return c.phase == controlOpening || c.phase == controlCompact
+}
+
 // All fields except the controller are confined to the handle's actor. An
 // operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
@@ -32,23 +54,21 @@ type routeState struct {
 	trustDir                                   trustDirectory
 	trustPending                               int // explicit approvals still in flight
 	declining                                  int // bounded fallback native cancellations
-	tail, readNext                             string
+	tail                                       string
 	stableN                                    int
 	forkEntries                                map[string]string // stable user item -> authenticated native cursor
 	forkPrefix                                 driver.Span
-	reading                                    bool
+	history                                    historyRead
 	pending                                    []proto.OperationStatus
 	presentation                               presentationCache
 	terminalDebt                               *terminalDebt
 	acceptedDebt                               *acceptedDebt
 	settle                                     *routeSettlement
-	closing, releasing                         *execution.Session
-	deliveryChecked, deliveryBlocked           bool
+	close                                      bindingClose
 	wasBusy                                    bool
-	piQueued                                   map[string][sha256.Size]byte
+	nativeQueued                               map[string][sha256.Size]byte
 	startedInput                               string // last unkeyed steer/follow-up with a Started ACK
-	withdrawal                                 *nativeWithdrawal
-	piSettlement                               *piSettlement
+	preflightRetry                             *preflightRetry
 	notice                                     *turnNotice
 	catalog                                    []proto.ModelRoute
 	catalogWriter                              *execution.Session
@@ -60,8 +80,7 @@ type routeState struct {
 	nativeMutationPending                      bool
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
-	openingCommands                            bool
-	compact                                    *compactRequest
+	control                                    routeControl
 	compactions                                []compactRequest
 	sending                                    *routeInput
 	queue                                      []*routeInput
@@ -77,18 +96,37 @@ const (
 	serverQueueBytes  = 64 << 20
 )
 
+// A nil sending slot is empty. The actor owns the phase; the ledger state
+// alone cannot grant a permit. Pending pre-send reads live in terminalDebt.
+type dispatchPhase uint8
+
+const (
+	dispatchPreparing dispatchPhase = iota
+	dispatchPermitted               // successful CAS, before handing the input to the writer
+	dispatchAwaitReceipt
+	dispatchRedirected // only the destination can now advance the operation
+)
+
+type retryKind uint8
+
+const (
+	preflightInitial retryKind = iota
+	preflightRequeued
+)
+
 type routeInput struct {
-	sender      *peer
-	redirected  bool
-	admitted    chan struct{}
-	op          catalog.Operation
-	member      catalog.Member
-	route       proto.ModelRoute
-	v           proto.SubmitParams
-	publicInput string // notification text excludes the history sent to a new destination
-	bytes       int64
-	piBackoff   time.Duration
-	reply       func(any, error)
+	sender           *peer
+	dispatch         dispatchPhase
+	admitted         chan struct{} // Stop barrier, not evidence of acceptance
+	op               catalog.Operation
+	member           catalog.Member
+	route            proto.ModelRoute
+	v                proto.SubmitParams
+	publicInput      string // notification text excludes the history sent to a new destination
+	bytes            int64
+	retry            retryKind
+	preflightBackoff time.Duration
+	reply            func(any, error)
 }
 
 // Only the actor may consume a pending reply. A queued input already
@@ -167,9 +205,9 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	switch {
 	case h.routes.hasDebt():
 		return catalog.ErrUnresolved
-	case h.routes.bindingClosing():
+	case h.routes.writeFenced():
 		return logicalUnavailable("binding_closing")
-	case h.routes.compact != nil || h.routes.openingCommands || h.routes.withdrawal != nil:
+	case h.routes.control.phase != controlIdle:
 		return driver.ErrBusy
 	case h.routes.nativeMutationPending:
 		return logicalUnavailable("settings_pending")
@@ -299,16 +337,23 @@ func (h *handle) restoreQueueHead(j *routeInput) {
 	r.queueBytes += j.bytes
 }
 
+// A failed permit or requeue with unknown outcome can only resume its
+// readback. Do not reenter preflight or repeat the CAS in the meantime.
+func (r *routeState) preparing(j *routeInput) bool {
+	return j != nil && r.sending == j && j.dispatch == dispatchPreparing &&
+		!r.terminalDebt.reading(j.op.ID)
+}
+
 // pumpRoute temporarily takes the head out of the queue for each retry.
 // It remains cancellable until the actor grants the dispatch permit.
-func (r *routeState) retryingPiNext() bool {
+func (r *routeState) retryingNext() bool {
 	j := r.sending
-	return j != nil && j.piBackoff > 0 && j.op.State == "queued" && !r.hasDebt() &&
+	return r.preparing(j) && j.retry == preflightRequeued && j.op.State == "queued" && !r.hasDebt() &&
 		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.transition.Load()
 }
 
 func (h *handle) cancelRoute(id string) (any, error) {
-	if r := &h.routes; r.retryingPiNext() && r.sending.op.ID == id {
+	if r := &h.routes; r.retryingNext() && r.sending.op.ID == id {
 		j := r.sending
 		if err := h.advance(j, "cancelled", "", ""); err != nil {
 			return nil, err
@@ -332,8 +377,8 @@ func (h *handle) cancelRoute(id string) (any, error) {
 }
 func (h *handle) pumpRoute() {
 	r := &h.routes
-	if r.cleanupFenced || r.hasDebt() || r.settle != nil ||
-		r.closing != nil || r.paused || r.inFlight() || len(r.queue) == 0 || h.busy() {
+	if r.writeFenced() || r.hasDebt() || r.settle != nil ||
+		r.paused || r.inFlight() || len(r.queue) == 0 || h.busy() {
 		return
 	}
 	h.sendRoute(h.popRoute(0))
@@ -346,7 +391,7 @@ func (r *routeState) discardUnacceptedDisplay() {
 		return
 	}
 	r.unkeyedStarted = false
-	if s := &r.stream; s.live != nil && (!s.ended || !s.live.shown) {
+	if s := &r.stream; s.live != nil && (!s.ended() || !s.live.shown) {
 		*s = routeStream{}
 	}
 }
@@ -375,8 +420,16 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.startTransfer(j)
 		return
 	}
-	// A controller Pi preflight may still return this input to the queue.
-	if j.member.Key.Kind != "pi" && !h.selectDispatchRoute(j) {
+	// A retryable preflight can still return this input to the queue.
+	// Other writers publish settings even if opening subsequently fails.
+	var policy driver.ExecutionPolicy
+	if w := h.routes.writer; w != nil {
+		policy = w.ExecutionPolicy()
+	} else {
+		instance, _ := h.s.backends.Lookup(j.member.Instance)
+		policy = instance.ExecutionPolicy()
+	}
+	if !policy.DeferNextSelection && !h.selectDispatchRoute(j) {
 		return
 	}
 	if h.routes.writer != nil {
@@ -418,14 +471,14 @@ func (h *handle) dispatchBound(j *routeInput) {
 		return
 	}
 	_, unkeyed := h.routes.turns[""]
-	target := h.routes.piSteerTarget()
+	target := h.routes.unkeyedSteerTarget()
 	h.checkRouteModel(j, j.op.Thinking, func() {
 		// A live model result fences the writer and epoch, not the run.
-		if j.v.Intent != "next" && unkeyed && (target == "" || h.routes.piSteerTarget() != target) {
+		if j.v.Intent != "next" && unkeyed && (target == "" || h.routes.unkeyedSteerTarget() != target) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
-		if j.op.Intent != "next" || w.Source().Key.Kind != "pi" {
+		if j.op.Intent != "next" || !w.ExecutionPolicy().DeferNextSelection {
 			h.writeBound(j, w)
 			return
 		}
@@ -438,22 +491,22 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 		err := w.CheckNext(ctx)
 		h.post(func() {
 			r := &h.routes
-			if r.sending != j || r.writer != w || r.epoch != w.Source().Epoch {
+			if !r.preparing(j) || r.writer != w || r.epoch != w.Source().Epoch {
 				return
 			}
 			switch {
-			case errors.Is(err, driver.ErrClosed) && r.retryingPiNext():
+			case errors.Is(err, driver.ErrClosed) && r.retryingNext():
 				// The read can report closure before stream EOF. Preserve
 				// the paused head just as interruptRouteOperations does.
 				r.paused = true
-				h.requeuePiRoute(j, "writer_closed")
+				h.requeueBeforeDispatch(j, "writer_closed")
 			case err != nil && !errors.Is(err, driver.ErrBusy):
 				h.routeNotWritten(j, "writer_unavailable")
 				if writerIdentityLost(err) {
 					h.failRouteIdentity(w, nil)
 				}
 			case err != nil || r.paused || h.busy():
-				h.requeuePiRoute(j, "writer_busy")
+				h.requeueBeforeDispatch(j, "writer_busy")
 			case h.selectDispatchRoute(j):
 				h.writeBound(j, w)
 			}
@@ -461,12 +514,12 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 	})
 }
 
-// Pi verifies the thinking level after applying the selected model.
+// The writer verifies the thinking level after applying the selected model.
 func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	// A paused retry can resume with the same input on a new writer.
 	w, epoch := h.routes.writer, h.routes.epoch
 	h.fetchRouteModels(func(models proto.ModelsResult, e error) {
-		if h.routes.sending != j || h.routes.writer != w || h.routes.epoch != epoch {
+		if !h.routes.preparing(j) || h.routes.writer != w || h.routes.epoch != epoch {
 			return
 		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
@@ -494,7 +547,7 @@ func nativeInput(j *routeInput) driver.Input {
 }
 
 func (h *handle) writeBound(j *routeInput, w *execution.Session) {
-	if h.routes.writer != w || h.routes.sending != j {
+	if h.routes.writer != w || !h.routes.preparing(j) {
 		return
 	}
 	in := nativeInput(j)
@@ -522,72 +575,86 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if !h.attemptRoute(j) {
 		return
 	}
-	j.admitted = make(chan struct{})
+	j.dispatch, j.admitted = dispatchAwaitReceipt, make(chan struct{})
 	h.goWithTimeout(h.s.ctx, 2*time.Minute, func(ctx context.Context) {
 		receipt, err := w.SendAdmitted(ctx, in, j.admitted)
 		h.post(func() { h.finishBound(j, w, receipt, err) })
 	})
 }
+
 func (h *handle) attemptRoute(j *routeInput) bool {
-	if h.routes.sending != j {
+	if !h.routes.preparing(j) {
 		return false
 	}
 	if err := h.advance(j, "send_attempting", "", ""); err != nil {
 		h.dispatchWriteFailed(j, err)
-		return false
+	} else {
+		j.dispatch = dispatchPermitted
+		h.beginRouteNotice(j)
+		h.publish()
 	}
-	h.beginRouteNotice(j)
-	h.publish()
-	return true
+	return j.dispatch == dispatchPermitted
 }
 
 // No native send has started. Read back the permit before deciding whether
 // this input can return to the queue. Never treat a read as a send permit.
 func (h *handle) dispatchWriteFailed(j *routeInput, cause error) {
-	transition := "send_attempting"
-	if errors.Is(cause, catalog.ErrConflict) {
-		transition = "" // A rejected CAS cannot claim someone else's permit.
+	if !errors.Is(cause, catalog.ErrConflict) {
+		h.readFailedTransition(j, readPermit, "dispatch_fenced")
+		return
 	}
-	h.readFailedTransition(j, transition, "dispatch_fenced")
+	// A rejected CAS cannot claim someone else's permit. Only immediate
+	// confirmation of our queued head can restore it.
+	row, err := h.s.index.Operation(h.s.ctx, j.op.ID)
+	if err != nil || !h.restoreReadback(j, row, false) {
+		h.routeNotWritten(j, "dispatch_fenced")
+	}
 }
 
 // Neither a failed preflight requeue nor a failed permit has touched the
 // backend. Only retry the read while SQLite is unavailable. Keep the input
 // on the actor and block later sends until its durable state is known.
-func (h *handle) readFailedTransition(j *routeInput, transition, reason string) {
+func (h *handle) readFailedTransition(j *routeInput, kind terminalKind, reason string) {
 	row, err := h.s.index.Operation(h.s.ctx, j.op.ID)
-	if err != nil && transition != "" {
+	if err != nil {
 		h.routes.paused = true
-		h.deferReceipt(terminalWrite{op: j.op, reason: reason, readback: transition})
+		h.deferReceipt(j.op.ID, terminalWrite{kind: kind, reason: reason})
 		h.publish()
 		return
 	}
-	reserved := transition == "queued"
+	reserved := kind == readRequeue
 	if reserved {
 		h.routes.queueBytes -= j.bytes
 	}
-	if err == nil && row.LogicalID == j.op.LogicalID {
-		// A handoff's first send still owes a reply to the source actor.
-		restore := reserved || j.op.State == "queued" && j.reply == nil
-		if row.State == "queued" && restore && (reserved || h.reserveRouteQueue(j)) {
-			j.op = row
-			h.restoreQueueHead(j)
-			h.routes.paused = true
-			if reserved {
-				h.notifyOperation(row)
-			}
-			h.publish()
-			j.respond(statusOf(row), nil)
-			return
-		}
-		// The commit may have succeeded despite an I/O error. Use the
-		// committed state for the failure receipt, never for a retry.
-		if row.State == transition {
-			j.op = row
-		}
+	if h.restoreReadback(j, row, reserved) {
+		return
+	}
+	// A commit despite an I/O error supplies the CAS state for the
+	// failure receipt, never a permit.
+	if kind == readPermit && row.LogicalID == j.op.LogicalID && row.State == "send_attempting" {
+		j.op = row
 	}
 	if reserved {
 		h.s.queueMemory.Add(-j.bytes)
 	}
 	h.routeNotWritten(j, reason)
+}
+
+func (h *handle) restoreReadback(j *routeInput, row catalog.Operation, reserved bool) bool {
+	if row.LogicalID != j.op.LogicalID || row.State != "queued" {
+		return false
+	}
+	// A handoff's first send still owes a reply to the source actor.
+	if !reserved && (j.op.State != "queued" || j.reply != nil || !h.reserveRouteQueue(j)) {
+		return false
+	}
+	j.op = row
+	h.restoreQueueHead(j)
+	h.routes.paused = true
+	if reserved {
+		h.notifyOperation(row)
+	}
+	h.publish()
+	j.respond(statusOf(row), nil)
+	return true
 }

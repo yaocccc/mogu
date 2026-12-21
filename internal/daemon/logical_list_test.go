@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -46,7 +47,7 @@ func (d *benchTitleReader) ReadTitles(context.Context, []driver.TitleRequest) ma
 
 func BenchmarkIndexedSessionList(b *testing.B) {
 	const n = 600
-	idx, err := catalog.Open("") // private temporary state directory, removed on Close
+	idx, err := catalog.Open("", backend.IndexFormat()) // private temporary state directory, removed on Close
 	require.NoError(b, err)
 	d := new(benchTitleReader)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
@@ -101,7 +102,7 @@ func BenchmarkIndexedSessionList(b *testing.B) {
 
 func TestIndexedSessionList(t *testing.T) {
 	ctx := t.Context()
-	idx, err := catalog.Open("")
+	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	d := new(listTitleReader)

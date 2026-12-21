@@ -22,7 +22,8 @@ func recoveryPeer(t *testing.T, f fixture) *wire {
 
 func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 	t.Helper()
-	f, http := fixture{root: cfg.Cwd, agent: cfg.AgentDir}.listen(t, cfg)
+	f, http := fixture{root: cfg.Cwd}.listen(t, cfg)
+	f.agent = f.s.FileRoot()
 	closed := false
 	closeServer := func() {
 		if !closed {
@@ -40,12 +41,12 @@ func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 func recoveryPiConfig(t *testing.T) daemon.Config {
 	t.Helper()
 	root, agent := fakePiHome(t)
-	return daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: fixtureScript(t, fakeRPCScript), NoPlanUsage: true}
+	return daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)), NoPlanUsage: true}
 }
 
 func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	cfg := recoveryPiConfig(t)
-	root, agent := cfg.Cwd, cfg.AgentDir
+	root, agent := cfg.Cwd, cfg.BackendConfigs[0].Root
 	f, stop := recoveryDaemon(t, cfg)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)

@@ -10,27 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-type observedPiProof struct {
-	*pi.Driver
-	acquired chan driver.IdleProof
-}
-
-func (d observedPiProof) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.IdleProof, error) {
-	proof, err := d.Driver.AcquireIdle(ctx, k)
-	if err == nil {
-		select {
-		case d.acquired <- proof:
-		default:
-		}
-	}
-	return proof, err
-}
 
 func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 	for _, test := range []string{"retired", "post_failed", "epoch"} {
@@ -46,14 +30,14 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			must(os.MkdirAll(filepath.Dir(file), 0700))
 			must(os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","version":3,"id":"pi","cwd":%q}
 {"type":"message","id":"one","parentId":null,"message":{"role":"user","content":"one"}}`+"\n", root)), 0600))
-			d, err := pi.New(pi.Config{AgentDir: agent, Bin: "unused"})
+			d, err := newNativePi(agent, "unused")
 			must(err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			p, err := d.Discover(ctx, "")
 			must(err)
 			require.That(t, len(p.Entries) == 1, p)
-			idx, err := catalog.Open("")
+			idx, err := catalog.Open("", backend.IndexFormat())
 			must(err)
 			defer idx.Close()
 			l, _, err := idx.Observe(ctx, "other", p.Entries[0])
@@ -72,7 +56,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			must(err)
 			h := &handle{s: &Server{ctx: ctx, index: idx, backends: reg}, logicalID: l.ID, jobs: make(chan func()), done: make(chan struct{})}
 			defer func() { cancel(); h.ops.Wait() }()
-			h.reconcilePiTail()
+			h.reconcileIdleTail()
 			var proof driver.IdleProof
 			select {
 			case proof = <-observed.acquired:

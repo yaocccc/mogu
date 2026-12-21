@@ -6,23 +6,16 @@ package subsession
 
 import (
 	"cmp"
-	"encoding/json"
-	"fmt"
 	"slices"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Replay owns the recording protocol and its session projection. Its zero
-// value is ready to read; callers only schedule reads and use View().
+// Replay owns polling outcomes and the last successfully projected recording.
+// Copies can prepare independent reads without mutating the published view.
 type Replay struct {
-	initialized       bool
-	projection        *sessionview.State
-	state             session.State
-	inheritedMessages int
-	visible           []session.Item
-	tail              *session.PreparedTail
+	projection driver.RecordingProjection
 	// awaitingHeader records a reset whose replacement header has not arrived
 	// (an empty or half-written first line). The readable recording is kept
 	// until the replacement starts with a validated header.
@@ -38,6 +31,10 @@ type Replay struct {
 	// A malformed recording needs a validated reset. A transport error
 	// leaves the last valid cursor and recording available for another read.
 	Err error
+}
+
+func NewReplay(decoder driver.RecordingReplay) Replay {
+	return Replay{projection: driver.RecordingProjection{Next: decoder}}
 }
 
 // ReplayRead contains facts from a read and the caller's polling policy.
@@ -67,41 +64,32 @@ func (r *Replay) Apply(read ReplayRead) bool {
 	if recovered {
 		r.Err, r.Incomplete, r.Detail = nil, false, ""
 	}
-	wasBusy := r.state.Busy
+	wasBusy := r.Busy()
 	if len(read.Batch.Records) == 0 {
 		r.awaitingHeader = replacing
-		r.bindProjection()
 		r.finish(read)
-		return recovered || wasBusy != r.state.Busy
+		return recovered || wasBusy != r.Busy()
 	}
-	records := read.Batch.Records
-	if len(records) > 1 {
-		records = eventBatch(records)
+	if r.projection.Next == nil {
+		r.fail(driver.ErrRecordingUnsupported)
+		return true
 	}
-	var next Replay
-	if replacing {
-		if !startsWithHeader(read.Batch.Records) {
-			r.fail(invalid("replacement recording does not start with a header"))
-			return true
-		}
-	} else {
-		if len(records) == 1 && r.applyTail(records[0]) {
-			r.finish(read)
-			return true
-		}
-		// Only a successful replay needs to filter the task's visible items.
-		next = *r
-		next.state = r.state.DetachedWithTail(r.tail)
-		next.tail = nil
-		next.projection = r.projection.Clone()
-		next.initialized = false
-	}
-	if err := next.replay(records); err != nil {
+	projected, err := r.projection.Next.ReplayRecording(read.Batch.Records, replacing)
+	if err != nil {
 		r.fail(err)
 		return true
 	}
-	next.finish(read)
-	*r = next
+	if replacing {
+		*r = Replay{}
+	}
+	r.projection = projected
+	if projected.Stopped {
+		r.Status, r.Stopped = projected.Status, true
+	}
+	if projected.Incomplete {
+		r.Incomplete, r.Detail = true, projected.Detail
+	}
+	r.finish(read)
 	return true
 }
 
@@ -109,81 +97,8 @@ func (r *Replay) fail(err error) {
 	r.Err = err
 	r.Incomplete, r.Detail = true, err.Error()
 	if Reason(err) != ReasonFailed {
-		r.Stopped, r.state.Busy = true, false
+		r.Stopped = true
 	}
-}
-
-func startsWithHeader(records []json.RawMessage) bool {
-	var first struct{ Type string }
-	return json.Unmarshal(records[0], &first) == nil && first.Type == "worker_transcript_header"
-}
-
-func (r *Replay) bindProjection() {
-	if !r.initialized {
-		if r.projection == nil {
-			r.projection = &sessionview.State{}
-		}
-		r.state.SetExtensionProjection(r.projection)
-		r.initialized = true
-	}
-}
-
-type replayEvent struct {
-	Type, Status, Error, Cwd string
-	Complete                 bool
-}
-
-func (r *Replay) applyTail(raw json.RawMessage) bool {
-	var event replayEvent
-	if r.state.MessageCount <= r.inheritedMessages || json.Unmarshal(raw, &event) != nil || event.Type != "message_update" {
-		return false
-	}
-	tail := r.state.PrepareTailDelta(raw, r.tail)
-	if tail == nil {
-		return false
-	}
-	r.tail = tail
-	return true
-}
-
-func (r *Replay) replay(records []json.RawMessage) error {
-	r.bindProjection()
-	var events []json.RawMessage
-	flush := func() {
-		if len(events) > 0 {
-			r.state.ApplyBatch(events)
-			events = nil
-		}
-	}
-	for _, raw := range records {
-		var event replayEvent
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return invalid(fmt.Sprintf("invalid subsession record: %v", err))
-		}
-		switch event.Type {
-		case "worker_transcript_header":
-			flush()
-			if err := r.state.LoadEntries(raw); err != nil {
-				return invalid(fmt.Sprintf("invalid subsession history: %v", err))
-			}
-			// The fork is projection context, not part of this task's conversation.
-			r.inheritedMessages = r.state.MessageCount
-			r.state.Cwd = event.Cwd
-		case "worker_transcript_end":
-			flush()
-			r.Status = event.Status
-			r.Stopped = true
-			r.state.Busy = false
-			if !event.Complete || event.Error != "" {
-				r.Incomplete, r.Detail = true, event.Error
-			}
-		default:
-			events = append(events, raw)
-		}
-	}
-	flush()
-	r.visible = taskItems(r.state.Items, r.inheritedMessages)
-	return nil
 }
 
 func (r *Replay) finish(read ReplayRead) {
@@ -191,12 +106,12 @@ func (r *Replay) finish(read ReplayRead) {
 		r.Incomplete = true
 		r.Detail = cmp.Or(r.Detail, read.Descriptor.Error)
 		if !read.Batch.More {
-			r.Stopped, r.state.Busy = true, false
+			r.Stopped = true
 		}
 	} else if !r.Stopped && read.TaskEnded && !read.Batch.More {
 		r.Incomplete = true
 		r.Detail = cmp.Or(r.Detail, "task ended without a terminal record")
-		r.Stopped, r.state.Busy = true, false
+		r.Stopped = true
 	}
 	if r.Stopped && read.Partial {
 		r.Incomplete = true
@@ -206,53 +121,27 @@ func (r *Replay) finish(read ReplayRead) {
 
 // ItemParts lets a bounded reader trim the immutable base before copying
 // the retained suffix. A non-nil tail replaces the last item of the base.
-func (r *Replay) ItemParts() ([]session.Item, *session.PreparedTail) {
-	return r.visible, r.tail
+func (r *Replay) ItemParts() ([]view.Item, driver.RecordingTail) {
+	return r.projection.Items, r.projection.Tail
 }
 
-// View is a read-only projection of the task's own conversation. The inherited
-// branch remains in the replay state for message/tool attribution, but is never
-// exposed as task output. As with session.State, callers must not mutate its items.
-func (r *Replay) View() session.State {
-	view := r.state
-	view.Items = r.visible
-	if r.tail != nil {
-		view.Items = slices.Clone(view.Items)
-		view.Items[len(view.Items)-1] = r.tail.Item()
+// View materializes the entire task for unbounded consumers. The actor uses
+// ItemParts to avoid cloning the full prefix on each streaming delta.
+func (r *Replay) View() driver.RecordingProjection {
+	v := r.projection
+	v.Next = nil
+	v.Busy, v.Stopped, v.Status = r.Busy(), r.Stopped, r.Status
+	v.Incomplete, v.Detail = r.Incomplete, r.Detail
+	if v.Tail != nil {
+		v.Items = slices.Clone(v.Items)
+		v.Items[len(v.Items)-1] = v.Tail.Item()
+		v.Tail = nil
 	}
-	return view
+	return v
 }
 
-// Live tools can lack an ordinal, or acquire a child ordinal in an inherited
-// tool slot. Only the latter needs a filtered copy instead of a shared suffix.
-func taskItems(items []session.Item, inherited int) []session.Item {
-	hidden := func(it session.Item) bool {
-		return it.MessageIndex <= inherited && (it.MessageIndex != 0 || it.Role != "tool")
-	}
-	for len(items) != 0 && hidden(items[0]) {
-		items = items[1:]
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	if slices.ContainsFunc(items, hidden) {
-		return slices.DeleteFunc(slices.Clone(items), hidden)
-	}
-	return items[:len(items):len(items)]
-}
+func (r *Replay) TailOnly() bool { return r.projection.Tail != nil }
 
-// TailOnly reports whether the last successful nonempty read could only
-// have changed text or thinking on the final item.
-func (r *Replay) TailOnly() bool { return r.tail != nil }
+func (r *Replay) Busy() bool { return r.projection.Busy && !r.Stopped }
 
-// Busy reports a task still producing records.
-func (r *Replay) Busy() bool { return r.state.Busy && !r.Stopped }
-
-// Model is the recording's model identifier, when its history names one.
-func (r *Replay) Model() string {
-	m := r.state.Model
-	if m.Provider != "" && m.ID != "" {
-		return m.Provider + "/" + m.ID
-	}
-	return m.ID
-}
+func (r *Replay) Model() string { return r.projection.Model }

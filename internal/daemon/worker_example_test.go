@@ -233,7 +233,7 @@ func TestWorkerExampleReplayModes(t *testing.T) {
 	for _, mode := range []string{"planner", "executor", "reviewer", "scout", "review", "advisor", "Custom QA-v2"} {
 		t.Run(mode, func(t *testing.T) {
 			prompt := `{"mode":"` + mode + `","objective":"Check parser"}`
-			got := r.ProjectMessages("worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
+			got := r.ProjectMessages("pi", "worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
 			require.That(t, got[0].Display != nil, "missing layout")
 			detail := got[0].Display.Detail
 			workerExampleContains(t, detail, "Check parser")
@@ -248,7 +248,7 @@ func TestWorkerExampleReplayModes(t *testing.T) {
 		`{"mode":null,"objective":"Check parser"}`, `{"mode":"custom","objective":null}`,
 		`{"mode":"  ","objective":"Check parser"}`, `{"mode":"custom","objective":"\t"}`,
 	} {
-		got := r.ProjectMessages("worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
+		got := r.ProjectMessages("pi", "worker", []view.Item{{Role: "user", Text: prompt}}, 8<<10)
 		require.That(t, got[0].Display == nil && got[0].Text == prompt, prompt)
 	}
 }
@@ -269,7 +269,7 @@ func TestWorkerExampleReplayMessages(t *testing.T) {
 	items := []view.Item{{Role: "user", Text: prompt}, {Role: "assistant", Text: result},
 		{Role: "user", Text: format}, {Role: "assistant", Text: format}, {Role: "assistant", Text: "{}"},
 		{Role: "user", Text: `{"mode":"executor","objective":""}`}, {Role: "user", Text: `{"objective":"No mode"}`}}
-	got := r.ProjectMessages("worker", items, 8<<10)
+	got := r.ProjectMessages("pi", "worker", items, 8<<10)
 	for i, item := range got {
 		require.That(t, item.Text == items[i].Text && items[i].Display == nil, "changed native replay", i)
 		if i >= 2 {
@@ -650,6 +650,7 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 // still fits. The deferred marker keeps the compact card and tool identity.
 func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
+	h.coldMember.Key.Kind = "pi"
 	h.display.registry = workerUsageServer(t).plugins.toolViews()
 	objective := strings.Repeat("Long objective text. ", 1<<10)
 	var tasks []map[string]any

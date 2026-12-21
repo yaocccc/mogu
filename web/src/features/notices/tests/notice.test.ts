@@ -21,8 +21,8 @@ describe('localized notices', () => {
       'Background context compaction did not finish (1.0s); the current conversation is not affected. Reason: 超时 timeout',
       '后台上下文压缩未完成（耗时 1.0s），当前对话不受影响。原因：超时 timeout',
     ],
-    [NoticeCodes.CodexSettingsSaved, { level: 'fast' }, 'Codex tier set to fast', 'Codex 档位已设为 fast'],
-    [NoticeCodes.CodexInvalidLevel, {}, 'Codex setting failed: invalid tier', 'Codex 设置失败：无效的档位'],
+    [NoticeCodes.TierSettingsSaved, { level: 'fast' }, 'Tier set to fast', '档位已设为 fast'],
+    [NoticeCodes.TierInvalidLevel, {}, 'Tier setting failed: invalid tier', '档位设置失败：无效的档位'],
     [NoticeCodes.Redacted, { path: '/p/.env' }, 'Sensitive file content hidden: /p/.env', '已隐藏敏感文件内容：/p/.env'],
     [
       NoticeCodes.ContextReady,
@@ -32,7 +32,7 @@ describe('localized notices', () => {
     ],
     [NoticeCodes.WorkerSettingsSaved, {}, 'Worker settings saved; they apply to the next tasks', 'Worker 设置已保存，后续任务立即生效'],
     [NoticeCodes.WorkerSettingsError, { message: 'disk full' }, 'Saving Worker settings failed: disk full', 'Worker 设置保存失败：disk full'],
-    [NoticeCodes.CodexSettingsError, { message: 'nope' }, 'Saving the Fast setting failed: nope', '保存 Fast 配置失败：nope'],
+    [NoticeCodes.TierSettingsError, { message: 'nope' }, 'Saving the tier setting failed: nope', '保存档位设置失败：nope'],
     [
       NoticeCodes.ContextApplied,
       { beforeTokens: 400, afterTokens: 500 },

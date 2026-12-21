@@ -110,7 +110,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
-	primary, _, ok := s.primaryPiInstance()
+	primary, _, ok := s.primaryFileInstance()
 	isPrimary := ok && i.ID == primary.ID
 	store, _ := i.Driver.(driver.DraftStore)
 	ctx := p.ctx
@@ -141,8 +141,8 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	h.setSelection(row)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
-	h.routes.trustDir = s.bindTrustDirectory(i.Kind, v.Cwd)
-	// Primary Pi handoffs reserve a private path until a native turn
+	h.routes.trustDir = s.bindTrustDirectory(i.ID, v.Cwd)
+	// Primary file handoffs reserve a private path until a native turn
 	// establishes the destination. Other handoffs bind before Redirect.
 	var recordLease func(string) error
 	if (first == "" || isPrimary) && path != "" && store != nil {
@@ -153,7 +153,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	req := driver.OpenRequest{
 		CWD: v.Cwd, Epoch: 1, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
-		NewToolUsage: s.plugins.newToolUsage,
+		NewToolUsage: s.plugins.newToolUsage(i.Kind),
 	}
 	if isPrimary {
 		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}
@@ -235,7 +235,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	h.state.ID = key.ID
-	h.file = s.primaryPiPath(h.coldMember)
+	h.file = s.primaryFilePath(h.coldMember)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
 	if err := s.startHandle(h); err != nil {
@@ -257,7 +257,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 func (h *handle) setSelection(v catalog.Logical) {
 	if h.routes.version != v.SelectionVersion {
 		h.routes.presentation.applied = false
-		h.routes.deliveryChecked = false
+		h.routes.presentation.refresh()
 	}
 	h.routes.selected, h.routes.thinking, h.routes.version = v.SelectedRoute, v.Thinking, v.SelectionVersion
 }
@@ -296,7 +296,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	return ms[0], nil
 }
 func (h *handle) routeRequest(p *peer, f sessionCall) {
-	if !h.routes.bindingClosing() && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
+	if !h.routes.writeFenced() && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
 		return
 	}
 	h.routeRequestReady(p, f)
@@ -392,13 +392,13 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 }
 func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
-	case (h.routes.compact != nil || h.routes.openingCommands) && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
+	case h.routes.control.opensWriter() && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
 	case h.routes.first != "" && f.Method != proto.MethodSessionModels:
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
-	case h.routes.bindingClosing() && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending):
+	case h.routes.writeFenced() && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending):
 		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
 		return
 	case h.creation != nil && h.creation.creator != p:
@@ -460,7 +460,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		id := f.ID
 		err = h.submitInput(p, f, func(a any, e error) { p.reply(id, a, routeError(e)) })
 		if errors.Is(err, catalog.ErrUnresolved) {
-			h.reconcilePiTail()
+			h.reconcileIdleTail()
 		}
 		if err == nil {
 			return
@@ -476,11 +476,11 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = h.checkStopTarget(f.ref); err != nil {
 			break
 		}
-		if h.routes.closing != nil {
+		if h.routes.closing() {
 			err = logicalUnavailable("binding_closing")
 			break
 		}
-		if h.routes.stopping || h.routes.withdrawal != nil {
+		if h.routes.stopping || h.routes.control.phase == controlWithdrawal {
 			err = driver.ErrBusy
 			break
 		}
@@ -578,7 +578,7 @@ func (h *handle) resumeQueue(tail func() error) error {
 	}
 	if err := tail(); err != nil {
 		if errors.Is(err, catalog.ErrUnresolved) {
-			h.reconcilePiTail()
+			h.reconcileIdleTail()
 		}
 		return err
 	}

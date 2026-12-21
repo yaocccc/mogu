@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -17,6 +18,21 @@ func TestAutoBackendCandidates(t *testing.T) {
 	t.Setenv("PI_BIN", filepath.Join(dir, "pi"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(dir, "agent"))
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "absent"))
+	t.Run("PI_BIN", func(t *testing.T) {
+		bin := filepath.Join(dir, "fake-pi")
+		require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
+		for _, value := range []string{"fake-pi", bin} {
+			t.Setenv("PI_BIN", value)
+			r, err := configureBackends(&Config{})
+			require.NoError(t, err)
+			_, err = r.Writer("pi")
+			require.NoError(t, err)
+		}
+		t.Setenv("PI_BIN", "./bin/private-payload")
+		_, err := configureBackends(&Config{})
+		require.That(t, err != nil && strings.Contains(err.Error(), "bin:") && !strings.Contains(err.Error(), "private-payload"),
+			"expected a redacted executable path error", err)
+	})
 	cfg := Config{AutoBackends: true}
 	entries := backendEntries(cfg)
 	require.That(t, len(entries) == 1 && entries[0].ID == "pi", entries)
@@ -31,7 +47,11 @@ func TestAutoBackendCandidates(t *testing.T) {
 		r, err := configureBackends(new(cfg))
 		require.That(t, err == nil && len(r.Instances()) == 1 && r.Instances()[0].ID == "pi", r, err)
 	}
-	_, err := os.Stat(filepath.Join(dir, "absent"))
+	cfg.BackendOverrides = map[string]BackendOverride{"codex": {Root: t.TempDir()}}
+	_, err := configureBackends(new(cfg))
+	require.That(t, err != nil, "override enabled an undetected store")
+	cfg.BackendOverrides = nil
+	_, err = os.Stat(filepath.Join(dir, "absent"))
 	require.That(t, os.IsNotExist(err), "created a Codex home", err)
 	for _, explicit := range [][]BackendConfig{{}, {{ID: "other", Driver: "pi", Enabled: true}}} {
 		cfg.BackendConfigs = explicit
@@ -45,16 +65,38 @@ func TestAutoBackendPrivateCodexHome(t *testing.T) {
 	t.Setenv("PATH", dir)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nexit 1\n"), 0700))
-	cfg := Config{AutoBackends: true, AgentDir: t.TempDir(), Pi: filepath.Join(dir, "absent")}
+	cfg := Config{AutoBackends: true, BackendOverrides: map[string]BackendOverride{
+		"pi": {Root: t.TempDir(), Bin: filepath.Join(dir, "absent")},
+	}}
 	r, err := configureBackends(&cfg)
 	require.That(t, err == nil && cfg.DefaultBackend == "pi", "unexpected default", cfg.DefaultBackend, err)
 	i, err := r.Writer("codex")
 	require.That(t, err == nil && i.Kind == "codex", "missing native Codex adapter", err)
+	cfg.BackendOverrides["codex"] = BackendOverride{Args: []string{"DO_NOT_PRINT"}}
+	_, err = configureBackends(&cfg)
+	require.That(t, err != nil && !strings.Contains(err.Error(), "DO_NOT_PRINT"), "unsupported arguments accepted or disclosed")
+}
+
+func TestPreviewExcludesDefaultBackendRoot(t *testing.T) {
+	if !previewSupported {
+		t.Skip("file preview unavailable")
+	}
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "private.html"), []byte("<p>private"), 0600))
+	_, err := readFilePreview(Config{}, root, "private.html")
+	require.NoError(t, err)
+	cfg := Config{BackendConfigs: []BackendConfig{{ID: "only", Driver: "codex", Enabled: true, Bin: filepath.Join(root, "absent")}}}
+	_, err = configureBackends(&cfg)
+	require.NoError(t, err)
+	_, err = readFilePreview(cfg, root, "private.html")
+	require.That(t, err != nil, "preview exposed the default store of an offline instance")
 }
 
 func TestMultiBackendServerRegistry(t *testing.T) {
 	config := func(t *testing.T) Config {
-		return Config{Token: "test", NoPlanUsage: true, StateDir: privateStateDir(t), AgentDir: t.TempDir(), Cwd: t.TempDir()}
+		t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+		return Config{Token: "test", NoPlanUsage: true, StateDir: privateStateDir(t), Cwd: t.TempDir()}
 	}
 	newServer := func(t *testing.T, cfg Config) *Server {
 		t.Helper()
@@ -74,23 +116,32 @@ func TestMultiBackendServerRegistry(t *testing.T) {
 		bin, err := os.Executable()
 		require.NoError(t, err)
 		t.Setenv("PI_BIN", bin)
-		require.NoError(t, os.WriteFile(filepath.Join(cfg.AgentDir, "models.json"), []byte(`{"providers":{"p":{"models":[{"id":"m","name":"Test"}]}}}`), 0600))
+		root := os.Getenv("PI_CODING_AGENT_DIR")
+		require.NoError(t, os.WriteFile(filepath.Join(root, "models.json"), []byte(`{"providers":{"p":{"models":[{"id":"m","name":"Test"}]}}}`), 0600))
 		s := newServer(t, cfg)
 		i, err := s.backends.Writer("pi")
 		require.Thatf(t, err == nil && i.Kind == "pi" && len(s.backends.Instances()) == 1, "default registry: %v, %v", i, err)
 		got, err := i.Driver.Models(t.Context(), cfg.Cwd)
 		require.Thatf(t, err == nil && len(got) == 1 && got[0] == (driver.Model{Provider: "p", ID: "m", Name: "Test"}), "preview: %v, %v", got, err)
-		_, err = os.Lstat(filepath.Join(cfg.AgentDir, "sessions"))
+		require.That(t, s.FileRoot() == root && s.info.AgentDir == root, "wrong primary file store")
+		_, err = os.Lstat(filepath.Join(root, "sessions"))
 		require.Thatf(t, errors.Is(err, os.ErrNotExist), "unexpected native sessions directory: %v", err)
 	})
 	t.Run("missing configured executable leaves read adapter available", func(t *testing.T) {
 		cfg := config(t)
-		cfg.Pi = filepath.Join(cfg.Cwd, "absent")
+		cfg.BackendOverrides = map[string]BackendOverride{"pi": {Bin: filepath.Join(cfg.Cwd, "absent")}}
 		s := newServer(t, cfg)
 		_, err := s.backends.Writer("pi")
 		require.Thatf(t, errors.Is(err, driver.ErrUnavailable), "writer: %v", err)
 		i, ok := s.backends.Lookup("pi")
 		require.Thatf(t, ok && i.Driver != nil && i.HealthReason != "", "unavailable instance: %v", i)
+	})
+	t.Run("disabled only", func(t *testing.T) {
+		cfg := config(t)
+		cfg.AutoBackends = true
+		cfg.BackendConfigs = []BackendConfig{{ID: "off", Driver: "pi"}}
+		s := newServer(t, cfg)
+		require.That(t, len(s.backends.Instances()) == 0 && s.FileRoot() == "" && s.info.AgentDir == "", "disabled backend activated")
 	})
 	t.Run("explicit registry has no implicit Pi", func(t *testing.T) {
 		fake := drivertest.New(drivertest.Config{})
@@ -104,6 +155,7 @@ func TestMultiBackendServerRegistry(t *testing.T) {
 		require.Thatf(t, c == (drivertest.Counters{}), "assembly invoked the adapter: %+v", c)
 		s := newServer(t, cfg)
 		require.That(t, s.backends == r && len(r.Instances()) == 1 && r.Instances()[0].Driver == fake, "injected registry replaced or augmented")
+		require.That(t, s.FileRoot() == "" && s.info.AgentDir == "", "injected registry advertised a file store")
 		c = fake.Counts()
 		require.Thatf(t, c == (drivertest.Counters{DiscoveryPages: c.DiscoveryPages}), "startup did more than metadata discovery: %+v", c)
 	})

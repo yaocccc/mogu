@@ -5,9 +5,70 @@ import (
 	"errors"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+type historyPhase uint8
+
+const (
+	historyIdle     historyPhase = iota
+	historyDeferred              // a private draft can queue a cursor without starting a read
+	historyReading
+	historyReadingAgain
+)
+
+type historyRead struct {
+	phase historyPhase
+	next  string // latest queued cursor, only in deferred or readingAgain
+}
+
+func (r historyRead) active() bool {
+	return r.phase == historyReading || r.phase == historyReadingAgain
+}
+
+func (r *historyRead) start() {
+	if r.phase == historyDeferred {
+		r.phase = historyReadingAgain
+	} else {
+		r.phase = historyReading
+	}
+}
+
+func (r *historyRead) finish() {
+	if r.phase == historyReadingAgain {
+		r.phase = historyDeferred
+	} else {
+		r.phase = historyIdle
+	}
+}
+
+func (r *historyRead) queue(through string) {
+	if r.active() {
+		r.phase = historyReadingAgain
+	} else {
+		r.phase = historyDeferred
+	}
+	r.next = through
+}
+
+// Losing the cursor's authority doesn't retire the outstanding callback.
+func (r *historyRead) cancelNext() {
+	switch r.phase {
+	case historyReadingAgain:
+		r.phase = historyReading
+	case historyDeferred:
+		r.phase = historyIdle
+	}
+	r.next = ""
+}
+
+func (r *historyRead) takeNext() string {
+	next := r.next
+	r.cancelNext()
+	return next
+}
 
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
@@ -22,13 +83,13 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 }
 
 // The grant belongs to the displayed native owner, never a selected route.
-func (h *handle) wholePiRoute(key driver.NativeKey) bool {
-	return key.Kind == "pi" && h.coldMember.Key == key &&
-		h.availability == "available" && !h.piHistoryGap && !h.routes.transition.Load()
+func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
+	return backend.ProjectionFor(key.Kind).RecordedContext && h.coldMember.Key == key &&
+		h.availability == "available" && !h.historyGap && !h.routes.transition.Load()
 }
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
-	if h.wholePiRoute(key) {
+	if h.wholeRecordedRoute(key) {
 		return session.WholeRoutePreparation(key, h.routeContext)
 	}
 	return session.TimelinePreparation()
@@ -69,9 +130,12 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 // A separate metadata process may still see the version before the writer's
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
 func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span) (session.ProjectedSpan, error) {
-	prep := session.TimelinePreparation()
+	return readPreparedStableSpan(ctx, d, key, span, session.TimelinePreparation())
+}
+
+func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
-	if key.Kind != "codex" || !errors.Is(err, driver.ErrHistory) {
+	if !errors.Is(err, driver.ErrHistory) || !backend.ProjectionFor(key.Kind).EventualHistory {
 		return data, err
 	}
 	select {
@@ -86,17 +150,17 @@ func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, 
 // invalidates the estimate. Compaction can occur outside a run.
 // Neither settlement nor idle authenticates the resulting branch. Keep the
 // prefix for verification, but fence out reads queued before this event.
-func (h *handle) observePiRouteHistory(ev driver.Event) {
+func (h *handle) observeRouteHistory(ev driver.Event) {
 	r := &h.routes
-	if ev.Source.Key.Kind != "pi" || ev.Source.Key != h.coldMember.Key {
+	if ev.Source.Key != h.coldMember.Key || !backend.ProjectionFor(ev.Source.Key.Kind).RecordedContext {
 		return
 	}
-	if ev.Kind == driver.TurnDiagnostic && !r.unkeyedStarted && len(r.turns[""]) == 0 {
+	if ev.Kind == driver.TurnDiagnostic && !r.unkeyedStarted && len(r.turns) == 0 {
 		return
 	}
-	h.piRoutePending = ev.Seq
+	h.pendingHistorySeq = ev.Seq
 	h.routeContext = h.routeContext.WithoutRecorded()
-	r.readNext = ""
+	r.history.cancelNext()
 }
 
 // A turn ACK may arrive before persistence. Never manufacture a transcript
@@ -111,10 +175,10 @@ func (h *handle) readRouteThrough(through string) {
 		return
 	}
 	key := w.Source().Key
-	// A private Pi draft cannot prepare a whole branch yet. Advancing its
+	// A private draft cannot prepare a whole branch yet. Advancing its
 	// timeline now would consume the cursor without verifying the context.
-	if h.routes.reading || key.Kind == "pi" && h.creation != nil && h.creation.key == key {
-		h.routes.readNext = through
+	if h.routes.history.active() || h.creation != nil && h.creation.key == key && backend.ProjectionFor(key.Kind).RecordedContext {
+		h.routes.history.queue(through)
 		return
 	}
 	// A failed or pending append must hide the estimate, not discard
@@ -126,35 +190,28 @@ func (h *handle) readRouteThrough(through string) {
 	if !ok || i.Driver == nil {
 		return
 	}
-	after, pending := h.routes.tail, h.piRoutePending
-	h.routes.reading = true
+	after, pending := h.routes.tail, h.pendingHistorySeq
+	h.routes.history.start()
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		span := driver.Span{After: after, Through: through}
-		var data session.ProjectedSpan
-		var e error
-		if key.Kind == "pi" {
-			data, e = readRouteSpan(ctx, i.Driver, key, span, prep)
-		} else {
-			data, e = readStableSpan(ctx, i.Driver, key, span)
-		}
+		data, e := readPreparedStableSpan(ctx, i.Driver, key, span, prep)
 		_, rich := i.Driver.(projectedReader)
 		h.post(func() {
-			h.routes.reading = false
-			current := h.piRoutePending == pending
-			if current && h.routes.writer == w && h.routes.releasing != w && !h.routes.transition.Load() &&
+			h.routes.history.finish()
+			current := h.pendingHistorySeq == pending
+			if current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.transition.Load() &&
 				h.routes.epoch == w.Source().Epoch && h.routes.tail == after && e == nil && data.History.Through == through {
 				records := data.History.Records
 				publicTip := len(records) > 0 && records[len(records)-1].ID == through
-				// Pi can persist an extension or checkpoint after the reply.
+				// An extension or checkpoint can follow the reply.
 				// Only advance the display cursor on the same verified owner;
 				// never synthesize a public record or ACK from that cursor.
 				if publicTip || h.routeContext == prefix && h.coldMember.Instance == i.ID &&
-					h.wholePiRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
+					h.wholeRecordedRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
 					h.applyRouteHistory(data, rich)
 				}
 			}
-			next := h.routes.readNext
-			h.routes.readNext = ""
+			next := h.routes.history.takeNext()
 			if next != "" && (!current || next != through) {
 				h.readRouteThrough(next)
 			}
@@ -316,9 +373,9 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 
 func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []session.Item) {
 	r := &h.routes
-	l := r.stream.live
-	if l == nil {
-		l = &r.live
+	l := &r.live
+	if pending := r.stream.live; pending != nil {
+		l = &pending.routeLive
 	}
 	l.reserveNative(prefix, items)
 	if l.shown {
@@ -363,10 +420,10 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	}
 	h.routes.recordForkCursors(data)
 	h.routes.tail = data.History.Through
-	if h.wholePiRoute(h.coldMember.Key) {
+	if h.wholeRecordedRoute(h.coldMember.Key) {
 		h.routeContext = data.RouteContext
 		if h.routeContext != nil {
-			h.piRoutePending = 0
+			h.pendingHistorySeq = 0
 		}
 	}
 	h.state.Items = items

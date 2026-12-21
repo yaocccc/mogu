@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -19,6 +18,26 @@ import (
 )
 
 const childID = "00000000-0000-4000-8000-000000000001"
+
+func childBackends(t testing.TB, id, agent string) *driver.Registry {
+	t.Helper()
+	bin, err := filepath.Abs("../../tests/fake_rpc.py")
+	require.NoError(t, err)
+	reg, err := configureBackends(&Config{BackendConfigs: []BackendConfig{{
+		ID: id, Driver: "pi", Root: agent, Bin: bin, Enabled: true,
+	}}})
+	require.NoError(t, err)
+	return reg
+}
+
+func childReplay(t testing.TB) subsession.Replay {
+	t.Helper()
+	owner, err := childBackends(t, "worker", t.TempDir()).Writer("worker")
+	require.NoError(t, err)
+	projector, ok := owner.Driver.(driver.RecordingProjector)
+	require.That(t, ok, "no child recording projector")
+	return subsession.NewReplay(projector.NewRecordingReplay())
+}
 
 func childFixture(t *testing.T) (*handle, proto.WorkerTranscriptParams) {
 	t.Helper()
@@ -49,20 +68,60 @@ func (h *handle) observeToolReports(name, toolID string, details json.RawMessage
 	h.observeChildCall(&driver.ToolReport{ToolName: name, ToolID: toolID, Details: details})
 }
 
+func openChildReports(t *testing.T) (*handle, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("MOGU_TEST_DIR", root)
+	reg := childBackends(t, "worker", filepath.Join(root, "agent"))
+	h := &handle{s: &Server{backends: reg}}
+	w, err := h.routes.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{Epoch: 1, CWD: root})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	h.routes.writer, h.routes.epoch, h.routes.sending = w, 1, &routeInput{}
+	h.routes.unkeyedStarted = true
+	return h, filepath.Join(root, "control-"+w.Source().Key.ID+".jsonl")
+}
+
 func TestChildTranscriptLiveReports(t *testing.T) {
-	h, q := childFixture(t)
+	h, control := openChildReports(t)
+	q := childParent(t, h)
 	item := &h.state.Items[0]
 	for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 		_, err := h.subsessionTask(query)
 		require.That(t, err != nil && err.Code == proto.CodeNotFound, "cold history granted access")
 	}
-	for _, event := range []struct{ kind, field string }{{"tool_execution_update", "partialResult"}, {"tool_execution_end", "result"}} {
-		raw := `{"type":"` + event.kind + `","toolName":"ns.audit","toolCallId":"call","` + event.field + `":{"details":` + string(item.Details) + `}}`
-		e, record, ok := pirpc.DecodeActorEvent([]byte(raw))
-		r := e.ToolReport
-		require.That(t, ok && r != nil && record.Decoded != nil && &r.Details[0] == &record.Decoded.ToolDetails()[0])
-		nested, ok := pirpc.DecodeEvent([]byte(`{"parentToolCallId":"p",` + raw[1:]))
-		require.That(t, ok && nested.ToolReport == nil)
+	// Exercise both normal occurrences and both recoverable gaps through the
+	// real translator. The adapter separately checks ownership and nesting.
+	details := string(marshal(item.Details))
+	const update = `{"type":"tool_execution_update","toolCallId":"call",`
+	lines := []string{
+		`{"type":"agent_start"}`,
+		update + `"toolName":"ns.audit","partialResult":{"details":` + details + `}}`,
+		update + `"partialResult":{}}`,
+		update + `"partialResult":3}`,
+		`{"type":"tool_execution_end","toolCallId":"call","toolName":"ns.audit","result":{"details":` + details + `}}`,
+		`{"type":"agent_settled"}`,
+	}
+	require.NoError(t, os.WriteFile(control, []byte(strings.Join(lines, "\n")+"\n"), 0600))
+	deadline := time.After(5 * time.Second)
+	var reports []*driver.ToolReport
+read:
+	for {
+		select {
+		case e, ok := <-h.routes.writer.Events():
+			require.That(t, ok && e.Kind != driver.BindingError, e.Kind)
+			if e.Kind == driver.TurnEnded {
+				break read
+			}
+			if e.Report != nil {
+				reports = append(reports, e.Report)
+			}
+		case <-deadline:
+			t.Fatal("Pi report stream stalled", len(reports))
+		}
+	}
+	require.That(t, len(reports) == 4 && !reports[0].End && reports[3].End)
+	for _, r := range []*driver.ToolReport{reports[0], reports[3]} {
 		h.observeChildCall(r)
 		for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 			m, err := h.subsessionTask(query)
@@ -72,15 +131,13 @@ func TestChildTranscriptLiveReports(t *testing.T) {
 		_, err := h.subsessionTask(q)
 		require.That(t, err != nil && err.Code == proto.CodeNotFound)
 	}
-	// At the report layer, missing details revoke grants without ending
-	// the named call. Exercise both the empty and malformed native shapes.
+	// Missing details revoke grants without ending the named call.
 	check := childAccessCheck(t, h, q)
-	for _, partial := range []string{"{}", "3"} {
+	for _, r := range reports[1:3] {
+		require.That(t, r.ToolName == "" && len(r.Details) == 0 && !r.End)
 		h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 		check(true)
-		e, _, ok := pirpc.DecodeActorEvent([]byte(`{"type":"tool_execution_update","toolCallId":"call","partialResult":` + partial + `}`))
-		require.That(t, ok && e.ToolReport != nil && e.ToolReport.ToolName == "" && len(e.ToolReport.Details) == 0)
-		h.observeChildCall(e.ToolReport)
+		h.observeChildCall(r)
 		check(false)
 		h.observeToolReports("", item.ToolID, item.Details)
 		check(true)
@@ -149,7 +206,13 @@ func childStream(h *handle, item view.Item) func(driver.ToolReport) {
 func TestChildTranscriptLiveCallIdentity(t *testing.T) {
 	h, q := childFixture(t)
 	item := h.state.Items[0]
-	require.NoError(t, h.state.LoadMessages([]byte(`{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"ns.audit","arguments":{}}]}]}`)))
+	history := childReplay(t)
+	history.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: []json.RawMessage{
+		[]byte(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"ns.audit","arguments":{}}]}}`),
+	}}})
+	require.NoError(t, history.Err)
+	projected := history.View()
+	h.state.Items, h.state.MessageCount = projected.Items, projected.MessageCount
 	require.That(t, len(h.state.Items) == 1 && h.state.Items[0].ToolName == item.ToolName)
 	item.ToolName = h.state.Items[0].ToolName
 	apply := childStream(h, item)
@@ -223,6 +286,7 @@ func TestChildTranscriptRevokesStaleRecording(t *testing.T) {
 			case "reset":
 				h.stopLiveDisplay(true)
 				require.NoError(t, h.routes.writer.Close())
+				h.coldMember.Key = h.routes.writer.Source().Key
 				h.routes.writer = nil
 				_, err := h.subsessionTask(q)
 				require.That(t, err != nil && err.Reason == proto.WorkerTranscriptNotLive, err)
@@ -368,20 +432,8 @@ func TestChildTranscriptPiReportRecovery(t *testing.T) {
 		{name: "freshValid", gap: `"partialResult":3`, fresh: `"aborted":false,"isError":false,`, inner: `"isError":false,"toolCallId":"call","extra":{"isError":null},`, recover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("MOGU_TEST_DIR", root)
-			bin, err := filepath.Abs("../../tests/fake_rpc.py")
-			require.NoError(t, err)
-			d, err := pi.New(pi.Config{Bin: bin, AgentDir: filepath.Join(root, "agent")})
-			require.NoError(t, err)
-			reg, err := driver.NewRegistry(driver.Instance{ID: "worker", Kind: "pi", Driver: d, Health: driver.Ready})
-			require.NoError(t, err)
-			h := &handle{s: &Server{backends: reg}}
-			w, err := h.routes.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{Epoch: 1, CWD: root})
-			require.NoError(t, err)
-			defer w.Close()
-			h.routes.writer, h.routes.epoch, h.routes.sending = w, 1, &routeInput{}
-			h.routes.unkeyedStarted = true
+			h, control := openChildReports(t)
+			w := h.routes.writer
 			q := childParent(t, h)
 			check := childAccessCheck(t, h, q)
 			details := `"details":` + string(marshal(h.state.Items[0].Details)) + `}}`
@@ -402,7 +454,6 @@ func TestChildTranscriptPiReportRecovery(t *testing.T) {
 				fresh = `{"type":"tool_execution_end","toolCallId":"call","result":{`
 			}
 			lines = append(lines, fresh+tc.inner+details, `{"type":"agent_settled"}`)
-			control := filepath.Join(root, "control-"+w.Source().Key.ID+".jsonl")
 			require.NoError(t, os.WriteFile(control, []byte(strings.Join(lines, "\n")+"\n"), 0600))
 			deadline := time.After(5 * time.Second)
 			reports := 0
@@ -583,8 +634,6 @@ func openChildWriter(t *testing.T, h *handle, key driver.NativeKey) {
 
 func TestChildTranscriptDraftAccess(t *testing.T) {
 	agent := t.TempDir()
-	d, err := pi.New(pi.Config{AgentDir: agent})
-	require.NoError(t, err)
 	h := newHandle(&Server{}, "", agent)
 	q := childParent(t, h)
 	creator, observer := &peer{}, &peer{}
@@ -593,8 +642,14 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 		h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 	}
 	h.source, h.state.ID = "owner", "native"
-	h.s.backends, err = driver.NewRegistry(driver.Instance{ID: h.source, Kind: "pi", Driver: d, Health: driver.Ready, Capabilities: pi.Capabilities()})
+	h.s.backends = childBackends(t, h.source, agent)
+	owner, err := h.s.backends.Writer(h.source)
 	require.NoError(t, err)
+	d, ok := owner.Driver.(interface {
+		driver.DraftStore
+		CreatedMetadata(context.Context, string, string, string, os.FileInfo) (driver.Metadata, bool, error)
+	})
+	require.That(t, ok)
 	const rel = "draft.jsonl"
 	h.file = filepath.Join(agent, "sessions", rel)
 	require.NoError(t, os.Mkdir(filepath.Dir(h.file), 0700))

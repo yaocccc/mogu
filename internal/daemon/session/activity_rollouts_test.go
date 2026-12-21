@@ -1,4 +1,4 @@
-package session
+package session_test
 
 import (
 	"bytes"
@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDashboardRolloutCompressed(t *testing.T) {
 	root := t.TempDir()
-	source := DashboardSource{Ledger: t.TempDir(), CodexHome: func(context.Context) (string, error) { return root, nil }}
+	source := session.DashboardSource{Ledger: t.TempDir(), Reader: codexSource(root)}
 	now := codexScanNow
 	header := codexLine(now, "session_meta", `{"id":"one","cwd":"/work"}`)
 	prompt := codexLine(now, "event_msg", `{"type":"user_message"}`)
@@ -31,9 +32,9 @@ func TestDashboardRolloutCompressed(t *testing.T) {
 	require.NoError(t, os.Symlink(compressed, filepath.Join(filepath.Dir(plain), "rollout-link.jsonl.zst")))
 	check := func(turns, read int) {
 		t.Helper()
-		w, cache, err := (ActivityCache{}).RefreshSources(t.Context(), []DashboardSource{source}, now, nil)
+		w, cache, err := (session.ActivityCache{}).RefreshSources(t.Context(), []session.DashboardSource{source}, now, nil)
 		require.NoError(t, err)
-		require.Thatf(t, w.Stats.TodayTurns == turns && len(cache.files) == read, "turns=%d files=%d", w.Stats.TodayTurns, len(cache.files))
+		require.Thatf(t, w.Stats.TodayTurns == turns && len(cache.ScannedFiles()) == read, "turns=%d files=%d", w.Stats.TodayTurns, len(cache.ScannedFiles()))
 	}
 	check(1, 1)
 	require.NoError(t, os.Remove(plain))
@@ -52,6 +53,6 @@ func TestDashboardRolloutCompressed(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = readRollout(ctx, compressed, bytes.NewReader(frame), now.Location(), 0, activityDay(now))
+	_, err = source.Reader.Read(ctx, compressed, bytes.NewReader(frame), session.ActivityRange{Zone: now.Location(), Today: session.ActivityDay(now)})
 	require.Thatf(t, errors.Is(err, context.Canceled), "unexpected cancellation error: %v", err)
 }

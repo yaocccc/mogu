@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -21,7 +22,7 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	ctx := t.Context()
 	reg, err := driver.NewRegistry(append(others, driver.Instance{ID: "worker", Kind: "pi", Driver: live, Health: driver.Ready})...)
 	require.NoError(t, err)
-	idx, err := catalog.Open("")
+	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = idx.Close() })
 	s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx, scanner: catalog.NewScanner(reg, idx, nil),
@@ -48,7 +49,7 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	h.coldMember, err = idx.CurrentMember(ctx, row.ID)
 	require.NoError(t, err)
 	h.state.ID, h.availability = h.coldMember.Key.ID, h.coldMember.Availability
-	h.routes.presentation.loading = true // keep unrelated presentation reads off the mailbox
+	h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 	h.watchRoute(w)
 	nextCodexPost(t, h)() // IdentityReady
 	return f
@@ -63,6 +64,13 @@ type retryCatalogBinding struct {
 	driver.Binding
 	driver.LiveCatalog
 	closed bool
+}
+
+func (*retryCatalogDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{
+		DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF,
+		FenceCleanupFailure: true, ResetFailureOnOpen: true,
+	}
 }
 
 func (d *retryCatalogDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
@@ -97,17 +105,26 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	j := &routeInput{op: catalog.Operation{ID: "retry", LogicalID: row.ID, Route: r.selected, Intent: "next", Version: r.version},
 		route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}, bytes: 4}
 	require.NoError(t, h.registerInput(ctx, j, []byte("once")))
+	require.That(t, r.preparing(j) && j.retry == preflightInitial && !r.retryingNext(), j.op)
 	nextCodexPost(t, h)() // initial model check
 	nextCodexPost(t, h)() // busy preflight
-	require.That(t, len(r.queue) == 1 && r.queue[0] == j && j.piBackoff > 0, j.op)
-	h.checkPiSettlement()
+	require.That(t, len(r.queue) == 1 && r.queue[0] == j && j.retry == preflightRequeued && j.preflightBackoff > 0, j.op)
+	// Another actor event can wake the head before its timer fires. A
+	// second busy reply must neither replace that timer nor lose the head.
+	wake := r.preflightRetry
+	h.pumpRoute()
+	require.That(t, wake != nil && r.retryingNext() && r.sending == j)
+	nextCodexPost(t, h)() // live directory
+	nextCodexPost(t, h)() // still busy
+	require.That(t, r.preflightRetry == wake && len(r.queue) == 1 && r.queue[0] == j)
+	h.retryPreflight()
 	old := nextCodexPost(t, h) // retry's directory, not yet delivered
-	require.That(t, r.retryingPiNext(), j.op)
+	require.That(t, r.retryingNext(), j.op)
 	require.NoError(t, d.first.Close())
 	nextCodexPost(t, h)() // EOF
 	nextCodexPost(t, h)() // release confirmed after ErrUnconfirmedExit
 	require.That(t, r.writer == nil && !r.cleanupFenced && r.paused && len(r.queue) == 1 && r.queue[0] == j, j.op)
-	h.checkPiSettlement()
+	h.retryPreflight()
 	require.That(t, d.Counts().NativeSends == 0, d.Counts())
 	accepted, ack := make(chan struct{}, 1), make(chan struct{})
 	d.Plan(j.op.ID, drivertest.Script{AfterAccept: drivertest.Gate{Entered: accepted, Release: ack}})
@@ -115,7 +132,7 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	for r.sending == j && j.op.State == "queued" {
 		nextCodexPost(t, h)()
 	}
-	require.That(t, r.epoch == 2 && r.sending == j && j.op.State == "send_attempting", j.op)
+	require.That(t, r.epoch == 2 && r.sending == j && j.dispatch == dispatchAwaitReceipt && j.op.State == "send_attempting", j.op)
 	waitIndexedTitle(t, accepted, 3*time.Second, "replacement did not accept input")
 	old()
 	close(ack)
@@ -147,7 +164,11 @@ func TestPiCatalogReplyAfterRetirement(t *testing.T) {
 	for _, method := range []string{proto.MethodSessionModels, proto.MethodSessionSelectRoute} {
 		t.Run(method, func(t *testing.T) {
 			slow := &heldCatalog{drivertest.New(drivertest.Config{}), make(chan struct{}), make(chan struct{})}
-			f := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"}),
+			live := &executionFake{
+				Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
+				policy: driver.ExecutionPolicy{ParkGracefulClose: true, RetireUnwatched: true},
+			}
+			f := newCatalogActor(t, live,
 				driver.Instance{ID: "slow", Kind: "fake", Driver: slow, Health: driver.Ready})
 			h := f.h
 			f.start()

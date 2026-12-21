@@ -134,7 +134,7 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			a.c.CloseNow()
 			b.c.CloseNow()
 			require.NoError(t, f.s.Close())
-			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: fixtureScript(t, fakeRPCScript)})
+			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, StateDir: filepath.Join(f.root, "state"), BackendConfigs: daemon.FixturePiBackend(f.agent, fixtureScript(t, fakeRPCScript))})
 			w := second.connect(t)
 			o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 			require.That(t, o.Session.SelectedRoute == r.RouteID && o.Session.SelectionVersion == selected.SelectionVersion, o)

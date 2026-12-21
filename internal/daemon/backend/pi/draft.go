@@ -9,8 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 var _ driver.DraftStore = (*Driver)(nil)
@@ -75,7 +76,7 @@ func (d *Driver) checkDraftVersion(rel string, selected os.FileInfo) error {
 		return err
 	}
 	st, err := os.Lstat(filepath.Join(d.root, rel))
-	if err != nil || !st.Mode().IsRegular() || !session.SingleLink(st) || !session.SameFileVersion(selected, st) {
+	if err != nil || !st.Mode().IsRegular() || !shared.SingleLink(st) || !shared.SameFileVersion(selected, st) {
 		return driver.ErrHistory
 	}
 	return nil
@@ -112,7 +113,7 @@ func (d *Driver) checkDraft(ctx context.Context, k driver.NativeKey, cwd string,
 		return false, err
 	}
 	defer f.Close()
-	if !session.SingleLink(st) || !d.matches(k, rel, k.ID, st) || discard && st.Size() > 256<<10 {
+	if !shared.SingleLink(st) || !d.matches(k, rel, k.ID, st) || discard && st.Size() > 256<<10 {
 		return false, driver.ErrHistory
 	}
 	var mutation *session.MutationFile
@@ -120,7 +121,7 @@ func (d *Driver) checkDraft(ctx context.Context, k driver.NativeKey, cwd string,
 	if st.Size() != 0 {
 		if discard {
 			// Pin the v3 file and its digest before checking every branch.
-			mutation, err = session.InspectSelectedMutationFile(f.Name(), k.ID, session.SelectedMutationIdentity(f.Name(), st))
+			mutation, err = session.InspectSelectedMutationFile(f.Name(), k.ID, shared.SelectedMutationIdentity(f.Name(), st))
 			if err != nil {
 				return false, driver.ErrHistory
 			}

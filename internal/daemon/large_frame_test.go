@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -20,7 +19,7 @@ func frameLoss(h *handle, seq uint64, loss error) {
 	w := h.routes.writer
 	e := driver.Event{Source: w.Source(), Seq: seq, Kind: driver.TurnDiagnostic, Text: loss.Error(),
 		State: &driver.StateUpdate{Panel: &driver.PanelUpdate{Kind: "notice", Level: "warning", Text: loss.Error() + frameWarning}}}
-	h.observePiRouteHistory(e)
+	h.observeRouteHistory(e)
 	h.displayUpdate(w, e)
 }
 
@@ -43,20 +42,21 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	h.routes.unkeyedStarted = true
 	tailAccept(h)
 	rev := h.snapshot.Revision
-	frameLoss(h, 2, rpc.ErrFrameTooLarge)
-	frameLoss(h, 3, rpc.ErrInvalidFrame)
-	require.That(t, h.piRoutePending == 3 && h.snapshot.Meta.Busy && h.snapshot.Revision == rev)
+	tooLarge, invalid := piFrameErrors()
+	frameLoss(h, 2, tooLarge)
+	frameLoss(h, 3, invalid)
+	require.That(t, h.pendingHistorySeq == 3 && h.snapshot.Meta.Busy && h.snapshot.Revision == rev)
 	// A clipped frame still counts omitted messages relative to the verified prefix.
 	const ordinal = liveTailRows + 1
 	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "run",
 		Live: &driver.LiveFrame{MessageCount: ordinal, Items: []session.Item{{ID: "answer", Role: "assistant", Text: "later", MessageIndex: ordinal}}}})
 	h.displayUpdate(w, meta)
-	require.That(t, h.piRoutePending == 3 && h.sessionRead(p, h.routes.epoch).stamp.partial, "metadata cleared the missing history")
+	require.That(t, h.pendingHistorySeq == 3 && h.sessionRead(p, h.routes.epoch).stamp.partial, "metadata cleared the missing history")
 	require.Thatf(t, h.snapshot.Revision == rev+1 && h.phase == proto.PhaseLive && len(h.snapshot.Items) == n+1 &&
 		reflect.DeepEqual(h.snapshot.Items[:n], before.Items) && h.snapshot.Items[n].Text == "later" &&
 		h.snapshot.Meta.MessageCount == before.Meta.MessageCount+ordinal && h.snapshot.Items[n].MessageIndex == h.snapshot.Meta.MessageCount,
 		"lost live update: %+v", h.snapshot)
-	want := []string{rpc.ErrFrameTooLarge.Error() + frameWarning, rpc.ErrInvalidFrame.Error() + frameWarning}
+	want := []string{tooLarge.Error() + frameWarning, invalid.Error() + frameWarning}
 	warnings := 0
 	for len(p.out) > 0 {
 		var frame proto.Frame
@@ -80,11 +80,13 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 }
 
 func TestLargeFrameSkippedEventRecovery(t *testing.T) {
-	testSkippedEventRecovery(t, rpc.ErrFrameTooLarge)
+	tooLarge, _ := piFrameErrors()
+	testSkippedEventRecovery(t, tooLarge)
 }
 
 func TestInvalidFrameSkippedEventRecovery(t *testing.T) {
-	testSkippedEventRecovery(t, rpc.ErrInvalidFrame)
+	_, invalid := piFrameErrors()
+	testSkippedEventRecovery(t, invalid)
 }
 
 func testSkippedEventRecovery(t *testing.T, loss error) {
@@ -104,12 +106,12 @@ func testSkippedEventRecovery(t *testing.T, loss error) {
 	tailAccept(h)
 	overtaken := pendingPluginHistory(t, h, "a")
 	frameLoss(h, 2, loss)
-	require.That(t, h.piRoutePending == 2 && h.sessionRead(p, r.epoch).stamp.partial)
+	require.That(t, h.pendingHistorySeq == 2 && h.sessionRead(p, r.epoch).stamp.partial)
 	overtaken()
 	r.unkeyedStarted = false
 	delete(r.turns, "")
 	h.publish()
-	require.That(t, !r.reading && r.tail == "user" && h.sessionRead(p, r.epoch).stamp.partial, "stale read or idle cleared the gap")
+	require.That(t, !r.history.active() && r.tail == "user" && h.sessionRead(p, r.epoch).stamp.partial, "stale read or idle cleared the gap")
 
 	h.stopLiveDisplay(true)
 	require.NoError(t, w.Close())
@@ -128,7 +130,7 @@ func testSkippedEventRecovery(t *testing.T, loss error) {
 	read := h.sessionRead(p, r.epoch)
 	n := len(before.snap.Items)
 	require.That(t, read.snap.Revision > before.snap.Revision && !read.stamp.partial && read.stamp.recorded != nil &&
-		h.piRoutePending == 0 && r.tail == "a" && len(read.snap.Items) == n+1 && read.snap.Items[n].Text == "recovered" &&
+		h.pendingHistorySeq == 0 && r.tail == "a" && len(read.snap.Items) == n+1 && read.snap.Items[n].Text == "recovered" &&
 		reflect.DeepEqual(read.snap.Items[:n], before.snap.Items), "verified history did not restore the projection")
 }
 

@@ -53,7 +53,7 @@ func TestValidateDaemonProfile(t *testing.T) {
 
 func TestAddVerifiedDaemonWithoutRemember(t *testing.T) {
 	dir := bookmarkDir(t)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"theme":"pi"}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"theme":"gradient-classic"}`), 0600))
 	require.NoError(t, AddVerifiedDaemon("ws://Box:7777", "构建机", testToken, false))
 	_, err := os.Lstat(filepath.Join(dir, daemonTokensFile))
 	require.Thatf(t, os.IsNotExist(err), "token file created without remember: %v", err)

@@ -11,7 +11,7 @@ import (
 
 // Only new, actionable requests reach this hook. In particular an answer
 // retry, a snapshot, and restoring a dialog on reconnect are not requests.
-func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
+func (h *handle) notifyDialog(d *proto.Dialog, approval, reason, question string) {
 	if !h.s.plugins.enabled.Load() {
 		return
 	}
@@ -25,8 +25,6 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
 			return
 		}
 		e.Questions = form.Questions
-	case strings.HasPrefix(d.Title, "pi-goui:"):
-		return // settings and internal extension UI
 	case d.Method == "confirm" && (approval != "" || h.routes.notice != nil), d.Method == "select" && approval != "":
 		e.Event = "approval.required"
 		if d.Method == "select" {
@@ -38,10 +36,9 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
 		// A native approval's message can be the entire shell command,
 		// permission payload, or file list. Send only its safe summary.
 		e.Approval = &notify.Approval{Type: approval, Title: noticeText("user", d.Title), Description: noticeText("user", reason)}
-	case (d.Method == "input" || d.Method == "select") && (h.routes.notice != nil || e.Backend == "codex"):
-		question := d.Title
-		if e.Backend == "codex" && d.Message != "" {
-			question = d.Message // Codex's title is only the short header.
+	case (d.Method == "input" || d.Method == "select") && (h.routes.notice != nil || question != ""):
+		if question == "" {
+			question = d.Title
 		}
 		e.Questions = []notify.Question{{Question: question, Options: d.Options}}
 	default:

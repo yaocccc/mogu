@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -15,7 +16,7 @@ import (
 // actor can authorize an acknowledgement from that earlier snapshot.
 func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 	ctx := t.Context()
-	idx, err := catalog.Open("")
+	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	intent := catalog.Intent{OperationID: "create", Instance: "local", Kind: "pi", Namespace: t.TempDir(), CWD: t.TempDir(), ReservedPath: "draft.jsonl"}

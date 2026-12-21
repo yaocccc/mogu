@@ -54,7 +54,7 @@ func setup(t *testing.T, idle time.Duration) fixture {
 	t.Helper()
 	root, agent := fakePiHome(t)
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
-	return fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, Pi: fixtureScript(t, fakeRPCScript), IdleTimeout: idle})
+	return fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", Cwd: root, BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)), IdleTimeout: idle})
 }
 
 // Callers own the shutdown order and any explicit restart.

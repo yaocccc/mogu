@@ -25,7 +25,7 @@ const journeyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8
 func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
-	root, agent, cx := cfg.Cwd, cfg.AgentDir, cfg.BackendConfigs[1].Root
+	root, agent, cx := cfg.Cwd, cfg.BackendConfigs[0].Root, cfg.BackendConfigs[1].Root
 	const seedID = "e2e00000-0000-4000-8000-000000000001"
 	if origin == "pi" {
 		dir := filepath.Join(agent, "sessions", "project")
@@ -250,7 +250,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				wantPi = 12
 			}
-			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.AgentDir, "sessions"))) == before[2] && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == before[3] && before[2]+before[3] == 3, "extra writer/send", before)
+			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.BackendConfigs[0].Root, "sessions"))) == before[2] && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == before[3] && before[2]+before[3] == 3, "extra writer/send", before)
 			e.stop()
 			f, _ := recoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)

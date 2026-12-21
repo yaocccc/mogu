@@ -27,6 +27,7 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 	reader := &peer{ctx: t.Context()}
 	for _, id := range []string{"one", "two"} {
 		h := newHandle(s, id, "/fixture")
+		h.coldMember.Key.Kind = "pi"
 		h.snapshot.Items = []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Details: json.RawMessage(`{"title":"Latest"}`)}}
 		snap := h.subscribeTestPeer(reader, proto.SessionRef{ToolDisplay: true})
 		require.That(t, len(snap.Items) == 1 && snap.Items[0].Display == nil)
@@ -59,6 +60,7 @@ func TestToolDisplayLastSubscriber(t *testing.T) {
 
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
+	h.coldMember.Key.Kind = "pi"
 	h.display.registry = displayRegistry(t)
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview","echo":true}`), Text: "start"}}}
 	readers := map[*peer]bool{}
@@ -104,6 +106,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 
 func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
+	h.coldMember.Key.Kind = "pi"
 	h.display.registry = displayRegistry(t)
 	v := view.Item{ID: "tool", ToolName: "inspect", Role: "tool", Details: json.RawMessage(`{"title":"a <&>"}`), Text: strings.Repeat("x", 40000)}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
@@ -138,6 +141,7 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 // card and the original item ID take precedence over tool identifiers.
 func TestToolDisplayDeferredIdentity(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
+	h.coldMember.Key.Kind = "pi"
 	h.display.registry = displayRegistry(t)
 	big := strings.Repeat("i", 2*minHistoryBytes)
 	mid := strings.Repeat("m", 450)

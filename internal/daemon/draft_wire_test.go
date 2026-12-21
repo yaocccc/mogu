@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -170,7 +171,7 @@ func TestPiDraftUnconfirmedExit(t *testing.T) {
 			saved, err := os.ReadFile(file)
 			require.NoError(t, err)
 			require.That(t, bytes.Contains(saved, []byte("late user entry")) == (mode == "last-write"))
-			idx, err := catalog.Open(p.cfg.StateDir)
+			idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
 			require.NoError(t, err)
 			defer idx.Close()
 			op, err := idx.Operation(t.Context(), "create")

@@ -25,7 +25,7 @@ func gitLinesServer(t *testing.T) *Server {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	agent := filepath.Join(root, "agent")
 	require.NoError(t, os.MkdirAll(agent, 0o700))
-	s, err := New(Config{Token: "t", AgentDir: agent, Cwd: root, NoPlanUsage: true})
+	s, err := New(Config{Token: "t", BackendConfigs: FixturePiBackend(agent, ""), Cwd: root, NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	return s

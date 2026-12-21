@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -20,9 +19,7 @@ func TestRouteLiveBackgroundSnapshots(t *testing.T) {
 	const result = `"content":[{"type":"text","text":"receipt"}],"details":` + receipt
 	notice := func(batch string, revision, output, finished int) string {
 		body := fmt.Sprintf(`{"name":"tool.snapshot","data":{"toolName":"worker","toolCallId":"parent","details":{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":%q,"revision":%d,"finishedAt":%d,"tasks":[{"index":0,"transcript":{"version":1,"id":"`+tDone+`"},"usage":{"turns":1,"lastInput":12,"output":%d}}]}}}`, batch, revision, finished, output)
-		raw, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": protocol.EventPrefix + body})
-		require.NoError(t, err)
-		return string(raw)
+		return piEventNotice(t, body)
 	}
 	check := func(s proto.Snapshot, revision int, input, output float64) {
 		t.Helper()

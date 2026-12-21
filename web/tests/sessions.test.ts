@@ -449,7 +449,7 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('unsent')
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     const { ui } = await import('@/stores/ui')
-    expect(ui.toasts.at(-1)?.text).toMatch(/mogud doctor.*Pi.*Codex/)
+    expect(ui.toasts.at(-1)?.text).toMatch(/mogud doctor.*(?:configured backends|后端配置)/)
   })
 
   it('restores a Codex native speed without text after reload, submits it once and clears it on auto', async () => {
@@ -1049,7 +1049,7 @@ describe('routed operation recovery', () => {
     expect(sock().methods()).not.toContain(Methods.SessionResumePending)
   })
 
-  it.each(['binding_closing','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','not_primary_pi','unverified_identity'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
+  it.each(['binding_closing','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','not_primary_store','unverified_identity'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
     const {tab,store,fail,count,pending} = await routeSetup()
     const images = [{mimeType:'image/png',data:'AAAA'}]
     await declareModels(tab)

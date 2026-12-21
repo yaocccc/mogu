@@ -3,12 +3,10 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -29,8 +27,7 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 	const end = `{"type":"tool_execution_end","toolName":"worker","toolCallId":"parent","result":{"details":` + receipt + `}}`
 	const late = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":` + receipt + `}}`
 	body := `{"name":"tool.snapshot","data":{"toolName":"worker","toolCallId":"parent","details":` + strings.Replace(receipt, `"revision":1`, `"revision":2`, 1) + `}}`
-	notice, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": protocol.EventPrefix + body})
-	require.NoError(t, err)
+	notice := piEventNotice(t, body)
 	for _, tc := range []struct{ name, partial, result string }{
 		{"aborted", update, strings.Replace(end, `"result":`, `"aborted":true,"result":`, 1)},
 		{"failed", update, strings.Replace(end, `"result":`, `"isError":true,"result":`, 1)},
@@ -71,7 +68,7 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 			// Check the ignored partial on its own, before any snapshot could revoke access.
 			p.emit(late, `{"type":"turn_start","turnIndex":1}`)
 			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 2 }))
-			p.emit(string(notice), `{"type":"turn_start","turnIndex":2}`)
+			p.emit(notice, `{"type":"turn_start","turnIndex":2}`)
 			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 3 }))
 			// Nor can the ignored partial lend its name to an unnamed result.
 			p.emit(strings.Replace(end, `"toolName":"worker",`, "", 1), `{"type":"turn_start","turnIndex":3}`)

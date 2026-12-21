@@ -33,13 +33,13 @@ func TestDashboardSnapshotsNeverSeedLedgers(t *testing.T) {
 	for _, name := range []string{"single", "multiple"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			d := dashboardFeed{path: filepath.Join(dir, "a.json"), sources: []session.DashboardSource{{AgentDir: t.TempDir(), Ledger: "a.json.ledger"}}}
+			d := dashboardFeed{path: filepath.Join(dir, "a.json"), sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "a.json.ledger")}}
 			w := session.NewActivityWindow(now)
 			w.AsOf = now
 			w.Counts[w.TodayIndex] = 9
 			require.NoError(t, saveActivityWindow(d.path, w))
 			if name == "multiple" {
-				d.sources = append(d.sources, session.DashboardSource{AgentDir: t.TempDir(), Ledger: "b.json.ledger"})
+				d.sources = append(d.sources, dashboardTestSource(t.TempDir(), "b.json.ledger"))
 				d.path = filepath.Join(dir, "combined.json")
 			}
 			got, _, err := d.refresh(t.Context(), session.ActivityCache{}, &w, now)

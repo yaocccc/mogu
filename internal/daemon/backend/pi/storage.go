@@ -12,9 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	pisession "github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
@@ -133,8 +134,8 @@ func (d *Driver) openFile(rel string) (*os.File, os.FileInfo, error) {
 	}
 	return f, st, nil
 }
-func header(r *bufio.Reader) (session.Header, error) {
-	var h session.Header
+func header(r *bufio.Reader) (pisession.Header, error) {
+	var h pisession.Header
 	// Most headers fit in the small discovery buffer. Only allocate a
 	// larger record when needed; never spill into the message body.
 	var prefix []byte
@@ -160,10 +161,10 @@ func header(r *bufio.Reader) (session.Header, error) {
 	}
 	return h, nil
 }
-func (d *Driver) inspect(rel string) (session.Header, os.FileInfo, error) {
+func (d *Driver) inspect(rel string) (pisession.Header, os.FileInfo, error) {
 	f, info, err := d.openFile(rel)
 	if err != nil {
-		return session.Header{}, nil, err
+		return pisession.Header{}, nil, err
 	}
 	defer f.Close()
 	h, err := header(bufio.NewReaderSize(f, 512))
@@ -272,7 +273,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 		preview = make(assistantModels)
 		verify = preview.capture
 	}
-	rows, err := p.PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, session.SpanOptions{Rich: rich, Verify: verify, NewProjection: func() extensionapi.SessionProjection { return &sessionview.State{} }})
+	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, Verify: verify, NewProjection: func() extensionapi.SessionProjection { return &sessionview.State{} }})
 	if err != nil {
 		return nil, err
 	}

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/claude"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/quota/claude"
-	"github.com/yaocccc/mogu/internal/daemon/quota/codex"
 	"github.com/yaocccc/mogu/internal/require"
 )
 

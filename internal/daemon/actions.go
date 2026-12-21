@@ -36,8 +36,8 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	live := h.phase == proto.PhaseLive
 	draft := h.creation != nil
 	if m.ReadOnly || h.logicalID == "" || !live && h.phase != proto.PhaseCold ||
-		!c.ready || !c.cwdOK || r.deliveryBlocked || r.bindingClosing() || r.transition.Load() ||
-		r.nativeMutationPending || r.hasDebt() || r.unresolved() || r.releasing != nil || h.retired ||
+		c.verdict != evidenceAllowed || r.writeFenced() || r.transition.Load() ||
+		r.nativeMutationPending || r.hasDebt() || r.unresolved() || h.retired ||
 		draft && !live || !draft && h.availability != "available" {
 		return proto.SessionActions{}
 	}
@@ -49,8 +49,8 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
 	compact := caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.compact == nil,
-		Commands:            caps.Commands && settings && !r.openingCommands,
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase != controlCompact,
+		Commands:            caps.Commands && settings && r.control.phase != controlOpening,
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
 		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && len(m.Steering)+len(m.FollowUp) > 0,

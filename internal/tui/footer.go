@@ -18,8 +18,8 @@ import (
 // one panel pinned above the footer's model(thinking) target, with the model
 // list grouped by provider, a Thinking row and, when the route grants it, a
 // Fastmode row. Each row opens an upward dropdown on click; the wheel steps
-// it. Drafts and sessions without a running Pi read models.preview and only
-// stage choices (drafts.go); nothing here starts Pi.
+// it. Drafts and sessions without a running backend read models.preview and only
+// stage choices (drafts.go); nothing here starts a backend.
 
 const actFooter = "footer"
 
@@ -333,7 +333,7 @@ func (r settingRow) enabled() bool {
 }
 
 // thinkingLevels lists the levels for the shown model: the live session's
-// from Pi, otherwise from the preview. Displayed values aren't capabilities.
+// from the live session, otherwise from the preview. Displayed values aren't capabilities.
 func (m *Model) thinkingLevels(t *tab) []string {
 	if t.meta().Phase == proto.PhaseLive && t.footer.modelsFor != t.session {
 		return nil
@@ -354,10 +354,10 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 		for _, l := range r.levels {
 			if r.native && l == "auto" {
 				row.labels = append(row.labels, m.tr("auto · inherit", "auto · 跟随会话"))
-			} else if r.native || cards.CodexMultiplier(l) == "" {
+			} else if r.native || cards.SpeedMultiplier(l) == "" {
 				row.labels = append(row.labels, l)
 			} else {
-				row.labels = append(row.labels, cards.CodexModeLabel(l))
+				row.labels = append(row.labels, cards.SpeedLabel(l))
 			}
 		}
 		return row

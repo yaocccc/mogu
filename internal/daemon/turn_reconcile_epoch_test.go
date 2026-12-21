@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -27,7 +28,7 @@ func nextCodexPost(t *testing.T, h *handle) func() {
 
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	ctx := t.Context()
-	idx, err := catalog.Open("")
+	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	f := drivertest.New(drivertest.Config{Kind: "codex"})
@@ -50,7 +51,7 @@ func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	workerCtx, cancel := context.WithCancel(ctx)
 	h := &handle{s: &Server{ctx: workerCtx, backends: reg, index: idx}, jobs: make(chan func()), logicalID: l.ID, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 	defer func() { cancel(); h.ops.Wait() }()
-	h.reconcilePiTail()
+	h.reconcileIdleTail()
 	first := nextCodexPost(t, h)
 	_, err = f.AcquireIdle(ctx, key)
 	require.That(t, errors.Is(err, driver.ErrBusy), "proof released before actor commit", err)

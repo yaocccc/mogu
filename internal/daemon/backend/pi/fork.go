@@ -14,9 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 func (d *Driver) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
@@ -67,7 +68,7 @@ func (d *Driver) forkHeader(rel, id, cwd string) (session.Header, os.FileInfo, e
 		return session.Header{}, nil, safeBindingError(err)
 	}
 	defer f.Close()
-	if !session.SingleLink(st) {
+	if !shared.SingleLink(st) {
 		return session.Header{}, nil, driver.ErrHistory
 	}
 	h, err := readForkHeader(bufio.NewReaderSize(f, 64<<10), id, cwd)
@@ -199,14 +200,14 @@ func (d *Driver) verifyForkPrefix(ctx context.Context, req driver.ForkRequest, p
 		return safeBindingError(err)
 	}
 	defer f.Close()
-	if !session.SingleLink(st) || !d.matches(req.Key, rel, req.Key.ID, st) {
+	if !shared.SingleLink(st) || !d.matches(req.Key, rel, req.Key.ID, st) {
 		return driver.ErrHistory
 	}
 	sum := sha256.New()
 	if proof.info != nil {
 		// Size and mtime alone do not exclude an in-place replacement
 		// during actor validation. Recheck bytes, not just the stamp.
-		if session.SameFileVersion(proof.info, st) {
+		if shared.SameFileVersion(proof.info, st) {
 			if _, err := io.CopyN(sum, f, st.Size()); err != nil || !bytes.Equal(sum.Sum(nil), proof.digest) {
 				return driver.ErrHistory
 			}

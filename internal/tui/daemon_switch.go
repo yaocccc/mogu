@@ -106,10 +106,13 @@ func (m *Model) parkScope() *daemonScope {
 	s.cards = make(map[*tab]parkedCard)
 	s.tabs = slices.Concat(s.tabs, m.summaries)
 	for _, t := range m.summaries {
-		s.cards[t] = m.summaryCard(*t.summary)
+		card := m.summaryCard(*t.summary)
+		card.backendLabel = m.cardBackendLabel(t, card.backend)
+		s.cards[t] = card
 	}
 	for _, t := range m.listedTabs() {
-		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: m.cardBackend(t), started: t.runStarted()}
+		id := m.cardBackend(t)
+		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: id, backendLabel: m.cardBackendLabel(t, id), started: t.runStarted()}
 	}
 	return s
 }

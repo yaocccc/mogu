@@ -10,7 +10,7 @@ import { dialogKey, forgetAnswered } from './pending'
 
 /**
  * Answers this client sent. A dialog hides as soon as it is answered here;
- * the daemon removes it from meta.dialogs when Pi takes the answer. Whoever
+ * the daemon removes it from meta.dialogs when the backend takes the answer. Whoever
  * answers first wins: not_found means another client answered (or it
  * expired), and the dialog just stays closed.
  */

@@ -59,11 +59,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if len(args) > 0 && args[0] == "pair" {
 		return runPair(ctx, args[1:], out, stderr)
 	}
-	own, pass := args, []string(nil)
 	for i, a := range args {
 		if a == "--" {
-			own, pass = args[:i], args[i+1:]
-			break
+			return errors.New("unexpected -- (use --backend-arg ID=VALUE for backend options)")
 		}
 		if pairArg(a) {
 			return runPairWait(ctx, slices.Concat(args[:i], args[i+1:]), os.Stdin, out, stderr)
@@ -72,7 +70,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, `usage: mogud [flags] [-- pi args]
+		fmt.Fprintln(stderr, `usage: mogud [flags]
        mogud init [flags]     create a backend configuration without overwriting it
        mogud doctor [flags]   check local configuration and backends offline
        mogud pair <command>`)
@@ -81,9 +79,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)
 	// Never use a secret as a flag default: usage output prints defaults.
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
-	pi := flags.String("pi", os.Getenv("PI_BIN"), "Pi executable")
-	agent := flags.String("agent-dir", os.Getenv("PI_CODING_AGENT_DIR"), "Pi agent directory")
-	autoBackends := flags.Bool("auto-backends", true, "also discover local Codex at startup when mogud.json omits backends (includes history scanning)")
+	backend := backendFlags(flags)
+	autoBackends := flags.Bool("auto-backends", true, "discover additional local backends at startup when mogud.json omits backends (includes history scanning)")
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
@@ -91,18 +88,22 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	showVersion := flags.Bool("version", false, "show project version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
-	if err := flags.Parse(own); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return nil
 		}
 		return err
+	}
+	if backend.err != nil {
+		flags.Usage()
+		return backend.err
 	}
 	explicit := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	if *reset {
 		delete(explicit, "reset-index")
 		delete(explicit, "state-dir")
-		if flags.NArg() != 0 || len(args) != len(own) || len(explicit) != 0 {
+		if flags.NArg() != 0 || len(explicit) != 0 {
 			return errors.New("--reset-index accepts only --state-dir")
 		}
 	}
@@ -114,7 +115,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		*token = os.Getenv(proto.EnvToken)
 	}
 	if flags.NArg() > 0 {
-		return errors.New("unexpected positional arguments (use -- for Pi options)")
+		return errors.New("unexpected positional arguments (use --backend-arg ID=VALUE for backend options)")
 	}
 	listenSet := explicit["listen"]
 	var addrs []string
@@ -123,10 +124,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		if addrs, err = parseListen(*listen); err != nil {
 			return err
 		}
-	}
-	pass, err := PiArgs(pass, "Pi")
-	if err != nil {
-		return err
 	}
 	dir, err := stateDir(*dirFlag)
 	if err != nil {
@@ -180,7 +177,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy})
+	s, err := daemon.New(daemon.Config{
+		Token: *token, Cwd: *cwd, StateDir: dir, IdleTimeout: *idle,
+		BackendConfigs: conf.Backends, BackendOverrides: backend.overrides,
+		AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend,
+		HandoffBytes: budget, NoPlanUsage: *noUsage,
+		Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy,
+	})
 	if err != nil {
 		return err
 	}
@@ -204,7 +207,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		urls[i] = l.url
 		private = private || !l.loopback
 	}
-	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.PiAgentDir(), StartedAt: time.Now().UnixMilli()}
+	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.FileRoot(), StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(dir, e); err != nil {
 		return err
 	}

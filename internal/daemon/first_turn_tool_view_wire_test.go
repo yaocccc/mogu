@@ -22,7 +22,7 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 			t.Setenv("MOGU_TEST_BRIDGE", "worker")
 			t.Setenv("MOGU_TEST_CONTEXT", tc.context)
 			cfg := recoveryPiConfig(t)
-			writeTransferModels(t, cfg.AgentDir, 128000)
+			writeTransferModels(t, cfg.BackendConfigs[0].Root, 128000)
 			daemon.EnableWorkerUsageExample(t, &cfg)
 			f, _ := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)

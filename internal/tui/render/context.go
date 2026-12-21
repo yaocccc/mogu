@@ -84,7 +84,7 @@ func systemHeading(item view.Item, width int, theme config.Theme, expanded bool)
 	return rows
 }
 
-// systemSummary is the summary body without Pi's checkpoint prefix.
+// systemSummary is the summary body without the checkpoint prefix.
 func systemSummary(text string) string {
 	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
 		if rest, ok := strings.CutPrefix(text, prefix); ok {

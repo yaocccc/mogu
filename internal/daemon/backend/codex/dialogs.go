@@ -134,7 +134,7 @@ func (b *binding) request(ev rpc.Event) bool {
 	if q.canApproveOnce() {
 		approval = strings.TrimSuffix(strings.TrimPrefix(ev.Method, "item/"), "/requestApproval")
 	}
-	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
+	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Question: cmp.Or(q.message, q.title), Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
 }
 func (b *binding) resolved(nativeID json.RawMessage) bool {
 	b.mu.Lock()

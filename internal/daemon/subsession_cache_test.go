@@ -17,6 +17,16 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestToolProjectionRequiresNativeOwner(t *testing.T) {
+	h, _ := childFixture(t)
+	h.display.registry = displayRegistry(t)
+	item := view.Item{Role: "tool", ToolName: "inspect"}
+	require.That(t, h.toolDisplay(item) != nil, "writer before native member publication")
+	h.routes.writer = nil
+	require.That(t, h.toolDisplay(item) == nil, "ownerless item inherited a native card")
+	require.That(t, !h.childViews().HasChildren(h.itemDriver(), "audit"), "ownerless item inherited a reader")
+}
+
 func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 	const other = "00000000-0000-4000-8000-000000000002"
 	h, q := childFixture(t)
@@ -61,10 +71,10 @@ func TestSubsessionMessageLayouts(t *testing.T) {
 	require.NoError(t, err)
 	registry := toolview.New(tpl, plainView)
 	defer runtime.KeepAlive(registry)
-	reader := childReader{name: "ext.audit", registry: weak.Make(registry)}
+	reader := childReader{kind: "pi", name: "ext.audit", registry: weak.Make(registry)}
 	const prompt = "Format:\n{\"example\":1}\nprefix {\"request\":\"wrong\"}\n {\"request\":\"first\"} \r\n{\"request\":\"last\"}"
 	const answer = "{\n\"ok\":true,\"files\":[\"a\",\"b\"]\n}"
-	var replay subsession.Replay
+	replay := childReplay(t)
 	replay.Apply(subsession.ReplayRead{Batch: subsession.Batch{Reset: true, Records: []json.RawMessage{
 		[]byte(`{"type":"worker_transcript_header","entries":[]}`),
 		[]byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"user","content":%q}}`, prompt)),
@@ -86,7 +96,7 @@ func TestSubsessionMessageLayouts(t *testing.T) {
 
 func TestSubsessionTranscriptTailRevision(t *testing.T) {
 	var h handle
-	var e transcriptEntry
+	e := transcriptEntry{replay: childReplay(t)}
 	apply := func(reset bool, records ...json.RawMessage) proto.WorkerTranscript {
 		t.Helper()
 		batch := subsession.Batch{Records: records, Reset: reset}
@@ -132,7 +142,7 @@ func BenchmarkSubsessionTranscriptTail(b *testing.B) {
 				records = append(records, []byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"user","content":"%d%s"}}`, i, body)))
 			}
 			delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
-			var r subsession.Replay
+			r := childReplay(b)
 			r.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: append(records, delta)}})
 			r.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: []json.RawMessage{delta}}})
 			require.Thatf(b, r.TailOnly() && len(r.View().Items) == n+1, "invalid replay: %v", r.Err)

@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -19,34 +17,11 @@ import (
 type Intent struct {
 	OperationID, LogicalID, Instance, Kind, Namespace, CWD string
 	Reserved                                               *driver.NativeKey
-	// ReservedPath is a trusted, canonical path relative to a Pi namespace.
-	// It fences publication but is not evidence of a file, inode or native ID.
+	// ReservedPath is a trusted, canonical path relative to a native namespace.
+	// It fences publication but is not evidence of a file, object or native ID.
 	ReservedPath string `json:",omitempty"`
 	// Received is private recovery evidence from PendingCreates, not a reservation.
 	Received *driver.NativeKey `json:"-"`
-}
-
-const pathTag = "pi-path:"
-
-func validReservedPath(rel string) bool {
-	return valid(rel, 8192) && filepath.IsLocal(rel) && filepath.Clean(rel) == rel && filepath.Ext(rel) == ".jsonl"
-}
-
-// An inode receipt pins a provisional file across renames. It is not a
-// create response and never suffices to CommitCreate during recovery.
-func piReservation(k driver.NativeKey) (path, receipt string) {
-	tag, rel, ok := strings.Cut(k.Discriminator, ":")
-	if k.Kind == "pi" && ok && tag != "" && validReservedPath(rel) {
-		return pathTag + rel, "pi-lease:" + tag
-	}
-	return "", ""
-}
-
-func (s *Store) RecordCreateLease(ctx context.Context, op, rel, tag string) error {
-	if !validReservedPath(rel) || tag == "" || !valid(tag, 128) || strings.Contains(tag, ":") {
-		return ErrConflict
-	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE operations SET native_receipt=? WHERE operation_id=? AND kind='create' AND stage='creating' AND native_receipt IN ('',?) AND EXISTS (SELECT 1 FROM create_intents i WHERE i.operation_id=? AND i.driver='pi' AND i.reserved_key=?)`, "pi-lease:"+tag, op, "pi-lease:"+tag, op, pathTag+rel))
 }
 
 type CreateDecision struct {
@@ -82,18 +57,24 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 	if i.Received != nil {
 		return v, ErrConflict
 	}
+	rel := i.ReservedPath
+	codec := s.format.Policy(i.Kind).Locator
 	reserved := ""
 	if i.Reserved != nil {
-		if !validKey(*i.Reserved) || i.Reserved.Kind != i.Kind || i.Reserved.Namespace != i.Namespace {
+		if rel != "" || !validKey(*i.Reserved) || i.Reserved.Kind != i.Kind || i.Reserved.Namespace != i.Namespace {
 			return v, ErrConflict
+		}
+		if codec != nil {
+			var ok bool
+			if rel, _, ok = locate(codec, *i.Reserved); !ok {
+				return v, ErrConflict
+			}
 		}
 		reserved = keyID(*i.Reserved)
-	}
-	if i.ReservedPath != "" {
-		if reserved != "" || i.Kind != "pi" || !validReservedPath(i.ReservedPath) {
-			return v, ErrConflict
+	} else if rel != "" {
+		if reserved, err = encodePath(codec, rel); err != nil {
+			return v, err
 		}
-		reserved = pathTag + i.ReservedPath
 	}
 	raw, _ := json.Marshal(i)
 	digest := s.Digest(raw)
@@ -114,29 +95,14 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		path := i.ReservedPath
 		if i.Reserved != nil {
 			if _, found := tx.findOwner(reserved); found {
 				return ErrOwnership
 			}
-			tagged, _ := piReservation(*i.Reserved)
-			path = strings.TrimPrefix(tagged, pathTag)
 		}
-		if path != "" {
-			// Include exact-key reservations at the same location. A colon in
-			// the relative path is data; only the first separator ends the inode.
-			tx.require(false, ErrPending, `SELECT EXISTS(
-				SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND
-				CASE WHEN json_valid(reserved_key)
-				  THEN substr(json_extract(reserved_key,'$[3]'),instr(json_extract(reserved_key,'$[3]'),':')+1)=?
-				  ELSE reserved_key=? END
-			) OR EXISTS(
-				SELECT 1 FROM native_sessions WHERE driver=? AND namespace=? AND substr(discriminator,instr(discriminator,':')+1)=?
-			)`, i.Kind, i.Namespace, path, pathTag+path, i.Kind, i.Namespace, path)
+		if err := tx.checkReservations(i, cwd, rel); err != nil {
+			return err
 		}
-		// Two uncorrelatable creations in the same native namespace/cwd must
-		// not race each other. Exact keys can proceed independently.
-		tx.require(false, ErrPending, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, cwd, reserved)
 		id = tx.create(i.CWD, "creating")
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
@@ -199,19 +165,19 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 		if e != nil {
 			return e
 		}
-		path, lease := piReservation(m.Key)
+		path, lease := tx.format.reservation(m.Key)
 		if expect != instance || kind != m.Key.Kind || ns != m.Key.Namespace || cwd != canon(m.CWD) || (r != "" && r != native && r != path) {
 			return ErrConflict
 		}
-		if strings.HasPrefix(r, pathTag) {
+		if r != "" && r == path {
 			if receipt == "" || receipt != lease {
 				return ErrConflict
 			}
-			// A different header, inode or locator was actually observed
+			// A different header, object or locator was actually observed
 			// during this reservation. Do not clear its quarantine just
 			// because the expected file is now back at the expected path.
 			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, native)
-		} else if action != publishCreate || key.Valid {
+		} else if action != publishCreate || key.Valid || receipt != "" {
 			return ErrConflict
 		}
 		if action == publishDraftTail {
@@ -299,17 +265,19 @@ func (s *Store) DiscardEmptyCreate(ctx context.Context, op string) error {
 
 // ReservedPathPending also works before there is a header from which a
 // NativeKey could be authenticated. It can deny access, never authorize it.
-func (s *Store) ReservedPathPending(ctx context.Context, ns, rel string) (bool, error) {
-	if !validReservedPath(rel) {
-		return false, ErrConflict
+func (s *Store) ReservedPathPending(ctx context.Context, kind, ns, rel string) (bool, error) {
+	path, err := encodePath(s.format.Policy(kind).Locator, rel)
+	if err != nil {
+		return false, err
 	}
-	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=? AND reserved_key=?)`, ns, pathTag+rel))
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND reserved_key=?)`, kind, ns, path))
 }
 
 // CreatePending checks the same durable fence used by discovery. A missing
 // owner row alone isn't sufficient to authorize direct access by file.
 func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, error) {
-	return blocked(ctx, s.rd, m)
+	path, lease := s.format.reservation(m.Key)
+	return s.format.blocked(ctx, s.rd, m, keyID(m.Key), path, lease)
 }
 
 const intentSelect = `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key,o.native_receipt,o.target_native,
@@ -318,7 +286,7 @@ const intentSelect = `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.n
 
 func (s *Store) PendingCreates(ctx context.Context) ([]Intent, error) {
 	return collect(ctx, s.rd, []Intent{}, func(r row) (Intent, error) {
-		i, key, err := scanIntent(r)
+		i, key, err := s.format.scanIntent(r)
 		i.Received = key
 		return i, err
 	}, intentSelect+` ORDER BY i.operation_id`)
@@ -326,12 +294,12 @@ func (s *Store) PendingCreates(ctx context.Context) ([]Intent, error) {
 
 // DraftReceipt is an exact, still-unpublished response, never a scan candidate.
 func (s *Store) DraftReceipt(ctx context.Context, id string) (Intent, error) {
-	i, key, err := scanIntent(s.rd.QueryRowContext(ctx, intentSelect+` WHERE o.logical_id=? AND o.target_native IS NOT NULL`, id))
+	i, key, err := s.format.scanIntent(s.rd.QueryRowContext(ctx, intentSelect+` WHERE o.logical_id=? AND o.target_native IS NOT NULL`, id))
 	i.Received = key
 	return i, err
 }
 
-func scanIntent(r row) (Intent, *driver.NativeKey, error) {
+func (f indexFormat) scanIntent(r row) (Intent, *driver.NativeKey, error) {
 	var i Intent
 	var reserved, receipt string
 	var target sql.NullString
@@ -342,16 +310,8 @@ func scanIntent(r row) (Intent, *driver.NativeKey, error) {
 	if !active || i.Instance == "" || !valid(i.Instance, 256) {
 		return Intent{}, nil, ErrConflict
 	}
-	if rel, ok := strings.CutPrefix(reserved, pathTag); ok {
-		if i.Kind != "pi" || !validReservedPath(rel) {
-			return Intent{}, nil, ErrConflict
-		}
-		i.ReservedPath = rel
-	} else if reserved != "" {
-		i.Reserved = i.decodeKey(reserved)
-		if i.Reserved == nil {
-			return Intent{}, nil, ErrConflict
-		}
+	if err := f.decodeReservation(&i, reserved, receipt); err != nil {
+		return Intent{}, nil, err
 	}
 	if !target.Valid {
 		return i, nil, nil
@@ -360,7 +320,7 @@ func scanIntent(r row) (Intent, *driver.NativeKey, error) {
 	if k == nil || i.ReservedPath == "" {
 		return Intent{}, nil, ErrConflict
 	}
-	path, lease := piReservation(*k)
+	path, lease := f.reservation(*k)
 	if path != reserved || lease != receipt {
 		return Intent{}, nil, ErrConflict
 	}

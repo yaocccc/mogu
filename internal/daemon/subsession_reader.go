@@ -15,12 +15,12 @@ import (
 // cursor, even if the new declaration uses the same method and UUID. A weak
 // pointer identifies the generation without retaining unloaded templates.
 type childReader struct {
-	name, method string
-	registry     weak.Pointer[toolview.Registry]
+	kind, name, method string
+	registry           weak.Pointer[toolview.Registry]
 }
 
 // Names belong to in-flight calls only. Final grants may outlive the run,
-// but neither can cross a Pi writer or be recovered from session history.
+// but neither can cross a writer or be recovered from session history.
 type liveChildReports struct {
 	writer *execution.Session
 	epoch  uint64
@@ -33,12 +33,12 @@ func (r *liveChildReports) current(h *handle) bool {
 }
 
 type childGrant struct {
-	method, name string
-	recording    subsession.Transcript
+	kind, method, name string
+	recording          subsession.Transcript
 }
 
 func (r childReader) grant(d subsession.Transcript) childGrant {
-	return childGrant{r.method, r.name, d}
+	return childGrant{r.kind, r.method, r.name, d}
 }
 
 func (h *handle) childViews() *toolview.Registry {
@@ -58,19 +58,20 @@ type subsessionParent struct {
 }
 
 func (h *handle) subsessionParent(r *toolview.Registry, name string, details json.RawMessage) subsessionParent {
-	if len(details) == 0 || !r.HasChildren(h.itemDriver(), name) {
+	kind := h.itemDriver()
+	if len(details) == 0 || !r.HasChildren(kind, name) {
 		return subsessionParent{}
 	}
 	generation := weak.Make(r)
 	for _, e := range h.transcripts {
 		p := e.parent
-		if p.name == name && p.registry == generation && p.size == len(details) && p.data.Value() == &details[0] {
+		if p.kind == kind && p.name == name && p.registry == generation && p.size == len(details) && p.data.Value() == &details[0] {
 			return p
 		}
 	}
 	p := subsessionParent{data: weak.Make(&details[0]), size: len(details)}
-	p.name, p.registry = name, generation
-	method, children := r.Children(h.itemDriver(), name, details)
+	p.kind, p.name, p.registry = kind, name, generation
+	method, children := r.Children(kind, name, details)
 	if method != "" {
 		p.method = method
 		for _, c := range children {

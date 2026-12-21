@@ -83,7 +83,7 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 		return
 	}
 	id, cwd, activity := h.logicalID, h.state.Cwd, h.routes.activity
-	tail, reading := h.routes.tail, h.routes.reading
+	tail, reading := h.routes.tail, h.routes.history.active()
 	frozen := *j
 	h.goWithTimeout(h.s.ctx, time.Until(deadline), func(ctx context.Context) {
 		// The tail check and the history read share the fence below.
@@ -94,24 +94,24 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 			text, err = h.s.handoffText(ctx, cwd, &frozen, w)
 		}
 		h.post(func() {
-			if h.routes.sending != j {
+			if !h.routes.preparing(j) {
 				return
 			}
 			if unverified {
 				h.transferFailed(j, "handoff_unverified")
 				return
 			}
-			if err != nil || h.busy() || w != h.routes.writer || h.routes.bindingClosing() || h.routes.paused ||
+			if err != nil || h.busy() || w != h.routes.writer || h.routes.writeFenced() || h.routes.paused ||
 				w != nil && w.Source().Epoch != h.routes.epoch {
 				h.transferFailed(j, transferReason(err))
 				return
 			}
 			if h.routes.activity != activity {
-				// Pi can publish HistoryStable after turn settlement. A single
+				// HistoryStable can arrive after turn settlement. A single
 				// new history read on this writer permits one fresh proof,
 				// never use of the raced text or a retry after Redirect.
-				newRead := !reading && (h.routes.reading || h.routes.tail != tail)
-				if retry && !j.redirected && j.op.OriginID == "" && w != nil && w.Source().Key.Kind == "pi" &&
+				newRead := !reading && (h.routes.history.active() || h.routes.tail != tail)
+				if retry && j.op.OriginID == "" && w != nil && w.ExecutionPolicy().DelayedHistoryStable &&
 					h.routes.activity == activity+1 && newRead && time.Now().Before(deadline) {
 					h.proveTransfer(j, deadline, false)
 					return
@@ -142,14 +142,13 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 				h.transferFailed(j, "target_unverified")
 				return
 			}
-			if h.routes.sending != j || h.routes.paused || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
+			if !h.routes.preparing(j) || h.routes.paused || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
 				dst.post(func() { dst.routes.first = "" })
 				h.transferFailed(j, "dispatch_fenced")
 				return
 			}
-			j.redirected = true
 			next := *j
-			next.redirected = false
+			j.dispatch = dispatchRedirected
 			next.v.Text = text
 			next.v.LocalRoute = true
 			next.op.OriginID, next.op.LogicalID = h.logicalID, target
@@ -198,7 +197,7 @@ func (h *handle) forgetPending(ops ...catalog.Operation) {
 // Other clients' operations remain on the original actor. Do not copy the
 // envelope to the rest of the batch, including after an interrupted send.
 func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a any, err error) {
-	if h.routes.sending != j {
+	if h.routes.sending != j || j.dispatch != dispatchRedirected {
 		return
 	}
 	h.routes.sending = nil

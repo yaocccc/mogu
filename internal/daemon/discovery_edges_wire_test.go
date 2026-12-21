@@ -66,7 +66,7 @@ func newDiscoveryConfig(t *testing.T) daemon.Config {
 	t.Setenv("HOME", root)
 	bin := filepath.Join(root, "peer")
 	discoveryFile(t, bin, discoveryPagePeer)
-	return daemon.Config{Cwd: root, StateDir: filepath.Join(root, "state"), AgentDir: filepath.Join(root, "unused-agent"), Token: "secret", NoPlanUsage: true}
+	return daemon.Config{Cwd: root, StateDir: filepath.Join(root, "state"), Token: "secret", NoPlanUsage: true}
 }
 func addDiscoveryHome(t *testing.T, cfg *daemon.Config, id string, p discoveryPages) string {
 	t.Helper()

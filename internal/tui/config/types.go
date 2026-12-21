@@ -17,7 +17,7 @@ type Theme struct {
 	// MessageStyle is the client's chat style or MessageStylePane.
 	// It never comes from a theme file.
 	MessageStyle                                        string `json:"-"`
-	FramePreset                                         string // Empty uses the pi border palette; comparable for transcript caching.
+	FramePreset                                         string // Empty uses the classic border palette; comparable for transcript caching.
 	Accent, Border, Muted, Dim, Text, Background        string
 	CardBackground                                      string // Selected and hovered cards, also shared by message surfaces.
 	UserBackground, AssistantBackground, ToolBackground string

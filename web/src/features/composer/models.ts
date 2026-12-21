@@ -14,7 +14,7 @@ export function sortLevels(levels: readonly string[]): string[] {
 }
 
 
-/** isOnline: the tab's session has a running Pi that can answer model requests. */
+/** isOnline: the tab's session has a running backend that can answer model requests. */
 export function isOnline(tab: { session: string; phase: string } | null | undefined, phase: Phase | string | undefined): boolean {
   return !!tab?.session && tab.phase === 'ready' && phase !== 'cold' && phase !== 'failed' && phase !== 'stopping' && !!phase
 }

@@ -30,10 +30,18 @@ func TestClientPreferencesAreLocal(t *testing.T) {
 	}
 }
 
+func TestThemeAliases(t *testing.T) {
+	for _, key := range []string{"", "pi", "claude", "codex"} {
+		_, err := LoadTheme(key)
+		require.That(t, err != nil, "unexpected theme alias", key)
+	}
+	require.That(t, CanonicalThemeName("nord") == "gradient-frost", "unrelated theme alias lost")
+}
+
 func TestSaveThemePreservesOtherPreferences(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(file, []byte(`{"Theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"Theme":"gradient-classic","keybindings":{"app.session.new":"ctrl+z"}}`), 0600))
 	require.NoError(t, SaveTheme("solid-jade"))
 	theme, keys, err := ReadPreferences().Load()
 	want, _ := LoadTheme("solid-jade")
@@ -66,26 +74,26 @@ func checkChoice(t *testing.T, read func(Preferences) (string, error), save func
 	require.NoError(t, save(valid))
 	check(valid)
 	data, err := os.ReadFile(file)
-	require.That(t, err == nil && strings.Contains(string(data), `"theme": "pi"`), err, string(data))
+	require.That(t, err == nil && strings.Contains(string(data), `"theme": "gradient-classic"`), err, string(data))
 }
 
 func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
-	checkChoice(t, Preferences.LinkClick, SaveLinkClick, LinkClickOpen, LinkClickCopy, `{"linkClick":"run","theme":"pi"}`, `"open" or "copy"`, map[string]string{
-		`{"theme":"pi"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open",
+	checkChoice(t, Preferences.LinkClick, SaveLinkClick, LinkClickOpen, LinkClickCopy, `{"linkClick":"run","theme":"gradient-classic"}`, `"open" or "copy"`, map[string]string{
+		`{"theme":"gradient-classic"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open",
 	})
 	require.That(t, SaveLinkClick("run") != nil, "saved an unknown mode")
 }
 
 func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
-	checkChoice(t, Preferences.MessageStyle, SaveMessageStyle, MessageStyle2, MessageStyle3, `{"messageStyle":"fancy","theme":"pi"}`, "style3", map[string]string{
-		`{"theme":"pi"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3",
+	checkChoice(t, Preferences.MessageStyle, SaveMessageStyle, MessageStyle2, MessageStyle3, `{"messageStyle":"fancy","theme":"gradient-classic"}`, "style3", map[string]string{
+		`{"theme":"gradient-classic"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3",
 	})
 	require.That(t, SaveMessageStyle("fancy") != nil, "saved an unknown style")
 }
 
 func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
-	checkChoice(t, Preferences.SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
-		`{"theme":"pi"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left",
+	checkChoice(t, Preferences.SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"gradient-classic","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
+		`{"theme":"gradient-classic"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left",
 	})
 	require.NoError(t, SaveTheme("solid-jade"))
 	_, keys, err := ReadPreferences().Load()
@@ -120,7 +128,7 @@ func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
 		require.That(t, ok && (err == nil || strings.Contains(err.Error(), bad)), body, gw, gh, err)
 	}
 	check("", 85, 85, "") // no file
-	check(`{"theme":"pi","terminalWidth":null}`, 85, 85, "")
+	check(`{"theme":"gradient-classic","terminalWidth":null}`, 85, 85, "")
 	check(`{"terminalWidth":40,"TerminalHeight":100}`, 40, 100, "")
 	check(`{"terminalWidth":39,"terminalHeight":60}`, 85, 60, "terminalWidth must be 40-100")
 	check(`{"terminalWidth":70,"terminalHeight":101}`, 70, 85, "terminalHeight")
@@ -129,11 +137,11 @@ func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
 	v, err := ReadPreferences().LinkClick()
 	require.That(t, v == LinkClickCopy && err == nil, v, err)
 
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","futureKey":{"a":1}}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","futureKey":{"a":1}}`), 0600))
 	require.NoError(t, SaveTerminalSize(60, 95))
 	check("", 60, 95, "")
 	data, err := os.ReadFile(file)
-	require.That(t, err == nil && strings.Contains(string(data), `"futureKey"`) && strings.Contains(string(data), `"theme": "pi"`), err, string(data))
+	require.That(t, err == nil && strings.Contains(string(data), `"futureKey"`) && strings.Contains(string(data), `"theme": "gradient-classic"`), err, string(data))
 	for _, size := range [][2]int{{39, 80}, {80, 101}} {
 		require.That(t, SaveTerminalSize(size[0], size[1]) != nil, "saved invalid size", size)
 	}
@@ -189,10 +197,10 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 		require.That(t, loadLanguage(zh) == i18n.Chinese && loadLanguage(en) == i18n.English, body)
 	}
 	// Saving keeps every other preference and replaces any spelling of the key.
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"right"}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"right"}`), 0600))
 	require.NoError(t, SaveLanguage(i18n.Chinese))
 	_, keys, err := ReadPreferences().Load()
-	if p, _ := ReadPreferences().SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ReadPreferences().ThemeName() != CanonicalThemeName("pi") || !keys.Match("app.session.new", "ctrl+z") {
+	if p, _ := ReadPreferences().SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ReadPreferences().ThemeName() != DefaultThemeName || !keys.Match("app.session.new", "ctrl+z") {
 		t.Fatal(p, err, ReadPreferences().ThemeName())
 	}
 	data, _ := os.ReadFile(file)

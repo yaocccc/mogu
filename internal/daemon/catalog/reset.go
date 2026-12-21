@@ -9,16 +9,22 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // ResetIndex requires explicit confirmation and the state directory's daemon
 // lock. Never open the original with SQLite before the backup is durable:
 // even closing a connection can checkpoint and remove a crash survivor's WAL.
-func ResetIndex(state string) (string, error) {
+func ResetIndex(state string, format driver.IndexFormat) (string, error) {
+	f := indexFormat{format}
+	if !f.valid() {
+		return "", errIndexSchema
+	}
 	if err := privateFile(filepath.Join(state, "sessions", "index.sqlite")); err != nil {
 		return "", err
 	}
-	path, _, err := prepare(state)
+	path, _, err := f.prepare(state)
 	if err != nil {
 		return "", err
 	}
@@ -30,7 +36,7 @@ func ResetIndex(state string) (string, error) {
 	defer os.RemoveAll(work)
 	ctx := context.Background()
 	snapshot := filepath.Join(work, "index.sqlite")
-	version, err := resetSnapshot(ctx, path, snapshot)
+	version, err := f.resetSnapshot(ctx, path, snapshot)
 	if err != nil {
 		return "", fmt.Errorf("cannot back up index for reset: %w", err)
 	}
@@ -53,11 +59,11 @@ func ResetIndex(state string) (string, error) {
 
 	// Build an independent installation. Never give the initializer the old
 	// database or its journal, or leave a missing index between two renames.
-	fresh, _, err := prepare(work)
+	fresh, _, err := f.prepare(work)
 	if err != nil {
 		return "", err
 	}
-	next, _ := openWriter(fresh)
+	next, _ := f.openWriter(fresh)
 	if err := errors.Join(next.initialize(ctx, fresh, true), next.Close()); err != nil {
 		return "", err
 	}
@@ -66,7 +72,7 @@ func ResetIndex(state string) (string, error) {
 	}
 	// Retire the old journals durably before swapping the main file. A crash
 	// on either side of the rename must leave a self-contained database.
-	old, _ := openWriter(path)
+	old, _ := f.openWriter(path)
 	if err := errors.Join(old.checkpoint(ctx), old.Close()); err != nil {
 		return "", err
 	}
@@ -75,7 +81,7 @@ func ResetIndex(state string) (string, error) {
 			return "", errors.New("index journal still present; refusing to reset")
 		}
 	}
-	if err := verifyBackupPair(path, saved, strconv.Itoa(version)); err != nil {
+	if err := f.verifyBackupPair(path, saved, strconv.Itoa(version)); err != nil {
 		return "", fmt.Errorf("index no longer matches backup: %w", err)
 	}
 	if err := syncPath(dir); err != nil {
@@ -87,7 +93,7 @@ func ResetIndex(state string) (string, error) {
 	return saved, syncPath(dir)
 }
 
-func resetSnapshot(ctx context.Context, path, snapshot string) (version int, retErr error) {
+func (f indexFormat) resetSnapshot(ctx context.Context, path, snapshot string) (version int, retErr error) {
 	// SQLite reconstructs shared memory from the WAL on the private copy.
 	for _, suffix := range []string{"", "-wal", "-journal"} {
 		src, err := os.Open(path + suffix)
@@ -106,7 +112,7 @@ func resetSnapshot(ctx context.Context, path, snapshot string) (version int, ret
 			return 0, err
 		}
 	}
-	s, _ := openWriter(snapshot)
+	s, _ := f.openWriter(snapshot)
 	defer func() { retErr = errors.Join(retErr, s.Close()) }()
 	var app int
 	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
@@ -118,7 +124,7 @@ func resetSnapshot(ctx context.Context, path, snapshot string) (version int, ret
 	if app != appID || version < 1 || version >= schemaVersion {
 		return 0, errors.New("reset requires a recognized older index")
 	}
-	_, empty, err := indexTables(ctx, s.db, version)
+	_, empty, err := f.indexTables(ctx, s.db, version)
 	if err != nil {
 		return 0, err
 	}

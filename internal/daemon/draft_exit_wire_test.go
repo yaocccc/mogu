@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -71,7 +72,7 @@ func TestPiFailedDraftAfterRetirement(t *testing.T) {
 	ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "late"})
 	require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "", ack)
 	d := p.op("create")
-	idx, err := catalog.Open(p.cfg.StateDir)
+	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
 	ms, err := idx.Members(t.Context(), m.LogicalID)

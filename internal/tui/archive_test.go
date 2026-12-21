@@ -227,7 +227,8 @@ func TestArchivedPickerActions(t *testing.T) {
 				}
 				mustContain(t, m, "永久删除", "target")
 				if tc.hint != "" {
-					mustContain(t, m, "Codex", "子线程")
+					mustContain(t, m, "原生会话", "子线程")
+					require.That(t, strings.Contains(m.top().message, "此操作不可撤销"), m.top().message)
 				}
 				press(t, m, key('y'))
 				var del proto.SessionsDeleteParams

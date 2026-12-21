@@ -63,7 +63,7 @@ var backupTemp = regexp.MustCompile(`^\.backup-v(-?[0-9]+)-[0-9]+$`)
 // publication pair inside the checked private directory, never an extra link
 // to the active DB, journal, or an unrelated file. Stat_t.Nlink has different
 // widths across Unix platforms; unknown metadata fails closed.
-func recoverPublication(dir, name string) (bool, error) {
+func (f indexFormat) recoverPublication(dir, name string) (bool, error) {
 	parts := backupTemp.FindStringSubmatch(name)
 	if parts == nil {
 		return false, nil
@@ -97,7 +97,7 @@ func recoverPublication(dir, name string) (bool, error) {
 	if err = privateFile(index); err != nil {
 		return false, err
 	}
-	if err = verifyBackupPair(index, dst, parts[1]); err != nil {
+	if err = f.verifyBackupPair(index, dst, parts[1]); err != nil {
 		return false, err
 	}
 	if err = os.Remove(tmp); err != nil {
@@ -106,7 +106,7 @@ func recoverPublication(dir, name string) (bool, error) {
 	return true, privateFile(dst)
 }
 
-func prepare(state string) (path string, fresh bool, err error) {
+func (format indexFormat) prepare(state string) (path string, fresh bool, err error) {
 	abs, err := filepath.Abs(state)
 	if err != nil {
 		return "", false, err
@@ -135,7 +135,7 @@ func prepare(state string) (path string, fresh bool, err error) {
 	found, sidecar := false, false
 	for _, e := range es {
 		n := e.Name()
-		if recovered, e := recoverPublication(dir, n); e != nil {
+		if recovered, e := format.recoverPublication(dir, n); e != nil {
 			return "", false, e
 		} else if recovered {
 			continue

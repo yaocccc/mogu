@@ -432,6 +432,19 @@ func (m *Model) cardBackend(t *tab) string {
 	return r.BackendID
 }
 
+// Keep the wire identity for grouping, even when two labels are the same.
+func (m *Model) cardBackendLabel(t *tab, id string) string {
+	if id == "" {
+		return ""
+	}
+	for _, route := range m.routeRows(t) {
+		if route.BackendID == id {
+			return backendName(route)
+		}
+	}
+	return line(id)
+}
+
 // Working also holds the last completed run while a new send starts.
 func (t *tab) runStarted() time.Time {
 	if w := t.snapshot.Meta.Working; w.Active {
@@ -460,17 +473,19 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		projects := m.projects
 		var started time.Time
 		skew := m.skew
-		var title, backend, status, host, cwd string
+		var title, backend, label, status, host, cwd string
 		t, r := s.activeAt(i)
 		if r != nil {
 			title = cmp.Or(line(liveTitle(*r)), m.tr("Untitled session", "未命名会话"))
 			backend, status, cwd, host = r.Source, runningStatus(*r), r.Cwd, names[m.daemonKey()]
+			label = m.cardBackendLabel(s.open[i], backend)
 			if r.WorkingStartedAt > 0 {
 				started = time.UnixMilli(r.WorkingStartedAt)
 			}
 		} else if scope := s.remote[t]; scope != nil {
 			card := scope.cards[t]
 			title, backend, status = card.title, card.backend, card.status
+			label = cmp.Or(card.backendLabel, line(backend))
 			projects = scope.projects
 			cwd, started, skew = t.cwd, card.started, scope.skew
 			host = names[scope.key]
@@ -479,6 +494,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			}
 		} else {
 			title, backend, status = m.tabName(t), m.cardBackend(t), m.cardStatus(t)
+			label = m.cardBackendLabel(t, backend)
 			cwd, started, host = t.cwd, t.runStarted(), names[m.daemonKey()]
 		}
 		project := baseName(cwd)
@@ -490,21 +506,16 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			backends[backend] = true
 		}
 		rows[i] = render.SessionRow{
-			Name: title, Host: host, Project: project, Backend: backend, Status: status,
+			Name: title, Host: host, Project: project, Backend: label, Status: status,
 			Selected: t != nil && t == m.cur, Hovered: i == hovered || i == focused,
 		}
 		if (status == "working" || status == "input") && !started.IsZero() {
 			rows[i].Elapsed = max(0, now.Add(skew).Sub(started)).Truncate(time.Second).String()
 		}
 	}
-	for i := range rows {
-		switch {
-		case len(backends) < 2:
+	if len(backends) < 2 {
+		for i := range rows {
 			rows[i].Backend = ""
-		case rows[i].Backend == "pi":
-			rows[i].Backend = "Pi"
-		case rows[i].Backend == "codex":
-			rows[i].Backend = "Codex"
 		}
 	}
 	return rows

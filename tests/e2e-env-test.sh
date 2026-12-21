@@ -46,7 +46,9 @@ check_exit term 143
 check_exit keep 0
 check_exit stop_failed 1
 
-for flags in '--agent-dir /tmp' '--pi pi' '--listen :0' '-- --help'; do
+for flags in '--agent-dir /tmp' '--pi pi' '--listen :0' '-- --help' \
+	"--backend-bin pi=$PI_BIN" "--backend-root=pi=$PI_CODING_AGENT_DIR" '--backend-arg pi=--no-extensions' \
+	"--no-plan-usage --backend-bin=pi=$PI_BIN"; do
 	read -ra args <<< "$flags"
 	if mogu_daemon_start "${args[@]}"; then exit 1; fi
 done

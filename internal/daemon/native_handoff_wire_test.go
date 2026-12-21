@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -69,7 +70,7 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 	require.That(t, len(calls) == 2 && strings.Count(calls[1], "# Conversation Handoff") == 1 && strings.Contains(calls[1], "original task") && strings.Contains(calls[1], "follow up") && !strings.Contains(calls[1], journeyPNG) && strings.HasSuffix(calls[1], "continue here"), calls)
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "create") == 1, "duplicate native send")
 	e.stop()
-	index, err := catalog.Open(e.cfg.StateDir)
+	index, err := catalog.Open(e.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	for _, want := range []struct {
 		meta     proto.SessionMeta

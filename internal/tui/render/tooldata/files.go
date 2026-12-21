@@ -46,7 +46,7 @@ func (c FileChange) Name(lang i18n.Language) string {
 	return path
 }
 
-// Codex supplies whole file contents for adds and deletes. A leading plus,
+// Adds and deletes carry whole file contents. A leading plus,
 // minus or number in those files belongs to the source. Only updates and
 // kind-less entries are interpreted as patch text.
 func (c FileChange) Patch() (diff string, added, removed int) {

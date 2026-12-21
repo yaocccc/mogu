@@ -27,7 +27,7 @@ func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 		pi = fakeRPCScript
 	}
 	bin := fixtureScript(t, pi)
-	cfg := daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: bin}
+	cfg := daemon.Config{Token: "secret", Cwd: f.root, BackendConfigs: daemon.FixturePiBackend(f.agent, bin)}
 	edit(&cfg)
 	return f.serve(t, cfg)
 }

@@ -5,7 +5,7 @@ import type { Item } from '@/protocol/types'
 
 /**
  * Small readers of a tool item's raw JSON payloads. Arguments and details
- * arrive exactly as Pi sent them (objects, or JSON text while a call still
+ * arrive exactly as the backend sent them (objects, or JSON text while a call still
  * streams), so every accessor tolerates missing, partial or odd values.
  */
 
@@ -63,9 +63,9 @@ export function editPairs(args: Obj): { oldText: string; newText: string }[] {
 }
 
 /**
- * readSource splits a read result into the file text and Pi's trailing note
+ * readSource splits a read result into the file text and the trailing note
  * ("[Showing lines 1-200 of 500 …]"), using details.truncation.content when
- * Pi recorded it.
+ * the tool recorded it.
  */
 export function readSource(text: string, details: Obj): { source: string; note: string } {
   const trunc = asObject(details.truncation)

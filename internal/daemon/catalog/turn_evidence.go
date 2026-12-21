@@ -19,6 +19,15 @@ func (s *Store) TurnCandidates(ctx context.Context, id string) ([]Operation, err
 // The caller revalidates the idle proof before committing the evidence.
 func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operation, out driver.TurnOutcome) (Operation, error) {
 	var changed Operation
+	proof := s.format.Policy(key.Kind).IdleEvidence
+	if !validKey(key) || (proof != driver.BranchEvidence && proof != driver.ReceiptEvidence) {
+		return changed, ErrConflict
+	}
+	// Branch proofs address the operation itself. A receipt lookup cannot
+	// authenticate an accepted submission without a native turn ID.
+	if proof == driver.ReceiptEvidence && op.State == "accepted" && op.Receipt == "" {
+		return changed, ErrConflict
+	}
 	to, reason := "failed", ""
 	switch out {
 	case driver.TurnCompleted:
@@ -37,7 +46,7 @@ func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 		return changed, ErrConflict
 	}
 	err := s.write(ctx, func(tx *writeTx) error {
-		err := checkPredicate(ctx, tx.raw, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND logical_id=? AND stage=? AND native_receipt=? AND `+idleTurnCandidate+` AND EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=operations.logical_id AND n.driver IN ('codex','pi') AND n.availability='available' AND n.native_key=?))`, op.ID, op.LogicalID, op.State, op.Receipt, keyID(key))
+		err := checkPredicate(ctx, tx.raw, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND logical_id=? AND stage=? AND native_receipt=? AND `+idleTurnCandidate+` AND EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=operations.logical_id AND n.driver=? AND n.availability='available' AND n.native_key=?))`, op.ID, op.LogicalID, op.State, op.Receipt, key.Kind, keyID(key))
 		if err != nil {
 			return err
 		}

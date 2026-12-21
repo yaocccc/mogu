@@ -118,7 +118,7 @@ func TestBackupOfIndexBehindItsLog(t *testing.T) {
 
 	refuse := func(state string) {
 		t.Helper()
-		if opened, err := Open(state); err == nil {
+		if opened, err := Open(state, testFormat.IndexFormat); err == nil {
 			opened.Close()
 			t.Fatal("lost a session committed in WAL")
 		}

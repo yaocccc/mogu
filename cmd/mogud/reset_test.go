@@ -12,13 +12,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestResetIndex(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "custom state")
-	index, err := catalog.Open(state)
+	index, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
 	require.NoError(t, index.Close())
 	path := filepath.Join(state, "sessions", "index.sqlite")

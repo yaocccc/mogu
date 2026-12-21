@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -72,32 +74,33 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 				}
 			} else {
 				request(1, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.id})
-				require.That(t, h.indexReading, "close skipped the tail read")
+				require.That(t, h.index.phase == indexReading, "close skipped the tail read")
 				f.event(f.callback())
-				require.That(t, h.routes.closing == writer && h.routes.releasing == nil, "idle probe not pending")
+				require.That(t, h.routes.ownsProbe(h.routes.close) && h.routes.close.writer == writer, "idle probe not pending")
 				probe := f.callback()
 				if order == "probe-first" {
 					f.event(probe)
-					require.That(t, h.routes.releasing == writer, "idle probe did not start release")
+					require.That(t, h.routes.releasing(writer), "idle probe did not start release")
 				}
 				// Test actor admission here; delivery during a graceful release
 				// is separately covered by TestStopReleasesPiOffTheActor.
+				attempt := h.routes.close
 				force()
 				reply(2, "binding_closing")
-				require.That(t, h.routes.closing == writer && h.routes.writer == writer && h.routes.epoch == epoch,
+				require.That(t, h.routes.ownsClose(attempt) && h.routes.writer == writer && h.routes.epoch == epoch,
 					"overlapping force displaced the closing writer")
 				if order == "force-first" {
-					require.That(t, h.routes.releasing == nil, "force started a second release")
+					require.That(t, h.routes.ownsProbe(attempt), "force started a second release")
 					f.event(probe)
 				}
 				f.exited()
 				reply(1, "")
 			}
-			require.That(t, !h.retired && h.phase == proto.PhaseCold && h.routes.writer == nil && h.routes.closing == nil &&
-				h.routes.epoch == epoch && !h.piExiting.Load() && len(f.replies()) == 0, "watched session not cold or duplicate reply", h.phase)
+			require.That(t, !h.retired && h.phase == proto.PhaseCold && h.routes.writer == nil && !h.routes.closing() &&
+				h.routes.epoch == epoch && !h.gracefulExit.Load() && len(f.replies()) == 0, "watched session not cold or duplicate reply", h.phase)
 			// Resume normal actor scheduling. A prompt must open a fresh process
 			// on this very handle, not bypass the barrier via another session.
-			require.NoError(t, os.WriteFile(filepath.Join(s.cfg.AgentDir, "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model"}]}}}`), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(s.FileRoot(), "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model"}]}}}`), 0600))
 			f.start()
 			require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 3, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
 			var models proto.ModelsResult
@@ -146,6 +149,31 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 	}
 }
 
+func TestBindingCloseQueueFence(t *testing.T) {
+	h := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"})).h
+	r := &h.routes
+	j := &routeInput{op: catalog.Operation{ID: "pending", Route: "model", Intent: "next", State: "queued"},
+		route: proto.ModelRoute{RouteID: "model", BackendID: h.source, Available: true}}
+	r.queue = []*routeInput{j}
+	blocked := func(stage string) {
+		t.Helper()
+		h.pumpRoute()
+		require.That(t, r.sending == nil && len(r.queue) == 1 && r.queue[0] == j, "dequeued during", stage)
+	}
+	_, ok := r.beginCloseProbe()
+	require.That(t, ok, "probe not admitted")
+	blocked("probe")
+	release, ok := r.beginRelease()
+	require.That(t, ok, "release not admitted")
+	blocked("release")
+	require.That(t, r.finishClose(release), "release not completed")
+	r.cleanupFenced = true
+	blocked("cleanup")
+	r.cleanupFenced = false
+	h.pumpRoute()
+	require.That(t, r.sending == j && len(r.queue) == 0, "queue not dispatchable without the fence")
+}
+
 func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 	w := new(execution.Session)
 	h := &handle{}
@@ -156,13 +184,17 @@ func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 			require.That(t, (err == nil) == (want == "") && (err == nil || wireErr(err).Reason == want), force, err)
 		}
 	}
-	h.routes.writer, h.routes.closing = w, w // ordinary ConfirmIdle in flight
+	h.routes.writer = w
+	_, ok := h.routes.beginCloseProbe()
+	require.That(t, ok, "probe not admitted")
 	check("binding_closing")
-	h.routes.releasing = w // releaseClosedRoute owns Close
+	release, ok := h.routes.beginRelease()
+	require.That(t, ok, "release not admitted")
 	check("binding_closing")
 	h.routes.nativeMutationPending = true // logical rename/delete retains admission until commit
 	h.routes.transition.Store(true)
-	h.routes.writer, h.routes.closing, h.routes.releasing = nil, nil, nil
+	require.That(t, h.routes.finishClose(release), "release not completed")
+	h.routes.writer = nil
 	check("binding_closing")
 	h.routes.transition.Store(false)
 	h.routes.nativeMutationPending = false

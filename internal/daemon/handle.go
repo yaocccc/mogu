@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -30,7 +29,7 @@ type handle struct {
 	done                                      chan struct{}
 	state                                     session.State
 	routeContext                              *session.RouteContext
-	piRoutePending                            uint64 // start/loss event sequence awaiting verified history
+	pendingHistorySeq                         uint64 // start/loss event sequence awaiting verified history
 	phase                                     proto.Phase
 	failure                                   string
 	hidden, reconciling                       bool
@@ -56,11 +55,10 @@ type handle struct {
 	parkedBytes                               int           // their sizes
 	parkClosed                                bool          // the actor ended and answered them
 	arrived                                   chan struct{} // coalesced: requests were delivered
-	piExiting                                 atomic.Bool   // Pi exit in progress, for deliver
-	indexReading                              bool          // a request's index read is under way off the actor
-	indexResult                               *indexRead    // its result, while that request repeats
+	gracefulExit                              atomic.Bool   // Graceful exit in progress, for deliver
+	index                                     indexRead
 
-	piHistoryGap bool // displayed history may be incomplete even after this writer stops
+	historyGap   bool // displayed history may be incomplete even after this writer stops
 	display      toolProjection
 	toolViewWake chan struct{} // coalesced tool view registry changes
 	git          *view.GitStatus
@@ -77,18 +75,11 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
-	h.state.SetExtensionProjection(&sessionview.State{})
-	// Pin one projection per run so a reload cannot charge the same batch
-	// through two different observers.
-	h.working.NewExtensions = func() session.WorkingUsageObserver {
-		return newToolUsage(s.plugins.toolViews())
-	}
-	h.working.Extensions = h.working.NewExtensions()
 	return h
 }
 
 // startHandle publishes the lookup keys and registers the actor with Close
-// under the same lock. A Pi creation has no durable alias until CommitCreate.
+// under the same lock. A file-backed creation has no durable alias until CommitCreate.
 func (s *Server) startHandle(h *handle) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,8 +191,8 @@ func (h *handle) loop() {
 			h.retryAccepted()
 		case <-h.routes.settle.retryChan():
 			h.probeRouteSettlement()
-		case <-h.routes.piSettlement.retryChan():
-			h.checkPiSettlement()
+		case <-h.routes.preflightRetry.retryChan():
+			h.retryPreflight()
 		case <-tick:
 			h.expire()
 		}
@@ -229,7 +220,7 @@ func (h *handle) nextAlarm() time.Time {
 	// Approvals racing a trust reply are not in h.dialogs yet, but their
 	// original deadlines still apply while the reply is in flight.
 	for _, r := range h.routes.dialogs {
-		if r.waiting && r.view.TimeoutMS > 0 {
+		if r.phase == dialogWaitingTrust && r.view.TimeoutMS > 0 {
 			consider(time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS)))
 		}
 	}
@@ -277,7 +268,7 @@ func (h *handle) removeSubscriber(p *peer) bool {
 // idleness is confirmed; a busy one keeps running and the idle timeout
 // reclaims it after it settles. A dropped connection never gets here.
 func (h *handle) lastLeft() {
-	if h.routes.hasDebt() || h.routes.hasWork() || h.routes.notice != nil && h.routes.piSettlement != nil {
+	if h.routes.hasDebt() || h.routes.hasWork() || h.routes.notice != nil && h.routes.preflightRetry != nil {
 		return
 	}
 	if h.routes.writer != nil {
@@ -289,7 +280,7 @@ func (h *handle) lastLeft() {
 	}
 }
 
-// released settles a handle whose Pi instance stopped cleanly. A session
+// released settles a handle whose writer stopped cleanly. A session
 // without a saved conversation has nothing to show and goes (its subscribers
 // get session.closed); a saved one stays a read-only view while watched.
 func (h *handle) released(why string) {
@@ -339,12 +330,12 @@ func (h *handle) expire() {
 }
 
 func (h *handle) retire(why string) {
-	// A graceful Pi release still owes its waiting requests.
-	if h.retired || h.piExiting.Load() || h.routes.terminalDebt != nil {
+	// A graceful release still owes its waiting requests.
+	if h.retired || h.gracefulExit.Load() || h.routes.terminalDebt != nil {
 		return
 	}
 	if d := h.routes.acceptedDebt; d != nil {
-		d.lost = true
+		d.detach()
 		h.retryAccepted()
 		if h.routes.hasDebt() {
 			return
@@ -373,7 +364,7 @@ const maxParkedCalls = 32
 // holding reports whether requests must wait: for a graceful exit, or for the
 // index read of the request before them.
 func (h *handle) holding() bool {
-	return h.indexReading || h.piExiting.Load()
+	return h.index.phase == indexReading || h.gracefulExit.Load()
 }
 
 // deliver hands a request to the actor without waiting for it. The caller
@@ -397,7 +388,7 @@ func (h *handle) deliver(p *peer, id uint64, size int, lost error, run func()) b
 		return false
 	case full:
 		err := problem(proto.CodeBusy, "too many pending requests")
-		if h.piExiting.Load() {
+		if h.gracefulExit.Load() {
 			err = logicalUnavailable("binding_closing")
 		}
 		p.reply(id, nil, err)
@@ -420,7 +411,7 @@ func (h *handle) takeDelivered() bool {
 	return true
 }
 
-// One of the requests may stop Pi or read the index; the rest then wait again.
+// One of the requests may stop the writer or read the index; the rest then wait again.
 func (h *handle) runParked() {
 	for !h.holding() {
 		h.parkMu.Lock()
@@ -464,8 +455,17 @@ func (h *handle) dropParked() {
 	}
 }
 
-// indexRead is the result of the read that one request waited for.
+type indexPhase uint8
+
+const (
+	indexIdle indexPhase = iota
+	indexReading
+	indexReplaying
+)
+
+// The result belongs only to the immediate repeat of the original request.
 type indexRead struct {
+	phase indexPhase
 	p     *peer
 	id    uint64
 	value any  // *T of the offActor call
@@ -482,34 +482,36 @@ type indexRead struct {
 // here, on the actor, as it did before. ctx is the peer's.
 func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(context.Context) T) (T, bool) {
 	var none T
-	if m := h.indexResult; m != nil && m.p == p && m.id == f.ID {
-		h.indexResult = nil
+	if m := h.index; m.phase == indexReplaying && m.p == p && m.id == f.ID {
+		h.index = indexRead{}
 		if v, ok := m.value.(*T); ok && m.fresh {
 			return *v, true
 		}
 		return read(p.ctx), true
 	}
-	if h.indexReading {
+	if h.index.phase == indexReading {
 		// Reached without being delivered, as from a callback. One read at a time.
 		h.keep(parkedCall{p: p, id: f.ID, run: again, lost: f.gone}, false)
 		return none, false
 	}
 	turn := h.turn
-	h.indexReading = true
+	h.index = indexRead{phase: indexReading}
 	h.ops.Go(func() {
 		v := read(p.ctx)
 		if !h.post(func() {
-			h.indexReading = false
-			h.indexResult = &indexRead{p, f.ID, &v, h.turn == turn+1}
+			h.index = indexRead{phase: indexReplaying, p: p, id: f.ID, value: &v, fresh: h.turn == turn+1}
 			switch {
 			case h.retired:
 				p.reply(f.ID, nil, f.gone)
-			case h.holding(): // a Pi exit began meanwhile
+			case h.holding(): // a graceful exit began meanwhile
 				h.keep(parkedCall{p: p, id: f.ID, run: again, lost: f.gone}, true)
 			default:
 				again()
 			}
-			h.indexResult = nil // only for that repeat, whether or not it got this far
+			// A repeat may consume its result and start another index read.
+			if h.index.phase == indexReplaying {
+				h.index = indexRead{}
+			}
 			h.runParked()
 		}) {
 			p.reply(f.ID, nil, f.gone)
@@ -522,7 +524,7 @@ func (h *handle) refreshSelectedFile() {
 	var st os.FileInfo
 	if h.file != "" && h.selected != nil {
 		st, _ = os.Lstat(h.file)
-	} else if d := h.s.piDeleteOwner(h.coldMember); d != nil {
+	} else if d := h.s.fileDeleteOwner(h.coldMember); d != nil {
 		st = d.HistorySelection(h.coldMember.Key)
 	}
 	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
@@ -535,5 +537,5 @@ func (h *handle) endFailed(err error) {
 	h.failure = err.Error()
 	h.publish()
 	h.notify(err)
-	h.reconcilePiTail()
+	h.reconcileIdleTail()
 }

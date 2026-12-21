@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -194,12 +195,12 @@ func TestMultiBackendCreateRecoveryBeforeDiscovery(t *testing.T) {
 	}
 	uncertain := file("unknown", pending)
 	otherFile := file("independent", other)
-	index, err := catalog.Open(state)
+	index, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
 	_, err = index.BeginCreate(t.Context(), catalog.Intent{OperationID: "unfinished", Instance: "pi", Kind: "pi", Namespace: ns, CWD: pending})
 	require.NoError(t, index.Close())
 	require.NoError(t, err)
-	f, stop := startLogicalWire(t, daemon.Config{Pi: fixtureScript(t, fakeRPCScript), Token: "secret", AgentDir: agent, Cwd: root, StateDir: state, NoPlanUsage: true})
+	f, stop := startLogicalWire(t, daemon.Config{BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)), Token: "secret", Cwd: root, StateDir: state, NoPlanUsage: true})
 	t.Cleanup(stop)
 	peer, observer := f.connectLogicalPair(t)
 	var list proto.SessionsListResult

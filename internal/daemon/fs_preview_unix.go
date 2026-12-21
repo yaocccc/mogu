@@ -48,7 +48,8 @@ func previewPath(cwd, name string) string {
 // Pin each component, including the cwd itself. Root alone permits in-tree
 // symlinks; the single-component Lstat and identity check reject those too.
 func openPreview(cfg Config, cwd, path string) (*os.File, os.FileInfo) {
-	private := []string{cfg.StateDir, cfg.AgentDir}
+	// Keep configured paths private as well as resolved defaults and overrides.
+	private := append([]string{cfg.StateDir, cfg.fileRoot}, cfg.backendRoots...)
 	for _, b := range cfg.BackendConfigs {
 		if b.Enabled {
 			private = append(private, b.Root)

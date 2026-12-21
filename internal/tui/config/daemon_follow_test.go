@@ -19,7 +19,7 @@ func TestDaemonFollowAtStartup(t *testing.T) {
 		require.That(t, err == nil && slices.Equal(got, want), got, err)
 	}
 	check()
-	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","lastDaemon":"local","future":42}`), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","lastDaemon":"local","future":42}`), 0600))
 	const a = "wss://build.example/ws"
 	const b = "wss://build.example/proxy/ws"
 	require.That(t, SetDaemonFollowAtStartup(a, true) != nil, "unsaved address accepted")
@@ -47,7 +47,7 @@ func TestDaemonFollowAtStartup(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.That(t, !strings.Contains(string(data), testToken), "credential in preferences")
-	for _, want := range []string{`"lastDaemon": "local"`, `"theme": "pi"`, `"future": 42`} {
+	for _, want := range []string{`"lastDaemon": "local"`, `"theme": "gradient-classic"`, `"future": 42`} {
 		require.That(t, strings.Contains(string(data), want), "unrelated preference lost", want)
 	}
 }

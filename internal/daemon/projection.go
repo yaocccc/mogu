@@ -48,7 +48,7 @@ func defaultTitle(text string) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	turnCompact := h.routes.compact != nil && !h.routes.compact.inPlace
+	turnCompact := h.routes.control.phase == controlCompact && !h.routes.control.compact.inPlace
 	routeBusy := h.routes.stopping || h.routes.sending != nil || len(h.routes.turns) != 0 || turnCompact
 	p := h.routes.settle
 	stopped := p != nil && p.retained && !h.routes.unkeyedStarted && p.next == nil

@@ -47,14 +47,14 @@ func (s *Store) CheckDraftDiscard(ctx context.Context, op string) error {
 // Recheck delivery in the transaction closing the reservation. The client's
 // create result is independent of whether a submission is still in flight.
 func (tx *writeTx) checkDraftDiscard(op string) error {
-	i, _, err := scanIntent(tx.raw.QueryRowContext(tx.ctx, intentSelect+` WHERE i.operation_id=? AND o.stage='creating'`, op))
+	i, _, err := tx.format.scanIntent(tx.raw.QueryRowContext(tx.ctx, intentSelect+` WHERE i.operation_id=? AND o.stage='creating'`, op))
 	if err != nil {
 		return err
 	}
 	if i.ReservedPath == "" {
 		return ErrConflict
 	}
-	tx.require(true, ErrUnresolved, `SELECT `+piMutationSettled+` AND NOT EXISTS(
+	tx.require(true, ErrUnresolved, `SELECT `+mutationSettled+` AND NOT EXISTS(
 		SELECT 1 FROM tail_fences WHERE logical_id=l.logical_id
 	) FROM logical_sessions l WHERE l.logical_id=?`, i.LogicalID)
 	return tx.err

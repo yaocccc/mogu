@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/child"
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 )
+
+func (*Driver) NewRecordingReplay() driver.RecordingReplay { return &child.Replay{} }
 
 type recording struct {
 	c      *rpc.Client
@@ -16,33 +19,43 @@ type recording struct {
 }
 
 func (r recording) CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return r.c.CallExtensionChecked(ctx, method, params, r.before)
+	raw, err := r.c.CallExtensionChecked(ctx, method, params, r.before)
+	if err != nil {
+		return nil, recordingError(err)
+	}
+	return raw, nil
+}
+
+// Only local classifications may survive the adapter boundary.
+func recordingError(err error) error {
+	var remote *rpc.ExtensionError
+	switch {
+	case errors.Is(err, subsession.ErrInvalid):
+		return subsession.ErrInvalid
+	case errors.Is(err, rpc.ErrExtensionUnavailable):
+		return driver.ErrRecordingUnsupported
+	case errors.As(err, &remote):
+		switch remote.Code {
+		case "transcript-not-found":
+			return driver.ErrRecordingMissing
+		case "transcript-permission":
+			return driver.ErrRecordingDenied
+		case "invalid-transcript":
+			return subsession.ErrInvalid
+		}
+		return driver.ErrUnavailable
+	default:
+		return safeBindingError(err)
+	}
 }
 
 func (r recording) ReadRecording(ctx context.Context, q driver.RecordingRequest) (driver.RecordingPage, error) {
 	r.before = q.BeforeRead
-	page, err := subsession.BridgePage(ctx, r, q)
-	if err == nil {
-		return page, nil
+	page, err := child.BridgePage(ctx, r, q)
+	if errors.Is(err, subsession.ErrInvalid) {
+		return driver.RecordingPage{}, subsession.ErrInvalid
 	}
-	// Only local classifications may survive the adapter boundary.
-	var remote *rpc.ExtensionError
-	switch {
-	case errors.Is(err, subsession.ErrInvalid):
-		err = subsession.ErrInvalid
-	case errors.Is(err, rpc.ErrExtensionUnavailable):
-		err = rpc.ErrExtensionUnavailable
-	case errors.As(err, &remote):
-		switch remote.Code {
-		case "transcript-not-found", "transcript-permission", "invalid-transcript":
-			err = &rpc.ExtensionError{Code: remote.Code}
-		default:
-			err = driver.ErrUnavailable
-		}
-	default:
-		err = safeBindingError(err)
-	}
-	return driver.RecordingPage{}, err
+	return page, err
 }
 
 func (b *liveBinding) ReadRecording(ctx context.Context, q driver.RecordingRequest) (driver.RecordingPage, error) {

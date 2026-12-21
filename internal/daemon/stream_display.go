@@ -7,21 +7,52 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
+type streamTerminal uint8
+
+const (
+	streamOpen streamTerminal = iota
+	streamEnded
+	streamReplayed
+)
+
+func (s *routeStream) ended() bool { return s.terminal != streamOpen }
+
+func (s *routeStream) end() {
+	if !s.ended() {
+		s.terminal = streamEnded
+	}
+}
+
+// A live projection belongs to a send (possibly awaiting its receipt) or
+// to an unsolicited run. Exit detaches the partial without granting either
+// authority. Turn end changes only streamTerminal: a late ACK can still replay.
+type liveOwner uint8
+
+const (
+	liveDetached liveOwner = iota
+	liveCorrelated
+	liveObserved
+)
+
+type liveProjection struct {
+	routeLive
+	owner liveOwner
+}
+
 // Latest bounded typed updates, never raw envelopes or a durable transcript.
 // Notifications can run ahead of the correlated ACK.
 type routeStream struct {
-	live           *routeLive
-	observed       bool // unsolicited native run, never a turn or a receipt
+	live           *liveProjection // nil for event-only projection
 	questions      []driver.Questions
 	fingerprint    string
 	through        string
-	ended          bool
-	endReplayed    bool
+	terminal       streamTerminal
 	source         driver.Source
 	turn           string
 	rows           []driver.Event
@@ -85,14 +116,14 @@ func (h *handle) trimStream(id string, cost int, adding bool) {
 }
 
 // Start only after a correlated acceptance. Steers share the original
-// turn's clock. The actor owns the same working line as the Pi projection.
+// turn's clock. Native frames supply their own working line.
 func (h *handle) beginRouteWork(turn string) {
 	w := h.routes.writer
-	if w == nil || w.Source().Key.Kind != "codex" || turn == "" || len(h.routes.turns[turn]) != 1 {
+	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress || turn == "" || len(h.routes.turns[turn]) != 1 {
 		return
 	}
-	// Codex accepts effort with turn/start but has no Pi-style thinking
-	// change event. A later selection applies only to the next submission.
+	// Show the effort accepted for this turn. A later selection applies
+	// only to the next submission.
 	h.state.Thinking = h.routes.activeThinking
 	h.routes.questions = nil
 	h.working.Reset()
@@ -101,7 +132,7 @@ func (h *handle) beginRouteWork(turn string) {
 }
 
 func (h *handle) endRouteWork() {
-	if w := h.routes.writer; w != nil && w.Source().Key.Kind == "codex" && h.working.Active {
+	if w := h.routes.writer; w != nil && backend.ProjectionFor(w.Source().Key.Kind).TurnProgress && h.working.Active {
 		h.working.Active = false
 		h.working.Ended = time.Now()
 	}
@@ -129,7 +160,7 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 	if !h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil {
 		// A native ACK can precede a successful receipt write. Buffer only
 		// that turn; trackAccepted still grants display after the retry.
-		if e.Source.Key.Kind != "codex" || !h.routes.acceptedFor(w, e.TurnID) {
+		if !h.routes.acceptedFor(w, e.TurnID) {
 			return
 		}
 	}
@@ -182,7 +213,7 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		// Before native usage arrives, estimate only visible assistant text.
 		// Count the added suffix on deltas and replace the old contribution
 		// when a final message corrects a streamed preview.
-		if e.Source.Key.Kind == "codex" && e.Kind == driver.MessageUpdated && s.output == nil {
+		if e.Kind == driver.MessageUpdated && s.output == nil && backend.ProjectionFor(e.Source.Key.Kind).TurnProgress {
 			var old string
 			if i >= 0 {
 				old = s.rows[i].Text
@@ -218,16 +249,17 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 }
 
 func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {
-	if src.Key.Kind == "pi" {
-		return h.routes.unkeyedStarted && len(h.routes.turns[""]) > 0
+	r := &h.routes
+	if r.writer == nil || r.writer.Source() != src || r.epoch != src.Epoch || len(r.turns[turn]) == 0 {
+		return false
 	}
-	return len(h.routes.turns[turn]) > 0
+	return turn != "" || r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedStarted
 }
 
 // The lifecycle edge can keep the writer busy without granting a turn.
 func (h *handle) observingRun() bool {
 	s := &h.routes.stream
-	return s.observed && !s.ended && h.ownsDisplay()
+	return s.live != nil && s.live.owner == liveObserved && !s.ended() && h.ownsDisplay()
 }
 
 func (h *handle) canDisplay() bool {
@@ -236,6 +268,9 @@ func (h *handle) canDisplay() bool {
 }
 func (h *handle) ownsDisplay() bool {
 	s := &h.routes.stream
+	if s.live != nil && s.live.owner == liveDetached {
+		return false
+	}
 	return (s.turn != "" || s.live != nil) && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
 		s.source.Epoch == h.routes.epoch && !h.routes.transition.Load()
 }
@@ -245,22 +280,22 @@ func (h *handle) ownsDisplay() bool {
 func (h *handle) finishDisplay(ev driver.Event) {
 	s := &h.routes.stream
 	if s.live != nil && s.source == ev.Source {
-		if s.observed && !h.ownsDisplay() {
+		if s.live.owner != liveCorrelated && !h.ownsDisplay() {
 			return
 		}
 		switch ev.Kind {
 		case driver.TurnEnded:
 			if ev.TurnID == s.turn {
-				s.ended = true
-				if s.observed {
+				s.end()
+				if s.live.owner == liveObserved {
 					s.live.stopWorking()
 					h.showLive(false)
 				}
 				s.live.current().interrupted = ev.Outcome == driver.TurnInterrupted
-				h.stopLiveDisplay(false)
+				h.stopLiveFrames(true)
 			}
 		case driver.HistoryStable:
-			if s.ended && ev.TurnID == s.live.displayTurn {
+			if s.ended() && ev.TurnID == s.live.displayTurn {
 				s.through = ev.ItemID
 				s.live.current().through = ev.ItemID
 			}
@@ -270,15 +305,16 @@ func (h *handle) finishDisplay(ev driver.Event) {
 	if s.turn != ev.TurnID || s.source != ev.Source {
 		return
 	}
-	if (s.tokens != nil || len(s.questions) > 0) && s.source.Key.Kind == "codex" {
+	projection := backend.ProjectionFor(s.source.Key.Kind)
+	if s.tokens != nil && projection.LiveContext || len(s.questions) > 0 && projection.TurnProgress {
 		// The ACK can also fall between HistoryStable and TurnEnded. Keep
 		// both edges on the deferred path once either has been buffered.
-		deferred := !h.canDisplay() || s.through != "" || s.ended
+		deferred := !h.canDisplay() || s.through != "" || s.ended()
 		switch ev.Kind {
 		case driver.HistoryStable:
 			s.fingerprint, s.through = ev.HistoryFingerprint, ev.ItemID
 		case driver.TurnEnded:
-			s.ended = true
+			s.end()
 		}
 		if deferred {
 			s.rows, s.bytes = nil, 0
@@ -296,10 +332,13 @@ func (h *handle) replayDisplay() {
 	}
 	s := &h.routes.stream
 	if s.live != nil {
+		if s.live.owner != liveCorrelated {
+			return
+		}
 		// An unkeyed end closes the start gate even if acceptance is
 		// still pending. Only that send's saved end can reopen it.
 		_, early := h.routes.earlyEnd[s.turn]
-		if h.canDisplay() || s.ended && early && len(h.routes.turns[s.turn]) > 0 {
+		if h.canDisplay() || s.ended() && early && len(h.routes.turns[s.turn]) > 0 {
 			h.showLive(false)
 		}
 		return
@@ -326,27 +365,29 @@ func (h *handle) replayDisplay() {
 			h.detachStreamItems(i, len(s.rows)-n-1)
 			h.state.Items[i] = v
 		}
-		s.endReplayed = s.ended
+		if s.terminal == streamEnded {
+			s.terminal = streamReplayed
+		}
 	}
 	// ACK and history readback can arrive in either order. Settlement may
 	// already have removed the accepted turn when its projection arrives.
-	if s.endReplayed && s.through != "" && h.routes.tail == s.through {
+	if s.terminal == streamReplayed && s.through != "" && h.routes.tail == s.through {
 		*s = routeStream{}
 	}
 }
 
 func (h *handle) streamStats() {
 	s := &h.routes.stream
-	if s.source.Key.Kind == "codex" && h.working.Active {
+	if h.working.Active && backend.ProjectionFor(s.source.Key.Kind).TurnProgress {
 		// Replaying the buffered stream must not count any call twice.
 		h.working.Turn = max(1, s.modelCalls)
 		if s.input != nil {
-			h.working.Total.Input = float64(*s.input)
+			h.working.Input = float64(*s.input)
 		}
 		if s.output != nil {
-			h.working.Total.Output = float64(*s.output)
+			h.working.Output = float64(*s.output)
 		} else {
-			h.working.Total.Output = float64((s.outputChars + 3) / 4)
+			h.working.Output = float64((s.outputChars + 3) / 4)
 		}
 	}
 	if s.model != "" {

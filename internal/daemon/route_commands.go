@@ -20,7 +20,7 @@ func (h *handle) explicitOwner(p *peer) (catalog.Member, error) {
 func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.Member, error) {
 	r := &h.routes
 	switch {
-	case r.bindingClosing() || r.transition.Load() || r.releasing != nil || r.nativeMutationPending:
+	case r.writeFenced() || r.transition.Load() || r.nativeMutationPending:
 		return catalog.Member{}, logicalUnavailable("binding_closing")
 	case r.hasDebt() || r.unresolved():
 		return catalog.Member{}, catalog.ErrUnresolved
@@ -74,7 +74,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 	if !h.ownerCapabilities().Commands {
 		return logicalUnavailable("read_only")
 	}
-	if r.openingCommands || r.compact != nil {
+	if r.control.opensWriter() {
 		return driver.ErrBusy
 	}
 	m, err := h.explicitOwner(p)
@@ -83,7 +83,9 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 	}
 	version := r.version
 	start := func(err error) {
-		r.openingCommands = false
+		if r.control.phase == controlOpening {
+			r.control = routeControl{}
+		}
 		w, epoch := r.writer, r.epoch
 		if err == nil && (w == nil || w.Source().Key != m.Key || w.Source().Epoch != epoch ||
 			version != r.version || !h.ownerCapabilities().Commands) {
@@ -101,8 +103,8 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 			h.post(func() {
 				h.inflight--
 				h.publish()
-				if r.writer != w || epoch != r.epoch || version != r.version || r.bindingClosing() ||
-					r.releasing != nil || !h.ownerCapabilities().Commands {
+				if r.writer != w || epoch != r.epoch || version != r.version || r.writeFenced() ||
+					!h.ownerCapabilities().Commands {
 					p.reply(request, nil, logicalUnavailable("binding_changed"))
 					return
 				}
@@ -126,7 +128,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 		if r.hasWork() {
 			return driver.ErrBusy
 		}
-		r.openingCommands = true
+		r.control = routeControl{phase: controlOpening}
 		h.openRouteWriter(m, start)
 		h.publish()
 	} else {

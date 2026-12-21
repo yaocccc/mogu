@@ -48,3 +48,29 @@ func TestResolveReceiptedTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestAcceptedTurnWithoutReceipt(t *testing.T) {
+	for _, kind := range []string{"codex", "pi"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			s := testStore(t, "")
+			m := native("scope", "thread", "/project")
+			m.Key.Kind = kind
+			l := observe(t, s, "one", m)
+			l, err := s.SelectRoute(ctx, l.ID, "route", "", 0)
+			require.NoError(t, err)
+			op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}
+			stageTestTurn(t, s, op, "input", "")
+			advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "")
+			require.NoError(t, s.RecoverOperations(ctx))
+			ops, err := s.TurnCandidates(ctx, l.ID)
+			require.That(t, err == nil && len(ops) == 1 && ops[0].Receipt == "", ops, err)
+			_, err = s.ResolveTurn(ctx, m.Key, ops[0], driver.TurnCompleted)
+			if kind == "pi" {
+				require.NoError(t, err) // branch proof addresses the operation, not a turn ID
+			} else {
+				require.That(t, err != nil && s.CheckTail(ctx, l.ID) != nil, "settled without native receipt", err)
+			}
+		})
+	}
+}

@@ -189,7 +189,7 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 		id, level = t.draftRoute, t.draftThinking
 		if id == "" {
 			// A partial preview can contain only a different instance.
-			// Current is a primary Pi hint, not authority to replace a default.
+			// Current is a preview hint, not authority to replace a default.
 			if pv := m.previews[t.cwd]; pv != nil {
 				id = pv.DefaultRoute
 			}
@@ -411,7 +411,7 @@ func nextThinking(levels []string, current string) string {
 }
 
 func (m *Model) noModelsHint() string {
-	return m.tr("No usable models · run mogud doctor on the daemon host to check Pi or Codex", "没有可用模型 · 请在 daemon 主机上运行 mogud doctor 检查 Pi 或 Codex")
+	return m.tr("No usable models · run mogud doctor on the daemon host to check the configured backends", "没有可用模型 · 请在 daemon 主机上运行 mogud doctor 检查后端配置")
 }
 
 func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
@@ -457,7 +457,7 @@ func inputRejectedBeforeWrite(e *proto.Error) bool {
 	if e.Code == proto.CodeUnavailable {
 		switch e.Reason {
 		case "history_checkpoint_unverified", "logical_session_required",
-			"unverified_identity", "not_primary_pi", "cwd_changed", "read_only":
+			"unverified_identity", "not_primary_store", "cwd_changed", "read_only":
 			return true
 		}
 	}
@@ -714,7 +714,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 		}
 	}
 	if t.logicalID == s.LogicalID && (delivered || s.State == "send_attempting") && m.byLogical(s.TargetLogicalID) == nil {
-		// Codex can require an approval before acknowledging the first
+		// A backend can require an approval before acknowledging the first
 		// message. Open its actual session, then roll back on proven refusal.
 		if !delivered {
 			t.switchOp = s.OperationID

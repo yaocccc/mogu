@@ -13,24 +13,32 @@ func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, erro
 	return collect(ctx, s.rd, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
 }
 
-// piMutationSettled requires an outer logical_sessions l without pending submits.
-const piMutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ('registered','queued','send_attempting','accepted','unknown'))`
+const availableNativeMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver=? AND n.availability='available')`
 
-// CheckPiMutation admits a logical native mutation only for an authenticated
+// mutationSettled requires an outer logical_sessions l without pending submits.
+const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ('registered','queued','send_attempting','accepted','unknown'))`
+
+// CheckNativeMutation admits a logical native mutation only for an authenticated
 // sole native reference, without pending delivery. The daemon
 // serializes the check with local opens and the member's actor.
-func (s *Store) CheckPiMutation(ctx context.Context, id string, k driver.NativeKey) error {
-	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+availablePiMember+` AND `+piMutationSettled+`)`, id, keyID(k)); err != nil {
+func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.NativeKey) error {
+	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
+		return ErrConflict
+	}
+	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+availableNativeMember+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
 		return err
 	}
 	return s.CheckDelivery(ctx, id)
 }
 
-func (s *Store) RecordScopedPiName(ctx context.Context, id string, k driver.NativeKey, name string) error {
+func (s *Store) RecordScopedNativeName(ctx context.Context, id string, k driver.NativeKey, name string) error {
+	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
+		return ErrConflict
+	}
 	if !valid(name, 4096) {
 		return errors.New("invalid logical name")
 	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND `+availablePiMember, name, id, keyID(k)))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND `+availableNativeMember, name, id, keyID(k), k.Kind))
 }
 
 // NoteParent records a verified native parent reference, not an inferred
