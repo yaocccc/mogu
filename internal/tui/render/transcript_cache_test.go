@@ -263,6 +263,62 @@ func TestLiveTranscriptMatchesFullLayout(t *testing.T) {
 	check(0)
 }
 
+func TestTurnLayoutReuse(t *testing.T) {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle3} {
+		theme := testTheme()
+		theme.MessageStyle = style
+		opts := Options{Width: 66, ShowThinking: true, ExpandTools: true}
+		items := liveTurn(2)
+		items[2].Text += "\n\n```go\nprintln(42)\n```"
+		var cache TranscriptCache
+		check := func() []turnItem {
+			assertCachedTranscript(t, &cache, items, theme, opts)
+			return cache.sections[0].turn
+		}
+		original := check()
+		old := cache.sections[0].doc
+		text := old.FullText()
+		items[4].Text += strings.Repeat(" more", 50)
+		stream := check()
+		require.That(t, original[0].thought != nil && original[0].body != nil && original[1].body != nil)
+		require.That(t, stream[0] == original[0] && stream[1] == original[1] && stream[2] == original[2] && stream[3] == original[3], "stream rebuilt stable parts")
+		require.That(t, stream[4].thought == original[4].thought && stream[4].body != original[4].body, "prose edit rebuilt inline thought")
+		items[0].Thinking += " more thinking"
+		thought := check()
+		require.That(t, thought[0].thought != stream[0].thought && thought[0].body == stream[0].body, "thought edit rebuilt prose")
+		opts.Expanded = map[string]bool{"tool-group:t0": false}
+		fold := check()
+		require.That(t, fold[1].body != thought[1].body && fold[2] == thought[2] && fold[3] == thought[3], "fold rebuilt unrelated blocks")
+		require.That(t, old.FullText() == text, "previously published rows changed")
+	}
+}
+
+func liveTurn(n int) []view.Item {
+	var items []view.Item
+	for i := range n {
+		items = append(items,
+			view.Item{ID: fmt.Sprint("a", i), Role: "assistant", Thinking: strings.Repeat("planning ", 12), Text: "Read [file](https://example.org) and **check**."},
+			view.Item{ID: fmt.Sprint("t", i), Role: "tool", ToolName: "read", Text: "one\ntwo\nthree"},
+		)
+	}
+	return append(items, view.Item{ID: "tail", Role: "assistant", Thinking: "thinking", Text: "answer"})
+}
+
+func BenchmarkLiveTranscriptTurn(b *testing.B) {
+	items := liveTurn(80)
+	theme, opts := testTheme(), Options{Width: 96, ShowThinking: true, ExpandTools: true}
+	var cache LiveTranscript
+	var doc Document
+	cache.Update(&doc, items, theme, opts, 0)
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		items[len(items)-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
+		i++
+		cache.Update(&doc, items, theme, opts, len(items)-1)
+	}
+}
+
 func BenchmarkTranscriptTail(b *testing.B) {
 	for _, n := range []int{5000, 10000} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {

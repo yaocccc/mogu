@@ -70,6 +70,9 @@ classify() {
 		if ! $fast || [[ ! -f $f || $web != "$kind" ]]; then web=all; fi
 		web_files+=("${f#web/}")
 		return ;;
+	tests/fixtures/transcript.json)
+		add_pkg internal/tui "$f"
+		web=all; return ;;
 	tests/multi-backend/trace/mixed.json)
 		# Shared by the daemon, TUI and web/tests/client-trace.test.ts.
 		full=true web=all; return ;;

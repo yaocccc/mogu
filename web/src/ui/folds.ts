@@ -20,6 +20,7 @@ export const TOOL_FOLD_KEY = 'mogu:tool-fold'
 export interface ToolFold {
   auto(id: string): boolean
   scope: string
+  rowId?: string
 }
 
 export const foldScope = (p: TranscriptAfterProps) =>
@@ -29,9 +30,10 @@ export const foldScope = (p: TranscriptAfterProps) =>
 export function cardFold(choices: ReturnType<typeof foldChoices>, followGroup = true) {
   return (p: ToolCardProps) => {
     const ctx = inject<ToolFold>(TOOL_FOLD_KEY, { auto: () => false, scope: '' })
-    const key = computed(() => (ctx.scope || foldScope(p)) + p.item.id)
+    const id = computed(() => ctx.rowId ?? p.item.id)
+    const key = computed(() => (ctx.scope || foldScope(p)) + id.value)
     const automatic = computed(() => !choices.has(key.value))
-    const open = computed(() => choices.get(key.value, automatic.value && followGroup && ctx.auto(p.item.id)))
+    const open = computed(() => choices.get(key.value, automatic.value && followGroup && ctx.auto(id.value)))
     return { open, automatic, toggle: () => choices.set(key.value, !open.value) }
   }
 }

@@ -51,14 +51,13 @@ type tab struct {
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
-	deferred          *deferredIntent
-	historyTail       *historyTail
-	hasHistoryMarkers bool
-	historyMarkers    []historyMarker
-	historyFailed     map[historyTarget]bool
-	historyVersion    uint64
-	historyPadding    int
-	historyAnchor     *historyAnchor
+	deferred       *deferredIntent
+	historyTail    *historyTail
+	historyMarkers []historyMarker
+	historyFailed  map[historyTarget]bool
+	historyVersion uint64
+	Viewport
+	transcriptProjection
 
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
@@ -66,17 +65,16 @@ type tab struct {
 	draftView                   draftView
 	pendingPlugin               *request // local command to restore if disconnected
 	cache                       render.LiveTranscript
-	patchPrefix                 int // reusable plain items, shortened by each pending patch
 	doc                         render.Document
-	docWidth, offset            int
+	docWidth                    int
 	queueHeight                 int // transient rows after the document, before the inline dialog
 	dashOffset                  int // dashboard scroll (dashboard.go)
 	// scrollbarUntil shows the transcript scrollbar after a manual scroll
 	// (transcript_scrollbar.go).
-	scrollbarUntil             time.Time
-	follow, thinking, expanded bool
-	folds                      map[string]bool
-	dirty, patched             bool // non-patch edits override any pending patch prefix
+	scrollbarUntil     time.Time
+	thinking, expanded bool
+	folds              map[string]bool
+	dirty, patched     bool // non-patch edits override any pending patch prefix
 	// inspectIDs caches tool positions by ID; inspectFrame/inspectBottom
 	// cache the result frame under the inspector button (inspector.go).
 	inspectIDs    map[string]int
@@ -141,7 +139,7 @@ type echo struct {
 const echoID = "mogu:local-echo"
 
 func newTab() *tab {
-	t := &tab{editor: input.New(), follow: true, folds: map[string]bool{}, dirty: true, recall: -1}
+	t := &tab{editor: input.New(), Viewport: Viewport{follow: true}, folds: map[string]bool{}, dirty: true, recall: -1}
 	t.editor.Area.Focus()
 	t.editor.Area.Placeholder = editorPlaceholder
 	return t

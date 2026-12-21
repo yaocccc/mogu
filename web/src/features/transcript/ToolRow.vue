@@ -1,16 +1,24 @@
 <script setup lang="ts">
-import { computed, provide } from 'vue'
+import { computed, inject, provide } from 'vue'
 import { resolveToolCard, type ToolCardProps } from '@/ext'
 import { seconds } from '@/lib/codemode'
 import { tokenBadge, toolPreview } from '@/lib/format'
 import { finite, obj } from '@/lib/values'
 import { toolContent } from '@/stores/sessionHistory'
+import { TOOL_FOLD_KEY, type ToolFold } from '@/ui/folds'
 import { toolRowKey } from '@/ui/ToolFrame.vue'
 
 // Keep the plugin card contract unchanged. Shared frames opt into the compact
 // layout and can keep a manually opened card in the group's visible window.
-const props = defineProps<ToolCardProps & { grouped: boolean }>()
+const props = defineProps<ToolCardProps & { grouped: boolean; rowId?: string }>()
 const emit = defineEmits<{ pin: [open: boolean] }>()
+// Preserve the summary's identity when the detail brings back a clipped id.
+const group = inject<ToolFold | null>(TOOL_FOLD_KEY, null)
+if (group) provide<ToolFold>(TOOL_FOLD_KEY, {
+  auto: group.auto,
+  get scope() { return group.scope },
+  get rowId() { return props.rowId },
+})
 const content = computed(() => toolContent(props.item))
 const card = computed(() => resolveToolCard(content.value)?.card)
 provide(toolRowKey, {
