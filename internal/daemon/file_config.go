@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -20,6 +21,19 @@ import (
 // maxConfigBytes bounds mogud.json.
 const maxConfigBytes = 64 << 10
 
+const DefaultIdleTimeout = 2 * time.Hour
+
+type configDuration time.Duration
+
+func (d *configDuration) UnmarshalText(data []byte) error {
+	duration, err := time.ParseDuration(string(data))
+	if err != nil || duration < 0 {
+		return errors.New("expected a non-negative duration such as 1h or 30m")
+	}
+	*d = configDuration(duration)
+	return nil
+}
+
 // FileConfig is the optional <state-dir>/mogud.json. Command-line flags
 // take precedence over it; it takes precedence over the defaults.
 //
@@ -29,8 +43,11 @@ const maxConfigBytes = 64 << 10
 //	  "webUrl": "http://192.168.1.5:8080/"
 //	}
 type FileConfig struct {
-	TrustAll           bool     `json:"trustAll,omitempty"`
-	TrustedDirectories []string `json:"trustedDirectories,omitempty"`
+	TrustAll           bool           `json:"trustAll,omitempty"`
+	TrustedDirectories []string       `json:"trustedDirectories,omitempty"`
+	IdleTimeout        configDuration `json:"idleTimeout,omitempty"`
+	MaxIdleInstances   int            `json:"maxIdleInstances,omitempty"`
+	MinIdleDuration    configDuration `json:"minIdleDuration,omitempty"`
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
@@ -197,7 +214,11 @@ func readConfigData(path string) ([]byte, error) {
 }
 
 func decodeConfig(path string, data []byte) (FileConfig, error) {
-	var c FileConfig
+	c := FileConfig{
+		IdleTimeout:      configDuration(DefaultIdleTimeout),
+		MaxIdleInstances: 20,
+		MinIdleDuration:  configDuration(time.Hour),
+	}
 	if !utf8.Valid(data) {
 		return c, fmt.Errorf("%s: invalid UTF-8", path)
 	}
@@ -211,6 +232,9 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return FileConfig{}, fmt.Errorf("%s: unexpected data after the JSON object", path)
+	}
+	if c.MaxIdleInstances < 0 {
+		return c, fmt.Errorf("%s: maxIdleInstances must be non-negative", path)
 	}
 	if b := c.Handoff.MaxBytes; b != nil && (*b < 1 || *b > 16<<20) {
 		return c, fmt.Errorf("%s: handoff.maxBytes must be positive and within the protocol frame limit", path)

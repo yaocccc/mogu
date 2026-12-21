@@ -151,7 +151,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				sameLeaf := ev.Kind == driver.HistoryStable && policy.DelayedHistoryStable && ev.ItemID != "" && ev.ItemID == h.routes.tail
 				if !panelOnly && !sameLeaf {
 					h.routes.activity++
-					h.idleDeadline = time.Time{}
+					h.endIdle()
 				}
 				if st := ev.State; ev.Kind == driver.StateUpdated && st != nil && st.Model == nil && st.Thinking != nil {
 					h.observeRouteThinking(key, *st.Thinking)
@@ -372,17 +372,22 @@ func (h *handle) confirmNeutralIdle() {
 	if h.checking || !h.neutralIdleCandidate() {
 		return
 	}
-	deadline := h.idleDeadline
+	deadline, wake := h.idleDeadline, h.idleWake
+	early := time.Now().Before(deadline)
 	h.checking = true
 	h.probeRouteIdle(h.s.ctx, nil, func(idle bool) {
 		h.checking = false
 		// A short operation may have started and ended during the probe.
 		// Never release or restart the timer for a newer idle period.
-		if h.idleDeadline != deadline {
+		if h.idleDeadline != deadline || h.idleWake != wake || !h.neutralIdleCandidate() {
 			return
 		}
-		h.idleDeadline = time.Time{} // retry an unconfirmed idle state after a full interval
-		if idle && h.neutralIdleCandidate() {
+		now := time.Now()
+		if !idle {
+			h.deferIdleCheck(early)
+			return
+		}
+		if h.leaveIdle(now.Before(deadline)) {
 			h.releaseClosedRoute(nil)
 		}
 	})

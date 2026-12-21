@@ -126,6 +126,11 @@ func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
 // A stream update can identify an unchanged prefix of the previous state.
 // Check its identity against the last publication before skipping those items.
 func (h *handle) publishAfter(change session.ItemChange) {
+	// Don't count a visibly busy writer while its actor is still handling
+	// the request (for example resolving a newly dispatched route).
+	if h.idleWake != nil && !h.neutralIdleCandidate() {
+		h.endIdle()
+	}
 	busy := h.busy()
 	wasBusy := h.routes.wasBusy
 	h.routes.wasBusy = busy

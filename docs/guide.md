@@ -219,7 +219,7 @@ Open settings with `/setting`. In Web, select a tab in the dialog. **Sidebar** l
 - **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
 - **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it on the selected backend and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
 - **Opening history starts no writer**: Codex may use a separate read-only metadata connection. The first write starts the writer. Other daemons and programs (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
-- **Closing a tab unsubscribes** without stopping the task. A running task continues in the background, with a normal-to-dim sweep across its title in `RECENTS`. Even with the tab open, the daemon releases the writer after `--idle-timeout` (30 minutes by default) of continuous foreground inactivity, after rechecking that the writer is idle. Set `--idle-timeout=0` to disable automatic release. Codex also waits for tracked commands to finish and other loaded threads to be idle. Missing native evidence can keep the writer open. Pi RPC has no general background task list. Neither backend infers activity from tool output: detached jobs invisible to the native protocol may be interrupted. Reading history, closing a tab or disconnecting does not reset the timer. A saved session stays available in an open tab, and sending again starts a writer. After a disconnect, clients reopen by `logicalId`.
+- **Closing a tab unsubscribes** without stopping the task. A running task continues in the background, with a normal-to-dim sweep across its title in `RECENTS`. Even with the tab open, the daemon tries to release a writer after two hours of continuous foreground inactivity. By default, when more than 20 writers are idle, it starts with the oldest and only releases writers idle for at least one hour. Both paths recheck that release is safe. Adjust the thresholds in [`mogud.json`](#mogudjson). Set `--idle-timeout=0` to disable automatic release. Codex also waits for tracked commands to finish and other loaded threads to be idle. Missing native evidence can keep the writer open. Pi RPC has no general background task list. Neither backend infers activity from tool output: detached jobs invisible to the native protocol may be interrupted. Reading history, closing a tab or disconnecting does not reset the timer. A saved session stays available in an open tab, and sending again starts a writer. After a disconnect, clients reopen by `logicalId`.
 - When the daemon exits it closes its native bindings. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
 
 ## Choosing backends
@@ -293,7 +293,7 @@ Without `--json` the report is plain text. Run as the daemon user with the same 
 | `--backend-root ID=VALUE` | Instance configuration; Pi falls back to `$PI_CODING_AGENT_DIR`, then its default directory | Override the absolute storage root |
 | `--backend-arg ID=VALUE` | None | Append one startup argument (Pi only) |
 | `--cwd` | the daemon's working directory | Default project directory (`defaultCwd` in `daemon.info`) |
-| `--idle-timeout` | `30m` | Release the writer after this much continuous foreground idle time, even with subscribers. `0` disables automatic release |
+| `--idle-timeout` | `2h` | Override `idleTimeout` in `mogud.json`. `0` disables both timeout and count-based release |
 | `--no-plan-usage` | `false` | Block all quota polling, including polling for direct subscribers. No quota credentials or caches are read. Daemon quota settings become read-only; account metadata and local Dashboard preferences are unaffected |
 | `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
 | `--reset-index` | `false` | [Back up and discard a nonempty older index offline](#stop-back-up-and-restore); requires confirmation |
@@ -316,6 +316,9 @@ The daemon reads the optional `<state-dir>/mogud.json` at startup. Command-line 
   "publicUrl": "ws://192.168.31.141:8765/ws",
   "webUrl": "http://192.168.31.141:8080/",
   "trustAll": false,
+  "idleTimeout": "2h",
+  "maxIdleInstances": 20,
+  "minIdleDuration": "1h",
   "trustedDirectories": []
 }
 ```
@@ -324,6 +327,9 @@ The daemon reads the optional `<state-dir>/mogud.json` at startup. Command-line 
 - `publicUrl`, `webUrl`: defaults of `mogud --pair --public-url` and `--web-url`.
 - `backends` lists native instances. Give each a unique `id`, a `driver` of `pi` or `codex` and `"enabled": true` to activate it. Omitting `enabled` disables that entry. Optional `name`, `root` and `bin` set its label, absolute storage directory and executable. See [Choosing backends](#choosing-backends).
 - `defaultBackend` selects the instance whose default model is suggested for a new draft when you haven’t chosen a model. Use an enabled instance’s `id`; if omitted, the first enabled instance is used. If no default model is available, choose one manually. This setting does not move existing sessions.
+- `idleTimeout`: release a writer after this much continuous foreground inactivity (default `"2h"`). `"0"` disables all automatic release.
+- `maxIdleInstances`: limit on idle session writers across all backends (default `20`). Above the limit, release writers in order of longest idle time until the count returns to the limit. `0` disables only the count limit.
+- `minIdleDuration`: minimum continuous idle time for count-based release (default `"1h"`). More recently idle writers still count but are protected, so the total can temporarily exceed the limit. This setting never delays `idleTimeout`. Use non-negative Go duration strings (such as `"90m"`) for both durations and a non-negative integer for the count. Restart the daemon to apply these three settings.
 - `handoff.maxBytes` limits copied history on a cross-instance send. The default is 32 KiB. An explicit integer from 1 through 16777216 sets the cap in bytes. Target context and frame limits can reduce it further.
 - Notifications: `mogud.json` no longer accepts a `notify` key. Telegram notifications come from the `tgNotify` plugin, configured with `tg_token` and `tg_chat` in the `tgNotify` group of the private, shared plugin configuration `<state-dir>/plugins/config.json` (`0600`); the plugin itself validates them and builds the Telegram request. See [Notifications](notifications.md), including migration from the old `notify.webhook`.
 - `planUsage`: top-level boolean for [plan quota](#plan-usage-and-accounts-outbound-requests), off by default.

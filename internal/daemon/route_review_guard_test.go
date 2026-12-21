@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +18,7 @@ import (
 type reviewIdleDriver struct {
 	*drivertest.Fake
 	entered, release chan struct{}
+	firstProbe       sync.Once
 	binding          driver.Binding
 }
 type reviewIdleBinding struct {
@@ -33,7 +35,7 @@ func (d *reviewIdleDriver) Open(ctx context.Context, r driver.OpenRequest) (driv
 	return &reviewIdleBinding{b, d}, nil
 }
 func (b *reviewIdleBinding) ConfirmIdle(ctx context.Context) (bool, error) {
-	close(b.d.entered)
+	b.d.firstProbe.Do(func() { close(b.d.entered) })
 	select {
 	case <-b.d.release:
 		return true, nil
