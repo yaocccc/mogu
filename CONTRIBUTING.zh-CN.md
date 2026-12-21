@@ -79,29 +79,19 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 `make test` 和 `make test-race` 默认跑全部 Go 包。用 `make test PKG=./internal/daemon RUN=Compact` 按包和测试名正则筛选，或用 `make test-race PKG=./internal/tui/...` 检查整个子目录。
 
-`make verify` 忽略 `PKG` 和 `RUN`。它先检查文档和 Web 单测，再依次跑 Go 普通和竞态测试，同时为浏览器 E2E 留出预算的三分之一（向下取整，最少 2 个、最多 5 个 CPU）；预算不足或无法分核时串行。失败不中止其他检查，任一失败则命令失败。每次打印独立的私有临时目录，内有各项的完整日志（`.log`）和退出码（`.exit`）。
+[增量检查](tests/test-changed.sh)比较工作区与 `HEAD`，包括暂存、未暂存和未忽略的新文件。涉及 Web 时先在 `web/` 运行 `npm ci`。
 
-**增量检查。** 两个入口都比较工作区与 `HEAD`，包含暂存、未暂存和未忽略的新文件。不跑浏览器，不追踪 Go 反向依赖。文档另跑 `python3 tests/check-docs.py`。涉及 Web 单测时需先在 `web/` 中运行 `npm ci`。
+- `make test-fast` 尽量只跑相关 Go 用例和 Web 单测。指定 `RUN` 时改用 Go 测试名筛选。
+- `make test-changed` 跑直接改动的 Go 整包；改 Web 时跑全部 Web 单测。改 Go 模块依赖或 `tests/` 下的测试脚本会触发全量 Go 测试。两个入口都不追踪 Go 反向依赖，也不跑浏览器测试。改共享代码时请补测调用方。
+- 增量检查通常跳过 `*.md`、`docs/` 和根目录的 `LICENSE*`。文档另跑 `python3 tests/check-docs.py`。
 
-- `make test-changed` 检查直接修改的 Go 整包；改 Web 则跑全部 Web 单测。修改 `go.mod`、`go.sum`、`tests/` 下非文档文件或删除整个 Go 包时，扩大到全部 Go 包。
-- `make test-fast` 选取修改过的 `*_test.go`、与 `x.go` 对应的 `x_test.go` 中的顶层用例。缺少同名测试、没有可识别的 Test 或 Fuzz、改动资源或删除文件时一般回退到整包。共享辅助函数可能影响筛选范围外的用例。
-- Web 只改源码（`web/src/` 下的 `.ts`、`.vue`、`.js`）或只改单测（`web/src/`、`web/tests/` 下的 `*.test.ts`）时，快速入口用 Vitest 选择关联用例。改源码另跑安全、后端边界和主题检查；只改单测时，`web/src/` 下的单测也会触发主题检查。Web 混合改动、删除文件、其他资源或没有匹配时跑全部 Web 单测。显式传非空 `RUN` 会关闭快速筛选，Go 使用该正则。
+[`make verify`](tests/verify.py) 检查文档、Web 单测、Go 普通和竞态测试、浏览器 E2E，忽略 `PKG`、`RUN`、`JOBS` 和 `MOGU_E2E_JOBS`。任一项失败则命令失败；各项日志和退出码见输出中的私有临时目录。
 
-**有额外消费者的文件：**
-
-| 改动 | 补充范围 |
-| --- | --- |
-| `cmd/mogud/assets/AGENTS.md` | 测 `cmd/mogud`（嵌入模板）。跳过其他 `*.md`、`docs/` 和根目录的 `LICENSE*`。 |
-| `examples/plugins/*.lua` | 插件包和 daemon 测试；快速入口将 daemon 缩小到插件和工具用量示例相关用例。 |
-| `internal/proto/proto.go`、`internal/proto/routes.go`、`internal/view/` 下非测试 Go 文件 | 补跑 `web/tests/contract.test.ts`；若还改了 Web 文件，则跑全部 Web 单测。 |
-| `internal/daemon/backend/` 直属的非测试 Go 文件 | `web/tests/backend-boundary.test.ts` 按文件名识别后端；若还改了 Web 文件，则跑全部 Web 单测。 |
-| `tests/multi-backend/trace/mixed.json` | 全部 Go 包和全部 Web 单测。 |
-
-**测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
+排查测试顺序时用 `make test JOBS=1` 关闭 [Go 测试分片](tests/test-shards.py)。
 
 **CPU 预算。** Linux 上有 `taskset` 时，Make 构建、测试和 Web E2E 默认使用当前允许的前一半逻辑 CPU（向上取整），并降低调度优先级。用 `make test MOGU_CPUS=4` 进一步限核，或设 `MOGU_CPUS=all` 使用全部允许的 CPU。`JOBS` 只控制分片。其他平台不保证硬限制。直接运行 `go` 会绕过这层限制；需要时可用 `bash tests/local-cpu.sh go vet ./...`。
 
-比较耗时用固定预算（如 `make verify MOGU_CPUS=8`），本机快速回归可用 `make verify MOGU_CPUS=all`。`make verify` 不沿用外部的 `JOBS` 和 `MOGU_E2E_JOBS`。能分核时，预算为 8 或 16 个 CPU，Go/E2E 分别用 6/2 或 11/5。记录候选树、环境、分核、分项和总耗时、退出码。只比较同条件多次运行的中位数。保留首次失败，隔离复现并检查顺序与负载，再区分产品、测试或环境问题。证据不足标为未确认，复跑通过不改变原结果。
+复现时固定 [CPU 预算](tests/local-cpu.sh)，例如 `make verify MOGU_CPUS=8`。保留首次失败，隔离复现并检查顺序与负载。证据不足时标为未确认，复跑通过不改变原结果。
 
 ### 复现 CI 检查
 
@@ -194,7 +184,7 @@ npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mob
 
 ## 文档
 
-项目 README、贡献指南、使用手册、协议和通知文档须同步更新中英文；Web README 的两种语言也须保持一致。两份 README 的路线图都按首次提交日期（北京时间）记录已落地功能，未排期的方向不填日期。新增文档时，从[项目首页](README.zh-CN.md#文档)添加入口，并核对相对路径、标题锚点与示例。
+只更新改动涉及的文档。项目 README、贡献指南、使用手册、协议和通知文档有改动时须同步中英文；Web README 的两种语言也须保持一致。新增文档时，从[项目首页](README.zh-CN.md#文档)添加入口，并核对相对路径、标题锚点与示例。
 
 CI 运行 `python3 tests/check-docs.py`，检查仓内链接、锚点、示例、双语文档和协议索引。请在保留 Git 元数据的仓库副本中运行，需要 Python 3.9+、Lua 5.4 的 `luac`、`sh` 和 Bash。它只检查示例语法，不执行示例。
 

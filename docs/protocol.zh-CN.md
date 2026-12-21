@@ -93,7 +93,7 @@ TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提�
 
 ## 消息
 
-每条消息是一个 JSON 文本帧，形状只有三种（proto.go 中的 `Frame`）：
+每条逻辑消息是一个 JSON 对象。TCP 连接用一条或多条[加密二进制记录](#传输加密)承载一条消息，私有 Unix 套接字则用一条 WebSocket 文本消息。消息有三种形式（proto.go 中的 `Frame`）：
 
 ```text
 客户端 -> daemon   请求    {"id":N,"method":"...","params":{...}}
@@ -295,7 +295,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 {"event":"session.patch","data":{"session":"X5ND…","revision":8,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
 ```
 
-参考实现见 [`Snapshot.Apply`](../internal/proto/apply.go)。重新订阅时用新快照替换本地状态。
+参考实现见 [`Snapshot.Apply`](../internal/proto/apply.go)。若返回 `ErrResync`，重新订阅并用新快照替换本地状态。
 
 **历史分页。** 若省略 `maxBytes` 或传 0，默认预算为 64 KiB。预算针对编码后的对话条目，不包括元数据，也不是整条 WebSocket 消息的大小上限。快照的 `itemBase` 是首个返回条目的绝对索引，缺省为 0。
 
@@ -395,7 +395,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 - `session.unsubscribe` `{"session"}`：本客户端不再订阅该会话。退订和断线都不会停止正在执行的任务，也不会重置写者的空闲计时。
 - `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。因其他原因（普通关闭、空闲回收、删除、故障）等待进程退出时，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时，以及会话正忙、尚未处理已收到的请求时，适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
 - 写者前台持续空闲满 `--idle-timeout`（默认 `30m`，`0` 禁用自动回收）且再次确认空闲后，daemon 将其回收，即使仍有订阅者。订阅和读取历史不延长时限。daemon 复查前台运行、队列、待答对话框和未结算操作，无法确认前台空闲时保留写者。检查不解析工具返回的数据，回收可能中断未反映在前台状态中的后台任务。该会话从 `sessions.live` 消失；已保存会话的订阅者保留原句柄，状态转为 `cold`。下次写入时重新启动写者。
-- `session.closed` 表示句柄已失效（例如会话被删除）。后续请求若返回 `not_found`，丢弃旧句柄。
+- `session.closed` 表示句柄已失效（例如会话被删除，或无对话的会话已停止）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
 
 **恢复界面：** 若会话仍在，按 `logicalId` [重开](#列表与重开)。重新订阅并替换本地快照。按原操作 ID 查询未决回执，不重放输入。

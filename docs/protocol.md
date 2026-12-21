@@ -93,7 +93,7 @@ Close code `4401` is unauthenticated. Report it as "credential not accepted", bu
 
 ## Messages
 
-Every message is one JSON text frame with one of three shapes (`Frame` in proto.go):
+Each logical message is a JSON object. TCP carries it in one or more [encrypted binary records](#transport-encryption); the private Unix socket carries it in one WebSocket text message. The object has one of three shapes (`Frame` in proto.go):
 
 ```text
 client -> daemon   request    {"id":N,"method":"...","params":{...}}
@@ -295,7 +295,7 @@ Example of two successive patches, starting from revision 6 with item `live-2/0`
 {"event":"session.patch","data":{"session":"X5ND…","revision":8,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
 ```
 
-See [`Snapshot.Apply`](../internal/proto/apply.go) for the reference implementation. A fresh subscription replaces the local snapshot.
+See [`Snapshot.Apply`](../internal/proto/apply.go) for the reference implementation. On `ErrResync`, resubscribe and replace the local snapshot.
 
 **Paged history.** The `maxBytes` budget defaults to 64 KiB if omitted or zero. It covers encoded transcript items, not metadata or the entire WebSocket message. Snapshot `itemBase` is the absolute index of the first returned item (default 0).
 
@@ -395,7 +395,7 @@ Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display
 - `session.unsubscribe` `{"session"}`: stop this client's subscription. Unsubscribing or disconnecting neither stops a running task nor resets the writer's idle timer.
 - `session.close` `{"session","force"?}`: stop the agent for **every** client. A busy session needs `"force":true`. Even on a pure Pi handle, a forced close may include the displayed `bindingEpoch`. If the writer generation changed, nothing is stopped and the reply is `unavailable/stale_binding`; omitting the epoch preserves the unguarded behavior. If a forced close overtakes an ordinary Pi close during its idle check, the ordinary close returns `unavailable/stale_binding` without stopping anything. A concurrent close returns `unavailable/binding_closing` while the controller releases its writer or a native rename or deletion by `logicalId` is still in progress. While the native process exits after a forced close, other subscribers can still read history but new writes are refused. While it exits for another reason (an ordinary close, an idle release, a deletion, a failure), requests for that session are answered in order once it has exited; up to 32 requests (16 MiB of parameters) wait and further ones get `unavailable/binding_closing`. Requests for other sessions are not delayed. The same bound applies while a request waits for the daemon to read its session index, and to requests that a busy session has not handled yet; requests for that session beyond it get `busy`. Failed writer cleanup returns `unavailable/cleanup_pending` and keeps the write barrier. An in-flight send with no confirmed outcome stays uncertain and is never automatically resent.
 - The daemon releases a writer after continuous foreground inactivity for `--idle-timeout` (default `30m`, `0` disables automatic release) and a successful idle check, even with subscribers. Subscribing or reading history does not extend the interval. The daemon rechecks foreground runs, queues, pending dialogs and unsettled operations and retains the writer if foreground activity is unknown. Tool payloads are opaque to this check. Release may interrupt detached tasks not reflected in foreground state. The session leaves `sessions.live`; subscribers to a saved session keep the same handle in `cold` phase. The next write starts a new writer.
-- `session.closed` invalidates the handle (for example, after deletion). Discard a stale handle if a later request returns `not_found`.
+- `session.closed` invalidates the handle (for example, after deletion or when a session without a conversation stops). Discard a stale handle if a later request returns `not_found`.
 - `daemon.shutdown` requests shutdown of the whole daemon and affects every client. Reserve it for an explicit administrative action.
 
 **Restoring the view:** If the session still exists, [reopen it](#listing-and-reopening-sessions) by `logicalId`. Subscribe again and replace the local snapshot. Check outstanding receipts by their original IDs, not by replaying inputs.

@@ -490,7 +490,6 @@ The state directory (default `~/.config/mogu`) must have mode `0700`, be owned b
 | --- | --- |
 | `daemon.json` | Discovery record: PID, URL (first loopback listener, otherwise the first listener) and URLs (all listen addresses), private socket path, token, agent directory, start time. `0600`, removed when the daemon exits cleanly |
 | `mogud.json` | Optional daemon settings ([mogud.json](#mogudjson)) |
-| `AGENTS.md` | A short English state directory reference for coding agents. It links to docs on GitHub’s `main` branch, which may be ahead of the version shown by `mogud --version`. At startup mogud writes the bundled copy only if the file is missing, preserving local edits |
 | `plugin-usage.json` | Disabled quota sources and the last reported catalog, without quota values or account information |
 | `plugin-data/<id>.json` | Optional per-plugin data managed by the daemon. Directory mode `0700`, file mode `0600`. Keep backups private. |
 | `plugins/` | Lua plugin sources, `plugins/<id>.lua` or `plugins/<id>/init.lua`; only IDs listed in `mogud.json` `plugins` are activated |
@@ -987,66 +986,49 @@ The index stores session identities, names, paths and receipts. Pi and Codex sto
 
 ## Protocol overview
 
-Protocol 4 requires no negotiation: `daemon.info.features` is `[]`, and `client.enableFeatures` returns `{"features":[]}`. Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
+Each tab can stage its own route. See [routed submissions](protocol.md#routed-submissions) for the distinction between the next selection, current writer, queued input and receipt.
 
 During a cross-instance send, Mogu masks common credential values in the copied history. “Check the password field” stays intact and `password=example` becomes `password=[redacted]`. If the value cannot be safely separated, Mogu may mask the whole historical message. Masking is silent and does not block sending. The source history and current request stay unchanged. These rules cannot detect every secret. Only send to trusted backends.
 
-The [protocol guide](protocol.md) explains version 4. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
-
-- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket (offer and select only `mogu.rpc.v4` there); authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
-- Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code":"...","message":"..."}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
-- `session.subscribe` returns a `Snapshot` (recent items only; omitted or zero `maxBytes` selects the default budget), followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
-- [Errors](protocol.md#errors) include `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal` and `unavailable`. Reopen a reclaimed handle by `logicalId`. **Never automatically resend after `unknown`.**
-
-| Category | Methods |
-| --- | --- |
-| daemon | `daemon.info` (optional `buildRevision`), `client.enableFeatures`, `daemon.shutdown` |
-| Session lists (`indexed` pages of 20 with `total`, server `query`/`source` search, `logicalIds` title lookup) | `sessions.live` (running sessions), `sessions.list`, `sessions.dirs`, `sessions.rename`, `sessions.delete` |
-| Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
-| Assistant file previews (Web and TUI; images only in TUI) | `fs.preview` on click only; requires a current subscription and `bindingEpoch` including `0`. See [examples](../web/README.md#preview-files-in-assistant-replies). |
-| No Pi needed | `models.preview`, `fs.dirs`, `fs.files` (`fuzzy:true` for subsequence matching), `fs.git` (`withLines:true` requests tracked line counts) |
-| Turn speed | `routes[].speeds`, `session.submit.speed` |
-| [Codex approvals](protocol.md#5-answer-dialogs) | `session.dialog` accepts `trustDirectory:true` only when the dialog advertises a `trustDirectory` path |
-| Shared speed | `speed.list`, `speed.set` (per backend instance; live level: `SessionMeta.speed`) |
-| Dashboard | `dashboard.subscribe` (returns the full current snapshot at once, with 36 weeks of activity in `window.counts`; `passive:true` receives the same snapshots, including plugin cards, without starting history scans), `dashboard.unsubscribe`; per connection, independent of sessions, idempotent |
-| Plugins | `plugins.run` for commands; Dashboard and sidebar cards. Plan quota stays built in. |
-| [Block views and host bindings](protocol.md#plugin-command-panels) | Caller-only Modal or Inspector |
-| Card actions | `plugins.act` for a current card control |
-| Individual reload | `plugins.reload` for one enabled ID, versions and diagnostics in `plugins.list` |
-| Session summary | `session.summary` reads cards on demand for a subscribed session |
-| Plugin settings | `plugins.list`, `plugins.setEnabled` |
-| Reload | `daemon.reload` (no parameters; the daemon rereads its own `mogud.json` and plugins and returns the active plugins and per-plugin errors) |
-| [Plan quota settings](#plan-usage-and-accounts-outbound-requests) | `usage.settings`, `usage.setEnabled` and `usage.setSource` each return availability, the saved daemon switch and sources without subscribing |
-| Direct quota subscription | `usage.plans` returns all available windows and balances and subscribes independently of the built-in switch and filters; `usage.unsubscribe` stops the subscription |
-| Accounts | `accounts.list` (public login metadata of every backend instance; also subscribes), `accounts.unsubscribe` |
-| Native history | `sessions.list`, `sessions.dirs`, `session.open`, `sessions.rename`, `sessions.delete` (including [archive-only deletion with `archivedId`](protocol.md#renaming-deleting-and-hiding-sessions)), `sessions.hide`, `sessions.restore`. See [reopening by ID](protocol.md#listing-and-reopening-sessions) and [cross-instance sends](protocol.md#handoff-disclosure). |
-| Routed input and recovery | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` and [queued input previews](protocol.md#routed-submissions) |
-| Paged history and deferred content | `session.history`, `session.itemChunk`. Request a byte budget on `session.subscribe` and optionally set `lazyToolDetails` to load full tool results on expansion. See [paging](protocol.md#3-subscribe-and-follow) |
-| [Tool views](protocol.md#declarative-tool-views) | Subscribe with `toolDisplay:true`; `session.toolView` reads a named page on demand. See [examples](tool-views.md) |
-| Session handles | `session.new`, `session.open`, `session.close`, `session.subscribe`, `session.unsubscribe` |
-| Session actions | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands`, `session.dialog`, [`session.workerTranscript`](protocol.md#7-subsession-conversations), [`session.fork` (Pi and Codex)](#fork-from-a-turn) |
-
 The TUI guards `session.abort` with the displayed writer generation when available and the running operation ID when unambiguous. A forced `session.close` can guard the generation too. If a guard no longer matches, nothing stops: the TUI warns without retrying or changing your queue or draft.
 
-| Event | Sent to | Description |
-| --- | --- | --- |
-| `sessions.live` | all connections | Running sessions (full replacement), with the optional `workingStartedAt` of an active run |
-| `sessions.changed` | all connections | History on disk changed; call `sessions.list` again |
-| `projects.changed` | all connections | Project list (full replacement) |
-| `speed.changed` | all connections | Shared speed preference changed |
-| `dashboard.changed` | Dashboard subscribers | Full snapshot replacement, not a delta. The subscribe response precedes later events. `revision` is only comparable within one daemon lifetime; resubscribe after reconnecting |
-| `usage.settingsChanged` | all authenticated connections, no subscription | `{}`; reread `usage.settings` for the latest settings and source list |
-| `usage.changed` | `usage.plans` subscribers | All available plan quotas (full replacement) |
-| `accounts.changed` | `accounts.list` subscribers | Account metadata (full replacement); may contain usernames or emails |
-| `plugins.commandsChanged` | all connections | Replaces command names and host bindings |
-| `plugins.sidebarChanged` | all connections, no subscription | Plugin sidebar items and built-in quota in `plugins.sidebarChanged.footer` (full replacement; `[]` clears items, an absent footer clears it) |
-| `plugins.summaryChanged` | all connections, no subscription | Summaries may be stale. Refetch only for an open panel |
-| `plugins.changed` | all connections, no subscription | Refetch `plugins.list` if needed. A `widgets` array replaces the widget registry in full |
-| `session.operationChanged` | session subscribers | Updated operation status |
-| `session.patch` | subscribers | Session delta |
-| `session.notify` | subscribers | Extension notification; known facts add optional `code`/`params` |
-| `session.editor` | subscribers | Extension sets the input text |
-| `session.closed` | subscribers | The handle is gone (session deleted, or a session without conversation stopped) |
+For protocol 4, see [connecting](protocol.md#connecting), [messages](protocol.md#messages) and the [client flow](protocol.md#typical-client-flow). **Never automatically resend after `unknown`.**
+
+| Protocol guide | Methods |
+| --- | --- |
+| [Daemon](protocol.md#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](protocol.md#other-features-and-compatibility), [`daemon.shutdown`](protocol.md#6-leave) |
+| [Session lists](protocol.md#listing-and-reopening-sessions) | `sessions.live`, `sessions.list`, `sessions.dirs` |
+| [History](protocol.md#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete`, `sessions.hide`, `sessions.restore` |
+| [Projects](protocol.md#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
+| [Host queries](protocol.md#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
+| [File previews](protocol.md#assistant-file-previews) | `fs.preview` |
+| [Session handles](protocol.md#2-get-a-session-handle) | `session.new`, `session.open` |
+| [Subscriptions and history](protocol.md#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
+| [Tool views](protocol.md#declarative-tool-views) | `session.toolView` |
+| [Routing and recovery](protocol.md#routed-submissions) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
+| [Actions](protocol.md#4-act) | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands` |
+| [Dialogs](protocol.md#5-answer-dialogs) | `session.dialog` |
+| [Leaving](protocol.md#6-leave) | `session.unsubscribe`, `session.close` |
+| [Subsessions](protocol.md#7-subsession-conversations) | `session.workerTranscript` |
+| [Forks](protocol.md#8-fork-from-a-turn) | `session.fork` |
+| [Shared speed](protocol.md#other-features-and-compatibility) | `speed.list`, `speed.set` |
+| [Dashboard](protocol.md#other-subscriptions-and-data) | `dashboard.subscribe`, `dashboard.unsubscribe` |
+| [Plugin commands](protocol.md#plugin-commands-and-dashboard-cards) | `plugins.run` |
+| [Card actions](protocol.md#plugin-card-actions) | `plugins.act` |
+| [Summaries](protocol.md#session-summaries) | `session.summary` |
+| [Plugin settings](protocol.md#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
+| [Plan settings](protocol.md#plan-usage-settings) | `usage.settings`, `usage.setEnabled`, `usage.setSource` |
+| [Usage and accounts](protocol.md#other-features-and-compatibility) | `usage.plans`, `usage.unsubscribe`, `accounts.list`, `accounts.unsubscribe` |
+
+| Recipients | Events |
+| --- | --- |
+| All clients | [`sessions.live`, `sessions.changed`, `projects.changed`](protocol.md#1-discover), [`speed.changed`](protocol.md#other-features-and-compatibility), [`usage.settingsChanged`](protocol.md#plan-usage-settings) |
+| All clients (plugins) | [`plugins.commandsChanged`](protocol.md#plugin-commands-and-dashboard-cards), [`plugins.sidebarChanged`](protocol.md#plugin-sidebar-and-footer), [`plugins.summaryChanged`](protocol.md#session-summaries), [`plugins.changed`](protocol.md#plugin-settings) |
+| Session subscribers | [`session.patch`](protocol.md#3-subscribe-and-follow), [`session.operationChanged`](protocol.md#routed-submissions), [`session.notify`, `session.editor`](protocol.md#5-answer-dialogs), [`session.closed`](protocol.md#6-leave) |
+| Dashboard subscribers | [`dashboard.changed`](protocol.md#other-subscriptions-and-data) |
+| Plan or account subscribers, respectively | [`usage.changed`, `accounts.changed`](protocol.md#other-features-and-compatibility) |
+
+[Error codes](protocol.md#errors): `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal`, `unavailable`
 
 ## Development and testing
 

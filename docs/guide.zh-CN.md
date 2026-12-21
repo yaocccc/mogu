@@ -490,7 +490,6 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | --- | --- |
 | `daemon.json` | 发现记录：PID、URL（首个回环地址，无回环时取首个监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
 | `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
-| `AGENTS.md` | 供编码助手查阅的英文状态目录简表，链接到 GitHub `main` 分支的文档，后者可能比 `mogud --version` 显示的版本更新。mogud 启动时仅在文件缺失时写入内置副本，不覆盖本地修改 |
 | `plugin-usage.json` | 禁用的套餐额度来源和最近上报的目录，不保存额度数值或账号信息 |
 | `plugin-data/<id>.json` | 插件按需保存的独立数据，由 daemon 管理。目录 `0700`，文件 `0600`。备份时按私密文件处理 |
 | `plugins/` | Lua 插件源码，`plugins/<id>.lua` 或 `plugins/<id>/init.lua`；只启用 `mogud.json` 中 `plugins` 列出的 ID |
@@ -985,66 +984,49 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 
 ## 协议概览
 
-协议 4 无需协商：`daemon.info.features` 为 `[]`，`client.enableFeatures` 返回 `{"features":[]}`。可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
+每个标签可单独暂存路线。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
 
 跨实例发送时，Mogu 仅在复制的历史中自动遮住常见凭据值。例如，“请检查密码输入框”保持原样，`密码：示例值` 变成 `密码：[redacted]`。若已识别出凭据格式却无法安全分离其值，可能遮住整条历史消息。脱敏不会阻止发送或弹出提示。源会话和本次输入保持原样。规则无法识别所有秘密，请只向可信的后端发送。
 
-[协议指南](protocol.zh-CN.md)说明版本 4 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
-
-- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧（只提供并选中 `mogu.rpc.v4`）；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
-- 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code":"...","message":"..."}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
-- 订阅会话（`session.subscribe`）得到 `Snapshot`（仅含最近的条目；省略 `maxBytes` 或传 0 时使用默认预算），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
-- [错误码](protocol.zh-CN.md#错误)包括 `bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal` 和 `unavailable`。句柄被回收时，按 `logicalId` 重开。**遇到 `unknown` 绝不自动重发。**
-
-| 类别 | 方法 |
-| --- | --- |
-| daemon | `daemon.info`（可选 `buildRevision`）、`client.enableFeatures`、`daemon.shutdown` |
-| 会话列表（`indexed` 每页 20 条并返回 `total`，`query`/`source` 服务端搜索，可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
-| 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
-| 助手回复中的文件预览（Web 和 TUI，TUI 仅限图片） | 点击才调用 `fs.preview`；当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
-| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 请求已跟踪文件的增删行数） |
-| 单轮速度 | `routes[].speeds`、`session.submit.speed` |
-| [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
-| 共享速度 | `speed.list`、`speed.set`（按后端实例设置；实际档位见 `SessionMeta.speed`） |
-| Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照，`window.counts` 提供最近 36 周的活动；`passive:true` 接收相同快照及插件卡片，但不触发历史扫描）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
-| 插件 | `plugins.run` 执行命令；首页和侧栏卡片。套餐额度仍为内置功能。 |
-| [块视图与宿主绑定](protocol.zh-CN.md#插件命令面板) | 仅调用者可见的 Modal 或 Inspector |
-| 卡片操作 | `plugins.act` 触发当前卡片控件 |
-| 单插件重载 | `plugins.reload`（按已启用的 ID 重载），`plugins.list` 提供版本和加载状态 |
-| 会话摘要 | `session.summary` 按需读取已订阅会话的卡片 |
-| 插件设置 | `plugins.list`、`plugins.setEnabled` |
-| 重载 | `daemon.reload`（无参数；daemon 重读自己的 `mogud.json` 和插件，返回当前运行的插件和逐项错误） |
-| [套餐额度设置](#套餐额度与账号对外请求) | `usage.settings`、`usage.setEnabled`、`usage.setSource` 均返回可用性、已保存的 daemon 总开关和来源列表，不建立订阅 |
-| 直订套餐额度 | `usage.plans` 返回所有可用窗口和余额并订阅，不受内置总开关和来源筛选影响；`usage.unsubscribe` 退订 |
-| 账号 | `accounts.list`（所有后端实例的公开登录元数据，同时订阅）、`accounts.unsubscribe` |
-| 原生历史 | `sessions.list`、`sessions.dirs`、`session.open`、`sessions.rename`、`sessions.delete`（含[仅删除仍归档的会话 `archivedId`](protocol.zh-CN.md#改名删除与隐藏)）、`sessions.hide`、`sessions.restore`。见[按 ID 重开](protocol.zh-CN.md#列表与重开)和[跨实例发送](protocol.zh-CN.md#交接摘要)。 |
-| 路由输入与恢复 | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge`，另见[排队输入预览](protocol.zh-CN.md#路由提交) |
-| 历史分页与延迟加载 | `session.history`、`session.itemChunk`。在 `session.subscribe` 中指定字节预算，可加 `lazyToolDetails`，展开工具时再读取原文。见[历史分页](protocol.zh-CN.md#3-订阅并跟随) |
-| [工具视图](protocol.zh-CN.md#声明式工具视图) | 订阅时传 `toolDisplay:true`；用 `session.toolView`按需读取命名页。见[示例](tool-views.zh-CN.md) |
-| 会话句柄 | `session.new`、`session.open`、`session.close`、`session.subscribe`、`session.unsubscribe` |
-| 会话操作 | `session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.commands`、`session.dialog`、[`session.workerTranscript`](protocol.zh-CN.md#7-子会话记录)、[`session.fork`（Pi 和 Codex）](#从此轮分叉) |
-
 TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在运行的操作 ID（若能唯一确定）。强制 `session.close` 也可指定代次。若不再匹配，不停止任何内容；TUI 仅提示，不重试，也不改动队列或草稿。
 
-| 事件 | 发送对象 | 说明 |
-| --- | --- | --- |
-| `sessions.live` | 所有连接 | 运行中会话列表（整体替换），进行中的运行带可选的 `workingStartedAt` |
-| `sessions.changed` | 所有连接 | 磁盘上的历史有变化，重新 `sessions.list` |
-| `projects.changed` | 所有连接 | 项目列表（整体替换） |
-| `speed.changed` | 所有连接 | 共享速度偏好变化 |
-| `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
-| `usage.settingsChanged` | 所有已认证连接，无需订阅 | `{}`；重新读取 `usage.settings` 获取最新设置和来源列表 |
-| `usage.changed` | `usage.plans` 订阅者 | 全部可用套餐额度（整体替换） |
-| `accounts.changed` | `accounts.list` 订阅者 | 账号元数据（整体替换），可能含用户名或邮箱 |
-| `plugins.commandsChanged` | 所有连接 | 整体替换命令名和宿主绑定 |
-| `plugins.sidebarChanged` | 所有连接，无需订阅 | 插件侧栏条目及 `plugins.sidebarChanged.footer` 中的内置额度（整体替换；`[]` 清空条目，省略底栏即清空） |
-| `plugins.summaryChanged` | 所有连接，无需订阅 | 摘要可能已过期，仅在面板打开时按需重读 |
-| `plugins.changed` | 所有连接，无需订阅 | 插件列表失效，按需重新获取 `plugins.list`。若有 `widgets` 数组，替换整份组件列表 |
-| `session.operationChanged` | 会话订阅者 | 操作状态更新 |
-| `session.patch` | 订阅者 | 会话增量 |
-| `session.notify` | 订阅者 | 扩展通知；已知事实附带可选的 `code`/`params` |
-| `session.editor` | 订阅者 | 扩展设置输入框文本 |
-| `session.closed` | 订阅者 | 句柄已不存在（会话被删除，或无对话的会话已停止） |
+协议 4 的[连接](protocol.zh-CN.md#连接)、[消息](protocol.zh-CN.md#消息)和[客户端流程](protocol.zh-CN.md#客户端的典型流程)见协议指南。**遇到 `unknown` 绝不自动重发。**
+
+| 协议指南 | 方法 |
+| --- | --- |
+| [守护进程](protocol.zh-CN.md#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](protocol.zh-CN.md#其他功能与兼容性)、[`daemon.shutdown`](protocol.zh-CN.md#6-离开) |
+| [会话列表](protocol.zh-CN.md#列表与重开) | `sessions.live`、`sessions.list`、`sessions.dirs` |
+| [历史管理](protocol.zh-CN.md#改名删除与隐藏) | `sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore` |
+| [项目](protocol.zh-CN.md#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
+| [主机查询](protocol.zh-CN.md#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
+| [文件预览](protocol.zh-CN.md#助手回复中的文件预览) | `fs.preview` |
+| [会话句柄](protocol.zh-CN.md#2-获取会话句柄) | `session.new`、`session.open` |
+| [订阅与历史](protocol.zh-CN.md#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
+| [工具视图](protocol.zh-CN.md#声明式工具视图) | `session.toolView` |
+| [路由与恢复](protocol.zh-CN.md#路由提交) | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
+| [操作](protocol.zh-CN.md#4-操作) | `session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.commands` |
+| [对话框](protocol.zh-CN.md#5-回答对话框) | `session.dialog` |
+| [离开](protocol.zh-CN.md#6-离开) | `session.unsubscribe`、`session.close` |
+| [子会话](protocol.zh-CN.md#7-子会话记录) | `session.workerTranscript` |
+| [分叉](protocol.zh-CN.md#8-从某一轮分叉) | `session.fork` |
+| [共享速度](protocol.zh-CN.md#其他功能与兼容性) | `speed.list`、`speed.set` |
+| [Dashboard](protocol.zh-CN.md#其他订阅与数据) | `dashboard.subscribe`、`dashboard.unsubscribe` |
+| [插件命令](protocol.zh-CN.md#插件命令与-dashboard-卡片) | `plugins.run` |
+| [卡片操作](protocol.zh-CN.md#插件卡片操作) | `plugins.act` |
+| [摘要](protocol.zh-CN.md#会话摘要) | `session.summary` |
+| [插件设置](protocol.zh-CN.md#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
+| [套餐设置](protocol.zh-CN.md#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
+| [额度与账号](protocol.zh-CN.md#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |
+
+| 接收方 | 事件 |
+| --- | --- |
+| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](protocol.zh-CN.md#1-发现)、[`speed.changed`](protocol.zh-CN.md#其他功能与兼容性)、[`usage.settingsChanged`](protocol.zh-CN.md#套餐额度设置) |
+| 所有连接（插件） | [`plugins.commandsChanged`](protocol.zh-CN.md#插件命令与-dashboard-卡片)、[`plugins.sidebarChanged`](protocol.zh-CN.md#插件侧栏与底栏)、[`plugins.summaryChanged`](protocol.zh-CN.md#会话摘要)、[`plugins.changed`](protocol.zh-CN.md#插件设置) |
+| 会话订阅者 | [`session.patch`](protocol.zh-CN.md#3-订阅并跟随)、[`session.operationChanged`](protocol.zh-CN.md#路由提交)、[`session.notify`、`session.editor`](protocol.zh-CN.md#5-回答对话框)、[`session.closed`](protocol.zh-CN.md#6-离开) |
+| Dashboard 订阅者 | [`dashboard.changed`](protocol.zh-CN.md#其他订阅与数据) |
+| 额度、账号各自的订阅者 | [`usage.changed`、`accounts.changed`](protocol.zh-CN.md#其他功能与兼容性) |
+
+[错误码](protocol.zh-CN.md#错误)：`bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal`、`unavailable`
 
 ## 开发与测试
 
