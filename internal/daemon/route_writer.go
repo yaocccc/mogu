@@ -144,9 +144,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					return
 				}
-				// A delayed proof of the already displayed leaf is not a new
-				// native action. Still process the proof for display and drafts.
-				if ev.Kind != driver.HistoryStable || !policy.DelayedHistoryStable || ev.ItemID == "" || ev.ItemID != h.routes.tail {
+				// Presentation and delayed proof of the displayed leaf still
+				// project normally, but neither invalidates foreground idle.
+				panelOnly := ev.Kind == driver.StateUpdated && ev.Live == nil && ev.State != nil &&
+					ev.State.Panel != nil && *ev.State == (driver.StateUpdate{Panel: ev.State.Panel})
+				sameLeaf := ev.Kind == driver.HistoryStable && policy.DelayedHistoryStable && ev.ItemID != "" && ev.ItemID == h.routes.tail
+				if !panelOnly && !sameLeaf {
 					h.routes.activity++
 					h.idleDeadline = time.Time{}
 				}
