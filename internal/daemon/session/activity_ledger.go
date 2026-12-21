@@ -459,8 +459,9 @@ func sourceSignature(f *os.File, st os.FileInfo, revision string) (sourceVersion
 	hash := sha256.New()
 	io.WriteString(hash, revision)
 	const sample = 256
+	var buf [sample]byte
 	for _, off := range []int64{0, max(0, st.Size()-sample)} {
-		if _, e := io.Copy(hash, io.NewSectionReader(f, off, min(sample, st.Size()-off))); e != nil {
+		if _, e := io.CopyBuffer(hash, io.NewSectionReader(f, off, min(sample, st.Size()-off)), buf[:]); e != nil {
 			return sourceVersion{}, e
 		}
 	}
