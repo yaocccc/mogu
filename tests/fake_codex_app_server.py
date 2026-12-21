@@ -471,6 +471,8 @@ def handle(frame):
             ids.append('child')
         return ack(i, **page(ids, p))
     if m == 'thread/read' and p['threadId'] == 'child' and conf.get('childStatus'):
+        if conf.get('activateDuringRead'):
+            note('thread/status/changed', threadId='child', status=dict(type='active'))
         return ack(i, thread=dict(id='child', status=dict(type=conf['childStatus'])))
     if m == 'model/list':
         if delay := conf.get('modelListDelay'):
@@ -598,12 +600,12 @@ def handle(frame):
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
         if tid in background and (mode := conf.get('finishCommand')):
-            turn_id, command = background[tid]
+            source, turn_id, command = background[tid]
             if mode == 'matching':
                 del background[tid]
             else:
                 turn_id = uid()
-            item_event(t, dict(id=turn_id), dict(command, status='completed', exitCode=0))
+            item_event(dict(id=source), dict(id=turn_id), dict(command, status='completed', exitCode=0))
         if delayed := ended_acks.pop(tid, None):
             req, mode = delayed
             turn = t['turns'][-1]
@@ -742,8 +744,9 @@ def handle(frame):
         if conf.get('backgroundCommand'):
             command = dict(id=uid(), type='commandExecution', command='fixture', cwd=t['cwd'],
                            commandActions=[], status='inProgress')
-            background[tid] = (turn['id'], command)
-            item_event(t, turn, command, True)
+            source = 'child' if conf.get('childCommand') else tid
+            background[tid] = (source, turn['id'], command)
+            item_event(dict(id=source), turn, command, True)
         for n in range(conf.get('liveTools', 0)):
             item = dict(id=uid(), type='commandExecution', command=f'fixture tool {n}',
                         cwd=t['cwd'], commandActions=[], status='inProgress')

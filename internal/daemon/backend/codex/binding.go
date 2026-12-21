@@ -32,7 +32,7 @@ type binding struct {
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	processed                    uint64
-	commands                     map[[2]string]bool // (turn, item) outlives turn completion; guarded by mu
+	commands                     map[[3]string]bool // (thread, turn, item) outlives turn completion; guarded by mu
 	seq                          uint64
 	files                        map[string]*fileScope // immutable occurrence, guarded by mu
 	ackWait                      time.Duration
@@ -233,6 +233,11 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 // as part of settling a turn. A loaded subagent need not share the parent's
 // cwd or history source; read only its identity and native runtime status.
 func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
+	// The listing and status reads are not atomic. Reject a sample crossed
+	// by native notifications, even those not projected to the owner.
+	b.mu.Lock()
+	before := b.processed
+	b.mu.Unlock()
 	seenOwner := false
 	err := verifiedPages[string](ctx, b.c, "thread/loaded/list", map[string]any{"limit": 100}, func(id string) error {
 		if !valid(id) {
@@ -258,12 +263,9 @@ func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
 	if err != nil || !seenOwner {
 		return false, err
 	}
-	if err := b.drain(ctx); err != nil {
-		return false, err
-	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.localIdle() && len(b.commands) == 0, nil
+	return b.processed == before && b.localIdle() && len(b.commands) == 0, nil
 }
 
 func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {

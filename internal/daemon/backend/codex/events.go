@@ -211,6 +211,19 @@ func (b *binding) event(ev rpc.Event) bool {
 	if native.DecodeUnique(context.Background(), ev.Params, &p) != nil {
 		return false
 	}
+	// A PTY on any thread in this server can outlive its foreground turn.
+	// Observe its exact lifetime even when we must not project the event.
+	if (ev.Method == "item/started" || ev.Method == "item/completed") &&
+		p.Item.Type == "commandExecution" && valid(p.ThreadID) && valid(p.TurnID) && valid(p.Item.ID) {
+		key := [3]string{p.ThreadID, p.TurnID, p.Item.ID}
+		b.mu.Lock()
+		if ev.Method == "item/started" {
+			maputil.Put(&b.commands, key, true)
+		} else {
+			delete(b.commands, key)
+		}
+		b.mu.Unlock()
+	}
 	if p.ThreadID != b.src.Key.ID {
 		return true
 	}
@@ -244,19 +257,6 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	current := b.active == turn
-	// A PTY can finish after turn/completed, even during a newer turn.
-	// Retire only the exact command, without reviving its old display.
-	if p.Item.Type == "commandExecution" && valid(p.Item.ID) {
-		key := [2]string{turn, p.Item.ID}
-		switch ev.Method {
-		case "item/started":
-			if current {
-				maputil.Put(&b.commands, key, true)
-			}
-		case "item/completed":
-			delete(b.commands, key)
-		}
-	}
 	b.mu.Unlock()
 	if !current {
 		return true

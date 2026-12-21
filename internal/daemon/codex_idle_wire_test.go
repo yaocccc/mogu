@@ -14,7 +14,7 @@ import (
 )
 
 func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
-	for _, kind := range []string{"command", "child", "unknown"} {
+	for _, kind := range []string{"command", "child", "child-command", "child-race", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
 			e := edgeBackendFixture(t)
 			m := discoveredCodex(t, e)
@@ -24,6 +24,10 @@ func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
 				config(map[string]any{"backgroundCommand": true})
 			case "child":
 				config(map[string]any{"childStatus": "active", "pageSize": 1})
+			case "child-command":
+				config(map[string]any{"childStatus": "idle", "backgroundCommand": true, "childCommand": true})
+			case "child-race":
+				config(map[string]any{"childStatus": "idle", "activateDuringRead": true})
 			case "unknown":
 				config(map[string]any{"unavailable": []string{"thread/loaded/list"}})
 			}
@@ -39,7 +43,9 @@ func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
 				e.submitCompleted(t, m.Session, e.cx, "second", "next foreground", s.SelectionVersion)
 				e.w.fails(proto.CodeBusy, proto.MethodSessionClose, closeRequest)
 				config(map[string]any{"finishCommand": "matching"})
-			case "child":
+			case "child-command":
+				config(map[string]any{"childStatus": "idle", "finishCommand": "matching"})
+			case "child", "child-race":
 				config(map[string]any{"childStatus": "idle", "pageSize": 1})
 			case "unknown":
 				closeRequest.Force = true
