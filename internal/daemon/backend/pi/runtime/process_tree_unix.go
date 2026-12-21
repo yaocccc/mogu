@@ -17,17 +17,18 @@ func processLive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
-		return false
-	} else if err != nil && err != syscall.EPERM {
-		return true // An inspection failure is not evidence of process exit.
-	}
 	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		if end := strings.LastIndex(string(raw), ") "); end >= 0 && strings.HasPrefix(string(raw)[end+2:], "Z ") {
-			return false
+		stat := string(raw)
+		if end := strings.LastIndex(stat, ") "); end >= 0 {
+			state := stat[end+2:]
+			if strings.HasPrefix(state, "Z ") || strings.HasPrefix(state, "X ") {
+				return false
+			}
 		}
 	}
-	return true
+	// Reaping can remove stat during the read. Check presence last because
+	// a procfs failure alone does not establish exit.
+	return syscall.Kill(pid, 0) != syscall.ESRCH
 }
 func processBirth(pid int) string {
 	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
