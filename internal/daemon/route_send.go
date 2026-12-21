@@ -39,17 +39,15 @@ func (c routeControl) opensWriter() bool {
 	return c.phase == controlOpening || c.phase == controlCompact
 }
 
-// All fields except the controller are confined to the handle's actor. An
-// operation keeps the submitted route and thinking, not a pointer to selection.
+// The controller synchronizes native IO; the embedded binding is actor-only.
+// An operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
+	sessionBinding
 	first                                      string // first operation reserved while publishing a new destination
-	cleanupFenced                              bool
 	transition                                 atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job
 	stream                                     routeStream
 	live                                       routeLive
-	activity                                   uint64                  // event fence for idle probes and handoff history reads
-	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
 	trustDir                                   trustDirectory
 	trustPending                               int // explicit approvals still in flight
 	declining                                  int // bounded fallback native cancellations
@@ -63,7 +61,6 @@ type routeState struct {
 	terminalDebt                               *terminalDebt
 	acceptedDebt                               *acceptedDebt
 	settle                                     *routeSettlement
-	close                                      bindingClose
 	wasBusy                                    bool
 	nativeQueued                               map[string][sha256.Size]byte
 	startedInput                               string // last unkeyed steer/follow-up with a Started ACK
@@ -72,28 +69,19 @@ type routeState struct {
 	catalog                                    []proto.ModelRoute
 	catalogWriter                              *execution.Session
 	controller                                 execution.Controller
-	writer                                     *execution.Session
-	writerInstance                             string
 	selected, thinking, active, activeThinking string
-	version, epoch                             uint64
+	version                                    uint64
 	nativeMutationPending                      bool
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
 	control                                    routeControl
 	compactions                                []compactRequest
 	sending                                    *routeInput
-	queue                                      []*routeInput
+	queue                                      InputQueue
 	turns                                      map[string][]catalog.Operation
 	earlyEnd                                   map[string]bool
 	unkeyedStarted                             bool
-	queueBytes                                 int64
 }
-
-const (
-	maxQueuedInputs   = 8
-	sessionQueueBytes = 16 << 20
-	serverQueueBytes  = 64 << 20
-)
 
 // A nil sending slot is empty. The actor owns the phase; the ledger state
 // alone cannot grant a permit. Pending pre-send reads live in terminalDebt.
@@ -135,42 +123,6 @@ func (j *routeInput) respond(result any, err error) {
 		j.reply = nil
 		reply(result, err)
 	}
-}
-
-// Publish only a small display excerpt to session subscribers. Keep original
-// inputs and attachments out of operation receipts and the durable catalog.
-func (h *handle) queuedPreviews() map[string]proto.QueuedPreview {
-	queue := h.routes.queue
-	if len(queue) == 0 {
-		return nil
-	}
-	// Queued bodies are immutable per operation ID. A streaming update
-	// usually has the same members and can share the published map.
-	prev := h.snapshot.Meta.QueuedPreviews
-	if len(prev) == len(queue) && !slices.ContainsFunc(queue, func(j *routeInput) bool {
-		_, ok := prev[j.op.ID]
-		return !ok
-	}) {
-		return prev
-	}
-	out := make(map[string]proto.QueuedPreview, len(queue))
-	for _, j := range queue {
-		if v, ok := prev[j.op.ID]; ok {
-			out[j.op.ID] = v
-			continue
-		}
-		text := j.v.Text
-		n := 0
-		for i := range text {
-			if n == 256 {
-				text = text[:i] + "…"
-				break
-			}
-			n++
-		}
-		out[j.op.ID] = proto.QueuedPreview{Text: text, ImageCount: len(j.v.Images)}
-	}
-	return out
 }
 
 // submitInput admits a submission to the actor or returns its existing receipt.
@@ -256,10 +208,10 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 }
 
 func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) error {
-	queued := j.op.Intent == "next" && (h.routeAdmissionBusy() || len(h.routes.queue) > 0)
+	queued := j.op.Intent == "next" && (h.routeAdmissionBusy() || h.routes.queue.len() > 0)
 	j.op.State = "registered"
 	if queued {
-		if !h.reserveRouteQueue(j) {
+		if !h.routes.queue.reserve(j) {
 			return logicalUnavailable("queue_limit")
 		}
 		j.op.State = "queued"
@@ -272,7 +224,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		row, readErr := h.s.index.LookupSubmission(h.s.ctx, j.op, raw)
 		if readErr != nil || row.LogicalID != j.op.LogicalID || row.State != j.op.State {
 			if queued {
-				h.s.queueMemory.Add(-j.bytes)
+				h.routes.queue.release(j)
 			}
 			return err
 		}
@@ -284,15 +236,14 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		o, h.routes.paused = row, true
 	} else if !fresh {
 		if queued {
-			h.s.queueMemory.Add(-j.bytes)
+			h.routes.queue.release(j)
 		}
 		j.respond(statusOf(o), nil)
 		return nil
 	}
 	j.op = o
 	if queued {
-		h.routes.queue = append(h.routes.queue, j)
-		h.routes.queueBytes += j.bytes
+		h.routes.queue.appendReserved(j)
 		h.notifyOperation(o)
 		h.publish()
 		j.respond(statusOf(o), nil)
@@ -303,37 +254,6 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 	}
 	h.sendRoute(j)
 	return nil
-}
-
-func (r *routeState) fitsQueue(count int, bytes int64) bool {
-	return len(r.queue)+count <= maxQueuedInputs && r.queueBytes+bytes <= sessionQueueBytes
-}
-
-func (h *handle) reserveRouteQueue(j *routeInput) bool {
-	if !h.routes.fitsQueue(1, j.bytes) {
-		return false
-	}
-	if h.s.queueMemory.Add(j.bytes) > serverQueueBytes {
-		h.s.queueMemory.Add(-j.bytes)
-		return false
-	}
-	return true
-}
-
-func (h *handle) popRoute(n int) *routeInput {
-	j := h.routes.queue[n]
-	h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
-	h.s.queueMemory.Add(-j.bytes)
-	h.routes.queueBytes -= j.bytes
-	return j
-}
-
-// Restore an already reserved input ahead of anything admitted during preflight.
-func (h *handle) restoreQueueHead(j *routeInput) {
-	r := &h.routes
-	r.sending = nil
-	r.queue = slices.Insert(r.queue, 0, j)
-	r.queueBytes += j.bytes
 }
 
 // A failed permit or requeue with unknown outcome can only resume its
@@ -362,25 +282,25 @@ func (h *handle) cancelRoute(id string) (any, error) {
 		h.pumpRoute()
 		return statusOf(j.op), nil
 	}
-	for n, j := range h.routes.queue {
-		if j.op.ID == id {
-			if e := h.advance(j, "cancelled", "", ""); e != nil {
-				return nil, e
-			}
-			h.popRoute(n)
-			h.publish()
-			return statusOf(j.op), nil
-		}
+	j := h.routes.queue.find(id)
+	if j == nil {
+		return nil, logicalUnavailable("already_dispatched")
 	}
-	return nil, logicalUnavailable("already_dispatched")
+	if err := h.advance(j, "cancelled", "", ""); err != nil {
+		return nil, err
+	}
+	h.routes.queue.remove(j)
+	h.publish()
+	return statusOf(j.op), nil
 }
+
 func (h *handle) pumpRoute() {
 	r := &h.routes
 	if r.writeFenced() || r.hasDebt() || r.settle != nil ||
-		r.paused || r.inFlight() || len(r.queue) == 0 || h.busy() {
+		r.paused || r.inFlight() || r.queue.len() == 0 || h.busy() {
 		return
 	}
-	h.sendRoute(h.popRoute(0))
+	h.sendRoute(r.queue.pop())
 }
 
 // A rejected start must not let a late frame borrow the next ACK.
@@ -490,7 +410,7 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 		err := w.CheckNext(ctx)
 		h.post(func() {
 			r := &h.routes
-			if !r.preparing(j) || r.writer != w || r.epoch != w.Source().Epoch {
+			if !r.preparing(j) || !r.matchesWriter(w, w.Source().Epoch) {
 				return
 			}
 			switch {
@@ -518,7 +438,7 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	// A paused retry can resume with the same input on a new writer.
 	w, epoch := h.routes.writer, h.routes.epoch
 	h.fetchRouteModels(func(models proto.ModelsResult, e error) {
-		if !h.routes.preparing(j) || h.routes.writer != w || h.routes.epoch != epoch {
+		if !h.routes.preparing(j) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
@@ -622,9 +542,6 @@ func (h *handle) readFailedTransition(j *routeInput, kind terminalKind, reason s
 		return
 	}
 	reserved := kind == readRequeue
-	if reserved {
-		h.routes.queueBytes -= j.bytes
-	}
 	if h.restoreReadback(j, row, reserved) {
 		return
 	}
@@ -634,7 +551,7 @@ func (h *handle) readFailedTransition(j *routeInput, kind terminalKind, reason s
 		j.op = row
 	}
 	if reserved {
-		h.s.queueMemory.Add(-j.bytes)
+		h.routes.queue.release(j)
 	}
 	h.routeNotWritten(j, reason)
 }
@@ -644,11 +561,12 @@ func (h *handle) restoreReadback(j *routeInput, row catalog.Operation, reserved 
 		return false
 	}
 	// A handoff's first send still owes a reply to the source actor.
-	if !reserved && (j.op.State != "queued" || j.reply != nil || !h.reserveRouteQueue(j)) {
+	if !reserved && (j.op.State != "queued" || j.reply != nil || !h.routes.queue.reserve(j)) {
 		return false
 	}
 	j.op = row
-	h.restoreQueueHead(j)
+	h.routes.sending = nil
+	h.routes.queue.restoreReserved(j)
 	h.routes.paused = true
 	if reserved {
 		h.notifyOperation(row)

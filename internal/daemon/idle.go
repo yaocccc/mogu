@@ -35,51 +35,46 @@ func (s *Server) wakeOldestLocked() {
 func (h *handle) startIdle() {
 	cfg := &h.s.cfg
 	if cfg.MaxIdleInstances == 0 || cfg.MinIdleDuration >= cfg.IdleTimeout {
-		h.idleDeadline = time.Now().Add(cfg.IdleTimeout)
+		h.routes.idle.start(cfg.IdleTimeout, false)
 		return
 	}
 	q := &h.s.idle
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	h.idleDeadline = time.Now().Add(cfg.IdleTimeout)
-	h.idleWake = make(chan struct{}, 1)
+	h.routes.idle.start(cfg.IdleTimeout, true)
 	q.count++
-	q.waiting = append(q.waiting, h.idleWake)
+	q.waiting = append(q.waiting, h.routes.idle.wake)
 	h.s.wakeOldestLocked()
 }
 
 func (h *handle) idleAlarm() time.Time {
-	if h.idleWake != nil {
+	if h.routes.idle.wake != nil {
 		q := &h.s.idle
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		if h.s.oldestIdleLocked() == h.idleWake {
-			return h.idleDeadline.Add(h.s.cfg.MinIdleDuration - h.s.cfg.IdleTimeout)
+		if h.s.oldestIdleLocked() == h.routes.idle.wake {
+			return h.routes.idle.deadline.Add(h.s.cfg.MinIdleDuration - h.s.cfg.IdleTimeout)
 		}
 	}
-	return h.idleDeadline
+	return h.routes.idle.deadline
 }
 
 func (h *handle) dequeueIdleLocked() {
 	q := &h.s.idle
-	if i := slices.Index(q.waiting, h.idleWake); i >= 0 {
+	if i := slices.Index(q.waiting, h.routes.idle.wake); i >= 0 {
 		q.waiting = slices.Delete(q.waiting, i, i+1)
 		h.s.wakeOldestLocked()
 	}
 }
 
-// Don't retry an inconclusive pressure check in a loop or postpone the
-// ordinary timeout. Only a failed timeout starts a new full interval.
 func (h *handle) deferIdleCheck(early bool) {
-	if h.idleWake != nil {
+	if h.routes.idle.wake != nil {
 		q := &h.s.idle
 		q.mu.Lock()
 		h.dequeueIdleLocked()
 		q.mu.Unlock()
 	}
-	if !early {
-		h.idleDeadline = time.Now().Add(h.s.cfg.IdleTimeout)
-	}
+	h.routes.idle.deferCheck(early, h.s.cfg.IdleTimeout)
 }
 
 func (h *handle) endIdle() {
@@ -89,17 +84,16 @@ func (h *handle) endIdle() {
 // Recheck pressure and consume the slot atomically before committing an
 // early release. Activity and ordinary timeout leave unconditionally.
 func (h *handle) leaveIdle(early bool) bool {
-	if h.idleWake != nil {
+	if h.routes.idle.wake != nil {
 		q := &h.s.idle
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		if early && h.s.oldestIdleLocked() != h.idleWake {
+		if early && h.s.oldestIdleLocked() != h.routes.idle.wake {
 			return false
 		}
 		q.count--
 		h.dequeueIdleLocked()
-		h.idleWake = nil
 	}
-	h.idleDeadline = time.Time{}
+	h.routes.idle.end()
 	return true
 }

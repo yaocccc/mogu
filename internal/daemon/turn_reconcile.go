@@ -181,7 +181,7 @@ func (h *handle) reconcileIdleTail() {
 				for _, o := range changed {
 					h.notifyOperation(o)
 				}
-				if len(h.routes.queue) == 0 && h.s.index.CheckTail(ctx, id) == nil {
+				if h.routes.queue.len() == 0 && h.s.index.CheckTail(ctx, id) == nil {
 					h.routes.paused = false
 				}
 				h.publish()

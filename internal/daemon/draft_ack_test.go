@@ -41,7 +41,7 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 	h.cacheOperation(queued)
 	pending := slices.Clone(h.routes.pending)
 	later := &routeInput{op: queued}
-	h.routes.queue = []*routeInput{later}
+	enqueueInputs(t, &h.routes.queue, later)
 	s.handles = map[string]*handle{h.id: h}
 
 	for _, reason := range []string{"identity_pending", "binding_changed"} {
@@ -63,6 +63,6 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 		require.That(t, errors.As(err, &denied) && denied.Code == proto.CodeUnavailable && denied.Reason == reason, reason, err)
 		after, err := idx.Operation(ctx, intent.OperationID)
 		require.That(t, err == nil && after == before && slices.Equal(h.routes.pending, pending), after, err)
-		require.That(t, !h.routes.paused && len(h.routes.queue) == 1 && h.routes.queue[0] == later && later.op == queued, "changed live queue")
+		require.That(t, !h.routes.paused && h.routes.queue.len() == 1 && h.routes.queue.head() == later && later.op == queued, "changed live queue")
 	}
 }

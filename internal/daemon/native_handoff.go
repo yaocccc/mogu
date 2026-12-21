@@ -207,41 +207,26 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 		h.notifyReconnected(j.sender, status)
 	}
 	accepted := err == nil && status.OperationID == j.op.ID && (status.State == "accepted" || status.State == "completed")
-	var batch []*routeInput
-	var ops []catalog.Operation
-	var size int64
-	for _, q := range h.routes.queue {
-		// An abort during the first ACK cannot undo that send. Leave the
-		// rest on the paused source for cancellation or explicit resume.
-		if accepted && h.routes.paused {
-			break
-		}
-		if q.sender != j.sender {
-			continue
-		}
-		if q.route.BackendID != j.route.BackendID {
-			break
-		}
-		batch = append(batch, q)
-		ops = append(ops, q.op)
-		size += q.bytes
+	// An abort during the first ACK cannot undo that send. Leave the
+	// rest on the paused source for cancellation or explicit resume.
+	var batch inputBatch
+	if !accepted || !h.routes.paused {
+		batch = h.routes.queue.batchFor(j)
 	}
-	if accepted && len(batch) > 0 {
+	if accepted && len(batch.ops) > 0 {
 		from := h.logicalID
 		// The destination was just created by this source. It cannot hand
 		// back to an existing session. Serialize admission and Redirect in
 		// that actor, and wait for ownership to be decided even on shutdown.
 		transferErr, ok := askActor(context.Background(), dst, func() error {
-			if dst.logicalID != target || !dst.routes.fitsQueue(len(batch), size) {
+			if dst.logicalID != target || !dst.routes.queue.fits(len(batch.ops), batch.bytes) {
 				return driver.ErrBusy
 			}
-			if err := dst.s.index.Redirect(dst.s.ctx, from, target, ops); err != nil {
+			if err := dst.s.index.Redirect(dst.s.ctx, from, target, batch.ops); err != nil {
 				return err
 			}
-			// Server-wide memory was already charged on the source.
-			dst.routes.queue = append(dst.routes.queue, batch...)
-			dst.routes.queueBytes += size
-			for _, q := range batch {
+			dst.routes.queue.adopt(batch)
+			for _, q := range batch.inputs {
 				q.op.OriginID, q.op.LogicalID = from, target
 				q.member = dst.handoffMember(q.route.BackendID)
 				q.v.LocalRoute = true
@@ -257,19 +242,17 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 		case transferErr != nil:
 			accepted = false
 		default:
-			// The destination now owns the inputs. Compare pointers only.
-			h.routes.queue = slices.DeleteFunc(h.routes.queue, func(q *routeInput) bool { return slices.Contains(batch, q) })
-			h.routes.queueBytes -= size
-			h.forgetPending(ops...)
+			h.routes.queue.detach(batch)
+			h.forgetPending(batch.ops...)
 		}
 	}
 	if !accepted {
 		// The destination's pause does not protect the remaining source queue.
-		if len(h.routes.queue) > len(batch) {
+		if h.routes.queue.len() > len(batch.ops) {
 			h.routes.paused = true
 		}
-		for _, q := range batch {
-			if _, e := h.cancelRoute(q.op.ID); e != nil {
+		for _, op := range batch.ops {
+			if _, e := h.cancelRoute(op.ID); e != nil {
 				// The input is still queued. Only an explicit resume may send it.
 				h.routes.paused = true
 			}

@@ -44,11 +44,7 @@ func (l *routeLive) project(m *proto.SessionMeta) {
 	if l.frame != nil {
 		m.MessageCount += l.frame.MessageCount
 	}
-	// Once settlement takes over, a later resume must not revive the preview.
-	if m.QueuePaused || !m.Busy {
-		l.pausePreview = false
-	}
-	m.QueuePaused = m.QueuePaused || l.pausePreview
+	m.QueuePaused = m.QueuePaused || m.Busy && l.pausePreview
 	s := &l.state
 	if q := s.Queue; q != nil {
 		m.Steering, m.FollowUp = slices.Clone(q.Steering), slices.Clone(q.FollowUp)
@@ -173,37 +169,15 @@ func (h *handle) liveUpdate(e driver.Event) {
 
 func (h *handle) updatePanel(u *driver.PanelUpdate) {
 	switch u.Kind {
-	case "status":
-		if h.statuses == nil {
-			h.statuses = map[string]string{}
-		}
-		if u.Text == "" {
-			delete(h.statuses, u.Key)
-		} else {
-			h.statuses[u.Key] = u.Text
-		}
-	case "widget":
-		w := proto.Widget{Key: u.Key, Lines: u.Lines, Placement: u.Placement}
-		i := slices.IndexFunc(h.widgets, func(v proto.Widget) bool { return v.Key == w.Key })
-		if w.Lines == nil {
-			if i >= 0 {
-				h.widgets = slices.Delete(h.widgets, i, i+1)
-			}
-		} else if i < 0 {
-			h.widgets = append(h.widgets, w)
-		} else {
-			h.widgets[i] = w
-		}
 	case "notice":
 		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: u.Level, Message: u.Text, Code: u.Code, Params: u.Params})
-		return
 	case "editor":
 		h.emit(proto.EventSessionEditor, proto.EditorText{Session: h.id, Text: u.Text})
-		return
 	default:
-		return
+		if h.interaction.updatePanel(u) {
+			h.publish()
+		}
 	}
-	h.publish()
 }
 
 func (h *handle) showLive(publish bool) {

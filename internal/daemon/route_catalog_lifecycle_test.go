@@ -108,7 +108,7 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	require.That(t, r.preparing(j) && j.retry == preflightInitial && !r.retryingNext(), j.op)
 	nextCodexPost(t, h)() // initial model check
 	nextCodexPost(t, h)() // busy preflight
-	require.That(t, len(r.queue) == 1 && r.queue[0] == j && j.retry == preflightRequeued && j.preflightBackoff > 0, j.op)
+	require.That(t, r.queue.len() == 1 && r.queue.head() == j && j.retry == preflightRequeued && j.preflightBackoff > 0, j.op)
 	// Another actor event can wake the head before its timer fires. A
 	// second busy reply must neither replace that timer nor lose the head.
 	wake := r.preflightRetry
@@ -116,14 +116,14 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	require.That(t, wake != nil && r.retryingNext() && r.sending == j)
 	nextCodexPost(t, h)() // live directory
 	nextCodexPost(t, h)() // still busy
-	require.That(t, r.preflightRetry == wake && len(r.queue) == 1 && r.queue[0] == j)
+	require.That(t, r.preflightRetry == wake && r.queue.len() == 1 && r.queue.head() == j)
 	h.retryPreflight()
 	old := nextCodexPost(t, h) // retry's directory, not yet delivered
 	require.That(t, r.retryingNext(), j.op)
 	require.NoError(t, d.first.Close())
 	nextCodexPost(t, h)() // EOF
 	nextCodexPost(t, h)() // release confirmed after ErrUnconfirmedExit
-	require.That(t, r.writer == nil && !r.cleanupFenced && r.paused && len(r.queue) == 1 && r.queue[0] == j, j.op)
+	require.That(t, r.writer == nil && !r.cleanupFenced && r.paused && r.queue.len() == 1 && r.queue.head() == j, j.op)
 	h.retryPreflight()
 	require.That(t, d.Counts().NativeSends == 0, d.Counts())
 	accepted, ack := make(chan struct{}, 1), make(chan struct{})

@@ -36,22 +36,21 @@ func TestCancelledQueueCommitReadback(t *testing.T) {
 	}, []byte("waiting"))
 	require.NoError(t, err)
 	j := &routeInput{op: op, bytes: 100, v: proto.SubmitParams{Text: "waiting"}}
-	require.That(t, h.reserveRouteQueue(j))
-	h.restoreQueueHead(j)
+	enqueueInputs(t, &h.routes.queue, j)
 	h.notifyOperation(op)
 	h.publish()
 
 	// A rolled-back cancellation must leave the original body and budget intact.
 	InstallReviewFault(h.s, op.ID, "cancelled")
 	_, err = h.cancelRoute(op.ID)
-	require.That(t, err != nil && h.routes.queueBytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
+	require.That(t, err != nil && h.routes.queue.bytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
 	before := h.snapshot.Meta
 	// The commit succeeded, but the actor never received its result.
 	saved, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "cancelled", "", "")
 	require.NoError(t, err)
 	got, err := h.cancelRoute(op.ID)
 	require.NoError(t, err)
-	require.That(t, got == statusOf(saved) && len(h.routes.queue) == 0 && h.routes.queueBytes == 0 && h.s.queueMemory.Load() == 0)
+	require.That(t, got == statusOf(saved) && h.routes.queue.len() == 0 && h.routes.queue.bytes == 0 && h.s.queueMemory.Load() == 0)
 	require.That(t, len(h.snapshot.Meta.PendingOperations) == 0 && h.snapshot.Meta.QueuedPreviews == nil)
 	require.That(t, before.QueuedPreviews[op.ID].Text == "waiting" && before.PendingOperations[0].State == "queued")
 	_, err = h.cancelRoute(op.ID)
@@ -298,12 +297,12 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 				restore()
 				h.retryTerminal()
 			}
-			require.That(t, h.routes.paused && !h.routes.hasDebt() && len(h.routes.queue) == 1 && h.routes.queue[0] == j, "lost the committed queue head")
-			require.That(t, j.op.State == "queued" && h.s.queueMemory.Load() == j.bytes && h.routes.queueBytes == j.bytes)
+			require.That(t, h.routes.paused && !h.routes.hasDebt() && h.routes.queue.len() == 1 && h.routes.queue.head() == j, "lost the committed queue head")
+			require.That(t, j.op.State == "queued" && h.s.queueMemory.Load() == j.bytes && h.routes.queue.bytes == j.bytes)
 			require.That(t, h.snapshot.Meta.QueuedPreviews[op.ID].Text == "preserved")
 			_, err = h.cancelRoute(op.ID)
 			require.NoError(t, err)
-			require.That(t, h.s.queueMemory.Load() == 0 && h.routes.queueBytes == 0)
+			require.That(t, h.s.queueMemory.Load() == 0 && h.routes.queue.bytes == 0)
 		})
 	}
 }
@@ -359,14 +358,14 @@ func TestMixedTerminalDebt(t *testing.T) {
 			row, err := h.s.index.Operation(t.Context(), prior.ID)
 			require.NoError(t, err)
 			require.That(t, row.State == "failed" && r.terminalDebt != nil && len(r.terminalDebt.writes) == 1 && r.terminalDebt.writes[op.ID].kind == readRequeue, row)
-			require.That(t, r.sending == j && !r.preparing(j) && r.paused && r.queueBytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
+			require.That(t, r.sending == j && !r.preparing(j) && r.paused && r.queue.bytes == j.bytes && h.s.queueMemory.Load() == j.bytes)
 			if end == "rollback" {
 				// The queue CAS never committed. A subsequent failed terminal
 				// CAS must retry only the receipt, without another release.
 				InstallReviewFault(h.s, op.ID, "failed")
 				h.retryTerminal()
 				require.That(t, !r.awaitingReceipt() && r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistTerminal)
-				require.That(t, r.queueBytes == 0 && h.s.queueMemory.Load() == 0)
+				require.That(t, r.queue.bytes == 0 && h.s.queueMemory.Load() == 0)
 				h.retryTerminal()
 				row, err = h.s.index.Operation(t.Context(), op.ID)
 				require.NoError(t, err)

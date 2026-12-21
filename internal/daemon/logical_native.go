@@ -228,7 +228,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			h.routes.nativeMutationPending = false
 			h.routes.transition.Store(false)
 			if err == nil {
-				if h.routes.epoch != epoch || h.retired || h.routes.writer != wantWriter {
+				if h.retired || !h.routes.matchesWriter(wantWriter, epoch) {
 					err = logicalUnavailable("stale_binding")
 				} else if kind == renameNativeFile || kind == renameFile {
 					h.state.Name = name
@@ -249,9 +249,9 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			done <- err
 		}
 		afterClose := func(err error) {
-			if err != nil || h.routes.writer != nil || h.routes.epoch != epoch || h.retired {
-				if err != nil && w != nil && w == h.routes.writer && h.routes.epoch == epoch {
-					h.routes.cleanupFenced = true
+			if err != nil || !h.routes.matchesWriter(nil, epoch) || h.retired {
+				if err != nil {
+					h.routes.fenceCleanup(w, epoch)
 				}
 				if err == nil {
 					err = logicalUnavailable("stale_binding")
@@ -266,7 +266,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			h.ops.Go(func() {
 				e := mutate(nativeCommit{selected: floor, record: func(record func() error) error {
 					err, ok := askActor(context.Background(), h, func() error {
-						if h.retired || h.routes.writer != nil || h.routes.epoch != epoch || h.logicalID != id || !h.routes.transition.Load() {
+						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.transition.Load() {
 							return logicalUnavailable("stale_binding")
 						}
 						return record()
