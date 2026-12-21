@@ -99,7 +99,6 @@ func TestCodexUnsupportedInput(t *testing.T) {
 	const method = "item/tool/requestUserInput"
 	for name, body := range map[string]string{
 		"nonblocking": `"isBlocking":false,"questions":[{"id":"a","question":"Choose"}]`,
-		"other":       `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isOther":true}]`,
 		"secret":      `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isSecret":true}]`,
 	} {
 		t.Run(name, func(t *testing.T) {

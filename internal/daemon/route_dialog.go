@@ -50,10 +50,10 @@ func representable(d *driver.Dialog) bool {
 		return false
 	}
 	switch d.Method {
-	case "confirm", "input", "editor":
+	case "confirm", "editor":
 		return len(d.Options) == 0
-	case "select":
-		if len(d.Options) == 0 || len(d.Options) > 64 {
+	case "select", "input":
+		if d.Method == "select" && len(d.Options) == 0 || len(d.Options) > 64 {
 			return false
 		}
 		for i, opt := range d.Options {

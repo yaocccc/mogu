@@ -96,7 +96,7 @@ function takeFocus() {
   >
     <p v-if="dialog.message" class="mb-3 whitespace-pre-wrap break-words text-control text-muted">{{ dialog.message }}</p>
 
-    <template v-if="method === 'select'">
+    <template v-if="method === 'select' || (method === 'input' && options.length)">
       <input
         v-if="filtering"
         v-model="draft.filter"
@@ -135,7 +135,7 @@ function takeFocus() {
       v-else-if="method === 'input'"
       v-model="draft.value"
       data-autofocus
-      :placeholder="dialog.placeholder"
+      :placeholder="dialog.placeholder || (options.length ? t('Or type your answer', '或输入你的回答') : '')"
       class="h-10 w-full rounded-control border border-line bg-bg px-3 text-control outline-none placeholder:text-dim focus:border-accent"
       data-testid="dialog-input"
     />

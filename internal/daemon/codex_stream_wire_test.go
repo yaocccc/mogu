@@ -32,7 +32,14 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			handoff := mode == "handoff"
 			cfg, cx, d := codexStreamConfig(t, "../../tests/fake_codex_app_server.py")
-			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"requests": []string{"input", "command"}, "streamWhilePending": true})
+			value := "continue"
+			if handoff {
+				value = "two"
+			}
+			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{
+				"requests": []string{"input", "command"}, "streamWhilePending": true,
+				"choiceOptions": true, "isOther": true, "expectedInput": value,
+			})
 			src := codexStreamSource()
 			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true, Approval: true, SetModel: true}}}
 			if handoff {
@@ -111,7 +118,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				q := snap.Meta.Dialogs[0]
 				w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Value: v, Confirmed: confirm}, nil)
 			}
-			value := "continue"
+			require.That(t, slices.Equal(snap.Meta.Dialogs[0].Options, []string{"one", "two"}), snap.Meta.Dialogs)
 			resp(&value, nil)
 			waitFor(t, 6*time.Second, "typed patch before native terminal", func() bool {
 				tick()

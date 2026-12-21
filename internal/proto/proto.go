@@ -562,7 +562,7 @@ type Dialog struct {
 	Method       string   `json:"method"` // select | confirm | input | editor
 	Title        string   `json:"title,omitempty"`
 	Message      string   `json:"message,omitempty"`
-	Options      []string `json:"options,omitempty"`
+	Options      []string `json:"options,omitempty"` // Required choices for select, optional suggestions for input.
 	Placeholder  string   `json:"placeholder,omitempty"`
 	Prefill      string   `json:"prefill,omitempty"`
 	TimeoutMS    int      `json:"timeoutMs,omitempty"`
