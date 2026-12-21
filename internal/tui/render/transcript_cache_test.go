@@ -264,7 +264,7 @@ func TestLiveTranscriptMatchesFullLayout(t *testing.T) {
 }
 
 func TestTurnLayoutReuse(t *testing.T) {
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle3} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		theme := testTheme()
 		theme.MessageStyle = style
 		opts := Options{Width: 66, ShowThinking: true, ExpandTools: true}
@@ -305,17 +305,21 @@ func liveTurn(n int) []view.Item {
 }
 
 func BenchmarkLiveTranscriptTurn(b *testing.B) {
-	items := liveTurn(80)
-	theme, opts := testTheme(), Options{Width: 96, ShowThinking: true, ExpandTools: true}
-	var cache LiveTranscript
-	var doc Document
-	cache.Update(&doc, items, theme, opts, 0)
-	b.ReportAllocs()
-	i := 0
-	for b.Loop() {
-		items[len(items)-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
-		i++
-		cache.Update(&doc, items, theme, opts, len(items)-1)
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2} {
+		b.Run(style, func(b *testing.B) {
+			items := liveTurn(80)
+			theme, opts := styledTheme(style), Options{Width: 96, ShowThinking: true, ExpandTools: true}
+			var cache LiveTranscript
+			var doc Document
+			cache.Update(&doc, items, theme, opts, 0)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				items[len(items)-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
+				i++
+				cache.Update(&doc, items, theme, opts, len(items)-1)
+			}
+		})
 	}
 }
 

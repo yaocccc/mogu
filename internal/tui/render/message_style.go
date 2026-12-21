@@ -226,15 +226,10 @@ func messageBubble(body []string, title string, available int, theme config.Them
 	return fitBubble(body, title, available, padding, padding)
 }
 
-// assistantMinimal lays out a heading, full-width body and optional muted
-// metrics below. The heading and metrics are excluded from copy selection.
-func assistantMinimal(body []string, measured []ContentSpan, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
-	heading := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
-	rows := make([]string, 0, len(body)+2)
-	spans := make([]ContentSpan, 0, len(body)+2)
-	rows, spans = append(rows, heading), append(spans, ContentSpan{})
-	rows = append(rows, body...)
-	spans = append(spans, measured...)
+// assistantMinimal fills the reserved heading and appends optional metrics.
+// Neither is part of the copy selection.
+func assistantMinimal(rows []string, spans []ContentSpan, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
+	rows[0] = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
 	if stats != "" {
 		for _, row := range wrap(stats, max(1, width)) {
 			rows, spans = append(rows, paint(row, theme.Muted)), append(spans, ContentSpan{})
