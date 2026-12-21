@@ -200,6 +200,35 @@ func TestListFollowsFileChanges(t *testing.T) {
 	}
 }
 
+func TestListMissingHistoryAndInvalidRoot(t *testing.T) {
+	root := t.TempDir()
+	got, err := List(root, "")
+	require.NoError(t, err)
+	require.Thatf(t, len(got) == 0, "missing history: %+v", got)
+
+	file := filepath.Join(root, "agent-file")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	if _, err := List(file, ""); err == nil {
+		t.Fatal("List accepted a regular file as the agent root")
+	}
+}
+
+func TestListSkipsDirectorySymlinks(t *testing.T) {
+	root, linkedRoot := t.TempDir(), t.TempDir()
+	path := writeSessionFixture(t, root, "project/session", summaryFixture(t.TempDir(), "Original", "", "first"))
+	sessions := filepath.Join(root, "sessions")
+	if err := os.Symlink(filepath.Dir(path), filepath.Join(sessions, "alias")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	got := onlySummary(t, root)
+	require.Thatf(t, got.Path == path, "unexpected session: %+v", got)
+
+	require.NoError(t, os.Symlink(sessions, filepath.Join(linkedRoot, "sessions")))
+	list, err := List(linkedRoot, "")
+	require.NoError(t, err)
+	require.Thatf(t, len(list) == 0, "followed symlinked sessions root: %+v", list)
+}
+
 func TestListDoesNotFollowReplacementSymlink(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	path := writeSessionFixture(t, root, "session", summaryFixture(cwd, "Original", "", "first"))

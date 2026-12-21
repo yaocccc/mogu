@@ -240,9 +240,8 @@ func List(root, cwd string) ([]Summary, error) {
 	return listSessions(filepath.Join(root, "sessions"), cwd)
 }
 
-// walkSessionFiles opens regular session logs for an in-place read. The
-// visitor owns the timing of its post-read identity check: not all callers
-// inspect or validate the same records.
+// walkSessionFiles opens regular session logs for an in-place read.
+// The visitor is responsible for the post-read identity check.
 func walkSessionFiles(dir string, visit func(string, *os.File, os.FileInfo) error) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
