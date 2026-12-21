@@ -882,7 +882,7 @@ Run host checks where `mogud` runs. A remote client has its own settings and cre
 | History is missing | Check the project path on the host, [backend roots](#choosing-backends), archive filter and [history limits](#large-pi-sessions-or-incomplete-history). Never delete the index to rescan. |
 | Browser or pairing fails | Check the separate page and WebSocket addresses, HTTPS/WSS requirements and [pairing](#pairing) window. Start a new window if the PIN expired. |
 | Configuration changes do not apply | Check [reload scope](#mogudjson). Restart after changing backends or listeners. For [plugins](#install-and-enable-plugins), check the ID, source path, permissions and enabled list. |
-| Telegram notifications do not arrive | Follow [notification troubleshooting](notifications.md#troubleshooting) to find the reason in the daemon log. mogud connects directly and does not read environment proxy variables. |
+| Telegram notifications do not arrive | Follow [notification troubleshooting](notifications.md#troubleshooting) to find the reason in the daemon log. mogud connects directly by default and does not read environment proxy variables. |
 | Delivery is uncertain or a write is blocked | [Check the receipt](#the-message-ended-but-writes-are-still-blocked) before doing anything else. Do not resend automatically. |
 | Index error at startup | Stop all writers and [preserve and restore the complete backup](#stop-back-up-and-restore). |
 
