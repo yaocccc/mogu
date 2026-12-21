@@ -14,7 +14,7 @@
 // (named projects: sidebar dropdown, ⋯ menu, add/rename form) · keys.go
 // (central keymap, key dispatch, send) · commands.go (slash commands) ·
 // completion.go (slash and @file completion) · popup.go (modal layer) ·
-// dialogs.go (extension dialogs) · questionnaire.go (ask-question) ·
+// dialogs.go (extension dialogs) ·
 // footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
 // empty-session dashboard and Dashboard settings) · fast.go (route
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·

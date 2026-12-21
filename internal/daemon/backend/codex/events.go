@@ -15,7 +15,6 @@ import (
 )
 
 type streamItem struct {
-	asked                     bool
 	kind, text, tool, command string
 	fileArgs, fileDetails     json.RawMessage
 	done, clipped             bool
@@ -40,13 +39,9 @@ type notification struct {
 		native.CollabFields
 		Type, ID, Text, Command, Status, Tool, Server string
 		Delivery, Phase                               string
-		Questions                                     []struct {
-			Title   string
-			Options []string
-		}
-		AggregatedOutput *string
-		Content          json.RawMessage
-		Changes          []fileChange
+		AggregatedOutput                              *string
+		Content                                       json.RawMessage
+		Changes                                       []fileChange
 	}
 	Status             struct{ Type string }
 	WillRetry          *bool
@@ -324,28 +319,11 @@ func (b *binding) event(ev rpc.Event) bool {
 				e.Display.Images = append(e.Display.Images, driver.Image{MIMEType: im.MimeType, Data: im.Data})
 			}
 		case "agentMessage":
-			// An async question is an assistant item, not a JSON-RPC request.
-			// Some servers deliver the complete item without a started event.
-			var questions driver.Questions
-			if p.Item.Delivery == "async" && !prior.asked && len(p.Item.Questions) > 0 && len(p.Item.Questions) <= 16 {
-				for _, x := range p.Item.Questions {
-					if !validQuestion(x.Title, x.Options) {
-						questions = nil
-						break
-					}
-					questions = append(questions, driver.Question{Text: x.Title, Options: x.Options})
-				}
-				if len(questions) > 0 && len(questions.Payload()) > 16<<10 {
-					questions = nil
-				}
-				prior.asked = len(questions) > 0
-			}
-			if !started && !seen && len(questions) == 0 {
+			if !started && !seen {
 				return true
 			}
 			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{
-				Questions: questions,
-				Finished:  !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
+				Finished: !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
 			}
 		case "collabAgentToolCall":
 			e.Kind = driver.ToolUpdated

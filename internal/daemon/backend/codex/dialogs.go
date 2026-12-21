@@ -126,15 +126,11 @@ func (b *binding) request(ev rpc.Event) bool {
 		// draining its tail, but never mask a partial write (ErrUnknown).
 		return e == nil || errors.Is(e, rpc.ErrStale) || e == rpc.ErrClosed && b.c.Err() == rpc.ErrClosed
 	}
-	placeholder := ""
-	if len(q.form) > 0 {
-		placeholder = q.form.Payload()
-	}
 	var approval string
 	if q.canApproveOnce() {
 		approval = strings.TrimSuffix(strings.TrimPrefix(ev.Method, "item/"), "/requestApproval")
 	}
-	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Question: cmp.Or(q.message, q.title), Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
+	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Question: cmp.Or(q.message, q.title), Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
 }
 func (b *binding) resolved(nativeID json.RawMessage) bool {
 	b.mu.Lock()
@@ -213,12 +209,6 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			switch {
 			case q.method == "select" && !slices.Contains(q.options, *value):
 				invalid = true
-			case len(q.form) > 0:
-				values, ok := q.form.Answers(*value)
-				invalid = !ok
-				for i, v := range values {
-					answers[q.keys[i]] = map[string]any{"answers": []string{v}}
-				}
 			case len(*value) > 8192:
 				invalid = true
 			default:

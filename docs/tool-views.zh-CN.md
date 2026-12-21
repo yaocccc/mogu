@@ -100,7 +100,7 @@ return {
 
 每个插件三类声明**合计最多 16 份**。同一插件在**同一类**中重复注册 `driver:tool` 键会报错，即使条件不同也一样。跨插件时，每类、每个键独立按插件 ID 字典序取最小者，**再**判断 `when`。条件不满足不尝试下一名。卡片、用量、记录读取器可以分别来自三个插件。卡片不授予记录或会话历史读取权限。
 
-唯一的内置模板是 [Codex 协作](../internal/daemon/backend/tooldefs/codex/card-collab.json)：`codex:worker` 且 `details.kind` 为 `worker-ui`。它提供卡片和命名任务视图，不提供用量或记录。其来源 `@host` 为保留值，不是可配置的插件。胜出的插件卡片整体替换内置模板，即使条件不满足也一样。其他工具（包括 `pi:worker`）均无内置模板。diff、图片和 `ask_question` 问答弹窗等仍由客户端原生渲染。
+唯一的内置模板是 [Codex 协作](../internal/daemon/backend/tooldefs/codex/card-collab.json)：`codex:worker` 且 `details.kind` 为 `worker-ui`。它提供卡片和命名任务视图，不提供用量或记录。其来源 `@host` 为保留值，不是可配置的插件。胜出的插件卡片整体替换内置模板，即使条件不满足也一样。其他工具（包括 `pi:worker`）均无内置模板。diff 和图片仍由客户端原生渲染。
 
 设置列出声明的键和 RPC 名称，包括被遮蔽的声明。若想保留插件的其他功能，可在 `plugins/config.json` 中配置对应分组，例如 `{"worker":{"toolViews":false}}`，再执行 `/reload`。这与停用插件一样，会移除该插件的全部三类声明，其他插件或内置卡片可重新生效。
 

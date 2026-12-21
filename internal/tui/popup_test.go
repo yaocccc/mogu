@@ -153,39 +153,19 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	require.That(t, m.cur.ask == nil, "expired dialog still open")
 }
 
-func TestQuestionnaireEncodesAnswers(t *testing.T) {
+func TestInputDialogWithJSONPlaceholder(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
-	payload, _ := json.Marshal(map[string]any{"questions": []map[string]any{
-		{"label": "Color", "question": "Favourite colour?", "options": []string{"red", "blue"}},
-		{"label": "Pets", "question": "Which pets?", "options": []string{"cat", "dog"}, "multiSelect": true},
-	}})
-	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: "mogu:ask-question:v1", Placeholder: string(payload), Created: time.Now().UnixMilli()})
-	mustContain(t, m, "回答问题", "[Color]", "Favourite colour?", "自己输入")
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))                   // blue
-	press(t, m, key(tea.KeySpace), key(tea.KeyDown), key(tea.KeyDown)) // cat, move to custom row
-	press(t, m, key(tea.KeyEnter))
-	typeText(t, m, "hamster")
-	press(t, m, key(tea.KeyEnter), key(tea.KeyEnter)) // save custom, submit question
-	mustContain(t, m, "总结确认", "cat、hamster")
+	const title = "plugin:choose-region:v2"
+	const placeholder = `{"options":["A","B"]}`
+	withDialogs(t, m, "a", proto.Dialog{ID: "input", Method: "input", Title: title, Placeholder: placeholder, BindingEpoch: 7})
+	p := m.cur.ask
+	require.That(t, p != nil && p.kind == kindInput && p.title == title && p.edit.Area.Placeholder == placeholder, "ordinary input intercepted")
+	typeText(t, m, "plain")
 	press(t, m, key(tea.KeyEnter))
 	var r proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &r)
-	var v struct {
-		Answers []struct {
-			Answers       []string `json:"answers"`
-			CustomAnswers []string `json:"customAnswers"`
-			Completed     bool     `json:"completed"`
-		} `json:"answers"`
-		Cancelled bool `json:"cancelled"`
-	}
-	require.That(t, r.Value != nil && json.Unmarshal([]byte(*r.Value), &v) == nil, r)
-	require.That(t, !v.Cancelled && len(v.Answers) == 2 && v.Answers[0].Answers[0] == "blue" && strings.Join(v.Answers[1].Answers, ",") == "cat,hamster" && v.Answers[1].CustomAnswers[0] == "hamster" && v.Answers[1].Completed, *r.Value)
-	// Malformed payload falls back to the plain input dialog.
-	withDialogs(t, m, "a")
-	withDialogs(t, m, "a", proto.Dialog{ID: "bad", Method: "input", Title: askQuestionTitle, Placeholder: "{", Created: time.Now().UnixMilli()})
-	p := m.cur.ask
-	require.That(t, p != nil && p.quest == nil && p.kind == kindInput, "malformed questionnaire did not fall back")
+	require.That(t, r.Dialog == "input" && r.BindingEpoch != nil && *r.BindingEpoch == 7 && !r.Cancelled && r.Value != nil && *r.Value == "plain", r)
 }
 
 func TestModelPanelOnRunningSession(t *testing.T) {

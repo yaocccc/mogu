@@ -148,7 +148,7 @@ Ignore unknown fields and event types. They can be added without changing the ve
 | `turn.completed` | The main session's turn finished and the result is confirmed. |
 | `turn.failed` | The backend confirmed the main session's turn failed. |
 | `turn.cancelled` | The user aborted the turn. |
-| `input.required` | The agent is waiting for an answer to a question or questionnaire. |
+| `input.required` | The agent is waiting for a text entry or a selection. |
 | `approval.required` | The agent is waiting for an operation or permission to be approved. |
 
 Rules:
@@ -203,8 +203,7 @@ Rules:
   "session": { "logicalId": "session-id", "title": "Release plan", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "questions": [
-    { "question": "Which environment should be updated?", "options": ["staging", "production"] },
-    { "question": "Which checks should run?", "options": ["unit tests", "lint", "e2e"], "multiSelect": true }
+    { "question": "Which environment should be updated?", "options": ["staging", "production"] }
   ]
 }
 ```

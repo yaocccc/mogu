@@ -326,13 +326,6 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 			if _, preview := p.stash.(*themePage); preview {
 				return nil // clicking a swatch previews; only confirmation saves
 			}
-			if p.quest != nil {
-				if p.quest.multi() {
-					m.questToggle(p)
-					return nil
-				}
-				return m.questSubmit(p)
-			}
 			if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
 				m.pop(p)
 				return p.choose(m, o)

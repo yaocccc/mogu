@@ -60,7 +60,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 
 func (h *handle) compactBusy() bool {
 	r := &h.routes
-	return r.hasWork() || r.settle != nil || r.nativeMutationPending || h.busy() || len(r.questions) != 0
+	return r.hasWork() || r.settle != nil || r.nativeMutationPending || h.busy()
 }
 
 func checkCompact(c driver.Capabilities, v proto.CompactParams) error {

@@ -102,14 +102,6 @@ func validTrustReply(raw json.RawMessage) bool {
 // answer is first-come-first-served: the dialog leaves Meta.Dialogs before the
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
-	if i := h.asyncIndex(v.Dialog); i >= 0 {
-		if v.TrustDirectory {
-			p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
-			return
-		}
-		h.answerAsync(p, id, v, i)
-		return
-	}
 	if r := h.routes.dialogs[v.Dialog]; r != nil {
 		h.answerRouteDialog(p, id, v, r)
 		return

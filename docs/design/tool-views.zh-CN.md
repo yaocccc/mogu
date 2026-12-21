@@ -7,7 +7,7 @@
 - Pi Worker 视图只由 [worker.lua](../../examples/plugins/worker.lua) 声明（`pi:worker`，条件 `details.kind == "worker-ui"`，`subsession.rpc = "worker.transcript"`、子会话入口、`intro`、`usage.live` / `usage.final`）。Mogu 不自动安装或启用它，运行时也不依赖该文件存在。未启用时 Pi `worker` 显示为通用卡片，没有记录入口，也不计任务用量。
 - daemon、TUI、Web 中的 Worker 专用视图、读取器和用量回退已删除；只读子会话保留为通用能力（`internal/daemon/extensions/subsession`、TUI `child_page.go`、Web `features/subsession`）。旧格式（从输出文本解析 JSON）不再支持。
 - 其余手写详情曾迁为内置默认模板：`internal/daemon/toolview/defaults/<tool>.json`，每个文件一份，用插件语法编译，仅做展示（不得声明 `subsession` / `usage`）。来源在协议上为保留值 `@host`，不匹配插件 ID 语法。
-- 之后 Pi 与 Codex 共用的 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall` 七份仅详情模板也已移除，不再特殊处理，默认走通用详情；`ask_question` 的专用历史卡片和详情也已移除，只保留弹窗问答，codemode 和原生操作视图不变。现仅剩 `collab.json`（`codex:worker`，含卡片和详情）。
+- 之后 Pi 与 Codex 共用的 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall` 七份仅详情模板也已移除，不再特殊处理，默认走通用详情；`ask_question` 的专用历史卡片、详情和问答弹窗也已移除，codemode 和原生操作视图不变。现仅剩 `collab.json`（`codex:worker`，含卡片和详情）。
 - 之后 `update_plan` 的内置模板也已移除：未由插件声明时整项走通用卡片和详情。官方 TUI 和 Web 也不再显示输入框上方的计划面板，不再解释 `todos` 渲染器、旧 `SessionMeta.plan` 和 `planPlacement`；这些协议字段、事件和 `mogu.backend.subscribe` 仍保留兼容。下文关于 `update_plan` 和 `todos` 的描述是设计时背景。
 - 优先级：启用插件的声明先按插件 ID 字典序解决冲突，再由内置模板填补没人声明的键（`toolview.WithDefaults`）；胜出的插件整体替换该键，条件不满足也不回退。停用所有插件时仍使用内置模板（`toolview.Defaults`，目前仅 `codex:worker`）。
 - 与第 8 节的差异：Codex 适配器仍把协作项输出为工具 `worker`（`details.kind = "worker-ui"`），由独立的 `codex:worker` 内置模板显示；这是适配器命名，不是按工具名分支的显示逻辑。协议名 `session.workerTranscript`、转录记录类型名和 `proto.WorkerTranscript*` 原因常量按第 9 节保留。codemode 详情对 `worker()` 调用不再专门格式化，只显示原始参数。

@@ -353,7 +353,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 }
 
 // A key may be bound to more than one action. Test them in the same order
-// in the sidebar, project picker and questionnaire.
+// in the sidebar and project picker.
 func selectionStep(match func(string) bool) int {
 	switch {
 	case match("tui.select.up"):

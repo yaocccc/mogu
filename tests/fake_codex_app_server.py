@@ -284,6 +284,8 @@ def ask(t, turn, kinds):
     params = dict(threadId=t['id'], turnId=turn['id'], itemId=item['id'] if item else uid())
     if kind == 'input':
         params.update(isBlocking=True, questions=[dict(id='choice', header='Fixture', question='Which?')])
+        if cfg().get('multipleQuestions'):
+            params['questions'].append(dict(id='reason', header='private header', question='Why?'))
         if 'answerTimeoutMs' in cfg():
             params['autoResolutionMs'] = cfg()['answerTimeoutMs']
         if cfg().get('choiceOptions'):

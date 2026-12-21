@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -147,17 +146,14 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	}
 	h.routes.acceptedDebt = d
 	h.displayUpdate(w, stats)
-	form := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}}
-	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", ItemID: "q", Kind: driver.MessageUpdated, Display: &driver.DisplayUpdate{Questions: form}})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
-	require.That(t, h.state.Stats.ContextTokens == nil && len(h.meta().Dialogs) == 0, "display before receipt persisted")
+	require.That(t, h.state.Stats.ContextTokens == nil, "display before receipt persisted")
 	h.routes.earlyEnd = map[string]bool{"fast": true}
 	h.retryAccepted()
 	row, err := h.s.index.Operation(t.Context(), op.ID)
 	require.NoError(t, err)
 	require.That(t, h.routes.acceptedDebt == nil && row.State == "completed" && row.Receipt == "fast", row)
 	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "lost usage during receipt retry")
-	require.That(t, len(h.meta().Dialogs) == 1 && h.meta().Dialogs[0].Placeholder == form.Payload(), "lost question during receipt retry")
 }
 
 func TestCodexContextBeforeHistoryReadback(t *testing.T) {
@@ -373,71 +369,6 @@ func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
 	h.routes.turns = map[string][]catalog.Operation{"b": {{ID: "next"}}}
 	h.beginRouteWork("b")
 	require.That(t, h.meta().Thinking == "", "inherited unrelated effort")
-}
-
-func TestCodexQuestionsAtRowLimit(t *testing.T) {
-	h := codexDisplayHandle(t)
-	w := h.routes.writer
-	e := driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.MessageUpdated, Text: "x", Display: &driver.DisplayUpdate{}}
-	for i := range 256 {
-		e.ItemID = strconv.Itoa(i)
-		h.displayUpdate(w, e)
-	}
-	form := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}}
-	e.ItemID, e.Display = "before", &driver.DisplayUpdate{Questions: form}
-	h.displayUpdate(w, e)
-	require.That(t, len(h.meta().Dialogs) == 0, "question before ACK")
-	h.routes.sending = nil
-	h.trackAccepted(catalog.Operation{ID: "op"}, "t")
-	require.That(t, len(h.meta().Dialogs) == 1 && h.meta().Dialogs[0].Placeholder == form.Payload(), "lost buffered question")
-	for i := range 16 {
-		e.ItemID = "live" + strconv.Itoa(i)
-		h.displayUpdate(w, e)
-	}
-	require.That(t, len(h.meta().Dialogs) == 16, "live question limit")
-	require.That(t, len(h.routes.stream.rows) == 256 && h.routes.stream.bytes == 256 && len(h.state.Items) == 256, "expanded row budget")
-}
-
-func TestRouteAsyncQuestion(t *testing.T) {
-	h := codexDisplayHandle(t)
-	w := h.routes.writer
-	questions := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}, {Text: "Why?"}}
-	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "a", ItemID: "id", Kind: driver.MessageUpdated, Display: &driver.DisplayUpdate{Questions: questions}})
-	require.That(t, len(h.meta().Dialogs) == 0, "question before ACK")
-	h.routes.sending = nil
-	h.routes.turns = map[string][]catalog.Operation{"a": {{ID: "op"}}}
-	h.beginRouteWork("a")
-	h.replayDisplay()
-	h.replayDisplay()
-	h.publish()
-	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	other := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
-	snap := h.subscribeTestPeer(p, proto.SessionRef{})
-	m := snap.Meta
-	require.That(t, len(m.Dialogs) == 1 && m.Dialogs[0].BindingEpoch == 1 &&
-		m.Dialogs[0].Placeholder == questions.Payload(), m.Dialogs)
-	q := h.routes.questions[0]
-	answer, ok := q.answer(`{"answers":[{"answers":["B"],"completed":true},{"answers":["custom"],"completed":true}]}`)
-	require.That(t, ok && answer == "1. B\n2. custom", answer)
-	v := proto.DialogResponse{Dialog: m.Dialogs[0].ID, BindingEpoch: &m.Dialogs[0].BindingEpoch, Cancelled: true}
-	h.answer(other, 1, v)
-	var reply proto.Frame
-	require.That(t, len(other.out) == 1 && len(h.meta().Dialogs) == 1, "unsubscribed peer cancelled question")
-	require.NoError(t, json.Unmarshal((<-other.out).data, &reply))
-	require.That(t, reply.Error != nil && reply.Error.Reason == "subscription_required", reply)
-	observer := h.subscribeTestPeer(other, proto.SessionRef{MaxBytes: minHistoryBytes})
-	require.That(t, len(observer.Meta.Dialogs) == 1 && observer.Meta.Dialogs[0].ID == v.Dialog, observer.Meta.Dialogs)
-	h.answer(p, 1, proto.DialogResponse{Dialog: v.Dialog, Cancelled: true})
-	require.That(t, len(p.out) == 1 && len(h.meta().Dialogs) == 1, "stale peer cancelled question")
-	reply = proto.Frame{}
-	require.NoError(t, json.Unmarshal((<-p.out).data, &reply))
-	require.That(t, reply.Error != nil && reply.Error.Reason == "stale_binding", reply)
-	h.answer(p, 2, v)
-	require.That(t, len(other.out) == 1, "missing dismissal patch")
-	require.NoError(t, observer.Apply(receiveWindowPatch(t, other)))
-	require.That(t, len(observer.Meta.Dialogs) == 0, "observer retained dismissed question")
-	h.replayDisplay()
-	require.That(t, len(h.meta().Dialogs) == 0 && h.routes.sending == nil, "dismissed question reappeared or sent a message")
 }
 
 func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {

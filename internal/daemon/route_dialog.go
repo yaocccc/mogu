@@ -210,10 +210,6 @@ func (h *handle) dropRouteDialogs(w *execution.Session) {
 		h.routes.trustDir = trustDirectory{}
 	}
 	changed := false
-	if w != nil && len(h.routes.questions) > 0 && h.routes.questions[0].source == w.Source() {
-		h.routes.questions = nil
-		changed = true
-	}
 	for id, r := range h.routes.dialogs {
 		if r.writer == w {
 			h.removeRouteDialog(id)

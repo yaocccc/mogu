@@ -210,7 +210,6 @@ const (
 // Token fields are native snapshots, never additive deltas. User images
 // are validated inline data only, never paths.
 type DisplayUpdate struct {
-	Questions                    Questions // optional nonblocking questions carried by a live assistant item
 	ToolName, Command, Model     string
 	Arguments, Details           json.RawMessage // projected tool fields only, never a native envelope
 	Finished, Failed             bool

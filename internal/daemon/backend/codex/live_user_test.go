@@ -88,28 +88,27 @@ func TestCodexRunUsage(t *testing.T) {
 	check(send("b", `{"last":{"inputTokens":38,"outputTokens":6,"totalTokens":44}}`), 2, 13)
 }
 
-func TestCodexAsyncMessageQuestions(t *testing.T) {
+func TestCodexAsyncItemDoesNotRequestInput(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
-	body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]},{"title":"Details?","options":null}]}}`)
-	for i, method := range []string{"item/started", "item/completed"} {
-		require.That(t, b.event(rpc.Event{Method: method, Params: body}) && len(b.events) == 1, method)
-		ev := <-b.events
-		require.That(t, i != 1 || len(ev.Display.Questions) == 0, "duplicate prompt")
-		require.That(t, i != 0 || len(ev.Display.Questions) == 2 && ev.Display.Questions[0].Options[1] == "no" && ev.Display.Questions[1].Text == "Details?", ev.Display)
-	}
+	body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]}]}}`)
+	require.That(t, b.event(rpc.Event{Method: "item/completed", Params: body}), "rejected assistant item")
+	require.That(t, len(b.events) == 0, "a standalone question-only item produced an interactive event")
 }
 
-func TestCodexQuestionForm(t *testing.T) {
+func TestCodexUnsupportedInput(t *testing.T) {
 	const method = "item/tool/requestUserInput"
-	var p params
-	require.That(t, decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":false,"questions":[{"id":"a","question":"Choose","isOther":true,"options":[{"label":"one","description":"test"}]},{"id":"b","question":"Why?"}]}`), &p), "decode")
-	q, err := ask(method, p, "")
-	require.That(t, err == nil && q.title == driver.QuestionnaireTitle && len(q.form) == 2 && q.keys[1] == "b", q, err)
-	_, ok := q.form.Answers(`{"answers":[{"completed":true,"answers":["one"]}]}`)
-	require.That(t, !ok, "incomplete reply accepted")
-	p.Questions[1].IsSecret = true
-	_, err = ask(method, p, "")
-	require.That(t, err != nil, "secret prompt exposed")
+	for name, body := range map[string]string{
+		"nonblocking": `"isBlocking":false,"questions":[{"id":"a","question":"Choose"}]`,
+		"other":       `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isOther":true}]`,
+		"secret":      `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isSecret":true}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var p params
+			require.That(t, decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item",`+body+`}`), &p), "decode")
+			_, err := ask(method, p, "")
+			require.That(t, err == unsupported, "unexpected input prompt")
+		})
+	}
 }
 
 func TestCodexSpeedTiers(t *testing.T) {

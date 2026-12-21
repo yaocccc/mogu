@@ -447,10 +447,6 @@ MOGU_DIALOGS = {
                       'title': 'Edit notes', 'prefill': 'line one'},
     '/mogu-timeout': {'type': 'extension_ui_request', 'id': 'mogu-fixture-timeout', 'method': 'confirm',
                        'title': 'Quick?', 'message': 'expires soon', 'timeout': 3000},
-    '/mogu-questions': {'type': 'extension_ui_request', 'id': 'mogu-fixture-questions', 'method': 'input',
-                         'title': 'pi-goui:ask-question:v1', 'placeholder': json.dumps({'review': False, 'questions': [
-                             {'label': 'Color', 'question': 'Favourite colour?', 'options': ['red', 'blue']},
-                             {'label': 'Pets', 'question': 'Which pets?', 'options': ['cat', 'dog'], 'multiSelect': True}]})},
 }
 pending_prompt = None
 started_queue = []

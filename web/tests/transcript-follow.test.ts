@@ -9,7 +9,7 @@ describe('transcript keyboard scrolling', () => {
     ['<select></select>', 'PageUp'],
     ['<div contenteditable="true"><span></span></div>', ' '],
     ['<div role="dialog"><button></button></div>', 'PageUp'],
-    ['<div data-testid="inline-dialogs"><section role="group" data-testid="questionnaire"><button></button></section></div>', 'ArrowUp'],
+    ['<div data-testid="inline-dialogs"><section role="group" data-testid="extension-dialog"><button></button></section></div>', 'ArrowUp'],
     ['<button></button>', ' '],
     ['<span></span>', 'a'],
   ])('keeps following after a key inside %s', async (html, key) => {

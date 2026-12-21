@@ -569,8 +569,7 @@ type Dialog struct {
 	Prefill      string   `json:"prefill,omitempty"`
 	TimeoutMS    int      `json:"timeoutMs,omitempty"`
 	Created      int64    `json:"created"` // Unix milliseconds
-	// Raw is the original request, for clients that implement enhanced views
-	// of known third-party dialogs (for example title "mogu:ask-question:v1").
+	// Raw contains public native fields for enhanced client views.
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
 

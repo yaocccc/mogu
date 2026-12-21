@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,56 +62,30 @@ func TestInlineDialogShortcutHints(t *testing.T) {
 
 func TestInlineDialogWrappedOptions(t *testing.T) {
 	long := strings.Repeat("保留完整的 mixed文字", 8) + "末尾"
-	question := strings.Repeat("请仔细比较不同方案。", 10) + "选哪个？"
-	for _, questionnaire := range []bool{false, true} {
-		m, d := modelFixture(t)
-		tb := focusLive(t, m, d, "a")
-		dialog := proto.Dialog{ID: "q", Title: "Choose", Method: "select", Options: []string{long, "another"}}
-		if questionnaire {
-			payload, _ := json.Marshal(map[string]any{"questions": []map[string]any{{"label": strings.Repeat("超长标题", 10), "question": question, "options": dialog.Options, "multiSelect": true}}})
-			dialog.Method, dialog.Title, dialog.Placeholder = "input", askQuestionTitle, string(payload)
-		}
-		withDialogs(t, m, "a", dialog)
-		p := tb.ask
-		rows, g := m.renderPopup(p, 80, 30)
-		for i, s := range rows {
-			rows[i] = ansi.Strip(s)
-			require.Thatf(t, ansi.StringWidth(s) == g.w, "row width: %q", s)
-		}
-		if questionnaire {
-			t.Log("\n" + strings.Join(rows, "\n"))
-		}
-		flat := strings.NewReplacer(" ", "", "│", "").Replace(strings.Join(rows, ""))
-		require.That(t, strings.Contains(flat, strings.ReplaceAll(long, " ", "")) && !(questionnaire && (!strings.Contains(flat, question) || !strings.Contains(flat, strings.Repeat("超长标题", 10)))), rows)
-		m.popupKey(p, key(tea.KeyDown))
-		require.That(t, p.selected == 1, "down did not advance one option")
-		m.popupKey(p, key(tea.KeyUp))
-		cmd := m.popupClick(p, g, 2, g.optionY+1)
-		if !questionnaire {
-			drain(t, m, cmd)
-			var reply proto.DialogResponse
-			expect(t, d, proto.MethodSessionDialog, &reply)
-			require.That(t, reply.Value != nil && *reply.Value == long, reply)
-		} else {
-			if a := p.quest.answers[0].Answers; len(a) != 1 || a[0] != long {
-				t.Fatal(a)
-			}
-			rows, g = m.renderPopup(p, 80, 30)
-			for i, s := range rows {
-				if strings.Contains(ansi.Strip(s), "another") {
-					m.popupClick(p, g, 2, i)
-					break
-				}
-			}
-			if a := p.quest.answers[0].Answers; len(a) != 2 || a[1] != "another" {
-				t.Fatal(a)
-			}
-		}
-		plain := newPopup(kindList, "List")
-		plain.options = []option{{label: long}}
-		rows, g = m.renderPopup(plain, 110, 30)
-		require.That(t, g.w == 72 && strings.Contains(ansi.Strip(rows[g.optionY]), "…"), rows)
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	dialog := proto.Dialog{ID: "q", Title: "Choose", Method: "select", Options: []string{long, "another"}}
+	withDialogs(t, m, "a", dialog)
+	p := tb.ask
+	rows, g := m.renderPopup(p, 80, 30)
+	for i, s := range rows {
+		rows[i] = ansi.Strip(s)
+		require.Thatf(t, ansi.StringWidth(s) == g.w, "row width: %q", s)
 	}
+	flat := strings.NewReplacer(" ", "", "│", "").Replace(strings.Join(rows, ""))
+	require.That(t, strings.Contains(flat, strings.ReplaceAll(long, " ", "")), rows)
+	m.popupKey(p, key(tea.KeyDown))
+	require.That(t, p.selected == 1, "down did not advance one option")
+	m.popupKey(p, key(tea.KeyUp))
+	cmd := m.popupClick(p, g, 2, g.optionY+1)
+	drain(t, m, cmd)
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Value != nil && *reply.Value == long, reply)
+	plain := newPopup(kindList, "List")
+	plain.options = []option{{label: long}}
+	rows, g = m.renderPopup(plain, 110, 30)
+	require.That(t, g.w == 72 && strings.Contains(ansi.Strip(rows[g.optionY]), "…"), rows)
 }
 
 func TestInlineDialogQueueSurvivesResubscribe(t *testing.T) {

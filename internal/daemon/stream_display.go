@@ -49,7 +49,6 @@ type liveProjection struct {
 // Notifications can run ahead of the correlated ACK.
 type routeStream struct {
 	live           *liveProjection // nil for event-only projection
-	questions      []driver.Questions
 	fingerprint    string
 	through        string
 	terminal       streamTerminal
@@ -125,7 +124,6 @@ func (h *handle) beginRouteWork(turn string) {
 	// Show the effort accepted for this turn. A later selection applies
 	// only to the next submission.
 	h.state.Thinking = h.routes.activeThinking
-	h.routes.questions = nil
 	h.working.Reset()
 	h.working.Active, h.working.Present = true, true
 	h.working.Started, h.working.Turn = time.Now(), 1
@@ -192,17 +190,8 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 			}
 			cost -= displayBytes(s.rows[i])
 		}
-		// A question has its own limits and remains actionable even when
-		// there is no room for its accompanying transcript row.
-		if e.Kind == driver.MessageUpdated && len(d.Questions) > 0 && len(s.questions) < 16 {
-			s.questions = append(s.questions, d.Questions)
-		}
 		if s.bytes+cost > streamBytes || i < 0 && len(s.rows) >= streamRows {
-			if size > streamBytes || len(d.Questions) > 0 {
-				if len(s.questions) > 0 && h.canDisplay() {
-					h.flushQuestions()
-					h.publish()
-				}
+			if size > streamBytes {
 				return
 			}
 			h.trimStream(e.ItemID, cost, i < 0)
@@ -234,7 +223,6 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 		return
 	}
 	if h.canDisplay() {
-		h.flushQuestions()
 		if e.Kind == driver.StatsUpdated || e.Kind == driver.MessageUpdated {
 			h.streamStats()
 		}
@@ -306,7 +294,7 @@ func (h *handle) finishDisplay(ev driver.Event) {
 		return
 	}
 	projection := backend.ProjectionFor(s.source.Key.Kind)
-	if s.tokens != nil && projection.LiveContext || len(s.questions) > 0 && projection.TurnProgress {
+	if s.tokens != nil && projection.LiveContext {
 		// The ACK can also fall between HistoryStable and TurnEnded. Keep
 		// both edges on the deferred path once either has been buffered.
 		deferred := !h.canDisplay() || s.through != "" || s.ended()
@@ -344,7 +332,6 @@ func (h *handle) replayDisplay() {
 		return
 	}
 	if h.hasDisplayTurn(s.source, s.turn) {
-		h.flushQuestions()
 		h.streamStats()
 		for n, e := range s.rows {
 			i, v := h.streamItem(e)
@@ -418,9 +405,6 @@ func streamIndex(items []session.Item, id string) int {
 
 // A negative index rejects the row; len(Items) appends a new one.
 func (h *handle) streamItem(e driver.Event) (int, session.Item) {
-	if len(e.Display.Questions) > 0 && e.Text == "" {
-		return -1, session.Item{}
-	}
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"

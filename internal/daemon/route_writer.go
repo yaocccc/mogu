@@ -106,7 +106,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 	}
 	h.routes.live = routeLive{}
 	h.routes.live.update(w.InitialState())
-	h.routes.questions = nil
 	// Do not display the outgoing writer's actual model or context usage as
 	// evidence about the replacement. Selection is carried separately.
 	h.state.Model = session.ModelInfo{}
@@ -362,7 +361,7 @@ func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
 	return r.writer != nil && r.writer.CanConfirmIdle() && !r.closing() &&
 		h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && !h.busy() &&
-		!r.hasWork() && !r.hasDebt() && len(r.questions) == 0
+		!r.hasWork() && !r.hasDebt()
 }
 func (h *handle) confirmNeutralIdle() {
 	if !h.neutralIdleCandidate() {

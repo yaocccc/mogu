@@ -2,17 +2,15 @@ package pirpc
 
 import (
 	"encoding/json"
-	"strings"
-
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"regexp"
 )
 
-// DialogTitle distinguishes public questionnaires from extension-internal UI.
-func DialogTitle(native string) (title string, internal bool) {
-	if native == "pi-goui:ask-question:v1" {
-		return driver.QuestionnaireTitle, false
-	}
-	return native, strings.HasPrefix(native, "pi-goui:")
+// Versioned machine envelopes are not ordinary notifications or approvals.
+// Never interpret the private protocol of an installed extension.
+var machineEnvelope = regexp.MustCompile(`^[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+:v[0-9]+(:|$)`)
+
+func InternalDialog(title string) bool {
+	return machineEnvelope.MatchString(title)
 }
 
 // DialogDisplay retains public fields including explicit empty values,
@@ -30,12 +28,6 @@ func DialogDisplay(raw json.RawMessage) json.RawMessage {
 	}
 	if json.Unmarshal(raw, &display) != nil {
 		return nil
-	}
-	var native string
-	if json.Unmarshal(display.Title, &native) == nil {
-		if title, _ := DialogTitle(native); title != native {
-			display.Title, _ = json.Marshal(title)
-		}
 	}
 	data, _ := json.Marshal(display)
 	return data

@@ -1,8 +1,6 @@
-// Extension dialogs, the questionnaire, time limits, notices, statuses and
-// widgets against the fake Pi fixtures (/mogu-select, /mogu-input,
-// /mogu-editor, /mogu-questions, /ask, /mogu-ui, /mogu-timeout). Dialogs are
+// Native Pi dialogs, time limits, notices, statuses and widgets. Dialogs are
 // cards at the end of the transcript, never pop-ups over the page.
-// Replies are checked in the fake Pi's wire log, i.e. exactly what Pi got.
+// Check replies in the fake Pi wire log.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -10,10 +8,6 @@ import { join } from 'node:path'
 import { browserFixture, shot, send } from './helpers.mjs'
 
 const WIRE = join(process.env.MOGU_TEST_DIR ?? '', 'wire.jsonl')
-// What the TUI sends for the same answers (internal/tui/questionnaire.go).
-const TUI_VECTOR =
-  '{"answers":[{"answers":["blue"],"wasCustom":false,"completed":true},{"answers":["cat","hamster"],"customAnswers":["hamster"],"wasCustom":false,"completed":true}],"cancelled":false}'
-
 const site = browserFixture()
 
 /** responses lists the extension_ui_response commands the fake Pi received with this id. */
@@ -103,38 +97,24 @@ test('desktop: every dialog kind, notices, statuses, widgets and time limits', a
   shots.push(await shot(page, 'dialogs-editor'))
   assert.equal((await answered('mogu-fixture-editor', () => editor.press('Control+Enter'))).value, 'line one\nline two')
 
-  // questionnaire: single choice, multiple choice with a custom answer, review;
-  // half answered, it waits while another session is used, then is finished.
-  await run(page, '/mogu-questions')
-  const quest = page.getByTestId('questionnaire')
-  await quest.getByText('Favourite colour?').waitFor({ timeout: 15000 })
-  await inline(page, quest)
-  shots.push(await shot(page, 'dialogs-questions-1'))
-  await quest.getByRole('option', { name: 'blue' }).click()
-  await quest.getByText('Which pets?').waitFor()
-  await quest.getByRole('option', { name: 'cat' }).click()
+  // An unfinished input waits while another session is used.
+  await run(page, '/mogu-input')
+  await dialog(page).getByText('Your name?').waitFor({ timeout: 15000 })
+  await inline(page, dialog(page))
+  await field.fill('Grace Hopper')
   await newSession(page)
-  assert.equal(await quest.count(), 0, 'the questionnaire followed to another tab')
+  assert.equal(await dialog(page).count(), 0, 'the input followed to another tab')
   await run(page, 'hi from another session')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   const waiting = page.getByTestId('dialog-waiting')
   await waiting.waitFor()
-  shots.push(await shot(page, 'dialogs-questions-elsewhere'))
+  shots.push(await shot(page, 'dialogs-input-elsewhere'))
   await waiting.getByRole('button').first().click()
-  await quest.getByText('Which pets?').waitFor({ timeout: 10000 })
-  assert.equal(await quest.getByRole('option', { name: 'cat' }).getAttribute('aria-selected'), 'true', 'the choice was lost')
-  shots.push(await shot(page, 'dialogs-questions-back'))
-  await quest.getByRole('option', { name: /Type your own|自己输入/ }).click()
-  await page.getByTestId('quest-input').fill('hamster')
-  await page.getByTestId('quest-input').press('Enter')
-  shots.push(await shot(page, 'dialogs-questions-2'))
-  await page.getByTestId('quest-submit').click()
-  await quest.getByText(/cat、hamster|cat, hamster/).waitFor()
-  shots.push(await shot(page, 'dialogs-questions-review'))
-  const reply = await answered('mogu-fixture-questions', () => page.getByTestId('quest-submit').click())
-  await quest.waitFor({ state: 'detached' })
-  // Byte for byte what the TUI sends.
-  assert.equal(reply.value, TUI_VECTOR)
+  await field.waitFor({ timeout: 10000 })
+  assert.equal(await field.inputValue(), 'Grace Hopper')
+  shots.push(await shot(page, 'dialogs-input-back'))
+  assert.equal((await answered('mogu-fixture-input', () => field.press('Enter'))).value, 'Grace Hopper')
+  await dialog(page).waitFor({ state: 'detached' })
 
   // /ask: a confirm that completes the prompt
   await run(page, '/ask')
@@ -183,7 +163,7 @@ test('desktop: every dialog kind, notices, statuses, widgets and time limits', a
   await context.close()
 })
 
-test('phone and dark theme: dialogs and the questionnaire fit a narrow screen', async () => {
+test('phone and dark theme: dialogs fit a narrow screen', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: 'dark' })
   const shots = []
   await run(page, '/mogu-select')
@@ -193,21 +173,6 @@ test('phone and dark theme: dialogs and the questionnaire fit a narrow screen', 
   await inline(page, dialog(page))
   shots.push(await shot(page, 'dialogs-mobile-select'))
   assert.equal((await answered('mogu-fixture-select', () => dialog(page).getByRole('option', { name: 'cherry' }).click())).value, 'cherry')
-
-  await run(page, '/mogu-questions')
-  const quest = page.getByTestId('questionnaire')
-  await quest.getByText('Favourite colour?').waitFor({ timeout: 15000 })
-  shots.push(await shot(page, 'dialogs-mobile-questions'))
-  await quest.getByRole('option', { name: 'red' }).click()
-  await quest.getByRole('option', { name: 'dog' }).click()
-  await page.getByTestId('quest-submit').click()
-  await quest.getByText('Which pets?').waitFor()
-  shots.push(await shot(page, 'dialogs-mobile-review'))
-  const value = JSON.parse((await answered('mogu-fixture-questions', () => page.getByTestId('quest-submit').click())).value)
-  assert.deepEqual(
-    value.answers.map((a) => a.answers),
-    [['red'], ['dog']],
-  )
 
   await run(page, '/mogu-ui')
   await page.getByTestId('extension-statuses').getByText('FIXTURE_STATUS').waitFor({ timeout: 15000 })

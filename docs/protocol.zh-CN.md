@@ -400,7 +400,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](guide.zh-CN.md#mogudjson)。若保存失败，当前批准可能已生效。daemon 对工作目录完全相同的所有 Codex 会话中待处理及后续受支持审批逐次批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求和普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll` 仅能在 daemon 主机上配置。
 
-Codex 的异步问题以 `input` 对话框展示，标题为 `mogu:ask-question:v1`。`placeholder` 包含 JSON 编码的 `questions`，每题含 `question` 和可选的 `options`。用 `session.dialog` 回传答案，例如 `value` 为 JSON 字符串 `{"answers":[{"completed":true,"answers":["A"]}],"cancelled":false}`。按原顺序每题提交一个答案。取消用 `cancelled:true`。异步助手消息的显式回答会成为用户输入，当前轮运行时转向该轮，已结束时开启下一轮。取消不会发送输入。
+客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 的用户输入请求仅支持能用 `input` 或 `select` 表达的单题阻塞请求。不支持的请求会被拒绝；异步助手消息不会打开对话框或触发用户输入。
 
 ### 6. 离开
 

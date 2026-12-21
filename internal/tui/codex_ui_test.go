@@ -115,9 +115,9 @@ func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 	require.That(t, m.tabName(x) != "opaque", "exposed logical id")
 	m.running = []proto.SessionInfo{{LogicalID: "opaque", Session: "h", Title: "real title"}}
 	require.That(t, m.tabName(x) == "real title", m.tabName(x))
-	x.snapshot.Meta.Dialogs = []proto.Dialog{{Method: "input", ID: "q", Title: askQuestionTitle, BindingEpoch: 1, Placeholder: `{"questions":[{"question":"Where?","options":["A","B"]}]}`}}
+	x.snapshot.Meta.Dialogs = []proto.Dialog{{Method: "select", ID: "q", BindingEpoch: 1, Title: "Where?", Options: []string{"A", "B"}}}
 	m.syncDialogs()
-	require.That(t, x.canAnswer() && x.ask.quest != nil && x.ask.quest.Questions[0].Options[1] == "B", "question not interactive")
+	require.That(t, x.canAnswer() && len(x.ask.options) == 2 && x.ask.options[1].value == "B", "select not interactive")
 }
 
 func TestCodexHandoffReason(t *testing.T) {

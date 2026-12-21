@@ -95,7 +95,7 @@ Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal
 
 - Multiple sessions with tabs, streaming Markdown, tool cards, steering and follow-up messages, and abort.
 - Sessions keep running after a client disconnects. Busy sessions finish in the background, and reconnecting restores your tabs.
-- Choose a model and thinking level. Native Codex speed options depend on the model. Pi Fastmode needs optional extensions. Both clients support dialogs and questionnaires.
+- Choose a model and thinking level. Native Codex speed options depend on the model. Pi Fastmode needs optional extensions. Both clients support input, selection and confirmation dialogs.
 - Multiple clients can follow the same live session.
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Both clients can [follow active sessions on startup](docs/guide.md#follow-on-startup) for each daemon you choose.
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.

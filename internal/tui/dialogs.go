@@ -99,14 +99,8 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Cancelled: true})
 }
 
-// dialogPopup renders a session dialog; unknown enhanced titles
-// fall back to the standard method view.
+// dialogPopup renders a session dialog according to its RPC method.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
-	if d.Method == "input" && d.Title == askQuestionTitle {
-		if p := m.questionnairePopup(session, d); p != nil {
-			return p
-		}
-	}
 	title := cmp.Or(d.Title, m.tr("Extension request", "扩展请求"))
 	var p *popup
 	switch d.Method {

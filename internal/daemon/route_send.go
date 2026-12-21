@@ -43,7 +43,6 @@ func (c routeControl) opensWriter() bool {
 // operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
 	first                                      string // first operation reserved while publishing a new destination
-	questions                                  []asyncQuestion
 	cleanupFenced                              bool
 	transition                                 atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job

@@ -400,7 +400,7 @@ Supported native Codex approvals (`confirm` or `select`) may include `"trustDire
 
 Only a successful one-time answer can persist the bound working directory in [mogud.json](guide.md#mogudjson). If saving fails the current approval may already have taken effect. The daemon automatically submits one-time answers for eligible pending and future approvals in Codex sessions with that exact cwd, across clients and restarts. Claimed, withdrawn and expired requests and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside that directory. Global `trustAll` is configurable only on the daemon host.
 
-Codex async questions use an `input` dialog titled `mogu:ask-question:v1`. The JSON string in `placeholder` contains `questions` with `question` and optional `options`. Answer via `session.dialog` with a JSON string in `value`, for example `{"answers":[{"completed":true,"answers":["A"]}],"cancelled":false}`. Supply one answer per question in order. Use `cancelled:true` to dismiss. An explicit answer to an asynchronous assistant message becomes user input, steering the same running turn or starting a new turn after completion. Cancellation sends no input.
+Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display text, not as a protocol. Codex user input requests must fit a single blocking `input` or `select` dialog. Unsupported requests are rejected; asynchronous assistant messages do not open dialogs or send user input.
 
 ### 6. Leave
 

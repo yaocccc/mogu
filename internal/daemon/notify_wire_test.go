@@ -236,13 +236,28 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 func TestNotifyPiDialog(t *testing.T) {
 	e, m, events := heldNoticePi(t)
 	info := e.piControlRef(t)
-	const ask = `{"type":"extension_ui_request","method":"input","id":"ask","title":"pi-goui:ask-question:v1","placeholder":"{\"questions\":[{\"question\":\"Which?\",\"multiSelect\":true,\"options\":[\"a\",\"b\"]},{\"question\":\"Why?\"}]}"}`
+	const ask = `{"type":"extension_ui_request","method":"select","id":"ask","title":"Which?","options":["a","b"],"message":"private details"}`
+	// A machine form must not send its private payload to notification plugins.
 	e.control(t, info,
-		`{"type":"extension_ui_request","method":"input","id":"ui","title":"pi-goui:worker-settings:v1","placeholder":"private"}`,
+		`{"type":"extension_ui_request","method":"input","id":"settings","title":"sample:settings:v1","placeholder":"private payload"}`,
 		ask, ask)
 	event := events.next(t, "input.required")
-	require.That(t, len(event.Questions) == 2 && event.Questions[0].MultiSelect && len(event.Questions[0].Options) == 2 && event.Questions[1].Question == "Why?", event)
+	require.That(t, len(event.Questions) == 1, event)
+	q := event.Questions[0]
+	require.That(t, q.Question == "Which?" && !q.MultiSelect && len(q.Options) == 2 && q.Options[0] == "a" && q.Options[1] == "b", q)
+	require.That(t, !strings.Contains(stringify(event), "private details"))
 	recoveryPeer(t, e.fixture).snapshot(m.Session)
+	events.quiet(t)
+}
+
+func TestNotifyCodexMultipleQuestionsRejected(t *testing.T) {
+	e, events := notifyFixture(t)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "multipleQuestions": true})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+	m := e.w.snapshot(o.Session.Session).Meta
+	e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
+	events.next(t, "turn.cancelled")
+	require.That(t, e.cxCount(t, "input-rpc-error") == 1 && e.cxCount(t, "input-accepted") == 0 && e.cxCount(t, "turn/start") == 1, "expected a rejection, not an answer or a new turn")
 	events.quiet(t)
 }
 
