@@ -178,8 +178,8 @@ func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListR
 			if at+1 < len(p.pages) || p.next != l.Next {
 				p.more = false // queued input belonged to a different cursor
 			}
-			p.pages = p.pages[:at+1]
-			*rows = append((*rows)[:page.start], l.Sessions...)
+			p.pages = slices.Delete(p.pages, at+1, len(p.pages))
+			*rows = slices.Replace(*rows, page.start, len(*rows), l.Sessions...)
 			p.next = l.Next
 		}
 	})

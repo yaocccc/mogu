@@ -61,7 +61,11 @@ func TestUnicodeAndUndoPosition(t *testing.T) {
 	}
 	press(&e, "tui.editor.deleteCharForward")
 	wantValue(t, &e, "你")
+	undo := e.state.undo
 	press(&e, "tui.editor.undo")
+	if text := undo[len(undo)-1].text; text != "" {
+		t.Fatalf("popped undo retained %q", text)
+	}
 	if e.Value() != "你é" || e.Area.Column() != 1 {
 		t.Fatal(e.Value(), e.Area.Column())
 	}
