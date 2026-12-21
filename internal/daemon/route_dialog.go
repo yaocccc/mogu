@@ -39,14 +39,30 @@ type routeDialog struct {
 }
 
 func dialogText(s string) bool {
-	return len(s) <= 16<<10 && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+	return len(s) <= 16<<10 && validDialogText(s)
+}
+
+func validDialogText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
 		return unicode.Is(unicode.Cf, r) || unicode.IsControl(r) && r != '\n' && r != '\t'
 	})
 }
 
 func representable(d *driver.Dialog) bool {
 	form := d.Form && d.Method != "confirm" && d.ApprovalType == "" && !d.CanApproveOnce
-	if !form && d.Title == "" && d.Message == "" || !dialogText(d.Title) || !dialogText(d.Message) || !dialogText(d.Placeholder) || !dialogText(d.Prefill) || d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond) {
+	if q := d.Questionnaire; q != nil && (!form || (d.Method != "select" && d.Method != "input") || len(q.Questions) == 0 || q.Active < 0 || q.Active > len(q.Questions)) {
+		return false
+	}
+	// A form can escape invisible characters in option labels. An internal
+	// review may also include an entire batch of escaped answers.
+	messageLimit, optionLimit := 16<<10, 1024
+	if form {
+		optionLimit = 4 << 10
+		if d.Internal {
+			messageLimit = 256 << 10
+		}
+	}
+	if !form && d.Title == "" && d.Message == "" || !dialogText(d.Title) || len(d.Message) > messageLimit || !validDialogText(d.Message) || !dialogText(d.Placeholder) || !dialogText(d.Prefill) || d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond) {
 		return false
 	}
 	switch d.Method {
@@ -57,7 +73,7 @@ func representable(d *driver.Dialog) bool {
 			return false
 		}
 		for i, opt := range d.Options {
-			if opt == "" || len(opt) > 1024 || !dialogText(opt) || slices.Contains(d.Options[:i], opt) {
+			if opt == "" || len(opt) > optionLimit || !dialogText(opt) || slices.Contains(d.Options[:i], opt) {
 				return false
 			}
 		}
@@ -92,7 +108,8 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	}
 	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, internal: d.Internal, question: d.Question, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
-		Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
+		Options: slices.Clone(d.Options), Questionnaire: d.Questionnaire,
+		Placeholder: d.Placeholder, Prefill: d.Prefill,
 		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(), Raw: slices.Clone(d.Display),
 	}}
 	maputil.Put(&h.routes.dialogs, r.view.ID, r)
@@ -267,6 +284,12 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 	}
 	a := r.key
 	switch {
+	case v.Answer != nil || v.Page != nil:
+		if v.Value != nil || v.Confirmed != nil || v.Cancelled || v.TrustDirectory || !driver.ValidQuestionReply(r.view.Questionnaire, v.Page, v.Answer) {
+			reply(problem(proto.CodeBadRequest, "invalid questionnaire response"))
+			return
+		}
+		a.Answer, a.Page = v.Answer, v.Page
 	case v.TrustDirectory:
 		if r.view.TrustDirectory == "" || r.view.TrustDirectory != h.routes.trustDir.path || !h.routes.trustDir.current() || v.Cancelled || v.Confirmed != nil || v.Value != nil {
 			reply(problem(proto.CodeBadRequest, "invalid trust response"))

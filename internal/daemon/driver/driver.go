@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 )
 
 var (
@@ -130,7 +132,10 @@ type OpenRequest struct {
 	HasAlias  func() bool
 	// NewToolUsage optionally creates an in-process observer per run.
 	NewToolUsage func() ToolUsageObserver
-	SharedSpeed  bool // enabled by the controller only for a declared preference
+	// IssueMCP optionally authorizes a writer's question host. The adapter
+	// must revoke on launch failure, exit and close, never reuse a grant.
+	IssueMCP    func(askquestion.Host) (endpoint, token string, revoke func(), err error)
+	SharedSpeed bool // enabled by the controller only for a declared preference
 }
 
 // ToolUsageObserver consumes named tool details, not native event envelopes.

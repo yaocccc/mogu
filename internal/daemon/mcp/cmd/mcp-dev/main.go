@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,54 +61,89 @@ func run(ctx context.Context) error {
 func terminal(lines <-chan string, out io.Writer) askquestion.Host {
 	var id uint64
 	return func(ctx context.Context, _ string, qs []askquestion.Question) (askquestion.Response, error) {
+		next := func() string {
+			id++
+			return strconv.FormatUint(id, 10) + ":"
+		}
 		var r askquestion.Response
 		for _, q := range qs {
-			id++
-			prefix := strconv.FormatUint(id, 10) + ":"
-			fmt.Fprintf(out, "\n%q\n", q.Text)
+			fmt.Fprintln(out)
+			if q.Label != "" {
+				fmt.Fprintf(out, "[%q] ", q.Label)
+			}
+			fmt.Fprintf(out, "%q\n", q.Text)
 			for i, option := range q.Options {
 				fmt.Fprintf(out, "%d. %q\n", i+1, option)
 			}
-			answer, err := reply(ctx, lines, out, prefix, q.Options)
+			answer, err := reply(ctx, lines, out, next(), q)
 			if err != nil {
 				fmt.Fprintln(out, "Withdrawn.")
 				return askquestion.Response{}, err
 			}
-			if answer == "" {
+			if len(answer) == 0 {
 				return askquestion.Response{Cancelled: true}, nil
 			}
 			r.Answers = append(r.Answers, answer)
+		}
+		fmt.Fprintln(out, "Review answers:")
+		for i, answer := range r.Answers {
+			fmt.Fprintf(out, "%q: %q\n", qs[i].Text, answer)
+		}
+		prefix := next()
+		fmt.Fprintf(out, "Confirm with %s/send, or %s/cancel.\n", prefix, prefix)
+		answer, err := reply(ctx, lines, out, prefix, askquestion.Question{})
+		if err != nil {
+			return askquestion.Response{}, err
+		}
+		if len(answer) != 1 || answer[0] != "/send" {
+			return askquestion.Response{Cancelled: true}, nil
 		}
 		return r, nil
 	}
 }
 
-func reply(ctx context.Context, lines <-chan string, out io.Writer, prefix string, options []string) (string, error) {
+func reply(ctx context.Context, lines <-chan string, out io.Writer, prefix string, q askquestion.Question) ([]string, error) {
+	if q.MultiSelect {
+		fmt.Fprintln(out, "Separate multiple option numbers with commas.")
+	}
 	for {
 		fmt.Fprintf(out, "Reply %s<number or text>, %s=literal or %s/cancel\n", prefix, prefix, prefix)
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		case line, ok := <-lines:
 			if err := ctx.Err(); err != nil {
-				return "", err
+				return nil, err
 			}
 			if !ok {
-				return "", io.EOF
+				return nil, io.EOF
 			}
 			value, current := strings.CutPrefix(line, prefix)
 			if !current {
 				continue
 			}
 			if value == "/cancel" {
-				return "", nil
+				return nil, nil
 			}
-			if n, err := strconv.Atoi(value); err == nil && n > 0 && n <= len(options) {
-				return options[n-1], nil
+			if q.MultiSelect || !strings.Contains(value, ",") {
+				var selected []string
+				for part := range strings.SplitSeq(value, ",") {
+					n, err := strconv.Atoi(strings.TrimSpace(part))
+					if err != nil || n < 1 || n > len(q.Options) {
+						selected = nil
+						break
+					}
+					if !slices.Contains(selected, q.Options[n-1]) {
+						selected = append(selected, q.Options[n-1])
+					}
+				}
+				if len(selected) > 0 {
+					return selected, nil
+				}
 			}
 			value = strings.TrimPrefix(value, "=")
 			if strings.TrimSpace(value) != "" {
-				return value, nil
+				return []string{value}, nil
 			}
 		}
 	}

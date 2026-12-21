@@ -78,6 +78,31 @@ func TestToolContract(t *testing.T) {
 	checkString("options[]", fields["options"].(object)["items"].(object), "1024 UTF-8 bytes", "control characters", "tab", "CR", "LF", "bidi")
 }
 
+func TestMultiSelectResult(t *testing.T) {
+	cs := client(t, "active", Tool(func(string) Host {
+		return func(_ context.Context, _ string, qs []Question) (Response, error) {
+			return Response{Answers: [][]string{{"one"}, {"a, b", "c\x00"}, {"text", "another"}}}, nil
+		}
+	}))
+	r, err := cs.CallTool(t.Context(), &sdk.CallToolParams{Name: "ask_question", Arguments: json.RawMessage(
+		`{"questions":[{"question":"One?"},{"question":"More?","label":"Interests","options":["a, b","c"],"multiSelect":true},{"question":"Anything?","multiSelect":true}]}`)})
+	want := map[string]any{"cancelled": false, "answers": []any{"one", []any{"a, b", "c"}, []any{"text", "another"}}}
+	if err != nil || r.IsError || !reflect.DeepEqual(r.StructuredContent, want) {
+		t.Fatalf("ordered single and multi answers: %+v, %v", r, err)
+	}
+	if got := r.Content[0].(*sdk.TextContent).Text; !strings.Contains(got, `["a, b","c"]`) {
+		t.Fatalf("ambiguous text result: %q", got)
+	}
+}
+
+func singles(values []string) [][]string {
+	answers := make([][]string, len(values))
+	for i, value := range values {
+		answers[i] = []string{value}
+	}
+	return answers
+}
+
 func TestQuestionnaire(t *testing.T) {
 	const text = "👩‍💻 می\u200cروم soft\u00adhyphen"
 	questions := []Question{{Text: text + "\nColor?", Options: []string{text, "Red"}}, {Text: "Why?"}}
@@ -91,7 +116,7 @@ func TestQuestionnaire(t *testing.T) {
 			if id != session || !reflect.DeepEqual(qs, questions) {
 				t.Errorf("unexpected host request: %s %v", id, qs)
 			}
-			return Response{Answers: answers}, nil
+			return Response{Answers: singles(answers)}, nil
 		}
 	})
 	ctx := t.Context()
@@ -118,7 +143,7 @@ func TestFormLimits(t *testing.T) {
 			if len(qs) != 16 || len(qs[0].Options) != 16 {
 				t.Errorf("invalid form reached host: %d questions", len(qs))
 			}
-			return Response{Cancelled: true, Answers: []string{"private"}}, nil
+			return Response{Cancelled: true, Answers: [][]string{{"private"}}}, nil
 		}
 	}))
 	call := func(args any) *sdk.CallToolResult {
@@ -191,7 +216,7 @@ func TestAnswerLimits(t *testing.T) {
 		{1, []string{"private"}, errors.New("private detail"), []string{"answer"}},
 	} {
 		ask := handler(&sync.Map{}, func(context.Context, string, []Question) (Response, error) {
-			return Response{Answers: tc.answers}, tc.failure
+			return Response{Answers: singles(tc.answers)}, tc.failure
 		})
 		res, err := ask(t.Context(), mcp.Call{}, input{slices.Repeat([]Question{{Text: "Q"}}, tc.n)})
 		if err == nil || res.Structured != nil || res.Text != "" {
@@ -204,7 +229,7 @@ func TestAnswerLimits(t *testing.T) {
 	// Eight answers add 55 bytes of JSON framing. Both limits apply after cleaning.
 	answers := slices.Repeat([]string{full + "\x00"}, 8)
 	answers[7] = full[:8192-55]
-	if _, err := (Response{Answers: answers}).result(8); err != nil {
+	if _, err := (Response{Answers: singles(answers)}).result(make([]Question, 8)); err != nil {
 		t.Errorf("rejected cleaned answers at the byte limits: %v", err)
 	}
 }
@@ -284,7 +309,7 @@ func TestWaiting(t *testing.T) {
 				<-ctx.Done()
 				withdrawn = true
 			}
-			return Response{Answers: []string{"answer"}}, nil
+			return Response{Answers: [][]string{{"answer"}}}, nil
 		}
 		var pending sync.Map
 		a, b := handler(&pending, host), handler(&pending, host)

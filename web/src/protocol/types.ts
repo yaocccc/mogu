@@ -464,6 +464,26 @@ export interface SessionMeta extends SessionInfo {
   messageCount: number
 }
 
+export interface QuestionAnswer {
+  choices?: string[]
+  custom?: string[]
+}
+
+export interface Question {
+  question: string
+  label?: string
+  options?: string[]
+  multiSelect?: boolean
+  answer?: QuestionAnswer
+}
+
+export interface Questionnaire {
+  questions: Question[]
+  active: number
+  problem?: string
+  submit?: string
+}
+
 export interface Dialog {
   trustDirectory?: string
   bindingEpoch?: number
@@ -472,6 +492,7 @@ export interface Dialog {
   title?: string
   message?: string
   options?: string[]
+  questionnaire?: Questionnaire
   placeholder?: string
   prefill?: string
   timeoutMs?: number
@@ -912,6 +933,8 @@ export interface DialogResponse extends SessionHandle {
   bindingEpoch?: number
   dialog: string
   value?: string
+  answer?: QuestionAnswer
+  page?: number
   confirmed?: boolean
   cancelled?: boolean
 }

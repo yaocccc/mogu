@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,11 +136,23 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if a.Source != b.src || a.ID == "" {
 		return driver.ErrClosed
 	}
-	if err := b.check(ctx); err != nil {
-		return err
+	err := b.check(ctx)
+	if err == nil {
+		err = safeBindingError(b.verify(ctx))
 	}
-	if err := b.verify(ctx); err != nil {
-		return safeBindingError(err)
+	if strings.HasPrefix(a.ID, "mcp:") {
+		if b.questions == nil || errors.Is(err, driver.ErrClosed) {
+			return driver.ErrClosed
+		}
+		if errors.Is(err, driver.ErrHistory) || errors.Is(err, driver.ErrNotFound) {
+			// Identity drift permanently disqualifies this acquisition.
+			b.releaseMCP()
+			return driver.ErrClosed
+		}
+		return b.questionCommand(ctx, questionCommand{answer: &a, retry: err != nil})
+	}
+	if err != nil {
+		return err
 	}
 	s := &b.dialogs
 	s.Lock()

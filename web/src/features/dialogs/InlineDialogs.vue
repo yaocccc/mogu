@@ -5,6 +5,7 @@ import type { Dialog } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import ExtensionDialog from './ExtensionDialog.vue'
+import QuestionnaireDialog from './QuestionnaireDialog.vue'
 import { remember } from '@/lib/recent'
 import { answerDialog, answered, type Reply } from './answers'
 import { now } from './clock'
@@ -98,7 +99,8 @@ const entries = computed(() => dialogs.value.map(dialog => ({
 
 <template>
   <div v-if="dialogs.length" data-testid="inline-dialogs">
-    <ExtensionDialog
+    <component
+      :is="input.dialog.questionnaire ? QuestionnaireDialog : ExtensionDialog"
       v-for="input in entries" :key="input.draftKey" :ref="bind(input.draftKey)"
       v-bind="input" @answer="answer(input.dialog, $event)"
     />

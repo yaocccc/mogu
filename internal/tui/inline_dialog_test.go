@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestInlineDialogLeavesComposerUsable(t *testing.T) {
@@ -58,6 +59,108 @@ func TestInlineDialogShortcutHints(t *testing.T) {
 	var reply proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &reply)
 	require.That(t, reply.Cancelled, "the displayed cancel chord did not cancel")
+}
+
+func TestInlineQuestionnaire(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	questions := []view.Question{{Label: "Pets", Question: "Which pets?", Options: []string{"cat", "dog"}, MultiSelect: true, Answer: &view.QuestionAnswer{Choices: []string{"dog"}}}}
+	dialog := proto.Dialog{ID: "multi", Method: "select", Options: []string{"cat", "dog", "Other…"}, Questionnaire: &view.Questionnaire{Questions: questions}}
+	withDialogs(t, m, "a", dialog)
+	mustContain(t, m, "[Pets", "Which pets?", "[ ] cat", "[✓] dog")
+	press(t, m, key(' '))
+	mustContain(t, m, "[✓] cat", "[✓] dog")
+	withDialogs(t, m, "a", dialog)
+	_, g := m.renderPopup(tb.ask, 80, 30)
+	drain(t, m, m.popupClick(tb.ask, g, 2, g.optionY))
+	mustContain(t, m, "[ ] cat", "[✓] dog")
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(' '))
+	typeText(t, m, "owl")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "[✓] owl")
+	press(t, m, key(tea.KeyEnter))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Answer != nil && strings.Join(reply.Answer.Choices, "|") == "dog" && strings.Join(reply.Answer.Custom, "|") == "owl", reply)
+
+	review := proto.Dialog{ID: "review", Method: "select", Options: []string{"Edit", "Send"}, Questionnaire: &view.Questionnaire{Active: 1, Questions: questions, Submit: "Send"}}
+	withDialogs(t, m, "a", review)
+	mustContain(t, m, "Which pets?", "dog")
+	press(t, m, key(tea.KeyEnter))
+	reply = proto.DialogResponse{}
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Page != nil && *reply.Page == 0 && reply.Value == nil, "Enter must edit, not send", reply)
+	review.ID = "next"
+	withDialogs(t, m, "a", review)
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	reply = proto.DialogResponse{}
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Value != nil && *reply.Value == "Send", reply)
+}
+
+func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	const literal = `"a\u200d"`
+	questions := []view.Question{{Question: "Choose?", Options: []string{literal}, Label: strings.Repeat("long", 25)}, {Question: "Why?", Label: "Reason"}}
+	for i := range 10 {
+		questions = append(questions, view.Question{Question: "Another?", Label: strings.Repeat("long", i+7)})
+	}
+	withDialogs(t, m, "a", proto.Dialog{ID: "why", Method: "input", Questionnaire: &view.Questionnaire{Questions: questions, Active: 1}})
+	rows, _ := m.renderPopup(tb.ask, 57, 9)
+	card := ansi.Strip(strings.Join(rows, "\n"))
+	require.That(t, strings.Contains(card, "Why?") && strings.Contains(card, "[Reason]"), card)
+	press(t, m, key(tea.KeyEscape), key(tea.KeyLeft))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Page != nil && *reply.Page == 0 && !reply.Cancelled, "leaving input cancelled questionnaire", reply)
+	withDialogs(t, m, "a", proto.Dialog{ID: "choose", Method: "select", Questionnaire: &view.Questionnaire{Questions: questions}})
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	typeText(t, m, literal)
+	press(t, m, key(tea.KeyEnter))
+	reply = proto.DialogResponse{}
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Answer != nil && len(reply.Answer.Choices) == 0 && strings.Join(reply.Answer.Custom, "") == literal, "custom text was interpreted as an escaped choice", reply)
+}
+
+func TestQuestionnaireReadLongReview(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	q := view.Question{Question: "Notes?", Answer: &view.QuestionAnswer{Custom: []string{strings.Repeat("word ", 430) + "FINISH"}}}
+	withDialogs(t, m, "a", proto.Dialog{ID: "review", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{q}, Active: 1, Submit: "Send"}})
+	mustContain(t, m, "Notes?")
+	mustNotContain(t, m, "FINISH")
+	for range 52 {
+		press(t, m, key(tea.KeyDown, tea.ModShift))
+	}
+	mustContain(t, m, "FINISH")
+	_, g := m.renderPopup(tb.ask, 70, 8)
+	require.That(t, g.rows > 0, "short pane lost selection")
+	press(t, m, key(tea.KeyEnter))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Page != nil && *reply.Page == 0 && reply.Value == nil, "reading sent the review", reply)
+}
+
+func TestInlineDialogReviewScroll(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	withDialogs(t, m, "a", proto.Dialog{ID: "review", Method: "select", Title: "Review", Message: "First answer\n" + strings.Repeat("Another\n", 40) + "Last answer", Options: []string{"Edit", "Send"}})
+	mustContain(t, m, "First answer")
+	mustNotContain(t, m, "Last answer")
+	for range 42 {
+		press(t, m, key(tea.KeyDown, tea.ModShift))
+	}
+	mustContain(t, m, "Last answer")
+	for range 42 {
+		press(t, m, key(tea.KeyDown, tea.ModShift))
+	}
+	rows, _ := m.renderPopup(tb.ask, 55, 6)
+	require.That(t, strings.Contains(ansi.Strip(strings.Join(rows, "")), "Last answer"), "short pane hid the review", rows)
+	press(t, m, key(tea.KeyEnter))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Value != nil && *reply.Value == "Edit", "reading changed the selected action", reply)
 }
 
 func TestInlineDialogWrappedOptions(t *testing.T) {

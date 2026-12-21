@@ -557,16 +557,17 @@ type Dialog struct {
 	// TrustDirectory is the exact daemon-side session cwd offered for persistent trust.
 	TrustDirectory string `json:"trustDirectory,omitempty"`
 
-	BindingEpoch uint64   `json:"bindingEpoch,omitempty"`
-	ID           string   `json:"id"`
-	Method       string   `json:"method"` // select | confirm | input | editor
-	Title        string   `json:"title,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	Options      []string `json:"options,omitempty"` // Required choices for select, optional suggestions for input.
-	Placeholder  string   `json:"placeholder,omitempty"`
-	Prefill      string   `json:"prefill,omitempty"`
-	TimeoutMS    int      `json:"timeoutMs,omitempty"`
-	Created      int64    `json:"created"` // Unix milliseconds
+	BindingEpoch  uint64              `json:"bindingEpoch,omitempty"`
+	ID            string              `json:"id"`
+	Method        string              `json:"method"` // select | confirm | input | editor
+	Title         string              `json:"title,omitempty"`
+	Message       string              `json:"message,omitempty"`
+	Options       []string            `json:"options,omitempty"`       // Required choices for select, optional suggestions for input.
+	Questionnaire *view.Questionnaire `json:"questionnaire,omitempty"` // optional pages for a non-approval form
+	Placeholder   string              `json:"placeholder,omitempty"`
+	Prefill       string              `json:"prefill,omitempty"`
+	TimeoutMS     int                 `json:"timeoutMs,omitempty"`
+	Created       int64               `json:"created"` // Unix milliseconds
 	// Raw contains public native fields for enhanced client views.
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
@@ -1082,18 +1083,20 @@ type CommandsResult struct {
 	Commands []Command `json:"commands"`
 }
 
-// DialogResponse answers a pending Dialog. Exactly one of Value, Confirmed or
-// Cancelled is meaningful, by dialog method: select/input/editor use Value,
-// confirm uses Confirmed, any dialog may be Cancelled.
+// DialogResponse answers a pending Dialog with exactly one payload:
+// select/input/editor use Value, confirm uses Confirmed. Questionnaire forms
+// also accept Answer or Page. Cancelled discards the whole form.
 type DialogResponse struct {
 	// TrustDirectory accepts the offered directory, never a client-provided path.
-	TrustDirectory bool    `json:"trustDirectory,omitempty"`
-	BindingEpoch   *uint64 `json:"bindingEpoch,omitempty"`
-	Session        string  `json:"session"`
-	Dialog         string  `json:"dialog"` // opaque occurrence ID from this subscription, never a native RPC ID
-	Value          *string `json:"value,omitempty"`
-	Confirmed      *bool   `json:"confirmed,omitempty"`
-	Cancelled      bool    `json:"cancelled,omitempty"`
+	TrustDirectory bool                 `json:"trustDirectory,omitempty"`
+	BindingEpoch   *uint64              `json:"bindingEpoch,omitempty"`
+	Session        string               `json:"session"`
+	Dialog         string               `json:"dialog"` // opaque occurrence ID from this subscription, never a native RPC ID
+	Value          *string              `json:"value,omitempty"`
+	Answer         *view.QuestionAnswer `json:"answer,omitempty"` // save the active question, never final submission
+	Page           *int                 `json:"page,omitempty"`   // navigate to a zero-based question or the review page
+	Confirmed      *bool                `json:"confirmed,omitempty"`
+	Cancelled      bool                 `json:"cancelled,omitempty"`
 }
 
 type Notify struct {

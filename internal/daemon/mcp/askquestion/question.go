@@ -17,22 +17,24 @@ import (
 
 // Question accepts free text even when options are suggested.
 type Question struct {
-	Text    string   `json:"question"`
-	Options []string `json:"options,omitempty"`
+	Text        string   `json:"question"`
+	Label       string   `json:"label,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	MultiSelect bool     `json:"multiSelect,omitempty"`
 }
 
 type input struct {
 	Questions []Question `json:"questions"`
 }
 
-// Response contains one answer per question, in order. Set Cancelled instead
-// for an explicit user refusal; no partial answers will be returned.
+// Response contains one list per question, in order. Single-answer questions
+// require exactly one value. Cancelled discards the entire batch.
 type Response struct {
-	Cancelled bool     `json:"cancelled"`
-	Answers   []string `json:"answers,omitempty"`
+	Cancelled bool
+	Answers   [][]string
 }
 
-// Host presents the questions and waits for a response. On ctx.Done it must
+// Host presents the questions and waits for final confirmation. On ctx.Done it must
 // withdraw the prompt and return promptly. The tool imposes no answer deadline.
 type Host func(ctx context.Context, session string, questions []Question) (Response, error)
 
@@ -47,6 +49,8 @@ const schema = `{
       "type":"object", "additionalProperties":false, "required":["question"],
       "properties":{
         "question":{"type":"string", "description":"Nonblank prompt, up to 4096 UTF-8 bytes. May span multiple lines. No bidi embeddings, overrides or isolates."},
+        "label":{"type":"string", "description":"Optional short tab name, up to 128 UTF-8 bytes on one line."},
+        "multiSelect":{"type":"boolean", "description":"Allow multiple suggestions and/or multiple free-text answers (up to 64 selections total). Returns a nonempty array of strings instead of a single string."},
         "options":{
           "type":"array", "minItems":1, "maxItems":16,
           "description":"Optional suggestions, not a restriction on free text.",
@@ -60,7 +64,8 @@ const schema = `{
 // Tool binds a Host once per session. Return nil from bind to hide the tool.
 func Tool(bind func(string) Host) mcp.Tool {
 	const description = "For a user decision or clarification, use this tool instead of asking in your reply. " +
-		"It blocks until the user answers or declines. Options are suggestions; free text is always allowed. Answers follow question order. " +
+		"It blocks until the user confirms all answers or declines. Options are suggestions; free text is always allowed. " +
+		"Answers follow question order: a string per question, or an array of strings for multiSelect. " +
 		batching + " Limits in UTF-8 bytes: 4096 per question, 1024 per option, 8192 per cleaned answer; " +
 		"16384 for the full input and 65536 for the full cleaned response. Both totals use normalized compact JSON, " +
 		"counting keys, punctuation and all escapes, including HTML escapes."
@@ -83,6 +88,11 @@ func handler(pending *sync.Map, host Host) mcp.Handler[input] {
 		for i, q := range in.Questions {
 			if err := validateText(fmt.Sprintf("questions[%d].question", i), q.Text, 4096, true); err != nil {
 				return mcp.Result{}, err
+			}
+			if q.Label != "" {
+				if err := validateText(fmt.Sprintf("questions[%d].label", i), q.Label, 128, false); err != nil {
+					return mcp.Result{}, err
+				}
 			}
 			for j, opt := range q.Options {
 				if err := validateText(fmt.Sprintf("questions[%d].options[%d]", i, j), opt, 1024, false); err != nil {
@@ -111,7 +121,7 @@ func handler(pending *sync.Map, host Host) mcp.Handler[input] {
 		if err != nil {
 			return mcp.Result{}, errors.New("could not collect answers")
 		}
-		return r.result(len(in.Questions))
+		return r.result(in.Questions)
 	}
 }
 
@@ -155,7 +165,8 @@ func validateText(field, s string, limit int, multiline bool) error {
 	return nil
 }
 
-func cleanAnswer(s string) string {
+// CleanAnswer removes characters that cannot be returned as answer text.
+func CleanAnswer(s string) string {
 	return strings.Map(func(r rune) rune {
 		if disallowed(r, true) {
 			return -1
@@ -164,28 +175,49 @@ func cleanAnswer(s string) string {
 	}, strings.ToValidUTF8(s, ""))
 }
 
-func (r Response) result(count int) (mcp.Result, error) {
+// Validate lets a host offer corrections instead of accepting a batch that
+// cannot be returned to the caller.
+func (r Response) Validate(qs []Question) error {
+	_, err := r.result(qs)
+	return err
+}
+
+func (r Response) result(qs []Question) (mcp.Result, error) {
 	if r.Cancelled {
-		return mcp.Result{Text: "User declined to answer.", Structured: Response{Cancelled: true}}, nil
+		return mcp.Result{Text: "User declined to answer.", Structured: map[string]any{"cancelled": true}}, nil
 	}
+	count := len(qs)
 	if len(r.Answers) != count {
 		return mcp.Result{}, fmt.Errorf("answer count: expected %d, received %d", count, len(r.Answers))
 	}
-	answers := make([]string, count)
+	answers := make([]any, count)
 	lines := make([]string, count)
-	for i, a := range r.Answers {
-		answers[i] = cleanAnswer(a)
-		if err := checkField(fmt.Sprintf("answers[%d]", i), answers[i], 8192); err != nil {
-			return mcp.Result{}, err
+	for i, values := range r.Answers {
+		if len(values) == 0 || len(values) > 1 && !qs[i].MultiSelect || len(values) > 64 {
+			return mcp.Result{}, fmt.Errorf("answers[%d]: invalid number of selections", i)
 		}
-		lines[i] = fmt.Sprintf("%d. %s", i+1, answers[i])
+		clean := make([]string, len(values))
+		for j, value := range values {
+			clean[j] = CleanAnswer(value)
+			if err := checkField(fmt.Sprintf("answers[%d]", i), clean[j], 8192); err != nil {
+				return mcp.Result{}, err
+			}
+		}
+		answers[i] = clean[0]
+		label := clean[0]
+		if qs[i].MultiSelect {
+			answers[i] = clean
+			data, _ := json.Marshal(clean)
+			label = string(data)
+		}
+		lines[i] = fmt.Sprintf("%d. %s", i+1, label)
 	}
-	r.Answers = answers
-	data, _ := json.Marshal(r)
+	out := map[string]any{"cancelled": false, "answers": answers}
+	data, _ := json.Marshal(out)
 	if err := checkBytes("answers (response JSON)", len(data), 64<<10); err != nil {
 		return mcp.Result{}, err
 	}
-	return mcp.Result{Text: strings.Join(lines, "\n"), Structured: r}, nil
+	return mcp.Result{Text: strings.Join(lines, "\n"), Structured: out}, nil
 }
 
 // Progress is optional. A reporting failure stops updates, not the question.

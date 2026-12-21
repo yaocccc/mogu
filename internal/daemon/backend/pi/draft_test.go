@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -41,6 +42,24 @@ func TestPiDraftRecordLeaseBeforeLaunch(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, b.Close())
 	}
+}
+
+func TestPiMCPLaunchFailure(t *testing.T) {
+	f := setup(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	f.d.cfg.Bin = filepath.Join(f.root, "missing-executable")
+	var revoked bool
+	b, err := f.d.Open(t.Context(), driver.OpenRequest{
+		CWD: f.cwd, Resume: &f.k, Epoch: 1,
+		IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+			return "http://127.0.0.1:1/mcp", "test-token", func() { revoked = true }, nil
+		},
+	})
+	require.That(t, b == nil && err != nil && revoked, "launch failure did not revoke the writer grant")
+	files, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	require.That(t, len(files) == 0, "launch failure left credentials behind")
 }
 
 func TestPiDraftZeroWriter(t *testing.T) {

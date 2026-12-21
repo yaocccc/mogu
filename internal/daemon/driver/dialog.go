@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Dialog describes a single actionable request. ID is an adapter-owned,
@@ -23,6 +27,7 @@ type Dialog struct {
 	Form                       bool   // native input form; no approval privilege, title optional
 	Internal                   bool   // internal UI; do not send plugin notifications
 	Options                    []string
+	Questionnaire              *view.Questionnaire // immutable, only for input/select forms
 	Placeholder, Prefill       string
 	TimeoutMS                  int // optional remaining time; adapter enforces the real deadline
 
@@ -32,12 +37,45 @@ type Dialog struct {
 	Display json.RawMessage
 }
 
+// ValidQuestionReply checks one page transition or answer, never an approval.
+func ValidQuestionReply(form *view.Questionnaire, page *int, a *view.QuestionAnswer) bool {
+	if form == nil {
+		return false
+	}
+	if page != nil {
+		return a == nil && *page >= 0 && *page <= len(form.Questions)
+	}
+	if a == nil || form.Active < 0 || form.Active >= len(form.Questions) {
+		return false
+	}
+	q := form.Questions[form.Active]
+	count := len(a.Choices) + len(a.Custom)
+	if count == 0 || count > 64 || !q.MultiSelect && count != 1 {
+		return false
+	}
+	for i, choice := range a.Choices {
+		if !slices.Contains(q.Options, choice) || slices.Contains(a.Choices[:i], choice) {
+			return false
+		}
+	}
+	size := 0
+	for i, value := range a.Custom {
+		size += len(value)
+		if size > 64<<10 || strings.TrimSpace(value) == "" || slices.Contains(a.Custom[:i], value) || slices.Contains(a.Choices, value) {
+			return false
+		}
+	}
+	return true
+}
+
 // Answer names exactly the request originally shown. Exactly one payload
 // is present, including an explicit false confirmation or cancellation.
 type Answer struct {
 	Source             Source
 	ID, TurnID, ItemID string
 	Value              *string
+	Answer             *view.QuestionAnswer
+	Page               *int
 	Confirmed          *bool
 	Cancelled          bool
 	ApproveOnce        bool // only for CanApproveOnce; the actor owns any continuing trust

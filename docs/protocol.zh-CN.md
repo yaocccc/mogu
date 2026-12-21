@@ -380,6 +380,10 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 `select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
+`select` 或 `input` 表单可带 `questionnaire` 快照。按 `questions` 展示分题标签和已保存答案。`active` 从 0 开始，等于题数 `questions.length` 时表示核对页。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项，不能重复或留空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
+
+核对页应展示全部答案并允许逐题修改。未答完或校验不通过时没有 `submit`，如有 `problem` 应显示提示。即使只有一题，也要等用户显式确认后才把当前核对页的 `submit` 字符串作为 `value` 发送，不要默认选中。取消会丢弃整组答案。也可按普通对话框的 `method` 用 `value` 逐题回答。
+
 原生后端请求须先订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。如果 Pi 在写者启动期间就已结束该轮，对应请求在启动事件回放时也不能答复，即使后续轮次复用了原生 ID。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
 
 Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超时仍可发送拒绝。若送达结果不明，不得重复批准。

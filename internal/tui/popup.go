@@ -40,7 +40,9 @@ type option struct {
 type popup struct {
 	kind, tag           string
 	title               string
+	quest               *questionnaire
 	message             string
+	messageTop          int  // scroll long inline questions independently of the options
 	messageEnd          bool // the last render included the end of the message
 	options             []option
 	edit                input.Editor
@@ -133,6 +135,9 @@ func (p *popup) moveTo(m *Model, i int) {
 	if n == 0 {
 		p.selected = 0
 		return
+	}
+	if p.quest.reviewing() && p.selected != i {
+		p.messageTop = 0
 	}
 	p.selected = min(max(0, i), n-1)
 	if p.move != nil {
@@ -236,7 +241,18 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	n := len(p.visible())
 	switch {
 	case match("tui.select.cancel"):
+		if p.quest != nil && p.quest.input {
+			p.quest.input = false
+			p.edit.SetValue("")
+			p.quest.refresh(m, p)
+			return nil
+		}
 		return m.closePopup(p)
+	case p.dialog != "" && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
+		p.messageTop = max(0, p.messageTop+render.Variant(ch == "shift+up", -1, 1))
+		return nil
+	case p.quest != nil:
+		return m.questKey(p, k)
 	case p.kind == kindConfirm && (ch == "y" || ch == "n"):
 		m.pop(p)
 		return p.choose(m, option{value: map[string]string{"y": "yes", "n": "no"}[ch]})
@@ -350,7 +366,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		p.selected = max(0, len(vis)-1)
 	}
 	p.messageEnd = false
-	if w < 12 || avail < 7 {
+	if w < 12 || avail < 7 || (m.cur.ask == p && avail == 7 && p.hasEdit && p.message != "") {
 		return m.compactPopup(p, w, avail, vis)
 	}
 	inline := m.cur.ask == p
@@ -364,6 +380,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.tag == "resume" {
 		filters = m.resumeTabs(p, inner)
 		head[0] = "" // tabs are painted after placement to account for pointer position
+	} else if inline && p.quest != nil {
+		head = append(head, paint(p.quest.tabs(inner), th.Accent))
 	}
 	var msg []string
 	if p.tag == "help" {
@@ -409,14 +427,25 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		if listed {
 			reserve = 1
 			for _, idx := range vis {
-				wrapped = append(wrapped, wrapText(p.options[idx].displayLabel(), inner-2))
+				label := p.options[idx].displayLabel()
+				if p.quest.reviewing() {
+					label = p.options[idx].label // preserve answer and paragraph boundaries
+				}
+				wrapped = append(wrapped, wrapText(label, inner-2))
 			}
 			if len(wrapped) > 0 {
+				// A long review row must remain readable all the way to the
+				// end. Move its text into the scrollable message, keeping the
+				// same edit target and never moving the selection to Submit.
+				if p.quest.reviewing() && p.selected < len(p.quest.Questions) && len(wrapped[p.selected]) > maxH-fixed {
+					msg = append(msg, wrapped[p.selected]...)
+					wrapped[p.selected] = []string{m.tr("Edit answer", "修改答案")}
+				}
 				reserve = len(wrapped[p.selected])
 			}
 		}
 		// Preserve the selected option when the combined text exceeds the viewport.
-		keep := max(1, len(head)+maxH-fixed-reserve)
+		keep := max(1, len(head)+maxH-fixed-reserve-render.Variant(len(msg) > 0, 1, 0))
 		if keep < len(head) {
 			fixed -= len(head) - keep
 			head = head[:keep]
@@ -428,11 +457,16 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		msgBudget = min(msgBudget, max(1, maxH/3))
 	}
 	p.messageEnd = len(msg) <= msgBudget
+	if p.messageEnd {
+		p.messageTop = 0
+	}
 	if len(msg) > msgBudget {
 		if p.kind == kindText {
 			p.top = min(p.top, len(msg)-msgBudget)
 			p.messageEnd = msgBudget > 0 && p.top+msgBudget == len(msg)
 			msg = msg[p.top : p.top+msgBudget]
+		} else if inline && msgBudget > 0 {
+			msg = p.visibleMessage(msg, msgBudget)
 		} else if msgBudget > 0 {
 			msg = append(msg[:msgBudget-1], "…")
 		} else {
@@ -581,6 +615,14 @@ func optionWindow(lines [][]string, selected, top, budget int) (first, count int
 	return first, end - first
 }
 
+// Reading a long question must not change the selected answer.
+func (p *popup) visibleMessage(msg []string, budget int) []string {
+	n := min(len(msg), budget)
+	p.messageTop = min(p.messageTop, len(msg)-n)
+	p.messageEnd = p.messageTop+n == len(msg)
+	return msg[p.messageTop : p.messageTop+n]
+}
+
 // compactPopup omits the frame in tiny panes and shows the filter or
 // input, then the selected option (or the title).
 func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popupGeom) {
@@ -597,6 +639,15 @@ func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popup
 		g.editable, g.editRows, g.editW = true, 1, w
 		rows = append(rows, fit(strings.Split(p.edit.View(), "\n")[0], w))
 	}
+	reviewRow := p.quest.reviewing() && p.selected < len(p.quest.Questions)
+	if inline && p.message != "" && h-len(rows) >= 2 {
+		budget := max(1, h-len(rows)-2) // reserve the selected action and help
+		msg := p.message
+		if reviewRow {
+			msg = p.options[p.selected].label
+		}
+		rows = append(rows, p.visibleMessage(wrapText(msg, w), budget)...)
+	}
 	text := m.askTitle(p)
 	if p.selected < len(vis) && p.kind != kindInput && p.kind != kindEditor && p.kind != kindText {
 		text = "› " + line(p.options[vis[p.selected]].label)
@@ -604,6 +655,9 @@ func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popup
 	}
 	if inline && g.rows == 1 && w > 2 && len(rows) < h {
 		parts := wrapText(p.options[vis[p.selected]].displayLabel(), w-2)
+		if reviewRow {
+			parts = []string{m.tr("Edit answer", "修改答案")}
+		}
 		n := min(len(parts), max(1, h-len(rows)-1))
 		for j, s := range parts[:n] {
 			mark := render.Variant(j == 0, "› ", "  ")
