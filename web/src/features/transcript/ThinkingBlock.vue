@@ -10,9 +10,10 @@ import { isExpanded, setExpanded } from './folds'
  * Model thinking, folded by default. While it streams, the folded row shows
  * its latest line. Shown as plain text.
  */
-const props = defineProps<{ part: ThinkingPart }>()
-const open = computed(() => isExpanded(props.part.key, false))
-const streaming = computed(() => !!props.part.item.running)
+const props = defineProps<{ part: ThinkingPart; scope: string }>()
+const key = computed(() => props.scope + props.part.key)
+const open = computed(() => isExpanded(key.value, false))
+const streaming = computed(() => props.part.running)
 const latest = computed(() => {
   const text = props.part.text.trimEnd()
   return truncate(oneLine(text.slice(text.lastIndexOf('\n') + 1)), 140)
@@ -25,7 +26,7 @@ const latest = computed(() => {
       class="flex max-w-full items-center gap-1.5 rounded-control py-0.5 pr-1 text-meta text-dim hover:text-muted"
       :aria-expanded="open"
       data-testid="thinking-toggle"
-      @click="setExpanded(part.key, !open)"
+      @click="setExpanded(key, !open)"
     >
       <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0" />
       <Icon name="brain" :size="13" class="shrink-0" />

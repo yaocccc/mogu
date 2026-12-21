@@ -59,6 +59,7 @@ type Block struct {
 	InspectorParent, InspectorTask, InspectorTarget string
 	MessageIndex                                    int
 	Start, End                                      int
+	ProseOffset                                     int // assistant text relative to Start, after any inline thinking
 	Foldable, Expanded                              bool
 	InspectHeader                                   bool // No separate source row for the root inspector button.
 }
@@ -380,6 +381,10 @@ func frameContent(body []string, title string, width int, kind string, right boo
 		}
 		return minimalFrame(body, title, width, kind, right, available, theme)
 	}
+	return framedContent(body, rowMetrics{}, title, width, kind, right, available, themes...)
+}
+
+func framedContent(body []string, measured rowMetrics, title string, width int, kind string, right bool, available int, themes ...config.Theme) ([]string, []ContentSpan) {
 	width = max(4, width)
 	title = fit(oneLine(title), width-6)
 	out := make([]string, 1, len(body)+2)
@@ -388,12 +393,20 @@ func frameContent(body []string, title string, width int, kind string, right boo
 	if right {
 		left += max(0, available-width)
 	}
-	for _, row := range body {
-		// body already wrapped; preserve all rows rather than truncating content.
+	add := func(row string, s ContentSpan, cells int) {
+		s.Start += left
+		s.End += left
+		spans = append(spans, s)
+		out = append(out, " "+row+strings.Repeat(" ", max(1, width-3-cells)))
+	}
+	for i, row := range body {
+		if measured.cells != nil && measured.cells[i] <= width-4 && !strings.ContainsRune(row, '\n') {
+			add(row, measured.spans[i], measured.cells[i])
+			continue
+		}
+		// Preserve all rows even in very narrow frames.
 		for _, part := range frameParts(row, width-4) {
-			spans = append(spans, contentSpan(part, left))
-			inside := " " + part + strings.Repeat(" ", max(1, width-3-ansi.StringWidth(part)))
-			out = append(out, inside)
+			add(part, contentSpan(part, 0), ansi.StringWidth(part))
 		}
 	}
 	out = frames.Outline(kind, append(out, ""), width, true, title, themes...)
@@ -493,7 +506,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, md markdown
 	doc, _ := assemble(items, opts.MessageCount, nil, func(chunk []view.Item, _ cachedSection) cachedSection {
 		return cachedSection{doc: renderSection(chunk, theme, opts, func(source string, width int, theme config.Theme, keep bool) markdownBody {
 			return md(source, width, theme, keep).withTargets(source, !keep)
-		})}
+		}, nil)}
 	})
 	return doc
 }
@@ -518,7 +531,7 @@ func (doc *Document) messageBlock(it view.Item, start, end int, page DisplayPage
 
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
-func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc) Document {
+func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc, cache *turnCache) Document {
 	it := items[0]
 	width := messageArea(opts.Width, theme)
 	margin := messageMargin(opts.Width, theme)
@@ -531,7 +544,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case assistantRole(it.Role):
 		owner = "assistant"
 		margin += assistantInset(width, theme)
-		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels)
+		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels, cache)
 	case it.Role == MarkdownRole:
 		rendered := md(it.Text, width, theme, true)
 		rows = rendered.rows
@@ -628,150 +641,6 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	}
 	doc.DocumentRows = RowsWithSpans(rows, spans)
 	return doc
-}
-
-func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]codeLabel) ([]string, []ContentSpan) {
-	inner := assistantInner(width, theme)
-	toolIndent := min(2, max(0, inner-1))
-	var body []string
-	var gutterRows []int
-	var gutterPrefixes []string
-	if toolGutter(theme) && inner-toolIndent >= 8 {
-		indent := strings.Repeat(" ", toolIndent)
-		gutterPrefixes = []string{indent + toolGutterMarker(theme, false), indent + toolGutterMarker(theme, true)}
-	}
-	// Both the framed and minimal assistant layouts add one title row.
-	framed := minimalStyle(theme) || width >= 8
-	top := Variant(framed, 1, 0)
-	cell := margin
-	if !minimalStyle(theme) && framed {
-		cell += 2
-	}
-	activityRow := -1
-	measured, bubbleWidth := 0, 0
-	afterTools := false
-	for i := 0; i < len(items); {
-		it := items[i]
-		i++
-		if IsTool(it.Role) {
-			start := i - 1
-			for i < len(items) && IsTool(items[i].Role) {
-				i++
-			}
-			run := items[start:i]
-			id := "tool-group:" + it.ID
-			activity := id == opts.activityGroup
-			expanded, set := opts.Expanded[id]
-			if !set {
-				expanded = activity || opts.ExpandTools
-			}
-			if len(body) > 0 && strings.TrimSpace(ansi.Strip(body[len(body)-1])) != "" {
-				body = append(body, "")
-			}
-			row := len(body) + top
-			body = append(body, toolGroupHeader(run, expanded, theme, inner, activity))
-			index := 0
-			if !expanded {
-				for _, child := range run {
-					index = max(index, child.MessageIndex)
-				}
-			}
-			doc.Blocks = append(doc.Blocks, Block{ID: id, Role: "toolGroup", MessageIndex: index, Start: row, End: row + 1, Foldable: true, Expanded: expanded})
-			if activity {
-				activityRow = row
-			}
-			afterTools = true
-			if !expanded {
-				continue
-			}
-			opts.liveSecond = &doc.LiveSecond
-			rows, blocks := toolRun(run, theme, opts, inner, activity)
-			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
-			for _, r := range rows {
-				if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(r, p) }) {
-					gutterRows = append(gutterRows, len(body))
-				}
-				body = append(body, r)
-			}
-			continue
-		}
-
-		// Wrap before framing so link and block offsets cannot move.
-		var rows []string
-		thinking := Variant(it.Role == "thinking", it.Text, it.Thinking)
-		if opts.ShowThinking && thinking != "" {
-			rows = appendWrapped(rows, "thinking", theme.Thinking, inner)
-			rows = appendWrapped(rows, Clean(thinking), theme.Thinking, inner)
-		}
-		var page DisplayPage
-		var offset int
-		if it.Role != "thinking" {
-			if len(rows) > 0 && it.Text != "" {
-				rows = append(rows, "")
-			}
-			var rendered markdownBody
-			rendered, page = opts.messageBody(it, inner, theme, md)
-			lines, links := rendered.rows, rendered.targets
-			offset = top + len(body) + len(rows) + Variant(afterTools, 1, 0)
-			*labels = rendered.appendLabels(*labels, offset)
-			doc.messageTargets = appendMessageTargets(doc.messageTargets, links, offset, cell)
-			if rendered.compactWidth != 0 {
-				// Measure only the uncached gap (tools, thinking and the
-				// preceding message's last row) before this prepared prefix.
-				gap := max(compactRows(body[measured:]), compactRows(rows))
-				bubbleWidth = max(bubbleWidth, gap+4, rendered.compactWidth)
-				measured = offset - top + len(lines) - 1
-			}
-			rows = append(rows, lines...)
-		}
-		if it.Error {
-			rows = appendWrapped(rows, tr(theme, "Response ended with an error", "回复因错误结束"), theme.Error, inner)
-		}
-		if len(rows) == 0 {
-			continue
-		}
-		if afterTools {
-			body = append(body, "")
-		}
-		afterTools = false
-		start := len(body) + top
-		body = append(body, rows...)
-		doc.messageBlock(it, start, len(body)+top, page, offset)
-	}
-	if activityRow >= 0 {
-		doc.ActivityRows = []int{activityRow}
-	}
-	if !framed || minimalStyle(theme) {
-		doc.decorateCode(body, *labels, top, cell, inner, cardBackground(theme), true, theme)
-	}
-	if !framed || len(body) == 0 {
-		return body, nil
-	}
-	stats := ""
-	for _, it := range slices.Backward(items) {
-		if stats = oneLine(opts.AssistantStats[it.ID]); stats != "" {
-			break
-		}
-	}
-	title := cmp.Or(oneLine(opts.AssistantTitle), tr(theme, "Assistant", "助手"))
-	var spans []ContentSpan
-	if minimalStyle(theme) {
-		body, spans = assistantMinimal(body, title, stats, inner, theme)
-	} else {
-		title = "󰧑 " + title
-		if stats != "" {
-			title += " · " + stats
-		}
-		bubbleWidth = min(width, max(bubbleWidth, ansi.StringWidth(title)+6, compactRows(body[measured:])+4))
-		for _, label := range *labels {
-			codeWidth := snugCodeWidth(body[label.row-top:label.end-top], ansi.StringWidth(copyButton(theme)))
-			bubbleWidth = max(bubbleWidth, min(width, codeWidth+4))
-		}
-		doc.decorateCode(body, *labels, top, cell, bubbleWidth-4, cardBackground(theme), true, theme)
-		body, spans = frameContent(body, title, bubbleWidth, "assistant", false, width, theme)
-	}
-	skipToolGutters(spans, gutterRows, toolIndent)
-	return body, spans
 }
 
 func appendWrapped(rows []string, text, color string, width int) []string {

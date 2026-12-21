@@ -39,6 +39,39 @@ function chunk(item: Item) {
 }
 
 describe('tools in a lazy window', () => {
+  it('keeps clipped summaries distinct when details restore an id and the pinned row ages out', async () => {
+    const stub = (): Item => ({ id: '', role: 'tool', toolName: 'bash', toolSummary: true, hasResult: true })
+    const items = [stub(), stub()]
+    const { group, call } = show(items)
+    try {
+      await group.setProps({ indexes: [41, 42] })
+      await group.get('[data-testid="tool-group-toggle"]').trigger('click')
+      const row = (index: number) => group.get(`[data-history-tool="@${index}"]`)
+      const details = (id: string) => chunk({ id, role: 'tool', toolName: 'bash', hasResult: true, text: 'result ' + id })
+      await row(42).get('[data-testid="tool-view"]').trigger('click')
+      const secondKey = ui.inspector[0].key
+      call.mockResolvedValueOnce(details('second'))
+      await row(42).get('[data-testid="tool-toggle"]').trigger('click')
+      await flush(12)
+      expect(call).toHaveBeenCalledExactlyOnceWith(Methods.SessionItemChunk, { session: 's', revision: 3, index: 42, offset: 0 })
+      expect(row(42).text()).toContain('result second')
+      expect(row(41).find('[data-testid="tool-body"]').exists()).toBe(false)
+      call.mockResolvedValueOnce(details('first'))
+      await row(41).get('[data-testid="tool-view"]').trigger('click')
+      const page = ui.inspector[0]
+      expect(page.key).not.toBe(secondKey)
+      const pane = mount(page.component, { props: page.props })
+      await flush(12)
+      expect(pane.text()).toContain('result first')
+      pane.unmount()
+      expect(row(42).text()).toContain('result second')
+      await group.setProps({ items: [...items, stub(), stub(), stub(), stub()], indexes: [41, 42, 43, 44, 45, 46] })
+      expect(group.find('[data-history-tool="@41"]').exists()).toBe(false)
+      expect(row(42).text()).toContain('result second')
+      expect(call).toHaveBeenCalledTimes(2)
+    } finally { group.unmount() }
+  })
+
   it('shows a folded hint and plain-text preview without prefetching, then shares an explicit read with the inspector', async () => {
     vi.useFakeTimers()
     const base = { id: 'bash', role: 'tool', toolName: 'bash', hasResult: true }

@@ -45,18 +45,6 @@ func gutterFrame(body []string, width int, theme config.Theme) ([]string, []Cont
 	return out, spans
 }
 
-// skipToolGutters keeps the decorative result guide out of copy selection.
-// Body row n is section row n+1: both assistant layouts add one heading row.
-func skipToolGutters(spans []ContentSpan, rows []int, indent int) {
-	for _, n := range rows {
-		if n+1 < len(spans) && spans[n+1].Content {
-			s := &spans[n+1]
-			s.Start += indent + 2 // "│ " and "└ " are two cells
-			s.End = max(s.End, s.Start)
-		}
-	}
-}
-
 // toolGutterMarker is the dim tree guide for a style1 tool result row: "│ "
 // on continuing rows and "└ " on the last displayed row.
 func toolGutterMarker(theme config.Theme, last bool) string {
@@ -240,15 +228,13 @@ func messageBubble(body []string, title string, available int, theme config.Them
 
 // assistantMinimal lays out a heading, full-width body and optional muted
 // metrics below. The heading and metrics are excluded from copy selection.
-func assistantMinimal(body []string, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
+func assistantMinimal(body []string, measured []ContentSpan, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
 	heading := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
 	rows := make([]string, 0, len(body)+2)
 	spans := make([]ContentSpan, 0, len(body)+2)
 	rows, spans = append(rows, heading), append(spans, ContentSpan{})
-	for _, row := range body {
-		rows = append(rows, row)
-		spans = append(spans, contentSpan(row, 0))
-	}
+	rows = append(rows, body...)
+	spans = append(spans, measured...)
 	if stats != "" {
 		for _, row := range wrap(stats, max(1, width)) {
 			rows, spans = append(rows, paint(row, theme.Muted)), append(spans, ContentSpan{})

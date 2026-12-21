@@ -1,0 +1,57 @@
+[
+  {
+    "name": "blank items do not split calls",
+    "thinking": true,
+    "items": [
+      {"id": "a", "role": "tool", "messageIndex": 4},
+      {"id": "blank", "role": "assistant", "text": "  "},
+      {"id": "empty", "role": "thinking", "text": "\n"},
+      {"id": "b", "role": "toolResult", "messageIndex": 8}
+    ],
+    "groups": [["a", "b"]]
+  },
+  {
+    "name": "visible thoughts and inline thoughts split calls",
+    "thinking": true,
+    "items": [
+      {"id": "a", "role": "tool"},
+      {"id": "t", "role": "thinking", "text": "plan"},
+      {"id": "b", "role": "toolResult"},
+      {"id": "s", "role": "assistant", "thinking": "check"},
+      {"id": "c", "role": "tool"}
+    ],
+    "groups": [["a"], ["b"], ["c"]]
+  },
+  {
+    "name": "hidden thoughts join calls, errors and visible text split them",
+    "thinking": false,
+    "items": [
+      {"id": "a", "role": "tool"},
+      {"id": "t", "role": "thinking", "text": "plan"},
+      {"id": "b", "role": "toolResult"},
+      {"id": "s", "role": "assistant", "thinking": "check"},
+      {"id": "c", "role": "tool"},
+      {"id": "err", "role": "thinking", "error": true},
+      {"id": "d", "role": "tool"},
+      {"id": "reply", "role": "assistant", "text": "done"},
+      {"id": "e", "role": "tool"}
+    ],
+    "groups": [["a", "b", "c"], ["d"], ["e"]]
+  },
+  {
+    "name": "prepend across hidden thinking keeps explicit choices and the reading header",
+    "thinking": false,
+    "items": [
+      {"id": "a", "role": "tool"},
+      {"id": "t", "role": "thinking", "text": "plan"},
+      {"id": "b", "role": "tool"},
+      {"id": "c", "role": "tool"},
+      {"id": "d", "role": "tool"},
+      {"id": "e", "role": "tool"},
+      {"id": "f", "role": "tool"},
+      {"id": "g", "role": "tool"}
+    ],
+    "groups": [["a", "b", "c", "d", "e", "f", "g"]],
+    "prepend": { "count": 2, "from": "b", "to": "a", "expanded": false, "earlier": true }
+  }
+]

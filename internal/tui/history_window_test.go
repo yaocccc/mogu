@@ -10,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -56,8 +55,7 @@ func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 	m := &Model{cur: tb, width: 80, height: 24}
 	m.lay.bodyHeight = 12
 	draw := func() {
-		tb.doc = render.Transcript(tb.items(), m.opts.Theme, render.Options{Width: 80})
-		tb.restoreHistoryAnchor(m.lay.bodyHeight)
+		m.transcript(tb, 80, m.lay.bodyHeight)
 	}
 	draw()
 	tb.offset = 25
