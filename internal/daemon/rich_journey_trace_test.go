@@ -94,6 +94,21 @@ func journeyUsers(s proto.Snapshot) []string {
 	return users
 }
 
+// Live rows already have ordinals. Wait for readback to replace the last
+// Pi user ID with the fake_rpc entry cursor before saving the hot snapshot.
+func journeyUserRecorded(items []view.Item, seeded bool) bool {
+	for _, it := range slices.Backward(items) {
+		if it.Role == "user" {
+			entry := it.MessageIndex - 1
+			if seeded {
+				entry++ // p5 is an entry but not an indexed message
+			}
+			return it.ID == fmt.Sprintf("e%d/0", entry)
+		}
+	}
+	return false
+}
+
 func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view.Item {
 	t.Helper()
 	want := slices.Clone(hot.Items)
@@ -197,6 +212,9 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					}
 					got := journeyUsers(last)
 					if len(got) != len(users) {
+						return false
+					}
+					if dest == "pi" && !journeyUserRecorded(last.Items, len(ids) == 1) {
 						return false
 					}
 					if len(ids) > 1 {

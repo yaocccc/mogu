@@ -92,7 +92,10 @@ func TestForkLiveAndCold(t *testing.T) {
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
 	i := a.forkSource("FORK_TURN_TWO", "FORK_TURN_THREE")
-	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool {
+		// Six seed entries and one prompt/reply precede the final user.
+		return !s.Meta.Busy && userIDs(s.Items)[2] == "e8/0"
+	})
 	source, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	before := starts(t, f.root)
