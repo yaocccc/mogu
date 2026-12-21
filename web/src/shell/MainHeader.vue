@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { activeTab, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
+import { projectName } from '@/stores/workspace'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
@@ -22,6 +23,7 @@ const title = computed(() => tab.value ? tabTitle(tab.value) : t('New session', 
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tabMeta(tab.value))
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || '')
+const project = computed(() => projectName(cwd.value))
 const where = computed(() => displayPath(cwd.value, daemon.info?.home))
 const opening = computed(() => tab.value?.phase === 'opening')
 const state = computed(() => opening.value ? t('Opening…', '正在打开…') : meta.value?.readOnly ? t('Read-only', '只读') : '')
@@ -91,6 +93,12 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
     <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1" :class="ui.sidebarSide === 'left' && 'md:-ml-2'" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
+        <span
+          v-if="narrow && project"
+          class="max-w-[40%] shrink-0 truncate text-meta text-muted"
+          :title="cwd"
+          data-testid="header-project"
+        ><bdi>{{ project }}</bdi></span>
         <span
           v-if="hostTag"
           class="min-w-0 max-w-[40%] shrink-[2] truncate rounded-control bg-line/30 px-1.5 text-caption text-muted"

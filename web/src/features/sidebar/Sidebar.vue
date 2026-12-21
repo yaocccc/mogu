@@ -8,7 +8,7 @@ import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo }
 import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
-import { browsing, pinned, workspace } from '@/stores/workspace'
+import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
@@ -119,10 +119,6 @@ function entryMenu(tab: Tab | undefined, row: HistoryRow | null, title: string):
   return target ? sessionMenu(target) : []
 }
 
-/** The saved project of a directory, else the directory's own name. */
-function projectName(cwd: string, projects = daemon.projects): string {
-  return oneLine(projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name) || oneLine(dirName(cwd))
-}
 function fold(id: 'recent' | 'active') {
   folded.value = { ...folded.value, [id]: !folded.value[id] }
 }
