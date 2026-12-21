@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +18,7 @@ import (
 type reviewIdleDriver struct {
 	*drivertest.Fake
 	entered, release chan struct{}
+	firstProbe       sync.Once
 	binding          driver.Binding
 }
 type reviewIdleBinding struct {
@@ -33,7 +35,7 @@ func (d *reviewIdleDriver) Open(ctx context.Context, r driver.OpenRequest) (driv
 	return &reviewIdleBinding{b, d}, nil
 }
 func (b *reviewIdleBinding) ConfirmIdle(ctx context.Context) (bool, error) {
-	close(b.d.entered)
+	b.d.firstProbe.Do(func() { close(b.d.entered) })
 	select {
 	case <-b.d.release:
 		return true, nil
@@ -102,6 +104,35 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 			require.That(t, <-result == (leaf == "current"), "wrong idle verdict for leaf", leaf)
 		})
 	}
+}
+
+func TestPanelUpdatesDuringSettlement(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	w := h.routes.writer
+	defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
+	h.watchRoute(w)
+	reviewGuardPost(t, h) // initial identity
+	h.beginRouteSettlement(w, "", true)
+	select {
+	case <-d.entered:
+	case <-time.After(time.Second):
+		t.Fatal("no settlement probe")
+	}
+	panel := func(p driver.PanelUpdate) {
+		require.NoError(t, d.Emit(d.binding, driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Panel: &p}}))
+		reviewGuardPost(t, h)
+	}
+	panel(driver.PanelUpdate{Kind: "status", Key: "clock", Text: "12:00"})
+	close(d.release)
+	reviewGuardPost(t, h)
+	require.That(t, h.routes.settle == nil, "status invalidated idle settlement")
+	h.s.cfg.IdleTimeout = time.Minute
+	deadline := h.nextAlarm()
+	panel(driver.PanelUpdate{Kind: "widget", Key: "info", Lines: []string{"done"}})
+	require.That(t, !deadline.IsZero() && h.idleDeadline.Equal(deadline), "widget reset idle timer")
+	require.That(t, h.statuses["clock"] == "12:00" && len(h.widgets) == 1)
+	h.stopLiveDisplay(true)
+	require.That(t, len(h.statuses) == 0 && len(h.widgets) == 0, "retained panels after exit")
 }
 
 func TestWriterIdleDeadline(t *testing.T) {

@@ -219,6 +219,25 @@ func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
 	return p.ConfirmIdle(ctx)
 }
 
+// ConfirmRelease is stronger than the foreground proof used for settlement
+// and admitting the next turn. Some writers own additional native work.
+func (s *Session) ConfirmRelease(ctx context.Context) (bool, error) {
+	p, err := capability[idleEvidence](s)
+	if err != nil {
+		return false, err
+	}
+	defer s.ops.Done()
+	if ok, err := p.ConfirmIdle(ctx); !ok || err != nil {
+		return false, err
+	}
+	if guard, ok := p.(interface {
+		BackgroundIdle(context.Context) (bool, error)
+	}); ok {
+		return guard.BackgroundIdle(ctx)
+	}
+	return true, nil
+}
+
 // ReadLiveHistory authenticates the selected leaf while this generation owns
 // its writer. Do not substitute a cold "latest" read if unsupported.
 func (s *Session) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {

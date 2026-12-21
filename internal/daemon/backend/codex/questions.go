@@ -263,7 +263,7 @@ func ask(method string, p params, files string) (question, error) {
 			return q, unsupported
 		}
 		x := p.Questions[0]
-		if x.IsOther || x.IsSecret || !valid(x.ID) || !visible(x.Header) || x.Question == "" || !visible(x.Question) || len(x.Options) > 16 {
+		if x.IsSecret || !valid(x.ID) || !visible(x.Header) || x.Question == "" || !visible(x.Question) || len(x.Options) > 16 {
 			return q, unsupported
 		}
 		q = question{method: "input", key: x.ID, title: x.Header, message: x.Question}
@@ -271,7 +271,9 @@ func ask(method string, p params, files string) (question, error) {
 			if !valid(opt.Label) || !visible(opt.Label) || !visible(opt.Description) || slices.Contains(q.options, opt.Label) {
 				return q, unsupported
 			}
-			q.method = "select"
+			if !x.IsOther {
+				q.method = "select"
+			}
 			q.options = append(q.options, opt.Label)
 			if opt.Description != "" {
 				q.message += "\n" + opt.Label + ": " + opt.Description

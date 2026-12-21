@@ -102,11 +102,15 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 			return m.footerModelsReady(r, t, v)
 		})
 	case proto.MethodSessionCommands:
-		return updateJSON(res, func(v proto.CommandsResult) {
+		return receiveJSON(res, func(v proto.CommandsResult) tea.Cmd {
 			if t != nil {
 				t.commands, t.commandsLoaded = v.Commands, true
 				m.refreshSlash(t)
+				if r.wake != nil {
+					return m.resumeCommand(t, r.wake)
+				}
 			}
+			return nil
 		})
 	case proto.MethodSessionsRename:
 		m.notice(m.tr("Renamed", "已重命名"))

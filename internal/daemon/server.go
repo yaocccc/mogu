@@ -49,6 +49,8 @@ type Config struct {
 	HandoffBytes     int      // explicit byte cap, zero selects the adaptive default
 	autoHandoff      bool
 	IdleTimeout      time.Duration
+	MaxIdleInstances int
+	MinIdleDuration  time.Duration
 	// ColdGrace is how long a handle without a backend instance and without
 	// subscribers survives (zero means DefaultColdGrace). It covers the gap
 	// between session.open and session.subscribe and a brief reconnect.
@@ -76,6 +78,7 @@ const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
 	queueMemory  atomic.Int64
+	idle         idleQueue
 	contexts     contextCache
 	routeCleanup map[*execution.Session]string
 	cfg          Config
@@ -126,8 +129,8 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Token == "" {
 		return nil, errors.New("daemon authentication token is required")
 	}
-	if cfg.IdleTimeout < 0 || cfg.ColdGrace < 0 {
-		return nil, errors.New("negative idle timeout or cold grace")
+	if cfg.IdleTimeout < 0 || cfg.MaxIdleInstances < 0 || cfg.MinIdleDuration < 0 || cfg.ColdGrace < 0 {
+		return nil, errors.New("negative idle limit, duration or cold grace")
 	}
 	if err := validatePlugins(cfg); err != nil {
 		return nil, err

@@ -211,7 +211,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 
 // loadCommands fetches once per advertised owner, never to discover support.
 func (m *Model) loadCommands(t *tab) tea.Cmd {
-	if t != m.cur || m.conn == nil || !t.actions().Commands || t.commandsLoaded || t.commandsLoading {
+	if t != m.cur || m.conn == nil || !t.actions().Commands || t.owner.wake != nil || t.commandsLoaded || t.commandsLoading {
 		return nil
 	}
 	t.commandsLoading = true

@@ -111,7 +111,7 @@ func TestPluginShortNames(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodPluginsRun, &p)
 	require.That(t, p.Name == "work.待办" && p.Args == "修文档", p)
-	_, ok := m.slash("/review-2 arg")
+	_, ok := m.slash("/review-2 arg", false)
 	require.That(t, !ok, "plugin command matching should be case sensitive")
 	noRequest(t, d)
 }
@@ -164,7 +164,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 	noRequest(t, d)
 	for _, next := range []proto.DaemonInfo{{}, {PluginCommands: []string{"other.command"}}} {
 		m.setInfo(next)
-		_, handled := m.slash("/review pi")
+		_, handled := m.slash("/review pi", false)
 		require.That(t, !handled, "new connection must not reserve stale commands")
 	}
 }

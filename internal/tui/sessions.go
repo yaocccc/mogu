@@ -88,6 +88,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
 		m.cur.deferred = nil
+		m.cur.owner.wake = nil
 		if m.cur.historyTail != nil {
 			m.cur.historyTail, m.cur.dirty = nil, true
 		}

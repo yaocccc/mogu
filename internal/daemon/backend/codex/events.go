@@ -211,6 +211,19 @@ func (b *binding) event(ev rpc.Event) bool {
 	if native.DecodeUnique(context.Background(), ev.Params, &p) != nil {
 		return false
 	}
+	// A PTY on any thread in this server can outlive its foreground turn.
+	// Observe its exact lifetime even when we must not project the event.
+	if (ev.Method == "item/started" || ev.Method == "item/completed") &&
+		p.Item.Type == "commandExecution" && valid(p.ThreadID) && valid(p.TurnID) && valid(p.Item.ID) {
+		key := [3]string{p.ThreadID, p.TurnID, p.Item.ID}
+		b.mu.Lock()
+		if ev.Method == "item/started" {
+			maputil.Put(&b.commands, key, true)
+		} else {
+			delete(b.commands, key)
+		}
+		b.mu.Unlock()
+	}
 	if p.ThreadID != b.src.Key.ID {
 		return true
 	}

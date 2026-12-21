@@ -88,6 +88,27 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 	require.That(t, g.w == 72 && strings.Contains(ansi.Strip(rows[g.optionY]), "…"), rows)
 }
 
+func TestInputWithSuggestions(t *testing.T) {
+	for _, value := range []string{"second", "sec"} {
+		t.Run(value, func(t *testing.T) {
+			m, d := modelFixture(t)
+			focusLive(t, m, d, "a")
+			withDialogs(t, m, "a", proto.Dialog{ID: "one", Method: "input", Title: "Pick", Options: []string{"first", "second"}})
+			mustContain(t, m, "second")
+			if value == "second" {
+				press(t, m, key(tea.KeyDown))
+			} else {
+				typeText(t, m, value)
+				mustNotContain(t, m, "No matches", "无匹配项")
+			}
+			press(t, m, key(tea.KeyEnter))
+			var reply proto.DialogResponse
+			expect(t, d, proto.MethodSessionDialog, &reply)
+			require.That(t, reply.Value != nil && *reply.Value == value, reply)
+		})
+	}
+}
+
 func TestInlineDialogQueueSurvivesResubscribe(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")

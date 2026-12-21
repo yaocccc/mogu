@@ -32,6 +32,7 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
+	wake                     *commandWake
 	preview                  *imagePreview // one fs.preview click, not just a tab or path
 	activeCache              map[string]int64
 	titleTabs                map[string]int // logical ID -> requesting tab

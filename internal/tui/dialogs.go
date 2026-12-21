@@ -128,9 +128,27 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		} else {
 			p = newPopup(kindInput, title)
 			p.edit.Area.Placeholder = line(d.Placeholder)
+			if len(d.Options) > 0 {
+				p.edit.Area.Placeholder = cmp.Or(p.edit.Area.Placeholder, m.tr("Or type your answer", "或输入你的回答"))
+				p.choose = func(m *Model, o option) tea.Cmd { return m.answerValue(session, d.ID, o.value) }
+				// Never silently complete a typed answer to a matching label.
+				p.change = func(_ *Model, p *popup) tea.Cmd {
+					p.kind, p.options = kindInput, nil
+					if p.edit.Value() == "" {
+						p.kind = kindList
+						for _, o := range d.Options {
+							p.options = append(p.options, option{label: o, value: o})
+						}
+					}
+					return nil
+				}
+			}
 		}
 		p.hasEdit = true
 		p.edit.SetValue(d.Prefill)
+		if p.change != nil {
+			p.change(m, p)
+		}
 		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
 	}
 	p.message = d.Message

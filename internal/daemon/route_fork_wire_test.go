@@ -138,7 +138,9 @@ func routedPiForkSource(t *testing.T) (edgeFixture, string, uint64, string) {
 	v := e.w.snapshot(h).Meta.SelectionVersion
 	e.submitCompleted(t, h, e.pi, "first", "first question", v)
 	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
+		// Only the persisted user cursor can be forked, not the live row
+		// that may still be visible immediately after settlement.
+		return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available" && userIDs(s.Items)[0] == "e0/0"
 	})[0]
 	return e, h, v, first
 }

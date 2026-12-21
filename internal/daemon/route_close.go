@@ -177,7 +177,11 @@ func (h *handle) probeRouteIdle(parent context.Context, check func(context.Conte
 	w, epoch, activity, attempt := r.writer, r.epoch, r.activity, r.close
 	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
 		valid := func() bool { return check == nil || check(ctx) == nil }
-		idle := valid() && checkWriterIdle(ctx, w) == nil && valid()
+		idle := valid()
+		if idle {
+			ok, err := w.ConfirmRelease(ctx)
+			idle = err == nil && ok && valid()
+		}
 		h.post(func() {
 			then(idle && r.writer == w && r.epoch == epoch && r.activity == activity && r.close == attempt)
 		})
@@ -224,7 +228,9 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 	}
 	w, instance := release.writer, cmp.Or(r.writerInstance, h.source)
 	policy := w.ExecutionPolicy()
-	park := policy.ParkGracefulClose && !force && !exited
+	// Only orderly shutdown of a live writer can defer admission. An
+	// unexpected EOF may also request cleanup, but is already failed.
+	park := !force && !exited && h.phase == proto.PhaseLive
 	if exited || park {
 		if exited {
 			// Stream EOF is not a controlled shutdown.
@@ -285,6 +291,9 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 						h.released("closed")
 					}
 				}
+			} else if park {
+				h.phase, h.failure = proto.PhaseFailed, "writer cleanup failed"
+				h.publish()
 			} else if force {
 				h.publish()
 			}

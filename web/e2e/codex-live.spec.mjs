@@ -136,3 +136,33 @@ for (const [name, config] of [
     assert.deepEqual(errors, [])
   })
 }
+
+test('Codex blocking input accepts a suggestion or a typed answer', async t => {
+  const { page, context, errors } = await site.open()
+  t.after(() => context.close())
+  page.setDefaultTimeout(10000)
+  await page.getByTestId('model-button').click()
+  await page.locator('[data-filter="cx"]').click()
+  await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
+  for (const expectedInput of ['two', 'something else']) {
+    const fixture = join(home, 'fixture.json')
+    writeFileSync(fixture + '.tmp', JSON.stringify({
+      requests: ['input'], choiceOptions: true, isOther: true, expectedInput,
+    }), { flag: 'wx', mode: 0o600 })
+    renameSync(fixture + '.tmp', fixture)
+    const before = journal().length
+    await send(page, 'ask me')
+    const field = page.getByTestId('dialog-input')
+    await field.waitFor()
+    if (expectedInput === 'two') {
+      await page.getByRole('option', { name: 'two', exact: true }).click()
+    } else {
+      await field.fill(expectedInput)
+      await field.press('Enter')
+    }
+    await field.waitFor({ state: 'hidden' })
+    await page.getByTestId('stop').waitFor({ state: 'hidden' })
+    assert.equal(journal().slice(before).filter(x => x.action === 'input-accepted').length, 1)
+  }
+  assert.deepEqual(errors, [])
+})

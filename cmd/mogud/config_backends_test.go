@@ -7,7 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestIdleConfig(t *testing.T) {
+	dir := t.TempDir()
+	load := func(data string) daemon.FileConfig {
+		t.Helper()
+		if data != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0600))
+		}
+		c, err := daemon.LoadConfig(dir)
+		require.NoError(t, err)
+		return c
+	}
+	c := load("")
+	require.That(t, time.Duration(c.IdleTimeout) == 2*time.Hour && c.MaxIdleInstances == 20 && time.Duration(c.MinIdleDuration) == time.Hour, c)
+	c = load(`{"idleTimeout":"90m","maxIdleInstances":0,"minIdleDuration":"30s"}`)
+	require.That(t, time.Duration(c.IdleTimeout) == 90*time.Minute && c.MaxIdleInstances == 0 && time.Duration(c.MinIdleDuration) == 30*time.Second, c)
+	c = load(`{"idleTimeout":"0"}`)
+	require.That(t, c.IdleTimeout == 0 && c.MaxIdleInstances == 20, c)
+	for _, data := range []string{`{"idleTimeout":"2"}`, `{"idleTimeout":120}`, `{"maxIdleInstances":-1}`, `{"minIdleDuration":"-1h"}`} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0600))
+		_, err := daemon.LoadConfig(dir)
+		require.That(t, err != nil, "accepted", data)
+	}
+}
 
 func TestMultiBackendConfigStrict(t *testing.T) {
 	dir := t.TempDir()

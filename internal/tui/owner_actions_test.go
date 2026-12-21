@@ -55,6 +55,77 @@ func TestOwnerCommandsTransition(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestColdCommandRevalidation(t *testing.T) {
+	for _, outcome := range []string{"present", "gone", "edited", "restored", "error", "revoked", "cold-epoch", "other-route"} {
+		t.Run(outcome, func(t *testing.T) {
+			m, d, x := ownerFixture(t)
+			x.localRoute = ""
+			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "A", BackendID: "local", Available: true}}}
+			catalog := proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}
+			d.on(proto.MethodSessionCommands, fixedReply(catalog, nil))
+			patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
+				s.Actions.Commands, s.Source, s.Intents = true, "local", []string{"next"}
+			})
+			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
+			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Phase = proto.PhaseCold })
+			if outcome == "other-route" {
+				x.localRoute = "B"
+				m.previews[x.cwd].Routes = append(m.previews[x.cwd].Routes, proto.ModelRoute{RouteID: "B", BackendID: "other", Available: true})
+			}
+			draft := "/owner-only private arguments"
+			typeText(t, m, draft)
+			noQueuedRequest(t, d)
+			var failure *proto.Error
+			if outcome == "gone" {
+				catalog.Commands = nil
+			} else if outcome == "error" {
+				failure = &proto.Error{Code: proto.CodeNotFound}
+			}
+			d.on(proto.MethodSessionCommands, fixedReply(catalog, failure))
+			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
+			cmd := m.update(key(tea.KeyEnter))
+			require.That(t, cmd != nil && cmd() == nil, "Enter did not request a fresh catalog")
+			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
+			require.That(t, x.editor.Value() == draft)
+			patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
+				if outcome == "cold-epoch" {
+					s.BindingEpoch++
+					s.Actions.Commands = false
+				} else {
+					s.Phase, s.Actions.Commands = proto.PhaseStarting, false
+				}
+			})
+			if outcome == "edited" || outcome == "restored" {
+				typeText(t, m, "!")
+				if outcome == "restored" {
+					press(t, m, key(tea.KeyBackspace))
+				} else {
+					draft += "!"
+				}
+			}
+			s := &x.snapshot.Meta
+			if outcome != "cold-epoch" {
+				s.BindingEpoch++
+			}
+			s.Phase, s.Actions.Commands = proto.PhaseLive, outcome != "revoked"
+			drain(t, m, m.snapshotChanged(x, true))
+			noQueuedRequest(t, d)
+			drain(t, m, nextToolReply(t, m))
+			if outcome == "other-route" {
+				press(t, m, key(tea.KeyEnter))
+			}
+			if outcome == "present" || outcome == "cold-epoch" {
+				f := req(t, d)
+				p, err := decode[proto.SubmitParams](f.Params)
+				require.That(t, err == nil && f.Method == proto.MethodSessionSubmit && p.Session == x.session && p.Text == draft && p.RouteID == "A", f)
+			} else {
+				require.That(t, x.editor.Value() == draft, "lost draft")
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
 func TestRevokedCommandIsNotAPrompt(t *testing.T) {
 	m, d, x := ownerFixture(t)
 	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}, nil))

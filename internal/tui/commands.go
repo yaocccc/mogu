@@ -111,7 +111,7 @@ func (t *tab) hasNativeCommand(name string) bool {
 }
 
 // slash runs a client or daemon command; ok is false for text that goes to the backend.
-func (m *Model) slash(text string) (tea.Cmd, bool) {
+func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
 	}
@@ -130,18 +130,23 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 		}
 	}
 	c, ok := m.findBuiltin(name)
-	if !ok && name == summaryCommand.name {
-		// A session may advertise /summary as a command. Otherwise
-		// consume the explicit command locally rather than sending a prompt.
-		if m.cur.hasNativeCommand(name) {
+	if !ok {
+		switch {
+		case m.cur.hasNativeCommand(token):
+			// A catalog belongs to the owner, not a staged handoff route.
+			s := m.cur.meta()
+			r, known := routeByID(m.routeRows(m.cur), s.SelectedRoute)
+			if known && r.BackendID != s.Source || !known && s.SelectedRoute != s.ActiveRoute {
+				return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
+			}
+			return nil, false
+		case token != "" && m.cur.owner.retiredCommands[token]:
+			return m.wakeCommand(m.cur, token, follow), true
+		case name == summaryCommand.name:
+			c = summaryCommand
+		default:
 			return nil, false
 		}
-		c = summaryCommand
-	} else if !ok {
-		if token != "" && m.cur.owner.retiredCommands[token] && !m.cur.hasNativeCommand(token) {
-			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
-		}
-		return nil, false
 	}
 	arg = strings.TrimSpace(arg)
 	a := m.cur.actions()

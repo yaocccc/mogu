@@ -9,7 +9,6 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 		PrimaryStopQueue:     true,
 		DelayedHistoryStable: true,
 		EOF:                  driver.FencedReleaseOnEOF,
-		ParkGracefulClose:    true,
 		FenceCleanupFailure:  true,
 		ResetFailureOnOpen:   true,
 		RetireUnwatched:      true,

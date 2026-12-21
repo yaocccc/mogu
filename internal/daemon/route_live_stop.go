@@ -11,6 +11,9 @@ import (
 // survives for history reconciliation and must not fence the next turn.
 func (h *handle) stopLiveDisplay(exited bool) {
 	r := &h.routes
+	if exited {
+		h.statuses, h.widgets = nil, nil
+	}
 	if pending := r.stream.live; pending != nil {
 		if exited || !r.stream.ended() || !pending.shown {
 			pending.owner = liveDetached

@@ -48,6 +48,7 @@ type handle struct {
 	notificationGeneration                    uint64           // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time        // handle access, for ColdGrace
 	idleDeadline                              time.Time        // continuous writer inactivity, independent of readers
+	idleWake                                  chan struct{}    // unique to one queued idle period
 	modified                                  int64
 	ops                                       sync.WaitGroup
 	turn                                      uint64        // events the actor has handled, see offActor
@@ -157,6 +158,7 @@ func (h *handle) loop() {
 	defer h.endRoutes()
 	defer close(h.done)
 	defer h.dropParked()
+	defer h.endIdle()
 	h.publish()
 	h.requestGit()
 	// Only arm a timer if something can expire. Cold handles with no writers
@@ -181,6 +183,8 @@ func (h *handle) loop() {
 			if !h.takeDelivered() {
 				h.turn-- // a request that waits changes nothing that a pending read was based on
 			}
+		case <-h.idleWake:
+			h.turn-- // only the alarm changed
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
 				h.publish()
@@ -228,13 +232,13 @@ func (h *handle) nextAlarm() time.Time {
 	// request was long ago. Reads and changes of subscribers do not reset it.
 	if timeout := h.s.cfg.IdleTimeout; timeout > 0 && h.neutralIdleCandidate() {
 		if h.idleDeadline.IsZero() {
-			h.idleDeadline = time.Now().Add(timeout)
+			h.startIdle()
 		}
 		if !h.checking {
-			consider(h.idleDeadline)
+			consider(h.idleAlarm())
 		}
 	} else {
-		h.idleDeadline = time.Time{}
+		h.endIdle()
 	}
 	if h.coldCandidate() {
 		consider(h.last.Add(h.s.cfg.ColdGrace))
@@ -319,7 +323,7 @@ func (h *handle) busy() bool {
 func (h *handle) expire() {
 	now := time.Now()
 	h.pollCreation(now)
-	if !h.idleDeadline.IsZero() && !now.Before(h.idleDeadline) {
+	if !h.idleDeadline.IsZero() && !now.Before(h.idleAlarm()) {
 		h.confirmNeutralIdle()
 	}
 	h.pruneTranscripts(now)
