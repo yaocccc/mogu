@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -30,8 +31,11 @@ type fixture struct {
 }
 
 const fakeRPCScript = "../../tests/fake_rpc.py"
-const fakeCodexScript = "../../tests/fake_daemon_codex.py"
-const fakeProxyScript = "../../tests/fake_daemon_cases.py"
+
+func enableRPCOverrides(t *testing.T) {
+	t.Helper()
+	t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+}
 
 func fixtureScript(t testing.TB, path string) string {
 	t.Helper()
@@ -52,9 +56,22 @@ func fakePiHome(t *testing.T) (root, agent string) {
 
 func setup(t *testing.T, idle time.Duration) fixture {
 	t.Helper()
+	return setupPi(t, idle, fakeRPCScript)
+}
+
+func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
+	t.Helper()
+	return setupWith(t, pi, func(c *daemon.Config) { c.IdleTimeout = idle })
+}
+
+func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
+	t.Helper()
 	root, agent := fakePiHome(t)
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
-	return fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", Cwd: root, BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)), IdleTimeout: idle})
+	bin := fixtureScript(t, cmp.Or(pi, fakeRPCScript))
+	cfg := daemon.Config{Token: "secret", Cwd: root, BackendConfigs: daemon.FixturePiBackend(agent, bin)}
+	edit(&cfg)
+	return fixture{root: root, agent: agent}.serve(t, cfg)
 }
 
 // Callers own the shutdown order and any explicit restart.

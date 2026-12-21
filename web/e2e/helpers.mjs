@@ -299,9 +299,15 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     isMobile: opts.isMobile,
     colorScheme: opts.colorScheme ?? 'light',
     locale: opts.locale ?? 'en-US',
+    // Seed the first load only: reloading must exercise actual persistence.
+    storageState: opts.prefs && { cookies: [], origins: [{
+      origin: base,
+      localStorage: Object.entries(opts.prefs).map(([key, value]) => ({ name: 'mogu.web.v1:pref:' + key, value: JSON.stringify(value) })),
+    }] },
   })
   const page = await context.newPage()
-  const errors = []
+  const errors = opts.errors ?? []
+  if (opts.clock) await page.clock.install()
   if (opts.routeRPC) await routeRPC(context, base, opts.routeRPC)
   if (opts.onSocket) await observeRPC(page, base, opts.onSocket)
   if (opts.onWire) page.on('websocket', opts.onWire)
@@ -323,7 +329,6 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     if (env.token && r.url().includes(encodeURIComponent(env.token)) && u.protocol.startsWith('http')) errors.push('token in an HTTP request')
   })
   await pairPage(page, base)
-  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
 }
 
@@ -459,6 +464,16 @@ export async function pickAppearance(page, choose) {
   await closeSettings(page)
 }
 
+export async function waitForPalette(page, id) {
+  // Wait for the rendered colours, not unrelated motion like a spinner.
+  await page.waitForFunction((id) => {
+    if (document.documentElement.dataset.palette !== id) return false
+    // Chromium can retain finished transitions on offscreen lazy rows.
+    return !document.getAnimations().some(a => a instanceof CSSTransition &&
+      a.playState !== 'finished' && /color$|^fill$|^stroke$/.test(a.transitionProperty))
+  }, id, { timeout: 5000 })
+}
+
 /** pickTheme chooses a theme by ID ("light", "nord" …) in Settings. */
 export const pickTheme = (page, id) => pickAppearance(page, (d) => d.locator(`[data-theme-option="${id}"]`).click())
 
@@ -469,6 +484,14 @@ export const pickThinking = (page, show) =>
 /** pickWidth chooses the content width (760, 900 or 1200) in Settings. */
 export const pickWidth = (page, px) =>
   pickAppearance(page, (d) => d.getByTestId('setting-width').getByRole('radio', { name: String(px), exact: true }).click())
+
+// Let font layout and the transcript's ResizeObserver corrections reach paint.
+export async function afterLayout(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+}
 
 export async function shot(page, name) {
   if (!env.shots) return ''

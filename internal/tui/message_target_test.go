@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -166,32 +166,13 @@ func settle(t *testing.T, m *Model, cmd tea.Cmd) (clips, raws []string) {
 	return clips, raws
 }
 
-// script writes a fake program that records its arguments, one per line.
-func script(t *testing.T, dir, name, log string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	body := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '" + log + "'\n"
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o755))
-	return path
-}
+const targetURL = "https://example.com/docs?a=1"
 
-func readLog(t *testing.T, path string) []string {
-	t.Helper()
-	for range 100 {
-		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-			return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("%s was never written", path)
-	return nil
-}
-
-const targetText = "See [the docs](https://example.com/docs?a=1) and notes/plan.md or gone.md now"
+const targetText = "See [the docs](" + targetURL + ") and notes/plan.md or gone.md now"
 
 // targetFixture is a conversation with a link and two paths, the session
 // directory holding notes/plan.md, and fake opener and editor programs.
-func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editorLog string) {
+func targetFixture(t *testing.T) (m *Model, tb *tab, project, browser string, check func(string)) {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("needs sh for the fake programs")
@@ -199,25 +180,38 @@ func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editor
 	project, bin := t.TempDir(), t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(project, "notes"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(project, "notes", "plan.md"), []byte("plan"), 0o644))
-	browserLog, editorLog = filepath.Join(bin, "browser.log"), filepath.Join(bin, "editor.log")
-	script(t, bin, "xdg-open", browserLog)
-	script(t, bin, "open", browserLog)
-	editor := script(t, bin, "fake editor", editorLog)
+	// Both programs finish in settle. Append argc and argv so duplicates and
+	// empty arguments remain visible even after subsequent clicks.
+	log := filepath.Join(bin, "launches")
+	require.NoError(t, os.WriteFile(log, nil, 0o600))
+	const script = `#!/bin/sh
+printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
+`
+	for _, name := range []string{"xdg-open", "open", "fake editor"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755))
+	}
+	editor := filepath.Join(bin, "fake editor")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EDITOR", "'"+editor+"' --wait")
 	m, tb = inspectorFixture(t, 120, 30, false,
 		view.Item{ID: "u", Role: "user", Text: "question"},
 		view.Item{ID: "a", Role: "assistant", Text: targetText})
 	tb.cwd = project
-	if goos := m.target.env().goos; goos != "linux" && goos != "darwin" {
-		t.Skip("no URL opener on " + goos)
+	opener := map[string]string{"linux": "xdg-open", "darwin": "open"}[runtime.GOOS]
+	if opener == "" {
+		t.Skip("no URL opener on " + runtime.GOOS)
 	}
 	// Run the editor here instead of handing it the terminal.
 	m.target.exec = func(cmd *exec.Cmd, cb tea.ExecCallback) tea.Cmd {
 		return func() tea.Msg { return cb(cmd.Run()) }
 	}
 	screen(m)
-	return m, tb, project, browserLog, editorLog
+	return m, tb, project, strings.Join([]string{opener, "1", targetURL, ""}, "\x00"), func(want string) {
+		t.Helper()
+		data, err := os.ReadFile(log)
+		require.NoError(t, err)
+		require.Thatf(t, string(data) == want, "launches %q, want %q", data, want)
+	}
 }
 
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
@@ -240,48 +234,44 @@ func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
 }
 
 func TestClickOpensLinksAndFiles(t *testing.T) {
-	m, tb, project, browserLog, editorLog := targetFixture(t)
+	m, tb, project, browser, check := targetFixture(t)
 	x, y := cellOf(t, m, "the docs")
 	require.That(t, m.pointerShapeAt(x+2, y) == pointerHand, "no hand over the link")
 	require.That(t, pressAt(m, x+2, y) == nil, "a press acted at once")
 	clips, _ := settle(t, m, releaseAt(m, x+2, y))
-	require.Thatf(t, len(clips) == 0 && reflect.DeepEqual(readLog(t, browserLog), []string{"https://example.com/docs?a=1"}), "link: clips %q", clips)
+	require.Thatf(t, len(clips) == 0, "link: clips %q", clips)
+	check(browser)
 	// A file opens in $EDITOR with its arguments, as an absolute path; the
 	// hand pointer is reset first and sent again afterwards.
 	fx, fy := cellOf(t, m, "notes/plan.md")
 	m.Update(tea.MouseMotionMsg{X: fx, Y: fy}) // sends the hand (OSC 22)
-	if m.pointerShape != pointerHand {
-		t.Fatalf("pointer %q over a file", m.pointerShape)
-	}
-	pressAt(m, fx+3, fy)
+	require.Thatf(t, m.pointerShape == pointerHand, "pointer %q over a file", m.pointerShape)
+	require.That(t, pressAt(m, fx+3, fy) == nil, "file opened on press")
 	clips, raws := settle(t, m, releaseAt(m, fx+3, fy))
-	want := []string{"--wait", filepath.Join(project, "notes", "plan.md")}
-	got := readLog(t, editorLog)
-	require.Thatf(t, len(clips) == 0 && reflect.DeepEqual(got, want), "editor args %q, clips %q", got, clips)
+	require.Thatf(t, len(clips) == 0, "editor: clips %q", clips)
+	want := browser + strings.Join([]string{"fake editor", "2", "--wait", filepath.Join(project, "notes", "plan.md"), ""}, "\x00")
+	check(want)
 	require.Thatf(t, len(raws) == 1 && strings.Contains(raws[0], "default") && m.pointerShape == "", "pointer not reset around the editor: %q / %q", raws, m.pointerShape)
 	require.That(t, tb.editor.Value() == "" && !m.sel.active(), "opening changed the draft or kept a selection")
 	// A path that does not exist here is copied, with a notice.
 	gx, gy := cellOf(t, m, "gone.md")
-	pressAt(m, gx+1, gy)
+	require.That(t, pressAt(m, gx+1, gy) == nil, "missing file acted on press")
 	clips, _ = settle(t, m, releaseAt(m, gx+1, gy))
 	require.Thatf(t, reflect.DeepEqual(clips, []string{"gone.md"}), "missing file: clips %q", clips)
 	mustContain(t, m, "本机没有此文件")
 	// A drag across a link copies the selection and opens nothing.
-	os.Remove(browserLog)
-	pressAt(m, x, y)
-	dragAt(m, x+8, y)
+	settle(t, m, pressAt(m, x, y))
+	settle(t, m, dragAt(m, x+8, y))
 	clips, _ = settle(t, m, releaseAt(m, x+8, y))
 	require.Thatf(t, reflect.DeepEqual(clips, []string{"the docs"}), "drag over a link copied %q", clips)
 	// Shift is the terminal's own selection; a popup takes the click.
 	settle(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x + 2, Y: y, Mod: tea.ModShift}))
 	settle(t, m, releaseAt(m, x+2, y))
-	time.Sleep(50 * time.Millisecond)
-	_, err := os.Stat(browserLog)
-	require.That(t, err != nil, "a drag or Shift click opened the link")
+	check(want)
 }
 
 func TestLateTargetAnswerIsDropped(t *testing.T) {
-	m, _, _, browserLog, _ := targetFixture(t)
+	m, _, _, browser, check := targetFixture(t)
 	x, y := cellOf(t, m, "the docs")
 	pressAt(m, x+2, y)
 	first := releaseAt(m, x+2, y)
@@ -290,13 +280,12 @@ func TestLateTargetAnswerIsDropped(t *testing.T) {
 	cmd := m.update(first())
 	require.That(t, cmd == nil, "an older click was acted on")
 	settle(t, m, second)
-	got := readLog(t, browserLog)
-	require.Thatf(t, len(got) == 1, "browser ran %q", got)
+	check(browser)
 }
 
 func TestCopyModeAndSetting(t *testing.T) {
 	t.Setenv("MOGU_STATE_DIR", t.TempDir())
-	m, _, _, browserLog, editorLog := targetFixture(t)
+	m, _, _, _, check := targetFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"), []byte(`{"theme":"x"}`), 0o600))
 	drain(t, m, m.openSettings(""))
 	p := m.findPopup("setting")
@@ -311,17 +300,13 @@ func TestCopyModeAndSetting(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"))
 	require.Thatf(t, strings.Contains(string(data), `"theme": "x"`), "other preferences lost: %s", data)
 	m.update(key(tea.KeyEscape))
-	for _, c := range []struct{ text, want string }{{"the docs", "https://example.com/docs?a=1"}, {"notes/plan.md", "notes/plan.md"}} {
+	for _, c := range []struct{ text, want string }{{"the docs", targetURL}, {"notes/plan.md", "notes/plan.md"}} {
 		x, y := cellOf(t, m, c.text)
-		pressAt(m, x+1, y)
+		settle(t, m, pressAt(m, x+1, y))
 		clips, _ := settle(t, m, releaseAt(m, x+1, y))
 		require.Thatf(t, reflect.DeepEqual(clips, []string{c.want}), "%s copied %q", c.text, clips)
 	}
-	for _, log := range []string{browserLog, editorLog} {
-		if _, err := os.Stat(log); err == nil {
-			t.Fatal("copy mode started a program")
-		}
-	}
+	check("")
 	// Switching back opens again.
 	drain(t, m, m.openSettings("links"))
 	drain(t, m, m.update(key(tea.KeyEnter)))

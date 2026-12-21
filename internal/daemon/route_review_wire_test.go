@@ -32,11 +32,13 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	m, v := reviewHandoff(t, e)
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true})
+	// The fake reads holdTurn after the start ACK. Let the steer itself
+	// complete the held turn before it acknowledges the steer.
 	e.submit(m.Session, e.cx, "held", "held", v, "accepted")
-	writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
 	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "steer"})
 	e.await(t, "steer", "completed")
 	e.await(t, "held", "completed")
+	writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
 	e.submitCompleted(t, m.Session, e.cx, "after", "after", v)
 	require.That(t, e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, "native send count")
 }

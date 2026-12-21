@@ -36,16 +36,12 @@ func TestSidebarRecentScroll(t *testing.T) {
 			return recentPage(0, "second"), nil
 		})
 	}
-	check := func(cursor string) {
-		t.Helper()
-		var q proto.SessionsListParams
-		expect(t, d, proto.MethodSessionsList, &q)
-		require.That(t, q.Cursor == cursor && q.Cwd == m.opts.Cwd && q.Limit == 20 && q.Indexed, q)
-	}
+	first := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	second := proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "second"}
+	third := proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "third"}
 	serve(true)
 	drain(t, m, m.history())
-	check("")
-	noQueuedRequest(t, d)
+	wantPages(t, d, first)
 	mustNotContain(t, m, "20/60", "^R 更多")
 	_, layout := sideLayout(m)
 	wheel := func() tea.Cmd {
@@ -58,19 +54,15 @@ func TestSidebarRecentScroll(t *testing.T) {
 	require.That(t, cmd != nil && m.moreRecent() == nil, "wheel did not coalesce")
 	offset := m.side.historyOffset
 	drain(t, m, cmd)
-	check("second")
-	noQueuedRequest(t, d)
+	wantPages(t, d, second)
 	require.That(t, len(m.recent) == 40 && m.side.historyOffset == offset, m.side.historyOffset)
 
 	// Title notifications refresh existing pages, without loading the next one.
 	serve(false)
 	m.side.historyOffset = 19
-	refresh, err := m.event(proto.Frame{Event: proto.EventSessionsChanged})
-	require.NoError(t, err)
-	drain(t, m, refresh)
-	check("")
-	check("second")
-	noQueuedRequest(t, d)
+	drain(t, m, m.update(historyTick(t, m)))
+	cursors := wantRefresh(t, m, d, second)
+	require.That(t, cursors[0] == "", "continuation before first page", cursors)
 	require.That(t, len(m.recent) == 40 && m.recent[20].Name == "loaded title" && m.side.historyOffset == 19, m.side.historyOffset)
 
 	m.sideFocus, m.choice = true, 38
@@ -78,14 +70,13 @@ func TestSidebarRecentScroll(t *testing.T) {
 	require.That(t, load != nil, "keyboard did not request another page")
 	// A change arrives before that page's reply. The obsolete reply is
 	// ignored, then the requested continuation runs against the new list.
-	refresh, err = m.event(proto.Frame{Event: proto.EventSessionsChanged})
-	require.NoError(t, err)
+	refresh := historyTick(t, m)
 	drain(t, m, load)
-	check("third")
+	wantPages(t, d, third)
 	require.That(t, len(m.recent) == 40 && m.choice == 39, len(m.recent), m.choice)
-	drain(t, m, refresh)
-	check("")
-	check("third")
+	drain(t, m, m.update(refresh))
+	cursors = wantRefresh(t, m, d, third)
+	require.That(t, cursors[0] == "", "continuation before first page", cursors)
 	require.That(t, m.choice == 39 && len(m.recent) == 60 && m.moreRecent() == nil, m.choice, len(m.recent))
 	m.choice = 60
 	drain(t, m, m.sidebarKey("down"))
@@ -95,12 +86,12 @@ func TestSidebarRecentScroll(t *testing.T) {
 
 func TestSidebarCtrlRInert(t *testing.T) {
 	m, d := wideFixture(t)
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return recentPage(0, "next"), nil })
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
-	expect(t, d, proto.MethodSessionsList, nil)
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
 	m.sideFocus, m.choice = true, 1
 	press(t, m, key('r', tea.ModCtrl))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, m.top() == nil && m.sideFocus && m.choice == 1, "sidebar ^R had an effect")
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
@@ -116,15 +107,13 @@ func TestSidebarRecentStale(t *testing.T) {
 		return recentPage(0, "next"), nil
 	})
 	drain(t, m, m.history())
-	expect(t, d, proto.MethodSessionsList, nil)
+	first := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	wantPages(t, d, first)
 	m.sideFocus, m.choice = true, 15
 	drain(t, m, m.sidebarKey("pagedown"))
 	require.That(t, m.choice == 20, "page-down jumped past the list", m.choice)
-	var page, restart proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &page)
-	expect(t, d, proto.MethodSessionsList, &restart)
-	require.That(t, page.Cursor == "next" && restart.Cursor == "" && len(m.recent) == 20, page, restart)
-	noQueuedRequest(t, d)
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "next"}, first)
+	require.That(t, len(m.recent) == 20, len(m.recent))
 
 	old := request{method: proto.MethodSessionsList, version: m.historyVersion, cursor: "next", cwd: m.opts.Cwd}
 	require.That(t, m.moreRecent() != nil, "could not retry after list_changed")

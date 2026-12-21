@@ -7,15 +7,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func piProxyFixture(t *testing.T) edgeFixture {
+func piDraftFixture(t *testing.T) edgeFixture {
 	t.Helper()
-	bin := fixtureScript(t, fakeProxyScript)
-	return edgeBackendFixture(t, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+	enableRPCOverrides(t)
+	return refreshNoiseFixture(t)
 }
 
 func piDraftParams(t *testing.T, e edgeFixture) proto.SessionNewParams {
@@ -91,8 +90,8 @@ func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
 					reads++
 				}
 			}
-			e := piProxyFixture(t)
-			e.proxy(t, map[string]any{"state": state})
+			e := piDraftFixture(t)
+			e.overrideRPC(t, map[string]any{"state": state})
 			v := piDraftParams(t, e)
 			failure := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
 			require.That(t, failure != nil && failure.Code == proto.CodeUnavailable && failure.Reason == "creation_unconfirmed", failure)
@@ -111,9 +110,9 @@ func TestPiDraftModelOnly(t *testing.T) {
 		"no_level":  {"thinkingLevel": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := piProxyFixture(t)
+			e := piDraftFixture(t)
 			if state != nil {
-				e.proxy(t, map[string]any{"state": state})
+				e.overrideRPC(t, map[string]any{"state": state})
 			}
 			v := piDraftParams(t, e)
 			v.Thinking = ""

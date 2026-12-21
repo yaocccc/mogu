@@ -3,7 +3,7 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, RoutedWire, newLiveSession } from './helpers.mjs'
+import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, RoutedWire, newLiveSession, waitForPalette } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -14,6 +14,21 @@ const PNG =
 
 const calls = /^\s*2\s*(calls|次调用)/
 
+// The fixture streams the full reply before the run ends. Check the actual
+// tail, not a previous identical reply or the submitting client's ACK.
+// Reloading a busy snapshot can let real patches overtake the fixture revisions.
+async function waitForTurn(page, prompt) {
+  await page.waitForFunction(text => {
+    const rows = document.querySelectorAll('[data-testid="transcript"] :is([data-role="user"], [data-role="reply"])')
+    const user = rows[rows.length - 2]
+    const reply = rows[rows.length - 1]
+    return user?.dataset.role === 'user' && user.innerText.split('\n')[0] === text &&
+      reply.dataset.role === 'reply' && reply.checkVisibility() && reply.innerText.trim() === 'Fixture prompt completed' &&
+      !document.querySelector('[data-testid="stop"], [data-testid="working"][data-state="spin"]')
+  }, prompt, { timeout: 15000 })
+  await afterLayout(page)
+}
+
 test('transcript rendering, details, following and performance', async (t) => {
   const wire = new RoutedWire()
   t.after(() => wire.close())
@@ -22,6 +37,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', e => { if (JSON.parse(e.payload).method === 'session.itemChunk') chunks++ })
   } })
+  t.after(() => context.close())
   const metrics = {}
 
   // ---- a session with the fake Pi's initial history ----
@@ -81,7 +97,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const turn = transcript.locator('[data-role="assistant"]', { has: page.getByTestId('message-actions') }).first()
   const actions = turn.getByTestId('message-actions')
   await page.mouse.move(2, 2)
-  await page.waitForTimeout(250)
+  await poll(async () => (await actions.evaluate(el => getComputedStyle(el).opacity)) === '0', 2000, 'timed out: actions hidden')
   const restBox = await actions.boundingBox()
   const rest = await actions.evaluate((el) => ({ opacity: getComputedStyle(el).opacity, select: getComputedStyle(el).userSelect, events: getComputedStyle(el).pointerEvents }))
   assert.deepEqual(rest, { opacity: '0', select: 'none', events: 'none' }, 'actions are hidden until hovered')
@@ -125,7 +141,6 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.equal(await big.getByTestId('tool-body').count(), 0)
   assert.match(await big.innerText(), /BIG_LINE_1\b/)
   assert.doesNotMatch(await big.innerText(), /BIG_LINE_300/)
-  await page.getByText('bash fixture done').waitFor()
   await page.waitForTimeout(300)
   metrics.lightDesktop = await shot(page, 'transcript-desktop-light')
   assert.equal(chunks, beforeBig, 'a visible folded tool must not request its output')
@@ -195,7 +210,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   metrics.bulkSendMs = Date.now() - t0
   // While following, the newest message is in view.
   await transcript.getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
-  await page.waitForTimeout(400)
+  await waitForTurn(page, 'BULK_150')
   const atEnd = await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
   assert.ok(atEnd < 40, 'did not follow the end: ' + atEnd)
   metrics.items = await page.evaluate(() => document.querySelectorAll('[data-role]').length)
@@ -205,7 +220,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.reload()
   await page.getByTestId('transcript').getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
   metrics.reloadToLastMessageMs = Date.now() - t0
-  await page.waitForTimeout(500)
+  await waitForTurn(page, 'BULK_150')
   metrics.blocks = await page.evaluate(() => document.querySelectorAll('[data-testid="transcript"] [data-role]').length)
 
   // The initial window excludes the oldest message. Reaching its top loads
@@ -222,7 +237,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   })
   const atAnchor = transcript.locator(`[data-role="user"][data-id=${JSON.stringify(anchorId)}]`)
   await poll(async () => await firstUser.getAttribute('data-id') !== anchorId, 5000, 'timed out: the preceding history page')
-  await page.waitForTimeout(150)
+  await afterLayout(page)
   assert.ok(Math.abs((await atAnchor.boundingBox()).y - anchorY) < 5, 'history prepend moved the reading anchor')
   // Explicitly request the rest before measuring the full-list scroll. Its
   // scrollTop must not be compared across a still-in-flight prepend.
@@ -268,6 +283,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   // rather than comparing scrollTop across eviction of multiple old pages.
   await page.reload()
   await transcript.getByText('BULK_150', { exact: true }).waitFor()
+  await waitForTurn(page, 'BULK_150')
   await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
   await transcript.hover()
   await page.mouse.wheel(0, -600)
@@ -284,7 +300,8 @@ test('transcript rendering, details, following and performance', async (t) => {
     return { id: row.dataset.id, y: row.getBoundingClientRect().top }
   })
   await wire.submit('AFTER_SCROLL')
-  await page.waitForTimeout(800)
+  // Observe the new turn without scrolling it into view.
+  await waitForTurn(page, 'AFTER_SCROLL')
   const still = (await transcript.locator(`[data-role="user"][data-id=${JSON.stringify(readLine.id)}]`).boundingBox()).y
   assert.ok(Math.abs(still - readLine.y) < 4, `reading line moved on new output (${readLine.y} → ${still})`)
   assert.ok(await page.getByTestId('latest').isVisible())
@@ -301,27 +318,29 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.getByTestId('latest').waitFor()
   await send(page, 'BACK_DOWN')
   await transcript.getByText('BACK_DOWN', { exact: true }).waitFor()
+  await waitForTurn(page, 'BACK_DOWN')
   await page.waitForFunction(() => {
     const el = document.querySelector('[data-testid="transcript"]')
     return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30
   })
 
   // ---- themes and phone width ----
-  await page.waitForTimeout(300)
   metrics.longDesktop = await shot(page, 'transcript-desktop-long')
   await page.emulateMedia({ colorScheme: 'dark' })
   // A revision reset may have replaced the window since the follow test.
   await loadRemaining()
   // Scroll to the big output for a representative dark screenshot.
   await transcript.locator('[data-tool="bash"]', { hasText: 'fixture-big-output' }).last().scrollIntoViewIfNeeded()
-  await page.waitForTimeout(300)
+  await waitForPalette(page, 'dark')
+  await afterLayout(page)
   metrics.darkDesktop = await shot(page, 'transcript-desktop-dark')
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   metrics.darkMobile = await shot(page, 'transcript-mobile-dark')
   await page.emulateMedia({ colorScheme: 'light' })
   if (await page.getByTestId('latest').isVisible()) await page.getByTestId('latest').click()
-  await page.waitForTimeout(300)
+  await waitForPalette(page, 'light')
+  await afterLayout(page)
   metrics.lightMobile = await shot(page, 'transcript-mobile-light')
   // A wide code block scrolls inside itself, not the page.
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -339,8 +358,6 @@ test('transcript rendering, details, following and performance', async (t) => {
 
   assert.deepEqual(errors, [])
   console.log('transcript metrics', JSON.stringify(metrics))
-  wire.close()
-  await context.close()
 })
 
 async function assertCodeCopy(page, pre, expected, touch = false) {
@@ -407,7 +424,7 @@ test('a bounded resubscription follows layout growth but respects a reader movin
   })
   try {
     await send(page, 'Window replacement fixture')
-    await page.getByText('Fixture prompt completed').first().waitFor()
+    await waitForTurn(page, 'Window replacement fixture')
     // Release real subscription replies inside the browser so layout and
     // snapshot installation can happen before the next ResizeObserver delivery.
     await page.addInitScript(() => {
@@ -510,7 +527,7 @@ test('appending live rows preserves each scroll step before and after scroll eve
   })
   try {
     await send(page, 'Live scrolling fixture')
-    await page.getByText('Fixture prompt completed').first().waitFor()
+    await waitForTurn(page, 'Live scrolling fixture')
     await page.addInitScript(() => {
       window.__onRPCSocket = push => { window.pushRPC = push }
     })
@@ -596,8 +613,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     const page = await context.newPage()
     await pairPage(page, site.base)
     await send(page, 'Viewport history fixture')
-    await page.getByText('Fixture prompt completed').first().waitFor()
-    await page.waitForTimeout(500)
+    await waitForTurn(page, 'Viewport history fixture')
     armed = true
     await page.reload()
     const transcript = page.getByTestId('transcript')
@@ -626,7 +642,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     const y = (await anchor.boundingBox()).y
     reads[0].answer(true)
     await transcript.locator('[data-role="user"][data-id="big-21"]').waitFor({ state: 'attached' })
-    await page.waitForTimeout(120)
+    await afterLayout(page)
     assert.ok(Math.abs((await anchor.boundingBox()).y - y) < 4, 'chunk replacement moved the reading line')
     await transcript.locator('[data-history-index="20"]').evaluate(align, 100)
     await poll(() => reads.length === 2, 5000, 'timed out: second nearby stub')
@@ -651,7 +667,8 @@ test('the composer lines up with the messages; the run state stays above it', as
   await sendSettled(page, 'hi')
   await send(page, '/mogu-big')
   await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
-  await page.waitForTimeout(300)
+  await page.getByTestId('stop').waitFor({ state: 'detached' })
+  await afterLayout(page)
   // The transcript overflows: its scroll bar is there.
   assert.ok(await transcript.evaluate((el) => el.scrollHeight > el.clientHeight + 100), 'no overflow')
 
@@ -665,7 +682,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   const big = transcript.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
   await big.getByTestId('tool-view').click()
   await page.getByTestId('tool-detail-output').waitFor()
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   assertColumnsAligned(await contentColumns(page), 'details pane open')
   shots.push(await shot(page, 'layout-desktop-details'))
   await page.keyboard.press('Escape')
@@ -680,9 +697,14 @@ test('the composer lines up with the messages; the run state stays above it', as
   const input = await page.getByTestId('composer-input').boundingBox()
   assert.ok(before && input && before.y + before.height <= input.y, 'run state not above the input')
   await transcript.hover()
+  const scrollTop = await transcript.evaluate(el => el.scrollTop)
+  assert.ok(scrollTop > 0, 'expected room to scroll up')
   await page.mouse.wheel(0, -800)
   await page.getByTestId('latest').waitFor()
-  await page.waitForTimeout(200)
+  await page.waitForFunction(top => {
+    const el = document.querySelector('[data-testid="transcript"]')
+    return el.scrollTop <= Math.max(0, top - 800) + 2
+  }, scrollTop)
   const after = await working.boundingBox()
   assert.ok(after && Math.abs(after.y - before.y) < 1, `the run state moved: ${before.y} → ${after?.y}`)
   assertColumnsAligned(await contentColumns(page), 'while working')
@@ -692,16 +714,17 @@ test('the composer lines up with the messages; the run state stays above it', as
 
   // A medium window and a phone, light and dark.
   await page.setViewportSize({ width: 900, height: 800 })
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   assertColumnsAligned(await contentColumns(page), '900 wide')
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
   if (await page.getByTestId('latest').isVisible()) await page.getByTestId('latest').click()
-  await page.waitForTimeout(400)
+  await waitForPalette(page, 'dark')
+  await afterLayout(page)
   assertColumnsAligned(await contentColumns(page), 'phone')
   shots.push(await shot(page, 'layout-mobile-dark'))
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.waitForTimeout(200)
+  await waitForPalette(page, 'light')
   shots.push(await shot(page, 'layout-mobile-light'))
 
   assert.deepEqual(errors, [])

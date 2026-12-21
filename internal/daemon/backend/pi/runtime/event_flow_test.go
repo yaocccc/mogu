@@ -9,59 +9,50 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
-	for _, mib := range []int{6, 20} {
-		t.Run(fmt.Sprint(mib), func(t *testing.T) {
-			c := eventLoopFixture(t, true)
-			payload := json.RawMessage(strings.Repeat("x", mib<<20))
-			accepted := make(chan int, 5)
-			go func() {
-				defer close(accepted)
-				for i := 0; i < 5; i++ {
-					select {
-					case c.incoming <- Event{Data: payload}:
-					case <-c.stop:
-						return
-					}
-					select {
-					case accepted <- i:
-					case <-c.stop:
-						return
-					}
+	for _, tc := range []struct {
+		mib   int
+		limit uint64
+	}{{6, 3}, {20, 1}} {
+		t.Run(fmt.Sprint(tc.mib), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := eventLoopFixture(t, true)
+				const total = 5
+				size := tc.mib << 20
+				// Overlapping read-only windows keep one payload allocation per case.
+				data := make(json.RawMessage, size+total)
+				for i := range total {
+					data[i] = byte(i)
 				}
-			}()
-			limit := 1
-			if mib == 6 {
-				limit = 3
-			}
-			for i := 0; i < limit; i++ {
-				select {
-				case <-accepted:
-				case <-time.After(time.Second):
-					t.Fatal("legal burst blocked too early")
-				}
-			}
-			select {
-			case <-accepted:
-				t.Fatal("queue kept reading past its bounded soft limit")
-			case <-time.After(30 * time.Millisecond):
-			}
-			for i := 0; i < 5; {
-				batch, ok := readEventBatch(t, c)
-				require.That(t, ok, "queue disconnected a slow consumer")
-				i += len(batch)
-				for range batch {
-					select {
-					case <-accepted:
-					default:
+				go func() {
+					defer close(c.incoming)
+					for i := range total {
+						c.emit(Event{Data: data[i : i+size]})
+					}
+				}()
+
+				synctest.Wait()
+				require.Thatf(t, c.EnqueuedEvents() == tc.limit, "admitted %d events before draining, want %d", c.EnqueuedEvents(), tc.limit)
+
+				received := 0
+				for {
+					batch, ok := readEventBatch(t, c)
+					if !ok {
+						break
+					}
+					for _, event := range batch {
+						require.Thatf(t, len(event.Data) == size && int(event.Data[0]) == received, "missing or out-of-order event %d", received)
+						received++
 					}
 				}
-			}
+				require.Thatf(t, received == total, "received %d events, want %d", received, total)
+			})
 		})
 	}
 }

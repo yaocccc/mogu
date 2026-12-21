@@ -3,11 +3,7 @@
 package daemon_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,32 +17,35 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 	for _, mode := range []string{"unavailable", "malformed", "busy", "idle"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_BRIDGE", mode)
-			// fake_rpc.py answers every bridge method as session.activity; the
-			// proxy answers codex-fast.* like a bridge with that capability.
-			f := setupPi(t, 40*time.Millisecond, fixtureScript(t, fakeCodexScript))
+			// Speed remains available even when session.activity cannot certify idle.
+			t.Setenv("MOGU_TEST_FAST", "persistent")
+			f := setup(t, 40*time.Millisecond)
 			a := f.connect(t)
 			i := a.create()
-			time.Sleep(150 * time.Millisecond)
-			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
-			if mode == "idle" {
-				// Reclaimed writers leave the running list.
-				deadline := time.Now().Add(2 * time.Second)
-				for len(live.Sessions) != 0 && time.Now().Before(deadline) {
-					time.Sleep(10 * time.Millisecond)
-					a.call(proto.MethodSessionsLive, nil, &live)
-				}
-				require.That(t, len(live.Sessions) == 0, live)
-				gone(t, pidOf(t, i))
+			if mode != "idle" {
+				requireIdleVeto(t, f, a, i)
 				return
 			}
-			require.That(t, len(live.Sessions) == 1, live)
-			require.Thatf(t, live.Sessions[0].Phase == proto.PhaseLive, "%s incorrectly released: %+v", mode, live)
-			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
-			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+			waitFor(t, 2*time.Second, "idle writer reclaimed", func() bool { return len(liveList(a)) == 0 })
 			gone(t, pidOf(t, i))
 		})
 	}
 }
+
+// A second automatic probe proves the first finished without releasing the writer.
+func requireIdleVeto(t *testing.T, f fixture, a *wire, i proto.SessionInfo) {
+	t.Helper()
+	before := commands(t, f.root, "get_commands")
+	waitFor(t, 2*time.Second, "idle checks resumed", func() bool {
+		return commands(t, f.root, "get_commands") >= before+2
+	})
+	live := liveList(a)
+	require.That(t, len(live) == 1 && live[0].Session == i.Session && live[0].Phase == proto.PhaseLive, live)
+	a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
+	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	gone(t, pidOf(t, i))
+}
+
 func TestInterruptedPromptNotRetried(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)
@@ -55,20 +54,13 @@ func TestInterruptedPromptNotRetried(t *testing.T) {
 	q := submitParams(i, "/crash-fixture")
 	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
 	require.That(t, op.OperationID == q.OperationID && op.State == "unknown", op)
-	deadline := time.Now().Add(time.Second)
-	for {
-		snap := a.snapshot(i.Session)
-		if snap.Meta.Phase == proto.PhaseFailed {
-			require.That(t, snap.Meta.Error != "" && len(snap.Items) != 0 && len(snap.Meta.Dialogs) == 0, "incorrect crash projection")
-			break
-		}
-		require.That(t, !time.Now().After(deadline), "Pi crash was not detected")
-		time.Sleep(10 * time.Millisecond)
-	}
+	snap := a.until(i.Session, time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
+	require.That(t, snap.Meta.Error != "" && len(snap.Items) != 0 && len(snap.Meta.Dialogs) == 0, "incorrect crash projection")
 	require.That(t, starts(t, f.root) == 1, "Pi automatically restarted")
-	b, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	require.That(t, err == nil && strings.Count(string(b), `"message": "/crash-fixture"`) == 1, "prompt unexpectedly retried")
+	prompts := wireCommands(t, f.root, "prompt")
+	require.That(t, len(prompts) == 1 && prompts[0]["message"] == "/crash-fixture", prompts)
 }
+
 func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)
@@ -108,19 +100,9 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 	for _, id := range ids {
 		w.mustWait(id, nil)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	require.NoError(t, err)
-	index := 0
-	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-		var log struct {
-			Kind    string
-			Command struct{ Type, CustomInstructions string }
-		}
-		require.NoError(t, json.Unmarshal([]byte(line), &log))
-		if log.Kind == "command" && log.Command.Type == "compact" {
-			require.Thatf(t, log.Command.CustomInstructions == fmt.Sprint(index), "command %d delivered at %s", index, log.Command.CustomInstructions)
-			index++
-		}
+	calls := wireCommands(t, f.root, "compact")
+	require.Thatf(t, len(calls) == len(ids), "Pi received %d/%d requests", len(calls), len(ids))
+	for i, call := range calls {
+		require.Thatf(t, call["customInstructions"] == fmt.Sprint(i), "command %d delivered at %v", i, call["customInstructions"])
 	}
-	require.Thatf(t, index == len(ids), "Pi received %d/%d requests", index, len(ids))
 }

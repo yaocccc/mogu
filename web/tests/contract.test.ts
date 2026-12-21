@@ -168,7 +168,6 @@ const DIFFERENCES = [
 export function missing(go: string, ts: string, values: Record<string, Record<string, string>>): string[] {
   const gaps: string[] = []
   const groups: [string, Record<string, string>][] = [
-    ['Method', values.Methods],
     ['Event', values.Events],
     ['Code', values.Codes],
     ['Phase', values.Phases],
@@ -195,7 +194,6 @@ export function missing(go: string, ts: string, values: Record<string, Record<st
 }
 
 const tables = {
-  Methods: wire.Methods,
   Events: wire.Events,
   Codes: wire.Codes,
   Phases: wire.Phases,
@@ -210,12 +208,9 @@ describe('wire contract with the Go definitions', () => {
   const go = goSources()
   const ts = readFileSync(TYPES, 'utf8')
 
-  it('parses the Go sources', () => {
-    expect(goConsts(go, 'Method').size).toBeGreaterThan(30)
-    expect(goStructs(go).get('Item')?.get('toolName')).toEqual({ type: 'string', optional: true })
-  })
-
   it('has every Go constant and JSON field in types.ts', () => {
+    const methods = [...goConsts(go, 'Method')].map(([name, value]) => [name.slice('Method'.length), value])
+    expect(Object.fromEntries(methods)).toEqual(wire.Methods)
     expect(missing(go, ts, tables)).toEqual([])
   })
 
@@ -320,9 +315,9 @@ describe('wire contract with the Go definitions', () => {
   it('detects a Go addition that types.ts lacks (self-check)', () => {
     const added =
       go +
-      '\nconst (\n\tMethodFooBar = "foo.bar"\n\tCodeTooMany = "too_many"\n)\n' +
+      '\nconst (\n\tCodeTooMany = "too_many"\n)\n' +
       'type Brand struct {\n\tName string `json:"name"`\n}\n'
     const withField = added.replace('type Item struct {', 'type Item struct {\n\tFancy string `json:"fancy,omitempty"`')
-    expect(missing(withField, ts, tables)).toEqual(expect.arrayContaining(['MethodFooBar = "foo.bar"', 'CodeTooMany = "too_many"', 'struct Brand', 'Item.fancy']))
+    expect(missing(withField, ts, tables)).toEqual(expect.arrayContaining(['CodeTooMany = "too_many"', 'struct Brand', 'Item.fancy']))
   })
 })

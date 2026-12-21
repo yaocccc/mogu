@@ -40,7 +40,7 @@ func TestRPCWriteChild(t *testing.T) {
 	scanner.Buffer(make([]byte, 4096), 8<<20)
 	for scanner.Scan() {
 		var command struct {
-			Type, ID, Value string
+			Type, ID string
 		}
 		if json.Unmarshal(scanner.Bytes(), &command) != nil {
 			os.Exit(3)
@@ -51,7 +51,7 @@ func TestRPCWriteChild(t *testing.T) {
 		}
 		_, _ = log.WriteString(command.Type + "\n")
 		_ = log.Close()
-		_ = encoder.Encode(map[string]any{"type": "response", "id": command.ID, "success": true, "data": map[string]any{"value": command.Value}})
+		_ = encoder.Encode(map[string]any{"type": "response", "id": command.ID, "success": true})
 	}
 	os.Exit(0)
 }
@@ -70,7 +70,8 @@ func beginLargeTestWrite(t *testing.T, c *Client, ctx context.Context, kind stri
 	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		result <- c.Send(ctx, map[string]any{"type": kind, "value": strings.Repeat("x", 4<<20)})
+		_, err := c.Call(ctx, map[string]any{"type": kind, "value": strings.Repeat("x", 4<<20)})
+		result <- err
 	}()
 	select {
 	case event := <-c.Events():
@@ -117,16 +118,16 @@ func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
 			}
 			select {
 			case err := <-result:
-				require.Thatf(t, errors.Is(err, want), "send error = %v, want %v", err, want)
+				require.Thatf(t, errors.Is(err, want), "call error = %v, want %v", err, want)
 			case <-time.After(3 * time.Second):
-				t.Fatal("send ignored cancellation")
+				t.Fatal("call ignored cancellation")
 			}
 			select {
 			case <-c.stop:
 			default:
 				t.Fatal("partially written transport remained usable")
 			}
-			// Even if the backend resumes immediately after Send returns, it
+			// Even if the backend resumes immediately after Call returns, it
 			// must not receive the rest of the cancelled JSONL command.
 			releaseWrite(t, gate)
 			next, stop := context.WithTimeout(context.Background(), time.Second)
@@ -182,7 +183,11 @@ func TestWriteCancellationAndConcurrentClose(t *testing.T) {
 	result := beginLargeTestWrite(t, c, ctx, "cancelled")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Go(func() { _ = c.Close() })
+		wg.Go(func() {
+			if err := c.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	cancel()
 	closed := make(chan struct{})
@@ -191,6 +196,11 @@ func TestWriteCancellationAndConcurrentClose(t *testing.T) {
 	case <-closed:
 	case <-time.After(4 * time.Second):
 		t.Fatal("concurrent cancellation/close deadlocked")
+	}
+	select {
+	case <-c.done:
+	default:
+		t.Fatal("child survived close")
 	}
 	err := <-result
 	require.That(t, err != nil, "cancelled partial write succeeded")

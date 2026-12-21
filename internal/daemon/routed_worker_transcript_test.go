@@ -76,14 +76,15 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 // Admission is not a capability token: recheck before returning a delayed
 // native reply, even when the same process is still running.
 func TestMultiBackendWorkerLateRead(t *testing.T) {
-	t.Setenv("MOGU_TEST_TRANSCRIPT_DELAY", "0.5")
 	f, writer, w, i := workerReaders(t)
+	release := holdTranscriptReply(t, f)
 	epoch := w.snapshot(i.Session).Meta.BindingEpoch
 	writer.turn(i, "/mogu-worker-broken")
 	workerToolID(t, w, i.Session)
 	id := w.send(proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: i.Session, ID: tSlow, BindingEpoch: &epoch})
 	waitFor(t, 2*time.Second, "native read", func() bool { return transcriptReads(t, f.root, tSlow) == 1 })
 	w.call(proto.MethodSessionsHide, proto.SessionsRenameParams{LogicalID: i.LogicalID}, nil)
+	release()
 	var body proto.WorkerTranscript
 	err := w.wait(id, &body)
 	require.Thatf(t, err != nil && err.Reason == "logical_session_required" && len(body.Items) == 0, "late reply: %+v %v", body, err)

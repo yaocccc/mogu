@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/statefile"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -20,18 +21,14 @@ func writeJSON(t *testing.T, path string, v any) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
-	if filepath.Base(path) == "fixture.json" {
-		f, err := os.CreateTemp(filepath.Dir(path), ".fixture-*")
-		require.NoError(t, err)
-		defer os.Remove(f.Name())
-		_, err = f.Write(b)
-		closeErr := f.Close()
-		require.NoError(t, err)
-		require.NoError(t, closeErr)
-		require.NoError(t, os.Rename(f.Name(), path))
-		return
+	switch filepath.Base(path) {
+	case "fixture.json", "proxy.json", "codex.json":
+		// Running fixture processes can re-read these controls at any time.
+		err = statefile.WriteOptions{Pattern: ".fixture-*"}.Write(path, b)
+	default:
+		err = os.WriteFile(path, b, 0600)
 	}
-	require.NoError(t, os.WriteFile(path, b, 0600))
+	require.NoError(t, err)
 }
 
 // models.preview and cold views read display hints from settings, the model

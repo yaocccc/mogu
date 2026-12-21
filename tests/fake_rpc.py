@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,11 @@ ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
 LOCK = threading.Lock()
 STOP = threading.Event()
+RPC_OVERRIDES = ROOT / 'proxy.json' if os.getenv('MOGU_TEST_RPC_OVERRIDES') == '1' else None
+if RPC_OVERRIDES:
+    stats_calls = 0
+    held_stats = {}
+    STATS_REPLY_LOCK = threading.Lock()
 ABORT_BARRIER = os.getenv('MOGU_TEST_ABORT_BARRIER') == '1'
 CONTEXT = None
 if os.getenv('MOGU_TEST_CONTEXT') == '1':
@@ -19,8 +25,12 @@ if os.getenv('MOGU_TEST_CONTEXT') == '1':
     CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
 THINKING = 'medium'
-FAST_LEVEL = 'normal'
-pending_speed = None
+FAST_LEVELS = ['normal', 'fast', 'ultrafast']
+# The persistent extension must not switch the model provider.
+CODEX = ROOT / 'codex.json'
+CODEX_TEST = os.getenv('MOGU_TEST_FAST') == 'persistent'
+SAVED = pathlib.Path(os.getenv('PI_CODING_AGENT_DIR', ROOT / 'agent')) / 'codex-fast.json'
+pending_save = pending_speed = None
 FAST_TEST = os.getenv('MOGU_TEST_FAST') == '1'
 PROVIDER = 'openai-codex' if FAST_TEST else 'test'
 thinking_events = 0
@@ -74,6 +84,105 @@ def emit(event):
     with LOCK:
         print(json.dumps(event), flush=True)
     log('event', event=event)
+
+
+def settings(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def override_state(data):
+    cfg = settings(RPC_OVERRIDES)
+    data.update(cfg.get('state', {}))
+    if 'flood' in cfg:
+        count = cfg.pop('flood')
+        tmp = RPC_OVERRIDES.with_suffix('.tmp')
+        tmp.write_text(json.dumps(cfg))
+        tmp.replace(RPC_OVERRIDES)
+        # Flush the entire burst before the response, without journaling each frame.
+        with LOCK:
+            for i in range(count):
+                print(json.dumps({'type': 'mogu_fixture_noise', 'index': i}), flush=True)
+        log('flood', count=count)
+
+
+def stats_status(key, number):
+    emit({'type': 'extension_ui_request', 'method': 'setStatus', 'statusKey': key, 'statusText': str(number)})
+
+
+def reply_stats(number, response):
+    # The next query can arrive as soon as the control thread flushes this reply.
+    with STATS_REPLY_LOCK:
+        emit(response)
+        stats_status('stats-reply', number)
+
+
+def startup_level():
+    saved = settings(SAVED)
+    if saved.get('level') in FAST_LEVELS:
+        return saved['level']
+    if saved.get('ultrafast'):
+        return 'ultrafast'
+    return 'fast' if saved.get('fast') else 'normal'
+
+
+FAST_LEVEL = startup_level() if CODEX_TEST else 'normal'
+
+
+def rpc_response(request, reply):
+    return {'type': 'extension_ui_request', 'method': 'notify',
+            'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))}
+
+
+def speed_reply(request, cfg):
+    global FAST_LEVEL
+    mode = cfg.get('mode')
+    method = request['method']
+    level = (request.get('params') or {}).get('level')
+    if mode == 'missing' or (mode == 'noapply' and method == 'codex-fast.apply'):
+        return {'error': {'code': 'unavailable', 'message': 'Extension method unavailable: ' + method}}
+    if mode == 'badget' and method == 'codex-fast.get':
+        return {'error': {'code': 'broken', 'message': 'get failed'}}
+    if mode == 'readonly' and method == 'codex-fast.set':
+        return {'error': {'code': 'save-failed', 'message': 'disk readonly'}}
+    if method in ('codex-fast.apply', 'codex-fast.set'):
+        if CODEX_TEST and level not in FAST_LEVELS:
+            return {'error': {'code': 'invalid-level', 'message': 'Invalid Codex level: ' + str(level)}}
+        FAST_LEVEL = level
+        if not CODEX_TEST:
+            log('speed_write', method=method, level=level)
+        if method == 'codex-fast.set':
+            if CODEX_TEST:
+                SAVED.parent.mkdir(parents=True, exist_ok=True)
+            SAVED.write_text(json.dumps({'level': level}))
+            if CODEX_TEST:
+                fact = {'name': 'codex.settings-saved', 'data': {'level': level}}
+                emit({'type': 'extension_ui_request', 'method': 'notify', 'message': 'pi-goui:event:v1:' + json.dumps(fact)})
+    return {'result': {'level': FAST_LEVEL, 'levels': FAST_LEVELS}}
+
+
+def codex_request(command, request):
+    global pending_save
+    cfg = settings(CODEX)
+    method = request['method']
+    handled = {'type': 'response', 'command': 'prompt', 'id': command.get('id'), 'success': True,
+               'data': {'disposition': 'handled'}}
+
+    def complete():
+        emit(rpc_response(request, speed_reply(request, cfg)))
+        emit(handled)
+
+    if method in cfg.get('hang', []):
+        emit(handled)  # No correlated reply or mutation.
+    elif method == 'codex-fast.set' and cfg.get('holdSave'):
+        # Unlike MOGU_TEST_HOLD_SPEED, defer the mutation and fact too.
+        assert pending_save is None
+        pending_save = complete
+        log('speed_before_save')
+    else:
+        complete()
 
 
 def entry(role, content, **extra):
@@ -155,7 +264,7 @@ stream_release = threading.Event() if os.getenv('MOGU_TEST_PI_ACK') == 'gated' e
 
 
 def controls():
-    global BUSY, held_turn, pending_prompt, pending_speed, NAME
+    global BUSY, held_turn, pending_prompt, pending_save, pending_speed, NAME
     path = ROOT / f'control-{PID}.jsonl'
     path.touch()
     with path.open() as source:
@@ -191,6 +300,14 @@ def controls():
                 continue
             if stream_release is not None and action.get('type') == 'fixture_release_stream':
                 stream_release.set()
+                continue
+            if RPC_OVERRIDES and action.get('type') == 'fixture_release_stats':
+                number = action['number']
+                reply_stats(number, held_stats.pop(number))
+                continue
+            if action.get('type') == 'fixture_commit_speed':
+                commit, pending_save = pending_save, None
+                commit()
                 continue
             if action.get('type') == 'fixture_finish_speed':
                 assert pending_speed
@@ -244,22 +361,33 @@ SLOW = threading.Event()
 stream_cancel = None
 
 
-def slow_turn(cancel):
+def slow_turn(cancel, gate):
     global BUSY
-    # Layout tests must still be streaming when the user presses Stop.
-    # Ordinary slow turns keep their natural 40-delta completion.
+    # Normal slow turns finish after 40 deltas. Layout probes stop via Abort
+    # or release their own gate after observing a real streaming update.
+    deadline = time.monotonic() + 45
     i = 0
     while BUSY and (cancel is not None or i < 40):
+        # The first delta identifies this turn even after a prior abort.
+        delta = f'slow0 ({gate.name}) ' if gate and not i else f'slow{i} '
         emit({'type': 'message_update', 'assistantMessageEvent': {
-            'type': 'text_delta', 'contentIndex': 0, 'delta': f'slow{i} '}})
+            'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
         i += 1
-        if (cancel or STOP).wait(.1):
+        if (cancel or STOP).wait(.1) or STOP.is_set():
             break
-    if BUSY and cancel is None:
+        if gate and (time.monotonic() >= deadline or not gate.exists()):
+            break
+    if not BUSY or STOP.is_set() or (cancel and cancel.is_set()):
+        SLOW.clear()
+        return
+    if gate and time.monotonic() >= deadline:
+        error = 'Gated slow turn timed out'
+        reply = entry('assistant', [{'type': 'text', 'text': error}], stopReason='error', errorMessage=error)
+    else:
         reply = entry('assistant', [{'type': 'text', 'text': 'SLOW_DONE'}], stopReason='stop')
-        emit({'type': 'message_end', 'message': reply['message']})
-        BUSY = False
-        emit({'type': 'agent_settled'})
+    emit({'type': 'message_end', 'message': reply['message']})
+    BUSY = False
+    emit({'type': 'agent_settled'})
     SLOW.clear()
 
 
@@ -283,7 +411,7 @@ def worker_task(index, title, status, preset, usage, activities, result=None, fi
 # /mogu-worker: T_LIVE grows with the batch (WORKER_STAGE), T_DONE is complete.
 # /mogu-worker-broken: T_MISSING (transcript-not-found), T_INCOMPLETE (ends
 # without a complete terminal record), a task without a recording, T_INVALID
-# (invalid-transcript) and T_SLOW (replies after MOGU_TEST_TRANSCRIPT_DELAY s).
+# (invalid-transcript) and T_SLOW (reply gated by hold-transcript).
 T_LIVE = '00000000-0000-4000-8000-000000000001'
 T_DONE = '00000000-0000-4000-8000-000000000002'
 T_MISSING = '00000000-0000-4000-8000-000000000003'
@@ -528,6 +656,8 @@ try:
             continue
         if typ == 'get_state':
             data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': len(native_followup), 'sessionFile': str(SESSION_FILE)}
+            if RPC_OVERRIDES:
+                override_state(data)
         elif typ == 'get_entries':
             # Simulate a setter event reaching the actor after the setter
             # response, while the confirmation snapshot is still in flight.
@@ -563,8 +693,11 @@ try:
                 'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125,
                 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
-            commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
+            bridge = os.getenv('MOGU_TEST_BRIDGE') or (CODEX_TEST and settings(CODEX).get('mode') != 'absent')
+            commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if bridge else []
             data = {'commands': commands}
+            if RPC_OVERRIDES:
+                data = settings(RPC_OVERRIDES).get('commands', data)
         elif typ == 'get_available_models':
             data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
@@ -606,25 +739,23 @@ try:
         elif typ == 'prompt' and c['message'].startswith('/pi-ui-rpc '):
             request = json.loads(c['message'].partition(' ')[2])
             mode = os.getenv('MOGU_TEST_BRIDGE')
+            if CODEX_TEST and request.get('method', '').startswith('codex-fast.'):
+                codex_request(c, request)
+                continue
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
             elif FAST_TEST and os.getenv('MOGU_TEST_BAD_SPEED') == '1' and request.get('method') == 'codex-fast.apply':
                 log('speed_refused', level=request['params']['level'])
                 reply = {'result': {'level': 'fast', 'levels': ['normal', 'fast']}}
             elif FAST_TEST and request.get('method') in ('codex-fast.get', 'codex-fast.apply', 'codex-fast.set'):
-                if request['method'] != 'codex-fast.get':
-                    FAST_LEVEL = request['params']['level']
-                    log('speed_write', method=request['method'], level=FAST_LEVEL)
-                    if request['method'] == 'codex-fast.set':
-                        path = pathlib.Path(os.environ['PI_CODING_AGENT_DIR']) / 'codex-fast.json'
-                        path.write_text(json.dumps({'level': FAST_LEVEL}))
-                reply = {'result': {'level': FAST_LEVEL, 'levels': ['normal', 'fast', 'ultrafast']}}
+                reply = speed_reply(request, {})
             elif request.get('method') == 'worker.transcript':
                 reply = transcript_reply(request.get('params'))
                 if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
-                    # Answer late, after the caller gave up; never a user notice.
+                    # Keep the RPC loop responsive while the test gates a late reply.
                     def late(message=json.dumps(dict(id=request['id'], **reply))):
-                        time.sleep(float(os.getenv('MOGU_TEST_TRANSCRIPT_DELAY', '0')))
+                        while (ROOT / 'hold-transcript').exists():
+                            time.sleep(0.01)
                         emit({'type': 'extension_ui_request', 'method': 'notify', 'message': 'pi-ui:rpc:v1:' + message})
                     threading.Thread(target=late, daemon=True).start()
                     emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'handled'}})
@@ -647,8 +778,7 @@ try:
             else:
                 reply = {'result': {'version': 1, 'idle': mode != 'busy',
                                     'reasons': ['pending fixture'] if mode == 'busy' else []}}
-            response = {'type': 'extension_ui_request', 'method': 'notify',
-                        'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))}
+            response = rpc_response(request, reply)
             if request.get('method') == 'codex-fast.set' and os.getenv('MOGU_TEST_HOLD_SPEED') == '1':
                 pending_speed = response
                 log('speed_pending')
@@ -758,15 +888,23 @@ try:
             if queue is native_followup:
                 emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
             data = {'disposition': 'queued'}
-        elif typ == 'prompt' and c['message'] in ('/mogu-slow', '/mogu-stream-until-abort'):
+        elif typ == 'prompt' and (c['message'] in ('/mogu-slow', '/mogu-stream-until-abort') or
+                                  c['message'].partition(' ')[0] == '/mogu-gated-slow'):
             # A long streaming turn in a thread, to exercise busy state and abort.
+            gate = None
+            if c['message'].startswith('/mogu-gated-slow'):
+                match = re.fullmatch(r'/mogu-gated-slow ([0-9a-f]{32})', c['message'])
+                gate = ROOT / ('hold-slow-' + match[1]) if match else None
+                if BUSY or not gate or gate.is_symlink() or not gate.is_file():
+                    emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'Busy or invalid slow gate'})
+                    continue
             BUSY = True
             SLOW.set()
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
-            stream_cancel = threading.Event() if c['message'] == '/mogu-stream-until-abort' else None
-            stream = threading.Thread(target=slow_turn, args=(stream_cancel,), daemon=True)
+            stream_cancel = threading.Event() if gate or c['message'] == '/mogu-stream-until-abort' else None
+            stream = threading.Thread(target=slow_turn, args=(stream_cancel, gate), daemon=True)
             stream.start()
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-worker':
@@ -847,11 +985,14 @@ try:
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
         elif typ == 'abort':
-            BUSY = held_turn = False
             if stream_cancel is not None:
                 stream_cancel.set()
                 stream.join()  # No late deltas after settlement or in the next turn.
                 stream_cancel = None
+                if not BUSY:  # A release won the race with Abort.
+                    emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': True, 'data': {}})
+                    continue
+            BUSY = held_turn = False
             if ABORT_BARRIER:
                 abort_settled.set()
             emit({'type': 'agent_settled', 'aborted': True})
@@ -882,7 +1023,23 @@ try:
         else:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue
-        emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': data})
+        response = {'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': data}
+        if RPC_OVERRIDES and typ == 'get_session_stats':
+            stats_calls += 1
+            cfg = settings(RPC_OVERRIDES)
+            if cfg.get('stats_step'):
+                data['contextUsage']['tokens'] = 10000 * stats_calls
+            if holds := cfg.get('stats_hold'):
+                if stats_calls in holds:
+                    held_stats[stats_calls] = response
+                    stats_status('stats-held', stats_calls)
+                else:
+                    reply_stats(stats_calls, response)
+                continue
+        emit(response)
 finally:
     STOP.set()
+    if stream_cancel is not None:
+        stream_cancel.set()
+        stream.join()
     log('exit')

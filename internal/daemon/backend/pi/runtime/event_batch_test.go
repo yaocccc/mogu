@@ -16,8 +16,8 @@ import (
 func eventLoopFixture(t *testing.T, batches bool) *Client {
 	t.Helper()
 	c := &Client{events: make(chan Event), incoming: make(chan Event), stop: make(chan struct{}), readDone: make(chan struct{})}
+	c.eventBatches = make(chan []Event)
 	if batches {
-		c.eventBatches = make(chan []Event)
 		c.EventBatches() // Activate before populating the queue for boundary tests.
 	}
 	done := make(chan struct{})
@@ -153,16 +153,6 @@ func TestEventBatchesAndEventsUseSameQueue(t *testing.T) {
 	require.That(t, !ok, "batch stream did not close")
 	_, ok = <-c.Events()
 	require.That(t, !ok, "single-event stream did not close")
-}
-
-func TestEventLoopLegacyClientWithoutBatchChannel(t *testing.T) {
-	c := eventLoopFixture(t, false)
-	c.incoming <- Event{Data: json.RawMessage("legacy")}
-	close(c.incoming)
-	e := <-c.Events()
-	require.That(t, string(e.Data) == "legacy", "legacy event delivery changed")
-	_, ok := <-c.Events()
-	require.That(t, !ok, "legacy event channel did not close")
 }
 
 func TestEventBatchesStopClosesBothOutputs(t *testing.T) {

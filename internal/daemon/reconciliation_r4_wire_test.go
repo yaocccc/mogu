@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -171,6 +172,20 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
 			}
 			e.submit(m.Session, r, "in-flight", text, v, "accepted")
+			if target == "codex" {
+				// The first turn is the handoff. Crash only after the second is
+				// durable in Codex but still unsettled in the daemon ledger.
+				path := filepath.Join(e.cxHome, "fixture-threads", m.NativeID+".json")
+				waitFor(t, 3*time.Second, "native in-flight turn completed before stop", func() bool {
+					var thread struct{ Turns []struct{ Status string } }
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					require.NoError(t, json.Unmarshal(data, &thread))
+					return len(thread.Turns) == 2 && thread.Turns[1].Status == "completed"
+				})
+				prior := e.op("in-flight")
+				require.That(t, prior.State == "accepted", prior)
+			}
 			_, inputs := e.piCalls(t)
 			cx := e.cxCount(t, "turn/start")
 			e.stop()

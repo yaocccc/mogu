@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -26,40 +24,37 @@ func boundFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 
 func replyToSubmit(state, reason string) handler {
 	return func(f proto.Frame) (any, *proto.Error) {
-		var p proto.SubmitParams
-		_ = json.Unmarshal(f.Params, &p)
+		p, _ := decode[proto.SubmitParams](f.Params)
 		return proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, RouteID: p.RouteID, State: state, Reason: reason}, nil
 	}
 }
 
 func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	m, d, x := boundFixture(t)
-	d.on(proto.MethodModelsPreview, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnavailable}
-	})
+	d.on(proto.MethodModelsPreview, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
 	drain(t, m, m.requestPreview(x.cwd))
 	for range 2 {
-		var p proto.ModelsPreviewParams
-		expect(t, d, proto.MethodModelsPreview, &p)
+		p := nextParams[proto.ModelsPreviewParams](t, d, proto.MethodModelsPreview)
 		require.That(t, p.Cwd == x.cwd, p)
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "transferring"
 	x.snapshot.Meta.Intents = []string{"next"}
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
-	x.editor.SetValue("next text")
-	drain(t, m, m.send(false))
-	var p proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == "next" && p.Text == "next text" && x.editor.Value() == "", p)
+	send := func(intent string) {
+		t.Helper()
+		x.editor.SetValue(intent + " text")
+		drain(t, m, m.send(false))
+		var p proto.SubmitParams
+		viewRequest(t, d, proto.MethodSessionSubmit, &p)
+		require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
+	}
+	send("next")
 	// Steering on the active selection does not depend on preview succeeding.
 	meta := &x.snapshot.Meta
 	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}
 	meta.File, meta.Source, meta.ActiveRoute = "/remote/session.jsonl", "pi", meta.SelectedRoute
-	x.editor.SetValue("steer text")
-	drain(t, m, m.send(false))
-	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Intent == "steer" && p.RouteID == "A", p)
+	send("steer")
 
 	// Missing capabilities cannot authorize an attachment, or pick a route for a new session.
 	x.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
@@ -68,7 +63,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	drain(t, m, m.newDraft())
 	m.cur.editor.SetValue("new session")
 	require.That(t, m.send(false) == nil && m.cur.editor.Value() == "new session", "created without directory")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
@@ -78,45 +73,31 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 	}{{"project", false, false}, {"all", true, false}, {"hidden", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
-			rows := func(ids ...string) []proto.SessionSummary {
-				var result []proto.SessionSummary
-				for _, id := range ids {
-					result = append(result, proto.SessionSummary{LogicalID: id, Name: "find " + id, Source: "codex"})
-				}
-				return result
+			row := func(id string) proto.SessionSummary {
+				return proto.SessionSummary{LogicalID: id, Name: "find " + id, Source: "codex"}
 			}
-			list := func(ids ...string) handler {
-				return func(proto.Frame) (any, *proto.Error) {
-					return proto.SessionsListResult{Sessions: rows(ids...), Next: "page2", Total: len(ids) + 1}, nil
-				}
+			list := func(first, second string) handler {
+				return fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row(first), row(second)}, Next: "page2", Total: 3}, nil)
 			}
 			d.on(proto.MethodSessionsList, list("cold", "keep"))
 			drain(t, m, m.resumeScope(tc.all, tc.hidden))
-			var scope proto.SessionsListParams
-			expect(t, d, proto.MethodSessionsList, &scope)
+			scope := proto.SessionsListParams{Hidden: tc.hidden}
+			if !tc.all {
+				scope.Cwd = m.opts.Cwd
+			}
+			wantPages(t, d, scope)
 			p := m.top()
 			scope.Query = "find"
 			p.edit.SetValue(scope.Query)
 			p.moveTo(m, 1)
 			old := request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: "page2"}
 			d.on(proto.MethodSessionsList, list("keep", "other")) // peer hid (or, in Hidden, restored) cold
-			drain(t, m, event(m, proto.EventSessionsChanged, struct{}{}))
-			seen := false
-			for len(d.requests) > 0 {
-				f := req(t, d)
-				if f.Method == proto.MethodSessionsList {
-					var got proto.SessionsListParams
-					_ = json.Unmarshal(f.Params, &got)
-					// The sidebar refresh now uses the same page size as Resume.
-					if got.Query != "" {
-						require.That(t, reflect.DeepEqual(got, scope) && got.Cursor == "", scope, got)
-						seen = true
-					}
-				}
-			}
-			drain(t, m, m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.SessionsListResult{Sessions: rows("stale")})}}))
+			drain(t, m, m.update(historyTick(t, m)))
+			wantRefresh(t, m, d, scope)
+			drain(t, m, m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.SessionsListResult{Sessions: []proto.SessionSummary{row("stale")}})}}))
+			noQueuedRequest(t, d)
 			o, ok := p.chosen()
-			require.That(t, seen && ok && o.value == "logical:keep" && p.edit.Value() == "find" && p.version != old.version && p.selected == 0 && len(p.options) == 2 && p.options[1].value == "logical:other" && p.nextPage == "page2", seen, p.options, p.selected, p.edit.Value())
+			require.That(t, ok && o.value == "logical:keep" && p.edit.Value() == "find" && p.version != old.version && p.selected == 0 && len(p.options) == 2 && p.options[1].value == "logical:other" && p.nextPage == "page2", p.options, p.selected, p.edit.Value())
 		})
 	}
 }
@@ -124,29 +105,32 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m, d := modelFixture(t)
 	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Name: "Cold Codex"}
-	listed := func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil
-	}
+	listed := fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil)
 	d.on(proto.MethodSessionsList, listed)
-	drain(t, m, m.openResume(false))
-	expect(t, d, proto.MethodSessionsList, nil)
+	openProjectResume(t, m, d)
 	press(t, m, key('d', tea.ModCtrl))
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return proto.SessionsListResult{}, nil })
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	press(t, m, key('y'))
-	var ref proto.LogicalRef
-	expect(t, d, proto.MethodSessionsHide, &ref)
+	wantHide(t, d, row.LogicalID)
+	page := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	wantPages(t, d, page, page)
 	visible := func() bool {
 		return slices.ContainsFunc(m.sideEntries(), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })
 	}
-	require.That(t, ref.LogicalID == row.LogicalID && m.hidden[row.LogicalID] && !visible(), ref, m.hidden, m.sideEntries())
+	require.That(t, m.hidden[row.LogicalID] && !visible(), m.hidden, m.sideEntries())
 	press(t, m, key(tea.KeyEsc)) // exercise the ordinary sidebar request alone
 	d.on(proto.MethodSessionsList, listed)
-	drain(t, m, event(m, proto.EventSessionsChanged, struct{}{}))
+	drain(t, m, m.update(historyTick(t, m)))
+	wantRefresh(t, m, d)
 	require.That(t, !m.hidden[row.LogicalID] && visible() && len(m.running) == 0, m.hidden, m.sideEntries(), m.running)
 	m.hidden[row.LogicalID] = true
 	m.openedLive = true
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return proto.SessionsListResult{}, nil })
-	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", LogicalID: row.LogicalID, Cwd: row.Cwd}}}))
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
+	live := proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", LogicalID: row.LogicalID, Cwd: row.Cwd}}}
+	tick := debounced[delayedHistory](t, func() tea.Cmd { return event(m, proto.EventSessionsLive, live) })
+	drain(t, m, m.update(tick))
+	wantRefresh(t, m, d)
 	require.That(t, !m.hidden[row.LogicalID] && visible(), "live visibility lost")
 }
 
@@ -156,22 +140,21 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	x.editor.SetValue("old body")
 	drain(t, m, m.send(false))
 	var old proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &old)
+	viewRequest(t, d, proto.MethodSessionSubmit, &old)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1}))
+	noQueuedRequest(t, d)
 	require.That(t, x.operations[old.OperationID].State == "queued", "transcript-only patch dropped receipt")
 	x.editor.SetValue("new input")
-	d.on(proto.MethodOperationsGet, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeNotFound, Message: "missing"}
-	})
+	d.on(proto.MethodOperationsGet, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound, Message: "missing"}))
 	meta := x.meta()
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 2, Meta: &meta}))
 	var ref proto.OperationRef
-	expect(t, d, proto.MethodOperationsGet, &ref)
+	viewRequest(t, d, proto.MethodOperationsGet, &ref)
 	require.That(t, ref.OperationID == old.OperationID && len(x.operations) == 0 && !strings.Contains(strings.Join(m.extraLines(x, 100), ""), "排队") && x.editor.Value() == "new input", ref, x.operations, x.editor.Value())
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
 	drain(t, m, m.send(false))
 	var next proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &next)
+	viewRequest(t, d, proto.MethodSessionSubmit, &next)
 	require.That(t, next.OperationID != old.OperationID && next.Text == "new input" && next.Session == "h", next)
 	// The terminal event may follow the meta and the unsuccessful lookup.
 	failed := proto.OperationStatus{LogicalID: "L", OperationID: old.OperationID, State: "failed", Reason: "writer_unavailable"}
@@ -179,7 +162,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 		drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
 	}
 	require.That(t, x.editor.Value() == "old body" && len(x.unsent) == 0, x.editor.Value(), x.unsent)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
@@ -188,8 +171,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	x.editor.SetValue("first")
 	msg := m.send(false)()
 	require.That(t, msg == nil, msg)
-	var first proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &first)
+	first := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 	meta := x.meta()
 	meta.PendingOperations = []proto.OperationStatus{{OperationID: first.OperationID, LogicalID: "L", State: "accepted"}}
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1, Meta: &meta}))
@@ -207,9 +189,8 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	require.That(t, x.sending && x.echo != nil && x.echo.text == "second" && len(x.operations) == 1, "late receipt replaced new input", x.operations)
 	drain(t, m, next)
 	var p proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &p)
+	viewRequest(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Text == "second" && p.OperationID != first.OperationID, p)
-	noRequest(t, d)
 }
 
 func TestDeliveredFailuresDoNotRestoreBody(t *testing.T) {
@@ -232,10 +213,9 @@ func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) 
 			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
 			x.editor.SetValue(body)
 			drain(t, m, m.send(false))
-			expect(t, d, proto.MethodSessionSubmit, nil)
+			viewRequest(t, d, proto.MethodSessionSubmit, nil)
 			got := x.editor.Value()
 			require.Thatf(t, got == want && len(x.unsent) == 0 && len(x.operations) == 0, "draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
-			noRequest(t, d)
 		})
 	}
 }

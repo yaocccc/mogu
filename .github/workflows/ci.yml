@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           . tests/e2e-env.sh
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          make build
+          make build test-infra
           go vet ./...
           go test -count=1 ./...
           GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s

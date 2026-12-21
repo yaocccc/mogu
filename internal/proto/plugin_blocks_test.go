@@ -9,9 +9,6 @@ import (
 )
 
 func TestPluginBlocksWire(t *testing.T) {
-	if MethodSessionToolView != "session.toolView" {
-		t.Fatalf("unexpected tool view method: %q", MethodSessionToolView)
-	}
 	for _, tc := range []struct {
 		name string
 		dst  any

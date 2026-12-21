@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,29 +12,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// setupPi is setup with another Pi executable (e.g. the fault proxy).
-func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
+func setupRPCOverrides(t *testing.T, idle time.Duration) fixture {
 	t.Helper()
-	f := setup(t, idle) // isolated environment, replaced server below
-	f.s.Close()
-	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, BackendConfigs: daemon.FixturePiBackend(f.agent, pi), IdleTimeout: idle})
+	enableRPCOverrides(t)
+	return setup(t, idle)
 }
-func setupProxy(t *testing.T, idle time.Duration) fixture {
+
+func (f fixture) overrideRPC(t *testing.T, cfg map[string]any) {
 	t.Helper()
-	return setupPi(t, idle, fixtureScript(t, fakeProxyScript))
-}
-func (f fixture) proxy(t *testing.T, cfg map[string]any) {
-	t.Helper()
-	b, err := json.Marshal(cfg)
-	require.NoError(t, err)
-	tmp := filepath.Join(f.root, "proxy.tmp")
-	require.NoError(t, os.WriteFile(tmp, b, 0600))
-	require.NoError(t, os.Rename(tmp, filepath.Join(f.root, "proxy.json")))
+	writeJSON(t, filepath.Join(f.root, "proxy.json"), cfg)
 }
 func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	t.Helper()
@@ -48,25 +37,29 @@ func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	}
 }
 
-// commands counts the Pi commands of one type that the fake received.
-func commands(t *testing.T, root, typ string) int {
+// Read the whole journal even for a negative assertion. Missing or malformed
+// data must not turn "no command" green.
+func wireCommands(t *testing.T, root, typ string) []map[string]any {
 	t.Helper()
-	file, err := os.Open(filepath.Join(root, "wire.jsonl"))
-	require.NoError(t, err)
-	defer file.Close()
-	n := 0
-	scan := bufio.NewScanner(file)
-	scan.Buffer(nil, 1<<24)
-	for scan.Scan() {
-		var r struct {
-			Kind    string
-			Command struct{ Type string }
+	rows := edgeRows(t, filepath.Join(root, "wire.jsonl"))
+	require.That(t, len(rows) > 0, "missing Pi journal")
+	var calls []map[string]any
+	for _, row := range rows {
+		if row["kind"] != "command" {
+			continue
 		}
-		if json.Unmarshal(scan.Bytes(), &r) == nil && r.Kind == "command" && r.Command.Type == typ {
-			n++
+		cmd, ok := row["command"].(map[string]any)
+		require.That(t, ok && cmd["type"] != nil, "invalid Pi command", row)
+		if cmd["type"] == typ {
+			calls = append(calls, cmd)
 		}
 	}
-	return n
+	return calls
+}
+
+func commands(t *testing.T, root, typ string) int {
+	t.Helper()
+	return len(wireCommands(t, root, typ))
 }
 
 // until polls a fresh subscription snapshot until ok or the deadline.
@@ -86,15 +79,27 @@ func (w *wire) until(session string, d time.Duration, ok func(proto.Snapshot) bo
 // F4: the actor consumed events and also waited for Pi responses on the same
 // stdout. More events than the queue holds before a response stalled it.
 func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
-	f := setupProxy(t, 0)
+	f := setupRPCOverrides(t, 0)
 	a := f.connect(t)
-	f.proxy(t, map[string]any{"flood": 3000})
+	checkFloods := func(want int) {
+		t.Helper()
+		got := 0
+		for _, row := range edgeRows(t, filepath.Join(f.root, "wire.jsonl")) {
+			if row["kind"] == "flood" {
+				require.That(t, row["count"] == float64(3000), row)
+				got++
+			}
+		}
+		require.Thatf(t, got == want, "got %d floods, want %d", got, want)
+	}
+	f.overrideRPC(t, map[string]any{"flood": 3000})
 	start := time.Now()
 	i := a.create()
 	d := time.Since(start)
 	require.Thatf(t, d <= 5*time.Second, "start took %v", d)
+	checkFloods(1)
 	a.snapshot(i.Session)
-	f.proxy(t, map[string]any{"flood": 3000})
+	f.overrideRPC(t, map[string]any{"flood": 3000})
 	start = time.Now()
 	selection := a.secondPiRoute(i)
 	result := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, selection)
@@ -105,6 +110,7 @@ func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && s.Meta.Model.ID == "fixture-second"
 	})
+	checkFloods(2)
 }
 
 // F2: Pi reporting another session file or id must stop the writer at once.
@@ -114,11 +120,11 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 		"id":   {"sessionId": "drifted-id"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := setupProxy(t, 0)
+			f := setupRPCOverrides(t, 0)
 			a := f.connect(t)
 			i := a.create()
 			a.snapshot(i.Session)
-			f.proxy(t, map[string]any{"state": state})
+			f.overrideRPC(t, map[string]any{"state": state})
 			// A routed settings change must detect drift during its preflight
 			// refresh, before applying the level or delivering the prompt.
 			q := submitParams(i, "during drift")
@@ -143,16 +149,10 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 func TestMalformedCatalogKeepsWriter(t *testing.T) {
 	for name, catalog := range map[string]any{"object": map[string]any{}, "null": nil, "commands-null": map[string]any{"commands": nil}} {
 		t.Run(name, func(t *testing.T) {
-			f := setupProxy(t, 40*time.Millisecond)
-			f.proxy(t, map[string]any{"commands": catalog})
+			f := setupRPCOverrides(t, 40*time.Millisecond)
+			f.overrideRPC(t, map[string]any{"commands": catalog})
 			a := f.connect(t)
-			i := a.create()
-			time.Sleep(300 * time.Millisecond)
-			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
-			require.Thatf(t, len(live.Sessions) == 1 && live.Sessions[0].Phase == proto.PhaseLive, "writer released on unknown activity: %+v", live)
-			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
-			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
-			gone(t, pidOf(t, i))
+			requireIdleVeto(t, f, a, a.create())
 		})
 	}
 }
@@ -160,8 +160,8 @@ func TestMalformedCatalogKeepsWriter(t *testing.T) {
 // pi-goui context_stats: turn_end queries only the context usage; one query
 // is in flight and triggers meanwhile coalesce; boundaries discard answers.
 func TestTurnEndRefreshesContextUsage(t *testing.T) {
-	f := setupProxy(t, 0)
-	f.proxy(t, map[string]any{"stats_step": true})
+	f := setupRPCOverrides(t, 0)
+	f.overrideRPC(t, map[string]any{"stats_step": true})
 	a := f.connect(t)
 	i := a.create()
 	tokens := func(s proto.Snapshot) int {
@@ -176,36 +176,47 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	f.control(t, i, `{"type":"turn_end"}`)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 30000 })
 
-	// Coalesce: three turns while the first query is delayed → two queries.
-	f.proxy(t, map[string]any{"stats_step": true, "stats_delay": 0.3, "stats_fence": true})
-	before := commands(t, f.root, "get_session_stats")
-	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`, `{"type":"turn_end"}`,
-		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"turns"}`)
-	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Statuses["fence"] == "turns" && tokens(s) == 50000
-	})
-	// The proxy emits this status only after flushing the numbered reply,
-	// not when the fake receives the request or schedules its timer.
-	waitReply := func(number string) {
+	// Each held query must finish through its successor before Pi's 1s
+	// statsTimeout. Otherwise a timeout could look like a discarded reply.
+	f.overrideRPC(t, map[string]any{"stats_step": true, "stats_hold": []int{4, 6}})
+	var deadline time.Time
+	wait := func(ok func(proto.Snapshot) bool) {
 		t.Helper()
-		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		a.until(i.Session, time.Until(deadline), func(s proto.Snapshot) bool {
+			require.That(t, time.Now().Before(deadline), "stats query could have expired")
 			require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.BindingEpoch == i.BindingEpoch, "stats writer replaced")
-			return s.Meta.Statuses["stats-reply"] == number
+			return ok(s)
 		})
 	}
-	waitReply("5")
+	hold := func(number string) {
+		t.Helper()
+		deadline = time.Now().Add(time.Second)
+		f.control(t, i, `{"type":"turn_end"}`)
+		wait(func(s proto.Snapshot) bool { return s.Meta.Statuses["stats-held"] == number })
+	}
+
+	// Both subsequent turns reach the binding while query 4 is in flight.
+	from := len(a.events)
+	before := commands(t, f.root, "get_session_stats")
+	hold("4")
+	f.control(t, i, `{"type":"turn_end"}`, `{"type":"turn_end"}`,
+		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"turns"}`)
+	wait(func(s proto.Snapshot) bool { return s.Meta.Statuses["fence"] == "turns" })
 	n := commands(t, f.root, "get_session_stats") - before
+	require.Thatf(t, n == 1, "%d stats queries before releasing 4", n)
+	f.control(t, i, `{"type":"fixture_release_stats","number":4}`)
+	wait(func(s proto.Snapshot) bool { return s.Meta.Statuses["stats-reply"] == "5" && tokens(s) == 50000 })
+	n = commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 2, "%d stats queries for three coalesced turns", n)
 
 	// An answer overtaken by an authoritative boundary is discarded.
-	from := len(a.events)
 	before = commands(t, f.root, "get_session_stats")
-	f.control(t, i, `{"type":"turn_end"}`, `{"type":"compaction_start"}`,
+	hold("6")
+	f.control(t, i, `{"type":"compaction_start"}`,
 		`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"compaction"}`)
-	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Statuses["fence"] == "compaction"
-	})
-	waitReply("6")
+	wait(func(s proto.Snapshot) bool { return s.Meta.Compacting && s.Meta.Statuses["fence"] == "compaction" })
+	f.control(t, i, `{"type":"fixture_release_stats","number":6}`)
+	wait(func(s proto.Snapshot) bool { return s.Meta.Statuses["stats-reply"] == "6" })
 	n = commands(t, f.root, "get_session_stats") - before
 	require.Thatf(t, n == 1, "%d stats queries", n)
 	got = tokens(a.snapshot(i.Session))
@@ -214,11 +225,11 @@ func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	// The status and the stats worker can race. A subsequent refresh cannot
 	// publish until the binding has consumed the discarded reply.
 	f.control(t, i, `{"type":"compaction_end"}`)
-	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return tokens(s) == 70000 })
+	wait(func(s proto.Snapshot) bool { return tokens(s) == 70000 })
 	for _, p := range decodedWireEvents[proto.Patch](t, a.events[from:], proto.EventSessionPatch) {
-		if p.Meta != nil {
-			n := p.Meta.Stats.ContextTokens
-			require.That(t, n == nil || *n != 60000, "stale answer published")
+		if p.Meta != nil && p.Meta.Stats.ContextTokens != nil {
+			n := *p.Meta.Stats.ContextTokens
+			require.That(t, n != 40000 && n != 60000, "superseded stats published", n)
 		}
 	}
 }

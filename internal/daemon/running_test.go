@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,20 +16,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-// setupWith replaces the fixture's server with one built from cfg.
-func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
-	t.Helper()
-	f := setup(t, 0)
-	f.s.Close()
-	if pi == "" {
-		pi = fakeRPCScript
-	}
-	bin := fixtureScript(t, pi)
-	cfg := daemon.Config{Token: "secret", Cwd: f.root, BackendConfigs: daemon.FixturePiBackend(f.agent, bin)}
-	edit(&cfg)
-	return f.serve(t, cfg)
-}
 
 const blankPi = "../../tests/fake_daemon_blank.py"
 
@@ -213,12 +198,9 @@ func TestLiveWorkingStartedAt(t *testing.T) {
 	i := a.create()
 	a.snapshot(i.Session)
 	started := func() int64 {
-		for _, s := range liveList(b) {
-			if s.Session == i.Session {
-				return s.WorkingStartedAt
-			}
-		}
-		return -1
+		live := liveList(b)
+		require.That(t, len(live) == 1 && live[0].Session == i.Session, live)
+		return live[0].WorkingStartedAt
 	}
 	v := started()
 	require.Thatf(t, v == 0, "idle session reports a run start: %d", v)
@@ -227,11 +209,14 @@ func TestLiveWorkingStartedAt(t *testing.T) {
 	want := s.Meta.Working.Started.UnixMilli()
 	waitFor(t, 3*time.Second, "live start", func() bool { return started() == want })
 	require.Thatf(t, want > 0 && s.Meta.WorkingStartedAt == want, "snapshot start %d, working %d", s.Meta.WorkingStartedAt, want)
-	// Streaming within the same run keeps its start.
+	// Observe a new streamed reply, not just the unchanged clock.
+	base := len(s.Items)
 	f.control(t, i, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)
-	time.Sleep(100 * time.Millisecond)
+	s = a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Items) == base+1 && s.Items[base].Role == "assistant" && s.Items[base].Text == "x"
+	})
 	v = started()
-	require.Thatf(t, v == want, "start moved during the run: %d != %d", v, want)
+	require.Thatf(t, s.Meta.Working.Active && s.Meta.WorkingStartedAt == want && v == want, "snapshot/live start %d/%d, want %d", s.Meta.WorkingStartedAt, v, want)
 	f.control(t, i, `{"type":"agent_settled"}`)
 	waitFor(t, 3*time.Second, "start cleared after the run", func() bool { return started() == 0 })
 }
@@ -250,7 +235,7 @@ func TestCloseOutcomes(t *testing.T) {
 		require.NoError(t, err)
 	})
 	t.Run("unsaved", func(t *testing.T) {
-		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		f := setupPi(t, 0, blankPi)
 		a, b := f.connect(t), f.connect(t)
 		i := blankSession(t, a)
 		a.snapshot(i.Session)
@@ -268,7 +253,7 @@ func TestCloseOutcomes(t *testing.T) {
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
 	})
 	t.Run("malformed-message-kept", func(t *testing.T) {
-		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		f := setupPi(t, 0, blankPi)
 		a := f.connect(t)
 		i := blankSession(t, a)
 		file, err := os.OpenFile(i.File, os.O_APPEND|os.O_WRONLY, 0)
@@ -282,7 +267,7 @@ func TestCloseOutcomes(t *testing.T) {
 		require.That(t, strings.Contains(string(raw), "saved"), "malformed message discarded")
 	})
 	t.Run("conversation-kept", func(t *testing.T) {
-		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		f := setupPi(t, 0, blankPi)
 		a := f.connect(t)
 		i := blankSession(t, a)
 		a.snapshot(i.Session)
@@ -300,7 +285,7 @@ func TestCloseOutcomes(t *testing.T) {
 // A client that created a session but vanished before sending anything
 // leaves neither a process nor an empty file once the idle timeout passes.
 func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
-	f := setupWith(t, blankPi, func(c *daemon.Config) { c.IdleTimeout = 100 * time.Millisecond })
+	f := setupPi(t, 100*time.Millisecond, blankPi)
 	a, b := f.connect(t), f.connect(t)
 	i := blankSession(t, a)
 	_, err := os.Stat(i.File)
@@ -317,7 +302,7 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 // Settings chosen on a draft are applied before session.new returns; a
 // setting Pi rejects fails the creation without leaving anything behind.
 func TestNewAppliesDraftSettings(t *testing.T) {
-	f := setupWith(t, blankPi, func(*daemon.Config) {})
+	f := setupPi(t, 0, blankPi)
 	a := f.connect(t)
 	draft := blankDraft(t, a, "blank-second")
 	draft.Thinking = "high"
@@ -371,8 +356,8 @@ func follow(t *testing.T, w *wire, s *proto.Snapshot) {
 // Two clients on one running session, one joining mid-run, rebuild the same
 // state from snapshot plus patches, equal to a fresh subscription.
 func TestMidRunJoinerSeesSameState(t *testing.T) {
-	f := setupProxy(t, 0)
-	f.proxy(t, map[string]any{"stats_step": true})
+	f := setupRPCOverrides(t, 0)
+	f.overrideRPC(t, map[string]any{"stats_step": true})
 	a, b, c := f.connect(t), f.connect(t), f.connect(t)
 	i := a.create()
 	sa := a.snapshot(i.Session)
@@ -395,7 +380,7 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
 		`{"type":"agent_settled"}`)
 	// Stats and stable history arrive independently after busy clears. Wait
-	// for both the proxy's next stats step and the native user cursor that
+	// for both the next stats step and the native user cursor that
 	// replaces the preview, not just whichever revision carries the stats.
 	require.That(t, sa.Meta.Stats.ContextTokens != nil)
 	settled := *sa.Meta.Stats.ContextTokens + 10000
@@ -415,11 +400,8 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 		for _, p := range decodedWireEvents[proto.Patch](t, r.w.events, proto.EventSessionPatch) {
 			require.NoError(t, r.s.Apply(p))
 		}
-		if r.s.Revision != want.Revision || !reflect.DeepEqual(stringify(*r.s), stringify(want)) {
+		if r.s.Revision != want.Revision || stringify(*r.s) != stringify(want) {
 			t.Fatalf("rebuilt state differs: revision %d want %d\n%s\n%s", r.s.Revision, want.Revision, stringify(r.s.Meta), stringify(want.Meta))
 		}
-	}
-	if !strings.Contains(stringify(want.Items), "first half second half") {
-		t.Fatal(stringify(want.Items))
 	}
 }

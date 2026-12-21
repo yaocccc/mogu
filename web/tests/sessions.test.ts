@@ -5,6 +5,11 @@ import { type FakeSocket, bootTestPage, connectTestDaemon, flush, info, items, s
 import { storageKey } from '@/lib/storage'
 import type { Tab } from '@/stores/sessions'
 
+// Page stores share a daemon URL. Discard their debounced writes between tests,
+// but keep the same clock across every page (including reloads) in one test.
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
 // Fresh store modules per test: the stores are page singletons.
 async function setup(over: Record<string, unknown> = {}, keepStorage = false, live: unknown[] = []) {
   const { connection, sessions: store, sockets, sock, pending, reply, fail: failRequest } = await bootTestPage(over, { live, keepStorage })
@@ -49,10 +54,6 @@ it('requests tool displays and bounded subscriptions on v3', async () => {
 })
 
 describe('native owner actions', () => {
-  // A discarded page must not persist its draft into a later reload test.
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.clearAllTimers())
-
   it('forks the original user entry from the message action during a later run', async () => {
     const env = await setup()
     const { mount } = await import('@vue/test-utils')
@@ -142,9 +143,6 @@ describe('native owner actions', () => {
 describe('native handoff', () => {
   const target = { routeId:'cx:m', backendId:'cx', backendName:'Codex', model:'m', provider:'test', name:'M', available:true, images:true, thinking:['low','high'] }
   const source = { ...target, routeId:'pi:m', backendId:'pi', backendName:'Pi' }
-
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.clearAllTimers())
 
   async function ready(meta: Partial<SessionMeta> = {}) {
     const env = await setup()
@@ -390,11 +388,6 @@ describe('native handoff', () => {
 })
 
 describe('routed operation recovery', () => {
-  // Each setup represents a new page. Do not let a discarded page's debounced
-  // storage write race a later test on the same fake daemon URL.
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.clearAllTimers())
-
   it('drops a persisted acknowledged receipt and submits a fresh ID', async () => {
     localStorage.clear()
     localStorage.setItem(storageKey('daemon',URL,'views'),JSON.stringify({v:2,fresh:{},drafts:{
@@ -505,7 +498,6 @@ describe('routed operation recovery', () => {
   })
 
   it('preserves draft age across unrelated saves and removes terminal-only records',async () => {
-    vi.useFakeTimers()
     const {tab,store,reply,submitId} = await routeSetup()
     const draft = store.newDraft('/draft')
     store.setDraft(draft.id,'keep me')
@@ -537,7 +529,6 @@ describe('routed operation recovery', () => {
   })
 
   it.each([false,true])('refreshes a cold history picker in place and ignores stale pages (hidden=%s)',async hidden => {
-    vi.useFakeTimers()
     const {reply,sock,pending} = await setup() // no live sessions
     const {mount} = await import('@vue/test-utils')
     const {default:Dialog} = await import('@/features/sidebar/ResumeDialog.vue')
@@ -1975,7 +1966,6 @@ describe('routed operation recovery', () => {
   })
 
   it('keeps uncertain creation separate from a new blank session; reload does not replay either',async () => {
-    vi.useFakeTimers()
     const env = await setup()
     const first = env.store.newDraft('/p')
     const sent = env.store.send(first.id,'first')
@@ -1996,9 +1986,6 @@ describe('routed operation recovery', () => {
     expect(reloaded.sock().methods()).not.toContain(Methods.SessionSubmit)
   })
 })
-
-beforeEach(() => vi.useRealTimers())
-afterEach(() => vi.useRealTimers())
 
 describe('guarded session stop', () => {
   const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
@@ -2045,7 +2032,6 @@ describe('guarded session stop', () => {
 describe('session store', () => {
   async function historyTab(list = items('tail'), itemBase = 1, revision = 1) {
     const env = await setup()
-    vi.useFakeTimers()
     const history = await import('@/stores/sessionHistory')
     const tab = env.store.openSession({ session: 'h' })!
     await env.reply(Methods.SessionSubscribe, { ...snapshot('h', revision, list), itemBase })
@@ -2081,7 +2067,6 @@ describe('session store', () => {
   })
 
   it('ignores live handles received before daemon.info on reconnect and follows the fresh snapshot', async () => {
-    vi.useFakeTimers()
     const { sock, reply } = await setup()
     sock().drop()
     await vi.advanceTimersByTimeAsync(300)
@@ -2426,7 +2411,6 @@ describe('session store', () => {
 
   it.each(['automatic tail', 'manual older'])('restarts %s after a quiet revision, never mixing chunk bytes', async mode => {
     const { store, sock, reply, pending } = await setup()
-    vi.useFakeTimers()
     const { loadDeferred } = await import('@/stores/sessionHistory')
     const tab = store.openSession({ session: 'h' })!
     const item = { id: 'large', role: 'assistant', text: 'new'.repeat(35000) }
@@ -2460,7 +2444,6 @@ describe('session store', () => {
 
   it.each(['older', 'over limit', 'switch', 'close', 'disconnect', 'reset', 'replacement'])('does not auto-fetch a %s placeholder', async mode => {
     const { store, connection, sock, reply, pending } = await setup()
-    vi.useFakeTimers()
     const { historyViewport } = await import('@/stores/sessionHistory')
     const tab = store.openSession({ session: 'h' })!
     const stub = { id: 'big', role: 'assistant', deferredBytes: mode === 'over limit' ? 5 << 20 : 90000 }
@@ -2483,7 +2466,6 @@ describe('session store', () => {
 
   it('caps interrupted downloads but lets the reader explicitly try again', async () => {
     const { store, sock, reply, pending, connection } = await setup()
-    vi.useFakeTimers()
     const { loadDeferred } = await import('@/stores/sessionHistory')
     const tab = store.openSession({ session: 'h' })!
     await reply(Methods.SessionSubscribe, snapshot('h', 1, [{ id: 'big', role: 'user', deferredBytes: 100000 }]))
@@ -2547,7 +2529,6 @@ describe('session store', () => {
   })
 
   it('holds the draft until an unsent receipt after disconnect and never resends', async () => {
-    vi.useFakeTimers()
     const { store, sock, reply, sockets, tab, submitId } = await routeSetup()
     const sent = store.send(tab.id, 'do it')
     await flush()
@@ -2580,7 +2561,6 @@ describe('session store', () => {
   })
 
   it('after a daemon restart reloads the viewed session by logical ID, parks the others and moves unsaved text to New session', async () => {
-    vi.useFakeTimers()
     const { store, sock, reply, sockets, ui } = await setup()
     const saved = store.openSession({ session: 'h5' })!
     await reply(Methods.SessionSubscribe, snapshot('h5', 1, items('a'), { logicalId: 'A', file: '/s/one.jsonl' }))
@@ -2628,7 +2608,6 @@ describe('session store', () => {
   })
 
   it.each(['retry', 'reconnect'])('resumes a file-only fork on %s until it has a logical ID', async mode => {
-    vi.useFakeTimers()
     const { store, sock, reply, fail, pending } = await setup()
     const file = '/s/fork.jsonl'
     const tab = store.openSession({ file, cwd: '/p' })!
@@ -2843,7 +2822,6 @@ describe('background subscriptions (no tabs to close)', () => {
     const { store, sock } = env
     const tab = await view(env, 'h20')
     store.setDraft(tab.id, 'half written')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     store.newDraft()
     await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS - 10_000)
     expect(unsubscribed(sock())).toEqual([])
@@ -2864,7 +2842,6 @@ describe('background subscriptions (no tabs to close)', () => {
     const { store, sock } = env
     const run = await view(env, 'h21', { busy: true, working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } })
     const ask = await view(env, 'h22', { dialogs: [{ id: 'd1', method: 'confirm', title: 'Sure?' }] })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     store.newDraft()
     await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS * 3)
     expect(unsubscribed(sock())).toEqual([])
@@ -2896,7 +2873,6 @@ describe('background subscriptions (no tabs to close)', () => {
     const env = await setup()
     const { store, sock } = env
     const tab = await view(env, 'h24')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     store.newDraft()
     await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS - 60_000)
     store.activate(tab.id)
@@ -2909,15 +2885,14 @@ describe('background subscriptions (no tabs to close)', () => {
     const env = await setup()
     const { store, sock } = env
     const run = await view(env, 'h-run', { busy: true })
-    const handles: string[] = []
-    for (let i = 0; i < store.MAX_BACKGROUND + 1; i++) {
-      handles.push('h-' + i)
-      await view(env, 'h-' + i)
-      await new Promise((r) => setTimeout(r, 2)) // distinct leave times
-    }
-    await flush(10)
-    // MAX_BACKGROUND idle ones and the running one are left behind: the idle one left first goes; the running one stays.
-    expect(unsubscribed(sock())).toEqual(handles.slice(0, 1))
+    const first = await view(env, 'first')
+    await view(env, 'oldest')
+    store.activate(first.id) // Leave order now differs from creation order.
+    vi.advanceTimersByTime(1)
+    for (let i = 2; i < store.MAX_BACKGROUND; i++) await view(env, 'h-' + i)
+    expect(unsubscribed(sock())).toEqual([])
+    await view(env, 'extra')
+    expect(unsubscribed(sock())).toEqual(['oldest'])
     expect(store.getTab(run.id)!.phase).toBe('ready')
     expect(sock().methods()).not.toContain(Methods.SessionClose)
   })
@@ -2926,7 +2901,6 @@ describe('background subscriptions (no tabs to close)', () => {
     const env = await setup()
     const { store, sock } = env
     await view(env, 'h25')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     store.newDraft()
     const first = sock()
     first.drop()
@@ -3023,7 +2997,6 @@ describe('the Active list', () => {
     const env = await setup()
     const { store, sock } = env
     const tab = await view(env, 'h48')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     store.newDraft()
     await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS + 10_000)
     expect(unsubscribed(sock())).toEqual(['h48'])
@@ -3037,7 +3010,6 @@ describe('the Active list', () => {
 
 describe('saved views and drafts', () => {
   it('keeps another page’s new drafts when an untouched page disconnects', async () => {
-    vi.useFakeTimers()
     const a = await setup()
     sessionStorage.clear()
     const b = await setup({}, true)
@@ -3053,7 +3025,6 @@ describe('saved views and drafts', () => {
   })
 
   it('merges independent edits without restoring a cleared draft or a stale copy', async () => {
-    vi.useFakeTimers()
     const a = await setup()
     const session = await view(a, 'shared')
     session.draft = 'old'
@@ -3082,7 +3053,6 @@ describe('saved views and drafts', () => {
   })
 
   it.each(['file', 'logical', 'quota'])('permanently deletes another page’s saved session draft by %s', async mode => {
-    vi.useFakeTimers()
     const a = await setup()
     sessionStorage.clear()
     const b = await setup({},true)
@@ -3115,7 +3085,6 @@ describe('saved views and drafts', () => {
   })
 
   it('a reload starts on the New session with an empty Active list, and brings back drafts by session and by project', async () => {
-    vi.useFakeTimers()
     const env = await setup()
     const { store } = env
     const a = await view(env, 'h30')

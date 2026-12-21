@@ -260,10 +260,16 @@ try {
         return s.items.at(-1)?.messageIndex > 0 ? s : null
       }, Boolean, `native history index ${d}[${n}] ${id}`)
       checkTurns(v,d,n,texts[d])
-      // Pi assigns live-N IDs while streaming. On cold reads fake_rpc.py
-      // uses its persisted e<entry index> IDs instead (one block per new entry).
-      items[id] = hash(v.items.map((item, i) => /^live-\d+\/0$/.test(item.id)
-        ? {...item, id: `e${i}/0`} : item))
+      // Only newly streamed Pi replies change ID on cold read. The seed
+      // predates this writer; each new turn adds one user and one reply.
+      let turn = d === 'p' && n === 0 ? -1 : 0
+      items[id] = hash(v.items.map((item, i) => {
+        if (v.meta.selectedRoute !== rt.pi) return item
+        if (item.role === 'user') turn++
+        if (turn < 1 || item.role !== 'assistant') return item
+        const live = turn === 1 ? 'live-2/0' : `pi:display:${turn}:live-2/0`
+        return item.id === live ? {...item, id: `e${i}/0`} : item
+      }))
     }
     const beforeDraft = [...firstList,...ids.p.slice(1),...ids.c.slice(1)].sort()
     assert.equal(new Set(beforeDraft).size,7)

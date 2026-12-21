@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
 # make test-changed or make test-fast [JOBS=2] [RUN=Compact] [RACE=1]
-# make test-fast: --fast narrows each package to the top-level tests in its
-# changed _test.go files and in x_test.go beside each changed x.go. Packages
-# with anything less certain (resources, deleted files, helper-only test
-# files, no sibling test) run whole. Web runs vitest related for changed
-# web/src files, falling back to all unit tests. A user RUN disables this.
-# Quick check for everyday edits: tests the Go packages whose files changed
-# against HEAD (staged, unstaged and untracked, not ignored), and runs the
-# Web unit tests when web/ changed. Packages that only import a changed
-# package are not tested. RACE=1 switches Go to -race. No browser tests. Use
-# make test, make test-race and npm run e2e before merging.
+# Compare tracked and untracked changes against HEAD, without reverse Go
+# dependencies or browser tests. See CONTRIBUTING.md for selection rules.
 set -euo pipefail
 # Keep Git classification and focused-test summaries in the parent shell.
 shopt -s lastpipe
@@ -21,10 +13,11 @@ case ${RACE:-} in
 	*) echo 'RACE must be 1 or empty' >&2; exit 2 ;;
 esac
 fast=false
-if [[ ${1:-} == --fast ]]; then fast=true; fi
-if [[ -n ${RUN:-} ]]; then fast=false; fi
+if [[ ${1:-} == --fast && -z ${RUN:-} ]]; then fast=true; fi
 
-full=false web=false web_whole=false
+# Web modes: source/tests (Vitest related), readers (Go changes), or all.
+full=false web='' theme=''
+declare -A web_readers=() # Web tests that read Go sources outside the import graph.
 declare -A by_pkg=() # Space-separated indexes, never paths.
 pkgs=() chg_file=() web_files=()
 
@@ -38,14 +31,49 @@ has_go() {
 	compgen -G "$d/*.go" >/dev/null
 }
 
+add_pkg() {
+	local d=$1
+	[[ -n ${by_pkg[$d]:-} ]] || pkgs+=("./$d")
+	by_pkg[$d]+=" ${#chg_file[@]}"
+	chg_file+=("$2")
+}
+
 classify() {
-	local f=$1 d=$1
+	local f=$1 d=$1 file kind
 	case $f in
+	cmd/mogud/assets/AGENTS.md) add_pkg cmd/mogud "$f"; return ;; # go:embed
 	*.md | docs/* | LICENSE*) return ;;
-	web/*)
-		web=true
-		if [[ -f $f && $f =~ ^web/src/.*\.(ts|vue|js)$ ]]; then web_files+=("${f#web/}"); else web_whole=true; fi
+	examples/plugins/*.lua)
+		add_pkg internal/daemon/plugin "$f"
+		# The daemon wire tests also load these examples at runtime.
+		for file in internal/daemon/{plugin*,tool_usage_example}_test.go; do
+			add_pkg internal/daemon "$file"
+		done
 		return ;;
+	internal/proto/proto.go | internal/proto/routes.go | internal/view/*.go)
+		if [[ $f != *_test.go ]]; then web_readers[tests/contract.test.ts]=1; fi ;;
+	internal/daemon/backend/*.go)
+		# The Web guard derives backend names from top-level factory filenames.
+		if [[ ${f%/*} == internal/daemon/backend && $f != *_test.go ]]; then
+			web_readers[tests/backend-boundary.test.ts]=1
+		fi ;;
+	web/*)
+		case $f in
+		# Only the theme guard reads src/*.test.ts. An explicit change selects it already.
+		web/src/*.test.ts) kind=tests; theme=${theme:-needed} ;;
+		web/tests/themes.test.ts) kind=tests; theme=selected ;;
+		web/tests/*.test.ts) kind=tests ;;
+		web/src/*.ts | web/src/*.vue | web/src/*.js) kind=source ;;
+		*) kind=all ;;
+		esac
+		# A named test always matches itself and can mask an unmatched source.
+		web=${web:-$kind}
+		if ! $fast || [[ ! -f $f || $web != "$kind" ]]; then web=all; fi
+		web_files+=("${f#web/}")
+		return ;;
+	tests/multi-backend/trace/mixed.json)
+		# Shared by the daemon, TUI and web/tests/client-trace.test.ts.
+		full=true web=all; return ;;
 	go.mod | go.sum | tests/*) full=true; return ;;
 	esac
 	# Resources belong to the nearest package. A deleted Go file whose
@@ -53,9 +81,7 @@ classify() {
 	while [[ $d == */* ]]; do
 		d=${d%/*}
 		if [[ -n ${by_pkg[$d]:-} ]] || has_go "$d"; then
-			[[ -n ${by_pkg[$d]:-} ]] || pkgs+=("./$d")
-			by_pkg[$d]+=" ${#chg_file[@]}"
-			chg_file+=("$f")
+			add_pkg "$d" "$f"
 			return
 		fi
 		if [[ $f == *.go && ! -e $f ]]; then break; fi
@@ -103,12 +129,15 @@ else
 	} | while IFS= read -r -d '' f; do classify "$f"; done
 fi
 
-if ! $full && ((${#pkgs[@]} == 0)) && ! $web; then
-	echo 'test-changed: no code changes against HEAD; nothing to test.'
+if ((${#web_readers[@]})); then
+	if [[ -n $web ]]; then web=all; else web=readers; fi
+fi
+if ! $full && [[ -z $web ]] && ((${#pkgs[@]} == 0)); then
+	echo 'test-changed: no matching Go packages or Web unit tests for changes against HEAD.'
 	exit 0
 fi
 
-echo "test-changed: Go mode $mode; direct changes only, not dependents or browser E2E."
+echo "test-changed: Go mode $mode; no general reverse dependency or browser E2E coverage."
 if $fast; then
 	echo 'test-fast: focused tests only; helpers in changed test files may affect tests not run. Use make test-changed for whole packages.'
 fi
@@ -164,25 +193,35 @@ elif ((${#focused[@]} == 0)); then
 	echo 'Go: no changed packages.'
 fi
 
-if $web; then
-	if [[ ! -d web/node_modules ]]; then
-		echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
-		status=1
-	elif $fast && ! $web_whole && ((${#web_files[@]})); then
-		echo "Web (focused): vitest related ${web_files[*]}"
-		if out=$(cd web && node_modules/.bin/vitest related --run "${web_files[@]}" 2>&1); then
-			printf '%s\n' "$out"
-			if [[ $out == *'No affected test files found'* ]]; then
-				echo 'Web: no related tests; running all unit tests.'
-				(cd web && npm test) || status=$?
-			fi
-		else
-			status=$?
-			printf '%s\n' "$out" >&2
-		fi
+if [[ -z $web ]]; then exit "$status"; fi
+if [[ ! -d web/node_modules ]]; then
+	echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
+	exit 1
+fi
+cd web
+
+unit=(npm test)
+if [[ $web == readers ]]; then
+	unit+=(-- "${!web_readers[@]}")
+elif [[ $web != all ]]; then
+	echo "Web (focused): vitest related ${web_files[*]}"
+	out=$(node_modules/.bin/vitest related --run "${web_files[@]}" 2>&1) || {
+		status=$?
+		printf '%s\n' "$out" >&2
+		exit "$status"
+	}
+	printf '%s\n' "$out"
+	# Keep direct scans separate so they cannot hide an empty related set.
+	if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
+		echo 'Web: no related tests; running all unit tests.'
+	elif [[ $web == source ]]; then
+		unit+=(-- tests/security.test.ts tests/backend-boundary.test.ts tests/themes.test.ts)
+	elif [[ $theme == needed ]]; then
+		unit+=(-- tests/themes.test.ts)
 	else
-		echo 'Web: npm test (unit tests only).'
-		(cd web && npm test) || status=$?
+		exit "$status"
 	fi
 fi
+echo "Web: ${unit[*]}"
+"${unit[@]}" || status=$?
 exit "$status"

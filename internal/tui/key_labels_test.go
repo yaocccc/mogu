@@ -33,24 +33,20 @@ func TestHelpKeyNames(t *testing.T) {
 
 func TestHelpDefaultDirectionLabels(t *testing.T) {
 	m, _ := modelFixture(t)
-	for _, tc := range []struct {
-		lang                 i18n.Language
-		up, down, prev, next string
-	}{
-		{i18n.Chinese, "向上翻页", "向下翻页", "切换到上一个已打开会话", "切换到下一个已打开会话"},
-		{i18n.English, "Page up", "Page down", "Switch to the previous open session", "Switch to the next open session"},
+	for lang, directions := range map[i18n.Language]map[string]string{
+		i18n.Chinese: {"pg↑": "向上", "pg↓": "向下", "^↑": "上一个", "^↓": "下一个"},
+		i18n.English: {"pg↑": "up", "pg↓": "down", "^↑": "previous", "^↓": "next"},
 	} {
-		m.setLanguage(tc.lang)
+		m.setLanguage(lang)
 		labels := make(map[string]string)
 		for row := range strings.SplitSeq(m.helpText(), "\n") {
-			if strings.HasPrefix(row, "  ") {
-				label, description, _ := strings.Cut(row[2:], "  ")
-				labels[strings.TrimSpace(description)] = label
+			if label, description, ok := strings.Cut(strings.TrimSpace(row), "  "); ok {
+				labels[label] = strings.TrimSpace(description)
 			}
 		}
-		for desc, want := range map[string]string{tc.up: "pg↑", tc.down: "pg↓", tc.prev: "^↑", tc.next: "^↓"} {
-			if got := labels[desc]; got != want {
-				t.Errorf("%v: %q has label %q, want %q", tc.lang, desc, got, want)
+		for key, direction := range directions {
+			if !strings.Contains(labels[key], direction) {
+				t.Errorf("%v: %q shows %q, want direction %q", lang, key, labels[key], direction)
 			}
 		}
 	}

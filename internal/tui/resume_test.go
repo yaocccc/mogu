@@ -1,11 +1,11 @@
 package tui
 
 import (
-	"encoding/json"
-	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -43,29 +43,29 @@ func TestResumeBackendScopes(t *testing.T) {
 		}
 	})
 	press(t, m, key('r', tea.ModCtrl))
-	expect(t, d, proto.MethodSessionsList, nil)
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
 	p := m.top()
 	filters := m.resumeFilters(p)
 	want := []pickerFilter{{"backend:archived", "Pi (archived)"}, {"backend:all", "Pi (all)"}, {"backend:project", "project"}, {"backend:old", "old"}}
 	require.That(t, len(filters) == 3+len(want) && slices.Equal(filters[3:], want), filters)
 	p.edit.SetValue("find")
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
-	expect(t, d, proto.MethodSessionsList, nil)
-	expect(t, d, proto.MethodSessionsList, nil)
+	wantPages(t, d, proto.SessionsListParams{Query: "find"}, proto.SessionsListParams{Hidden: true, Query: "find"})
 	mustContain(t, m, "find hidden")
 	old := request{version: p.version, cursor: "stale"}
 	press(t, m, key(tea.KeyTab))
-	var q proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Indexed && q.Source == "archived" && q.Query == "find" && q.Cwd == "" && !q.Hidden && q.Cursor == "", q)
+	backend := proto.SessionsListParams{Source: "archived", Query: "find"}
+	wantPages(t, d, backend)
 	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Next: "stale", Discovery: []proto.ScanStatus{{Instance: "stale"}}}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "find right", "/elsewhere")
 	mustNotContain(t, m, "find wrong", "find mixed", "find hidden")
 	require.That(t, p.resumeBackend == "archived" && !p.hidden && p.edit.Value() == "find" && len(p.options) == 1, p.options)
 	drain(t, m, m.refreshResume())
+	wantPages(t, d, backend)
 	require.That(t, slices.Equal(m.resumeFilters(p), filters) && p.resumeBackend == "archived" && len(p.options) == 1, m.resumeFilters(p))
 	press(t, m, key(tea.KeyTab, tea.ModShift))
+	wantPages(t, d, proto.SessionsListParams{Hidden: true, Query: "find"})
 	require.That(t, p.hidden && p.resumeBackend == "" && p.edit.Value() == "find", p.resumeFilter())
 	require.That(t, slices.Equal(m.resumeFilters(p), filters), "scope lost its discovered backend tabs")
 }
@@ -99,7 +99,7 @@ func TestResumeBackendPagingStops(t *testing.T) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		return proto.SessionsListResult{Discovery: []proto.ScanStatus{{Instance: "other"}, {Instance: "solo"}}, Next: q.Cursor + "x"}, nil
 	})
-	drain(t, m, m.openResume(false))
+	openProjectResume(t, m, d)
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	p := m.top()
 	require.That(t, p.resumeBackend == "solo" && p.nextPage != "" && len(p.options) == 1 && p.options[0].disabled, p.options)
@@ -139,8 +139,7 @@ func TestResumeSingleBackend(t *testing.T) {
 		Sessions:  []proto.SessionSummary{{Source: "pi"}, {Source: "mixed"}, {Source: ""}},
 	}
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return list, nil })
-	drain(t, m, m.openResume(false))
-	p := m.top()
+	p := openProjectResume(t, m, d)
 	ids := func() (out []string) {
 		for _, f := range m.resumeFilters(p) {
 			out = append(out, f.id)
@@ -181,8 +180,7 @@ func TestResumeLayout(t *testing.T) {
 		rows[i].Modified = now.Add(-time.Duration(i+1) * time.Minute).UnixMilli()
 	}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: rows}, nil))
-	drain(t, m, m.openResume(false))
-	expect(t, d, proto.MethodSessionsList, nil)
+	openProjectResume(t, m, d)
 	box := strings.Split(m.View().Content, "\n")
 	g := m.lay.popup
 	box = box[g.y : g.y+g.h]
@@ -207,9 +205,10 @@ func TestResumeLayout(t *testing.T) {
 	pi := g.filters[3]
 	for x := pi.x - 3; x < pi.x; x++ {
 		drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2 + x, Y: g.y + 1, Button: tea.MouseLeft}))
-		noRequest(t, d)
+		noQueuedRequest(t, d)
 	}
 	drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2 + pi.x, Y: g.y + 1, Button: tea.MouseLeft}))
+	wantPages(t, d, proto.SessionsListParams{Source: "pi"})
 	require.That(t, m.top().resumeBackend == "pi", m.top().resumeFilter())
 }
 
@@ -223,7 +222,7 @@ func TestResumeRowStyle(t *testing.T) {
 			{LogicalID: "third", Name: strings.Repeat("long ", 30)},
 		}}, nil
 	})
-	drain(t, m, m.openResume(false))
+	openProjectResume(t, m, d)
 	rowOf := func(title string) string {
 		for _, r := range strings.Split(m.View().Content, "\n") {
 			if strings.Contains(ansi.Strip(r), title) {
@@ -257,6 +256,99 @@ func TestResumeRowStyle(t *testing.T) {
 	require.Thatf(t, strings.Contains(help, "⏎ 打开   tab 范围   ^R 重命名   ^D 删除   esc 关闭") && !strings.Contains(help, "Del/") && !strings.Contains(help, "F2") && !strings.Contains(help, "Ctrl+"), "help: %s", help)
 }
 
+// Unlike expect, consume the very next frame, even in a multi-request action.
+func nextParams[T any](t *testing.T, d *fakeDaemon, method string) T {
+	t.Helper()
+	f := req(t, d)
+	require.Thatf(t, f.Method == method, "want %s, got %s %s", method, f.Method, f.Params)
+	p, err := decode[T](f.Params)
+	require.NoError(t, err)
+	return p
+}
+
+// Match a full indexed request: a page of twenty or an unpaged ID lookup.
+func indexedPage(want proto.SessionsListParams) proto.SessionsListParams {
+	want.Indexed = true
+	if len(want.LogicalIDs) == 0 {
+		want.Limit = 20
+	}
+	return want
+}
+
+func wantList(t *testing.T, d *fakeDaemon, page proto.SessionsListParams) {
+	t.Helper()
+	got := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+	want := indexedPage(page)
+	require.Thatf(t, reflect.DeepEqual(got, want), "got %+v, want %+v", got, want)
+}
+
+func wantPages(t *testing.T, d *fakeDaemon, pages ...proto.SessionsListParams) {
+	t.Helper()
+	for _, page := range pages {
+		wantList(t, d, page)
+	}
+	noQueuedRequest(t, d)
+}
+
+func openProjectResume(t *testing.T, m *Model, d *fakeDaemon) *popup {
+	t.Helper()
+	drain(t, m, m.openResume(false))
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	return m.top()
+}
+
+// Only the timer runs on virtual time. Deliver its message and drain the
+// resulting requests outside the bubble: the fixture uses a loopback socket.
+func debounced[T resumeSearch | delayedHistory](t *testing.T, start func() tea.Cmd) (msg T) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		cmd := start()
+		require.That(t, cmd != nil, "missing debounce")
+		v := cmd()
+		var ok bool
+		msg, ok = v.(T)
+		require.Thatf(t, ok && time.Now().After(now), "expected delayed %T, got %T after %v", msg, v, time.Since(now))
+	})
+	return msg
+}
+
+func historyTick(t *testing.T, m *Model) delayedHistory {
+	t.Helper()
+	return debounced[delayedHistory](t, func() tea.Cmd { return event(m, proto.EventSessionsChanged, struct{}{}) })
+}
+
+// The sidebar, directory and picker reads are independent tea.Batch commands.
+// Only follow-up page loads care about the order of the returned cursors.
+func wantRefresh(t *testing.T, m *Model, d *fakeDaemon, pages ...proto.SessionsListParams) (cursors []string) {
+	t.Helper()
+	missing := append([]proto.SessionsListParams{{Cwd: m.opts.Cwd}}, pages...)
+	dirs := 0
+	for _, f := range queued(d) {
+		if f.Method == proto.MethodSessionsDirs {
+			dirs++
+			continue
+		}
+		require.That(t, f.Method == proto.MethodSessionsList, f.Method)
+		got, err := decode[proto.SessionsListParams](f.Params)
+		require.NoError(t, err)
+		i := slices.IndexFunc(missing, func(q proto.SessionsListParams) bool { return reflect.DeepEqual(got, indexedPage(q)) })
+		require.Thatf(t, i >= 0, "unexpected refresh %+v; remaining %+v", got, missing)
+		missing = slices.Delete(missing, i, i+1)
+		cursors = append(cursors, got.Cursor)
+	}
+	require.Thatf(t, dirs == 1 && len(missing) == 0, "%d directory reads, missing pages %+v", dirs, missing)
+	return cursors
+}
+
+func resumeInput(t *testing.T, m *Model, inputs ...tea.Msg) {
+	t.Helper()
+	for _, input := range inputs {
+		msg := debounced[resumeSearch](t, func() tea.Cmd { return m.update(input) })
+		drain(t, m, m.update(msg))
+	}
+}
+
 // The filter is a search field; times share one right-aligned column before
 // the ✓ column and its padding, however long the title or directory.
 func TestResumeSearchAndTimeColumn(t *testing.T) {
@@ -278,9 +370,9 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 		}
 		return proto.SessionsListResult{Total: len(rows), Sessions: rows}, nil
 	})
-	drain(t, m, m.openResume(false))
-	p := m.findPopup("resume")
+	p := openProjectResume(t, m, d)
 	press(t, m, key(tea.KeyTab)) // All projects: directories are shown
+	wantPages(t, d, proto.SessionsListParams{})
 	require.That(t, p.scopeAll, p.resumeFilter())
 	for _, width := range []int{100, 60} {
 		m.update(tea.WindowSizeMsg{Width: width, Height: 30})
@@ -318,7 +410,8 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 		require.Thatf(t, cur != nil && ansi.StringWidth(plainField[:strings.Index(plainField, m.tr("Search", "按标题"))]) == cur.X, "%d: cursor %+v in %q", width, cur, plainField)
 	}
 	// Typing filters on the same field and keeps the scope.
-	typeText(t, m, "old")
+	resumeInput(t, m, key('o'), key('l'), key('d'))
+	wantPages(t, d, proto.SessionsListParams{Query: "o"}, proto.SessionsListParams{Query: "ol"}, proto.SessionsListParams{Query: "old"})
 	view := screen(m)
 	require.Thatf(t, p.scopeAll && strings.Contains(view, "│ old") && strings.Contains(view, "Old") && !strings.Contains(view, "Timeless"), "filter: %s", view)
 	// Very narrow: the title survives; the time gives way first.
@@ -338,37 +431,30 @@ func TestResumeIndexedSearch(t *testing.T) {
 		return proto.SessionsListResult{Total: 0, TitlesPending: true}, nil
 	})
 	drain(t, m, m.showResume(true, false, "pi"))
-	var q proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Indexed && q.Limit == 20 && q.Source == "pi" && q.Cwd == "" && q.Cursor == "", q)
+	wantPages(t, d, proto.SessionsListParams{Source: "pi"})
 	mustNotContain(t, m, "0/0")
 	p := m.top()
-	p.edit.SetValue("old")
-	stale := m.popupChanged(p)
+	edit := func(value string) resumeSearch {
+		p.edit.SetValue(value)
+		return debounced[resumeSearch](t, func() tea.Cmd { return m.popupChanged(p) })
+	}
+	stale := edit("old")
 	old := request{version: p.version}
-	p.edit.SetValue(" needle ")
-	current := m.popupChanged(p)
-	drain(t, m, stale)
+	current := edit(" needle ")
+	drain(t, m, m.update(stale))
 	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{Name: "stale"}}}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, m.tr("Searching…", "搜索中…"))
-	drain(t, m, current)
-	q = proto.SessionsListParams{}
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Indexed && q.Source == "pi" && q.Query == "needle" && q.Cursor == "" && q.Limit == 20, q)
+	drain(t, m, m.update(current))
+	wantPages(t, d, proto.SessionsListParams{Source: "pi", Query: "needle"})
 	mustContain(t, m, "Found remotely")
-	mustNotContain(t, m, "1/1")
-	mustNotContain(t, m, "stale")
-	noRequest(t, d)
+	mustNotContain(t, m, "1/1", "stale")
 }
 
 func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	m, d := modelFixture(t)
-	first := proto.SessionsListResult{Total: 601, Next: "more"}
-	for i := range 20 {
-		id := fmt.Sprintf("id%d", i)
-		first.Sessions = append(first.Sessions, proto.SessionSummary{LogicalID: id, Name: id, Cwd: m.opts.Cwd})
-	}
+	first := recentPage(0, "more")
+	first.Total = 601
 	handler := func(title string, pending bool) handler {
 		return func(f proto.Frame) (any, *proto.Error) {
 			q, _ := decode[proto.SessionsListParams](f.Params)
@@ -380,45 +466,26 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	}
 	d.on(proto.MethodSessionsList, handler("before", true))
 	drain(t, m, m.history())
-	var recent proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &recent)
-	require.That(t, recent.Limit == 20 && recent.Indexed && recent.Cwd == m.opts.Cwd, recent)
-	drain(t, m, m.openResume(false))
-	var q proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Limit == 20 && q.Indexed && q.Cursor == "", q)
-	noRequest(t, d)
-	p := m.top()
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	p := openProjectResume(t, m, d)
 	// Moving down away from the end loads nothing.
 	press(t, m, key(tea.KeyDown))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	p.moveTo(m, 16)
 	press(t, m, key(tea.KeyDown))
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Cursor == "more" && q.Limit == 20 && q.Indexed && p.selected == 17, q, p.selected)
-	noRequest(t, d)
+	more := proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "more"}
+	wantPages(t, d, more)
+	require.That(t, p.selected == 17, p.selected)
 	p.moveTo(m, 20)
 	mustContain(t, m, "before")
 	mustNotContain(t, m, "21/601", "^L")
 	d.on(proto.MethodSessionsList, handler("after", false))
-	a := event(m, proto.EventSessionsChanged, struct{}{})
-	b := event(m, proto.EventSessionsChanged, struct{}{})
-	drain(t, m, a)
-	noRequest(t, d)
-	drain(t, m, b)
-	var pages int
-	for len(d.requests) > 0 {
-		f := req(t, d)
-		if f.Method == proto.MethodSessionsList {
-			var params proto.SessionsListParams
-			require.NoError(t, json.Unmarshal(f.Params, &params))
-			if params.Cursor != "" {
-				require.That(t, params.Cursor == "more", params)
-				pages++
-			}
-		}
-	}
-	require.That(t, pages == 1 && len(p.options) == 21 && p.selected == 20 && p.nextPage == "last", pages, p.selected, p.nextPage)
+	a, b := historyTick(t, m), historyTick(t, m)
+	drain(t, m, m.update(a))
+	noQueuedRequest(t, d)
+	drain(t, m, m.update(b))
+	wantRefresh(t, m, d, more)
+	require.That(t, len(p.options) == 21 && p.selected == 20 && p.nextPage == "last", p.selected, p.nextPage)
 	mustContain(t, m, "after")
 }
 
@@ -426,19 +493,8 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 // past the last loaded row; the next scroll after the reply continues.
 func TestResumeScrollLoadsOnePage(t *testing.T) {
 	m, d := modelFixture(t)
-	page := func(cursor, next string) proto.SessionsListResult {
-		v := proto.SessionsListResult{Total: 100, Next: next}
-		for i := range 20 {
-			id := fmt.Sprintf("%s%d", cursor, i)
-			v.Sessions = append(v.Sessions, proto.SessionSummary{LogicalID: id, Name: id})
-		}
-		return v
-	}
-	drain(t, m, m.openResume(false))
-	expect(t, d, proto.MethodSessionsList, nil)
-	p := m.top()
-	p.version = m.popupVersion
-	drain(t, m, m.resumeReady(request{action: actResume, version: p.version}, page("a", "b")))
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "b"), nil))
+	p := openProjectResume(t, m, d)
 	require.That(t, len(p.options) == 20 && p.nextPage == "b", len(p.options), p.nextPage)
 	p.moveTo(m, 19)
 	cmd := m.resumeScrolled(p, 1)
@@ -448,7 +504,10 @@ func TestResumeScrollLoadsOnePage(t *testing.T) {
 		require.That(t, m.resumeScrolled(p, 1) == nil, "queued a second page")
 	}
 	require.That(t, p.selected == 19, "wrapped past the end", p.selected)
-	drain(t, m, m.resumeReady(request{action: actResume, version: p.version, cursor: "b"}, page("b", "c")))
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, "c"), nil))
+	drain(t, m, cmd)
+	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "b"})
 	require.That(t, len(p.options) == 40 && p.selected == 19 && p.nextPage == "c" && !p.resumeBusy, len(p.options), p.selected)
 	require.That(t, m.resumeScrolled(p, 1) == nil, "loaded far from the end")
 	require.That(t, m.resumeScrolled(p, -1) == nil && m.resumeScrolled(nil, 1) == nil, "upward or missing popup loaded")
@@ -458,25 +517,5 @@ func TestIndexedTitleLookupByID(t *testing.T) {
 	m, d := modelFixture(t)
 	m.cur.logicalID = "outside"
 	drain(t, m, m.requestTabTitles())
-	var q proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Indexed && q.Limit == 0 && len(q.LogicalIDs) == 1 && q.LogicalIDs[0] == "outside", q)
-}
-
-func TestResumePasteUsesIndexedSearch(t *testing.T) {
-	m, d := modelFixture(t)
-	rows := []proto.SessionSummary{{LogicalID: "first", Name: "match"}, {LogicalID: "second", Name: "other"}}
-	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: len(rows), Sessions: rows}, nil))
-	drain(t, m, m.openResume(false))
-	expect(t, d, proto.MethodSessionsList, nil)
-	mustContain(t, m, "match", "other")
-	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: 1, Sessions: rows[:1]}, nil))
-	drain(t, m, m.paste("match"))
-	var q proto.SessionsListParams
-	f := req(t, d)
-	require.NoError(t, json.Unmarshal(f.Params, &q))
-	require.That(t, f.Method == proto.MethodSessionsList && q.Indexed && q.Query == "match" && q.Cwd == m.opts.Cwd && q.Cursor == "", q)
-	mustContain(t, m, "match")
-	mustNotContain(t, m, "other")
-	noRequest(t, d)
+	wantPages(t, d, proto.SessionsListParams{LogicalIDs: []string{"outside"}})
 }

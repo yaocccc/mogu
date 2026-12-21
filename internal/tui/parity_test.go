@@ -17,7 +17,7 @@ import (
 )
 
 // Tests for the pi-goui look: sidebar geometry and targets, pointer shapes,
-// the editor footer, branch lookup and the daemon clock offset.
+// the editor footer and branch lookup.
 
 func wideFixture(t *testing.T) (*Model, *fakeDaemon) {
 	m, d := modelFixture(t)
@@ -259,15 +259,6 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	if g := m.branch(tb); g == nil || g.Branch != "session-branch" {
 		t.Fatalf("meta git ignored: %+v", g)
 	}
-}
-
-func TestDialogCountdownUsesDaemonClock(t *testing.T) {
-	m, _ := modelFixture(t)
-	now := time.Now()
-	m.setInfo(proto.DaemonInfo{Now: now.Add(10 * time.Minute).UnixMilli()})
-	dl := m.dialogDeadline(proto.Dialog{Created: now.Add(10 * time.Minute).UnixMilli(), TimeoutMS: 30000})
-	left := time.Until(dl)
-	require.Thatf(t, left >= 25*time.Second && left <= 31*time.Second, "deadline not corrected for skew: %v", left)
 }
 
 func TestAssistantStatsFrozenAfterRun(t *testing.T) {

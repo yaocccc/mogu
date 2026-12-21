@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -52,7 +53,7 @@ func TestExtensionDialogAnswers(t *testing.T) {
 		typeText(t, m, c.text)
 		press(t, m, c.keys...)
 		var r proto.DialogResponse
-		expect(t, d, proto.MethodSessionDialog, &r)
+		viewRequest(t, d, proto.MethodSessionDialog, &r)
 		require.Thatf(t, r.Session == "a" && r.Dialog == c.dialog.ID && c.check(r), "%s: %+v", c.dialog.ID, r)
 		require.Thatf(t, m.cur.ask == nil && m.top() == nil, "%s: popup still open", c.dialog.ID)
 		withDialogs(t, m, "a") // daemon removes it
@@ -70,7 +71,7 @@ func TestDialogTrustClippedScope(t *testing.T) {
 	require.That(t, r != nil && r.kind == kindText && strings.Contains(r.message, path), "missing scrollable scope")
 	m.renderPopup(r, 30, 8)
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, m.top() == r, "cannot accept clipped warning")
 	for i := 0; i < 50 && !r.messageEnd; i++ {
 		press(t, m, key(tea.KeyDown))
@@ -78,7 +79,7 @@ func TestDialogTrustClippedScope(t *testing.T) {
 	}
 	press(t, m, key(tea.KeyEnter))
 	var reply proto.DialogResponse
-	expect(t, d, proto.MethodSessionDialog, &reply)
+	viewRequest(t, d, proto.MethodSessionDialog, &reply)
 	require.That(t, reply.TrustDirectory && reply.Dialog == "c", reply)
 }
 
@@ -114,7 +115,7 @@ func TestDialogTrustDirectory(t *testing.T) {
 		mustContain(t, m, "信任(mogu)", "/work/mogu", "永久自动批准")
 		press(t, m, c.keys...)
 		var r proto.DialogResponse
-		expect(t, d, proto.MethodSessionDialog, &r)
+		viewRequest(t, d, proto.MethodSessionDialog, &r)
 		require.That(t, r.Session == "a" && r.Dialog == c.dialog.ID && c.check(r), c.dialog.ID, r)
 		withDialogs(t, m, "a")
 	}
@@ -142,15 +143,26 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeNotFound, Message: "gone"}
 	})
 	press(t, m, key('y'))
-	expect(t, d, proto.MethodSessionDialog, nil)
+	viewRequest(t, d, proto.MethodSessionDialog, nil)
 	require.That(t, !m.toastActive(time.Now()) || m.toast.level != levelError, "not-found answer reported as error")
-	// Expired dialogs close locally and show a countdown while open.
 	withDialogs(t, m, "a")
-	withDialogs(t, m, "a", proto.Dialog{ID: "t", Method: "confirm", Title: "Quick", Created: time.Now().UnixMilli(), TimeoutMS: 60})
-	mustContain(t, m, "剩余")
-	time.Sleep(80 * time.Millisecond)
-	m.update(tickMsg{})
-	require.That(t, m.cur.ask == nil, "expired dialog still open")
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().Add(10 * time.Minute).UnixMilli() // daemon ahead of the client
+		m.setInfo(proto.DaemonInfo{Now: now})
+		meta := m.cur.snapshot.Meta
+		meta.Dialogs = []proto.Dialog{{ID: "t", Method: "confirm", Title: "Quick", Created: now, TimeoutMS: 30000}}
+		// Reject commands rather than draining real daemon I/O on the fake clock.
+		patch := proto.Patch{Session: "a", Revision: m.cur.snapshot.Revision + 1, Meta: &meta}
+		require.That(t, event(m, proto.EventSessionPatch, patch) == nil, "unexpected dialog command")
+		mustContain(t, m, "Quick", "剩余 30s")
+		time.Sleep(30*time.Second - time.Nanosecond)
+		require.That(t, m.update(tickMsg{}) == nil, "unexpected command before expiry")
+		require.That(t, m.cur.ask != nil && m.cur.ask.dialog == "t", "dialog closed early")
+		time.Sleep(time.Nanosecond)
+		require.That(t, m.update(tickMsg{}) == nil, "unexpected command on expiry")
+		require.That(t, m.cur.ask == nil, "expired dialog still open")
+	})
+	noQueuedRequest(t, d)
 }
 
 func TestQuestionnaireEncodesAnswers(t *testing.T) {
@@ -170,7 +182,7 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 	mustContain(t, m, "总结确认", "cat、hamster")
 	press(t, m, key(tea.KeyEnter))
 	var r proto.DialogResponse
-	expect(t, d, proto.MethodSessionDialog, &r)
+	viewRequest(t, d, proto.MethodSessionDialog, &r)
 	var v struct {
 		Answers []struct {
 			Answers       []string `json:"answers"`
@@ -207,7 +219,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustNotContain(t, m, "extra")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, !tb.footer.pinned, "Enter on Thinking left the panel open")
 	mustNotContain(t, m, "Thinking")
 
@@ -277,14 +289,14 @@ func TestResumeRenameDelete(t *testing.T) {
 	typeText(t, m, "/resume")
 	press(t, m, key(tea.KeyEnter))
 	var lp proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &lp)
+	viewRequest(t, d, proto.MethodSessionsList, &lp)
 	require.That(t, lp.Cwd == "/project", lp)
 	mustContain(t, m, "当前项目", "按标题或目录搜索…", "One")
 	mustNotContain(t, m, "恢复会话")
 	mustNotContain(t, m, "Elsewhere")
 	press(t, m, key(tea.KeyTab))
 	lp = proto.SessionsListParams{}
-	expect(t, d, proto.MethodSessionsList, &lp)
+	viewRequest(t, d, proto.MethodSessionsList, &lp)
 	require.That(t, lp.Cwd == "", lp)
 	mustContain(t, m, "Elsewhere", "/other", "全部项目")
 	mustNotContain(t, m, "working")
@@ -295,7 +307,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	typeText(t, m, "Renamed")
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
-	expect(t, d, proto.MethodSessionsRename, &rp)
+	viewRequest(t, d, proto.MethodSessionsRename, &rp)
 	require.That(t, rp.LogicalID == "one" && rp.File == "" && rp.Name == "Renamed", rp)
 	// Deletion never offers to stop a writer. The user must do that separately.
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}))
@@ -303,7 +315,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	mustContain(t, m, "删除会话", "Elsewhere")
 	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
-	expect(t, d, proto.MethodSessionsDelete, &dp)
+	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, !dp.Force && dp.File == "/sessions/b.jsonl", dp)
 	require.That(t, strings.Contains(m.toast.text, "单独停止"), m.toast.text)
 	mustNotContain(t, m, "强制删除")
@@ -314,10 +326,11 @@ func TestResumeRenameDelete(t *testing.T) {
 	focusLive(t, m, d, "b")
 	drain(t, m, m.newDraft())
 	drain(t, m, m.openResume(true))
-	expect(t, d, proto.MethodSessionsList, nil)
+	viewRequest(t, d, proto.MethodSessionsList, nil)
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.sid() == "b", "open session not focused")
 	drain(t, m, m.openResume(false))
+	viewRequest(t, d, proto.MethodSessionsList, nil)
 	press(t, m, key(tea.KeyEnter))
 	var op proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &op)
@@ -339,9 +352,10 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
 			})
 			drain(t, m, m.remove(target{file: "/history", logicalID: id}))
-			expect(t, d, proto.MethodSessionsDelete, nil)
+			f := req(t, d)
+			require.That(t, f.Method == proto.MethodSessionsDelete, f.Method)
 			if action == "noID" {
-				expect(t, d, proto.MethodSessionsList, nil)
+				viewRequest(t, d, proto.MethodSessionsList, nil)
 			} else if action == "other" {
 				require.That(t, m.toast.level == levelError && strings.Contains(m.toast.text, "unverified_identity"), m.toast)
 			} else if action == "busy" {
@@ -353,12 +367,14 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 				} else {
 					press(t, m, key('y'))
 					var ref proto.LogicalRef
-					expect(t, d, proto.MethodSessionsHide, &ref)
-					expect(t, d, proto.MethodSessionsList, nil)
+					f := req(t, d)
+					require.That(t, f.Method == proto.MethodSessionsHide, f.Method)
+					require.NoError(t, json.Unmarshal(f.Params, &ref))
+					viewRequest(t, d, proto.MethodSessionsList, nil)
 					require.That(t, ref.LogicalID == id, ref)
 				}
 			}
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		})
 	}
 }
@@ -369,7 +385,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	typeText(t, m, "/name  Fresh name ")
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
-	expect(t, d, proto.MethodSessionsRename, &rp)
+	viewRequest(t, d, proto.MethodSessionsRename, &rp)
 	require.That(t, rp.LogicalID == "a" && rp.File == "" && rp.Name == "Fresh name", rp)
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
@@ -383,18 +399,18 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	drain(t, m, m.newDraft())
 	typeText(t, m, "/name")
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "尚未保存")
 	drain(t, m, focusTab(m, "a"))
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "/sessions/a.jsonl" })
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter))
 	press(t, m, key('n'))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter), key('y'))
 	var dp proto.SessionsDeleteParams
-	expect(t, d, proto.MethodSessionsDelete, &dp)
+	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, dp.File == "/sessions/a.jsonl" && !dp.Force, dp)
 }
 

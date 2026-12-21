@@ -41,17 +41,17 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 			x.images = []view.Image{imgB}
 			drain(t, m, cmd)
 			var a, b proto.SubmitParams
-			expect(t, d, proto.MethodSessionSubmit, &a)
+			viewRequest(t, d, proto.MethodSessionSubmit, &a)
 			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}) && strings.Contains(m.toast.text, "alt+r"), "unknown delivery changed the editor or lacked a recovery hint", m.toast)
 			choosePending(t, m, "retrieve")
 			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}) && len(x.uncertain) == 1, "recovery overwrote the current draft or lost the held input")
 			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
 			drain(t, m, m.send(false))
-			expect(t, d, proto.MethodSessionSubmit, &b)
+			viewRequest(t, d, proto.MethodSessionSubmit, &b)
 			require.That(t, b.Text == "B [image1]" && slices.Equal(b.Images, []view.Image{imgB}) && b.OperationID != a.OperationID, "old input appeared in next request", b.Text)
 			choosePending(t, m, "retrieve")
 			require.That(t, x.editor.Value() == "  A [image1]  " && slices.Equal(x.images, a.Images) && len(x.uncertain) == 0, "explicit recovery lost the exact draft or attachment")
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		})
 	}
 }
@@ -72,7 +72,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 			x.editor.SetValue("B")
 			drain(t, m, cmd)
 			var p proto.SubmitParams
-			expect(t, d, proto.MethodSessionSubmit, &p)
+			viewRequest(t, d, proto.MethodSessionSubmit, &p)
 			status := proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: tc.state, Reason: tc.reason}
 			for range 2 {
 				drain(t, m, event(m, proto.EventSessionOperationChanged, status))
@@ -84,7 +84,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 			if x.editor.Value() != want || len(x.uncertain) != 0 {
 				t.Fatal("late or duplicate receipt mishandled", x.editor.Value())
 			}
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		})
 	}
 }
@@ -107,11 +107,10 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 			x.editor.SetValue("B [image1]")
 			x.images = []view.Image{imgB}
 			drain(t, m, cmd)
-			expect(t, d, proto.MethodSessionSubmit, nil)
+			viewRequest(t, d, proto.MethodSessionSubmit, nil)
 			if x.editor.Value() != "A [image1]\n\nB [image2]" || !slices.Equal(x.images, []view.Image{imgA, imgB}) || len(x.operations)+len(x.uncertain)+len(x.unsent) != 0 {
 				t.Fatal("refusal lost a draft or left a phantom operation", x.editor.Value())
 			}
-			noRequest(t, d)
 		})
 	}
 }
@@ -122,7 +121,7 @@ func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
 	cmd := m.send(false)
 	cmd() // receipt not yet consumed
 	var p proto.SubmitParams
-	expect(t, d, proto.MethodSessionSubmit, &p)
+	viewRequest(t, d, proto.MethodSessionSubmit, &p)
 	x.editor.SetValue("B")
 	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "stopped"})
 	require.That(t, x.editor.Value() == "B" && x.uncertain[p.OperationID].draft == "A" && !x.sending, "lost handle mixed the in-flight echo into the draft")
@@ -135,8 +134,11 @@ func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
 	x.images = []view.Image{imgA}
 	m.askDelete(target{logicalID: x.logicalID})
 	press(t, m, key('y'))
-	var ref proto.LogicalRef
-	expect(t, d, proto.MethodSessionsHide, &ref)
+	hide := req(t, d)
+	require.That(t, hide.Method == proto.MethodSessionsHide, hide.Method)
+	ref, err := decode[proto.LogicalRef](hide.Params)
+	require.NoError(t, err)
+	viewRequest(t, d, proto.MethodSessionsList, nil)
 	require.That(t, ref.LogicalID == x.logicalID && m.hidden[x.logicalID] && m.top() != nil, "hide did not protect the dirty tab")
 	press(t, m, key('n'))
 	require.That(t, m.byLogical(ref.LogicalID) == x && x.editor.Value() == "unsent [image1]" && slices.Equal(x.images, []view.Image{imgA}), "hide lost the draft")
@@ -144,7 +146,6 @@ func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
 	m.askDelete(target{logicalID: x.logicalID, nativeDelete: true})
 	press(t, m, key('y'))
 	var p proto.SessionsDeleteParams
-	expect(t, d, proto.MethodSessionsDelete, &p)
+	viewRequest(t, d, proto.MethodSessionsDelete, &p)
 	require.That(t, p.LogicalID == ref.LogicalID && p.File == "" && !p.Force && m.top() == nil, "busy logical delete offered force", p)
-	noRequest(t, d)
 }

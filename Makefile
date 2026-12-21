@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web test test-race test-changed test-fast verify
+.PHONY: all build dev mogud tui web test test-race test-changed test-fast test-infra verify
 
 local_cpu := bash tests/local-cpu.sh
 
@@ -36,10 +36,19 @@ test test-race:
 verify:
 	@$(local_cpu) python3 -u tests/verify.py
 
-# Directly changed Go packages and Web unit tests only; see the script.
+# Exercise the test runners without invoking the gates they schedule.
+test-infra: mogud
+	@$(local_cpu) bash tests/test-changed-test.sh
+	@$(local_cpu) python3 -I tests/verify-test.py
+	@$(local_cpu) bash tests/e2e-schedule-test.sh
+	@echo 'Sandbox self-test: the following cleanup failures and PID rejections are intentional.'
+	@$(local_cpu) bash tests/e2e-env-test.sh
+	@echo 'Test infrastructure checks passed.'
+
+# Directly changed packages and known fixture consumers; no browser tests.
 test-changed:
 	@$(local_cpu) bash tests/test-changed.sh
 
-# Opt-in: only the tests next to changed files when that is certain.
+# Opt-in: narrow the incremental selection where possible.
 test-fast:
 	@$(local_cpu) bash tests/test-changed.sh --fast

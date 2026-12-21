@@ -142,31 +142,5 @@ if (( $# )); then
 	exit
 fi
 
-# Start the longest suites early, then refill each free slot immediately.
-long=()
-rest=()
-for spec in "$WEB"/e2e/*.spec.mjs; do
-	case ${spec##*/} in
-		sidebar.spec.mjs|transcript.spec.mjs) long=("$spec" "${long[@]}") ;;
-		dashboard.spec.mjs|tools.spec.mjs|themes.spec.mjs|shell.spec.mjs|worker.spec.mjs) long+=("$spec") ;;
-		*) rest+=("$spec") ;;
-	esac
-done
-status=0
-running=0
-schedule() {
-	if (( running == jobs )); then
-		wait -n || status=$?
-	else
-		(( running += 1 ))
-	fi
-	run_suite "$@" &
-}
-for spec in "${long[@]}" "${rest[@]}"; do
-	schedule "$spec"
-done
-while (( running > 0 )); do
-	wait -n || status=$?
-	running=$(( running - 1 ))
-done
-exit "$status"
+# shellcheck source=e2e-schedule.sh
+. "$WEB/scripts/e2e-schedule.sh"

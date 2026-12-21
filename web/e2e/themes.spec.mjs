@@ -7,7 +7,7 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { browserFixture, closeSettings, env, open, pickTheme, send, shot, poll } from './helpers.mjs'
+import { browserFixture, closeSettings, env, open, pickTheme, send, shot, waitForPalette } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -21,8 +21,7 @@ const html = (page) => page.evaluate(() => ({ theme: document.documentElement.da
 
 async function useTheme(page, id) {
   await pickTheme(page, id)
-  await poll(async () => (await html(page)).palette === id, 5000, 'timed out: palette ' + id)
-  await page.waitForTimeout(350) // let color transitions finish before a screenshot
+  await waitForPalette(page, id)
 }
 
 async function openSettings(page) {
@@ -93,7 +92,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   for (const id of THEMES) assert.equal(await grid.locator(`[data-theme-option="${id}"] [data-palette="${id}"]`).count(), 1, 'swatch ' + id)
   await grid.locator('[data-theme-option="nord"]').click()
   assert.deepEqual(await html(page), { theme: 'nord', palette: 'nord' })
-  await page.waitForTimeout(350)
+  await waitForPalette(page, 'nord')
   assert.equal(await grid.locator('[data-theme-option="nord"]').getAttribute('aria-checked'), 'true')
   const nordGrid = await shot(page, 'themes-settings-nord')
   // A click saves at once: there is no Cancel or Done, and closing keeps it.
@@ -105,7 +104,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
 
   grid = await openSettings(page)
   await grid.locator('[data-theme-option="light"]').click()
-  await page.waitForTimeout(350)
+  await waitForPalette(page, 'light')
   const lightGrid = await shot(page, 'themes-settings-light')
   await grid.locator('[data-theme-option="dracula"]').click()
   await closeSettings(page)
@@ -120,15 +119,14 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.getByTestId('system-dark').selectOption('gruvbox-dark')
   assert.deepEqual(await html(page), { theme: 'system', palette: 'github-light' })
   await page.emulateMedia({ colorScheme: 'dark' })
-  await poll(async () => (await html(page)).palette === 'gruvbox-dark', 5000, 'timed out: OS dark')
-  await page.waitForTimeout(350)
+  await waitForPalette(page, 'gruvbox-dark')
   const systemDark = await shot(page, 'themes-settings-system-dark')
   await closeSettings(page)
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   assert.deepEqual(await html(page), { theme: 'system', palette: 'gruvbox-dark' })
   await page.emulateMedia({ colorScheme: 'light' })
-  await poll(async () => (await html(page)).palette === 'github-light', 5000, 'timed out: OS light')
+  await waitForPalette(page, 'github-light')
 
   // Phone: two columns of chips, touch targets at least 36px tall, no sideways overflow.
   await page.setViewportSize({ width: 390, height: 844 })
@@ -143,7 +141,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   assert.ok(phoneSize.height <= 560, 'phone theme chooser is ' + phoneSize.height + 'px tall')
   const phoneLight = await shot(page, 'themes-settings-phone-light')
   await grid.locator('[data-theme-option="catppuccin-mocha"]').click()
-  await page.waitForTimeout(350)
+  await waitForPalette(page, 'catppuccin-mocha')
   const phone = await shot(page, 'themes-settings-phone-mocha')
   await closeSettings(page)
   assert.deepEqual(await html(page), { theme: 'catppuccin-mocha', palette: 'catppuccin-mocha' })
@@ -186,7 +184,7 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   // Headless Chromium hides scrollbars by default; show them here.
   const visible = await chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] })
   after(() => visible.close())
-  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 })
+  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true })
   for (let i = 1; i <= 10; i++) {
     if (i > 1) await page.getByTestId('new-session').first().click()
     await chat(page, 'scroll ' + i)
@@ -221,6 +219,9 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
     await indicator.waitFor({ state: 'detached', timeout: 5000 })
     const size = () => scroller.evaluate(el => [el.clientWidth, el.clientHeight])
     const before = await size()
+    // Freeze before the real scroll so the entire vertical hold is measurable.
+    const hold = axis === 'y' ? 2700 : 0
+    if (hold) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
     await scroller.evaluate((el, axis) => {
       if (axis === 'x') el.scrollLeft = el.scrollLeft ? 0 : el.scrollWidth
       else el.scrollTop = el.scrollTop ? 0 : el.scrollHeight
@@ -229,9 +230,14 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
     const thumb = await indicator.locator('div').first().boundingBox()
     assert.equal(axis === 'x' ? thumb.height : thumb.width, 3)
     assert.deepEqual(await size(), before)
-    const start = Date.now()
-    await indicator.waitFor({ state: 'detached', timeout: axis === 'x' ? 2000 : 5000 })
-    if (axis === 'y') assert.ok(Date.now() - start >= 2700, 'sidebar and transcript stay visible for three seconds')
+    if (hold) {
+      await page.clock.runFor(hold)
+      const shown = await indicator.evaluateAll(([el]) => el?.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+      assert.ok(shown, 'sidebar and transcript stay visible for at least 2700ms')
+      await page.clock.resume()
+    }
+    // Let the browser render the fade within the remaining time budget.
+    await indicator.waitFor({ state: 'detached', timeout: axis === 'x' ? 2000 : 5000 - hold })
     assert.deepEqual(await size(), before)
   }
   const shots = []

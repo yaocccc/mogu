@@ -192,11 +192,18 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	a.transcriptFails(proto.CodeNotFound, "", proto.WorkerTranscriptParams{Session: i.Session, ToolID: "other", Task: task(0)})
 }
 
+// Release the fake's slow reply only after the event it must race with.
+func holdTranscriptReply(t *testing.T, f fixture) func() {
+	t.Helper()
+	gate := filepath.Join(f.root, "hold-transcript")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	return func() { require.NoError(t, os.Remove(gate)) }
+}
+
 // Unreadable recordings have machine-readable reasons; a late bridge reply
 // is never shown as a notice; a stopped session starts no Pi.
 func TestWorkerTranscriptUnavailable(t *testing.T) {
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
-	t.Setenv("MOGU_TEST_TRANSCRIPT_DELAY", "1")
 	defer daemon.SetSubsessionTranscriptTimeout(300 * time.Millisecond)()
 	f, a, i, tool := startWorkerRecording(t, "/mogu-worker-broken")
 	at := func(n int) proto.WorkerTranscriptParams {
@@ -210,10 +217,11 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	v, e := a.transcript(at(1))
 	require.Thatf(t, e == nil && v.ID == tIncomplete && v.Ended && v.Incomplete && v.Status == "failed" && v.Error == "WORKER_CHILD_CRASHED" && !(v.Busy) && strings.Contains(stringify(v.Items), "WORKER_CHILD_READING"), "incomplete: %+v %v", v, e)
 
-	// The slow reply arrives after the read timed out.
+	release := holdTranscriptReply(t, f)
 	start := time.Now()
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptFailed, at(4))
 	d := time.Since(start)
+	release()
 	require.Thatf(t, d <= 900*time.Millisecond, "timeout took %v", d)
 	// fake_rpc logs events after flushing stdout. Only then enqueue a
 	// same-stream marker, so the actor must consume the late reply first.

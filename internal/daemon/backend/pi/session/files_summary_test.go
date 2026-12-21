@@ -65,21 +65,20 @@ func TestListSummaryFastPathMetadata(t *testing.T) {
 	}
 }
 
-// A valid record beyond the background scan budget but below the strict
-// history limit. Pad with whitespace so decoded metadata stays small.
-func oversizedRecordFixture(t *testing.T, root, name string, before, after []string) string {
+// Pad a valid record to one byte past the 64 MiB scan budget. The strict
+// history reader must still be able to decode it.
+func oversizedRecordFixture(t *testing.T, root, name, prefix, record string, after ...string) string {
 	t.Helper()
-	header := `{"type":"session","version":3,"id":"big","cwd":"/big"}` + "\n" + strings.Join(before, "\n") + "\n"
-	path := writeSessionFixture(t, root, name, []byte(header))
+	path := writeSessionFixture(t, root, name, []byte(prefix))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	require.NoError(t, err)
 	defer f.Close()
 	padding := strings.Repeat(" ", 64<<10)
-	for range (64 << 20) / len(padding) {
-		_, err = f.WriteString(padding)
+	for n := (64 << 20) + 1 - len(record); n > 0; n -= len(padding) {
+		_, err = f.WriteString(padding[:min(n, len(padding))])
 		require.NoError(t, err)
 	}
-	_, err = f.WriteString(`{"type":"custom","id":"large"}` + "\n" + strings.Join(after, "\n") + "\n")
+	_, err = f.WriteString(record + "\n" + strings.Join(after, "\n") + "\n")
 	require.NoError(t, err)
 	return path
 }
@@ -94,8 +93,9 @@ func CheckScansIsolateOversizedRecordToItsFile(t *testing.T, source func(string)
 	stamp := now.Format(time.RFC3339)
 	writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+activityEntry("h1", stamp, "user", "healthy prompt")+"\n"))
 	big := oversizedRecordFixture(t, root, "big/one",
-		[]string{activityEntry("b1", stamp, "user", "before the record")},
-		[]string{`{"type":"session_info","id":"n","name":"named after"}`, activityEntry("b2", stamp, "user", "after the record")})
+		`{"type":"session","version":3,"id":"big","cwd":"/big"}`+"\n"+activityEntry("b1", stamp, "user", "before the record")+"\n",
+		`{"type":"custom","id":"large"}`,
+		`{"type":"session_info","id":"n","name":"named after"}`, activityEntry("b2", stamp, "user", "after the record"))
 
 	list, err := List(root, "")
 	require.Thatf(t, err == nil, "one oversized record failed the whole listing: %v", err)
@@ -128,13 +128,16 @@ func CheckScansIsolateOversizedRecordToItsFile(t *testing.T, source func(string)
 
 func CheckScansSkipFileWithOversizedHeader(t *testing.T, source func(string) shared.ActivitySource) {
 	root := t.TempDir()
-	writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"))
-	path := writeSessionFixture(t, root, "broken/one", nil)
-	require.NoError(t, os.Truncate(path, 64*1024*1024+1))
+	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
+	stamp := now.Format(time.RFC3339)
+	writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+activityEntry("h1", stamp, "user", "healthy")+"\n"))
+	oversizedRecordFixture(t, root, "big/one", "", `{"type":"session","id":"big","cwd":"/big"}`,
+		activityEntry("b1", stamp, "user", "must not count"))
 	got := onlySummary(t, root)
 	require.Thatf(t, got.ID == "healthy", "listing: %+v", got)
-	_, _, err := (shared.ActivityCache{}).Refresh(context.Background(), source(root), time.Now())
-	require.Thatf(t, err == nil, "activity scan: %v", err)
+	window, _, err := (shared.ActivityCache{}).Refresh(context.Background(), source(root), now)
+	require.NoError(t, err)
+	require.Thatf(t, window.Counts[window.TodayIndex] == 1 && window.Stats.TodaySessions == 1, "activity: turns=%d sessions=%d", window.Counts[window.TodayIndex], window.Stats.TodaySessions)
 }
 
 func TestListFollowsFileChanges(t *testing.T) {

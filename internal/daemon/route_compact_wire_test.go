@@ -86,6 +86,11 @@ func TestCodexCompactHandoffTarget(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
+	// The native result can precede its projection. Activity arriving during
+	// the close probe invalidates it, even when the writer is already idle.
+	e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Compacting && !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "compaction"
+	})
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
 	e.submitCompleted(t, m.Session, e.cx, "resume", "after compact", v)
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1, "unexpected compact count")

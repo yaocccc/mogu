@@ -68,42 +68,53 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 ## 隔离测试
 
-日常开发直接在仓库根目录运行，`make` 会自动创建和清理测试沙箱：
+在仓库根目录按风险选择入口。小范围通过不能代表下一级通过。
 
-```bash
-make test-fast                              # 编辑后先跑相关用例
-make test-fast RACE=1                       # 同样的范围，Go 改用竞态检查
-make test-changed                           # 检查直接修改的整包，也支持 RACE=1
-make test PKG=./internal/daemon RUN=Compact  # 按包和测试名正则筛选
-make test PKG=./internal/tui/...            # 运行一个目录下的所有包
-make test                                   # 全量 Go 测试
-make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
-make verify                                 # 五项全量检查，不按 PKG 或 RUN 筛选
-```
+| 时机 | 运行范围 |
+| --- | --- |
+| L1 · 编辑后 | 定向测试或 `make test-fast`。并发改动用相同筛选跑 `make test-race`，或给增量入口加 `RACE=1`。 |
+| L2 · 功能完成 | `make test-changed` 加受影响的消费者和浏览器用例。改测试脚本或沙箱时加 `make test-infra`（筛选、分核、调度、失败传递和沙箱生命周期）。 |
+| L3 · 合并候选 | 在稳定的候选树上跑一次 `make verify`，不同时另开重型检查。它覆盖下述五项，不等于完整 CI。 |
+| L4 · 复现 CI 或发布 | 按下文核对格式、构建、vet、设施自测、首次运行、文档和 Web 构建（含类型检查）。发布时另查发布清单。 |
 
-`make verify` 先检查文档和 Web 单测，再依次跑 Go 普通和竞态测试，同时为浏览器 E2E 留出两个 CPU；预算不足或无法分核时串行。失败不中止其他检查，任一失败则命令失败。每次打印独立的私有临时目录，内有各项的完整日志（`.log`）和退出码（`.exit`）。
+`make test` 和 `make test-race` 默认跑全部 Go 包。用 `make test PKG=./internal/daemon RUN=Compact` 按包和测试名正则筛选，或用 `make test-race PKG=./internal/tui/...` 检查整个子目录。
 
-**增量检查。** `test-changed` 比较工作区与 `HEAD`，包括暂存、未暂存和未忽略的新文件。两个增量入口都跳过 `*.md`、`docs/` 和根目录的 `LICENSE*`，文档请另跑 `python3 tests/check-docs.py`。默认只测直接改动的 Go 包，不追踪反向依赖。修改 `go.mod`、`go.sum`、`tests/` 下未被跳过的文件，或删除整个 Go 包时，扩大到全部 Go 包。`RACE=1` 将 Go 测试切换到竞态模式。Web 单测需要事先在 `web/` 运行 `npm ci`。
+`make verify` 忽略 `PKG` 和 `RUN`。它先检查文档和 Web 单测，再依次跑 Go 普通和竞态测试，同时为浏览器 E2E 留出预算的三分之一（向下取整，最少 2 个、最多 5 个 CPU）；预算不足或无法分核时串行。失败不中止其他检查，任一失败则命令失败。每次打印独立的私有临时目录，内有各项的完整日志（`.log`）和退出码（`.exit`）。
 
-`test-fast` 从修改过的 `*_test.go` 和与 `x.go` 对应的 `x_test.go` 中选择顶层用例。缺少同名测试文件、文件中没有可识别的 Test 或 Fuzz、改动资源或删除文件时，回退到整包。仅改动 `web/src/` 下仍存在的 `.ts`、`.vue`、`.js` 文件时，Web 部分优先用 Vitest 选择关联用例，找不到时运行全部单测。显式传入非空 `RUN` 会关闭自动筛选，Go 使用该正则，涉及 Web 时运行全部单测。两个入口都不跑浏览器。共享辅助函数可能影响筛选范围外的用例，合并前仍需全量回归。
+**增量检查。** 两个入口都比较工作区与 `HEAD`，包含暂存、未暂存和未忽略的新文件。不跑浏览器，不追踪 Go 反向依赖。文档另跑 `python3 tests/check-docs.py`。涉及 Web 单测时需先在 `web/` 中运行 `npm ci`。
+
+- `make test-changed` 检查直接修改的 Go 整包；改 Web 则跑全部 Web 单测。修改 `go.mod`、`go.sum`、`tests/` 下非文档文件或删除整个 Go 包时，扩大到全部 Go 包。
+- `make test-fast` 选取修改过的 `*_test.go`、与 `x.go` 对应的 `x_test.go` 中的顶层用例。缺少同名测试、没有可识别的 Test 或 Fuzz、改动资源或删除文件时一般回退到整包。共享辅助函数可能影响筛选范围外的用例。
+- Web 只改源码（`web/src/` 下的 `.ts`、`.vue`、`.js`）或只改单测（`web/src/`、`web/tests/` 下的 `*.test.ts`）时，快速入口用 Vitest 选择关联用例。改源码另跑安全、后端边界和主题检查；只改单测时，`web/src/` 下的单测也会触发主题检查。Web 混合改动、删除文件、其他资源或没有匹配时跑全部 Web 单测。显式传非空 `RUN` 会关闭快速筛选，Go 使用该正则。
+
+**有额外消费者的文件：**
+
+| 改动 | 补充范围 |
+| --- | --- |
+| `cmd/mogud/assets/AGENTS.md` | 测 `cmd/mogud`（嵌入模板）。跳过其他 `*.md`、`docs/` 和根目录的 `LICENSE*`。 |
+| `examples/plugins/*.lua` | 插件包和 daemon 测试；快速入口将 daemon 缩小到插件和工具用量示例相关用例。 |
+| `internal/proto/proto.go`、`internal/proto/routes.go`、`internal/view/` 下非测试 Go 文件 | 补跑 `web/tests/contract.test.ts`；若还改了 Web 文件，则跑全部 Web 单测。 |
+| `internal/daemon/backend/` 直属的非测试 Go 文件 | `web/tests/backend-boundary.test.ts` 按文件名识别后端；若还改了 Web 文件，则跑全部 Web 单测。 |
+| `tests/multi-backend/trace/mixed.json` | 全部 Go 包和全部 Web 单测。 |
 
 **测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
 
 **CPU 预算。** Linux 上有 `taskset` 时，Make 构建、测试和 Web E2E 默认使用当前允许的前一半逻辑 CPU（向上取整），并降低调度优先级。用 `make test MOGU_CPUS=4` 进一步限核，或设 `MOGU_CPUS=all` 使用全部允许的 CPU。`JOBS` 只控制分片。其他平台不保证硬限制。直接运行 `go` 会绕过这层限制；需要时可用 `bash tests/local-cpu.sh go vet ./...`。
 
+比较耗时用固定预算（如 `make verify MOGU_CPUS=8`），本机快速回归可用 `make verify MOGU_CPUS=all`。`make verify` 不沿用外部的 `JOBS` 和 `MOGU_E2E_JOBS`。能分核时，预算为 8 或 16 个 CPU，Go/E2E 分别用 6/2 或 11/5。记录候选树、环境、分核、分项和总耗时、退出码。只比较同条件多次运行的中位数。保留首次失败，隔离复现并检查顺序与负载，再区分产品、测试或环境问题。证据不足标为未确认，复跑通过不改变原结果。
+
 ### 复现 CI 检查
 
 在仓库根目录打开**独立的 Bash**，在同一 shell 内执行下面的命令。[tests/e2e-env.sh](tests/e2e-env.sh) 会重设导出的环境变量，保留 Go 缓存，清除客户端地址和凭据，将 `PI_BIN` 指向假 Pi，并隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。Codex 目录只由需要它的夹具创建，防止纯 Pi 测试意外发现本机 Codex。
 
-[CI](.github/workflows/ci.yml) 在 push 和 pull request 时检查格式、构建二进制并运行 vet、普通测试与竞态测试。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。
+[CI](.github/workflows/ci.yml) 在 push 和 pull request 时检查格式、构建二进制并运行设施自测、vet、Go 普通测试与竞态测试。`make test-infra` 构建沙箱 daemon，通过 `tests/e2e-env-test.sh` 检查退出清理和进程身份核验，不需要浏览器。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。
 
 ```bash
 set -euo pipefail
 . tests/e2e-env.sh
 [[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-make build
-go build ./...
+make build test-infra
 go vet ./...
 go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
@@ -118,7 +129,7 @@ Go 依赖已缓存后，在未加载沙箱的独立 shell 中进入仓库根目�
 在上面的隔离 shell 中固定迭代次数，保证每次运行追加相同数量的内容。在同一台机器上比较多次运行的 `ns/op` 和 `B/op`。
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
 bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
 ```
 
@@ -148,12 +159,12 @@ mogu_daemon_stop
 
 ### 后端集成检查
 
-在仓库根目录按需执行。各脚本自行创建新沙箱，用模拟原生进程和已缓存的 Go 依赖。
+以下专项不在 `make verify` 内。按受影响的行为选择，在仓库根目录执行。各脚本自行创建新沙箱，用模拟原生进程和已缓存的 Go 依赖。
 
 | 检查 | 命令 | 附加要求 |
 | --- | --- | --- |
 | 自动发现、跨实例发送与冷重开 | `bash cmd/mogud/testdata/native-wire.sh` | Go 和 Python |
-| TUI 与浏览器连接同一 daemon | `bash tests/multi-backend-e2e.sh` | Web 依赖和浏览器可执行文件，`MOGU_CHROMIUM` 默认为 `/usr/bin/google-chrome-stable` |
+| TUI 与浏览器跨实例交接、daemon 重启后冷重开 | `bash tests/multi-backend-e2e.sh` | Web 依赖和浏览器可执行文件，`MOGU_CHROMIUM` 默认为 `/usr/bin/google-chrome-stable` |
 | 离线备份与回退 | `bash tests/multi-backend/rollback.sh` | 包含 `3c1007f` 的 Git 历史和对应构建依赖 |
 
 ### Web 客户端

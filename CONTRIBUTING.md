@@ -68,42 +68,53 @@ In a terminal, press Enter to confirm the temporary project, then send `hello` t
 
 ## Test in isolation
 
-For local iteration, run these commands at the repository root. `make` creates and cleans up the test sandboxes automatically.
+Run at the repository root. Choose checks by risk; a narrower pass is not evidence that the next level passed.
 
-```bash
-make test-fast                              # Focused feedback after an edit
-make test-fast RACE=1                       # Same scope, with the Go race detector
-make test-changed                           # Directly edited packages; also accepts RACE=1
-make test PKG=./internal/daemon RUN=Compact  # Filter by package and test name regex
-make test PKG=./internal/tui/...            # Run a package subtree
-make test                                   # All Go tests
-make test-race                              # All race tests; also accepts PKG and RUN
-make verify                                 # All five checks, ignoring PKG and RUN
-```
+| When | What to run |
+| --- | --- |
+| L1 · Editing | A focused test or `make test-fast`. For concurrency, use `make test-race` with the same filter or add `RACE=1` to incremental checks. |
+| L2 · Feature complete | `make test-changed` plus affected consumers and browser specs. For runner or sandbox changes, add `make test-infra` (selection, CPU split, scheduling, failure handling and sandbox lifecycle). |
+| L3 · Merge candidate | Run `make verify` once on the stable tree, without other heavy jobs. This covers the five checks below, not all of CI. |
+| L4 · CI or release | Check formatting, build, vet, infrastructure, first run, docs and the Web build (including type checking) as described below. For a release, also follow the release checklist. |
 
-`make verify` checks the docs and Web unit tests first, then runs Go tests followed by race tests alongside browser E2E on two reserved CPUs. It runs serially if the CPU budget or affinity support is insufficient. A failure does not stop the remaining checks, but makes the command fail. Each run prints a private temporary directory containing full logs (`.log`) and exit codes (`.exit`) for each check.
+`make test` and `make test-race` run all Go packages by default. Filter by package and test name regex with `make test PKG=./internal/daemon RUN=Compact`, or check a subtree with `make test-race PKG=./internal/tui/...`.
 
-**Incremental checks.** `test-changed` compares the working tree with `HEAD`, including staged, unstaged and non-ignored untracked files. Both incremental targets skip `*.md`, `docs/` and root-level `LICENSE*` paths. Check documentation separately with `python3 tests/check-docs.py`. By default only directly changed Go packages run. Changes to `go.mod`, `go.sum` or non-skipped files under `tests/`, or removing a whole Go package, select all Go packages. `RACE=1` switches Go tests to race mode. Install Web dependencies first with `npm ci` in `web/`.
+`make verify` ignores `PKG` and `RUN`. It checks the docs and Web unit tests first, then runs Go tests followed by race tests alongside browser E2E. It reserves one third of the CPU budget for E2E (rounded down, minimum 2, maximum 5). It runs serially if the CPU budget or affinity support is insufficient. A failure does not stop the remaining checks, but makes the command fail. Each run prints a private temporary directory containing full logs (`.log`) and exit codes (`.exit`) for each check.
 
-`test-fast` selects top-level cases from modified `*_test.go` files and from `x_test.go` for modified `x.go` files. A missing sibling test, a test file without a recognized Test or Fuzz function, a resource change or a deletion selects the whole package. When the Web changes consist only of existing `.ts`, `.vue` or `.js` files under `web/src/`, Vitest tries related tests first and runs all unit tests if none match. A nonempty `RUN` disables automatic selection, applies the regex to Go tests and runs all Web unit tests for Web changes. Neither target runs browser tests or follows reverse Go dependencies. Shared helpers can affect other tests, so run the full regression checks before merging.
+**Incremental checks.** Both targets compare the working tree with `HEAD` (including staged, unstaged and non-ignored new files). They do not run browser tests or trace reverse Go dependencies. Check docs separately with `python3 tests/check-docs.py`. Install Web dependencies with `npm ci` in `web/` before checks that need them.
+
+- `make test-changed` runs directly changed Go packages and, for Web changes, all Web unit tests. Edits to `go.mod`, `go.sum`, non-documentation files under `tests/`, or removal of a Go package select all Go packages.
+- `make test-fast` selects top-level cases in changed `*_test.go` files or the sibling `x_test.go` of a changed `x.go`. Missing tests, no recognizable Test or Fuzz, resources and deletions normally select the whole package. Shared helpers can affect other tests.
+- For Web source-only changes (`.ts`, `.vue`, `.js` under `web/src/`) or test-only changes (`*.test.ts` under `web/src/` or `web/tests/`), the fast target uses Vitest related tests. Source changes also run security, backend-boundary and theme scans. Tests under `web/src/` also trigger the theme scan, even for test-only changes. Mixed Web changes, deletions, other resources or no matches run all Web unit tests. A nonempty `RUN` disables fast selection and filters Go tests.
+
+**Files with extra consumers:**
+
+| Change | Additional selection |
+| --- | --- |
+| `cmd/mogud/assets/AGENTS.md` | Tests for `cmd/mogud` (embedded template). Other `*.md`, `docs/` and root `LICENSE*` files are skipped. |
+| `examples/plugins/*.lua` | Plugin package and daemon tests. The fast target narrows the daemon to plugin and tool-usage examples. |
+| `internal/proto/proto.go`, `internal/proto/routes.go`, non-test Go files in `internal/view/` | `web/tests/contract.test.ts`; all Web unit tests if Web files also changed. |
+| Non-test Go files directly in `internal/daemon/backend/` | `web/tests/backend-boundary.test.ts` derives backend names from filenames; all Web unit tests if Web files also changed. |
+| `tests/multi-backend/trace/mixed.json` | All Go packages and all Web unit tests. |
 
 **Sharding.** Full runs and exact selections of `./internal/daemon` or `./internal/tui` compile each of those packages once and run shards in separate sandboxes. Selecting only `./internal/daemon/backend/pi/runtime` or `./internal/daemon/backend/codex` allows up to three shards; otherwise these two use native Go scheduling. Exact package selections can shard simple top-level filters (such as `RUN=Compact` and those from `test-fast`); subtest filters, complex regexes and package patterns use native `go test`. Successful unfiltered runs save top-level test names and timings in `GOCACHE/mogu-shards` to balance shards, never to skip tests. Set `JOBS=1` to debug test order without sharding.
 
 **CPU budget.** With Linux `taskset`, Make builds, tests and Web E2E default to the first half of the allowed logical CPUs (rounded up) and run at lower priority. Use `make test MOGU_CPUS=4` for a tighter budget or `MOGU_CPUS=all` for all allowed CPUs. `JOBS` changes only sharding. Other platforms have no guaranteed hard limit. Direct `go` commands bypass the wrapper; to apply it, for example, run `bash tests/local-cpu.sh go vet ./...`.
 
+For comparable timings, use a fixed budget (e.g. `make verify MOGU_CPUS=8`); use `make verify MOGU_CPUS=all` for local throughput. `make verify` ignores external `JOBS` and `MOGU_E2E_JOBS`. With CPU affinity, budgets of 8 and 16 give Go/E2E splits of 6/2 and 11/5 respectively. Record the tree, environment, CPU split, per-gate and total times, and exit codes. Compare medians only across equivalent runs. Keep the first failure, isolate the case and check order and load before attributing it to product, test or environment. Mark unresolved failures as such; a passing rerun never makes the original run green.
+
 ### Reproduce CI checks
 
 Run from the repository root in a **dedicated Bash shell**. [tests/e2e-env.sh](tests/e2e-env.sh) replaces the exported environment, preserves Go caches, clears client addresses and credentials and sets `PI_BIN` to the fake Pi. It isolates `HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME`. The Codex directory stays absent until a fixture creates it, so Pi tests cannot accidentally discover a local Codex installation.
 
-[CI](.github/workflows/ci.yml) checks formatting, builds the binaries and runs vet and both test modes on pushes and pull requests. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
+[CI](.github/workflows/ci.yml) checks formatting, builds the binaries and runs the infrastructure checks, vet and both Go test modes on pushes and pull requests. `make test-infra` builds the sandbox daemon and checks exit cleanup and PID validation with `tests/e2e-env-test.sh`; it does not need a browser. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
 
 ```bash
 set -euo pipefail
 . tests/e2e-env.sh
 [[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-make build
-go build ./...
+make build test-infra
 go vet ./...
 go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
@@ -118,7 +129,7 @@ After the Go dependencies are cached, run `bash tests/first-run.sh` from the rep
 In the isolated shell above, keep the iteration counts fixed so each run grows the reply by the same amount. Compare `ns/op` and `B/op` across runs on the same machine.
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
 bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
 ```
 
@@ -148,12 +159,12 @@ See [ptyshot](tests/ptyshot/main.go) for keyboard and mouse steps. Report what y
 
 ### Backend integration checks
 
-Run these optional checks from the repository root. Each script creates a fresh sandbox with simulated native processes. They use cached Go dependencies.
+These checks are outside `make verify`. Choose by the affected behavior and run from the repository root. Each script creates a fresh sandbox with simulated native processes and uses cached Go dependencies.
 
 | Check | Command | Additional requirements |
 | --- | --- | --- |
 | Discovery, cross-instance sends and cold reopen | `bash cmd/mogud/testdata/native-wire.sh` | Go and Python |
-| TUI and browser on the same daemon | `bash tests/multi-backend-e2e.sh` | Web dependencies and a browser executable via `MOGU_CHROMIUM` (default `/usr/bin/google-chrome-stable`) |
+| Cross-instance handoff in the TUI and browser, then cold reopen after daemon restart | `bash tests/multi-backend-e2e.sh` | Web dependencies and a browser executable via `MOGU_CHROMIUM` (default `/usr/bin/google-chrome-stable`) |
 | Offline backup and rollback | `bash tests/multi-backend/rollback.sh` | Git history including `3c1007f` and its build dependencies |
 
 ### Web client

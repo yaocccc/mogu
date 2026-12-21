@@ -73,20 +73,23 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
     },
   }))
   await sendSettled(page, 'hi shell')
-  await page.waitForTimeout(400)
+  await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  // The phone sidebar stays mounted while hidden. Match by file, not recency.
+  const current = page.locator('[data-testid="active-entry"][aria-current="page"][title$=".jsonl"]')
+  const file = await current.getAttribute('title')
+  const entry = page.getByTestId('history-row').locator(`[data-testid="session-entry"][title="${file}"]`)
+  await entry.waitFor({ state: 'attached' })
   armed = true
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
-  if (viewport.width < 768) {
-    await page.getByTestId('show-sidebar').click()
-    await page.waitForTimeout(350)
-  }
-  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+  if (viewport.width < 768) await page.getByTestId('show-sidebar').click()
+  await entry.click()
+  await current.and(page.locator(`[title="${file}"]`)).waitFor({ state: 'attached' })
   await page.getByText('MD_SAMPLE_END').first().waitFor({ timeout: 15000 })
   if (viewport.width < 768) {
-    // Picking a session closes the drawer; let it slide away.
-    if (await page.getByTestId('hide-sidebar').count()) await page.getByTestId('hide-sidebar').click()
-    await page.waitForTimeout(450)
+    // Visibility transitions with the slide, so aria-hidden alone is too early.
+    await page.locator('aside[aria-hidden="true"]').waitFor({ state: 'attached' })
+    await page.getByTestId('sidebar-list').waitFor({ state: 'hidden' })
   }
   return { context, page, errors }
 }

@@ -356,7 +356,8 @@ func TestPluginPanelContextReadings(t *testing.T) {
 func TestPluginPanelIdentityDrift(t *testing.T) {
 	for _, when := range []string{"before", "during"} {
 		t.Run(when, func(t *testing.T) {
-			f := setupWith(t, "../../tests/fake_daemon_cases.py", func(c *daemon.Config) {
+			enableRPCOverrides(t)
+			f := setupWith(t, fakeRPCScript, func(c *daemon.Config) {
 				c.StateDir, c.Plugins = filepath.Join(c.Cwd, "state"), []string{"demo"}
 				dir := filepath.Join(c.StateDir, "plugins")
 				require.NoError(t, os.MkdirAll(dir, 0700))
@@ -373,7 +374,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 				`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"ready"}`)
 			waitPanelOffer(t, w, i.Session)
 			if when == "before" {
-				f.proxy(t, map[string]any{"state": map[string]string{"sessionFile": "/private/other.jsonl"}})
+				f.overrideRPC(t, map[string]any{"state": map[string]string{"sessionFile": "/private/other.jsonl"}})
 			}
 			id := w.send(proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.read", Session: i.Session, BindingEpoch: &epoch})
 			if when == "during" {
@@ -382,7 +383,7 @@ func TestPluginPanelIdentityDrift(t *testing.T) {
 				require.NoError(t, json.Unmarshal([]byte(panelResponses(t, f.root)[0]["value"].(string)), &request))
 				// The actor can still serve subscribers while this very Pi changes identity.
 				require.That(t, w.snapshot(i.Session).Meta.BindingEpoch == epoch)
-				f.proxy(t, map[string]any{"state": map[string]string{"sessionId": "private-other-id"}})
+				f.overrideRPC(t, map[string]any{"state": map[string]string{"sessionId": "private-other-id"}})
 				reply := stringify(map[string]any{"id": request.ID, "result": map[string]string{"value": "private-data"}})
 				f.control(t, i, stringify(map[string]string{"type": "extension_ui_request", "method": "notify", "message": "pi-ui:rpc:v1:" + reply}))
 			}
