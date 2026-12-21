@@ -106,6 +106,8 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   assert.equal(await input.inputValue(), '')
+  // Stop can appear during dispatch, before this turn accepts steering.
+  await page.getByTestId('transcript').getByText('slow2').first().waitFor({ timeout: 10000 })
   // Sending while it runs steers it; no extra guidance.
   assert.equal(await input.getAttribute('placeholder'), 'Send a message')
   await input.fill('steer from phone')
