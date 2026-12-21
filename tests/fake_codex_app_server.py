@@ -30,6 +30,7 @@ background = {}
 stale_reads = set()
 local_runs = set()  # Optional volatile activity distinct from durable turn history.
 pending = {}
+mcp_names = {}
 turn_acks = {}  # Optional proof that a native approval can precede the start ACK.
 ended_acks = {}  # Release after the binding has observed turn/completed.
 held = []
@@ -242,6 +243,31 @@ def failed_turn(t, turn):
     finish(t, turn, 'failed')
 
 
+def ask_mcp(t, turn, mode):
+    # Go plays the HTTP client. Keep the native turn open until interrupted.
+    server = 'other' if mode == 'other' else mcp_names[t['id']]
+    args = dict(questions=[dict(question='Color?', options=['red', 'blue'])])
+    item = dict(id='call_ask', type='mcpToolCall', server=server, tool='ask_question', environmentId=None,
+                status='inProgress', arguments=args)
+    item_event(t, turn, item, True)
+    if mode == 'approval':
+        # Codex 0.177.1 sends no itemId on this request.
+        rid = 0
+        pending[rid] = (t['id'], turn['id'], 'mcp', item['id'], [])
+        meta = dict(codex_approval_kind='mcp_tool_call', persist=['session', 'always'], tool_name=item['tool'],
+                    tool_description='Ask the user', tool_params=args,
+                    tool_params_display=[dict(name='questions', value=args['questions'], display_name='questions')])
+        params = dict(threadId=t['id'], turnId=turn['id'], serverName=server,
+                      environmentId=None, mode='form', _meta=meta,
+                      message='Allow ask_question?', requestedSchema=dict(type='object', properties={}))
+        different = dict(questions=[dict(args['questions'][0], multiSelect=False)])
+        for i, bad in enumerate([dict(params, threadId=uid()), dict(params, turnId=uid()),
+                                 dict(params, _meta=dict(meta, tool_params=different))], 1):
+            pending[i] = (t['id'], turn['id'], 'stale-mcp', item['id'], [])
+            emit(dict(id=i, method='mcpServer/elicitation/request', params=bad))
+        emit(dict(id=rid, method='mcpServer/elicitation/request', params=params))
+
+
 def ask(t, turn, kinds):
     if not kinds:
         if cfg().get('failTurn'):
@@ -360,6 +386,16 @@ def answer(frame):
         return
     r = frame.get('result') or {}
     # Count exact wire replies, not just a truthy decision. Never log answer bodies.
+    if kind == 'stale-mcp':
+        return count('mcp-rejected' if 'error' in frame else 'invalid-answer')
+    if kind == 'mcp':
+        if 'error' not in frame and r == dict(action='accept', content={}):
+            count('mcp-accepted', tid, turnid)
+        elif 'error' not in frame and r in (dict(action='decline', content=None), dict(action='cancel', content=None)):
+            count('mcp-declined', tid, turnid)
+        else:
+            count('invalid-answer')
+        return note('serverRequest/resolved', requestId=rid, threadId=tid)
     perms = requested_permissions(t)
     choices = (r.get('answers') or {}).get('choice', {}).get('answers')
     ok = (kind == 'input' and isinstance(choices, list) and len(choices) == 1 and
@@ -461,6 +497,8 @@ def handle(frame):
         return reject(i)
     if experimental:
         return title_request(i, m, p, conf)
+    if conf.get('mcp') and m not in ('thread/start', 'thread/resume') and 'mcp_servers' in (p.get('config') or {}):
+        count('unexpected-mcp-config')
     if m in ('model/list', 'thread/list', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)
     if m in conf.get('unavailable', []):
@@ -582,6 +620,12 @@ def handle(frame):
         if conf.get('lostForkAck'):
             os._exit(44)
     if m in ('thread/start', 'thread/resume', 'thread/fork'):
+        if conf.get('mcp') and m != 'thread/fork':
+            # Opt-in private handoff only; never put the grant in t or count().
+            servers = (p.get('config') or {}).get('mcp_servers', {})
+            with (HOME / ('fixture-mcp-' + m.split('/')[1] + '.json')).open('x') as f:
+                json.dump(servers, f)
+            mcp_names[tid] = next(iter(servers), '')
         loaded.add(tid)
         include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
         return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],
@@ -758,6 +802,8 @@ def handle(frame):
             live_progress(t, turn, conf['liveProgress'], conf.get('liveBurst'))
             if conf.get('liveBurst'):
                 count('burst/finished', tid, turn['id'])
+        if conf.get('mcp') in ('approval', 'direct', 'other'):
+            return ask_mcp(t, turn, conf['mcp'])
         ask(t, turn, conf.get('requests', []))
         if conf.get('exitAfterRequest'):
             note('serverRequest/resolved', requestId=next(iter(pending)), threadId=tid)
