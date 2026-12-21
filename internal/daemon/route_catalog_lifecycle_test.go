@@ -160,13 +160,31 @@ func (d *heldCatalog) RouteModels(ctx context.Context, cwd string) ([]driver.Rou
 	}
 }
 
+func TestAutomaticReleaseParksRequestsWithoutBackendPolicy(t *testing.T) {
+	f := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"}))
+	h := f.h
+	h.confirmNeutralIdle()
+	f.event(f.callback())
+	require.That(t, h.routes.releasing(h.routes.writer), "idle writer did not begin release")
+	var order []int
+	for i := range 2 {
+		f.request(uint64(i+1), 1, problem(proto.CodeNotFound, "gone"), func() {
+			require.That(t, h.routes.writer == nil && h.phase == proto.PhaseCold, "request ran against closing writer")
+			order = append(order, i)
+		})
+	}
+	require.That(t, len(order) == 0)
+	f.exited()
+	require.That(t, len(order) == 2 && order[0] == 0 && order[1] == 1, order)
+}
+
 func TestPiCatalogReplyAfterRetirement(t *testing.T) {
 	for _, method := range []string{proto.MethodSessionModels, proto.MethodSessionSelectRoute} {
 		t.Run(method, func(t *testing.T) {
 			slow := &heldCatalog{drivertest.New(drivertest.Config{}), make(chan struct{}), make(chan struct{})}
 			live := &executionFake{
 				Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
-				policy: driver.ExecutionPolicy{ParkGracefulClose: true, RetireUnwatched: true},
+				policy: driver.ExecutionPolicy{RetireUnwatched: true},
 			}
 			f := newCatalogActor(t, live,
 				driver.Instance{ID: "slow", Kind: "fake", Driver: slow, Health: driver.Ready})

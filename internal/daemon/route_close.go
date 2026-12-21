@@ -224,7 +224,9 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 	}
 	w, instance := release.writer, cmp.Or(r.writerInstance, h.source)
 	policy := w.ExecutionPolicy()
-	park := policy.ParkGracefulClose && !force && !exited
+	// Only orderly shutdown of a live writer can defer admission. An
+	// unexpected EOF may also request cleanup, but is already failed.
+	park := !force && !exited && h.phase == proto.PhaseLive
 	if exited || park {
 		if exited {
 			// Stream EOF is not a controlled shutdown.
@@ -285,6 +287,9 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 						h.released("closed")
 					}
 				}
+			} else if park {
+				h.phase, h.failure = proto.PhaseFailed, "writer cleanup failed"
+				h.publish()
 			} else if force {
 				h.publish()
 			}

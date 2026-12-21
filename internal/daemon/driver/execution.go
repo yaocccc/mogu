@@ -11,7 +11,6 @@ type ExecutionPolicy struct {
 	DelayedHistoryStable bool // the current leaf's proof can trail settlement
 
 	EOF                 EOFPolicy
-	ParkGracefulClose   bool
 	FenceCleanupFailure bool
 	ResetFailureOnOpen  bool
 	RetireUnwatched     bool

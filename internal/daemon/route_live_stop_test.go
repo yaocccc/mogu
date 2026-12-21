@@ -61,7 +61,7 @@ func TestRouteLiveStopTurn(t *testing.T) {
 type liveStopDriver struct{ *streamBenchDriver }
 
 func (liveStopDriver) ExecutionPolicy() driver.ExecutionPolicy {
-	return driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true, ParkGracefulClose: true}
+	return driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
 }
 
 func TestRouteLiveStopBinding(t *testing.T) {
