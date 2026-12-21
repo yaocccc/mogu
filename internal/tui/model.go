@@ -411,6 +411,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.lay.timersKnown = false
+	if v, ok := msg.(tea.MouseMsg); ok && m.lay.toast.active && m.toastMouse(v) {
+		return nil
+	}
 	if m.imageVisible() && m.imageInput(msg) {
 		return nil
 	}
@@ -438,9 +441,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
-	if v, ok := msg.(tea.MouseMsg); ok && m.toast.remaining > 0 && !m.toastAt(v.Mouse().X, v.Mouse().Y) {
-		m.resumeToast()
-	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.closeUsage()
@@ -535,7 +535,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 		m.drag(v.Mouse())
 		m.trackPointer(v.X, v.Y)
-		m.trackToast()
 		return m.trackUsageHover(v.X, v.Y)
 	case tea.MouseReleaseMsg:
 		if m.resizing() {

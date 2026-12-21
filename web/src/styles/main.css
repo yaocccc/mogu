@@ -88,8 +88,7 @@
     @apply bg-panel text-fg;
   }
 
-  /* Leave space for the Recent heading and at least one row even when
-     both adjacent groups are long. Very short windows can still pan the outer list. */
+  /* Keep long checklists scrollable without crowding out the session lists. */
   .mg-sidebar-group {
     flex-shrink: 0;
     max-height: max(6rem, 50% - 3rem);

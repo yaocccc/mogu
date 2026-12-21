@@ -252,7 +252,9 @@ func TestArchivedPickerActions(t *testing.T) {
 			}
 			require.That(t, refreshed, "archive was not refreshed")
 			if tc.refusal != nil {
-				mustContain(t, m, m.toast.text)
+				// The global notification must not replace the picker's actions.
+				mustContain(t, m, m.toast.text, "^R 恢复   ^D 删除   esc 关闭")
+				require.That(t, strings.Count(screen(m), m.toast.text) == 1, "duplicate archive refusal")
 				require.That(t, m.toast.level != levelInfo, m.toast)
 			}
 		})

@@ -110,9 +110,9 @@ function openTask(event: MouseEvent, row: DisplayRow) {
       </div>
       <ul v-else-if="b.kind === 'list' && b.rows?.length" :aria-label="oneLine(b.label) || undefined"
         :data-testid="controls && 'plugin-actions'"
-        :class="readOnlyLists?.[i] || checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5 space-y-0.5' : 'divide-y divide-line'">
+        :class="readOnlyLists?.[i] || checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5' : 'divide-y divide-line'">
         <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!readOnlyLists?.[i] && !browse && !actionRow(row) && !lineLists[i] && row.collapsed !== true && [
-          oneRow(row) ? 'py-0.5' : 'py-1', opens(row) && 'cursor-pointer rounded-control hover:bg-hover']"
+          !oneRow(row) && 'py-1', opens(row) && 'cursor-pointer rounded-control hover:bg-hover']"
           @click="openTask($event, row)">
           <ActivityRow v-if="inlineBody(row) && row.collapsed && (!actionRow(row) || row.blocks?.length)"
             :fold-key="foldKey(b, i, row, j)" :expandable="!!row.blocks?.length" :preview="hint(row)"
@@ -157,11 +157,11 @@ function openTask(event: MouseEvent, row: DisplayRow) {
             :is="browse || opens(row) ? 'button' : 'div'" :type="browse || opens(row) ? 'button' : undefined"
             v-bind="browse?.(row)"
             :data-tool-view-key="opens(row) ? row.key : undefined" :data-display-row="oneRow(row) ? 'line' : undefined"
-            class="flex w-full min-w-0 gap-x-2 text-left data-[tool-view-key]:max-md:min-h-11"
-            :class="oneRow(row) ? ['@container items-center', lineLists[i] && 'min-h-7 rounded-control px-1.5 hover:bg-hover focus-visible:-outline-offset-2']
-              : 'flex-wrap items-baseline'"
+            class="flex w-full min-w-0 gap-x-2 text-left"
+            :class="oneRow(row) ? ['@container min-h-row items-center', lineLists[i] && 'rounded-control px-1.5 hover:bg-hover focus-visible:-outline-offset-2']
+              : 'flex-wrap items-baseline data-[tool-view-key]:max-md:min-h-11'"
           >
-            <DisplayMarker v-if="marked(row)" :row="row" />
+            <DisplayMarker v-if="marked(row)" :row="row" :compact-tool="oneRow(row)" />
             <!-- On one line title and hint share the free space; the hint gives way first. -->
             <!-- The outer flex already contributes gap-x-2 before the stats. -->
             <span v-if="oneRow(row)" class="flex min-w-[40%] flex-1 items-baseline gap-x-[1ch] overflow-hidden whitespace-nowrap"

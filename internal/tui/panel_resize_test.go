@@ -238,10 +238,7 @@ func TestTranscriptScrollbar(t *testing.T) {
 	dragAt(m, m.lay.mainX+m.lay.mainW-1, y+2)
 	got, ok := clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, y+2))
 	require.Thatf(t, ok && !strings.ContainsAny(got, "│┃"), "copy with the bar: %q", got)
-	// Dismiss the copy notification: its right border shares the track's column and glyph.
-	x, y = cellOf(t, m, m.tr("Copied", "已复制"))
-	clickAt(t, m, x, y)
-	require.That(t, lastColumn() == bar, "dismissing the notification changed the scrollbar")
+	require.That(t, lastColumn() == bar, "copy notification changed the scrollbar")
 	// It hides after a short while.
 	tb.scrollbarUntil = time.Now().Add(-1)
 	require.That(t, !strings.ContainsAny(lastColumn(), "│┃"), "bar did not hide")

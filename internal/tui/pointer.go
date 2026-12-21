@@ -46,9 +46,11 @@ func (m *Model) quit() tea.Cmd {
 func targetPointer(active bool) string { return render.Variant(active, pointerHand, pointerText) }
 
 // pointerShapeAt is the shape for screen cell (x, y), in the precedence of
-// click(): project form, project dropdown, sidebar tooltip, sidebar, popup,
-// then the main pane's toast, footer, status, completion and folds.
+// the global toast followed by the pane targets in click().
 func (m *Model) pointerShapeAt(x, y int) string {
+	if m.toastAt(x, y) {
+		return pointerHand
+	}
 	if m.preview != nil || x < 0 || x >= m.width || y < 0 || y >= m.height {
 		return pointerText
 	}
@@ -77,9 +79,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	l := m.lay
 	if m.top() != nil && l.popup.screen {
 		return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
-	}
-	if m.toastAt(x, y) {
-		return pointerHand
 	}
 	if _, ok := m.pluginButtonAt(x, y); ok {
 		return pointerHand
